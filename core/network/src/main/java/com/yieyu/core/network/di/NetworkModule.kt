@@ -2,6 +2,8 @@ package com.yieyu.core.network.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.network.FavoriteRepositoryImpl
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.network.BuildConfig
@@ -82,4 +84,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindMusicSourceSettings(impl: MusicSourceConfig): MusicSourceSettings
+
+    @Binds
+    @Singleton
+    abstract fun bindFavoriteRepository(impl: FavoriteRepositoryImpl): FavoriteRepository
 }
