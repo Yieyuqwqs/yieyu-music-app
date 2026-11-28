@@ -2,22 +2,23 @@ package com.yieyu.core.nativebridge
 
 import android.os.SystemClock
 import androidx.media3.common.C
-import androidx.media3.common.audio.AudioFormat
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * ExoPlayer 音频管线里的“抽头”：
+ * ExoPlayer 音频管线里的抽头：
  *
- *   MediaCodec 解码 -> AudioProcessingPipeline -> [SpectrumAudioProcessor] -> AudioTrack
- *                                                         |
- *                                                   C/C++ (FFT / 增益)
+ *   MediaCodec -> AudioProcessingPipeline -> [SpectrumAudioProcessor] -> AudioTrack
+ *                                                    |
+ *                                              C/C++ FFT / 增益
  *
- * 关键点：
- * 1. onConfigure 返回输入格式 => isActive() == true，sink 才会真的把数据喂进来；
- * 2. queueInput 原样拷到 output buffer 返回 true，音频数据不被破坏（纯旁路抽头）；
- * 3. 只从 ByteBuffer 读，不落盘、不碰文件。
+ * 要点（Media3 1.4 语义）：
+ * 1. onConfigure 返回输入格式 => isActive() = true，sink 才会喂数据；
+ * 2. queueInput 返回 Unit，实现必须自己推进 inputBuffer.position 表示"已消费"；
+ * 3. 原样写出等长数据，音频不被破坏。
  */
 class SpectrumAudioProcessor(
     private val binCount: Int = NativeAudioBridge.BIN_COUNT,
@@ -39,31 +40,39 @@ class SpectrumAudioProcessor(
         ) {
             inputAudioFormat // 激活自己，格式不变
         } else {
-            AudioFormat.NOT_SET // 其它编码直接旁路
+            AudioProcessor.AudioFormat.NOT_SET // 其它编码旁路
         }
 
-    override fun queueInput(inputBuffer: ByteBuffer): Boolean {
+    override fun queueInput(inputBuffer: ByteBuffer) {
         val format = inputAudioFormat
-        if (format.encoding != C.ENCODING_PCM_16BIT) return false
-
         val byteCount = inputBuffer.remaining()
-        if (byteCount < 2) return false
-        val sampleCount = byteCount / 2
 
+        if (byteCount < 2 || format.encoding != C.ENCODING_PCM_16BIT) {
+            // 非 PCM16：原样透传，但仍要消费输入
+            val passthrough = replaceOutputBuffer(byteCount)
+            passthrough.put(inputBuffer)
+            passthrough.flip()
+            return
+        }
+
+        val sampleCount = byteCount / 2
         if (scratch.size < sampleCount) scratch = ShortArray(sampleCount)
 
-        // 只读一份，不动 inputBuffer 的 position
+        // 只读一份样本，不动 inputBuffer 的读写指针
         inputBuffer.duplicate()
             .order(ByteOrder.nativeOrder())
             .asShortBuffer()
             .get(scratch, 0, sampleCount)
 
-        // 1) 音效：C 层就地增益 + 限幅
+        // 声明输入已被消费（Media3 要求实现方推进 position）
+        inputBuffer.position(inputBuffer.limit())
+
+        // 音效：C 层就地增益 + 限幅
         if (gain != 1f) {
             NativeAudioBridge.applyGain(scratch, sampleCount, gain)
         }
 
-        // 2) 可视化：C++ 层 FFT，限流到 ~20fps
+        // 可视化：C++ FFT，限流 ~20fps
         val now = SystemClock.elapsedRealtime()
         if (now - lastAnalysisMs >= analysisIntervalMs) {
             lastAnalysisMs = now
@@ -76,12 +85,11 @@ class SpectrumAudioProcessor(
             if (written > 0) onSpectrum(bins.copyOf(written))
         }
 
-        // 3) 原样写出（长度不变，管线不会错位）
+        // 原样写出（长度不变，管线不会错位）
         val output = replaceOutputBuffer(byteCount)
         output.asShortBuffer().put(scratch, 0, sampleCount)
         output.position(byteCount)
         output.flip()
-        return true
     }
 
     override fun onFlush() {
