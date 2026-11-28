@@ -1,7 +1,8 @@
 package com.yieyu.core.network.remote
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
-import com.yieyu.core.network.BuildConfig
+import com.yieyu.core.domain.repository.RemoteApiSettings
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -11,38 +12,47 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 
-/** 按 BuildConfig 注入 baseUrl + KEY（Header 或 Query 两种方式都支持） */
+/** key 可放 Header 或 Query；baseUrl/key 变了自动重建 Retrofit */
 @Singleton
 class RemoteApiProvider @Inject constructor(
     private val client: OkHttpClient,
     private val json: Json,
+    private val settings: RemoteApiSettings,
 ) {
 
+    private val cache = ConcurrentHashMap<String, RemoteApiService>()
+
     fun create(): RemoteApiService {
-        val key = BuildConfig.MUSIC_API_KEY
-        val headerName = BuildConfig.MUSIC_API_KEY_HEADER
-        val inQuery = BuildConfig.MUSIC_API_KEY_IN_QUERY
+        val baseUrl = settings.baseUrl().let { if (it.endsWith("/")) it else "$it/" }
+        val key = settings.apiKey()
+        val headerName = settings.keyHeader()
+        val inQuery = settings.keyInQuery()
+        val signature = "$baseUrl|$key|$headerName|$inQuery"
 
-        val authInterceptor = Interceptor { chain ->
-            val request = chain.request()
-            val newRequest = if (key.isBlank()) {
-                request
-            } else if (inQuery) {
-                val newUrl: HttpUrl = request.url.newBuilder().addQueryParameter("key", key).build()
-                request.newBuilder().url(newUrl).build()
-            } else {
-                request.newBuilder().header(headerName, key).build()
+        return cache.getOrPut(signature) {
+            val authInterceptor = Interceptor { chain ->
+                val request = chain.request()
+                val newRequest = when {
+                    key.isBlank() -> request
+                    inQuery -> {
+                        val newUrl: HttpUrl = request.url.newBuilder()
+                            .addQueryParameter("key", key)
+                            .build()
+                        request.newBuilder().url(newUrl).build()
+                    }
+                    else -> request.newBuilder().header(headerName, key).build()
+                }
+                chain.proceed(newRequest)
             }
-            chain.proceed(newRequest)
+
+            val apiClient = client.newBuilder().addInterceptor(authInterceptor).build()
+
+            Retrofit.Builder()
+                .baseUrl(baseUrl)
+                .client(apiClient)
+                .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+                .build()
+                .create(RemoteApiService::class.java)
         }
-
-        val apiClient = client.newBuilder().addInterceptor(authInterceptor).build()
-
-        return Retrofit.Builder()
-            .baseUrl(BuildConfig.MUSIC_API_BASE_URL.let { if (it.endsWith("/")) it else "$it/" })
-            .client(apiClient)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
-            .create(RemoteApiService::class.java)
     }
 }
