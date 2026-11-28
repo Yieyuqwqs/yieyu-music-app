@@ -1,6 +1,7 @@
 package com.yieyu.feature.search
 
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicSource
 import com.yieyu.core.mvi.MviEffect
 import com.yieyu.core.mvi.MviIntent
 import com.yieyu.core.mvi.UiState
@@ -18,6 +19,10 @@ data class SearchUiState(
     val history: List<String> = emptyList(),
     val nowPlaying: Song? = null,
     val isPlaying: Boolean = false,
+    /** 音乐来源与地址 */
+    val source: MusicSource = MusicSource.MOCK,
+    val sourceBaseUrl: String = "",
+    val showSourceDialog: Boolean = false,
 ) : UiState {
 
     val showHistory: Boolean get() = history.isNotEmpty() && songs.isEmpty()
@@ -40,6 +45,13 @@ sealed interface SearchIntent : MviIntent {
     data class HistoryClicked(val keyword: String) : SearchIntent
     data object ClearHistory : SearchIntent
     data object LoadHistory : SearchIntent
+    data object LoadSource : SearchIntent
+    data object OpenSourceDialog : SearchIntent
+    data object DismissSourceDialog : SearchIntent
+    data class SourceLoaded(val source: MusicSource, val baseUrl: String) : SearchIntent
+    data class SourceChanged(val source: MusicSource) : SearchIntent
+    data class BaseUrlChanged(val value: String) : SearchIntent
+    data object ApplySource : SearchIntent
 }
 
 sealed interface SearchEffect : MviEffect {
