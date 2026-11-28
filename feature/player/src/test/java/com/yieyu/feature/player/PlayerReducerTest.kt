@@ -71,9 +71,9 @@ class PlayerReducerTest {
 
     @Test
     fun playbackUpdated_mapsQualityAndMode() {
-        val playback = PlaybackState(quality = AudioQuality.LOSSLESS, playMode = PlayMode.SHUFFLE)
+        val playback = PlaybackState(quality = AudioQuality.FLAC, playMode = PlayMode.SHUFFLE)
         val next = PlayerReducer.reduce(initial, PlayerIntent.PlaybackUpdated(playback))
-        assertEquals(AudioQuality.LOSSLESS, next.quality)
+        assertEquals(AudioQuality.FLAC, next.quality)
         assertEquals(PlayMode.SHUFFLE, next.playMode)
     }
 
