@@ -34,6 +34,8 @@ data class PlayerUiState(
     val gain: Float = 1f,
     /** 调音面板是否展开 */
     val showTuning: Boolean = false,
+    /** 是否已收藏 */
+    val isFavorite: Boolean = false,
 ) : UiState {
 
     /** 拖拽中以手指位置为准，避免被播放器进度回弹 */
@@ -60,6 +62,8 @@ sealed interface PlayerIntent : MviIntent {
     data class LyricLoaded(val lyric: Lyric) : PlayerIntent
     data object CyclePlayMode : PlayerIntent
     data object ToggleTuning : PlayerIntent
+    data object ToggleFavorite : PlayerIntent
+    data class FavoriteLoaded(val isFavorite: Boolean) : PlayerIntent
     data class QualityChanged(val quality: AudioQuality) : PlayerIntent
     data class GainChanged(val gain: Float) : PlayerIntent
 }
