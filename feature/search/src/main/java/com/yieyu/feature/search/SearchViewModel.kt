@@ -1,8 +1,8 @@
 package com.yieyu.feature.search
 
 import androidx.lifecycle.viewModelScope
-import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
+import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
@@ -23,19 +23,15 @@ class SearchViewModel @Inject constructor(
     override val reducer: Reducer<SearchUiState, SearchIntent> = SearchReducer
 
     init {
-        // 播放器状态是外部状态源，收敛进同一个 UiState
         viewModelScope.launch {
             player.state.collect { playback ->
                 reduce {
-                    it.copy(
-                        nowPlaying = playback.currentSong,
-                        isPlaying = playback.isPlaying,
-                    )
+                    it.copy(nowPlaying = playback.currentSong, isPlaying = playback.isPlaying)
                 }
             }
         }
         dispatch(SearchIntent.LoadHistory)
-        dispatch(SearchIntent.LoadSource)
+        dispatch(SearchIntent.LoadPlatform)
     }
 
     override suspend fun process(intent: SearchIntent) {
@@ -49,17 +45,15 @@ class SearchViewModel @Inject constructor(
                 keyword = currentState().keyword,
             )
 
-            is SearchIntent.HistoryClicked -> {
-                runSearch(page = 1, keyword = intent.keyword)
-            }
+            is SearchIntent.HistoryClicked -> runSearch(page = 1, keyword = intent.keyword)
 
-            SearchIntent.LoadSource -> dispatch(
-                SearchIntent.SourceLoaded(sourceSettings.source(), sourceSettings.baseUrl()),
-            )
+            SearchIntent.LoadPlatform ->
+                dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
 
-            is SearchIntent.ApplySource -> {
-                sourceSettings.update(currentState().source, currentState().sourceBaseUrl)
-                dispatch(SearchIntent.SourceLoaded(sourceSettings.source(), sourceSettings.baseUrl()))
+            is SearchIntent.ApplyPlatform -> {
+                sourceSettings.update(currentState().platform)
+                dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
+                sendEffect(SearchEffect.ShowMessage("已切换到${currentState().platform.label}"))
             }
 
             is SearchIntent.LoadHistory ->
