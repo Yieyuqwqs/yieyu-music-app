@@ -6,22 +6,30 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// 全部从 Gradle 属性读取；CI 用 GitHub Secrets 注入，禁止硬编码
+val musicApiBaseUrl: String = (findProperty("musicApiBaseUrl") as String?) ?: "https://api.example.com/"
+val musicApiKey: String = (findProperty("musicApiKey") as String?) ?: ""
+val musicApiKeyHeader: String = (findProperty("musicApiKeyHeader") as String?) ?: "X-API-KEY"
+val musicApiKeyInQuery: Boolean = ((findProperty("musicApiKeyInQuery") as String?) ?: "false").toBoolean()
+val streamUserAgent: String = (findProperty("musicStreamUserAgent") as String?)
+    ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+val streamReferer: String = (findProperty("musicStreamReferer") as String?) ?: ""
+
 android {
     namespace = "com.yieyu.core.network"
     compileSdk = 35
+
     defaultConfig {
         minSdk = 24
-        buildConfigField("String", "MUSIC_API_BASE_URL", "\"https://music-api.example.com/\"")
-        // 音乐来源：mock（内置示例） / netease（NeteaseCloudMusicApi 兼容服务）
-        buildConfigField("String", "MUSIC_PROVIDER", "\"netease\"")
-        // 自建或公开的 NeteaseCloudMusicApi 地址（必须以 / 结尾）
+
+        buildConfigField("String", "MUSIC_API_BASE_URL", "\"$musicApiBaseUrl\"")
+        buildConfigField("String", "MUSIC_API_KEY", "\"$musicApiKey\"")
+        buildConfigField("String", "MUSIC_API_KEY_HEADER", "\"$musicApiKeyHeader\"")
+        buildConfigField("boolean", "MUSIC_API_KEY_IN_QUERY", "$musicApiKeyInQuery")
+        buildConfigField("String", "STREAM_USER_AGENT", "\"$streamUserAgent\"")
+        buildConfigField("String", "STREAM_REFERER", "\"$streamReferer\"")
     }
-    buildTypes {
-        release {
-            // 发布版默认同样走 Mock；接真实 API 时把这里与上面的 true 一起改
-            buildConfigField("boolean", "USE_MOCK_API", "true")
-        }
-    }
+
     buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
