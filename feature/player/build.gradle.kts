@@ -21,6 +21,7 @@ android {
 dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:mvi"))
+    implementation(project(":core:ui"))
     implementation(project(":core:player"))
 
     implementation(platform(libs.androidx.compose.bom))
