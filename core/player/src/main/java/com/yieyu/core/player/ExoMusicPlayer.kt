@@ -15,6 +15,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
@@ -100,6 +101,8 @@ class ExoMusicPlayer @Inject constructor(
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     private var isReleased = false
+    @Volatile
+    private var quality: AudioQuality = AudioQuality.HIGH
 
     private val listener = object : Player.Listener {
 
@@ -271,6 +274,24 @@ class ExoMusicPlayer @Inject constructor(
         updateState { it.copy(positionMs = target, isCompleted = false) }
     }
 
+    override fun setQuality(quality: AudioQuality) {
+        if (isReleased || this.quality == quality) return
+        this.quality = quality
+        urlCache.clear()
+        updateState { it.copy(quality = quality) }
+
+        // 立即按新音质重载当前曲目，保持播放位置
+        val snapshot = _state.value
+        val songs = snapshot.queue
+        val index = exoPlayer.currentMediaItemIndex
+        if (songs.isNotEmpty() && index in songs.indices) {
+            val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+            exoPlayer.setMediaItems(songs.map(::toMediaItem), index, position)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = snapshot.isPlaying
+        }
+    }
+
     override fun setGain(gain: Float) {
         spectrumProcessor.gain = gain.coerceIn(0.1f, 4.0f)
     }
@@ -324,7 +345,7 @@ class ExoMusicPlayer @Inject constructor(
     private fun resolveBlocking(songId: String): String {
         val song = songRegistry[songId] ?: throw IOException("找不到歌曲：$songId")
         val resolved = try {
-            runBlocking { urlProvider.resolve(song) }
+            runBlocking { urlProvider.resolve(song, quality) }
         } catch (e: Exception) {
             throw IOException("获取播放地址失败：$songId", e)
         }
