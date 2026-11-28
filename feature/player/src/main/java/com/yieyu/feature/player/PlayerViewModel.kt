@@ -40,6 +40,8 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.SeekCommit -> player.seekTo(intent.positionMs)
             is PlayerIntent.PlaybackUpdated -> syncLyric(intent.playback.currentSong)
             PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
+            is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
+            is PlayerIntent.GainChanged -> player.setGain(intent.gain)
             else -> Unit
         }
     }
