@@ -62,6 +62,7 @@ class RemoteMusicApiService @Inject constructor(
             quality = response.quality ?: response.data?.quality ?: quality,
             size = response.size ?: response.data?.size,
             headers = defaultStreamHeaders() + response.headers + response.data?.headers.orEmpty(),
+        )
     }
 
     override suspend fun getLyric(songId: String): LyricResponseEntity {
