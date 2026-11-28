@@ -11,11 +11,13 @@ data class MiniPlayerUiState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val hasNext: Boolean = false,
+    val progress: Float = 0f,
 ) : UiState
 
 sealed interface MiniPlayerIntent : MviIntent {
     data object TogglePlay : MiniPlayerIntent
     data object Next : MiniPlayerIntent
+    data object Previous : MiniPlayerIntent
     data class PlaybackUpdated(val playback: PlaybackState) : MiniPlayerIntent
 }
 
