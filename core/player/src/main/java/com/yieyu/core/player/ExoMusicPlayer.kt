@@ -11,6 +11,8 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DataSource
+import com.yieyu.core.player.audio.HeaderAwareDataSources
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -60,7 +62,11 @@ class ExoMusicPlayer @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     /** songId -> 已解析的播放地址 */
-    private val urlCache = ConcurrentHashMap<String, String>()
+    /** songId -> 直链 + 请求头 */
+    private val urlCache = ConcurrentHashMap<String, ResolvedSource>()
+
+    /** 解析出的直链 -> 需要的请求头（供 DataSource 注入，防 403） */
+    private val streamHeaders = ConcurrentHashMap<String, Map<String, String>>()
 
     /** songId -> Song，供懒解析时取用 */
     private val songRegistry = ConcurrentHashMap<String, Song>()
@@ -69,11 +75,12 @@ class ExoMusicPlayer @Inject constructor(
         resolveRequest(dataSpec)
     }
 
+    private val httpFactory: DataSource.Factory = HeaderAwareDataSources.create(
+        headersFor = { uri -> streamHeaders[uri.toString()].orEmpty() },
+    )
+
     private val dataSourceFactory = ResolvingDataSource.Factory(
-        DefaultHttpDataSource.Factory()
-            .setUserAgent(USER_AGENT)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000),
+        httpFactory,
         resolver,
     )
 
@@ -408,14 +415,18 @@ class ExoMusicPlayer @Inject constructor(
             ?: throw IOException("非法的媒体地址：${dataSpec.uri}")
 
         val songId = Uri.decode(rawId)
-        val url = urlCache[songId] ?: resolveBlocking(songId)
+        val source = urlCache[songId] ?: resolveBlocking(songId)
+        if (source.headers.isNotEmpty()) {
+            streamHeaders[source.url] = source.headers
+        }
+        val url = source.url
         return dataSpec.buildUpon().setUri(Uri.parse(url)).build()
     }
 
     /** 失败统一转成 IOException，避免 RuntimeException 直接打到播放线程 */
-    private fun resolveBlocking(songId: String): String {
+    private fun resolveBlocking(songId: String): ResolvedSource {
         val song = songRegistry[songId] ?: throw IOException("找不到歌曲：$songId")
-        val resolved = try {
+        val resolved: ResolvedSource = try {
             runBlocking { urlProvider.resolve(song, quality) }
         } catch (e: Exception) {
             throw IOException("获取播放地址失败：$songId", e)
