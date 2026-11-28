@@ -21,6 +21,8 @@ data class SearchUiState(
     val isPlaying: Boolean = false,
     val platform: MusicPlatform = MusicPlatform.NETEASE,
     val showPlatformDialog: Boolean = false,
+    /** 搜索联想 */
+    val suggestions: List<String> = emptyList(),
 ) : UiState {
 
     val showHistory: Boolean get() = history.isNotEmpty() && songs.isEmpty()
@@ -49,6 +51,7 @@ sealed interface SearchIntent : MviIntent {
     data class PlatformLoaded(val platform: MusicPlatform) : SearchIntent
     data class PlatformChanged(val platform: MusicPlatform) : SearchIntent
     data object ApplyPlatform : SearchIntent
+    data class SuggestionsLoaded(val items: List<String>) : SearchIntent
 }
 
 sealed interface SearchEffect : MviEffect {
