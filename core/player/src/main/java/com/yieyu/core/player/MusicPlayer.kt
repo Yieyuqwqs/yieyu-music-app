@@ -46,8 +46,14 @@ data class PlaybackState(
 }
 
 /** 网络地址解析：由数据层实现，播放器本身不碰网络细节 */
+/** 解析结果：直链 + 该直链需要的请求头（防 403） */
+data class ResolvedSource(
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
 fun interface PlayUrlProvider {
-    suspend fun resolve(song: Song, quality: AudioQuality): String
+    suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource
 }
 
 /** 只负责播放网络 URL 流的抽象 */
