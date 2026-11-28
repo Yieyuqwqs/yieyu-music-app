@@ -1,6 +1,7 @@
 package com.yieyu.feature.search
 
 import androidx.lifecycle.viewModelScope
+import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val searchMusic: SearchMusicUseCase,
+    private val historyRepository: SearchHistoryRepository,
     private val player: MusicPlayer,
 ) : MviViewModel<SearchUiState, SearchIntent, SearchEffect>(SearchUiState()) {
 
@@ -30,28 +32,63 @@ class SearchViewModel @Inject constructor(
                 }
             }
         }
+        dispatch(SearchIntent.LoadHistory)
     }
 
     override suspend fun process(intent: SearchIntent) {
         when (intent) {
-            is SearchIntent.Submit -> search()
+            is SearchIntent.Submit -> runSearch(page = 1, keyword = currentState().keyword)
+
+            is SearchIntent.Retry -> runSearch(page = 1, keyword = currentState().keyword)
+
+            is SearchIntent.LoadMore -> runSearch(
+                page = currentState().page + 1,
+                keyword = currentState().keyword,
+            )
+
+            is SearchIntent.HistoryClicked -> {
+                runSearch(page = 1, keyword = intent.keyword)
+            }
+
+            is SearchIntent.LoadHistory ->
+                dispatch(SearchIntent.HistoryLoaded(historyRepository.history()))
+
+            is SearchIntent.ClearHistory -> {
+                historyRepository.clear()
+                dispatch(SearchIntent.HistoryLoaded(emptyList()))
+            }
+
             is SearchIntent.SongClicked -> startPlayback(intent)
+
             else -> Unit
         }
     }
 
-    private suspend fun search() {
-        val keyword = currentState().keyword.trim()
-        if (keyword.isEmpty()) return
+    private suspend fun runSearch(page: Int, keyword: String) {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return
 
-        searchMusic(keyword)
+        searchMusic(trimmed, page, PAGE_SIZE)
             .onSuccess { songs ->
-                dispatch(SearchIntent.ResultArrived(songs))
-                if (songs.isEmpty()) sendEffect(SearchEffect.ShowMessage("没有找到结果"))
+                dispatch(
+                    SearchIntent.ResultArrived(
+                        songs = songs,
+                        page = page,
+                        hasMore = songs.size >= PAGE_SIZE,
+                    ),
+                )
+                if (page == 1) {
+                    if (songs.isEmpty()) {
+                        sendEffect(SearchEffect.ShowMessage("没有找到结果"))
+                    } else {
+                        historyRepository.add(trimmed)
+                        dispatch(SearchIntent.HistoryLoaded(historyRepository.history()))
+                    }
+                }
             }
             .onFailure { error ->
-                dispatch(SearchIntent.Failed)
-                sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
+                dispatch(SearchIntent.Failed(error.message ?: "搜索失败"))
+                if (page == 1) sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
             }
     }
 
@@ -65,5 +102,9 @@ class SearchViewModel @Inject constructor(
         } else {
             player.setQueue(songs, index)
         }
+    }
+
+    private companion object {
+        const val PAGE_SIZE = 6
     }
 }
