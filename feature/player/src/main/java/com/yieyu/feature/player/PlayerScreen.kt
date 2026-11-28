@@ -142,6 +142,10 @@ fun PlayerScreen(
 
         ExtraRow(state = state, onIntent = onIntent, onOpenQueue = onOpenQueue)
 
+        if (state.showTuning) {
+            TuningDialog(state = state, onIntent = onIntent)
+        }
+
         Spacer(Modifier.height(28.dp))
     }
 }
