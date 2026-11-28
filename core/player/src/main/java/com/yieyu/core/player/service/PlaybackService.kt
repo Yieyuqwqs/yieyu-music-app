@@ -1,0 +1,61 @@
+package com.yieyu.core.player.service
+
+import android.app.PendingIntent
+import android.content.Intent
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.yieyu.core.player.ExoMusicPlayer
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+
+/**
+ * 后台播放服务：
+ * 1. 把全局唯一的 ExoPlayer 交给 MediaSession，切后台继续播；
+ * 2. Media3 自动生成 MediaStyle 通知（播放 / 暂停 / 上一首 / 下一首），
+ *    因为队列是真实的 ExoPlayer playlist，所以通知栏切歌可用。
+ */
+@AndroidEntryPoint
+class PlaybackService : MediaSessionService() {
+
+    @Inject
+    lateinit var musicPlayer: ExoMusicPlayer
+
+    private var mediaSession: MediaSession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val sessionActivity: PendingIntent? = packageManager
+            .getLaunchIntentForPackage(packageName)
+            ?.let { intent ->
+                PendingIntent.getActivity(
+                    this,
+                    0,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            }
+
+        mediaSession = MediaSession.Builder(this, musicPlayer.player)
+            .apply { sessionActivity?.let { setSessionActivity(it) } }
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        mediaSession?.run {
+            // 播放器是全局单例，这里只释放会话，不 release ExoPlayer
+            player.pause()
+            release()
+        }
+        mediaSession = null
+        super.onDestroy()
+    }
+}
