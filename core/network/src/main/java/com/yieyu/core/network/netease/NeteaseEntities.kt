@@ -86,3 +86,22 @@ data class NeteaseLrc(
     val version: Int? = null,
     val lyric: String? = null,
 )
+
+@Serializable
+data class NeteaseSuggestResponse(
+    val code: Int? = null,
+    val result: NeteaseSuggestResult? = null,
+)
+
+@Serializable
+data class NeteaseSuggestResult(
+    val songs: List<NeteaseSuggestItem> = emptyList(),
+    val artists: List<NeteaseSuggestItem> = emptyList(),
+    val albums: List<NeteaseSuggestItem> = emptyList(),
+)
+
+@Serializable
+data class NeteaseSuggestItem(
+    val id: Long? = null,
+    val name: String? = null,
+)
