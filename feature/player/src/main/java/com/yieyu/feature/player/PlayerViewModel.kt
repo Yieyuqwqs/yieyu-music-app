@@ -4,6 +4,7 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.usecase.GetLyricUseCase
+import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
 import com.yieyu.core.player.MusicPlayer
@@ -16,12 +17,16 @@ import kotlinx.coroutines.launch
 class PlayerViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val getLyric: GetLyricUseCase,
+    private val favorites: FavoriteRepository,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
 
     override val reducer: Reducer<PlayerUiState, PlayerIntent> = PlayerReducer
 
     /** 已经拉过歌词的歌曲 id，避免每 500ms tick 重复请求 */
     private var lyricSongId: String? = null
+
+    /** 已查询过收藏状态的歌曲 id */
+    private var favoriteSongId: String? = null
 
     init {
         viewModelScope.launch {
@@ -38,12 +43,28 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.Next -> player.next()
             PlayerIntent.Previous -> player.previous()
             is PlayerIntent.SeekCommit -> player.seekTo(intent.positionMs)
-            is PlayerIntent.PlaybackUpdated -> syncLyric(intent.playback.currentSong)
+            is PlayerIntent.PlaybackUpdated -> {
+                syncLyric(intent.playback.currentSong)
+                syncFavorite(intent.playback.currentSong)
+            }
+            PlayerIntent.ToggleFavorite -> syncFavoriteToggle()
             PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
             else -> Unit
         }
+    }
+
+    private fun syncFavoriteToggle() {
+        val song = currentState().song ?: return
+        favorites.toggle(song)
+        dispatch(PlayerIntent.FavoriteLoaded(favorites.isFavorite(song.id)))
+    }
+
+    private fun syncFavorite(song: Song?) {
+        if (song?.id == favoriteSongId) return
+        favoriteSongId = song?.id
+        dispatch(PlayerIntent.FavoriteLoaded(song != null && favorites.isFavorite(song.id)))
     }
 
     private suspend fun syncLyric(song: Song?) {
