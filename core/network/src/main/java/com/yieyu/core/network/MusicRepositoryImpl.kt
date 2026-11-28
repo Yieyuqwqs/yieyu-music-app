@@ -1,0 +1,50 @@
+package com.yieyu.core.network
+
+import com.yieyu.core.domain.lyric.LyricParser
+import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.Lyric
+import com.yieyu.core.domain.model.PlayUrl
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.network.model.toDomain
+import javax.inject.Inject
+
+class ApiException(
+    val code: Int,
+    override val message: String,
+) : RuntimeException(message)
+
+/** 数据层实现：网络实体 -> 领域模型 */
+class MusicRepositoryImpl @Inject constructor(
+    private val api: MusicApiService,
+    private val lyricParser: LyricParser,
+) : MusicRepository {
+
+    override suspend fun search(keyword: String, page: Int, pageSize: Int): List<Song> {
+        val response = api.search(keyword, page, pageSize)
+        if (!isSuccess(response.code)) {
+            throw ApiException(response.code, response.message ?: "搜索失败")
+        }
+        return response.songs.map { it.toDomain() }
+    }
+
+    override suspend fun getPlayUrl(songId: String, quality: AudioQuality): PlayUrl {
+        val response = api.getPlayUrl(songId, quality.apiValue)
+        if (!isSuccess(response.code)) {
+            throw ApiException(response.code, response.message ?: "获取播放地址失败")
+        }
+        return response.toDomain(quality)
+    }
+
+    override suspend fun getLyric(songId: String): Lyric {
+        val response = api.getLyric(songId)
+        if (!isSuccess(response.code)) {
+            throw ApiException(response.code, response.message ?: "获取歌词失败")
+        }
+        // 首选 C 解析器（JNI），不可用时回落到 Kotlin 解析
+        val parsed = lyricParser.parse(response.raw)
+        return if (parsed.lines.isNotEmpty()) parsed else response.toDomain()
+    }
+
+    private fun isSuccess(code: Int): Boolean = code == 0 || code == 200
+}
