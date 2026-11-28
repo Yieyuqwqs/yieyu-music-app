@@ -42,7 +42,6 @@ data class PlayUrlResponseEntity(
     val expiresAt: Long? = null,
     val headers: Map<String, String> = emptyMap(),
 )
-)
 
 @Serializable
 data class LyricResponseEntity(
