@@ -7,9 +7,11 @@ plugins {
 }
 
 // 全部从 Gradle 属性读取；CI 用 GitHub Secrets 注入，禁止硬编码
-val musicApiBaseUrl: String = (findProperty("musicApiBaseUrl") as String?) ?: "https://api.example.com/"
-val musicApiKey: String = (findProperty("musicApiKey") as String?) ?: ""
-val musicApiKeyHeader: String = (findProperty("musicApiKeyHeader") as String?) ?: "X-API-KEY"
+val musicApiBaseUrl: String = ((findProperty("musicApiBaseUrl") as String?) ?: "")
+    .ifBlank { "https://api.example.com/" }
+val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
+val musicApiKeyHeader: String = ((findProperty("musicApiKeyHeader") as String?) ?: "")
+    .ifBlank { "X-API-KEY" }
 val musicApiKeyInQuery: Boolean = ((findProperty("musicApiKeyInQuery") as String?) ?: "false").toBoolean()
 val streamUserAgent: String = (findProperty("musicStreamUserAgent") as String?)
     ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
