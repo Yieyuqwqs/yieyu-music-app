@@ -2,6 +2,7 @@ package com.yieyu.feature.search
 
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.repository.SearchHistoryRepository
+import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 class SearchViewModel @Inject constructor(
     private val searchMusic: SearchMusicUseCase,
     private val historyRepository: SearchHistoryRepository,
+    private val sourceSettings: MusicSourceSettings,
     private val player: MusicPlayer,
 ) : MviViewModel<SearchUiState, SearchIntent, SearchEffect>(SearchUiState()) {
 
@@ -33,6 +35,7 @@ class SearchViewModel @Inject constructor(
             }
         }
         dispatch(SearchIntent.LoadHistory)
+        dispatch(SearchIntent.LoadSource)
     }
 
     override suspend fun process(intent: SearchIntent) {
@@ -48,6 +51,15 @@ class SearchViewModel @Inject constructor(
 
             is SearchIntent.HistoryClicked -> {
                 runSearch(page = 1, keyword = intent.keyword)
+            }
+
+            SearchIntent.LoadSource -> dispatch(
+                SearchIntent.SourceLoaded(sourceSettings.source(), sourceSettings.baseUrl()),
+            )
+
+            is SearchIntent.ApplySource -> {
+                sourceSettings.update(currentState().source, currentState().sourceBaseUrl)
+                dispatch(SearchIntent.SourceLoaded(sourceSettings.source(), sourceSettings.baseUrl()))
             }
 
             is SearchIntent.LoadHistory ->
