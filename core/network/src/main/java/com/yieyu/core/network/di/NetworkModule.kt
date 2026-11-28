@@ -9,8 +9,8 @@ import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicApiServiceRouter
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
+import com.yieyu.core.network.netease.NeteaseWeapiClient
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
-import com.yieyu.core.network.mock.MockMusicApiService
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -62,7 +62,8 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideMockMusicApi(): MockMusicApiService = MockMusicApiService()
+    fun provideNeteaseWeapiClient(client: OkHttpClient): NeteaseWeapiClient =
+        NeteaseWeapiClient(client)
 
     /**
      * 唯一注入口：路由会在每次请求时按用户设置选择 Mock 或真实平台，
