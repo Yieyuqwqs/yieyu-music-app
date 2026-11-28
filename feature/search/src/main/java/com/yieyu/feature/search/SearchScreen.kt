@@ -118,6 +118,22 @@ fun SearchScreen(
             keyboardActions = KeyboardActions(onSearch = { onIntent(SearchIntent.Submit) }),
         )
 
+        if (state.suggestions.isNotEmpty()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.suggestions) { suggestion ->
+                    AssistChip(
+                        onClick = { onIntent(SearchIntent.HistoryClicked(suggestion)) },
+                        label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    )
+                }
+            }
+            Spacer(Modifier.size(8.dp))
+        }
+
         state.error?.let { message ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
