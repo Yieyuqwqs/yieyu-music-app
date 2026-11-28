@@ -45,6 +45,10 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         PlayerIntent.ToggleTuning -> current.copy(showTuning = !current.showTuning)
 
+        is PlayerIntent.FavoriteLoaded -> current.copy(isFavorite = intent.isFavorite)
+
+        PlayerIntent.ToggleFavorite -> current.copy(isFavorite = !current.isFavorite)
+
         PlayerIntent.CyclePlayMode -> current
         PlayerIntent.TogglePlay -> current
         PlayerIntent.Next -> current
