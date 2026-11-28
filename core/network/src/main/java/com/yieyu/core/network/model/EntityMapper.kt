@@ -19,7 +19,13 @@ fun SongEntity.toDomain(): Song = Song(
 
 fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {
     val link = url?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("播放地址为空")
-    return PlayUrl(url = link, quality = quality, sizeBytes = size, expiresAt = expiresAt)
+    return PlayUrl(
+        url = link,
+        quality = quality,
+        sizeBytes = size,
+        expiresAt = expiresAt,
+        headers = headers,
+    )
 }
 
 fun LyricResponseEntity.toDomain(): Lyric {
