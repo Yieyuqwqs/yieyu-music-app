@@ -23,6 +23,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.yieyu.feature.player.MiniPlayerRoute
 import com.yieyu.feature.player.PlayerRoute
+import com.yieyu.feature.player.QueueRoute
 import com.yieyu.feature.search.SearchRoute
 import dagger.hilt.android.AndroidEntryPoint
 
@@ -30,6 +31,7 @@ import dagger.hilt.android.AndroidEntryPoint
 sealed class AppRoute(val route: String) {
     data object Search : AppRoute("search")
     data object Player : AppRoute("player")
+    data object Queue : AppRoute("queue")
 }
 
 @AndroidEntryPoint
@@ -87,7 +89,15 @@ private fun MusicAppRoot() {
                 SearchRoute()
             }
             composable(AppRoute.Player.route) {
-                PlayerRoute(onBack = { navController.popBackStack() })
+                PlayerRoute(
+                    onBack = { navController.popBackStack() },
+                    onOpenQueue = {
+                        navController.navigate(AppRoute.Queue.route) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(AppRoute.Queue.route) {
+                QueueRoute(onBack = { navController.popBackStack() })
             }
         }
 
