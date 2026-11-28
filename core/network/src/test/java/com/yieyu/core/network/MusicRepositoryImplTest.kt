@@ -57,10 +57,10 @@ class MusicRepositoryImplTest {
     fun getPlayUrl_mapsUrlAndQuality() = runBlocking {
         val repository = MusicRepositoryImpl(api(), LyricParser { Lyric.EMPTY })
 
-        val playUrl = repository.getPlayUrl("1", AudioQuality.LOSSLESS)
+        val playUrl = repository.getPlayUrl("1", AudioQuality.FLAC)
 
         assertEquals("https://cdn/a.mp3", playUrl.url)
-        assertEquals(AudioQuality.LOSSLESS, playUrl.quality)
+        assertEquals(AudioQuality.FLAC, playUrl.quality)
     }
 
     @Test
