@@ -2,11 +2,14 @@ package com.yieyu.core.network.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
-import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.MusicApiService
+import com.yieyu.core.network.MusicApiServiceRouter
 import com.yieyu.core.network.MusicRepositoryImpl
+import com.yieyu.core.network.MusicSourceConfig
+import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.mock.MockMusicApiService
 import dagger.Binds
 import dagger.Module
@@ -16,10 +19,8 @@ import dagger.hilt.components.SingletonComponent
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -61,25 +62,15 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideRetrofit(client: OkHttpClient, json: Json): Retrofit = Retrofit.Builder()
-        .baseUrl(BuildConfig.MUSIC_API_BASE_URL)
-        .client(client)
-        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-        .build()
+    fun provideMockMusicApi(): MockMusicApiService = MockMusicApiService()
 
     /**
-     * 唯一的接口替换点：
-     * USE_MOCK_API = true  -> 内置 Mock，App 开箱可跑；
-     * USE_MOCK_API = false -> Retrofit 真实实现，地址取 MUSIC_API_BASE_URL。
+     * 唯一注入口：路由会在每次请求时按用户设置选择 Mock 或真实平台，
+     * 所以 Repository / Domain / UI 都不需要知道来源。
      */
     @Provides
     @Singleton
-    fun provideMusicApiService(retrofit: Retrofit): MusicApiService =
-        if (BuildConfig.USE_MOCK_API) {
-            MockMusicApiService()
-        } else {
-            retrofit.create(MusicApiService::class.java)
-        }
+    fun provideMusicApiService(router: MusicApiServiceRouter): MusicApiService = router
 }
 
 @Module
@@ -88,9 +79,15 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
-    abstract fun bindSearchHistoryRepository(impl: SearchHistoryRepositoryImpl): SearchHistoryRepository
+    abstract fun bindMusicRepository(impl: MusicRepositoryImpl): MusicRepository
 
     @Binds
     @Singleton
-    abstract fun bindMusicRepository(impl: MusicRepositoryImpl): MusicRepository
+    abstract fun bindSearchHistoryRepository(
+        impl: SearchHistoryRepositoryImpl,
+    ): SearchHistoryRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindMusicSourceSettings(impl: MusicSourceConfig): MusicSourceSettings
 }
