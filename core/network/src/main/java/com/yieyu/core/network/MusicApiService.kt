@@ -3,30 +3,16 @@ package com.yieyu.core.network
 import com.yieyu.core.network.model.LyricResponseEntity
 import com.yieyu.core.network.model.PlayUrlResponseEntity
 import com.yieyu.core.network.model.SearchResponseEntity
-import retrofit2.http.GET
-import retrofit2.http.Query
 
-/**
- * 全网络驱动：不做任何本地扫描（无 MediaStore），也不做任何 JS 解析。
- * 以下路径 / 参数按实际后端契约替换，其余层无需改动。
- */
+/** 平台无关的数据源契约：各平台适配成这套实体，上层不感知来源 */
 interface MusicApiService {
 
-    @GET("v1/search")
-    suspend fun search(
-        @Query("keyword") keyword: String,
-        @Query("page") page: Int,
-        @Query("pageSize") pageSize: Int,
-    ): SearchResponseEntity
+    suspend fun search(keyword: String, page: Int, pageSize: Int): SearchResponseEntity
 
-    @GET("v1/song/url")
-    suspend fun getPlayUrl(
-        @Query("id") songId: String,
-        @Query("quality") quality: String,
-    ): PlayUrlResponseEntity
+    suspend fun getPlayUrl(songId: String, quality: String): PlayUrlResponseEntity
 
-    @GET("v1/song/lyric")
-    suspend fun getLyric(
-        @Query("id") songId: String,
-    ): LyricResponseEntity
+    suspend fun getLyric(songId: String): LyricResponseEntity
+
+    /** 搜索联想；默认无（只有支持联想的平台覆盖） */
+    suspend fun suggestions(keyword: String): List<String> = emptyList()
 }
