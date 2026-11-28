@@ -1,6 +1,8 @@
 package com.yieyu.feature.player
 
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.player.PlayMode
 import com.yieyu.core.player.PlaybackState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,6 +67,33 @@ class PlayerReducerTest {
     fun spectrumUpdated_replacesBins() {
         val next = PlayerReducer.reduce(initial, PlayerIntent.SpectrumUpdated(floatArrayOf(0.1f, 0.9f)))
         assertEquals(2, next.spectrum.size)
+    }
+
+    @Test
+    fun playbackUpdated_mapsQualityAndMode() {
+        val playback = PlaybackState(quality = AudioQuality.LOSSLESS, playMode = PlayMode.SHUFFLE)
+        val next = PlayerReducer.reduce(initial, PlayerIntent.PlaybackUpdated(playback))
+        assertEquals(AudioQuality.LOSSLESS, next.quality)
+        assertEquals(PlayMode.SHUFFLE, next.playMode)
+    }
+
+    @Test
+    fun qualityChanged_updatesState() {
+        val next = PlayerReducer.reduce(initial, PlayerIntent.QualityChanged(AudioQuality.STANDARD))
+        assertEquals(AudioQuality.STANDARD, next.quality)
+    }
+
+    @Test
+    fun gainChanged_updatesState() {
+        val next = PlayerReducer.reduce(initial, PlayerIntent.GainChanged(1.6f))
+        assertEquals(1.6f, next.gain, 0.001f)
+    }
+
+    @Test
+    fun toggleTuning_flipsFlag() {
+        val opened = PlayerReducer.reduce(initial, PlayerIntent.ToggleTuning)
+        assertTrue(opened.showTuning)
+        assertFalse(PlayerReducer.reduce(opened, PlayerIntent.ToggleTuning).showTuning)
     }
 
     private fun song(id: String) = Song(id = id, title = "title-$id", artist = "artist")
