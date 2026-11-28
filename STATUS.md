@@ -39,6 +39,18 @@
 | 设置页新增「测试连接」（先验地址、再验密钥）+ 提示 4 秒自动消失 | `SettingsViewModel.kt`、`SettingsScreen.kt` |
 | 删除自建 BFF（`server/`） | 网关已承担该层 |
 
+## 首次 CI 全绿（2026-11-29 · run #300）
+
+| 项 | 结果 |
+| --- | --- |
+| commit | `b33877e`（`815b487` 是首次提交，修了一个 Compose API 后全绿） |
+| `apk` job | ✅ 127s（快速编译 → 全量 `assembleDebug`）→ artifact `yieyu-apk` **21.7MB** |
+| `test` job | ✅ 131s → artifact `yieyu-test-report` |
+| 单元测试 | **全部通过**：domain 13、network 17（含新增网关 6 个）、player 9、search 16 |
+| 首次失败的教训 | `LayoutCoordinates.positionInParent()` 在 Compose 1.7 已移除 → 改用 `localPositionOf`（`PlatformSelector.kt` 把 coordinates 交给调用方算偏移） |
+
+**现在可以装机验收**：设置页填 `127.0.0.1:1101` + 网关密钥 → 点「测试连接」→ 搜歌。
+
 ## 已验证（自动化，可复现）
 ```bash
 sh scripts/preflight.sh     # 14 项，全绿

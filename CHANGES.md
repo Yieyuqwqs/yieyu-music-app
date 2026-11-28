@@ -150,3 +150,28 @@
 - **BASE_URL**：`127.0.0.1:1101`（**不用结尾斜杠**，客户端自动补 `http://`）
 - **API_KEY**：你网关的接口密钥
 - 点「**测试连接**」→ 会显示 `✓ 网关 1.1.17 · 音源 wy/kw/tx/mg · 密钥有效` 或明确的失败原因
+
+
+---
+
+# 第 5 轮：首次 CI 全绿
+
+| 提交 | 内容 | CI |
+| --- | --- | --- |
+| `815b487` | 第 1~4 轮的全部改动（8 新增 / 16 修改 / 6 删除） | ❌ `feature/search` 一处编译错误 |
+| `b33877e` | 修 `PlatformSelector.kt`：`positionInParent()` → `localPositionOf()` | ✅ run #300 全绿 |
+
+失败原因只有一个（第一次真编译就暴露了）：
+
+```
+e: PlatformSelector.kt:46:39 Unresolved reference 'positionInParent'.
+```
+
+`LayoutCoordinates.positionInParent()` 在 Compose UI 1.7 里已经不存在（只剩 `localToRoot/localToWindow/localPositionOf`）。
+修法：`PlatformRow` 把自己的 `LayoutCoordinates` 交给 `SearchScreen`，用
+`box.localPositionOf(row, Offset.Zero).y + row.size.height` 在**本屏 Box 的坐标系**里算偏移——
+既不用 `positionInParent`，也不钉死 dp。
+
+```
+run #300:  apk ✅ 127s（artifact yieyu-apk 21.7MB）   test ✅ 131s（49 项单测全过）
+```
