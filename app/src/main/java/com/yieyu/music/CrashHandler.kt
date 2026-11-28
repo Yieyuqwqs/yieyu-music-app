@@ -24,6 +24,8 @@ object CrashHandler {
                 appendLine("tid=${thread.name}")
                 appendLine("time=${System.currentTimeMillis()}")
                 appendLine(Log.getStackTraceString(throwable))
+                appendLine("---- startup trace ----")
+                appendLine(StartupTracer.trail())
             }
 
             Log.e(TAG, trace)
