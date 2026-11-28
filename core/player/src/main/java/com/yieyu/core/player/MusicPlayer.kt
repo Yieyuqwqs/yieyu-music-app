@@ -1,6 +1,7 @@
 package com.yieyu.core.player
 
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.AudioQuality
 import kotlinx.coroutines.flow.StateFlow
 
 /** 播放模式 */
@@ -34,6 +35,7 @@ data class PlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.LIST_LOOP,
+    val quality: AudioQuality = AudioQuality.HIGH,
     val error: String? = null,
 ) {
     val hasNext: Boolean get() = index in 0 until queue.lastIndex
@@ -44,7 +46,7 @@ data class PlaybackState(
 
 /** 网络地址解析：由数据层实现，播放器本身不碰网络细节 */
 fun interface PlayUrlProvider {
-    suspend fun resolve(song: Song): String
+    suspend fun resolve(song: Song, quality: AudioQuality): String
 }
 
 /** 只负责播放网络 URL 流的抽象 */
@@ -62,6 +64,8 @@ interface MusicPlayer {
     fun playAt(index: Int)
 
     fun setPlayMode(mode: PlayMode)
+    /** 音质档位，改变后当前曲目会按新档位重新取地址 */
+    fun setQuality(quality: AudioQuality)
 
     fun pause()
 
