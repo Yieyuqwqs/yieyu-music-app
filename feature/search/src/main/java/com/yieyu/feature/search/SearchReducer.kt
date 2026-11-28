@@ -71,6 +71,10 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
 
         is SearchIntent.PlatformLoaded -> current.copy(platform = intent.platform)
 
+        is SearchIntent.SuggestionsLoaded -> current.copy(
+            suggestions = if (current.isSearching || current.hasSearched) emptyList() else intent.items,
+        )
+
         is SearchIntent.PlatformChanged -> current.copy(platform = intent.platform)
 
         is SearchIntent.ApplyPlatform -> current.copy(
