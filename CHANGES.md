@@ -220,3 +220,45 @@ UI 也跟着改：
 - `ext.expi` 是秒 → 毫秒
 - `flac24bit` 会被服务端说成 `hires`，必须认出来
 - 地址归一：`c.wwwweb.top` / `https://c.wwwweb.top/` / `127.0.0.1:1101` / 带 `/api/v0` 都能用，**用户不用填斜杠**
+
+
+---
+
+# 第 7 轮：CI 两次红 → 全绿（run #302）
+
+## 第一次红（#301 · `364c319`）
+
+```
+e: ResolveClient.kt:107:30  Unresolved reference 'downgradeLadder'.
+e: ResolveClient.kt:162:30  Unresolved reference 'downgradeLadder'.
+e: ResolveClient.kt:107:30  Method 'iterator()' is ambiguous for this expression.
+```
+
+原因：我把 `val AudioQuality.downgradeLadder` 写在了 `object SourceProtocol { … }` **内部**。
+那是「成员扩展」，只有 SourceProtocol 自己的作用域看得见，`ResolveClient` 里当然找不到。
+
+修法：两个音质扩展属性（`qualityWord` / `downgradeLadder`）移到**文件级**，并在注释里写明原因。
+
+> 这是第二次踩同一个坑了（上一轮是 `positionInParent`，性质不同但都是「以为能用其实不在作用域」）。
+> 所以给推送前预检加了第 5 条规则：扫 `val Type.xxx` / `fun Type.xxx()` 这种**缩进在 class/object 内**的声明并告警。
+
+## 第二次绿（#302 · `fd465b94`）
+
+```
+apk  ✅ 164s → artifact yieyu-apk 21.7MB
+test ✅  93s → 58 项单测全过
+     domain 13 / network 26（含 source.SourceMapperTest 9）/ player 9 / search 16
+```
+
+`SourceMapperTest` 覆盖的正是这次重构最容易默默错的地方：
+
+| 用例 | 防的是什么 |
+| --- | --- |
+| `parseSearch_mapsNeteaseSong` | 网易云字段（`artists[].name` / `album.picUrl` / `duration`）映射错 |
+| `parseCovers_readsAlbumPicUrl` | 批量补封面拿不到 picUrl |
+| `parseSuggest_dedupesAndLimitsToEight` | 联想去重/截断 |
+| `qualityWords_roundTrip` | `flac24bit` 被服务端说成 `hires` 时认不出来 |
+| `downgradeLadder_endsAt128k` | 降档链尾部不是 128k |
+| `normalizeBase_acceptsAllTheFormsUserMayPaste` | 用户粘 `c.wwwweb.top`（无协议）/带尾斜杠/带 `/api/v0` |
+| `errorPlaceholder_isRejected` | 把 `…/er/error.mp3` 当歌播（「点了不出声」） |
+| `platformMapping_coversBothBackends` | IKUN 用 `wyy`、LX-Source 用 `wy`，别混 |

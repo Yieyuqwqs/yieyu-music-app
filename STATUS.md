@@ -57,17 +57,18 @@
 | 平台列表：无搜索源的平台灰掉 + 「搜索未接入（仅解析）」 | `feature/search/.../PlatformSelector.kt` |
 | 设置页文案 + 「测试连接」分别验解析服务与客户端搜索 | `SettingsScreen.kt` / `SettingsViewModel.kt` |
 
-## 首次 CI 全绿（2026-11-29 · run #300）
+## CI 历史（每一次红都在教一件事）
 
-| 项 | 结果 |
-| --- | --- |
-| commit | `b33877e`（`815b487` 是首次提交，修了一个 Compose API 后全绿） |
-| `apk` job | ✅ 127s（快速编译 → 全量 `assembleDebug`）→ artifact `yieyu-apk` **21.7MB** |
-| `test` job | ✅ 131s → artifact `yieyu-test-report` |
-| 单元测试 | **全部通过**：domain 13、network 17（含新增网关 6 个）、player 9、search 16 |
-| 首次失败的教训 | `LayoutCoordinates.positionInParent()` 在 Compose 1.7 已移除 → 改用 `localPositionOf`（`PlatformSelector.kt` 把 coordinates 交给调用方算偏移） |
+| run | commit | 结果 | 原因 / 修复 |
+| --- | --- | --- | --- |
+| #298 及更早 | 11-28 的旧代码 | ✅ | 基线本来就是绿的（`STATUS.md` 早先写的「从未编译过」是过期信息） |
+| #299 | `815b487` | ❌ | `PlatformSelector.kt:46 Unresolved reference 'positionInParent'` —— Compose 1.7 已删该 API → 改用 `localPositionOf` |
+| #300 | `b33877e` | ✅ | 127s/131s 绿，49 项单测 |
+| #301 | `364c319` | ❌ | `ResolveClient.kt:107/:162 Unresolved reference 'downgradeLadder'` —— 写成了 **object 内的成员扩展**，只有该 object 作用域可见 |
+| #302 | `fd465b94` | ✅ | 164s/93s 绿，**58 项单测**（新增 `SourceMapperTest` 9 项） |
 
-**现在可以装机验收**：设置页填 `127.0.0.1:1101` + 网关密钥 → 点「测试连接」→ 搜歌。
+> 教训：**Kotlin 的成员扩展属性/函数只在声明作用域可见**。文件级才跨文件可用。
+> 现在推送前预检会专门扫「成员扩展」并告警（`scripts/` 之外的临时脚本，已写进 CHANGES）。
 
 ## 已验证（自动化，可复现）
 ```bash
