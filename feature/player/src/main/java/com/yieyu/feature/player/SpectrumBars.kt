@@ -18,10 +18,11 @@ fun SpectrumBars(
     bins: FloatArray,
     modifier: Modifier = Modifier,
     barCount: Int = 32,
-    barHeight: Dp = 72.dp,
+    barHeight: Dp = 64.dp,
 ) {
     val activeColor = MaterialTheme.colorScheme.primary
-    val idleColor = MaterialTheme.colorScheme.surfaceVariant
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val idleColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
 
     Canvas(modifier = modifier.fillMaxWidth().height(barHeight)) {
         if (bins.isEmpty()) return@Canvas
@@ -36,7 +37,11 @@ fun SpectrumBars(
             val value = bins.getOrElse(index) { 0f }.coerceIn(0f, 1f)
             val height = (value * size.height).coerceAtLeast(minBar)
             drawRoundRect(
-                color = if (value > 0.02f) activeColor else idleColor,
+                color = when {
+                    value > 0.45f -> activeColor
+                    value > 0.08f -> secondaryColor
+                    else -> idleColor
+                },
                 topLeft = Offset(i * (barWidth + gap), size.height - height),
                 size = Size(barWidth, height),
                 cornerRadius = radius,
