@@ -23,6 +23,8 @@ data class PlayUrl(
     val quality: AudioQuality,
     val sizeBytes: Long? = null,
     val expiresAt: Long? = null,
+    val headers: Map<String, String> = emptyMap(),
+)
 )
 
 data class LyricLine(
