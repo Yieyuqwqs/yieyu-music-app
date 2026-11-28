@@ -1,0 +1,109 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 预编译不变量检查（秒级，无需 SDK）
+        run: sh scripts/preflight.sh
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: NDK + CMake + SDK 组件
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;26.1.10909125" \
+            "cmake;3.22.1"
+          yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: 生成 wrapper（仓库不提交 jar）
+        run: gradle wrapper --gradle-version 8.11.1
+
+      - name: 编译（含 C/C++ 原生库）
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: 单元测试
+        run: ./gradlew test --stacktrace
+
+      - name: Lint（首轮不拦构建，先收集报告）
+        continue-on-error: true
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: 产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yieyu-build
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            **/build/reports/tests/**
+            **/build/reports/lint-results-debug.html
+
+  style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 首轮只出报告不拦构建：先把存量问题看清，再逐步收紧
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: ktlint CLI
+        run: |
+          curl -sSL -o ktlint https://github.com/pinterest/ktlint/releases/download/1.3.1/ktlint
+          chmod +x ktlint
+          ./ktlint --version
+          ./ktlint "**/*.kt" "!**/build/**" --reporter=plain --reporter=html,artifact=ktlint-report.html || true
+
+      - name: 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ktlint-report
+          path: ktlint-report.html
+
+  native-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 只编 native 模块，快速定位 C/C++ 错误
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - uses: android-actions/setup-android@v3
+      - name: NDK
+        run: |
+          sdkmanager --install "ndk;26.1.10909125" "cmake;3.22.1" > /dev/null
+          yes | sdkmanager --licenses > /dev/null || true
+      - name: 编译 :core:native
+        run: |
+          gradle wrapper --gradle-version 8.11.1
+          ./gradlew :core:native:assembleDebug --stacktrace
