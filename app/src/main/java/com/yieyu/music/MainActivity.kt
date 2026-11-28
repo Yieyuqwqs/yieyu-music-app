@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +48,7 @@ sealed class AppRoute(val route: String) {
     data object Search : AppRoute("search")
     data object Library : AppRoute("library")
     data object Download : AppRoute("download")
+    data object Settings : AppRoute("settings")
     data object Player : AppRoute("player")
     data object Queue : AppRoute("queue")
 }
@@ -57,6 +59,7 @@ private val tabs = listOf(
     TabItem(AppRoute.Search.route, "搜索", Icons.Filled.Search),
     TabItem(AppRoute.Library.route, "歌单", Icons.Filled.LibraryMusic),
     TabItem(AppRoute.Download.route, "下载", Icons.Filled.Download),
+    TabItem(AppRoute.Settings.route, "设置", Icons.Filled.Settings),
 )
 
 @AndroidEntryPoint
@@ -144,6 +147,7 @@ private fun MusicAppRoot() {
             composable(AppRoute.Search.route) { SearchRoute() }
             composable(AppRoute.Library.route) { LibraryRoute() }
             composable(AppRoute.Download.route) { DownloadScreen() }
+            composable(AppRoute.Settings.route) { SettingsRoute() }
             composable(AppRoute.Player.route) {
                 PlayerRoute(
                     onBack = { navController.popBackStack() },
