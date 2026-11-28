@@ -20,6 +20,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: yieyu-signing-keystore-v1
+
       - name: JDK 17
         uses: actions/setup-java@v4
         with:
