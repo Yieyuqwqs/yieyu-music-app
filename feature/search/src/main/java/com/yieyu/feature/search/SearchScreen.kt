@@ -104,7 +104,6 @@ fun SearchScreen(
         ) {
             Text(
                 text = "平台：${state.platform.label}",
-                    "来源：内置示例"
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
