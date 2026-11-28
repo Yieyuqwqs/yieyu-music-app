@@ -1,6 +1,7 @@
 package com.yieyu.feature.search
 
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -117,6 +118,28 @@ class SearchReducerTest {
         val next = reduce(initial, SearchIntent.SongClicked(song, 0))
         assertEquals(song, next.nowPlaying)
         assertTrue(next.isPlaying)
+    }
+
+    @Test
+    fun sourceChanged_andApplied_clearsResults() {
+        val opened = reduce(initial, SearchIntent.OpenSourceDialog)
+        assertTrue(opened.showSourceDialog)
+
+        val switched = reduce(opened, SearchIntent.SourceChanged(MusicSource.NETEASE))
+        assertEquals(MusicSource.NETEASE, switched.source)
+
+        val withResults = switched.copy(songs = listOf(song("1")), hasSearched = true)
+        val applied = reduce(withResults, SearchIntent.ApplySource)
+        assertFalse(applied.showSourceDialog)
+        assertTrue(applied.songs.isEmpty())
+        assertFalse(applied.hasSearched)
+    }
+
+    @Test
+    fun sourceLoaded_fillsUrl() {
+        val next = reduce(initial, SearchIntent.SourceLoaded(MusicSource.NETEASE, "https://api.example.com/"))
+        assertEquals(MusicSource.NETEASE, next.source)
+        assertEquals("https://api.example.com/", next.sourceBaseUrl)
     }
 
     private fun reduce(state: SearchUiState, intent: SearchIntent) = SearchReducer.reduce(state, intent)
