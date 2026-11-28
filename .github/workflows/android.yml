@@ -58,6 +58,10 @@ jobs:
         run: |
           gradle wrapper --gradle-version 8.11.1
           ./gradlew :app:assembleDebug :app:assembleRelease
+      - name: 单测（不拦出包）
+        continue-on-error: true
+        run: ./gradlew test
+
       - name: 上传 APK
         uses: actions/upload-artifact@v4
         with:
