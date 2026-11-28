@@ -11,46 +11,67 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.yieyu.core.ui.AppBackground
+import com.yieyu.core.ui.YieYuTheme
 import com.yieyu.feature.player.MiniPlayerRoute
 import com.yieyu.feature.player.PlayerRoute
 import com.yieyu.feature.player.QueueRoute
 import com.yieyu.feature.search.SearchRoute
 import dagger.hilt.android.AndroidEntryPoint
 
-/** 全局路由表 */
+/** 路由表 */
 sealed class AppRoute(val route: String) {
     data object Search : AppRoute("search")
+    data object Library : AppRoute("library")
+    data object Download : AppRoute("download")
     data object Player : AppRoute("player")
     data object Queue : AppRoute("queue")
 }
+
+private data class TabItem(val route: String, val label: String, val icon: ImageVector)
+
+private val tabs = listOf(
+    TabItem(AppRoute.Search.route, "搜索", Icons.Filled.Search),
+    TabItem(AppRoute.Library.route, "歌单", Icons.Filled.LibraryMusic),
+    TabItem(AppRoute.Download.route, "下载", Icons.Filled.Download),
+)
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* 拒绝也不影响前景播放，只是看不到通知栏控制 */ }
+    ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         setContent {
-            MaterialTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background,
-                ) {
+            YieYuTheme {
+                AppBackground {
                     MusicAppRoot()
                 }
             }
@@ -74,20 +95,54 @@ private fun MusicAppRoot() {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
+    val isPlayerRoute = currentRoute == AppRoute.Player.route
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .navigationBarsPadding(),
-    ) {
+    Scaffold(
+        containerColor = Color.Transparent,
+        bottomBar = {
+            Column(Modifier.navigationBarsPadding()) {
+                if (!isPlayerRoute) {
+                    MiniPlayerRoute(
+                        onOpenPlayer = {
+                            navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
+                        },
+                    )
+                    NavigationBar(
+                        containerColor = Color.White.copy(alpha = 0.78f),
+                        tonalElevation = 0.dp,
+                    ) {
+                        tabs.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = {
+                                    if (currentRoute != tab.route) {
+                                        navController.navigate(tab.route) {
+                                            popUpTo(AppRoute.Search.route) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { padding ->
         NavHost(
             navController = navController,
             startDestination = AppRoute.Search.route,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            composable(AppRoute.Search.route) {
-                SearchRoute()
-            }
+            composable(AppRoute.Search.route) { SearchRoute() }
+            composable(AppRoute.Library.route) { LibraryRoute() }
+            composable(AppRoute.Download.route) { DownloadScreen() }
             composable(AppRoute.Player.route) {
                 PlayerRoute(
                     onBack = { navController.popBackStack() },
@@ -99,15 +154,6 @@ private fun MusicAppRoot() {
             composable(AppRoute.Queue.route) {
                 QueueRoute(onBack = { navController.popBackStack() })
             }
-        }
-
-        // 全局迷你播放条：播放页自己铺满，其余页面挂底部
-        if (currentRoute != AppRoute.Player.route) {
-            MiniPlayerRoute(
-                onOpenPlayer = {
-                    navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
-                },
-            )
         }
     }
 }
