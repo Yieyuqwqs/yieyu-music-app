@@ -2,6 +2,8 @@ package com.yieyu.core.network.di
 
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.SearchHistoryRepository
+import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicRepositoryImpl
@@ -83,6 +85,10 @@ object NetworkModule {
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindSearchHistoryRepository(impl: SearchHistoryRepositoryImpl): SearchHistoryRepository
 
     @Binds
     @Singleton
