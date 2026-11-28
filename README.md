@@ -6,12 +6,9 @@ MVI 单向数据流 + Clean Architecture 多模块。
 > 个人学习项目：只解析公开网页接口，不内置平台密钥，不绕过付费/版权；勿上架分发。
 
 > **当前状态（2026-11-29）**
-> - 客户端**不内置任何平台实现**：`MusicApiService` 的唯一实现是 `RemoteMusicApiService`，
->   它只请求 `{BASE_URL}/search|url|lyric|suggest`。
-> - **服务端已就绪**：`server/bff.js`（单文件 Node，零依赖，已实测搜索/取流/歌词/联想全通）。
->   跑起来 → App「设置」页填 `BASE_URL` → 立刻能搜歌。用法见 [server/README.md](server/README.md)。
-> - 代码**还没成功编译过一次**（本机无 JDK/SDK，靠 GitHub Actions 出包）；
->   文档里凡是「已验证」都标明是 curl 实测还是 App 实测，别混。
+> - 搜索在客户端（网易云公开接口）；API + key 只负责解析直链（IKUN 系或 LX-Source 网关，自动识别）
+> - CI 已绿：run #300，`assembleDebug` + 49 项单测全过，artifact `yieyu-apk` 21.7MB
+> - 设置页两个字段：BASE_URL（**不用填结尾斜杠**）+ API_KEY；旁边有「测试连接」
 
 ## 红线自查
 | 红线 | 落地方式 |
@@ -28,7 +25,7 @@ MVI 单向数据流 + Clean Architecture 多模块。
 | `:app` | 路由（搜索/歌单/下载/播放/队列）、三 Tab、导航、通知权限 |
 | `:core:domain` | 纯 Kotlin：Model、Repository/端口、UseCase、`PlaybackCodec` |
 | `:core:mvi` | `UiState` / `MviIntent` / `MviEffect` / `Reducer` / `MviViewModel` |
-| `:core:network` | **LX-Source 网关适配（`lxs/`）**、收藏/历史/来源配置 |
+| `:core:network` | **客户端搜索（`source/NeteaseApi`）+ 解析服务（`source/ResolveClient`）**、收藏/历史/来源配置 |
 | `:core:native` | **C**（增益、LRC 解析）+ **C++**（FFT 频谱、JNI）+ 音频抽头 |
 | `:core:player` | ExoPlayer 封装、MediaSessionService、懒解析 URL、DataStore 持久化 |
 | `:core:ui` | 主题（墨蓝+朱砂）与水墨雪景背景（纯 Canvas 绘制） |
@@ -43,33 +40,56 @@ MVI 单向数据流 + Clean Architecture 多模块。
 4. **音频抽头**：`SpectrumAudioProcessor`（`BaseAudioProcessor`）在播放线程读 PCM16 → JNI → C/C++，
    既算频谱也做增益，输出等长透传不破坏音质。
 
-## 音乐来源：直连 LX-Source 网关
+## 音乐来源：搜索在客户端，解析在服务端
 
-客户端只认一个网关协议（**LX-Source 1.1.17**，实测就在本机 `127.0.0.1:1101`），
-平台差异全部在网关里消化——**因此客户端没有任何平台实现**，加平台只改网关配置。
+这是本项目的核心分工，一句话：**API + key 只负责把歌 id 解析成直链，搜索全部在客户端完成。**
 
-| 用途 | 接口 | 说明 |
+### 一、搜索 / 歌词 / 封面（客户端，不需要密钥）
+
+直接打网易云公开接口（`https://music.163.com`，带浏览器 UA + Referer）：
+
+| 用途 | 接口 | 实测 |
 | --- | --- | --- |
-| 源清单 | `GET /api/v0/` | 不需要密钥；返回 `{version, source:{wy:[...], kg:null}}` |
-| 搜索 | `GET /api/v1/search?pt=wy&t=so&q=&pg=&sz=` | 网关 1.1.17 只有 **wy/kw** 支持搜索 |
-| 取流 | `GET /api/v0/url/{pt}/{id}/{quality}` | `data` 是直链字符串，`ext.qual` 实际音质、`ext.expi` 过期**秒** |
-| 歌词 | `GET /api/v0/lrc/{pt}/{id}/` | 末尾斜杠不能省（否则 301） |
-| 封面 | `GET /api/v0/pic/{pt}/{id}/m` | 搜索条目没封面时兜底 |
-| 规范 id | `GET /api/v0/mid/{pt}/{id}/` | 网关报「音乐ID校验失败」时换 id 重试 |
+| 搜索 | `GET /api/search/get?s=&type=1&limit=&offset=` | 200，命中 301 条 |
+| 封面 | `GET /api/song/detail?ids=[...]` | 200（搜索只给 picId，这里批量补一页的封面） |
+| 歌词 | `GET /api/song/lyric?id=&lv=-1&kv=-1&tv=-1` | 200，1400+ 字符 |
+| 联想 | `GET /api/search/suggest/web?s=` | 200 |
 
-鉴权：**`X-Request-Key: <key>`**（网关 WebUI 自己就是发这个头）。
-`?key=` 只是「不方便设请求头」时的兜底，客户端默认不用——密钥不进 URL、不进网关日志。
+代码：`core/network/source/NeteaseApi.kt`（解析是纯函数，单测直接喂 JSON）。
 
-设置页只需要两样东西：
+### 二、解析直链（服务端，需要 BASE_URL + API Key）
 
-- **BASE_URL**：随手填 `127.0.0.1:1101` 就行，**不用结尾斜杠**，粘进来带不带 `/api/v0` 都行，
-  没写协议会自动补 `http://`（这些归一化都在 `LxProtocol.normalizeBase`）
-- **API_KEY**：网关的接口密钥；旁边的「**测试连接**」会先用 `/api/v0/` 验地址、再打一次取流接口验密钥，
-  结果直接显示成「✓ 网关 1.1.17 · 音源 wy/kw/kg/mg · 密钥有效」这种一句话
+`core/network/source/ResolveClient.kt` 会自动识别两种后端（按 base+key 缓存 5 分钟）：
 
-音质：客户端的五档会映射成网关词汇
-（`standard→128k`、`exhigh→320k`、`lossless→flac`、`hires→flac24bit`、`master→master`），
-拿不到就按 `master→flac24bit→flac→320k→128k` 降档，并**以网关回报的 `ext.qual` 为准**。
+**1. IKUN 系（`https://c.wwwweb.top` 这种）**
+```
+POST {base}/app/getUrl
+body {platform:"wyy", musicId:"1431292823", quality:"320k", authst:"<API_KEY>"}
+→    {code:200, url:"http://m8.music.126.net/….mp3", ekey:"", quality:"320k", _cacheTTL:540}
+```
+实测：128k / 320k / flac / flac24bit / master **五档全部 200**（`flac24bit` 会回报 `hires`）；
+直链换 https 后 `206 audio/mpeg` 可播。
+
+**2. LX-Source 网关（`http://127.0.0.1:1101` 这种）**
+```
+GET {base}/api/v0/url/{pt}/{id}/{quality}   + X-Request-Key 或 ?key=
+→   {code:0|200, data:"<直链>", ext:{qual, expi(秒)}}
+```
+
+两种后端都做了这些保护：`data/url` 是占位音频（`…/er/error.mp3`）一律判失败；
+`code` 缺失不算成功；`expi` 秒 → 毫秒；拿不到就按
+`master→flac24bit→flac→320k→128k` 降档，并**以服务端回报的实际音质为准**。
+
+### 三、设置页只需要两个字段
+
+- **BASE_URL**：`c.wwwweb.top` 或 `127.0.0.1:1101` 都行，**不用结尾斜杠**，没写协议会自动补
+- **API_KEY**：解析服务的 authst / 密钥
+- 「**测试连接**」会分别验两件事：解析服务能不能用（真拿一首歌试解析）、客户端搜索通不通
+
+### 四、平台选择器
+
+搜索在客户端完成，目前只有**网易云**有公开搜索接口；其余平台在列表里会灰掉并标「搜索未接入（仅解析）」，
+点它会弹提示——不会让你选完才发现搜不到。
 
 ## 构建与验证
 ```bash

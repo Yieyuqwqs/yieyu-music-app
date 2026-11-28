@@ -59,7 +59,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
         )
         Text(
-            text = "# LX-Source 网关 · 运行时配置",
+            text = "# 解析服务 · 运行时配置（只管取直链）",
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
@@ -82,19 +82,19 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TechField(
-                    label = "BASE_URL（网关根地址）",
+                    label = "BASE_URL（解析服务地址）",
                     value = state.baseUrl,
-                    placeholder = "127.0.0.1:1101（不用填结尾斜杠）",
+                    placeholder = "c.wwwweb.top（不用填结尾斜杠）",
                     onChange = viewModel::onBaseUrl,
                 )
                 TechField(
-                    label = "API_KEY（X-Request-Key）",
+                    label = "API_KEY（解析服务的 authst / 密钥）",
                     value = state.apiKey,
-                    placeholder = "网关的接口密钥",
+                    placeholder = "IKM-xxxx-xxxx",
                     onChange = viewModel::onApiKey,
                 )
                 TechField(
-                    label = "KEY_HEADER（默认 X-Request-Key）",
+                    label = "KEY_HEADER（仅 LX-Source 网关用）",
                     value = state.keyHeader,
                     placeholder = "X-Request-Key",
                     onChange = viewModel::onKeyHeader,

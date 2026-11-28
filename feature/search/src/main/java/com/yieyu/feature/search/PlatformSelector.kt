@@ -88,11 +88,17 @@ internal fun PlatformScrim(
     )
 }
 
-/** 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线 */
+/**
+ * 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线。
+ *
+ * 搜索在客户端完成，目前只有网易云有公开搜索接口；其余平台**只支持解析直链**，
+ * 所以灰掉并标一句「搜索未接入」，避免用户选了之后搜不到还以为坏了。
+ */
 @Composable
 internal fun PlatformMenu(
     current: MusicPlatform,
     onSelect: (MusicPlatform) -> Unit,
+    onUnsupported: (MusicPlatform) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -106,20 +112,33 @@ internal fun PlatformMenu(
         Column(Modifier.padding(vertical = 8.dp)) {
             MusicPlatform.entries.forEach { platform ->
                 val selected = platform == current
-                Text(
-                    text = platform.label,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                val searchable = platform.searchable
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelect(platform) }
+                        .clickable {
+                            if (searchable) onSelect(platform) else onUnsupported(platform)
+                        }
                         .padding(horizontal = 24.dp, vertical = 12.dp),
-                )
+                ) {
+                    Text(
+                        text = platform.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = when {
+                            selected -> MaterialTheme.colorScheme.primary
+                            searchable -> MaterialTheme.colorScheme.onSurface
+                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                        },
+                    )
+                    if (!searchable) {
+                        Text(
+                            text = "搜索未接入（仅解析）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                        )
+                    }
+                }
             }
         }
     }

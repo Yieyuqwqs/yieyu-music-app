@@ -39,6 +39,24 @@
 | 设置页新增「测试连接」（先验地址、再验密钥）+ 提示 4 秒自动消失 | `SettingsViewModel.kt`、`SettingsScreen.kt` |
 | 删除自建 BFF（`server/`） | 网关已承担该层 |
 
+## 第 6 轮：纠正分工（搜索在客户端）
+
+用户实测反馈：设置页填 `https://c.wwwweb.top` + key 后，搜索报「接口不存在」——
+因为那台是 **IKUN 解析服务**（只有 `POST /app/getUrl`），没有 `/api/v1/search`。
+
+于是按「**API 和 key 只负责解析音乐，搜索全在客户端**」重排：
+
+| 改动 | 文件 |
+| --- | --- |
+| 客户端搜索/歌词/封面/联想（网易云公开接口，纯函数可单测） | `source/NeteaseApi.kt`（新） |
+| 解析客户端：IKUN `/app/getUrl` 与 LX-Source `/api/v0/url` **自动识别** | `source/ResolveClient.kt`（新） |
+| 装配层：搜索走客户端、直链走解析服务 | `source/MusicApiServiceImpl.kt`（新） |
+| 协议常量（地址归一/音质词汇/降档链/占位音频） | `source/SourceProtocol.kt`（新） |
+| 删除上一版 `lxs/`（LX-Source-only 实现） | `core/network/lxs/`（删） |
+| 平台能力：`MusicPlatform.searchable`（只有网易云为 true） | `core/domain/.../MusicSourceSettings.kt` |
+| 平台列表：无搜索源的平台灰掉 + 「搜索未接入（仅解析）」 | `feature/search/.../PlatformSelector.kt` |
+| 设置页文案 + 「测试连接」分别验解析服务与客户端搜索 | `SettingsScreen.kt` / `SettingsViewModel.kt` |
+
 ## 首次 CI 全绿（2026-11-29 · run #300）
 
 | 项 | 结果 |
@@ -85,7 +103,7 @@ sh scripts/check_impl.sh    # 4 项接口实现完整性，全绿
 | `:app` | 路由、MiniPlayer 挂载、通知权限、native 自检 | `MainActivity.kt` `NativeSelfCheck.kt` |
 | `:core:domain` | 纯 Kotlin 模型/仓储接口/UseCase | `Models.kt` `MusicUseCases.kt` |
 | `:core:mvi` | UiState/Intent/Effect/Reducer/MviViewModel | `MviViewModel.kt` |
-| `:core:network` | Retrofit/OkHttp + **LX-Source 网关适配（`lxs/`）** + 收藏/历史/来源配置 | `lxs/LxProtocol.kt` `lxs/LxSourceClient.kt` `lxs/LxSourceMusicApiService.kt` |
+| `:core:network` | **客户端搜索（网易云公开接口）+ 解析服务（IKUN / LX-Source 自动识别）** | `source/NeteaseApi.kt` `source/ResolveClient.kt` `source/MusicApiServiceImpl.kt` `source/SourceProtocol.kt` |
 | `:core:native` | **C + C++ + JNI**：FFT 频谱、增益、抽头接线 | `fft_spectrum.cpp` `pcm_utils.c` `native_bridge.cpp` `NativeAudioBridge.kt` `SpectrumAudioProcessor.kt` |
 | `:core:player` | ExoPlayer 封装、MediaSessionService、懒解析 URL | `ExoMusicPlayer.kt` `service/PlaybackService.kt` `audio/SpectrumRenderersFactory.kt` |
 | `:feature:search` | 搜索页（MVI） | `SearchScreen.kt` |

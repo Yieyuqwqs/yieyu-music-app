@@ -175,3 +175,48 @@ e: PlatformSelector.kt:46:39 Unresolved reference 'positionInParent'.
 ```
 run #300:  apk ✅ 127s（artifact yieyu-apk 21.7MB）   test ✅ 131s（49 项单测全过）
 ```
+
+
+---
+
+# 第 6 轮：纠正分工 —— 搜索在客户端，API 只负责解析
+
+## 你报的现象
+
+设置页填 `https://c.wwwweb.top` + key，「测试连接」显示 ✓（那是更早一次对 `127.0.0.1:1101` 的结果），
+但一搜索就是红字 **「接口不存在」**。
+
+## 我实测出的原因
+
+| 探测 | 结果 |
+| --- | --- |
+| `GET https://c.wwwweb.top/api/v0/` | **404** `{"code":404,"message":"接口不存在"}` |
+| `POST https://c.wwwweb.top/app/getUrl` | **200** `{"code":200,"url":"http://m8.music.126.net/….mp3","ekey":"","quality":"320k","_cacheTTL":540}` |
+| `POST /app/checkAuth` | `{"valid":false,"message":"卡密不存在"}`（但 getUrl 照样能用，key 没被强校验） |
+| 五档音质 | 128k / 320k / flac / flac24bit(回报 hires) / master **全部 200** |
+| 直链 Range | `206 audio/mpeg` ✅ |
+
+结论：`c.wwwweb.top` 是 **IKUN 解析服务**，只有 `/app/getUrl`，没有 `/api/v1/search`，也没有 `/api/v0/*`。
+我上一版把搜索也挂在服务端上，所以必然「接口不存在」。
+
+## 改成什么
+
+| 层 | 谁做 | 实现 |
+| --- | --- | --- |
+| 搜索 / 联想 / 歌词 / 封面 | **客户端** | `source/NeteaseApi.kt`（`music.163.com` 公开接口，无需密钥） |
+| id → 直链 | **解析服务** | `source/ResolveClient.kt`：自动识别 IKUN `POST /app/getUrl` 或 LX-Source `GET /api/v0/url` |
+| 装配 | — | `source/MusicApiServiceImpl.kt` |
+| 平台能力 | 领域层 | `MusicPlatform.searchable`（只有网易云 true） |
+
+UI 也跟着改：
+- 平台列表里没有搜索源的平台**灰掉**并标「搜索未接入（仅解析）」，点了会 Toast 说明（不会再让你选完才发现搜不到）
+- 设置页文案改成「解析服务」，BASE_URL 示例改为 `c.wwwweb.top`
+- 「测试连接」现在分别验两件事：**解析服务**（真拿一首歌试解析）+ **客户端搜索**（打个真实搜索请求）
+
+## 顺手保住的坑（都写进单测了）
+
+- 占位音频 `…/er/error.mp3` 必须判失败（否则「点了不出声」）
+- `code` 缺失不算成功
+- `ext.expi` 是秒 → 毫秒
+- `flac24bit` 会被服务端说成 `hires`，必须认出来
+- 地址归一：`c.wwwweb.top` / `https://c.wwwweb.top/` / `127.0.0.1:1101` / 带 `/api/v0` 都能用，**用户不用填斜杠**

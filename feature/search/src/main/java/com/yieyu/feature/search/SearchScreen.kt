@@ -84,6 +84,7 @@ fun SearchScreen(
 ) {
     // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
     // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
+    val context = LocalContext.current
     var boxCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var rowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
@@ -258,6 +259,13 @@ fun SearchScreen(
                 onSelect = { platform ->
                     onIntent(SearchIntent.PlatformChanged(platform))
                     onIntent(SearchIntent.ApplyPlatform)
+                },
+                onUnsupported = { platform ->
+                    Toast.makeText(
+                        context,
+                        "${platform.label} 搜索未接入：目前只有网易云有公开搜索接口（解析仍支持其它平台）",
+                        Toast.LENGTH_LONG,
+                    ).show()
                 },
                 modifier = Modifier
                     .align(Alignment.TopStart)

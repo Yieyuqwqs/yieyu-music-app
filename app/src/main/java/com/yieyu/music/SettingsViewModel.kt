@@ -6,7 +6,8 @@ import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
-import com.yieyu.core.network.lxs.LxSourceGateway
+import com.yieyu.core.network.source.NeteaseApi
+import com.yieyu.core.network.source.ResolveClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,8 @@ class SettingsViewModel @Inject constructor(
     private val favorites: FavoriteRepository,
     private val history: SearchHistoryRepository,
     private val imageLoaderHolder: com.yieyu.core.ui.ImageLoaderHolder,
-    private val gateway: LxSourceGateway,
+    private val resolver: ResolveClient,
+    private val netease: NeteaseApi,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(load())
@@ -67,30 +69,24 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * 一键验证「地址 + 密钥」：
-     * `/api/v0/` 不需要密钥（能证明地址对不对），再打一次取流接口看 403（证明密钥对不对）。
+     * 一键验证两件事：
+     * 1. **解析服务**能不能用（地址 + 密钥）—— 拿一首真实存在的歌试解析
+     * 2. **客户端搜索**通不通 —— 搜索是客户端自己打的网易云接口，跟解析服务无关
      */
     fun testConnection() {
         // 先把输入框里的值落盘，这样「测试」测的就是屏幕上看到的东西
         val snapshot = _state.value
         remoteApi.update(snapshot.baseUrl, snapshot.apiKey, snapshot.keyHeader, snapshot.keyInQuery)
-        _state.value = load().copy(message = "正在连接网关…")
+        _state.value = load().copy(message = "正在测试…")
         viewModelScope.launch {
-            val table = runCatching { gateway.sourceTable() }.getOrNull()
-            if (table == null) {
-                _state.value = _state.value.copy(
-                    message = "✗ 连不上网关：检查 BASE_URL（当前 ${_state.value.baseUrl}）",
-                )
-                return@launch
-            }
-            val keyOk = runCatching { gateway.verifyKey() }.getOrDefault(false)
-            val version = table.version ?: "?"
-            val sources = table.sources.keys.joinToString("/").ifBlank { "（网关没配置音源）" }
+            val probe = resolver.probe()
+            val searchOk = runCatching { netease.search("测试", 1, 1) }.isSuccess
+            val searchText = if (searchOk) "搜索可用（网易云·客户端）" else "搜索不可用（网易云接口连不上）"
             _state.value = _state.value.copy(
-                message = if (keyOk) {
-                    "✓ 网关 $version · 音源 $sources · 密钥有效"
+                message = if (probe.kind != null) {
+                    "✓ ${probe.message.replace("✓ ", "")} · $searchText"
                 } else {
-                    "✗ 网关 $version 可达，但密钥无效：填 API_KEY（请求头 ${_state.value.keyHeader}）"
+                    "${probe.message} · $searchText"
                 },
             )
         }
