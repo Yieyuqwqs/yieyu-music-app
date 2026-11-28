@@ -9,18 +9,37 @@ import com.yieyu.core.mvi.UiState
 data class SearchUiState(
     val keyword: String = "",
     val isSearching: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val hasSearched: Boolean = false,
     val songs: List<Song> = emptyList(),
+    val page: Int = 0,
+    val canLoadMore: Boolean = false,
+    val error: String? = null,
+    val history: List<String> = emptyList(),
     val nowPlaying: Song? = null,
     val isPlaying: Boolean = false,
-) : UiState
+) : UiState {
+
+    val showHistory: Boolean get() = history.isNotEmpty() && songs.isEmpty()
+    val showEmpty: Boolean get() = hasSearched && songs.isEmpty() && !isSearching && error == null
+}
 
 sealed interface SearchIntent : MviIntent {
     data class KeywordChanged(val value: String) : SearchIntent
     data object Submit : SearchIntent
+    data object LoadMore : SearchIntent
+    data object Retry : SearchIntent
     data class SongClicked(val song: Song, val index: Int) : SearchIntent
-    data class ResultArrived(val songs: List<Song>) : SearchIntent
-    data object Failed : SearchIntent
+    data class ResultArrived(
+        val songs: List<Song>,
+        val page: Int,
+        val hasMore: Boolean,
+    ) : SearchIntent
+    data class Failed(val message: String) : SearchIntent
+    data class HistoryLoaded(val items: List<String>) : SearchIntent
+    data class HistoryClicked(val keyword: String) : SearchIntent
+    data object ClearHistory : SearchIntent
+    data object LoadHistory : SearchIntent
 }
 
 sealed interface SearchEffect : MviEffect {
