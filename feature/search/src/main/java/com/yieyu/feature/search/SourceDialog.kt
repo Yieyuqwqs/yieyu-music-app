@@ -40,7 +40,7 @@ internal fun PlatformDialog(
                     }
                 }
                 Text(
-                    text = "网易云已内置 weapi 直连；QQ音乐 / 酷狗 / 酷我 / 咪咕 需要各自签名算法，未做之前不会假装可用。",
+                    text = "网易云已内置直连（明文接口，无需自建服务，匿名通常为 128k）；QQ / 酷狗 / 酷我 / 咪咕 需要各自签名算法，未做之前不会假装可用。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
