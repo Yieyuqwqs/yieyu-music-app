@@ -13,6 +13,10 @@ android {
         minSdk = 24
         // 接真实后端：改这里 + 把 USE_MOCK_API 置 false
         buildConfigField("String", "MUSIC_API_BASE_URL", "\"https://music-api.example.com/\"")
+        // 音乐来源：mock（内置示例） / netease（NeteaseCloudMusicApi 兼容服务）
+        buildConfigField("String", "MUSIC_PROVIDER", "\"mock\"")
+        // 自建或公开的 NeteaseCloudMusicApi 地址（必须以 / 结尾）
+        buildConfigField("String", "NETEASE_BASE_URL", "\"https://music-api.example.com/\"")
         // true = 走内置 Mock 数据，App 开箱可跑
         buildConfigField("boolean", "USE_MOCK_API", "true")
     }
