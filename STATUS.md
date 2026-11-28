@@ -1,17 +1,52 @@
 # 项目状态（交接单）
 
-> 生成时间：2026-11-28 · 本轮结束位置：等待首次编译结果
+> 生成时间：2026-11-28 · 更新：2026-11-29（P0 编译风险审计 + CI 重做）
 
 ## 一句话
 代码与自动化检查已就绪，**唯一缺口是一次真实构建**——本机（Android 手机）无 JDK/SDK/NDK，无法执行。
 
+## P0 本轮已完成（2026-11-29）
+目标：让 CI 第一次 run 就能出包，并且失败时一次看全所有错误。
+
+| # | 改动 | 为什么 |
+|---|---|---|
+| 1 | `NetworkModule` 去掉 `@Provides RemoteApiService`，改由 `RemoteApiFactory` 每次调用新取实例 | 原来是 `@Singleton`，**设置页改 baseUrl 后不生效**（Retrofit 只按第一次配置创建），接 BFF 时必踩 |
+| 2 | 新增 `RemoteApiFactory` 端口 + `@Binds RemoteApiProvider` | 让上面的改动可测（单测注入假 API），不联网 |
+| 3 | 显式声明 `compose-foundation` / `compose-animation`（core:ui、feature:*、app） | 代码直接调 `Canvas`/`LazyColumn`/`AnimatedVisibility`，之前靠 material3 传递依赖，升级即炸 |
+| 4 | app 显式声明 `lifecycle-viewmodel-ktx` | `SettingsViewModel` 用 `viewModelScope`，之前靠传递依赖 |
+| 5 | CI 重写成 `apk` + `test` 两个并行 job，共用 `.github/actions/setup` | 出包不被单测连坐；失败各有日志；`--continue` 一次收集所有模块错误 |
+| 6 | CI **不再注入 API Key**（只注入 baseUrl） | `buildConfigField` 会把 key 编进 APK，反编译即可拿走 |
+| 7 | Media3 1.4.1 的 API 签名逐个核对（真实 sources jar） | 消除 `DefaultAudioProcessorChain`/`buildAudioSink`/`queueInput` 的不确定性 |
+
+已核对结论（可直接依赖）：
+- `DefaultAudioSink.Builder.setAudioProcessorChain(AudioProcessorChain)` 存在，`DefaultAudioProcessorChain(vararg AudioProcessor)` 内部**会自动补** `SonicAudioProcessor` + `SilenceSkippingAudioProcessor` → 你现在的倍速能力不会丢
+- `DefaultRenderersFactory.buildAudioSink(Context, Boolean, Boolean)` 签名一致，`SpectrumRenderersFactory` 覆写正确
+- `BaseAudioProcessor.getOutput()` 会**把 buffer 交出去**并置空；`replaceOutputBuffer` + `position/flip` 的用法正确
+- Material3 1.3.0：`Surface(onClick=)`、`LinearProgressIndicator(progress={})`、`TextFieldDefaults.colors(focusedContainerColor=)`、`AssistChip` 均稳定可用
+
+## 第 4 轮：直连 LX-Source 网关（2026-11-29）
+
+老项目（Yieyu-music-lxsp）的「API + key」层实测有坑，已按真实网关（本机按 1101 端口跑的 LX-Source 1.1.17）
+重写了一版客户端，并顺手做了「测试连接」。
+
+| 改动 | 文件 |
+| --- | --- |
+| 新增网关协议层（地址归一 / 音质词汇 / 降档链 / 占位音频判定） | `core/network/.../lxs/LxProtocol.kt` |
+| 新增网关客户端（源清单/搜索/取流/歌词/封面/verifyKey） | `core/network/.../lxs/LxSourceClient.kt` |
+| 新增适配层（→ 工程内 `MusicApiService`） | `core/network/.../lxs/LxSourceMusicApiService.kt` |
+| 删除 BFF 客户端（Retrofit 那套） | `core/network/.../remote/*` |
+| 设置项默认值：地址 `http://127.0.0.1:1101`、头 `X-Request-Key`、**不再要求尾斜杠** | `RemoteApiSettingsImpl.kt`、`core/network/build.gradle.kts` |
+| 设置页新增「测试连接」（先验地址、再验密钥）+ 提示 4 秒自动消失 | `SettingsViewModel.kt`、`SettingsScreen.kt` |
+| 删除自建 BFF（`server/`） | 网关已承担该层 |
+
 ## 已验证（自动化，可复现）
 ```bash
 sh scripts/preflight.sh     # 14 项，全绿
+sh scripts/check_impl.sh    # 4 项接口实现完整性，全绿
 ```
 | # | 检查 | 结果 |
 |---|---|---|
-| 1 | version catalog 引用完整（39 accessor） | ok |
+| 1 | version catalog 引用完整（41 accessor） | ok |
 | 2 | 包名 / 目录一致（42 文件） | ok |
 | 3 | 大括号平衡（kt/c/cpp/h） | ok |
 | 4 | JNI 符号双向匹配（4 个） | ok |
@@ -38,7 +73,7 @@ sh scripts/preflight.sh     # 14 项，全绿
 | `:app` | 路由、MiniPlayer 挂载、通知权限、native 自检 | `MainActivity.kt` `NativeSelfCheck.kt` |
 | `:core:domain` | 纯 Kotlin 模型/仓储接口/UseCase | `Models.kt` `MusicUseCases.kt` |
 | `:core:mvi` | UiState/Intent/Effect/Reducer/MviViewModel | `MviViewModel.kt` |
-| `:core:network` | Retrofit + 实体 + Mock（`USE_MOCK_API`） | `MusicApiService.kt` `mock/MockMusicApiService.kt` |
+| `:core:network` | Retrofit/OkHttp + **LX-Source 网关适配（`lxs/`）** + 收藏/历史/来源配置 | `lxs/LxProtocol.kt` `lxs/LxSourceClient.kt` `lxs/LxSourceMusicApiService.kt` |
 | `:core:native` | **C + C++ + JNI**：FFT 频谱、增益、抽头接线 | `fft_spectrum.cpp` `pcm_utils.c` `native_bridge.cpp` `NativeAudioBridge.kt` `SpectrumAudioProcessor.kt` |
 | `:core:player` | ExoPlayer 封装、MediaSessionService、懒解析 URL | `ExoMusicPlayer.kt` `service/PlaybackService.kt` `audio/SpectrumRenderersFactory.kt` |
 | `:feature:search` | 搜索页（MVI） | `SearchScreen.kt` |
@@ -46,15 +81,16 @@ sh scripts/preflight.sh     # 14 项，全绿
 
 ## 解锁下一步只需一条命令
 ```bash
-tar -xzf yieyu-music.tar.gz && cd yieyu-music
 gradle wrapper --gradle-version 8.11.1
 ./gradlew :app:assembleDebug --stacktrace
 ```
-或推 GitHub：`preflight` → `build` 两个 job。
+或直接推 GitHub：`apk` 与 `test` 两个 job 并行跑，APK / 测试报告都会上传到 Actions 页面。
 
-## 拿到日志后的执行顺序
-1. 修编译错误（含 `DefaultAudioProcessorChain` 备用写法）
-2. `./gradlew :core:native:connectedDebugAndroidTest` 验 native（7 例）
-3. `adb logcat -s yieyu-native:V` 验启动自检
-4. 真机冒烟：搜索 → 播放 → MiniPlayer → 播放页拖进度 → 通知栏切歌 → 频谱柱
-5. P0-3 lint → P1-1 歌词页 → P1-2 队列/播放模式 → P1-3 搜索体验 → P1-4 音质/增益 → P2-4 release → P3 持久化
+## 拿到第一份日志后的执行顺序
+1. 按 `BUILD.md` 的「首轮失败定位」表修编译错误（一次看全，不必逐个试）
+2. 出包成功 → 装机 → 确认「能启动、能搜索（会报错是正常的，因为还没有 BFF）」
+3. P1：写 BFF（`/search /url /lyric /suggest`，契约见 README 与 PLAN.md）→ App 能出声
+4. P2：播放链路「预解析 + LRU + 降级 + 跳过」，去掉 DataSource 里的 `runBlocking`，进度/频谱拆流
+5. P3：`Song` 加 `source` 字段（只加字段，不引入端口抽象）
+6. P4：SimpleCache 流式缓存 → 逐字歌词 → 单曲下载
+（想接第二个音源时，才做 PLAN.md 里 P5 的端口 + registry）

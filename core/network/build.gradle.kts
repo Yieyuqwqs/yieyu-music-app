@@ -7,11 +7,13 @@ plugins {
 }
 
 // 全部从 Gradle 属性读取；CI 用 GitHub Secrets 注入，禁止硬编码
+// 默认指向本机 LX-Source 网关（用户可在 App「设置」页运行期改，改完立即生效）
 val musicApiBaseUrl: String = ((findProperty("musicApiBaseUrl") as String?) ?: "")
-    .ifBlank { "https://api.example.com/" }
+    .ifBlank { "http://127.0.0.1:1101" }
 val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
 val musicApiKeyHeader: String = ((findProperty("musicApiKeyHeader") as String?) ?: "")
-    .ifBlank { "X-API-KEY" }
+    // 网关（LX-Source 1.1.17）认的是 X-Request-Key；X-Api-Key 会 403
+    .ifBlank { "X-Request-Key" }
 val musicApiKeyInQuery: Boolean = ((findProperty("musicApiKeyInQuery") as String?) ?: "false").toBoolean()
 val streamUserAgent: String = (findProperty("musicStreamUserAgent") as String?)
     ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"

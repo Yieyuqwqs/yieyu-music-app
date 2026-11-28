@@ -1,0 +1,152 @@
+# P0 改动清单（2026-11-29）
+
+目标只有一个：**让 CI 第一次 run 就能出包，并且失败时一次看全所有错误。**
+
+## 怎么用
+
+- **整包替换**：把 `yieyu-music-app.zip` 解压出的目录内容覆盖到你的仓库根目录（保留 `.git`），然后 commit。
+- **有 git 的地方**：`git apply -p1 p0.patch`（补丁里的路径前缀是 `yieyu-backup-0053/` 与 `yieyu-music-app-main/`）。
+- **只想手工改**：一共 14 个文件，下面表格给了每个文件的改动要点；其中真正影响编译的只有前 5 项。
+
+## 改动清单
+
+| # | 文件 | 改了什么 | 为什么（不这么改会怎样） |
+|---|---|---|---|
+| 1 | `gradle/libs.versions.toml` | 新增 `androidx-compose-foundation`、`androidx-compose-animation` 两个 catalog 条目 | 代码直接调 `Canvas`/`LazyColumn`/`AnimatedVisibility`，之前靠 material3 的传递依赖；某次依赖升级就会「突然找不到符号」 |
+| 2 | `core/ui/build.gradle.kts` | `api` 显式声明 foundation + animation | 同上（本模块是它们的主要使用者） |
+| 3 | `feature/player/build.gradle.kts`、`feature/search/build.gradle.kts` | 显式声明 foundation（player 另加 animation） | 同上 |
+| 4 | `app/build.gradle.kts` | 显式声明 `lifecycle-viewmodel-ktx`、foundation | `SettingsViewModel` 用 `viewModelScope`，之前是传递依赖 |
+| 5 | `core/network/.../remote/RemoteApiProvider.kt` | 新增 `fun interface RemoteApiFactory`，`RemoteApiProvider` 实现它 | 让「取 Retrofit」可替换 → 可单测；也给下面第 6 项铺路 |
+| 6 | `core/network/.../remote/RemoteMusicApiService.kt` | 改为注入 `RemoteApiFactory`，每次调用前取实例 | **原来 Retrofit 是 `@Singleton`，设置页改 baseUrl 根本不生效**——你接 BFF 时一定踩这个 |
+| 7 | `core/network/.../di/NetworkModule.kt` | 删掉 `@Provides RemoteApiService`，新增 `@Binds RemoteApiProvider -> RemoteApiFactory` | 同第 6 项 |
+| 8 | `core/network/.../remote/RemoteMusicApiServiceTest.kt` | 用 `RemoteApiFactory { fakeApi }` 构造 | 跟随构造签名变化（否则单测编译不过） |
+| 9 | `.github/actions/setup/action.yml`（新） | composite action：JDK17 + Gradle 8.11.1 + SDK35/NDK/CMake + 生成 wrapper | 两个 job 共用一份环境定义，避免「一个装了 NDK 另一个没装」 |
+| 10 | `.github/workflows/android.yml` | 重写成 `apk` + `test` 两个并行 job；`--continue`；artifact 始终上传；CI **不再注入 API Key** | 出包不被单测连坐；错误一次看全；key 不再被编进 APK |
+| 11 | `README.md` | 修正三处与代码不符的描述（没有平台直连 / R8 未开 / 选择器没禁用），补上 BFF 契约表 | 文档领先代码会直接误导下一次改动 |
+| 12 | `STATUS.md` | 加 P0 记录与被核实的 API 结论；删掉不存在的 `MockMusicApiService`；重排下一步 | 交接单必须能信 |
+| 13 | `BUILD.md` | 新增「首轮失败定位」表 + CI 结构图；修正「选择器里禁用」等陈述 | 你只有 CI 一个编译手段，排错表比什么都值钱 |
+| 14 | `PLAN.md`（新） | P0~P5 路线 + BFF 契约 + `Song.source` 的必要性 + 不做清单 | 把「为什么这么排」固化下来 |
+
+## 没有改动（但你应该知道）
+
+- `Media3 1.4.1` 的 API 我逐个核对过了（下载真实 sources jar）：`setAudioProcessorChain(AudioProcessorChain)`、
+  `DefaultAudioProcessorChain(vararg AudioProcessor)`、`buildAudioSink(Context, Boolean, Boolean)`、
+  `BaseAudioProcessor.getOutput()/replaceOutputBuffer` 用法全部正确。
+  **特别更正**：`DefaultAudioProcessorChain(processor)` 内部会自动补 `SonicAudioProcessor` 与
+  `SilenceSkippingAudioProcessor`，所以你的倍速能力**不会**因为这个写法丢失。
+- `setEnableFloatOutput(false)` 仍然保留（它让抽头确定拿到 PCM16）；代价是 24bit/无损会被降到 16bit，
+  这条记进 PLAN 的 P2，等要卖 hi-res 时再改。
+- `preflight.sh` 的「括号平衡」检查会把字符串里的 `{}` 也算进去，属于弱检查；`check_impl.sh` 是好东西，保留。
+
+## 首次 CI 你会看到什么
+
+1. `apk` job：preflight → 环境安装（第一次 3~5 分钟）→ 编译（第一次 8~15 分钟）→ 上传 `yieyu-apk`
+2. `test` job：同一个环境 → `./gradlew test --continue` → 上传 `yieyu-test-report`
+3. 若失败：日志里搜 `e: file://` （Kotlin 编译错误）或 `FAILURE:`；同时会有 `yieyu-build-reports` artifact
+
+---
+
+# 第 2 轮：平台选择器重做（按你给的参考图）
+
+## 改了什么
+
+| 文件 | 改动 |
+|---|---|
+| `feature/search/.../SourceDialog.kt` | **删除**（原来的居中 Dialog 没了） |
+| `feature/search/.../PlatformSelector.kt` | **新增**：`PlatformRow`（左上当前平台 + 右上「更换」，都可点）、`PlatformScrim`（点空白处收起）、`PlatformMenu`（白底圆角卡片，当前项高亮，无分隔线，宽度 min 176dp） |
+| `feature/search/.../SearchScreen.kt` | 去掉「切换平台」TextButton；根布局改成 `Box`，下拉卡片作为**叠层**盖在内容上（不是把列表往下挤）；卡片 y 坐标用 `onGloballyPositioned` 实测「平台行底边」再换算 dp，字体/间距变了也不会错位 |
+| `feature/search/.../SearchViewModel.kt` | 换源后自动用当前关键词**重搜**（之前只弹一句「已切换」，列表还是旧的） |
+| `core/network/.../RemoteMusicApiService.kt` | baseUrl 还是占位地址且用户没在设置页填过时，直接返回「还没配置音源 API：到设置页填 BASE_URL」，而不是让用户看到 `HTTP 404` |
+| `core/network/.../RemoteMusicApiServiceTest.kt` | 跟随构造参数变化补一个假的 `RemoteApiSettings` |
+
+## 交互细节
+
+- 「网易云音乐」和「更换」都能点；展开后右侧文字变成「收起」
+- 点卡片外的任意空白 = 收起；点某一项 = 切换 + 立刻重搜 + Toast 提示
+- 列表顺序就是 `MusicPlatform` 的枚举顺序：网易云 → QQ → 酷狗 → 酷我 → JOOX → 番茄听书 → 汽水 → 哔哩哔哩
+- 卡片不带分隔线、当前项用主色 + SemiBold，其余用 `onSurface`
+
+---
+
+# 第 3 轮：服务端就绪（`server/bff.js`）
+
+你说「客户端保证能搜到歌就行，不需要在客户端里加接口」——所以这次一行平台代码都没往客户端加，
+而是把平台差异全部放进了一个单文件服务端。
+
+| 文件 | 说明 |
+|---|---|
+| `server/bff.js`（新） | 349 行，**零第三方依赖**（只用 Node 内置 `http/https`），四个接口 + `/healthz` |
+| `server/README.md`（新） | 三种部署方式（电脑同 WiFi / VPS / 手机 Termux）、App 里怎么填 BASE_URL、可选鉴权、systemd、常见问题 |
+
+## 本机实测（都是真跑的，不是猜）
+
+| 接口 | 结果 |
+|---|---|
+| `/search?keyword=夜航星&pageSize=2` | 200，301 条命中，`id/name/artists/album/cover/durationMs` 齐全，533ms |
+| `/url?id=1431292823&quality=exhigh` | 200，`https://m10.music.126.net/…mp3`，**直链实测 206 audio/mpeg** |
+| `/url?...&quality=lossless` | 匿名拿不到无损：上游把 999000 悄悄降成 320k → 服务端按**实际 br** 回报 `exhigh` |
+| `/lyric?id=1431292823` | 200，1413 字符 LRC |
+| `/suggest?keyword=夜航` | 200，6 条联想 |
+| `source=qq` | 200 + `{code:404, message:"这个音源还没接：qq（当前支持 netease）"}`，绝不假装支持 |
+| 设 `API_KEY` 后不带 key | 401 + 明确提示；带 `x-api-key` 或 `?key=` 正常 |
+
+## 关键实现点（踩过的坑都处理了）
+
+1. **封面**：搜索接口只给 `picId`，封面要再发一次批量 `/api/song/detail?ids=[…]`（一页一次请求，不是每首一次）
+2. **损耗档**：匿名请求 `br=999000/1900000` 上游会返回 320k 且 `code=200`——必须**按实际返回的 br 回报**，
+   否则 UI 会显示"无损"但实际是 320k
+3. **http→https**：网易直链是 `http://`，统一改写成 `https://`（实测同样 206），避免明文限制
+4. **Referer/UA**：取流时带桌面 UA + `Referer: https://music.163.com/`；返回给客户端的
+   `headers` 里也带 Referer，播放器会自动加上防 403
+5. **不发送 `Accept-Encoding: gzip`**：避免还要处理解压，直连就是明文 JSON
+6. **进程内缓存**：搜索 5 分钟 / 直链 10 分钟 / 歌词 1 天 / 联想 10 分钟，上限 500 条 LRU 式清理
+7. **错误一律返回 JSON**（HTTP 仍是 200，用 `code` 区分）：客户端逻辑简单，不会遇到"非 JSON"崩溃
+
+---
+
+# 第 4 轮：直连 LX-Source 网关（替换掉 BFF 客户端）
+
+前提变了：你的网关就在本机 **127.0.0.1:1101（LX-Source 1.1.17）**，我不再需要自建 BFF。
+这一轮把老项目（`Yieyu-music-lxsp`）的「API + key」层按**真实网关实测结果**重写进新项目。
+
+## 对网关的实测（不是猜的）
+
+| 探测 | 结果 |
+|---|---|
+| `GET /api/v0/` | `200`，`{"version":"1.1.17","source":{"wy":[...],"kg":null,...},"auth":{"apikey":true}}`——**不需要密钥** |
+| `GET /api/v0/url/wy/…/320k`（无密钥 / 错密钥） | `403` + `{"code":403,"msg":"密钥验证失败","data":null}` |
+| `GET /api/v0/manifest` | `404`——所以这不是 LXSP v2，是**旧版 lx-source 家族** |
+| 网关自带 `/doc/` | 明确写：`key` 走 `X-Request-Key` 头，`?key=` 只是「无法设置请求头」时的兜底 |
+| 网关 WebUI `search/search.js` | 搜索走 `/api/v1/search/{pt}/{t}/{q}`，分页 `pg`/`sz`，**请求头就是 `X-Request-Key`** |
+
+## 找到并修掉的老项目 bug
+
+| # | bug | 症状 | 修法 |
+| --- | --- | --- | --- |
+| 1 | 文档/部分代码用 `X-Api-Key`，网关实际认 **`X-Request-Key`** | 照文档实现 → 永远 `403 密钥验证失败` | 默认发 `X-Request-Key`，头名可在设置页改；`?key=` 只作兜底开关 |
+| 2 | lx-source 适配层的 `search()` **直接 throw unsupported**（旧项目靠本地 JS 源搜索兜着） | 新项目没有 JS 引擎 → **搜不到歌** | 补上网关 v1 搜索 `/api/v1/search?pt=&t=so&q=&pg=&sz=`，含路径形式兜底 |
+| 3 | 探测逻辑把 `403` 当成「这不是该网关」 | 用户只看到「没有可用音源」，看不到「密钥错」 | `LxError(403)` 一路抛到 UI，文案用网关的 `msg` |
+| 4 | 把「错误占位音频」当直链（`data=/api/v1/file/er/error.mp3`） | 点了不出声 / 一秒就停，且不换源 | 命中 `/er{1,2}or\.mp3` 一律判失败 |
+| 5 | `ext.expi` 是**秒**，原样当 `expiresAt` | 下游按毫秒比较 → 立刻判过期、反复重解析 | `×1000` |
+| 6 | `code` 缺失被当成功 | 空响应误判成功 | 只有 `0`/`200` 算成功 |
+| 7 | 地址要用户自己保证尾斜杠、且不能带 `/api/v0` | 少一个 `/` 就 404 | `normalizeBase()` 归一（补 `http://`、去尾斜杠、去重复前缀） |
+
+## 新增/改动文件
+
+| 文件 | 说明 |
+|---|---|
+| `core/network/.../lxs/LxProtocol.kt`（新） | 协议常量、地址归一、音质词汇与降档链、占位音频判定、平台→`pt` 映射 |
+| `core/network/.../lxs/LxSourceClient.kt`（新） | HTTP 实现：源清单（5 分钟缓存）、搜索、取流（降档链）、歌词、封面、`verifyKey()` |
+| `core/network/.../lxs/LxSourceMusicApiService.kt`（新） | 适配成 `MusicApiService`，把网关错误翻成实体 code/message |
+| `core/network/.../remote/*`（删） | 旧的 BFF/Retrofit 客户端 |
+| `core/network/.../RemoteApiSettingsImpl.kt` | 默认 `http://127.0.0.1:1101`、默认头 `X-Request-Key`、**不再补尾斜杠** |
+| `core/network/build.gradle.kts` | 同上默认值 |
+| `app/.../SettingsViewModel.kt`、`SettingsScreen.kt` | 新增「测试连接」（先 `/api/v0/` 验地址、再打取流验密钥）；提示 4 秒后自动消失（以前是立刻 consume，等于闪一下） |
+| `core/network/src/test/.../lxs/LxSourceMusicApiServiceTest.kt`（新） | 6 个用例，覆盖上面 #3/#4/#5 与字段映射 |
+| `server/`（删） | 客户端直连网关后，BFF 成了多余一层 |
+
+## 设置页怎么填
+
+- **BASE_URL**：`127.0.0.1:1101`（**不用结尾斜杠**，客户端自动补 `http://`）
+- **API_KEY**：你网关的接口密钥
+- 点「**测试连接**」→ 会显示 `✓ 网关 1.1.17 · 音源 wy/kw/tx/mg · 密钥有效` 或明确的失败原因

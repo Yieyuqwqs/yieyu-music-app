@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,12 +36,16 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,154 +79,182 @@ fun SearchScreen(
     onIntent: (SearchIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = state.platform.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.weight(1f),
+    // 平台行的底边（父坐标系像素）：下拉卡片贴在这条线上，而不是钉死一个 dp 值
+    var platformRowBottomPx by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            PlatformRow(
+                current = state.platform,
+                expanded = state.showPlatformDialog,
+                onToggle = {
+                    onIntent(
+                        if (state.showPlatformDialog) {
+                            SearchIntent.DismissPlatformDialog
+                        } else {
+                            SearchIntent.OpenPlatformDialog
+                        },
+                    )
+                },
+                onMeasured = { platformRowBottomPx = it },
             )
-            TextButton(onClick = { onIntent(SearchIntent.OpenPlatformDialog) }) {
-                Text("切换平台", color = MaterialTheme.colorScheme.primary)
-            }
-        }
 
-        Text(
-            text = "搜索",
-            style = MaterialTheme.typography.displaySmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 20.dp, top = 4.dp),
-        )
+            Text(
+                text = "搜索",
+                style = MaterialTheme.typography.displaySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+            )
 
-        TextField(
-            value = state.keyword,
-            onValueChange = { onIntent(SearchIntent.KeywordChanged(it)) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            singleLine = true,
-            placeholder = { Text("搜索歌曲、歌手、专辑", style = MaterialTheme.typography.bodyLarge) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Color.White.copy(alpha = 0.55f),
-                unfocusedContainerColor = Color.White.copy(alpha = 0.4f),
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-            ),
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onIntent(SearchIntent.Submit) }),
-        )
+            TextField(
+                value = state.keyword,
+                onValueChange = { onIntent(SearchIntent.KeywordChanged(it)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                singleLine = true,
+                placeholder = { Text("搜索歌曲、歌手、专辑", style = MaterialTheme.typography.bodyLarge) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.White.copy(alpha = 0.55f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.4f),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onIntent(SearchIntent.Submit) }),
+            )
 
-        if (state.suggestions.isNotEmpty()) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.suggestions) { suggestion ->
-                    AssistChip(
-                        onClick = { onIntent(SearchIntent.HistoryClicked(suggestion)) },
-                        label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
-            Spacer(Modifier.size(8.dp))
-        }
-
-        state.error?.let { message ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text("重试") }
-            }
-        }
-
-        if (state.showHistory) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "最近搜索",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text("清空") }
-            }
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(state.history) { keyword ->
-                    AssistChip(
-                        onClick = { onIntent(SearchIntent.HistoryClicked(keyword)) },
-                        label = { Text(keyword, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                state.songs.isNotEmpty() -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            if (state.suggestions.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
-                        SongCard(
-                            song = song,
-                            isActive = state.nowPlaying?.id == song.id && state.isPlaying,
-                            onClick = { onIntent(SearchIntent.SongClicked(song, index)) },
+                    items(state.suggestions) { suggestion ->
+                        AssistChip(
+                            onClick = { onIntent(SearchIntent.HistoryClicked(suggestion)) },
+                            label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
-                    item {
-                        Footer(state = state, onLoadMore = { onIntent(SearchIntent.LoadMore) })
-                    }
                 }
+                Spacer(Modifier.size(8.dp))
+            }
 
-                state.isSearching -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-
-                state.showEmpty -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    Text("没有找到结果", style = MaterialTheme.typography.bodyMedium)
-                }
-
-                !state.hasSearched && state.history.isEmpty() -> Box(
-                    Modifier.fillMaxSize(),
-                    Alignment.Center,
+            state.error?.let { message ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "输入关键词，从${state.platform.label}找歌",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text("重试") }
                 }
-
-                else -> Unit
             }
-        }
 
+            if (state.showHistory) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "最近搜索",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text("清空") }
+                }
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.history) { keyword ->
+                        AssistChip(
+                            onClick = { onIntent(SearchIntent.HistoryClicked(keyword)) },
+                            label = { Text(keyword, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    state.songs.isNotEmpty() -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
+                            SongCard(
+                                song = song,
+                                isActive = state.nowPlaying?.id == song.id && state.isPlaying,
+                                onClick = { onIntent(SearchIntent.SongClicked(song, index)) },
+                            )
+                        }
+                        item {
+                            Footer(state = state, onLoadMore = { onIntent(SearchIntent.LoadMore) })
+                        }
+                    }
+
+                    state.isSearching -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+
+                    state.showEmpty -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        Text("没有找到结果", style = MaterialTheme.typography.bodyMedium)
+                    }
+
+                    !state.hasSearched && state.history.isEmpty() -> Box(
+                        Modifier.fillMaxSize(),
+                        Alignment.Center,
+                    ) {
+                        Text(
+                            text = "输入关键词，从${state.platform.label}找歌",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    else -> Unit
+                }
+            }
+
+            }
+
+        // 平台下拉：白底圆角卡片，贴着平台行往下展开（点空白处收起）
         if (state.showPlatformDialog) {
-            PlatformDialog(state = state, onIntent = onIntent)
+            PlatformScrim(onDismiss = { onIntent(SearchIntent.DismissPlatformDialog) })
+            PlatformMenu(
+                current = state.platform,
+                onSelect = { platform ->
+                    onIntent(SearchIntent.PlatformChanged(platform))
+                    onIntent(SearchIntent.ApplyPlatform)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 20.dp)
+                    .offset(
+                        y = with(density) {
+                            val px = if (platformRowBottomPx > 0f) {
+                                platformRowBottomPx
+                            } else {
+                                56.dp.toPx()
+                            }
+                            px.toDp()
+                        },
+                    ),
+            )
         }
     }
 }

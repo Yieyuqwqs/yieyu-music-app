@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import com.yieyu.core.ui.GlassSurface
 
 /** 极客风设置页：等宽字体 + 玻璃卡片 */
@@ -36,8 +37,12 @@ import com.yieyu.core.ui.GlassSurface
 fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
+    // 消息显示 4 秒后自动消失（以前是立刻 consume，等于闪一下就没了）
     LaunchedEffect(state.message) {
-        if (state.message != null) viewModel.consumeMessage()
+        if (state.message != null) {
+            delay(4_000)
+            viewModel.consumeMessage()
+        }
     }
 
     Column(
@@ -54,7 +59,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
         )
         Text(
-            text = "# 自建音源 API · 运行时配置",
+            text = "# LX-Source 网关 · 运行时配置",
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
@@ -77,21 +82,21 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TechField(
-                    label = "BASE_URL",
+                    label = "BASE_URL（网关根地址）",
                     value = state.baseUrl,
-                    placeholder = "https://your-api.example.com/",
+                    placeholder = "127.0.0.1:1101（不用填结尾斜杠）",
                     onChange = viewModel::onBaseUrl,
                 )
                 TechField(
-                    label = "API_KEY",
+                    label = "API_KEY（X-Request-Key）",
                     value = state.apiKey,
-                    placeholder = "sk-...",
+                    placeholder = "网关的接口密钥",
                     onChange = viewModel::onApiKey,
                 )
                 TechField(
-                    label = "KEY_HEADER（走 Header 时的字段名）",
+                    label = "KEY_HEADER（默认 X-Request-Key）",
                     value = state.keyHeader,
-                    placeholder = "X-API-KEY",
+                    placeholder = "X-Request-Key",
                     onChange = viewModel::onKeyHeader,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -107,6 +112,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = viewModel::save) { Text("应用") }
+                    TextButton(onClick = viewModel::testConnection) { Text("测试连接") }
                     TextButton(onClick = viewModel::resetApi) { Text("恢复默认") }
                 }
             }
@@ -117,7 +123,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InfoRow("当前音源平台", state.platform)
-                InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认（Secrets）")
+                InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
                 InfoRow("已收藏", "${state.favorites} 首")
             }
         }

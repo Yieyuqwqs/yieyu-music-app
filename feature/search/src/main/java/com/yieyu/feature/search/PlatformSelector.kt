@@ -1,0 +1,126 @@
+package com.yieyu.feature.search
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.yieyu.core.domain.repository.MusicPlatform
+
+/**
+ * 顶部平台行：左边是当前平台，右边是「更换」。
+ * 两处都可点，展开后用 [PlatformMenu] 贴在它下面。
+ *
+ * [onMeasured] 上报本行底边在父坐标系里的 y（像素），
+ * 让下拉卡片能精确贴住它——比钉死一个 dp 值稳（字体会变、间距会调）。
+ */
+@Composable
+internal fun PlatformRow(
+    current: MusicPlatform,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onMeasured: (bottomPx: Float) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    onMeasured(coords.positionInParent().y + coords.size.height)
+                }
+            }
+            .padding(start = 20.dp, end = 16.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = current.label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onToggle)
+                .padding(vertical = 6.dp),
+        )
+        Text(
+            text = if (expanded) "收起" else "更换",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+            modifier = Modifier
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+        )
+    }
+}
+
+/** 点空白处收起；顺手压暗一点背景，让白卡片更立起来 */
+@Composable
+internal fun PlatformScrim(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.10f))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onDismiss,
+            ),
+    )
+}
+
+/** 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线 */
+@Composable
+internal fun PlatformMenu(
+    current: MusicPlatform,
+    onSelect: (MusicPlatform) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.widthIn(min = 176.dp),
+        shape = RoundedCornerShape(20.dp),
+        color = Color.White.copy(alpha = 0.97f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 14.dp,
+    ) {
+        Column(Modifier.padding(vertical = 8.dp)) {
+            MusicPlatform.entries.forEach { platform ->
+                val selected = platform == current
+                Text(
+                    text = platform.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(platform) }
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                )
+            }
+        }
+    }
+}

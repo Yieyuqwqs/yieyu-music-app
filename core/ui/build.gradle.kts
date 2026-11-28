@@ -22,6 +22,10 @@ dependencies {
     api(platform(libs.androidx.compose.bom))
     api(libs.androidx.compose.ui)
     api(libs.androidx.compose.material3)
+    // 本模块直接用到：Canvas / LazyColumn（foundation）、
+    // animateColorAsState / rememberInfiniteTransition（animation）
+    api(libs.androidx.compose.foundation)
+    api(libs.androidx.compose.animation)
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette)
     implementation(libs.hilt.android)

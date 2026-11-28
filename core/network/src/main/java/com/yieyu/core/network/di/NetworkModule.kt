@@ -12,9 +12,9 @@ import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
-import com.yieyu.core.network.remote.RemoteApiProvider
-import com.yieyu.core.network.remote.RemoteApiService
-import com.yieyu.core.network.remote.RemoteMusicApiService
+import com.yieyu.core.network.lxs.LxSourceClient
+import com.yieyu.core.network.lxs.LxSourceGateway
+import com.yieyu.core.network.lxs.LxSourceMusicApiService
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -56,9 +56,8 @@ object NetworkModule {
         }
         .build()
 
-    @Provides
-    @Singleton
-    fun provideRemoteApi(provider: RemoteApiProvider): RemoteApiService = provider.create()
+    // 说明：网关客户端（:core:network/lxs）每次请求都会读一遍设置，
+    // 所以在设置页改了地址/密钥**立刻生效**，不需要重启，也不需要重建 Retrofit。
 }
 
 @Module
@@ -67,7 +66,12 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
-    abstract fun bindMusicApiService(impl: RemoteMusicApiService): MusicApiService
+    abstract fun bindMusicApiService(impl: LxSourceMusicApiService): MusicApiService
+
+    /** LX-Source 网关端口（单测可替换成假实现） */
+    @Binds
+    @Singleton
+    abstract fun bindLxSourceGateway(impl: LxSourceClient): LxSourceGateway
 
     @Binds
     @Singleton

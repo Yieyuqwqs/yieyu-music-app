@@ -59,6 +59,8 @@ class SearchViewModel @Inject constructor(
                 sourceSettings.update(currentState().platform)
                 dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
                 sendEffect(SearchEffect.ShowMessage("已切换到${currentState().platform.label}"))
+                // 换源后立刻用新平台重搜：否则用户切了平台还看着上一份（或空白）结果
+                if (currentState().keyword.isNotBlank()) dispatch(SearchIntent.Submit)
             }
 
             is SearchIntent.LoadHistory ->
