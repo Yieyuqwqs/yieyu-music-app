@@ -36,6 +36,7 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     val quality: AudioQuality = AudioQuality.HIGH,
+    val gain: Float = 1f,
     val error: String? = null,
 ) {
     val hasNext: Boolean get() = index in 0 until queue.lastIndex
