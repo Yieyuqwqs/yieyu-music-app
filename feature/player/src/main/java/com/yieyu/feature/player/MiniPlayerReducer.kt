@@ -11,9 +11,11 @@ internal object MiniPlayerReducer : Reducer<MiniPlayerUiState, MiniPlayerIntent>
                 isPlaying = intent.playback.isPlaying,
                 isBuffering = intent.playback.isBuffering,
                 hasNext = intent.playback.hasNext,
+                progress = intent.playback.progress,
             )
 
             MiniPlayerIntent.TogglePlay -> current
             MiniPlayerIntent.Next -> current
+            MiniPlayerIntent.Previous -> current
         }
 }
