@@ -129,7 +129,7 @@ class SearchReducerTest {
         assertEquals(MusicPlatform.QQ, switched.platform)
 
         val withResults = switched.copy(songs = listOf(song("1")), hasSearched = true)
-        val applied = reduce(withResults, SearchIntent.ApplySource)
+        val applied = reduce(withResults, SearchIntent.ApplyPlatform)
         assertFalse(applied.showPlatformDialog)
         assertTrue(applied.songs.isEmpty())
         assertFalse(applied.hasSearched)
