@@ -2,7 +2,8 @@ package com.yieyu.core.network.netease
 
 import kotlinx.serialization.Serializable
 
-/** NeteaseCloudMusicApi 风格返回体（/search、/song/url、/lyric） */
+/** 网易云「明文旧接口」返回体（已实测：search / song/detail / enhance/player/url / lyric） */
+
 @Serializable
 data class NeteaseSearchResponse(
     val code: Int? = null,
@@ -11,17 +12,17 @@ data class NeteaseSearchResponse(
 
 @Serializable
 data class NeteaseSearchResult(
-    val songs: List<NeteaseSong> = emptyList(),
+    val songs: List<NeteaseSearchSong> = emptyList(),
     val songCount: Int = 0,
 )
 
 @Serializable
-data class NeteaseSong(
+data class NeteaseSearchSong(
     val id: Long,
     val name: String? = null,
-    val ar: List<NeteaseArtist> = emptyList(),
-    val al: NeteaseAlbum? = null,
-    val dt: Long = 0L,
+    val duration: Long = 0L,
+    val artists: List<NeteaseArtist> = emptyList(),
+    val album: NeteaseAlbumBrief? = null,
 )
 
 @Serializable
@@ -31,7 +32,27 @@ data class NeteaseArtist(
 )
 
 @Serializable
-data class NeteaseAlbum(
+data class NeteaseAlbumBrief(
+    val id: Long? = null,
+    val name: String? = null,
+)
+
+@Serializable
+data class NeteaseDetailResponse(
+    val songs: List<NeteaseSongDetail> = emptyList(),
+)
+
+@Serializable
+data class NeteaseSongDetail(
+    val id: Long,
+    val name: String? = null,
+    val duration: Long = 0L,
+    val artists: List<NeteaseArtist> = emptyList(),
+    val album: NeteaseAlbumDetail? = null,
+)
+
+@Serializable
+data class NeteaseAlbumDetail(
     val id: Long? = null,
     val name: String? = null,
     val picUrl: String? = null,
@@ -49,6 +70,8 @@ data class NeteaseSongUrl(
     val url: String? = null,
     val br: Int? = null,
     val size: Long? = null,
+    val level: String? = null,
+    val type: String? = null,
     val code: Int? = null,
 )
 
@@ -56,7 +79,6 @@ data class NeteaseSongUrl(
 data class NeteaseLyricResponse(
     val code: Int? = null,
     val lrc: NeteaseLrc? = null,
-    val tlyric: NeteaseLrc? = null,
 )
 
 @Serializable
