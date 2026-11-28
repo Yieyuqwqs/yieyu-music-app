@@ -1,0 +1,121 @@
+#!/system/bin/sh
+# 预编译不变量检查：不依赖 JDK/SDK，手机 / CI / 电脑都能跑
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+TMP=.preflight; rm -rf $TMP; mkdir -p $TMP
+FAILED=0
+fail() { FAILED=1; printf 'FAIL  %s\n' "$*"; }
+ok()   { printf 'ok    %s\n' "$*"; }
+
+# ---------- 1. version catalog 引用 ----------
+awk '
+  /^\[libraries\]/ { sec=1; next }
+  /^\[plugins\]/   { sec=2; next }
+  /^\[/            { sec=0; next }
+  sec==1 && $2 == "=" { k=$1; gsub(/-/,".",k); print "libs." k }
+  sec==2 && $2 == "=" { k=$1; gsub(/-/,".",k); print "libs.plugins." k }
+' gradle/libs.versions.toml | sort -u > $TMP/catalog.txt
+
+grep -ohE 'libs\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*' $(find . -name '*.gradle.kts') \
+  | sort -u > $TMP/used.txt
+
+grep -vxF -f $TMP/catalog.txt $TMP/used.txt > $TMP/missing.txt || true
+if [ -s $TMP/missing.txt ]; then
+  fail "catalog 缺失引用：$(tr '\n' ' ' < $TMP/missing.txt)"
+else
+  ok "catalog 引用完整（$(grep -c '' $TMP/used.txt) 个 accessor）"
+fi
+
+# ---------- 2. 包名 / 目录 ----------
+BAD=0
+for f in $(find . -name '*.kt' -o -name '*.java'); do
+  pkg=$(sed -n 's/^package \(.*\)$/\1/p' "$f" | head -1)
+  d=$(echo "$f" | sed -n 's#.*/src/main/java/\(.*\)/[^/]*#\1#p')
+  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/main/kotlin/\(.*\)/[^/]*#\1#p')
+  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/test/java/\(.*\)/[^/]*#\1#p')
+  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/test/kotlin/\(.*\)/[^/]*#\1#p')
+  [ -z "$d" ] && d=$(echo "$f" | sed -n 's#.*/src/androidTest/java/\(.*\)/[^/]*#\1#p')
+  d=$(echo "$d" | tr '/' '.')
+  if [ "$pkg" != "$d" ]; then fail "包名不符 $f  pkg=$pkg path=$d"; BAD=1; fi
+done
+[ $BAD -eq 0 ] && ok "包名/路径一致（$(find . -name '*.kt' -o -name '*.java' | wc -l) 个文件）"
+
+# ---------- 3. 大括号平衡 ----------
+BAD=0
+for f in $(find . -name '*.kt' -o -name '*.c' -o -name '*.cpp' -o -name '*.h'); do
+  o=$(tr -cd '{' < "$f" | wc -c); c=$(tr -cd '}' < "$f" | wc -c)
+  if [ "$o" != "$c" ]; then fail "括号不平衡 $f ($o/$c)"; BAD=1; fi
+done
+[ $BAD -eq 0 ] && ok "括号平衡"
+
+# ---------- 4. JNI 符号双向匹配 ----------
+: > $TMP/expect.txt
+for f in $(grep -rl 'external fun' --include='*.kt' .); do
+  pkg=$(sed -n 's/^package \(.*\)$/\1/p' "$f" | head -1)
+  cls=$(basename "$f" .kt)
+  prefix="Java_$(echo "$pkg" | tr '.' '_')_${cls}_"
+  for m in $(grep -oE 'external fun [A-Za-z0-9_]+' "$f" | awk '{print $3}' | sort -u); do
+    echo "${prefix}${m}" >> $TMP/expect.txt
+  done
+done
+sort -u $TMP/expect.txt > $TMP/expect_sorted.txt && mv $TMP/expect_sorted.txt $TMP/expect.txt
+grep -rhoE 'Java_[A-Za-z0-9_]+' --include='*.cpp' . | sort -u > $TMP/actual.txt
+
+grep -vxF -f $TMP/actual.txt $TMP/expect.txt > $TMP/jni_missing.txt || true
+grep -vxF -f $TMP/expect.txt $TMP/actual.txt > $TMP/jni_extra.txt || true
+
+if [ -s $TMP/jni_missing.txt ]; then
+  fail "JNI 未实现：$(tr '\n' ' ' < $TMP/jni_missing.txt)"
+else
+  ok "JNI 符号匹配（$(grep -c '' $TMP/expect.txt) 个，C++ 未被引用 $(wc -l < $TMP/jni_extra.txt) 个）"
+fi
+
+# ---------- 5. settings 与模块目录一致 ----------
+grep -oE 'include\(":[A-Za-z0-9:_-]+"\)' settings.gradle.kts \
+  | sed 's/include("//;s/")//;s#^:##;s#:#/#g' | sort -u > $TMP/mods.txt
+BAD=0
+while read -r m; do
+  [ -f "$m/build.gradle.kts" ] || { fail "模块缺 build.gradle.kts：$m"; BAD=1; }
+done < $TMP/mods.txt
+[ $BAD -eq 0 ] && ok "settings 与模块目录一致（$(grep -c '' $TMP/mods.txt) 个模块）"
+
+# ---------- 6. 红线：无本地扫描 / 无 JS / 无 LiveData ----------
+if grep -rqE '^import android\.provider\.MediaStore|MediaStore\.|MediaScannerConnection' --include='*.kt' .; then
+  fail "红线：出现 MediaStore 实际调用"
+else
+  ok "红线：无本地媒体扫描"
+fi
+if grep -rqE '^import (android\.webkit|com\.easylogging|org\.mozilla)|WebView|QuickJS|Rhino' --include='*.kt' .; then
+  fail "红线：出现 JS 引擎痕迹"
+else
+  ok "红线：无 JS 引擎"
+fi
+if grep -rqE '^import androidx\.lifecycle\.(LiveData|MutableLiveData)|LiveData<|MutableLiveData' --include='*.kt' .; then
+  fail "红线：出现 LiveData"
+else
+  ok "红线：无 LiveData（纯 StateFlow/State）"
+fi
+
+# ---------- 7. 红线：ExoPlayer 只能在 core:player ----------
+leak=$(grep -rlE '^import androidx\.media3\.exoplayer' --include='*.kt' . | grep -v '^\./core/player/' || true)
+if [ -n "$leak" ]; then
+  fail "红线：core:player 之外引入 ExoPlayer：$(echo $leak | tr '\n' ' ')"
+else
+  ok "红线：ExoPlayer 仅 :core:player 引入"
+fi
+
+# ---------- 8. Manifest 声明的组件确实存在 ----------
+if grep -q 'service.PlaybackService' core/player/src/main/AndroidManifest.xml; then
+  if [ -f core/player/src/main/java/com/yieyu/core/player/service/PlaybackService.kt ]; then
+    ok "Manifest 服务类存在"
+  else
+    fail "Manifest 声明了 PlaybackService 但文件不存在"
+  fi
+fi
+
+sh scripts/check_impl.sh || FAILED=1
+
+rm -rf $TMP
+echo "----------------------------------------"
+if [ $FAILED -eq 0 ]; then echo "PREFLIGHT PASS"; exit 0; else echo "PREFLIGHT FAIL"; exit 1; fi
