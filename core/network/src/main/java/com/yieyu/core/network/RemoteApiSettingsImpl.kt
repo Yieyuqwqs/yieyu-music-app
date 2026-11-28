@@ -13,14 +13,18 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    override fun baseUrl(): String = prefs.getString(KEY_BASE_URL, null)
-        ?: BuildConfig.MUSIC_API_BASE_URL
+    override fun baseUrl(): String {
+        val stored = prefs.getString(KEY_BASE_URL, null)
+        val candidate = stored ?: BuildConfig.MUSIC_API_BASE_URL
+        return normalize(candidate)
+    }
 
-    override fun apiKey(): String = prefs.getString(KEY_API_KEY, null)
-        ?: BuildConfig.MUSIC_API_KEY
+    override fun apiKey(): String =
+        (prefs.getString(KEY_API_KEY, null) ?: BuildConfig.MUSIC_API_KEY).trim()
 
-    override fun keyHeader(): String = prefs.getString(KEY_HEADER, null)
-        ?: BuildConfig.MUSIC_API_KEY_HEADER
+    override fun keyHeader(): String =
+        (prefs.getString(KEY_HEADER, null) ?: BuildConfig.MUSIC_API_KEY_HEADER)
+            .ifBlank { "X-API-KEY" }
 
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
@@ -40,9 +44,11 @@ class RemoteApiSettingsImpl @Inject constructor(
         prefs.edit().clear().apply()
     }
 
+    /** 空白/非法一律回落默认，避免 Retrofit.baseUrl 抛异常导致启动崩溃 */
     private fun normalize(url: String): String {
-        val trimmed = url.trim().ifBlank { BuildConfig.MUSIC_API_BASE_URL }
-        return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+        val trimmed = url.trim().ifBlank { BuildConfig.MUSIC_API_BASE_URL.trim() }
+        val safe = trimmed.ifBlank { DEFAULT_BASE_URL }
+        return if (safe.endsWith("/")) safe else "$safe/"
     }
 
     private companion object {
@@ -51,5 +57,6 @@ class RemoteApiSettingsImpl @Inject constructor(
         const val KEY_API_KEY = "api_key"
         const val KEY_HEADER = "key_header"
         const val KEY_IN_QUERY = "key_in_query"
+        const val DEFAULT_BASE_URL = "https://api.example.com/"
     }
 }
