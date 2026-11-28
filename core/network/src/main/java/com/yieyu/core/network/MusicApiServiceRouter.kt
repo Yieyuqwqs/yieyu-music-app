@@ -27,6 +27,9 @@ class MusicApiServiceRouter @Inject constructor(
     override suspend fun getLyric(songId: String): LyricResponseEntity =
         delegate().getLyric(songId)
 
+    override suspend fun suggestions(keyword: String): List<String> =
+        delegate().suggestions(keyword)
+
     private fun delegate(): MusicApiService {
         val platform = settings.platform()
         if (platform == MusicPlatform.NETEASE) return netease
