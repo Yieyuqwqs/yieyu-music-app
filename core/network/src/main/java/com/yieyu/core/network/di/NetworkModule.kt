@@ -9,9 +9,9 @@ import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicApiServiceRouter
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
+import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.netease.NeteaseApiProvider
 import com.yieyu.core.network.netease.NeteaseApiService
-import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -42,14 +42,6 @@ object NetworkModule {
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
-        .addInterceptor { chain ->
-            chain.proceed(
-                chain.request().newBuilder()
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "YieYuMusic/1.0 (Android)")
-                    .build(),
-            )
-        }
         .apply {
             if (BuildConfig.DEBUG) {
                 addInterceptor(
@@ -63,16 +55,13 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideNeteaseApi(provider: NeteaseApiProvider): NeteaseApiService = provider.create()
+
     /**
-     * 唯一注入口：路由会在每次请求时按用户设置选择 Mock 或真实平台，
-     * 所以 Repository / Domain / UI 都不需要知道来源。
+     * 唯一注入口：路由会按用户选择的平台分发，Repository / Domain / UI 都不感知来源。
      */
     @Provides
     @Singleton
-    @Provides
-    @Singleton
-    fun provideNeteaseApi(provider: NeteaseApiProvider): NeteaseApiService = provider.create()
-
     fun provideMusicApiService(router: MusicApiServiceRouter): MusicApiService = router
 }
 
