@@ -103,17 +103,14 @@ fun SearchScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (state.source == com.yieyu.core.domain.repository.MusicSource.MOCK) {
+                text = "平台：${state.platform.label}",
                     "来源：内置示例"
-                } else {
-                    "来源：真实平台"
-                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onIntent(SearchIntent.OpenSourceDialog) }) {
-                Text("切换来源")
+            TextButton(onClick = { onIntent(SearchIntent.OpenPlatformDialog) }) {
+                Text("切换平台")
             }
         }
 
@@ -166,8 +163,8 @@ fun SearchScreen(
             Spacer(Modifier.size(8.dp))
         }
 
-        if (state.showSourceDialog) {
-            SourceDialog(state = state, onIntent = onIntent)
+        if (state.showPlatformDialog) {
+            PlatformDialog(state = state, onIntent = onIntent)
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
