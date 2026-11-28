@@ -1,7 +1,7 @@
 package com.yieyu.feature.search
 
 import com.yieyu.core.domain.model.Song
-import com.yieyu.core.domain.repository.MusicSource
+import com.yieyu.core.domain.repository.MusicPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -122,24 +122,23 @@ class SearchReducerTest {
 
     @Test
     fun sourceChanged_andApplied_clearsResults() {
-        val opened = reduce(initial, SearchIntent.OpenSourceDialog)
-        assertTrue(opened.showSourceDialog)
+        val opened = reduce(initial, SearchIntent.OpenPlatformDialog)
+        assertTrue(opened.showPlatformDialog)
 
-        val switched = reduce(opened, SearchIntent.SourceChanged(MusicSource.NETEASE))
-        assertEquals(MusicSource.NETEASE, switched.source)
+        val switched = reduce(opened, SearchIntent.PlatformChanged(MusicPlatform.QQ))
+        assertEquals(MusicPlatform.QQ, switched.platform)
 
         val withResults = switched.copy(songs = listOf(song("1")), hasSearched = true)
         val applied = reduce(withResults, SearchIntent.ApplySource)
-        assertFalse(applied.showSourceDialog)
+        assertFalse(applied.showPlatformDialog)
         assertTrue(applied.songs.isEmpty())
         assertFalse(applied.hasSearched)
     }
 
     @Test
-    fun sourceLoaded_fillsUrl() {
-        val next = reduce(initial, SearchIntent.SourceLoaded(MusicSource.NETEASE, "https://api.example.com/"))
-        assertEquals(MusicSource.NETEASE, next.source)
-        assertEquals("https://api.example.com/", next.sourceBaseUrl)
+    fun platformLoaded_fillsSelection() {
+        val next = reduce(initial, SearchIntent.PlatformLoaded(MusicPlatform.NETEASE))
+        assertEquals(MusicPlatform.NETEASE, next.platform)
     }
 
     private fun reduce(state: SearchUiState, intent: SearchIntent) = SearchReducer.reduce(state, intent)
