@@ -3,3 +3,8 @@
 -keepclasseswithmembernames,includedescriptorclasses class com.yieyu.core.nativebridge.NativeAudioBridge {
     native <methods>;
 }
+
+-keep class com.yieyu.core.nativebridge.LyricBridge { *; }
+-keepclasseswithmembernames,includedescriptorclasses class com.yieyu.core.nativebridge.LyricBridge {
+    native <methods>;
+}
