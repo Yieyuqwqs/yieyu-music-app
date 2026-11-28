@@ -40,6 +40,8 @@ data class PlayUrlResponseEntity(
     val quality: String? = null,
     val size: Long? = null,
     val expiresAt: Long? = null,
+    val headers: Map<String, String> = emptyMap(),
+)
 )
 
 @Serializable
