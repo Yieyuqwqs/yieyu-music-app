@@ -26,6 +26,7 @@ class MiniPlayerViewModel @Inject constructor(
         when (intent) {
             MiniPlayerIntent.TogglePlay -> player.toggle()
             MiniPlayerIntent.Next -> player.next()
+            MiniPlayerIntent.Previous -> player.previous()
             else -> Unit
         }
     }
