@@ -22,7 +22,7 @@ android {
         release {
             // 个人项目：release 复用 debug 签名，正式发布需换成自己的 keystore
             signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = true
+            isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
