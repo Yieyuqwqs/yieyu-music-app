@@ -18,8 +18,8 @@ android {
     }
     buildTypes {
         release {
-            // 正式包默认要求真实接口；仍想用 Mock 改成 true 即可
-            buildConfigField("boolean", "USE_MOCK_API", "false")
+            // 发布版默认同样走 Mock；接真实 API 时把这里与上面的 true 一起改
+            buildConfigField("boolean", "USE_MOCK_API", "true")
         }
     }
     buildFeatures { buildConfig = true }
