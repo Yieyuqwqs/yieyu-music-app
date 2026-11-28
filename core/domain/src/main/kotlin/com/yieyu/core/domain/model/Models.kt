@@ -10,10 +10,12 @@ data class Song(
     val durationMs: Long = 0L,
 )
 
-enum class AudioQuality(val apiValue: String) {
-    STANDARD("standard"),
-    HIGH("higher"),
-    LOSSLESS("lossless"),
+enum class AudioQuality(val apiValue: String, val label: String) {
+    STANDARD("standard", "128k"),
+    HIGH("exhigh", "320k"),
+    FLAC("lossless", "FLAC"),
+    FLAC_24BIT("hires", "FLAC 24bit"),
+    MASTER("jymaster", "Master"),
 }
 
 data class PlayUrl(
