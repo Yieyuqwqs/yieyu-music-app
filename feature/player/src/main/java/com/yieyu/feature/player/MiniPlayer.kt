@@ -1,6 +1,8 @@
 package com.yieyu.feature.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +22,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,37 +35,56 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.yieyu.core.ui.GlassSurface
+import com.yieyu.core.ui.rememberCoverColor
 
-/** 全局底部迷你播放条：进度线 + 封面 + 歌名 + 上一首/播放/下一首 */
+/** 全局底部迷你播放条：毛玻璃 + 封面色渐变 + 进度线 */
 @Composable
 fun MiniPlayerRoute(
     onOpenPlayer: () -> Unit,
     viewModel: MiniPlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val fallback = MaterialTheme.colorScheme.primary
+    val coverColor by rememberCoverColor(state.song?.coverUrl, fallback)
 
-    AnimatedVisibility(visible = state.song != null) {
-        MiniPlayer(state = state, onIntent = viewModel::dispatch, onOpen = onOpenPlayer)
+    AnimatedVisibility(
+        visible = state.song != null,
+        enter = slideInVertically { it / 2 },
+        exit = slideOutVertically { it / 2 },
+    ) {
+        MiniPlayer(
+            state = state,
+            coverColor = coverColor,
+            onIntent = viewModel::dispatch,
+            onOpen = onOpenPlayer,
+        )
     }
 }
 
 @Composable
 private fun MiniPlayer(
     state: MiniPlayerUiState,
+    coverColor: Color,
     onIntent: (MiniPlayerIntent) -> Unit,
     onOpen: () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-        color = Color.White.copy(alpha = 0.82f),
-        tonalElevation = 0.dp,
+    GlassSurface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(24.dp),
+        tint = coverColor,
+        alpha = 0.28f,
+        borderAlpha = 0.5f,
     ) {
         Column {
             LinearProgressIndicator(
                 progress = { state.progress.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .padding(horizontal = 22.dp),
+                color = Color.White.copy(alpha = 0.9f),
+                trackColor = Color.White.copy(alpha = 0.18f),
             )
             Row(
                 modifier = Modifier
@@ -76,7 +96,7 @@ private fun MiniPlayer(
                 AsyncImage(
                     model = state.song?.coverUrl,
                     contentDescription = null,
-                    modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)),
+                    modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)),
                     contentScale = ContentScale.Crop,
                 )
                 Spacer(Modifier.width(10.dp))
@@ -84,32 +104,41 @@ private fun MiniPlayer(
                     Text(
                         text = state.song?.title.orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = state.song?.artist.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.66f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(onClick = { onIntent(MiniPlayerIntent.Previous) }) {
-                    Icon(Icons.Filled.SkipPrevious, contentDescription = "上一首")
+                    Icon(
+                        imageVector = Icons.Filled.SkipPrevious,
+                        contentDescription = "上一首",
+                        tint = Color.White.copy(alpha = 0.9f),
+                    )
                 }
                 IconButton(onClick = { onIntent(MiniPlayerIntent.TogglePlay) }) {
                     Icon(
                         imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = if (state.isPlaying) "暂停" else "播放",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = Color.White,
                     )
                 }
                 IconButton(
                     onClick = { onIntent(MiniPlayerIntent.Next) },
                     enabled = state.hasNext,
                 ) {
-                    Icon(Icons.Filled.SkipNext, contentDescription = "下一首")
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = "下一首",
+                        tint = Color.White.copy(alpha = if (state.hasNext) 0.9f else 0.35f),
+                    )
                 }
             }
         }
