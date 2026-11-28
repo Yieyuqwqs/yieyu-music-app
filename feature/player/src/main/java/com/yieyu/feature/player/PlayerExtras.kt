@@ -1,6 +1,8 @@
 package com.yieyu.feature.player
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +70,7 @@ internal fun ExtraRow(
 }
 
 /** 音质档位 + C 层增益面板 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TuningDialog(
     state: PlayerUiState,
@@ -83,7 +86,7 @@ internal fun TuningDialog(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -122,10 +125,3 @@ fun PlayMode.icon(): ImageVector = when (this) {
     PlayMode.SHUFFLE -> Icons.Filled.Shuffle
 }
 
-/** 音质文案 */
-val AudioQuality.label: String
-    get() = when (this) {
-        AudioQuality.STANDARD -> "标准"
-        AudioQuality.HIGH -> "高"
-        AudioQuality.LOSSLESS -> "无损"
-    }
