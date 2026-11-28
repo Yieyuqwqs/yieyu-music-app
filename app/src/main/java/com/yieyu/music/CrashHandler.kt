@@ -8,7 +8,7 @@ import java.io.File
 /**
  * 全局崩溃捕获：保存堆栈到文件 + 拉起全屏崩溃页显示堆栈。
  * 文件位置（可直接用文件管理器拿到）：
- *   /sdcard/Android/data/com.yieyu.musicplayer/files/crash/*.txt
+ *   /sdcard/Android/data/com.yieyu.musicplayer/files/crash/  （每个崩溃一个 txt）
  *   /data/data/com.yieyu.musicplayer/files/crash/last.txt
  */
 object CrashHandler {
