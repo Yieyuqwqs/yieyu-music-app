@@ -12,16 +12,57 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
             if (current.keyword.isBlank() || current.isSearching) {
                 current
             } else {
-                current.copy(isSearching = true, hasSearched = true)
+                current.copy(
+                    isSearching = true,
+                    hasSearched = true,
+                    page = 1,
+                    songs = emptyList(),
+                    canLoadMore = false,
+                    error = null,
+                )
             }
 
-        is SearchIntent.ResultArrived ->
-            current.copy(isSearching = false, hasSearched = true, songs = intent.songs)
+        is SearchIntent.LoadMore ->
+            if (current.isSearching || current.isLoadingMore || !current.canLoadMore) {
+                current
+            } else {
+                current.copy(isLoadingMore = true)
+            }
 
-        is SearchIntent.Failed ->
-            current.copy(isSearching = false, hasSearched = true)
+        is SearchIntent.Retry ->
+            if (current.keyword.isBlank()) current else current.copy(isSearching = true, error = null)
 
-        is SearchIntent.SongClicked ->
-            current.copy(nowPlaying = intent.song, isPlaying = true)
+        is SearchIntent.ResultArrived -> {
+            val merged = if (intent.page <= 1) {
+                intent.songs
+            } else {
+                (current.songs + intent.songs).distinctBy { it.id }
+            }
+            current.copy(
+                isSearching = false,
+                isLoadingMore = false,
+                hasSearched = true,
+                songs = merged,
+                page = intent.page,
+                canLoadMore = intent.hasMore,
+                error = null,
+            )
+        }
+
+        is SearchIntent.Failed -> current.copy(
+            isSearching = false,
+            isLoadingMore = false,
+            error = intent.message,
+        )
+
+        is SearchIntent.HistoryLoaded -> current.copy(history = intent.items)
+
+        is SearchIntent.HistoryClicked -> current.copy(keyword = intent.keyword)
+
+        is SearchIntent.ClearHistory -> current.copy(history = emptyList())
+
+        is SearchIntent.LoadHistory -> current
+
+        is SearchIntent.SongClicked -> current.copy(nowPlaying = intent.song, isPlaying = true)
     }
 }
