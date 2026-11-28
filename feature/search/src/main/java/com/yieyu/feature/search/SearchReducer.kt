@@ -63,23 +63,18 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
 
         is SearchIntent.LoadHistory -> current
 
-        is SearchIntent.LoadSource -> current
+        is SearchIntent.LoadPlatform -> current
 
-        is SearchIntent.OpenSourceDialog -> current.copy(showSourceDialog = true)
+        is SearchIntent.OpenPlatformDialog -> current.copy(showPlatformDialog = true)
 
-        is SearchIntent.DismissSourceDialog -> current.copy(showSourceDialog = false)
+        is SearchIntent.DismissPlatformDialog -> current.copy(showPlatformDialog = false)
 
-        is SearchIntent.SourceLoaded -> current.copy(
-            source = intent.source,
-            sourceBaseUrl = intent.baseUrl,
-        )
+        is SearchIntent.PlatformLoaded -> current.copy(platform = intent.platform)
 
-        is SearchIntent.SourceChanged -> current.copy(source = intent.source)
+        is SearchIntent.PlatformChanged -> current.copy(platform = intent.platform)
 
-        is SearchIntent.BaseUrlChanged -> current.copy(sourceBaseUrl = intent.value)
-
-        is SearchIntent.ApplySource -> current.copy(
-            showSourceDialog = false,
+        is SearchIntent.ApplyPlatform -> current.copy(
+            showPlatformDialog = false,
             songs = emptyList(),
             hasSearched = false,
             page = 0,
