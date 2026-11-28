@@ -67,10 +67,10 @@ class EntityMapperTest {
     @Test
     fun playUrl_mapsQualityAndSize() {
         val playUrl = PlayUrlResponseEntity(url = "https://a/b.mp3", size = 1024L)
-            .toDomain(AudioQuality.LOSSLESS)
+            .toDomain(AudioQuality.FLAC)
 
         assertEquals("https://a/b.mp3", playUrl.url)
-        assertEquals(AudioQuality.LOSSLESS, playUrl.quality)
+        assertEquals(AudioQuality.FLAC, playUrl.quality)
         assertEquals(1024L, playUrl.sizeBytes)
     }
 }
