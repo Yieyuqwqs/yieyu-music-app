@@ -36,6 +36,9 @@ class MusicRepositoryImpl @Inject constructor(
         return response.toDomain(quality)
     }
 
+    override suspend fun suggestions(keyword: String): List<String> =
+        runCatching { api.suggestions(keyword) }.getOrDefault(emptyList())
+
     override suspend fun getLyric(songId: String): Lyric {
         val response = api.getLyric(songId)
         if (!isSuccess(response.code)) {
