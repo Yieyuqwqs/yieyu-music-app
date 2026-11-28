@@ -1,57 +1,63 @@
 package com.yieyu.feature.search
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.yieyu.core.domain.repository.MusicPlatform
 
-/** 内置平台选择：目前只有网易云接通，其余四家明确标注未接入 */
+/** 平台切换弹层：竖排列表，当前项用主色标记 */
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 internal fun PlatformDialog(
     state: SearchUiState,
     onIntent: (SearchIntent) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = { onIntent(SearchIntent.DismissPlatformDialog) },
-        title = { Text("选择音乐平台") },
-        text = {
-            Column {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MusicPlatform.entries.forEach { platform ->
-                        FilterChip(
-                            selected = state.platform == platform,
-                            enabled = platform.available,
-                            onClick = { onIntent(SearchIntent.PlatformChanged(platform)) },
-                            label = {
-                                Text(if (platform.available) platform.label else "${platform.label}（待接入）")
-                            },
+    Dialog(onDismissRequest = { onIntent(SearchIntent.DismissPlatformDialog) }) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color.White.copy(alpha = 0.96f),
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(vertical = 8.dp)) {
+                MusicPlatform.entries.forEachIndexed { index, platform ->
+                    val selected = platform == state.platform
+                    Text(
+                        text = platform.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onIntent(SearchIntent.PlatformChanged(platform))
+                                onIntent(SearchIntent.ApplyPlatform)
+                            }
+                            .padding(horizontal = 28.dp, vertical = 14.dp),
+                    )
+                    if (index != MusicPlatform.entries.lastIndex) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                            modifier = Modifier.padding(horizontal = 20.dp),
                         )
                     }
                 }
-                Text(
-                    text = "网易云已内置直连（明文接口，无需自建服务，匿名通常为 128k）；QQ / 酷狗 / 酷我 / 咪咕 需要各自签名算法，未做之前不会假装可用。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 12.dp),
-                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onIntent(SearchIntent.ApplyPlatform) }) { Text("应用") }
-        },
-        dismissButton = {
-            TextButton(onClick = { onIntent(SearchIntent.DismissPlatformDialog) }) { Text("取消") }
-        },
-    )
+        }
+    }
 }
