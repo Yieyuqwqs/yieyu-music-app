@@ -99,8 +99,14 @@ class RemoteMusicApiService @Inject constructor(
             !artist.isNullOrBlank() -> listOf(ArtistEntity(name = artist))
             else -> emptyList()
         },
-        album = album?.let { AlbumEntity(name = it) },
-        coverUrl = cover ?: pic,
+        album = run {
+            val coverUrl = cover ?: pic
+            if (album == null && coverUrl == null) {
+                null
+            } else {
+                AlbumEntity(name = album, coverUrl = coverUrl)
+            }
+        },
         durationMs = if (durationMs > 0) durationMs else duration * 1000L,
     )
 }
