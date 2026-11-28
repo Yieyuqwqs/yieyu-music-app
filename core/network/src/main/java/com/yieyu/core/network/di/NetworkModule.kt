@@ -1,19 +1,18 @@
 package com.yieyu.core.network.di
 
-import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
-import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
-import com.yieyu.core.network.FavoriteRepositoryImpl
+import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.network.BuildConfig
+import com.yieyu.core.network.FavoriteRepositoryImpl
 import com.yieyu.core.network.MusicApiService
-import com.yieyu.core.network.MusicApiServiceRouter
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
-import com.yieyu.core.network.netease.NeteaseApiProvider
-import com.yieyu.core.network.netease.NeteaseApiService
+import com.yieyu.core.network.remote.RemoteApiProvider
+import com.yieyu.core.network.remote.RemoteApiService
+import com.yieyu.core.network.remote.RemoteMusicApiService
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -40,9 +39,9 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .apply {
             if (BuildConfig.DEBUG) {
@@ -57,19 +56,16 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideNeteaseApi(provider: NeteaseApiProvider): NeteaseApiService = provider.create()
-
-    /**
-     * 唯一注入口：路由会按用户选择的平台分发，Repository / Domain / UI 都不感知来源。
-     */
-    @Provides
-    @Singleton
-    fun provideMusicApiService(router: MusicApiServiceRouter): MusicApiService = router
+    fun provideRemoteApi(provider: RemoteApiProvider): RemoteApiService = provider.create()
 }
 
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
+
+    @Binds
+    @Singleton
+    abstract fun bindMusicApiService(impl: RemoteMusicApiService): MusicApiService
 
     @Binds
     @Singleton
