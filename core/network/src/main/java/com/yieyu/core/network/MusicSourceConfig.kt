@@ -15,17 +15,16 @@ class MusicSourceConfig @Inject constructor(
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     override fun platform(): MusicPlatform {
-        val raw = prefs.getString(KEY_PLATFORM, null) ?: BuildConfig.MUSIC_PROVIDER
-        return runCatching { MusicPlatform.valueOf(raw.uppercase()) }
-            .getOrDefault(MusicPlatform.NETEASE)
+        val raw = prefs.getString(KEY, null) ?: MusicPlatform.NETEASE.name
+        return runCatching { MusicPlatform.valueOf(raw) }.getOrDefault(MusicPlatform.NETEASE)
     }
 
     override fun update(platform: MusicPlatform) {
-        prefs.edit().putString(KEY_PLATFORM, platform.name).apply()
+        prefs.edit().putString(KEY, platform.name).apply()
     }
 
     private companion object {
         const val PREFS = "music_source"
-        const val KEY_PLATFORM = "platform"
+        const val KEY = "platform"
     }
 }
