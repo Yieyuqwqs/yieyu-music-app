@@ -57,7 +57,7 @@ class NeteaseDirectMusicApiService @Inject constructor(
         }
         return PlayUrlResponseEntity(
             code = 0,
-            url = item?.url,
+            url = item?.url?.replaceFirst("http://", "https://"),
             quality = quality,
             size = item?.size,
         )
@@ -70,6 +70,16 @@ class NeteaseDirectMusicApiService @Inject constructor(
         } else {
             LyricResponseEntity(code = 0, raw = raw)
         }
+    }
+
+    override suspend fun suggestions(keyword: String): List<String> {
+        if (keyword.isBlank()) return emptyList()
+        val result = runCatching { api.suggest(keyword).result }.getOrNull() ?: return emptyList()
+        return (result.songs + result.artists + result.albums)
+            .mapNotNull { it.name }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(8)
     }
 
     private fun NeteaseSearchSong.toEntity(detail: NeteaseSongDetail?): SongEntity {
