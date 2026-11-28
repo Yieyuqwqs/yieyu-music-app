@@ -36,14 +36,17 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -79,11 +82,26 @@ fun SearchScreen(
     onIntent: (SearchIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 平台行的底边（父坐标系像素）：下拉卡片贴在这条线上，而不是钉死一个 dp 值
-    var platformRowBottomPx by remember { mutableFloatStateOf(0f) }
+    // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
+    // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
+    var boxCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var rowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
+    val menuTopOffset = with(density) {
+        val box = boxCoordinates
+        val row = rowCoordinates
+        if (box != null && row != null) {
+            (box.localPositionOf(row, Offset.Zero).y + row.size.height).toDp()
+        } else {
+            56.dp
+        }
+    }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { boxCoordinates = it },
+    ) {
         Column(Modifier.fillMaxSize()) {
             PlatformRow(
                 current = state.platform,
@@ -97,7 +115,7 @@ fun SearchScreen(
                         },
                     )
                 },
-                onMeasured = { platformRowBottomPx = it },
+                onCoordinates = { rowCoordinates = it },
             )
 
             Text(
@@ -244,16 +262,7 @@ fun SearchScreen(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 20.dp)
-                    .offset(
-                        y = with(density) {
-                            val px = if (platformRowBottomPx > 0f) {
-                                platformRowBottomPx
-                            } else {
-                                56.dp.toPx()
-                            }
-                            px.toDp()
-                        },
-                    ),
+                    .offset(y = menuTopOffset),
             )
         }
     }

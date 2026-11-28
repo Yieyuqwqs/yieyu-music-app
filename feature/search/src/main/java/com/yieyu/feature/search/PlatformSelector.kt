@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -28,23 +29,22 @@ import com.yieyu.core.domain.repository.MusicPlatform
  * 顶部平台行：左边是当前平台，右边是「更换」。
  * 两处都可点，展开后用 [PlatformMenu] 贴在它下面。
  *
- * [onMeasured] 上报本行底边在父坐标系里的 y（像素），
- * 让下拉卡片能精确贴住它——比钉死一个 dp 值稳（字体会变、间距会调）。
+ * [onCoordinates] 把本行的 LayoutCoordinates 交给调用方：
+ * 下拉卡片的位置由调用方用 `box.localPositionOf(row, …)` 算，比钉死 dp 稳
+ * （Compose 1.7 里没有 `positionInParent()`，别再用它）。
  */
 @Composable
 internal fun PlatformRow(
     current: MusicPlatform,
     expanded: Boolean,
     onToggle: () -> Unit,
-    onMeasured: (bottomPx: Float) -> Unit,
+    onCoordinates: (LayoutCoordinates) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    onMeasured(coords.positionInParent().y + coords.size.height)
-                }
+                if (coords.isAttached) onCoordinates(coords)
             }
             .padding(start = 20.dp, end = 16.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
