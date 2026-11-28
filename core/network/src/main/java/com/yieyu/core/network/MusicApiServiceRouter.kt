@@ -1,24 +1,21 @@
 package com.yieyu.core.network
 
-import com.yieyu.core.domain.repository.MusicSource
+import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
-import com.yieyu.core.network.mock.MockMusicApiService
 import com.yieyu.core.network.model.LyricResponseEntity
 import com.yieyu.core.network.model.PlayUrlResponseEntity
 import com.yieyu.core.network.model.SearchResponseEntity
-import com.yieyu.core.network.netease.NeteaseMusicApiService
+import com.yieyu.core.network.netease.NeteaseDirectMusicApiService
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 来源路由：每次请求按当前设置选择 Mock 或真实平台，
- * 上层（Repository / Domain / UI）完全不感知。
+ * 平台路由：目前内置真实直连的是网易云；其余四家未实现签名，会明确报错而不是假装成功。
  */
 @Singleton
 class MusicApiServiceRouter @Inject constructor(
     private val settings: MusicSourceSettings,
-    private val mock: MockMusicApiService,
-    private val neteaseFactory: NeteaseApiFactory,
+    private val netease: NeteaseDirectMusicApiService,
 ) : MusicApiService {
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): SearchResponseEntity =
@@ -27,13 +24,12 @@ class MusicApiServiceRouter @Inject constructor(
     override suspend fun getPlayUrl(songId: String, quality: String): PlayUrlResponseEntity =
         delegate().getPlayUrl(songId, quality)
 
-    override suspend fun getLyric(songId: String): LyricResponseEntity {
-        val songIdValue = songId
-        return delegate().getLyric(songIdValue)
-    }
+    override suspend fun getLyric(songId: String): LyricResponseEntity =
+        delegate().getLyric(songId)
 
-    private fun delegate(): MusicApiService = when (settings.source()) {
-        MusicSource.MOCK -> mock
-        MusicSource.NETEASE -> NeteaseMusicApiService(neteaseFactory.create(settings.baseUrl()))
+    private fun delegate(): MusicApiService {
+        val platform = settings.platform()
+        if (platform == MusicPlatform.NETEASE) return netease
+        throw IllegalStateException("${platform.label} 尚未接入（签名算法未实现）")
     }
 }
