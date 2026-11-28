@@ -19,5 +19,5 @@ object AppModule {
     @Provides
     @Singleton
     fun providePlayUrlProvider(getPlayUrl: GetPlayUrlUseCase): PlayUrlProvider =
-        PlayUrlProvider { song -> getPlayUrl(song.id).getOrThrow().url }
+        PlayUrlProvider { song, quality -> getPlayUrl(song.id, quality).getOrThrow().url }
 }
