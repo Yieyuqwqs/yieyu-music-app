@@ -35,6 +35,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,7 +104,7 @@ fun PlayerScreen(
 
         Spacer(Modifier.weight(0.8f))
 
-        CoverImage(song = state.song)
+        CoverImage(song = state.song, isPlaying = state.isPlaying)
 
         Spacer(Modifier.height(24.dp))
 
@@ -200,10 +203,57 @@ private fun TopBar(
 }
 
 @Composable
-private fun CoverImage(song: Song?) {
+@Composable
+private fun CoverImage(song: Song?, isPlaying: Boolean) {
+    val scale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.02f else 1f,
+        animationSpec = tween(durationMillis = 900),
+        label = "cover-scale",
+    )
+
     Box(
         modifier = Modifier
             .size(248.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(elevation = 18.dp, shape = RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(26.dp))
+            .background(Color.White.copy(alpha = 0.75f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (song?.coverUrl.isNullOrBlank()) {
+            Icon(
+                imageVector = Icons.Filled.MusicNote,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(72.dp),
+            )
+        }
+        AsyncImage(
+            model = song?.coverUrl,
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+    }
+}
+@Composable
+private fun CoverImage(song: Song?, isPlaying: Boolean) {
+    val scale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.02f else 1f,
+        animationSpec = tween(durationMillis = 900),
+        label = "cover-scale",
+    )
+
+    Box(
+        modifier = Modifier
+            .size(248.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .shadow(elevation = 18.dp, shape = RoundedCornerShape(26.dp))
             .clip(RoundedCornerShape(26.dp))
             .background(Color.White.copy(alpha = 0.75f)),
