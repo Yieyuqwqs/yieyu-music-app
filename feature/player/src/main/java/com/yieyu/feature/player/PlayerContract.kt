@@ -1,12 +1,13 @@
 package com.yieyu.feature.player
 
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.mvi.MviEffect
 import com.yieyu.core.mvi.MviIntent
 import com.yieyu.core.mvi.UiState
-import com.yieyu.core.player.PlaybackState
 import com.yieyu.core.player.PlayMode
+import com.yieyu.core.player.PlaybackState
 
 /** 播放页唯一状态源 */
 data class PlayerUiState(
@@ -27,6 +28,12 @@ data class PlayerUiState(
     val lyric: Lyric = Lyric.EMPTY,
     /** 播放模式 */
     val playMode: PlayMode = PlayMode.LIST_LOOP,
+    /** 音质档位 */
+    val quality: AudioQuality = AudioQuality.HIGH,
+    /** C 层主增益（1.0 = 原样） */
+    val gain: Float = 1f,
+    /** 调音面板是否展开 */
+    val showTuning: Boolean = false,
 ) : UiState {
 
     /** 拖拽中以手指位置为准，避免被播放器进度回弹 */
@@ -52,6 +59,9 @@ sealed interface PlayerIntent : MviIntent {
     data class SpectrumUpdated(@Suppress("ArrayInDataClass") val bins: FloatArray) : PlayerIntent
     data class LyricLoaded(val lyric: Lyric) : PlayerIntent
     data object CyclePlayMode : PlayerIntent
+    data object ToggleTuning : PlayerIntent
+    data class QualityChanged(val quality: AudioQuality) : PlayerIntent
+    data class GainChanged(val gain: Float) : PlayerIntent
 }
 
 sealed interface PlayerEffect : MviEffect {
