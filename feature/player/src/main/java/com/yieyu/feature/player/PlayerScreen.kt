@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -90,7 +92,12 @@ fun PlayerScreen(
             .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        TopBar(isBuffering = state.isBuffering, onBack = onBack)
+        TopBar(
+            isBuffering = state.isBuffering,
+            isFavorite = state.isFavorite,
+            onToggleFavorite = { onIntent(PlayerIntent.ToggleFavorite) },
+            onBack = onBack,
+        )
 
         Spacer(Modifier.weight(0.8f))
 
@@ -158,7 +165,12 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun TopBar(isBuffering: Boolean, onBack: () -> Unit) {
+private fun TopBar(
+    isBuffering: Boolean,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onBack: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -177,7 +189,13 @@ private fun TopBar(isBuffering: Boolean, onBack: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.weight(1f))
-        Spacer(Modifier.size(48.dp))
+        IconButton(onClick = onToggleFavorite, enabled = true) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                tint = if (isFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
