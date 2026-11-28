@@ -17,6 +17,7 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             error = intent.playback.error,
             playMode = intent.playback.playMode,
             quality = intent.playback.quality,
+            gain = intent.playback.gain,
             seekProgressMs = if (current.isSeeking) {
                 current.seekProgressMs
             } else {
