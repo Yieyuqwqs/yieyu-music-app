@@ -1,6 +1,7 @@
 package com.yieyu.core.player
 
 import android.content.Context
+import android.os.SystemClock
 import android.content.Intent
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
@@ -15,6 +16,8 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.player.data.PlaybackSnapshot
+import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
@@ -51,6 +54,7 @@ import kotlinx.coroutines.runBlocking
 class ExoMusicPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val urlProvider: PlayUrlProvider,
+    private val store: PlaybackStore,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -101,6 +105,7 @@ class ExoMusicPlayer @Inject constructor(
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     private var isReleased = false
+    private var lastPersistMs = 0L
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
 
@@ -157,6 +162,7 @@ class ExoMusicPlayer @Inject constructor(
     init {
         exoPlayer.addListener(listener)
         scope.launch { progressTicker() }
+        scope.launch { restore() }
     }
 
     override fun setQueue(songs: List<Song>, startIndex: Int) {
@@ -186,6 +192,7 @@ class ExoMusicPlayer @Inject constructor(
             )
         }
         startPlaybackService()
+        persist()
     }
 
     override fun play(song: Song, queue: List<Song>) {
@@ -197,6 +204,7 @@ class ExoMusicPlayer @Inject constructor(
     override fun pause() {
         if (isReleased) return
         exoPlayer.pause()
+        persist()
         resetSpectrum()
     }
 
@@ -234,6 +242,7 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased) return
         applyPlayMode(mode)
         updateState { it.copy(playMode = mode) }
+        persist()
     }
 
     private fun applyPlayMode(mode: PlayMode) {
@@ -290,10 +299,14 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.prepare()
             exoPlayer.playWhenReady = snapshot.isPlaying
         }
+        persist()
     }
 
     override fun setGain(gain: Float) {
-        spectrumProcessor.gain = gain.coerceIn(0.1f, 4.0f)
+        val clamped = gain.coerceIn(0.1f, 4.0f)
+        spectrumProcessor.gain = clamped
+        updateState { it.copy(gain = clamped) }
+        persist()
     }
 
     override fun stop() {
@@ -302,6 +315,7 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.clearMediaItems()
         }
         _state.value = PlaybackState()
+        persist()
         resetSpectrum()
     }
 
@@ -311,6 +325,63 @@ class ExoMusicPlayer @Inject constructor(
         exoPlayer.removeListener(listener)
         exoPlayer.release()
         scope.cancel()
+    }
+
+    private fun persist() {
+        val snapshot = _state.value
+        if (snapshot.queue.isEmpty() || isReleased) return
+
+        val position = if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            snapshot.positionMs
+        } else {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        }
+
+        scope.launch {
+            runCatching {
+                store.save(
+                    PlaybackSnapshot(
+                        queue = snapshot.queue,
+                        index = snapshot.index.coerceAtLeast(0),
+                        positionMs = position,
+                        playMode = snapshot.playMode,
+                        quality = snapshot.quality,
+                        gain = snapshot.gain,
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun restore() {
+        val snapshot = runCatching { store.load() }.getOrNull() ?: return
+        if (isReleased || snapshot.queue.isEmpty()) return
+
+        quality = snapshot.quality
+        spectrumProcessor.gain = snapshot.gain
+        applyPlayMode(snapshot.playMode)
+        snapshot.queue.forEach { songRegistry[it.id] = it }
+
+        exoPlayer.setMediaItems(
+            snapshot.queue.map(::toMediaItem),
+            snapshot.index,
+            snapshot.positionMs,
+        )
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = false
+
+        _state.update {
+            it.copy(
+                queue = snapshot.queue,
+                index = snapshot.index,
+                currentSong = snapshot.queue[snapshot.index],
+                positionMs = snapshot.positionMs,
+                durationMs = snapshot.queue[snapshot.index].durationMs,
+                playMode = snapshot.playMode,
+                quality = snapshot.quality,
+                gain = snapshot.gain,
+            )
+        }
     }
 
     private fun resetSpectrum() {
@@ -368,6 +439,12 @@ class ExoMusicPlayer @Inject constructor(
                 val position = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val duration = exoPlayer.duration.takeIf { it > 0L } ?: _state.value.durationMs
                 updateState { it.copy(positionMs = position, durationMs = duration) }
+
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPersistMs >= PERSIST_INTERVAL_MS) {
+                    lastPersistMs = now
+                    persist()
+                }
             }
             delay(PROGRESS_INTERVAL_MS)
         }
@@ -383,5 +460,6 @@ class ExoMusicPlayer @Inject constructor(
         const val RESTART_THRESHOLD_MS = 3_000L
         const val MEDIA_URI_PREFIX = "yieyu://song/"
         const val USER_AGENT = "YieYuMusic/1.0 (Android)"
+        const val PERSIST_INTERVAL_MS = 10_000L
     }
 }
