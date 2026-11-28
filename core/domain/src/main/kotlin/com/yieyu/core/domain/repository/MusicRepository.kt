@@ -12,4 +12,7 @@ interface MusicRepository {
     suspend fun getPlayUrl(songId: String, quality: AudioQuality = AudioQuality.HIGH): PlayUrl
 
     suspend fun getLyric(songId: String): Lyric
+
+    /** 搜索联想；平台不支持时返回空列表 */
+    suspend fun suggestions(keyword: String): List<String> = emptyList()
 }
