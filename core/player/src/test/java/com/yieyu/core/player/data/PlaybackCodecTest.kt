@@ -57,7 +57,8 @@ class PlaybackCodecTest {
     @Test
     fun decode_skipsMalformedRecords() {
         val good = PlaybackCodec.encodeQueue(listOf(song("1", "ok", "a", null, null, 1L)))
-        val decoded = PlaybackCodec.decodeQueue("broken-record\n$good")
+        // 记录分隔符是 0x1E；字段不足的脏记录应被丢弃
+        val decoded = PlaybackCodec.decodeQueue("only\u001Ftwo" + "\u001E" + good)
 
         assertEquals(1, decoded.size)
         assertEquals("1", decoded[0].id)
