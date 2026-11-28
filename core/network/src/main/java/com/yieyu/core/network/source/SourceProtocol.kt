@@ -75,26 +75,6 @@ object SourceProtocol {
 
     // ------------------------------------------------------------ 音质词汇
 
-    /** 客户端五档 → 解析服务的 quality 词（IKUN 与 LX-Source 用同一套词） */
-    val AudioQuality.qualityWord: String
-        get() = when (this) {
-            AudioQuality.STANDARD -> "128k"
-            AudioQuality.HIGH -> "320k"
-            AudioQuality.FLAC -> "flac"
-            AudioQuality.FLAC_24BIT -> "flac24bit"
-            AudioQuality.MASTER -> "master"
-        }
-
-    /** 拿不到就降档（解析服务对缺档一般回非 200 / url 为空） */
-    val AudioQuality.downgradeLadder: List<String>
-        get() = when (this) {
-            AudioQuality.STANDARD -> listOf("128k")
-            AudioQuality.HIGH -> listOf("320k", "128k")
-            AudioQuality.FLAC -> listOf("flac", "320k", "128k")
-            AudioQuality.FLAC_24BIT -> listOf("flac24bit", "flac", "320k", "128k")
-            AudioQuality.MASTER -> listOf("master", "flac24bit", "flac", "320k", "128k")
-        }
-
     /** 解析服务回报的**实际**音质 → 客户端档位 */
     fun qualityOf(word: String?, fallback: AudioQuality): AudioQuality =
         when (word?.trim()?.lowercase()) {
@@ -132,6 +112,33 @@ object SourceProtocol {
     fun noSearchMessage(platform: MusicPlatform): String =
         "${platform.label} 没有可用的公开搜索接口：搜索在客户端完成，目前只接了网易云（解析仍支持 wyy/qq/kugou/kuwo）"
 }
+
+
+// ---------------------------------------------------------------------------
+// 注意：这两个必须是**文件级**扩展属性。
+// 写成 object 里的成员扩展（val AudioQuality.xxx 放在 object 内）只有那个 object
+// 内部看得见，外部用会报 Unresolved reference —— 这个坑已经踩过两次了。
+// ---------------------------------------------------------------------------
+
+/** 客户端五档 → 解析服务的 quality 词（IKUN 与 LX-Source 用同一套词） */
+val AudioQuality.qualityWord: String
+    get() = when (this) {
+        AudioQuality.STANDARD -> "128k"
+        AudioQuality.HIGH -> "320k"
+        AudioQuality.FLAC -> "flac"
+        AudioQuality.FLAC_24BIT -> "flac24bit"
+        AudioQuality.MASTER -> "master"
+    }
+
+/** 拿不到就降档（解析服务对缺档一般回非 200 / url 为空） */
+val AudioQuality.downgradeLadder: List<String>
+    get() = when (this) {
+        AudioQuality.STANDARD -> listOf("128k")
+        AudioQuality.HIGH -> listOf("320k", "128k")
+        AudioQuality.FLAC -> listOf("flac", "320k", "128k")
+        AudioQuality.FLAC_24BIT -> listOf("flac24bit", "flac", "320k", "128k")
+        AudioQuality.MASTER -> listOf("master", "flac24bit", "flac", "320k", "128k")
+    }
 
 /** 音源层异常：带上传给 UI 的 code/message */
 class SourceError(
