@@ -37,3 +37,13 @@ class GetLyricUseCase @Inject constructor(
     suspend operator fun invoke(songId: String): Result<Lyric> =
         safeResult { repository.getLyric(songId) }
 }
+
+class GetSuggestionsUseCase @Inject constructor(
+    private val repository: MusicRepository,
+) {
+    suspend operator fun invoke(keyword: String): List<String> {
+        val trimmed = keyword.trim()
+        if (trimmed.length < 2) return emptyList()
+        return runCatching { repository.suggestions(trimmed) }.getOrDefault(emptyList())
+    }
+}
