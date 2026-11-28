@@ -4,12 +4,15 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
+import com.yieyu.core.domain.usecase.GetSuggestionsUseCase
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -17,6 +20,7 @@ class SearchViewModel @Inject constructor(
     private val searchMusic: SearchMusicUseCase,
     private val historyRepository: SearchHistoryRepository,
     private val sourceSettings: MusicSourceSettings,
+    private val getSuggestions: GetSuggestionsUseCase,
     private val player: MusicPlayer,
 ) : MviViewModel<SearchUiState, SearchIntent, SearchEffect>(SearchUiState()) {
 
@@ -35,6 +39,7 @@ class SearchViewModel @Inject constructor(
     }
 
     override suspend fun process(intent: SearchIntent) {
+        loadSuggestionsIfNeeded(intent)
         when (intent) {
             is SearchIntent.Submit -> runSearch(page = 1, keyword = currentState().keyword)
 
@@ -67,6 +72,20 @@ class SearchViewModel @Inject constructor(
             is SearchIntent.SongClicked -> startPlayback(intent)
 
             else -> Unit
+        }
+    }
+
+    private fun loadSuggestionsIfNeeded(intent: SearchIntent) {
+        if (intent !is SearchIntent.KeywordChanged) return
+        suggestionJob?.cancel()
+        val keyword = intent.value.trim()
+        if (keyword.length < 2) {
+            dispatch(SearchIntent.SuggestionsLoaded(emptyList()))
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            delay(SUGGEST_DEBOUNCE_MS)
+            dispatch(SearchIntent.SuggestionsLoaded(getSuggestions(keyword)))
         }
     }
 
@@ -110,7 +129,10 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    private var suggestionJob: Job? = null
+
     private companion object {
         const val PAGE_SIZE = 6
+        const val SUGGEST_DEBOUNCE_MS = 260L
     }
 }
