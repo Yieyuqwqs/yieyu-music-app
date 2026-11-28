@@ -10,37 +10,61 @@ import com.yieyu.core.network.model.SongEntity
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** 网易云直连 -> 内部契约 */
+/**
+ * 网易云 -> 内部契约。
+ * 搜索后再并行补一次 song/detail（拿封面 picUrl 与准确时长），
+ * 因为 search 接口不自带封面。
+ */
 @Singleton
 class NeteaseDirectMusicApiService @Inject constructor(
-    private val client: NeteaseWeapiClient,
+    private val api: NeteaseApiService,
 ) : MusicApiService {
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): SearchResponseEntity {
-        val response = client.search(keyword, page, pageSize)
+        val safePage = page.coerceAtLeast(1)
+        val response = api.search(
+            keyword = keyword,
+            limit = pageSize,
+            offset = (safePage - 1) * pageSize,
+        )
+
+        val songs = response.result?.songs.orEmpty()
+        if (songs.isEmpty()) {
+            return SearchResponseEntity(code = response.code ?: 200, songs = emptyList())
+        }
+
+        val details = runCatching {
+            api.songDetail(ids = "[" + songs.joinToString(",") { it.id.toString() } + "]")
+        }.getOrNull()?.songs.orEmpty().associateBy { it.id }
+
         return SearchResponseEntity(
             code = response.code ?: 200,
-            songs = response.result?.songs.orEmpty().map { it.toEntity() },
-            total = response.result?.songCount ?: 0,
+            songs = songs.map { song -> song.toEntity(details[song.id]) },
+            total = response.result?.songCount ?: songs.size,
         )
     }
 
     override suspend fun getPlayUrl(songId: String, quality: String): PlayUrlResponseEntity {
-        val response = client.songUrl(songId, quality)
+        val response = api.songUrl(ids = "[$songId]", bitrate = quality.toBitrate())
         val item = response.data?.firstOrNull()
 
         if (item?.url.isNullOrBlank()) {
             return PlayUrlResponseEntity(
                 code = 404,
-                message = "当前音质不可用（可能需要登录或无版权）",
+                message = "当前音质不可用（匿名通常只能拿到 128k，无损需要登录）",
                 quality = quality,
             )
         }
-        return PlayUrlResponseEntity(code = 0, url = item?.url, quality = quality, size = item?.size)
+        return PlayUrlResponseEntity(
+            code = 0,
+            url = item?.url,
+            quality = quality,
+            size = item?.size,
+        )
     }
 
     override suspend fun getLyric(songId: String): LyricResponseEntity {
-        val raw = client.lyric(songId).lrc?.lyric
+        val raw = api.lyric(songId).lrc?.lyric
         return if (raw.isNullOrBlank()) {
             LyricResponseEntity(code = 404, message = "暂无歌词")
         } else {
@@ -48,11 +72,23 @@ class NeteaseDirectMusicApiService @Inject constructor(
         }
     }
 
-    private fun NeteaseSong.toEntity(): SongEntity = SongEntity(
-        id = id.toString(),
-        name = name,
-        artists = ar.map { ArtistEntity(id = it.id?.toString(), name = it.name) },
-        album = al?.let { AlbumEntity(id = it.id?.toString(), name = it.name, coverUrl = it.picUrl) },
-        durationMs = dt,
-    )
+    private fun NeteaseSearchSong.toEntity(detail: NeteaseSongDetail?): SongEntity {
+        val artists = detail?.artists?.takeIf { it.isNotEmpty() } ?: artists
+        return SongEntity(
+            id = id.toString(),
+            name = detail?.name ?: name,
+            artists = artists.map { ArtistEntity(id = it.id?.toString(), name = it.name) },
+            album = detail?.album?.let {
+                AlbumEntity(id = it.id?.toString(), name = it.name, coverUrl = it.picUrl)
+            } ?: album?.let { AlbumEntity(id = it.id?.toString(), name = it.name) },
+            durationMs = detail?.duration?.takeIf { it > 0 } ?: duration,
+        )
+    }
+
+    private fun String.toBitrate(): Int = when (this) {
+        "losstless", "lossless" -> 999_000
+        "hires", "jymaster" -> 1_999_000
+        "exhigh", "higher" -> 320_000
+        else -> 128_000
+    }
 }
