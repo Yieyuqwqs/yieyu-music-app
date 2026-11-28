@@ -203,43 +203,6 @@ private fun TopBar(
 }
 
 @Composable
-@Composable
-private fun CoverImage(song: Song?, isPlaying: Boolean) {
-    val scale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.02f else 1f,
-        animationSpec = tween(durationMillis = 900),
-        label = "cover-scale",
-    )
-
-    Box(
-        modifier = Modifier
-            .size(248.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .shadow(elevation = 18.dp, shape = RoundedCornerShape(26.dp))
-            .clip(RoundedCornerShape(26.dp))
-            .background(Color.White.copy(alpha = 0.75f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (song?.coverUrl.isNullOrBlank()) {
-            Icon(
-                imageVector = Icons.Filled.MusicNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(72.dp),
-            )
-        }
-        AsyncImage(
-            model = song?.coverUrl,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-        )
-    }
-}
-@Composable
 private fun CoverImage(song: Song?, isPlaying: Boolean) {
     val scale by animateFloatAsState(
         targetValue = if (isPlaying) 1.02f else 1f,
