@@ -54,6 +54,14 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: 注入 API 配置（来自 GitHub Secrets）
+        run: |
+          echo "musicApiBaseUrl=${{ secrets.MUSIC_API_BASE_URL }}" >> gradle.properties
+          echo "musicApiKey=${{ secrets.MUSIC_API_KEY }}" >> gradle.properties
+          echo "musicApiKeyHeader=${{ secrets.MUSIC_API_KEY_HEADER }}" >> gradle.properties
+          echo "musicApiKeyInQuery=${{ secrets.MUSIC_API_KEY_IN_QUERY }}" >> gradle.properties
+          echo "musicStreamReferer=${{ secrets.MUSIC_STREAM_REFERER }}" >> gradle.properties
+
       - name: 出 APK（debug + release）
         run: |
           gradle wrapper --gradle-version 8.11.1
