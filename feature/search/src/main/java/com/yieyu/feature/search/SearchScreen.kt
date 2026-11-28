@@ -5,13 +5,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -24,21 +24,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,53 +74,53 @@ fun SearchScreen(
     onIntent: (SearchIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
-        OutlinedTextField(
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = state.platform.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { onIntent(SearchIntent.OpenPlatformDialog) }) {
+                Text("切换平台", color = MaterialTheme.colorScheme.primary)
+            }
+        }
+
+        Text(
+            text = "搜索",
+            style = MaterialTheme.typography.displaySmall,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+        )
+
+        TextField(
             value = state.keyword,
             onValueChange = { onIntent(SearchIntent.KeywordChanged(it)) },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             singleLine = true,
-            placeholder = { Text("搜索歌曲 / 歌手") },
+            placeholder = { Text("搜索歌曲、歌手、专辑", style = MaterialTheme.typography.bodyLarge) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.White.copy(alpha = 0.55f),
+                unfocusedContainerColor = Color.White.copy(alpha = 0.4f),
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+            ),
+            shape = RoundedCornerShape(14.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onIntent(SearchIntent.Submit) }),
-            trailingIcon = {
-                if (state.isSearching) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    IconButton(onClick = { onIntent(SearchIntent.Submit) }) {
-                        Icon(Icons.Default.Search, contentDescription = "搜索")
-                    }
-                }
-            },
         )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "平台：${state.platform.label}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = { onIntent(SearchIntent.OpenPlatformDialog) }) {
-                Text("切换平台")
-            }
-        }
 
         state.error?.let { message ->
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -134,9 +137,7 @@ fun SearchScreen(
 
         if (state.showHistory) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -149,7 +150,7 @@ fun SearchScreen(
             }
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(state.history) { keyword ->
@@ -159,29 +160,24 @@ fun SearchScreen(
                     )
                 }
             }
-            Spacer(Modifier.size(8.dp))
-        }
-
-        if (state.showPlatformDialog) {
-            PlatformDialog(state = state, onIntent = onIntent)
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                state.songs.isNotEmpty() -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                state.songs.isNotEmpty() -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
-                        SongRow(
+                        SongCard(
                             song = song,
                             isActive = state.nowPlaying?.id == song.id && state.isPlaying,
                             onClick = { onIntent(SearchIntent.SongClicked(song, index)) },
                         )
-                        HorizontalDivider()
                     }
                     item {
-                        Footer(
-                            state = state,
-                            onLoadMore = { onIntent(SearchIntent.LoadMore) },
-                        )
+                        Footer(state = state, onLoadMore = { onIntent(SearchIntent.LoadMore) })
                     }
                 }
 
@@ -193,42 +189,70 @@ fun SearchScreen(
                     Text("没有找到结果", style = MaterialTheme.typography.bodyMedium)
                 }
 
-                !state.hasSearched && state.history.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    Text("输入关键词，在线搜索", style = MaterialTheme.typography.bodyMedium)
+                !state.hasSearched && state.history.isEmpty() -> Box(
+                    Modifier.fillMaxSize(),
+                    Alignment.Center,
+                ) {
+                    Text(
+                        text = "输入关键词，从${state.platform.label}找歌",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 else -> Unit
             }
         }
+
+        if (state.showPlatformDialog) {
+            PlatformDialog(state = state, onIntent = onIntent)
+        }
     }
 }
 
 @Composable
-private fun Footer(state: SearchUiState, onLoadMore: () -> Unit) {
-    when {
-        state.isLoadingMore -> Box(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            contentAlignment = Alignment.Center,
+private fun SongCard(song: Song, isActive: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = if (isActive) 0.92f else 0.66f),
+        tonalElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-        }
-
-        state.canLoadMore -> {
-            LaunchedEffect(state.songs.size) { onLoadMore() }
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("加载更多…", style = MaterialTheme.typography.labelSmall)
+            AsyncImage(
+                model = song.coverUrl,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Crop,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isActive) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = song.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        }
-
-        else -> Box(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
             Text(
-                text = "没有更多了",
+                text = formatDuration(song.durationMs),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -237,52 +261,27 @@ private fun Footer(state: SearchUiState, onLoadMore: () -> Unit) {
 }
 
 @Composable
-private fun SongRow(
-    song: Song,
-    isActive: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AsyncImage(
-            model = song.coverUrl,
-            contentDescription = null,
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(8.dp)),
-            contentScale = ContentScale.Crop,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
+private fun Footer(state: SearchUiState, onLoadMore: () -> Unit) {
+    when {
+        state.isLoadingMore -> Box(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
+
+        state.canLoadMore -> {
+            LaunchedEffect(state.songs.size) { onLoadMore() }
+            Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                Text("加载更多…", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        else -> Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
             Text(
-                text = song.title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = if (isActive) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = song.artist,
-                style = MaterialTheme.typography.bodySmall,
+                text = "没有更多了",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
-        Text(
-            text = formatDuration(song.durationMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
