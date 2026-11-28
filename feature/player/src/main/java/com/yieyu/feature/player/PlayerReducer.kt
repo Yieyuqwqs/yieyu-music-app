@@ -16,6 +16,7 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             durationMs = intent.playback.durationMs,
             error = intent.playback.error,
             playMode = intent.playback.playMode,
+            quality = intent.playback.quality,
             seekProgressMs = if (current.isSeeking) {
                 current.seekProgressMs
             } else {
@@ -27,8 +28,6 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         is PlayerIntent.LyricLoaded -> current.copy(lyric = intent.lyric)
 
-        PlayerIntent.CyclePlayMode -> current
-
         is PlayerIntent.SeekPreview -> current.copy(
             isSeeking = true,
             seekProgressMs = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L)),
@@ -39,6 +38,13 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             positionMs = intent.positionMs,
         )
 
+        is PlayerIntent.QualityChanged -> current.copy(quality = intent.quality)
+
+        is PlayerIntent.GainChanged -> current.copy(gain = intent.gain)
+
+        PlayerIntent.ToggleTuning -> current.copy(showTuning = !current.showTuning)
+
+        PlayerIntent.CyclePlayMode -> current
         PlayerIntent.TogglePlay -> current
         PlayerIntent.Next -> current
         PlayerIntent.Previous -> current
