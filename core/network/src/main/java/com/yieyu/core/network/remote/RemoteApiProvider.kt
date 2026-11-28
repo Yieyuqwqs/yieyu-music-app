@@ -7,12 +7,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 
-/** key 可放 Header 或 Query；baseUrl/key 变了自动重建 Retrofit */
+/**
+ * 按当前配置构建 Retrofit；baseUrl 非法时回落到占位地址，
+ * 保证「未配置 API」只会导致请求失败，而不会启动崩溃。
+ */
 @Singleton
 class RemoteApiProvider @Inject constructor(
     private val client: OkHttpClient,
@@ -23,7 +27,7 @@ class RemoteApiProvider @Inject constructor(
     private val cache = ConcurrentHashMap<String, RemoteApiService>()
 
     fun create(): RemoteApiService {
-        val baseUrl = settings.baseUrl().let { if (it.endsWith("/")) it else "$it/" }
+        val baseUrl = safeBaseUrl()
         val key = settings.apiKey()
         val headerName = settings.keyHeader()
         val inQuery = settings.keyInQuery()
@@ -54,5 +58,15 @@ class RemoteApiProvider @Inject constructor(
                 .build()
                 .create(RemoteApiService::class.java)
         }
+    }
+
+    private fun safeBaseUrl(): String {
+        val raw = settings.baseUrl().trim()
+        val candidate = if (raw.endsWith("/")) raw else "$raw/"
+        return if (candidate.toHttpUrlOrNull() != null) candidate else FALLBACK_BASE_URL
+    }
+
+    private companion object {
+        const val FALLBACK_BASE_URL = "https://api.invalid.local/"
     }
 }
