@@ -72,7 +72,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        StartupTracer.mark("Activity: onCreate begin")
         requestNotificationPermissionIfNeeded()
+        StartupTracer.mark("Activity: before setContent")
         setContent {
             YieYuTheme {
                 AppBackground {
