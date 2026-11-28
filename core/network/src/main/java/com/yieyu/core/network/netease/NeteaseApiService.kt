@@ -29,6 +29,11 @@ interface NeteaseApiService {
         @Query("br") bitrate: Int,
     ): NeteaseSongUrlResponse
 
+    @GET("api/search/suggest/web")
+    suspend fun suggest(
+        @Query("s") keyword: String,
+    ): NeteaseSuggestResponse
+
     @GET("api/song/lyric")
     suspend fun lyric(
         @Query("id") songId: String,
