@@ -1,0 +1,46 @@
+package com.yieyu.feature.player
+
+import com.yieyu.core.mvi.Reducer
+
+/** 纯函数：不碰播放器、不碰网络 */
+internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
+
+    override fun reduce(current: PlayerUiState, intent: PlayerIntent): PlayerUiState = when (intent) {
+        is PlayerIntent.PlaybackUpdated -> current.copy(
+            song = intent.playback.currentSong,
+            isPlaying = intent.playback.isPlaying,
+            isBuffering = intent.playback.isBuffering,
+            hasNext = intent.playback.hasNext,
+            hasPrevious = intent.playback.hasPrevious,
+            positionMs = intent.playback.positionMs,
+            durationMs = intent.playback.durationMs,
+            error = intent.playback.error,
+            playMode = intent.playback.playMode,
+            seekProgressMs = if (current.isSeeking) {
+                current.seekProgressMs
+            } else {
+                intent.playback.positionMs
+            },
+        )
+
+        is PlayerIntent.SpectrumUpdated -> current.copy(spectrum = intent.bins)
+
+        is PlayerIntent.LyricLoaded -> current.copy(lyric = intent.lyric)
+
+        PlayerIntent.CyclePlayMode -> current
+
+        is PlayerIntent.SeekPreview -> current.copy(
+            isSeeking = true,
+            seekProgressMs = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L)),
+        )
+
+        is PlayerIntent.SeekCommit -> current.copy(
+            isSeeking = false,
+            positionMs = intent.positionMs,
+        )
+
+        PlayerIntent.TogglePlay -> current
+        PlayerIntent.Next -> current
+        PlayerIntent.Previous -> current
+    }
+}
