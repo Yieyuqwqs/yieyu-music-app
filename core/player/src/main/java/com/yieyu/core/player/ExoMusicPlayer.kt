@@ -92,6 +92,9 @@ class ExoMusicPlayer @Inject constructor(
     private val _spectrum = MutableStateFlow(FloatArray(NativeAudioBridge.BIN_COUNT))
     override val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
+    /** 抽头最后一条事件（音频线程写，UI 线程读） */
+    private val tapDebug = java.util.concurrent.atomic.AtomicReference("(还没跑过)")
+
     /**
      * 音频抽头：PCM16 → C/C++。
      *
@@ -103,9 +106,9 @@ class ExoMusicPlayer @Inject constructor(
         onSpectrum = { bins -> _spectrum.value = bins },
         allowSampleModification = false,
         onDebug = { line ->
-            // 一路进界面（没有 adb 也能看见），一路给 SAF 日志（如果用户选过目录）
-            updateState { it.copy(audioDebug = line) }
+            tapDebug.set(line)
             SpectrumAudioProcessor.debugSink?.invoke(line)
+            refreshAudioDebug()
         },
     )
 
@@ -183,6 +186,13 @@ class ExoMusicPlayer @Inject constructor(
         exoPlayer.addListener(listener)
         applyAudioFocusBehavior()
         scope.launch { progressTicker() }
+        // 诊断刷新与播放无关：暂停时也要能看见当前状态
+        scope.launch {
+            while (true) {
+                refreshAudioDebug()
+                delay(500)
+            }
+        }
         scope.launch { restore() }
     }
 
@@ -625,6 +635,34 @@ class ExoMusicPlayer @Inject constructor(
             }
             delay(PROGRESS_INTERVAL_MS)
         }
+    }
+
+    /**
+     * 把"抽头事件 + 播放器真实状态"合成一行诊断。
+     *
+     * 为什么要合成：只显示抽头那行时，看到 "flush" 无法区分
+     * 「抽头没被调用」和「播放器根本没开始播」。把 playbackState / playWhenReady /
+     * position 一起摆出来，一张截图就能判断断在哪一层。
+     */
+    private fun refreshAudioDebug() {
+        if (isReleased) return
+        val state = when (exoPlayer.playbackState) {
+            Player.STATE_IDLE -> "IDLE"
+            Player.STATE_BUFFERING -> "BUFFERING"
+            Player.STATE_READY -> "READY"
+            Player.STATE_ENDED -> "ENDED"
+            else -> "?"
+        }
+        val error = exoPlayer.playerError?.errorCodeName ?: "-"
+        val line = "tap=" + tapDebug.get() +
+            " | st=" + state +
+            " want=" + exoPlayer.playWhenReady +
+            " playing=" + exoPlayer.isPlaying +
+            " items=" + exoPlayer.mediaItemCount +
+            " pos=" + exoPlayer.currentPosition +
+            " dur=" + exoPlayer.duration +
+            " err=" + error
+        _state.update { it.copy(audioDebug = line) }
     }
 
     private fun updateState(block: (PlaybackState) -> PlaybackState) {
