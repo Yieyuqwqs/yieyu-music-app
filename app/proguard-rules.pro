@@ -26,9 +26,11 @@
 -keepclassmembers class <2>$<3> {
     kotlinx.serialization.KSerializer serializer(...);
 }
+# object 形式的 @Serializable：保住 INSTANCE 与 serializer()
 -if @kotlinx.serialization.Serializable class **
 -keepclassmembers class <1> {
-    <1>();          # 只有 object 才有无参构造
+    public static <1> INSTANCE;
+    kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.yieyu.core.network.model.** { *; }
 -keep,includedescriptorclasses class com.yieyu.core.network.config.** { *; }
