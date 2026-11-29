@@ -85,13 +85,14 @@ class SpectrumAudioProcessor(
 
         val current = tap
         if (!broken && current != null && current.isReady) {
+            val outputOffset = output.position()
             val ok = runCatching {
                 current.feed(
                     input = inputBuffer,
                     inputOffset = inputBuffer.position(),
                     lengthBytes = byteCount,
                     output = output,
-                    outputOffset = output.position(),
+                    outputOffset = outputOffset,
                     gain = gain,
                     applyGain = allowSampleModification,
                 )
@@ -101,6 +102,10 @@ class SpectrumAudioProcessor(
             }
             if (ok) {
                 inputBuffer.position(inputBuffer.limit())
+                // 抽头是通过 JNI 直接写内存地址的，**不会推进 ByteBuffer 的 position**。
+                // 少了下面这行，flip() 之后 limit 还是 0 → 输出空缓冲 → 播放器收到空数据 → 没声音。
+                // （这条是纯 JVM 单测用假抽头抓出来的：假抽头也照 JNI 的方式只写内存）
+                output.position(outputOffset + byteCount)
                 output.flip()
                 if (calls <= DEBUG_CALLS) onDebug("queue in=${byteCount}B viaTap=true")
                 calls++
