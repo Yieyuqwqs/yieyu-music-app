@@ -53,6 +53,13 @@ data class ResolvedSource(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val expiresAtMs: Long? = null,
+    /**
+     * 解析服务回了非空 ekey —— 这条直链**可能**是加密的。
+     *
+     * 播放器不会因此拒绝播放（那正是以前"放不了歌"的原因之一）：
+     * 先照常试着播，只有在真失败时才把"可能需要解密"作为失败原因告诉用户。
+     */
+    val encrypted: Boolean = false,
 )
 
 /**
