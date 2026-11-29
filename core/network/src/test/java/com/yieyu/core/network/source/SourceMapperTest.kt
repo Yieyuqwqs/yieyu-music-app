@@ -1,6 +1,8 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.normalizeMusicId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -120,5 +122,38 @@ class SourceMapperTest {
         assertEquals("wy", SourceProtocol.lxPlatformOf(com.yieyu.core.domain.repository.MusicPlatform.NETEASE))
         assertEquals("kugou", SourceProtocol.ikunPlatformOf(com.yieyu.core.domain.repository.MusicPlatform.KUGOU))
         assertEquals(null, SourceProtocol.ikunPlatformOf(com.yieyu.core.domain.repository.MusicPlatform.JOOX))
+    }
+
+    /**
+     * ekey 判定：服务端「没加密」时也会把字段回出来，形态是空串或字符串 "null"。
+     * 只判断非 null 会把正常的网易云也当成加密曲 —— 这是以前"放不了歌"的一个来源。
+     */
+    @Test
+    fun hasEkey_treatsBlankAndLiteralNullAsNoEncryption() {
+        assertFalse(SourceProtocol.hasEkey(null))
+        assertFalse(SourceProtocol.hasEkey(""))
+        assertFalse(SourceProtocol.hasEkey("   "))
+        assertFalse(SourceProtocol.hasEkey("null"))
+        assertFalse(SourceProtocol.hasEkey("NULL"))
+        assertTrue(SourceProtocol.hasEkey("8a1b2c3d4e5f=="))
+    }
+
+    /** 每个平台认的 id 形态不同：酷狗要小写 hash，QQ 的 songmid 大小写敏感不能动 */
+    @Test
+    fun normalizeMusicId_matchesWhatEachPlatformExpects() {
+        assertEquals("abcdef123456", MusicPlatform.KUGOU.normalizeMusicId("ABCDEF123456"))
+        // songmid 大小写敏感：不许被转成小写
+        assertEquals("0039MnYb0qxYhV", MusicPlatform.QQ.normalizeMusicId("0039MnYb0qxYhV"))
+        assertEquals("1431292823", MusicPlatform.NETEASE.normalizeMusicId("1431292823"))
+        assertEquals("1431292823", MusicPlatform.NETEASE.normalizeMusicId(" 1431292823 "))
+    }
+
+    /** 云端实测结论钉在代码里：QQ/酷狗/酷我要卡密，网易云不要 */
+    @Test
+    fun requiresAuthst_matchesServerBehaviour() {
+        assertFalse(MusicPlatform.NETEASE.requiresAuthst)
+        assertTrue(MusicPlatform.QQ.requiresAuthst)
+        assertTrue(MusicPlatform.KUGOU.requiresAuthst)
+        assertTrue(MusicPlatform.KUWO.requiresAuthst)
     }
 }
