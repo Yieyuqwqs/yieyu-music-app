@@ -46,6 +46,8 @@ class LibraryCodecTest {
         // 平台必须原样带回来：QQ 的 songmid 和网易云的 id 不是一回事
         assertEquals(MusicPlatform.QQ, decoded.favorites[1].source)
         assertEquals(2, decoded.recents.size)
+        // 最近播放统一按时间倒序：song4 是 200ms，应该排在 song3 的 100ms 前面
+        assertEquals(listOf("4", "3"), decoded.recents.map { it.song.id })
         assertEquals(200L, decoded.recents[0].playedAt)
         assertEquals(1, decoded.playlists.size)
         assertEquals("睡前", decoded.playlists[0].name)
@@ -128,6 +130,17 @@ class LibraryCodecTest {
         val many = (1..LibrarySnapshot.MAX_RECENTS + 50).map { PlayRecord(song(it.toString()), it.toLong()) }
         val cleaned = LibraryCodec.sanitize(LibrarySnapshot(recents = many))
         assertEquals(LibrarySnapshot.MAX_RECENTS, cleaned.recents.size)
+    }
+
+    @Test
+    fun sanitize_sortsRecentsNewestFirst() {
+        val shuffled = listOf(
+            PlayRecord(song("a"), 100L),
+            PlayRecord(song("b"), 900L),
+            PlayRecord(song("c"), 500L),
+        )
+        val cleaned = LibraryCodec.sanitize(LibrarySnapshot(recents = shuffled))
+        assertEquals(listOf("b", "c", "a"), cleaned.recents.map { it.song.id })
     }
 
     // ---------- 歌单 ----------

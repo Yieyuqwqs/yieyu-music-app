@@ -84,6 +84,9 @@ internal object LibraryCodec {
             .take(LibrarySnapshot.MAX_FAVORITES),
         recents = snapshot.recents
             .filter { it.song.id.isNotBlank() }
+            // 先按时间倒序再按歌去重：顺序不能只靠写入端保证，
+            // 磁盘上的历史数据可能被降级、手改或旧版本写成别的顺序。
+            .sortedByDescending { it.playedAt }
             .distinctBy { it.song.id }
             .take(LibrarySnapshot.MAX_RECENTS),
         playlists = snapshot.playlists
