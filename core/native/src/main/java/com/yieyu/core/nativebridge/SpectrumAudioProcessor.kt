@@ -142,7 +142,6 @@ class SpectrumAudioProcessor(
         tap = null
         calls = 0
         broken = false
-        lastConfigureMs = 0L
     }
 
     override fun onFlush() {
