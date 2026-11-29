@@ -31,7 +31,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
+import androidx.navigation.navArgument
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -51,6 +54,18 @@ sealed class AppRoute(val route: String) {
     data object Settings : AppRoute("settings")
     data object Player : AppRoute("player")
     data object Queue : AppRoute("queue")
+
+    /**
+     * 自建歌单详情。
+     *
+     * 路由模板里带参数，实际跳转用 [route] 拼 id——不要直接拿 [route] 去 navigate，
+     * 那样会跳到一个 id 字面量为 "{playlistId}" 的页面。
+     */
+    data object Playlist : AppRoute("playlist/{playlistId}") {
+        const val ARG_ID = "playlistId"
+
+        fun route(id: String): String = "playlist/$id"
+    }
 }
 
 private data class TabItem(val route: String, val label: String, val icon: ImageVector)
@@ -98,6 +113,10 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun MusicAppRoot() {
+    // 只为了启动它：这个 ViewModel 没有界面，负责在歌变化时写一条播放记录。
+    // 挂在根布局是为了让"最近播放"覆盖整个 App，而不是只有歌单页打开时才记。
+    hiltViewModel<PlaybackRecorderViewModel>()
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -147,7 +166,19 @@ private fun MusicAppRoot() {
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             composable(AppRoute.Search.route) { SearchRoute() }
-            composable(AppRoute.Library.route) { LibraryRoute() }
+            composable(AppRoute.Library.route) {
+                LibraryRoute(
+                    onOpenPlaylist = { id ->
+                        navController.navigate(AppRoute.Playlist.route(id)) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(
+                route = AppRoute.Playlist.route,
+                arguments = listOf(navArgument(AppRoute.Playlist.ARG_ID) { type = NavType.StringType }),
+            ) {
+                PlaylistRoute(onBack = { navController.popBackStack() })
+            }
             composable(AppRoute.Download.route) { DownloadScreen() }
             composable(AppRoute.Settings.route) { SettingsRoute() }
             composable(AppRoute.Player.route) {

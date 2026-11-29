@@ -1,0 +1,187 @@
+package com.yieyu.core.network.library
+
+import com.yieyu.core.domain.model.LibrarySnapshot
+import com.yieyu.core.domain.model.PlayRecord
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LibraryCodecTest {
+
+    private fun song(id: String, source: MusicPlatform = MusicPlatform.NETEASE) = Song(
+        id = id,
+        title = "歌$id",
+        artist = "歌手$id",
+        album = "专辑$id",
+        coverUrl = "https://example.com/$id.jpg",
+        durationMs = 1234L,
+        source = source,
+    )
+
+    // ---------- 编解码 ----------
+
+    @Test
+    fun encodeDecode_roundTripsAllFields() {
+        val original = LibrarySnapshot(
+            favorites = listOf(song("1"), song("2", MusicPlatform.QQ)),
+            recents = listOf(PlayRecord(song("3"), 100L), PlayRecord(song("4"), 200L)),
+            playlists = listOf(
+                com.yieyu.core.domain.model.UserPlaylist(
+                    id = "p1",
+                    name = "睡前",
+                    createdAt = 10L,
+                    updatedAt = 20L,
+                    songs = listOf(song("5")),
+                ),
+            ),
+        )
+        val decoded = LibraryCodec.decode(LibraryCodec.encode(original))
+
+        assertEquals(2, decoded.favorites.size)
+        assertEquals("2", decoded.favorites[1].id)
+        // 平台必须原样带回来：QQ 的 songmid 和网易云的 id 不是一回事
+        assertEquals(MusicPlatform.QQ, decoded.favorites[1].source)
+        assertEquals(2, decoded.recents.size)
+        assertEquals(200L, decoded.recents[0].playedAt)
+        assertEquals(1, decoded.playlists.size)
+        assertEquals("睡前", decoded.playlists[0].name)
+        assertEquals(listOf("5"), decoded.playlists[0].songs.map { it.id })
+    }
+
+    @Test
+    fun decode_badInputFallsBackToEmpty() {
+        assertEquals(LibrarySnapshot(), LibraryCodec.decode(null))
+        assertEquals(LibrarySnapshot(), LibraryCodec.decode(""))
+        assertEquals(LibrarySnapshot(), LibraryCodec.decode("   "))
+        assertEquals(LibrarySnapshot(), LibraryCodec.decode("{不是json}"))
+        assertEquals(LibrarySnapshot(), LibraryCodec.decode("[]"))
+    }
+
+    @Test
+    fun decode_ignoresUnknownFieldsAndDefaultsMissing() {
+        val raw = """
+            {"version":99,"favorites":[{"id":"9","title":"t","artist":"a","未来字段":"x"}],"unknownTop":1}
+        """.trimIndent()
+        val decoded = LibraryCodec.decode(raw)
+        assertEquals(1, decoded.favorites.size)
+        assertEquals("t", decoded.favorites[0].title)
+        // 没写 source 的老数据按网易云兜底
+        assertEquals(MusicPlatform.NETEASE, decoded.favorites[0].source)
+        assertEquals(0L, decoded.favorites[0].durationMs)
+    }
+
+    @Test
+    fun decode_unknownPlatformFallsBackToNetease() {
+        val raw = """{"favorites":[{"id":"1","title":"t","artist":"a","source":"火星音乐"}]}"""
+        assertEquals(MusicPlatform.NETEASE, LibraryCodec.decode(raw).favorites[0].source)
+    }
+
+    @Test
+    fun decode_dropsBlankIdsAndNames() {
+        val raw = """
+            {"favorites":[{"id":"","title":"t","artist":"a"}],
+             "playlists":[{"id":"p","name":"   ","songs":[]},{"id":"","name":"x","songs":[]}]}
+        """.trimIndent()
+        val decoded = LibraryCodec.decode(raw)
+        assertTrue(decoded.favorites.isEmpty())
+        assertTrue(decoded.playlists.isEmpty())
+    }
+
+    // ---------- 收藏 ----------
+
+    @Test
+    fun toggleFavorite_isSwitchAndNewFirst() {
+        var list = LibraryCodec.toggleFavorite(emptyList(), song("1"))
+        list = LibraryCodec.toggleFavorite(list, song("2"))
+        assertEquals(listOf("2", "1"), list.map { it.id })
+
+        list = LibraryCodec.toggleFavorite(list, song("2"))
+        assertEquals(listOf("1"), list.map { it.id })
+    }
+
+    // ---------- 最近播放 ----------
+
+    @Test
+    fun addRecent_dedupesAndRefreshesTime() {
+        var list = LibraryCodec.addRecent(emptyList(), song("1"), 100L)
+        list = LibraryCodec.addRecent(list, song("2"), 200L)
+        list = LibraryCodec.addRecent(list, song("1"), 300L)
+
+        assertEquals(listOf("1", "2"), list.map { it.song.id })
+        assertEquals(300L, list[0].playedAt)
+        assertEquals(2, list.size)
+    }
+
+    @Test
+    fun addRecent_dropsOldestBeyondLimit() {
+        var list = emptyList<PlayRecord>()
+        (1..5).forEach { list = LibraryCodec.addRecent(list, song(it.toString()), it.toLong(), limit = 3) }
+        assertEquals(listOf("5", "4", "3"), list.map { it.song.id })
+    }
+
+    @Test
+    fun sanitize_truncatesToLimits() {
+        val many = (1..LibrarySnapshot.MAX_RECENTS + 50).map { PlayRecord(song(it.toString()), it.toLong()) }
+        val cleaned = LibraryCodec.sanitize(LibrarySnapshot(recents = many))
+        assertEquals(LibrarySnapshot.MAX_RECENTS, cleaned.recents.size)
+    }
+
+    // ---------- 歌单 ----------
+
+    @Test
+    fun addToPlaylist_appendsAndBumpsUpdatedAt() {
+        val p = LibraryCodec.newPlaylist("p1", "通勤", nowMs = 10L)
+        val updated = LibraryCodec.addToPlaylist(listOf(p), "p1", song("1"), nowMs = 99L)
+        assertNotNull(updated)
+        assertEquals(1, updated!![0].songs.size)
+        assertEquals(99L, updated[0].updatedAt)
+    }
+
+    @Test
+    fun addToPlaylist_returnsNullWhenMissingOrDuplicate() {
+        val p = LibraryCodec.newPlaylist("p1", "通勤", nowMs = 10L)
+        assertNull(LibraryCodec.addToPlaylist(emptyList(), "p1", song("1"), 1L))
+        assertNull(LibraryCodec.addToPlaylist(listOf(p), "不存在", song("1"), 1L))
+
+        val once = LibraryCodec.addToPlaylist(listOf(p), "p1", song("1"), 1L)!!
+        assertNull(LibraryCodec.addToPlaylist(once, "p1", song("1"), 2L))
+    }
+
+    @Test
+    fun removeFromPlaylist_onlyTouchesTarget() {
+        val a = LibraryCodec.newPlaylist("a", "A", 1L).copy(songs = listOf(song("1"), song("2")))
+        val b = LibraryCodec.newPlaylist("b", "B", 1L).copy(songs = listOf(song("1")))
+
+        val result = LibraryCodec.removeFromPlaylist(listOf(a, b), "a", "1", 5L)
+        assertEquals(listOf("2"), result[0].songs.map { it.id })
+        assertEquals(listOf("1"), result[1].songs.map { it.id })
+    }
+
+    @Test
+    fun renamePlaylist_trimsAndIgnoresBlank() {
+        val p = LibraryCodec.newPlaylist("p1", "旧名", 1L)
+        val renamed = LibraryCodec.renamePlaylist(listOf(p), "p1", "  新名  ", 2L)
+        assertEquals("新名", renamed[0].name)
+
+        val ignored = LibraryCodec.renamePlaylist(listOf(p), "p1", "   ", 3L)
+        assertEquals("旧名", ignored[0].name)
+    }
+
+    @Test
+    fun deletePlaylist_onlyRemovesTarget() {
+        val a = LibraryCodec.newPlaylist("a", "A", 1L)
+        val b = LibraryCodec.newPlaylist("b", "B", 1L)
+        assertEquals(listOf("b"), LibraryCodec.deletePlaylist(listOf(a, b), "a").map { it.id })
+    }
+
+    @Test
+    fun playlist_coverFallsBackToFirstSong() {
+        val p = LibraryCodec.newPlaylist("p1", "封面", 1L).copy(songs = listOf(song("7")))
+        assertEquals("https://example.com/7.jpg", p.coverUrl)
+        assertNull(LibraryCodec.newPlaylist("p2", "空", 1L).coverUrl)
+    }
+}

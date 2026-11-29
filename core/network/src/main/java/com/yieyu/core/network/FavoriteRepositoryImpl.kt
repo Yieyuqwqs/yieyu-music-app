@@ -1,36 +1,33 @@
 package com.yieyu.core.network
 
-import android.content.Context
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.FavoriteRepository
-import com.yieyu.core.domain.codec.PlaybackCodec
-import dagger.hilt.android.qualifiers.ApplicationContext
+import com.yieyu.core.network.library.LibraryCodec
+import com.yieyu.core.network.library.LibraryStore
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * 收藏（红心）。
+ *
+ * 从 P0 起它不再是"自己拿 SharedPreferences 存一份"，而是 [LibraryStore] 的一个视图：
+ * 收藏、最近播放、自建歌单共用同一份 JSON 和同一把写锁。以前分成两份存储的后果是
+ * 「歌单里的歌和收藏里的歌会对不上」——现在只有一个真相。
+ *
+ * 接口签名保持不变，[com.yieyu.music.SettingsViewModel] 等调用点无需改动。
+ */
 @Singleton
 class FavoriteRepositoryImpl @Inject constructor(
-    @ApplicationContext context: Context,
+    private val store: LibraryStore,
 ) : FavoriteRepository {
 
-    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    override fun favorites(): List<Song> = PlaybackCodec.decodeQueue(prefs.getString(KEY, null))
+    override fun favorites(): List<Song> = store.snapshot.value.favorites
 
     override fun isFavorite(songId: String): Boolean = favorites().any { it.id == songId }
 
     override fun toggle(song: Song) {
-        val current = favorites()
-        val updated = if (current.any { it.id == song.id }) {
-            current.filterNot { it.id == song.id }
-        } else {
-            current + song
+        store.update { current ->
+            current.copy(favorites = LibraryCodec.toggleFavorite(current.favorites, song))
         }
-        prefs.edit().putString(KEY, PlaybackCodec.encodeQueue(updated)).apply()
-    }
-
-    private companion object {
-        const val PREFS = "favorites"
-        const val KEY = "songs"
     }
 }

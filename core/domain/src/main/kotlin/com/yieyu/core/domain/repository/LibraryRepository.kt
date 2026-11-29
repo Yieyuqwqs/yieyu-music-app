@@ -1,0 +1,61 @@
+package com.yieyu.core.domain.repository
+
+import com.yieyu.core.domain.model.LibrarySnapshot
+import com.yieyu.core.domain.model.PlayRecord
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.UserPlaylist
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * 用户库：收藏、最近播放、自建歌单。
+ *
+ * 三条约定，UI 层可以直接依赖：
+ * 1. **读是同步的**：`snapshot` 永远是最新内存态，取列表不用 suspend，也不发网络请求；
+ * 2. **写是同步生效、异步落盘**：调用立刻反映到 `snapshot`，磁盘写入在后台排队。
+ *    App 被系统杀掉最多丢最后一次写，不会丢整个库；
+ * 3. **不抛异常**：本地文件坏了就退回上一次成功的快照，绝不让首页因此崩掉。
+ */
+interface LibraryRepository {
+
+    /** 单一事实来源；UI 用 collectAsStateWithLifecycle 订阅即可 */
+    val snapshot: StateFlow<LibrarySnapshot>
+
+    /** 收藏（我喜欢的），新的在前 */
+    val favorites: List<Song>
+
+    fun isFavorite(songId: String): Boolean
+
+    fun toggleFavorite(song: Song)
+
+    /** 最近播放，新的在前，上限 [LibrarySnapshot.MAX_RECENTS] */
+    val recents: List<PlayRecord>
+
+    /** 同一首歌重复播放只保留一条（时间刷新、位置提到最前） */
+    fun recordPlayed(song: Song, nowMs: Long = System.currentTimeMillis())
+
+    val playlists: List<UserPlaylist>
+
+    fun playlist(id: String): UserPlaylist?
+
+    /**
+     * 新建歌单。名字会 trim；空白名或超出数量上限返回 null（调用方据此提示，不静默失败）。
+     */
+    fun createPlaylist(name: String, nowMs: Long = System.currentTimeMillis()): UserPlaylist?
+
+    fun renamePlaylist(id: String, name: String, nowMs: Long = System.currentTimeMillis())
+
+    fun deletePlaylist(id: String)
+
+    /** 加入歌单；已存在（同 id）返回 false，不重复插入 */
+    fun addToPlaylist(
+        playlistId: String,
+        song: Song,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean
+
+    fun removeFromPlaylist(
+        playlistId: String,
+        songId: String,
+        nowMs: Long = System.currentTimeMillis(),
+    )
+}
