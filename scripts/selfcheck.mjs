@@ -788,6 +788,44 @@ export function checkBraceEq(path, masked) {
   return problems;
 }
 
+/**
+ * 规则 19：用了 Compose 布局组件却没 import。
+ *
+ * 真实案例：给调音面板加「味精」一节时用了 `Row(`，
+ * 但 import 只补了 Switch/Spacer/width，漏了 Row，
+ * 编译报 "Unresolved reference 'Row'"，后面还跟一串
+ * "@Composable invocations can only happen from the context..." 的连坐错误。
+ *
+ * 这些组件名几乎不会在别处出现，按"用了就必须 import"判即可。
+ */
+const COMPOSE_LAYOUT_NAMES = ['Row', 'Column', 'Box', 'Spacer', 'FlowRow', 'LazyRow', 'LazyColumn'];
+
+export function checkComposeImports(path, masked) {
+  const problems = [];
+  if (!path.endsWith('.kt')) return problems;
+
+  const lines = linesOf(masked);
+  const imports = lines.filter((l) => l.trimStart().startsWith('import ')).join('\n');
+  const body = lines.filter((l) => !l.trimStart().startsWith('import ')).join('\n');
+
+  for (const name of COMPOSE_LAYOUT_NAMES) {
+    // 用法：Name( 或 Name<  （排除修饰器里的 .Name 之类）
+    const used = new RegExp('(^|[^.\\w])' + name + '\\s*[({<]').test(body);
+    if (!used) continue;
+    // LazyRow/LazyColumn 在 foundation.lazy 包里，所以别把路径写死成 layout
+    const imported = new RegExp('import\\s+androidx\\.compose\\.[\\w.]*\\.' + name + '\\b').test(imports);
+    if (!imported) {
+      problems.push({
+        rule: 'compose-import',
+        file: path,
+        line: 0,
+        message: '用了 ' + name + '(' + ' 但没有 import androidx.compose.foundation.layout.' + name,
+      });
+    }
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -824,6 +862,7 @@ function run(files) {
       problems.push(...checkTemplateIdentifier(file.path, file.original));
       problems.push(...checkBraceBalance(file.path, file.masked));
       problems.push(...checkBraceEq(file.path, file.masked));
+      problems.push(...checkComposeImports(file.path, file.masked));
       problems.push(...checkMissingUnitImport(file.path, file.masked));
     } else if (/\.(c|cpp|h)$/.test(file.path)) {
       problems.push(...checkBraceBalance(file.path, file.masked));
