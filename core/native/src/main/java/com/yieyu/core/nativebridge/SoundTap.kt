@@ -1,0 +1,80 @@
+package com.yieyu.core.nativebridge
+
+import java.io.Closeable
+import java.nio.ByteBuffer
+
+/**
+ * 音频抽头的抽象。
+ *
+ * 为什么要抽接口：处理器的行为必须能在**纯 JVM 单测**里验证
+ * （"不碰样本时逐字节一致"这条硬保证），而真正的实现要 JNI + .so。
+ * 有了接口，测试可以注入一个假实现，把 Android/JNI 全部挡在外面。
+ */
+interface SoundTap : Closeable {
+
+    val isReady: Boolean
+
+    /**
+     * 音频线程调用：一次处理一块 PCM16。
+     *
+     * @return true 表示已在 [output] 写好等长样本；false 表示这条路不可用，
+     *         调用方必须自己回退（绝不能被当作"处理成功但没数据"）
+     */
+    fun feed(
+        input: ByteBuffer,
+        inputOffset: Int,
+        lengthBytes: Int,
+        output: ByteBuffer,
+        outputOffset: Int,
+        gain: Float,
+        applyGain: Boolean,
+    ): Boolean
+
+    /** UI 线程调用：取最新一帧频谱，返回写入的柱数；0 表示这帧没有新数据 */
+    fun analyze(bins: FloatArray): Int
+}
+
+/**
+ * 真正的实现：C 侧会话（audio_session.cpp）。
+ *
+ * 关键点：音频线程上只做 memcpy + 环形缓冲入队（见 yieyu_process_block），
+ * **FFT 不在音频线程上跑** —— 这一点是照抄老项目 VisualizerTap 的做法。
+ */
+class NativeSoundTap(
+    sampleRate: Int,
+    channels: Int,
+) : SoundTap {
+
+    private val session = NativeAudioSession(
+        sampleRate = sampleRate,
+        channels = channels,
+        fftSize = NativeAudioBridge.FFT_SIZE,
+        binCount = NativeAudioBridge.BIN_COUNT,
+    )
+
+    override val isReady: Boolean get() = session.isReady
+
+    override fun feed(
+        input: ByteBuffer,
+        inputOffset: Int,
+        lengthBytes: Int,
+        output: ByteBuffer,
+        outputOffset: Int,
+        gain: Float,
+        applyGain: Boolean,
+    ): Boolean = session.feed(
+        input = input,
+        inputOffset = inputOffset,
+        lengthBytes = lengthBytes,
+        output = output,
+        outputOffset = outputOffset,
+        gain = gain,
+        applyGain = applyGain,
+    ) != null
+
+    override fun analyze(bins: FloatArray): Int = session.analyze(bins)
+
+    override fun close() {
+        session.close()
+    }
+}

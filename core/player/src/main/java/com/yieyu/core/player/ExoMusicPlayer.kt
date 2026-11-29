@@ -96,15 +96,12 @@ class ExoMusicPlayer @Inject constructor(
     private val tapDebug = java.util.concurrent.atomic.AtomicReference("(还没跑过)")
 
     /**
-     * 音频抽头：PCM16 → C/C++。
+     * 音频抽头（第三版）：音频线程只把 PCM 交给 C 侧环形缓冲，
+     * FFT 由下面的频谱拉取循环在 UI 线程做 —— 音频回调里没有 JNI 重活。
      *
-     * `allowSampleModification = false` 是关键：频谱只读样本、绝不改数据。
-     * 上一版把"增益"和"频谱"混在一条路上，增益恢复成 0 时整首歌会被乘成静音，
-     * 而播放状态看起来一切正常——这正是"加抽头就没声音"的机制。
+     * 抽头不可用时处理器自己回退到"Kotlin 字节直传"，所以它不可能吃掉声音。
      */
     private val spectrumProcessor = SpectrumAudioProcessor(
-        onSpectrum = { bins -> _spectrum.value = bins },
-        allowSampleModification = false,
         onDebug = { line ->
             tapDebug.set(line)
             SpectrumAudioProcessor.debugSink?.invoke(line)
@@ -186,6 +183,14 @@ class ExoMusicPlayer @Inject constructor(
         exoPlayer.addListener(listener)
         applyAudioFocusBehavior()
         scope.launch { progressTicker() }
+        // 频谱拉取：FFT 发生在 UI 线程，音频线程只往环形缓冲里拷样本
+        scope.launch {
+            val bins = FloatArray(NativeAudioBridge.BIN_COUNT)
+            while (true) {
+                if (spectrumProcessor.analyze(bins) > 0) _spectrum.value = bins.copyOf()
+                delay(50)
+            }
+        }
         // 诊断刷新与播放无关：暂停时也要能看见当前状态
         scope.launch {
             while (true) {
