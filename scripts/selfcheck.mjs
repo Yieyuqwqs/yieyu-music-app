@@ -8,7 +8,7 @@
  * 用法：node scripts/selfcheck.mjs
  * 退出码：0 全过；1 有问题
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
 const problems = [];
@@ -26,7 +26,7 @@ function problem(rule, file, line, message) {
 function listSources() {
   try {
     const out = execSync(
-      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -print",
+      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -print",
       { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
     );
     return out.split('\n').filter(Boolean);
@@ -158,6 +158,74 @@ for (const file of files) {
   todoCount += (text.match(/\b(TODO|FIXME|XXX)\b/g) || []).length;
 }
 note('源码里 TODO/FIXME 共 ' + todoCount + ' 处');
+
+// ---------------------------------------------------------------------------
+// 规则 5：Kotlin 的 external fun 必须在本工程有对应 JNI 符号
+//   真实风险：改了类名/包名或方法签名，Kotlin 编得过，运行时才 UnsatisfiedLinkError
+//   （而这类错误恰好发生在音频线程上 —— 表现就是"没声音"）
+// ---------------------------------------------------------------------------
+const jniImplemented = new Set();
+const cppFiles = files.filter((f) => f.endsWith('.cpp'));
+for (const file of cppFiles) {
+  const text = readFileSync(file, 'utf8');
+  for (const match of text.matchAll(/Java_([A-Za-z0-9_]+)\b/g)) {
+    jniImplemented.add(match[1]);
+  }
+}
+for (const file of files.filter((f) => f.endsWith('.kt'))) {
+  const content = readFileSync(file, 'utf8');
+  const pkgMatch = content.match(/^package\s+([\w.]+)/m);
+  if (!pkgMatch) continue;
+  const pkgPath = pkgMatch[1].replace(/\./g, '_');
+  // 找出本文件里声明的类/对象名，用于拼 JNI 名
+  const classNames = [...content.matchAll(/^(?:internal |private |public )*(?:class|object)\s+([A-Za-z_]\w*)/gm)].map((m) => m[1]);
+  content.split('\n').forEach((line, index) => {
+    const ext = line.match(/external\s+fun\s+([A-Za-z_]\w*)\s*\(/);
+    if (!ext) return;
+    // 往上找最近的类/对象声明（简单启发式：文件内第一个类名）
+    const owner = classNames[0];
+    const symbol = owner ? `${pkgPath}_${owner}_native` : `${pkgPath}_native`;
+    const exists = [...jniImplemented].some((impl) => impl.endsWith(symbol + '_' + ext[1]) || impl.includes(`_${owner}_${ext[1]}`));
+    if (!exists) {
+      problem(
+        'rule5-jni-missing',
+        file,
+        index + 1,
+        `external fun ${ext[1]} 在 cpp 里找不到对应 JNI 符号（运行时才会 UnsatisfiedLinkError，音频线程上就是没声音）`,
+      );
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 规则 6：cpp 目录里的 .cpp 必须被 CMakeLists 收录
+//   真实风险：新写了源文件忘了加进 CMake —— 编译能过，但那个函数根本没编进去
+// ---------------------------------------------------------------------------
+const cmakePath = files.find((f) => f.endsWith('cpp/CMakeLists.txt'));
+if (cmakePath) {
+  const cmake = readFileSync(cmakePath, 'utf8');
+  for (const file of cppFiles) {
+    if (!file.includes('/cpp/')) continue;
+    const base = file.split('/').pop();
+    if (!cmake.includes(base)) {
+      problem('rule6-cmake-missing', file, 0, `没有加进 CMakeLists.txt，这个文件不会被编译`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 规则 7：工作流里引用的脚本必须存在
+// ---------------------------------------------------------------------------
+const workflow = files.find((f) => f.endsWith('.github/workflows/android.yml'));
+if (workflow) {
+  const text = readFileSync(workflow, 'utf8');
+  for (const match of text.matchAll(/sh (scripts\/[\w.-]+\.sh)/g)) {
+    // 直接查文件系统：源码清单里只有 .kt/.c/.cpp/.h/CMakeLists/.yml，拿它判断 .sh 会永远误报
+    if (!existsSync(match[1])) {
+      problem('rule7-workflow-script', workflow, 0, `引用了不存在的脚本 ${match[1]}`);
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 输出
