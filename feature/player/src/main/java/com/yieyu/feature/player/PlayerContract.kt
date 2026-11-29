@@ -29,6 +29,8 @@ data class PlayerUiState(
     val quality: AudioQuality = AudioQuality.HIGH,
     /** C 层主增益（1.0 = 原样） */
     val gain: Float = 1f,
+    /** 音频抽头自检（最近一条）。没有 adb/logcat 时，这就是唯一能看见的现场证据 */
+    val audioDebug: String? = null,
     /** 调音面板是否展开 */
     val showTuning: Boolean = false,
     /** 是否已收藏 */
