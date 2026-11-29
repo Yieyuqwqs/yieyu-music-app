@@ -116,4 +116,15 @@ interface MusicPlayer {
     fun stop()
 
     fun release()
+
+    /**
+     * 设置 31 段均衡器（P2-①）。
+     *
+     * enabled = false 时音频链路必须逐字节透传——这条在 C 侧由 memcpy 保证，
+     * 不依赖调用方谨慎。
+     *
+     * 默认空实现：不是所有播放器实现都支持 EQ，接口层不强制。
+     */
+    fun setEq(enabled: Boolean, gainsDb: FloatArray) = Unit
+
 }

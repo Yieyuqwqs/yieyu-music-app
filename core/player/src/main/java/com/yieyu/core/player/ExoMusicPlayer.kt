@@ -395,6 +395,11 @@ class ExoMusicPlayer @Inject constructor(
         persist()
     }
 
+override fun setEq(enabled: Boolean, gainsDb: FloatArray) {
+        // EQ 挂在音频抽头的 C 会话上，所以这里只是把参数下发
+        spectrumProcessor.setEq(enabled, gainsDb)
+    }
+
     override fun setGain(gain: Float) {
         val clamped = gain.coerceIn(SpectrumAudioProcessor.MIN_GAIN, SpectrumAudioProcessor.MAX_GAIN)
         spectrumProcessor.gain = clamped

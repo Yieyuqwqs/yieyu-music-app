@@ -33,6 +33,15 @@ class SpectrumAudioProcessorTest {
     ) : SoundTap {
         var feedCalls = 0
         var lastApplyGain: Boolean? = null
+        var eqCalls = 0
+        var lastEqEnabled: Boolean? = null
+        var lastEqGains: FloatArray? = null
+
+        override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
+            eqCalls++
+            lastEqEnabled = enabled
+            lastEqGains = gainsDb
+        }
 
         override fun feed(
             input: ByteBuffer,
@@ -181,4 +190,25 @@ class SpectrumAudioProcessorTest {
         assertFalse("非 PCM16 不能激活", processor.isActive)
         assertEquals("旁路时不该调用抽头", 0, tap.feedCalls)
     }
+
+    @Test
+    fun eqSettings_areForwardedToTap() {
+        val tap = FakeTap()
+        val processor = processor(tap)
+        val gains = FloatArray(31)
+        gains[17] = 6f
+
+        // 配置前设置：抽头建好后必须补发，否则要等用户再拖一次滑块才生效
+        processor.setEq(true, gains)
+        configureAndFlush(processor)
+        assertEquals("configure 后应补发一次 EQ", 1, tap.eqCalls)
+        assertEquals(true, tap.lastEqEnabled)
+        assertEquals(6f, tap.lastEqGains!![17], 0.001f)
+
+        // 配置后再设置：应立即下发
+        processor.setEq(false, FloatArray(31))
+        assertEquals("再次设置应立即下发", 2, tap.eqCalls)
+        assertEquals(false, tap.lastEqEnabled)
+    }
+
 }

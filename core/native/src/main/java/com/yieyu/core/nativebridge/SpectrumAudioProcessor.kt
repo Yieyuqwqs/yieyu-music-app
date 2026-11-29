@@ -45,6 +45,12 @@ class SpectrumAudioProcessor(
     private var tap: SoundTap? = null
     private var calls = 0
 
+    /** 31 段 EQ 设置（UI 线程写，音频线程读） */
+    @Volatile
+    private var eqEnabled: Boolean = false
+    @Volatile
+    private var eqGains: FloatArray = FloatArray(31)
+
     /** 保险丝：抽头路径出过任何异常后，永久退化为字节直传 */
     @Volatile
     private var broken = false
@@ -60,9 +66,11 @@ class SpectrumAudioProcessor(
         runCatching { tap?.close() }
         tap = runCatching { tapFactory(inputAudioFormat.sampleRate, inputAudioFormat.channelCount) }
             .getOrNull()
+        // 抽头刚建好，把当前 EQ 设置补发下去（否则要等用户再拖一次滑块才生效）
+        tap?.setEq(eqEnabled, 31, eqGains)
         onDebug(
             "configure rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount} " +
-                "tap=${tap?.isReady == true}",
+                "tap=${tap?.isReady == true} eq=$eqEnabled",
         )
         return inputAudioFormat
     }
@@ -108,6 +116,16 @@ class SpectrumAudioProcessor(
         output.flip()
         if (calls <= DEBUG_CALLS) onDebug("queue in=${byteCount}B viaTap=false")
         calls++
+    }
+
+    /**
+     * 设置 31 段 EQ。关闭时 C 侧逐字节透传，打开后 EQ 在音频链路上生效。
+     * gainsDb 长度不足 31 的部分按 0dB 处理。
+     */
+    fun setEq(enabled: Boolean, gainsDb: FloatArray) {
+        eqEnabled = enabled
+        eqGains = if (gainsDb.size >= 31) gainsDb.copyOf(31) else gainsDb.copyOf(31)
+        tap?.setEq(enabled, 31, eqGains)
     }
 
     /**

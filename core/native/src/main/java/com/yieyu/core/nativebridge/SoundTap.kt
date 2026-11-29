@@ -32,6 +32,12 @@ interface SoundTap : Closeable {
 
     /** UI 线程调用：取最新一帧频谱，返回写入的柱数；0 表示这帧没有新数据 */
     fun analyze(bins: FloatArray): Int
+
+    /**
+     * 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。
+     * 默认空实现：假实现（单测）可以不关心 EQ。
+     */
+    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) = Unit
 }
 
 /**
@@ -73,6 +79,10 @@ class NativeSoundTap(
     ) != null
 
     override fun analyze(bins: FloatArray): Int = session.analyze(bins)
+
+    override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
+        session.setEq(enabled = enabled, bands = bands, gainsDb = gainsDb)
+    }
 
     override fun close() {
         session.close()
