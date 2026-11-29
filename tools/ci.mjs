@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+/*
+ * CI 一条命令看完：等运行结束、列出每个 job 的结论、失败时把真正的错误行抓出来。
+ *
+ * 为什么要这个脚本：这台手机上没有 adb/logcat，每次改完只能靠 CI 出结论；
+ * 手写 curl + node -e 一轮要好几条命令，还容易看串行。这里把流程固化下来。
+ *
+ * 用法：
+ *   node tools/ci.mjs last            # 只看最近一次运行的结论
+ *   node tools/ci.mjs watch [秒数]     # 轮询直到结束（默认 900 秒）
+ *   node tools/ci.mjs logs <jobId>    # 拉某个 job 的日志并提取错误行
+ *
+ * Token：优先 $GH_TOKEN，其次 ~/.ghtoken（只在本地用，不写进仓库）
+ */
+import { readFileSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+
+const OWNER = process.env.GH_OWNER || 'Yieyuqwqs';
+const REPO = process.env.GH_REPO || 'yieyu-music-app';
+const API = 'https://api.github.com';
+
+function token() {
+  if (process.env.GH_TOKEN) return process.env.GH_TOKEN.trim();
+  const path = `${homedir()}/.ghtoken`;
+  if (existsSync(path)) return readFileSync(path, 'utf8').trim();
+  return '';
+}
+
+async function api(path) {
+  const res = await fetch(API + path, {
+    headers: {
+      Authorization: `Bearer ${token()}`,
+      Accept: 'application/vnd.github+json',
+    },
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${path}: ${text.slice(0, 200)}`);
+  return text ? JSON.parse(text) : {};
+}
+
+async function latestRun() {
+  const data = await api(`/repos/${OWNER}/${REPO}/actions/runs?per_page=1`);
+  return (data.workflow_runs || [])[0];
+}
+
+async function jobsOf(runId) {
+  const data = await api(`/repos/${OWNER}/${REPO}/actions/runs/${runId}/jobs`);
+  return data.jobs || [];
+}
+
+function report(run, jobs) {
+  console.log(`run #${run.run_number}  ${run.status}  ${run.conclusion ?? '-'}`);
+  console.log(`  ${run.html_url}`);
+  for (const job of jobs) {
+    const mark = job.conclusion === 'success' ? '✅' : job.conclusion === null ? '⏳' : '❌';
+    console.log(`  ${mark} ${job.name.padEnd(8)} ${job.conclusion ?? job.status}`);
+    for (const step of job.steps || []) {
+      if (step.conclusion && !['success', 'skipped'].includes(step.conclusion)) {
+        console.log(`       ✗ ${step.name}`);
+      }
+    }
+  }
+}
+
+const ERROR_PATTERNS = [
+  /e: file:\/\/\S+:\d+:\d+ .*/,
+  /^.*AssertionError.*$/,
+  /^.*Test failed.*$/,
+  /error: .*/,
+  /FAILURE: Build failed/,
+  /There were failing tests/,
+];
+
+async function dumpErrors(job) {
+  const res = await fetch(`${API}/repos/${OWNER}/${REPO}/actions/jobs/${job.id}/logs`, {
+    headers: { Authorization: `Bearer ${token()}`, Accept: 'application/vnd.github+json' },
+    redirect: 'follow',
+  });
+  if (!res.ok) {
+    console.log(`  （拉不到 ${job.name} 的日志：HTTP ${res.status}）`);
+    return;
+  }
+  const text = await res.text();
+  const lines = text.split('\n');
+  const hits = [];
+  for (const line of lines) {
+    const clean = line.replace(/^\S+Z\s/, '').trimEnd();
+    if (ERROR_PATTERNS.some((p) => p.test(clean))) hits.push(clean);
+  }
+  const unique = [...new Set(hits)];
+  console.log(`\n—— ${job.name} 的错误行（${unique.length}）——`);
+  for (const line of unique.slice(0, 12)) console.log('  ' + line.replace(/file:\/\/\S*yieyu-music-app\//, ''));
+  if (unique.length === 0) console.log('  （没匹配到错误行，看完整日志：' + job.html_url + '）');
+}
+
+const [, , command, arg] = process.argv;
+
+if (command === 'logs') {
+  const jobs = await jobsOf((await latestRun()).id);
+  const job = jobs.find((j) => String(j.id) === String(arg));
+  if (!job) {
+    console.log('找不到该 job，可选：', jobs.map((j) => `${j.name}=${j.id}`).join(' '));
+  } else {
+    await dumpErrors(job);
+  }
+} else if (command === 'watch') {
+  const limitMs = (Number(arg) || 900) * 1000;
+  const started = Date.now();
+  let run = await latestRun();
+  while (run && ['queued', 'in_progress', 'waiting', 'requested', 'pending'].includes(run.status)) {
+    if (Date.now() - started > limitMs) {
+      console.log('超时，最后一次状态：');
+      report(run, await jobsOf(run.id));
+      process.exit(2);
+    }
+    await new Promise((r) => setTimeout(r, 20000));
+    run = await latestRun();
+  }
+  const jobs = await jobsOf(run.id);
+  report(run, jobs);
+  for (const job of jobs) {
+    if (job.conclusion && job.conclusion !== 'success') await dumpErrors(job);
+  }
+} else {
+  const run = await latestRun();
+  const jobs = await jobsOf(run.id);
+  report(run, jobs);
+}

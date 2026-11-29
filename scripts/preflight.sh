@@ -116,6 +116,17 @@ fi
 
 sh scripts/check_impl.sh || FAILED=1
 
+# ---------- 静态自检（Node）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------
+if command -v node >/dev/null 2>&1; then
+  if node scripts/selfcheck.mjs; then
+    ok "静态自检（模板变量 / 重复声明 / 括号平衡）"
+  else
+    fail "静态自检未通过（详见上面的 SELFCHECK 输出）"
+  fi
+else
+  echo "skip  没有 node，跳过静态自检"
+fi
+
 rm -rf $TMP
 echo "----------------------------------------"
 if [ $FAILED -eq 0 ]; then echo "PREFLIGHT PASS"; exit 0; else echo "PREFLIGHT FAIL"; exit 1; fi
