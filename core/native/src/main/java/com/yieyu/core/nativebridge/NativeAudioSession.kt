@@ -84,6 +84,20 @@ class NativeAudioSession(
         )
     }
 
+    /**
+     * 把 31 段 EQ 挂到会话上（P2-①）。
+     *
+     * enabled = false 时逐字节透传（C 侧只做 memcpy）。
+     * 增益是 dB，长度不足 31 的部分按 0dB 处理。
+     */
+    fun setEq(enabled: Boolean, bands: Int = 31, gainsDb: FloatArray = FloatArray(31)) {
+        if (handle == 0L) return
+        nativeSetEq(handle, enabled, bands, gainsDb)
+    }
+
+    val isEqEnabled: Boolean
+        get() = handle != 0L && nativeEqEnabled(handle)
+
     /** UI 线程调用；返回写入的 bin 数，0 表示这一帧没有新数据 */
     fun analyze(bins: FloatArray): Int {
         if (handle == 0L || bins.isEmpty()) return 0
@@ -119,4 +133,13 @@ class NativeAudioSession(
     ): Boolean
 
     private external fun nativeAnalyze(handle: Long, binsOut: FloatArray, maxBins: Int): Int
+
+    private external fun nativeSetEq(
+        handle: Long,
+        enabled: Boolean,
+        bands: Int,
+        gainsDb: FloatArray,
+    )
+
+    private external fun nativeEqEnabled(handle: Long): Boolean
 }

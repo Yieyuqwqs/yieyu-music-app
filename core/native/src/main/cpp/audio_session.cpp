@@ -17,6 +17,7 @@
  * apply_gain = 0 时只做一次 memcpy，不存在任何会改动样本的代码路径。
  */
 #include "audio_engine.h"
+#include "eq31_abi.h"
 
 #include <cmath>
 #include <cstdint>
@@ -32,6 +33,12 @@ struct yieyu_session {
     /* 单声道混音后的样本（环形），以及分析时用来把窗口拉平的缓冲 */
     std::vector<int16_t> ring;
     std::vector<int16_t> fft_block;
+
+    /* 31 段 EQ（P2-①）：按需创建，启用时才处理样本 */
+    yieyu_eq31 *eq = nullptr;
+    int eq_enabled = 0;
+    int eq_bands = 31;
+    float eq_gains[31] = {0};
 
     int ring_write = 0;
     unsigned long long written = 0;
@@ -76,6 +83,11 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels, in
 }
 
 extern "C" void yieyu_session_destroy(yieyu_session *session) {
+    if (session == nullptr) return;
+    if (session->eq != nullptr) {
+        yieyu_eq31_destroy(session->eq);
+        session->eq = nullptr;
+    }
     /* std::vector 在这里自己析构，不需要任何 free */
     delete session;
 }
@@ -106,7 +118,12 @@ extern "C" void yieyu_process_block(yieyu_session *session,
         }
     }
 
-    /* 2) 统计 + 环形缓冲。音频线程上就这么多活儿。 */
+    /* 1.5) 均衡器：只有启用时才动样本；关闭时上面的 memcpy 就是全部处理。 */
+    if (out != nullptr && session->eq_enabled != 0 && session->eq != nullptr) {
+        yieyu_eq31_process_i16(session->eq, out, out, sample_count);
+    }
+
+    /* 2) 统计 + 环形缓冲（用原始输入：频谱显示的是"处理前"的声音）。音频线程上就这么多活儿。 */
     const int channels = session->channels > 0 ? session->channels : 1;
     const int frames = sample_count / channels;
     const int capacity = static_cast<int>(session->ring.size());
@@ -170,4 +187,39 @@ extern "C" int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int m
 
     const int bins = max_bins < session->bin_count ? max_bins : session->bin_count;
     return yieyu_spectrum_pcm16(session->fft_block.data(), need, 1, need, out_bins, bins);
+}
+
+extern "C" void yieyu_session_set_eq(yieyu_session *session, int enabled, int bands,
+                                     const float *gains_db, int count) {
+    if (session == nullptr) return;
+
+    if (enabled == 0) {
+        session->eq_enabled = 0;   /* 关闭：不创建、不处理，逐字节透传 */
+        return;
+    }
+
+    /* 首次启用才创建内核；之后复用（热路径不分配） */
+    if (session->eq == nullptr) {
+        session->eq = yieyu_eq31_create(session->sample_rate, session->channels);
+        if (session->eq == nullptr) {
+            session->eq_enabled = 0;
+            return;
+        }
+    }
+
+    session->eq_bands = bands > 0 ? bands : 31;
+    for (int i = 0; i < 31; ++i) session->eq_gains[i] = 0.0f;
+    if (gains_db != nullptr) {
+        const int limit = count < 31 ? count : 31;
+        for (int i = 0; i < limit; ++i) session->eq_gains[i] = gains_db[i];
+    }
+    yieyu_eq31_set_gains31(session->eq, session->eq_gains, 31);
+    yieyu_eq31_set_bands(session->eq, session->eq_bands);
+    yieyu_eq31_set_enabled(session->eq, 1);
+    yieyu_eq31_set_headroom(session->eq, 1);
+    session->eq_enabled = 1;
+}
+
+extern "C" int yieyu_session_eq_enabled(yieyu_session *session) {
+    return session != nullptr && session->eq_enabled != 0 ? 1 : 0;
 }

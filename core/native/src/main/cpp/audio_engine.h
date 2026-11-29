@@ -74,6 +74,19 @@ void yieyu_process_block(yieyu_session *session,
                          yieyu_block_stats *stats);
 
 /**
+ * 把 31 段均衡器挂到这个会话上（P2-①）。
+ *
+ * enabled = 0 时**逐字节透传**（只做 memcpy），这样"EQ 关掉就一定不改变声音"。
+ * 增益表单位是 dB，count 上限 31；不足按 0dB 补齐。
+ * 首次启用时按会话的采样率/声道数创建 EQ 内核（热路径不分配）。
+ */
+void yieyu_session_set_eq(yieyu_session *session, int enabled, int bands,
+                          const float *gains_db, int count);
+
+/** 当前是否启用 EQ（1 = 启用）。给自检用。 */
+int yieyu_session_eq_enabled(yieyu_session *session);
+
+/**
  * 由 UI 线程调用：把环形缓冲里最新的一段做 FFT + 分带，写入 out_bins。
  * 返回写入的 bin 数；没有新数据或样本不足一帧时返回 0（调用方据此跳过这一帧）。
  */

@@ -166,4 +166,89 @@ class NativeAudioSessionTest {
         val block = sineBytes(64)
         assertNull("关闭后必须返回 null 让调用方回退", session.feed(directBuffer(block), 0, block.size, null, 0, 1f, false))
     }
+
+    // ---------- 31 段 EQ 接进会话（P2-①）----------
+
+    private fun rmsOf(bytes: ByteArray): Double {
+        val buffer = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        var sum = 0.0
+        var count = 0
+        while (buffer.hasRemaining()) {
+            val value = buffer.get().toDouble() / 32768.0
+            sum += value * value
+            count++
+        }
+        return if (count == 0) 0.0 else Math.sqrt(sum / count)
+    }
+
+    @Test
+    fun eqDisabled_outputIsByteIdentical() {
+        val session = newSession()
+        try {
+            session.setEq(enabled = false)
+            val input = sineBytes(512)
+            val outBuffer = directBuffer(ByteArray(input.size))
+            session.feed(directBuffer(input), 0, input.size, outBuffer, 0, 1f, false)
+            outBuffer.position(0)
+            val output = ByteArray(input.size)
+            outBuffer.get(output)
+            assertTrue("EQ 关闭时必须逐字节透传", input.contentEquals(output))
+            assertFalse("关闭状态不该报启用", session.isEqEnabled)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun eqBoostAtOneKilohertz_raisesLevel() {
+        val session = newSession()
+        try {
+            // 31 段频点里 1000Hz 是第 18 段（index 17）
+            val gains = FloatArray(31)
+            gains[17] = 12f
+            session.setEq(enabled = true, bands = 31, gainsDb = gains)
+            assertTrue("启用后应报告 EQ 已开", session.isEqEnabled)
+
+            val input = sineBytes(1024, freq = 1000.0)
+            val inputLevel = rmsOf(input)
+            var lastOutput = ByteArray(0)
+            // 参数有 ~30ms 平滑，多喂几块再测最后一块
+            repeat(8) {
+                val outBuffer = directBuffer(ByteArray(input.size))
+                session.feed(directBuffer(input), 0, input.size, outBuffer, 0, 1f, false)
+                outBuffer.position(0)
+                lastOutput = ByteArray(input.size)
+                outBuffer.get(lastOutput)
+            }
+            val outputLevel = rmsOf(lastOutput)
+            assertTrue(
+                "+12dB 之后 1kHz 应明显更响：in=" + inputLevel + " out=" + outputLevel,
+                outputLevel > inputLevel * 1.5,
+            )
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun eqWithAllZeroGains_staysCloseToInput() {
+        val session = newSession()
+        try {
+            session.setEq(enabled = true, bands = 31, gainsDb = FloatArray(31))
+            val input = sineBytes(1024, freq = 440.0)
+            var lastOutput = ByteArray(0)
+            repeat(6) {
+                val outBuffer = directBuffer(ByteArray(input.size))
+                session.feed(directBuffer(input), 0, input.size, outBuffer, 0, 1f, false)
+                outBuffer.position(0)
+                lastOutput = ByteArray(input.size)
+                outBuffer.get(lastOutput)
+            }
+            val ratio = rmsOf(lastOutput) / rmsOf(input)
+            assertTrue("全 0dB 时电平应基本不变，实际比值 " + ratio, ratio > 0.8 && ratio < 1.25)
+        } finally {
+            session.close()
+        }
+    }
+
 }

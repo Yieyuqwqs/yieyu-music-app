@@ -272,3 +272,29 @@ Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativePhononSmoke(
         JNIEnv *env, jobject /*thiz*/) {
     return (jint) yieyu_phonon_smoke();
 }
+
+// ---- 会话上的 31 段 EQ（P2-①）----
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetEq(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jboolean enabled, jint bands,
+        jfloatArray gainsDb) {
+    yieyu_session *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr) return;
+    if (gainsDb == nullptr) {
+        yieyu_session_set_eq(session, enabled != JNI_FALSE ? 1 : 0, (int) bands, nullptr, 0);
+        return;
+    }
+    jsize length = env->GetArrayLength(gainsDb);
+    jsize copy = length < 31 ? length : 31;
+    float stack[31];
+    for (int i = 0; i < 31; ++i) stack[i] = 0.0f;
+    env->GetFloatArrayRegion(gainsDb, 0, copy, stack);
+    yieyu_session_set_eq(session, enabled != JNI_FALSE ? 1 : 0, (int) bands, stack, (int) copy);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeEqEnabled(
+        JNIEnv *env, jobject /*thiz*/, jlong handle) {
+    yieyu_session *session = (yieyu_session *) (intptr_t) handle;
+    return yieyu_session_eq_enabled(session) != 0 ? JNI_TRUE : JNI_FALSE;
+}
