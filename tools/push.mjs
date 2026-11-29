@@ -20,6 +20,7 @@
  *       → 建 commit → 快进分支（force=false，不是快进会失败，不会覆盖别人提交）。
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 
 const OWNER = process.env.GH_OWNER || 'Yieyuqwqs';
@@ -110,3 +111,15 @@ const updated = await call('/repos/' + OWNER + '/' + REPO + '/git/refs/heads/' +
   body: JSON.stringify({ sha: commit.sha, force: false }),
 });
 console.log('OK ' + updated.object.sha.slice(0, 7));
+
+// 推完自动挂后台 watcher：跑完把结论写进 .verify/report.md
+// （加 --no-watch 可关闭）
+if (!process.argv.includes('--no-watch')) {
+  const child = spawn(
+    process.execPath,
+    ['tools/verify.mjs', 'ci', '600', 'fast', '--out', '.verify/report.md'],
+    { detached: true, stdio: 'ignore', env: process.env },
+  );
+  child.unref();
+  console.log('后台 watcher 已挂起 → 结论会写进 .verify/report.md');
+}
