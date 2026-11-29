@@ -3,6 +3,7 @@ package com.yieyu.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -29,7 +30,20 @@ class PlaybackRecorderViewModel @Inject constructor(
 
     private var lastRecordedId: String? = null
 
+    override fun onCleared() {
+        // 静态钩子必须清掉，否则 ViewModel 泄漏
+        SpectrumAudioProcessor.debugSink = null
+        super.onCleared()
+    }
+
     init {
+        // 音频抽头的自检输出接到同一个 SAF 日志文件：
+        // 以后再有"加了抽头就没声音"的情况，日志里能直接看到
+        // configure 的格式、每块多少字节、增益是多少。
+        SpectrumAudioProcessor.debugSink = { message ->
+            viewModelScope.launch(Dispatchers.IO) { downloads.writeDiagnostic("[tap] $message") }
+        }
+
         viewModelScope.launch {
             player.state
                 .map { it.currentSong }

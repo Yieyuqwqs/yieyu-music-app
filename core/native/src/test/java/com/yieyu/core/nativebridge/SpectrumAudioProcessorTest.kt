@@ -31,6 +31,7 @@ class SpectrumAudioProcessorTest {
         gainApplier: (ShortArray, Int, Float) -> Unit = { _, _, _ -> },
         gainSoftApplier: (ShortArray, Int, Float) -> Unit = { _, _, _ -> },
         analyzer: (ShortArray, Int, Int, FloatArray) -> Int = { _, _, _, _ -> 0 },
+        allowSampleModification: Boolean = false,
     ) = SpectrumAudioProcessor(
         binCount = 32,
         analysisIntervalMs = 50L,
@@ -39,6 +40,7 @@ class SpectrumAudioProcessorTest {
         gainApplier = gainApplier,
         gainSoftApplier = gainSoftApplier,
         spectrumAnalyzer = analyzer,
+        allowSampleModification = allowSampleModification,
     )
 
     /** 造一段 PCM16 小端字节（-32768..32767 的锯齿，保证每个 sample 都不同） */
@@ -129,6 +131,7 @@ class SpectrumAudioProcessorTest {
         val p = processor(
             gainApplier = { _, _, _ -> hard++ },
             gainSoftApplier = { _, _, _ -> soft++ },
+            allowSampleModification = true,
         )
         configureAndFlush(p)
         p.gain = 1.5f
@@ -138,6 +141,36 @@ class SpectrumAudioProcessorTest {
         assertEquals("放大不该走硬限幅", 0, hard)
         // 假实现不改数据，所以依旧应该逐字节相等
         assertArrayEquals(input, drain(p))
+    }
+
+    @Test
+    fun gainZero_withoutModificationPermission_staysByteIdentical() {
+        // 这就是真机上"加抽头就没声音"的机制：增益若是 0，每个样本都会被乘成 0。
+        // 现在的契约是——不允许改样本时，无论 gain 是多少，输出必须与输入完全一致。
+        val p = processor()
+        configureAndFlush(p)
+        p.gain = 0f
+        val input = pcmBytes(128)
+        p.queueInput(inputBuffer(input))
+        assertArrayEquals("默认模式下抽头不得改动任何样本", input, drain(p))
+    }
+
+    @Test
+    fun gainZero_withModification_isClampedInsteadOfSilencing() {
+        var applied = -1f
+        val p = processor(
+            gainApplier = { _, _, value -> applied = value },
+            allowSampleModification = true,
+        )
+        configureAndFlush(p)
+        p.gain = 0f
+        p.queueInput(inputBuffer(pcmBytes(64)))
+        assertEquals(
+            "0 增益必须被夹到最小值，否则整首歌会被乘成静音",
+            SpectrumAudioProcessor.MIN_GAIN,
+            applied,
+            0.0001f,
+        )
     }
 
     @Test

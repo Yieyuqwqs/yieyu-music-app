@@ -92,9 +92,16 @@ class ExoMusicPlayer @Inject constructor(
     private val _spectrum = MutableStateFlow(FloatArray(NativeAudioBridge.BIN_COUNT))
     override val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
-    /** 音频抽头：PCM16 → C/C++ */
+    /**
+     * 音频抽头：PCM16 → C/C++。
+     *
+     * `allowSampleModification = false` 是关键：频谱只读样本、绝不改数据。
+     * 上一版把"增益"和"频谱"混在一条路上，增益恢复成 0 时整首歌会被乘成静音，
+     * 而播放状态看起来一切正常——这正是"加抽头就没声音"的机制。
+     */
     private val spectrumProcessor = SpectrumAudioProcessor(
         onSpectrum = { bins -> _spectrum.value = bins },
+        allowSampleModification = false,
     )
 
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
@@ -353,7 +360,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     override fun setGain(gain: Float) {
-        val clamped = gain.coerceIn(0.1f, 4.0f)
+        val clamped = gain.coerceIn(SpectrumAudioProcessor.MIN_GAIN, SpectrumAudioProcessor.MAX_GAIN)
         spectrumProcessor.gain = clamped
         updateState { it.copy(gain = clamped) }
         persist()
@@ -532,7 +539,12 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased || snapshot.queue.isEmpty()) return
 
         quality = snapshot.quality
-        spectrumProcessor.gain = snapshot.gain
+        // 必须 clamp：持久化里若残留 0（历史上允许过，或被别处写脏），
+        // 增益器会把每个样本乘成 0 → 完全静音但进度照走。
+        spectrumProcessor.gain = snapshot.gain.coerceIn(
+            SpectrumAudioProcessor.MIN_GAIN,
+            SpectrumAudioProcessor.MAX_GAIN,
+        )
         applyPlayMode(snapshot.playMode)
         snapshot.queue.forEach { songRegistry[it.id] = it }
 

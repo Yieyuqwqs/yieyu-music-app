@@ -49,6 +49,16 @@ class SpectrumAudioProcessor(
     private val spectrumAnalyzer: (ShortArray, Int, Int, FloatArray) -> Int = { pcm, length, channels, outBins ->
         NativeAudioBridge.spectrum(pcm = pcm, length = length, channels = channels, outBins = outBins)
     },
+    /**
+     * 是否允许**改动样本**（即应用增益）。
+     *
+     * 默认 false：频谱只"看"不改。这条是硬约束——频谱是锦上添花，
+     * 只要它有可能动到音频数据，就有把声音改没的能力（增益为 0 就是纯静音）。
+     * 增益是独立功能，需要时由调用方显式打开。
+     */
+    private val allowSampleModification: Boolean = false,
+    /** 诊断出口：默认写到 companion 里挂的 sink（App 会把它接到 SAF 日志文件） */
+    private val onDebug: (String) -> Unit = { message -> debugSink?.invoke(message) },
 ) : BaseAudioProcessor() {
 
     /** 音效：主增益（1.0 = 不处理） */
@@ -60,14 +70,16 @@ class SpectrumAudioProcessor(
     private val bins = FloatArray(binCount)
     private var lastAnalysisMs = 0L
 
-    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat =
-        if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
+    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
             inputAudioFormat.channelCount in 1..2
-        ) {
-            inputAudioFormat // 激活自己，格式不变
-        } else {
-            AudioProcessor.AudioFormat.NOT_SET // 其它编码旁路
-        }
+        onDebug(
+            "configure rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount} " +
+                "enc=${inputAudioFormat.encoding} supported=$supported " +
+                "modify=$allowSampleModification gain=$gain",
+        )
+        return if (supported) inputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
+    }
 
     /**
      * 保险丝：一旦抽头内部出现任何异常，从此以后只做纯透传。
@@ -76,6 +88,9 @@ class SpectrumAudioProcessor(
      */
     @Volatile
     private var broken = false
+
+    /** 只用来限流诊断输出：前几块详细记，之后不再刷日志 */
+    private var calls = 0
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val byteCount = inputBuffer.remaining()
@@ -123,12 +138,15 @@ class SpectrumAudioProcessor(
             .asShortBuffer()
             .get(samples, 0, sampleCount)
 
-        // 音效：C 层就地增益。放大走软限幅（避免削成方波），衰减线性即可
-        if (gain > 1f) {
-            gainSoftApplier(samples, sampleCount, gain)
+        // 音效：只有显式允许改样本时才动数据。
+        // gain 在这里再 clamp 一次——持久化恢复出来的值可能是 0（历史脏数据），
+        // 0 增益等于把整首歌乘成静音，而播放状态看起来完全正常，极难排查。
+        val effectiveGain = gain.coerceIn(MIN_GAIN, MAX_GAIN)
+        if (allowSampleModification && effectiveGain > 1.01f) {
+            gainSoftApplier(samples, sampleCount, effectiveGain)
             writeSamples(samples, sampleCount)
-        } else if (gain < 1f) {
-            gainApplier(samples, sampleCount, gain)
+        } else if (allowSampleModification && effectiveGain < 0.99f) {
+            gainApplier(samples, sampleCount, effectiveGain)
             writeSamples(samples, sampleCount)
         }
 
@@ -144,6 +162,10 @@ class SpectrumAudioProcessor(
         val output = replaceOutputBuffer(byteCount)
         output.put(bytes, 0, byteCount)
         output.flip()
+        if (calls <= DEBUG_CALLS) {
+            onDebug("queue in=$byteCountB samples=$sampleCount out=${byteCount}B gain=$gain")
+        }
+        calls++
     }
 
     /** 增益改过样本后写回同一份字节缓冲（仍然小端） */
@@ -156,5 +178,23 @@ class SpectrumAudioProcessor(
 
     override fun onFlush() {
         lastAnalysisMs = 0L
+        onDebug("flush")
+    }
+
+    companion object {
+        /** 增益的合法区间：0 会把整首歌变成静音，必须挡住 */
+        const val MIN_GAIN = 0.1f
+        const val MAX_GAIN = 4.0f
+
+        private const val DEBUG_CALLS = 5
+
+        /**
+         * 诊断出口（App 启动时挂上，写到用户选定的 SAF 目录）。
+         *
+         * 用静态入口而不是往构造参数里塞回调：ExoMusicPlayer 在播放线程里被频繁创建，
+         * 让它去依赖"写文件"这种事会把层次搞乱；这里只留一个可空钩子，默认什么都不做。
+         */
+        @Volatile
+        var debugSink: ((String) -> Unit)? = null
     }
 }
