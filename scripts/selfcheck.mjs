@@ -851,7 +851,7 @@ const strict = all.filter((p) => !HINT_RULES.has(p.rule));
 const hints = all.filter((p) => HINT_RULES.has(p.rule));
 
 if (strict.length === 0) {
-  console.log(`SELFCHECK PASS  （${files.length} 个文件；严格规则 9 条，提示规则 3 条命中 ${hints.length} 个）`);
+  console.log(`SELFCHECK PASS  （${files.length} 个文件；提示规则命中 ${hints.length} 个，不参与判定）`);
   if (args.includes('--hints') && hints.length > 0) {
     console.log('提示（不参与判定）：');
     for (const p of hints) console.log(`  ~ [${p.rule}] ${p.file}:${p.line}  ${p.message}`);
