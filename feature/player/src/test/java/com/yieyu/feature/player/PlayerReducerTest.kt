@@ -64,9 +64,11 @@ class PlayerReducerTest {
     }
 
     @Test
-    fun spectrumUpdated_replacesBins() {
-        val next = PlayerReducer.reduce(initial, PlayerIntent.SpectrumUpdated(floatArrayOf(0.1f, 0.9f)))
-        assertEquals(2, next.spectrum.size)
+    fun playerUiState_hasNoSpectrumField() {
+        // 频谱是 20fps 的高频数据，已经移出 UiState（单独 StateFlow，只给 SpectrumBars 订阅）。
+        // 这里用反射守住这个约定：谁再把频谱塞回 UiState，这条测试就会红。
+        val hasSpectrum = PlayerUiState::class.java.declaredFields.any { it.name == "spectrum" }
+        assertFalse("频谱不应回到 PlayerUiState：整页 20fps 重组的代价太大", hasSpectrum)
     }
 
     @Test
