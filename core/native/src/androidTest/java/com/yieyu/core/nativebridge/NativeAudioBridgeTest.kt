@@ -121,6 +121,45 @@ class NativeAudioBridgeTest {
         assertEquals("重复副歌", lines[0].second)
     }
 
+    // ---------- 逐字歌词（yrc）----------
+    //
+    // 这几个用例只能在仪器测试里跑：解析逻辑在 C 里，纯 JVM 测不到。
+    // CI 的 native job 会在 x86_64 模拟器上执行它们。
+
+    @Test
+    fun yrc_parsesWordTimings() {
+        val words = LyricBridge.parseYrc("[0,10250](0,1700,0)作(1700,1700,0)词")
+        assertEquals(2, words.size)
+        assertEquals(0L, words[0].lineStartMs)
+        // 每个字块都带整行文本，Kotlin 侧不用再拼
+        assertEquals("作词", words[0].lineText)
+        assertEquals("作", words[0].wordText)
+        assertEquals(0L, words[0].wordStartMs)
+        assertEquals(1700L, words[0].wordDurationMs)
+        assertEquals("词", words[1].wordText)
+        assertEquals(1700L, words[1].wordStartMs)
+    }
+
+    @Test
+    fun yrc_skipsJsonMetadataLines() {
+        val raw = "{\"t\":-250,\"c\":[{\"tx\":\"制作人: \"}]}\n[500,2000](500,1000,0)第一(1500,1000,0)句"
+        val words = LyricBridge.parseYrc(raw)
+        // 元信息行必须被跳过，否则歌词列表第一条会变成 "制作人: "
+        assertEquals(2, words.size)
+        assertEquals("第一句", words[0].lineText)
+        assertEquals(500L, words[0].lineStartMs)
+    }
+
+    @Test
+    fun yrc_fallsBackToLineTimingWhenNoWordTags() {
+        val words = LyricBridge.parseYrc("[1000,3000]没有时间标签的一句")
+        assertEquals(1, words.size)
+        assertEquals(1000L, words[0].wordStartMs)
+        // 没有逐字时长就记 0，UI 会按剩余时长平均分，而不是瞬间跳完
+        assertEquals(0L, words[0].wordDurationMs)
+        assertEquals("没有时间标签的一句", words[0].wordText)
+    }
+
     @Test
     fun gainSoft_doesNotClipToSquareWave() {
         // gain=2 对 30000 是 1.83 倍满量程，任何限幅器都会饱和到顶；

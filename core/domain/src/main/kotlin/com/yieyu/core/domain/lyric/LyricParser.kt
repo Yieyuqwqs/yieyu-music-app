@@ -8,4 +8,11 @@ import com.yieyu.core.domain.model.Lyric
  */
 fun interface LyricParser {
     fun parse(raw: String?): Lyric
+
+    /**
+     * 解析逐字歌词（网易云 yrc）。
+     *
+     * 默认返回空：逐字是"锦上添花"，拿不到就退回行级高亮，不能因此让整首歌没有歌词。
+     */
+    fun parseYrc(raw: String?): Lyric = Lyric.EMPTY
 }

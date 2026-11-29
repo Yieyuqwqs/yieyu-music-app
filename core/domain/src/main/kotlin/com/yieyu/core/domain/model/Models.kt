@@ -46,10 +46,26 @@ data class PlayUrl(
     val encrypted: Boolean = false,
 )
 
+/**
+ * 一个字块的时间信息（逐字歌词）。
+ *
+ * [durationMs] 可能是 0：部分歌词只给起始时间。UI 遇到 0 时就按"这行剩下的时长
+ * 平均分给剩余字"来推，而不是让最后一个字瞬间跳完。
+ */
+data class LyricWord(
+    val text: String,
+    val startMs: Long,
+    val durationMs: Long = 0L,
+) {
+    val endMs: Long get() = startMs + durationMs
+}
+
 data class LyricLine(
     val timeMs: Long,
     val text: String,
     val translation: String? = null,
+    /** 逐字时间轴；为空表示只有行级时间（老数据、或该曲没有逐字歌词） */
+    val words: List<LyricWord> = emptyList(),
 )
 
 data class Lyric(val lines: List<LyricLine> = emptyList()) {

@@ -122,3 +122,50 @@ Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseLrc(
     }
     return array;
 }
+
+/**
+ * 逐字歌词（yrc）解析。
+ *
+ * 返回 String[]，每条是「一个字的片段」，字段用 0x01 分隔：
+ *   行开始ms ␁ 整行文本 ␁ 字开始ms ␁ 字时长ms ␁ 字文本
+ *
+ * 为什么把字段拼成字符串而不是用结构体数组：现有 LRC 桥就是这么做的，
+ * 保持一致；而且 JNI 里构造对象数组比传一段扁平字符串更容易出错。
+ */
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseYrc(
+        JNIEnv *env, jobject /*thiz*/, jstring raw) {
+    jclass stringClass = env->FindClass("java/lang/String");
+    if (raw == nullptr || stringClass == nullptr) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+
+    // 512 条 * ~280B ≈ 143KB，不能放栈上；thread_local 保证并发解析互不干扰
+    thread_local yieyu_yrc_result result;
+    const char *chars = env->GetStringUTFChars(raw, nullptr);
+    if (chars == nullptr) {
+        return env->NewObjectArray(0, stringClass, nullptr);
+    }
+    const int count = yieyu_parse_yrc(chars, &result);
+    env->ReleaseStringUTFChars(raw, chars);
+
+    jobjectArray array = env->NewObjectArray(count, stringClass, nullptr);
+    for (int i = 0; i < count; ++i) {
+        char buffer[YIEYU_YRC_MAX_LINE_TEXT + YIEYU_YRC_MAX_WORD_TEXT + 96];
+        snprintf(
+                buffer,
+                sizeof(buffer),
+                "%ld%c%s%c%ld%c%ld%c%s",
+                result.words[i].line_start_ms,
+                1,
+                result.words[i].line_text,
+                1,
+                result.words[i].word_start_ms,
+                1,
+                result.words[i].word_dur_ms,
+                1,
+                result.words[i].word_text);
+        env->SetObjectArrayElement(array, i, env->NewStringUTF(buffer));
+    }
+    return array;
+}
