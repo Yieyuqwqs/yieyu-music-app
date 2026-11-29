@@ -97,7 +97,7 @@ class CatalogRepositoryImpl @Inject constructor(
 
     // ------------------------------------------------------------ 内部
 
-    private fun detailCached(id: String): NeteasePlaylistDetail? {
+    private suspend fun detailCached(id: String): NeteasePlaylistDetail? {
         val now = System.currentTimeMillis()
         synchronized(cacheLock) {
             playlistCache[id]?.let { cached ->

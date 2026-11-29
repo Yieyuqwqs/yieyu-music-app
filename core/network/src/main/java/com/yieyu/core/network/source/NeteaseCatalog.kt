@@ -2,10 +2,6 @@ package com.yieyu.core.network.source
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
 
 /**
  * 在线目录（歌单 / 榜单 / 专辑 / 歌手）的网络结果与解析。
@@ -235,9 +231,5 @@ private fun formatYear(epochMs: Long): String? {
     return calendar.get(java.util.Calendar.YEAR).toString()
 }
 
-private fun JsonObject.str(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-
-private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
-
-private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+// JSON 取值扩展（str/int/long）复用 ResolveClient.kt 里已有的 internal 版本：
+// 同包再写一份会构成重载歧义，编译直接失败。
