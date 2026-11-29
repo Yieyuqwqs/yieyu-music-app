@@ -44,6 +44,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         PlayerIntent.ToggleTuning -> current.copy(showTuning = !current.showTuning)
 
+        is PlayerIntent.EqPresetChanged -> current.copy(eqPreset = intent.preset)
+
         is PlayerIntent.FavoriteLoaded -> current.copy(isFavorite = intent.isFavorite)
 
         PlayerIntent.ToggleFavorite -> current.copy(isFavorite = !current.isFavorite)

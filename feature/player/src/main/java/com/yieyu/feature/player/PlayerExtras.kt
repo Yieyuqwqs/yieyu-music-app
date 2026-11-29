@@ -64,6 +64,31 @@ internal fun TuningDialog(
                     onValueChange = { onIntent(PlayerIntent.GainChanged(it)) },
                     valueRange = 0.5f..2.0f,
                 )
+
+                Text(
+                    text = "31 段均衡（C 层处理）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EqPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = state.eqPreset == preset,
+                            onClick = { onIntent(PlayerIntent.EqPresetChanged(preset)) },
+                            label = { Text(preset.label) },
+                        )
+                    }
+                }
+                Text(
+                    text = "先听差别：低音 / 人声 / 高音各 31 段曲线不同；「关」时 C 层完全旁路。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
         },
         confirmButton = {

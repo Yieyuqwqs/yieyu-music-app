@@ -56,6 +56,7 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
+            is PlayerIntent.EqPresetChanged -> player.setEq(intent.preset.enabled, intent.preset.gains())
             else -> Unit
         }
     }

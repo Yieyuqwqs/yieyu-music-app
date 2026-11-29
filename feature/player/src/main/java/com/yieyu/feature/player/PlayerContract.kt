@@ -33,6 +33,8 @@ data class PlayerUiState(
     val audioDebug: String? = null,
     /** 调音面板是否展开 */
     val showTuning: Boolean = false,
+    /** 31 段 EQ 预设 */
+    val eqPreset: EqPreset = EqPreset.OFF,
     /** 是否已收藏 */
     val isFavorite: Boolean = false,
 ) : UiState {
@@ -64,6 +66,7 @@ sealed interface PlayerIntent : MviIntent {
     data class FavoriteLoaded(val isFavorite: Boolean) : PlayerIntent
     data class QualityChanged(val quality: AudioQuality) : PlayerIntent
     data class GainChanged(val gain: Float) : PlayerIntent
+    data class EqPresetChanged(val preset: EqPreset) : PlayerIntent
 }
 
 sealed interface PlayerEffect : MviEffect {
