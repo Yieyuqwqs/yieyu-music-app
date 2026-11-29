@@ -73,13 +73,19 @@ async function call(path, init) {
   return text ? JSON.parse(text) : {};
 }
 
+const t0 = Date.now();
+const stage = (name) => console.log('  [' + String(Date.now() - t0).padStart(5) + 'ms] ' + name);
+
 const ref = await call('/repos/' + OWNER + '/' + REPO + '/git/ref/heads/' + BRANCH);
 const baseCommit = ref.object.sha;
 const base = await call('/repos/' + OWNER + '/' + REPO + '/git/commits/' + baseCommit);
 console.log('基准提交 ' + baseCommit.slice(0, 7));
 
-const tree = [];
-for (const path of paths) {
+// 并发上传 blob：原来是一个一个 await，12 个文件就是 12 个网络来回。
+// 并发度压到 6，避免触发二次限流。
+const CONCURRENCY = 6;
+const blobs = [];
+async function uploadOne(path) {
   const content = readFileSync(path, 'utf8');
   const blob = await call('/repos/' + OWNER + '/' + REPO + '/git/blobs', {
     method: 'POST',
@@ -88,14 +94,20 @@ for (const path of paths) {
       encoding: 'base64',
     }),
   });
-  tree.push({ path: path, mode: '100644', type: 'blob', sha: blob.sha });
+  blobs.push({ path: path, mode: '100644', type: 'blob', sha: blob.sha });
   console.log('  blob ' + path + ' ' + blob.sha.slice(0, 7));
 }
+for (let i = 0; i < paths.length; i += CONCURRENCY) {
+  await Promise.all(paths.slice(i, i + CONCURRENCY).map(uploadOne));
+}
+const tree = blobs;
 
 for (const path of deletes) {
   tree.push({ path: path, mode: '100644', type: 'blob', sha: null });
   console.log('  delete ' + path);
 }
+
+stage('blob 上传完成（' + paths.length + ' 个文件）');
 
 const newTree = await call('/repos/' + OWNER + '/' + REPO + '/git/trees', {
   method: 'POST',
@@ -111,7 +123,8 @@ const updated = await call('/repos/' + OWNER + '/' + REPO + '/git/refs/heads/' +
   method: 'PATCH',
   body: JSON.stringify({ sha: commit.sha, force: false }),
 });
-console.log('OK ' + updated.object.sha.slice(0, 7));
+stage('提交与快进完成');
+console.log('OK ' + updated.object.sha.slice(0, 7) + '（总耗时 ' + (Date.now() - t0) + 'ms）');
 
 // 推完自动挂后台 watcher：跑完把结论写进 .verify/report.md
 // （加 --no-watch 可关闭）
