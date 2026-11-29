@@ -67,6 +67,30 @@ sh scripts/preflight.sh        # 14 项不变量：catalog 引用/包名/括号/
 **定位技巧**：`./gradlew :app:assembleDebug --continue --stacktrace` 会一次吐出所有模块的错误，
 不用「修一个报一个」；CI 里失败还会额外上传 `**/build/reports/**`。
 
+## R8 / 混淆
+
+```bash
+./gradlew :app:assembleRelease      # R8 + 资源压缩；产物在 app/build/outputs/apk/release/
+```
+
+**R8 的坑基本都是运行时才炸**，所以 CI 每次推送都会出一次 release 包。最容易漏的三类 keep：
+
+| 漏了会怎样 | 规则 |
+| --- | --- |
+| `SerializationException: Serializer for class 'X' is not found` | `@Serializable` 的 `Companion` / `serializer()` 规则（已写） |
+| `UnsatisfiedLinkError: No implementation found` | `-keep class com.yieyu.core.nativebridge.**` + `native <methods>`（已写） |
+| 枚举反序列化变 null / 崩 | `valueOf` / `values` 的 `-keepclassmembers`（已写） |
+
+## 热更新（远程配置）
+
+```bash
+# 拉到什么取决于 BuildConfig.REMOTE_CONFIG_URL（默认指向仓库里的 remote/config.json）
+curl -s https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/main/remote/config.json
+```
+
+改仓库里的 `remote/config.json` 再 push，线上 App 下次启动（或点「检查更新」）就生效。
+只支持配置字段，不支持下发代码。
+
 ## C/C++（JNI）怎么验
 
 ```bash

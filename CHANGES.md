@@ -316,3 +316,44 @@ test ✅  93s → 58 项单测全过
 顺便证明了一件事：**JNI 测试现在真的在跑**。之前那些 native 测试只存在于文档里，
 从没被任何 CI 执行过；现在 `native` job 会在 x86_64 模拟器上真机式跑一遍，
 报告在 artifact `yieyu-native-test-report` 里。
+
+
+---
+
+# 第 10 轮：P2 播放链路 + 热更新 + R8 + 死代码清理
+
+## 1) P2 播放链路
+
+| 问题（改之前） | 现在 |
+| --- | --- |
+| `ResolvingDataSource` 里 `runBlocking` 解析地址：阻塞 Loader 线程、切歌/seek 卡住、真实错误被吞成 `IOException` | DataSource **只查内存缓存**（O(1)），未命中抛 `UrlNotReadyException` → 异步解析 → `prepare()` 重试 |
+| 直链缓存无上限、无过期 | `UrlResolver`：LRU 64 + TTL（取 `_cacheTTL`/`expi`，**上限 5 分钟**）+ single-flight（同曲并发只打一次网络） |
+| 播放失败就弹错误，不换源不降档 | 清缓存 → 逐档降音质（只影响这一首，不动用户全局设置）→ 跳过（单曲循环/单曲队列不跳） |
+| 切歌才去解析，必然等一次网络 | 播放中预取**下两首** |
+| 频谱 20fps 塞在 `PlayerUiState` → 播放页整页 20fps 重组 | 频谱独立 `StateFlow`，只有 `SpectrumBars` 订阅 |
+
+## 2) 热更新（**只热更配置，不热更代码**）
+
+- 新增 `remote/config.json`：`version / baseUrl / apiKey / searchEnabled / note / minQuality`
+- `RemoteConfigRepository`：启动后台拉一次 + 设置页手动「检查更新」；
+  只接受已知字段、https、≤64KB，校验失败就继续用上次成功的（再不行用内置默认）
+- 生效点：`ResolveClient` 的地址与密钥、`MusicApiServiceImpl` 的搜索开关、设置页公告卡片
+- 明确不做：Tinker/Thinker 式代码热修 —— 风险、体积、合规都不是这个项目该背的
+
+## 3) R8 混淆加回来
+
+- `release`：`isMinifyEnabled = true` + `isShrinkResources = true`
+- `proguard-rules.pro`：`@Serializable`（Companion/serializer）、JNI（`native <methods>`）、
+  枚举 `valueOf/values`、崩溃页、第三方 `-dontwarn`
+- CI：**每次推送都编译 release**（R8 漏 keep 一般是运行时崩，等打 tag 才发现就晚了）
+
+## 4) 死代码清理
+
+| 删掉 | 原因 |
+| --- | --- |
+| `supportsBlur`（core/ui/Glass.kt） | 全仓库 0 引用 |
+| `ExtraRow`（feature/player/PlayerExtras.kt） | 播放页自己实现了工具行，这个从没被调用 |
+| 24 条未使用 import（13 个文件） | 顺带清理 |
+
+> 清理脚本差点把 `getValue`/`setValue` 一起删掉（`by` 委托在正文里不出现这两个名字），
+> 已恢复 9 个文件，并给预检加了规则 6 防再犯。

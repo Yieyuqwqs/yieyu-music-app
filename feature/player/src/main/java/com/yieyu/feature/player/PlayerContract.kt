@@ -21,9 +21,6 @@ data class PlayerUiState(
     val isSeeking: Boolean = false,
     val seekProgressMs: Long = 0L,
     val error: String? = null,
-    /** C/C++ 抽头产出的归一化频谱（0..1） */
-    @Suppress("ArrayInDataClass")
-    val spectrum: FloatArray = FloatArray(0),
     /** 歌词（C 解析器产出，失败时由 Kotlin 兜底） */
     val lyric: Lyric = Lyric.EMPTY,
     /** 播放模式 */
@@ -58,7 +55,6 @@ sealed interface PlayerIntent : MviIntent {
     data class SeekPreview(val positionMs: Long) : PlayerIntent
     data class SeekCommit(val positionMs: Long) : PlayerIntent
     data class PlaybackUpdated(val playback: PlaybackState) : PlayerIntent
-    data class SpectrumUpdated(@Suppress("ArrayInDataClass") val bins: FloatArray) : PlayerIntent
     data class LyricLoaded(val lyric: Lyric) : PlayerIntent
     data object CyclePlayMode : PlayerIntent
     data object ToggleTuning : PlayerIntent

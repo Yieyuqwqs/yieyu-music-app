@@ -2,6 +2,7 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicSourceSettings
+import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.model.AlbumEntity
 import com.yieyu.core.network.model.ArtistEntity
@@ -26,6 +27,7 @@ class MusicApiServiceImpl @Inject constructor(
     private val netease: NeteaseApi,
     private val resolver: ResolveClient,
     private val settings: MusicSourceSettings,
+    private val remoteConfig: RemoteConfigRepository,
 ) : MusicApiService {
 
     override suspend fun search(
@@ -33,6 +35,10 @@ class MusicApiServiceImpl @Inject constructor(
         page: Int,
         pageSize: Int,
     ): SearchResponseEntity {
+        // 热更新：远程配置可以一键关掉客户端搜索（比如上游接口整体挂了）
+        if (!remoteConfig.searchEnabled()) {
+            return SearchResponseEntity(code = 503, message = "搜索已被远程配置临时关闭，稍后再试")
+        }
         val platform = settings.platform()
         if (!SourceProtocol.supportsClientSearch(platform)) {
             return SearchResponseEntity(code = 400, message = SourceProtocol.noSearchMessage(platform))

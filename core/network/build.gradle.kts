@@ -18,6 +18,9 @@ val musicApiKeyInQuery: Boolean = ((findProperty("musicApiKeyInQuery") as String
 val streamUserAgent: String = (findProperty("musicStreamUserAgent") as String?)
     ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 val streamReferer: String = (findProperty("musicStreamReferer") as String?) ?: ""
+// 热更新（远程配置）地址：默认指向本仓库的 remote/config.json
+val remoteConfigUrl: String = (findProperty("remoteConfigUrl") as String?) ?: ""
+    .ifBlank { "https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/main/remote/config.json" }
 
 android {
     namespace = "com.yieyu.core.network"
@@ -32,6 +35,7 @@ android {
         buildConfigField("boolean", "MUSIC_API_KEY_IN_QUERY", "$musicApiKeyInQuery")
         buildConfigField("String", "STREAM_USER_AGENT", "\"$streamUserAgent\"")
         buildConfigField("String", "STREAM_REFERER", "\"$streamReferer\"")
+        buildConfigField("String", "REMOTE_CONFIG_URL", "\"$remoteConfigUrl\"")
     }
 
     buildFeatures { buildConfig = true }

@@ -1,5 +1,7 @@
 package com.yieyu.core.player
 
+import java.io.IOException
+
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
 import kotlinx.coroutines.flow.StateFlow
@@ -46,11 +48,21 @@ data class PlaybackState(
 }
 
 /** 网络地址解析：由数据层实现，播放器本身不碰网络细节 */
-/** 解析结果：直链 + 该直链需要的请求头（防 403） */
+/** 解析结果：直链 + 该直链需要的请求头（防 403）+ 过期时间（解析服务给的 _cacheTTL / expi） */
 data class ResolvedSource(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
+    val expiresAtMs: Long? = null,
 )
+
+/**
+ * 缓存里还没有这首歌的直链时抛出。
+ *
+ * 用异常而不是「在 DataSource 里 runBlocking 去解析」，是因为 ExoPlayer 的 Loader 线程被阻塞后
+ * 切歌/seek 都无法中断，错误也会被压成一个笼统的 IOException。
+ * 现在由 [com.yieyu.core.player.ExoMusicPlayer] 捕获它，异步解析完再 prepare 重试。
+ */
+class UrlNotReadyException(val songId: String) : IOException("播放地址未就绪：$songId")
 
 fun interface PlayUrlProvider {
     suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource

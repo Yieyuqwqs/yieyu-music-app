@@ -19,8 +19,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -126,6 +126,40 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
                 InfoRow("已收藏", "${state.favorites} 首")
                 InfoRow("C/C++ 引擎", state.native)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("热更新（远程配置）", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "只热更配置，不热更代码",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(onClick = viewModel::refreshRemoteConfig) { Text("检查更新") }
+                }
+                InfoRow("配置版本", "v${state.remoteVersion}")
+                InfoRow("上次检查", state.remoteChecked)
+                Text(
+                    text = state.remoteUrl,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+                state.remoteNote?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text(
+                        text = "» $note",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
         }
 

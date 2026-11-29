@@ -71,6 +71,24 @@
 | 14 个 JNI 仪器测试 | `androidTest/NativeAudioBridgeTest.kt`（7 → 14） | 新增 offset / 软限幅 / 确定性 / 并发 |
 | CI 新增 `native` job（x86_64 模拟器） | `.github/workflows/android.yml` | 以前 JNI 测试只在文档里，从没真的跑过 |
 
+## 第 10 轮：P2 播放链路 + 热更新 + R8 + 清理
+
+| 改动 | 文件 | 说明 |
+| --- | --- | --- |
+| 直链缓存：LRU(64) + TTL + single-flight | `core/player/.../playback/UrlResolver.kt`（新） | TTL 取解析服务的 `_cacheTTL`/`expi`，**硬性不超过 5 分钟** |
+| DataSource 不再联网 | `ExoMusicPlayer.kt` | 未命中抛 `UrlNotReadyException`，异步补齐再 `prepare()`；去掉 `runBlocking` |
+| 失败自愈 | `ExoMusicPlayer.kt` | 清缓存 → 逐档降音质（只影响这一首）→ 跳过（单曲循环不跳） |
+| 预取下两首 | `ExoMusicPlayer.kt` + `UrlResolver.prefetch` | 切歌少一次网络往返 |
+| 频谱脱离 MVI | `PlayerContract/Reducer/ViewModel/Screen` | 20fps 的频谱以前塞在 UiState 里 → 整页 20fps 重组；现在只有 `SpectrumBars` 订阅 |
+| 热更新（配置级） | `core/network/config/RemoteConfigRepository.kt`（新）+ `remote/config.json`（新） | 改仓库里的 json 就能换解析服务地址/关搜索/发公告，不用发版 |
+| R8 打开 | `app/build.gradle.kts` + `proguard-rules.pro` | release: minify + shrinkResources；规则覆盖 `@Serializable`/JNI/枚举 |
+| CI 每次都编 release | `.github/workflows/android.yml` | R8 漏 keep 通常运行时才炸，必须每次都跑 |
+| 死代码清理 | `Glass.kt`(supportsBlur)、`PlayerExtras.kt`(ExtraRow)、24 条未使用 import | 见「注意」 |
+
+**注意（差点自己踩坑）**：清理未使用 import 时把 `getValue`/`setValue` 也删了 ——
+`by remember` 这类委托在正文里根本不出现这两个名字。已恢复 9 个文件，并给推送前预检加了第 6 条规则
+（`by` 委托必须有 `getValue`/`setValue` 导入）。
+
 ## CI 历史（每一次红都在教一件事）
 
 | run | commit | 结果 | 原因 / 修复 |

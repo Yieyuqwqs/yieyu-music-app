@@ -22,6 +22,10 @@ object AppModule {
     fun providePlayUrlProvider(getPlayUrl: GetPlayUrlUseCase): PlayUrlProvider =
         PlayUrlProvider { song, quality ->
             val playUrl = getPlayUrl(song.id, quality).getOrThrow()
-            ResolvedSource(url = playUrl.url, headers = playUrl.headers)
+            ResolvedSource(
+                url = playUrl.url,
+                headers = playUrl.headers,
+                expiresAtMs = playUrl.expiresAt,
+            )
         }
 }

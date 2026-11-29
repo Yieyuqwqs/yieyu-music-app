@@ -39,13 +39,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,8 +92,12 @@ fun PlayerRoute(
         }
     }
 
+    // 频谱单独订阅（20fps），只影响 SpectrumBars，不触发整页重组
+    val spectrum by viewModel.spectrum.collectAsStateWithLifecycle()
+
     PlayerScreen(
         state = state,
+        spectrum = spectrum,
         onIntent = viewModel::dispatch,
         onBack = onBack,
         onOpenQueue = onOpenQueue,
@@ -104,6 +108,7 @@ fun PlayerRoute(
 @Composable
 fun PlayerScreen(
     state: PlayerUiState,
+    spectrum: FloatArray,
     onIntent: (PlayerIntent) -> Unit,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
@@ -190,7 +195,7 @@ fun PlayerScreen(
                     height = 132.dp,
                 )
                 Spacer(Modifier.height(12.dp))
-                SpectrumBars(bins = state.spectrum, barHeight = 48.dp)
+                SpectrumBars(bins = spectrum, barHeight = 48.dp)
                 Spacer(Modifier.weight(0.4f))
             }
 

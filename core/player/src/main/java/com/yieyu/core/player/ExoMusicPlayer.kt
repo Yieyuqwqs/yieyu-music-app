@@ -1,9 +1,9 @@
 package com.yieyu.core.player
 
 import android.content.Context
-import android.os.SystemClock
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -11,19 +11,18 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DataSource
-import com.yieyu.core.player.audio.HeaderAwareDataSources
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import com.yieyu.core.domain.model.Song
-import com.yieyu.core.player.data.PlaybackSnapshot
-import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
+import com.yieyu.core.player.audio.HeaderAwareDataSources
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
+import com.yieyu.core.player.data.PlaybackSnapshot
+import com.yieyu.core.player.data.PlaybackStore
+import com.yieyu.core.player.playback.UrlResolver
 import com.yieyu.core.player.service.PlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
@@ -42,52 +41,49 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 /**
  * 唯一播放器实现：只播网络 URL 流，不扫描本地文件、不做任何脚本解析。
  *
- * 音频链路：
- *   网络 PCM/MP3 -> MediaCodec -> [SpectrumAudioProcessor] -> AudioTrack
- *                                        |
- *                              JNI -> C/C++ (FFT 频谱 + 增益)
+ * 第 10 轮（P2）改造要点：
+ * 1. **DataSource 不再联网**：`resolveFromCache` 只查 [UrlResolver] 的 LRU 缓存，未命中抛
+ *    [UrlNotReadyException]，由播放器异步补齐再 `prepare()` 重试 —— 旧实现是在 Loader 线程里
+ *    `runBlocking` 解析，切歌/seek 会被卡住、真实错误也被吞成一句 IOException。
+ * 2. **缓存带 TTL**：直链寿命由解析服务的 `_cacheTTL` / `expi` 决定，且硬性不超过 5 分钟。
+ * 3. **失败自愈**：地址过期 → 清缓存重解析；还是不行 → 逐档降音质；再不行 → 跳过这首歌
+ *    （单曲循环/队列只有一首时不跳，只报错）。
+ * 4. **预取下一首**：切歌瞬间少一次网络往返。
  */
 @Singleton
 class ExoMusicPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
-    private val urlProvider: PlayUrlProvider,
+    private val urlResolver: UrlResolver,
     private val store: PlaybackStore,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** songId -> 已解析的播放地址 */
-    /** songId -> 直链 + 请求头 */
-    private val urlCache = ConcurrentHashMap<String, ResolvedSource>()
-
-    /** 解析出的直链 -> 需要的请求头（供 DataSource 注入，防 403） */
-    private val streamHeaders = ConcurrentHashMap<String, Map<String, String>>()
-
-    /** songId -> Song，供懒解析时取用 */
-    private val songRegistry = ConcurrentHashMap<String, Song>()
-
-    private val resolver = ResolvingDataSource.Resolver { dataSpec ->
-        resolveRequest(dataSpec)
+    /** songId → Song（懒解析时要拿到标题/时长等）；上限 200 条，避免长队列无限涨 */
+    private val songRegistry = object : LinkedHashMap<String, Song>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Song>?): Boolean =
+            size > REGISTRY_CAPACITY
     }
 
-    private val httpFactory: DataSource.Factory = HeaderAwareDataSources.create(
-        headersFor = { uri -> streamHeaders[uri.toString()].orEmpty() },
+    /** 每首歌当前实际使用的音质（失败降档后只影响这一首，不改用户的全局选择） */
+    private val effectiveQuality = ConcurrentHashMap<String, AudioQuality>()
+
+    private val resolver = ResolvingDataSource.Resolver { dataSpec -> resolveFromCache(dataSpec) }
+
+    private val httpFactory = HeaderAwareDataSources.create(
+        headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
     )
 
-    private val dataSourceFactory = ResolvingDataSource.Factory(
-        httpFactory,
-        resolver,
-    )
+    private val dataSourceFactory = ResolvingDataSource.Factory(httpFactory, resolver)
 
     private val _spectrum = MutableStateFlow(FloatArray(NativeAudioBridge.BIN_COUNT))
     override val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
-    /** 音频抽头：PCM16 -> C/C++ */
+    /** 音频抽头：PCM16 → C/C++ */
     private val spectrumProcessor = SpectrumAudioProcessor(
         onSpectrum = { bins -> _spectrum.value = bins },
     )
@@ -113,6 +109,7 @@ class ExoMusicPlayer @Inject constructor(
 
     private var isReleased = false
     private var lastPersistMs = 0L
+
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
 
@@ -129,8 +126,10 @@ class ExoMusicPlayer @Inject constructor(
                     positionMs = 0L,
                     durationMs = if (index >= 0) songs[index].durationMs else it.durationMs,
                     isCompleted = false,
+                    error = null,
                 )
             }
+            prefetchAhead()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -154,14 +153,12 @@ class ExoMusicPlayer @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // 地址可能过期，清掉缓存，下次重试会重新拉取
-            _state.value.currentSong?.let { urlCache.remove(it.id) }
-            updateState {
-                it.copy(
-                    isBuffering = false,
-                    isPlaying = false,
-                    error = error.message ?: "播放失败",
-                )
+            val cause = error.cause
+            if (cause is UrlNotReadyException) {
+                // 正常路径：缓存里还没有地址（首次播放 / 切到没预取的那首）
+                scope.launch { warmUpThenPrepare(cause.songId) }
+            } else {
+                scope.launch { recoverFromFailure(error) }
             }
         }
     }
@@ -171,6 +168,8 @@ class ExoMusicPlayer @Inject constructor(
         scope.launch { progressTicker() }
         scope.launch { restore() }
     }
+
+    // ---------------------------------------------------------------- 队列
 
     override fun setQueue(songs: List<Song>, startIndex: Int) {
         if (isReleased) return
@@ -182,11 +181,6 @@ class ExoMusicPlayer @Inject constructor(
         val index = startIndex.coerceIn(0, songs.lastIndex)
         songs.forEach { songRegistry[it.id] = it }
 
-        exoPlayer.setMediaItems(songs.map(::toMediaItem), index, 0L)
-        applyPlayMode(_state.value.playMode)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-
         _state.update {
             it.copy(
                 queue = songs,
@@ -195,11 +189,23 @@ class ExoMusicPlayer @Inject constructor(
                 positionMs = 0L,
                 durationMs = songs[index].durationMs,
                 isCompleted = false,
+                isBuffering = true,
                 error = null,
             )
         }
         startPlaybackService()
         persist()
+
+        // 先把首曲地址拿到再 prepare：避免「先报一次 UrlNotReady 再自愈」的抖动
+        scope.launch {
+            runCatching { urlResolver.resolve(songs[index], qualityFor(songs[index].id)) }
+            if (isReleased) return@launch
+            exoPlayer.setMediaItems(songs.map(::toMediaItem), index, 0L)
+            applyPlayMode(_state.value.playMode)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+            prefetchAhead()
+        }
     }
 
     override fun play(song: Song, queue: List<Song>) {
@@ -229,6 +235,9 @@ class ExoMusicPlayer @Inject constructor(
         if (exoPlayer.playbackState == Player.STATE_ENDED) {
             exoPlayer.seekToDefaultPosition()
         }
+        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+            exoPlayer.prepare()
+        }
         exoPlayer.play()
         updateState { it.copy(error = null) }
     }
@@ -243,6 +252,7 @@ class ExoMusicPlayer @Inject constructor(
         if (index !in queue.indices) return
         exoPlayer.seekTo(index, 0L)
         exoPlayer.playWhenReady = true
+        prefetchAhead()
     }
 
     override fun setPlayMode(mode: PlayMode) {
@@ -266,6 +276,7 @@ class ExoMusicPlayer @Inject constructor(
         if (!exoPlayer.hasNextMediaItem()) return
         exoPlayer.seekToNextMediaItem()
         exoPlayer.playWhenReady = true
+        prefetchAhead()
     }
 
     override fun previous() {
@@ -293,18 +304,19 @@ class ExoMusicPlayer @Inject constructor(
     override fun setQuality(quality: AudioQuality) {
         if (isReleased || this.quality == quality) return
         this.quality = quality
-        urlCache.clear()
-        updateState { it.copy(quality = quality) }
+        // 用户换了音质：所有按歌降档的记录作废
+        effectiveQuality.clear()
 
-        // 立即按新音质重载当前曲目，保持播放位置
         val snapshot = _state.value
+        updateState { it.copy(quality = quality) }
         val songs = snapshot.queue
         val index = exoPlayer.currentMediaItemIndex
         if (songs.isNotEmpty() && index in songs.indices) {
             val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-            exoPlayer.setMediaItems(songs.map(::toMediaItem), index, position)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = snapshot.isPlaying
+            scope.launch {
+                runCatching { urlResolver.resolve(songs[index], quality, force = true) }
+                rebuild(songs, index, position, snapshot.isPlaying)
+            }
         }
         persist()
     }
@@ -321,6 +333,7 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
         }
+        effectiveQuality.clear()
         _state.value = PlaybackState()
         persist()
         resetSpectrum()
@@ -333,6 +346,109 @@ class ExoMusicPlayer @Inject constructor(
         exoPlayer.release()
         scope.cancel()
     }
+
+    // ---------------------------------------------------------------- 地址解析
+
+    /**
+     * 只查缓存 —— 这个方法跑在 ExoPlayer 的 Loader 线程上，
+     * **绝对不允许**出现网络/阻塞调用（旧实现就是在这里 runBlocking）。
+     */
+    private fun resolveFromCache(dataSpec: DataSpec): DataSpec {
+        val rawId = dataSpec.uri.lastPathSegment ?: throw IOException("非法的媒体地址：${dataSpec.uri}")
+        val songId = Uri.decode(rawId)
+        val entry = urlResolver.peek(UrlResolver.keyOf(songId, qualityFor(songId)))
+            ?: throw UrlNotReadyException(songId)
+        // 请求头仍然按解析后的 URL 注入（HeaderAwareDataSources 会查 UrlResolver.headersFor）
+        return dataSpec.buildUpon().setUri(Uri.parse(entry.url)).build()
+    }
+
+    /** 缓存里没有 → 异步解析 → 重新 prepare（ExoPlayer 会重新走 DataSource.open） */
+    private suspend fun warmUpThenPrepare(songId: String) {
+        if (isReleased) return
+        val song = songRegistry[songId] ?: _state.value.queue.firstOrNull { it.id == songId } ?: return
+        updateState { it.copy(isBuffering = true, error = null) }
+        val resolved = runCatching { urlResolver.resolve(song, qualityFor(songId)) }
+        if (isReleased) return
+        resolved.onSuccess {
+            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                runCatching { exoPlayer.prepare() }
+            }
+        }.onFailure {
+            recoverFromFailure(null)
+        }
+    }
+
+    /**
+     * 播放失败自愈：
+     * 1. 清掉这首歌的缓存（多半是直链过期/被拒），
+     * 2. 逐档降音质重试（只影响这一首），
+     * 3. 到底了还不行 → 跳过；单曲循环或队列只有一首 → 只报错。
+     */
+    private suspend fun recoverFromFailure(error: PlaybackException?) {
+        if (isReleased) return
+        val snapshot = _state.value
+        val song = snapshot.currentSong ?: return
+        val message = error?.message ?: "播放失败"
+
+        urlResolver.invalidate(song.id, qualityFor(song.id))
+
+        while (!isReleased) {
+            val next = degradeQuality(song.id) ?: break
+            updateState { it.copy(isBuffering = true, error = null) }
+            val ok = runCatching { urlResolver.resolve(song, next, force = true) }.isSuccess
+            if (ok) {
+                rebuild(snapshot.queue, snapshot.index, snapshot.positionMs, snapshot.isPlaying)
+                return
+            }
+        }
+
+        val canSkip = snapshot.queue.size > 1 && snapshot.playMode != PlayMode.SINGLE_LOOP
+        if (canSkip) {
+            updateState { it.copy(isBuffering = false, isPlaying = false, error = "「${song.title}」播放失败，已跳过") }
+            exoPlayer.seekToNextMediaItem()
+            exoPlayer.playWhenReady = true
+        } else {
+            updateState { it.copy(isBuffering = false, isPlaying = false, error = message) }
+        }
+    }
+
+    private fun rebuild(queue: List<Song>, index: Int, positionMs: Long, playWhenReady: Boolean) {
+        if (isReleased || queue.isEmpty()) return
+        val safeIndex = index.coerceIn(0, queue.lastIndex)
+        exoPlayer.setMediaItems(queue.map(::toMediaItem), safeIndex, positionMs.coerceAtLeast(0L))
+        applyPlayMode(_state.value.playMode)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = playWhenReady
+        prefetchAhead()
+    }
+
+    /** 降一档音质，返回新的档位；已经到底返回 null */
+    private fun degradeQuality(songId: String): AudioQuality? {
+        val current = qualityFor(songId)
+        val next = when (current) {
+            AudioQuality.MASTER -> AudioQuality.FLAC_24BIT
+            AudioQuality.FLAC_24BIT -> AudioQuality.FLAC
+            AudioQuality.FLAC -> AudioQuality.HIGH
+            AudioQuality.HIGH -> AudioQuality.STANDARD
+            AudioQuality.STANDARD -> null
+        } ?: return null
+        effectiveQuality[songId] = next
+        return next
+    }
+
+    private fun qualityFor(songId: String): AudioQuality = effectiveQuality[songId] ?: quality
+
+    private fun prefetchAhead() {
+        val snapshot = _state.value
+        val from = (snapshot.index + 1).coerceAtLeast(0)
+        if (from > snapshot.queue.lastIndex) return
+        val next = snapshot.queue.subList(from, minOf(snapshot.queue.size, from + PREFETCH_COUNT))
+        if (next.isEmpty()) return
+        // 预取用「全局音质」，不用降档后的（降档只针对出问题的那一首）
+        urlResolver.prefetch(scope, next, quality)
+    }
+
+    // ---------------------------------------------------------------- 持久化
 
     private fun persist() {
         val snapshot = _state.value
@@ -369,14 +485,6 @@ class ExoMusicPlayer @Inject constructor(
         applyPlayMode(snapshot.playMode)
         snapshot.queue.forEach { songRegistry[it.id] = it }
 
-        exoPlayer.setMediaItems(
-            snapshot.queue.map(::toMediaItem),
-            snapshot.index,
-            snapshot.positionMs,
-        )
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = false
-
         _state.update {
             it.copy(
                 queue = snapshot.queue,
@@ -389,6 +497,18 @@ class ExoMusicPlayer @Inject constructor(
                 gain = snapshot.gain,
             )
         }
+
+        val current = snapshot.queue[snapshot.index]
+        runCatching { urlResolver.resolve(current, quality) }
+        if (isReleased) return
+        exoPlayer.setMediaItems(
+            snapshot.queue.map(::toMediaItem),
+            snapshot.index,
+            snapshot.positionMs,
+        )
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = false
+        prefetchAhead()
     }
 
     private fun resetSpectrum() {
@@ -409,46 +529,20 @@ class ExoMusicPlayer @Inject constructor(
         )
         .build()
 
-    /** 在 ExoPlayer 的加载线程上被调用；允许阻塞，所以这里可以 runBlocking 拉地址 */
-    private fun resolveRequest(dataSpec: DataSpec): DataSpec {
-        val rawId = dataSpec.uri.lastPathSegment
-            ?: throw IOException("非法的媒体地址：${dataSpec.uri}")
-
-        val songId = Uri.decode(rawId)
-        val source = urlCache[songId] ?: resolveBlocking(songId)
-        if (source.headers.isNotEmpty()) {
-            streamHeaders[source.url] = source.headers
-        }
-        val url = source.url
-        return dataSpec.buildUpon().setUri(Uri.parse(url)).build()
-    }
-
-    /** 失败统一转成 IOException，避免 RuntimeException 直接打到播放线程 */
-    private fun resolveBlocking(songId: String): ResolvedSource {
-        val song = songRegistry[songId] ?: throw IOException("找不到歌曲：$songId")
-        val resolved: ResolvedSource = try {
-            runBlocking { urlProvider.resolve(song, quality) }
-        } catch (e: Exception) {
-            throw IOException("获取播放地址失败：$songId", e)
-        }
-        urlCache[songId] = resolved
-        return resolved
-    }
-
     private fun startPlaybackService() {
         runCatching {
             appContext.startService(Intent(appContext, PlaybackService::class.java))
         }
     }
 
-    private suspend fun progressTicker() {
+    private fun progressTicker() {
         while (currentCoroutineContext().isActive) {
             if (!isReleased &&
                 exoPlayer.mediaItemCount > 0 &&
                 (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING)
             ) {
                 val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val duration = exoPlayer.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: _state.value.durationMs
                 updateState { it.copy(positionMs = position, durationMs = duration) }
 
                 val now = SystemClock.elapsedRealtime()
@@ -470,7 +564,8 @@ class ExoMusicPlayer @Inject constructor(
         const val PROGRESS_INTERVAL_MS = 500L
         const val RESTART_THRESHOLD_MS = 3_000L
         const val MEDIA_URI_PREFIX = "yieyu://song/"
-        const val USER_AGENT = "YieYuMusic/1.0 (Android)"
         const val PERSIST_INTERVAL_MS = 10_000L
+        const val PREFETCH_COUNT = 2
+        const val REGISTRY_CAPACITY = 200
     }
 }

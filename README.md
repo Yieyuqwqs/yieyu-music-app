@@ -40,6 +40,29 @@ MVI 单向数据流 + Clean Architecture 多模块。
 4. **音频抽头**：`SpectrumAudioProcessor`（`BaseAudioProcessor`）在播放线程读 PCM16 → JNI → C/C++，
    既算频谱也做增益，输出等长透传不破坏音质。
 
+## 热更新（配置级）与 R8
+
+**热更新只热更配置，不热更代码** —— 这不是 Tinker，也不需要任何 hook 框架：
+
+| 能靠远程配置改 | 在哪 |
+| --- | --- |
+| 解析服务地址（换 c.wwwweb.top / 自建网关） | `remote/config.json` → `baseUrl` |
+| 客户端搜索总开关（上游挂了先关掉） | `searchEnabled` |
+| 设置页公告 | `note` |
+| 最低音质限制 | `minQuality` |
+| 备用 API Key | `apiKey`（一般留空） |
+
+- 地址：仓库里的 [`remote/config.json`](remote/config.json)，通过
+  `https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/main/remote/config.json` 拉取
+  （可在 `gradle.properties` 用 `remoteConfigUrl=...` 覆盖）
+- 时机：App 启动后台拉一次 + 设置页「检查更新」手动拉
+- 安全：只接受已知字段、https、≤64KB；解析/校验失败就用上一次成功的，再不行用内置默认值
+- 显示：设置页「热更新（远程配置）」卡片会显示版本、上次检查时间、当前公告
+
+**R8**：`release` 已打开 `isMinifyEnabled + isShrinkResources`，
+规则在 `app/proguard-rules.pro`（`@Serializable`、JNI `native <methods>`、枚举 `valueOf`、崩溃页）。
+CI 每次推送都会跑 `assembleRelease`——因为漏 keep 通常表现为**运行时崩**而不是编译错。
+
 ## C/C++ 音频引擎（JNI）
 
 `:core:native` 里三块纯 C/C++，全部接在真实链路上，不是摆设：

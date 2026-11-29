@@ -1,6 +1,5 @@
 package com.yieyu.core.ui
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -43,5 +42,3 @@ fun GlassSurface(
     )
 }
 
-/** 是否支持真实模糊（RenderEffect） */
-val supportsBlur: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S

@@ -22,6 +22,14 @@ class PlayerViewModel @Inject constructor(
 
     override val reducer: Reducer<PlayerUiState, PlayerIntent> = PlayerReducer
 
+    /**
+     * 频谱单独走一条 flow（约 20fps）。
+     *
+     * 以前它被塞进 [PlayerUiState]，导致整个播放页（400+ 行）每秒重组 20 次；
+     * 现在只有 [SpectrumBars] 订阅它。
+     */
+    val spectrum: kotlinx.coroutines.flow.StateFlow<FloatArray> = player.spectrum
+
     /** 已经拉过歌词的歌曲 id，避免每 500ms tick 重复请求 */
     private var lyricSongId: String? = null
 
@@ -31,9 +39,6 @@ class PlayerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             player.state.collect { dispatch(PlayerIntent.PlaybackUpdated(it)) }
-        }
-        viewModelScope.launch {
-            player.spectrum.collect { dispatch(PlayerIntent.SpectrumUpdated(it)) }
         }
     }
 

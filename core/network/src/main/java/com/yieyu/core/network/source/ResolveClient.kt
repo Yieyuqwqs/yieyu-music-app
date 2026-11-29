@@ -3,13 +3,13 @@ package com.yieyu.core.network.source
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.network.config.RemoteConfigRepository
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -57,6 +57,7 @@ class ResolveClient @Inject constructor(
     private val client: OkHttpClient,
     private val json: Json,
     private val settings: RemoteApiSettings,
+    private val remoteConfig: RemoteConfigRepository,
 ) {
 
     private var cachedKind: ResolveKind? = null
@@ -126,7 +127,7 @@ class ResolveClient @Inject constructor(
             put("platform", platformCode)
             put("musicId", songId)
             put("quality", qualityWord)
-            put("authst", settings.apiKey().trim())
+            put("authst", apiKey())
         }
         val body = postJson(SourceProtocol.ikunUrl(baseUrlOrThrow()), payload.toString())
         val code = body.int("code")
@@ -157,7 +158,7 @@ class ResolveClient @Inject constructor(
         val code = SourceProtocol.lxPlatformOf(platform)
             ?: throw SourceError(400, "${platform.label} 不在网关支持的平台里")
         val base = baseUrlOrThrow()
-        val key = settings.apiKey().trim()
+        val key = apiKey()
         var lastError: SourceError? = null
         for (word in quality.downgradeLadder) {
             try {
@@ -197,7 +198,7 @@ class ResolveClient @Inject constructor(
 
     private suspend fun detect(): ResolveKind {
         val base = baseUrlOrThrow()
-        val signature = base + "|" + settings.apiKey().trim()
+        val signature = base + "|" + apiKey()
         cachedSig?.let { if (it == signature) cachedKind?.let { kind -> return kind } }
 
         // 1) 先试 IKUN：给它一个必然解析不出来的 id，看它是不是返回自家的 JSON 信封
@@ -208,7 +209,7 @@ class ResolveClient @Inject constructor(
                     put("platform", "wyy")
                     put("musicId", "0")
                     put("quality", "128k")
-                    put("authst", settings.apiKey().trim())
+                    put("authst", apiKey())
                 }.toString(),
             )
         }.getOrNull()
@@ -231,7 +232,9 @@ class ResolveClient @Inject constructor(
     // ---------------------------------------------------------------- HTTP
 
     private fun baseUrlOrThrow(): String {
-        val base = SourceProtocol.normalizeBase(settings.baseUrl())
+        // 热更新：远程配置里的地址优先（改 remote/config.json 就能换解析服务，不用发版）
+        val configured = remoteConfig.baseUrlOverride() ?: settings.baseUrl()
+        val base = SourceProtocol.normalizeBase(configured)
         if (base.isBlank()) {
             throw SourceError(400, "还没填解析服务地址：到「设置」填 BASE_URL（例 https://c.wwwweb.top）")
         }
@@ -259,7 +262,7 @@ class ResolveClient @Inject constructor(
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
                 .apply {
-                    val key = settings.apiKey().trim()
+                    val key = apiKey()
                     if (key.isNotEmpty() && !settings.keyInQuery()) {
                         header(settings.keyHeader().ifBlank { DEFAULT_KEY_HEADER }, key)
                     }
@@ -297,8 +300,10 @@ class ResolveClient @Inject constructor(
         return root
     }
 
+    private fun apiKey(): String = (remoteConfig.apiKeyOverride() ?: settings.apiKey()).trim()
+
     private fun withKey(url: String): String {
-        val key = settings.apiKey().trim()
+        val key = apiKey()
         if (key.isEmpty() || !settings.keyInQuery()) return url
         val separator = if (url.contains('?')) "&" else "?"
         return "$url$separator" + "key=" + encode(key)

@@ -25,8 +25,6 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             },
         )
 
-        is PlayerIntent.SpectrumUpdated -> current.copy(spectrum = intent.bins)
-
         is PlayerIntent.LyricLoaded -> current.copy(lyric = intent.lyric)
 
         is PlayerIntent.SeekPreview -> current.copy(

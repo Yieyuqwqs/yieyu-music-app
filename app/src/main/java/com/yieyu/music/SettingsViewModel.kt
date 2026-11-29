@@ -6,6 +6,7 @@ import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
+import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.source.NeteaseApi
 import com.yieyu.core.network.source.ResolveClient
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -26,6 +27,11 @@ data class SettingsUiState(
     val platform: String = "",
     /** C/C++ 引擎自检结果（启动时跑一次） */
     val native: String = "",
+    /** 热更新（远程配置）状态 */
+    val remoteVersion: Int = 0,
+    val remoteNote: String? = null,
+    val remoteChecked: String = "从未",
+    val remoteUrl: String = "",
     val favorites: Int = 0,
     val message: String? = null,
 )
@@ -39,6 +45,7 @@ class SettingsViewModel @Inject constructor(
     private val imageLoaderHolder: com.yieyu.core.ui.ImageLoaderHolder,
     private val resolver: ResolveClient,
     private val netease: NeteaseApi,
+    private val remoteConfig: RemoteConfigRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(load())
@@ -52,6 +59,10 @@ class SettingsViewModel @Inject constructor(
         customized = remoteApi.isCustomized(),
         platform = sourceSettings.platform().label,
         native = NativeSelfCheck.lastStatus?.summary ?: "尚未自检",
+        remoteVersion = remoteConfig.config.value.version,
+        remoteNote = remoteConfig.config.value.note,
+        remoteChecked = formatCheckedAt(remoteConfig.lastCheckedAt),
+        remoteUrl = remoteConfig.url,
         favorites = favorites.favorites().size,
     )
 
@@ -92,6 +103,26 @@ class SettingsViewModel @Inject constructor(
                     "${probe.message} · $searchText"
                 },
             )
+        }
+    }
+
+    /** 手动拉一次远程配置（热更新） */
+    fun refreshRemoteConfig() {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(message = "正在拉取远程配置…")
+            remoteConfig.refresh()
+                .onSuccess { config -> _state.value = load().copy(message = "✓ 远程配置已更新（v${config.version}）") }
+                .onFailure { error -> _state.value = load().copy(message = "✗ 拉取失败：${error.message ?: "未知错误"}") }
+        }
+    }
+
+    private fun formatCheckedAt(at: Long): String {
+        if (at <= 0L) return "从未"
+        val minutes = ((System.currentTimeMillis() - at) / 60_000L).coerceAtLeast(0L)
+        return when {
+            minutes < 1 -> "刚刚"
+            minutes < 60 -> "${minutes} 分钟前"
+            else -> "${minutes / 60} 小时前"
         }
     }
 
