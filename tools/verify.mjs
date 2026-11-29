@@ -19,6 +19,25 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFile
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// --out <文件>：把同样的输出写进文件，方便后台跑完直接读
+const OUT_ARG_INDEX = process.argv.indexOf('--out');
+const OUT_FILE = OUT_ARG_INDEX > 0 ? process.argv[OUT_ARG_INDEX + 1] : null;
+const collected = [];
+const rawLog = console.log.bind(console);
+console.log = (...args) => {
+  const line = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ');
+  collected.push(line);
+  rawLog(line);
+};
+function flushOut() {
+  if (!OUT_FILE) return;
+  try {
+    writeFileSync(OUT_FILE, collected.join('\n') + '\n');
+  } catch (e) {
+    rawLog('写文件失败：' + e.message);
+  }
+}
+
 const OWNER = process.env.GH_OWNER || 'Yieyuqwqs';
 const REPO = process.env.GH_REPO || 'yieyu-music-app';
 const API = 'https://api.github.com';
@@ -190,17 +209,21 @@ async function runCi({ fast, limitSeconds }) {
 const args = process.argv.slice(2).filter((a) => a !== '');
 const mode = args[0] || 'all';
 const fast = args.includes('fast');
-const secondsArg = args.find((a) => /^\d+$/.test(a));
+const secondsArg = args.find((a, i) => /^\d+$/.test(a) && args[i - 1] !== '--out');
 const limitSeconds = secondsArg ? Number(secondsArg) : fast ? 420 : 900;
 
 if (mode === 'local') {
-  process.exit(runLocal() ? 0 : 1);
+  const ok = runLocal();
+  flushOut();
+  process.exit(ok ? 0 : 1);
 }
 if (mode === 'ci') {
   const ok = await runCi({ fast, limitSeconds });
+  flushOut();
   process.exit(ok ? 0 : 1);
 }
 // all
 const localOk = runLocal();
 const ciOk = await runCi({ fast: true, limitSeconds });
+flushOut();
 process.exit(localOk && ciOk ? 0 : 1);

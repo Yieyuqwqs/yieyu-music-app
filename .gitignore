@@ -5,3 +5,4 @@ core/native/src/main/jniLibs/
 core/native/src/main/cpp/include/phonon.h
 core/native/src/main/cpp/include/phonon_version.h
 core/native/src/main/cpp/include/phonon_interfaces.h
+.verify/
