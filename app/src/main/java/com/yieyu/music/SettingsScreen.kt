@@ -88,10 +88,30 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     onChange = viewModel::onBaseUrl,
                 )
                 TechField(
-                    label = "API_KEY（解析服务的 authst / 密钥）",
+                    label = "API_KEY（网关密钥，仅 LX-Source 类服务用）",
                     value = state.apiKey,
-                    placeholder = "IKM-xxxx-xxxx",
+                    placeholder = "IKM-xxxx-xxxx（没网关可留空）",
                     onChange = viewModel::onApiKey,
+                )
+                TechField(
+                    label = "AUTHST（卡密：QQ / 酷狗 / 酷我需要，网易云不需要）",
+                    value = state.authst,
+                    placeholder = "没卡密就留空，网易云照样能放",
+                    onChange = viewModel::onAuthst,
+                )
+                Text(
+                    text = if (state.platformNeedsAuthst) {
+                        "» 当前平台「${state.platform}」取链要卡密，没填会直接告诉你，不会静默失败"
+                    } else {
+                        "» 当前平台「${state.platform}」不需要卡密"
+                    },
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.platformNeedsAuthst) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
                 TechField(
                     label = "KEY_HEADER（仅 LX-Source 网关用）",
@@ -112,7 +132,8 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = viewModel::save) { Text("应用") }
-                    TextButton(onClick = viewModel::testConnection) { Text("测试连接") }
+                    TextButton(onClick = viewModel::testConnection) { Text("三层自检") }
+                    TextButton(onClick = viewModel::testAuthst) { Text("验证卡密") }
                     TextButton(onClick = viewModel::resetApi) { Text("恢复默认") }
                 }
             }
@@ -126,6 +147,58 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
                 InfoRow("已收藏", "${state.favorites} 首")
                 InfoRow("C/C++ 引擎", state.native)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("播放设置", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "改完立刻生效，不用点应用",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ToggleRow(
+                    title = "播放失败自动跳过",
+                    hint = "彻底取不到链的歌自动跳下一首（单曲循环 / 队列只有一首时不跳）",
+                    checked = state.autoSkipOnError,
+                    onChange = viewModel::onAutoSkipOnError,
+                )
+                ToggleRow(
+                    title = "其他应用播放时暂停",
+                    hint = "关掉 = 共同播放，不抢音频焦点（和别的 App 一起响）",
+                    checked = state.shareAudioFocus,
+                    onChange = viewModel::onShareAudioFocus,
+                )
+                ToggleRow(
+                    title = "启动后自动播放",
+                    hint = "冷启动接着播上次那首（默认只恢复队列，不自动出声）",
+                    checked = state.autoPlayOnStart,
+                    onChange = viewModel::onAutoPlayOnStart,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("缓存", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("播放链接缓存", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "现有 ${state.cachedUrls} 条（直链寿命按分钟算，超时自动重新解析）",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = viewModel::clearUrlCache) { Text("清空") }
+                }
             }
         }
 
@@ -220,6 +293,30 @@ private fun TechField(
             ),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    title: String,
+    hint: String,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = hint,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
