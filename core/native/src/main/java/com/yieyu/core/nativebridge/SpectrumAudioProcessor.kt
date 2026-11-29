@@ -46,6 +46,13 @@ class SpectrumAudioProcessor(
 
     /** 31 段 EQ 设置（UI 线程写，音频线程读） */
     @Volatile
+    /** 味精（黑胶/胆机）当前设置，建会话后要补发一次 */
+    private var vinylEnabled: Boolean = false
+    private var vinylAmount: Float = 0.35f
+    private var vinylTube: Boolean = true
+    private var vinylNoise: Boolean = true
+    private var vinylWow: Boolean = true
+
     private var eqEnabled: Boolean = false
     @Volatile
     private var eqGains: FloatArray = FloatArray(31)
@@ -126,6 +133,15 @@ class SpectrumAudioProcessor(
      * 设置 31 段 EQ。关闭时 C 侧逐字节透传，打开后 EQ 在音频链路上生效。
      * gainsDb 长度不足 31 的部分按 0dB 处理。
      */
+    fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
+        vinylEnabled = enabled
+        vinylAmount = amount.coerceIn(0f, 1f)
+        vinylTube = tube
+        vinylNoise = noise
+        vinylWow = wow
+        tap?.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
+    }
+
     fun setEq(enabled: Boolean, gainsDb: FloatArray) {
         eqEnabled = enabled
         eqGains = if (gainsDb.size >= 31) gainsDb.copyOf(31) else gainsDb.copyOf(31)

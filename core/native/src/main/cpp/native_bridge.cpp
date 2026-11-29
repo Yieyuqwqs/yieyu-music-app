@@ -292,6 +292,25 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetEq(
     yieyu_session_set_eq(session, enabled != JNI_FALSE ? 1 : 0, (int) bands, stack, (int) copy);
 }
 
+// ---- 会话上的"味精"（黑胶/胆机，P2-②）----
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetVinyl(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean enabled, jfloat amount,
+        jboolean tube, jboolean noise, jboolean wow) {
+    auto *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr) return;
+    yieyu_session_set_vinyl(session, enabled != JNI_FALSE ? 1 : 0, (float) amount,
+                            tube != JNI_FALSE ? 1 : 0, noise != JNI_FALSE ? 1 : 0,
+                            wow != JNI_FALSE ? 1 : 0, 1 /* 蓝牙防毛刺低通默认开 */);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeVinylEnabled(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    auto *session = (yieyu_session *) (intptr_t) handle;
+    return yieyu_session_vinyl_enabled(session) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeEqEnabled(
         JNIEnv *env, jobject /*thiz*/, jlong handle) {

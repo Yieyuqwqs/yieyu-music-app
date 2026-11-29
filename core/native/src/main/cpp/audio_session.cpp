@@ -18,6 +18,7 @@
  */
 #include "audio_engine.h"
 #include "eq31_abi.h"
+#include "vinyl_abi.h"
 
 #include <cmath>
 #include <cstdint>
@@ -33,6 +34,10 @@ struct yieyu_session {
     /* 单声道混音后的样本（环形），以及分析时用来把窗口拉平的缓冲 */
     std::vector<int16_t> ring;
     std::vector<int16_t> fft_block;
+
+    /* 味精（黑胶/胆机）：按需创建，关闭时一个样本都不动 */
+    yieyu_vinyl *vinyl = nullptr;
+    int vinyl_enabled = 0;
 
     /* 31 段 EQ（P2-①）：按需创建，启用时才处理样本 */
     yieyu_eq31 *eq = nullptr;
@@ -85,7 +90,8 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels, in
 extern "C" void yieyu_session_destroy(yieyu_session *session) {
     if (session == nullptr) return;
     if (session->eq != nullptr) {
-        yieyu_eq31_destroy(session->eq);
+        yieyu_vinyl_destroy(session->vinyl);
+    yieyu_eq31_destroy(session->eq);
         session->eq = nullptr;
     }
     /* std::vector 在这里自己析构，不需要任何 free */
@@ -116,6 +122,12 @@ extern "C" void yieyu_process_block(yieyu_session *session,
                 yieyu_apply_gain(out, sample_count, safe_gain);
             }
         }
+    }
+
+    /* 1.4) 味精（黑胶/胆机）：放在 EQ 之前 —— 先"过一遍磁带"再由 EQ 塑形，
+     *      与老项目的顺序一致（vinyl → eq）。关闭时完全旁路。 */
+    if (out != nullptr && session->vinyl_enabled != 0 && session->vinyl != nullptr) {
+        yieyu_vinyl_process_i16(session->vinyl, out, out, sample_count);
     }
 
     /* 1.5) 均衡器：只有启用时才动样本；关闭时上面的 memcpy 就是全部处理。 */
@@ -218,6 +230,38 @@ extern "C" void yieyu_session_set_eq(yieyu_session *session, int enabled, int ba
     yieyu_eq31_set_enabled(session->eq, 1);
     yieyu_eq31_set_headroom(session->eq, 1);
     session->eq_enabled = 1;
+}
+
+extern "C" void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
+                                      int tube, int noise, int wow, int lpf) {
+    if (session == nullptr) return;
+
+    if (enabled == 0) {
+        session->vinyl_enabled = 0;   /* 关闭：不创建、不处理，逐字节透传 */
+        return;
+    }
+
+    /* 首次启用才创建内核；之后复用（热路径不分配） */
+    if (session->vinyl == nullptr) {
+        session->vinyl = yieyu_vinyl_create(session->sample_rate, session->channels);
+        if (session->vinyl == nullptr) {
+            session->vinyl_enabled = 0;
+            return;
+        }
+    }
+
+    yieyu_vinyl_set_amount(session->vinyl, amount);
+    yieyu_vinyl_set_tube(session->vinyl, tube);
+    yieyu_vinyl_set_noise(session->vinyl, noise);
+    yieyu_vinyl_set_wow(session->vinyl, wow);
+    yieyu_vinyl_set_quality(session->vinyl, 1);
+    yieyu_vinyl_set_lpf(session->vinyl, lpf);
+    yieyu_vinyl_set_enabled(session->vinyl, 1);
+    session->vinyl_enabled = 1;
+}
+
+extern "C" int yieyu_session_vinyl_enabled(yieyu_session *session) {
+    return session != nullptr && session->vinyl_enabled != 0 ? 1 : 0;
 }
 
 extern "C" int yieyu_session_eq_enabled(yieyu_session *session) {

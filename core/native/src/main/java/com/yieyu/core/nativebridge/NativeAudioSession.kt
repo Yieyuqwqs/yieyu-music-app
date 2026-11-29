@@ -95,6 +95,17 @@ class NativeAudioSession(
         nativeSetEq(handle, enabled, bands, gainsDb)
     }
 
+    /**
+     * 味精（模拟黑胶 / 胆机）。enabled = false 时完全旁路。
+     */
+    fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
+        if (handle == 0L) return
+        nativeSetVinyl(handle, enabled, amount, tube, noise, wow)
+    }
+
+    val isVinylEnabled: Boolean
+        get() = handle != 0L && nativeVinylEnabled(handle)
+
     val isEqEnabled: Boolean
         get() = handle != 0L && nativeEqEnabled(handle)
 
@@ -142,4 +153,15 @@ class NativeAudioSession(
     )
 
     private external fun nativeEqEnabled(handle: Long): Boolean
+
+    private external fun nativeSetVinyl(
+        handle: Long,
+        enabled: Boolean,
+        amount: Float,
+        tube: Boolean,
+        noise: Boolean,
+        wow: Boolean,
+    )
+
+    private external fun nativeVinylEnabled(handle: Long): Boolean
 }

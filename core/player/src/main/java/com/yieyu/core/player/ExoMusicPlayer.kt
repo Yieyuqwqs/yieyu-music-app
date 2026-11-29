@@ -400,6 +400,16 @@ override fun setEq(enabled: Boolean, gainsDb: FloatArray) {
         spectrumProcessor.setEq(enabled, gainsDb)
     }
 
+    override fun setVinyl(
+        enabled: Boolean,
+        amount: Float,
+        tube: Boolean,
+        noise: Boolean,
+        wow: Boolean,
+    ) {
+        spectrumProcessor.setVinyl(enabled, amount, tube, noise, wow)
+    }
+
     override fun setGain(gain: Float) {
         val clamped = gain.coerceIn(SpectrumAudioProcessor.MIN_GAIN, SpectrumAudioProcessor.MAX_GAIN)
         spectrumProcessor.gain = clamped

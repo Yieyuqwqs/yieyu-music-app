@@ -63,6 +63,13 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         PlayerIntent.ToggleEqEditor -> current.copy(showEqEditor = !current.showEqEditor)
 
+        is PlayerIntent.VinylToggled -> current.copy(vinylEnabled = intent.enabled)
+
+        is PlayerIntent.VinylAmountChanged -> current.copy(
+            vinylAmount = intent.amount.coerceIn(0f, 1f),
+            vinylEnabled = true,
+        )
+
         is PlayerIntent.FavoriteLoaded -> current.copy(isFavorite = intent.isFavorite)
 
         PlayerIntent.ToggleFavorite -> current.copy(isFavorite = !current.isFavorite)

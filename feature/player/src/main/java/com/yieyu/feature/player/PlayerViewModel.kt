@@ -64,6 +64,20 @@ class PlayerViewModel @Inject constructor(
                 player.setEq(true, next)
             }
             PlayerIntent.ResetEqGains -> player.setEq(false, FloatArray(31))
+            is PlayerIntent.VinylToggled -> player.setVinyl(
+                enabled = intent.enabled,
+                amount = currentState().vinylAmount,
+                tube = true,
+                noise = true,
+                wow = true,
+            )
+            is PlayerIntent.VinylAmountChanged -> player.setVinyl(
+                enabled = true,
+                amount = intent.amount,
+                tube = true,
+                noise = true,
+                wow = true,
+            )
             else -> Unit
         }
     }

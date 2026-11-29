@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -14,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +66,32 @@ internal fun TuningDialog(
                     value = state.gain,
                     onValueChange = { onIntent(PlayerIntent.GainChanged(it)) },
                     valueRange = 0.5f..2.0f,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "味精 · 黑胶/胆机",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = state.vinylEnabled,
+                        onCheckedChange = { onIntent(PlayerIntent.VinylToggled(it)) },
+                    )
+                }
+                Slider(
+                    value = state.vinylAmount,
+                    onValueChange = { onIntent(PlayerIntent.VinylAmountChanged(it)) },
+                    valueRange = 0f..1f,
+                )
+                Text(
+                    text = "含胆机偶次谐波、稀疏黑胶颗粒、内摇抖晃；关掉时逐字节直通。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 Text(

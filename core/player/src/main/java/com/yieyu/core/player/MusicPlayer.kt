@@ -127,4 +127,15 @@ interface MusicPlayer {
      */
     fun setEq(enabled: Boolean, gainsDb: FloatArray) = Unit
 
+    /**
+     * 味精（模拟黑胶 / 胆机）。enabled = false 时必须完全旁路。
+     */
+    fun setVinyl(
+        enabled: Boolean,
+        amount: Float,
+        tube: Boolean,
+        noise: Boolean,
+        wow: Boolean,
+    ) = Unit
+
 }

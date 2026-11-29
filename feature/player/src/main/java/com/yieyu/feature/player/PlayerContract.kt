@@ -39,6 +39,10 @@ data class PlayerUiState(
     val eqGains: FloatArray = FloatArray(EQ_BAND_HZ.size),
     /** EQ 是否启用（与预设独立，允许自定义曲线） */
     val eqEnabled: Boolean = false,
+    /** 味精（黑胶/胆机）开关与含量 */
+    val vinylEnabled: Boolean = false,
+    val vinylAmount: Float = 0.35f,
+
     /** 31 段编辑面板是否展开 */
     val showEqEditor: Boolean = false,
     /** 是否已收藏 */
@@ -77,6 +81,8 @@ sealed interface PlayerIntent : MviIntent {
     data class EqGainChanged(val index: Int, val db: Float) : PlayerIntent
     data object ResetEqGains : PlayerIntent
     data object ToggleEqEditor : PlayerIntent
+    data class VinylToggled(val enabled: Boolean) : PlayerIntent
+    data class VinylAmountChanged(val amount: Float) : PlayerIntent
 }
 
 sealed interface PlayerEffect : MviEffect {

@@ -83,6 +83,19 @@ void yieyu_process_block(yieyu_session *session,
 void yieyu_session_set_eq(yieyu_session *session, int enabled, int bands,
                           const float *gains_db, int count);
 
+/**
+ * 把"味精"（模拟黑胶 / 胆机）挂到这个会话上（P2-②）。
+ *
+ * enabled = 0 时**完全旁路**（只做 memcpy），保证"关掉就一个样本都不改"。
+ * amount 是味精总量 0..1；其余开关是那几味"料"的具体成分。
+ * 首次启用时按会话的采样率/声道数创建内核（热路径不分配）。
+ */
+void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
+                             int tube, int noise, int wow, int lpf);
+
+/** 当前是否启用味精（1 = 启用）。给自检用。 */
+int yieyu_session_vinyl_enabled(yieyu_session *session);
+
 /** 当前是否启用 EQ（1 = 启用）。给自检用。 */
 int yieyu_session_eq_enabled(yieyu_session *session);
 

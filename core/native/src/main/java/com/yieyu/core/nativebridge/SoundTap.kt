@@ -37,7 +37,16 @@ interface SoundTap : Closeable {
      * 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。
      * 默认空实现：假实现（单测）可以不关心 EQ。
      */
-    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) = Unit
+    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
+        // 默认空实现：假抽头（纯 JVM 测试）不需要它
+    }
+
+    /**
+     * 挂上/摘掉"味精"（黑胶、胆机）。enabled=false 时必须完全旁路。
+     * 默认空实现，假抽头忽略即可。
+     */
+    fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
+    } = Unit
 }
 
 /**
@@ -82,6 +91,10 @@ class NativeSoundTap(
 
     override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
         session.setEq(enabled = enabled, bands = bands, gainsDb = gainsDb)
+    }
+
+    override fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
+        session.setVinyl(enabled = enabled, amount = amount, tube = tube, noise = noise, wow = wow)
     }
 
     override fun close() {
