@@ -9,7 +9,17 @@ import com.yieyu.core.domain.model.Song
 interface MusicRepository {
     suspend fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<Song>
 
-    suspend fun getPlayUrl(songId: String, quality: AudioQuality = AudioQuality.HIGH): PlayUrl
+    /**
+     * 取直链。
+     *
+     * [source] 是**这首歌自己的平台**（[Song.source]），不是全局设置的当前平台。
+     * 加在最后一个参数并给默认值，是为了让老调用点继续编译。
+     */
+    suspend fun getPlayUrl(
+        songId: String,
+        quality: AudioQuality = AudioQuality.HIGH,
+        source: MusicPlatform = MusicPlatform.NETEASE,
+    ): PlayUrl
 
     suspend fun getLyric(songId: String): Lyric
 
