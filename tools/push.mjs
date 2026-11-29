@@ -49,10 +49,11 @@ for (let i = 0; i < args.length; i++) {
 }
 if (rest[0] === '--file') {
   message = readFileSync(rest[1], 'utf8');
-  for (const p of rest.slice(2)) paths.push(p);
+  for (const p of rest.slice(2)) if (!p.startsWith('--')) paths.push(p);
 } else {
   message = rest[0];
-  for (const p of rest.slice(1)) paths.push(p);
+  // 过滤掉标志位（--no-watch 等），它们不是文件路径
+  for (const p of rest.slice(1)) if (!p.startsWith('--')) paths.push(p);
 }
 if (!message || (paths.length === 0 && deletes.length === 0)) {
   console.error('用法：node tools/push.mjs "提交说明" 文件1 文件2 …');

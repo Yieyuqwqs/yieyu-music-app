@@ -1,6 +1,6 @@
 # 交接文档（CONTEXT）
 
-> **接手只需三行**：读本文件 + 跑 `node scripts/selfcheck.mjs` + 跑 `node tools/audit.mjs`。
+> **接手只需三行**：`cat HANDOFF.md AGENT.md` → `node tools/verify.mjs local` → 看 `.verify/report.md`。
 > 工作方式看 `AGENT.md`；阶段看 `PLAN.md`；外部参考看 `REFERENCES.md`。
 > 最后更新：2026-11-29
 
@@ -16,6 +16,7 @@
 | `README.md` | 对外说明（公开面） | 150 |
 | `CHANGES.md` | **只在追溯历史时**（741 行，逐轮记录） | 741 |
 | `FEATURE-MATRIX.md` | 需要对照参考产品做能力对比时 | 143 |
+| `.verify/report.md` | 每次推送后自动生成：CI 结论 + 失败原文 | 自动 |
 | ~~`STATUS.md`~~ | **已合并进本文件**（见下） | — |
 
 
@@ -78,6 +79,11 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 头文件找不到（Steam Audio） | include 路径没加 | 规则 14（include 可解析） |
 | `onDebug` 里读 ExoPlayer → 播放中断 1004 | 音频线程跨线程访问 Player | 规则 15 + 只写原子变量 |
 | 抽头关闭时能播、打开后没声音 | 抽头写回路径依赖宿主 ByteBuffer 字节序 / 增益被写成 0 | 抽头改"C 侧只读分析"、增益独立开关 |
+| 8 个单测全灭 | `onFlush()` 里调 `android.os.SystemClock`，纯 JVM 单测里 android.* 是 not mocked | selfcheck 规则 16（native main 禁 import android.*） |
+| 三 job 连坐编译失败 | 删了 `lastConfigureMs` 字段忘删 `onReset()` 里的赋值 | —— （这类只能靠编译，CI 已够快） |
+| **有进度没声音（真凶）** | 抽头用 JNI 直接写内存，不推进 ByteBuffer position → `flip()` 后 limit=0 → 输出空缓冲 | JVM 单测用"假抽头也照 JNI 只写内存"锁住；处理器里显式 `output.position(offset+len)` |
+| 自己把命令杀了 | `pkill -f "tools/verify.mjs"` 连当前 shell 的命令行一起匹配 | 不用 pkill 做进程清理 |
+| 补丁脚本自己语法错 | 中文引号/`${}` 撞外层模板字符串，补丁没打上还误以为改完了 | 改文件用"片段文件 + 纯字符串拼接"，少用内嵌模板 |
 
 ## 六、工具（长期资产，不要删）
 
@@ -88,6 +94,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | `tools/audit.mjs` | 根因审计：重复定义 / 特判堆积 / 字符串补丁 / 待办 | `node tools/audit.mjs [--strict]` |
 | `tools/ci.mjs` | 等 CI、报结论、抓编译错误原文 | `node tools/ci.mjs watch` |
 | `scripts/fetch-steamaudio.sh` | 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
+| `tools/ship.mjs` | 提交 + 等闸门 + 写报告，一条命令 | `node tools/ship.mjs --msg 说明.md 文件…` |
+| `tools/verify.mjs` | 本地静态检查 + 等 CI + 解析失败用例 | `node tools/verify.mjs [local\|ci\|all] [--out 文件]` |
 
 **规矩**：每修一个 bug，往 `selfcheck.mjs` 加一条规则或用例；能扩现有规则就不新增。
 
