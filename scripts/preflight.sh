@@ -127,6 +127,13 @@ else
   echo "skip  没有 node，跳过静态自检"
 fi
 
+# ---------- 根因审计（P5）：只报告，不阻断 ----------
+if command -v node >/dev/null 2>&1; then
+  echo ""
+  node tools/audit.mjs || true
+  echo ""
+fi
+
 rm -rf $TMP
 echo "----------------------------------------"
 if [ $FAILED -eq 0 ]; then echo "PREFLIGHT PASS"; exit 0; else echo "PREFLIGHT FAIL"; exit 1; fi

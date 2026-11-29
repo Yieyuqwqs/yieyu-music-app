@@ -1,5 +1,6 @@
 package com.yieyu.feature.player
 
+import com.yieyu.core.ui.formatDuration
 import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -443,7 +444,3 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
     }
 }
 
-private fun formatDuration(durationMs: Long): String {
-    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
-    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
-}

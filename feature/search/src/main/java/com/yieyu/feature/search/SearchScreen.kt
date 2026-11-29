@@ -1,5 +1,6 @@
 package com.yieyu.feature.search
 
+import com.yieyu.core.ui.formatDuration
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -376,7 +377,3 @@ private fun Footer(state: SearchUiState, onLoadMore: () -> Unit) {
     }
 }
 
-private fun formatDuration(durationMs: Long): String {
-    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
-    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
-}

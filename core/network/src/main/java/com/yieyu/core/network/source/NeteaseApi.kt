@@ -199,9 +199,7 @@ class NeteaseApi @Inject constructor(
         const val DETAIL_BATCH = 50
 
         const val NETEASE_BASE = "https://music.163.com"
-        const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/120.0.0.0 Mobile Safari/537.36"
+        val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
     }
 }
 

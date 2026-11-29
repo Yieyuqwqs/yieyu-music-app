@@ -423,9 +423,7 @@ class ResolveClient @Inject constructor(
     private companion object {
         const val PROBE_SONG_ID = "1431292823"
         const val DEFAULT_KEY_HEADER = "X-Request-Key"
-        const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/120.0.0.0 Mobile Safari/537.36"
+        val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
     }
 }
 
