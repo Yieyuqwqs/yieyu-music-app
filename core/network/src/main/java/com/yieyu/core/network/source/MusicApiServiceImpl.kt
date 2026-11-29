@@ -1,6 +1,7 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.MusicApiService
@@ -62,17 +63,15 @@ class MusicApiServiceImpl @Inject constructor(
         return runCatching { netease.suggest(keyword) }.getOrDefault(emptyList())
     }
 
-    override suspend fun getPlayUrl(songId: String, quality: String): PlayUrlResponseEntity {
+    override suspend fun getPlayUrl(
+        songId: String,
+        quality: String,
+        source: MusicPlatform,
+    ): PlayUrlResponseEntity {
         val requested = AudioQuality.entries.firstOrNull { it.apiValue == quality } ?: AudioQuality.HIGH
         return try {
-            val resolved = resolver.resolve(settings.platform(), songId, requested)
-            if (resolved.encrypted) {
-                return PlayUrlResponseEntity(
-                    code = 422,
-                    message = "这首直链需要 ekey 解密（解析服务返回了 ekey），暂时放不了；换个音质或换一首",
-                    quality = resolved.quality.apiValue,
-                )
-            }
+            // 用「歌自己的平台」，不是全局设置里的当前平台
+            val resolved = resolver.resolve(source, songId, requested)
             PlayUrlResponseEntity(
                 code = 0,
                 url = resolved.url,
@@ -80,6 +79,9 @@ class MusicApiServiceImpl @Inject constructor(
                 size = null,
                 expiresAt = resolved.expiresAtMs,
                 headers = emptyMap(),
+                // 加密只作提示：交给播放器先试播，失败了再由播放器给出可解释的文案。
+                // 以前这里直接 return 422 拒绝，等于把「可能能放」的歌一次性判死。
+                encrypted = resolved.encrypted,
             )
         } catch (e: SourceError) {
             PlayUrlResponseEntity(code = e.code, message = e.message, quality = quality)
