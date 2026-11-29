@@ -1,0 +1,120 @@
+# 交接文档（CONTEXT）
+
+> 这份文件的目的：**不靠对话上下文也能接手**。
+> 每次改完东西，把结论写进这里（而不是只留在聊天记录里）。
+> 最后更新：2026-11-29
+
+---
+
+## 一、一句话现状
+
+Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
+搜索/在线目录/下载/逐字歌词已完成并通过 CI；
+**当前卡在"播放链路真的出声"**（P1），之后才做 DSP 接入（P2）与观感（P4）。
+
+## 二、技术栈与模块
+
+| 模块 | 职责 |
+| --- | --- |
+| `:app` | 导航、各页面（搜索/歌单/下载/设置/播放/队列/发现/在线歌单/专辑/歌手） |
+| `:core:domain` | 纯 Kotlin：模型、端口接口、纯函数（零 Android 依赖） |
+| `:core:mvi` | UiState / Intent / Effect / Reducer 基类 |
+| `:core:network` | 网易云公开接口、解析服务客户端、用户库与下载落盘 |
+| `:core:native` | C/C++：FFT 频谱、增益、LRC/yrc 解析、EQ31、音频会话、Steam Audio 自检 |
+| `:core:player` | ExoPlayer 封装、MediaSession、直链缓存（LRU+TTL+single-flight） |
+| `:core:ui` | 主题、水墨背景、玻璃卡、歌词视图、格式化函数 |
+| `:feature:search` / `:feature:player` | 搜索页 / 播放页（MVI） |
+
+## 三、阶段状态（详见 PLAN.md）
+
+| 阶段 | 状态 |
+| --- | --- |
+| P0 用户库 / 在线目录 / 下载 / 逐字歌词 | ✅ CI #339 #342 #345 #347 #348 |
+| P1 播放链路出声 | 🔄 进行中 |
+| P2 DSP 接入（EQ → 味精 → 环绕 → 卷积混响 → 升频 → HRTF） | ⏳ |
+| P3 真机稳定性 | ⏳ |
+| P4 观感（主题系统 / 歌词动效） | ⏳ |
+| P5 根因审计工具 | 工具已落地（`tools/audit.mjs`），持续使用 |
+| P6 收尾清理与优化（清单在 PLAN.md） | ⏳ |
+
+## 四、关键决策与理由（别重复讨论）
+
+| 决策 | 理由 |
+| --- | --- |
+| 不用 Room，用户库走 DataStore + JSON | PLAN 早期结论；数据量小，避免 KSP 编译成本 |
+| 抽头默认 `allowSampleModification = false` | 曾经"增益=0 把整首歌乘成静音"，频谱必须只读不改样本 |
+| 音频线程不做 FFT、不碰 ExoPlayer | 跨线程访问 ExoPlayer 抛 IllegalStateException → 播放中断（1004）；FFT 同理拖慢回调 |
+| 播放首曲用**真实直链**而非 `yieyu://` 伪协议 | 对齐已跑通参考实现，避免媒体类型推断问题 |
+| Steam Audio 二进制不进仓库 | 单 ABI 18~21MB；改为构建前下载 + SHA-256 校验 + 条件链接 |
+| 歌词解析放 C，Kotlin 只做分组 | 项目红线；且解析是纯函数，仪器测试可直接断言 |
+| 不抄别人的 UI 资源 | 那套雪景是第三方项目的美术资源 |
+
+## 五、踩过的坑（症状 → 根因 → 已加的防线）
+
+| 症状 | 根因 | 防线 |
+| --- | --- | --- |
+| 编译报 `Unresolved reference 'byteCountB'` | 字符串模板 `"$byteCountB"` 吞了标识符 | selfcheck 规则 1 |
+| 一次刷出 152 条"重载歧义" | 两个文件都定义 `JsonObject.str(key)` | 规则 2 |
+| 两份 `SongDto` 各自演化 | DTO 在用户库与下载里各写一份 | 规则 3 + 抽 `persistence/SongJson` |
+| preflight 报括号不平衡（假警） | 测试字符串里有落单的 `{` | 规则 4（词法脱敏后才统计） |
+| `detailCached` 少写 `suspend` | 非 suspend 函数里调 suspend | 规则 5（提示级：缺类型信息） |
+| public 类暴露 internal 类型 | `DownloadManager` 构造参数是 internal 类 | 规则 6 |
+| `import` 指向不存在的声明 | 包名/类名写错 | 规则 7（提示级） |
+| 给 domain 加字段却忘了 UI 状态 | 忘了同步 `PlayerUiState` | 规则 13（`*Reducer.kt` 赋值式判定） |
+| 新增 `.cpp` 忘了进 CMake | 文件根本没被编译 | 规则 14 |
+| 头文件找不到（Steam Audio） | include 路径没加 | 规则 14（include 可解析） |
+| `onDebug` 里读 ExoPlayer → 播放中断 1004 | 音频线程跨线程访问 Player | 规则 15 + 只写原子变量 |
+| 抽头关闭时能播、打开后没声音 | 抽头写回路径依赖宿主 ByteBuffer 字节序 / 增益被写成 0 | 抽头改"C 侧只读分析"、增益独立开关 |
+
+## 六、工具（长期资产，不要删）
+
+| 工具 | 用途 | 用法 |
+| --- | --- | --- |
+| `scripts/preflight.sh` | 结构/红线不变量 + 静态自检 + 根因审计（后两者需 node） | `sh scripts/preflight.sh` |
+| `scripts/selfcheck.mjs` | 15 条静态规则，含规则自测（`--selftest`） | `node scripts/selfcheck.mjs` |
+| `tools/audit.mjs` | 根因审计：重复定义 / 特判堆积 / 字符串补丁 / 待办 | `node tools/audit.mjs [--strict]` |
+| `tools/ci.mjs` | 等 CI、报结论、抓编译错误原文 | `node tools/ci.mjs watch` |
+| `scripts/fetch-steamaudio.sh` | 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
+
+**规矩**：每修一个 bug，往 `selfcheck.mjs` 加一条规则或用例；能扩现有规则就不新增。
+
+## 七、怎么验证（没有本地编译器）
+
+| 目的 | 手段 |
+| --- | --- |
+| 编译是否通过 | 推 GitHub，CI 的 `apk` job |
+| 单测是否通过 | CI 的 `test` job（合计 ~150 项） |
+| C/C++ 是否真的能跑 | CI 的 `native` job（x86_64 模拟器跑仪器测试） |
+| 真机行为 | 播放页底部「音频自检」一行：`tap=… | st=… want=… playing=… pos=… err=…` |
+
+设备上没有 adb/Shizuku/logcat、也没有 JDK/NDK/rustc/python3——**只有 node 与 rg**。
+所以任何"需要本地编译/需要日志"的思路都不成立，全部依赖 CI + 界面自检行。
+
+## 八、当前未解决
+
+1. **P1 播放不出声**：`err=ERROR_CODE_FAILED_RUNTIME_CHECK` 根因（音频线程访问 ExoPlayer）已修，
+   待真机验证是否已恢复；验证标准：自检行出现 `tap=queue in=…` 且 `st=READY`、`err=-`。
+2. 31 段 EQ 已移植（`dsp/eq31.h` + C ABI + 6 项仪器测试），**但还没接进音频链**。
+3. 逐字歌词只做了逐字上色，没有动效（P4 再说）。
+
+## 九、下一步（按顺序）
+
+1. 真机确认发声；若仍无声，看自检行的 `st=`/`err=` 定位
+2. P2-①：把 EQ 挂进 C 侧会话（`yieyu_process_block` 输出后做 EQ），设置开关默认关，
+   仪器测试断言"关=逐字节一致、开=1kHz 增益生效"
+3. P2-②③④：味精（`vinyl.h` 已在参考项目，未迁入）→ 环绕 → 卷积混响（需自研 C++ 分区卷积，复用现有 radix-2 FFT）
+4. P4 观感：主题系统（背景图/取色/深浅/字体/导入导出）+ 歌词动效
+5. P6 清理：按 PLAN.md 的清单逐条删诊断代码、做性能优化
+
+## 十、文件地图（改东西先看这里）
+
+| 想改什么 | 去哪 |
+| --- | --- |
+| 搜索/平台/歌词接口 | `core/network/.../source/NeteaseApi.kt`、`NeteaseCatalog.kt` |
+| 直链解析（网关） | `core/network/.../source/ResolveClient.kt` |
+| 用户库（收藏/歌单/最近播放） | `core/network/.../library/` |
+| 下载 | `core/network/.../download/` |
+| 播放器与音频链 | `core/player/.../ExoMusicPlayer.kt`、`audio/SpectrumRenderersFactory.kt` |
+| 抽头与 DSP（C 侧） | `core/native/src/main/cpp/audio_session.cpp`、`dsp/` |
+| 歌词解析（C） | `core/native/src/main/cpp/lrc_parser.c` |
+| 界面骨架/主题 | `core/ui/` |
