@@ -4,7 +4,9 @@ import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.UserPlaylist
-import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.network.persistence.SongDto
+import com.yieyu.core.network.persistence.toDomainOrNull
+import com.yieyu.core.network.persistence.toDto
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -187,32 +189,6 @@ internal object LibraryCodec {
 
     // ---- DTO ↔ 领域模型 ----
 
-    private fun Song.toDto() = SongDto(
-        id = id,
-        title = title,
-        artist = artist,
-        album = album,
-        coverUrl = coverUrl,
-        durationMs = durationMs,
-        source = source.apiValue,
-    )
-
-    private fun SongDto.toDomainOrNull(): Song? {
-        if (id.isBlank()) return null
-        return Song(
-            id = id,
-            title = title,
-            artist = artist,
-            album = album?.ifBlank { null },
-            coverUrl = coverUrl?.ifBlank { null },
-            durationMs = durationMs.coerceAtLeast(0L),
-            source = platformOf(source),
-        )
-    }
-
-    /** 认不出来的平台代号一律按网易云：这是老数据的默认来源，也是最不容易出错的兜底 */
-    private fun platformOf(apiValue: String): MusicPlatform =
-        MusicPlatform.entries.firstOrNull { it.apiValue == apiValue } ?: MusicPlatform.NETEASE
 }
 
 @Serializable
@@ -221,17 +197,6 @@ internal data class LibraryDto(
     val favorites: List<SongDto> = emptyList(),
     val recents: List<PlayDto> = emptyList(),
     val playlists: List<PlaylistDto> = emptyList(),
-)
-
-@Serializable
-internal data class SongDto(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val album: String? = null,
-    val coverUrl: String? = null,
-    val durationMs: Long = 0L,
-    val source: String = "netease",
 )
 
 @Serializable

@@ -1,0 +1,105 @@
+package com.yieyu.core.network.download
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.FileOutputStream
+import java.io.OutputStream
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * 通过 SAF（用户选定的目录）读写文件。
+ *
+ * 为什么不走 MediaStore：项目的红线就是不碰 MediaStore。SAF 还有个附带好处——
+ * 不需要任何存储权限，用户授权哪个目录就只能写哪个目录。
+ *
+ * 用 DocumentsContract 而不是 DocumentFile：后者要多引一个依赖，
+ * 而且它对"追加写"这件事没有任何帮助，一样要自己开文件描述符。
+ */
+@Singleton
+class SafStorage @Inject constructor(
+    @ApplicationContext private val context: Context,
+) {
+
+    /** 打开后可写的位置；[startOffset] 是文件里已有的字节数（追加模式） */
+    data class Sink(
+        val uri: Uri,
+        val output: OutputStream,
+        val startOffset: Long,
+    )
+
+    /** 目录里已有同名文件就返回其大小，没有返回 null */
+    fun existingSize(treeUri: Uri, name: String): Long? {
+        val uri = findChild(treeUri, name) ?: return null
+        return runCatching {
+            val projection = arrayOf(DocumentsContract.Document.COLUMN_SIZE)
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getLong(0) else null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * 打开写入口。
+     *
+     * [append] = true 时尝试以追加模式打开（断点续传）；提供方不支持的话返回 null，
+     * 由调用方改用 append = false 从头写。**不在这里悄悄降级**：
+     * 静默从头下会让用户以为续传生效了，其实流量翻倍。
+     */
+    fun open(treeUri: Uri, name: String, mime: String, append: Boolean): Sink? {
+        if (append) {
+            val existing = findChild(treeUri, name)
+            if (existing != null) {
+                val descriptor = runCatching {
+                    context.contentResolver.openFileDescriptor(existing, "wa")
+                }.getOrNull()
+                if (descriptor != null) {
+                    val size = runCatching { descriptor.statSize }.getOrDefault(0L)
+                    return Sink(existing, FileOutputStream(descriptor.fileDescriptor, true), size)
+                }
+            }
+            return null
+        }
+
+        // 先删同名文件：createDocument 遇到重名会自动改名成 "xxx (1).mp3"，那就再也对不上了
+        findChild(treeUri, name)?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
+
+        val parent = DocumentsContract.buildDocumentUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri),
+        )
+        val created = runCatching {
+            DocumentsContract.createDocument(context.contentResolver, parent, mime, name)
+        }.getOrNull() ?: return null
+        val output = runCatching { context.contentResolver.openOutputStream(created) }.getOrNull()
+            ?: return null
+        return Sink(created, output, 0L)
+    }
+
+    fun delete(treeUri: Uri, name: String) {
+        findChild(treeUri, name)?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
+    }
+
+    private fun findChild(treeUri: Uri, name: String): Uri? = runCatching {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri),
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+        context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val documentId = cursor.getString(0)
+                val displayName = cursor.getString(1)
+                if (displayName == name) {
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+                }
+            }
+            null
+        }
+    }.getOrNull()
+}

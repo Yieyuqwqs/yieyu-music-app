@@ -1,6 +1,7 @@
 package com.yieyu.core.network.di
 
 import com.yieyu.core.domain.repository.CatalogRepository
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicRepository
@@ -11,6 +12,7 @@ import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.FavoriteRepositoryImpl
 import com.yieyu.core.network.library.LibraryRepositoryImpl
+import com.yieyu.core.network.download.DownloadRepositoryImpl
 import com.yieyu.core.network.source.CatalogRepositoryImpl
 import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicRepositoryImpl
@@ -99,4 +101,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindCatalogRepository(impl: CatalogRepositoryImpl): CatalogRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindDownloadRepository(impl: DownloadRepositoryImpl): DownloadRepository
 }
