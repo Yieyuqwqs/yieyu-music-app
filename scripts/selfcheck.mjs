@@ -646,6 +646,52 @@ export function checkIncludeResolvable(files) {
   return problems;
 }
 
+/**
+ * 规则 15：音频线程回调里访问 ExoPlayer（或跨线程回调里做事）。
+ *
+ * 真实案例：`onDebug = { line -> refreshAudioDebug() }` —— onDebug 跑在音频线程上，
+ * 里面读 exoPlayer.playbackState 会抛 IllegalStateException（Media3 有线程亲和性），
+ * 被包成 ERROR_CODE_FAILED_RUNTIME_CHECK(1004)，直接把播放打断。
+ * 表现出来就是"点了播放没声音、播放器停在 IDLE"。
+ *
+ * 判定：`onDebug = {` / `onSpectrum = {` 这类"音频线程回调"的块内部，
+ * 不许出现 exoPlayer. / _state. / refreshAudioDebug( 这类只属于播放线程的东西。
+ */
+export function checkAudioThreadSafety(files) {
+  const problems = [];
+  const forbidden = [/\bexoPlayer\s*\./, /\b_state\s*\./, /\brefreshAudioDebug\s*\(/, /\brunBlocking\s*\(/];
+  const callbackStart = /\b(onDebug|onSpectrum)\s*=\s*\{/;
+
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const lines = linesOf(file.masked);
+    let inside = false;
+    let depth = 0;
+    lines.forEach((line, index) => {
+      if (!inside && callbackStart.test(line)) {
+        inside = true;
+        depth = 0;
+      }
+      if (inside) {
+        depth += (line.match(/\{/g) || []).length - (line.match(/\}/g) || []).length;
+        for (const pattern of forbidden) {
+          if (pattern.test(line)) {
+            problems.push({
+              rule: 'audio-thread-safety',
+              file: file.path,
+              line: index + 1,
+              message: '音频线程回调里访问了播放线程专属的东西（' + line.trim().slice(0, 60) + '）',
+            });
+            break;
+          }
+        }
+        if (depth <= 0) inside = false;
+      }
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -694,6 +740,7 @@ function run(files) {
   problems.push(...checkStateFields(files));
   problems.push(...checkPlaybackStateSync(files));
   problems.push(...checkIncludeResolvable(files));
+  problems.push(...checkAudioThreadSafety(files));
 
   // 规则 10：cpp 未进 CMake
   const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
@@ -801,6 +848,12 @@ function selftest() {
     ]),
   );
   expect('规则9 缺 dp import', checkMissingUnitImport('E.kt', maskSource('fun f() = 8.dp')));
+  expect(
+    '规则15 音频线程回调里碰播放器',
+    checkAudioThreadSafety([
+      fixture('./core/p/Player.kt', 'package p\nval p = ExoPlayer()\nval cb = onDebug = { line ->\n    tap.set(line)\n    refreshAudioDebug()\n}'),
+    ]),
+  );
   expect(
     '规则13 playback 字段未同步到 UI 状态',
     checkPlaybackStateSync([

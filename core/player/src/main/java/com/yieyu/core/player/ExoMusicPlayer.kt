@@ -37,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,9 +104,13 @@ class ExoMusicPlayer @Inject constructor(
      */
     private val spectrumProcessor = SpectrumAudioProcessor(
         onDebug = { line ->
+            // ⚠️ 这个回调跑在【音频线程】上：
+            // - 绝不能碰 ExoPlayer（Media3 有线程亲和性，跨线程访问会抛
+            //   IllegalStateException，被包成 ERROR_CODE_FAILED_RUNTIME_CHECK，
+            //   直接把播放打断）
+            // - 也不该做文件 IO（会把音频回调拖慢）
+            // 所以这里只写一个原子变量，显示与落盘都在主线程的循环里做。
             tapDebug.set(line)
-            SpectrumAudioProcessor.debugSink?.invoke(line)
-            refreshAudioDebug()
         },
     )
 
@@ -191,10 +196,21 @@ class ExoMusicPlayer @Inject constructor(
                 delay(50)
             }
         }
-        // 诊断刷新与播放无关：暂停时也要能看见当前状态
+        // 诊断刷新与播放无关：暂停时也要能看见当前状态。
+        // 这里在主线程（玩家创建线程）读 ExoPlayer 是安全的；
+        // SAF 日志写入放到 IO 线程，并且只在抽头事件变化时才写。
         scope.launch {
+            var lastReportedTap = ""
             while (true) {
                 refreshAudioDebug()
+                val tap = tapDebug.get()
+                if (tap != lastReportedTap) {
+                    lastReportedTap = tap
+                    val line = tap
+                    withContext(Dispatchers.IO) {
+                        SpectrumAudioProcessor.debugSink?.invoke(line)
+                    }
+                }
                 delay(500)
             }
         }
