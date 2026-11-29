@@ -536,3 +536,53 @@ native ✅ 369s → 14 个 JNI 仪器测试
 
 - **没装机点过**：CI 只证明能编译、单测能过。真机行为（首次进入建库、点收藏、杀进程后还在不在）必须装一次才算验完。
 - 歌单内拖拽排序、导入导出、下载记录关联，都留给后面的阶段。
+
+# 第 14 轮：P1 在线目录（发现 / 歌单 / 专辑 / 歌手）
+
+> 目标：补上坤音最显眼的那块功能面——能"逛"。此前只能搜索，搜不到就等于没有。
+
+## 一、接口实测（2026-11-29，本机只读探测，先验证再动手）
+
+| 接口 | 实测 | 结论 |
+| --- | --- | --- |
+| `/api/v6/playlist/detail` | 200，`tracks` 只回 10 首，`trackIds` 200 个 | 全量靠 trackIds |
+| `/api/playlist/track/all` | **code 404** | 要登录，**不能用** |
+| `/api/song/detail?ids=[...]` | 50 个 id 回 50 首 | 替代路线，单批 50 |
+| `/api/toplist/detail` | 200，65 个榜单 | 榜单列表直接可用 |
+| `/api/personalized/playlist` | 200，含名字/封面/播放量 | 发现页可用 |
+| `/api/album/{id}` | 200，含 songs 与封面 | `/api/v1/album` 的 songs 恒为 0，别用 |
+| `/api/v1/artist/{id}` | 200，热门 **50** 首在 `hotSongs` | 字段名不是 songs |
+| `/api/artist/albums/{id}` | 200，`hotAlbums` 12 张 | 歌手页专辑网格 |
+
+坑：`/api/song/detail` 返回的 `picUrl` **可能是空串**，不能假设每首都有封面。
+
+## 二、改了什么
+
+| 改动 | 文件 |
+| --- | --- |
+| 目录领域模型 + 端口 | `domain/model/Catalog.kt`、`repository/CatalogRepository.kt` |
+| 目录接口（7 个）+ 纯函数解析 | `source/NeteaseApi.kt`、`source/NeteaseCatalog.kt` |
+| 目录数据层（trackIds 缓存 5 分钟、按 id 重排） | `source/CatalogRepositoryImpl.kt` |
+| 批量加入歌单（避免 n 首歌 n 次落盘） | `LibraryRepository` + `LibraryCodec.addAllToPlaylist` |
+| 发现页 / 在线歌单页 / 专辑页 / 歌手页 | `app/.../DiscoverScreen` `OnlinePlaylistScreen` `AlbumScreen` `ArtistScreen` |
+| 共用列表部件 | `app/.../CatalogWidgets.kt` |
+| 入口 + 4 条新路由 | `feature/search/SearchScreen.kt`、`app/.../MainActivity.kt` |
+
+## 三、验证过程（含自己踩的两个坑）
+
+| 项 | 结果 |
+| --- | --- |
+| CI run #341 | apk ❌ / test ❌ |
+| 坑 1 | `detailCached` 少写 `suspend`，内部却调 suspend 的 `playlistDetail` |
+| 坑 2 | `NeteaseCatalog` 又写了一份 `JsonObject.str/int/long`，而 `ResolveClient.kt` 早有同签名 internal 扩展 → 同包重载歧义，152 条报错 |
+| 自查发现的真 bug | 歌手热门歌曲字段是 `hotSongs`，初版按 `songs` 解析 → 歌手页会"永远没有歌且不报错" |
+| CI run #342 | **三个 job 全绿** |
+| 新增单测 | `CatalogParsingTest` 10 项（含空封面、两套字段名、缺数组、年份换算） |
+| 单测总数 | 76 项（core:network 51 / feature:search 16 / feature:player 9） |
+
+## 四、已知限制（都是接口层面的，不是我偷懒）
+
+1. **歌曲没有歌手 id**：`Song` 模型里只有歌手名，所以从歌曲行点不进歌手页；歌手页只能从"发现/搜索联想"之外的路径进——目前是专辑页/歌手页互相进。要打通得给 `Song` 加 `artistId`，那是下一轮的事。
+2. 歌单歌曲没有"一次性全量"：每页 50 首，翻到底要手动点「加载更多」（存歌单时会自动补页）。
+3. 在线歌单**不能**直接收藏成"我的歌单"以外的东西（收藏夹是本地红心，逻辑不同）。
+4. 仍然**没装机点过**——以上全部是编译 + 单测层面的证据。
