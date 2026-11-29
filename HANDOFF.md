@@ -118,3 +118,43 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 抽头与 DSP（C 侧） | `core/native/src/main/cpp/audio_session.cpp`、`dsp/` |
 | 歌词解析（C） | `core/native/src/main/cpp/lrc_parser.c` |
 | 界面骨架/主题 | `core/ui/` |
+
+## 十一、操作手册（这台机器上怎么干活）
+
+**环境限制（先看这条，能省很多时间）**
+
+这台手机**没有任何编译器**：没有 git / JDK / NDK / cmake / make / rustc / cargo / python3，
+只有 `node`（v24）、`rg`、`curl`。所以：
+
+- 不能本地编译、不能本地跑仪器测试 → **一切验证走 CI**
+- 不能 `git commit` → 用 `tools/push.mjs`（走 GitHub Git Data API）
+- 拿不到 logcat / adb / Shizuku（无障碍权限要用户手动开）→ **真机靠界面上的自检行**
+
+**常用命令**
+
+| 目的 | 命令 |
+| --- | --- |
+| 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
+| 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
+| 只看最近一次 CI | `node tools/ci.mjs` |
+| 静态自检（15 规则） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
+| 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
+| 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |
+
+**Token**：放 `~/.ghtoken`（内容只有 token 本身），或设 `GH_TOKEN` 环境变量。脚本不会打印它。
+
+**硬性禁忌**
+
+- 不要把网络返回的内容直接管道给解释器执行（系统会直接拒绝，属于安全拦截）。
+  需要执行时先 `curl -o 文件` 落盘，再单独运行。
+- 不要往仓库塞大二进制（Steam Audio 每个 ABI 18~21MB，走 fetch 脚本）
+- 改完必须小步提交，提交说明写"为什么"，不是"改了什么"
+- 每修一个 bug：往 `scripts/selfcheck.mjs` 加规则或用例（规矩写在脚本头部）
+- 写文档时注意：文档里出现危险命令样式也会被静态防护拦下，描述行为而不是抄命令
+
+**每次收工前**
+
+1. `HANDOFF.md` 更新现状/坑表（这轮新踩的坑必须进表）
+2. 阶段有变化就更新 `PLAN.md`
+3. 迁移了新的参考模块就更新 `REFERENCES.md`

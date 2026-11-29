@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+/*
+ * 用 GitHub Git Data API 一次提交多个文件（等价于 git commit）。
+ *
+ * ## 为什么需要它
+ * 这台手机上没有 git（也没有 JDK/NDK/rustc/python3），只有 node 与 curl。
+ * 所以"改完 → 提交 → 等 CI"这条路必须由脚本承担。
+ *
+ * ## 用法
+ *   node tools/push.mjs "提交说明" 路径1 路径2 ...
+ *   node tools/push.mjs --file 说明文件路径 路径1 路径2 ...
+ *
+ * 环境变量：
+ *   GH_TOKEN   （必需）有 repo 权限的 token；也可以放在 ~/.ghtoken
+ *   GH_OWNER   默认 Yieyuqwqs
+ *   GH_REPO    默认 yieyu-music-app
+ *   GH_BRANCH  默认 main
+ *
+ * 行为：读取工作区文件 → 每个文件建 blob → 用 base_tree 打补丁
+ *       → 建 commit → 快进分支（force=false，不是快进会失败，不会覆盖别人提交）。
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+
+const OWNER = process.env.GH_OWNER || 'Yieyuqwqs';
+const REPO = process.env.GH_REPO || 'yieyu-music-app';
+const BRANCH = process.env.GH_BRANCH || 'main';
+const API = 'https://api.github.com';
+
+function token() {
+  if (process.env.GH_TOKEN) return process.env.GH_TOKEN.trim();
+  const path = homedir() + '/.ghtoken';
+  if (existsSync(path)) return readFileSync(path, 'utf8').trim();
+  throw new Error('缺少 token：请设置 GH_TOKEN 或写入 ~/.ghtoken');
+}
+
+const args = process.argv.slice(2);
+let message;
+let paths;
+if (args[0] === '--file') {
+  message = readFileSync(args[1], 'utf8');
+  paths = args.slice(2);
+} else {
+  message = args[0];
+  paths = args.slice(1);
+}
+if (!message || paths.length === 0) {
+  console.error('用法：node tools/push.mjs "提交说明" 文件1 文件2 …');
+  process.exit(2);
+}
+
+const H = {
+  Authorization: 'Bearer ' + token(),
+  Accept: 'application/vnd.github+json',
+  'Content-Type': 'application/json',
+};
+
+async function call(path, init) {
+  const res = await fetch(API + path, { headers: H, ...init });
+  const text = await res.text();
+  if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + path + '：' + text.slice(0, 300));
+  return text ? JSON.parse(text) : {};
+}
+
+const ref = await call('/repos/' + OWNER + '/' + REPO + '/git/ref/heads/' + BRANCH);
+const baseCommit = ref.object.sha;
+const base = await call('/repos/' + OWNER + '/' + REPO + '/git/commits/' + baseCommit);
+console.log('基准提交 ' + baseCommit.slice(0, 7));
+
+const tree = [];
+for (const path of paths) {
+  const content = readFileSync(path, 'utf8');
+  const blob = await call('/repos/' + OWNER + '/' + REPO + '/git/blobs', {
+    method: 'POST',
+    body: JSON.stringify({
+      content: Buffer.from(content, 'utf8').toString('base64'),
+      encoding: 'base64',
+    }),
+  });
+  tree.push({ path: path, mode: '100644', type: 'blob', sha: blob.sha });
+  console.log('  blob ' + path + ' ' + blob.sha.slice(0, 7));
+}
+
+const newTree = await call('/repos/' + OWNER + '/' + REPO + '/git/trees', {
+  method: 'POST',
+  body: JSON.stringify({ base_tree: base.tree.sha, tree: tree }),
+});
+
+const commit = await call('/repos/' + OWNER + '/' + REPO + '/git/commits', {
+  method: 'POST',
+  body: JSON.stringify({ message: message, tree: newTree.sha, parents: [baseCommit] }),
+});
+
+const updated = await call('/repos/' + OWNER + '/' + REPO + '/git/refs/heads/' + BRANCH, {
+  method: 'PATCH',
+  body: JSON.stringify({ sha: commit.sha, force: false }),
+});
+console.log('OK ' + updated.object.sha.slice(0, 7));
