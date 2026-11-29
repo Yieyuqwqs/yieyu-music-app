@@ -58,7 +58,10 @@ import com.yieyu.core.domain.model.Song
 import kotlinx.coroutines.flow.collect
 
 @Composable
-fun SearchRoute(viewModel: SearchViewModel = hiltViewModel()) {
+fun SearchRoute(
+    onOpenDiscover: () -> Unit = {},
+    viewModel: SearchViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -71,7 +74,7 @@ fun SearchRoute(viewModel: SearchViewModel = hiltViewModel()) {
         }
     }
 
-    SearchScreen(state = state, onIntent = viewModel::dispatch)
+    SearchScreen(state = state, onIntent = viewModel::dispatch, onOpenDiscover = onOpenDiscover)
 }
 
 @Composable
@@ -79,6 +82,7 @@ fun SearchScreen(
     state: SearchUiState,
     onIntent: (SearchIntent) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenDiscover: () -> Unit = {},
 ) {
     // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
     // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
@@ -102,6 +106,29 @@ fun SearchScreen(
             .onGloballyPositioned { boxCoordinates = it },
     ) {
         Column(Modifier.fillMaxSize()) {
+            // 发现入口：不改底部 Tab，多一条"逛"的路就够
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "发现",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    onClick = onOpenDiscover,
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.7f),
+                ) {
+                    Text(
+                        text = "推荐歌单 · 排行榜 ›",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
             PlatformRow(
                 current = state.platform,
                 expanded = state.showPlatformDialog,

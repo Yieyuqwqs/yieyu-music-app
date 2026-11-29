@@ -144,6 +144,31 @@ internal object LibraryCodec {
         return current.map { if (it.id == playlistId) updated else it }
     }
 
+    /**
+     * 批量加入（"把整个在线歌单存进我的歌单"用）。
+     *
+     * 为什么要批量：单首调用会让 200 首歌触发 200 次落盘，
+     * 既慢又容易在中途被杀进程打断。这里一次算出结果、一次写盘。
+     *
+     * 返回 null 表示歌单不存在；返回列表时，重复的歌会被跳过而不报错。
+     */
+    fun addAllToPlaylist(
+        current: List<UserPlaylist>,
+        playlistId: String,
+        songs: List<Song>,
+        nowMs: Long,
+    ): List<UserPlaylist>? {
+        val target = current.firstOrNull { it.id == playlistId } ?: return null
+        val existing = target.songs.mapTo(HashSet()) { it.id }
+        val added = songs.filter { it.id.isNotBlank() && existing.add(it.id) }
+        if (added.isEmpty()) return current
+        val updated = target.copy(
+            songs = (target.songs + added).take(LibrarySnapshot.MAX_PLAYLIST_SONGS),
+            updatedAt = nowMs,
+        )
+        return current.map { if (it.id == playlistId) updated else it }
+    }
+
     fun removeFromPlaylist(
         current: List<UserPlaylist>,
         playlistId: String,

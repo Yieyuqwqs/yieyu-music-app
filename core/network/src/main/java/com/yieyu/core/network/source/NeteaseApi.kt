@@ -99,6 +99,62 @@ class NeteaseApi @Inject constructor(
         }
     }
 
+    // ---------------------------------------------------------- 在线目录
+    //
+    // 这几个是 P1 新增的：发现页 / 歌单 / 专辑 / 歌手 / 榜单。
+    // 全部只读、不需要密钥，和搜索一样是客户端直连公开接口。
+
+    suspend fun playlistDetail(id: String): NeteasePlaylistDetail? {
+        val body = get("/api/v6/playlist/detail?id=${encode(id)}") ?: return null
+        return parsePlaylistDetail(body)
+    }
+
+    suspend fun personalizedPlaylists(limit: Int): List<NeteasePlaylistDetail> {
+        val body = runCatching { get("/api/personalized/playlist?limit=$limit") }.getOrNull()
+            ?: return emptyList()
+        return parsePersonalizedPlaylists(body)
+    }
+
+    suspend fun toplists(): List<NeteaseChart> {
+        val body = runCatching { get("/api/toplist/detail") }.getOrNull() ?: return emptyList()
+        return parseToplists(body)
+    }
+
+    /**
+     * 按 id 批量取歌曲详情。
+     *
+     * 内部按 [DETAIL_BATCH] 切片：实测一次 50 个 id 稳定返回 50 首，再多就要看运气。
+     * 这是「歌单全量歌曲」那条 404 接口的替代路线。
+     */
+    suspend fun songsByIds(ids: List<String>): List<NeteaseSong> {
+        if (ids.isEmpty()) return emptyList()
+        val result = ArrayList<NeteaseSong>(ids.size)
+        ids.chunked(DETAIL_BATCH).forEach { chunk ->
+            val body = runCatching {
+                get("/api/song/detail?ids=[${chunk.joinToString(",")}]")
+            }.getOrNull() ?: return@forEach
+            result += parseSongsByIds(body)
+        }
+        return result
+    }
+
+    suspend fun albumDetail(id: String): NeteaseAlbumDetail? {
+        val body = get("/api/album/${encode(id)}") ?: return null
+        return parseAlbumDetail(body)
+    }
+
+    suspend fun artistDetail(id: String): NeteaseArtistDetail? {
+        val body = get("/api/v1/artist/${encode(id)}") ?: return null
+        return parseArtistDetail(body)
+    }
+
+    suspend fun artistAlbums(id: String, limit: Int = 30): List<NeteaseAlbumMeta> {
+        val body = runCatching {
+            get("/api/artist/albums/${encode(id)}?limit=$limit&offset=0")
+        }.getOrNull() ?: return emptyList()
+        return parseArtistAlbums(body)
+    }
+
     private suspend fun get(pathAndQuery: String): JsonObject? {
         val request = try {
             Request.Builder()
@@ -131,6 +187,9 @@ class NeteaseApi @Inject constructor(
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private companion object {
+        /** 一次批量查详情最多带多少个 id（实测 50 稳定） */
+        const val DETAIL_BATCH = 50
+
         const val NETEASE_BASE = "https://music.163.com"
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) " +

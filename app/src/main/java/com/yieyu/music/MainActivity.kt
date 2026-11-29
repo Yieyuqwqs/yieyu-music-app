@@ -61,6 +61,30 @@ sealed class AppRoute(val route: String) {
      * 路由模板里带参数，实际跳转用 [route] 拼 id——不要直接拿 [route] 去 navigate，
      * 那样会跳到一个 id 字面量为 "{playlistId}" 的页面。
      */
+    /** 发现页（推荐歌单 + 榜单），从搜索页顶部进入 */
+    data object Discover : AppRoute("discover")
+
+    /** 在线歌单 / 榜单详情 */
+    data object OnlinePlaylist : AppRoute("online/{onlinePlaylistId}") {
+        const val ARG_ID = "onlinePlaylistId"
+
+        fun route(id: String): String = "online/$id"
+    }
+
+    /** 专辑详情 */
+    data object Album : AppRoute("album/{albumId}") {
+        const val ARG_ID = "albumId"
+
+        fun route(id: String): String = "album/$id"
+    }
+
+    /** 歌手详情 */
+    data object Artist : AppRoute("artist/{artistId}") {
+        const val ARG_ID = "artistId"
+
+        fun route(id: String): String = "artist/$id"
+    }
+
     data object Playlist : AppRoute("playlist/{playlistId}") {
         const val ARG_ID = "playlistId"
 
@@ -165,7 +189,13 @@ private fun MusicAppRoot() {
             startDestination = AppRoute.Search.route,
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            composable(AppRoute.Search.route) { SearchRoute() }
+            composable(AppRoute.Search.route) {
+                SearchRoute(
+                    onOpenDiscover = {
+                        navController.navigate(AppRoute.Discover.route) { launchSingleTop = true }
+                    },
+                )
+            }
             composable(AppRoute.Library.route) {
                 LibraryRoute(
                     onOpenPlaylist = { id ->
@@ -191,6 +221,38 @@ private fun MusicAppRoot() {
             }
             composable(AppRoute.Queue.route) {
                 QueueRoute(onBack = { navController.popBackStack() })
+            }
+
+            composable(AppRoute.Discover.route) {
+                DiscoverRoute(
+                    onBack = { navController.popBackStack() },
+                    onOpenPlaylist = { id ->
+                        navController.navigate(AppRoute.OnlinePlaylist.route(id)) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(
+                route = AppRoute.OnlinePlaylist.route,
+                arguments = listOf(navArgument(AppRoute.OnlinePlaylist.ARG_ID) { type = NavType.StringType }),
+            ) {
+                OnlinePlaylistRoute(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = AppRoute.Album.route,
+                arguments = listOf(navArgument(AppRoute.Album.ARG_ID) { type = NavType.StringType }),
+            ) {
+                AlbumRoute(onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = AppRoute.Artist.route,
+                arguments = listOf(navArgument(AppRoute.Artist.ARG_ID) { type = NavType.StringType }),
+            ) {
+                ArtistRoute(
+                    onBack = { navController.popBackStack() },
+                    onOpenAlbum = { id ->
+                        navController.navigate(AppRoute.Album.route(id)) { launchSingleTop = true }
+                    },
+                )
             }
         }
     }

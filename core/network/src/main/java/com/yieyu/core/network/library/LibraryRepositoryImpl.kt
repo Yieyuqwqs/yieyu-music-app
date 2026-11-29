@@ -78,6 +78,17 @@ class LibraryRepositoryImpl @Inject constructor(
         return true
     }
 
+    override fun addAllToPlaylist(playlistId: String, songs: List<Song>, nowMs: Long): Int {
+        val current = playlists
+        val target = current.firstOrNull { it.id == playlistId } ?: return 0
+        val before = target.songs.size
+        val updated = LibraryCodec.addAllToPlaylist(current, playlistId, songs, nowMs) ?: return 0
+        if (updated === current) return 0
+        store.update { it.copy(playlists = updated) }
+        val after = updated.firstOrNull { it.id == playlistId }?.songs?.size ?: before
+        return (after - before).coerceAtLeast(0)
+    }
+
     override fun removeFromPlaylist(playlistId: String, songId: String, nowMs: Long) {
         store.update { current ->
             current.copy(

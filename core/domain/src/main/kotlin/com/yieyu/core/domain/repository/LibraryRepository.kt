@@ -53,6 +53,17 @@ interface LibraryRepository {
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean
 
+    /**
+     * 批量加入歌单，返回实际新增的条数（重复的跳过）。
+     *
+     * 歌单不存在返回 0。批量而不是循环单首：`n` 首单曲调用会触发 `n` 次落盘。
+     */
+    fun addAllToPlaylist(
+        playlistId: String,
+        songs: List<Song>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int
+
     fun removeFromPlaylist(
         playlistId: String,
         songId: String,

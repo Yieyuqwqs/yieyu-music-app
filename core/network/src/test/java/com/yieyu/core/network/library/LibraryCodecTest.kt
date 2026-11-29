@@ -165,6 +165,23 @@ class LibraryCodecTest {
     }
 
     @Test
+    fun addAllToPlaylist_dedupesAndAppends() {
+        val p = LibraryCodec.newPlaylist("p1", "整单", 1L).copy(songs = listOf(song("1")))
+        val result = LibraryCodec.addAllToPlaylist(
+            listOf(p),
+            "p1",
+            listOf(song("1"), song("2"), song("3")),
+            nowMs = 9L,
+        )!!
+        // 已有 song1 不重复加；2、3 按顺序追加
+        assertEquals(listOf("1", "2", "3"), result[0].songs.map { it.id })
+        assertEquals(9L, result[0].updatedAt)
+
+        // 歌单不存在返回 null
+        assertNull(LibraryCodec.addAllToPlaylist(emptyList(), "nope", listOf(song("1")), 1L))
+    }
+
+    @Test
     fun removeFromPlaylist_onlyTouchesTarget() {
         val a = LibraryCodec.newPlaylist("a", "A", 1L).copy(songs = listOf(song("1"), song("2")))
         val b = LibraryCodec.newPlaylist("b", "B", 1L).copy(songs = listOf(song("1")))
