@@ -1,6 +1,7 @@
 package com.yieyu.core.domain.codec
 
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -73,6 +74,33 @@ class PlaybackCodecTest {
         )
 
         assertEquals(listOf("1", "2", "3"), PlaybackCodec.decodeQueue(PlaybackCodec.encodeQueue(songs)).map { it.id })
+    }
+
+    /** P0 回归：平台基因必须过一遍磁盘还在，否则冷启动恢复的队列会用错平台取链 */
+    @Test
+    fun roundTrip_keepsSource() {
+        val songs = listOf(
+            Song(id = "1", title = "夜航星", artist = "乐队", source = MusicPlatform.QQ),
+            Song(id = "2", title = "海", artist = "乐队", source = MusicPlatform.KUGOU),
+        )
+
+        val decoded = PlaybackCodec.decodeQueue(PlaybackCodec.encodeQueue(songs))
+
+        assertEquals(MusicPlatform.QQ, decoded[0].source)
+        assertEquals(MusicPlatform.KUGOU, decoded[1].source)
+    }
+
+    /** 老版本写的是 6 字段记录：不能因为多了平台字段就把用户队列全丢掉 */
+    @Test
+    fun decode_legacySixFieldRecord_defaultsToNetease() {
+        val legacy = listOf("1", "夜航星", "乐队", "专辑", "https://x/y.jpg", "212000")
+            .joinToString("\u001F")
+
+        val decoded = PlaybackCodec.decodeQueue(legacy)
+
+        assertEquals(1, decoded.size)
+        assertEquals("夜航星", decoded[0].title)
+        assertEquals(MusicPlatform.NETEASE, decoded[0].source)
     }
 
     private fun song(
