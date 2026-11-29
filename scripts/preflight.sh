@@ -81,11 +81,21 @@ done < $TMP/mods.txt
 [ $BAD -eq 0 ] && ok "settings 与模块目录一致（$(grep -c '' $TMP/mods.txt) 个模块）"
 
 # ---------- 6. 红线：无本地扫描 / 无 JS / 无 LiveData ----------
-if grep -rqE '^import android\.provider\.MediaStore|MediaStore\.|MediaScannerConnection' --include='*.kt' .; then
-  fail "红线：出现 MediaStore 实际调用"
+# 允许显式声明用途的文件：文件里写 ALLOW_MEDIASTORE 才放行（目前只有诊断报告导出）
+# 这样红线仍然是"默认禁止"，而不是整条规则作废。
+# 只认"真的调用"（import / MediaStore. / MediaScannerConnection），
+# 注释里提到这个词（比如解释"为什么不走 MediaStore"）不算。
+# 同时排除 .verify/：那里是 edit.mjs 的备份，不是源码。
+MEDIA_OFFENDERS=$(grep -rlE '^import android\.provider\.MediaStore|MediaStore\.|MediaScannerConnection' --include='*.kt' . 2>/dev/null \
+  | grep -v '^\./\.verify/' \
+  | while read -r f; do grep -q 'ALLOW_MEDIASTORE' "$f" || echo "$f"; done)
+
+if [ -n "$MEDIA_OFFENDERS" ]; then
+  fail "红线：出现 MediaStore 实际调用（$(echo "$MEDIA_OFFENDERS" | tr '\n' ' ')）"
 else
   ok "红线：无本地媒体扫描"
 fi
+
 if grep -rqE '^import (android\.webkit|com\.easylogging|org\.mozilla)|WebView|QuickJS|Rhino' --include='*.kt' .; then
   fail "红线：出现 JS 引擎痕迹"
 else

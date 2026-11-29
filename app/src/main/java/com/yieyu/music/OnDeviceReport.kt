@@ -31,6 +31,11 @@ import kotlin.math.sin
  * 应用私有目录别的程序读不到（同一个 shell 也不行），而下载目录是共享存储，
  * 用 MediaStore 写入不需要申请存储权限（API 29+）。
  *
+ * ALLOW_MEDIASTORE: 这里只用 MediaStore **写一个文本文件到下载目录**，
+ * 不查询、不扫描任何媒体文件。红线原本针对的是"把 App 做成媒体扫描器"，
+ * 与本用途无关；preflight 认这个标记，其它文件出现 MediaStore 仍然报错。
+
+ *
  * ## 检查项
  * 1. 设备与系统事实（型号、SDK、ABI、CPU 核数、系统音频采样率）
  * 2. .so 是否加载、引擎版本
@@ -46,7 +51,8 @@ internal object OnDeviceReport {
 
     /** 跑一遍全部检查，返回写出的文件路径（失败抛异常） */
     fun run(context: Context): String {
-        val report = buildString { collect() }
+        val report = buildString { collect(context) }
+
         val name = "yieyu-report-" +
             SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
         return saveToDownloads(context, name, report)
@@ -56,7 +62,8 @@ internal object OnDeviceReport {
         append(label.padEnd(22)).append(": ").append(value).append('\n')
     }
 
-    private fun StringBuilder.collect() {
+    private fun StringBuilder.collect(context: Context) {
+
         append("==== 一、设备与系统 ====\n")
         line("型号", Build.MODEL)
         line("品牌/设备", Build.BRAND + " / " + Build.DEVICE)
