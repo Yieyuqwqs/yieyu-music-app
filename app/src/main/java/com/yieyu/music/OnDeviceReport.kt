@@ -178,6 +178,16 @@ internal object OnDeviceReport {
                     line("开启=改变了声音", !boosted.contentEquals(block))
                     line("EQ 状态", eqSession.isEqEnabled)
 
+                    // 卷积诊断：开了混响却听不出效果时，这四个数直接指出断在哪
+                    eqSession.setReverb(preset = 3, wet = 0.6f)
+                    val dbg = eqSession.convDebug()
+                    line("卷积·就绪/启用", dbg[0].toString() + " / " + dbg[1])
+                    line("卷积·分区数", dbg[2])
+                    line("卷积·已处理块数", dbg[3])
+                    line("卷积·最近湿声峰值", dbg[4])
+                    eqSession.setReverb(preset = 0, wet = 0f)
+
+
                     // 环绕：三种模式各跑一遍，确认"开了真的改了样本"
                     val modes = listOf(1 to "声场", 2 to "沉浸", 3 to "旋转")
                     for ((mode, name) in modes) {

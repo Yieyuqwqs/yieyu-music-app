@@ -192,6 +192,12 @@ public:
     }
 
     bool ready() const { return ready_; }
+
+    /** 诊断：分区数 / 已处理块数 / 最近一块湿声峰值（0~32767） */
+    int partitions() const { return partitions_; }
+    unsigned long long blocks_done() const { return blocks_done_; }
+    int last_peak() const { return last_peak_; }
+
     void set_enabled(int on) { enabled_.store(on != 0 ? 1 : 0); }
     bool enabled() const { return enabled_.load() != 0; }
 
@@ -286,7 +292,18 @@ private:
             tail_[(size_t) i] = acc_re_[(size_t) (i + kBlock)];
         }
         hist_pos_ = (hist_pos_ + 1) % partitions_;
+
+        // 诊断用：记录处理的块数与最近一块的湿声峰值。
+        // 有了这两个数，真机上就能区分"没跑"和"跑了但输出是 0"。
+        blocks_done_ += 1;
+        float peak = 0.0f;
+        for (int i = 0; i < kBlock; ++i) {
+            const float v = out_fifo_[(size_t) i] < 0.0f ? -out_fifo_[(size_t) i] : out_fifo_[(size_t) i];
+            if (v > peak) peak = v;
+        }
+        last_peak_ = (int) (peak * 32767.0f);
     }
+
 
     int sample_rate_ = 0;
     int channels_ = 0;
@@ -294,6 +311,9 @@ private:
     bool ready_ = false;
     int fifo_pos_ = 0;
     int hist_pos_ = 0;
+    unsigned long long blocks_done_ = 0;
+    int last_peak_ = 0;
+
 
     FftRadix2 fft_;
     std::vector<std::vector<float>> h_re_, h_im_, x_re_, x_im_;

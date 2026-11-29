@@ -143,6 +143,17 @@ class NativeAudioSession(
     val irReady: Boolean
         get() = handle != 0L && nativeIrReady(handle) != 0
 
+    /**
+     * 卷积诊断：[就绪, 启用, 分区数, 已处理块数, 最近湿声峰值]。
+     * 开了混响却听不出效果时，先看这四个数：全 0 表示卷积根本没跑。
+     */
+    fun convDebug(): IntArray {
+        val values = IntArray(5)
+        if (handle != 0L) nativeConvDebug(handle, values)
+        return values
+    }
+
+
 
 
     /**
@@ -247,6 +258,9 @@ class NativeAudioSession(
     private external fun nativeLoadIr(handle: Long, bytes: ByteArray): Int
 
     private external fun nativeIrReady(handle: Long): Int
+
+    private external fun nativeConvDebug(handle: Long, out: IntArray)
+
 
 
 

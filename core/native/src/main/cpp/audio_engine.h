@@ -108,6 +108,13 @@ int yieyu_session_load_ir(yieyu_session *session, const unsigned char *bytes, in
 /** 是否已装好 IR（1 = 卷积可用） */
 int yieyu_session_ir_ready(yieyu_session *session);
 
+/**
+ * 卷积诊断：out[5] = {就绪, 启用, 分区数, 已处理块数, 最近湿声峰值}
+ * 真机排查"开了没效果"先看这里：全 0 就是根本没跑。
+ */
+void yieyu_session_conv_debug(yieyu_session *session, int *out, int count);
+
+
 
 /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转；amount 0..1；speed 0.02..0.60Hz */
 

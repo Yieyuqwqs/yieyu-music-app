@@ -389,6 +389,16 @@ extern "C" int yieyu_session_ir_ready(yieyu_session *session) {
     return yieyu_conv_ready(session->conv);
 }
 
+extern "C" void yieyu_session_conv_debug(yieyu_session *session, int *out, int count) {
+    if (session == nullptr || out == nullptr || count <= 0) return;
+    if (session->conv == nullptr) {
+        for (int i = 0; i < count && i < 5; ++i) out[i] = 0;
+        return;
+    }
+    yieyu_conv_debug(session->conv, out, count);
+}
+
+
 extern "C" int yieyu_session_reverb_preset(yieyu_session *session) {
 
     if (session == nullptr) return 0;

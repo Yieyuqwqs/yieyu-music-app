@@ -33,6 +33,14 @@ void yieyu_conv_reset(yieyu_conv *c);
 /** @return 处理的帧数；未就绪时逐字节直通 */
 int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t *out, int sample_count);
 
+/**
+ * 诊断：把内部状态填进 out[5]
+ *   [0] 就绪  [1] 启用  [2] 分区数  [3] 已处理块数  [4] 最近一块湿声峰值
+ * 真机排查"开了没效果"时，先看这几个数：全 0 说明根本没跑。
+ */
+void yieyu_conv_debug(yieyu_conv *c, int *out, int count);
+
+
 #ifdef __cplusplus
 }
 #endif

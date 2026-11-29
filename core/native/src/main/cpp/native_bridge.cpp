@@ -341,8 +341,19 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeLoadIr(
     return ok;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeConvDebug(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jintArray out) {
+    if (out == nullptr) return;
+    jint values[5] = {0, 0, 0, 0, 0};
+    yieyu_session_conv_debug((yieyu_session *) (intptr_t) handle, values, 5);
+    const jsize count = env->GetArrayLength(out) < 5 ? env->GetArrayLength(out) : 5;
+    env->SetIntArrayRegion(out, 0, count, values);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeIrReady(
+
         JNIEnv *, jobject /*thiz*/, jlong handle) {
     return (jint) yieyu_session_ir_ready((yieyu_session *) (intptr_t) handle);
 }

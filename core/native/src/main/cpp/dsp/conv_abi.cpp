@@ -51,8 +51,21 @@ extern "C" void yieyu_conv_reset(yieyu_conv *c) {
     if (c != nullptr) c->core.reset();
 }
 
+extern "C" void yieyu_conv_debug(yieyu_conv *c, int *out, int count) {
+    if (c == nullptr || out == nullptr || count <= 0) return;
+    const int values[5] = {
+        c->core.ready() ? 1 : 0,
+        c->core.enabled() ? 1 : 0,
+        c->core.partitions(),
+        (int) (c->core.blocks_done() > 2147483647ULL ? 2147483647ULL : c->core.blocks_done()),
+        c->core.last_peak(),
+    };
+    for (int i = 0; i < count && i < 5; ++i) out[i] = values[i];
+}
+
 extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t *out,
                                       int sample_count) {
+
     if (c == nullptr || in == nullptr || out == nullptr || sample_count <= 0) return 0;
 
     const int frames = c->core.process_i16(in, out, sample_count);
