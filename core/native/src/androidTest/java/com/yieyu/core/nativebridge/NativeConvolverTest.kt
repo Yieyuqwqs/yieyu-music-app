@@ -3,6 +3,8 @@ package com.yieyu.core.nativebridge
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.pow
+
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,7 +26,8 @@ class NativeConvolverTest {
     private val sampleRate = 44_100
 
     /** 造一个 16 位单声道 WAV（samples 为 -1..1 的浮点） */
-    private fun wav(samples: FloatArray, sampleRate: Int = sampleRate): ByteArray {
+    private fun wav(samples: FloatArray, rate: Int = 44_100): ByteArray {
+
         val dataBytes = samples.size * 2
         val out = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
         out.put("RIFF".toByteArray())
@@ -34,8 +37,9 @@ class NativeConvolverTest {
         out.putInt(16)
         out.putShort(1)                     // PCM
         out.putShort(1)                     // 单声道
-        out.putInt(sampleRate)
-        out.putInt(sampleRate * 2)          // byteRate
+        out.putInt(rate)
+        out.putInt(rate * 2)                // byteRate
+
         out.putShort(2)                     // blockAlign
         out.putShort(16)                    // bits
         out.put("data".toByteArray())

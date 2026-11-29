@@ -62,7 +62,9 @@ class PlayerViewModel @Inject constructor(
                 // IR 从 assets 读（由 scripts/fetch-ir.sh 在构建前取回）
                 val wav = IrAssets.read(assetContext, intent.preset)
                 player.setReverb(intent.preset, intent.wet, wav)
-                _state.value = _state.value.copy(reverbIrReady = wav != null)
+                // MviViewModel 的 _state 是私有的；改状态一律走 protected 的 reduce
+                reduce { it.copy(reverbIrReady = wav != null) }
+
             }
             is PlayerIntent.SurroundChanged ->
                 player.setSurround(intent.mode, intent.amount, intent.speedHz)
