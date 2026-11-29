@@ -1,0 +1,40 @@
+#ifndef YIEYU_CONV_ABI_H
+#define YIEYU_CONV_ABI_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * 卷积混响的 C ABI（内核见 convolver.h + wav_reader.h）。
+ * 接口按"效果器"定义：上层只关心 preset 与 wet，不关心内部是卷积还是算法。
+ */
+typedef struct yieyu_conv yieyu_conv;
+
+yieyu_conv *yieyu_conv_create(int sample_rate, int channels);
+void yieyu_conv_destroy(yieyu_conv *c);
+
+/**
+ * 从 wav 字节装载脉冲响应。
+ * @return 1 = 成功；0 = 失败（格式不支持/数据损坏）——调用方必须回退到算法混响
+ */
+int yieyu_conv_load_wav(yieyu_conv *c, const uint8_t *bytes, int size);
+
+/** 是否已就绪（有可用 IR） */
+int yieyu_conv_ready(yieyu_conv *c);
+
+/** 干湿：0 = 纯干声，1 = 纯湿声 */
+void yieyu_conv_set_wet(yieyu_conv *c, float wet);
+void yieyu_conv_set_enabled(yieyu_conv *c, int on);
+void yieyu_conv_reset(yieyu_conv *c);
+
+/** @return 处理的帧数；未就绪时逐字节直通 */
+int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t *out, int sample_count);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

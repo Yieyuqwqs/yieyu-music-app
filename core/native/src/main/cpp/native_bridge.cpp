@@ -327,8 +327,42 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeTiming(
 
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeLoadIr(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jbyteArray bytes) {
+    if (bytes == nullptr) return 0;
+    const jsize size = env->GetArrayLength(bytes);
+    if (size <= 0) return 0;
+    jbyte *data = env->GetByteArrayElements(bytes, nullptr);
+    if (data == nullptr) return 0;
+    const int ok = yieyu_session_load_ir((yieyu_session *) (intptr_t) handle,
+                                        (const unsigned char *) data, (int) size);
+    env->ReleaseByteArrayElements(bytes, data, JNI_ABORT);
+    return ok;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeIrReady(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    return (jint) yieyu_session_ir_ready((yieyu_session *) (intptr_t) handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetReverb(
+
+        JNIEnv *, jobject /*thiz*/, jlong handle, jint preset, jfloat wet) {
+    yieyu_session_set_reverb((yieyu_session *) (intptr_t) handle, (int) preset, (float) wet);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeReverbPreset(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    return (jint) yieyu_session_reverb_preset((yieyu_session *) (intptr_t) handle);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetSurround(
+
         JNIEnv *, jobject /*thiz*/, jlong handle, jint mode, jfloat amount, jfloat speed) {
     yieyu_session_set_surround((yieyu_session *) (intptr_t) handle, (int) mode, (float) amount,
                                (float) speed);

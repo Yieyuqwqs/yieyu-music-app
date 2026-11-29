@@ -18,7 +18,11 @@
  */
 #include "audio_engine.h"
 #include "eq31_abi.h"
+#include "conv_abi.h"
+#include "reverb_abi.h"
+
 #include "surround_abi.h"
+
 #include "vinyl_abi.h"
 
 
@@ -46,6 +50,15 @@ struct yieyu_session {
     /* 环绕：mode 0 = 关闭（不创建内核，逐字节透传） */
     yieyu_surround *surround = nullptr;
     int surround_mode = 0;
+
+    /* 混响：preset 0 = 关闭（不创建内核，逐字节透传） */
+    yieyu_reverb *reverb = nullptr;
+    int reverb_preset = 0;
+    /* 卷积混响：装了 IR 就走它，没装就回退上面的算法混响 */
+    yieyu_conv *conv = nullptr;
+    float reverb_wet = 0.35f;
+
+
 
 
     /* 31 段 EQ（P2-①）：按需创建，启用时才处理样本 */
@@ -110,6 +123,10 @@ extern "C" void yieyu_session_destroy(yieyu_session *session) {
     if (session->eq != nullptr) {
         yieyu_vinyl_destroy(session->vinyl);
     yieyu_surround_destroy(session->surround);
+    yieyu_reverb_destroy(session->reverb);
+    yieyu_conv_destroy(session->conv);
+
+
 
     yieyu_eq31_destroy(session->eq);
         session->eq = nullptr;
@@ -160,7 +177,20 @@ apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 *
         yieyu_eq31_process_i16(session->eq, out, out, sample_count);
     }
 
+    /* 1.55) 混响：在环绕之前 —— 先把空间做出来，再动声像。
+     *       关闭时完全不处理，逐字节直通。
+     *       装了 IR 走卷积（真实房间），没装回退算法混响（不假装有 IR）。 */
+    if (out != nullptr && session->reverb_preset != 0) {
+        if (session->conv != nullptr && yieyu_conv_ready(session->conv) != 0) {
+            yieyu_conv_process_i16(session->conv, out, out, sample_count);
+        } else if (session->reverb != nullptr) {
+            yieyu_reverb_process_i16(session->reverb, out, out, sample_count);
+        }
+    }
+
+
     /* 1.6) 环绕：放在最后（空间处理应在音色塑造之后），关掉即逐字节直通。 */
+
     if (out != nullptr && session->surround_mode != 0 && session->surround != nullptr) {
         yieyu_surround_process_i16(session->surround, out, out, sample_count);
     }
@@ -297,7 +327,76 @@ extern "C" void yieyu_session_set_eq(yieyu_session *session, int enabled, int ba
  * 环绕：mode 0 = 关闭（不创建内核）。
  * 参数顺序与 Kotlin 层一致，避免两边各记一套。
  */
+/**
+ * 混响：preset 0 = 关闭（不创建内核）。
+ * wet 单独给，因为不同房间的合适湿声不同，预设只是起点。
+ */
+extern "C" void yieyu_session_set_reverb(yieyu_session *session, int preset, float wet) {
+    if (session == nullptr) return;
+
+    if (preset <= 0) {
+        session->reverb_preset = 0;
+        return;
+    }
+
+    if (session->reverb == nullptr) {
+        session->reverb = yieyu_reverb_create(session->sample_rate, session->channels);
+        if (session->reverb == nullptr) {
+            session->reverb_preset = 0;
+            return;
+        }
+    }
+
+    yieyu_reverb_set_preset(session->reverb, preset);
+    yieyu_reverb_set_wet(session->reverb, wet);
+    yieyu_reverb_set_enabled(session->reverb, 1);
+    session->reverb_preset = preset;
+    session->reverb_wet = wet;
+
+    // 有 IR 时让它接管（卷积优先），没有就继续用算法混响
+    if (session->conv != nullptr) {
+        yieyu_conv_set_wet(session->conv, wet);
+        yieyu_conv_set_enabled(session->conv, 1);
+    }
+
+}
+
+/**
+ * 装载脉冲响应（wav 字节）。成功返回 1，失败返回 0 —— 失败不是错误，
+ * 只是"这台设备这轮没有真 IR"，混响继续走算法内核。
+ */
+extern "C" int yieyu_session_load_ir(yieyu_session *session, const unsigned char *bytes,
+                                     int size) {
+    if (session == nullptr || bytes == nullptr || size <= 0) return 0;
+
+    if (session->conv == nullptr) {
+        session->conv = yieyu_conv_create(session->sample_rate, session->channels);
+        if (session->conv == nullptr) return 0;
+    }
+    const int ok = yieyu_conv_load_wav(session->conv, (const uint8_t *) bytes, size);
+    if (ok == 0) {
+        yieyu_conv_destroy(session->conv);
+        session->conv = nullptr;
+        return 0;
+    }
+    yieyu_conv_set_wet(session->conv, session->reverb_wet);
+    yieyu_conv_set_enabled(session->conv, 1);
+    return 1;
+}
+
+extern "C" int yieyu_session_ir_ready(yieyu_session *session) {
+    if (session == nullptr || session->conv == nullptr) return 0;
+    return yieyu_conv_ready(session->conv);
+}
+
+extern "C" int yieyu_session_reverb_preset(yieyu_session *session) {
+
+    if (session == nullptr) return 0;
+    return session->reverb_preset;
+}
+
 extern "C" void yieyu_session_set_surround(yieyu_session *session, int mode, float amount,
+
                                           float speed) {
     if (session == nullptr) return;
 

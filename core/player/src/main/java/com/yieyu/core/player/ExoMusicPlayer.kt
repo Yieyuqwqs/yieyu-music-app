@@ -404,6 +404,11 @@ class ExoMusicPlayer @Inject constructor(
         spectrumProcessor.setSurround(mode, amount, speedHz)
     }
 
+    override fun setReverb(preset: Int, wet: Float, irWav: ByteArray?) {
+        spectrumProcessor.setReverb(preset, wet, irWav)
+    }
+
+
 
     override fun setVinyl(
         enabled: Boolean,

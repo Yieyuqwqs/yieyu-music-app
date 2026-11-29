@@ -42,8 +42,14 @@ data class PlayerUiState(
     /** 味精（黑胶/胆机）开关与含量 */
     val vinylEnabled: Boolean = false,
     val vinylAmount: Float = 0.35f,
+    /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间 */
+    val reverbPreset: Int = 0,
+    val reverbWet: Float = 0.35f,
+    /** IR 是否真的装上了（false = 走算法内核，界面要如实说明） */
+    val reverbIrReady: Boolean = false,
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
     val surroundMode: Int = 0,
+
     val surroundAmount: Float = 0.35f,
     val surroundSpeed: Float = 0.12f,
 
@@ -88,7 +94,11 @@ sealed interface PlayerIntent : MviIntent {
     data object ToggleEqEditor : PlayerIntent
     data class VinylToggled(val enabled: Boolean) : PlayerIntent
     data class VinylAmountChanged(val amount: Float) : PlayerIntent
+    /** 混响变化 */
+    data class ReverbChanged(val preset: Int, val wet: Float) : PlayerIntent
+
     /** 环绕变化：mode/amount/speed 一起改，避免拆成三个 intent 各发一次 */
+
     data class SurroundChanged(
         val mode: Int,
         val amount: Float,

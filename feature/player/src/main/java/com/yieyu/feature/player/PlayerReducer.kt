@@ -52,7 +52,13 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         is PlayerIntent.EqEnabledChanged -> current.copy(eqEnabled = intent.enabled)
 
+        is PlayerIntent.ReverbChanged -> current.copy(
+            reverbPreset = intent.preset,
+            reverbWet = intent.wet,
+        )
+
         is PlayerIntent.SurroundChanged -> current.copy(
+
             surroundMode = intent.mode,
             surroundAmount = intent.amount,
             surroundSpeed = intent.speedHz,

@@ -16,6 +16,10 @@ add_library(yieyu_native SHARED
         dsp/eq31_abi.cpp
         dsp/vinyl_abi.cpp
         dsp/surround_abi.cpp
+        dsp/reverb_abi.cpp
+        dsp/conv_abi.cpp
+
+
 
         dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp

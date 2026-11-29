@@ -93,7 +93,24 @@ void yieyu_session_set_eq(yieyu_session *session, int enabled, int bands,
 void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
                              int tube, int noise, int wow, int lpf);
 
+/** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间；wet 0..1 */
+void yieyu_session_set_reverb(yieyu_session *session, int preset, float wet);
+
+/** 当前混响预设（0 = 关） */
+int yieyu_session_reverb_preset(yieyu_session *session);
+
+/**
+ * 装载脉冲响应（wav 字节）。返回 1 成功；0 失败（上层据此回退算法混响）。
+ * 成功后再开混响就会走真实的卷积，而不是算法内核。
+ */
+int yieyu_session_load_ir(yieyu_session *session, const unsigned char *bytes, int size);
+
+/** 是否已装好 IR（1 = 卷积可用） */
+int yieyu_session_ir_ready(yieyu_session *session);
+
+
 /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转；amount 0..1；speed 0.02..0.60Hz */
+
 void yieyu_session_set_surround(yieyu_session *session, int mode, float amount, float speed);
 
 /** 当前环绕模式（0 = 关）。给自检用。 */

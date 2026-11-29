@@ -120,6 +120,30 @@ class NativeAudioSession(
     val surroundMode: Int
         get() = if (handle == 0L) 0 else nativeSurroundMode(handle)
 
+    /**
+     * 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间。
+     * 装了 IR 时走真实卷积，没装就回退算法混响。
+     */
+    fun setReverb(preset: Int, wet: Float) {
+        if (handle != 0L) nativeSetReverb(handle, preset, wet)
+    }
+
+    /** 当前混响预设（0 = 关） */
+    val reverbPreset: Int
+        get() = if (handle == 0L) 0 else nativeReverbPreset(handle)
+
+    /**
+     * 装载脉冲响应（wav 字节）。
+     * @return true = 卷积可用；false = 这轮没有真 IR（混响仍能工作，走算法内核）
+     */
+    fun loadIr(bytes: ByteArray): Boolean =
+        handle != 0L && nativeLoadIr(handle, bytes) != 0
+
+    /** 是否已装好 IR */
+    val irReady: Boolean
+        get() = handle != 0L && nativeIrReady(handle) != 0
+
+
 
     /**
      * 处理耗时统计（真机上判断"会不会爆音"的硬指标）。
@@ -215,6 +239,15 @@ class NativeAudioSession(
     private external fun nativeSetSurround(handle: Long, mode: Int, amount: Float, speedHz: Float)
 
     private external fun nativeSurroundMode(handle: Long): Int
+
+    private external fun nativeSetReverb(handle: Long, preset: Int, wet: Float)
+
+    private external fun nativeReverbPreset(handle: Long): Int
+
+    private external fun nativeLoadIr(handle: Long, bytes: ByteArray): Int
+
+    private external fun nativeIrReady(handle: Long): Int
+
 
 
 }

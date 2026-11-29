@@ -53,7 +53,17 @@ class SpectrumAudioProcessor(
     private var vinylNoise: Boolean = true
     private var vinylWow: Boolean = true
 
+    private var reverbPreset: Int = 0
+    private var reverbWet: Float = 0.35f
+
+    /**
+     * 已装载的 IR。必须在对象里留住：
+     * 换歌会重建会话，重建后要重新装一次，否则混响会悄悄退回算法内核。
+     */
+    private var irWav: ByteArray? = null
+
     private var surroundMode: Int = 0
+
     private var surroundAmount: Float = 0.35f
     private var surroundSpeed: Float = 0.12f
 
@@ -81,8 +91,12 @@ class SpectrumAudioProcessor(
         tap?.setEq(eqEnabled, 31, eqGains)
         tap?.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
         tap?.setSurround(surroundMode, surroundAmount, surroundSpeed)
+        // 换歌重建会话后，IR 要重新装一次（否则混响默默退回算法内核）
+        irWav?.let { tap?.loadIr(it) }
+        tap?.setReverb(reverbPreset, reverbWet)
 
         // 记下"真实链路配置成功"
+
 ——自检报告靠这个区分"模块能跑"与"链路在跑"
         AudioRuntimeStats.configured = true
         AudioRuntimeStats.sampleRate = inputAudioFormat.sampleRate
@@ -190,7 +204,22 @@ class SpectrumAudioProcessor(
      * 环绕：mode 0=关 1=声场 2=沉浸 3=旋转。
      * 换歌会重建会话，所以值要存下来、configure 时重放（与 EQ 同样处理）。
      */
+    /**
+     * 混响：preset 0=关；irWav 非空时先装 IR。
+     * 装 IR 失败不影响出声——回退算法混响，界面上的说明会写明哪种在跑。
+     */
+    fun setReverb(preset: Int, wet: Float, wav: ByteArray? = null) {
+        reverbPreset = preset.coerceIn(0, 5)
+        reverbWet = wet.coerceIn(0f, 1f)
+        if (wav != null) {
+            irWav = wav
+            tap?.loadIr(wav)
+        }
+        tap?.setReverb(reverbPreset, reverbWet)
+    }
+
     fun setSurround(mode: Int, amount: Float, speedHz: Float) {
+
         surroundMode = mode.coerceIn(0, 3)
         surroundAmount = amount.coerceIn(0f, 1f)
         surroundSpeed = speedHz.coerceIn(0.02f, 0.6f)

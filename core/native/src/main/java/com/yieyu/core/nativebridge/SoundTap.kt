@@ -52,6 +52,14 @@ interface SoundTap : Closeable {
     fun setSurround(mode: Int, amount: Float, speedHz: Float) {
     }
 
+    /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间 */
+    fun setReverb(preset: Int, wet: Float) {
+    }
+
+    /** 装载脉冲响应；返回 false 表示这轮没有真 IR（混响会回退算法内核） */
+    fun loadIr(wav: ByteArray): Boolean = false
+
+
 
     /**
      * 取处理耗时统计；假抽头（纯 JVM 测试）返回 null。
@@ -114,6 +122,13 @@ class NativeSoundTap(
     override fun setSurround(mode: Int, amount: Float, speedHz: Float) {
         session.setSurround(mode, amount, speedHz)
     }
+
+    override fun setReverb(preset: Int, wet: Float) {
+        session.setReverb(preset, wet)
+    }
+
+    override fun loadIr(wav: ByteArray): Boolean = session.loadIr(wav)
+
 
 
 

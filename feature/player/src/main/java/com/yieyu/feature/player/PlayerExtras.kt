@@ -123,7 +123,56 @@ internal fun TuningDialog(
                 )
 
                 Text(
+                    text = "混响（C 层处理）" +
+                        if (state.reverbPreset != 0) {
+                            if (state.reverbIrReady) " · 真实 IR" else " · 算法内核（没取到 IR）"
+                        } else {
+                            ""
+                        },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    REVERB_PRESETS.forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = state.reverbPreset == index,
+                            onClick = {
+                                onIntent(PlayerIntent.ReverbChanged(index, state.reverbWet))
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (state.reverbPreset != 0) {
+                    Text(
+                        text = "混响量 " + (state.reverbWet * 100).toInt() + "%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Slider(
+                        value = state.reverbWet,
+                        onValueChange = {
+                            onIntent(PlayerIntent.ReverbChanged(state.reverbPreset, it))
+                        },
+                        valueRange = 0f..1f,
+                    )
+                }
+                Text(
+                    text = "取到 IR 时走真实卷积（房间是录出来的）；取不到自动回退算法混响，" +
+                        "上面会如实标出跑的是哪一种。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+
+                Text(
                     text = "环绕声（C 层处理）",
+
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 16.dp),
@@ -214,6 +263,13 @@ internal fun TuningDialog(
  * 所以只允许往后追加，不能插队或重排。
  */
 internal val SURROUND_MODES = listOf("关", "声场", "沉浸", "旋转")
+
+/**
+ * 混响预设标签。顺序必须与 C 层一致：0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间
+ * （下标就是传给 native 的 preset，只允许往后追加）。
+ */
+internal val REVERB_PRESETS = listOf("关", "电话", "教室", "大厅", "电影院", "卫生间")
+
 
 /** 播放模式图标 */
 

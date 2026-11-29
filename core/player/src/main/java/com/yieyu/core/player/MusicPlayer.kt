@@ -130,6 +130,13 @@ interface MusicPlayer {
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
     fun setSurround(mode: Int, amount: Float, speedHz: Float) = Unit
 
+    /**
+     * 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间。
+     * @param irWav 脉冲响应 wav 字节；为 null 时用已装载的 IR（没有就回退算法混响）
+     */
+    fun setReverb(preset: Int, wet: Float, irWav: ByteArray? = null) = Unit
+
+
 
     /**
      * 味精（模拟黑胶 / 胆机）。enabled = false 时必须完全旁路。

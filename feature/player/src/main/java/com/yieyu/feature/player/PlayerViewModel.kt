@@ -18,7 +18,9 @@ class PlayerViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val getLyric: GetLyricUseCase,
     private val favorites: FavoriteRepository,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val assetContext: android.content.Context,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
+
 
     override val reducer: Reducer<PlayerUiState, PlayerIntent> = PlayerReducer
 
@@ -56,8 +58,15 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
+            is PlayerIntent.ReverbChanged -> {
+                // IR 从 assets 读（由 scripts/fetch-ir.sh 在构建前取回）
+                val wav = IrAssets.read(assetContext, intent.preset)
+                player.setReverb(intent.preset, intent.wet, wav)
+                _state.value = _state.value.copy(reverbIrReady = wav != null)
+            }
             is PlayerIntent.SurroundChanged ->
                 player.setSurround(intent.mode, intent.amount, intent.speedHz)
+
             is PlayerIntent.EqPresetChanged -> player.setEq(intent.preset.enabled, intent.preset.gains())
 
             is PlayerIntent.EqEnabledChanged -> player.setEq(intent.enabled, currentState().eqGains)

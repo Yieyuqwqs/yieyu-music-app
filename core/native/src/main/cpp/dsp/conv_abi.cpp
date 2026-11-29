@@ -1,0 +1,79 @@
+#include "conv_abi.h"
+
+#include <new>
+#include <vector>
+
+#include "convolver.h"
+#include "wav_reader.h"
+
+struct yieyu_conv {
+    yieyu::ConvolverCore core;
+    float wet = 1.0f;
+};
+
+extern "C" yieyu_conv *yieyu_conv_create(int sample_rate, int channels) {
+    auto *wrapper = new (std::nothrow) yieyu_conv();
+    if (wrapper == nullptr) return nullptr;
+    if (!wrapper->core.configure(sample_rate, channels)) {
+        delete wrapper;
+        return nullptr;
+    }
+    return wrapper;
+}
+
+extern "C" void yieyu_conv_destroy(yieyu_conv *c) { delete c; }
+
+extern "C" int yieyu_conv_load_wav(yieyu_conv *c, const uint8_t *bytes, int size) {
+    if (c == nullptr || bytes == nullptr || size <= 0) return 0;
+    yieyu::WavData wav;
+    if (!yieyu::parse_wav(bytes, size, &wav)) return 0;
+    // 采样率不同的 IR 也能用（房间感的绝对时长会变），不强制拒绝
+    if (!c->core.load_ir(wav.samples.data(), wav.frames, wav.channels)) return 0;
+    return 1;
+}
+
+extern "C" int yieyu_conv_ready(yieyu_conv *c) {
+    if (c == nullptr) return 0;
+    return c->core.ready() ? 1 : 0;
+}
+
+extern "C" void yieyu_conv_set_wet(yieyu_conv *c, float wet) {
+    if (c == nullptr) return;
+    if (!(wet == wet)) wet = 0.0f;  // NaN
+    c->wet = wet < 0.0f ? 0.0f : (wet > 1.0f ? 1.0f : wet);
+}
+
+extern "C" void yieyu_conv_set_enabled(yieyu_conv *c, int on) {
+    if (c != nullptr) c->core.set_enabled(on);
+}
+
+extern "C" void yieyu_conv_reset(yieyu_conv *c) {
+    if (c != nullptr) c->core.reset();
+}
+
+extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t *out,
+                                      int sample_count) {
+    if (c == nullptr || in == nullptr || out == nullptr || sample_count <= 0) return 0;
+
+    const int frames = c->core.process_i16(in, out, sample_count);
+    if (!c->core.ready() || !c->core.enabled()) return frames;  // 直通路径：内核已 memcpy
+
+    // 干湿混合：湿声来自卷积，干声直接取输入。
+    // 干声随 wet 略微让位，避免加混响后整体变响（这正是"听着吵"的常见原因）。
+    const float wet = c->wet;
+    const float dry = 1.0f - 0.35f * wet;
+    for (int i = 0; i < sample_count; ++i) {
+        const float mixed = (float) in[i] * dry + (float) out[i] * wet;
+        if (!(mixed == mixed)) {
+            out[i] = 0;
+        } else if (mixed > 32767.0f) {
+            out[i] = 32767;
+        } else if (mixed < -32768.0f) {
+            out[i] = -32768;
+        } else {
+            out[i] = (int16_t) mixed;
+        }
+    }
+    return frames;
+}
+
