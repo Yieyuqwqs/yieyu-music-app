@@ -388,3 +388,111 @@ native ✅ 369s → 14 个 JNI 仪器测试
    可远程改解析服务地址 / 搜索开关 / 公告 / 最低音质；设置页有「检查更新」
 3. **R8**：release 6.3MB，规则覆盖 `@Serializable`/JNI/枚举；CI 每次推送都编 release
 4. **清理**：删 `supportsBlur`、`ExtraRow`、24 条未使用 import（并修回误删的 `getValue`/`setValue`）
+
+---
+
+# 第 12 轮：对照坤音（ikunshare/kunyin）修「放不了歌」
+
+## 一、先做的事实核对（本机 curl 实测，2026-11-29）
+
+| 实测项 | 结果 |
+| --- | --- |
+| `POST https://c.wwwweb.top/app/getUrl`，`wyy` + 空 `authst` | `code:200`，真链，`ekey:""` |
+| 网易云五档 `128k/320k/flac/flac24bit/master` | 全部 200，全部真链 |
+| 同一 URL 换 https + 只发 Range | `206 audio/mpeg`，**不需要 UA/Referer** |
+| 客户端搜索 `music.163.com/api/search/get` | `200`，有结果 |
+| `platform=qq` / `kugou` + 任意 `authst` | `403 卡密验证失败: 卡密不存在` |
+
+结论：**网易云的取链链路本身是通的**，所以「放不了歌」在 App 自己的三个闸门上。
+
+## 二、和坤音逐项对比后改掉的东西
+
+| # | 闸门 | 坤音的做法 | 改前 | 改后 |
+| --- | --- | --- | --- | --- |
+| 1 | `ekey` | `DecryptingMediaDataSource` 分块下载 + `MflacCrypto` 解密 | 识别到 ekey 直接 `return 422`「暂时放不了」 | 先往**低档找明文**那一档；全是加密才交出去让播放器试播，失败文案说清原因 |
+| 2 | 凭据 | `AuthManager` 管**卡密**，`/app/checkAuth` 校验 | 把「网关密钥」当 `authst` 发，QQ/酷狗/酷我 必 403 | 设置页拆 `API_KEY`（网关密钥）与 `AUTHST`（卡密）两格 + 「验证卡密」按钮 |
+| 3 | 平台基因 | `MusicItem` 抽象基类 + 平台子类，`extractMusicId` 按平台取 mid/hash | `Song` 没有平台字段，用全局 `settings.platform()` | `Song.source`，取链走 `song.source`；`PlaybackCodec` 同步持久化（6 字段老数据兼容） |
+| 4 | musicId | `qq→mid`、`kugou→hash.lowercase()`、其余→id | 一律发 `song.id` | `MusicPlatform.normalizeMusicId()`：酷狗转小写，QQ songmid 保持大小写 |
+| 5 | 默认地址 | 写死云端解析服务 | `http://127.0.0.1:1101`（手机上没这个服务） | `https://c.wwwweb.top` |
+
+## 三、照搬的设置项（只搬关掉会明显不对的）
+
+新增「播放设置」组，改完即时生效不用点应用：
+
+- 播放失败自动跳过（`autoSkipOnError`，默认开；单曲循环 / 队列只有一首时不跳）
+- 其他应用播放时暂停（`audioFocus`：`PAUSE` / `NONE`=共同播放）
+- 启动后自动播放（`autoPlayOnStart`，默认关 —— 冷启动只恢复队列不出声）
+
+新增「缓存」组：
+
+- 播放链接缓存条数显示 + 一键清空（`UrlResolver.clearAll()`）
+
+> 没搬的：压低音量（要自己接管焦点淡入淡出，做不好是音量抽搐）、桌面歌词、歌词推送、
+> 备份恢复、多平台同步 —— 都记在 P1/P2，不假装支持。
+
+## 四、顺手修的
+
+- `SourceProtocol.hasEkey()`：服务端没加密时也会回 `ekey`，形态是空串或字符串 `"null"`；
+  只判断非 null 会把正常网易云误判成加密曲
+- `RemoteApiSettingsImpl.reset()`：以前 `prefs.edit().clear()` 会把用户卡密一起删掉，改成只清网关配置
+- `checkAuthst()`：设置页能当场验证卡密，不用等播放时撞 403
+
+## 五、新增测试（把上面结论钉住）
+
+| 用例 | 锁定的行为 |
+| --- | --- |
+| `hasEkey_treatsBlankAndLiteralNullAsNoEncryption` | `""` / `"null"` / `"NULL"` 都不算加密 |
+| `normalizeMusicId_matchesWhatEachPlatformExpects` | 酷狗小写、QQ songmid 不动大小写 |
+| `requiresAuthst_matchesServerBehaviour` | QQ/酷狗/酷我要卡密，网易云不要 |
+| `roundTrip_keepsSource` | 平台基因过一遍磁盘还在 |
+| `decode_legacySixFieldRecord_defaultsToNetease` | 老 6 字段队列不丢 |
+| `search_tagsEverySongWithSearchPlatform` | 搜索结果打上搜索时的平台 |
+
+## 六、补一件「不用猜」的事：三层自检
+
+改了 `ResolveClient.probeStream()`：真去拉直链前 1KB，验 200/206 + 有数据 + Content-Type。
+
+设置页「三层自检」现在按顺序报三段：
+
+```
+» ✓ 搜索（拿到样本 id=1431292823） · ✓ 取链（exhigh） · ✓ 直链可播（206 · audio/mpeg · 1024B）
+```
+
+以前只测「解析服务活没活」，**「取到地址但播不出声」这种情况完全看不出来**——
+而那恰好是最像「放不了歌」的现象。现在断在哪一层会直接写在屏幕上。
+
+## 七、本机链路复刻（node 脚本，非 App 内）
+
+用同款 payload / 降档阶梯 / 占位判定 / ekey 判定 / https 升级跑了一遍真服务：
+
+```
+✓ 搜索: 3 首，取第一首「夜航星」id=1431292823
+✓ quality=320k: code=200 实际=320k ttl=540s ekey=空(明文)
+✓ HTTP: status=206 type=audio/mpeg bytes=4096 magic=MP3(ID3)
+⇒ 整条网络链路自洽；App 放不了歌的原因在 App 内部（播放器 / 数据源 / R8 / JNI）
+```
+
+## 八、关键发现：手机上装的那版**根本不是修过的代码**
+
+反编译手机上已装的 `com.yieyu.musicplayer`（6.4MB，2026-11-29 09:52 安装），
+在 `classes.dex` 里按字符串比对：
+
+| 标记 | 是否命中 | 说明 |
+| --- | --- | --- |
+| `暂时放不了` | **命中** | 老版 ekey 硬拒绝还在 |
+| `127.0.0.1:1101` | **命中** | 老版默认地址还在 |
+| `三层自检` / `取链需要卡密` / `验证卡密` / `播放失败自动跳过` | 未命中 | 今天所有修复都没进这版 |
+| `搜索未接入` / `仅解析` | 命中 | 说明它来自第 6 轮之后的源码 |
+
+也就是说：**用户从来没跑过一次带修复的包**，「放不了歌」是旧代码的表现。
+
+## 九、顺手量化了老代码的 ekey 闸门会不会误杀网易云
+
+老判定是 `encrypted = !ekey.isNullOrBlank()`，而 `str()` 会把 `""` 变成 `null`，
+所以真正会误杀的只有 `ekey` 为字符串 `"null"` 或非空的情况。
+
+实测 8 个关键词共 16 首网易云歌：**16/16 的 `ekey` 都是 `""`，取链 0 失败**。
+
+⇒ 老代码的 ekey 闸门对**网易云不会误杀**；它在 QQ/酷狗/酷我 才会咬人。
+⇒ 所以如果用户当时在网易云上放不出声，问题在**播放器那一层**，不是解析层。
+   —— 这正是新加的「三层自检」要去照出来的东西。
