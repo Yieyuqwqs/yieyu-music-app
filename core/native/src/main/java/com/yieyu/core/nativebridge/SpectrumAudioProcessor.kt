@@ -32,6 +32,23 @@ class SpectrumAudioProcessor(
     private val binCount: Int = NativeAudioBridge.BIN_COUNT,
     private val analysisIntervalMs: Long = 50L,
     private val onSpectrum: (FloatArray) -> Unit,
+    /**
+     * 时间源。抽出来是为了能在纯 JVM 单测里跑——
+     * android.os.SystemClock 在单元测试里没有实现，直接调会抛异常。
+     */
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    /** C 侧增益（可注入：单测里没有 .so，直接调 JNI 会 UnsatisfiedLinkError） */
+    private val gainApplier: (ShortArray, Int, Float) -> Unit = { pcm, length, value ->
+        NativeAudioBridge.applyGain(pcm, length, value)
+    },
+    /** C 侧软限幅增益 */
+    private val gainSoftApplier: (ShortArray, Int, Float) -> Unit = { pcm, length, value ->
+        NativeAudioBridge.applyGainSoft(pcm, length, value)
+    },
+    /** C++ FFT：写入 outBins，返回写入的柱子数 */
+    private val spectrumAnalyzer: (ShortArray, Int, Int, FloatArray) -> Int = { pcm, length, channels, outBins ->
+        NativeAudioBridge.spectrum(pcm = pcm, length = length, channels = channels, outBins = outBins)
+    },
 ) : BaseAudioProcessor() {
 
     /** 音效：主增益（1.0 = 不处理） */
@@ -52,9 +69,38 @@ class SpectrumAudioProcessor(
             AudioProcessor.AudioFormat.NOT_SET // 其它编码旁路
         }
 
+    /**
+     * 保险丝：一旦抽头内部出现任何异常，从此以后只做纯透传。
+     *
+     * 宁可没有频谱，也不能因为可视化代码把声音搞没——这是上一次"有进度没声音"教出来的规矩。
+     */
+    @Volatile
+    private var broken = false
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         val byteCount = inputBuffer.remaining()
         val format = inputAudioFormat
+
+        if (broken) {
+            val passthrough = replaceOutputBuffer(byteCount.coerceAtLeast(0))
+            passthrough.put(inputBuffer)
+            passthrough.flip()
+            return
+        }
+        try {
+            process(inputBuffer, byteCount, format)
+        } catch (t: Throwable) {
+            broken = true
+            // 异常可能发生在已消费部分输入之后：这里不再尝试补救，
+            // 直接把剩余内容透传出去，保证这一块不丢数据。
+            val remaining = inputBuffer.remaining()
+            val passthrough = replaceOutputBuffer(remaining.coerceAtLeast(0))
+            passthrough.put(inputBuffer)
+            passthrough.flip()
+        }
+    }
+
+    private fun process(inputBuffer: ByteBuffer, byteCount: Int, format: AudioFormat) {
 
         if (byteCount < 2 || format.encoding != C.ENCODING_PCM_16BIT) {
             // 非 PCM16 或空缓冲：原样透传（put 会把输入 position 推到 limit，等于声明已消费）
@@ -79,23 +125,18 @@ class SpectrumAudioProcessor(
 
         // 音效：C 层就地增益。放大走软限幅（避免削成方波），衰减线性即可
         if (gain > 1f) {
-            NativeAudioBridge.applyGainSoft(samples, sampleCount, gain)
+            gainSoftApplier(samples, sampleCount, gain)
             writeSamples(samples, sampleCount)
         } else if (gain < 1f) {
-            NativeAudioBridge.applyGain(samples, sampleCount, gain)
+            gainApplier(samples, sampleCount, gain)
             writeSamples(samples, sampleCount)
         }
 
         // 可视化：C++ FFT，限流 ~20fps
-        val now = SystemClock.elapsedRealtime()
+        val now = clock()
         if (now - lastAnalysisMs >= analysisIntervalMs) {
             lastAnalysisMs = now
-            val written = NativeAudioBridge.spectrum(
-                pcm = samples,
-                length = sampleCount,
-                channels = format.channelCount,
-                outBins = bins,
-            )
+            val written = spectrumAnalyzer(samples, sampleCount, format.channelCount, bins)
             if (written > 0) onSpectrum(bins.copyOf(written))
         }
 

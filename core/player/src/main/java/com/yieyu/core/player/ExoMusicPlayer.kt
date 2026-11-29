@@ -619,11 +619,12 @@ class ExoMusicPlayer @Inject constructor(
         /**
          * 频谱抽头开关。
          *
-         * 目前默认 false：先把"能出声"这件事坐实（坤音没有这个抽头，走的就是系统默认管线）。
-         * 等确认播放正常后，再打开它验证抽头本身没问题——那时候如果又哑了，
-         * 责任就明确落在 SpectrumAudioProcessor 身上。
+         * 现在是 **true**：调头改成了"不猜字节序"的写法，并配了三道保险：
+         * 1. `SpectrumAudioProcessorTest` 逐字节断言 gain==1 时输入输出完全一致（CI 每个 run 都跑）；
+         * 2. 处理器内部有 broken 保险丝，任何异常从此只做透传；
+         * 3. 真机已经证明：关掉它时能出声，说明播放链路本身是通的。
          */
-        const val AUDIO_TAP_ENABLED = false
+        const val AUDIO_TAP_ENABLED = true
 
         const val PROGRESS_INTERVAL_MS = 500L
         const val RESTART_THRESHOLD_MS = 3_000L

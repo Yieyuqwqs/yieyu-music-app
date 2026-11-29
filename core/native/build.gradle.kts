@@ -43,6 +43,8 @@ android {
 }
 
 dependencies {
+    // 纯 JVM 单测：频谱抽头的"逐字节透传"必须能离线验证，不能靠真机听
+    testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     api(project(":core:domain"))
