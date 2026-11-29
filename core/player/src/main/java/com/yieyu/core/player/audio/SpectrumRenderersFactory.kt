@@ -27,9 +27,11 @@ class SpectrumRenderersFactory(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
-    ): AudioSink {
+    ): AudioSink? {
         if (!enableAudioTap) {
-            // 系统默认管线：不加任何 AudioProcessor
+            // 系统默认管线：不加任何 AudioProcessor。
+            // 返回类型是可空的——Media3 的 buildAudioSink 在 Java 侧就是 platform type，
+            // 父类允许返回 null 表示"不装音频渲染器"，这里如实透传。
             return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
         }
         return DefaultAudioSink.Builder(context)
