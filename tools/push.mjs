@@ -76,6 +76,44 @@ async function call(path, init) {
 const t0 = Date.now();
 const stage = (name) => console.log('  [' + String(Date.now() - t0).padStart(5) + 'ms] ' + name);
 
+// ---- 单文件快速路径 ----
+// GitHub API 实测：首次请求 2.6s（TLS 握手），之后每次约 650ms。
+// Git Data API 提交一个文件要 5 个请求（ref/commit/blob/tree/commit/patch）≈ 3.5s；
+// Contents API 只要 2 个（取 sha + 写）。日常最多的是单文件推送，所以走快路。
+if (paths.length === 1 && deletes.length === 0) {
+  const path = paths[0];
+  const content = readFileSync(path, 'utf8');
+  const encoded = Buffer.from(content, 'utf8').toString('base64');
+
+  let existingSha = null;
+  try {
+    const existing = await call('/repos/' + OWNER + '/' + REPO + '/contents/' + encodeURI(path) + '?ref=' + BRANCH);
+    existingSha = existing.sha || null;
+  } catch (error) {
+    if (!String(error.message).startsWith('HTTP 404')) throw error;
+  }
+
+  const body = { message: message, content: encoded, branch: BRANCH };
+  if (existingSha) body.sha = existingSha;
+  const result = await call('/repos/' + OWNER + '/' + REPO + '/contents/' + encodeURI(path), {
+    method: 'PUT',
+    body: JSON.stringify(body),
+  });
+  stage('单文件快速路径完成');
+  console.log('OK ' + (result.commit?.sha || '').slice(0, 7) + '（总耗时 ' + (Date.now() - t0) + 'ms）');
+
+  if (!process.argv.includes('--no-watch')) {
+    const child = spawn(
+      process.execPath,
+      ['tools/verify.mjs', 'ci', '600', 'fast', '--out', '.verify/report.md'],
+      { detached: true, stdio: 'ignore', env: process.env },
+    );
+    child.unref();
+    console.log('后台 watcher 已挂起 → 结论会写进 .verify/report.md');
+  }
+  process.exit(0);
+}
+
 const ref = await call('/repos/' + OWNER + '/' + REPO + '/git/ref/heads/' + BRANCH);
 const baseCommit = ref.object.sha;
 const base = await call('/repos/' + OWNER + '/' + REPO + '/git/commits/' + baseCommit);
