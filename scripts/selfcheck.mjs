@@ -14,6 +14,12 @@
  * 再注入一份"不该有病"的样本，断言不报。用 --selftest 跑，CI 每次都会跑。
  * 一个永远不响的检查比没有检查更危险——它会让人以为已经查过了。
  *
+ *
+ * ## 硬规矩（别人接手也照这个做）
+ * 每修好一个 bug，**必须**在这里加一条规则或一个自测用例。
+ * 理由很朴素：这类错误都不是"想不明白"，而是"记不住"。
+ * 加规则的成本是 20 行，重新踩一次的成本是一轮 CI（5 分钟）+ 一次误判。
+ * 已经有规则的，就先想能不能把现有规则扩到覆盖它，避免规则数量膨胀。
  * 用法：
  *   node scripts/selfcheck.mjs           # 扫本仓库
  *   node scripts/selfcheck.mjs --selftest # 只跑规则自测
@@ -546,6 +552,100 @@ export function checkMissingUnitImport(path, masked) {
   return problems;
 }
 
+/**
+ * 规则 13：reducer 里同步了 playback.<字段>，UI 状态里却没有这个字段。
+ * 真实案例：给 domain 的 PlaybackState 加了 audioDebug、也在 reducer 里同步了，
+ * 却忘了加到 PlayerUiState —— 编译报 Unresolved reference。
+ * 这条是精确规则：只看 `intent.playback.<f>` 的用法与 UiState 字段集合。
+ */
+export function checkPlaybackStateSync(files) {
+  const problems = [];
+  const uiFields = new Set();
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const text = file.masked;
+    for (const match of text.matchAll(/data\s+class\s+([A-Za-z_]\w*)(?:\(|\s*\{)/g)) {
+      const name = match[1];
+      if (!/State$/.test(name)) continue;
+      // PlaybackState 是源头，不是 UI 侧；否则永远能对上
+      if (name === 'PlaybackState') continue;
+      const startAt = text.indexOf(match[0]) + match[0].length - 1;
+      let depth = 0;
+      let endAt = startAt;
+      for (let k = startAt; k < text.length; k++) {
+        if (text[k] === '(') depth++;
+        else if (text[k] === ')') {
+          depth--;
+          if (depth === 0) {
+            endAt = k;
+            break;
+          }
+        }
+      }
+      for (const f of text.slice(startAt, endAt).matchAll(/(?:val|var)\s+([A-Za-z_]\w*)\s*:/g)) uiFields.add(f[1]);
+    }
+  }
+  if (uiFields.size === 0) return problems;
+
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    // 只看 reducer：只有它们在做"播状态 → UI 状态"的同步映射；
+    // 页面里 val x = playback.currentSong?.id 这种是本地计算，不是同步
+    if (!/Reducer\.kt$/.test(file.path)) continue;
+    linesOf(file.masked).forEach((line, index) => {
+      if (/^\s*import\s/.test(line)) return;
+      // 赋值式同步：左侧是本方状态字段，右侧是 playback 的字段
+      for (const m of line.matchAll(/([A-Za-z_]\w*)\s*=\s*[^=].*?\bplayback\s*\.\s*([A-Za-z_]\w*)/g)) {
+        const target = m[1];
+        const source = m[2];
+        // 允许改名映射：只要目标名或源名在 UI 状态里存在即可
+        if (uiFields.has(target) || uiFields.has(source)) continue;
+        problems.push({
+          rule: 'playback-state-sync',
+          file: file.path,
+          line: index + 1,
+          message: '同步了 playback.' + source + ' → ' + target + '，但 UI 状态里两个名字都没有',
+        });
+      }
+    });
+  }
+  return problems;
+}
+
+/**
+ * 规则 14：C/C++ 里的 #include "x.h" 必须能找到文件。
+ * 真实场景：Steam Audio 的头是构建前下载到 cpp/include/ 的，
+ * 一旦忘了把该目录加进 CMake 的 include 路径，编译就报找不到头文件 —— 白等一轮 CI。
+ */
+export function checkIncludeResolvable(files) {
+  const problems = [];
+  const known = new Set();
+  for (const file of files) {
+    if (!/\.(h|hpp)$/.test(file.path)) continue;
+    known.add(file.path.split('/').pop());
+  }
+  for (const file of files) {
+    if (!/\.(c|cpp)$/.test(file.path)) continue;
+    // 用原文：脱敏会把 include 的引号内容替换成空格，规则就永远不响
+    linesOf(file.original).forEach((line, index) => {
+      const m = line.match(/^\s*#include\s+"([^"]+)"/);
+      if (!m) return;
+      const header = m[1];
+      const base = header.split('/').pop();
+      if (known.has(base)) return;
+      // 构建前下载的第三方头（phonon*）允许缺失：对应 ABI 没取到库时编译宏会把它挡掉
+      if (/^phonon/.test(base)) return;
+      problems.push({
+        rule: 'include-resolvable',
+        file: file.path,
+        line: index + 1,
+        message: '找不到头文件 ' + header + '（检查 CMake 的 include 路径或文件名）',
+      });
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -592,6 +692,8 @@ function run(files) {
   problems.push(...checkInternalExposure(files));
   problems.push(...checkUnresolvedImports(files));
   problems.push(...checkStateFields(files));
+  problems.push(...checkPlaybackStateSync(files));
+  problems.push(...checkIncludeResolvable(files));
 
   // 规则 10：cpp 未进 CMake
   const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
@@ -699,6 +801,17 @@ function selftest() {
     ]),
   );
   expect('规则9 缺 dp import', checkMissingUnitImport('E.kt', maskSource('fun f() = 8.dp')));
+  expect(
+    '规则13 playback 字段未同步到 UI 状态',
+    checkPlaybackStateSync([
+      fixture('./feature/p/State.kt', 'package p\ndata class PlayerUiState(val song: String? = null)'),
+      fixture('./feature/p/Reducer.kt', 'package p\nfun r(intent: I) { copy(audioDebug = intent.playback.audioDebug) }'),
+    ]),
+  );
+  expect(
+    '规则14 头文件找不到',
+    checkIncludeResolvable([fixture('./cpp/a.cpp', '#include "missing_header.h"')]),
+  );
 
   console.log('—— 规则自测 ——');
   let failed = 0;
