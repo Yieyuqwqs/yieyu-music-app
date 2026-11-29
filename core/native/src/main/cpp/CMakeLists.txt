@@ -14,6 +14,8 @@ add_library(yieyu_native SHARED
         fft_spectrum.cpp
         audio_session.cpp
         dsp/eq31_abi.cpp
+        dsp/vinyl_abi.cpp
+        dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp
         dsp/phonon_smoke.cpp
         native_bridge.cpp
