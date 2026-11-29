@@ -692,6 +692,36 @@ export function checkAudioThreadSafety(files) {
   return problems;
 }
 
+/**
+ * 规则 16：core:native 的 main 源码里不许直接 import android.*（除非显式标注放行）。
+ *
+ * 真实案例：SpectrumAudioProcessor.onFlush() 里调了 android.os.SystemClock.elapsedRealtime()，
+ * 这个类有**纯 JVM 单测**，而单元测试里 android.* 是 "not mocked" —— 一调就抛，
+ * 8 个测试全部失败（看起来像"全都坏了"，其实只是一行 Android 调用）。
+ *
+ * 需要 Android 依赖时，在文件里写一行 `// ALLOW_ANDROID:` 说明理由即可放行。
+ */
+export function checkNoAndroidInNativeMain(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.includes('/core/native/src/main/')) continue;
+    if (!file.path.endsWith('.kt')) continue;
+    const text = file.original;
+    if (/\/\/\s*ALLOW_ANDROID/.test(text)) continue;
+    linesOf(text).forEach((line, index) => {
+      const m = line.match(/^\s*import\s+(android\.[\w.]+)/);
+      if (!m) return;
+      problems.push({
+        rule: 'no-android-in-native-main',
+        file: file.path,
+        line: index + 1,
+        message: 'core:native 有纯 JVM 单测，这里不能用 ' + m[1] + '（需要就写 // ALLOW_ANDROID: 理由）',
+      });
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -741,6 +771,7 @@ function run(files) {
   problems.push(...checkPlaybackStateSync(files));
   problems.push(...checkIncludeResolvable(files));
   problems.push(...checkAudioThreadSafety(files));
+  problems.push(...checkNoAndroidInNativeMain(files));
 
   // 规则 10：cpp 未进 CMake
   const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
@@ -848,6 +879,19 @@ function selftest() {
     ]),
   );
   expect('规则9 缺 dp import', checkMissingUnitImport('E.kt', maskSource('fun f() = 8.dp')));
+  expect(
+    '规则16 native main 里 import android.*',
+    checkNoAndroidInNativeMain([
+      fixture('./core/native/src/main/java/A.kt', 'package p\nimport android.os.SystemClock\nclass A'),
+    ]),
+  );
+  expect(
+    '规则16 标注 ALLOW_ANDROID 后放行',
+    checkNoAndroidInNativeMain([
+      fixture('./core/native/src/main/java/B.kt', 'package p\n// ALLOW_ANDROID: 需要 Context\nimport android.content.Context\nclass B'),
+    ]),
+    0,
+  );
   expect(
     '规则15 音频线程回调里碰播放器',
     checkAudioThreadSafety([

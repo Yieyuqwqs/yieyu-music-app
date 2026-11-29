@@ -1,6 +1,5 @@
 package com.yieyu.core.nativebridge
 
-import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
@@ -147,11 +146,11 @@ class SpectrumAudioProcessor(
     }
 
     override fun onFlush() {
-        lastConfigureMs = SystemClock.elapsedRealtime()
+        // 注意：这里绝不能调 android.os.SystemClock 之类的东西。
+        // 这个处理器有纯 JVM 单测（SpectrumAudioProcessorTest），
+        // 在单元测试里 android.* 的实现是 "not mocked"，一调就抛，8 个测试会全挂。
         onDebug("flush")
     }
-
-    private var lastConfigureMs = 0L
 
     companion object {
         /** 增益的合法区间：0 会把整首歌变成静音，必须挡住 */

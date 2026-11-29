@@ -63,12 +63,16 @@ function report(run, jobs) {
 }
 
 const ERROR_PATTERNS = [
-  /e: file:\/\/\S+:\d+:\d+ .*/,
-  /^.*AssertionError.*$/,
+  /e: file:\/\/\S+:\d+:\d+ .*/,          // Kotlin 编译错误
+  /FAILED$/,                                 // Gradle：xxxTest > name FAILED
+  /Test > .* FAILED/,
+  /AssertionError/,
+  /expected:.*but was:/,                     // 断言期望/实际
   /^.*Test failed.*$/,
-  /error: .*/,
+  /^\s*error: .*/,
   /FAILURE: Build failed/,
   /There were failing tests/,
+  /Caused by: (?!.*MarkedVerificationException).*/,  // 真实原因（跳过那层包装）
 ];
 
 async function dumpErrors(job) {
@@ -94,6 +98,60 @@ async function dumpErrors(job) {
 }
 
 const [, , command, arg] = process.argv;
+
+// `node tools/ci.mjs testfail` —— 下载测试报告 artifact，把失败的异常原文挖出来
+if (command === 'testfail') {
+  const { execSync } = await import('node:child_process');
+  const { mkdtempSync, readdirSync, statSync, writeFileSync: writeZip } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const run = await latestRun();
+  const artifacts = await api('/repos/' + OWNER + '/' + REPO + '/actions/runs/' + run.id + '/artifacts');
+  const report = (artifacts.artifacts || []).find((a) => a.name === 'yieyu-test-report');
+  if (!report) { console.log('没有测试报告 artifact'); process.exit(0); }
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-test-'));
+  const zipPath = join(dir, 'report.zip');
+  const res = await fetch(API + '/repos/' + OWNER + '/' + REPO + '/actions/artifacts/' + report.id + '/zip', {
+    headers: { Authorization: 'Bearer ' + token(), Accept: 'application/vnd.github+json' },
+    redirect: 'follow',
+  });
+  writeZip(zipPath, Buffer.from(await res.arrayBuffer()));
+  execSync('unzip -q -o ' + zipPath + ' -d ' + dir);
+  const walk = (d) => {
+    const out = [];
+    for (const name of readdirSync(d)) {
+      const full = join(d, name);
+      if (statSync(full).isDirectory()) out.push(...walk(full));
+      else if (/Test\.html$/.test(name)) out.push(full);
+    }
+    return out;
+  };
+  const files = walk(dir);
+  let shown = 0;
+  for (const file of files) {
+    const html = readFileSync(file, 'utf8');
+    if (!/failures/.test(html)) continue;
+    const pres = [...html.matchAll(/<pre>([\s\S]{0,1200}?)<\/pre>/g)].map((m) => m[1]);
+    if (pres.length === 0) continue;
+    console.log('\n==== ' + file.split('/').pop() + ' ====');
+    for (const pre of pres.slice(0, 2)) {
+      console.log(pre.replace(/<[^>]+>/g, '').split('\n').slice(0, 14).join('\n'));
+    }
+    if (++shown >= 3) break;
+  }
+  if (shown === 0) console.log('报告里没找到失败详情');
+  process.exit(0);
+}
+// `node tools/ci.mjs failed` —— 不等跑完，直接把当前所有失败 job 的错误原文抓出来
+if (command === 'failed') {
+  const run = await latestRun();
+  const jobs = await jobsOf(run.id);
+  report(run, jobs);
+  const failed = jobs.filter((j) => j.conclusion && j.conclusion !== 'success');
+  if (failed.length === 0) console.log('\n暂无失败 job（可能还在跑）');
+  for (const job of failed) await dumpErrors(job);
+  process.exit(0);
+}
 
 if (command === 'logs') {
   const jobs = await jobsOf((await latestRun()).id);
