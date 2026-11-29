@@ -7,9 +7,10 @@ plugins {
 }
 
 // 全部从 Gradle 属性读取；CI 用 GitHub Secrets 注入，禁止硬编码
-// 默认指向本机 LX-Source 网关（用户可在 App「设置」页运行期改，改完立即生效）
+// 默认指向**实测可用**的云端解析服务（用户可在 App「设置」页运行期改，改完立即生效）
+// 以前默认是 http://127.0.0.1:1101（本机 LX-Source 网关），手机上根本没这个服务 → 必然放不了歌
 val musicApiBaseUrl: String = ((findProperty("musicApiBaseUrl") as String?) ?: "")
-    .ifBlank { "http://127.0.0.1:1101" }
+    .ifBlank { "https://c.wwwweb.top" }
 val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
 val musicApiKeyHeader: String = ((findProperty("musicApiKeyHeader") as String?) ?: "")
     // 网关（LX-Source 1.1.17）认的是 X-Request-Key；X-Api-Key 会 403
