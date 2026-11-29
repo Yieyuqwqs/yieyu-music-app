@@ -123,12 +123,26 @@ class NativeAudioBridgeTest {
 
     @Test
     fun gainSoft_doesNotClipToSquareWave() {
-        val pcm = ShortArray(16) { 30_000 }
-        NativeAudioBridge.applyGainSoft(pcm, pcm.size, 2f)
-        // 软限幅：比原来的 30000 响，但不会顶到 32767（硬削顶）
-        assertTrue("软限幅不应削到满量程：${pcm[0]}", pcm[0] < Short.MAX_VALUE)
-        assertTrue("软限幅应明显抬高音量：${pcm[0]}", pcm[0] > 30_000)
-        assertTrue("软限幅不应越界", pcm.all { it > Short.MIN_VALUE })
+        // gain=2 对 30000 是 1.83 倍满量程，任何限幅器都会饱和到顶；
+        // 这里用 1.2 倍，验证「软限幅比硬限幅温和」这件事
+        val soft = ShortArray(16) { 30_000 }
+        NativeAudioBridge.applyGainSoft(soft, soft.size, 1.2f)
+
+        val hard = ShortArray(16) { 30_000 }
+        NativeAudioBridge.applyGain(hard, hard.size, 1.2f)
+
+        assertTrue("软限幅应抬高音量：${soft[0]}", soft[0] > 30_000)
+        assertTrue("软限幅不该顶到满量程：${soft[0]}", soft[0] < Short.MAX_VALUE.toInt())
+        assertTrue("软限幅应比硬限幅温和：soft=${soft[0]} hard=${hard[0]}", soft[0] < hard[0])
+    }
+
+    @Test
+    fun gainSoft_saturatesInsteadOfOverflowing() {
+        // 极端驱动：可以饱和到 32767，但绝不能回绕/溢出
+        val pcm = ShortArray(8) { 30_000 }
+        NativeAudioBridge.applyGainSoft(pcm, pcm.size, 50f)
+        assertTrue("不应溢出成负数：${pcm[0]}", pcm[0] > 0)
+        assertTrue("应被限制在 int16 范围内", pcm.all { it <= Short.MAX_VALUE })
     }
 
     @Test

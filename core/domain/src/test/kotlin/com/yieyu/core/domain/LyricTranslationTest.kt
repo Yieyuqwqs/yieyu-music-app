@@ -44,8 +44,10 @@ class LyricTranslationTest {
     fun keepsOriginalWhenTranslationIsEmpty() {
         val main = lyric(1_000L to "原文")
 
+        // 没有译文 → 原样返回
         assertEquals(main, main.withTranslation(Lyric.EMPTY))
-        assertEquals(main, Lyric.EMPTY.withTranslation(lyric(1_000L to "x")))
+        // 反过来：正文为空时，给再多译文也还是空的（不该凭空造行）
+        assertEquals(Lyric.EMPTY, Lyric.EMPTY.withTranslation(lyric(1_000L to "x")))
     }
 
     @Test

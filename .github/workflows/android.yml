@@ -128,7 +128,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: 跑 JNI 仪器测试（13 例：so 加载 / FFT / 限幅 / LRC offset / 并发）
+      - name: 跑 JNI 仪器测试（14 例：so 加载 / FFT / 限幅 / LRC offset / 并发）
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30

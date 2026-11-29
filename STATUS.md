@@ -68,7 +68,7 @@
 | 译文合并（C 解析 + 领域对齐） | `Models.kt`(`Lyric.withTranslation`)、`NeteaseApi`、`MusicRepositoryImpl` | 以前只用了 `lrc`，`tlyric` 白拿 |
 | 歌词页显示译文 | `ImmersiveLyrics.kt`、`LyricWindow.kt`、`PlayerScreen.kt` | 接上之后要看得见 |
 | 设置页显示引擎状态 | `NativeSelfCheck.kt`（改成可读状态）、`SettingsScreen/ViewModel` | 「接上了」要有可见证据 |
-| 13 个 JNI 仪器测试 | `androidTest/NativeAudioBridgeTest.kt`（7 → 13） | 新增 offset / 软限幅 / 确定性 / 并发 |
+| 14 个 JNI 仪器测试 | `androidTest/NativeAudioBridgeTest.kt`（7 → 14） | 新增 offset / 软限幅 / 确定性 / 并发 |
 | CI 新增 `native` job（x86_64 模拟器） | `.github/workflows/android.yml` | 以前 JNI 测试只在文档里，从没真的跑过 |
 
 ## CI 历史（每一次红都在教一件事）

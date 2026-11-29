@@ -57,7 +57,7 @@ MVI 单向数据流 + Clean Architecture 多模块。
 - `fft_size` 现在会被收成 2 的幂（radix-2 的硬要求，旧实现没校验）
 - 增益 > 1 时走软限幅：0.8 满量程内保持线性，超出按 `tanh` 压缩，音量抬起来但不会刺耳
 
-**怎么验证**：13 个 JNI 仪器测试（`core/native/src/androidTest`）跑在 **CI 的 x86_64 模拟器**上
+**怎么验证**：14 个 JNI 仪器测试（`core/native/src/androidTest`）跑在 **CI 的 x86_64 模拟器**上
 （`native` job）：so 加载、FFT 峰值落在 1kHz、静音无能量、限幅、软限幅不削顶、频谱确定性、
 双线程并发、LRC offset/多标签。启动时还会自检一次，结果显示在「设置 → C/C++ 引擎」。
 

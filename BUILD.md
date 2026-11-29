@@ -71,7 +71,7 @@ sh scripts/preflight.sh        # 14 项不变量：catalog 引用/包名/括号/
 
 ```bash
 ./gradlew :core:native:externalNativeBuildDebug     # 只编译 .so（最快发现 C/C++ 编译错）
-./gradlew :core:native:connectedDebugAndroidTest    # 真机/模拟器跑 13 个 JNI 测试
+./gradlew :core:native:connectedDebugAndroidTest    # 真机/模拟器跑 14 个 JNI 测试
 ```
 
 CI 里由单独的 `native` job 用 x86_64 模拟器跑（`reactivecircus/android-emulator-runner`），
