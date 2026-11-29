@@ -36,15 +36,24 @@ function token() {
 
 const args = process.argv.slice(2);
 let message;
-let paths;
-if (args[0] === '--file') {
-  message = readFileSync(args[1], 'utf8');
-  paths = args.slice(2);
-} else {
-  message = args[0];
-  paths = args.slice(1);
+const paths = [];
+const deletes = [];
+const rest = [];
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--delete') {
+    deletes.push(args[++i]);
+  } else {
+    rest.push(args[i]);
+  }
 }
-if (!message || paths.length === 0) {
+if (rest[0] === '--file') {
+  message = readFileSync(rest[1], 'utf8');
+  for (const p of rest.slice(2)) paths.push(p);
+} else {
+  message = rest[0];
+  for (const p of rest.slice(1)) paths.push(p);
+}
+if (!message || (paths.length === 0 && deletes.length === 0)) {
   console.error('用法：node tools/push.mjs "提交说明" 文件1 文件2 …');
   process.exit(2);
 }
@@ -79,6 +88,11 @@ for (const path of paths) {
   });
   tree.push({ path: path, mode: '100644', type: 'blob', sha: blob.sha });
   console.log('  blob ' + path + ' ' + blob.sha.slice(0, 7));
+}
+
+for (const path of deletes) {
+  tree.push({ path: path, mode: '100644', type: 'blob', sha: null });
+  console.log('  delete ' + path);
 }
 
 const newTree = await call('/repos/' + OWNER + '/' + REPO + '/git/trees', {

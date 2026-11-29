@@ -147,4 +147,4 @@ CI：`.github/workflows/android.yml` —— **两个并行 job**：
 `apk`（先跑 preflight，再 `assembleDebug --continue`，APK 始终上传）与
 `test`（`./gradlew test --continue`，报告始终上传）。两个 job 共用
 `.github/actions/setup`（JDK17 + Gradle 8.11.1 + SDK35/NDK/CMake + 生成 wrapper）。
-APK 里**不打包任何 API Key**，只在构建时注入默认 baseUrl。详见 `BUILD.md`、`STATUS.md`。
+APK 里**不打包任何 API Key**，只在构建时注入默认 baseUrl。详见 `BUILD.md`、`HANDOFF.md`。
