@@ -81,9 +81,14 @@ public:
             return frames;
         }
 
-        // 参数平滑：每块推进一点，避免拖动滑块时咔哒
-        const float amount = smooth(smooth_amount_, amount_.load(), 0.35f);
-        const float speed = smooth(smooth_speed_, speed_.load(), 0.35f);
+        // 参数平滑：每块推进一点，避免拖动滑块时咔哒。
+        // 注意必须**回写成员**：只算局部变量的话，平滑值永远停在初值（0），
+        // 效果器等于没打开 —— 这是仪器测试抓到的第二个 bug。
+        smooth_amount_ = smooth(smooth_amount_, amount_.load(), 0.35f);
+        smooth_speed_ = smooth(smooth_speed_, speed_.load(), 0.35f);
+        const float amount = smooth_amount_;
+        const float speed = smooth_speed_;
+
 
         for (int f = 0; f < frames; ++f) {
             float l = to_float(in[f *channels_ + 0]);
@@ -95,7 +100,12 @@ public:
             if (mode == kWide) {
                 // 只动侧声道：中频（人声）与低频保持原样，听感是"变宽"而不是"变糊"
                 s *= 1.0f + 1.6f * amount;
+                // 必须写回 l/r —— 少了这两行，加宽的结果被丢掉，
+                // 输出等于输入（仪器测试就是这么抓到"开了没效果"的）
+                l = m + s;
+                r = m - s;
             } else if (mode == kDeep) {
+
                 const float cross_l = read_delay(delay_l_, (int) (sample_rate_ * 0.0042));
                 const float cross_r = read_delay(delay_r_, (int) (sample_rate_ * 0.0061));
                 s *= 1.0f + 0.6f * amount;

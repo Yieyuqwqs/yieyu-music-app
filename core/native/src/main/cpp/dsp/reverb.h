@@ -121,9 +121,15 @@ public:
             return frames;
         }
 
-        const float wet = smooth(smooth_wet_, wet_.load(), 0.06f);
-        const float room = smooth(smooth_room_, room_.load(), 0.06f);
-        const float damp = smooth(smooth_damp_, damp_.load(), 0.06f);
+        // 回写成员，否则平滑值永远停在初值（0），混响量推上去也没反应。
+        // 这个坑和 surround.h 里的是同一个，仪器测试一并抓出来了。
+        smooth_wet_ = smooth(smooth_wet_, wet_.load(), 0.06f);
+        smooth_room_ = smooth(smooth_room_, room_.load(), 0.06f);
+        smooth_damp_ = smooth(smooth_damp_, damp_.load(), 0.06f);
+        const float wet = smooth_wet_;
+        const float room = smooth_room_;
+        const float damp = smooth_damp_;
+
         const float feedback = 0.7f + 0.28f * room;      // 恒 < 0.98，绝不自激
         const float damp1 = damp * 0.4f;
         const float damp2 = 1.0f - damp1;

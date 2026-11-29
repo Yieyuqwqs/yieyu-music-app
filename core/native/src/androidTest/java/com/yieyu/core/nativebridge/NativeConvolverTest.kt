@@ -146,7 +146,46 @@ class NativeConvolverTest {
     }
 
     @Test
+    fun wetUp_producesAudibleTail() {
+        // 这条专门钉"平滑值没回写"那类 bug：wet 推到 1 之后，
+        // 输入停止后输出本该还有余响（IR 的尾巴）；如果一点都没有，就是没生效。
+        NativeAudioSession(sampleRate, 2).use { session ->
+            // 200ms 的衰减 IR，尾巴足够长
+            val irSamples = FloatArray(sampleRate / 5) { i ->
+                (1.0 - i.toFloat() / (sampleRate / 5)) * 0.6f
+            }
+            assertTrue("IR 应装载成功", session.loadIr(wav(irSamples)))
+            session.setReverb(preset = 3, wet = 1.0f)
+
+            // 先喂一整块声音
+            val frames = 4096
+            val shorts = ShortArray(frames * 2) { if (it % 2 == 0) 12000 else -12000 }
+            val bytes = ByteArray(shorts.size * 2)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
+            val outOne = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.LITTLE_ENDIAN)
+            session.feed(direct(bytes), 0, bytes.size, outOne, 0, 1f, false)
+
+            // 再喂全零：若无混响，这块应该几乎全静音
+            val zeros = ByteArray(bytes.size)
+            val outTwo = ByteBuffer.allocateDirect(zeros.size).order(ByteOrder.LITTLE_ENDIAN)
+            session.feed(direct(zeros), 0, zeros.size, outTwo, 0, 1f, false)
+            val tail = ByteArray(zeros.size)
+            outTwo.position(0)
+            outTwo.get(tail)
+
+            val buf = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            var peak = 0
+            while (buf.hasRemaining()) {
+                val v = abs(buf.get().toInt())
+                if (v > peak) peak = v
+            }
+            assertTrue("输入停止后没有余响（峰值 $peak）→ 混响没真的接上", peak > 500)
+        }
+    }
+
+    @Test
     fun reverbOff_isByteIdentical() {
+
         NativeAudioSession(sampleRate, 2).use { session ->
             assertTrue(session.loadIr(wav(floatArrayOf(1.0f, 0.5f, 0.25f))))
             session.setReverb(preset = 0, wet = 0.0f)  // 关

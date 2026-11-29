@@ -86,6 +86,9 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 三 job 连坐编译失败 | 删了 `lastConfigureMs` 字段忘删 `onReset()` 里的赋值 | —— （这类只能靠编译，CI 已够快） |
 | **有进度没声音（真凶）** | 抽头用 JNI 直接写内存，不推进 ByteBuffer position → `flip()` 后 limit=0 → 输出空缓冲 | JVM 单测用"假抽头也照 JNI 只写内存"锁住；处理器里显式 `output.position(offset+len)` |
 | 自己把命令杀了 | `pkill -f "tools/verify.mjs"` 连当前 shell 的命令行一起匹配 | 不用 pkill 做进程清理 |
+| 环绕"开了没效果" | `kWide` 分支把侧声道加宽后**没写回 l/r**，结果被丢掉 | `NativeSurroundTest.wideMode_changesStereoImage` |
+| 混响"推满没反应" | 参数平滑算成局部变量、**没回写成员**，平滑值恒为初值 | 同上 + `wetUp_producesAudibleTail`（停止输入后必须有余响） |
+| CMake 报找不到源文件 | 本地有、**漏提交**（reverb 三个文件） | selfcheck 规则 23（CMake 列出的源文件必须存在） |
 | `Unresolved reference 'context'`（CI #403） | 给无参函数 `StringBuilder.collect()` 里加了需要 context 的逻辑 | 加逻辑前先看函数签名缺什么参数；报错行号指向的是"用"的位置，不是"没有"的位置 |
 | `'val' cannot be reassigned`（CI #402） | 新增 `val calls` 与函数原有的调试计数器 `calls` 撞名，两处 `calls++` 变成给 val 赋值 | 规则 21（同函数内 val 被 ++/-- 判红） |
 | preflight 误判 MediaStore（CI #403） | 规则用 `MediaStore` 裸词匹配，把"为什么不走 MediaStore"这句注释也算了进去 | 只匹配 import / `MediaStore.` / `MediaScannerConnection`，并排除 `.verify/` |
