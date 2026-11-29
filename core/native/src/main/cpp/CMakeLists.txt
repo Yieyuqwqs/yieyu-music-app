@@ -18,11 +18,9 @@ add_library(yieyu_native SHARED
         dsp/surround_abi.cpp
         dsp/reverb_abi.cpp
         dsp/conv_abi.cpp
-
-
-
         dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp
+
         dsp/phonon_smoke.cpp
         native_bridge.cpp
 )

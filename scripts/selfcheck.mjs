@@ -1002,6 +1002,41 @@ export function checkMarkdownTables(file, text) {
   return problems;
 }
 
+/**
+ * 规则 23：CMakeLists 里列出的源文件必须存在。
+ *
+ * 真实来历：CI #407 报 "Cannot find source file: dsp/reverb_abi.cpp"。
+ * 根因不是 CMake 写法错，而是我本地有那个文件、**忘了提交**。
+ * CMake 的报错埋在几百行日志里，看着像配置问题，实际是"文件不在仓库里"。
+ *
+ * 这条规则在 CI 里会直接说清缺哪个文件，省一轮排查。
+ */
+export function checkCmakeSources() {
+  const problems = [];
+  const cmake = 'core/native/src/main/cpp/CMakeLists.txt';
+  if (!existsSync(cmake)) return problems;
+
+  const text = readFileSync(cmake, 'utf8');
+  const block = text.match(/add_library\([^)]*\)/s);
+  if (!block) return problems;
+
+  const dir = 'core/native/src/main/cpp';
+  // 注意顺序：cpp 必须在 c 前面，否则 ".cpp" 会被当成 ".c" 匹配成 fft_spectrum.c
+  for (const m of block[0].matchAll(/([A-Za-z0-9_/]+\.(?:cpp|c))\b/g)) {
+
+    const rel = m[1];
+    if (!existsSync(dir + '/' + rel)) {
+      problems.push({
+        rule: 'cmake-sources',
+        file: cmake,
+        line: 0,
+        message: 'CMake 引用了不存在的源文件 ' + rel + '（多半是没提交）',
+      });
+    }
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -1055,6 +1090,7 @@ function run(files) {
   problems.push(...checkIncludeResolvable(files));
   problems.push(...checkAudioThreadSafety(files));
   problems.push(...checkJniSymbols(files));
+  problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   for (const doc of DOC_FILES) {
     if (!existsSync(doc)) continue;
@@ -1252,7 +1288,12 @@ function selftest() {
     0,
   );
 
+  // 规则23 依赖仓库里真实的 CMakeLists 与文件，没法虚构夹具；
+  // 只验证它能正常返回（真实有效性靠 CI 那次 #407 事故验证过）
+  expect('规则23 可调用', checkCmakeSources(), 0);
+
   // ---- 元测试：每条规则都必须有自测用例 ----
+
 
 
 

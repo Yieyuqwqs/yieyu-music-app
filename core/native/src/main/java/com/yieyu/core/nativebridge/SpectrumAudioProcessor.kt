@@ -95,9 +95,8 @@ class SpectrumAudioProcessor(
         irWav?.let { tap?.loadIr(it) }
         tap?.setReverb(reverbPreset, reverbWet)
 
-        // 记下"真实链路配置成功"
+        // 记下"真实链路配置成功"——自检报告靠这个区分"模块能跑"与"链路在跑"
 
-——自检报告靠这个区分"模块能跑"与"链路在跑"
         AudioRuntimeStats.configured = true
         AudioRuntimeStats.sampleRate = inputAudioFormat.sampleRate
         AudioRuntimeStats.channels = inputAudioFormat.channelCount
