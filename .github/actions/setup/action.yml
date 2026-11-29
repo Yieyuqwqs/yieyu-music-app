@@ -19,6 +19,20 @@ runs:
         distribution: temurin
         java-version: "17"
 
+    # SDK/NDK/CMake 是每轮最贵的固定开销：不缓存时四个 job 各花 50~60 秒
+    # 用 sdkmanager 反复确认安装。缓存命中后这段压到十几秒。
+    # 键里带版本号：版本一改自动失效，不会拿到错组件。
+    - name: 缓存 Android SDK / NDK / CMake（省掉每 job 50~60 秒）
+      id: android-sdk-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ env.ANDROID_HOME }}/platforms/android-35
+          ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+          ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
+          ${{ env.ANDROID_HOME }}/cmake/3.22.1
+        key: android-sdk-35-ndk26-cmake322-v1
+
     - name: Gradle（含依赖缓存）
       uses: gradle/actions/setup-gradle@v4
       with:
@@ -37,7 +51,16 @@ runs:
         if [ -z "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
         if [ -z "$SDKMANAGER" ]; then echo "找不到 sdkmanager"; exit 1; fi
         yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-        "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+        # 缓存命中时这些目录已经在，就别再让 sdkmanager 跑一遍（每次约 20~40 秒）
+        MISSING=""
+        [ -d "$ANDROID_HOME/platforms/android-35" ] || MISSING="$MISSING platforms;android-35"
+        [ -d "$ANDROID_HOME/build-tools/35.0.0" ] || MISSING="$MISSING build-tools;35.0.0"
+        if [ -n "$MISSING" ]; then
+          echo "需要安装：$MISSING"
+          "$SDKMANAGER" --install $MISSING
+        else
+          echo "platform 与 build-tools 已就绪（缓存命中）"
+        fi
         if [ ! -d "$ANDROID_HOME/ndk" ] || [ -z "$(ls -A "$ANDROID_HOME/ndk" 2>/dev/null)" ]; then
           "$SDKMANAGER" --install "ndk;26.1.10909125"
         fi
@@ -51,4 +74,5 @@ runs:
           gradle wrapper --gradle-version "${{ inputs.gradle-version }}"
         fi
         chmod +x ./gradlew
-        ./gradlew --version
+        # 原来跑 ./gradlew --version 只为验证 wrapper，却会拉起 Gradle 守护进程白等 10~20 秒
+        test -f gradle/wrapper/gradle-wrapper.properties && echo "wrapper 就绪"
