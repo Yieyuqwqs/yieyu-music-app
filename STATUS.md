@@ -80,6 +80,8 @@
 | #300 | `b33877e` | ✅ | 127s/131s 绿，49 项单测 |
 | #301 | `364c319` | ❌ | `ResolveClient.kt:107/:162 Unresolved reference 'downgradeLadder'` —— 写成了 **object 内的成员扩展**，只有该 object 作用域可见 |
 | #302 | `fd465b94` | ✅ | 164s/93s 绿，**58 项单测**（新增 `SourceMapperTest` 9 项） |
+| #303 | `c57c95b` | ❌ | apk ✅，但 `test` / `native` 各挂在一个**写错的测试期望**上（不是功能 bug）：`LyricTranslationTest` 的 EMPTY 断言、软限幅用 30k×2 必然饱和 |
+| #304 | `b2fb029` | ✅ | **三个 job 全绿**：apk 116s · test 96s · **native 180s（模拟器 14 个 JNI 测试，0 失败）** |
 
 > 教训：**Kotlin 的成员扩展属性/函数只在声明作用域可见**。文件级才跨文件可用。
 > 现在推送前预检会专门扫「成员扩展」并告警（`scripts/` 之外的临时脚本，已写进 CHANGES）。

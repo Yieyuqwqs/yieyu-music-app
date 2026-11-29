@@ -292,3 +292,27 @@ test ✅  93s → 58 项单测全过
 | --- | --- | --- |
 | 领域（JVM，5 个） | `LyricTranslationTest` | 译文按时间对齐/容差/空译文/同文不重复 |
 | JNI（模拟器，+6 个） | `lrc_parsesTimesAndText`、`lrc_appliesOffsetTag`、`lrc_handlesMultipleTimestampsOnOneLine`、`gainSoft_doesNotClipToSquareWave`、`spectrum_isDeterministic`、`spectrum_survivesConcurrentCallsFromTwoThreads` | offset、多标签、软限幅不削顶、确定性、线程隔离 |
+
+
+---
+
+# 第 9 轮：三 job 全绿（run #304）· C/C++ 真的接了
+
+| job | 结果 |
+| --- | --- |
+| `apk` | ✅ 116s → `yieyu-apk` 21.7MB |
+| `test` | ✅ 96s → **63 项单测**（domain 18 / network 20 / player 9 / search 16） |
+| `native` | ✅ 180s → **14 个 JNI 仪器测试** 全部通过（so 加载 / FFT 峰值 / 静音 / 硬限幅 / 软限幅 / 饱和不回绕 / 频谱确定性 / 双线程并发 / LRC 时间 / LRC offset / 多标签 / 实时性 <2ms） |
+
+中途 #303 挂了两处，都是**测试期望写错**，不是产品逻辑错：
+
+1. `LyricTranslationTest.keepsOriginalWhenTranslationIsEmpty` 第二句写成了
+   `Lyric.EMPTY.withTranslation(x) == main`（正文为空时不可能等于有内容的 main）；
+   应该是 `== Lyric.EMPTY`（原文为空就不造行）。
+2. `gainSoft_doesNotClipToSquareWave` 用 `30000 × 2.0` 驱动 —— 1.83 倍满量程，
+   **任何**限幅器都会饱和到 32767，断言「应 < 32767」当然失败。
+   改成 1.2 倍（软限幅 ≈32289 < 硬限幅 32767），并补了一条「极限驱动要饱和但不回绕」。
+
+顺便证明了一件事：**JNI 测试现在真的在跑**。之前那些 native 测试只存在于文档里，
+从没被任何 CI 执行过；现在 `native` job 会在 x86_64 模拟器上真机式跑一遍，
+报告在 artifact `yieyu-native-test-report` 里。
