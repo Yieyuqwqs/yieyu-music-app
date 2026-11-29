@@ -55,6 +55,21 @@ class SpectrumAudioProcessorTest {
             flip()
         }
 
+    /**
+     * `configure()` 只是登记待配置格式，**`onConfigure` 真正在 `flush()` 里执行**。
+     *
+     * 这是 Media3 AudioProcessor 的契约（真实播放时默认音频 sink 会自己 configure + flush，
+     * 所以线上没暴露出来）。第一版测试漏了 flush，格式一直是 NOT_SET，
+     * 于是全部走旁路分支，两个断言都拿到 0 —— 这个坑值得留在这里。
+     */
+    private fun configureAndFlush(
+        processor: SpectrumAudioProcessor,
+        format: AudioProcessor.AudioFormat = pcm16Stereo,
+    ) {
+        processor.configure(format)
+        processor.flush()
+    }
+
     private fun drain(processor: SpectrumAudioProcessor): ByteArray {
         val output = processor.getOutput()
         val result = ByteArray(output.remaining())
@@ -65,21 +80,21 @@ class SpectrumAudioProcessorTest {
     @Test
     fun configureWithPcm16_activatesProcessor() {
         val p = processor()
-        p.configure(pcm16Stereo)
+        configureAndFlush(p)
         assertTrue("PCM16 必须激活抽头，否则频谱永远没有数据", p.isActive)
     }
 
     @Test
     fun configureWithFloat_passesThroughInactive() {
         val p = processor()
-        p.configure(AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT))
+        configureAndFlush(p, AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT))
         assertFalse("非 PCM16 不能激活，必须旁路", p.isActive)
     }
 
     @Test
     fun gainOfOne_outputIsByteIdenticalToInput() {
         val p = processor()
-        p.configure(pcm16Stereo)
+        configureAndFlush(p)
         val input = pcmBytes(256)
         p.queueInput(inputBuffer(input))
         assertArrayEquals("增益为 1 时抽头必须原样透传", input, drain(p))
@@ -89,7 +104,7 @@ class SpectrumAudioProcessorTest {
     fun consecutiveBuffers_areAllByteIdentical() {
         // 连续多块很关键：内部 scratch/bytes 缓冲会被复用，复用算错就会从第二块开始走音
         val p = processor()
-        p.configure(pcm16Stereo)
+        configureAndFlush(p)
         repeat(4) { round ->
             val input = pcmBytes(128 + round * 64)
             p.queueInput(inputBuffer(input))
@@ -101,7 +116,7 @@ class SpectrumAudioProcessorTest {
     fun oddBufferLength_isNotDroppedSilently() {
         // 单声道 + 长度不整（Media3 理论上不会给奇数长度，但绝不能因此吞掉数据）
         val p = processor()
-        p.configure(AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_16BIT))
+        configureAndFlush(p, AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_16BIT))
         val input = pcmBytes(64)
         p.queueInput(inputBuffer(input))
         assertEquals(input.size, drain(p).size)
@@ -115,7 +130,7 @@ class SpectrumAudioProcessorTest {
             gainApplier = { _, _, _ -> hard++ },
             gainSoftApplier = { _, _, _ -> soft++ },
         )
-        p.configure(pcm16Stereo)
+        configureAndFlush(p)
         p.gain = 1.5f
         val input = pcmBytes(64)
         p.queueInput(inputBuffer(input))
@@ -136,7 +151,7 @@ class SpectrumAudioProcessorTest {
                 throw IllegalStateException("模拟可视化炸了")
             },
         )
-        p.configure(pcm16Stereo)
+        configureAndFlush(p)
 
         // 第一块：分析抛异常 → 这一块按设计被丢弃（宁可丢几毫秒也不冒噪声风险）
         p.queueInput(inputBuffer(pcmBytes(64)))
