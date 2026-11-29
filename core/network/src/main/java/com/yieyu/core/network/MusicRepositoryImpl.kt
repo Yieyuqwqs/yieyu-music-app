@@ -6,6 +6,8 @@ import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.network.model.toDomain
 import javax.inject.Inject
 
@@ -18,18 +20,25 @@ class ApiException(
 class MusicRepositoryImpl @Inject constructor(
     private val api: MusicApiService,
     private val lyricParser: LyricParser,
+    private val sourceSettings: MusicSourceSettings,
 ) : MusicRepository {
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): List<Song> {
+        // 搜索走哪个平台，就在这一刻把它**刻到每首歌上**；之后切平台不影响已搜到的歌
+        val source = sourceSettings.platform()
         val response = api.search(keyword, page, pageSize)
         if (!isSuccess(response.code)) {
             throw ApiException(response.code, response.message ?: "搜索失败")
         }
-        return response.songs.map { it.toDomain() }
+        return response.songs.map { it.toDomain(source) }
     }
 
-    override suspend fun getPlayUrl(songId: String, quality: AudioQuality): PlayUrl {
-        val response = api.getPlayUrl(songId, quality.apiValue)
+    override suspend fun getPlayUrl(
+        songId: String,
+        quality: AudioQuality,
+        source: MusicPlatform,
+    ): PlayUrl {
+        val response = api.getPlayUrl(songId, quality.apiValue, source)
         if (!isSuccess(response.code)) {
             throw ApiException(response.code, response.message ?: "获取播放地址失败")
         }
