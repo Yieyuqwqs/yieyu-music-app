@@ -163,7 +163,7 @@ class SpectrumAudioProcessor(
         output.put(bytes, 0, byteCount)
         output.flip()
         if (calls <= DEBUG_CALLS) {
-            onDebug("queue in=$byteCountB samples=$sampleCount out=${byteCount}B gain=$gain")
+            onDebug("queue in=${byteCount}B samples=$sampleCount out=${byteCount}B gain=$gain")
         }
         calls++
     }
