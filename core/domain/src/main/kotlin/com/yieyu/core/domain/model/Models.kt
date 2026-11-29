@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.repository.MusicPlatform
+
 /** 领域模型：纯 Kotlin，不依赖 Android / Retrofit / Media3 */
 data class Song(
     val id: String,
@@ -8,6 +10,14 @@ data class Song(
     val album: String? = null,
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
+    /**
+     * 这首歌**来自哪个平台**。
+     *
+     * 必须随歌曲一起走：解析直链要用「歌自己的平台」，不能用全局设置里的当前平台。
+     * 否则用户在播放中切一次平台，整个队列会用错平台的 id 去取链（比如拿网易云的数字 id
+     * 当成 QQ 的 mid），轻则取不到链，重则播到另一首歌上。
+     */
+    val source: MusicPlatform = MusicPlatform.NETEASE,
 )
 
 /** 音质档位：apiValue 会原样作为 quality 参数传给自建 API */
@@ -26,6 +36,14 @@ data class PlayUrl(
     val sizeBytes: Long? = null,
     val expiresAt: Long? = null,
     val headers: Map<String, String> = emptyMap(),
+    /**
+     * 解析服务回报了非空 ekey，说明这条直链**可能**是加密的。
+     *
+     * 注意是「可能」：部分平台/档位会顺手回一个 ekey，文件其实是明文。
+     * 所以这里只作为**提示**交给播放器（先按普通直链试播，真失败时文案里说明原因），
+     * 不再像以前那样在解析层直接拒绝播放。
+     */
+    val encrypted: Boolean = false,
 )
 
 data class LyricLine(
