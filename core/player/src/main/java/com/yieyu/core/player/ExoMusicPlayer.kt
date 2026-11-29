@@ -16,6 +16,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.player.audio.HeaderAwareDataSources
@@ -59,9 +61,16 @@ class ExoMusicPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val urlResolver: UrlResolver,
     private val store: PlaybackStore,
+    private val playbackSettings: PlaybackSettings,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** 媒体音频用途；焦点是否要抢由「播放设置」决定，所以单独抽出来 */
+    private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
 
     /** songId → Song（懒解析时要拿到标题/时长等）；上限 200 条，避免长队列无限涨 */
     private val songRegistry = object : LinkedHashMap<String, Song>(64, 0.75f, true) {
@@ -91,13 +100,8 @@ class ExoMusicPlayer @Inject constructor(
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
         .setRenderersFactory(SpectrumRenderersFactory(appContext, spectrumProcessor))
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(),
-            /* handleAudioFocus = */ true,
-        )
+        .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+        // 耳机拔出/蓝牙断开：跟随播放设置里的焦点策略一起交给系统默认行为（暂停）
         .setHandleAudioBecomingNoisy(true)
         .build()
 
@@ -165,8 +169,21 @@ class ExoMusicPlayer @Inject constructor(
 
     init {
         exoPlayer.addListener(listener)
+        applyAudioFocusBehavior()
         scope.launch { progressTicker() }
         scope.launch { restore() }
+    }
+
+    /**
+     * 按播放设置决定要不要抢音频焦点。
+     *
+     * `handleAudioFocus = true` → 别的应用出声时暂停自己（系统标准行为）
+     * `false` → 共同播放，不打断对方
+     */
+    private fun applyAudioFocusBehavior() {
+        if (isReleased) return
+        val wantsFocus = playbackSettings.options().audioFocus == AudioFocusBehavior.PAUSE
+        runCatching { exoPlayer.setAudioAttributes(audioAttributes, wantsFocus) }
     }
 
     // ---------------------------------------------------------------- 队列
@@ -177,6 +194,9 @@ class ExoMusicPlayer @Inject constructor(
             stop()
             return
         }
+
+        // 用户可能刚在设置页改过「其他应用播放时」，每次起播重新应用一次
+        applyAudioFocusBehavior()
 
         val index = startIndex.coerceIn(0, songs.lastIndex)
         songs.forEach { songRegistry[it.id] = it }
@@ -390,6 +410,11 @@ class ExoMusicPlayer @Inject constructor(
         val song = snapshot.currentSong ?: return
         val message = error?.message ?: "播放失败"
 
+        // 失败前先看一眼「这条直链是不是加密的」：清缓存之后就查不到了
+        val wasEncrypted = urlResolver
+            .peek(UrlResolver.keyOf(song.id, qualityFor(song.id)))
+            ?.encrypted == true
+
         urlResolver.invalidate(song.id, qualityFor(song.id))
 
         while (!isReleased) {
@@ -402,13 +427,23 @@ class ExoMusicPlayer @Inject constructor(
             }
         }
 
-        val canSkip = snapshot.queue.size > 1 && snapshot.playMode != PlayMode.SINGLE_LOOP
+        // 加密直链是"已知原因"的失败，必须说清楚，不能只甩一句 ExoPlayer 的原始异常
+        val finalMessage = if (wasEncrypted) {
+            "「${song.title}」拿到的是加密直链（服务端回了 ekey），当前版本还不支持解密。" +
+                "把音质调低一档通常能拿到明文直链。"
+        } else {
+            message
+        }
+
+        val canSkip = playbackSettings.options().autoSkipOnError &&
+            snapshot.queue.size > 1 &&
+            snapshot.playMode != PlayMode.SINGLE_LOOP
         if (canSkip) {
             updateState { it.copy(isBuffering = false, isPlaying = false, error = "「${song.title}」播放失败，已跳过") }
             exoPlayer.seekToNextMediaItem()
             exoPlayer.playWhenReady = true
         } else {
-            updateState { it.copy(isBuffering = false, isPlaying = false, error = message) }
+            updateState { it.copy(isBuffering = false, isPlaying = false, error = finalMessage) }
         }
     }
 
@@ -507,7 +542,8 @@ class ExoMusicPlayer @Inject constructor(
             snapshot.positionMs,
         )
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = false
+        // 冷启动默认不自动播；「启动后自动播放」开了就接着播上次那首
+        exoPlayer.playWhenReady = playbackSettings.options().autoPlayOnStart
         prefetchAhead()
     }
 
