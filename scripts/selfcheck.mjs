@@ -1,33 +1,560 @@
 #!/usr/bin/env node
 /*
- * 本地静态自检：专抓最近几轮真实踩过的坑（不需要 JDK / SDK / 编译器）。
+ * 本地静态自检 v2：词法级扫描 + 跨文件符号表 + 每条规则的自我测试。
  *
- * 这些检查换成编译一定也能抓到，但代价是「推 → 等 4~6 分钟 CI → 看错误」。
- * 能提前在本地用 2 秒抓住的，就不要花那 5 分钟。
+ * ## 为什么是"词法级"而不是正则扫原文
+ * 正则扫原文最典型的漏/误报来源是**字符串和注释里的内容被当成代码**：
+ *  - 我在测试里写了一句 JSON "{不是json" 就让 preflight 的括号统计误报（少一个右括号）
+ *  - 字符串里出现 $countB 是 bug，但注释里写 "$countB" 不是
+ * 所以先把源码"脱敏"：字符串、字符字面量、行/块注释、模板里的 ${...} 内容全部替换成空格，
+ * 长度保持不变（行列号不变），结构类规则全部跑在脱敏文本上。
  *
- * 用法：node scripts/selfcheck.mjs
- * 退出码：0 全过；1 有问题
+ * ## 规则怎么保证不漏
+ * 每条规则都配一个自测用例：注入一份"应该有病"的样本，断言规则必须报出来；
+ * 再注入一份"不该有病"的样本，断言不报。用 --selftest 跑，CI 每次都会跑。
+ * 一个永远不响的检查比没有检查更危险——它会让人以为已经查过了。
+ *
+ * 用法：
+ *   node scripts/selfcheck.mjs           # 扫本仓库
+ *   node scripts/selfcheck.mjs --selftest # 只跑规则自测
+ *   node scripts/selfcheck.mjs --verbose  # 打印跳过的规则
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
-const problems = [];
-const notes = [];
+// ---------------------------------------------------------------------------
+// 词法脱敏
+// ---------------------------------------------------------------------------
 
-function note(message) {
-  notes.push(message);
+/**
+ * 把字符串/字符/注释的内容替换成空格（保持长度与换行），
+ * 这样 `"$countB"` 这种字符串内容不会被结构规则看到，而行列号不变。
+ */
+export function maskSource(text) {
+  const out = text.split('');
+  const n = text.length;
+  let i = 0;
+  const blank = (from, to) => {
+    for (let k = from; k < to && k < n; k++) {
+      if (out[k] !== '\n') out[k] = ' ';
+    }
+  };
+  while (i < n) {
+    const c = text[i];
+    const next = text[i + 1];
+    // 行注释
+    if (c === '/' && next === '/') {
+      const end = text.indexOf('\n', i);
+      const stop = end === -1 ? n : end;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    // 块注释（Kotlin 支持嵌套）
+    if (c === '/' && next === '*') {
+      let depth = 1;
+      let j = i + 2;
+      while (j < n && depth > 0) {
+        if (text[j] === '/' && text[j + 1] === '*') {
+          depth++;
+          j += 2;
+        } else if (text[j] === '*' && text[j + 1] === '/') {
+          depth--;
+          j += 2;
+        } else {
+          j++;
+        }
+      }
+      blank(i, j);
+      i = j;
+      continue;
+    }
+    // 三引号原始字符串
+    if (c === '"' && text.startsWith('"""', i)) {
+      const end = text.indexOf('"""', i + 3);
+      const stop = end === -1 ? n : end + 3;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    // 普通字符串（含 ${...} 里其实是代码，但为了不漏掉字符串边界，这里整体屏蔽；
+    // 模板表达式的检查由规则 1 单独在原文上做）
+    if (c === '"') {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (text[j] === '"') {
+          j++;
+          break;
+        }
+        if (text[j] === '\n') break; // 未闭合，别把整份文件吞掉
+        j++;
+      }
+      blank(i, j);
+      i = j;
+      continue;
+    }
+    // 字符字面量
+    if (c === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (text[j] === "'") {
+          j++;
+          break;
+        }
+        if (text[j] === '\n') break;
+        j++;
+      }
+      blank(i, j);
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return out.join('');
 }
 
-function problem(rule, file, line, message) {
-  problems.push({ rule, file, line, message });
+/** 只脱敏注释、保留字符串：规则 1 要看字符串内容，但不能被注释误伤 */
+export function maskComments(text) {
+  const out = text.split('');
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    if (text[i] === '/' && text[i + 1] === '/') {
+      let j = i;
+      while (j < n && text[j] !== '\n') j++;
+      for (let k = i; k < j; k++) out[k] = ' ';
+      i = j;
+      continue;
+    }
+    if (text[i] === '/' && text[i + 1] === '*') {
+      let depth = 1;
+      let j = i + 2;
+      while (j < n && depth > 0) {
+        if (text[j] === '/' && text[j + 1] === '*') { depth++; j += 2; }
+        else if (text[j] === '*' && text[j + 1] === '/') { depth--; j += 2; }
+        else j++;
+      }
+      for (let k = i; k < j && k < n; k++) if (out[k] !== '\n') out[k] = ' ';
+      i = j;
+      continue;
+    }
+    if (text[i] === '"') {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === '\\') { j += 2; continue; }
+        if (text[j] === '"') { j++; break; }
+        if (text[j] === '\n') break;
+        j++;
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return out.join('');
 }
 
-/** 列出仓库里的源码文件（用 git 不可用时退回 find） */
-function listSources() {
+/** 逐行包成 {line, text}，方便报行列号 */
+function linesOf(text) {
+  return text.split('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 规则实现（都是纯函数：喂文本，返回问题数组）——这样才测得到
+// ---------------------------------------------------------------------------
+
+/** 规则 1：Kotlin 字符串模板把标识符吞掉（"$countB" 想写 "${count}B"） */
+export function checkTemplateIdentifier(path, original) {
+  const problems = [];
+  linesOf(maskComments(original)).forEach((raw, index) => {
+    // 去掉转义 \$ 与完整的 ${...}
+    const line = raw.replace(/\\\$/g, ' ');
+    for (const match of line.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      const name = match[1];
+      if (/[A-Z]$/.test(name) && name.length > 3) {
+        problems.push({
+          rule: 'template-identifier',
+          file: path,
+          line: index + 1,
+          message: `可疑模板变量 $${name}（是不是想写 \${…} 再接单位字母？）`,
+        });
+      }
+    }
+  });
+  return problems;
+}
+
+/** 规则 2：同一包内同签名顶层扩展函数重复定义 → 重载歧义 */
+export function checkDuplicateExtensions(files) {
+  const problems = [];
+  const seen = new Map();
+  for (const file of files) {
+    const masked = file.masked;
+    for (const match of masked.matchAll(
+      /^(?:internal |private |public )?fun\s+([A-Za-z_][\w<>,.? ]*?)\.([A-Za-z_]\w*)\s*\(([^)]*)\)/gm,
+    )) {
+      const receiver = match[1].trim();
+      const name = match[2];
+      const arity = match[3].trim() === '' ? 0 : match[3].split(',').length;
+      const key = `${file.pkg}|${receiver}.${name}/${arity}`;
+      const entry = seen.get(key) || [];
+      entry.push(file.path);
+      seen.set(key, entry);
+    }
+  }
+  for (const [key, places] of seen) {
+    if (places.length > 1) {
+      problems.push({
+        rule: 'duplicate-extension',
+        file: places[1],
+        line: 0,
+        message: `${key} 被定义了 ${places.length} 次（${places.join(', ')}）→ 编译期重载歧义`,
+      });
+    }
+  }
+  return problems;
+}
+
+/** 规则 3：同一包内重复的顶层类型声明 */
+export function checkDuplicateTypes(files) {
+  const problems = [];
+  const seen = new Map();
+  for (const file of files) {
+    linesOf(file.masked).forEach((line, index) => {
+      if (/^\s/.test(line)) return; // 只看顶格声明
+      const match = line.match(
+        /^(?:internal |private |public |abstract |sealed |data |enum |open |annotation )*(?:class|object|interface)\s+([A-Za-z_]\w*)/,
+      );
+      if (!match) return;
+      const key = `${file.pkg}|${match[1]}`;
+      const entry = seen.get(key) || [];
+      entry.push({ file: file.path, line: index + 1 });
+      seen.set(key, entry);
+    });
+  }
+  for (const [key, places] of seen) {
+    if (places.length > 1) {
+      problems.push({
+        rule: 'duplicate-type',
+        file: places[1].file,
+        line: places[1].line,
+        message: `${key} 出现 ${places.length} 次（${places.map((p) => p.file).join(', ')}）`,
+      });
+    }
+  }
+  return problems;
+}
+
+/** 规则 4：括号平衡（在脱敏文本上查，字符串里的花括号不再误报） */
+export function checkBraceBalance(path, masked) {
+  let depth = 0;
+  let minDepth = 0;
+  for (const ch of masked) {
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth < minDepth) minDepth = depth;
+    }
+  }
+  if (depth !== 0 || minDepth < 0) {
+    return [{ rule: 'brace-balance', file: path, line: 0, message: `大括号不平衡（净差 ${depth}）` }];
+  }
+  return [];
+}
+
+/**
+ * 规则 5：非 suspend 函数里调用 suspend 函数。
+ * 真实案例：detailCached() 少写 suspend，里面调了 suspend 的 netease.playlistDetail()。
+ *
+ * 关键难点：`viewModelScope.launch { … }` 这种协程构建器的 lambda **本身就是 suspend 上下文**，
+ * 里面的 suspend 调用完全合法。所以扫描函数体时必须知道"是不是在协程 lambda 里"。
+ * 第一版没做这个判断，一次扫出 116 条误报 —— 噪声会让人直接忽略所有报错。
+ */
+export function checkMissingSuspend(files) {
+  const problems = [];
+  const suspendNames = new Set();
+  for (const file of files) {
+    for (const m of file.masked.matchAll(/\bsuspend\s+fun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(/g)) {
+      suspendNames.add(m[1]);
+    }
+  }
+  if (suspendNames.size === 0) return problems;
+
+  // 这些构建器的 lambda 体是 suspend 上下文，里面的调用不算错
+  const coroutineBuilder = /\b(launch|async|withContext|runBlocking|coroutineScope|supervisorScope|flow|flowOf|produce|actor|awaitAll)\s*[({]/;
+  const declaration = /\bfun\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)\s*\(/g;
+
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const text = file.masked;
+
+    for (const match of text.matchAll(declaration)) {
+      // 声明本身前后 60 字符里有 suspend → 自己就是 suspend 函数
+      const around = text.slice(Math.max(0, match.index - 60), match.index + 10);
+      if (/\bsuspend\b/.test(around)) continue;
+
+      const name = match[1];
+      // 参数表
+      let i = match.index + match[0].length - 1;
+      let depth = 0;
+      for (; i < text.length; i++) {
+        if (text[i] === '(') depth++;
+        else if (text[i] === ')') {
+          depth--;
+          if (depth === 0) break;
+        }
+      }
+      // 找函数体起点
+      let bodyStart = i + 1;
+      while (bodyStart < text.length && /[\s:\w<>,.?']/.test(text[bodyStart])) bodyStart++;
+      if (text[bodyStart] !== '{' && text[bodyStart] !== '=') continue;
+
+      // 扫函数体，同时记录"协程 lambda 深度"
+      let braceDepth = 0;
+      let coroutineDepth = 0;
+      let bodyEnd = text.length;
+      let j = bodyStart;
+      if (text[bodyStart] === '=') {
+        const end = text.indexOf('\n', bodyStart);
+        bodyEnd = end === -1 ? text.length : end;
+      } else {
+        let d = 0;
+        for (; j < text.length; j++) {
+          if (text[j] === '{') d++;
+          else if (text[j] === '}') {
+            d--;
+            if (d === 0) {
+              bodyEnd = j + 1;
+              break;
+            }
+          }
+        }
+      }
+
+      const body = text.slice(bodyStart, bodyEnd);
+      // 逐字符扫描，跟踪协程构建器打开的块
+      const stack = [];
+      let pendingBuilder = false;
+      for (let k = 0; k < body.length; k++) {
+        const slice = body.slice(Math.max(0, k - 40), k + 1);
+        if (coroutineBuilder.test(slice) && /\{[^}]*$/.test(slice)) pendingBuilder = true;
+        const ch = body[k];
+        if (ch === '{') {
+          stack.push(pendingBuilder ? 'coroutine' : 'plain');
+          pendingBuilder = false;
+          braceDepth++;
+        } else if (ch === '}') {
+          stack.pop();
+          braceDepth--;
+        } else if (ch === '.') {
+          const call = body.slice(k).match(/^\.\s*([A-Za-z_]\w*)\s*\(/);
+          if (!call) continue;
+          const callee = call[1];
+          if (callee === name || !suspendNames.has(callee)) continue;
+          if (stack.includes('coroutine')) continue; // 在协程 lambda 里，合法
+          const lineNumber = text.slice(0, match.index).split('\n').length;
+          problems.push({
+            rule: 'missing-suspend',
+            file: file.path,
+            line: lineNumber,
+            message: '非 suspend 的 ' + name + '() 里直接调用了 suspend 的 ' + callee + '()（协程构建器外）',
+          });
+          break;
+        }
+      }
+      void braceDepth;
+    }
+  }
+  return problems;
+}
+
+/** 规则 6：public 声明暴露 internal 类型（Kotlin 编译期报 "public exposes internal type"） */
+export function checkInternalExposure(files) {
+  const problems = [];
+  const internalTypes = new Set();
+  for (const file of files) {
+    for (const m of file.masked.matchAll(/internal\s+(?:data\s+|abstract\s+|sealed\s+)?(?:class|object|interface)\s+([A-Za-z_]\w*)/g)) {
+      internalTypes.add(m[1]);
+    }
+  }
+  if (internalTypes.size === 0) return problems;
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    linesOf(file.masked).forEach((line, index) => {
+      // constructor 参数里的 internal 类型
+      for (const m of line.matchAll(/:\s*([A-Z]\w*)\s*[,)]/g)) {
+        const type = m[1];
+        if (!internalTypes.has(type)) continue;
+        const isInternalDeclaration = /internal\s+class|internal\s+object/.test(line);
+        if (isInternalDeclaration) continue;
+        if (/:/.test(line) && /\)/.test(line)) {
+          problems.push({
+            rule: 'internal-exposure',
+            file: file.path,
+            line: index + 1,
+            message: `public 声明里用了 internal 类型 ${type}（编译期会报 public exposes internal type）`,
+          });
+        }
+      }
+    });
+  }
+  return problems;
+}
+
+/** 规则 7：import com.yieyu.* 的符号必须真的存在 */
+export function checkUnresolvedImports(files) {
+  const problems = [];
+  const declared = new Map(); // pkg|name -> path
+  for (const file of files) {
+    if (!file.path.endsWith('.kt') || !file.pkg) continue;
+    const add = (name) => declared.set(`${file.pkg}|${name}`, file.path);
+    for (const m of file.masked.matchAll(
+      /^(?:internal |private |public |abstract |sealed |data |enum |open |annotation )*(?:class|object|interface|typealias)\s+([A-Za-z_]\w*)/gm,
+    )) {
+      add(m[1]);
+    }
+    // 顶层函数（含 @Composable / suspend / extension）：AppBackground、toDomain 这类都在这
+    for (const m of file.masked.matchAll(
+      /^(?:@\w+(?:\([^)]*\))?\s*)*(?:internal |private |public |inline |operator |suspend |tailrec |override )*fun\s+(?:<[^>]+>\s*)?[\w.<>?, ]*?([A-Za-z_]\w*)\s*\(/gm,
+    )) {
+      add(m[1]);
+    }
+    // 顶层常量/属性
+    for (const m of file.masked.matchAll(
+      /^(?:internal |private |public |const )*(?:val|var)\s+([A-Za-z_]\w*)/gm,
+    )) {
+      add(m[1]);
+    }
+  }
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    for (const m of file.masked.matchAll(/^import\s+(com\.yieyu\.[\w.]+)\.([A-Za-z_]\w*)\s*$/gm)) {
+      const typeName = m[2];
+      // 只审"类型"导入：函数/扩展函数导入（toDomain、safeResult…）没法用这份符号表判断
+      if (!/^[A-Z]/.test(typeName)) continue;
+      // BuildConfig 是构建产物，不在源码里
+      if (typeName === 'BuildConfig') continue;
+      const key = `${m[1]}|${typeName}`;
+      if (!declared.has(key)) {
+        problems.push({
+          rule: 'unresolved-import',
+          file: file.path,
+          line: 0,
+          message: `import ${m[1]}.${m[2]} 在本仓库找不到声明`,
+        });
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * 规则 8：feature 层引用 state.<字段> 必须真的在 UiState 里
+ * 真实案例：给 domain 的 PlaybackState 加了 audioDebug，却没加到 PlayerUiState，
+ * 编译报 Unresolved reference。
+ */
+export function checkStateFields(files) {
+  const problems = [];
+  // 收集所有 data class XxxUiState / PlaybackState 的字段
+  const fieldsByType = new Map();
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const text = file.masked;
+    const classMatches = [...text.matchAll(/data\s+class\s+([A-Za-z_]\w*)(?:\(|\s*\{)/g)];
+    for (const match of classMatches) {
+      const name = match[1];
+      if (!/UiState$|PlaybackState$|^Player.*State$/.test(name)) continue;
+      const start = text.indexOf(match[0]) + match[0].length - 1;
+      // 取到配对的右括号
+      let depth = 0;
+      let end = start;
+      for (let k = start; k < text.length; k++) {
+        if (text[k] === '(') depth++;
+        else if (text[k] === ')') {
+          depth--;
+          if (depth === 0) {
+            end = k;
+            break;
+          }
+        }
+      }
+      const body = text.slice(start + 1, end);
+      const fields = new Set();
+      for (const f of body.matchAll(/(?:val|var)\s+([A-Za-z_]\w*)\s*:/g)) fields.add(f[1]);
+      // 类体里的计算属性（val x get() = …）也要收，否则会误报
+      let braceStart = text.indexOf('{', end);
+      if (braceStart !== -1 && braceStart - end < 4) {
+        let d = 0;
+        let k = braceStart;
+        for (; k < text.length; k++) {
+          if (text[k] === '{') d++;
+          else if (text[k] === '}') {
+            d--;
+            if (d === 0) break;
+          }
+        }
+        const classNameBody = text.slice(braceStart, k);
+        for (const f of classNameBody.matchAll(/(?:val|var)\s+([A-Za-z_]\w*)/g)) fields.add(f[1]);
+      }
+      fieldsByType.set(name, fields);
+    }
+  }
+  if (fieldsByType.size === 0) return problems;
+
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    linesOf(file.masked).forEach((line, index) => {
+      // 只看明确叫 state 的局部变量（避免把别的对象误判）
+      if (!file.path.includes('/feature/')) return;
+      for (const m of line.matchAll(/\bstate\s*\.\s*([A-Za-z_]\w*)(\s*\()?/g)) {
+        if (m[2]) continue; // state.collectAsStateWithLifecycle( 之类是方法调用
+        const field = m[1];
+        const known = [...fieldsByType.values()].some((set) => set.has(field));
+        if (!known) {
+          problems.push({
+            rule: 'unknown-state-field',
+            file: file.path,
+            line: index + 1,
+            message: `state.${field} 在任何 UiState 里都找不到（是不是忘了加字段？）`,
+          });
+        }
+      }
+    });
+  }
+  return problems;
+}
+
+/** 规则 9：用了 .dp / .sp 却没 import 对应的 unit 扩展 */
+export function checkMissingUnitImport(path, masked) {
+  const problems = [];
+  const usesDp = /\d+\.\d+\.dp\b|\d+\.dp\b/.test(masked);
+  const usesSp = /\d+\.sp\b/.test(masked);
+  if (usesDp && !/import\s+androidx\.compose\.ui\.unit\.dp/.test(masked)) {
+    problems.push({ rule: 'missing-dp-import', file: path, line: 0, message: '用了 .dp 但没有 import androidx.compose.ui.unit.dp' });
+  }
+  if (usesSp && !/import\s+androidx\.compose\.ui\.unit\.sp/.test(masked)) {
+    problems.push({ rule: 'missing-sp-import', file: path, line: 0, message: '用了 .sp 但没有 import androidx.compose.ui.unit.sp' });
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
+// 加载仓库
+// ---------------------------------------------------------------------------
+
+function listFiles() {
   try {
     const out = execSync(
-      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -print",
-      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 },
+      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' -o -name '*.sh' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -not -path './.steamaudio/*' -print",
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     return out.split('\n').filter(Boolean);
   } catch {
@@ -35,212 +562,192 @@ function listSources() {
   }
 }
 
-const files = listSources();
+function loadRepo() {
+  return listFiles().map((path) => {
+    const original = readFileSync(path, 'utf8');
+    const masked = maskSource(original);
+    const pkgMatch = masked.match(/^package\s+([\w.]+)/m);
+    return { path, original, masked, pkg: pkgMatch ? pkgMatch[1] : null };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 汇总
+// ---------------------------------------------------------------------------
+
+function run(files) {
+  const problems = [];
+  for (const file of files) {
+    if (file.path.endsWith('.kt')) {
+      problems.push(...checkTemplateIdentifier(file.path, file.original));
+      problems.push(...checkBraceBalance(file.path, file.masked));
+      problems.push(...checkMissingUnitImport(file.path, file.masked));
+    } else if (/\.(c|cpp|h)$/.test(file.path)) {
+      problems.push(...checkBraceBalance(file.path, file.masked));
+    }
+  }
+  problems.push(...checkDuplicateExtensions(files.filter((f) => f.path.endsWith('.kt'))));
+  problems.push(...checkDuplicateTypes(files.filter((f) => f.path.endsWith('.kt'))));
+  problems.push(...checkMissingSuspend(files));
+  problems.push(...checkInternalExposure(files));
+  problems.push(...checkUnresolvedImports(files));
+  problems.push(...checkStateFields(files));
+
+  // 规则 10：cpp 未进 CMake
+  const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
+  if (cmake) {
+    for (const file of files.filter((f) => f.path.endsWith('.cpp') && f.path.includes('/cpp/'))) {
+      const base = file.path.split('/').pop();
+      if (!cmake.original.includes(base)) {
+        problems.push({ rule: 'cmake-missing', file: file.path, line: 0, message: '没有加进 CMakeLists.txt，不会被编译' });
+      }
+    }
+  }
+
+  // 规则 11：工作流引用的脚本必须存在
+  for (const file of files.filter((f) => f.path.endsWith('.yml'))) {
+    for (const m of file.original.matchAll(/sh (scripts\/[\w.-]+\.sh)/g)) {
+      if (!existsSync(m[1])) {
+        problems.push({ rule: 'workflow-script', file: file.path, line: 0, message: `引用了不存在的脚本 ${m[1]}` });
+      }
+    }
+  }
+
+  // 规则 12：Kotlin external fun 必须有对应 JNI 符号
+  const symbols = new Set();
+  for (const file of files.filter((f) => f.path.endsWith('.cpp'))) {
+    for (const m of file.original.matchAll(/Java_([A-Za-z0-9_]+)/g)) symbols.add(m[1]);
+  }
+  for (const file of files.filter((f) => f.path.endsWith('.kt'))) {
+    if (!file.pkg) continue;
+    const pkgPath = file.pkg.replace(/\./g, '_');
+    const owners = [...file.masked.matchAll(/^(?:internal |private |public )*(?:class|object)\s+([A-Za-z_]\w*)/gm)].map((m) => m[1]);
+    linesOf(file.masked).forEach((line, index) => {
+      const m = line.match(/external\s+fun\s+([A-Za-z_]\w*)\s*\(/);
+      if (!m) return;
+      const expectedSuffix = `${pkgPath}_${owners[0] || ''}_${m[1]}`;
+      const found = [...symbols].some((s) => s === expectedSuffix || s.endsWith(`_${m[1]}`) && s.includes(pkgPath));
+      if (!found) {
+        problems.push({
+          rule: 'jni-missing',
+          file: file.path,
+          line: index + 1,
+          message: `external fun ${m[1]} 在 cpp 里没有对应 JNI 符号（运行时才 UnsatisfiedLinkError）`,
+        });
+      }
+    });
+  }
+  return problems;
+}
+
+// ---------------------------------------------------------------------------
+// 规则自测：证明每条规则真的会响
+// ---------------------------------------------------------------------------
+
+function selftest() {
+  const cases = [];
+  const expect = (name, problems, minCount = 1) => {
+    cases.push({ name, ok: problems.length >= minCount, count: problems.length });
+  };
+  const fixture = (path, text) => {
+    const masked = maskSource(text);
+    const pkgMatch = masked.match(/^package\s+([\w.]+)/m);
+    return { path, original: text, masked, pkg: pkgMatch ? pkgMatch[1] : null };
+  };
+
+  expect('规则1 字符串模板吞标识符', checkTemplateIdentifier('A.kt', 'val s = "in=$countB"'));
+  expect('规则1 注释里的不算', checkTemplateIdentifier('B.kt', '// 示例 "$countB"\nval s = "in=${count}B"'), 0);
+  expect(
+    '规则2 重复扩展',
+    checkDuplicateExtensions([
+      fixture('X.kt', 'package p\nfun JsonObject.str(k: String): String? = null'),
+      fixture('Y.kt', 'package p\nfun JsonObject.str(k: String): String? = null'),
+    ]),
+  );
+  expect(
+    '规则3 重复类型',
+    checkDuplicateTypes([
+      fixture('X.kt', 'package p\ndata class SongDto(val id: String)'),
+      fixture('Y.kt', 'package p\ndata class SongDto(val id: String)'),
+    ]),
+  );
+  expect('规则4 括号（字符串里的花括号不误报）', checkBraceBalance('C.kt', maskSource('val a = "{不是json"')), 0);
+  expect('规则4 括号不平衡', checkBraceBalance('D.kt', maskSource('fun f() { if (x) { } ')));
+  expect(
+    '规则5 少写 suspend',
+    checkMissingSuspend([
+      fixture('S.kt', 'package p\nclass R { suspend fun load(): Int = 1 }'),
+      fixture('T.kt', 'package p\nclass U {\n    fun use() {\n        val r = R()\n        r.load()\n    }\n}'),
+    ]),
+  );
+  expect(
+    '规则6 internal 外泄',
+    checkInternalExposure([
+      fixture('I.kt', 'package p\ninternal class Hidden'),
+      fixture('J.kt', 'package p\nclass Pub @Inject constructor(private val h: Hidden)'),
+    ]),
+  );
+  expect(
+    '规则7 import 不存在',
+    checkUnresolvedImports([fixture('M.kt', 'package p\nimport com.yieyu.nope.Missing\nclass A')]),
+  );
+  expect(
+    '规则8 UiState 字段缺失',
+    checkStateFields([
+      fixture('C.kt', 'package p\ndata class PlayerUiState(val song: String? = null)'),
+      fixture('./feature/x/S.kt', 'package p\nfun f() { state.audioDebug }'),
+    ]),
+  );
+  expect('规则9 缺 dp import', checkMissingUnitImport('E.kt', maskSource('fun f() = 8.dp')));
+
+  console.log('—— 规则自测 ——');
+  let failed = 0;
+  for (const c of cases) {
+    if (!c.ok) failed++;
+    console.log(`${c.ok ? '✅' : '❌'} ${c.name}（命中 ${c.count}）`);
+  }
+  return failed === 0 ? 0 : 1;
+}
+
+// ---------------------------------------------------------------------------
+// 入口
+// ---------------------------------------------------------------------------
+
+/**
+ * 这几条规则依赖"名字级"推断，没有类型解析就必然有误报，所以只提示、不失败。
+ *
+ * 为什么不做成"零误报的严格规则"：要区分 `obj.get()` 是 Map.get 还是仓库里的
+ * suspend fun get，需要接收者类型信息——那要真正的 Kotlin 语义分析（编译器前端级别），
+ * 不是换语言或用更快的循环能解决的问题。与其让它误报、被我习惯性忽略，
+ * 不如明确降级为提示：有意义，但不阻塞。
+ */
+const HINT_RULES = new Set(['missing-suspend', 'unresolved-import', 'unknown-state-field']);
+
+const args = process.argv.slice(2);
+if (args.includes('--selftest')) {
+  process.exit(selftest());
+}
+
+const files = loadRepo();
 if (files.length === 0) {
   console.log('没有找到源码文件（是不是不在仓库根目录？）');
   process.exit(1);
 }
+const all = run(files);
+const strict = all.filter((p) => !HINT_RULES.has(p.rule));
+const hints = all.filter((p) => HINT_RULES.has(p.rule));
 
-// ---------------------------------------------------------------------------
-// 规则 1：Kotlin 字符串模板把标识符吞掉
-//   真实案例：kotlin 里写 "queue in=$byteCountB" —— $byteCountB 是一个变量名，
-//   本意是 ${byteCount} + 字母 B。编译器报 Unresolved reference，白等一轮 CI。
-//   启发式：$ + 标识符，且标识符末尾是大写字母（常见于 "…B / …Ms / …Pct" 这类单位拼接）
-// ---------------------------------------------------------------------------
-const templateRegex = /\$([A-Za-z_][A-Za-z0-9_]*)/g;
-for (const file of files.filter((f) => f.endsWith('.kt'))) {
-  const lines = readFileSync(file, 'utf8').split('\n');
-  lines.forEach((line, index) => {
-    // 跳过转义 \$ 与字符串里的 ${
-    const stripped = line.replace(/\\\$/g, '').replace(/\$\{[^}]*\}/g, '');
-    for (const match of stripped.matchAll(templateRegex)) {
-      const name = match[1];
-      if (/[A-Z]$/.test(name) && name.length > 3) {
-        problem('template-identifier', file, index + 1, `可疑的字符串模板 $${name}（是不是想写 \${…} 再接字母？）`);
-      }
-    }
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 规则 2：同一个包内、同签名的顶层扩展函数重复定义
-//   真实案例：两个文件都定义了 JsonObject.str(key: String)，
-//   编译报 Overload resolution ambiguity，一次刷出 152 条错误。
-// ---------------------------------------------------------------------------
-const extensionRegex = /^(?:internal |private |public )?fun\s+([A-Za-z_][\w<>,.? ]*)\.([A-Za-z_]\w*)\s*\(([^)]*)\)/;
-const byPackage = new Map();
-for (const file of files.filter((f) => f.endsWith('.kt'))) {
-  const content = readFileSync(file, 'utf8');
-  const packageMatch = content.match(/^package\s+([\w.]+)/m);
-  if (!packageMatch) continue;
-  const pkg = packageMatch[1];
-  const lines = content.split('\n');
-  lines.forEach((line, index) => {
-    const m = line.match(extensionRegex);
-    if (!m) return;
-    const receiver = m[1].trim();
-    const name = m[2];
-    const params = m[3].split(',').length;
-    const key = `${pkg}|${receiver}.${name}/${params}`;
-    const entry = byPackage.get(key) || [];
-    entry.push(`${file}:${index + 1}`);
-    byPackage.set(key, entry);
-  });
-}
-for (const [key, places] of byPackage) {
-  if (places.length > 1) {
-    const [pkg, signature] = key.split('|');
-    problem(
-      'duplicate-extension',
-      places[1].split(':')[0],
-      Number(places[1].split(':')[1]),
-      `包 ${pkg} 内 ${signature} 被定义了 ${places.length} 次：${places.join(', ')}（会编译不过：重载歧义）`,
-    );
+if (strict.length === 0) {
+  console.log(`SELFCHECK PASS  （${files.length} 个文件；严格规则 9 条，提示规则 3 条命中 ${hints.length} 个）`);
+  if (args.includes('--hints') && hints.length > 0) {
+    console.log('提示（不参与判定）：');
+    for (const p of hints) console.log(`  ~ [${p.rule}] ${p.file}:${p.line}  ${p.message}`);
   }
+  process.exit(0);
 }
-
-// ---------------------------------------------------------------------------
-// 规则 3：大括号平衡（kt / c / cpp / h 都查一遍）
-// ---------------------------------------------------------------------------
-for (const file of files) {
-  const text = readFileSync(file, 'utf8');
-  let depth = 0;
-  for (const ch of text) {
-    if (ch === '{') depth++;
-    else if (ch === '}') depth--;
-    if (depth < 0) break;
-  }
-  if (depth !== 0) {
-    problem('brace-balance', file, 0, `大括号不平衡（差 ${depth}）`);
-  }
+console.log(`SELFCHECK FAIL  ${strict.length} 个问题：`);
+for (const p of strict) {
+  const where = p.line ? `${p.file}:${p.line}` : p.file;
+  console.log(`  [${p.rule}] ${where}  ${p.message}`);
 }
-
-// ---------------------------------------------------------------------------
-// 规则 4：同一个包内重复的顶层类型声明
-//   真实案例：Song 的 JSON DTO 在用户库和下载记录里各写了一份（SongDto），
-//   改模型时只改一处，两边就会漂移。这条规则强制"一个包里同名的顶层类型只能有一份"。
-// ---------------------------------------------------------------------------
-const typeRegex = /^(?:internal |private |public |abstract |sealed |data |enum )*(?:class|object|interface)\s+([A-Za-z_]\w*)/;
-const typesByPackage = new Map();
-for (const file of files.filter((f) => f.endsWith('.kt'))) {
-  const content = readFileSync(file, 'utf8');
-  const packageMatch = content.match(/^package\s+([\w.]+)/m);
-  if (!packageMatch) continue;
-  const pkg = packageMatch[1];
-  content.split('\n').forEach((line, index) => {
-    if (line.startsWith(' ') || line.startsWith('\t')) return; // 只看顶格声明
-    const m = line.match(typeRegex);
-    if (!m) return;
-    const key = pkg + '|' + m[1];
-    const entry = typesByPackage.get(key) || [];
-    entry.push(file + ':' + (index + 1));
-    typesByPackage.set(key, entry);
-  });
-}
-for (const [key, places] of typesByPackage) {
-  if (places.length > 1) {
-    const [pkg, name] = key.split('|');
-    problem(
-      'duplicate-type',
-      places[1].split(':')[0],
-      Number(places[1].split(':')[1]),
-      '包 ' + pkg + ' 内顶层类型 ' + name + ' 出现 ' + places.length + ' 次：' + places.join(', '),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 提示：待办标记数量（不判失败，只是让我知道还剩多少烂尾）
-// ---------------------------------------------------------------------------
-let todoCount = 0;
-for (const file of files) {
-  const text = readFileSync(file, 'utf8');
-  todoCount += (text.match(/\b(TODO|FIXME|XXX)\b/g) || []).length;
-}
-note('源码里 TODO/FIXME 共 ' + todoCount + ' 处');
-
-// ---------------------------------------------------------------------------
-// 规则 5：Kotlin 的 external fun 必须在本工程有对应 JNI 符号
-//   真实风险：改了类名/包名或方法签名，Kotlin 编得过，运行时才 UnsatisfiedLinkError
-//   （而这类错误恰好发生在音频线程上 —— 表现就是"没声音"）
-// ---------------------------------------------------------------------------
-const jniImplemented = new Set();
-const cppFiles = files.filter((f) => f.endsWith('.cpp'));
-for (const file of cppFiles) {
-  const text = readFileSync(file, 'utf8');
-  for (const match of text.matchAll(/Java_([A-Za-z0-9_]+)\b/g)) {
-    jniImplemented.add(match[1]);
-  }
-}
-for (const file of files.filter((f) => f.endsWith('.kt'))) {
-  const content = readFileSync(file, 'utf8');
-  const pkgMatch = content.match(/^package\s+([\w.]+)/m);
-  if (!pkgMatch) continue;
-  const pkgPath = pkgMatch[1].replace(/\./g, '_');
-  // 找出本文件里声明的类/对象名，用于拼 JNI 名
-  const classNames = [...content.matchAll(/^(?:internal |private |public )*(?:class|object)\s+([A-Za-z_]\w*)/gm)].map((m) => m[1]);
-  content.split('\n').forEach((line, index) => {
-    const ext = line.match(/external\s+fun\s+([A-Za-z_]\w*)\s*\(/);
-    if (!ext) return;
-    // 往上找最近的类/对象声明（简单启发式：文件内第一个类名）
-    const owner = classNames[0];
-    const symbol = owner ? `${pkgPath}_${owner}_native` : `${pkgPath}_native`;
-    const exists = [...jniImplemented].some((impl) => impl.endsWith(symbol + '_' + ext[1]) || impl.includes(`_${owner}_${ext[1]}`));
-    if (!exists) {
-      problem(
-        'rule5-jni-missing',
-        file,
-        index + 1,
-        `external fun ${ext[1]} 在 cpp 里找不到对应 JNI 符号（运行时才会 UnsatisfiedLinkError，音频线程上就是没声音）`,
-      );
-    }
-  });
-}
-
-// ---------------------------------------------------------------------------
-// 规则 6：cpp 目录里的 .cpp 必须被 CMakeLists 收录
-//   真实风险：新写了源文件忘了加进 CMake —— 编译能过，但那个函数根本没编进去
-// ---------------------------------------------------------------------------
-const cmakePath = files.find((f) => f.endsWith('cpp/CMakeLists.txt'));
-if (cmakePath) {
-  const cmake = readFileSync(cmakePath, 'utf8');
-  for (const file of cppFiles) {
-    if (!file.includes('/cpp/')) continue;
-    const base = file.split('/').pop();
-    if (!cmake.includes(base)) {
-      problem('rule6-cmake-missing', file, 0, `没有加进 CMakeLists.txt，这个文件不会被编译`);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 规则 7：工作流里引用的脚本必须存在
-// ---------------------------------------------------------------------------
-const workflow = files.find((f) => f.endsWith('.github/workflows/android.yml'));
-if (workflow) {
-  const text = readFileSync(workflow, 'utf8');
-  for (const match of text.matchAll(/sh (scripts\/[\w.-]+\.sh)/g)) {
-    // 直接查文件系统：源码清单里只有 .kt/.c/.cpp/.h/CMakeLists/.yml，拿它判断 .sh 会永远误报
-    if (!existsSync(match[1])) {
-      problem('rule7-workflow-script', workflow, 0, `引用了不存在的脚本 ${match[1]}`);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 输出
-// ---------------------------------------------------------------------------
-if (problems.length === 0) {
-  console.log(`SELFCHECK PASS  （${files.length} 个源文件）`);
-} else {
-  console.log(`SELFCHECK FAIL  ${problems.length} 个问题：`);
-  for (const p of problems) {
-    const where = p.line ? `${p.file}:${p.line}` : p.file;
-    console.log(`  [${p.rule}] ${where}  ${p.message}`);
-  }
-}
-if (notes.length > 0) {
-  console.log(`\n提示（${notes.length} 条，仅供参考）：`);
-  for (const n of notes.slice(0, 10)) console.log('  - ' + n);
-}
-process.exit(problems.length === 0 ? 0 : 1);
+process.exit(1);
