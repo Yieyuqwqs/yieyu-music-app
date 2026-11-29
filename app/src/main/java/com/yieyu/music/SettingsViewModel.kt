@@ -24,6 +24,8 @@ data class SettingsUiState(
     val keyInQuery: Boolean = false,
     val customized: Boolean = false,
     val platform: String = "",
+    /** C/C++ 引擎自检结果（启动时跑一次） */
+    val native: String = "",
     val favorites: Int = 0,
     val message: String? = null,
 )
@@ -49,6 +51,7 @@ class SettingsViewModel @Inject constructor(
         keyInQuery = remoteApi.keyInQuery(),
         customized = remoteApi.isCustomized(),
         platform = sourceSettings.platform().label,
+        native = NativeSelfCheck.lastStatus?.summary ?: "尚未自检",
         favorites = favorites.favorites().size,
     )
 

@@ -21,8 +21,14 @@ extern "C" {
 int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
                          int fft_size, float *out_bins, int bin_count);
 
-/** 就地乘增益并做上下限幅（gain = 1.0 表示不改） */
+/** 就地乘增益并做硬限幅（gain = 1.0 表示不改）。适合「确定不削顶」的场合与单测。 */
 void yieyu_apply_gain(int16_t *pcm, int sample_count, float gain);
+
+/**
+ * 就地乘增益 + **软限幅**：0.8 满量程内保持线性，超过后按 tanh 曲线压缩。
+ * 播放链路用这个（gain > 1 时不至于把波形削成方波）。
+ */
+void yieyu_apply_gain_soft(int16_t *pcm, int sample_count, float gain);
 
 /** 峰值电平 0..1，用来做 VU / 呼吸灯 */
 float yieyu_peak_level(const int16_t *pcm, int sample_count, int channels);

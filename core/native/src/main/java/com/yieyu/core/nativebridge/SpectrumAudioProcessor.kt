@@ -67,8 +67,11 @@ class SpectrumAudioProcessor(
         // 声明输入已被消费（Media3 要求实现方推进 position）
         inputBuffer.position(inputBuffer.limit())
 
-        // 音效：C 层就地增益 + 限幅
-        if (gain != 1f) {
+        // 音效：C 层就地增益。
+        // 放大时走软限幅（避免削成方波），衰减时线性即可。
+        if (gain > 1f) {
+            NativeAudioBridge.applyGainSoft(scratch, sampleCount, gain)
+        } else if (gain < 1f) {
             NativeAudioBridge.applyGain(scratch, sampleCount, gain)
         }
 

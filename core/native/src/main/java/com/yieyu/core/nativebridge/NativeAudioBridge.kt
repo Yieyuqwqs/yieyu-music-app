@@ -39,6 +39,15 @@ object NativeAudioBridge {
     }
 
     /**
+     * 软限幅增益（播放链路用这个）：0.8 满量程内保持线性，超过后按 tanh 曲线压缩，
+     * 增益 > 1 时不会把波形削成方波（硬限幅在 C 里叫 [applyGain]）。
+     */
+    fun applyGainSoft(pcm: ShortArray, length: Int, gain: Float) {
+        if (!isAvailable || length <= 0 || gain == 1f) return
+        nativeApplyGainSoft(pcm, length, gain)
+    }
+
+    /**
      * 算频谱，写进 [outBins]，返回实际写入的 bin 数。
      * 实时路径请复用 [outBins]，不要每帧 new。
      */
@@ -63,6 +72,8 @@ object NativeAudioBridge {
     ): Int
 
     private external fun nativeApplyGain(pcm: ShortArray, length: Int, gain: Float)
+
+    private external fun nativeApplyGainSoft(pcm: ShortArray, length: Int, gain: Float)
 
     private external fun nativePeakLevel(pcm: ShortArray, length: Int, channels: Int): Float
 

@@ -8,7 +8,25 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
-/** 迭代式 radix-2 FFT，就地运算 */
+/**
+ * 实时安全的复用缓冲。
+ *
+ * 旧实现每次调用都 new 两个 std::vector（1024 点 = 8KB），
+ * 而这条路径每秒被音频线程调用约 20~40 次；malloc 在音频线程上可能造成爆音/抖动。
+ * 改成 thread_local + 按需扩容后，稳态下**零分配**。
+ */
+thread_local std::vector<float> g_re;
+thread_local std::vector<float> g_im;
+
+void ensureCapacity(int n) {
+    const size_t size = static_cast<size_t>(n);
+    if (g_re.size() != size) {
+        g_re.assign(size, 0.0f);
+        g_im.assign(size, 0.0f);
+    }
+}
+
+/** 迭代式 radix-2 FFT，就地运算（要求 n 是 2 的幂） */
 void fft(std::vector<float> &re, std::vector<float> &im) {
     const int n = static_cast<int>(re.size());
 
@@ -44,6 +62,16 @@ void fft(std::vector<float> &re, std::vector<float> &im) {
     }
 }
 
+/** 把任意 fft_size 收成 [64, 8192] 内的 2 的幂（radix-2 的硬要求，旧实现没校验） */
+int normalizeFftSize(int requested) {
+    int n = std::max(64, std::min(8192, requested));
+    int power = 64;
+    while (power * 2 <= n) {
+        power *= 2;
+    }
+    return power;
+}
+
 inline float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
 }  // namespace
@@ -53,19 +81,19 @@ int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
     if (pcm == nullptr || out_bins == nullptr || sample_count <= 0 || channels <= 0 || bin_count <= 0) {
         return 0;
     }
-    if (fft_size < 64) fft_size = 64;
-    if (fft_size > 8192) fft_size = 8192;
+    const int n = normalizeFftSize(fft_size);
 
     const int frames = sample_count / channels;
     if (frames <= 0) {
         return 0;
     }
 
-    std::vector<float> re(static_cast<size_t>(fft_size), 0.0f);
-    std::vector<float> im(static_cast<size_t>(fft_size), 0.0f);
+    ensureCapacity(n);
+    std::fill(g_re.begin(), g_re.end(), 0.0f);
+    std::fill(g_im.begin(), g_im.end(), 0.0f);
 
     // 取最新的一批帧，混单声道 + Hann 窗
-    const int used = std::min(frames, fft_size);
+    const int used = std::min(frames, n);
     const int start_frame = frames - used;
     for (int i = 0; i < used; ++i) {
         const int base = (start_frame + i) * channels;
@@ -75,15 +103,15 @@ int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
         }
         const float sample = static_cast<float>(acc) / (32768.0f * static_cast<float>(channels));
         const float window = 0.5f - 0.5f * std::cos(2.0f * kPi * static_cast<float>(i) /
-                                                     static_cast<float>(std::max(1, fft_size - 1)));
-        re[i] = sample * window;
+                                                     static_cast<float>(n > 1 ? n - 1 : 1));
+        g_re[i] = sample * window;
     }
 
-    fft(re, im);
+    fft(g_re, g_im);
 
-    const int half = fft_size / 2;
+    const int half = n / 2;
     const int group = std::max(1, half / bin_count);
-    const float norm = 2.0f / static_cast<float>(fft_size);
+    const float norm = 2.0f / static_cast<float>(n);
 
     int written = 0;
     for (int b = 0; b < bin_count; ++b) {
@@ -94,7 +122,7 @@ int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
         const int hi = std::min(half, lo + group);
         float peak = 0.0f;
         for (int k = lo; k < hi; ++k) {
-            const float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]) * norm;
+            const float mag = std::sqrt(g_re[k] * g_re[k] + g_im[k] * g_im[k]) * norm;
             if (mag > peak) {
                 peak = mag;
             }
@@ -108,5 +136,5 @@ int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
 }
 
 extern "C" const char *yieyu_engine_version(void) {
-    return "yieyu-audio-engine/1.0 (C11 + C++17 JNI, fft=radix2, window=hann)";
+    return "yieyu-audio-engine/1.1 (C11 + C++17 JNI, fft=radix2, window=hann, rt=noalloc)";
 }

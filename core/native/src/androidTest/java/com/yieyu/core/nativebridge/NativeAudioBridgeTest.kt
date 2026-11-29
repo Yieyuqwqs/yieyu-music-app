@@ -91,4 +91,66 @@ class NativeAudioBridgeTest {
         println("FFT-1024 单帧平均耗时：$perFrameMs ms")
         assertTrue("单帧 ${perFrameMs}ms 超过 2ms 预算", perFrameMs < 2.0)
     }
+
+
+    // ---- 第 8 轮新增：C/C++ 接入后的回归 ----
+
+    @Test
+    fun lrc_parsesTimesAndText() {
+        val lines = LyricBridge.parse("[00:01.00]第一句\n[00:03.50]第二句")
+        assertEquals(2, lines.size)
+        assertEquals(1_000L, lines[0].first)
+        assertEquals("第一句", lines[0].second)
+        assertEquals(3_500L, lines[1].first)
+    }
+
+    @Test
+    fun lrc_appliesOffsetTag() {
+        // 网易云常见 [offset:-500]：整首提前 500ms
+        val lines = LyricBridge.parse("[offset:-500]\n[00:02.00]这句应落在 1500ms")
+        assertEquals(1, lines.size)
+        assertEquals(1_500L, lines[0].first)
+    }
+
+    @Test
+    fun lrc_handlesMultipleTimestampsOnOneLine() {
+        val lines = LyricBridge.parse("[00:01.00][00:05.00]重复副歌")
+        assertEquals(2, lines.size)
+        assertEquals(1_000L, lines[0].first)
+        assertEquals(5_000L, lines[1].first)
+        assertEquals("重复副歌", lines[0].second)
+    }
+
+    @Test
+    fun gainSoft_doesNotClipToSquareWave() {
+        val pcm = ShortArray(16) { 30_000 }
+        NativeAudioBridge.applyGainSoft(pcm, pcm.size, 2f)
+        // 软限幅：比原来的 30000 响，但不会顶到 32767（硬削顶）
+        assertTrue("软限幅不应削到满量程：${pcm[0]}", pcm[0] < Short.MAX_VALUE)
+        assertTrue("软限幅应明显抬高音量：${pcm[0]}", pcm[0] > 30_000)
+        assertTrue("软限幅不应越界", pcm.all { it > Short.MIN_VALUE })
+    }
+
+    @Test
+    fun spectrum_isDeterministic() {
+        val pcm = sine()
+        val a = FloatArray(NativeAudioBridge.BIN_COUNT)
+        val b = FloatArray(NativeAudioBridge.BIN_COUNT)
+        NativeAudioBridge.spectrum(pcm, pcm.size, 1, a)
+        NativeAudioBridge.spectrum(pcm, pcm.size, 1, b)
+        assertTrue("同样的输入必须得到同样的频谱", a.contentEquals(b))
+    }
+
+    @Test
+    fun spectrum_survivesConcurrentCallsFromTwoThreads() {
+        // 旧实现用全局缓冲，两个线程同时算会互相踩；现在改成 thread_local
+        val pcm = sine()
+        val bins1 = FloatArray(NativeAudioBridge.BIN_COUNT)
+        val bins2 = FloatArray(NativeAudioBridge.BIN_COUNT)
+        val t1 = Thread { repeat(50) { NativeAudioBridge.spectrum(pcm, pcm.size, 1, bins1) } }
+        val t2 = Thread { repeat(50) { NativeAudioBridge.spectrum(pcm, pcm.size, 2, bins2) } }
+        t1.start(); t2.start(); t1.join(); t2.join()
+        val max = bins1.maxOrNull() ?: 0f
+        assertTrue("并发调用后频谱异常：$max", max > 0.3f)
+    }
 }

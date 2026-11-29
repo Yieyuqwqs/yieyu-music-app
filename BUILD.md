@@ -67,6 +67,24 @@ sh scripts/preflight.sh        # 14 项不变量：catalog 引用/包名/括号/
 **定位技巧**：`./gradlew :app:assembleDebug --continue --stacktrace` 会一次吐出所有模块的错误，
 不用「修一个报一个」；CI 里失败还会额外上传 `**/build/reports/**`。
 
+## C/C++（JNI）怎么验
+
+```bash
+./gradlew :core:native:externalNativeBuildDebug     # 只编译 .so（最快发现 C/C++ 编译错）
+./gradlew :core:native:connectedDebugAndroidTest    # 真机/模拟器跑 13 个 JNI 测试
+```
+
+CI 里由单独的 `native` job 用 x86_64 模拟器跑（`reactivecircus/android-emulator-runner`），
+所以 `abiFilters` 必须包含 `x86_64`（当前：arm64-v8a / armeabi-v7a / x86_64）。
+
+常见坑：
+
+| 症状 | 原因 |
+| --- | --- |
+| `UnsatisfiedLinkError: No implementation found for ...` | JNI 函数名与 Kotlin 的 `external fun` 不匹配（包名/类名/方法名三者拼出来），`scripts/preflight.sh` 的第 4 项会做双向校验 |
+| R8 之后 native 崩 | `core/native/proguard-rules.pro` 里有 keep，别删 |
+| 模拟器上 `no implementation` 但真机正常 | `abiFilters` 少了 x86_64 |
+
 ## CI 结构（2026-11-29 重做）
 ```
 apk  job: checkout → preflight+check_impl → setup(JKD17/Gradle/SDK/NDK) →

@@ -158,7 +158,7 @@ fun PlayerScreen(
 
             if (showLyrics) {
                 ImmersiveLyrics(
-                    lines = state.lyric.lines.map { LyricLineUi(it.timeMs, it.text) },
+                    lines = state.lyric.lines.map { LyricLineUi(it.timeMs, it.text, it.translation) },
                     positionMs = state.displayPositionMs,
                     modifier = Modifier.weight(1f),
                     highlight = Color.White,

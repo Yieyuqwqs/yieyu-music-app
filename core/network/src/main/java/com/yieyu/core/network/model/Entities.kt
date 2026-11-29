@@ -48,4 +48,6 @@ data class LyricResponseEntity(
     val code: Int = 0,
     val message: String? = null,
     val raw: String? = null,
+    /** 翻译歌词（与 [raw] 同一套时间轴）；没有就为 null */
+    val translationRaw: String? = null,
 )

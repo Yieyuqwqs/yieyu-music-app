@@ -262,3 +262,33 @@ test ✅  93s → 58 项单测全过
 | `normalizeBase_acceptsAllTheFormsUserMayPaste` | 用户粘 `c.wwwweb.top`（无协议）/带尾斜杠/带 `/api/v0` |
 | `errorPlaceholder_isRejected` | 把 `…/er/error.mp3` 当歌播（「点了不出声」） |
 | `platformMapping_coversBothBackends` | IKUN 用 `wyy`、LX-Source 用 `wy`，别混 |
+
+
+---
+
+# 第 8 轮：C/C++ 接上（实时安全 + 译文歌词 + 模拟器验证）
+
+## 修掉的真问题
+
+| # | 问题 | 现在 |
+| --- | --- | --- |
+| 1 | FFT 每次调用 `new` 两个 `std::vector` —— 音频线程上 malloc | `thread_local` 复用，稳态零分配 |
+| 2 | `g_pcm` / `bins` / 歌词结果都是**全局单例**，多线程并发会串数据 | 全部 `thread_local` |
+| 3 | `fft_size` 没校验 2 的幂（radix-2 前提） | 收成 [64, 8192] 内的 2 的幂 |
+| 4 | 增益 > 1 用硬钳位，波形被削成方波（刺耳失真） | 新增软限幅：0.8 满量程内线性，超出按 tanh 压缩 |
+| 5 | LRC 的 `[offset:±ms]` 被忽略 | 解析偏移并应用到整首 |
+| 6 | 网易云的 `tlyric`（译文）从来没被用过 | 客户端取两份，C 解析器分别解析，领域层按时间对齐合并 |
+| 7 | 7 个 JNI 测试从没在 CI 跑过 | 新增 `native` job，x86_64 模拟器跑 13 个测试 |
+
+## 新功能（看得见的）
+
+- **歌词双语**：正文下面小字显示译文（逐行对齐，容差 60ms；译文与原文相同就不重复显示）
+- **设置页「C/C++ 引擎」一行**：`ok · yieyu-audio-engine/1.1 · fft=32 bin · 峰值bin=1`
+  ——启动自检的结果，能直接看出 so 加载、FFT、限幅是否正常
+
+## 新增测试
+
+| 层 | 用例 | 防的是 |
+| --- | --- | --- |
+| 领域（JVM，5 个） | `LyricTranslationTest` | 译文按时间对齐/容差/空译文/同文不重复 |
+| JNI（模拟器，+6 个） | `lrc_parsesTimesAndText`、`lrc_appliesOffsetTag`、`lrc_handlesMultipleTimestampsOnOneLine`、`gainSoft_doesNotClipToSquareWave`、`spectrum_isDeterministic`、`spectrum_survivesConcurrentCallsFromTwoThreads` | offset、多标签、软限幅不削顶、确定性、线程隔离 |

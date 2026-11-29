@@ -1,21 +1,31 @@
 #include <jni.h>
 
 #include <algorithm>
-#include <vector>
-
 #include <cstdio>
+#include <vector>
 
 #include "audio_engine.h"
 #include "lrc_parser.h"
 
 namespace {
 
-// 复用缓冲：音频线程每秒调用几十次，避免每帧 new
-std::vector<int16_t> g_pcm;
+/**
+ * 复用缓冲。
+ *
+ * 两个「旧实现的问题」在这里修掉：
+ * 1. 原来是**全局**单一缓冲（g_pcm / bins），音频线程与 UI 线程并发调用会互相踩；
+ *    改成 thread_local 后每个线程各有一份。
+ * 2. 原来是 resize 后仍可能分配；这里用 thread_local + 只在需要时增长，
+ *    稳态下音频回调里不再进 malloc。
+ */
+thread_local std::vector<int16_t> t_pcm;
+thread_local std::vector<float> t_bins;
 
 void read_region(JNIEnv *env, jshortArray array, jint length) {
-    g_pcm.resize(static_cast<size_t>(length));
-    env->GetShortArrayRegion(array, 0, length, g_pcm.data());
+    if (t_pcm.size() < static_cast<size_t>(length)) {
+        t_pcm.resize(static_cast<size_t>(length));
+    }
+    env->GetShortArrayRegion(array, 0, length, t_pcm.data());
 }
 
 }  // namespace
@@ -33,11 +43,15 @@ Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativeSpectrum(
     if (binCount <= 0) {
         return 0;
     }
-    std::vector<float> bins(static_cast<size_t>(binCount), 0.0f);
-    const int written = yieyu_spectrum_pcm16(g_pcm.data(), length, channels, fftSize,
-                                             bins.data(), static_cast<int>(binCount));
+    if (t_bins.size() < static_cast<size_t>(binCount)) {
+        t_bins.resize(static_cast<size_t>(binCount));
+    }
+    std::fill(t_bins.begin(), t_bins.begin() + binCount, 0.0f);
+
+    const int written = yieyu_spectrum_pcm16(t_pcm.data(), length, channels, fftSize,
+                                             t_bins.data(), static_cast<int>(binCount));
     if (written > 0) {
-        env->SetFloatArrayRegion(outBins, 0, written, bins.data());
+        env->SetFloatArrayRegion(outBins, 0, written, t_bins.data());
     }
     return written;
 }
@@ -49,8 +63,19 @@ Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativeApplyGain(
         return;
     }
     read_region(env, pcm, length);
-    yieyu_apply_gain(g_pcm.data(), length, gain);
-    env->SetShortArrayRegion(pcm, 0, length, g_pcm.data());
+    yieyu_apply_gain(t_pcm.data(), length, gain);
+    env->SetShortArrayRegion(pcm, 0, length, t_pcm.data());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativeApplyGainSoft(
+        JNIEnv *env, jobject /*thiz*/, jshortArray pcm, jint length, jfloat gain) {
+    if (pcm == nullptr || length <= 0) {
+        return;
+    }
+    read_region(env, pcm, length);
+    yieyu_apply_gain_soft(t_pcm.data(), length, gain);
+    env->SetShortArrayRegion(pcm, 0, length, t_pcm.data());
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
@@ -60,7 +85,7 @@ Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativePeakLevel(
         return 0.0f;
     }
     read_region(env, pcm, length);
-    return yieyu_peak_level(g_pcm.data(), length, channels);
+    return yieyu_peak_level(t_pcm.data(), length, channels);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -75,11 +100,12 @@ extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseLrc(
         JNIEnv *env, jobject /*thiz*/, jstring raw) {
     jclass stringClass = env->FindClass("java/lang/String");
-    if (raw == nullptr) {
+    if (raw == nullptr || stringClass == nullptr) {
         return env->NewObjectArray(0, stringClass, nullptr);
     }
 
-    static yieyu_lrc_result result;  // ~50KB，不放栈上
+    // ~50KB：不能放栈上；thread_local 保证并发解析不串数据（旧实现是 static）
+    thread_local yieyu_lrc_result result;
     const char *chars = env->GetStringUTFChars(raw, nullptr);
     if (chars == nullptr) {
         return env->NewObjectArray(0, stringClass, nullptr);
@@ -90,7 +116,7 @@ Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseLrc(
     jobjectArray array = env->NewObjectArray(count, stringClass, nullptr);
     for (int i = 0; i < count; ++i) {
         char buffer[YIEYU_LRC_MAX_TEXT + 24];
-        // 用 0x01 分隔 "时间毫秒" 与 "文本"
+        // 用 0x01 分隔「时间毫秒」与「文本」
         snprintf(buffer, sizeof(buffer), "%ld%c%s", result.lines[i].time_ms, 1, result.lines[i].text);
         env->SetObjectArrayElement(array, i, env->NewStringUTF(buffer));
     }

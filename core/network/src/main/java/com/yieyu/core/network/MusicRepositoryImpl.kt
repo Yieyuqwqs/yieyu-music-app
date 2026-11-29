@@ -46,7 +46,13 @@ class MusicRepositoryImpl @Inject constructor(
         }
         // 首选 C 解析器（JNI），不可用时回落到 Kotlin 解析
         val parsed = lyricParser.parse(response.raw)
-        return if (parsed.lines.isNotEmpty()) parsed else response.toDomain()
+        val main = if (parsed.lines.isNotEmpty()) parsed else response.toDomain()
+
+        // 译文同样交给 C 解析器，再按时间对齐合并（纯领域逻辑，见 Lyric.withTranslation）
+        val translationRaw = response.translationRaw
+        if (translationRaw.isNullOrBlank() || main.lines.isEmpty()) return main
+        val translation = lyricParser.parse(translationRaw)
+        return if (translation.lines.isEmpty()) main else main.withTranslation(translation)
     }
 
     private fun isSuccess(code: Int): Boolean = code == 0 || code == 200

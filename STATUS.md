@@ -57,6 +57,20 @@
 | 平台列表：无搜索源的平台灰掉 + 「搜索未接入（仅解析）」 | `feature/search/.../PlatformSelector.kt` |
 | 设置页文案 + 「测试连接」分别验解析服务与客户端搜索 | `SettingsScreen.kt` / `SettingsViewModel.kt` |
 
+## 第 8 轮：把 C/C++ 真正接上
+
+| 改动 | 文件 | 为什么 |
+| --- | --- | --- |
+| FFT 改 `thread_local` 复用缓冲 + 2 的幂校验 | `cpp/fft_spectrum.cpp` | 原来每次调用 malloc（音频线程），且非 2 的幂会算错 |
+| JNI 桥的全局缓冲改 `thread_local` | `cpp/native_bridge.cpp` | 音频线程与 UI 线程并发会互相踩 |
+| 新增软限幅 `yieyu_apply_gain_soft` | `cpp/pcm_utils.c` + `audio_engine.h` | gain>1 时硬钳位会把波形削成方波，听感刺耳 |
+| LRC 支持 `[offset:±ms]` | `cpp/lrc_parser.c` | 网易云歌词常见偏移标签，以前被忽略 |
+| 译文合并（C 解析 + 领域对齐） | `Models.kt`(`Lyric.withTranslation`)、`NeteaseApi`、`MusicRepositoryImpl` | 以前只用了 `lrc`，`tlyric` 白拿 |
+| 歌词页显示译文 | `ImmersiveLyrics.kt`、`LyricWindow.kt`、`PlayerScreen.kt` | 接上之后要看得见 |
+| 设置页显示引擎状态 | `NativeSelfCheck.kt`（改成可读状态）、`SettingsScreen/ViewModel` | 「接上了」要有可见证据 |
+| 13 个 JNI 仪器测试 | `androidTest/NativeAudioBridgeTest.kt`（7 → 13） | 新增 offset / 软限幅 / 确定性 / 并发 |
+| CI 新增 `native` job（x86_64 模拟器） | `.github/workflows/android.yml` | 以前 JNI 测试只在文档里，从没真的跑过 |
+
 ## CI 历史（每一次红都在教一件事）
 
 | run | commit | 结果 | 原因 / 修复 |

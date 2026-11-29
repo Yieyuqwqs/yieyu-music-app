@@ -83,11 +83,11 @@ class MusicApiServiceImpl @Inject constructor(
     }
 
     override suspend fun getLyric(songId: String): LyricResponseEntity = try {
-        val raw = netease.lyric(songId)
-        if (raw.isNullOrBlank()) {
+        val lyric = netease.lyric(songId)
+        if (lyric.lrc.isNullOrBlank()) {
             LyricResponseEntity(code = 404, message = "暂无歌词")
         } else {
-            LyricResponseEntity(code = 0, raw = raw)
+            LyricResponseEntity(code = 0, raw = lyric.lrc, translationRaw = lyric.translation)
         }
     } catch (e: SourceError) {
         LyricResponseEntity(code = e.code, message = e.message)

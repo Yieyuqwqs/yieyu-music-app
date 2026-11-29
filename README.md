@@ -40,6 +40,27 @@ MVI 单向数据流 + Clean Architecture 多模块。
 4. **音频抽头**：`SpectrumAudioProcessor`（`BaseAudioProcessor`）在播放线程读 PCM16 → JNI → C/C++，
    既算频谱也做增益，输出等长透传不破坏音质。
 
+## C/C++ 音频引擎（JNI）
+
+`:core:native` 里三块纯 C/C++，全部接在真实链路上，不是摆设：
+
+| 文件 | 语言 | 干什么 | 接在哪 |
+| --- | --- | --- | --- |
+| `fft_spectrum.cpp` | C++ | radix-2 FFT + Hann 窗 + dB 映射 | `SpectrumAudioProcessor` 每 50ms 抽一次 PCM → JNI → 32 根柱子 |
+| `pcm_utils.c` | C11 | 硬限幅 / **软限幅**（tanh 近似，gain>1 不削成方波）/ 峰值电平 | 播放链路每个音频回调；设置页自检 |
+| `lrc_parser.c` | C11 | LRC 解析（多时间标签、`[offset:±ms]`、按时间排序） | `NativeLyricParser` → 歌词页；译文同样走它再按时间对齐 |
+
+**实时安全**（第 8 轮改的）：
+
+- 原来 FFT 每次调用都 `new` 两个 `std::vector`（音频线程上 malloc）→ 改成 `thread_local` 复用缓冲，稳态**零分配**
+- 原来 `g_pcm` / 歌词结果都是**全局单例**，音频线程与 UI 线程并发会互相踩 → 全部改 `thread_local`
+- `fft_size` 现在会被收成 2 的幂（radix-2 的硬要求，旧实现没校验）
+- 增益 > 1 时走软限幅：0.8 满量程内保持线性，超出按 `tanh` 压缩，音量抬起来但不会刺耳
+
+**怎么验证**：13 个 JNI 仪器测试（`core/native/src/androidTest`）跑在 **CI 的 x86_64 模拟器**上
+（`native` job）：so 加载、FFT 峰值落在 1kHz、静音无能量、限幅、软限幅不削顶、频谱确定性、
+双线程并发、LRC offset/多标签。启动时还会自检一次，结果显示在「设置 → C/C++ 引擎」。
+
 ## 音乐来源：搜索在客户端，解析在服务端
 
 这是本项目的核心分工，一句话：**API + key 只负责把歌 id 解析成直链，搜索全部在客户端完成。**

@@ -106,6 +106,51 @@ jobs:
             **/build/outputs/logs/**
 
   # ---------------------------------------------------------------------------
+  # C/C++（JNI）只有真机能验：so 能不能加载、FFT 出不出数、软限幅对不对。
+  # 用 x86_64 模拟器跑 connectedDebugAndroidTest，故意和出包/单测拆开，
+  # 因为它最慢（模拟器冷启动 5~8 分钟）也最容易 flaky。
+  # ---------------------------------------------------------------------------
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建环境
+        uses: ./.github/actions/setup
+
+      - name: 打开 KVM 加速
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 跑 JNI 仪器测试（13 例：so 加载 / FFT / 限幅 / LRC offset / 并发）
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: ./gradlew :core:native:connectedDebugAndroidTest --stacktrace
+
+      - name: 上传仪器测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yieyu-native-test-report
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            core/native/build/reports/androidTests/**
+            core/native/build/outputs/androidTest-results/**
+
+  # ---------------------------------------------------------------------------
   # 单测独立成一个 job：APK 能不能出，不该被单测红掉；单测红也不该连坐出包。
   # 两边并行，各自失败各看各自的日志。
   # ---------------------------------------------------------------------------

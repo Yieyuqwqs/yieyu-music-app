@@ -125,6 +125,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 InfoRow("当前音源平台", state.platform)
                 InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
                 InfoRow("已收藏", "${state.favorites} 首")
+                InfoRow("C/C++ 引擎", state.native)
             }
         }
 

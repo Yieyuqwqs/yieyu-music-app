@@ -38,6 +38,36 @@ static int parse_timestamp(const char *p, long *out_ms, const char **end) {
     return 1;
 }
 
+/** 找 `[offset:±ms]` 标签并解析（网易云/QQ 歌词常见；给整首歌词加时间偏移） */
+static long parse_offset_ms(const char *raw) {
+    const char *p = raw;
+    static const char kTag[] = "[offset:";
+    const int tag_len = (int) (sizeof(kTag) - 1);
+
+    while (*p != '\0') {
+        if (strncmp(p, kTag, (size_t) tag_len) == 0) {
+            const char *q = p + tag_len;
+            int negative = 0;
+            long value = 0;
+            int digits = 0;
+            while (*q == ' ') q++;
+            if (*q == '+' || *q == '-') {
+                negative = (*q == '-');
+                q++;
+            }
+            while (*q >= '0' && *q <= '9') {
+                value = value * 10 + (*q - '0');
+                q++;
+                digits++;
+            }
+            if (digits == 0) return 0;
+            return negative ? -value : value;
+        }
+        p++;
+    }
+    return 0;
+}
+
 int yieyu_parse_lrc(const char *raw, yieyu_lrc_result *out) {
     const char *line;
     int i;
@@ -86,6 +116,16 @@ int yieyu_parse_lrc(const char *raw, yieyu_lrc_result *out) {
 
         if (line_end == 0) break;
         line = line_end + 1;
+    }
+
+    {
+        const long offset = parse_offset_ms(raw);
+        if (offset != 0) {
+            for (i = 0; i < out->count; ++i) {
+                long t = out->lines[i].time_ms + offset;
+                out->lines[i].time_ms = t > 0 ? t : 0;
+            }
+        }
     }
 
     for (i = 1; i < out->count; ++i) {
