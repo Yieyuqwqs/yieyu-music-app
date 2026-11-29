@@ -28,8 +28,13 @@ data class NeteaseSong(
 
 data class NeteasePage(val songs: List<NeteaseSong>, val total: Int)
 
-/** 正文 + 译文（两条时间轴各自独立，交给上层按时间对齐） */
-data class NeteaseLyric(val lrc: String?, val translation: String?)
+/**
+ * 正文 + 译文 + 逐字（三条时间轴各自独立，交给上层自行对齐）。
+ *
+ * [yrc] 是网易云的逐字歌词：实测只有带 `yv=-1` 或走 `/api/song/lyric/v1` 时才返回，
+ * 老接口 `/api/song/lyric` 不带这个参数就完全没有这个字段。
+ */
+data class NeteaseLyric(val lrc: String?, val translation: String?, val yrc: String?)
 
 /**
  * 搜索在客户端完成：直接调网易云公开接口，**不经过解析服务、不需要密钥**。
@@ -72,17 +77,20 @@ class NeteaseApi @Inject constructor(
      */
     suspend fun lyric(songId: String): NeteaseLyric {
         val body = runCatching {
-            get("/api/song/lyric?id=${encode(songId)}&lv=-1&kv=-1&tv=-1")
-        }.getOrNull() ?: return NeteaseLyric(null, null)
+            // v1 + yv=-1：这是拿到逐字歌词的条件（实测 2026-11-29）
+            get("/api/song/lyric/v1?id=${encode(songId)}&lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1")
+        }.getOrNull() ?: return NeteaseLyric(null, null, null)
 
         if ((body["nolyric"] as? JsonPrimitive)?.contentOrNull == "true") {
-            return NeteaseLyric(null, null)
+            return NeteaseLyric(null, null, null)
         }
         val lrc = ((body["lrc"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
             ?.contentOrNull?.takeIf { it.isNotBlank() }
         val translation = ((body["tlyric"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
             ?.contentOrNull?.takeIf { it.isNotBlank() }
-        return NeteaseLyric(lrc, translation)
+        val yrc = ((body["yrc"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
+            ?.contentOrNull?.takeIf { it.isNotBlank() }
+        return NeteaseLyric(lrc, translation, yrc)
     }
 
     // ------------------------------------------------------------ 内部

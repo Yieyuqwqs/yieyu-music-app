@@ -67,6 +67,7 @@ import com.yieyu.core.ui.FluidBackground
 import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.ImmersiveLyrics
 import com.yieyu.core.ui.LyricLineUi
+import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.rememberCoverColor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.collect
@@ -163,7 +164,14 @@ fun PlayerScreen(
 
             if (showLyrics) {
                 ImmersiveLyrics(
-                    lines = state.lyric.lines.map { LyricLineUi(it.timeMs, it.text, it.translation) },
+                    lines = state.lyric.lines.map { line ->
+                        LyricLineUi(
+                            timeMs = line.timeMs,
+                            text = line.text,
+                            translation = line.translation,
+                            words = line.words.map { LyricWordUi(it.text, it.startMs, it.durationMs) },
+                        )
+                    },
                     positionMs = state.displayPositionMs,
                     modifier = Modifier.weight(1f),
                     highlight = Color.White,

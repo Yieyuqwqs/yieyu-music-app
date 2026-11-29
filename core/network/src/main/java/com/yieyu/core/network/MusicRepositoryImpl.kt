@@ -53,9 +53,15 @@ class MusicRepositoryImpl @Inject constructor(
         if (!isSuccess(response.code)) {
             throw ApiException(response.code, response.message ?: "获取歌词失败")
         }
-        // 首选 C 解析器（JNI），不可用时回落到 Kotlin 解析
-        val parsed = lyricParser.parse(response.raw)
-        val main = if (parsed.lines.isNotEmpty()) parsed else response.toDomain()
+        // 优先级：逐字（yrc）> 行级（lrc，C 解析器）> 纯 Kotlin 兜底。
+        // 拿不到逐字不能让歌词消失——这是降级链最容易被写错的地方。
+        val worded = lyricParser.parseYrc(response.wordRaw)
+        val main = if (worded.lines.isNotEmpty()) {
+            worded
+        } else {
+            val parsed = lyricParser.parse(response.raw)
+            if (parsed.lines.isNotEmpty()) parsed else response.toDomain()
+        }
 
         // 译文同样交给 C 解析器，再按时间对齐合并（纯领域逻辑，见 Lyric.withTranslation）
         val translationRaw = response.translationRaw

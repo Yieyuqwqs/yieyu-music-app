@@ -95,7 +95,12 @@ class MusicApiServiceImpl @Inject constructor(
         if (lyric.lrc.isNullOrBlank()) {
             LyricResponseEntity(code = 404, message = "暂无歌词")
         } else {
-            LyricResponseEntity(code = 0, raw = lyric.lrc, translationRaw = lyric.translation)
+            LyricResponseEntity(
+                code = 0,
+                raw = lyric.lrc,
+                translationRaw = lyric.translation,
+                wordRaw = lyric.yrc,
+            )
         }
     } catch (e: SourceError) {
         LyricResponseEntity(code = e.code, message = e.message)
