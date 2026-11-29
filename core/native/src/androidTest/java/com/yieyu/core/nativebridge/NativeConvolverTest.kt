@@ -152,8 +152,9 @@ class NativeConvolverTest {
         NativeAudioSession(sampleRate, 2).use { session ->
             // 200ms 的衰减 IR，尾巴足够长
             val irSamples = FloatArray(sampleRate / 5) { i ->
-                (1.0 - i.toFloat() / (sampleRate / 5)) * 0.6f
+                (1.0f - i.toFloat() / (sampleRate / 5).toFloat()) * 0.6f
             }
+
             assertTrue("IR 应装载成功", session.loadIr(wav(irSamples)))
             session.setReverb(preset = 3, wet = 1.0f)
 
