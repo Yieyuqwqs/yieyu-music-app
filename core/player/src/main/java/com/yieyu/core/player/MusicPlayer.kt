@@ -40,6 +40,11 @@ data class PlaybackState(
     val quality: AudioQuality = AudioQuality.HIGH,
     val gain: Float = 1f,
     val error: String? = null,
+    /**
+     * 音频抽头自检（最近一条）。设备上没有 adb/logcat，把关键信号摆到界面上，
+     * 用户读一眼就能告诉我"抽头到底有没有在收到数据"。
+     */
+    val audioDebug: String? = null,
 ) {
     val hasNext: Boolean get() = index in 0 until queue.lastIndex
     val hasPrevious: Boolean get() = index > 0

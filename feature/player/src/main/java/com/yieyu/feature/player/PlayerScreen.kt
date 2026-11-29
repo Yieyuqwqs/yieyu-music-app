@@ -207,6 +207,14 @@ fun PlayerScreen(
                 Spacer(Modifier.weight(0.4f))
             }
 
+            state.audioDebug?.let { line ->
+                Text(
+                    text = "音频自检：$line",
+                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
+                )
+            }
             state.error?.let { message ->
                 Text(
                     text = message,

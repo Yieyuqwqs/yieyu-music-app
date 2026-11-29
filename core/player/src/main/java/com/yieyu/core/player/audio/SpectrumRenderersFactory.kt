@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.common.audio.AudioProcessor
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 
 /**
@@ -34,13 +35,13 @@ class SpectrumRenderersFactory(
             // 父类允许返回 null 表示"不装音频渲染器"，这里如实透传。
             return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
         }
+        // 用 setAudioProcessors 而不是 setAudioProcessorChain：前者保留 sink 的默认链路
+        // （Sonic / SilenceSkipping 都在里面按默认方式装配），后者是整条链替换。
+        // 这是 Yieyu-music-lxsp 里跑通的写法，我们照搬，不自己发明。
         return DefaultAudioSink.Builder(context)
-            // 必须是 PCM16：抽头要读 short 样本
             .setEnableFloatOutput(false)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessorChain(
-                DefaultAudioSink.DefaultAudioProcessorChain(processor),
-            )
+            .setAudioProcessors(arrayOf<AudioProcessor>(processor))
             .build()
     }
 }

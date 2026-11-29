@@ -125,6 +125,9 @@ class SpectrumAudioProcessor(
             return
         }
 
+        // 显式声明字节序：参考实现里两处都这么做。虽然我们按字节整体搬运、
+        // 结果不受 order 影响，但少一个不确定变量就少一处可能出错的地方。
+        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         if (bytes.size < byteCount) bytes = ByteArray(byteCount)
         if (samples.size < byteCount / 2) samples = ShortArray(byteCount / 2)
 
@@ -159,7 +162,7 @@ class SpectrumAudioProcessor(
         }
 
         // 原样写出（字节数不变，管线不会错位）
-        val output = replaceOutputBuffer(byteCount)
+        val output = replaceOutputBuffer(byteCount).order(ByteOrder.LITTLE_ENDIAN)
         output.put(bytes, 0, byteCount)
         output.flip()
         if (calls <= DEBUG_CALLS) {

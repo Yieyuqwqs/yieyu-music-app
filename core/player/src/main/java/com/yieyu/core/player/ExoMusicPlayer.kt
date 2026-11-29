@@ -102,6 +102,11 @@ class ExoMusicPlayer @Inject constructor(
     private val spectrumProcessor = SpectrumAudioProcessor(
         onSpectrum = { bins -> _spectrum.value = bins },
         allowSampleModification = false,
+        onDebug = { line ->
+            // 一路进界面（没有 adb 也能看见），一路给 SAF 日志（如果用户选过目录）
+            updateState { it.copy(audioDebug = line) }
+            SpectrumAudioProcessor.debugSink?.invoke(line)
+        },
     )
 
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)

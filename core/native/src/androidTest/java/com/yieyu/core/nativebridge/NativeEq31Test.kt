@@ -163,13 +163,17 @@ class NativeEq31Test {
             val halfBytes = input.size / 2
             val first = input.copyOfRange(0, halfBytes)
             val second = input.copyOfRange(halfBytes, input.size)
-            // 前半块
-            val firstOut = directBuffer(ByteArray(halfBytes))
+            // 前半块：直接写进整体缓冲的 [0, halfBytes)
+            splitBuffer.position(0)
+            splitBuffer.limit(halfBytes)
+            val firstOut = splitBuffer.slice().order(ByteOrder.LITTLE_ENDIAN)
             split.process(directBuffer(first), firstOut, halfBytes)
-            // 后半块直接写进整体缓冲的后半段
+            // 后半块：写进 [halfBytes, size)
             splitBuffer.position(halfBytes)
+            splitBuffer.limit(input.size)
             val secondOut = splitBuffer.slice().order(ByteOrder.LITTLE_ENDIAN)
             split.process(directBuffer(second), secondOut, halfBytes)
+            splitBuffer.limit(input.size)
 
             wholeOut.position(0)
             val wholeBytes = ByteArray(input.size)
