@@ -5,7 +5,9 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Build
 import android.provider.MediaStore
+import com.yieyu.core.nativebridge.AudioRuntimeStats
 import com.yieyu.core.nativebridge.NativeAudioBridge
+
 import com.yieyu.core.nativebridge.NativeAudioSession
 import com.yieyu.core.nativebridge.NativeVinyl
 import java.nio.ByteBuffer
@@ -174,7 +176,31 @@ internal object OnDeviceReport {
             append("  跳过：原生库未加载\n")
         }
 
-        append("\n==== 七、系统音频输出 ====\n")
+        append("\n==== 七、真实播放链路（不是模块自测） ====\n")
+        line("queueInput 调用次数", AudioRuntimeStats.queueCalls.get())
+        line("送出字节数", AudioRuntimeStats.bytesTotal.get())
+        line("最后一块字节", AudioRuntimeStats.lastBlockBytes)
+        line("抽头是否配置", AudioRuntimeStats.configured)
+        line("抽头是否就绪", AudioRuntimeStats.tapReady)
+        line("采样率/声道", AudioRuntimeStats.sampleRate.toString() + " / " + AudioRuntimeStats.channels)
+        line("熔断状态", if (AudioRuntimeStats.broken) "BROKEN（" + AudioRuntimeStats.lastError + "）" else "正常")
+        line("最近耗时(us)", AudioRuntimeStats.lastNs / 1000)
+        line("最大耗时(us)", AudioRuntimeStats.maxNs / 1000)
+        line("预算(us)", AudioRuntimeStats.budgetNs / 1000)
+        line("超预算次数", AudioRuntimeStats.overBudget)
+        append(
+            "判定              : " +
+                when {
+                    AudioRuntimeStats.queueCalls.get() == 0L ->
+                        "未播放过（链路未验证）—— 先放一首歌再跑本自检"
+                    AudioRuntimeStats.broken -> "FAIL（抽头熔断过）"
+                    AudioRuntimeStats.overBudget > 0 -> "注意（有块超预算，真机可能 underrun）"
+                    else -> "PASS（播放链路真的在跑，且耗时有余量）"
+                } + "\n",
+        )
+
+        append("\n==== 八、系统音频输出 ====\n")
+
         runCatching {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             line("系统采样率", audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) ?: "-")

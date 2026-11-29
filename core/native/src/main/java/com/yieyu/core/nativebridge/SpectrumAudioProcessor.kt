@@ -72,8 +72,17 @@ class SpectrumAudioProcessor(
         runCatching { tap?.close() }
         tap = runCatching { tapFactory(inputAudioFormat.sampleRate, inputAudioFormat.channelCount) }
             .getOrNull()
-        // 抽头刚建好，把当前 EQ 设置补发下去（否则要等用户再拖一次滑块才生效）
+        // 抽头刚建好，把当前 EQ / 味精设置补发下去（否则要等用户再拖一次滑块才生效）
         tap?.setEq(eqEnabled, 31, eqGains)
+        tap?.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
+
+        // 记下"真实链路配置成功"——自检报告靠这个区分"模块能跑"与"链路在跑"
+        AudioRuntimeStats.configured = true
+        AudioRuntimeStats.sampleRate = inputAudioFormat.sampleRate
+        AudioRuntimeStats.channels = inputAudioFormat.channelCount
+        AudioRuntimeStats.tapReady = tap?.isReady == true
+        AudioRuntimeStats.lastConfigureLine = "rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount} tap=${tap?.isReady == true}"
+
         onDebug(
             "configure rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount} " +
                 "tap=${tap?.isReady == true} eq=$eqEnabled",
@@ -88,6 +97,23 @@ class SpectrumAudioProcessor(
         }
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val byteCount = inputBuffer.remaining()
+
+        // 计数：只要 queueInput 被调到，就证明抽头真的接进了播放链路。
+        // 这是区分"模块能跑"和"链路在跑"的唯一证据。
+        val calls = AudioRuntimeStats.queueCalls.incrementAndGet()
+        AudioRuntimeStats.bytesTotal.addAndGet(byteCount.toLong())
+        AudioRuntimeStats.lastBlockBytes = byteCount
+        if (calls % 64L == 0L) {
+            tap?.timing()?.let { t ->
+                AudioRuntimeStats.blocksSampled = t.blocks
+                AudioRuntimeStats.lastNs = t.lastNs
+                AudioRuntimeStats.avgNs = t.avgNs
+                AudioRuntimeStats.maxNs = t.maxNs
+                AudioRuntimeStats.overBudget = t.overBudget
+                AudioRuntimeStats.budgetNs = t.budgetNs
+            }
+        }
+
         val output = replaceOutputBuffer(byteCount).order(ByteOrder.LITTLE_ENDIAN)
 
         val current = tap
@@ -105,6 +131,8 @@ class SpectrumAudioProcessor(
                 )
             }.getOrElse {
                 onDebug("tap.feed 异常：${it.message}")
+                AudioRuntimeStats.lastError = it.message ?: "未知"
+
                 false
             }
             if (ok) {

@@ -1071,8 +1071,47 @@ function selftest() {
     checkIncludeResolvable([fixture('./cpp/a.cpp', '#include "missing_header.h"')]),
   );
 
+  expect(
+    '规则17 JNI 符号缺失',
+    checkJniSymbols([
+      fixture('./cpp/x.cpp', 'extern "C" JNIEXPORT void JNICALL Java_a_B_nativeCreate() {}'),
+      fixture('./k/N.kt', 'package a\nclass B { private external fun nativeMissing(): Int }'),
+    ]),
+  );
+  expect(
+    '规则18 `}` 后跟 `=`',
+    checkBraceEq('E.kt', maskSource('fun f() {\n} = Unit')),
+  );
+  expect(
+    '规则19 Compose 组件漏 import',
+    checkComposeImports('F.kt', maskSource('@Composable fun f() { Row { } }')),
+  );
+  // 规则20 依赖仓库里真实的文档与文件，没法用虚构夹具断言命中；
+  // 这里只验证它能正常返回（不抛异常），真实有效性靠它扫本仓库时的结果。
+  expect('规则20 可调用', checkDocsDrift(), 0);
+
+  // ---- 元测试：每条规则都必须有自测用例 ----
+
+  // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
+  // 而没人会发现（PASS 依旧会是 PASS）。
+  try {
+    const source = readFileSync(new URL(import.meta.url), 'utf8');
+    const selftestStart = source.indexOf('function selftest()');
+    const selftestBody = source.slice(selftestStart);
+    const declared = [...source.matchAll(/export function (check\w+)/g)].map((m) => m[1]);
+    const missing = declared.filter((name) => !selftestBody.includes(name + '('));
+    cases.push({
+      name: '元测试：每条规则都有自测' + (missing.length > 0 ? '（缺 ' + missing.join(',') + '）' : ''),
+      ok: missing.length === 0,
+      count: missing.length,
+    });
+  } catch (error) {
+    cases.push({ name: '元测试：读取自身源码失败（' + error.message + '）', ok: false, count: 0 });
+  }
+
   console.log('—— 规则自测 ——');
   let failed = 0;
+
   for (const c of cases) {
     if (!c.ok) failed++;
     console.log(`${c.ok ? '✅' : '❌'} ${c.name}（命中 ${c.count}）`);

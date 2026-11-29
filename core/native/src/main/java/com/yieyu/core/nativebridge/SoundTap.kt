@@ -47,6 +47,13 @@ interface SoundTap : Closeable {
      */
     fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
     }
+
+    /**
+     * 取处理耗时统计；假抽头（纯 JVM 测试）返回 null。
+     * 自检报告靠它回答"真实播放时会不会 underrun"。
+     */
+    fun timing(): NativeAudioSession.Timing? = null
+
 }
 
 /**
@@ -96,6 +103,9 @@ class NativeSoundTap(
     override fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
         session.setVinyl(enabled = enabled, amount = amount, tube = tube, noise = noise, wow = wow)
     }
+
+    override fun timing(): NativeAudioSession.Timing? = session.timing()
+
 
     override fun close() {
         session.close()
