@@ -99,6 +99,35 @@ async function dumpErrors(job) {
 
 const [, , command, arg] = process.argv;
 
+// `node tools/ci.mjs fast` —— 只等 compile 与 test（不等 release / 模拟器），
+//   用来把"我这行代码错没错"的反馈压到 2~3 分钟。
+if (command === 'fast') {
+  const limitMs = (Number(arg) || 600) * 1000;
+  const started = Date.now();
+  const GATE_JOBS = ['compile', 'test'];
+  for (;;) {
+    const run = await latestRun();
+    const jobs = await jobsOf(run.id);
+    const gates = jobs.filter((j) => GATE_JOBS.includes(j.name));
+    const done = gates.length > 0 && gates.every((j) => j.conclusion !== null);
+    const failed = gates.filter((j) => j.conclusion && j.conclusion !== 'success');
+    if (done || (failed.length > 0 && done)) {
+      console.log('run #' + run.run_number + '  ' + run.html_url);
+      for (const job of jobs) {
+        const mark = job.conclusion === 'success' ? '✅' : job.conclusion === null ? '⏳' : '❌';
+        console.log('  ' + mark + ' ' + job.name.padEnd(8) + ' ' + (job.conclusion ?? job.status));
+      }
+      for (const job of failed) await dumpErrors(job);
+      process.exit(failed.length > 0 ? 1 : 0);
+    }
+    if (Date.now() - started > limitMs) {
+      console.log('等待超时，当前状态：');
+      report(run, jobs);
+      process.exit(2);
+    }
+    await new Promise((r) => setTimeout(r, 15000));
+  }
+}
 // `node tools/ci.mjs testfail` —— 下载测试报告 artifact，把失败的异常原文挖出来
 if (command === 'testfail') {
   const { execSync } = await import('node:child_process');

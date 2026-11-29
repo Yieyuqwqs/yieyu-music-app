@@ -4,6 +4,10 @@ on:
   push:
     branches: [ main ]
     tags: [ "v*" ]
+    # 纯文档改动不跑 CI：写文档/改交接记录不该占 5 分钟流水线
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
   workflow_dispatch:
     inputs:
@@ -20,14 +24,23 @@ env:
   ANDROID_HOME: /usr/local/lib/android/sdk
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
+# 作业分工（2026-11-29 重排，目的：把"我的代码错没错"的反馈压到 2~3 分钟）
+#
+#   compile  快速闸门：preflight + assembleDebug（不含 R8）—— 一般改动 2 分钟内出结果
+#   test     纯 JVM 单测（~2.5 分钟，并行）
+#   native   模拟器跑 JNI 仪器测试（~3.5 分钟）：**只在动了 native/player/app 时跑**
+#   release  R8 出 release 包：**依赖 compile 通过**，只在 push/手动时跑
+#
+# 关键取舍：R8 与模拟器最容易 flaky 也最慢，不该挡"我这行代码写错了没"的判断。
+
 jobs:
   # ---------------------------------------------------------------------------
-  # 出包：先跑 0 成本的文本不变量（结构/红线），再真正编译。
+  # 快速闸门：0 成本的文本不变量 + debug 编译。
   # 用 --continue 让一次 run 把**所有模块**的错误都吐出来，而不是修一个报一个。
   # ---------------------------------------------------------------------------
-  apk:
+  compile:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -42,12 +55,6 @@ jobs:
       - name: 取 Steam Audio SDK（失败则编 stub，不阻断构建）
         run: sh scripts/fetch-steamaudio.sh
 
-      - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: yieyu-signing-keystore-v1
-
       - name: 结构 / 红线不变量（不需要 JDK，失败立刻停）
         run: |
           set -e
@@ -57,9 +64,6 @@ jobs:
       - name: 构建环境
         uses: ./.github/actions/setup
 
-      # 只注入 baseUrl。API Key 绝不写进 gradle.properties：
-      # buildConfigField 会把字符串编进 APK，反编译就能拿走。
-      # Key 请在 App 的「设置」页运行时填写（RemoteApiSettings 已支持）。
       - name: 注入默认 API 地址（不含密钥）
         env:
           BASE_URL: ${{ secrets.MUSIC_API_BASE_URL }}
@@ -71,29 +75,17 @@ jobs:
             echo "未配置 MUSIC_API_BASE_URL：用占位地址打包，App 内可在「设置」页改 BASE_URL"
           fi
 
-      # 先单独编译「这一轮新写/改动的模块」：错了 3~4 分钟就能看到，不用等全量 15 分钟
-      - name: 快速编译检查（新改动先过一遍）
-        run: ./gradlew :core:network:compileDebugKotlin --continue --stacktrace
-
       - name: 编译 debug（--continue：一次收集所有模块错误）
         run: ./gradlew :app:assembleDebug --continue --stacktrace
 
-      # R8 只有真跑一次才知道规则够不够（漏 keep 通常是运行时崩，不是编译错），
-      # 所以每次推送都出 release 包，不能等打 tag。
-      - name: 编译 release（R8 混淆 + 资源压缩）
-        run: ./gradlew :app:assembleRelease --stacktrace
-
-      - name: 上传 APK
+      - name: 上传 debug APK
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yieyu-apk
+          name: yieyu-apk-debug
           retention-days: 14
           if-no-files-found: warn
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/mapping/release/mapping.txt
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: 失败时的环境诊断
         if: failure()
@@ -102,7 +94,6 @@ jobs:
           echo "===== gradle ====="; ./gradlew --version || true
           echo "===== sdk platforms ====="; ls "$ANDROID_HOME/platforms" 2>/dev/null || true
           echo "===== ndk ====="; ls "$ANDROID_HOME/ndk" 2>/dev/null || true
-          echo "===== cmake ====="; ls "$ANDROID_HOME/cmake" 2>/dev/null || true
 
       - name: 失败时上传构建报告
         if: failure()
@@ -116,9 +107,53 @@ jobs:
             **/build/outputs/logs/**
 
   # ---------------------------------------------------------------------------
+  # R8 release：只有 compile 过了才跑。
+  # 漏 keep 通常表现为运行时崩，所以每次推送都要真编一次——但不必挡快速反馈。
+  # ---------------------------------------------------------------------------
+  release:
+    needs: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Steam Audio SDK
+        uses: actions/cache@v4
+        with:
+          path: .steamaudio
+          key: steamaudio-4-8-1-4a0aa5ec
+
+      - name: 取 Steam Audio SDK（失败则编 stub）
+        run: sh scripts/fetch-steamaudio.sh
+
+      - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: yieyu-signing-keystore-v1
+
+      - name: 构建环境
+        uses: ./.github/actions/setup
+
+      - name: 编译 release（R8 混淆 + 资源压缩）
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: 上传 release APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yieyu-apk-release
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/mapping/release/mapping.txt
+
+  # ---------------------------------------------------------------------------
   # C/C++（JNI）只有真机能验：so 能不能加载、FFT 出不出数、软限幅对不对。
-  # 用 x86_64 模拟器跑 connectedDebugAndroidTest，故意和出包/单测拆开，
-  # 因为它最慢（模拟器冷启动 5~8 分钟）也最容易 flaky。
+  # **按改动路径决定跑不跑**：纯 Kotlin/UI 改动不必等模拟器冷启动。
   # ---------------------------------------------------------------------------
   native:
     runs-on: ubuntu-latest
@@ -127,27 +162,50 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: 缓存 Steam Audio SDK（181MB 下载物，命中就不再下载）
+      - name: 判断是否动了 native 相关代码
+        id: need
+        run: |
+          set -e
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          changed="$(git diff --name-only HEAD^ HEAD | tr '\n' ' ')"
+          echo "改动：$changed"
+          case "$changed" in
+            *core/native/*|*core/player/*|*app/*|*build.gradle.kts*|*libs.versions.toml*|*workflows/android.yml*)
+              echo "needed=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "needed=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: 缓存 Steam Audio SDK
+        if: steps.need.outputs.needed == 'true'
         uses: actions/cache@v4
         with:
           path: .steamaudio
           key: steamaudio-4-8-1-4a0aa5ec
 
-      - name: 取 Steam Audio SDK（失败则编 stub，不阻断构建）
+      - name: 取 Steam Audio SDK（失败则编 stub）
+        if: steps.need.outputs.needed == 'true'
         run: sh scripts/fetch-steamaudio.sh
 
       - name: 构建环境
+        if: steps.need.outputs.needed == 'true'
         uses: ./.github/actions/setup
 
       - name: 打开 KVM 加速
+        if: steps.need.outputs.needed == 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: 跑 JNI 仪器测试（14 例：so 加载 / FFT / 限幅 / LRC offset / 并发）
+      - name: 跑 JNI 仪器测试（so 加载 / FFT / 限幅 / LRC / 逐字 / EQ / 并发）
+        if: steps.need.outputs.needed == 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -159,7 +217,7 @@ jobs:
           script: ./gradlew :core:native:connectedDebugAndroidTest --stacktrace
 
       - name: 上传仪器测试报告
-        if: always()
+        if: always() && steps.need.outputs.needed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: yieyu-native-test-report
@@ -171,7 +229,6 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # 单测独立成一个 job：APK 能不能出，不该被单测红掉；单测红也不该连坐出包。
-  # 两边并行，各自失败各看各自的日志。
   # ---------------------------------------------------------------------------
   test:
     runs-on: ubuntu-latest
@@ -184,7 +241,7 @@ jobs:
       - name: 构建环境
         uses: ./.github/actions/setup
 
-      - name: 单元测试（domain / network / player / search）
+      - name: 单元测试（domain / network / player / native / search）
         run: ./gradlew test --continue --stacktrace
 
       - name: 上传测试报告
@@ -197,9 +254,3 @@ jobs:
           path: |
             **/build/reports/tests/**
             **/build/test-results/**
-
-      - name: 失败时上传测试报告之外的信息
-        if: failure()
-        run: |
-          echo "===== java ====="; java -version || true
-          echo "===== gradle ====="; ./gradlew --version || true
