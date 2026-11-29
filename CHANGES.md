@@ -496,3 +496,43 @@ native ✅ 369s → 14 个 JNI 仪器测试
 ⇒ 老代码的 ekey 闸门对**网易云不会误杀**；它在 QQ/酷狗/酷我 才会咬人。
 ⇒ 所以如果用户当时在网易云上放不出声，问题在**播放器那一层**，不是解析层。
    —— 这正是新加的「三层自检」要去照出来的东西。
+
+# 第 13 轮：P0 用户库落盘（收藏 / 最近播放 / 自建歌单）
+
+> 目标：把"歌单页只是内存态"这件事修掉，同时不违背 PLAN.md 里「不做 Room」的结论。
+
+## 一、对照坤音看到的差距
+
+坤音用 Room（`MusicDatabase` / `LocalMusicStore` 1198 行 / `Playlist`）存歌单、收藏、播放状态。
+我们 P0 不跟进 Room：这一步的数据量小、结构简单，先上 DataStore + JSON，
+等做到「下载记录 + 本地音乐」再一次性迁移，迁移成本更低。
+
+## 二、改了什么
+
+| 改动 | 文件 | 为什么 |
+| --- | --- | --- |
+| 领域模型 + 端口 | `core/domain/.../model/Library.kt`、`repository/LibraryRepository.kt` | 收藏/最近播放/歌单共用一个 `LibrarySnapshot`，UI 不会再拿到三份不同步的数据 |
+| 纯函数规则 | `core/network/.../library/LibraryCodec.kt` | 去重、置顶、截断、脏数据兜底全在这里，纯 JVM 可测 |
+| 落盘 | `core/network/.../library/LibraryStore.kt` | DataStore + 写锁；读带 2 秒超时兜底，坏文件不清盘 |
+| 实现 | `library/LibraryRepositoryImpl.kt` | 只做「取快照 → 算下一份 → 交 store」 |
+| 收藏改道 | `FavoriteRepositoryImpl.kt` | 不再是独立的一份 SharedPreferences；接口签名不变，调用方零改动 |
+| 歌单页 | `LibraryScreen.kt`、`LibraryViewModel.kt` | 拆成「我喜欢的 / 我的歌单 / 最近播放」三块 |
+| 歌单详情 | `PlaylistScreen.kt`、`PlaylistViewModel.kt`、`MainActivity.kt` | 播放全部 / 单曲移除 / 重命名 / 删除 |
+| 播放记录 | `PlaybackRecorderViewModel.kt` | 挂在根布局，歌变化就记一条；不再拿"当前队列"冒充"最近播放" |
+
+## 三、验证（CI 实证，不是"应该能过"）
+
+| 项 | 结果 |
+| --- | --- |
+| CI run #338 | apk ✅ / native ✅ / **test ❌** |
+| #338 失败原因 | `LibraryCodecTest.kt:49` 期望值写错：原列表第一条是 100ms，断言成了 200ms |
+| 顺带发现的真问题 | `sanitize` 没按时间排序，「最近播放」顺序只能靠写入端保证 → 已补倒序清洗 |
+| CI run #339 | **三个 job 全绿** |
+| 新增单测 | `LibraryCodecTest` 16 项，0 失败 |
+| 单测总数 | 65 项（core:network 40 / feature:search 16 / feature:player 9） |
+| 产物 | release `app-release.apk` 6.2MB、debug 24.8MB |
+
+## 四、还没做
+
+- **没装机点过**：CI 只证明能编译、单测能过。真机行为（首次进入建库、点收藏、杀进程后还在不在）必须装一次才算验完。
+- 歌单内拖拽排序、导入导出、下载记录关联，都留给后面的阶段。
