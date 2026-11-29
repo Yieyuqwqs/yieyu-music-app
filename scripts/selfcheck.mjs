@@ -878,6 +878,70 @@ export function checkDocsDrift() {
   return problems;
 }
 
+/**
+ * 规则 21：同一个函数里，`val` 被 `++` / `--` / `+=` 改 —— 编译必红。
+ *
+ * 真实来历：CI #402。我给统计加了个 `val calls`，而函数里早有一个调试计数器
+ * 也叫 `calls`（`calls++`），于是那两行 `calls++` 变成了"给 val 赋值"，
+ * 编译直接失败。这类撞名自己看不出来，编译器会告诉你，但那要等一轮 CI。
+ *
+ * 只在一个函数体内比对名字，避免不同函数里各用 `i` 的误报。
+ */
+export function checkShadowedVal(file, masked) {
+  const problems = [];
+  const lines = masked.split('\n');
+  // 只抓 ++ / -- ：对 val 一定非法。
+  // `+=` 不能抓 —— `val list = mutableListOf<Int>(); list += 1` 是合法的
+  // （MutableList.plusAssign），抓它会误报（实测在本仓库就误报 2 处）。
+  const inc = '(\\+\\+|--)';
+
+
+  for (let i = 0; i < lines.length; i++) {
+    if (!/\bfun\s+/.test(lines[i])) continue;
+    let depth = 0;
+    let bodyStart = -1;
+    let j = i;
+    for (; j < lines.length; j++) {
+      for (const ch of lines[j]) {
+        if (ch === '{') {
+          depth++;
+          if (bodyStart < 0) bodyStart = j;
+        } else if (ch === '}') {
+          depth--;
+        }
+      }
+      if (bodyStart >= 0 && depth <= 0) break;
+    }
+    if (bodyStart < 0) continue;
+
+    const body = lines.slice(bodyStart, Math.min(j + 1, lines.length));
+    const valNames = new Map();
+    body.forEach((line, idx) => {
+      const m = line.match(/\bval\s+([A-Za-z_]\w*)\s*[:=]/);
+      if (m) valNames.set(m[1], idx);
+    });
+    for (const [name, valIndex] of valNames) {
+      const pattern = new RegExp('\\b' + name + '\\s*' + inc);
+      for (let k = 0; k < body.length; k++) {
+        if (k === valIndex) continue;
+        if (pattern.test(body[k])) {
+          problems.push({
+            rule: 'shadowed-val',
+            file,
+            line: bodyStart + valIndex + 1,
+            message:
+              '`val ' + name + '` 在同一个函数里又被自增/赋值（' +
+              (bodyStart + k + 1) + ' 行）——大概率是撞名，编译会红',
+          });
+          break;
+        }
+      }
+    }
+    i = j;
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -932,6 +996,11 @@ function run(files) {
   problems.push(...checkAudioThreadSafety(files));
   problems.push(...checkJniSymbols(files));
   problems.push(...checkDocsDrift());
+  problems.push(
+    ...files
+      .filter((f) => f.path.endsWith(".kt"))
+      .flatMap((f) => checkShadowedVal(f.path, f.masked)),
+  );
   problems.push(...checkNoAndroidInNativeMain(files));
 
   // 规则 10：cpp 未进 CMake
@@ -1090,7 +1159,23 @@ function selftest() {
   // 这里只验证它能正常返回（不抛异常），真实有效性靠它扫本仓库时的结果。
   expect('规则20 可调用', checkDocsDrift(), 0);
 
+  expect(
+    '规则21 val 被 ++ （撞名必红）',
+    checkShadowedVal('G.kt', maskSource('fun f() {\n    val calls = 1\n    calls++\n}')),
+  );
+  expect(
+    '规则21 正常的 var 不算',
+    checkShadowedVal('H.kt', maskSource('fun f() {\n    var calls = 0\n    calls++\n}')),
+    0,
+  );
+  expect(
+    '规则21 集合 += 不算（plusAssign 合法）',
+    checkShadowedVal('I.kt', maskSource('fun f() {\n    val all = mutableListOf<Int>()\n    all += 1\n}')),
+    0,
+  );
+
   // ---- 元测试：每条规则都必须有自测用例 ----
+
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
   // 而没人会发现（PASS 依旧会是 PASS）。

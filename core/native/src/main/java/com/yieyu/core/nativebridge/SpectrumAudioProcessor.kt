@@ -100,10 +100,13 @@ class SpectrumAudioProcessor(
 
         // 计数：只要 queueInput 被调到，就证明抽头真的接进了播放链路。
         // 这是区分"模块能跑"和"链路在跑"的唯一证据。
-        val calls = AudioRuntimeStats.queueCalls.incrementAndGet()
+        // 注意：这里**不要**用 `calls` 这个名字——本函数里另有一个调试计数器 `calls`，
+        // 用同名 val 会把它的 `calls++` 变成"给 val 赋值"，直接编译不过（CI #402 就是这样红的）。
+        val queueCalls = AudioRuntimeStats.queueCalls.incrementAndGet()
         AudioRuntimeStats.bytesTotal.addAndGet(byteCount.toLong())
         AudioRuntimeStats.lastBlockBytes = byteCount
-        if (calls % 64L == 0L) {
+        if (queueCalls % 64L == 0L) {
+
             tap?.timing()?.let { t ->
                 AudioRuntimeStats.blocksSampled = t.blocks
                 AudioRuntimeStats.lastNs = t.lastNs
