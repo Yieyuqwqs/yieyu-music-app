@@ -15,6 +15,8 @@ add_library(yieyu_native SHARED
         audio_session.cpp
         dsp/eq31_abi.cpp
         dsp/vinyl_abi.cpp
+        dsp/surround_abi.cpp
+
         dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp
         dsp/phonon_smoke.cpp

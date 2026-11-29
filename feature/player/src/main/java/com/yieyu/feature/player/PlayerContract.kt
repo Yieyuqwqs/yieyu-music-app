@@ -42,6 +42,11 @@ data class PlayerUiState(
     /** 味精（黑胶/胆机）开关与含量 */
     val vinylEnabled: Boolean = false,
     val vinylAmount: Float = 0.35f,
+    /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
+    val surroundMode: Int = 0,
+    val surroundAmount: Float = 0.35f,
+    val surroundSpeed: Float = 0.12f,
+
 
     /** 31 段编辑面板是否展开 */
     val showEqEditor: Boolean = false,
@@ -83,6 +88,13 @@ sealed interface PlayerIntent : MviIntent {
     data object ToggleEqEditor : PlayerIntent
     data class VinylToggled(val enabled: Boolean) : PlayerIntent
     data class VinylAmountChanged(val amount: Float) : PlayerIntent
+    /** 环绕变化：mode/amount/speed 一起改，避免拆成三个 intent 各发一次 */
+    data class SurroundChanged(
+        val mode: Int,
+        val amount: Float,
+        val speedHz: Float,
+    ) : PlayerIntent
+
 }
 
 sealed interface PlayerEffect : MviEffect {

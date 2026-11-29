@@ -56,7 +56,10 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
+            is PlayerIntent.SurroundChanged ->
+                player.setSurround(intent.mode, intent.amount, intent.speedHz)
             is PlayerIntent.EqPresetChanged -> player.setEq(intent.preset.enabled, intent.preset.gains())
+
             is PlayerIntent.EqEnabledChanged -> player.setEq(intent.enabled, currentState().eqGains)
             is PlayerIntent.EqGainChanged -> {
                 val next = currentState().eqGains.copyOf()

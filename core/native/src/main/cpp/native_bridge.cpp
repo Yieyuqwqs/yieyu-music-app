@@ -327,8 +327,22 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeTiming(
 
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetSurround(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jint mode, jfloat amount, jfloat speed) {
+    yieyu_session_set_surround((yieyu_session *) (intptr_t) handle, (int) mode, (float) amount,
+                               (float) speed);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSurroundMode(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    return (jint) yieyu_session_surround_mode((yieyu_session *) (intptr_t) handle);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeVinylEnabled(
+
 
         JNIEnv *, jobject /*thiz*/, jlong handle) {
     auto *session = (yieyu_session *) (intptr_t) handle;

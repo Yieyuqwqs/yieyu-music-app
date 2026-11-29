@@ -177,6 +177,17 @@ internal object OnDeviceReport {
                     val boosted = feedThrough(eqSession, block)
                     line("开启=改变了声音", !boosted.contentEquals(block))
                     line("EQ 状态", eqSession.isEqEnabled)
+
+                    // 环绕：三种模式各跑一遍，确认"开了真的改了样本"
+                    val modes = listOf(1 to "声场", 2 to "沉浸", 3 to "旋转")
+                    for ((mode, name) in modes) {
+                        eqSession.setEq(enabled = false, bands = 31, gainsDb = FloatArray(31))
+                        eqSession.setSurround(mode, 1f, 0.3f)
+                        val changed = !feedThrough(eqSession, block).contentEquals(block)
+                        line("环绕·$name", if (changed) "生效" else "未改变（可疑）")
+                    }
+                    eqSession.setSurround(0, 0f, 0.12f)
+
                 }
             }
         } else {

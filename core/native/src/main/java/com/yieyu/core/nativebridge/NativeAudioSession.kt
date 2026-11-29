@@ -107,6 +107,21 @@ class NativeAudioSession(
         get() = handle != 0L && nativeVinylEnabled(handle)
 
     /**
+     * 环绕声。
+     * @param mode 0=关 1=声场 2=沉浸 3=旋转
+     * @param amount 强度 0..1
+     * @param speedHz 旋转速度 0.02..0.60（其它模式忽略）
+     */
+    fun setSurround(mode: Int, amount: Float, speedHz: Float) {
+        if (handle != 0L) nativeSetSurround(handle, mode, amount, speedHz)
+    }
+
+    /** 当前环绕模式（0 = 关），给自检报告用 */
+    val surroundMode: Int
+        get() = if (handle == 0L) 0 else nativeSurroundMode(handle)
+
+
+    /**
      * 处理耗时统计（真机上判断"会不会爆音"的硬指标）。
      *
      * blocks 块数 / last 最近一块 / avg 平均 / max 最大（纳秒）/
@@ -196,5 +211,10 @@ class NativeAudioSession(
     private external fun nativeVinylEnabled(handle: Long): Boolean
 
     private external fun nativeTiming(handle: Long, out: FloatArray)
+
+    private external fun nativeSetSurround(handle: Long, mode: Int, amount: Float, speedHz: Float)
+
+    private external fun nativeSurroundMode(handle: Long): Int
+
 
 }

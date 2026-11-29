@@ -93,8 +93,15 @@ void yieyu_session_set_eq(yieyu_session *session, int enabled, int bands,
 void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
                              int tube, int noise, int wow, int lpf);
 
+/** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转；amount 0..1；speed 0.02..0.60Hz */
+void yieyu_session_set_surround(yieyu_session *session, int mode, float amount, float speed);
+
+/** 当前环绕模式（0 = 关）。给自检用。 */
+int yieyu_session_surround_mode(yieyu_session *session);
+
 /** 当前是否启用味精（1 = 启用）。给自检用。 */
 int yieyu_session_vinyl_enabled(yieyu_session *session);
+
 
 /**
  * 处理耗时统计（真实设备上判断"会不会爆音"的唯一硬指标）。

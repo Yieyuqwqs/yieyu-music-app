@@ -127,6 +127,10 @@ interface MusicPlayer {
      */
     fun setEq(enabled: Boolean, gainsDb: FloatArray) = Unit
 
+    /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
+    fun setSurround(mode: Int, amount: Float, speedHz: Float) = Unit
+
+
     /**
      * 味精（模拟黑胶 / 胆机）。enabled = false 时必须完全旁路。
      */

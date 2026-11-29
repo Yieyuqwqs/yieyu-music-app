@@ -53,7 +53,12 @@ class SpectrumAudioProcessor(
     private var vinylNoise: Boolean = true
     private var vinylWow: Boolean = true
 
+    private var surroundMode: Int = 0
+    private var surroundAmount: Float = 0.35f
+    private var surroundSpeed: Float = 0.12f
+
     private var eqEnabled: Boolean = false
+
     @Volatile
     private var eqGains: FloatArray = FloatArray(31)
 
@@ -75,8 +80,10 @@ class SpectrumAudioProcessor(
         // 抽头刚建好，把当前 EQ / 味精设置补发下去（否则要等用户再拖一次滑块才生效）
         tap?.setEq(eqEnabled, 31, eqGains)
         tap?.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
+        tap?.setSurround(surroundMode, surroundAmount, surroundSpeed)
 
-        // 记下"真实链路配置成功"——自检报告靠这个区分"模块能跑"与"链路在跑"
+        // 记下"真实链路配置成功"
+——自检报告靠这个区分"模块能跑"与"链路在跑"
         AudioRuntimeStats.configured = true
         AudioRuntimeStats.sampleRate = inputAudioFormat.sampleRate
         AudioRuntimeStats.channels = inputAudioFormat.channelCount
@@ -178,6 +185,18 @@ class SpectrumAudioProcessor(
         eqGains = if (gainsDb.size >= 31) gainsDb.copyOf(31) else gainsDb.copyOf(31)
         tap?.setEq(enabled, 31, eqGains)
     }
+
+    /**
+     * 环绕：mode 0=关 1=声场 2=沉浸 3=旋转。
+     * 换歌会重建会话，所以值要存下来、configure 时重放（与 EQ 同样处理）。
+     */
+    fun setSurround(mode: Int, amount: Float, speedHz: Float) {
+        surroundMode = mode.coerceIn(0, 3)
+        surroundAmount = amount.coerceIn(0f, 1f)
+        surroundSpeed = speedHz.coerceIn(0.02f, 0.6f)
+        tap?.setSurround(surroundMode, surroundAmount, surroundSpeed)
+    }
+
 
     /**
      * UI 线程调用：取一帧频谱。

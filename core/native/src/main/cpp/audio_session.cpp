@@ -18,7 +18,9 @@
  */
 #include "audio_engine.h"
 #include "eq31_abi.h"
+#include "surround_abi.h"
 #include "vinyl_abi.h"
+
 
 #include <cmath>
 #include <cstdint>
@@ -40,6 +42,11 @@ struct yieyu_session {
     /* 味精（黑胶/胆机）：按需创建，关闭时一个样本都不动 */
     yieyu_vinyl *vinyl = nullptr;
     int vinyl_enabled = 0;
+
+    /* 环绕：mode 0 = 关闭（不创建内核，逐字节透传） */
+    yieyu_surround *surround = nullptr;
+    int surround_mode = 0;
+
 
     /* 31 段 EQ（P2-①）：按需创建，启用时才处理样本 */
     yieyu_eq31 *eq = nullptr;
@@ -102,6 +109,8 @@ extern "C" void yieyu_session_destroy(yieyu_session *session) {
     if (session == nullptr) return;
     if (session->eq != nullptr) {
         yieyu_vinyl_destroy(session->vinyl);
+    yieyu_surround_destroy(session->surround);
+
     yieyu_eq31_destroy(session->eq);
         session->eq = nullptr;
     }
@@ -150,6 +159,12 @@ apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 *
     if (out != nullptr && session->eq_enabled != 0 && session->eq != nullptr) {
         yieyu_eq31_process_i16(session->eq, out, out, sample_count);
     }
+
+    /* 1.6) 环绕：放在最后（空间处理应在音色塑造之后），关掉即逐字节直通。 */
+    if (out != nullptr && session->surround_mode != 0 && session->surround != nullptr) {
+        yieyu_surround_process_i16(session->surround, out, out, sample_count);
+    }
+
 
     /* 2) 统计 + 环形缓冲（用原始输入：频谱显示的是"处理前"的声音）。音频线程上就这么多活儿。 */
     const int channels = session->channels > 0 ? session->channels : 1;
@@ -278,7 +293,36 @@ extern "C" void yieyu_session_set_eq(yieyu_session *session, int enabled, int ba
     session->eq_enabled = 1;
 }
 
+/**
+ * 环绕：mode 0 = 关闭（不创建内核）。
+ * 参数顺序与 Kotlin 层一致，避免两边各记一套。
+ */
+extern "C" void yieyu_session_set_surround(yieyu_session *session, int mode, float amount,
+                                          float speed) {
+    if (session == nullptr) return;
+
+    if (mode <= 0) {
+        session->surround_mode = 0; /* 关闭：不处理，逐字节透传 */
+        return;
+    }
+
+    if (session->surround == nullptr) {
+        session->surround = yieyu_surround_create(session->sample_rate, session->channels);
+        if (session->surround == nullptr) {
+            session->surround_mode = 0;
+            return;
+        }
+    }
+
+    yieyu_surround_set_mode(session->surround, mode);
+    yieyu_surround_set_amount(session->surround, amount);
+    yieyu_surround_set_speed(session->surround, speed);
+    yieyu_surround_set_enabled(session->surround, 1);
+    session->surround_mode = mode;
+}
+
 extern "C" void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
+
                                       int tube, int noise, int wow, int lpf) {
     if (session == nullptr) return;
 
@@ -306,7 +350,13 @@ extern "C" void yieyu_session_set_vinyl(yieyu_session *session, int enabled, flo
     session->vinyl_enabled = 1;
 }
 
+extern "C" int yieyu_session_surround_mode(yieyu_session *session) {
+    if (session == nullptr) return 0;
+    return session->surround_mode;
+}
+
 extern "C" int yieyu_session_vinyl_enabled(yieyu_session *session) {
+
     return session != nullptr && session->vinyl_enabled != 0 ? 1 : 0;
 }
 

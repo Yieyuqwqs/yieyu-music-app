@@ -28,7 +28,18 @@
  */
 import { execSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, resolve } from 'node:path';
+
+/**
+ * 备份放**仓库外面**。
+ *
+ * 踩过的坑：一开始放在仓库内的 .verify/backups/，结果 preflight 的
+ * find/grep 把它当成第二份源码 → "括号不平衡""重复定义""红线违规"全是假警。
+ * 排除规则加了一处又漏一处，根因就是备份不该在源码树里。
+ */
+const BACKUP_ROOT = process.env.DSH_EDIT_BACKUPS || homedir() + '/.edit-backups';
+
 
 const args = process.argv.slice(2);
 const patchPath = args.find((a) => !a.startsWith('--'));
@@ -116,7 +127,8 @@ if (problems.length > 0) {
 
 // ---- 备份 ----
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const backupDir = '.verify/backups/' + stamp;
+const backupDir = resolve(BACKUP_ROOT, basename(process.cwd()) + '/' + stamp);
+
 const touched = [...new Set(ops.map((o) => o.file))];
 if (!dry) {
   for (const file of touched) {

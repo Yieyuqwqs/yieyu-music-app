@@ -24,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import java.util.Locale
+
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.player.PlayMode
 
@@ -119,6 +121,82 @@ internal fun TuningDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+
+                Text(
+                    text = "环绕声（C 层处理）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SURROUND_MODES.forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = state.surroundMode == index,
+                            onClick = {
+                                onIntent(
+                                    PlayerIntent.SurroundChanged(
+                                        mode = index,
+                                        amount = state.surroundAmount,
+                                        speedHz = state.surroundSpeed,
+                                    ),
+                                )
+                            },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (state.surroundMode != 0) {
+                    Text(
+                        text = "强度 " + (state.surroundAmount * 100).toInt() + "%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Slider(
+                        value = state.surroundAmount,
+                        onValueChange = {
+                            onIntent(
+                                PlayerIntent.SurroundChanged(
+                                    mode = state.surroundMode,
+                                    amount = it,
+                                    speedHz = state.surroundSpeed,
+                                ),
+                            )
+                        },
+                        valueRange = 0f..1f,
+                    )
+                    if (state.surroundMode == 3) {
+                        Text(
+                            text = "速度 " + String.format(Locale.US, "%.2f", state.surroundSpeed) + " Hz",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Slider(
+                            value = state.surroundSpeed,
+                            onValueChange = {
+                                onIntent(
+                                    PlayerIntent.SurroundChanged(
+                                        mode = state.surroundMode,
+                                        amount = state.surroundAmount,
+                                        speedHz = it,
+                                    ),
+                                )
+                            },
+                            valueRange = 0.02f..0.6f,
+                        )
+                    }
+                }
+                Text(
+                    text = "声场只加宽侧声道（人声不塌、低频不动）；沉浸加 4.2/6.1ms 交叉延迟；" +
+                        "旋转让声像按速度左右游走。单声道素材自动旁路。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+
             }
         },
         confirmButton = {
@@ -130,7 +208,15 @@ internal fun TuningDialog(
     )
 }
 
+/**
+ * 环绕模式标签。顺序必须与 C 层一致：
+ * 0=关 1=声场 2=沉浸 3=旋转 —— 下标就是传给 native 的 mode，
+ * 所以只允许往后追加，不能插队或重排。
+ */
+internal val SURROUND_MODES = listOf("关", "声场", "沉浸", "旋转")
+
 /** 播放模式图标 */
+
 fun PlayMode.icon(): ImageVector = when (this) {
     PlayMode.LIST_LOOP -> Icons.Filled.Repeat
     PlayMode.SINGLE_LOOP -> Icons.Filled.RepeatOne

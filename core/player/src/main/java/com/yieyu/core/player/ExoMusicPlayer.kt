@@ -395,10 +395,15 @@ class ExoMusicPlayer @Inject constructor(
         persist()
     }
 
-override fun setEq(enabled: Boolean, gainsDb: FloatArray) {
+    override fun setEq(enabled: Boolean, gainsDb: FloatArray) {
         // EQ 挂在音频抽头的 C 会话上，所以这里只是把参数下发
         spectrumProcessor.setEq(enabled, gainsDb)
     }
+
+    override fun setSurround(mode: Int, amount: Float, speedHz: Float) {
+        spectrumProcessor.setSurround(mode, amount, speedHz)
+    }
+
 
     override fun setVinyl(
         enabled: Boolean,

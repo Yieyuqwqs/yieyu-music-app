@@ -52,6 +52,13 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         is PlayerIntent.EqEnabledChanged -> current.copy(eqEnabled = intent.enabled)
 
+        is PlayerIntent.SurroundChanged -> current.copy(
+            surroundMode = intent.mode,
+            surroundAmount = intent.amount,
+            surroundSpeed = intent.speedHz,
+        )
+
+
         is PlayerIntent.EqGainChanged -> {
             // 数组要复制：直接改原数组不会产生新对象，Compose 不会重组
             val next = current.eqGains.copyOf()
