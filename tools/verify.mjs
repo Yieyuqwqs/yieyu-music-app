@@ -150,8 +150,15 @@ async function runCi({ fast, limitSeconds }) {
     const data = await api('/repos/' + OWNER + '/' + REPO + '/actions/runs?per_page=1');
     run = (data.workflow_runs || [])[0];
     if (!run) return false;
-    const jobData = await api('/repos/' + OWNER + '/' + REPO + '/actions/runs/' + run.id + '/jobs');
-    jobs = jobData.jobs || [];
+    // 刚创建的 run 有时还查不到 jobs（GitHub 侧 404），当作"还没准备好"继续等
+    try {
+      const jobData = await api('/repos/' + OWNER + '/' + REPO + '/actions/runs/' + run.id + '/jobs');
+      jobs = jobData.jobs || [];
+    } catch (error) {
+      console.log('run 尚未就绪，稍等…（' + error.message.slice(0, 60) + '）');
+      await new Promise((r) => setTimeout(r, 15000));
+      continue;
+    }
     const relevant = fast ? jobs.filter((j) => GATES.includes(j.name)) : jobs;
     const done = relevant.length > 0 && relevant.every((j) => j.conclusion !== null);
     if (done) break;
