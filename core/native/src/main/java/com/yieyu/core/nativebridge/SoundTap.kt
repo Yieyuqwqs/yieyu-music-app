@@ -46,7 +46,7 @@ interface SoundTap : Closeable {
      * 默认空实现，假抽头忽略即可。
      */
     fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
-    } = Unit
+    }
 }
 
 /**

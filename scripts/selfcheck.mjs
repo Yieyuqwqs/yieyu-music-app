@@ -722,6 +722,72 @@ export function checkNoAndroidInNativeMain(files) {
   return problems;
 }
 
+export function checkJniSymbols(files) {
+  const problems = [];
+
+  // 收集 C/C++ 里所有 JNI 导出符号（Java_com_xxx_Class_method）
+  const implemented = new Set();
+  for (const file of files) {
+    if (!/\.(c|cpp)$/.test(file.path)) continue;
+    for (const m of file.masked.matchAll(/Java_[A-Za-z0-9_]+/g)) {
+      implemented.add(m[0]);
+    }
+  }
+  if (implemented.size === 0) return problems;
+
+  // Kotlin 里每个 external fun 都必须有对应 JNI 符号。
+  // 只看符号最后一段（方法名），不怕包名/类名写法差异。
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    linesOf(file.masked).forEach((line, index) => {
+      const m = line.match(/external\s+fun\s+([A-Za-z_]\w*)\s*\(/);
+      if (!m) return;
+      const funName = m[1];
+      let found = false;
+      for (const symbol of implemented) {
+        if (symbol.endsWith('_' + funName)) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        problems.push({
+          rule: 'jni-missing',
+          file: file.path,
+          line: index + 1,
+          message: 'external fun ' + funName + ' 在 C/C++ 里没有对应 JNI 符号（运行时 UnsatisfiedLinkError；发生在音频线程上就是崩溃/没声音）',
+        });
+      }
+    });
+  }
+  return problems;
+}
+
+/**
+ * 规则 18：`}` 后面直接跟 `= xxx`（Kotlin 里永远非法）。
+ *
+ * 真实案例：用脚本给接口加默认实现时，把原来 `fun f() = Unit` 的表达式体
+ * 拼到了新函数的 `}` 后面，变成 `} = Unit`，编译报
+ * "Expecting member declaration"。这类错误自检抓不到（没编译器），
+ * 但形态是确定的，所以单独判一条。
+ */
+export function checkBraceEq(path, masked) {
+  const problems = [];
+  const lines = linesOf(masked);
+  lines.forEach((line, index) => {
+    if (!/\}\s*=\s*[A-Za-z0-9_"']/.test(line)) return;
+    // 排除合法情形：lambda 结束 `} = ` 出现在表达式里，例如 `val x = run { } = ...` 极少见
+    if (/=\s*\{/.test(line) && !/\}\s*=/.test(line)) return;
+    problems.push({
+      rule: 'brace-equals',
+      file: path,
+      line: index + 1,
+      message: '`}` 后面跟了 `=`，Kotlin 不合法（多半是补丁把表达式体拼到了块体后面）',
+    });
+  });
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -757,6 +823,7 @@ function run(files) {
     if (file.path.endsWith('.kt')) {
       problems.push(...checkTemplateIdentifier(file.path, file.original));
       problems.push(...checkBraceBalance(file.path, file.masked));
+      problems.push(...checkBraceEq(file.path, file.masked));
       problems.push(...checkMissingUnitImport(file.path, file.masked));
     } else if (/\.(c|cpp|h)$/.test(file.path)) {
       problems.push(...checkBraceBalance(file.path, file.masked));
@@ -771,6 +838,7 @@ function run(files) {
   problems.push(...checkPlaybackStateSync(files));
   problems.push(...checkIncludeResolvable(files));
   problems.push(...checkAudioThreadSafety(files));
+  problems.push(...checkJniSymbols(files));
   problems.push(...checkNoAndroidInNativeMain(files));
 
   // 规则 10：cpp 未进 CMake
