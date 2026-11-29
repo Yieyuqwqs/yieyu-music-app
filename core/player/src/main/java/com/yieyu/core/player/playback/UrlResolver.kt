@@ -18,6 +18,8 @@ data class CachedUrl(
     val headers: Map<String, String>,
     /** 绝对过期时间（ms）；null 表示服务端没给，按 [UrlResolver.SAFE_TTL_MS] 兜底 */
     val expiresAtMs: Long?,
+    /** 这条直链可能加密（服务端回了 ekey）；只用于失败时的文案，不阻止播放 */
+    val encrypted: Boolean = false,
 )
 
 /**
@@ -78,6 +80,7 @@ class UrlResolver @Inject constructor(
                 url = resolved.url,
                 headers = resolved.headers,
                 expiresAtMs = resolved.expiresAtMs,
+                encrypted = resolved.encrypted,
             )
             put(key, entry)
             entry
@@ -87,6 +90,18 @@ class UrlResolver @Inject constructor(
     fun invalidate(songId: String, quality: AudioQuality) {
         put(keyOf(songId, quality), null)
     }
+
+    /** 清空全部直链缓存（设置页「清空播放链接缓存」用；直链本来就不该长期存着） */
+    @Synchronized
+    fun clearAll() {
+        cache.clear()
+        headersByUrl.clear()
+        locks.clear()
+    }
+
+    /** 当前缓存条数（设置页显示用） */
+    @Synchronized
+    fun size(): Int = cache.size
 
     /** 预取下一批（失败静默：预取只是优化，不该影响播放） */
     fun prefetch(scope: CoroutineScope, songs: List<Song>, quality: AudioQuality) {
