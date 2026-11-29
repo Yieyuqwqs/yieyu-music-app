@@ -99,6 +99,10 @@
 | #301 | `364c319` | ❌ | `ResolveClient.kt:107/:162 Unresolved reference 'downgradeLadder'` —— 写成了 **object 内的成员扩展**，只有该 object 作用域可见 |
 | #302 | `fd465b94` | ✅ | 164s/93s 绿，**58 项单测**（新增 `SourceMapperTest` 9 项） |
 | #303 | `c57c95b` | ❌ | apk ✅，但 `test` / `native` 各挂在一个**写错的测试期望**上（不是功能 bug）：`LyricTranslationTest` 的 EMPTY 断言、软限幅用 30k×2 必然饱和 |
+| #305 | `fffe9e0` | ❌ | `progressTicker()` 漏了 `suspend`（重写播放器时手误） |
+| #306 | `10abe90` | ❌ | 编译过了，但 `PlayerReducerTest` 还在引用已删除的 `SpectrumUpdated`/`spectrum` |
+| #307 | `fcd6057` | ❌ | R8 规则语法错：`<1>();` 不是合法构造器写法 → 改成 `INSTANCE`/`serializer()` 规则 |
+| #308 | `e9b8497` | ✅ | **三 job 全绿**：apk 203s（含 R8 release）· test 98s · native 369s；**release APK 6.3MB**、mapping.txt 43MB |
 | #304 | `b2fb029` | ✅ | **三个 job 全绿**：apk 116s · test 96s · **native 180s（模拟器 14 个 JNI 测试，0 失败）** |
 
 > 教训：**Kotlin 的成员扩展属性/函数只在声明作用域可见**。文件级才跨文件可用。

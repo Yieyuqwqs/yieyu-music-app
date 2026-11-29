@@ -357,3 +357,34 @@ test ✅  93s → 58 项单测全过
 
 > 清理脚本差点把 `getValue`/`setValue` 一起删掉（`by` 委托在正文里不出现这两个名字），
 > 已恢复 9 个文件，并给预检加了规则 6 防再犯。
+
+
+---
+
+# 第 11 轮：run #308 三 job 全绿（R8 生效）
+
+```
+apk    ✅ 203s → artifact 28.6MB（debug 25.2MB + release 6.3MB + mapping.txt 43MB）
+test   ✅  98s → 63 项单测
+native ✅ 369s → 14 个 JNI 仪器测试
+```
+
+**R8 确实生效了**：release APK **6.3MB**（debug 是 25MB），mapping.txt 43MB 说明混淆在跑。
+
+这一轮为了绿，踩了 4 次（全部是我的问题，不是设计问题）：
+
+| run | 错误 | 修复 |
+| --- | --- | --- |
+| #305 | `progressTicker()` 漏写 `suspend` | 补上 |
+| #306 | `PlayerReducerTest` 还引用已删除的 `SpectrumUpdated` / `spectrum` | 改成反射断言「UiState 里不该再有 spectrum」——把契约钉死 |
+| #307 | proguard 里 `<1>();` 非法（R8: Unexpected character '<'） | 换成官方的 `public static <1> INSTANCE;` + `serializer(...)` |
+| #308 | —— | ✅ |
+
+## 这次真正交付的东西
+
+1. **P2 播放链路**：`UrlResolver`（LRU64 + TTL≤5min + single-flight + 预取）、
+   DataSource 不再联网（去掉 `runBlocking`）、失败逐档降音质再跳过、频谱移出 UiState
+2. **热更新（配置级）**：`remote/config.json` + `RemoteConfigRepository`，
+   可远程改解析服务地址 / 搜索开关 / 公告 / 最低音质；设置页有「检查更新」
+3. **R8**：release 6.3MB，规则覆盖 `@Serializable`/JNI/枚举；CI 每次推送都编 release
+4. **清理**：删 `supportsBlur`、`ExtraRow`、24 条未使用 import（并修回误删的 `getValue`/`setValue`）
