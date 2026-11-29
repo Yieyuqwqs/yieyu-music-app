@@ -55,6 +55,16 @@ jobs:
       - name: 取 Steam Audio SDK（失败则编 stub，不阻断构建）
         run: sh scripts/fetch-steamaudio.sh
 
+      - name: 缓存混响 IR（6.5MB，命中就不下载）
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/ir
+          key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
+
+      - name: 取混响 IR（取不到则回退内置算法混响，不阻断构建）
+        run: sh scripts/fetch-ir.sh
+
+
       - name: 结构 / 红线不变量（不需要 JDK，失败立刻停）
         run: |
           set -e

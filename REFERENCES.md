@@ -27,7 +27,21 @@
 | --- | --- | --- |
 | `cpp/vinyl.h`（613 行，C++17） | 模拟黑胶 / 胆机：偏置 tanh 造偶次谐波、xorshift 嘶声、泊松颗粒、6 点 Lagrange 分数延迟 wow、4x 过采样 | 纯 C++，可原样迁入；按 eq31 的方式配 C ABI + JNI + 仪器测试 |
 | `cpp/hires_jni.cpp`（315 行） | 192k/96k/48k 升频，降级链 192→96→48→直通 | 依赖重采样内核，风险中等，放 P2 末尾 |
-| `PartitionedConvolver.java`（167 行） | 分区块 FFT 卷积混响（依赖 **jTransforms**） | **Java 实现**，要**自研 C++ 版本**；可复用我们已有的 radix-2 FFT（`fft_spectrum.cpp`） |
+| `PartitionedConvolver.java`（167 行） | 分区块 FFT 卷积混响（依赖 **jTransforms**） | **Java 实现**，要**自研 C++ 版本**；可复用我们已有的 radix-2 FFT（`fft_spectrum.cpp`）。三档块大小 128/1024/8192 + 环形累加，IR 按 RMS 归一化到 -58dB |
+
+### 混响的 IR（脉冲响应）从哪来
+
+| 项 | 结论 |
+| --- | --- |
+| 资产 | 13 个 wav，共 6.5MB：`bright-hall` / `cinema-diningroom` / `feedback-spring` / `filter-telephone` / `matrix-reverb1,2` / `cardiod-35-10-spread` / `spreader50-65ms` / `s2_r4_bd` / `s3_r1_bd` / `tim-omni-35-10-magnetic` / `dining-living-true-stereo` / `living-bedroom-leveled` |
+| 原始出处 | OpenAIR（CC BY 3.0，需署名） |
+| 实际下载源 | **用户自己的仓库** `Yieyuqwqs/Yieyu-music`，路径 `android/sound-effects/src/main/assets/lx_sound_effects/` |
+| 取法 | `sh scripts/fetch-ir.sh`：逐个 SHA-256 校验，写进 `app/src/main/assets/ir/`，**不进仓库**（`.gitignore`） |
+| 取不到怎么办 | 打印降级原因 → C++ 侧回退**内置算法混响**（`reverb.h`，FDN 内核），绝不编空壳假装有 IR |
+| ⚠ 踩过的坑 | 先去 `lyswhut/lx-music-mobile` 上游取，**404**——那批 IR 不在上游，只在用户仓库里 |
+
+13 个文件的 SHA-256 已硬编码在脚本里，任何字节变化都会被发现（实测：改 1 字节 → `--check` 立刻报缺、下次运行重下）。
+
 | `SurroundProcessor.java`（282 行） | 虚拟环绕：200Hz 分频 / M-S 加宽 / 0.6ms 头影延迟 / 2.4ms 反射 / LFO 旋转 / 能量门控 | Java，算法写得很清楚，移植到 C++ 约 300 行 |
 | `HapticBass.java`（213 行） | 20–60Hz 触发手机震动 | 属 Android 层，不需要 C++ |
 | `BiquadEqualizer.java` | 十段 EQ 兜底 | 我们只用 31 段，可不迁 |

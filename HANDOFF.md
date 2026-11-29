@@ -89,7 +89,6 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | `Unresolved reference 'context'`（CI #403） | 给无参函数 `StringBuilder.collect()` 里加了需要 context 的逻辑 | 加逻辑前先看函数签名缺什么参数；报错行号指向的是"用"的位置，不是"没有"的位置 |
 | `'val' cannot be reassigned`（CI #402） | 新增 `val calls` 与函数原有的调试计数器 `calls` 撞名，两处 `calls++` 变成给 val 赋值 | 规则 21（同函数内 val 被 ++/-- 判红） |
 | preflight 误判 MediaStore（CI #403） | 规则用 `MediaStore` 裸词匹配，把"为什么不走 MediaStore"这句注释也算了进去 | 只匹配 import / `MediaStore.` / `MediaScannerConnection`，并排除 `.verify/` |
-
 | 补丁脚本自己语法错 | 中文引号/`${}` 撞外层模板字符串，补丁没打上还误以为改完了 | 改文件用"片段文件 + 纯字符串拼接"，少用内嵌模板 |
 
 ## 六、工具（长期资产，不要删）
@@ -100,12 +99,14 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | `scripts/selfcheck.mjs` | 静态规则集（条数以 `--selftest` 输出为准，别在文档里写死数字） | `node scripts/selfcheck.mjs` |
 | `tools/audit.mjs` | 根因审计：重复定义 / 特判堆积 / 字符串补丁 / 待办 | `node tools/audit.mjs [--strict]` |
 | `tools/ci.mjs` | 等 CI、报结论、抓编译错误原文 | `node tools/ci.mjs watch` |
-| `scripts/fetch-steamaudio.sh` |
- 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
+| `scripts/fetch-steamaudio.sh` | 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
+| `scripts/fetch-ir.sh` | 取混响 IR 13 个（校验 SHA-256，取不到则回退内置混响） | `sh scripts/fetch-ir.sh [--check]` |
 | `tools/edit.mjs` | 零转义补丁器：改文件不再写 node -e，锚点不唯一就一个字节不动 | `node tools/edit.mjs 补丁.md [--dry]` |
 | `tools/changelog.mjs` | 从提交历史生成 CHANGELOG.md（自动块，勿手改） | `node tools/changelog.mjs --limit 80` |
 | `tools/ship.mjs` | 提交 + 等闸门 + 写报告，一条命令 | `node tools/ship.mjs --msg 说明.md 文件…` |
 | `tools/verify.mjs` | 本地静态检查 + 等 CI + 解析失败用例 | `node tools/verify.mjs [local\|ci\|all] [--out 文件]` |
+| `tools/table-fix.mjs` | 修被劈开的 Markdown 表格（续行接回 / 删中间空行） | `node tools/table-fix.mjs --write` |
+
 
 
 **规矩**：每修一个 bug，往 `selfcheck.mjs` 加一条规则或用例；能扩现有规则就不新增。

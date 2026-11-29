@@ -942,6 +942,66 @@ export function checkShadowedVal(file, masked) {
   return problems;
 }
 
+/**
+ * 规则 22：Markdown 表格被劈开。
+ *
+ * 真实来历：我用符号锚点替换表格行时，替进去的内容自带换行，把一行劈成两行
+ * （`| \`tools/edit.mjs\` |` 换行再接 ` 说明 | 用法 |`）。渲染出来表格就断了，
+ * 但 Markdown 源码看着"差不多"，肉眼极难发现——我自己连中三次。
+ *
+ * 判据（只看结构性断裂，不猜内容）：
+ *   A. 表格行后面紧跟一行"续行"（以空格开头且不是 | ），再后面又是表格行
+ *   B. 两行表格之间隔了一个空行，空行之后又继续表格
+ */
+const DOC_FILES = [
+    'AGENT.md',
+    'HANDOFF.md',
+    'PLAN.md',
+    'README.md',
+    'BUILD.md',
+    'CHANGES.md',
+    'CHANGELOG.md',
+
+    'FEATURES.md',
+    'REFERENCES.md',
+    'design/VISUAL-DIRECTION.md',
+    'design/UI-PATTERNS.md',
+    'design/UI-REBUILD.md',
+  
+].map((x) => x);
+
+export function checkMarkdownTables(file, text) {
+  const problems = [];
+  const lines = text.split('\n');
+  const isRow = (s) => typeof s === 'string' && s.trimStart().startsWith('|');
+
+  for (let i = 0; i < lines.length; i++) {
+    const prev = i > 0 ? lines[i - 1] : '';
+    const next = i + 1 < lines.length ? lines[i + 1] : '';
+
+    // A：续行夹在两行表格之间
+    if (isRow(prev) && !isRow(lines[i]) && lines[i].trim() !== '' && /^\s/.test(lines[i]) && isRow(next)) {
+      problems.push({
+        rule: 'markdown-table',
+        file,
+        line: i + 1,
+        message: '表格行被劈开（这一行是上一行的续行），渲染会断表',
+      });
+    }
+
+    // B：空行夹在两行表格之间
+    if (isRow(prev) && lines[i].trim() === '' && isRow(next)) {
+      problems.push({
+        rule: 'markdown-table',
+        file,
+        line: i + 1,
+        message: '表格中间多了一个空行（会把表格断成两张）',
+      });
+    }
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -996,6 +1056,10 @@ function run(files) {
   problems.push(...checkAudioThreadSafety(files));
   problems.push(...checkJniSymbols(files));
   problems.push(...checkDocsDrift());
+  for (const doc of DOC_FILES) {
+    if (!existsSync(doc)) continue;
+    problems.push(...checkMarkdownTables(doc, readFileSync(doc, 'utf8')));
+  }
   problems.push(
     ...files
       .filter((f) => f.path.endsWith(".kt"))
@@ -1174,7 +1238,22 @@ function selftest() {
     0,
   );
 
+  expect(
+    '规则22 表格行被劈开',
+    checkMarkdownTables('X.md', '| a | b |\n 续行 | c |\n| d | e |'),
+  );
+  expect(
+    '规则22 表格中间空行',
+    checkMarkdownTables('Y.md', '| a | b |\n\n| d | e |'),
+  );
+  expect(
+    '规则22 正常表格不算',
+    checkMarkdownTables('Z.md', '| a | b |\n| c | d |\n\n正文\n'),
+    0,
+  );
+
   // ---- 元测试：每条规则都必须有自测用例 ----
+
 
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
