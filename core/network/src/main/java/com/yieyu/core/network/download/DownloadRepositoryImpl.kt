@@ -33,4 +33,6 @@ class DownloadRepositoryImpl @Inject constructor(
     override fun remove(id: String) = manager.remove(id)
 
     override fun clearFinished() = manager.clearFinished()
+
+    override fun writeDiagnostic(entry: String): Boolean = manager.writeDiagnostic(entry)
 }

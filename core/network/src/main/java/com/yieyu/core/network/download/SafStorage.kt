@@ -78,6 +78,31 @@ class SafStorage @Inject constructor(
         return Sink(created, output, 0L)
     }
 
+    /** 追加一行文本（不存在就创建）。用于把诊断日志写到用户选的目录里。 */
+    fun appendText(treeUri: Uri, name: String, text: String): Boolean = runCatching {
+        val existing = findChild(treeUri, name)
+        val output = if (existing != null) {
+            context.contentResolver.openOutputStream(existing, "wa")
+        } else {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri),
+            )
+            val created = DocumentsContract.createDocument(
+                context.contentResolver,
+                parent,
+                "text/plain",
+                name,
+            ) ?: return false
+            context.contentResolver.openOutputStream(created)
+        } ?: return false
+        output.use { stream ->
+            stream.write(text.toByteArray(Charsets.UTF_8))
+            stream.flush()
+        }
+        true
+    }.getOrDefault(false)
+
     fun delete(treeUri: Uri, name: String) {
         findChild(treeUri, name)?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
     }

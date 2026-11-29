@@ -40,4 +40,13 @@ interface DownloadRepository {
     fun remove(id: String)
 
     fun clearFinished()
+
+    /**
+     * 往用户选定的下载目录里追加一行诊断日志（文件名 `playback-log.txt`）。
+     *
+     * 为什么放在这个端口上：设备上没有 adb、没有 Shizuku、拿不到 logcat，
+     * 而 SAF 目录是**唯一**一个我们既有写权限、用户又能查看、我还能读到的地方。
+     * 没有选目录时返回 false，调用方自行忽略。
+     */
+    fun writeDiagnostic(entry: String): Boolean
 }

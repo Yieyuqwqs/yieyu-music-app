@@ -674,3 +674,68 @@ native ✅ 369s → 14 个 JNI 仪器测试
 1. **逐字翻译 / 音译**：接口对被测曲目返回空，没数据就先不做，等有样本再说。
 2. **迷你歌词窗（LyricWindow）仍是行级**：只有播放页主歌词区逐字。
 3. **没装机**：逐字上色是否跟得上、长句是否掉帧，只有真机能看。
+
+# 第 17 轮：修「能取到歌但放不出声」
+
+> 症状：搜索、歌单、下载全部正常，**下载下来的文件能播**，但在 App 里点播放没有声音。
+> 下载能下到真字节 ⇒ 取链与网络没问题 ⇒ 问题在播放器这一段。
+
+## 一、对照坤音找到的两处差异
+
+读 `ikunshare/kunyin` 的 `manager/ExoPlayerMediaPlayer.kt`，它只有两句关键：
+
+```kotlin
+val mediaItem = MediaItem.fromUri(url)   // 喂的是已解析的真实 http 链接
+player.prepare()
+```
+
+它**没有**自定义 RenderersFactory、**没有** AudioSink、**没有** AudioProcessor。
+
+我们有两处与它不同，两处都能造成「进度在走、没有声音」：
+
+| # | 我们的做法 | 为什么危险 |
+| --- | --- | --- |
+| 1 | `yieyu://song/{id}` 伪协议 + ResolvingDataSource 懒解析 | ExoPlayer 无法从 URL 判断容器类型，喂给它的不是媒体地址 |
+| 2 | 换掉 AudioSink，插入 C++ 频谱抽头 | 音频处理器写坏时最典型的表现就是"有进度没声音" |
+
+## 二、改法
+
+1. **首曲改用真实直链**（同坤音）：解析完再建 MediaItem；其余曲目保留懒解析给自动切歌用。
+   同时给 `resolveFromCache` 加放行：已经是 `http/https` 的 DataSpec 直接透传，
+   否则它会把链接最后一段当歌曲 id 去查缓存，永远查不到。
+2. **音频管线回到系统默认**：新增 `AUDIO_TAP_ENABLED = false`，
+   关闭时 `SpectrumRenderersFactory` 直接 `super.buildAudioSink(...)`。
+
+## 三、验证
+
+| 项 | 结果 |
+| --- | --- |
+| CI run #350 | ❌ `buildAudioSink` 返回可空类型，重写处声明成非空 → 编译失败 |
+| CI run #351 | **三 job 全绿** |
+| 真机 | ✅ **用户确认出声** |
+| 回归 | 频谱条变空——这是有意关掉的，不是新 bug |
+
+## 四、频谱抽头重写（默认仍关闭）
+
+上一版写回流的问题：`output.asShortBuffer().put()` 的**字节序继承宿主 ByteBuffer**，
+而宿主是 Media3 复用缓冲，order 不由我们决定。order 不一致时写出的是字节交换过的样本
+——轻则刺耳噪声，重则被当成静音。
+
+新版原则：**不猜字节序**。按小端解释 PCM16，增益改完写回同一份字节缓冲，
+最后把原始字节整体 `put` 出去；并且显式消费输入（`inputBuffer.get`）。
+
+是否启用待验证：打开 `AUDIO_TAP_ENABLED` 再听一次——
+- 有声音 ⇒ 抽头没问题，之前的锅在伪协议那条路；
+- 又变哑 ⇒ 锅在抽头，继续查。
+
+## 五、新增：播放诊断通道
+
+没有 adb / Shizuku / logcat 的情况下，唯一拿得到的证据是文件。
+借用户已授权的 SAF 下载目录，把播放状态机变化追加到 **`playback-log.txt`**：
+
+```
+song=3396657990 playing=true buffering=false completed=false pos=12400 dur=239000 q=320k err=-
+```
+
+去重键是「歌曲 + playing + buffering + completed + error」，不记位置变化，日志不会被刷爆。
+写失败一律静默——诊断不能影响播放。

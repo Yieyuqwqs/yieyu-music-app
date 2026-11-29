@@ -2,10 +2,12 @@ package com.yieyu.music
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 class PlaybackRecorderViewModel @Inject constructor(
     player: MusicPlayer,
     private val library: LibraryRepository,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
 
     private var lastRecordedId: String? = null
@@ -37,6 +40,34 @@ class PlaybackRecorderViewModel @Inject constructor(
                     lastRecordedId = id
                     library.recordPlayed(song)
                 }
+        }
+
+        // ---- 播放诊断 ----
+        // 设备上没有 adb / Shizuku / logcat，唯一能拿到的证据是文件。
+        // 用户选定的下载目录（SAF）是唯一"我们有写权限、用户能看、我也能读"的位置，
+        // 所以把播放状态机的变化追加到 playback-log.txt。写失败一律静默，不能影响播放。
+        viewModelScope.launch(Dispatchers.IO) {
+            downloads.writeDiagnostic("=== recorder start ===")
+        }
+        viewModelScope.launch {
+            var lastKey = ""
+            player.state.collect { state ->
+                // 位置每 500ms 变一次，不参与去重，否则日志会被刷爆
+                val key = listOf(
+                    state.currentSong?.id,
+                    state.isPlaying,
+                    state.isBuffering,
+                    state.isCompleted,
+                    state.error,
+                ).joinToString("|")
+                if (key == lastKey) return@collect
+                lastKey = key
+                val line = "song=${state.currentSong?.id ?: "-"} " +
+                    "playing=${state.isPlaying} buffering=${state.isBuffering} " +
+                    "completed=${state.isCompleted} pos=${state.positionMs} dur=${state.durationMs} " +
+                    "q=${state.quality.label} err=${state.error ?: "-"}"
+                viewModelScope.launch(Dispatchers.IO) { downloads.writeDiagnostic(line) }
+            }
         }
     }
 }
