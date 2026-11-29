@@ -648,6 +648,10 @@ class ExoMusicPlayer @Inject constructor(
      * 为什么要合成：只显示抽头那行时，看到 "flush" 无法区分
      * 「抽头没被调用」和「播放器根本没开始播」。把 playbackState / playWhenReady /
      * position 一起摆出来，一张截图就能判断断在哪一层。
+     *
+     * 2026-11-29 追加：把 playerError 的 message 也打出来。
+     * 只给 errorCodeName（例如 ERROR_CODE_FAILED_RUNTIME_CHECK）等于没给，
+     * 真正有用的是那句断言原文。
      */
     private fun refreshAudioDebug() {
         if (isReleased) return
@@ -658,15 +662,18 @@ class ExoMusicPlayer @Inject constructor(
             Player.STATE_ENDED -> "ENDED"
             else -> "?"
         }
-        val error = exoPlayer.playerError?.errorCodeName ?: "-"
+        val error = exoPlayer.playerError
+        val errorText = when {
+            error == null -> "-"
+            else -> error.errorCodeName + ":" + (error.message ?: "-")
+        }.take(160)
         val line = "tap=" + tapDebug.get() +
             " | st=" + state +
             " want=" + exoPlayer.playWhenReady +
             " playing=" + exoPlayer.isPlaying +
             " items=" + exoPlayer.mediaItemCount +
             " pos=" + exoPlayer.currentPosition +
-            " dur=" + exoPlayer.duration +
-            " err=" + error
+            " err=" + errorText
         _state.update { it.copy(audioDebug = line) }
     }
 
