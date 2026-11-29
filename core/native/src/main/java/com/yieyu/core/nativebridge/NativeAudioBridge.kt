@@ -62,6 +62,22 @@ object NativeAudioBridge {
     val version: String
         get() = if (isAvailable) nativeVersion() else "native-unavailable"
 
+    /**
+     * 是否在编译期真的链接了 Steam Audio。
+     *
+     * 这条必须能被查询：老项目的教训是 CMake 里"没有 .so 就编空壳"，
+     * 而代码看上去一切正常，最后发布版里的头追其实是 stub。
+     */
+    val phononAvailable: Boolean
+        get() = isAvailable && nativePhononAvailable()
+
+    /** STEAMAUDIO_VERSION；stub 时 0 */
+    val phononVersion: Int
+        get() = if (isAvailable) nativePhononVersion() else 0
+
+    /** 真建一次上下文：1 成功 / -1 失败 / 0 stub */
+    fun phononSmoke(): Int = if (isAvailable) nativePhononSmoke() else 0
+
     // ---- native ----
     private external fun nativeSpectrum(
         pcm: ShortArray,
@@ -78,4 +94,8 @@ object NativeAudioBridge {
     private external fun nativePeakLevel(pcm: ShortArray, length: Int, channels: Int): Float
 
     private external fun nativeVersion(): String
+
+    private external fun nativePhononAvailable(): Boolean
+    private external fun nativePhononVersion(): Int
+    private external fun nativePhononSmoke(): Int
 }

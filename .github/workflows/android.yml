@@ -33,6 +33,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 缓存 Steam Audio SDK（181MB 下载物，命中就不再下载）
+        uses: actions/cache@v4
+        with:
+          path: .steamaudio
+          key: steamaudio-4-8-1-4a0aa5ec
+
+      - name: 取 Steam Audio SDK（失败则编 stub，不阻断构建）
+        run: sh scripts/fetch-steamaudio.sh
+
       - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
         uses: actions/cache@v4
         with:
@@ -118,6 +127,15 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - name: 缓存 Steam Audio SDK（181MB 下载物，命中就不再下载）
+        uses: actions/cache@v4
+        with:
+          path: .steamaudio
+          key: steamaudio-4-8-1-4a0aa5ec
+
+      - name: 取 Steam Audio SDK（失败则编 stub，不阻断构建）
+        run: sh scripts/fetch-steamaudio.sh
 
       - name: 构建环境
         uses: ./.github/actions/setup

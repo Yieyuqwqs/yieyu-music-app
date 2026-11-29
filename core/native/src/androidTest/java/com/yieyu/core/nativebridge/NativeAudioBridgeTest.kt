@@ -121,6 +121,26 @@ class NativeAudioBridgeTest {
         assertEquals("重复副歌", lines[0].second)
     }
 
+    // ---------- Steam Audio ----------
+
+    @Test
+    fun steamAudio_linkStatusIsHonest() {
+        if (NativeAudioBridge.phononAvailable) {
+            assertTrue("链接了却没有版本号", NativeAudioBridge.phononVersion > 0)
+            assertEquals(
+                "链接成功却建不起上下文：符号或 ABI 有问题",
+                1,
+                NativeAudioBridge.phononSmoke(),
+            )
+        } else {
+            assertEquals(
+                "没链接时必须如实返回 0，不能假装能用",
+                0,
+                NativeAudioBridge.phononSmoke(),
+            )
+        }
+    }
+
     // ---------- 逐字歌词（yrc）----------
     //
     // 这几个用例只能在仪器测试里跑：解析逻辑在 C 里，纯 JVM 测不到。

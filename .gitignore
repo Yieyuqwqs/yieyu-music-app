@@ -1,0 +1,7 @@
+
+# ---- Steam Audio（构建前由 scripts/fetch-steamaudio.sh 取，二进制不进仓库）----
+.steamaudio/
+core/native/src/main/jniLibs/
+core/native/src/main/cpp/include/phonon.h
+core/native/src/main/cpp/include/phonon_version.h
+core/native/src/main/cpp/include/phonon_interfaces.h

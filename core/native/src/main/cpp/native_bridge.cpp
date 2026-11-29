@@ -253,3 +253,22 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeAnalyze(
     env->ReleaseFloatArrayElements(binsOut, buffer, 0);
     return written;
 }
+
+// ---- Steam Audio 自检 ----
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativePhononAvailable(
+        JNIEnv *env, jobject /*thiz*/) {
+    return yieyu_phonon_available() != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativePhononVersion(
+        JNIEnv *env, jobject /*thiz*/) {
+    return (jint) yieyu_phonon_version();
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativePhononSmoke(
+        JNIEnv *env, jobject /*thiz*/) {
+    return (jint) yieyu_phonon_smoke();
+}

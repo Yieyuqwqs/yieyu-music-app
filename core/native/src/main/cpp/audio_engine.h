@@ -79,6 +79,14 @@ void yieyu_process_block(yieyu_session *session,
  */
 int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int max_bins);
 
+/* ---- Steam Audio（可选依赖）---- */
+/** 编译期是否链接了 Steam Audio：1 = 链上了 */
+int yieyu_phonon_available(void);
+/** STEAMAUDIO_VERSION；stub 时为 0 */
+int yieyu_phonon_version(void);
+/** 真正建一次上下文：1 成功 / -1 失败 / 0 stub */
+int yieyu_phonon_smoke(void);
+
 /** 引擎自检信息 */
 const char *yieyu_engine_version(void);
 
