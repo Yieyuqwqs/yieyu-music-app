@@ -13,10 +13,12 @@ add_library(yieyu_native SHARED
         lrc_parser.c
         fft_spectrum.cpp
         audio_session.cpp
+        dsp/eq31_abi.cpp
+        dsp/eq31_jni.cpp
         native_bridge.cpp
 )
 
-target_include_directories(yieyu_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(yieyu_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/dsp)
 
 target_compile_options(yieyu_native PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>
