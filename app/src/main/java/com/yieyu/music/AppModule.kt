@@ -21,11 +21,13 @@ object AppModule {
     @Singleton
     fun providePlayUrlProvider(getPlayUrl: GetPlayUrlUseCase): PlayUrlProvider =
         PlayUrlProvider { song, quality ->
-            val playUrl = getPlayUrl(song.id, quality).getOrThrow()
+            // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
+            val playUrl = getPlayUrl(song, quality).getOrThrow()
             ResolvedSource(
                 url = playUrl.url,
                 headers = playUrl.headers,
                 expiresAtMs = playUrl.expiresAt,
+                encrypted = playUrl.encrypted,
             )
         }
 }
