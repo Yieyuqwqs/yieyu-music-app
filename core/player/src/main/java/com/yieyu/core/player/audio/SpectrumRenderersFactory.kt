@@ -13,18 +13,32 @@ import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 class SpectrumRenderersFactory(
     context: Context,
     private val processor: SpectrumAudioProcessor,
+    /**
+     * 是否把频谱抽头插进音频链。
+     *
+     * 关掉时完全走系统默认 AudioSink —— 坤音就是这个做法（它根本没有自定义 RenderersFactory）。
+     * 插了抽头以后"进度在走但没有声音"是音频处理器写坏时最典型的表现，
+     * 所以这里留一个明确的开关：排查无声时先关掉，能出声就说明问题在抽头这一段。
+     */
+    private val enableAudioTap: Boolean = false,
 ) : DefaultRenderersFactory(context) {
 
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
-    ): AudioSink = DefaultAudioSink.Builder(context)
-        // 必须是 PCM16：抽头要读 short 样本
-        .setEnableFloatOutput(false)
-        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-        .setAudioProcessorChain(
-            DefaultAudioSink.DefaultAudioProcessorChain(processor),
-        )
-        .build()
+    ): AudioSink {
+        if (!enableAudioTap) {
+            // 系统默认管线：不加任何 AudioProcessor
+            return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+        }
+        return DefaultAudioSink.Builder(context)
+            // 必须是 PCM16：抽头要读 short 样本
+            .setEnableFloatOutput(false)
+            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setAudioProcessorChain(
+                DefaultAudioSink.DefaultAudioProcessorChain(processor),
+            )
+            .build()
+    }
 }

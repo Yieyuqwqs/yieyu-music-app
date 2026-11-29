@@ -98,7 +98,7 @@ class ExoMusicPlayer @Inject constructor(
     )
 
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setRenderersFactory(SpectrumRenderersFactory(appContext, spectrumProcessor))
+        .setRenderersFactory(SpectrumRenderersFactory(appContext, spectrumProcessor, enableAudioTap = AUDIO_TAP_ENABLED))
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
         // 耳机拔出/蓝牙断开：跟随播放设置里的焦点策略一起交给系统默认行为（暂停）
@@ -218,9 +218,20 @@ class ExoMusicPlayer @Inject constructor(
 
         // 先把首曲地址拿到再 prepare：避免「先报一次 UrlNotReady 再自愈」的抖动
         scope.launch {
-            runCatching { urlResolver.resolve(songs[index], qualityFor(songs[index].id)) }
+            val first = runCatching {
+                urlResolver.resolve(songs[index], qualityFor(songs[index].id))
+            }.getOrNull()
             if (isReleased) return@launch
-            exoPlayer.setMediaItems(songs.map(::toMediaItem), index, 0L)
+            // 首曲直接用**解析好的真实直链**（坤音就是这么做的：MediaItem.fromUri(url)）。
+            // 这样 ExoPlayer 从 URL 就能判断容器类型，不依赖自定义协议 + 懒解析；
+            // 其余曲目仍用 yieyu:// 懒解析，自动切歌时才去取地址。
+            exoPlayer.setMediaItems(
+                songs.mapIndexed { i, song ->
+                    toMediaItem(song, resolvedUrl = if (i == index) first?.url else null)
+                },
+                index,
+                0L,
+            )
             applyPlayMode(_state.value.playMode)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
@@ -374,6 +385,11 @@ class ExoMusicPlayer @Inject constructor(
      * **绝对不允许**出现网络/阻塞调用（旧实现就是在这里 runBlocking）。
      */
     private fun resolveFromCache(dataSpec: DataSpec): DataSpec {
+        // 已经是真实直链 → 原样放行。
+        // 少了这一句，会把 https 链接的 lastPathSegment 当歌曲 id 去查缓存，永远查不到。
+        val scheme = dataSpec.uri.scheme
+        if (scheme == "http" || scheme == "https") return dataSpec
+
         val rawId = dataSpec.uri.lastPathSegment ?: throw IOException("非法的媒体地址：${dataSpec.uri}")
         val songId = Uri.decode(rawId)
         val entry = urlResolver.peek(UrlResolver.keyOf(songId, qualityFor(songId)))
@@ -450,7 +466,7 @@ class ExoMusicPlayer @Inject constructor(
     private fun rebuild(queue: List<Song>, index: Int, positionMs: Long, playWhenReady: Boolean) {
         if (isReleased || queue.isEmpty()) return
         val safeIndex = index.coerceIn(0, queue.lastIndex)
-        exoPlayer.setMediaItems(queue.map(::toMediaItem), safeIndex, positionMs.coerceAtLeast(0L))
+        exoPlayer.setMediaItems(queue.map { toMediaItem(it) }, safeIndex, positionMs.coerceAtLeast(0L))
         applyPlayMode(_state.value.playMode)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = playWhenReady
@@ -537,7 +553,7 @@ class ExoMusicPlayer @Inject constructor(
         runCatching { urlResolver.resolve(current, quality) }
         if (isReleased) return
         exoPlayer.setMediaItems(
-            snapshot.queue.map(::toMediaItem),
+            snapshot.queue.map { toMediaItem(it) },
             snapshot.index,
             snapshot.positionMs,
         )
@@ -551,9 +567,12 @@ class ExoMusicPlayer @Inject constructor(
         _spectrum.value = FloatArray(NativeAudioBridge.BIN_COUNT)
     }
 
-    private fun toMediaItem(song: Song): MediaItem = MediaItem.Builder()
+    /**
+     * [resolvedUrl] 非空时用真实直链；否则用 `yieyu://song/{id}` 伪协议交给 ResolvingDataSource 懒解析。
+     */
+    private fun toMediaItem(song: Song, resolvedUrl: String? = null): MediaItem = MediaItem.Builder()
         .setMediaId(song.id)
-        .setUri(Uri.parse(MEDIA_URI_PREFIX + Uri.encode(song.id)))
+        .setUri(Uri.parse(resolvedUrl ?: (MEDIA_URI_PREFIX + Uri.encode(song.id))))
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(song.title)
@@ -597,6 +616,15 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private companion object {
+        /**
+         * 频谱抽头开关。
+         *
+         * 目前默认 false：先把"能出声"这件事坐实（坤音没有这个抽头，走的就是系统默认管线）。
+         * 等确认播放正常后，再打开它验证抽头本身没问题——那时候如果又哑了，
+         * 责任就明确落在 SpectrumAudioProcessor 身上。
+         */
+        const val AUDIO_TAP_ENABLED = false
+
         const val PROGRESS_INTERVAL_MS = 500L
         const val RESTART_THRESHOLD_MS = 3_000L
         const val MEDIA_URI_PREFIX = "yieyu://song/"
