@@ -209,7 +209,7 @@ private fun MusicAppRoot() {
             ) {
                 PlaylistRoute(onBack = { navController.popBackStack() })
             }
-            composable(AppRoute.Download.route) { DownloadScreen() }
+            composable(AppRoute.Download.route) { DownloadRoute() }
             composable(AppRoute.Settings.route) { SettingsRoute() }
             composable(AppRoute.Player.route) {
                 PlayerRoute(

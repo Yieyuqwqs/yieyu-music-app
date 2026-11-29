@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +47,9 @@ fun AlbumRoute(
             onBack = onBack,
             actions = {
                 if (album != null && album.songs.isNotEmpty()) {
+                    IconButton(onClick = { viewModel.downloadAll() }) {
+                        Icon(Icons.Filled.Download, contentDescription = "下载全部")
+                    }
                     IconButton(onClick = { viewModel.playAll() }) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = "播放全部")
                     }

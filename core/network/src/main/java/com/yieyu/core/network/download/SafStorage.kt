@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.FileOutputStream
 import java.io.OutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,13 +51,14 @@ class SafStorage @Inject constructor(
         if (append) {
             val existing = findChild(treeUri, name)
             if (existing != null) {
-                val descriptor = runCatching {
-                    context.contentResolver.openFileDescriptor(existing, "wa")
+                val size = existingSize(treeUri, name) ?: 0L
+                // "wa" = write + append，ContentResolver 原生支持。
+                // 之前用 FileOutputStream(pfd.fileDescriptor, true) 在编译期解析不到构造器，
+                // 而且就算能过，也要自己管 FileDescriptor 的生命周期——用系统 API 更省事。
+                val output = runCatching {
+                    context.contentResolver.openOutputStream(existing, "wa")
                 }.getOrNull()
-                if (descriptor != null) {
-                    val size = runCatching { descriptor.statSize }.getOrDefault(0L)
-                    return Sink(existing, FileOutputStream(descriptor.fileDescriptor, true), size)
-                }
+                if (output != null) return Sink(existing, output, size)
             }
             return null
         }

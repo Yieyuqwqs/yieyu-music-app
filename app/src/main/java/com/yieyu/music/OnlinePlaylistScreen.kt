@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,6 +65,9 @@ fun OnlinePlaylistRoute(
             onBack = onBack,
             actions = {
                 if (state.songs.isNotEmpty()) {
+                    androidx.compose.material3.IconButton(onClick = { viewModel.downloadAll() }) {
+                        Icon(Icons.Filled.Download, contentDescription = "下载全部")
+                    }
                     androidx.compose.material3.IconButton(onClick = { viewModel.playAll() }) {
                         Icon(Icons.Filled.PlayArrow, contentDescription = "播放全部")
                     }

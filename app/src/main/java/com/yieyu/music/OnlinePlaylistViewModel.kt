@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.OnlinePlaylist
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CatalogRepository
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -27,6 +28,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     private val catalog: CatalogRepository,
     private val library: LibraryRepository,
     private val player: MusicPlayer,
+    private val downloads: DownloadRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -137,6 +139,19 @@ class OnlinePlaylistViewModel @Inject constructor(
             _state.update {
                 it.copy(saving = false, message = "已存为「${created.name}」$added 首")
             }
+        }
+    }
+
+    /** 整单加入下载队列（已存在的会被跳过，不重复下载） */
+    fun downloadAll() {
+        val songs = _state.value.songs
+        if (songs.isEmpty()) {
+            _state.update { it.copy(message = "这个歌单还没有歌曲") }
+            return
+        }
+        val added = downloads.enqueue(songs)
+        _state.update {
+            it.copy(message = if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首")
         }
     }
 

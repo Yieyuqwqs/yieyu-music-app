@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.AlbumDetail
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CatalogRepository
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 class AlbumViewModel @Inject constructor(
     private val catalog: CatalogRepository,
     private val player: MusicPlayer,
+    private val downloads: DownloadRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -60,6 +62,12 @@ class AlbumViewModel @Inject constructor(
     fun playAll() {
         val songs = _state.value.album?.songs.orEmpty()
         songs.firstOrNull()?.let { player.play(it, songs) }
+    }
+
+    /** 整张专辑加入下载队列 */
+    fun downloadAll() {
+        val songs = _state.value.album?.songs.orEmpty()
+        if (songs.isNotEmpty()) downloads.enqueue(songs)
     }
 
     companion object {

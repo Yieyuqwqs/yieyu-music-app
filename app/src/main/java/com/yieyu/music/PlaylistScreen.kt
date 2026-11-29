@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -98,6 +99,9 @@ fun PlaylistRoute(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            IconButton(onClick = { viewModel.downloadAll(playlist.songs) }) {
+                Icon(Icons.Filled.Download, contentDescription = "下载全部")
             }
             IconButton(onClick = { viewModel.playAll(playlist.songs) }) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = "播放全部")

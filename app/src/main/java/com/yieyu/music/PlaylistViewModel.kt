@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.UserPlaylist
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 class PlaylistViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val player: MusicPlayer,
+    private val downloads: DownloadRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -44,6 +46,11 @@ class PlaylistViewModel @Inject constructor(
 
     fun rename(name: String) {
         library.renamePlaylist(playlistId, name)
+    }
+
+    /** 整个歌单加入下载队列 */
+    fun downloadAll(songs: List<Song>) {
+        if (songs.isNotEmpty()) downloads.enqueue(songs)
     }
 
     fun delete() {
