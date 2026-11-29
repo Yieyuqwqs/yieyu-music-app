@@ -44,7 +44,22 @@ class RemoteApiSettingsImpl @Inject constructor(
     }
 
     override fun reset() {
-        prefs.edit().clear().apply()
+        // 只清解析服务相关配置；卡密单独存，故意保留（清配置不该顺带把用户买的卡密删了）
+        prefs.edit()
+            .remove(KEY_BASE_URL)
+            .remove(KEY_API_KEY)
+            .remove(KEY_HEADER)
+            .remove(KEY_IN_QUERY)
+            .apply()
+    }
+
+    override fun authst(): String = prefs.getString(KEY_AUTHST, null).orEmpty().trim()
+
+    override fun updateAuthst(value: String) {
+        val trimmed = value.trim()
+        prefs.edit().apply {
+            if (trimmed.isEmpty()) remove(KEY_AUTHST) else putString(KEY_AUTHST, trimmed)
+        }.apply()
     }
 
     /** 空白/非法一律回落默认；返回的地址**不带**结尾斜杠（拼接由协议层统一负责） */
@@ -61,10 +76,19 @@ class RemoteApiSettingsImpl @Inject constructor(
         const val KEY_HEADER = "key_header"
         const val KEY_IN_QUERY = "key_in_query"
 
-        /** LX-Source 网关认这个头；IKUN 系把密钥放在 body 的 authst 里，用不到它 */
+        /** 卡密：IKUN 系 QQ/酷狗/酷我 取链必需，网易云不需要 */
+        const val KEY_AUTHST = "authst"
+
+        /** LX-Source 网关认这个头；IKUN 系不需要它 */
         const val DEFAULT_KEY_HEADER = "X-Request-Key"
 
-        /** 默认指向本机 LX-Source 网关；用云端解析服务时在设置页改成 https://c.wwwweb.top */
-        const val DEFAULT_BASE_URL = "http://127.0.0.1:1101"
+        /**
+         * 默认解析服务。
+         *
+         * 以前默认是本机 LX-Source 网关（`http://127.0.0.1:1101`），
+         * 但手机上没有那个网关，装完就是"连不上解析服务" —— 这才是"放不了歌"最省事的复现条件。
+         * 现在默认直接指向实测可用的云端解析服务；要用自建网关再在设置里改。
+         */
+        const val DEFAULT_BASE_URL = "https://c.wwwweb.top"
     }
 }
