@@ -535,7 +535,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    private fun progressTicker() {
+    private suspend fun progressTicker() {
         while (currentCoroutineContext().isActive) {
             if (!isReleased &&
                 exoPlayer.mediaItemCount > 0 &&
