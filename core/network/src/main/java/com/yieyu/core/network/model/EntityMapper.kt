@@ -5,8 +5,10 @@ import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
 
-fun SongEntity.toDomain(): Song = Song(
+/** [source] 必须由调用方传入「这次搜索用的平台」，否则歌曲会丢掉自己的平台基因 */
+fun SongEntity.toDomain(source: MusicPlatform = MusicPlatform.NETEASE): Song = Song(
     id = id,
     title = name.orEmpty(),
     artist = artists.mapNotNull { it.name }
@@ -15,6 +17,7 @@ fun SongEntity.toDomain(): Song = Song(
     album = album?.name,
     coverUrl = album?.coverUrl,
     durationMs = durationMs,
+    source = source,
 )
 
 fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {
@@ -25,6 +28,7 @@ fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {
         sizeBytes = size,
         expiresAt = expiresAt,
         headers = headers,
+        encrypted = encrypted,
     )
 }
 
