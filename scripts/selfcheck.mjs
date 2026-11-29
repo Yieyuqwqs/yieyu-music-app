@@ -885,7 +885,8 @@ export function checkDocsDrift() {
 function listFiles() {
   try {
     const out = execSync(
-      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' -o -name '*.sh' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -not -path './.steamaudio/*' -print",
+      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' -o -name '*.sh' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -not -path './.steamaudio/*' -not -path './.verify/*' -print",
+
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
     return out.split('\n').filter(Boolean);

@@ -147,8 +147,21 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
                 InfoRow("已收藏", "${state.favorites} 首")
                 InfoRow("C/C++ 引擎", state.native)
+
+                val context = androidx.compose.ui.platform.LocalContext.current
+                TextButton(onClick = { viewModel.runDeviceReport(context) }) {
+                    Text("真机自检 → 导出报告到下载目录")
+                }
+                Text(
+                    text = "会检查 so 加载 / FFT / 抽头 / 味精 / EQ / 系统采样率，" +
+                        "结果写到 Download/yieyu-report-*.txt。没有 adb 时这就是体检单。",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
+
 
         Spacer(Modifier.height(12.dp))
 

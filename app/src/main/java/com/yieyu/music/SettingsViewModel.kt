@@ -132,7 +132,27 @@ class SettingsViewModel @Inject constructor(
         _state.value = load().copy(message = "已保存并生效")
     }
 
+    /**
+     * 真机自检：跑一遍原生链路并导出报告到下载目录。
+     *
+     * 这台设备没有 adb/logcat，屏幕又能显示的字数有限，
+     * 所以把完整证据落成文件，谁都能读（包括我自己）。
+     */
+    fun runDeviceReport(context: android.content.Context) {
+        _state.value = _state.value.copy(message = "正在跑真机自检…")
+        viewModelScope.launch {
+            val result = runCatching { OnDeviceReport.run(context) }
+            _state.value = _state.value.copy(
+                message = result.fold(
+                    onSuccess = { "报告已存到 $it" },
+                    onFailure = { "自检失败：${it.message}" },
+                ),
+            )
+        }
+    }
+
     fun resetApi() {
+
         remoteApi.reset()
         _state.value = load().copy(message = "已恢复打包时的默认配置")
     }
