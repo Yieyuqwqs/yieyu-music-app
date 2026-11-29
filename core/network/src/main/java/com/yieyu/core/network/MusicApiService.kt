@@ -1,5 +1,6 @@
 package com.yieyu.core.network
 
+import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.network.model.LyricResponseEntity
 import com.yieyu.core.network.model.PlayUrlResponseEntity
 import com.yieyu.core.network.model.SearchResponseEntity
@@ -9,7 +10,17 @@ interface MusicApiService {
 
     suspend fun search(keyword: String, page: Int, pageSize: Int): SearchResponseEntity
 
-    suspend fun getPlayUrl(songId: String, quality: String): PlayUrlResponseEntity
+    /**
+     * 取直链。
+     *
+     * [source] 必须是**这首歌自己的平台**；放在最后一个参数并给默认值，
+     * 老调用点（含单测里的假实现）不受影响。
+     */
+    suspend fun getPlayUrl(
+        songId: String,
+        quality: String,
+        source: MusicPlatform = MusicPlatform.NETEASE,
+    ): PlayUrlResponseEntity
 
     suspend fun getLyric(songId: String): LyricResponseEntity
 
