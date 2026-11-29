@@ -826,6 +826,58 @@ export function checkComposeImports(path, masked) {
   return problems;
 }
 
+/**
+ * 规则 20：文档漂移 —— 文档里引用的脚本/工具必须真的存在。
+ *
+ * 真实风险：HANDOFF/AGENT 里写了 `node tools/verify.mjs`，
+ * 哪天脚本改名或删掉，接手的人照着敲就是一串 ENOENT，
+ * 而且没人会想到"文档写错了"。文档越权威，漂移越坑。
+ *
+ * 只检查**带目录前缀**的引用（tools/… 、scripts/…），
+ * 这样不会误报普通的路径描述。
+ */
+export function checkDocsDrift() {
+  const problems = [];
+  const docs = [
+    'AGENT.md',
+    'HANDOFF.md',
+    'PLAN.md',
+    'README.md',
+    'BUILD.md',
+    'CHANGES.md',
+    'CHANGELOG.md',
+
+    'FEATURES.md',
+    'REFERENCES.md',
+    'design/VISUAL-DIRECTION.md',
+    'design/UI-PATTERNS.md',
+    'design/UI-REBUILD.md',
+  ].filter((f) => existsSync(f));
+
+  const seen = new Set();
+  for (const doc of docs) {
+    const text = readFileSync(doc, 'utf8');
+    linesOf(text).forEach((line, index) => {
+      // 抓 `node tools/x.mjs`、`sh scripts/x.sh`、以及表格里裸写的 tools/x.mjs
+      for (const m of line.matchAll(/(?:^|[\s`(])((?:tools|scripts)\/[\w.-]+\.(?:mjs|sh|js))/g)) {
+        const ref = m[1];
+        const key = ref;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!existsSync(ref)) {
+          problems.push({
+            rule: 'docs-drift',
+            file: doc,
+            line: index + 1,
+            message: '文档引用了不存在的脚本 ' + ref + '（改名了还是没提交？）',
+          });
+        }
+      }
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 加载仓库
 // ---------------------------------------------------------------------------
@@ -878,6 +930,7 @@ function run(files) {
   problems.push(...checkIncludeResolvable(files));
   problems.push(...checkAudioThreadSafety(files));
   problems.push(...checkJniSymbols(files));
+  problems.push(...checkDocsDrift());
   problems.push(...checkNoAndroidInNativeMain(files));
 
   // 规则 10：cpp 未进 CMake

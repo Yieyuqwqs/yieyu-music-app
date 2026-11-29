@@ -93,12 +93,16 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 工具 | 用途 | 用法 |
 | --- | --- | --- |
 | `scripts/preflight.sh` | 结构/红线不变量 + 静态自检 + 根因审计（后两者需 node） | `sh scripts/preflight.sh` |
-| `scripts/selfcheck.mjs` | 15 条静态规则，含规则自测（`--selftest`） | `node scripts/selfcheck.mjs` |
+| `scripts/selfcheck.mjs` | 静态规则集（条数以 `--selftest` 输出为准，别在文档里写死数字） | `node scripts/selfcheck.mjs` |
 | `tools/audit.mjs` | 根因审计：重复定义 / 特判堆积 / 字符串补丁 / 待办 | `node tools/audit.mjs [--strict]` |
 | `tools/ci.mjs` | 等 CI、报结论、抓编译错误原文 | `node tools/ci.mjs watch` |
-| `scripts/fetch-steamaudio.sh` | 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
+| `scripts/fetch-steamaudio.sh` |
+ 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
+| `tools/edit.mjs` | 零转义补丁器：改文件不再写 node -e，锚点不唯一就一个字节不动 | `node tools/edit.mjs 补丁.md [--dry]` |
+| `tools/changelog.mjs` | 从提交历史生成 CHANGELOG.md（自动块，勿手改） | `node tools/changelog.mjs --limit 80` |
 | `tools/ship.mjs` | 提交 + 等闸门 + 写报告，一条命令 | `node tools/ship.mjs --msg 说明.md 文件…` |
 | `tools/verify.mjs` | 本地静态检查 + 等 CI + 解析失败用例 | `node tools/verify.mjs [local\|ci\|all] [--out 文件]` |
+
 
 **规矩**：每修一个 bug，往 `selfcheck.mjs` 加一条规则或用例；能扩现有规则就不新增。
 
