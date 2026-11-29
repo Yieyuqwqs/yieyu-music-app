@@ -28,10 +28,24 @@ object SourceProtocol {
     const val LX_PREFIX = "/api/v0"
     const val IKUN_PATH = "/app/getUrl"
 
+    /** IKUN 系校验卡密：`POST {base}/app/checkAuth {authst}` → `{valid, message}` */
+    const val IKUN_CHECK_AUTH_PATH = "/app/checkAuth"
+
     /** 成功码：IKUN 用 200，LX-Source 混用 0 与 200；缺失一律不算成功 */
     fun isSuccess(code: Int?): Boolean = code == 0 || code == 200
 
     const val CODE_UNAUTHORIZED = 403
+
+    /**
+     * ekey 是否代表「这条直链真的加密了」。
+     *
+     * 服务端在没加密时也会把这个字段回出来，形态是空串或字符串 `"null"`（实测两者都出现），
+     * 只判断 `!= null` 会把正常的网易云也当成加密曲。
+     */
+    fun hasEkey(ekey: String?): Boolean {
+        val value = ekey?.trim().orEmpty()
+        return value.isNotEmpty() && !value.equals("null", ignoreCase = true)
+    }
 
     /**
      * 归一化解析服务地址：**用户不用填结尾斜杠**。
@@ -58,6 +72,7 @@ object SourceProtocol {
 
     fun lxUrl(base: String, path: String): String = normalizeBase(base) + LX_PREFIX + path
     fun ikunUrl(base: String): String = normalizeBase(base) + IKUN_PATH
+    fun ikunCheckAuthUrl(base: String): String = normalizeBase(base) + IKUN_CHECK_AUTH_PATH
 
     /**
      * 占位音频判定。
