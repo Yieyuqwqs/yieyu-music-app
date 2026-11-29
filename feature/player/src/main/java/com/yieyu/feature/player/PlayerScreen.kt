@@ -277,6 +277,19 @@ fun PlayerScreen(
                 TuningDialog(state = state, onIntent = onIntent)
             }
 
+            if (state.showEqEditor) {
+                EqEditor(
+                    gains = state.eqGains,
+                    enabled = state.eqEnabled,
+                    preset = state.eqPreset,
+                    onGain = { index, db -> onIntent(PlayerIntent.EqGainChanged(index, db)) },
+                    onEnabled = { onIntent(PlayerIntent.EqEnabledChanged(it)) },
+                    onPreset = { onIntent(PlayerIntent.EqPresetChanged(it)) },
+                    onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
+                    onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
+                )
+            }
+
             Spacer(Modifier.height(18.dp))
         }
     }

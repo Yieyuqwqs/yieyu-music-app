@@ -57,6 +57,13 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
             is PlayerIntent.EqPresetChanged -> player.setEq(intent.preset.enabled, intent.preset.gains())
+            is PlayerIntent.EqEnabledChanged -> player.setEq(intent.enabled, currentState().eqGains)
+            is PlayerIntent.EqGainChanged -> {
+                val next = currentState().eqGains.copyOf()
+                if (intent.index in next.indices) next[intent.index] = intent.db
+                player.setEq(true, next)
+            }
+            PlayerIntent.ResetEqGains -> player.setEq(false, FloatArray(31))
             else -> Unit
         }
     }

@@ -92,6 +92,9 @@ internal fun TuningDialog(
             }
         },
         confirmButton = {
+            TextButton(onClick = { onIntent(PlayerIntent.ToggleEqEditor) }) { Text("31 段编辑") }
+        },
+        dismissButton = {
             TextButton(onClick = { onIntent(PlayerIntent.ToggleTuning) }) { Text("完成") }
         },
     )

@@ -35,6 +35,12 @@ data class PlayerUiState(
     val showTuning: Boolean = false,
     /** 31 段 EQ 预设 */
     val eqPreset: EqPreset = EqPreset.OFF,
+    /** 31 段各自的增益（dB），长度 31 */
+    val eqGains: FloatArray = FloatArray(EQ_BAND_HZ.size),
+    /** EQ 是否启用（与预设独立，允许自定义曲线） */
+    val eqEnabled: Boolean = false,
+    /** 31 段编辑面板是否展开 */
+    val showEqEditor: Boolean = false,
     /** 是否已收藏 */
     val isFavorite: Boolean = false,
 ) : UiState {
@@ -67,6 +73,10 @@ sealed interface PlayerIntent : MviIntent {
     data class QualityChanged(val quality: AudioQuality) : PlayerIntent
     data class GainChanged(val gain: Float) : PlayerIntent
     data class EqPresetChanged(val preset: EqPreset) : PlayerIntent
+    data class EqEnabledChanged(val enabled: Boolean) : PlayerIntent
+    data class EqGainChanged(val index: Int, val db: Float) : PlayerIntent
+    data object ResetEqGains : PlayerIntent
+    data object ToggleEqEditor : PlayerIntent
 }
 
 sealed interface PlayerEffect : MviEffect {

@@ -44,7 +44,24 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         PlayerIntent.ToggleTuning -> current.copy(showTuning = !current.showTuning)
 
-        is PlayerIntent.EqPresetChanged -> current.copy(eqPreset = intent.preset)
+        is PlayerIntent.EqPresetChanged -> current.copy(
+            eqPreset = intent.preset,
+            eqGains = intent.preset.gains(),
+            eqEnabled = intent.preset.enabled,
+        )
+
+        is PlayerIntent.EqEnabledChanged -> current.copy(eqEnabled = intent.enabled)
+
+        is PlayerIntent.EqGainChanged -> {
+            // 数组要复制：直接改原数组不会产生新对象，Compose 不会重组
+            val next = current.eqGains.copyOf()
+            if (intent.index in next.indices) next[intent.index] = intent.db
+            current.copy(eqGains = next, eqEnabled = true)
+        }
+
+        PlayerIntent.ResetEqGains -> current.copy(eqGains = FloatArray(EQ_BAND_HZ.size))
+
+        PlayerIntent.ToggleEqEditor -> current.copy(showEqEditor = !current.showEqEditor)
 
         is PlayerIntent.FavoriteLoaded -> current.copy(isFavorite = intent.isFavorite)
 
