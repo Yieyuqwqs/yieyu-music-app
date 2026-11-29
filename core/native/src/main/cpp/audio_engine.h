@@ -96,6 +96,25 @@ void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
 /** 当前是否启用味精（1 = 启用）。给自检用。 */
 int yieyu_session_vinyl_enabled(yieyu_session *session);
 
+/**
+ * 处理耗时统计（真实设备上判断"会不会爆音"的唯一硬指标）。
+ *
+ * 音频线程每块的处理时间必须远小于块本身的播放时长（比如 1024 帧 @44.1k ≈ 23ms）。
+ * 一旦某块处理超过预算，AudioTrack 就会 underrun —— 听感上就是咔哒声/断续。
+ */
+typedef struct yieyu_process_timing {
+    unsigned long long blocks;     /* 处理过的块数 */
+    unsigned long long last_ns;    /* 最近一块耗时（纳秒） */
+    unsigned long long max_ns;     /* 最大一块耗时 */
+    unsigned long long total_ns;   /* 累计耗时 */
+    long long over_budget;         /* 超过预算的次数（预算 = 块播放时长的一半） */
+    double budget_ns;              /* 最近一块的预算（纳秒） */
+} yieyu_process_timing;
+
+/** 取耗时统计；指针为 NULL 时忽略 */
+void yieyu_session_get_timing(yieyu_session *session, yieyu_process_timing *out);
+
+
 /** 当前是否启用 EQ（1 = 启用）。给自检用。 */
 int yieyu_session_eq_enabled(yieyu_session *session);
 

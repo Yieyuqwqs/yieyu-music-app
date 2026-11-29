@@ -108,6 +108,28 @@ internal object OnDeviceReport {
                 line("是否静音", stats?.silent)
                 val bins = FloatArray(NativeAudioBridge.BIN_COUNT)
                 line("analyze 写入 bin", session.analyze(bins))
+
+                // 连喂 20 块，看处理耗时是否远小于块时长（这是会不会爆音的关键）
+                repeat(20) {
+                    session.feed(direct(block), 0, block.size, null, 0, 1f, false)
+                }
+                session.timing()?.let { timing ->
+                    val blockMs = 1024.0 * 1000.0 / SAMPLE_RATE
+                    line("块播放时长(ms)", String.format(Locale.US, "%.2f", blockMs))
+                    line("处理块数", timing.blocks)
+                    line("平均耗时(us)", String.format(Locale.US, "%.1f", timing.avgNs / 1000.0))
+                    line("最大耗时(us)", String.format(Locale.US, "%.1f", timing.maxNs / 1000.0))
+                    line("预算(us)", String.format(Locale.US, "%.1f", timing.budgetNs / 1000.0))
+                    line(
+                        "判定",
+                        if (timing.overBudget == 0 && timing.maxNs < timing.budgetNs * 2) {
+                            "PASS（余量充足）"
+                        } else {
+                            "注意：overBudget=" + timing.overBudget + "，真机上可能 underrun"
+                        },
+                    )
+                }
+
             }
         } else {
             append("  跳过：原生库未加载\n")

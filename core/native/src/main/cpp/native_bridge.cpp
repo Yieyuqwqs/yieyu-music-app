@@ -304,8 +304,32 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetVinyl(
                             wow != JNI_FALSE ? 1 : 0, 1 /* 蓝牙防毛刺低通默认开 */);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeTiming(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jfloatArray out) {
+    auto *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr || out == nullptr) return;
+    yieyu_process_timing timing;
+    yieyu_session_get_timing(session, &timing);
+    const double avg_ns = timing.blocks > 0
+                          ? (double) timing.total_ns / (double) timing.blocks
+                          : 0.0;
+    // 6 个独立数值，不要打包 —— 打包省一次调用，却让读的人猜位运算（属于特判补丁）
+    float values[6];
+    values[0] = (float) timing.blocks;
+    values[1] = (float) timing.last_ns;
+    values[2] = (float) avg_ns;
+    values[3] = (float) timing.max_ns;
+    values[4] = (float) timing.over_budget;
+    values[5] = (float) timing.budget_ns;
+    const jsize count = env->GetArrayLength(out) < 6 ? env->GetArrayLength(out) : 6;
+    env->SetFloatArrayRegion(out, 0, count, values);
+
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeVinylEnabled(
+
         JNIEnv *, jobject /*thiz*/, jlong handle) {
     auto *session = (yieyu_session *) (intptr_t) handle;
     return yieyu_session_vinyl_enabled(session) != 0 ? JNI_TRUE : JNI_FALSE;

@@ -22,8 +22,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <ctime>
 #include <new>
 #include <vector>
+
 
 struct yieyu_session {
     int sample_rate = 0;
@@ -48,7 +50,16 @@ struct yieyu_session {
     int ring_write = 0;
     unsigned long long written = 0;
     unsigned long long analyzed = 0;
+
+    /* 处理耗时统计：音频线程自己记，UI 线程只读 */
+    unsigned long long blocks = 0;
+    unsigned long long last_ns = 0;
+    unsigned long long max_ns = 0;
+    unsigned long long total_ns = 0;
+    long long over_budget = 0;
+    double budget_ns = 0.0;
 };
+
 
 namespace {
 
@@ -111,7 +122,12 @@ extern "C" void yieyu_process_block(yieyu_session *session,
     }
     if (session == nullptr || in == nullptr || sample_count <= 0) return;
 
-    /* 1) 输出。apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 */
+    /* 计时起点：整块处理（增益 + 味精 + EQ + 环形缓冲）都算进去 */
+    struct timespec ts_start;
+    clock_gettime(CLOCK_MONOTONIC, &ts_start);
+
+    /* 1) 输出。
+apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 */
     if (out != nullptr) {
         memcpy(out, in, static_cast<size_t>(sample_count) * sizeof(int16_t));
         if (apply_gain != 0) {
@@ -173,7 +189,37 @@ extern "C" void yieyu_process_block(yieyu_session *session,
                      : 0.0f;
         stats->silent = nonzero != 0 ? 0 : 1;
     }
+
+    /* ---- 耗时统计：只在尾部记一次，不干扰热路径 ---- */
+    struct timespec ts_end;
+    clock_gettime(CLOCK_MONOTONIC, &ts_end);
+    const unsigned long long elapsed_ns =
+        (unsigned long long) (ts_end.tv_sec - ts_start.tv_sec) * 1000000000ULL +
+        (unsigned long long) (ts_end.tv_nsec - ts_start.tv_nsec);
+    session->blocks += 1;
+    session->last_ns = elapsed_ns;
+    session->total_ns += elapsed_ns;
+    if (elapsed_ns > session->max_ns) session->max_ns = elapsed_ns;
+    /* 预算：这块音频本身的播放时长的一半。超过就该担心 underrun 了 */
+    const double block_ns = session->sample_rate > 0
+                            ? (double) frames * 1e9 / (double) session->sample_rate
+                            : 0.0;
+    session->budget_ns = block_ns * 0.5;
+    if (block_ns > 0.0 && (double) elapsed_ns > session->budget_ns) {
+        session->over_budget += 1;
+    }
 }
+
+extern "C" void yieyu_session_get_timing(yieyu_session *session, yieyu_process_timing *out) {
+    if (session == nullptr || out == nullptr) return;
+    out->blocks = session->blocks;
+    out->last_ns = session->last_ns;
+    out->max_ns = session->max_ns;
+    out->total_ns = session->total_ns;
+    out->over_budget = session->over_budget;
+    out->budget_ns = session->budget_ns;
+}
+
 
 extern "C" int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int max_bins) {
     if (session == nullptr || out_bins == nullptr || max_bins <= 0) return 0;

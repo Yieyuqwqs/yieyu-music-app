@@ -106,6 +106,36 @@ class NativeAudioSession(
     val isVinylEnabled: Boolean
         get() = handle != 0L && nativeVinylEnabled(handle)
 
+    /**
+     * 处理耗时统计（真机上判断"会不会爆音"的硬指标）。
+     *
+     * blocks 块数 / last 最近一块 / avg 平均 / max 最大（纳秒）/
+     * overBudget 超过预算次数 / budget 预算（纳秒，= 块播放时长的一半）。
+     */
+    data class Timing(
+        val blocks: Long,
+        val lastNs: Long,
+        val avgNs: Long,
+        val maxNs: Long,
+        val overBudget: Int,
+        val budgetNs: Long,
+    )
+
+    fun timing(): Timing? {
+        if (handle == 0L) return null
+        val values = FloatArray(6)
+        nativeTiming(handle, values)
+        return Timing(
+            blocks = values[0].toLong(),
+            lastNs = values[1].toLong(),
+            avgNs = values[2].toLong(),
+            maxNs = values[3].toLong(),
+            overBudget = values[4].toInt(),
+            budgetNs = values[5].toLong(),
+        )
+    }
+
+
     val isEqEnabled: Boolean
         get() = handle != 0L && nativeEqEnabled(handle)
 
@@ -164,4 +194,7 @@ class NativeAudioSession(
     )
 
     private external fun nativeVinylEnabled(handle: Long): Boolean
+
+    private external fun nativeTiming(handle: Long, out: FloatArray)
+
 }
