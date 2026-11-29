@@ -1,0 +1,122 @@
+package com.yieyu.core.nativebridge
+
+import java.io.Closeable
+import java.nio.ByteBuffer
+
+/**
+ * 会话式音频处理（C 侧实现，见 cpp/audio_session.cpp）。
+ *
+ * 为什么这么切：音频回调里做的事越少越安全。这条经验来自同作者的另一个项目
+ * （Yieyu-music-lxsp 的 VisualizerTap）——它音频线程只往环形缓冲拷样本，
+ * FFT 交给调用方线程做。
+ *
+ * 于是职责分成两半：
+ * - 音频线程：[feed] 一次 JNI：可选增益 + 环形缓冲入队 + 统计；
+ * - UI/播放器线程：[analyze] 一次 JNI：取最近一帧做 FFT + 分带。
+ *
+ * 缓冲区要求 direct（Media3 的音频缓冲本来就是 direct），
+ * 这样 JNI 用 GetDirectBufferAddress 直接拿地址，没有数组拷贝。
+ * 非 direct 时 [feed] 返回 null，调用方应回退到旧的拷贝实现。
+ */
+class NativeAudioSession(
+    val sampleRate: Int,
+    val channels: Int,
+    fftSize: Int = NativeAudioBridge.FFT_SIZE,
+    binCount: Int = NativeAudioBridge.BIN_COUNT,
+) : Closeable {
+
+    /** 单块统计，用来回答"播放器在喂数据吗、是静音吗" */
+    data class BlockStats(
+        val peak: Float,
+        val rms: Float,
+        val silent: Boolean,
+        val samples: Int,
+    )
+
+    private var handle: Long = 0L
+    private val statsBuffer = FloatArray(4)
+
+    val isReady: Boolean get() = handle != 0L
+
+    init {
+        if (NativeAudioBridge.isAvailable && sampleRate > 0 && channels > 0) {
+            handle = nativeCreate(sampleRate, channels, fftSize, binCount)
+        }
+    }
+
+    /**
+     * 音频线程调用。
+     *
+     * [applyGain] = false 时 C 侧只做 memcpy，输出与输入逐字节一致。
+     * 返回 null 表示"这条路不可用"（so 没加载 / 非 direct buffer / 会话没建起来），
+     * 调用方必须回退，绝不能当作"处理成功但没数据"。
+     */
+    fun feed(
+        input: ByteBuffer,
+        inputOffset: Int,
+        lengthBytes: Int,
+        output: ByteBuffer?,
+        outputOffset: Int,
+        gain: Float,
+        applyGain: Boolean,
+    ): BlockStats? {
+        if (handle == 0L) return null
+        if (!input.isDirect) return null
+        if (output != null && !output.isDirect) return null
+        if (lengthBytes <= 0) return null
+        val ok = nativeProcessBlock(
+            handle,
+            input,
+            inputOffset,
+            lengthBytes,
+            output,
+            outputOffset,
+            gain,
+            applyGain,
+            statsBuffer,
+        )
+        if (!ok) return null
+        return BlockStats(
+            peak = statsBuffer[0],
+            rms = statsBuffer[1],
+            silent = statsBuffer[2] > 0.5f,
+            samples = statsBuffer[3].toInt(),
+        )
+    }
+
+    /** UI 线程调用；返回写入的 bin 数，0 表示这一帧没有新数据 */
+    fun analyze(bins: FloatArray): Int {
+        if (handle == 0L || bins.isEmpty()) return 0
+        return nativeAnalyze(handle, bins, bins.size)
+    }
+
+    override fun close() {
+        if (handle != 0L) {
+            nativeDestroy(handle)
+            handle = 0L
+        }
+    }
+
+    private external fun nativeCreate(
+        sampleRate: Int,
+        channels: Int,
+        fftSize: Int,
+        binCount: Int,
+    ): Long
+
+    private external fun nativeDestroy(handle: Long)
+
+    private external fun nativeProcessBlock(
+        handle: Long,
+        input: ByteBuffer,
+        inputOffset: Int,
+        lengthBytes: Int,
+        output: ByteBuffer?,
+        outputOffset: Int,
+        gain: Float,
+        applyGain: Boolean,
+        statsOut: FloatArray,
+    ): Boolean
+
+    private external fun nativeAnalyze(handle: Long, binsOut: FloatArray, maxBins: Int): Int
+}

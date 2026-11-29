@@ -33,6 +33,52 @@ void yieyu_apply_gain_soft(int16_t *pcm, int sample_count, float gain);
 /** 峰值电平 0..1，用来做 VU / 呼吸灯 */
 float yieyu_peak_level(const int16_t *pcm, int sample_count, int channels);
 
+/* ------------------------------------------------------------------ */
+/* 会话式处理（P3）                                                     */
+/*                                                                    */
+/* 音频线程只做三件事：可选增益、环形缓冲入队、统计。FFT 不在音频线程里 —— */
+/* 由 UI 线程调 yieyu_analyze_bins 来取。这是从 Yieyu-music-lxsp 的      */
+/* VisualizerTap 学到的关键：音频回调越短越安全。                        */
+/* ------------------------------------------------------------------ */
+
+#define YIEYU_SESSION_RING_CAPACITY 16384
+
+typedef struct yieyu_session yieyu_session;
+
+typedef struct {
+    float peak;    /**< 本块峰值 0..1 */
+    float rms;     /**< 本块均方根 0..1 */
+    int   silent;  /**< 1 = 全零。用来判断"有进度但没数据" */
+    int   samples; /**< 本块样本数（含所有声道） */
+} yieyu_block_stats;
+
+/** 创建会话；失败返回 NULL。fft_size 会被收成 2 的幂。 */
+yieyu_session *yieyu_session_create(int sample_rate, int channels, int fft_size, int bin_count);
+void yieyu_session_destroy(yieyu_session *session);
+
+/**
+ * 处理一块 PCM16。
+ *
+ * @param in        输入样本（交错）
+ * @param sample_count 样本总数（= 帧数 * 声道数）
+ * @param out       输出缓冲；**可为 NULL（只分析不输出）**
+ * @param gain      增益系数
+ * @param apply_gain 0 = 不碰样本。此时 out 与 in 逐字节一致（走 memcpy），
+ *                   这是"抽头绝不吃声音"的硬保证
+ * @param stats     可为 NULL
+ */
+void yieyu_process_block(yieyu_session *session,
+                         const int16_t *in, int sample_count,
+                         int16_t *out,
+                         float gain, int apply_gain,
+                         yieyu_block_stats *stats);
+
+/**
+ * 由 UI 线程调用：把环形缓冲里最新的一段做 FFT + 分带，写入 out_bins。
+ * 返回写入的 bin 数；没有新数据或样本不足一帧时返回 0（调用方据此跳过这一帧）。
+ */
+int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int max_bins);
+
 /** 引擎自检信息 */
 const char *yieyu_engine_version(void);
 

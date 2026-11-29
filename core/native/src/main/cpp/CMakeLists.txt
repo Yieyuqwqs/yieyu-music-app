@@ -12,6 +12,7 @@ add_library(yieyu_native SHARED
         pcm_utils.c
         lrc_parser.c
         fft_spectrum.cpp
+        audio_session.cpp
         native_bridge.cpp
 )
 

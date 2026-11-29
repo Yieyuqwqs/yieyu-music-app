@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "audio_engine.h"
@@ -168,4 +169,87 @@ Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseYrc(
         env->SetObjectArrayElement(array, i, env->NewStringUTF(buffer));
     }
     return array;
+}
+
+// ---------------------------------------------------------------------------
+// 会话式处理（audio_session.cpp）
+//
+// 音频线程调 nativeProcessBlock：一次 JNI，可选增益 + 环形缓冲 + 统计。
+// UI 线程调 nativeAnalyze：一次 JNI，FFT + 分带。
+//
+// 缓冲区用 DirectByteBuffer + GetDirectBufferAddress，不走 GetShortArrayElements，
+// 因此没有数组拷贝。
+// ---------------------------------------------------------------------------
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeCreate(
+        JNIEnv *env, jobject /*thiz*/, jint sampleRate, jint channels, jint fftSize, jint binCount) {
+    yieyu_session *session = yieyu_session_create(
+            (int) sampleRate, (int) channels, (int) fftSize, (int) binCount);
+    if (session == nullptr) return 0;
+    return (jlong) (intptr_t) session;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeDestroy(
+        JNIEnv *env, jobject /*thiz*/, jlong handle) {
+    yieyu_session_destroy((yieyu_session *) (intptr_t) handle);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeProcessBlock(
+        JNIEnv *env, jobject /*thiz*/, jlong handle,
+        jobject input, jint inputOffset, jint lengthBytes,
+        jobject output, jint outputOffset,
+        jfloat gain, jboolean applyGain, jfloatArray statsOut) {
+    yieyu_session *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr || input == nullptr) return JNI_FALSE;
+
+    // 必须是 direct buffer：非 direct 直接拒绝，让 Kotlin 侧走旧的拷贝路径
+    auto *inBytes = (const uint8_t *) env->GetDirectBufferAddress(input);
+    if (inBytes == nullptr) return JNI_FALSE;
+    uint8_t *outBytes = output != nullptr
+                        ? (uint8_t *) env->GetDirectBufferAddress(output)
+                        : nullptr;
+    if (output != nullptr && outBytes == nullptr) return JNI_FALSE;
+    if (lengthBytes <= 0) return JNI_FALSE;
+
+    yieyu_block_stats stats;
+    memset(&stats, 0, sizeof(stats));
+    yieyu_process_block(
+            session,
+            (const int16_t *) (inBytes + inputOffset),
+            (int) (lengthBytes / 2),
+            outBytes != nullptr ? (int16_t *) (outBytes + outputOffset) : nullptr,
+            (float) gain,
+            applyGain != JNI_FALSE ? 1 : 0,
+            &stats);
+
+    if (statsOut != nullptr && env->GetArrayLength(statsOut) >= 4) {
+        jfloat values[4] = {
+                stats.peak,
+                stats.rms,
+                stats.silent != 0 ? 1.0f : 0.0f,
+                (jfloat) stats.samples,
+        };
+        env->SetFloatArrayRegion(statsOut, 0, 4, values);
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeAnalyze(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jfloatArray binsOut, jint maxBins) {
+    yieyu_session *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr || binsOut == nullptr) return 0;
+
+    jsize length = env->GetArrayLength(binsOut);
+    int capacity = (int) length < (int) maxBins ? (int) length : (int) maxBins;
+    if (capacity <= 0) return 0;
+
+    jfloat *buffer = env->GetFloatArrayElements(binsOut, nullptr);
+    if (buffer == nullptr) return 0;
+    int written = yieyu_analyze_bins(session, buffer, capacity);
+    env->ReleaseFloatArrayElements(binsOut, buffer, 0);
+    return written;
 }
