@@ -157,6 +157,10 @@ class NativeConvolverTest {
 
             assertTrue("IR 应装载成功", session.loadIr(wav(irSamples)))
             session.setReverb(preset = 3, wet = 1.0f)
+            // 先把"参数到底传没传下去"钉住：这两条挂了说明是接线问题，不是 DSP 问题
+            assertTrue("IR 装载后应就绪", session.irReady)
+            assertEquals("混响预设应已设置（接线问题？）", 3, session.reverbPreset)
+
 
             // 先喂一整块声音
             val frames = 4096
@@ -165,6 +169,15 @@ class NativeConvolverTest {
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
             val outOne = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.LITTLE_ENDIAN)
             session.feed(direct(bytes), 0, bytes.size, outOne, 0, 1f, false)
+            // 诊断断言：区分"完全没处理"和"处理了但没有余响"
+            val firstOut = ByteArray(bytes.size)
+            outOne.position(0)
+            outOne.get(firstOut)
+            assertTrue(
+                "第一块输出与输入完全相同 → 混响根本没参与处理（接线问题）",
+                !bytes.contentEquals(firstOut),
+            )
+
 
             // 再喂全零：若无混响，这块应该几乎全静音
             val zeros = ByteArray(bytes.size)
