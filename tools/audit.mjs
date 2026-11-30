@@ -156,9 +156,70 @@ for (const file of files) {
   });
 }
 
+// ⑤ DSP 模块完整性 —— 新加内核最容易漏的"三件套"：ABI、CMake、仪器测试
+//
+// 这几样少一件都不会编译失败，只会**运行时静默失效**：
+// 少了 ABI → 会话挂不上；少了 CMake → 文件不参与编译（规则 14 也查，这里复核）；
+// 少了测试 → 谁也不知道它到底跑没跑（我们已经在 HRTF/hires 上吃过这个亏）。
+const DSP_FILES = code.filter((f) => /\/cpp\/dsp\/[a-z0-9_]+\.h$/.test(f) && !/_abi\.h$/.test(f));
+// listFiles 给出的路径带 './' 前缀，直接按全名取会取空 → 这里按后缀找
+// 注意：CMakeLists.txt 不在 code 列表里（listFiles 只收源码后缀），必须直接读盘
+let cmake = '';
+try {
+  cmake = readFileSync('core/native/src/main/cpp/CMakeLists.txt', 'utf8');
+} catch {
+  cmake = '';
+}
+
+// 少数内核的 ABI 文件和头文件不同名（历史原因），显式登记而不是放宽规则
+const ABI_ALIAS = { convolver: 'conv' };
+
+
+const testText = code
+  .filter((f) => /\/androidTest\//.test(f))
+  .map((f) => contents.get(f))
+  .join('\n');
+const javakText = code
+  .filter((f) => /\/nativebridge\/[A-Za-z]+\.kt$/.test(f))
+  .map((f) => contents.get(f))
+  .join('\n');
+
+findings.dspModules = [];
+for (const header of DSP_FILES) {
+  const base = header.split('/').pop().replace(/\.h$/, '');      // eq31 / vinyl / hrtf / hires ...
+  const alias = ABI_ALIAS[base] || base;
+  const abi = code.find((f) => f.endsWith('/dsp/' + alias + '_abi.cpp'));
+
+  const inCmake =
+    new RegExp('dsp/' + alias + '(_abi)?\\.(cpp|h)').test(cmake) ||
+    new RegExp(alias + '_abi\\.cpp').test(cmake);
+
+  const className = (contents.get(header).match(/class\s+([A-Za-z_]\w*)/) || [])[1] || base;
+  const ktName = className.replace(/Core$/, '');
+  const bridgePath = code.find((f) => f.endsWith('/cpp/native_bridge.cpp'));
+  const bridge = bridgePath ? contents.get(bridgePath) : '';
+  const hasJni = new RegExp('yieyu_' + base).test(bridge) || javakText.includes(ktName);
+
+  const hasTest = new RegExp(base, 'i').test(testText);
+  const missing = [];
+  if (!abi && base !== 'wav_reader' && base !== 'phonon_smoke') missing.push('缺 ABI');
+  if (!inCmake && base !== 'wav_reader') missing.push('未进 CMake');
+  if (!hasTest && base !== 'wav_reader') missing.push('没有仪器测试');
+  findings.dspModules.push({ header, base, missing, hasJni });
+}
+
+// ⑥ 诊断探针清单（P6 清理依据）：先把"临时东西"数清楚，收尾时才敢删
+findings.probes = [];
+for (const file of code) {
+  const text = contents.get(file);
+  const count = (text.match(/\b(dbg_[a-z_]+|probe_[a-z_]+|last_peak_|blocks_done_)\b/g) || []).length;
+  if (count >= 4) findings.probes.push({ file, count });
+}
+
 // 输出 ——————————————————————————
 
 if (process.argv.includes('--json')) {
+
   console.log(JSON.stringify(findings, null, 2));
   process.exit(0);
 }
@@ -197,6 +258,18 @@ for (const item of findings.todoMarks.slice(0, 8)) {
   console.log('   - ' + item.file + ':' + item.line + '  ' + item.text);
 }
 console.log('');
+console.log('⑤ DSP 模块完整性：' + (findings.dspModules || []).filter((m) => m.missing.length > 0).length + ' 个有缺口');
+for (const m of findings.dspModules || []) {
+  if (m.missing.length === 0) continue;
+  console.log('   - ' + m.base + '  ' + m.missing.join(' / '));
+}
+console.log('');
+console.log('⑥ 诊断探针清单（P6 清理依据，不是现在删）：' + (findings.probes || []).length + ' 个文件');
+for (const p of findings.probes || []) {
+  console.log('   - ' + p.file + '  ' + p.count + ' 处');
+}
+console.log('');
 console.log('合计 ' + total + ' 条。按根因处理，不要逐条打补丁。');
+
 
 if (process.argv.includes('--strict') && total > 0) process.exit(1);
