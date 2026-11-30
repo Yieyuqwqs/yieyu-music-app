@@ -360,8 +360,41 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeIrReady(
     return (jint) yieyu_session_ir_ready((yieyu_session *) (intptr_t) handle);
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetHrtf(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean on) {
+    return (jint) yieyu_session_set_hrtf((yieyu_session *) (intptr_t) handle, on != JNI_FALSE ? 1 : 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetHrtfListener(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jfloatArray values) {
+    if (values == nullptr) return;
+    if (env->GetArrayLength(values) < 9) return;
+    float local[9];
+    env->GetFloatArrayRegion(values, 0, 9, local);
+    yieyu_session_set_hrtf_listener((yieyu_session *) (intptr_t) handle, local);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeHrtfReady(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    return (jint) yieyu_session_hrtf_ready((yieyu_session *) (intptr_t) handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeHrtfDebug(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jintArray out) {
+    if (out == nullptr) return;
+    jint values[4] = {0, 0, 0, 0};
+    yieyu_session_hrtf_debug((yieyu_session *) (intptr_t) handle, values, 4);
+    const jsize count = env->GetArrayLength(out) < 4 ? env->GetArrayLength(out) : 4;
+    env->SetIntArrayRegion(out, 0, count, values);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetReverb(
+
 
         JNIEnv *, jobject /*thiz*/, jlong handle, jint preset, jfloat wet) {
     yieyu_session_set_reverb((yieyu_session *) (intptr_t) handle, (int) preset, (float) wet);

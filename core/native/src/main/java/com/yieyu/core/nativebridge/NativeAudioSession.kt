@@ -34,6 +34,10 @@ class NativeAudioSession(
     )
 
     private var handle: Long = 0L
+
+    /** HRTF 是否真的开着（不可用时保持 false，避免对着空气发朝向消息） */
+    private var hrtfEnabled = false
+
     private val statsBuffer = FloatArray(4)
 
     val isReady: Boolean get() = handle != 0L
@@ -155,6 +159,37 @@ class NativeAudioSession(
         return values
     }
 
+    /**
+     * 头追空间音频（HRTF 双耳渲染）。
+     *
+     * @return true = 真的可用（Steam Audio 已链上并初始化成功）；
+     *         false = 这轮不可用（没 SDK / 不是立体声），**不要假装打开了**。
+     */
+    fun setHrtf(enabled: Boolean): Boolean {
+        if (handle == 0L) return false
+        val ok = nativeSetHrtf(handle, enabled) != 0
+        hrtfEnabled = enabled && ok
+        return ok
+    }
+
+    /** 头部朝向：右(3) + 上(3) + 前(3)，与 Steam Audio 监听者坐标系一致 */
+    fun setHrtfListener(values: FloatArray) {
+        if (handle == 0L || values.size < 9) return
+        if (!hrtfEnabled) return
+        nativeSetHrtfListener(handle, values)
+    }
+
+    val hrtfReady: Boolean
+        get() = handle != 0L && nativeHrtfReady(handle) != 0
+
+    /** 诊断：[可用, 累计块数, 最近一块左右差, 被清零样本数] */
+    fun hrtfDebug(): IntArray {
+        val values = IntArray(4)
+        if (handle != 0L) nativeHrtfDebug(handle, values)
+        return values
+    }
+
+
 
 
 
@@ -262,6 +297,15 @@ class NativeAudioSession(
     private external fun nativeIrReady(handle: Long): Int
 
     private external fun nativeConvDebug(handle: Long, out: IntArray)
+
+    private external fun nativeSetHrtf(handle: Long, on: Boolean): Int
+
+    private external fun nativeSetHrtfListener(handle: Long, values: FloatArray)
+
+    private external fun nativeHrtfReady(handle: Long): Int
+
+    private external fun nativeHrtfDebug(handle: Long, out: IntArray)
+
 
 
 

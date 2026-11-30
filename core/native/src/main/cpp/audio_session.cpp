@@ -19,6 +19,8 @@
 #include "audio_engine.h"
 #include "eq31_abi.h"
 #include "conv_abi.h"
+#include "hrtf_abi.h"
+
 #include "reverb_abi.h"
 
 #include "surround_abi.h"
@@ -57,6 +59,13 @@ struct yieyu_session {
     /* 卷积混响：装了 IR 就走它，没装就回退上面的算法混响 */
     yieyu_conv *conv = nullptr;
     float reverb_wet = 0.35f;
+
+    /* 头追空间音频（HRTF）：放在最后一级，双耳渲染。
+     * 没有 Steam Audio SDK 时创建失败 → 开关点不动，UI 如实显示"不可用"，
+     * 绝不假装有效果（老项目的教训就是 stub 装成功）。 */
+    yieyu_hrtf *hrtf = nullptr;
+    int hrtf_enabled = 0;
+
 
 
 
@@ -126,8 +135,11 @@ extern "C" void yieyu_session_destroy(yieyu_session *session) {
     yieyu_surround_destroy(session->surround);
     yieyu_reverb_destroy(session->reverb);
     yieyu_conv_destroy(session->conv);
+    yieyu_hrtf_destroy(session->hrtf);
     yieyu_eq31_destroy(session->eq);
     session->vinyl = nullptr;
+    session->hrtf = nullptr;
+
     session->surround = nullptr;
     session->reverb = nullptr;
     session->conv = nullptr;
@@ -196,6 +208,13 @@ apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 *
     if (out != nullptr && session->surround_mode != 0 && session->surround != nullptr) {
         yieyu_surround_process_i16(session->surround, out, out, sample_count);
     }
+
+    /* 1.7) 头追空间音频：整条链的最后一步，把立体声渲染成双耳。
+     *      只在真的可用时处理；关掉即逐字节直通（零延迟）。 */
+    if (out != nullptr && session->hrtf_enabled != 0 && session->hrtf != nullptr) {
+        yieyu_hrtf_process_i16(session->hrtf, out, out, sample_count);
+    }
+
 
 
     /* 2) 统计 + 环形缓冲（用原始输入：频谱显示的是"处理前"的声音）。音频线程上就这么多活儿。 */
@@ -391,7 +410,45 @@ extern "C" int yieyu_session_ir_ready(yieyu_session *session) {
     return yieyu_conv_ready(session->conv);
 }
 
+extern "C" int yieyu_session_set_hrtf(yieyu_session *session, int on) {
+    if (session == nullptr) return 0;
+    if (on == 0) {
+        session->hrtf_enabled = 0;
+        return 1;
+    }
+    if (session->channels != 2) return 0;   // 双耳渲染只有立体声有意义
+    if (session->hrtf == nullptr) {
+        session->hrtf = yieyu_hrtf_create(session->sample_rate, session->channels);
+        if (session->hrtf == nullptr) {
+            session->hrtf_enabled = 0;
+            return 0;   // 没 SDK：如实返回不可用，绝不假装有效果
+        }
+    }
+    session->hrtf_enabled = 1;
+    return 1;
+}
+
+extern "C" void yieyu_session_set_hrtf_listener(yieyu_session *session, const float *values) {
+    if (session == nullptr || session->hrtf == nullptr) return;
+    yieyu_hrtf_set_listener(session->hrtf, values);
+}
+
+extern "C" int yieyu_session_hrtf_ready(yieyu_session *session) {
+    if (session == nullptr || session->hrtf == nullptr) return 0;
+    return yieyu_hrtf_ready(session->hrtf);
+}
+
+extern "C" void yieyu_session_hrtf_debug(yieyu_session *session, int *out, int count) {
+    if (out == nullptr || count <= 0) return;
+    if (session == nullptr || session->hrtf == nullptr) {
+        for (int i = 0; i < count && i < 4; ++i) out[i] = 0;
+        return;
+    }
+    yieyu_hrtf_debug(session->hrtf, out, count);
+}
+
 extern "C" void yieyu_session_conv_debug(yieyu_session *session, int *out, int count) {
+
     if (session == nullptr || out == nullptr || count <= 0) return;
     if (session->conv == nullptr) {
         for (int i = 0; i < count && i < 10; ++i) out[i] = 0;

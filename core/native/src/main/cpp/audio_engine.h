@@ -120,6 +120,19 @@ void yieyu_session_conv_debug(yieyu_session *session, int *out, int count);
 
 void yieyu_session_set_surround(yieyu_session *session, int mode, float amount, float speed);
 
+/**
+ * 头追空间音频（HRTF 双耳渲染，Steam Audio）。
+ * 返回 0 表示这轮不可用（没链上 SDK / 不是立体声 / 初始化失败），
+ * 调用方必须如实告诉用户"不可用"，而不是静默没效果。
+ */
+int yieyu_session_set_hrtf(yieyu_session *session, int on);
+/** 头部朝向 right(3)+up(3)+ahead(3)，与 Steam Audio 监听者坐标系一致 */
+void yieyu_session_set_hrtf_listener(yieyu_session *session, const float *values);
+int yieyu_session_hrtf_ready(yieyu_session *session);
+/** [0]=可用 [1]=块数 [2]=最近左右差 [3]=被清零样本 */
+void yieyu_session_hrtf_debug(yieyu_session *session, int *out, int count);
+
+
 /** 当前环绕模式（0 = 关）。给自检用。 */
 int yieyu_session_surround_mode(yieyu_session *session);
 
