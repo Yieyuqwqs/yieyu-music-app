@@ -24,7 +24,10 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // 自研通知：自己的渠道/动作集 + 按语义指纹缓存（避免每次状态变化重建）
+        setMediaNotificationProvider(YieyuMediaNotificationProvider(this))
         val sessionActivity: PendingIntent? = packageManager
+
             .getLaunchIntentForPackage(packageName)
             ?.let { intent ->
                 PendingIntent.getActivity(

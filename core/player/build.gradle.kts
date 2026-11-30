@@ -27,6 +27,9 @@ dependencies {
     api(libs.androidx.media3.common)
     implementation(libs.androidx.media3.datasource)
     implementation(libs.androidx.media3.session)
+    // 自研前台通知要直接构造 NotificationCompat（Media3 的 MediaStyle 也依赖它）
+    implementation(libs.androidx.core.ktx)
+
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.hilt.android)
