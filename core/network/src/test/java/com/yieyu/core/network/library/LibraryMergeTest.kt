@@ -27,10 +27,9 @@ class LibraryMergeTest {
     private fun playlist(id: String, name: String) = UserPlaylist(
         id = id,
         name = name,
-        songIds = emptyList(),
-        createdAtMs = 0L,
-        updatedAtMs = 0L,
+        createdAt = 0L,
     )
+
 
     @Test
     fun merge_keepsDiskFavoritesWhenMemoryOnlyHHasNewOne() {
