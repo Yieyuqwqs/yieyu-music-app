@@ -113,6 +113,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | CI 报一串 `Unresolved reference 'Report'/'label'/'verdict'`（#449） | androidTest 里写了 `NativeLosslessProbe.Report`，实际类型是顶层 `LosslessReport`——**类型名写错会连带所有成员一起 unresolved**，看着像一堆错其实只有一个错 | selfcheck 规则 35（只查 `:`/`is`/`as`/`->` 后的类型位置，常量比较不误报；注入故障已验证会响）；报错出现"同一变量所有成员都 unresolved"时先怀疑类型名 |
 | native job 报 `could not connect to TCP port 5554: Connection refused`（#450） | 宿主 KVM 抖动，模拟器压根没起来——**不是代码错**，却最容易让人去改一堆本来对的代码 | workflow 加 `emulator-boot-timeout` + 第一次 `continue-on-error` + `-wipe-data` 重试一次；`tools/ci.mjs` 打印"判定：环境抖动"；selfcheck 规则 36 钉住这套配置不能被删 |
 | 仪器测试报"Process crashed"、假无损在界面永远是 `-`（CI #454） | `YIEYU_LOSSLESS_SLOTS` 被定义两次（ABI 头 = 8，`audio_engine.h` = 6）。JNI 按 6 开栈数组、内核按 8 回填 → 越界写坏栈；且返回值 6 ≠ Kotlin 的 8，`pollLossless()` 恒为 null。编译全绿，只有仪器测试炸 | 槽位数只在 `dsp/lossless_probe_abi.h` 定义一次；`fill_slots(out, capacity)` 带容量；JNI 要求"写入数 == 槽位数"；三处 `static_assert` 对齐；selfcheck 规则 39 拦"同名宏两值"（注入故障已验证会响，同值/守卫/LOG_TAG 不误报） |
+| 本地 selfcheck 全绿、CI 报 `macro-duplicate`（#456） | 两条错：①扫描把**构建时下载**的 Steam Audio 头（`cpp/include/phonon*.h`，被 gitignore，本地根本没有）当自家代码；②把 `#if/#else` 分支里的互斥定义（`IPLAPI` 的 dllexport/visibility、`IPL_NUM_BANDS` 11/3）当成"两个值" | 扫描排除第三方与生成物（`*/include/phonon*.h`、`third_party/`、`node_modules/`）；规则 39 改成只把**带 `#else/#elif` 的条件块**算互斥（按深度一刀切会让 include 守卫把规则弄哑——这个坑修的时候当场又踩了一次，已加自测钉住） |
 
 ## 六、工具（长期资产，不要删）
 

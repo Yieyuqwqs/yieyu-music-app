@@ -1050,7 +1050,7 @@ export function checkCmakeSources() {
 function listFiles() {
   try {
     const out = execSync(
-      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' -o -name '*.sh' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -not -path './.steamaudio/*' -not -path './.verify/*' -print",
+      "find . \\( -name '*.kt' -o -name '*.cpp' -o -name '*.c' -o -name '*.h' -o -name 'CMakeLists.txt' -o -name '*.yml' -o -name '*.sh' \\) -not -path './build/*' -not -path './.git/*' -not -path '*/build/*' -not -path './.steamaudio/*' -not -path './.verify/*' -not -path '*/include/phonon*.h' -not -path './third_party/*' -not -path '*/node_modules/*' -print",
 
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
@@ -1856,14 +1856,27 @@ export function checkDuplicateMacroDefines(files) {
   for (const file of files) {
     if (!/\.(c|cpp|cc|h|hpp)$/.test(file.path)) continue;
     const lines = file.original.split('\n');
+    /* 条件编译栈：只把"有 #else/#elif 的条件块"算成互斥分支。
+     * 为什么不按"深度 > 0"一刀切：**include 守卫本身就是 #ifndef/#endif**，
+     * 一刀切会让几乎所有头文件里的宏都豁免，规则 39 直接变成哑巴（这个坑我当场踩了一次）。
+     * 有 #else 才是真互斥——Steam Audio 的 IPLAPI / IPL_NUM_BANDS 正是这种形状（CI #456）。 */
+    const stack = [];
     lines.forEach((line, index) => {
+      const directive = /^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b/.exec(line);
+      if (directive) {
+        const kind = directive[1];
+        if (kind === 'if' || kind === 'ifdef' || kind === 'ifndef') stack.push(false);
+        else if (kind === 'elif' || kind === 'else') {
+          if (stack.length > 0) stack[stack.length - 1] = true;
+        } else if (kind === 'endif') stack.pop();
+        return;
+      }
+      if (stack.some((hasAlternative) => hasAlternative)) return; /* 互斥分支，不比较 */
       const match = /^\s*#\s*define\s+([A-Z][A-Z0-9_]{3,})\s+(.+?)\s*$/.exec(line);
       if (!match) return;
       const name = match[1];
       const value = match[2].replace(/\/\/.*$/, '').trim();
       if (/(_H|_H_|_HPP)$/.test(name) || perFileLocal.has(name)) return;
-      const prev = (lines[index - 1] || '').trim();
-      if (new RegExp('^#\\s*ifndef\\s+' + name + '$').test(prev)) return;
       if (!seen.has(name)) seen.set(name, []);
       seen.get(name).push({ file: file.path, line: index + 1, value });
     });
@@ -2355,6 +2368,38 @@ function selftest() {
       { path: 'b.h', original: '#define YIEYU_LOSSLESS_SLOTS 6\n' },
     ]),
     2,
+  );
+  expect(
+    '规则39 include 守卫里的真重复仍然要报（守卫不能把规则弄哑）',
+    checkDuplicateMacroDefines([
+      { path: 'a.h', original: '#ifndef A_H\n#define A_H\n#define LIMIT 8\n#endif\n' },
+      { path: 'b.h', original: '#ifndef B_H\n#define B_H\n#define LIMIT 6\n#endif\n' },
+    ]),
+    2,
+  );
+  expect(
+    '规则39 条件编译分支里的同名宏不报（phonon.h 形状）',
+    checkDuplicateMacroDefines([
+      {
+        path: 'phonon.h',
+        original:
+          '#if defined(STEAMAUDIO_BUILDING_CORE)\n' +
+          '#if (defined(_WIN32) || defined(_WIN64))\n' +
+          '#define IPLAPI __declspec(dllexport)\n' +
+          '#else\n' +
+          '#define IPLAPI __attribute__((visibility("default")))\n' +
+          '#endif\n' +
+          '#else\n' +
+          '#define IPLAPI\n' +
+          '#endif\n' +
+          '#if defined(IPL_ENABLE_OCTAVE_BANDS)\n' +
+          '#define IPL_NUM_BANDS   11\n' +
+          '#else\n' +
+          '#define IPL_NUM_BANDS   3\n' +
+          '#endif\n',
+      },
+    ]),
+    0,
   );
   expect(
     '规则39 只有一处不报',
