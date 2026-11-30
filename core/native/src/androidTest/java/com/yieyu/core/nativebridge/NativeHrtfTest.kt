@@ -21,13 +21,21 @@ class NativeHrtfTest {
 
     private val sampleRate = 44_100
 
-    private fun tone(frames: Int, freq: Double = 440.0): ByteArray {
+    /**
+     * @param leftOnly true 时只给左声道信号。
+     *
+     * 这条很关键：**左右同相的输入在 HRTF 下本来就该左右一样**——
+     * 居中的声音没有方位信息，双耳听到的内容相同，这是物理正确的。
+     * 想验证"双耳线索存在"，必须给非对称素材（这里用只响左声道）。
+     */
+    private fun tone(frames: Int, freq: Double = 440.0, leftOnly: Boolean = false): ByteArray {
         val shorts = ShortArray(frames * 2)
         for (i in 0 until frames) {
             val v = (Math.sin(2.0 * Math.PI * freq * i / sampleRate) * 12000.0).toInt().toShort()
             shorts[i * 2] = v
-            shorts[i * 2 + 1] = v
+            shorts[i * 2 + 1] = if (leftOnly) 0 else v
         }
+
         val bytes = ByteArray(shorts.size * 2)
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
         return bytes
@@ -64,9 +72,11 @@ class NativeHrtfTest {
             // 默认朝向：右=+X 上=+Y 前=-Z
             session.setHrtfListener(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f))
 
-            // 喂够两块以上，让内部 256 帧的流水跑起来
+            // 喂够两块以上，让内部 256 帧的流水跑起来。
+            // 只用左声道发声：这样"左右是否真的不同"才有意义（对称输入必然相同）。
             val frames = 2048
-            val input = tone(frames)
+            val input = tone(frames, leftOnly = true)
+
             val output = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
             session.feed(direct(input), 0, input.size, output, 0, 1f, false)
 
@@ -89,7 +99,13 @@ class NativeHrtfTest {
             }
 
             assertTrue("输出全是静音：HRTF 链没接上", leftPeak > 0 && rightPeak > 0)
+            // 只响左声道时，右耳应当明显小于左耳（头影衰减）且两耳内容不同
             assertTrue("左右完全一样：这不是双耳渲染（听不出方向）", diffSum > 0)
+            assertTrue(
+                "右耳应比左耳明显轻（头影效应），实际 L=$leftPeak R=$rightPeak",
+                rightPeak < leftPeak,
+            )
+
             assertTrue("输出越界（会有爆音）", leftPeak <= 32767 && rightPeak <= 32767)
 
             val dbg = session.hrtfDebug()
