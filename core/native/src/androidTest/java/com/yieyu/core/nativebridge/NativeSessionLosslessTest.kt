@@ -4,6 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -24,11 +25,8 @@ class NativeSessionLosslessTest {
     /** 1k~limitHz 每 400Hz 一条正弦，交错单声道，首尾 50ms 淡入淡出 */
     private fun bandLimited(seconds: Double, limitHz: Double): ByteBuffer {
         val frames = (sampleRate * seconds).toInt()
-        val shorts = ShortArray(frames)
-        // 幅度必须按根数分摊（2026-12-01 修：CI #451 三条仪器测试全红）
-        // 41 根 1800 的正弦加起来能到 70000+，超过 Int16 的 32767 就会削顶；
-        // 削顶本身是宽带失真，频谱被涂到奈奎斯特，谁都判不出"墙"。
-        // 老写法每根固定 1800，限到 17k 时 41 根 → 削顶 → 被判"真无损"。
+        // 同 NativeLosslessProbeTest：按根数分摊幅度（不削顶），
+        // 且在 Double 里累加、最后四舍五入一次（不逐根截断）。
         val freqs = buildList {
             var f = 1000.0
             while (f <= limitHz) {
@@ -37,17 +35,18 @@ class NativeSessionLosslessTest {
             }
         }
         val amplitude = min(1800.0, 12000.0 / freqs.size.coerceAtLeast(1))
+        val signal = DoubleArray(frames)
         for (freq in freqs) {
-            for (i in 0 until frames) {
-                shorts[i] = (shorts[i] + (sin(2 * PI * freq * i / sampleRate) * amplitude).toInt()).toShort()
-            }
+            val step = 2 * PI * freq / sampleRate
+            for (i in 0 until frames) signal[i] += sin(step * i) * amplitude
         }
         val fade = min(frames / 4, sampleRate / 20)
         for (i in 0 until fade) {
             val gain = i.toDouble() / fade
-            shorts[i] = (shorts[i] * gain).toInt().toShort()
-            shorts[frames - 1 - i] = (shorts[frames - 1 - i] * gain).toInt().toShort()
+            signal[i] *= gain
+            signal[frames - 1 - i] *= gain
         }
+        val shorts = ShortArray(frames) { signal[it].roundToInt().coerceIn(-32768, 32767).toShort() }
         val bytes = ByteArray(shorts.size * 2)
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
         return ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.LITTLE_ENDIAN).apply {

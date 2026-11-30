@@ -2,6 +2,7 @@ package com.yieyu.core.nativebridge
 
 import kotlin.math.PI
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -27,11 +28,17 @@ class NativeLosslessProbeTest {
     /** 生成 [seconds] 秒的单声道信号：1k..limitHz 之间每 400Hz 一个正弦 */
     private fun bandLimitedNoise(seconds: Double, limitHz: Double): ShortArray {
         val frames = (sampleRate * seconds).toInt()
-        val shorts = ShortArray(frames)
-        // 幅度必须按根数分摊（2026-12-01 修：CI #451 三条仪器测试全红）
-        // 41 根 1800 的正弦加起来能到 70000+，超过 Int16 的 32767 就会削顶；
-        // 削顶本身是宽带失真，频谱被涂到奈奎斯特，谁都判不出"墙"。
-        // 老写法每根固定 1800，限到 17k 时 41 根 → 削顶 → 被判"真无损"。
+        // 两件事都在这里踩过（CI #451 削顶、#452 逐根截断）：
+        //
+        // ① 幅度必须按根数分摊。41 根 1800 的正弦叠加峰值能到 7 万，
+        //    超过 Int16 上限就削顶；削顶是宽带失真，频谱被涂到奈奎斯特，
+        //    "墙"根本不存在，算法再准也判不出来。
+        //
+        // ② 必须在 Double 里累加、最后**统一四舍五入一次**。
+        //    老写法逐根 (sin * amp).toInt() 再相加，等于每根都带一个 ≤1LSB
+        //    的截断误差；41 根叠起来就是几十 LSB 的谐波失真，
+        //    7kHz 的三次谐波正好落在 21kHz —— 于是"17k 有墙"的样本
+        //    在扫描上界依然有内容，被判成"真无损"（#452 红的直接原因）。
         val freqs = buildList {
             var f = 1000.0
             while (f <= limitHz) {
@@ -40,18 +47,19 @@ class NativeLosslessProbeTest {
             }
         }
         val amplitude = min(1800.0, 12000.0 / freqs.size.coerceAtLeast(1))
+        val signal = DoubleArray(frames)
         for (freq in freqs) {
-            for (i in 0 until frames) {
-                shorts[i] = (shorts[i] + (sin(2 * PI * freq * i / sampleRate) * amplitude).toInt()).toShort()
-            }
+            val step = 2 * PI * freq / sampleRate
+            for (i in 0 until frames) signal[i] += sin(step * i) * amplitude
         }
-        // 首尾各 50ms 淡入淡出，避免边界突变把频谱糊宽
+        // 首尾各 50ms 淡入淡出，避免边界突变把频谱糊宽（同样在 Double 里做）
         val fade = min(frames / 4, sampleRate / 20)
         for (i in 0 until fade) {
             val gain = i.toDouble() / fade
-            shorts[i] = (shorts[i] * gain).toInt().toShort()
-            shorts[frames - 1 - i] = (shorts[frames - 1 - i] * gain).toInt().toShort()
+            signal[i] *= gain
+            signal[frames - 1 - i] *= gain
         }
+        val shorts = ShortArray(frames) { signal[it].roundToInt().coerceIn(-32768, 32767).toShort() }
         return shorts
     }
 

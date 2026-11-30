@@ -68,7 +68,15 @@ function fft(re, im) {
 const window = new Float64Array(FFT);
 for (let i = 0; i < FFT; i++) window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (FFT - 1));
 
-/** 合成带限信号：1k~limitHz 每 400Hz 一条正弦，幅度按根数分摊，首尾 50ms 淡入淡出 */
+/**
+ * 合成带限信号：1k~limitHz 每 400Hz 一条正弦，幅度按根数分摊，首尾 50ms 淡入淡出。
+ *
+ * 两个必须遵守的细节（都是 CI 教我的，见 AUDIO-CORE.md 第八节）：
+ * ① 幅度按根数分摊，否则叠加超过 Int16 上限就削顶；
+ * ② 在 double 里累加、最后只四舍五入一次。逐根 Math.trunc 再相加，
+ *    每根都带一个 ≤1LSB 的截断误差，41 根叠起来就是几十 LSB 的谐波——
+ *    7kHz 的三次谐波正好落在 21kHz，扫描上界因此"有内容"，墙被判没。
+ */
 function bandLimited(seconds, limitHz) {
   const frames = Math.floor(SR * seconds);
   const signal = new Float64Array(frames);
@@ -76,7 +84,8 @@ function bandLimited(seconds, limitHz) {
   for (let f = 1000; f <= limitHz; f += 400) freqs.push(f);
   const amplitude = Math.min(1800, 12000 / Math.max(1, freqs.length));
   for (const f of freqs) {
-    for (let i = 0; i < frames; i++) signal[i] += Math.sin((2 * Math.PI * f * i) / SR) * amplitude;
+    const step = (2 * Math.PI * f) / SR;
+    for (let i = 0; i < frames; i++) signal[i] += Math.sin(step * i) * amplitude;
   }
   const fade = Math.min(Math.floor(frames / 4), Math.floor(SR / 20));
   for (let i = 0; i < fade; i++) {
@@ -84,7 +93,7 @@ function bandLimited(seconds, limitHz) {
     signal[i] *= gain;
     signal[frames - 1 - i] *= gain;
   }
-  return Int16Array.from(signal, (v) => Math.max(-32768, Math.min(32767, Math.trunc(v))));
+  return Int16Array.from(signal, (v) => Math.max(-32768, Math.min(32767, Math.round(v))));
 }
 
 const binOf = (hz) => Math.max(0, Math.min(BINS - 1, Math.round(hz / BIN_HZ)));
@@ -133,6 +142,32 @@ function analyze(limitHz, seconds = 12) {
   return { cutoff: Math.round(cutoff), verdict, frames };
 }
 
+/**
+ * 合成信号纯度检查：墙以上不该有任何东西。
+ *
+ * 为什么单独要这条：CI #451（削顶）和 #452（逐根截断）都是**信号自己带脏**
+ * 导致"判不出墙"，算法其实没错。所以除了验证算法，还要验证测试信号：
+ * 拿 limitHz 以上 600Hz 起的最高 bin，相对全曲峰值必须低于 -60dB。
+ * 逐根截断那种写法在这里会掉到 -55dB 附近，一跑就露馅。
+ */
+function generatorPurity(limitHz) {
+  const pcm = bandLimited(12, limitHz);
+  const power = new Float64Array(BINS);
+  for (let off = 0; off + FFT <= pcm.length; off += FFT) {
+    const re = new Float64Array(FFT);
+    const im = new Float64Array(FFT);
+    for (let i = 0; i < FFT; i++) re[i] = (pcm[off + i] / 32768) * window[i];
+    fft(re, im);
+    for (let b = 0; b < BINS; b++) power[b] += re[b] * re[b] + im[b] * im[b];
+  }
+  let peak = 0;
+  for (let b = 1; b < BINS; b++) peak = Math.max(peak, power[b]);
+  const from = binOf(limitHz + 600);
+  let worst = 0;
+  for (let b = from; b < BINS; b++) worst = Math.max(worst, power[b]);
+  return peak > 0 ? 10 * Math.log10(worst / peak) : -200;
+}
+
 const cases = [
   { name: '满频段 20k', limit: 20000, want: 'TRUE' },
   { name: '17k 截断', limit: 17000, want: '320' },
@@ -147,6 +182,14 @@ for (const c of cases) {
   if (!ok) failed++;
   console.log(
     `${ok ? '✅' : '❌'} ${c.name.padEnd(12)} 截止 ${String(r.cutoff).padStart(5)}Hz 判 ${r.verdict}（期望 ${c.want}，用了 ${r.frames} 帧）`,
+  );
+}
+for (const c of cases) {
+  const db = generatorPurity(c.limit);
+  const ok = db < -60;
+  if (!ok) failed++;
+  console.log(
+    `${ok ? '✅' : '❌'} ${(c.name + ' 信号纯度').padEnd(16)} 墙以上最高 ${db.toFixed(1)}dB（要求 < -60dB）`,
   );
 }
 console.log(failed === 0 ? 'PROBE-SIM PASS' : `PROBE-SIM FAIL（${failed} 条不符）`);
