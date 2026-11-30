@@ -1288,6 +1288,8 @@ function run(files) {
   problems.push(...checkUnbufferedDispatch(files));
   problems.push(...checkForbiddenApi(files));
   problems.push(...checkIrAssets());
+  problems.push(...checkSessionEnableParity(files));
+
 
 
 
@@ -1418,7 +1420,51 @@ function listIrAssets() {
 }
 
 /**
+ * 规则 30：会话层打开某内核时，必须同时打开内核自己的开关。
+ *
+ * 真实事故：`yieyu_session_set_hrtf` 只把 `session->hrtf_enabled` 设成 1，
+ * 没调 `yieyu_hrtf_set_enabled(core, 1)`。内核那一层仍是"关=直通"，
+ * 于是 hrtfReady=true、界面显示已开启，**一个块都没渲染**。
+ * 仪器测试里的读数：hrtfDebug = 1, 0, 0, 0（可用=1，渲染块数=0）。
+ * 这类"假的开着"只能靠交叉检查，所以固化成规则。
+ */
+const CORE_ENABLE_NAME = {
+    hrtf: 'hrtf',
+    vinyl: 'vinyl',
+    eq: 'eq31',      // 均衡器的 C 侧叫 eq31
+    reverb: 'reverb',
+    surround: 'surround',
+    conv: 'conv',
+};
+
+export function checkSessionEnableParity(files) {
+  const problems = [];
+  const target = files.find((f) => f.path.endsWith('cpp/audio_session.cpp'));
+  if (!target) return problems;
+  const text = target.masked;
+  const lines = linesOf(text);
+  for (const [flag, core] of Object.entries(CORE_ENABLE_NAME)) {
+    const assignments = [];
+    lines.forEach((line, index) => {
+      if (new RegExp(`session->${flag}_enabled\\s*=\\s*1`).test(line)) assignments.push(index + 1);
+    });
+    if (assignments.length === 0) continue;
+    const hasEnable = new RegExp(`yieyu_${core}_set_enabled\\s*\\(`).test(text);
+    if (!hasEnable) {
+      problems.push({
+        rule: 'core-enable-parity',
+        file: target.path,
+        line: assignments[0],
+        message: `打开了 ${flag}_enabled，但没有调用 yieyu_${core}_set_enabled(...)：内核仍是直通（"假的开着"）`,
+      });
+    }
+  }
+  return problems;
+}
+
+/**
  * 规则 28：禁用"看起来该有、其实不存在"的 API。
+
 
  *
  * 为什么需要这条：`player.currentMetadata` 这种写法**语法完全合法**，
@@ -1694,7 +1740,38 @@ function selftest() {
   );
 
   expect(
+    '规则30 只设会话标志没设内核（HRTF 假开着）',
+    checkSessionEnableParity([
+      fixture(
+        'core/native/src/main/cpp/audio_session.cpp',
+        'session->hrtf_enabled = 1;\nreturn 1;',
+      ),
+    ]),
+  );
+  expect(
+    '规则30 两层都设了放行',
+    checkSessionEnableParity([
+      fixture(
+        'core/native/src/main/cpp/audio_session.cpp',
+        'yieyu_hrtf_set_enabled(session->hrtf, 1);\nsession->hrtf_enabled = 1;',
+      ),
+    ]),
+    0,
+  );
+  expect(
+    '规则30 均衡器认 eq31 这个名字',
+    checkSessionEnableParity([
+      fixture(
+        'core/native/src/main/cpp/audio_session.cpp',
+        'session->eq_enabled = 1;\nyieyu_eq31_set_enabled(session->eq, 1);',
+      ),
+    ]),
+    0,
+  );
+
+  expect(
     '规则29 4 声道现在允许（内核支持矩阵卷积）',
+
     checkIrAssets([{ path: 'ir/bright-hall.wav', channels: 4, sampleRate: 44100 }]),
     0,
   );

@@ -416,8 +416,12 @@ extern "C" int yieyu_session_set_hrtf(yieyu_session *session, int on) {
     if (session == nullptr) return 0;
     if (on == 0) {
         session->hrtf_enabled = 0;
+        // 内核自己的开关也要关：只改会话标志的话，内核那一层仍是"开着但直通"，
+        // 结果就是下面这个已经踩过的坑（见 hrtf_enabled = 1 处注释）。
+        if (session->hrtf != nullptr) yieyu_hrtf_set_enabled(session->hrtf, 0);
         return 1;
     }
+
     if (session->channels != 2) return 0;   // 双耳渲染只有立体声有意义
     if (session->hrtf == nullptr) {
         session->hrtf = yieyu_hrtf_create(session->sample_rate, session->channels);
@@ -426,9 +430,15 @@ extern "C" int yieyu_session_set_hrtf(yieyu_session *session, int on) {
             return 0;   // 没 SDK：如实返回不可用，绝不假装有效果
         }
     }
+    // ⚠ 这里曾经只设会话标志、忘了调内核的 set_enabled，
+    // 于是内核一直走"关=直通"分支：界面上开着、hrtfReady 也是 true，
+    // 实际一个块都没渲染（仪器测试里 hrtfDebug 显示 1,0,0,0）。
+    // 这就是"假的开着"——本次修掉，并加自检规则 30 防止再犯。
+    yieyu_hrtf_set_enabled(session->hrtf, 1);
     session->hrtf_enabled = 1;
     return 1;
 }
+
 
 extern "C" void yieyu_session_set_hrtf_listener(yieyu_session *session, const float *values) {
     if (session == nullptr || session->hrtf == nullptr) return;

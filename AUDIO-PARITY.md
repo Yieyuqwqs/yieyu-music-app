@@ -108,3 +108,22 @@ PlayerExtras 按钮 → PlayerIntent.Reverb/SurroundChanged → PlayerViewModel.
 
 - 现状会命中 3 个 4 声道文件 → 先作为**提示**（不阻塞 CI），
   A 方案落地后立刻改成**严格失败**，防止以后再加一个 4 声道 IR 又静默回退。
+
+## 六、顺带发现的更大一条：HRTF 一直是"假开着"
+
+排查混响时仪器测试连续红，读数把话说死了：
+
+```
+hrtfDebug = 1, 0, 0, 0     # [0]可用=1  [1]渲染块数=0  [2]左右差=0
+```
+
+`yieyu_session_set_hrtf` 只把 `session->hrtf_enabled` 设成 1，
+**没有调用内核的 `yieyu_hrtf_set_enabled(core, 1)`**。
+内核那一层始终是"关 = 直通"，所以：界面显示已开启、`hrtfReady` 也返回 true，
+但**一个渲染块都没跑过**。
+
+这和用户当初的直觉一致："头盔那个是假数据"。不是参数不对，是开关没接。
+
+已修：会话层开关和内核开关成对设置（关的时候也一样）。
+规则 30（`core-enable-parity`）把这条固化了：会话里任何 `X_enabled = 1`
+都必须能找到对应的 `yieyu_X_set_enabled(`，否则本地自检直接红。
