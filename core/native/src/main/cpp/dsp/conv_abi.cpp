@@ -1,7 +1,9 @@
 #include "conv_abi.h"
 
+#include <cstring>
 #include <new>
 #include <vector>
+
 
 #include "convolver.h"
 #include "wav_reader.h"
@@ -9,7 +11,10 @@
 struct yieyu_conv {
     yieyu::ConvolverCore core;
     float wet = 1.0f;
+    /** 原地处理时保存干声副本（避免把湿声当干声混，见 process_i16 注释） */
+    std::vector<int16_t> dry_scratch;
 };
+
 
 extern "C" yieyu_conv *yieyu_conv_create(int sample_rate, int channels) {
     auto *wrapper = new (std::nothrow) yieyu_conv();
@@ -68,15 +73,34 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
 
     if (c == nullptr || in == nullptr || out == nullptr || sample_count <= 0) return 0;
 
+    /*
+     * 会话是原地处理的（in == out），而内核会把 out 覆盖成湿声。
+     * 所以这里必须先留一份干声副本，否则"干声"读到的其实是湿声——
+     * 症状是干湿比例完全错、人声被混响顶掉。
+     */
+    const int16_t *dry_source = in;
+    if (in == out) {
+        try {
+            if ((int) c->dry_scratch.size() < sample_count) {
+                c->dry_scratch.resize((size_t) sample_count);
+            }
+        } catch (...) {
+            return 0;
+        }
+        std::memcpy(c->dry_scratch.data(), in, (size_t) sample_count * sizeof(int16_t));
+        dry_source = c->dry_scratch.data();
+    }
+
     const int frames = c->core.process_i16(in, out, sample_count);
     if (!c->core.ready() || !c->core.enabled()) return frames;  // 直通路径：内核已 memcpy
 
-    // 干湿混合：湿声来自卷积，干声直接取输入。
+    // 干湿混合：湿声来自卷积，干声取副本。
     // 干声随 wet 略微让位，避免加混响后整体变响（这正是"听着吵"的常见原因）。
     const float wet = c->wet;
     const float dry = 1.0f - 0.35f * wet;
     for (int i = 0; i < sample_count; ++i) {
-        const float mixed = (float) in[i] * dry + (float) out[i] * wet;
+        const float mixed = (float) dry_source[i] * dry + (float) out[i] * wet;
+
         if (!(mixed == mixed)) {
             out[i] = 0;
         } else if (mixed > 32767.0f) {

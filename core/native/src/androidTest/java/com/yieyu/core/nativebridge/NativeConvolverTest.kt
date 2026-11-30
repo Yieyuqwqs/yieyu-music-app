@@ -178,6 +178,18 @@ class NativeConvolverTest {
                 !bytes.contentEquals(firstOut),
             )
 
+            // 决定性证据：卷积到底有没有产出湿声
+            val dbg = session.convDebug()
+            assertTrue("卷积应已就绪（dbg[0]=${dbg[0]}）", dbg[0] == 1)
+            assertTrue("卷积应已启用（dbg[1]=${dbg[1]}）", dbg[1] == 1)
+            assertTrue("IR 应被切成 >0 个分区（dbg[2]=${dbg[2]}）", dbg[2] > 0)
+            assertTrue("应已处理过整块（dbg[3]=${dbg[3]}）", dbg[3] > 0)
+            assertTrue(
+                "卷积块跑过了但湿声峰值为 0（dbg=${dbg.joinToString()}) → IR/FFT 这一层有问题",
+                dbg[4] > 0,
+            )
+
+
 
             // 再喂全零：若无混响，这块应该几乎全静音
             val zeros = ByteArray(bytes.size)
