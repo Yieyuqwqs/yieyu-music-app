@@ -112,7 +112,9 @@ class SpectrumAudioProcessor(
 
         // 记下"真实链路配置成功"——自检报告靠这个区分"模块能跑"与"链路在跑"
 
+        AudioRuntimeStats.sessionsCreated.incrementAndGet()
         AudioRuntimeStats.configured = true
+
         AudioRuntimeStats.sampleRate = inputAudioFormat.sampleRate
         AudioRuntimeStats.channels = inputAudioFormat.channelCount
         AudioRuntimeStats.tapReady = tap?.isReady == true

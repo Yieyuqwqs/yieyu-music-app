@@ -22,6 +22,18 @@ object AudioRuntimeStats {
     /** queueInput 被调用的次数（0 = 链路根本没接上） */
     val queueCalls = AtomicLong(0L)
 
+    /**
+     * 音频会话被重建的次数（换歌/seek/切采样率都会重建）。
+     * 稳定性长跑时这个数和"切歌次数"应当同量级；远大于它说明有东西在反复重建管道
+     * （那是卡顿与电量的常见来源），远小于它说明会话没跟着重建（音效会失效）。
+     */
+    val sessionsCreated = AtomicLong(0L)
+
+    /** 上一次升频是否真的开着（0 = 关；让自检行能看出"升了没升"） */
+    @Volatile
+    var hiresRate: Int = 0
+
+
     /** 通过链路送出的总字节数 */
     val bytesTotal = AtomicLong(0L)
 
