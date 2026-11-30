@@ -1344,6 +1344,43 @@ export function checkEqPresets(files) {
 
 
 /**
+ * 规则 36：模拟器仪器测试必须"抖得起"（CI #450）
+ *
+ * 起因：native job 报 `could not connect to TCP port 5554: Connection refused`——
+ * 宿主 KVM 抖动，模拟器压根没起来，跟代码无关，但整条流水线判红。
+ * 这类失败会让人**误以为是自己写错了**，然后去改一堆没问题的代码。
+ *
+ * 约定（缺一条就报）：
+ * 1. 仪器测试步骤有 `emulator-boot-timeout`（冷启动慢时不至于 90 秒就判死）
+ * 2. 第一次尝试 `continue-on-error: true`（不立刻判死）
+ * 3. 存在重试步骤，条件是 `steps.emu-first.outcome == 'failure'`
+ */
+export function checkEmulatorRetry(files) {
+  const wf = files.find((f) => f.path.endsWith('.github/workflows/android.yml'));
+  if (!wf) return [];
+  // 用原文：YAML 里的引号会让 maskSource 误判成字符字面量，把整段抹空，
+  // 于是规则永远看不到这些标记（第一版就这么"永远不响"）。
+  const text = wf.original ?? wf.masked;
+  if (!/connectedDebugAndroidTest/.test(text)) return [];
+
+  const problems = [];
+  const need = (ok, message) => {
+    if (!ok) problems.push({ rule: 'emulator-retry', file: wf.path, line: 0, message });
+  };
+
+  need(/emulator-boot-timeout:/.test(text),
+    '仪器测试步骤缺 emulator-boot-timeout：模拟器冷启动会超时误判');
+  need(/id:\s*emu-first/.test(text) && /continue-on-error:\s*true/.test(text),
+    '第一次仪器测试没设 continue-on-error：模拟器抖动会直接判红');
+  need(/emu-first\.outcome\s*==\s*'failure'/.test(text),
+    '缺"模拟器没起来就重试一次"的步骤（条件应为 steps.emu-first.outcome == \'failure\'）');
+  need(/-wipe-data/.test(text),
+    '重试时没有 -wipe-data：脏 AVD 常常起不来');
+  return problems;
+}
+
+
+/**
  * 规则 35：androidTest 里的类型引用必须真的存在
  *
  * 起因（2026-11-30，CI #449）：测试里写了 `NativeLosslessProbe.Report`，
@@ -1482,6 +1519,7 @@ function run(files) {
   problems.push(...checkIrAssets());
   problems.push(...checkSessionEnableParity(files));
   problems.push(...checkNestedTypeRefs(files));
+  problems.push(...checkEmulatorRetry(files));
 
 
 
@@ -2209,6 +2247,38 @@ function selftest() {
     )),
     0,
   );
+
+  // 规则 36：模拟器抖动不该判成代码错
+  const workflow = (body) => [
+    fixture('.github/workflows/android.yml', body),
+  ];
+  const healthy = () => 'jobs:\n  native:\n    steps:\n' +
+    '      - id: emu-first\n        continue-on-error: true\n' +
+    '        with:\n          emulator-boot-timeout: 900\n' +
+    '          script: ./gradlew :core:native:connectedDebugAndroidTest\n' +
+    "      - id: emu-retry\n        if: steps.emu-first.outcome == 'failure'\n" +
+    '        with:\n          emulator-options: -no-snapshot -wipe-data -no-window\n';
+  expect('规则36 完整的重试配置放行', checkEmulatorRetry(workflow(healthy())), 0);
+  expect(
+    '规则36 第一次不给 continue-on-error 要报',
+    checkEmulatorRetry(workflow(healthy().replace('continue-on-error: true\n', ''))),
+  );
+  expect(
+    '规则36 没有超时设置要报',
+    checkEmulatorRetry(workflow(healthy().replace('emulator-boot-timeout: 900\n', ''))),
+  );
+  expect(
+    '规则36 缺重试步骤要报',
+    checkEmulatorRetry(workflow(healthy().replace(
+      "      - id: emu-retry\n        if: steps.emu-first.outcome == 'failure'\n        with:\n          emulator-options: -no-snapshot -wipe-data -no-window\n",
+      '',
+    ))),
+  );
+  expect(
+    '规则36 重试不 wipe-data 要报',
+    checkEmulatorRetry(workflow(healthy().replace('-no-snapshot -wipe-data -no-window', '-no-snapshot -no-window'))),
+  );
+  expect('规则36 没有仪器测试的仓库不参与', checkEmulatorRetry(workflow('jobs:\n  compile:\n')), 0);
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
 

@@ -75,6 +75,34 @@ const ERROR_PATTERNS = [
   /Caused by: (?!.*MarkedVerificationException).*/,  // 真实原因（跳过那层包装）
 ];
 
+/**
+ * 环境抖动（不是代码错）。
+ *
+ * 这一类必须明确标出来，否则最贵的不是失败本身，是**误判**：
+ * 我会以为是代码写错，去改一堆本来正确的代码；用户会以为又要等一轮。
+ * 实测过的一次：native job 报 "could not connect to TCP port 5554: Connection refused"，
+ * 原因是宿主 KVM 抖动、模拟器没起来（CI #450）。
+ */
+const FLAKES = [
+  {
+    test: /could not connect to TCP port 5554|emulator: ERROR|Failed to boot|boot timed out|No space left on device/i,
+    verdict: '模拟器没起来（环境抖动）→ 不是代码错，直接重跑这条 job；workflow 已带一次自动重试',
+  },
+  {
+    test: /Read timed out|Connection reset by peer|Could not resolve host|etimedout/i,
+    verdict: '网络/依赖下载抖动 → 不是代码错，重跑',
+  },
+  {
+    test: /Daemon disappeared|Gradle build daemon crashed|There is no space left/i,
+    verdict: 'Gradle 守护进程崩了（内存/磁盘）→ 不是代码错，重跑；连续两次再查代码',
+  },
+];
+
+function classifyFlake(text) {
+  for (const f of FLAKES) if (f.test.test(text)) return f.verdict;
+  return null;
+}
+
 async function dumpErrors(job) {
   const res = await fetch(`${API}/repos/${OWNER}/${REPO}/actions/jobs/${job.id}/logs`, {
     headers: { Authorization: `Bearer ${token()}`, Accept: 'application/vnd.github+json' },
@@ -95,6 +123,8 @@ async function dumpErrors(job) {
   console.log(`\n—— ${job.name} 的错误行（${unique.length}）——`);
   for (const line of unique.slice(0, 12)) console.log('  ' + line.replace(/file:\/\/\S*yieyu-music-app\//, ''));
   if (unique.length === 0) console.log('  （没匹配到错误行，看完整日志：' + job.html_url + '）');
+  const flake = classifyFlake(text);
+  console.log(flake ? '  → 判定：' + flake : '  → 判定：像是真错误（不是环境抖动），按上面的错误行修');
 }
 
 const [, , command, arg] = process.argv;

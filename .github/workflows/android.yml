@@ -214,8 +214,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # 模拟器启动是这套 CI 里最不稳的一环：宿主 KVM 抖动时 adb 连 5554 会被拒，
+      # 报错长相是 "could not connect to TCP port 5554: Connection refused"，
+      # 与代码无关（run #450 就是这么红的）。所以：第一次不给判死，抖了就再来一次。
       - name: 跑 JNI 仪器测试（so 加载 / FFT / 限幅 / LRC / 逐字 / EQ / 并发）
+        id: emu-first
         if: steps.need.outputs.needed == 'true'
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
@@ -223,7 +228,22 @@ jobs:
           arch: x86_64
           profile: pixel_5
           disable-animations: true
+          emulator-boot-timeout: 900
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: ./gradlew :core:native:connectedDebugAndroidTest --stacktrace
+
+      - name: 模拟器没起来就重试一次（清空 AVD 数据再启）
+        id: emu-retry
+        if: steps.need.outputs.needed == 'true' && steps.emu-first.outcome == 'failure'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-boot-timeout: 1200
+          emulator-options: -no-snapshot -wipe-data -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: ./gradlew :core:native:connectedDebugAndroidTest --stacktrace
 
       - name: 上传仪器测试报告

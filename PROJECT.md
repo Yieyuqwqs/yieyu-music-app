@@ -87,3 +87,6 @@ cat PROJECT.md PLAN.md
 node scripts/selfcheck.mjs && node tools/audit.mjs
 node tools/ci.mjs watch 900
 ```
+
+- **CI 抗抖**：native job 的模拟器启动抖动（5554 拒连）已用「超时 + 一次自动重试」兜住，真实测试失败仍会判红——别把重试当成放过测试
+

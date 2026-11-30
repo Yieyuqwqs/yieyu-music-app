@@ -108,6 +108,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 换房间音量先掉一下 | `set_enabled(1)` 每次都把 `wet_now` 归零再淡入（loadIr 会顺手调它） | 只有"从关到开"才归零 |
 | 交叉淡化后声音发脏 | 原地处理下 `in` 已被旧内核写成湿声，新内核又卷了一遍 | 新内核喂 `dry_source` 干声副本 |
 | CI 报一串 `Unresolved reference 'Report'/'label'/'verdict'`（#449） | androidTest 里写了 `NativeLosslessProbe.Report`，实际类型是顶层 `LosslessReport`——**类型名写错会连带所有成员一起 unresolved**，看着像一堆错其实只有一个错 | selfcheck 规则 35（只查 `:`/`is`/`as`/`->` 后的类型位置，常量比较不误报；注入故障已验证会响）；报错出现"同一变量所有成员都 unresolved"时先怀疑类型名 |
+| native job 报 `could not connect to TCP port 5554: Connection refused`（#450） | 宿主 KVM 抖动，模拟器压根没起来——**不是代码错**，却最容易让人去改一堆本来对的代码 | workflow 加 `emulator-boot-timeout` + 第一次 `continue-on-error` + `-wipe-data` 重试一次；`tools/ci.mjs` 打印"判定：环境抖动"；selfcheck 规则 36 钉住这套配置不能被删 |
 
 ## 六、工具（长期资产，不要删）
 
