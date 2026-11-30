@@ -59,7 +59,8 @@ class YieyuMediaNotificationProvider(
             build(mediaSession, actionFactory).also { cached = it }
         } else {
             // 语义没变：直接复用上一次构建好的对象，避免重复构建开销
-            cached ?: build(mediaSession, actionFactory).also { cached = it; throttle.shouldRender(key) }
+            cached ?: build(mediaSession, actionFactory).also { cached = it }
+
         }
         return MediaNotification(NOTIFICATION_ID, notification)
     }
@@ -71,11 +72,13 @@ class YieyuMediaNotificationProvider(
         actionFactory: MediaNotification.ActionFactory,
     ): Notification {
         val player = mediaSession.player
-        val metadata = player.currentMetadata
+        val metadata = player.currentMediaItem?.mediaMetadata
+
         val title = metadata?.title?.toString() ?: "未在播放"
         val artist = metadata?.artist?.toString()
 
-        val toggleCommand = if (player.isPlaying) Player.COMMAND_PLAY_PAUSE else Player.COMMAND_PLAY_PAUSE
+        val toggleCommand = Player.COMMAND_PLAY_PAUSE
+
         val toggleIcon = if (player.isPlaying) {
             android.R.drawable.ic_media_pause
         } else {

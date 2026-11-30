@@ -1285,6 +1285,8 @@ function run(files) {
   problems.push(...checkConvDebugConsistency(files));
   problems.push(...checkMainThreadBlocking(files));
   problems.push(...checkUnbufferedDispatch(files));
+  problems.push(...checkForbiddenApi(files));
+
 
   // 规则 10：cpp 未进 CMake
   const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
@@ -1333,8 +1335,52 @@ function run(files) {
   return problems;
 }
 
+/**
+ * 规则 28：禁用"看起来该有、其实不存在"的 API。
+ *
+ * 为什么需要这条：`player.currentMetadata` 这种写法**语法完全合法**，
+ * Kotlin 编译器要到编译期才报 `Unresolved reference`，而我本地没有 JDK/Gradle，
+ * 只能等 CI 跑 3~5 分钟才知道。一个字母的代价是一整轮排队。
+ * 所以把踩过的符号写进表里，本地零成本拦掉。
+ *
+ * 只放"确证不存在"的符号；拿不准的宁可不放——误报会让我习惯性忽略规则。
+ */
+const FORBIDDEN_APIS = [
+  {
+    pattern: /\.currentMetadata\b/,
+    reason:
+      'media3 的 Player 没有 currentMetadata（CI 报 Unresolved reference）；' +
+      '改用 player.currentMediaItem?.mediaMetadata',
+  },
+  {
+    pattern: /\bMediaMetadata\.Builder\(\)\s*\.setTitle\(/,
+    reason: 'MediaMetadata.Builder 没有 setTitle；用 setTitleCharSequence 或 setTitle(CharSequence) 前先确认签名',
+  },
+];
+
+export function checkForbiddenApi(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const lines = linesOf(file.masked);
+    for (const rule of FORBIDDEN_APIS) {
+      lines.forEach((line, index) => {
+        if (!rule.pattern.test(line)) return;
+        problems.push({
+          rule: 'forbidden-api',
+          file: file.path,
+          line: index + 1,
+          message: rule.reason,
+        });
+      });
+    }
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
+
 // ---------------------------------------------------------------------------
 
 function selftest() {
@@ -1564,7 +1610,23 @@ function selftest() {
     0,
   );
 
+  expect(
+    '规则28 media3 不存在的 currentMetadata',
+    checkForbiddenApi([fixture('core/p/N.kt', 'package p\nclass N { fun f() { val m = player.currentMetadata } }')]),
+  );
+  expect(
+    '规则28 正确写法（currentMediaItem?.mediaMetadata）',
+    checkForbiddenApi([fixture('core/p/N.kt', 'package p\nclass N { fun f() { val m = player.currentMediaItem?.mediaMetadata } }')]),
+    0,
+  );
+  expect(
+    '规则28 注释与字符串里提到不算',
+    checkForbiddenApi([fixture('core/p/N.kt', 'package p\n// 以前写成 player.currentMetadata 编译失败\nval s = "currentMetadata"')]),
+    0,
+  );
+
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
+
   // 而没人会发现（PASS 依旧会是 PASS）。
   try {
     const source = readFileSync(new URL(import.meta.url), 'utf8');
