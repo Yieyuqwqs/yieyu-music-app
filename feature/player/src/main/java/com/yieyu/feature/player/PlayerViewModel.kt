@@ -78,7 +78,12 @@ class PlayerViewModel @Inject constructor(
                 player.setEq(true, next)
             }
             PlayerIntent.ResetEqGains -> player.setEq(false, FloatArray(31))
+            is PlayerIntent.HiresChanged -> {
+                player.setHiresTarget(intent.targetRate)
+                reduce { it.copy(hiresTarget = intent.targetRate) }
+            }
             is PlayerIntent.HrtfToggled -> {
+
                 // setHrtf 的返回值就是"这轮到底能不能用"。不可用时保持关闭并如实标记，
                 // 界面据此显示"不可用（没链上 Steam Audio）"，绝不假装打开了。
                 val ok = player.setHrtf(intent.enabled)

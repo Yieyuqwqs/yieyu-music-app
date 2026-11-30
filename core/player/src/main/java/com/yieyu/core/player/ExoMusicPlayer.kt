@@ -95,7 +95,11 @@ class ExoMusicPlayer @Inject constructor(
     private val _spectrum = MutableStateFlow(FloatArray(NativeAudioBridge.BIN_COUNT))
     override val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
+    /** 升频（Hi-Res）：默认关。开了之后下一次管道重建（换歌/seek）才生效 */
+    private val hiresProcessor = HiresAudioProcessor()
+
     /** 头追：传感器线程算姿态 → 处理器 → C 侧。没耳机也能用，只是听不出方向 */
+
     private val headTracker = HeadTracker(appContext) { pose ->
         spectrumProcessor.setHrtfListener(pose)
     }
@@ -123,7 +127,15 @@ class ExoMusicPlayer @Inject constructor(
     )
 
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setRenderersFactory(SpectrumRenderersFactory(appContext, spectrumProcessor, enableAudioTap = AUDIO_TAP_ENABLED))
+        .setRenderersFactory(
+            SpectrumRenderersFactory(
+                appContext,
+                spectrumProcessor,
+                enableAudioTap = AUDIO_TAP_ENABLED,
+                hires = hiresProcessor,
+            ),
+        )
+
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
         // 耳机拔出/蓝牙断开：跟随播放设置里的焦点策略一起交给系统默认行为（暂停）
@@ -420,7 +432,23 @@ class ExoMusicPlayer @Inject constructor(
      * 头追空间音频：可用时才启动传感器。
      * 传感器线程只做数学 + 一次 JNI 下发（见 HeadTracker），音频线程不受影响。
      */
+    /**
+     * 升频：0 = 关；96_000 / 192_000 = 目标输出率。
+     * 改完要强制重建音频管道才会生效，所以这里顺手 seek 回当前位置（会有极短静音）。
+     */
+    override fun setHiresTarget(targetRate: Int) {
+        val next = if (targetRate <= 0) 0 else targetRate
+        if (hiresProcessor.targetRate == next) return
+        hiresProcessor.targetRate = next
+        if (!isReleased) {
+            // 触发一次管道重建：seek 到当前位置，AudioSink 会重新 configure
+            val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+            exoPlayer.seekTo(position)
+        }
+    }
+
     override fun setHrtf(enabled: Boolean): Boolean {
+
         val ok = spectrumProcessor.setHrtf(enabled)
         if (ok && enabled) {
             headTracker.start()

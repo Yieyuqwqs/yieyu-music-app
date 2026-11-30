@@ -182,12 +182,38 @@ internal fun TuningDialog(
                     modifier = Modifier.padding(top = 6.dp),
                 )
 
+                Text(
+                    text = "升频输出（Hi-Res）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HIRES_TARGETS.forEach { (rate, label) ->
+                        FilterChip(
+                            selected = state.hiresTarget == rate,
+                            onClick = { onIntent(PlayerIntent.HiresChanged(rate)) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text(
+                    text = "多相 Blackman sinc 重采样（48 抽头/相位）。换档会重建音频管道，" +
+                        "下一瞬间会有极短静音。中低端机 192k 可能吃力，卡就退回 96k。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "头追空间音频（HRTF）",
+
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -301,6 +327,13 @@ internal fun TuningDialog(
  * 所以只允许往后追加，不能插队或重排。
  */
 internal val SURROUND_MODES = listOf("关", "声场", "沉浸", "旋转")
+
+/**
+ * 升频目标率 → 标签。0 = 关；96k/192k 是输出采样率。
+ * 手机实际能不能以 192k 输出由 AudioTrack 决定，选不了会退回系统默认（不出错）。
+ */
+internal val HIRES_TARGETS = listOf(0 to "关", 96_000 to "96k", 192_000 to "192k")
+
 
 /**
  * 混响预设标签。顺序必须与 C 层一致：0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间

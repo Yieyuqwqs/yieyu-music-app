@@ -20,6 +20,8 @@ add_library(yieyu_native SHARED
         dsp/conv_abi.cpp
         dsp/hrtf.cpp
         dsp/hrtf_abi.cpp
+        dsp/hires_abi.cpp
+
 
         dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp

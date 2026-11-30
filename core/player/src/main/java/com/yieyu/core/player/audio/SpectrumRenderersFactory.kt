@@ -22,7 +22,10 @@ class SpectrumRenderersFactory(
      * 所以这里留一个明确的开关：排查无声时先关掉，能出声就说明问题在抽头这一段。
      */
     private val enableAudioTap: Boolean = false,
+    /** 升频处理器（可为 null）。放在抽头**之后**：先按源采样率做音效，再升频输出 */
+    private val hires: HiresAudioProcessor? = null,
 ) : DefaultRenderersFactory(context) {
+
 
     override fun buildAudioSink(
         context: Context,
@@ -41,7 +44,14 @@ class SpectrumRenderersFactory(
         return DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(false)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf<AudioProcessor>(processor))
+            .setAudioProcessors(
+                buildList<AudioProcessor> {
+                    add(processor)
+                    // 升频放在最后：音效仍按源采样率处理（省算力），输出率交给 sink
+                    if (hires != null) add(hires)
+                }.toTypedArray(),
+            )
             .build()
+
     }
 }

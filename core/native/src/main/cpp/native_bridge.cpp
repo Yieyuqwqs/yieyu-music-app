@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "audio_engine.h"
+#include "dsp/hires_abi.h"
+
 #include "lrc_parser.h"
 
 namespace {
@@ -360,8 +362,74 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeIrReady(
     return (jint) yieyu_session_ir_ready((yieyu_session *) (intptr_t) handle);
 }
 
+// ---------------------------------------------------------------- 升频（Hi-Res）
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeCreate(
+        JNIEnv *, jobject /*thiz*/, jint in_rate, jint channels, jint out_rate) {
+    return (jlong) (intptr_t) yieyu_hires_create(in_rate, channels, out_rate);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeDestroy(JNIEnv *, jobject /*thiz*/, jlong handle) {
+    yieyu_hires_destroy((yieyu_hires *) (intptr_t) handle);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeReset(JNIEnv *, jobject /*thiz*/, jlong handle) {
+    yieyu_hires_reset((yieyu_hires *) (intptr_t) handle);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeMaxFrames(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jint in_frames) {
+    return (jint) yieyu_hires_max_frames((yieyu_hires *) (intptr_t) handle, in_frames);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeProcess(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jobject input, jint input_frames,
+        jobject output, jint out_capacity_frames) {
+    yieyu_hires *h = (yieyu_hires *) (intptr_t) handle;
+    if (h == nullptr || input == nullptr || output == nullptr) return 0;
+    auto *in_bytes = (const uint8_t *) env->GetDirectBufferAddress(input);
+    auto *out_bytes = (uint8_t *) env->GetDirectBufferAddress(output);
+    if (in_bytes == nullptr || out_bytes == nullptr) return 0;
+    return (jint) yieyu_hires_process_i16(h, (const int16_t *) in_bytes, input_frames,
+                                          (int16_t *) out_bytes, out_capacity_frames);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeDebug(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jintArray out) {
+    if (out == nullptr) return;
+    jint values[4] = {0, 0, 0, 0};
+    yieyu_hires_debug((yieyu_hires *) (intptr_t) handle, values, 4);
+    const jsize count = env->GetArrayLength(out) < 4 ? env->GetArrayLength(out) : 4;
+    env->SetIntArrayRegion(out, 0, count, values);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeOutRate(JNIEnv *, jobject /*thiz*/, jlong handle) {
+    yieyu_hires *h = (yieyu_hires *) (intptr_t) handle;
+    if (h == nullptr) return 0;
+    int values[4] = {0, 0, 0, 0};
+    yieyu_hires_debug(h, values, 4);
+    return values[3];
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeHires_nativeInRate(JNIEnv *, jobject /*thiz*/, jlong handle) {
+    yieyu_hires *h = (yieyu_hires *) (intptr_t) handle;
+    if (h == nullptr) return 0;
+    int values[4] = {0, 0, 0, 0};
+    yieyu_hires_debug(h, values, 4);
+    return values[2];
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetHrtf(
+
         JNIEnv *, jobject /*thiz*/, jlong handle, jboolean on) {
     return (jint) yieyu_session_set_hrtf((yieyu_session *) (intptr_t) handle, on != JNI_FALSE ? 1 : 0);
 }

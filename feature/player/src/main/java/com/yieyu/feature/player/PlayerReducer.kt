@@ -76,7 +76,9 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         PlayerIntent.ToggleEqEditor -> current.copy(showEqEditor = !current.showEqEditor)
 
+        is PlayerIntent.HiresChanged -> current.copy(hiresTarget = intent.targetRate)
         is PlayerIntent.HrtfToggled -> current.copy(
+
             // 真的开上了才算 enabled；SDK 缺失时如实保持关闭，不假装
             hrtfEnabled = intent.enabled,
             hrtfAvailable = current.hrtfAvailable,

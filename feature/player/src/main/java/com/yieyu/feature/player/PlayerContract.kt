@@ -54,7 +54,10 @@ data class PlayerUiState(
     val surroundSpeed: Float = 0.12f,
 
 
+    /** 升频目标率：0 = 关，96000 / 192000 */
+    val hiresTarget: Int = 0,
     /** 头追空间音频：开关与"真的可用吗"必须分开存 —— 不可用时界面要如实说明 */
+
     val hrtfEnabled: Boolean = false,
     val hrtfAvailable: Boolean = false,
     /** 31 段编辑面板是否展开 */
@@ -96,7 +99,10 @@ sealed interface PlayerIntent : MviIntent {
     data class EqGainChanged(val index: Int, val db: Float) : PlayerIntent
     data object ResetEqGains : PlayerIntent
     data object ToggleEqEditor : PlayerIntent
+    data class HiresChanged(val targetRate: Int) : PlayerIntent
+
     data class HrtfToggled(val enabled: Boolean) : PlayerIntent
+
 
     data class VinylToggled(val enabled: Boolean) : PlayerIntent
 
