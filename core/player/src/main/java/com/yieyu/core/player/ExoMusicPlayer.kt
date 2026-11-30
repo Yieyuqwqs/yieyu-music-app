@@ -20,7 +20,9 @@ import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
+import com.yieyu.core.player.audio.HeadTracker
 import com.yieyu.core.player.audio.HeaderAwareDataSources
+
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
 import com.yieyu.core.player.data.PlaybackSnapshot
 import com.yieyu.core.player.data.PlaybackStore
@@ -93,7 +95,13 @@ class ExoMusicPlayer @Inject constructor(
     private val _spectrum = MutableStateFlow(FloatArray(NativeAudioBridge.BIN_COUNT))
     override val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
 
+    /** 头追：传感器线程算姿态 → 处理器 → C 侧。没耳机也能用，只是听不出方向 */
+    private val headTracker = HeadTracker(appContext) { pose ->
+        spectrumProcessor.setHrtfListener(pose)
+    }
+
     /** 抽头最后一条事件（音频线程写，UI 线程读） */
+
     private val tapDebug = java.util.concurrent.atomic.AtomicReference("(还没跑过)")
 
     /**
@@ -408,11 +416,24 @@ class ExoMusicPlayer @Inject constructor(
         spectrumProcessor.setReverb(preset, wet, irWav)
     }
 
-    override fun setHrtf(enabled: Boolean): Boolean = spectrumProcessor.setHrtf(enabled)
+    /**
+     * 头追空间音频：可用时才启动传感器。
+     * 传感器线程只做数学 + 一次 JNI 下发（见 HeadTracker），音频线程不受影响。
+     */
+    override fun setHrtf(enabled: Boolean): Boolean {
+        val ok = spectrumProcessor.setHrtf(enabled)
+        if (ok && enabled) {
+            headTracker.start()
+        } else {
+            headTracker.stop()
+        }
+        return ok
+    }
 
     override fun setHrtfListener(values: FloatArray) {
         spectrumProcessor.setHrtfListener(values)
     }
+
 
 
 
@@ -448,7 +469,10 @@ class ExoMusicPlayer @Inject constructor(
     override fun release() {
         if (isReleased) return
         isReleased = true
+        // 先停传感器线程，再放播放器：否则传感器可能往已释放的会话下发姿态
+        headTracker.stop()
         exoPlayer.removeListener(listener)
+
         exoPlayer.release()
         scope.cancel()
     }
