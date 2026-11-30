@@ -125,7 +125,10 @@ class NativeConvolverTest {
             session.setReverb(preset = 3, wet = 1.0f)
 
             val frames = 4096
-            val shorts = ShortArray(frames * 2) { if (it % 2 == 0) 32767 else -32768 }
+            // 同相满刻度方波（左右一样）。原来写成逐样本交替 = 左右反相，
+            // 单声道下混后正好为 0，等于没喂信号，测不到湿声是否越界。
+            val shorts = ShortArray(frames * 2) { if ((it / 2) % 2 == 0) 32767 else -32768 }
+
             val bytes = ByteArray(shorts.size * 2)
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
 
@@ -162,9 +165,15 @@ class NativeConvolverTest {
             assertEquals("混响预设应已设置（接线问题？）", 3, session.reverbPreset)
 
 
-            // 先喂一整块声音
+            // 先喂一整块声音。
+            // 这里必须用**左右同相**的信号：卷积是按单声道下混驱动的，
+            // 若喂 ±12000 逐样本交替（左右完全反相），下混正好是 0，
+            // 湿声会恒为零——这是个把"DSP 正确"误判成"DSP 坏了"的经典陷阱。
             val frames = 4096
-            val shorts = ShortArray(frames * 2) { if (it % 2 == 0) 12000 else -12000 }
+            val shorts = ShortArray(frames * 2) { i ->
+                (Math.sin(2.0 * Math.PI * 440.0 * (i / 2) / sampleRate) * 12000.0).toInt().toShort()
+            }
+
             val bytes = ByteArray(shorts.size * 2)
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
             val outOne = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.LITTLE_ENDIAN)
