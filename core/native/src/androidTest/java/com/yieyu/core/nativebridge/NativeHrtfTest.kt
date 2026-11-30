@@ -75,16 +75,22 @@ class NativeHrtfTest {
             // 喂 8192 帧（约 186ms）：Steam Audio 的 Ambisonics 双耳渲染内部有上千样本延迟，
             // 喂 2048 帧时输出还全是零，会误判成"链没接上"。
             // 只用左声道发声：对称输入在双耳渲染下必然左右相同，测不出方向。
+            //
+            // 为什么要喂多轮：这条在 CI 上出现过"相邻两次运行一次绿一次红"的抖动，
+            // 说明它依赖渲染器内部缓冲被填满的时机（模拟器上的初始化抖动）。
+            // 做法是喂满几轮，取**最后一轮**的输出判定——链子真断了会一直静音，
+            // 只是慢启动的就不会误报；同时把 hrtfDebug 打出来，红了也有据可查。
             val frames = 8192
             val input = tone(frames, leftOnly = true)
+            var result = ByteArray(input.size)
+            repeat(3) {
+                val output = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
+                session.feed(direct(input), 0, input.size, output, 0, 1f, false)
+                output.position(0)
+                output.get(result)
+            }
+            val warmupDbg = session.hrtfDebug()
 
-
-            val output = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
-            session.feed(direct(input), 0, input.size, output, 0, 1f, false)
-
-            val result = ByteArray(input.size)
-            output.position(0)
-            output.get(result)
 
             val shorts = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             var leftPeak = 0
@@ -100,7 +106,12 @@ class NativeHrtfTest {
                 pairs++
             }
 
-            assertTrue("输出全是静音：HRTF 链没接上", leftPeak > 0 && rightPeak > 0)
+            assertTrue(
+                "输出全是静音：HRTF 链没接上。hrtfDebug=${warmupDbg.joinToString()} " +
+                    "（[0]可用 [1]渲染块数 [2]最近左右差 [3]保留）",
+                leftPeak > 0 && rightPeak > 0,
+            )
+
             // 只响左声道时，右耳应当明显小于左耳（头影衰减）且两耳内容不同
             assertTrue("左右完全一样：这不是双耳渲染（听不出方向）", diffSum > 0)
             assertTrue(
