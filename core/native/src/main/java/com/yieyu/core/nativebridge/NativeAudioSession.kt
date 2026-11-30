@@ -133,6 +133,14 @@ class NativeAudioSession(
     }
 
     /** 当前混响预设（0 = 关） */
+    /**
+     * 干/湿双音量：对应老项目的「原声音量 / 效果音量」。
+     * wetGain 允许超过 1（上限 2.4 = 240%），卷积按 -58dBFS 归一化后本身偏轻。
+     */
+    fun setReverbMix(dry: Float, wetGain: Float) {
+        if (handle != 0L) nativeSetReverbMix(handle, dry, wetGain)
+    }
+
     val reverbPreset: Int
         get() = if (handle == 0L) 0 else nativeReverbPreset(handle)
 
@@ -291,6 +299,8 @@ class NativeAudioSession(
     private external fun nativeSetReverb(handle: Long, preset: Int, wet: Float)
 
     private external fun nativeReverbPreset(handle: Long): Int
+
+    private external fun nativeSetReverbMix(handle: Long, dry: Float, wetGain: Float)
 
     private external fun nativeLoadIr(handle: Long, bytes: ByteArray): Int
 

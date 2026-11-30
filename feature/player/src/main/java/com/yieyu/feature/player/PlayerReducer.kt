@@ -57,6 +57,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             reverbWet = intent.wet,
         )
 
+        is PlayerIntent.ReverbDryChanged -> current.copy(reverbDry = intent.dry)
+
         is PlayerIntent.SurroundChanged -> current.copy(
 
             surroundMode = intent.mode,

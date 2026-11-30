@@ -96,6 +96,12 @@ void yieyu_session_set_vinyl(yieyu_session *session, int enabled, float amount,
 /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间；wet 0..1 */
 void yieyu_session_set_reverb(yieyu_session *session, int preset, float wet);
 
+/**
+ * 干/湿双音量（老项目的「原声音量 / 效果音量」）。
+ * wet_gain 允许到 2.4（240%）：卷积按 -58dBFS 归一化后本身偏轻。
+ */
+void yieyu_session_set_reverb_mix(yieyu_session *session, float dry, float wet_gain);
+
 /** 当前混响预设（0 = 关） */
 int yieyu_session_reverb_preset(yieyu_session *session);
 

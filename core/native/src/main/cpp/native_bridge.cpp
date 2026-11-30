@@ -468,6 +468,12 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetReverb(
     yieyu_session_set_reverb((yieyu_session *) (intptr_t) handle, (int) preset, (float) wet);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetReverbMix(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jfloat dry, jfloat wetGain) {
+    yieyu_session_set_reverb_mix((yieyu_session *) (intptr_t) handle, (float) dry, (float) wetGain);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeReverbPreset(
         JNIEnv *, jobject /*thiz*/, jlong handle) {

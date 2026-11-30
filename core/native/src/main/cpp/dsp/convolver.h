@@ -146,8 +146,11 @@ public:
         if (ir_channels != 1 && ir_channels != 2 && ir_channels != 4) return false;
         if (sample_rate_ < 8000) return false;
 
+        BusyGuard guard(busy_);
+        ready_ = false;                     // 装载期间不要用半成品
         const int rate = ir_sample_rate > 0 ? ir_sample_rate : sample_rate_;
         std::vector<float> work;
+
         int work_frames = frames;
         if (rate != sample_rate_) {
             if (!resample(ir, frames, ir_channels, rate, sample_rate_, work, work_frames)) return false;
@@ -284,10 +287,16 @@ public:
         const int frames = sample_count / channels_;
         dbg_frames_ = frames;
         dbg_in_first_ = std::fabs(to_float(in[0]));
+        if (busy_.load(std::memory_order_acquire) != 0) {
+            // 正在装载新 IR：这一块先出干声，绝不碰半成品状态
+            std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
+            return frames;
+        }
         if (!ready_ || !enabled() || partitions_ <= 0 || paths_.empty()) {
             std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
             return frames;
         }
+
 
         for (int f = 0; f < frames; ++f) {
             const float l = to_float(in[(size_t) f * channels_]);
@@ -308,7 +317,22 @@ public:
     }
 
 private:
+    /**
+     * 装载中：音频线程必须直通。
+     *
+     * 真实事故：换房间时在 UI 线程 load_ir 重建全部 kernel/history 向量，
+     * 而音频线程正在 process_i16 里读同一批向量 —— 轻则一声爆响/噪声，
+     * 重则读到已释放内存。用一把"装载中"的旗标把这只手挡住：
+     * 装载期间音频线程只做 memcpy（干声），装完再恢复处理。
+     */
+    struct BusyGuard {
+        std::atomic<int> &flag;
+        explicit BusyGuard(std::atomic<int> &f) : flag(f) { flag.store(1); }
+        ~BusyGuard() { flag.store(0); }
+    };
+
     struct Path {
+
         int in_ch = 0;
         int out_ch = 0;
         std::vector<std::vector<float>> h_re;
@@ -446,8 +470,10 @@ private:
     float dbg_acc_peak_ = 0.0f;
     float dbg_in_first_ = 0.0f;
     int dbg_frames_ = 0;
+    std::atomic<int> busy_{0};
 
     FftRadix2 fft_;
+
     std::vector<std::vector<std::vector<float>>> x_re_;   // [2][partitions][kFft]
     std::vector<std::vector<std::vector<float>>> x_im_;
     std::vector<Path> paths_;

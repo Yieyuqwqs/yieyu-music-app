@@ -385,6 +385,16 @@ extern "C" void yieyu_session_set_reverb(yieyu_session *session, int preset, flo
 }
 
 /**
+ * 干/湿双音量（老项目的「原声音量 / 效果音量」）。
+ * 只对卷积内核有意义；算法混响仍用自己的 wet 平滑。
+ */
+extern "C" void yieyu_session_set_reverb_mix(yieyu_session *session, float dry, float wet_gain) {
+    if (session == nullptr) return;
+    session->reverb_wet = wet_gain;
+    if (session->conv != nullptr) yieyu_conv_set_mix(session->conv, dry, wet_gain);
+}
+
+/**
  * 装载脉冲响应（wav 字节）。成功返回 1，失败返回 0 —— 失败不是错误，
  * 只是"这台设备这轮没有真 IR"，混响继续走算法内核。
  */

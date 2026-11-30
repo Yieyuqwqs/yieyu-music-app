@@ -173,10 +173,21 @@ internal fun TuningDialog(
                         },
                         valueRange = 0f..1f,
                     )
+                    Text(
+                        text = "原声音量 " + (state.reverbDry * 100).toInt() + "%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Slider(
+                        value = state.reverbDry,
+                        onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
+                        valueRange = 0f..1f,
+                    )
                 }
                 Text(
-                    text = "取到 IR 时走真实卷积（房间是录出来的）；取不到自动回退算法混响，" +
-                        "上面会如实标出跑的是哪一种。",
+                    text = "两个推子对应老项目的原声/效果音量：混响量 100% = 效果音量 240%。" +
+                        "取到 IR 走真实卷积，取不到自动回退算法混响，上面会如实标出跑的是哪一种。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),

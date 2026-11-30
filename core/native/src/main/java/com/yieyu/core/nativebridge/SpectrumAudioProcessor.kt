@@ -55,6 +55,9 @@ class SpectrumAudioProcessor(
 
     private var reverbPreset: Int = 0
     private var reverbWet: Float = 0.35f
+    /** 原声音量（0~1）与效果音量上限（0~2.4），对应老项目的双推子 */
+    private var reverbDry: Float = 1.0f
+    private var reverbWetGain: Float = 0.84f
 
     /**
      * 已装载的 IR。必须在对象里留住：
@@ -109,6 +112,7 @@ class SpectrumAudioProcessor(
         // 换歌重建会话后，IR 要重新装一次（否则混响默默退回算法内核）
         irWav?.let { tap?.loadIr(it) }
         tap?.setReverb(reverbPreset, reverbWet)
+        tap?.setReverbMix(reverbDry, reverbWetGain)
 
         // 记下"真实链路配置成功"——自检报告靠这个区分"模块能跑"与"链路在跑"
 
@@ -262,6 +266,19 @@ class SpectrumAudioProcessor(
             tap?.loadIr(wav)
         }
         tap?.setReverb(reverbPreset, reverbWet)
+        // 混响量推子就是「效果音量」：0~100% 映射到 0~240%，原声音量单独保留
+        reverbWetGain = reverbWet * 2.4f
+        tap?.setReverbMix(reverbDry, reverbWetGain)
+    }
+
+    /**
+     * 干/湿双音量（老项目「原声音量 / 效果音量」）。
+     * 拖动时要立刻听到变化，所以直接下发；没有 tap 时只记下来，等 configure 再补。
+     */
+    fun setReverbMix(dry: Float, wetGain: Float) {
+        reverbDry = dry.coerceIn(0f, 1f)
+        reverbWetGain = wetGain.coerceIn(0f, 2.4f)
+        tap?.setReverbMix(reverbDry, reverbWetGain)
     }
 
     fun setSurround(mode: Int, amount: Float, speedHz: Float) {

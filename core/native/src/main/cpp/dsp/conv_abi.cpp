@@ -15,6 +15,14 @@ struct yieyu_conv {
     float dry_gain = 1.0f;
     /** 湿声增益：老项目「效果音量」最大 240%，所以内部按 wet × 2.4 放大 */
     float wet_gain = 2.4f;
+    /** 当前实际生效的湿声增益（渐变用） */
+    float wet_now = 0.0f;
+    /** 渐变起点与剩余样本数：换房间时不能让湿声瞬间跳上去（那是一声"咔"） */
+    float ramp_from = 0.0f;
+    int ramp_left = 0;
+    int ramp_total = 1;
+    int sample_rate = 44100;
+
 
     /** 原地处理时保存干声副本（避免把湿声当干声混，见 process_i16 注释） */
     std::vector<int16_t> dry_scratch;
@@ -28,8 +36,18 @@ extern "C" yieyu_conv *yieyu_conv_create(int sample_rate, int channels) {
         delete wrapper;
         return nullptr;
     }
+    wrapper->sample_rate = sample_rate > 0 ? sample_rate : 44100;
+    wrapper->ramp_total = wrapper->sample_rate * 30 / 1000;   // 30ms 渐变
+    if (wrapper->ramp_total < 1) wrapper->ramp_total = 1;
     return wrapper;
 }
+
+/** 从当前实际值开始，用 30ms 渐变到新的目标值（避免换房间时"咔"一声） */
+static void start_wet_ramp(yieyu_conv *c) {
+    c->ramp_from = c->wet_now;
+    c->ramp_left = c->ramp_total;
+}
+
 
 extern "C" void yieyu_conv_destroy(yieyu_conv *c) { delete c; }
 
@@ -40,8 +58,13 @@ extern "C" int yieyu_conv_load_wav(yieyu_conv *c, const uint8_t *bytes, int size
     // 采样率不同的 IR 由内核重采样到会话率（老项目 WaveImpulse 同做法），
     // 不重采样的话 48k 的 IR 在 44.1k 会话里房间会小 8.8%、尾巴偏亮。
     if (!c->core.load_ir(wav.samples.data(), wav.frames, wav.channels, wav.sample_rate)) return 0;
+    // 新房间的声音从 0 渐入 30ms：直接满湿声接上去会有一声爆点
+    c->wet_now = 0.0f;
+    c->ramp_from = 0.0f;
+    c->ramp_left = c->ramp_total;
     return 1;
 }
+
 
 /**
  * 干/湿双音量（对应老项目的「原声音量 / 效果音量」）。
@@ -54,7 +77,9 @@ extern "C" void yieyu_conv_set_mix(yieyu_conv *c, float dry, float wet_gain) {
     if (!(wet_gain == wet_gain)) wet_gain = 0.0f;
     c->dry_gain = dry < 0.0f ? 0.0f : (dry > 1.0f ? 1.0f : dry);
     c->wet_gain = wet_gain < 0.0f ? 0.0f : (wet_gain > 2.4f ? 2.4f : wet_gain);
+    start_wet_ramp(c);
 }
+
 
 
 extern "C" int yieyu_conv_ready(yieyu_conv *c) {
@@ -72,7 +97,9 @@ extern "C" void yieyu_conv_set_wet(yieyu_conv *c, float wet) {
     c->wet_gain = clamped * 2.4f;
     // 干声随湿声略微让位，避免加混响后整体变响（"听着吵"的常见原因）
     c->dry_gain = 1.0f - 0.35f * clamped;
+    start_wet_ramp(c);
 }
+
 
 
 extern "C" void yieyu_conv_set_enabled(yieyu_conv *c, int on) {
@@ -131,11 +158,20 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
 
     // 干湿混合：湿声来自卷积，干声取副本。
     // 两个增益都能被 yieyu_conv_set_mix 覆盖（界面的原声/效果双滑杆）。
-    const float wet = c->wet_gain;
+    const float wet_target = c->wet_gain;
     const float dry = c->dry_gain;
 
     for (int i = 0; i < sample_count; ++i) {
+        // 湿声增益按样本渐变（30ms）：换房间/拖推子时不会"咔"一声
+        float wet = wet_target;
+        if (c->ramp_left > 0) {
+            --c->ramp_left;
+            const float t = 1.0f - (float) c->ramp_left / (float) c->ramp_total;
+            wet = c->ramp_from + (wet_target - c->ramp_from) * t;
+        }
+        c->wet_now = wet;
         const float mixed = (float) dry_source[i] * dry + (float) out[i] * wet;
+
 
         if (!(mixed == mixed)) {
             out[i] = 0;

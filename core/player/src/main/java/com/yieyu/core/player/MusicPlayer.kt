@@ -136,6 +136,17 @@ interface MusicPlayer {
      */
     fun setReverb(preset: Int, wet: Float, irWav: ByteArray? = null) = Unit
 
+    /** 干/湿双音量：原声 0~1，效果 0~2.4（240%） */
+    fun setReverbMix(dry: Float, wetGain: Float) = Unit
+
+    /**
+     * 最近一次换混响房间时，真实 IR 到底装上没有。
+     * 界面显示"真实 IR / 算法内核"必须读这个值，而不是自己去猜。
+     */
+    val reverbIrReady: Boolean
+        get() = false
+
+
     /**
      * 头追空间音频开关。
      * @return true = 真的可用；false = 这轮不可用（没链上 Steam Audio SDK）

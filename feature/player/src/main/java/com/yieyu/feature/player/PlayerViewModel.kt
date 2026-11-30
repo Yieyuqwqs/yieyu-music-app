@@ -18,7 +18,6 @@ class PlayerViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val getLyric: GetLyricUseCase,
     private val favorites: FavoriteRepository,
-    @dagger.hilt.android.qualifiers.ApplicationContext private val assetContext: android.content.Context,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
 
 
@@ -59,12 +58,14 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
             is PlayerIntent.ReverbChanged -> {
-                // IR 从 assets 读（由 scripts/fetch-ir.sh 在构建前取回）
-                val wav = IrAssets.read(assetContext, intent.preset)
-                player.setReverb(intent.preset, intent.wet, wav)
+                // IR 由播放器自己从 assets 读（core/player/ReverbIr）：界面只显示结果
+                player.setReverb(intent.preset, intent.wet)
                 // MviViewModel 的 _state 是私有的；改状态一律走 protected 的 reduce
-                reduce { it.copy(reverbIrReady = wav != null) }
+                reduce { it.copy(reverbIrReady = player.reverbIrReady) }
 
+            }
+            is PlayerIntent.ReverbDryChanged -> {
+                player.setReverbMix(intent.dry, currentState().reverbWet * 2.4f)
             }
             is PlayerIntent.SurroundChanged ->
                 player.setSurround(intent.mode, intent.amount, intent.speedHz)

@@ -56,6 +56,10 @@ interface SoundTap : Closeable {
     fun setReverb(preset: Int, wet: Float) {
     }
 
+    /** 干/湿双音量（原声 / 效果）。默认什么都不做，只有真会话实现它 */
+    fun setReverbMix(dry: Float, wetGain: Float) {
+    }
+
     /** 装载脉冲响应；返回 false 表示这轮没有真 IR（混响会回退算法内核） */
     fun loadIr(wav: ByteArray): Boolean = false
 
@@ -137,6 +141,10 @@ class NativeSoundTap(
 
     override fun setReverb(preset: Int, wet: Float) {
         session.setReverb(preset, wet)
+    }
+
+    override fun setReverbMix(dry: Float, wetGain: Float) {
+        session.setReverbMix(dry, wetGain)
     }
 
     override fun loadIr(wav: ByteArray): Boolean = session.loadIr(wav)

@@ -47,6 +47,8 @@ data class PlayerUiState(
     val reverbWet: Float = 0.35f,
     /** IR 是否真的装上了（false = 走算法内核，界面要如实说明） */
     val reverbIrReady: Boolean = false,
+    /** 原声音量（0~1）：老项目那个「原声音量」推子 */
+    val reverbDry: Float = 1f,
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
     val surroundMode: Int = 0,
 
@@ -109,6 +111,9 @@ sealed interface PlayerIntent : MviIntent {
     data class VinylAmountChanged(val amount: Float) : PlayerIntent
     /** 混响变化 */
     data class ReverbChanged(val preset: Int, val wet: Float) : PlayerIntent
+
+    /** 原声音量（混响的"干声"一侧） */
+    data class ReverbDryChanged(val dry: Float) : PlayerIntent
 
     /** 环绕变化：mode/amount/speed 一起改，避免拆成三个 intent 各发一次 */
 

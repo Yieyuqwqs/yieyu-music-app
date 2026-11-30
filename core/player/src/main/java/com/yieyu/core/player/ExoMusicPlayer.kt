@@ -110,6 +110,14 @@ class ExoMusicPlayer @Inject constructor(
 
     private val tapDebug = java.util.concurrent.atomic.AtomicReference("(还没跑过)")
 
+    /** 最近一次换房间到底有没有装到 IR（界面显示"真实 IR / 算法内核"用） */
+    @Volatile
+    private var irLoaded = false
+
+    /** 上一次真正装载过 IR 的房间号：用来避免每次拖推子都重装 */
+    private var lastIrPreset = -1
+
+
     /**
      * 音频抽头（第三版）：音频线程只把 PCM 交给 C 侧环形缓冲，
      * FFT 由下面的频谱拉取循环在 UI 线程做 —— 音频回调里没有 JNI 重活。
@@ -426,9 +434,31 @@ class ExoMusicPlayer @Inject constructor(
         spectrumProcessor.setSurround(mode, amount, speedHz)
     }
 
-    override fun setReverb(preset: Int, wet: Float, irWav: ByteArray?) {
-        spectrumProcessor.setReverb(preset, wet, irWav)
+    override val reverbIrReady: Boolean
+        get() = irLoaded
+
+    override fun setReverbMix(dry: Float, wetGain: Float) {
+        spectrumProcessor.setReverbMix(dry, wetGain)
     }
+
+
+    override fun setReverb(preset: Int, wet: Float, irWav: ByteArray?) {
+        // IR 在这里读：换房间就该由播放链路负责装载，不该依赖界面层先读到。
+        // 只在**换了房间**时才重装 IR —— 拖混响量推子每帧都会发一次 ReverbChanged，
+        // 每次都重建 256 个分区等于在音频线程门口砸门（卡顿、爆音都从这里来）。
+        val needIr = preset != lastIrPreset
+        val wav = when {
+            irWav != null -> irWav
+            needIr -> ReverbIr.read(appContext, preset)
+            else -> null
+        }
+        if (needIr || preset <= 0) {
+            irLoaded = wav != null
+            lastIrPreset = preset
+        }
+        spectrumProcessor.setReverb(preset, wet, wav)
+    }
+
 
     /**
      * 头追空间音频：可用时才启动传感器。
