@@ -65,9 +65,11 @@ class NativeHrtfTest {
     fun whenAvailable_renderIsBinauralAndFinite() {
         NativeAudioSession(sampleRate, 2).use { session ->
             val enabled = session.setHrtf(true)
+            println("HRTF diag: setHrtf=$enabled ready=${session.hrtfReady} debug=${session.hrtfDebug().joinToString()}")
             // 没有 Steam Audio SDK 时如实跳过——重点是"不可用不等于通过"
             org.junit.Assume.assumeTrue("这轮构建没有 Steam Audio SDK，HRTF 不可用", enabled)
             assertTrue("setHrtf 成功但 ready 为 false", session.hrtfReady)
+
 
             // 默认朝向：右=+X 上=+Y 前=-Z
             session.setHrtfListener(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f))
@@ -90,6 +92,11 @@ class NativeHrtfTest {
                 output.get(result)
             }
             val warmupDbg = session.hrtfDebug()
+            println(
+                "HRTF diag: 三轮喂完 debug=${warmupDbg.joinToString()} " +
+                    "首样本=${if (result.isNotEmpty()) result[0] else 0} 长度=${result.size}",
+            )
+
 
 
             val shorts = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
