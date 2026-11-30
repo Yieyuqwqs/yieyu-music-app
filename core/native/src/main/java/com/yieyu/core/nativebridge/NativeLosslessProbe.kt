@@ -53,9 +53,11 @@ class NativeLosslessProbe(
         if (nativeReport(handle, out) != SLOTS) return null
         return LosslessReport(
             cutoffHz = out[0],
-            levelDb = out[1],
+            dropDb = out[1],
             confidence = out[2],
             verdict = out[3].toInt(),
+            score = out[6].toInt(),
+            hardEdge = out[7].toInt(),
             frames = out[4].toInt(),
             seconds = out[5],
         )
@@ -88,6 +90,7 @@ class NativeLosslessProbe(
         const val VERDICT_320 = LosslessReport.VERDICT_320
         const val VERDICT_MID = LosslessReport.VERDICT_MID
         const val VERDICT_LOW = LosslessReport.VERDICT_LOW
+        const val VERDICT_SOFT = LosslessReport.VERDICT_SOFT
         private const val SLOTS = LosslessReport.SLOTS
     }
 }

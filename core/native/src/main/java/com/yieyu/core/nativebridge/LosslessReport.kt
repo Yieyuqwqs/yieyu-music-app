@@ -8,13 +8,17 @@ package com.yieyu.core.nativebridge
  * 各写一份字段映射，迟早两边对不上。
  */
 data class LosslessReport(
-    /** 高频截止点（Hz）；0 = 判不出来 */
+    /** 高频边缘（Hz）；0 = 判不出来 */
     val cutoffHz: Double,
-    /** 截止点以上的残余电平（dB，相对 1~4kHz）；越小说明切得越干净 */
-    val levelDb: Double,
-    /** 0..1：数据量与墙壁干净程度的乘积 */
+    /** 边缘两侧的跌落深度（dB）：≥60 是硬截断，<40 更像素材本身就没高频 */
+    val dropDb: Double,
+    /** 0..1：= score / 100 */
     val confidence: Double,
     val verdict: Int,
+    /** 0..100 置信分 */
+    val score: Int,
+    /** 1 = 硬截断（编码器削的），0 = 自然衰减（老录音/母带） */
+    val hardEdge: Int,
     /** 已累计的 FFT 帧数 */
     val frames: Int,
     /** 已统计秒数 */
@@ -26,10 +30,11 @@ data class LosslessReport(
     /** 给人看的一句话；永远带"大概率"三个字 */
     val label: String
         get() = when (verdict) {
-            VERDICT_TRUE -> "大概率真无损（截止 ${fmt(cutoffHz)}）"
-            VERDICT_320 -> "大概率 320k 转码（截止 ${fmt(cutoffHz)}）"
-            VERDICT_MID -> "大概率 192~256k（截止 ${fmt(cutoffHz)}）"
-            VERDICT_LOW -> "大概率 128k 或更低（截止 ${fmt(cutoffHz)}）"
+            VERDICT_TRUE -> "大概率真无损 · ${score} 分（内容到 ${fmt(cutoffHz)}）"
+            VERDICT_320 -> "大概率 320k 转码 · ${score} 分（硬削在 ${fmt(cutoffHz)}）"
+            VERDICT_MID -> "大概率 192~256k · ${score} 分（硬削在 ${fmt(cutoffHz)}）"
+            VERDICT_LOW -> "大概率 128k 或更低 · ${score} 分（硬削在 ${fmt(cutoffHz)}）"
+            VERDICT_SOFT -> "高频自然衰减到 ${fmt(cutoffHz)}，判不了真假 · ${score} 分"
             else -> "还判不了（已统计 ${"%.1f".format(seconds)} 秒）"
         }
 
@@ -50,18 +55,21 @@ data class LosslessReport(
         const val VERDICT_320 = 2
         const val VERDICT_MID = 3
         const val VERDICT_LOW = 4
+        const val VERDICT_SOFT = 5
 
         /** JNI 一次回填的槽位数 */
-        const val SLOTS = 6
+        const val SLOTS = 8
 
         /** 从 JNI 的 6 个槽位还原；长度不对返回 null（不猜） */
         fun fromSlots(slots: DoubleArray): LosslessReport? {
             if (slots.size < SLOTS) return null
             return LosslessReport(
                 cutoffHz = slots[0],
-                levelDb = slots[1],
+                dropDb = slots[1],
                 confidence = slots[2],
                 verdict = slots[3].toInt(),
+                score = slots[6].toInt(),
+                hardEdge = slots[7].toInt(),
                 frames = slots[4].toInt(),
                 seconds = slots[5],
             )

@@ -36,12 +36,6 @@ extern "C" int yieyu_lossless_drain(yieyu_lossless *probe, int max_frames) {
 
 extern "C" int yieyu_lossless_report(const yieyu_lossless *probe, double *out, int capacity) {
     if (probe == nullptr || out == nullptr || capacity < YIEYU_LOSSLESS_SLOTS) return 0;
-    const yieyu::LosslessReport report = probe->probe.report();
-    out[0] = report.cutoff_hz;
-    out[1] = report.level_db;
-    out[2] = report.confidence;
-    out[3] = (double) report.verdict;
-    out[4] = (double) report.frames;
-    out[5] = report.seconds;
+    probe->probe.fill_slots(out);
     return YIEYU_LOSSLESS_SLOTS;
 }

@@ -29,12 +29,13 @@ void yieyu_lossless_feed(yieyu_lossless *probe, const int16_t *pcm, int sample_c
 /** 分析线程：吃掉最多 max_frames 帧 FFT，返回实际处理帧数 */
 int yieyu_lossless_drain(yieyu_lossless *probe, int max_frames);
 
-/** report 输出数组的槽位（长度 6） */
-#define YIEYU_LOSSLESS_SLOTS 6
+/** report 输出数组的槽位（长度 8） */
+#define YIEYU_LOSSLESS_SLOTS 8
 
 /**
  * 取报告。out 按下面顺序写入：
- *   [0] cutoff_hz  [1] level_db  [2] confidence  [3] verdict  [4] frames  [5] seconds
+ *   [0] cutoff_hz  [1] drop_db   [2] confidence  [3] verdict  [4] frames  [5] seconds
+ *   [6] score(0~100)  [7] hard_edge(0/1)
  * @return 写入的槽数；容量不足或参数非法返回 0（调用方不得当作"判定了"）
  */
 int yieyu_lossless_report(const yieyu_lossless *probe, double *out, int capacity);

@@ -1850,7 +1850,7 @@ export function checkKotlinNestedComment(path, original) {
 export function checkProbeSimParity(headerText, simText) {
   const problems = [];
   if (!headerText || !simText) return problems;
-  const constants = ['-55.0', '8000.0', '21000.0', '19500.0', '16000.0', '14500.0'];
+  const constants = ['8000.0', '21000.0', '1000.0', '6000.0', '25.0', '60.0', '19500.0', '15800.0', '13000.0'];
   for (const value of constants) {
     const inHeader = headerText.includes(value);
     const inSim = simText.includes(value);
@@ -1858,14 +1858,14 @@ export function checkProbeSimParity(headerText, simText) {
     if (!inHeader) {
       problems.push({
         rule: 'probe-sim',
-        path: 'core/native/src/main/cpp/dsp/lossless_probe.h',
+        file: 'core/native/src/main/cpp/dsp/lossless_probe.h',
         line: 0,
         message: 'probe-sim 里有 ' + value + '，C++ 里没有（阈值漂移）',
       });
     } else if (!inSim) {
       problems.push({
         rule: 'probe-sim',
-        path: 'tools/probe-sim.mjs',
+        file: 'tools/probe-sim.mjs',
         line: 0,
         message: 'C++ 里有 ' + value + '，模拟器里没有（阈值漂移）',
       });
@@ -2296,12 +2296,12 @@ function selftest() {
   );
 
   // 规则 37：假无损阈值两边必须一致
-  const probeHeaderOk = 'if (db > -55.0) {} 8000.0 21000.0 19500.0 16000.0 14500.0';
-  const probeSimOk = 'const THRESHOLD_DB = -55.0; SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 19500.0 16000.0 14500.0';
+  const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
+  const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
   expect('规则37 两边一致放行', checkProbeSimParity(probeHeaderOk, probeSimOk), 0);
   expect(
     '规则37 只改 C++ 阈值要报',
-    checkProbeSimParity(probeHeaderOk.replace('-55.0', '-50.0'), probeSimOk),
+    checkProbeSimParity(probeHeaderOk.replace('15800.0', '15500.0'), probeSimOk),
   );
   expect(
     '规则37 只改模拟器扫描上界要报',

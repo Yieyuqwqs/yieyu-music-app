@@ -609,13 +609,7 @@ extern "C" int yieyu_session_lossless_poll(yieyu_session *session, double *out, 
     if (!session->lossless) return 0;
     /* 先补做最多 16 帧 FFT（约 1.5 秒音频），再取结论 —— 分析全在这一侧，音频线程不碰 */
     session->lossless->drain(16);
-    const yieyu::LosslessReport report = session->lossless->report();
-    out[0] = report.cutoff_hz;
-    out[1] = report.level_db;
-    out[2] = report.confidence;
-    out[3] = static_cast<double>(report.verdict);
-    out[4] = static_cast<double>(report.frames);
-    out[5] = report.seconds;
+    session->lossless->fill_slots(out);
     return YIEYU_LOSSLESS_SLOTS;
 }
 

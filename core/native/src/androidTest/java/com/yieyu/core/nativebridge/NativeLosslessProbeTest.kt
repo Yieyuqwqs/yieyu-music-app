@@ -92,6 +92,7 @@ class NativeLosslessProbeTest {
         assertTrue("满频段内容应判真无损，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_TRUE)
         assertTrue("截止点 ${report.cutoffHz} 应该顶到 19.5k 以上", report.cutoffHz >= 19_500.0)
         assertTrue("置信度太低：${report.confidence}", report.confidence > 0.5)
+        assertTrue("分数应在 0..100：${report.score}", report.score in 0..100)
     }
 
     @Test
@@ -99,9 +100,11 @@ class NativeLosslessProbeTest {
         val report = analyze(17_000.0)
         assertTrue("17k 截断应判 320k 档，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_320)
         assertTrue(
-            "截止点应落在 16k~18k，实际 ${report.cutoffHz}",
-            report.cutoffHz in 16_200.0..18_000.0,
+            "截止点应落在 15.5k~18k，实际 ${report.cutoffHz}",
+            report.cutoffHz in 15_500.0..18_000.0,
         )
+        assertEquals("硬截断必须标出来", 1, report.hardEdge)
+        assertTrue("硬截断的跌落深度应 ≥60dB，实际 ${report.dropDb}", report.dropDb >= 60.0)
     }
 
     @Test
