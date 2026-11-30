@@ -4,6 +4,8 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.usecase.GetLyricUseCase
+import com.yieyu.core.domain.model.EqCurve
+import com.yieyu.core.domain.repository.EqPresetStore
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
@@ -11,7 +13,9 @@ import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.ReverbIr
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -19,6 +23,7 @@ class PlayerViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val getLyric: GetLyricUseCase,
     private val favorites: FavoriteRepository,
+    private val eqPresetStore: EqPresetStore,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
 
 
@@ -41,6 +46,11 @@ class PlayerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             player.state.collect { dispatch(PlayerIntent.PlaybackUpdated(it)) }
+        }
+        // 用户自存曲线：SharedPreferences 读取是同步的，但放到 IO 线程避免首帧卡顿
+        viewModelScope.launch {
+            val curves = withContext(Dispatchers.IO) { runCatching { eqPresetStore.all() }.getOrDefault(emptyList()) }
+            dispatch(PlayerIntent.EqCustomLoaded(curves))
         }
     }
 
@@ -88,6 +98,46 @@ class PlayerViewModel @Inject constructor(
                 player.setSurround(intent.mode, intent.amount, intent.speedHz)
 
             is PlayerIntent.EqPresetChanged -> player.setEq(intent.preset.enabled, intent.preset.gains())
+
+            is PlayerIntent.EqCustomSaveRequested -> {
+                // 存的是"当前这条曲线"，不是某个内置预设
+                val curve = EqCurve(name = intent.name, gainsDb = currentState().eqGains.toList())
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { eqPresetStore.save(curve) }.getOrDefault(false)
+                }
+                if (ok) {
+                    val curves = withContext(Dispatchers.IO) {
+                        runCatching { eqPresetStore.all() }.getOrDefault(emptyList())
+                    }
+                    dispatch(PlayerIntent.EqCustomLoaded(curves))
+                    sendEffect(PlayerEffect.ShowMessage("已存为「${com.yieyu.core.domain.model.EqCurves.sanitizeName(intent.name)}」"))
+                } else {
+                    sendEffect(PlayerEffect.ShowMessage("存不下这条曲线：名字不能为空，且必须正好 31 段"))
+                }
+            }
+
+            is PlayerIntent.EqCustomApplied -> {
+                val curve = currentState().customEqPresets.firstOrNull { it.name == intent.name }
+                if (curve == null) {
+                    sendEffect(PlayerEffect.ShowMessage("这条曲线已经不存在了"))
+                } else {
+                    player.setEq(true, curve.gainsDb.toFloatArray())
+                }
+            }
+
+            is PlayerIntent.EqCustomDeleted -> {
+                val removed = withContext(Dispatchers.IO) {
+                    runCatching { eqPresetStore.delete(intent.name) }.getOrDefault(false)
+                }
+                if (removed) {
+                    val curves = withContext(Dispatchers.IO) {
+                        runCatching { eqPresetStore.all() }.getOrDefault(emptyList())
+                    }
+                    dispatch(PlayerIntent.EqCustomLoaded(curves))
+                } else {
+                    sendEffect(PlayerEffect.ShowMessage("没找到这条曲线"))
+                }
+            }
 
             is PlayerIntent.EqEnabledChanged -> player.setEq(intent.enabled, currentState().eqGains)
             is PlayerIntent.EqGainChanged -> {

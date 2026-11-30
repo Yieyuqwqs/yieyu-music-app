@@ -48,7 +48,37 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             eqPreset = intent.preset,
             eqGains = intent.preset.gains(),
             eqEnabled = intent.preset.enabled,
+            // 选了内置预设就不再算"自定义曲线"，否则界面会同时高亮两个
+            eqCustomName = null,
         )
+
+        is PlayerIntent.EqCustomLoaded -> current.copy(customEqPresets = intent.curves)
+
+        is PlayerIntent.EqCustomSaveRequested -> current.copy(eqSaveDialogOpen = false)
+
+        is PlayerIntent.EqCustomApplied -> {
+            val curve = current.customEqPresets.firstOrNull { it.name == intent.name }
+            if (curve == null) {
+                current
+            } else {
+                current.copy(
+                    eqGains = curve.gainsDb.toFloatArray(),
+                    eqEnabled = true,
+                    eqCustomName = curve.name,
+                )
+            }
+        }
+
+        is PlayerIntent.EqCustomRequestDelete -> current.copy(eqDeleteCandidate = intent.name)
+
+        is PlayerIntent.EqCustomDeleted -> current.copy(
+            eqDeleteCandidate = null,
+            customEqPresets = current.customEqPresets.filterNot { it.name == intent.name },
+            // 删掉的正好是当前曲线：声音不跟着变（用户没要求改声音），只取消高亮
+            eqCustomName = if (current.eqCustomName == intent.name) null else current.eqCustomName,
+        )
+
+        PlayerIntent.ToggleEqSaveDialog -> current.copy(eqSaveDialogOpen = !current.eqSaveDialogOpen)
 
         is PlayerIntent.EqEnabledChanged -> current.copy(eqEnabled = intent.enabled)
 

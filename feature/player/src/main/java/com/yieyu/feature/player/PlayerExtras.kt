@@ -17,7 +17,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -25,7 +27,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.yieyu.core.domain.model.EqCurves
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -124,7 +130,8 @@ internal fun TuningDialog(
                 ) {
                     EqPreset.entries.forEach { preset ->
                         FilterChip(
-                            selected = state.eqPreset == preset,
+                            // 选了自定义曲线时，内置芯片不高亮，避免两处同时选中
+                            selected = state.eqCustomName == null && state.eqPreset == preset,
                             onClick = { onIntent(PlayerIntent.EqPresetChanged(preset)) },
                             label = { Text(preset.label) },
                         )
@@ -141,6 +148,34 @@ internal fun TuningDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
                 )
+
+                // 用户自存曲线：点一下应用；点名字后面的 × 删除（删除要二次确认）
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.customEqPresets.forEach { curve ->
+                        FilterChip(
+                            selected = state.eqCustomName == curve.name,
+                            onClick = { onIntent(PlayerIntent.EqCustomApplied(curve.name)) },
+                            label = { Text(curve.name) },
+                            trailingIcon = {
+                                Text(
+                                    text = "×",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier
+                                        .padding(start = 2.dp, end = 4.dp)
+                                        .clickable { onIntent(PlayerIntent.EqCustomRequestDelete(curve.name)) },
+                                )
+                            },
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { onIntent(PlayerIntent.ToggleEqSaveDialog) },
+                        label = { Text("存当前曲线") },
+                    )
+                }
 
                 Text(
                     text = "混响（C 层处理）" +
@@ -337,6 +372,78 @@ internal fun TuningDialog(
         },
         dismissButton = {
             TextButton(onClick = { onIntent(PlayerIntent.ToggleTuning) }) { Text("完成") }
+        },
+    )
+
+    // 两个子对话框挂在面板外面：各自是独立窗口，不影响面板滚动与布局
+    if (state.eqSaveDialogOpen) {
+        EqSaveDialog(
+            initialName = suggestCurveName(state),
+            onConfirm = { name ->
+                onIntent(PlayerIntent.EqCustomSaveRequested(name))
+                onIntent(PlayerIntent.ToggleEqSaveDialog)
+            },
+            onDismiss = { onIntent(PlayerIntent.ToggleEqSaveDialog) },
+        )
+    }
+    state.eqDeleteCandidate?.let { name ->
+        AlertDialog(
+            onDismissRequest = { onIntent(PlayerIntent.EqCustomRequestDelete(null)) },
+            title = { Text("删除「" + name + "」") },
+            text = { Text("只删这条存下来的曲线，当前的 31 段设置不会跟着变。") },
+            confirmButton = {
+                TextButton(onClick = { onIntent(PlayerIntent.EqCustomDeleted(name)) }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { onIntent(PlayerIntent.EqCustomRequestDelete(null)) }) { Text("算了") }
+            },
+        )
+    }
+}
+
+/** 保存对话框默认名：按当前预设给个能改的名字，省得每次都手打 */
+private fun suggestCurveName(state: PlayerUiState): String {
+    val preset = state.eqCustomName ?: state.eqPreset.label
+    return if (preset == "关" || preset == "平坦") "我的曲线" else preset + "改"
+}
+
+/**
+ * "存当前曲线"对话框。
+ *
+ * 只做一件事：给当前 31 段起个名字。去空白、限长由域层 [EqCurves] 负责，
+ * 这里只拦空输入（按钮置灰），不做第二套校验。
+ */
+@Composable
+private fun EqSaveDialog(
+    initialName: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName.take(EqCurves.NAME_MAX)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("存成我的曲线") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= EqCurves.NAME_MAX) name = it },
+                    label = { Text("名称") },
+                    singleLine = true,
+                )
+                Text(
+                    text = "保存当前 31 段的全部增益（±12dB 内）。同名会覆盖前一条。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }

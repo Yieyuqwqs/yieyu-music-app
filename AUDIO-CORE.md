@@ -119,6 +119,11 @@ node tools/ci.mjs failed            # CI 红了，直接抓失败原文
    - 防线：自检规则 34（每组 31 值 / ±12dB / 9 组 / Kotlin 禁止自算）+ 仪器测试 `NativeEqPresetTest`（5 例）
    - 踩坑：审计工具把新数据表当"独立内核"要求 ABI/CMake/测试 → 已在 `tools/audit.mjs` 登记"附属表"
      （SUBORDINATE），而不是造一个假 ABI 文件
-2. 预设保存/自定义（老项目有 `UserSoundEffectPreset` JSON）
+2. ✅ **预设保存/自定义**（2026-12-01 完成）
+   - 域层：`EqCurve` + `EqCurves`（校验/清洗，纯函数）+ `EqPresetCodec`（0x1F/0x1E 纯文本，不引序列化库）
+   - 存储：`EqPresetStoreImpl`（SharedPreferences 单 key、整表原子写、同名覆盖、读盘绝不抛）
+   - 界面：调音面板内置 9 组下面多一排——用户曲线芯片（点击应用）+「存当前曲线」+ 删除二次确认
+   - 约定：应用用户曲线走同一个 `setEq(enabled, gains)`，不另开通路；删曲线不改当前声音
+   - 防线：`EqPresetCodecTest` 11 例（段数/夹取/NaN/名字清洗/坏记录跳过/版本不认就丢）
 3. 真机长跑（切歌/后台/蓝牙切换下的会话重建计数）
 4. UI 大改（`design/` 下的三份规范是准绳，不是现在的界面）

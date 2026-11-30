@@ -1,6 +1,7 @@
 package com.yieyu.feature.player
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.mvi.MviEffect
@@ -63,7 +64,15 @@ data class PlayerUiState(
     val hrtfEnabled: Boolean = false,
     val hrtfAvailable: Boolean = false,
     /** 31 段编辑面板是否展开 */
-    val showEqEditor: Boolean = false
+    val showEqEditor: Boolean = false,
+    /** 用户自存的曲线（保存顺序；同名后者在前者之后覆盖） */
+    val customEqPresets: List<EqCurve> = emptyList(),
+    /** 当前用的是哪条自定义曲线（选内置预设时清空，仅用于界面高亮） */
+    val eqCustomName: String? = null,
+    /** "存当前曲线"对话框是否打开 */
+    val eqSaveDialogOpen: Boolean = false,
+    /** 正等着确认删除的曲线名（null = 没有待确认的删除） */
+    val eqDeleteCandidate: String? = null
 ,
     /** 是否已收藏 */
     val isFavorite: Boolean = false,
@@ -100,6 +109,19 @@ sealed interface PlayerIntent : MviIntent {
     data class EqEnabledChanged(val enabled: Boolean) : PlayerIntent
     data class EqGainChanged(val index: Int, val db: Float) : PlayerIntent
     data object ResetEqGains : PlayerIntent
+
+    /** 把当前 31 段曲线存成用户预设（存盘失败会提示，不会装作成功） */
+    data class EqCustomSaveRequested(val name: String) : PlayerIntent
+    /** 应用某条用户预设 */
+    data class EqCustomApplied(val name: String) : PlayerIntent
+    /** 请求删除某条用户预设（先弹确认，真正删除走 EqCustomDeleted） */
+    data class EqCustomRequestDelete(val name: String?) : PlayerIntent
+    /** 删除某条用户预设 */
+    data class EqCustomDeleted(val name: String) : PlayerIntent
+    /** 打开/关闭"存当前曲线"对话框 */
+    data object ToggleEqSaveDialog : PlayerIntent
+    /** 存储层读出来的用户预设（启动时投递一次） */
+    data class EqCustomLoaded(val curves: List<EqCurve>) : PlayerIntent
     data object ToggleEqEditor : PlayerIntent
     data class HiresChanged(val targetRate: Int) : PlayerIntent
 

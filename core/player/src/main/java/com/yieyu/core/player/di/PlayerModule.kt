@@ -1,8 +1,10 @@
 package com.yieyu.core.player.di
 
+import com.yieyu.core.domain.repository.EqPresetStore
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.player.ExoMusicPlayer
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.settings.EqPresetStoreImpl
 import com.yieyu.core.player.settings.PlaybackSettingsImpl
 import dagger.Binds
 import dagger.Module
@@ -21,4 +23,8 @@ abstract class PlayerModule {
     @Binds
     @Singleton
     abstract fun bindPlaybackSettings(impl: PlaybackSettingsImpl): PlaybackSettings
+
+    @Binds
+    @Singleton
+    abstract fun bindEqPresetStore(impl: EqPresetStoreImpl): EqPresetStore
 }
