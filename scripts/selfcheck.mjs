@@ -954,6 +954,11 @@ export function checkShadowedVal(file, masked) {
  *   B. 两行表格之间隔了一个空行，空行之后又继续表格
  */
 const DOC_FILES = [
+    'PROJECT.md',
+    'STABILITY.md',
+    'design/INTERACTION.md',
+    'design/NOTIFICATION.md',
+
     'AGENT.md',
     'HANDOFF.md',
     'PLAN.md',

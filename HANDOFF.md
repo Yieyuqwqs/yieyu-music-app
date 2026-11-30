@@ -1,7 +1,8 @@
 # 交接文档（CONTEXT）
 
 > **接手只需三行**：`cat HANDOFF.md AGENT.md` → `node tools/verify.mjs local` → 看 `.verify/report.md`。
-> 工作方式看 `AGENT.md`；阶段看 `PLAN.md`；外部参考看 `REFERENCES.md`。
+> 工作方式看 `AGENT.md`；阶段看 `PLAN.md`；**要做的事看 `PROJECT.md`**；外部参考看 `REFERENCES.md`。
+
 > 最后更新：2026-11-29
 
 ## 文档地图（读什么、别读什么）
