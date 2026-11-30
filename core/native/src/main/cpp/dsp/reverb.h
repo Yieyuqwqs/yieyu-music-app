@@ -96,9 +96,15 @@ public:
     }
 
     void set_preset(int preset) noexcept {
-        if (preset < 0 || preset > kMax) preset = kOff;
+        if (preset < 0) preset = kOff;
         preset_.store(preset);
-        switch (preset) {
+        /*
+         * 13 个 IR 房间里只有前 5 个有对应的算法参数。没装 IR 时
+         * （老机型 / 构建没取到资产）不能让 6..13 变成"静音的关"——
+         * 那会看起来像开关坏了。统一用大厅的参数兜底，界面仍如实标"算法内核"。
+         */
+        const int effective = preset > kMax ? kHall : preset;
+        switch (effective) {
             case kPhone:  room_.store(0.30f); damp_.store(0.70f); wet_.store(0.18f); break;
             case kRoom:   room_.store(0.55f); damp_.store(0.50f); wet_.store(0.28f); break;
             case kHall:   room_.store(0.82f); damp_.store(0.42f); wet_.store(0.38f); break;

@@ -32,6 +32,7 @@ import java.util.Locale
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.player.PlayMode
+import com.yieyu.core.player.ReverbIr
 
 /** 音质档位 + C 层增益面板 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -161,7 +162,7 @@ internal fun TuningDialog(
                 }
                 if (state.reverbPreset != 0) {
                     Text(
-                        text = "混响量 " + (state.reverbWet * 100).toInt() + "%",
+                        text = "效果音量 " + (state.reverbWet * 240).toInt() + "%",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
@@ -180,14 +181,15 @@ internal fun TuningDialog(
                         modifier = Modifier.padding(top = 6.dp),
                     )
                     Slider(
-                        value = state.reverbDry,
+                        value = state.reverbDry.coerceIn(0f, 2f),
                         onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
-                        valueRange = 0f..1f,
+                        valueRange = 0f..2f,
                     )
                 }
                 Text(
-                    text = "两个推子对应老项目的原声/效果音量：混响量 100% = 效果音量 240%。" +
-                        "取到 IR 走真实卷积，取不到自动回退算法混响，上面会如实标出跑的是哪一种。",
+                    text = "两个推子 = 老项目的原声/效果音量。每个房间**自带**一组校准值" +
+                        "（换房间时推子会自己跳过去，这是老项目的行为：同一张 IR 干湿配错就等于白装）。" +
+                        "取到 IR 走真实卷积，取不到用大厅参数兜底，上面会如实标出跑的是哪一种。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
@@ -347,10 +349,12 @@ internal val HIRES_TARGETS = listOf(0 to "关", 96_000 to "96k", 192_000 to "192
 
 
 /**
- * 混响预设标签。顺序必须与 C 层一致：0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间
- * （下标就是传给 native 的 preset，只允许往后追加）。
+ * 混响预设标签：**直接取 ReverbIr.ROOMS**，不再手写第二份。
+ *
+ * 以前这里是手抄的一列字符串，和 C 层 preset 编号、和 assets 里的文件名三处对不上时
+ * 没有任何机制拦住——加房间必然漏一处。现在房间表（名字/资产/校准干湿量）只有一份。
  */
-internal val REVERB_PRESETS = listOf("关", "电话", "教室", "大厅", "电影院", "卫生间")
+internal val REVERB_PRESETS = listOf("关") + ReverbIr.ROOMS.map { it.label }
 
 
 /** 播放模式图标 */

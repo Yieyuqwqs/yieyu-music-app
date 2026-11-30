@@ -1272,6 +1272,22 @@ function run(files) {
   problems.push(...checkJniSymbols(files));
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
+  try {
+    const roomsFile = 'core/player/src/main/java/com/yieyu/core/player/ReverbIr.kt';
+    const fetchFile = 'scripts/fetch-ir.sh';
+    if (existsSync(roomsFile) && existsSync(fetchFile)) {
+      const roomAssets = [...readFileSync(roomsFile, 'utf8').matchAll(/"ir\/[^"]+\.wav"/g)]
+        .map((m) => m[0].slice(1, -1));
+      const manifestText = readFileSync(fetchFile, 'utf8');
+      const start = manifestText.indexOf('MANIFEST="');
+      const body = start < 0 ? '' : manifestText.slice(start + 10, manifestText.indexOf('"', start + 10));
+      const manifest = [...body.matchAll(/[A-Za-z0-9._-]+\.wav/g)].map((m) => `ir/${m[0]}`);
+      problems.push(...checkIrManifestParity(roomAssets, manifest));
+    }
+  } catch (error) {
+    problems.push({ rule: 'ir-manifest', file: 'scripts/selfcheck.mjs', line: 0, message: '房间表对比失败：' + error.message });
+  }
+
   for (const doc of DOC_FILES) {
     if (!existsSync(doc)) continue;
     problems.push(...checkMarkdownTables(doc, readFileSync(doc, 'utf8')));
@@ -1597,6 +1613,43 @@ export function checkKotlinNestedComment(path, original) {
   }
   return problems;
 }
+/**
+ * 规则 32：混响房间表 ↔ 下载清单 必须一一对应
+ *
+ * 一处对不上，用户看到的就是"点了这间房没声音"，而编译、单测全绿——
+ * 因为路径是运行时才用的字符串。同一个文件名出现在三处：
+ *   ReverbIr.kt 的 ROOMS（Kotlin 侧读哪个文件）
+ *   scripts/fetch-ir.sh 的 MANIFEST（构建时下载哪些）
+ *   app/src/main/assets/ir/（实际落地，由 fetch 脚本自己校验 SHA-256）
+ * 前两处必须完全一致。
+ */
+export function checkIrManifestParity(roomAssets, manifestNames) {
+  const problems = [];
+  const rooms = new Set(roomAssets);
+  const manifest = new Set(manifestNames);
+  for (const asset of rooms) {
+    if (!manifest.has(asset)) {
+      problems.push({
+        rule: 'ir-manifest',
+        file: 'core/player/.../ReverbIr.kt',
+        line: 0,
+        message: `房间表引用了 ${asset}，但 fetch-ir.sh 清单里没有 → 真机上这间房没有 IR`,
+      });
+    }
+  }
+  for (const name of manifest) {
+    if (!rooms.has(name)) {
+      problems.push({
+        rule: 'ir-manifest',
+        file: 'scripts/fetch-ir.sh',
+        line: 0,
+        message: `清单里有 ${name} 但没有任何房间用它 → 白下载（加房间或删清单）`,
+      });
+    }
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
@@ -1915,6 +1968,20 @@ function selftest() {
     '规则31 未闭合的块注释要报',
     checkKotlinNestedComment('C.kt', 'package p\n/* 少了结尾\nval a = 1\n'),
   );
+  expect(
+    '规则32 房间表与下载清单一致',
+    checkIrManifestParity(['ir/a.wav', 'ir/b.wav'], ['ir/a.wav', 'ir/b.wav']),
+    0,
+  );
+  expect(
+    '规则32 房间有、清单没有（这间房会没声音）',
+    checkIrManifestParity(['ir/a.wav', 'ir/c.wav'], ['ir/a.wav']),
+  );
+  expect(
+    '规则32 清单有、房间没用（白下载）',
+    checkIrManifestParity(['ir/a.wav'], ['ir/a.wav', 'ir/d.wav']),
+  );
+
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
 
   // 而没人会发现（PASS 依旧会是 PASS）。

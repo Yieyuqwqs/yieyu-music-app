@@ -155,8 +155,10 @@ extern "C" void yieyu_conv_set_mix(yieyu_conv *c, float dry, float wet_gain) {
     if (c == nullptr) return;
     if (!(dry == dry)) dry = 1.0f;
     if (!(wet_gain == wet_gain)) wet_gain = 0.0f;
-    c->dry_gain = dry < 0.0f ? 0.0f : (dry > 1.5f ? 1.5f : dry);
-    c->wet_gain = wet_gain < 0.0f ? 0.0f : (wet_gain > 2.4f ? 2.4f : wet_gain);
+    /* 老项目每间房自己配 mainGain / sendGain（最高原声 1.8、效果 3.0），
+     * 所以这里的上限要跟着放宽，否则"照搬那张表"会被静默夹掉一半。 */
+    c->dry_gain = dry < 0.0f ? 0.0f : (dry > 2.0f ? 2.0f : dry);
+    c->wet_gain = wet_gain < 0.0f ? 0.0f : (wet_gain > 3.0f ? 3.0f : wet_gain);
     if (c->wet_gain > 0.0f) c->pending_disable = 0;
     start_wet_ramp(c);
 }

@@ -457,6 +457,16 @@ class ExoMusicPlayer @Inject constructor(
             lastIrPreset = preset
         }
         spectrumProcessor.setReverb(preset, wet, wav)
+        /*
+         * 换房间时把「这间房校准好的干湿量」一起套上（老项目的 mainGain / sendGain）。
+         * 顺序必须在 setReverb 之后：setReverb 会按推子值重算 wetGain，会覆盖掉。
+         * 拖推子时（needIr == false）不碰，用户的调整优先。
+         */
+        if (needIr) {
+            ReverbIr.room(preset)?.let { room ->
+                spectrumProcessor.setReverbMix(room.dry, room.wet)
+            }
+        }
     }
 
 

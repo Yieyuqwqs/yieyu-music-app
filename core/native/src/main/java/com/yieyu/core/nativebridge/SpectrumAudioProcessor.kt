@@ -259,7 +259,7 @@ class SpectrumAudioProcessor(
      * 装 IR 失败不影响出声——回退算法混响，界面上的说明会写明哪种在跑。
      */
     fun setReverb(preset: Int, wet: Float, wav: ByteArray? = null) {
-        reverbPreset = preset.coerceIn(0, 5)
+        reverbPreset = preset.coerceIn(0, 13)
         reverbWet = wet.coerceIn(0f, 1f)
         if (wav != null) {
             irWav = wav
@@ -276,8 +276,8 @@ class SpectrumAudioProcessor(
      * 拖动时要立刻听到变化，所以直接下发；没有 tap 时只记下来，等 configure 再补。
      */
     fun setReverbMix(dry: Float, wetGain: Float) {
-        reverbDry = dry.coerceIn(0f, 1f)
-        reverbWetGain = wetGain.coerceIn(0f, 2.4f)
+        reverbDry = dry.coerceIn(0f, 2f)
+        reverbWetGain = wetGain.coerceIn(0f, 3f)
         tap?.setReverbMix(reverbDry, reverbWetGain)
     }
 

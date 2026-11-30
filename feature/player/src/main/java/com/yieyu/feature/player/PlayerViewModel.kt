@@ -8,6 +8,7 @@ import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.ReverbIr
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.collect
@@ -58,11 +59,27 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> player.setGain(intent.gain)
             is PlayerIntent.ReverbChanged -> {
+                /*
+                 * 换房间 vs 拖推子要分开处理：
+                 * - 换房间：用这间房校准好的干湿量（老项目也是点了房间推子自己跳到位）
+                 * - 拖推子：用用户给的值
+                 * 两者都下发到播放器，区别只在"用谁的值"。
+                 */
+                val roomChanged = intent.preset != currentState().reverbPreset
+                val room = if (roomChanged) ReverbIr.room(intent.preset) else null
+                val wetGain = room?.wet ?: (intent.wet * 2.4f)
+                val dry = room?.dry ?: currentState().reverbDry
                 // IR 由播放器自己从 assets 读（core/player/ReverbIr）：界面只显示结果
-                player.setReverb(intent.preset, intent.wet)
+                player.setReverb(intent.preset, (wetGain / 2.4f).coerceIn(0f, 1f))
+                player.setReverbMix(dry, wetGain)
                 // MviViewModel 的 _state 是私有的；改状态一律走 protected 的 reduce
-                reduce { it.copy(reverbIrReady = player.reverbIrReady) }
-
+                reduce {
+                    it.copy(
+                        reverbDry = dry,
+                        reverbWet = (wetGain / 2.4f).coerceIn(0f, 1f),
+                        reverbIrReady = player.reverbIrReady,
+                    )
+                }
             }
             is PlayerIntent.ReverbDryChanged -> {
                 player.setReverbMix(intent.dry, currentState().reverbWet * 2.4f)
