@@ -46,7 +46,7 @@ class NativeLosslessProbeTest {
     }
 
     /** 跑完整条链：喂 12 秒音频、把环形缓冲抽干、取报告 */
-    private fun analyze(limitHz: Double, seconds: Double = 12.0): NativeLosslessProbe.Report {
+    private fun analyze(limitHz: Double, seconds: Double = 12.0): LosslessReport {
         NativeLosslessProbe(sampleRate, 1).use { probe ->
             assertTrue("C 库没加载或创建失败", probe.isReady)
             val pcm = bandLimitedNoise(seconds, limitHz)

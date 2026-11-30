@@ -1342,6 +1342,84 @@ export function checkEqPresets(files) {
   return problems;
 }
 
+
+/**
+ * 规则 35：androidTest 里的类型引用必须真的存在
+ *
+ * 起因（2026-11-30，CI #449）：测试里写了 `NativeLosslessProbe.Report`，
+ * 而实际类型是顶层 `LosslessReport`。编译器先报"Unresolved reference 'Report'"，
+ * 然后该变量后面每一个成员都跟着 unresolved——错误信息一片，很难一眼看出是类型名写错。
+ * 更要命的是只有 native job 挂，白等一轮 CI。
+ *
+ * 只查"类型位置"（`:` / `is` / `as` / `->` 之后），所以
+ * `NativeLosslessProbe.VERDICT_TRUE` 这种常量比较不会被误报。
+ *
+ * 宁可少报不可误报：只要这个名字在仓库任意类型里当过嵌套成员（可能来自继承），就放过。
+ */
+export function checkNestedTypeRefs(files) {
+  const kt = files.filter((f) => f.path.endsWith('.kt'));
+  const tests = kt.filter((f) => /\/src\/androidTest\//.test(f.path));
+  if (tests.length === 0) return [];
+
+  const declared = new Set();
+  for (const f of kt) {
+    for (const m of f.masked.matchAll(/\b(?:class|interface|object|typealias)\s+([A-Z][A-Za-z0-9_]*)/g)) {
+      declared.add(m[1]);
+    }
+  }
+
+  const ownersOf = new Map();
+  const nestedAnywhere = new Set();
+  for (const f of kt) {
+    const text = f.masked;
+    for (const m of text.matchAll(/\b(?:class|interface|object)\s+([A-Z][A-Za-z0-9_]*)/g)) {
+      const name = m[1];
+      const braceStart = text.indexOf('{', m.index);
+      if (braceStart < 0) continue;
+      let depth = 0;
+      let end = -1;
+      for (let k = braceStart; k < text.length; k++) {
+        if (text[k] === '{') depth++;
+        else if (text[k] === '}') {
+          depth--;
+          if (depth === 0) { end = k; break; }
+        }
+      }
+      if (end < 0) continue;
+      const body = text.slice(braceStart, end);
+      if (!ownersOf.has(name)) ownersOf.set(name, new Set());
+      for (const inner of body.matchAll(/\b(?:class|interface|object|typealias)\s+([A-Z][A-Za-z0-9_]*)/g)) {
+        ownersOf.get(name).add(inner[1]);
+        nestedAnywhere.add(inner[1]);
+      }
+    }
+  }
+
+  const problems = [];
+  const TYPE_BEFORE = /(?::|\bis|\bas|->)\s*$/;
+  for (const f of tests) {
+    const lines = f.masked.split('\n');
+    lines.forEach((line, index) => {
+      for (const m of line.matchAll(/([A-Z][A-Za-z0-9_]*)\.([A-Z][a-z][A-Za-z0-9_]*)/g)) {
+        const left = m[1];
+        const right = m[2];
+        if (right === 'Companion') continue;
+        if (!TYPE_BEFORE.test(line.slice(Math.max(0, m.index - 24), m.index))) continue;
+        if (!ownersOf.has(left)) continue;
+        if (ownersOf.get(left).has(right)) continue;
+        if (declared.has(right) || nestedAnywhere.has(right)) continue;
+        problems.push({
+          rule: 'nested-type-ref',
+          file: f.path,
+          line: index + 1,
+          message: left + '.' + right + ' —— ' + left + ' 里没有 ' + right + '，仓库里也没有叫 ' + right + ' 的类型（类型名写错了？）',
+        });
+      }
+    });
+  }
+  return problems;
+}
+
 function run(files) {
   const problems = [];
   for (const file of files) {
@@ -1403,6 +1481,7 @@ function run(files) {
   problems.push(...checkForbiddenApi(files));
   problems.push(...checkIrAssets());
   problems.push(...checkSessionEnableParity(files));
+  problems.push(...checkNestedTypeRefs(files));
 
 
 
@@ -2148,6 +2227,31 @@ function selftest() {
   } catch (error) {
     cases.push({ name: '元测试：读取自身源码失败（' + error.message + '）', ok: false, count: 0 });
   }
+
+  // 规则 35：类型名写错（CI #449 那次）
+  expect(
+    '规则35 抓 androidTest 里写错的嵌套类型名',
+    checkNestedTypeRefs([
+      fixture('core/x/src/main/java/p/Probe.kt', 'package p\nclass Probe {\n    fun v(): Int = 0\n}\n'),
+      fixture('core/x/src/androidTest/java/p/ProbeTest.kt', 'package p\nclass ProbeTest {\n    fun a(): Probe.Report = null!!\n}\n'),
+    ]),
+  );
+  expect(
+    '规则35 嵌套类真实存在时不报',
+    checkNestedTypeRefs([
+      fixture('core/x/src/main/java/p/Probe.kt', 'package p\nclass Probe {\n    data class Report(val v: Int)\n}\n'),
+      fixture('core/x/src/androidTest/java/p/ProbeTest.kt', 'package p\nclass ProbeTest {\n    fun a(): Probe.Report? = null\n}\n'),
+    ]),
+    0,
+  );
+  expect(
+    '规则35 常量比较不误报（VERDICT_TRUE）',
+    checkNestedTypeRefs([
+      fixture('core/x/src/main/java/p/Probe.kt', 'package p\nclass Probe {\n    companion object { const val VERDICT_TRUE = 1 }\n}\n'),
+      fixture('core/x/src/androidTest/java/p/ProbeTest.kt', 'package p\nclass ProbeTest {\n    fun a(v: Int) = v == Probe.VERDICT_TRUE\n}\n'),
+    ]),
+    0,
+  );
 
   console.log('—— 规则自测 ——');
   let failed = 0;
