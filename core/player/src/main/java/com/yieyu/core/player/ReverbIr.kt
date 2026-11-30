@@ -3,7 +3,10 @@ package com.yieyu.core.player
 import android.content.Context
 
 /**
- * 混响的脉冲响应资产（`app/src/main/assets/ir/*.wav`，构建前由 `scripts/fetch-ir.sh` 取回）。
+ * 混响的脉冲响应资产（`app/src/main/assets/ir/` 下的 wav，构建前由 `scripts/fetch-ir.sh` 取回）。
+ *
+ * 注意：这里不能写 `ir/` 加星号再写 `.wav` —— Kotlin 的块注释会嵌套，
+ * 一个星号加斜杠会让整个文档注释吞掉后面的代码，编译器只会说 "Unclosed comment"。
  *
  * 为什么放在 core/player：**IR 装载属于播放链路，不属于界面状态**。
  * 之前放在 feature 层、由 ViewModel 读出来再传下去，结果界面显示

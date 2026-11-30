@@ -1252,6 +1252,7 @@ function run(files) {
     if (file.path.endsWith('.kt')) {
       problems.push(...checkTemplateIdentifier(file.path, file.original));
       problems.push(...checkBraceBalance(file.path, file.masked));
+      problems.push(...checkKotlinNestedComment(file.path, file.original));
       problems.push(...checkBraceEq(file.path, file.masked));
       problems.push(...checkComposeImports(file.path, file.masked));
       problems.push(...checkMissingUnitImport(file.path, file.masked));
@@ -1507,6 +1508,95 @@ export function checkForbiddenApi(files) {
   return problems;
 }
 
+/**
+ * 规则 31：Kotlin 块注释里出现「星号加斜杠」—— 注释会嵌套，一个收尾关不回来
+ *
+ * 真实事故（2026-11-30，CI #441 一次红掉四个 job）：
+ * KDoc 里拿 app/src/main/assets/ir/*.wav 当通配符写。星号加斜杠在注释内部
+ * 又开了一层注释；Kotlin 的块注释是可嵌套的，于是整个文档注释把后面的代码
+ * 一起吃掉，编译器只在文件末尾报 "ReverbIr.kt:43:1 Unclosed comment"——
+ * 那个行号跟真正出问题的地方毫无关系，翻代码只会越看越懵。
+ *
+ * 讽刺的是：我自己写这条规则的注释时也犯了同一个错（注释里写了收尾符号），
+ * 当场把 selfcheck.mjs 本身弄崩——同一个坑半天内踩两次。
+ *
+ * 为什么规则 4（括号平衡）抓不到：它跑在脱敏文本上，而被吃掉的代码
+ * 在脱敏后就是一片空白，括号依旧平衡。注释被吞，正是它安静的原因。
+ */
+export function checkKotlinNestedComment(path, original) {
+  if (!path.endsWith('.kt') && !path.endsWith('.kts')) return [];
+  const problems = [];
+  let index = 0;
+  let line = 1;
+  let depth = 0;
+  let openLine = 0;
+  while (index < original.length) {
+    const char = original[index];
+    if (char === '\n') {
+      line++;
+      index++;
+      continue;
+    }
+    if (depth > 0) {
+      if (original.startsWith('/*', index)) {
+        problems.push({
+          rule: 'kotlin-nested-comment',
+          file: path,
+          line,
+          message: '块注释里又出现 /* （Kotlin 注释可嵌套）：别在注释里写通配符，改成文字描述',
+        });
+        depth++;
+        index += 2;
+        continue;
+      }
+      if (original.startsWith('*/', index)) {
+        depth--;
+        index += 2;
+        continue;
+      }
+      index++;
+      continue;
+    }
+    if (original.startsWith('//', index)) {
+      const end = original.indexOf('\n', index);
+      index = end < 0 ? original.length : end;
+      continue;
+    }
+    if (original.startsWith('/*', index)) {
+      depth = 1;
+      openLine = line;
+      index += 2;
+      continue;
+    }
+    if (original.startsWith('\"\"\"', index)) {
+      const end = original.indexOf('\"\"\"', index + 3);
+      const segment = original.slice(index, end < 0 ? original.length : end + 3);
+      line += (segment.match(/\n/g) ?? []).length;
+      index = end < 0 ? original.length : end + 3;
+      continue;
+    }
+    if (char === '\"' || char === "'") {
+      let cursor = index + 1;
+      while (cursor < original.length && original[cursor] !== char) {
+        if (original[cursor] === '\\') cursor++;
+        if (original[cursor] === '\n') break;
+        cursor++;
+      }
+      index = cursor + 1;
+      continue;
+    }
+    index++;
+  }
+  if (depth !== 0) {
+    problems.push({
+      rule: 'kotlin-nested-comment',
+      file: path,
+      line: openLine,
+      message: '块注释没有闭合（最常见原因：注释正文里有 /*）',
+    });
+  }
+  return problems;
+}
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
@@ -1807,6 +1897,24 @@ function selftest() {
     0,
   );
 
+  expect(
+    '规则31 注释里写通配符（真实事故）',
+    checkKotlinNestedComment('core/player/ReverbIr.kt', 'package p\n\n/**\n * 资产在 app/src/main/assets/ir/*.wav 下\n */\nobject ReverbIr\n'),
+  );
+  expect(
+    '规则31 正常文档注释放行',
+    checkKotlinNestedComment('A.kt', 'package p\n\n/**\n * 资产在 ir 目录下\n */\nobject A\n'),
+    0,
+  );
+  expect(
+    '规则31 字符串里的星号斜杠不算（Accept 头）',
+    checkKotlinNestedComment('B.kt', 'package p\nval h = Header("Accept", "application/json, */*")\n'),
+    0,
+  );
+  expect(
+    '规则31 未闭合的块注释要报',
+    checkKotlinNestedComment('C.kt', 'package p\n/* 少了结尾\nval a = 1\n'),
+  );
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
 
   // 而没人会发现（PASS 依旧会是 PASS）。
