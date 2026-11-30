@@ -209,6 +209,11 @@ public:
     int probe_h() const { return (int) (dbg_h_peak_ * 1e6f); }
     int probe_x() const { return (int) (dbg_x_peak_ * 1e6f); }
     int probe_acc() const { return (int) (dbg_acc_peak_ * 1e6f); }
+    /** 卷积真正收到的第一个样本绝对值（0 → 进来的就是静音） */
+    int probe_in_first() const { return (int) (dbg_in_first_ * 1e6f); }
+    /** 最近一次算出的帧数（0 → 通道数或 sample_count 有问题） */
+    int probe_frames() const { return dbg_frames_; }
+
 
     /** 诊断：分区数 / 已处理块数 / 最近一块湿声峰值（0~32767） */
     int partitions() const { return partitions_; }
@@ -237,7 +242,11 @@ public:
     int process_i16(const int16_t *in, int16_t *out, int sample_count) {
         if (in == nullptr || out == nullptr || sample_count <= 0) return 0;
         const int frames = sample_count / channels_;
+        // 探针：记录"卷积到底收到了什么"，用于区分"没喂进来"和"喂进来但算成 0"
+        dbg_frames_ = frames;
+        dbg_in_first_ = std::fabs(to_float(in[0]));
         if (!ready_ || !enabled() || channels_ < 1 || partitions_ <= 0) {
+
             std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
             return frames;
         }
@@ -346,6 +355,9 @@ private:
     float dbg_h_peak_ = 0.0f;
     float dbg_x_peak_ = 0.0f;
     float dbg_acc_peak_ = 0.0f;
+    float dbg_in_first_ = 0.0f;
+    int dbg_frames_ = 0;
+
 
 
 

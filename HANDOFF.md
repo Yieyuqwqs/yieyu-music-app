@@ -81,6 +81,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 新增 `.cpp` 忘了进 CMake | 文件根本没被编译 | 规则 14 |
 | 头文件找不到（Steam Audio） | include 路径没加 | 规则 14（include 可解析） |
 | `onDebug` 里读 ExoPlayer → 播放中断 1004 | 音频线程跨线程访问 Player | 规则 15 + 只写原子变量 |
+| 用 `grep "a\|b"` 查不到东西，误判"代码没写进去" | **Android toybox 的 grep 不支持 `\|` 交替**，静默返回 0 结果 | 自检/脚本里一律用 `-E`，或拆成多次 grep（本次排查被它耽误一轮） |
 | 抽头关闭时能播、打开后没声音 | 抽头写回路径依赖宿主 ByteBuffer 字节序 / 增益被写成 0 | 抽头改"C 侧只读分析"、增益独立开关 |
 | 8 个单测全灭 | `onFlush()` 里调 `android.os.SystemClock`，纯 JVM 单测里 android.* 是 not mocked | selfcheck 规则 16（native main 禁 import android.*） |
 | 三 job 连坐编译失败 | 删了 `lastConfigureMs` 字段忘删 `onReset()` 里的赋值 | —— （这类只能靠编译，CI 已够快） |

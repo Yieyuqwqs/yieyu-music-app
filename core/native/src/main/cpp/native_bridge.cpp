@@ -345,9 +345,10 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeConvDebug(
         JNIEnv *env, jobject /*thiz*/, jlong handle, jintArray out) {
     if (out == nullptr) return;
-    jint values[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    yieyu_session_conv_debug((yieyu_session *) (intptr_t) handle, values, 8);
-    const jsize count = env->GetArrayLength(out) < 8 ? env->GetArrayLength(out) : 8;
+    jint values[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    yieyu_session_conv_debug((yieyu_session *) (intptr_t) handle, values, 10);
+    const jsize count = env->GetArrayLength(out) < 10 ? env->GetArrayLength(out) : 10;
+
 
     env->SetIntArrayRegion(out, 0, count, values);
 }

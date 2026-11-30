@@ -394,7 +394,8 @@ extern "C" int yieyu_session_ir_ready(yieyu_session *session) {
 extern "C" void yieyu_session_conv_debug(yieyu_session *session, int *out, int count) {
     if (session == nullptr || out == nullptr || count <= 0) return;
     if (session->conv == nullptr) {
-        for (int i = 0; i < count && i < 8; ++i) out[i] = 0;
+        for (int i = 0; i < count && i < 10; ++i) out[i] = 0;
+
         return;
     }
 
