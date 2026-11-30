@@ -1,0 +1,117 @@
+# 音频核心（现状 · 不变量 · 坑）
+
+> 这份文档回答三件事：**这条链现在到底做了什么、哪些是真的、什么条件下会崩**。
+> 接手的人先读这页，再读 `AUDIO-PARITY.md`（和老项目逐项对比的推理过程）。
+> 最后更新：2026-11-30
+
+## 一、信号链（顺序就是代码顺序）
+
+`core/native/src/main/cpp/audio_session.cpp` 的 `yieyu_process_block()`：
+
+| 顺序 | 阶段 | 实现位置 | 关掉时 |
+| --- | --- | --- | --- |
+| 0 | 主增益（C 侧） | `yieyu_apply_gain` / `_soft` | 硬限幅或软削波各一条路径 |
+| 1.4 | 味精（黑胶/胆机） | `dsp/vinyl_*`（C++） | 逐字节直通 |
+| 1.5 | 31 段均衡器 | `dsp/eq31_*`（C++） | 逐字节直通 |
+| 1.55 | 混响 | 有 IR → `dsp/conv_*`；无 IR → `dsp/reverb.h` 算法 | 完全不调用 |
+| 1.6 | 环绕 | `dsp/surround_*` | 逐字节直通 |
+| 1.7 | 头追双耳（HRTF） | `dsp/hrtf_*` | 逐字节直通 |
+| — | 升频（Hi-Res） | `dsp/hires_*`，由 Kotlin 侧单独接在输出率切换处 | 关 |
+
+为什么是这个顺序：**先把音色塑造完（味精→EQ），再做空间（混响→环绕→双耳）**。
+顺序反了，EQ 会把混响尾巴一起削，听起来"又湿又闷"。
+
+## 二、"哪些是真的"对照表
+
+| 模块 | 现状 | 证据/防线 |
+| --- | --- | --- |
+| 混响（卷积） | **真**：分区块 FFT 卷积，13 张真实 IR | 仪器测试 `wavParsesAndLoads` / `identityImpulse_keepsSignal` / `denseIrLoudness_matchesInput` |
+| 混响（算法兜底） | **真**：Schroeder 型；没装 IR 时用大厅参数兜底 | `reverb.h` + 界面如实显示"算法内核" |
+| 换房间 | **真无缝**：双内核 A/B，150ms 余弦交叉 | `roomSwitch_crossfadesInsteadOfCutting`（台阶 + 空洞两个不变量） |
+| 关混响 | **淡出 30ms 再关** | `turningReverbOff_fadesInsteadOfCutting` |
+| 31 段 EQ | **真**：31 个 peaking biquad 级联 | `NativeEq31Test` |
+| EQ 预设曲线 | **9 组是"十段插值"的旧数据，待换自研 31 段** | 见第八节待办 |
+| 味精（黑胶/胆机） | **真**：软削波 + 噪声 + 6 点 Lagrange 抖晃 + 4× 过采样 | `NativeVinylTest` |
+| 环绕 | **真**：三种模式各有算法（声场/沉浸/旋转） | `NativeSurroundTest` |
+| 头追双耳 | **真**（Steam Audio 链接成功时）；失败则**开关不可用且如实标注** | `NativeHrtfTest`；绝不"假装打开" |
+| 升频 | **真**：多相 Blackman sinc 重采样 | `NativeHiresTest` |
+| 频谱抽头 | **真**：只读抽取，不改样本 | `SpectrumAudioProcessorTest`（"抽头不许改样本"是硬契约） |
+
+## 三、混响的 13 间房与校准量
+
+数据在 `core/player/src/main/java/com/yieyu/core/player/ReverbIr.kt` 的 `ROOMS`，
+来源是老项目 `src/config/soundEffectPresets.json` 的 `mainGain` / `sendGain`。
+
+| preset | 房间 | IR | 原声(dry) | 效果(wet) |
+| --- | --- | --- | --- | --- |
+| 1 | 电话 | filter-telephone.wav | 0.0 | 2.4（原始 3.0，夹住） |
+| 2 | 教堂 | s2_r4_bd.wav | 1.8 | 0.9 |
+| 3 | 大厅 | bright-hall.wav | 0.8 | 2.4 |
+| 4 | 电影院 | cinema-diningroom.wav | 0.6 | 2.3 |
+| 5 | 餐厅 | dining-living-true-stereo.wav | 0.6 | 1.8 |
+| 6 | 卫生间 | living-bedroom-leveled.wav | 0.6 | 2.1 |
+| 7 | 室内 | spreader50-65ms.wav | 1.0 | 2.4（原始 2.5，夹住） |
+| 8 | 立体声 | s3_r1_bd.wav | 1.8 | 0.8 |
+| 9 | 矩阵混响① | matrix-reverb1.wav | 1.5 | 0.9 |
+| 10 | 矩阵混响② | matrix-reverb2.wav | 1.3 | 1.0 |
+| 11 | 心形扩散 | cardiod-35-10-spread.wav | 1.8 | 0.6 |
+| 12 | 磁性立体声 | tim-omni-35-10-magnetic.wav | 1.0 | 0.2 |
+| 13 | 反馈弹簧 | feedback-spring.wav | 1.8 | 0.8 |
+
+规则：
+- **换房间就套用这间房的 dry/wet**（`ExoMusicPlayer.setReverb`，必须在 `setReverb` 之后覆盖），
+  界面推子跟着跳——这就是老项目"点完推子自己变到正确量"的行为。
+- 用户拖推子时不重置（只有 `needIr` 为真才套用）。
+- IR 不进仓库：`scripts/fetch-ir.sh` 下载 + 逐个 SHA-256 校验 + CI 缓存。
+
+## 四、不变量（改代码前先确认不会破坏它们）
+
+1. **抽头只读**：频谱抽取不得修改任何样本（`SpectrumAudioProcessorTest`）。
+2. **切换不许有台阶**：换房间/关混响时相邻样本差 ≤ 稳态基线 × 3 + 2000。
+3. **切换不许有空洞**：切换窗口内不许出现整段静音。
+4. **未就绪即直通**：任何 DSP 未就绪/关闭时必须逐字节 `memcpy`，不许"半成品处理"。
+5. **音频线程不做重活**：IR 装载、kernel 重建都在调用线程；音频线程只出干声或旧内核的声音。
+6. **不许假装有效果**：Steam Audio 失败、IR 缺失时必须如实降级并在界面写明。
+
+## 五、参数与刻度（别自己发明第二套）
+
+| 界面 | 内部 | 说明 |
+| --- | --- | --- |
+| 效果音量 0~240% | `wet_gain` 0~3.0 | 100% ≈ 2.4；老项目刻度 |
+| 原声音量 0~200% | `dry_gain` 0~2.0 | 老项目最高 1.8 |
+| 主增益 0~200% | C 侧 `apply_gain` | 硬限幅/软削波两条路径 |
+| 混响量推子 | `reverbWet` 0~1 | 归一化用，显示时 ×240 |
+
+## 六、怎么验证（没有本地编译器时）
+
+```sh
+node scripts/selfcheck.mjs          # 33 条静态规则，每条带自测
+sh scripts/preflight.sh             # 自检 + 根因审计 + 结构检查
+node tools/verify.mjs local         # 本地整链
+node tools/ci.mjs failed            # CI 红了，直接抓失败原文
+```
+
+真机自检行：播放页底部那行 `音频自检：...`，含
+`tap=`（抽头）、`st=`/`playing=`（播放器状态）、`err=`（错误码）。
+
+## 七、已知的坑（每条都有防线，别再踩）
+
+完整表在 `HANDOFF.md` 第五节（34 行）。和音频直接相关的：
+
+| 症状 | 根因 | 防线 |
+| --- | --- | --- |
+| 有进度没声音 | 抽头把样本乘成 0 / Kotlin 侧契约错 | `SpectrumAudioProcessorTest` + 抽头只读契约 |
+| 换房间"咔" | 新 IR 装进同一内核 + `wet_now` 归零 → 旧尾巴被硬切 | 双内核交叉淡化 + 台阶/空洞不变量 |
+| 关混响"咔" | `reverb_preset` 直接置 0 → 卷积不再被调用 | 30ms 淡出 + `yieyu_conv_enabled()` 收尾 |
+| 换房间音量掉一下 | `set_enabled(1)` 每次都把湿声归零 | 只有"从关到开"才归零 |
+| 交叉淡化后声音变脏 | 喂给新内核的是**湿声**（原地处理，in 已是 out） | 喂干声副本 `dry_source` |
+| 点房间没声音 | 房间表/下载清单/资产三处对不上 | 规则 32 一一对应校验 + `ReverbIrTest` |
+| 只支持 5 间房 | `preset.coerceIn(0, 5)`、`dry≤1.5`、`wet≤2.4` 三处夹死 | 上限统一放宽到 13 / 2.0 / 3.0 |
+| 6~13 号没 IR 时静音 | 算法内核 `preset > kMax` 落到关 | 用大厅参数兜底 |
+
+## 八、还没做（按用户定的顺序）
+
+1. **自研 9 组 31 段曲线**（用户已选：不用老项目的十段插值，要 31 段原生设计）
+2. 预设保存/自定义（老项目有 `UserSoundEffectPreset` JSON）
+3. 真机长跑（切歌/后台/蓝牙切换下的会话重建计数）
+4. UI 大改（`design/` 下的三份规范是准绳，不是现在的界面）

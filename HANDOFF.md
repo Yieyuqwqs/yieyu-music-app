@@ -16,6 +16,7 @@
 | `design/UI-PATTERNS.md` | 版式规范：栅格/触控/字号/对比度/比例系统（所有数字有出处） |
 | `design/UI-REBUILD.md` | 重建计划：旧骨架作废，按设计系统重写 |
 | `REFERENCES.md` | 要迁 DSP 模块时（已迁/待迁/不可用） | 70 |
+| `AUDIO-CORE.md` | **音频核心现状/不变量/参数刻度**（改音频先读这页） | 117 |
 | `BUILD.md` | 需要构建细节或首轮失败定位时 | 120 |
 | `README.md` | 对外说明（公开面） | 150 |
 | `CHANGES.md` | **只在追溯历史时**（741 行，逐轮记录） | 741 |
@@ -103,6 +104,9 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | CI 报 `ReverbIr.kt:43:1 Unclosed comment`（行号跟问题无关） | KDoc 里把 `ir/*.wav` 当通配符写——**Kotlin 块注释会嵌套**，注释里的星号加斜杠又开一层，把后面的代码整段吃掉 | selfcheck 规则 31（词法扫描嵌套/未闭合注释）；注释里描述路径，不写通配符 |
 | 换混响房间"咔"一声 | 新 IR 装进同一个内核 + `wet_now` 直接归零 → 旧房间尾巴从满音量被硬切 | 双内核 A/B 150ms 余弦交叉淡化（`conv_abi.cpp`）；仪器测试 `roomSwitch_crossfadesInsteadOfCutting` 钉"台阶"与"空洞" |
 | 换房间"推子不跳、听感不对" | 每张 IR 需要**自己的**干湿校准（老项目 mainGain/sendGain），用一组推子会一个糊一个没效果 | 房间表 `ReverbIr.ROOMS` 自带 dry/wet；规则 32 钉住"房间表 ↔ fetch-ir 清单"一一对应 |
+| 关混响"咔"一声 | `reverb_preset` 直接置 0 → 卷积不再被调用，湿声瞬间消失 | 先 30ms 淡出，`yieyu_conv_enabled()` 返回 0 才置 0；`turningReverbOff_fadesInsteadOfCutting` |
+| 换房间音量先掉一下 | `set_enabled(1)` 每次都把 `wet_now` 归零再淡入（loadIr 会顺手调它） | 只有"从关到开"才归零 |
+| 交叉淡化后声音发脏 | 原地处理下 `in` 已被旧内核写成湿声，新内核又卷了一遍 | 新内核喂 `dry_source` 干声副本 |
 
 ## 六、工具（长期资产，不要删）
 
@@ -187,7 +191,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
 | 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
 | 只看最近一次 CI | `node tools/ci.mjs` |
-| 静态自检（29 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 静态自检（33 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
 | 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
 | 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
 | 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |

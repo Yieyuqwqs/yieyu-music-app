@@ -3,13 +3,14 @@
 > 你只问一句"现在要做什么"，答案永远在这份文件里。
 > 其它文档的定位：`PLAN.md` = 阶段划分与验收口径；`STABILITY.md` = 长跑怎么做；
 > `design/*` = 视觉与交互规范；`HANDOFF.md` = 踩过的坑与工具；
-> `REFERENCES.md` = 第三方来源与授权。**这份是"事情"的清单。**
+> `REFERENCES.md` = 第三方来源与授权；`AUDIO-CORE.md` = 音频核心现状/不变量/参数刻度。
+> **这份是"事情"的清单。**
 
 ## 0. 现在的位置
 
 - 播放链路已跑通：真机出声、频谱可视化、31 段 EQ、味精、环绕、混响、升频、HRTF+头追（后两者视设备/SDK）
 - CI 三 job（compile / test / native）+ release 全绿
-- 自检：25 条静态规则 + 38 个规则自测（每条规则都有正反用例）；审计工具 6 类检查
+- 自检：33 条静态规则（33 个规则 id）+ 每条都有正反用例；审计工具 6 类检查
 - 仪器测试：8 个测试类（session/convolver/eq31/hires/hrtf/surround/vinyl/bridge）
 
 
