@@ -29,7 +29,15 @@ void yieyu_lossless_feed(yieyu_lossless *probe, const int16_t *pcm, int sample_c
 /** 分析线程：吃掉最多 max_frames 帧 FFT，返回实际处理帧数 */
 int yieyu_lossless_drain(yieyu_lossless *probe, int max_frames);
 
-/** report 输出数组的槽位（长度 8） */
+/**
+ * report 输出数组的槽位（长度 8）。
+ *
+ * **整个仓库只允许在这里定义一次**（CI #454 的根因）。
+ * 事故：audio_engine.h 里另有一份 `#define YIEYU_LOSSLESS_SLOTS 6`，
+ * 两个 TU 各看到不同的值，于是 JNI 侧按 6 开栈数组、fill_slots 按 8 写，
+ * 越界写坏栈 → 仪器测试进程直接崩，Kotlin 又因为返回值 6 ≠ 8 一直在等。
+ * 规则 39 会拦"同名宏被定义两次"。
+ */
 #define YIEYU_LOSSLESS_SLOTS 8
 
 /**

@@ -609,8 +609,9 @@ extern "C" int yieyu_session_lossless_poll(yieyu_session *session, double *out, 
     if (!session->lossless) return 0;
     /* 先补做最多 16 帧 FFT（约 1.5 秒音频），再取结论 —— 分析全在这一侧，音频线程不碰 */
     session->lossless->drain(16);
-    session->lossless->fill_slots(out);
-    return YIEYU_LOSSLESS_SLOTS;
+    const int slots = capacity < YIEYU_LOSSLESS_SLOTS ? capacity : YIEYU_LOSSLESS_SLOTS;
+    session->lossless->fill_slots(out, slots);
+    return slots;
 }
 
 extern "C" void yieyu_session_lossless_reset(yieyu_session *session) {

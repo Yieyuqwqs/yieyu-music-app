@@ -178,7 +178,14 @@ int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int max_bins);
 /* 假无损鉴别器（挂在这个会话上，跟播放同一条音频流）                    */
 /* ------------------------------------------------------------------ */
 
-#define YIEYU_LOSSLESS_SLOTS 6
+/* 槽位数不在这里定义：只在 dsp/lossless_probe_abi.h 里有一份（规则 39 会查重复定义） */
+#include "dsp/lossless_probe_abi.h"
+
+#ifdef __cplusplus
+/* 这个头也被 pcm_utils.c（纯 C）包含，所以断言只能放在 C++ 分支里 */
+static_assert(YIEYU_LOSSLESS_SLOTS == 8,
+              "槽位数必须与 LosslessReport.SLOTS(Kotlin) 一致，改了要同步三处");
+#endif
 
 /**
  * 取一次统计。**内部会先抽干环形缓冲里的 FFT 帧**（最多 16 帧），

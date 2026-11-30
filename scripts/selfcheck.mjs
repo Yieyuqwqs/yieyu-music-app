@@ -1491,6 +1491,7 @@ function run(files) {
   } catch (error) {
     problems.push({ rule: 'probe-sim', path: 'scripts/selfcheck.mjs', line: 0, message: '阈值对比失败：' + error.message });
   }
+  problems.push(...checkDuplicateMacroDefines(files));
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   try {
@@ -1836,6 +1837,54 @@ export function checkKotlinNestedComment(path, original) {
   }
   return problems;
 }
+/**
+ * 规则 39：同名宏只能在仓库里定义一次（CI #454）。
+ *
+ * 真实事故：YIEYU_LOSSLESS_SLOTS 在 dsp/lossless_probe_abi.h 里是 8，
+ * audio_engine.h 里又写了 6。两个翻译单元各看到不同的值：
+ * JNI 按 6 开栈数组、内核按 8 回填 → 越界写坏栈，仪器测试进程直接崩；
+ * 同时 Kotlin 因为返回值 6 不等于 8，界面一直显示“-”。
+ * 编译不报错，只有仪器测试报“进程崩了”，查起来非常绕。
+ *
+ * 判据：同名宏在两个文件里取值不同 → 失败。
+ * 同值重复不拦（老代码里常见），include 守卫和每 TU 各自的 LOG_TAG 也放过。
+ */
+export function checkDuplicateMacroDefines(files) {
+  const problems = [];
+  const perFileLocal = new Set(['LOG_TAG', 'NDEBUG', 'CL_TARGET_OPENCL_VERSION']);
+  const seen = new Map();
+  for (const file of files) {
+    if (!/\.(c|cpp|cc|h|hpp)$/.test(file.path)) continue;
+    const lines = file.original.split('\n');
+    lines.forEach((line, index) => {
+      const match = /^\s*#\s*define\s+([A-Z][A-Z0-9_]{3,})\s+(.+?)\s*$/.exec(line);
+      if (!match) return;
+      const name = match[1];
+      const value = match[2].replace(/\/\/.*$/, '').trim();
+      if (/(_H|_H_|_HPP)$/.test(name) || perFileLocal.has(name)) return;
+      const prev = (lines[index - 1] || '').trim();
+      if (new RegExp('^#\\s*ifndef\\s+' + name + '$').test(prev)) return;
+      if (!seen.has(name)) seen.set(name, []);
+      seen.get(name).push({ file: file.path, line: index + 1, value });
+    });
+  }
+  for (const [name, places] of seen) {
+    if (places.length < 2) continue;
+    const values = new Set(places.map((place) => place.value));
+    if (values.size < 2) continue;
+    const where = places.map((place) => place.file + ':' + place.line + '=' + place.value).join(' / ');
+    for (const place of places) {
+      problems.push({
+        rule: 'macro-duplicate',
+        file: place.file,
+        line: place.line,
+        message: name + ' 在多个文件里定义且取值不同（' + where + '）；两个 TU 会看到不同的值，后果是越界写或永远不相等',
+      });
+    }
+  }
+  return problems;
+}
+
 /**
  * 规则 37：假无损判墙阈值必须在 C++ 与本地模拟器里一致。
  *
@@ -2298,6 +2347,38 @@ function selftest() {
   // 规则 37：假无损阈值两边必须一致
   const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
   const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
+  // 规则 39：同一个宏两个值（CI #454 原样）
+  expect(
+    '规则39 同宏两值必须报',
+    checkDuplicateMacroDefines([
+      { path: 'a.h', original: '#define YIEYU_LOSSLESS_SLOTS 8\n' },
+      { path: 'b.h', original: '#define YIEYU_LOSSLESS_SLOTS 6\n' },
+    ]),
+    2,
+  );
+  expect(
+    '规则39 只有一处不报',
+    checkDuplicateMacroDefines([{ path: 'a.h', original: '#define YIEYU_LOSSLESS_SLOTS 8\n' }]),
+    0,
+  );
+  expect(
+    '规则39 同值重复不报',
+    checkDuplicateMacroDefines([
+      { path: 'a.h', original: '#define LIMIT 1024\n' },
+      { path: 'b.cpp', original: '#define LIMIT 1024\n' },
+    ]),
+    0,
+  );
+  expect(
+    '规则39 include 守卫与 LOG_TAG 不报',
+    checkDuplicateMacroDefines([
+      { path: 'a.h', original: '#ifndef FOO_H\n#define FOO_H\n#endif\n' },
+      { path: 'b.h', original: '#ifndef FOO_H\n#define FOO_H\n#endif\n' },
+      { path: 'c.cpp', original: '#define LOG_TAG "x"\n' },
+      { path: 'd.cpp', original: '#define LOG_TAG "y"\n' },
+    ]),
+    0,
+  );
   expect('规则37 两边一致放行', checkProbeSimParity(probeHeaderOk, probeSimOk), 0);
   expect(
     '规则37 只改 C++ 阈值要报',

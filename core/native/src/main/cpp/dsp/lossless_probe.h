@@ -145,16 +145,21 @@ public:
      */
     static constexpr int kSlots = 8;
 
-    void fill_slots(double *out) const {
+    void fill_slots(double *out, int capacity) const {
+        if (out == nullptr || capacity <= 0) return;
         const LosslessReport value = report();
-        out[0] = value.cutoff_hz;
-        out[1] = value.drop_db;
-        out[2] = value.confidence;
-        out[3] = (double) value.verdict;
-        out[4] = (double) value.frames;
-        out[5] = value.seconds;
-        out[6] = (double) value.score;
-        out[7] = (double) value.hard_edge;
+        const double slots[kSlots] = {
+            value.cutoff_hz,
+            value.drop_db,
+            value.confidence,
+            (double) value.verdict,
+            (double) value.frames,
+            value.seconds,
+            (double) value.score,
+            (double) value.hard_edge,
+        };
+        const int count = capacity < kSlots ? capacity : kSlots;
+        for (int i = 0; i < count; ++i) out[i] = slots[i];
     }
 
     /** 已经累计的秒数 */

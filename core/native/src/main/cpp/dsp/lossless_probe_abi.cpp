@@ -34,8 +34,12 @@ extern "C" int yieyu_lossless_drain(yieyu_lossless *probe, int max_frames) {
     return probe->probe.drain(max_frames);
 }
 
+/* 槽位数必须和内核类里的 kSlots 一样；不一样就是又一次 #454 */
+static_assert(YIEYU_LOSSLESS_SLOTS == yieyu::LosslessProbe::kSlots,
+              "ABI 槽位数与内核 kSlots 不一致");
+
 extern "C" int yieyu_lossless_report(const yieyu_lossless *probe, double *out, int capacity) {
     if (probe == nullptr || out == nullptr || capacity < YIEYU_LOSSLESS_SLOTS) return 0;
-    probe->probe.fill_slots(out);
+    probe->probe.fill_slots(out, capacity);
     return YIEYU_LOSSLESS_SLOTS;
 }
