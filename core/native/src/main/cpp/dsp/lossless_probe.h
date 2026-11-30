@@ -127,12 +127,16 @@ public:
     /**
      * 出结论。
      *
-     * 判定逻辑（按"先找墙、再看墙有多干净"的顺序）：
-     * 1. 每 bin 折算 dB，并把 1~4kHz 的中位数当作 0dB 参考
-     *    （用中位数不用最大值：单根 1kHz 正弦不该定义"响度"）；
-     * 2. 从 20kHz 往下扫，找到第一个"有内容"的 bin（高于参考 -50dB）；
-     *    再要求它上面所有 bin 都低于参考 -55dB —— 两段都满足才算一堵墙；
-     * 3. 用墙的位置分档；置信度由"数据量、墙的陡峭度、残余电平"三样相乘。
+     * 判定逻辑（2026-12-01 重写：CI #451 三条仪器测试全红之后）：
+     * 1. 每个 bin 取 3 bin 平均，抑制单根正弦的窗泄漏尖峰；
+     * 2. 以**全曲峰值**为 0dB（不再用"1~4kHz 中位数"当分母——
+     *    稀疏谱上那段可能是空的，中位数塌到 1e-30 会把泄漏算成满电平）；
+     * 3. 从 20kHz 往下扫，找第一个"比峰值高不过 55dB 衰减"的 bin，
+     *    它就是高频到顶的位置；
+     * 4. 用这个位置分档；置信度 = 数据量 × 墙以上残留有多干净。
+     *
+     * 只看"相对峰值"的好处：整首歌录得小 12dB 不会影响结论，
+     * 静音段、单音、正弦梳也不会把参考电平打穿。
      */
     LosslessReport report() const {
         LosslessReport out{};
@@ -143,30 +147,30 @@ public:
 
         const double nyquist = (double) rate_ / 2.0;
         const double bin_hz = (double) rate_ / (double) fft_size_;
-        const int ref_lo = bin_of(1000.0, bin_hz, bins_);
-        const int ref_hi = bin_of(4000.0, bin_hz, bins_);
-        if (ref_hi <= ref_lo + 2) return out;
-
-        std::vector<double> ref_values;
-        for (int bin = ref_lo; bin <= ref_hi; ++bin) ref_values.push_back(power_[static_cast<size_t>(bin)]);
-        const double ref = median(ref_values);
-        if (ref <= 0.0) return out; /* 全程安静（或纯直流），判不了 */
-
-        /* 逐 bin 的相对电平（dB） */
         const int scan_hi = bin_of(std::min(nyquist * 0.98, 21000.0), bin_hz, bins_);
         const int scan_lo = bin_of(8000.0, bin_hz, bins_);
         if (scan_hi <= scan_lo) return out;
-        std::vector<double> db((size_t) scan_hi + 1, -200.0);
-        for (int bin = scan_lo; bin <= scan_hi; ++bin) {
-            db[static_cast<size_t>(bin)] = 10.0 * log10((power_[static_cast<size_t>(bin)] + 1e-30) / ref);
-        }
 
-        /* 找墙：从高往低，最高的"有内容"的 bin 就是高频到顶的位置。
-           判据用相对电平（1~4kHz 中位数 = 0dB）而不是绝对值：
-           一首歌整体录得小 12dB，不该因此被判定成"高频缺失"。 */
+        auto smooth_power = [this](int bin) {
+            const int lo = std::max(0, bin - 1);
+            const int hi = std::min(bins_ - 1, bin + 1);
+            double sum = 0.0;
+            for (int b = lo; b <= hi; ++b) sum += power_[static_cast<size_t>(b)];
+            return sum / (double) (hi - lo + 1);
+        };
+
+        double peak_power = 0.0;
+        const int peak_lo = bin_of(200.0, bin_hz, bins_);
+        for (int bin = peak_lo; bin < bins_; ++bin) {
+            peak_power = std::max(peak_power, smooth_power(bin));
+        }
+        if (peak_power <= 0.0) return out; /* 全程安静（或纯直流），判不了 */
+
+        /* 找墙：从高往低，最高的"比峰值高不过 55dB 衰减"的 bin */
         double cutoff = 0.0;
         for (int bin = scan_hi; bin >= scan_lo; --bin) {
-            if (db[static_cast<size_t>(bin)] > -50.0) {
+            const double db = 10.0 * log10((smooth_power(bin) + 1e-30) / (peak_power + 1e-30));
+            if (db > -55.0) {
                 cutoff = (double) bin * bin_hz;
                 break;
             }
@@ -174,11 +178,12 @@ public:
         out.cutoff_hz = cutoff;
         if (cutoff <= 0.0) return out; /* 8k 以上全空：可能是纯低频素材，也可能没数据，不给结论 */
 
-        /* 墙以上残留（真无损时没有"墙以上"，就记 0）：用来判断切得干不干净 */
+        /* 墙以上残留（相对峰值）：切得越干净，越可能是编码截断而不是素材本身没高频 */
         double residual_db = -200.0;
         const int residual_from = bin_of(cutoff, bin_hz, bins_);
         for (int bin = residual_from; bin <= scan_hi; ++bin) {
-            residual_db = std::max(residual_db, db[static_cast<size_t>(bin)]);
+            const double db = 10.0 * log10((smooth_power(bin) + 1e-30) / (peak_power + 1e-30));
+            residual_db = std::max(residual_db, db);
         }
         const bool reaches_top = cutoff >= 19500.0;
         if (reaches_top) residual_db = 0.0;
@@ -191,11 +196,11 @@ public:
         else out.verdict = kLosslessLow;
 
         /* 置信度 = 数据量 × 切得干净的程度。
-           切得干净（残留 < -60dB）几乎可确定是编码截断；残留只有 -30dB 时
-           更可能是素材本身高频就少（老录音），所以只给 0.35 的底。 */
+           残留 -40dB 及以上更像素材本身高频少（老录音），只给 0.35 的底；
+           越接近 -70dB 越像硬截断，给满。 */
         const double seconds_factor = std::min(1.0, seconds() / 10.0);
         const double clean_factor = reaches_top ? 1.0
-                                               : std::min(1.0, std::max(0.0, (-25.0 - residual_db) / 40.0));
+                                               : std::min(1.0, std::max(0.0, (-40.0 - residual_db) / 30.0));
         out.confidence = seconds_factor * (0.35 + 0.65 * clean_factor);
         return out;
     }
@@ -213,18 +218,6 @@ private:
         if (bin < 0) bin = 0;
         if (bin >= bins) bin = bins - 1;
         return bin;
-    }
-
-    static double median(std::vector<double> values) {
-        if (values.empty()) return 0.0;
-        const size_t mid = values.size() / 2;
-        std::nth_element(values.begin(), values.begin() + (long) mid, values.end());
-        double result = values[mid];
-        if (values.size() % 2 == 0) {
-            std::nth_element(values.begin(), values.begin() + (long) (mid - 1), values.end());
-            result = 0.5 * (result + values[mid - 1]);
-        }
-        return result;
     }
 
     void push_mono(float value) {

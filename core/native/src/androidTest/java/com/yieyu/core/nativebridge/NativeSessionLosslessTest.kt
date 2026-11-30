@@ -25,12 +25,22 @@ class NativeSessionLosslessTest {
     private fun bandLimited(seconds: Double, limitHz: Double): ByteBuffer {
         val frames = (sampleRate * seconds).toInt()
         val shorts = ShortArray(frames)
-        var freq = 1000.0
-        while (freq <= limitHz) {
-            for (i in 0 until frames) {
-                shorts[i] = (shorts[i] + (sin(2 * PI * freq * i / sampleRate) * 1800).toInt()).toShort()
+        // 幅度必须按根数分摊（2026-12-01 修：CI #451 三条仪器测试全红）
+        // 41 根 1800 的正弦加起来能到 70000+，超过 Int16 的 32767 就会削顶；
+        // 削顶本身是宽带失真，频谱被涂到奈奎斯特，谁都判不出"墙"。
+        // 老写法每根固定 1800，限到 17k 时 41 根 → 削顶 → 被判"真无损"。
+        val freqs = buildList {
+            var f = 1000.0
+            while (f <= limitHz) {
+                add(f)
+                f += 400.0
             }
-            freq += 400.0
+        }
+        val amplitude = min(1800.0, 12000.0 / freqs.size.coerceAtLeast(1))
+        for (freq in freqs) {
+            for (i in 0 until frames) {
+                shorts[i] = (shorts[i] + (sin(2 * PI * freq * i / sampleRate) * amplitude).toInt()).toShort()
+            }
         }
         val fade = min(frames / 4, sampleRate / 20)
         for (i in 0 until fade) {

@@ -77,6 +77,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 两份 `SongDto` 各自演化 | DTO 在用户库与下载里各写一份 | 规则 3 + 抽 `persistence/SongJson` |
 | preflight 报括号不平衡（假警） | 测试字符串里有落单的 `{` | 规则 4（词法脱敏后才统计） |
 | `detailCached` 少写 `suspend` | 非 suspend 函数里调 suspend | 规则 5（提示级：缺类型信息） |
+| 17k/12k 带限样本被判"真无损"（CI #451） | 判墙基准取"1~4kHz 中位数"，稀疏谱上分母塌到 1e-30，泄漏被当成满电平 | 判墙改"相对峰值 -55dB" + 规则 37（C++/模拟器阈值必须一致） |
+| 合成带限信号频谱被涂满、判不出墙 | 41 根 1800 的正弦叠加超过 Int16 上限，**自己削顶**成宽带失真 | 测试信号按 `min(1800, 12000/根数)` 分摊；`tools/probe-sim.mjs` 本地 3 秒复现 |
 | public 类暴露 internal 类型 | `DownloadManager` 构造参数是 internal 类 | 规则 6 |
 | `import` 指向不存在的声明 | 包名/类名写错 | 规则 7（提示级） |
 | 给 domain 加字段却忘了 UI 状态 | 忘了同步 `PlayerUiState` | 规则 13（`*Reducer.kt` 赋值式判定） |

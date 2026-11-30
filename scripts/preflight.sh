@@ -126,6 +126,15 @@ fi
 
 sh scripts/check_impl.sh || FAILED=1
 
+# ---------- 9. 假无损判墙算法的本地等价验证（2 秒，替代一轮 5 分钟模拟器） ----------
+if command -v node >/dev/null 2>&1 && [ -f tools/probe-sim.mjs ]; then
+  if node tools/probe-sim.mjs; then
+    ok "假无损判墙算法（本地等价）"
+  else
+    fail "假无损判墙算法不达标（详见上面 PROBE-SIM 输出）"
+  fi
+fi
+
 # ---------- 静态自检（Node）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------
 if command -v node >/dev/null 2>&1; then
   if node scripts/selfcheck.mjs; then
