@@ -109,7 +109,29 @@ node tools/ci.mjs failed            # CI 红了，直接抓失败原文
 | 只支持 5 间房 | `preset.coerceIn(0, 5)`、`dry≤1.5`、`wet≤2.4` 三处夹死 | 上限统一放宽到 13 / 2.0 / 3.0 |
 | 6~13 号没 IR 时静音 | 算法内核 `preset > kMax` 落到关 | 用大厅参数兜底 |
 
-## 八、还没做（按用户定的顺序）
+## 八、假无损鉴别器（内核已完成，接线待 UI 阶段）
+
+| 项 | 位置 | 说明 |
+| --- | --- | --- |
+| 内核 | `dsp/lossless_probe.h` | 逐帧功率谱累加 → 找高频墙 → 档位 + 置信度 |
+| ABI | `dsp/lossless_probe_abi.h/.cpp` | `feed` 允许音频线程（只下混入队），`drain/report` 只在分析线程 |
+| JNI | `dsp/lossless_probe_jni.cpp` | direct buffer 零拷贝；另给 ShortArray 离线路径 |
+| Kotlin | `NativeLosslessProbe.kt` | `Report.label` 永远带"大概率"；帧数不够就说"还判不了" |
+| 测试 | `NativeLosslessProbeTest`（5 例） | 满频段/16k 墙/12k 墙/样本不足/重置 |
+
+**判定口径（写死在这，别在界面里另发明一套）**：
+
+| 截止频率 | 档位 |
+| --- | --- |
+| ≥ 19.5kHz | 大概率真无损 |
+| 16 ~ 19.5kHz | 约 320k 转码 |
+| 14.5 ~ 16kHz | 约 192~256k |
+| < 14.5kHz | 128k 或更低 |
+
+**还没做**：接进频谱抽头（每首歌 start 建实例、切歌 reset）、播放页面板（F1 的排版在 `PLAN.md`）。
+内核与测试是完整的，但**界面没接之前，用户看不到结论**——这点别当成"功能已上线"。
+
+## 九、还没做（按用户定的顺序）
 
 1. ✅ **自研 9 组 31 段曲线**（2026-11-30 完成）
    - 唯一真相：`core/native/src/main/cpp/dsp/eq31_presets.h`，9 组各 31 个显式 dB 值

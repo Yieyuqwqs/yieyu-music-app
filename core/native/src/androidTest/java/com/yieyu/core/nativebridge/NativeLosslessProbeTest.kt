@@ -1,0 +1,127 @@
+package com.yieyu.core.nativebridge
+
+import kotlin.math.PI
+import kotlin.math.min
+import kotlin.math.sin
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 假无损鉴别器的仪器测试：C++ 内核（`dsp/lossless_probe.h`）+ C ABI + JNI 整条链。
+ *
+ * 用合成信号验证四道坎——这几条错了，界面给出的结论就是瞎猜：
+ * 1. 满频段内容 → 判"大概率真无损"
+ * 2. 只有 16k 以下内容 → 判"320k 档"
+ * 3. 只有 12k 以下内容 → 判"128k 或更低"
+ * 4. 只喂 0.2 秒 → **不给结论**（宁可说不知道，也不能拿几帧音频断言）
+ *
+ * 合成方法：在 1k~上限之间铺一串正弦（间隔 400Hz），再用汉宁窗淡入淡出避免咔哒。
+ * 这样频谱是"宽带 + 硬墙"，正好对应转码截断的形态。
+ */
+class NativeLosslessProbeTest {
+
+    private val sampleRate = 44_100
+
+    /** 生成 [seconds] 秒的单声道信号：1k..limitHz 之间每 400Hz 一个正弦 */
+    private fun bandLimitedNoise(seconds: Double, limitHz: Double): ShortArray {
+        val frames = (sampleRate * seconds).toInt()
+        val shorts = ShortArray(frames)
+        var freq = 1000.0
+        while (freq <= limitHz) {
+            for (i in 0 until frames) {
+                shorts[i] = (shorts[i] + (sin(2 * PI * freq * i / sampleRate) * 1800).toInt()).toShort()
+            }
+            freq += 400.0
+        }
+        // 首尾各 50ms 淡入淡出，避免边界突变把频谱糊宽
+        val fade = min(frames / 4, sampleRate / 20)
+        for (i in 0 until fade) {
+            val gain = i.toDouble() / fade
+            shorts[i] = (shorts[i] * gain).toInt().toShort()
+            shorts[frames - 1 - i] = (shorts[frames - 1 - i] * gain).toInt().toShort()
+        }
+        return shorts
+    }
+
+    /** 跑完整条链：喂 12 秒音频、把环形缓冲抽干、取报告 */
+    private fun analyze(limitHz: Double, seconds: Double = 12.0): NativeLosslessProbe.Report {
+        NativeLosslessProbe(sampleRate, 1).use { probe ->
+            assertTrue("C 库没加载或创建失败", probe.isReady)
+            val pcm = bandLimitedNoise(seconds, limitHz)
+            // 按 4096 帧一块喂，模拟播放器的分包形态
+            var offset = 0
+            val chunk = 4096
+            while (offset < pcm.size) {
+                val size = min(chunk, pcm.size - offset)
+                probe.feed(pcm.copyOfRange(offset, offset + size))
+                probe.drain(min(4, size / 1024))
+                offset += size
+            }
+            while (probe.drain(64) > 0) {
+                // 把环形缓冲里剩下的帧全部做完
+            }
+            val report = probe.report()
+            assertNotNull("报告取不到", report)
+            return report!!
+        }
+    }
+
+    @Test
+    fun fullBand_isReportedAsLikelyLossless() {
+        val report = analyze(20_000.0)
+        assertTrue("满频段内容应判真无损，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_TRUE)
+        assertTrue("截止点 ${report.cutoffHz} 应该顶到 19.5k 以上", report.cutoffHz >= 19_500.0)
+        assertTrue("置信度太低：${report.confidence}", report.confidence > 0.5)
+    }
+
+    @Test
+    fun cutAt16k_isReportedAs320k() {
+        val report = analyze(15_500.0)
+        assertTrue("16k 截断应判 320k 档，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_320)
+        assertTrue(
+            "截止点应落在 15k~17k，实际 ${report.cutoffHz}",
+            report.cutoffHz in 14_800.0..17_200.0,
+        )
+    }
+
+    @Test
+    fun cutAt12k_isReportedAsLowQuality() {
+        val report = analyze(11_500.0)
+        assertTrue("12k 截断应判 128k 或更低，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_LOW)
+        assertTrue("截止点应低于 14.5k，实际 ${report.cutoffHz}", report.cutoffHz < 14_500.0)
+    }
+
+    @Test
+    fun tooLittleAudio_givesNoVerdict() {
+        NativeLosslessProbe(sampleRate, 1).use { probe ->
+            val pcm = bandLimitedNoise(0.2, 16_000.0)
+            probe.feed(pcm)
+            probe.drain(1) // 只做一帧
+            val report = probe.report()
+            assertNotNull(report)
+            assertEquals(
+                "样本不够时必须说判不了，不能给档位",
+                NativeLosslessProbe.VERDICT_UNKNOWN,
+                report!!.verdict,
+            )
+            assertTrue("不下结论时置信度必须为 0", report.confidence == 0.0)
+        }
+    }
+
+    @Test
+    fun reset_clearsStatistics() {
+        NativeLosslessProbe(sampleRate, 1).use { probe ->
+            probe.feed(bandLimitedNoise(2.0, 20_000.0))
+            while (probe.drain(64) > 0) {
+                // 抽干
+            }
+            assertTrue("先做出统计", probe.report()!!.frames > 0)
+            probe.reset()
+            val after = probe.report()!!
+            assertEquals("reset 后必须回到零帧", 0, after.frames)
+            assertEquals(NativeLosslessProbe.VERDICT_UNKNOWN, after.verdict)
+        }
+    }
+}

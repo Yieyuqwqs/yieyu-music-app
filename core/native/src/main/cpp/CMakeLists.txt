@@ -23,8 +23,11 @@ add_library(yieyu_native SHARED
         dsp/hires_abi.cpp
 
 
+        dsp/lossless_probe_abi.cpp
+
         dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp
+        dsp/lossless_probe_jni.cpp
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp
