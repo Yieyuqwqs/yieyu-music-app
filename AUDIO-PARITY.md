@@ -151,3 +151,35 @@ hrtfDebug = 1, 0, 0, 0     # [0]可用=1  [1]渲染块数=0  [2]左右差=0
 - C ABI：`yieyu_conv_set_mix(dry, wet_gain)`、`yieyu_session_set_reverb_mix(...)`
 - Kotlin：`MusicPlayer.setReverbMix(dry, wetGain)` → 界面第二个推子「原声音量」
 - 混响量推子 = 效果音量：0~100% 映射到 **0~240%**（老项目那张图上的 240%）
+
+## 九、老项目为什么"换房间真的有变化、而且不咔"（我读源码读出来的）
+
+用户澄清过一句很关键的话：老项目（Yieyu-music，基于洛雪移动版）换房间**听得出真实变化**
+而且**没有噪声**。我去读了它的切换路径，原因不是它音效做得更神，而是它**从不硬切**：
+
+`SoundEffectAudioProcessor.processInternal()` 里：
+
+1. 取当前房间：`currentImpulse()` 要求
+   `prepared.source.equals(settings.source)` —— **用户一点新房间，这个条件立刻不成立**，
+   于是返回 `null`。
+2. `if (prepared != active) { active = prepared; if (active != null) active.engine.reset(); wetGain = 0; }`
+   —— 此刻 `active` 变成 null，湿声目标变 0。
+3. 混合循环里 `wetGain` 不是直接等于目标，而是**每样本指数平滑**：
+   `wetGain += (target - wetGain) * (1 - exp(-1/(rate*0.015)))`，时间常数 15ms。
+   注意这时 `wet[]` 缓冲里还是**上一块的旧湿声**，所以听起来是"旧房间淡出"，
+   而不是"旧房间被掐断"。
+4. 后台线程装好新 IR 后 `prepared` 换成新的、`source` 对上了，
+   `active` 变成新引擎（reset 过）、`wetGain` 从 0 淡入。
+
+**一句话：它是"淡出 →（后台装载）→ 淡入"，靠"永远不硬切"骗过耳朵。**
+
+它这招的代价：
+- 淡出期用的是上一块湿声的重复（块长 5.8ms），严格说不是真信号
+- 装载期间没有任何湿声，房间之间的"空间感"是断开的
+
+我们现在的做法（更狠）：
+- 双内核 A/B，旧内核**继续真实出声**，150ms 余弦交叉淡化，
+  接缝处两个房间的空间感是**叠着过渡**的（不是断开再续上）
+- 关混响同理：先 30ms 把湿声淡到 0，`reverb_preset` 才置 0
+  （`yieyu_conv_enabled()` 就是给这个收尾用的）
+- 仪器测试钉两个不变量：切换过程**不许有台阶**、**不许掉到静音**

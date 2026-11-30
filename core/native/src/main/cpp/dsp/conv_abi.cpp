@@ -46,6 +46,8 @@ struct yieyu_conv {
     int fade_total = 1;
     /** 是否已经装过 IR（第一次装载要渐变淡入，避免冷启动爆点） */
     bool ever_loaded = false;
+    /** 1 = 正在"淡到 0 再关"（关混响不能硬切，那是一声咔） */
+    int pending_disable = 0;
 
     /** 原地处理时保存干声副本（避免把湿声当干声混，见 process_i16 注释） */
     std::vector<int16_t> dry_scratch;
@@ -129,11 +131,18 @@ extern "C" int yieyu_conv_ready(yieyu_conv *c) {
     return c->cur().ready() ? 1 : 0;
 }
 
+extern "C" int yieyu_conv_enabled(yieyu_conv *c) {
+    if (c == nullptr) return 0;
+    if (c->pending_disable != 0) return 1;   // 还在淡出，算"没关完"
+    return (c->cores[0].enabled() || c->cores[1].enabled()) ? 1 : 0;
+}
+
 extern "C" void yieyu_conv_set_wet(yieyu_conv *c, float wet) {
     if (c == nullptr) return;
     if (!(wet == wet)) wet = 0.0f;  // NaN
     const float clamped = wet < 0.0f ? 0.0f : (wet > 1.0f ? 1.0f : wet);
     c->wet = clamped;
+    if (clamped > 0.0f) c->pending_disable = 0;
     // 界面 0~100% 映射到老项目的「效果音量」0~240%：
     // 卷积核按 -58dBFS 归一化，只给 100% 会"开了像没开"。
     c->wet_gain = clamped * 2.4f;
@@ -148,13 +157,39 @@ extern "C" void yieyu_conv_set_mix(yieyu_conv *c, float dry, float wet_gain) {
     if (!(wet_gain == wet_gain)) wet_gain = 0.0f;
     c->dry_gain = dry < 0.0f ? 0.0f : (dry > 1.5f ? 1.5f : dry);
     c->wet_gain = wet_gain < 0.0f ? 0.0f : (wet_gain > 2.4f ? 2.4f : wet_gain);
+    if (c->wet_gain > 0.0f) c->pending_disable = 0;
     start_wet_ramp(c);
 }
 
 extern "C" void yieyu_conv_set_enabled(yieyu_conv *c, int on) {
     if (c == nullptr) return;
-    c->cores[0].set_enabled(on);
-    c->cores[1].set_enabled(on);
+    if (on != 0) {
+        /*
+         * 开：内核恢复处理。
+         * 只有"从关到开"才把湿声归零再淡入 30ms；
+         * 本来就是开的（比如换房间时上层顺手 set_enabled(1)）不能归零，
+         * 否则每次换房间都会先掉一次音量——那是另一种"咔"。
+         */
+        const bool was_on = (c->cores[0].enabled() || c->cores[1].enabled()) != 0;
+        c->cores[0].set_enabled(1);
+        c->cores[1].set_enabled(1);
+        c->pending_disable = 0;
+        if (!was_on) {
+            c->wet_now = 0.0f;
+            c->ramp_from = 0.0f;
+            c->ramp_left = c->ramp_total;
+        }
+        return;
+    }
+    /*
+     * 关：**不能**直接 set_enabled(0)——那是把湿声从满音量一刀切断，
+     * 混响越大声"咔"越明显。先把湿声淡到 0，淡完在 process 里真正关掉。
+     */
+    if (c->cores[0].enabled() || c->cores[1].enabled()) {
+        c->pending_disable = 1;
+        c->ramp_from = c->wet_now;
+        c->ramp_left = c->ramp_total;
+    }
 }
 
 extern "C" void yieyu_conv_reset(yieyu_conv *c) {
@@ -235,7 +270,7 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
          */
         next.process_i16(dry_source, c->wet_scratch.data(), sample_count);
 
-        const float wet_target_x = c->wet_gain;
+        const float wet_target_x = c->pending_disable != 0 ? 0.0f : c->wet_gain;
         for (int i = 0; i < sample_count; ++i) {
             float wet = wet_target_x;
             if (c->ramp_left > 0) {
@@ -264,6 +299,11 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
                 out[i] = (int16_t) mixed;
             }
         }
+        if (c->pending_disable != 0 && c->ramp_left == 0 && c->wet_now <= 0.001f) {
+            c->cores[0].set_enabled(0);
+            c->cores[1].set_enabled(0);
+            c->pending_disable = 0;
+        }
         // 淡到头：角色互换，旧内核清空（它的尾巴已经淡到 0，现在清才不会有声）
         if (c->fade_pos >= c->fade_total) {
             c->active ^= 1;
@@ -275,7 +315,7 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
 
     // 干湿混合：湿声来自卷积，干声取副本。
     // 两个增益都能被 yieyu_conv_set_mix 覆盖（界面的原声/效果双滑杆）。
-    const float wet_target = c->wet_gain;
+    const float wet_target = c->pending_disable != 0 ? 0.0f : c->wet_gain;
     const float dry = c->dry_gain;
 
     for (int i = 0; i < sample_count; ++i) {
@@ -298,6 +338,11 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
         } else {
             out[i] = (int16_t) mixed;
         }
+    }
+    if (c->pending_disable != 0 && c->ramp_left == 0 && c->wet_now <= 0.001f) {
+        c->cores[0].set_enabled(0);
+        c->cores[1].set_enabled(0);
+        c->pending_disable = 0;
     }
     return frames;
 }

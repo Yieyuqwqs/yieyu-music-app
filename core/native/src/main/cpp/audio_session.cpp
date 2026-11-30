@@ -59,6 +59,9 @@ struct yieyu_session {
     /* 卷积混响：装了 IR 就走它，没装就回退上面的算法混响 */
     yieyu_conv *conv = nullptr;
     float reverb_wet = 0.35f;
+    /* 1 = 正在"淡出到关"：等湿声淡到 0 再把 reverb_preset 置 0，
+     * 否则一刀切断就是一声咔（用户报的换房间和关混响噪音同源） */
+    int conv_fade = 0;
 
     /* 头追空间音频（HRTF）：放在最后一级，双耳渲染。
      * 没有 Steam Audio SDK 时创建失败 → 开关点不动，UI 如实显示"不可用"，
@@ -197,6 +200,11 @@ apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 *
     if (out != nullptr && session->reverb_preset != 0) {
         if (session->conv != nullptr && yieyu_conv_ready(session->conv) != 0) {
             yieyu_conv_process_i16(session->conv, out, out, sample_count);
+            // 淡出完成：这时候才真正算"关掉"
+            if (session->conv_fade != 0 && yieyu_conv_enabled(session->conv) == 0) {
+                session->reverb_preset = 0;
+                session->conv_fade = 0;
+            }
         } else if (session->reverb != nullptr) {
             yieyu_reverb_process_i16(session->reverb, out, out, sample_count);
         }
@@ -358,9 +366,21 @@ extern "C" void yieyu_session_set_reverb(yieyu_session *session, int preset, flo
     if (session == nullptr) return;
 
     if (preset <= 0) {
-        session->reverb_preset = 0;
+        /*
+         * 关混响：不能直接把 reverb_preset 置 0 —— 那样这一块之后就不再调用卷积，
+         * 湿声从满音量瞬间消失，就是一声"咔"。
+         * 先让卷积内核把湿声淡到 0（30ms），淡完在 process 里真正收尾。
+         */
+        if (session->conv != nullptr && yieyu_conv_ready(session->conv) != 0) {
+            yieyu_conv_set_enabled(session->conv, 0);
+            session->conv_fade = 1;
+        } else {
+            session->reverb_preset = 0;
+        }
+        if (session->reverb != nullptr) yieyu_reverb_set_enabled(session->reverb, 0);
         return;
     }
+    session->conv_fade = 0;
 
     if (session->reverb == nullptr) {
         session->reverb = yieyu_reverb_create(session->sample_rate, session->channels);

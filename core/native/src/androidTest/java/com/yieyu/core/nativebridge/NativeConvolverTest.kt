@@ -430,6 +430,66 @@ class NativeConvolverTest {
         }
     }
 
+@Test
+    fun turningReverbOff_fadesInsteadOfCutting() {
+        /*
+         * 关混响和换房间是同一个病根：湿声被一刀切断。
+         * 契约：关的时候先淡到 0（30ms），淡完 reverbPreset 才变 0，
+         * 输出里不许出现台阶、也不许掉到静音。
+         */
+        NativeAudioSession(sampleRate, 2).use { session ->
+            assertTrue(session.loadIr(wav(FloatArray(2048) { i -> (Math.exp(-5.0 * i / 2048) * 0.5).toFloat() })))
+            session.setReverb(preset = 4, wet = 1.0f)
+
+            val input = tone(1024)
+            var last = 0
+
+            fun render(): ByteArray {
+                val out = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
+                session.feed(direct(input), 0, input.size, out, 0, 1f, false)
+                val result = ByteArray(input.size)
+                out.position(0)
+                out.get(result)
+                return result
+            }
+
+            fun stepOf(bytes: ByteArray): Int {
+                val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                var step = 0
+                while (b.hasRemaining()) {
+                    val v = b.get().toInt()
+                    val d = abs(v - last)
+                    if (d > step) step = d
+                    last = v
+                }
+                return step
+            }
+
+            var baseline = 0
+            repeat(6) { baseline = maxOf(baseline, stepOf(render())) }
+            assertTrue("基线台阶异常（$baseline）", baseline > 0)
+
+            session.setReverb(preset = 0, wet = 0f)
+
+            var closing = 0
+            var silentTail = 0
+            repeat(8) {
+                val bytes = render()
+                closing = maxOf(closing, stepOf(bytes))
+                val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                var loud = 0
+                while (b.hasRemaining()) if (abs(b.get().toInt()) > 200) loud++
+                if (loud == 0) silentTail++
+            }
+            assertTrue(
+                "关混响出现台阶（$closing vs 基线 $baseline）→ 又硬切了",
+                closing <= baseline * 3 + 2000,
+            )
+            assertTrue("关混响后不该整段静音（干声还在）", silentTail == 0)
+            assertEquals("淡出完成后预设必须归零", 0, session.reverbPreset)
+        }
+    }
+
     @Test
     fun irAtDifferentSampleRate_isResampled() {
         // 48k 的 IR 放进 44.1k 会话：必须走重采样而不是"当 44.1k 用"
