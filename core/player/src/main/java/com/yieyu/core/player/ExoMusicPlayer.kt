@@ -408,6 +408,13 @@ class ExoMusicPlayer @Inject constructor(
         spectrumProcessor.setReverb(preset, wet, irWav)
     }
 
+    override fun setHrtf(enabled: Boolean): Boolean = spectrumProcessor.setHrtf(enabled)
+
+    override fun setHrtfListener(values: FloatArray) {
+        spectrumProcessor.setHrtfListener(values)
+    }
+
+
 
 
     override fun setVinyl(

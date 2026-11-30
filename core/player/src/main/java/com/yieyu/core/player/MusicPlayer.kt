@@ -136,6 +136,16 @@ interface MusicPlayer {
      */
     fun setReverb(preset: Int, wet: Float, irWav: ByteArray? = null) = Unit
 
+    /**
+     * 头追空间音频开关。
+     * @return true = 真的可用；false = 这轮不可用（没链上 Steam Audio SDK）
+     */
+    fun setHrtf(enabled: Boolean): Boolean = false
+
+    /** 头部朝向：右(3)+上(3)+前(3)，由传感器线程高频调用 */
+    fun setHrtfListener(values: FloatArray) = Unit
+
+
 
 
     /**

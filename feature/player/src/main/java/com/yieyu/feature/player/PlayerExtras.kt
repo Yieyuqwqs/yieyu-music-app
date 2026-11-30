@@ -182,8 +182,34 @@ internal fun TuningDialog(
                     modifier = Modifier.padding(top = 6.dp),
                 )
 
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "头追空间音频（HRTF）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = state.hrtfEnabled,
+                        onCheckedChange = { onIntent(PlayerIntent.HrtfToggled(it)) },
+                    )
+                }
+                Text(
+                    text = if (state.hrtfAvailable) {
+                        "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
+                    } else {
+                        "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
                 Text(
                     text = "环绕声（C 层处理）",
+
 
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

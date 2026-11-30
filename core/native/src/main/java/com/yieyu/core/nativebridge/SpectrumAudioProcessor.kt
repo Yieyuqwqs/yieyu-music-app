@@ -67,10 +67,25 @@ class SpectrumAudioProcessor(
     private var surroundAmount: Float = 0.35f
     private var surroundSpeed: Float = 0.12f
 
+    /** 头追空间音频：换歌会重建会话，所以请求值与可用性都要记住并重放 */
+    @Volatile
+    private var hrtfRequested: Boolean = false
+
+    /** 最近一次朝向；没收到过就不发（避免把声场甩到默认以外的方向） */
+    private var hrtfListener: FloatArray? = null
+
+    /** 上一次 setHrtf 的真实结果（UI 用：不可用时必须显示"不可用"） */
+    @Volatile
+    var hrtfAvailable: Boolean = false
+        private set
+
+
     private var eqEnabled: Boolean = false
 
     @Volatile
     private var eqGains: FloatArray = FloatArray(31)
+
+
 
     /** 保险丝：抽头路径出过任何异常后，永久退化为字节直传 */
     @Volatile
@@ -193,7 +208,37 @@ class SpectrumAudioProcessor(
         tap?.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
     }
 
+    /**
+     * 头追空间音频开关。
+     * @return true = 真的可用（SDK 已链上并初始化成功）；false = 这轮不可用，
+     *         UI 要如实显示"不可用"，不要假装打开了。
+     */
+    fun setHrtf(enabled: Boolean): Boolean {
+        hrtfRequested = enabled
+        if (!enabled) {
+            hrtfAvailable = false
+            tap?.setHrtf(false)
+            return false
+        }
+        val ok = tap?.setHrtf(true) == true
+        hrtfAvailable = ok
+        if (ok) hrtfListener?.let { tap?.setHrtfListener(it) }
+        return ok
+    }
+
+    /**
+     * 头部朝向（传感器线程调用，频率可达 50~100Hz）。
+     * 这里只做一次数组拷贝 + 一次 JNI 调用，不分配其它对象；不可用时直接丢弃。
+     */
+    fun setHrtfListener(values: FloatArray) {
+        if (!hrtfRequested) return
+        val copy = values.copyOf(9)
+        hrtfListener = copy
+        if (hrtfAvailable) tap?.setHrtfListener(copy)
+    }
+
     fun setEq(enabled: Boolean, gainsDb: FloatArray) {
+
         eqEnabled = enabled
         eqGains = if (gainsDb.size >= 31) gainsDb.copyOf(31) else gainsDb.copyOf(31)
         tap?.setEq(enabled, 31, eqGains)

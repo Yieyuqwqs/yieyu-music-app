@@ -59,6 +59,18 @@ interface SoundTap : Closeable {
     /** 装载脉冲响应；返回 false 表示这轮没有真 IR（混响会回退算法内核） */
     fun loadIr(wav: ByteArray): Boolean = false
 
+    /**
+     * 头追空间音频（HRTF 双耳渲染）。
+     * @return true = 真的可用；false = 这轮不可用（没链上 Steam Audio SDK），
+     *         调用方必须如实显示"不可用"，不要假装打开。
+     */
+    fun setHrtf(enabled: Boolean): Boolean = false
+
+    /** 头部朝向：右(3)+上(3)+前(3)；不可用时是空操作 */
+    fun setHrtfListener(values: FloatArray) {
+    }
+
+
 
 
     /**
@@ -128,6 +140,11 @@ class NativeSoundTap(
     }
 
     override fun loadIr(wav: ByteArray): Boolean = session.loadIr(wav)
+
+    override fun setHrtf(enabled: Boolean): Boolean = session.setHrtf(enabled)
+
+    override fun setHrtfListener(values: FloatArray) = session.setHrtfListener(values)
+
 
 
 
