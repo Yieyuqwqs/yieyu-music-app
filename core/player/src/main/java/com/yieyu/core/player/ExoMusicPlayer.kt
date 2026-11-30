@@ -21,6 +21,8 @@ import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.player.audio.HeadTracker
+import com.yieyu.core.player.audio.HiresAudioProcessor
+
 import com.yieyu.core.player.audio.HeaderAwareDataSources
 
 import com.yieyu.core.player.audio.SpectrumRenderersFactory

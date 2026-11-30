@@ -81,6 +81,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 新增 `.cpp` 忘了进 CMake | 文件根本没被编译 | 规则 14 |
 | 头文件找不到（Steam Audio） | include 路径没加 | 规则 14（include 可解析） |
 | `onDebug` 里读 ExoPlayer → 播放中断 1004 | 音频线程跨线程访问 Player | 规则 15 + 只写原子变量 |
+| 升频输出峰值 6084、过零 85212（本该 ~2000） | 多相核写成 `sinc(j+frac)` 的**单边半截核**：部分相位直流增益≈0，归一化放大两万倍 | `tools/hires-check.mjs`（JS 等价实现，改完先跑它）；核改成 `sinc(j+frac-D)×窗`，sum 过小时不缩放 |
+| HRTF 测试在 2048 帧上"输出全是静音" | Steam Audio Ambisonics 双耳渲染内部有上千样本延迟，2048 帧还没吐出来 | 测试至少喂 8192 帧 |
 | HRTF 测试断言"左右必须不同"却失败 | 输入左右同相：**居中的声音在双耳渲染下本来就该左右相同**（没有方位信息） | 测双耳线索必须用非对称素材（只响左声道），并额外断言右耳更轻（头影） |
 | 卷积湿声恒为 0，探针显示"收到 0.366 但输入频域 0" | **测试信号左右完全反相**（±12000 逐样本交替），单声道下混正好为 0 | 规则 23（测试里逐样本交替直接判失败） |
 | 加了新探针却永远读到 0 | convDebug 三处长度没同步（Kotlin `IntArray` / C ABI `int values[]` / JNI `jint values[]`），少改一处不报错、只静默读 0 | 规则 25（三处长度必须一致） |
@@ -114,6 +116,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | `tools/verify.mjs` | 本地静态检查 + 等 CI + 解析失败用例 | `node tools/verify.mjs [local\|ci\|all] [--out 文件]` |
 | `tools/table-fix.mjs` | 修被劈开的 Markdown 表格（续行接回 / 删中间空行） | `node tools/table-fix.mjs --write` |
 | `tools/conv-check.mjs` | 卷积算法验证：JS 重实现分区卷积，与朴素卷积逐点对比（无编译器也能验） | `node tools/conv-check.mjs` |
+| `tools/hires-check.mjs` | 升频算法验证：JS 重实现多相 sinc，数 1kHz 过零率（发现过"半截核"那种致命错） | `node tools/hires-check.mjs` |
+
 
 
 

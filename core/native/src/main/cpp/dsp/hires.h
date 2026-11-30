@@ -136,26 +136,31 @@ private:
         } catch (...) {
             return false;
         }
+        // sinc 峰值必须落在窗中心：h[j] = sinc(j + frac - D) × Blackman(j)
+        //
+        // ⚠️ 曾经写成 sinc(j + frac)（单边半截核）：那是一组"半个 sinc"，
+        // 某些相位的直流增益≈0，归一化时被放大两万倍，输出直接爆掉
+        // （CI 里"过零 85212、峰值 6084"就是这个错，用 tools/hires-check.mjs 复现并定死的）。
+        const double center = (double) (kTaps - 1) / 2.0;
+        std::vector<double> tmp((size_t) kTaps, 0.0);
         for (int phase = 0; phase < l_; ++phase) {
             const double frac = (double) phase / (double) l_;
             double sum = 0.0;
             for (int j = 0; j < kTaps; ++j) {
-                const double t = (double) j + frac;          // 相对延迟
-                const double x = t;
-                const double sinc = (x == 0.0) ? 1.0 : std::sin(M_PI * x) / (M_PI * x);
-                // Blackman 窗，覆盖整个核长度
-                const double w0 = 2.0 * M_PI * (t / (double) (kTaps - 1));
+                const double t = (double) j + frac - center;
+                const double sinc = (std::fabs(t) < 1e-9) ? 1.0 : std::sin(M_PI * t) / (M_PI * t);
+                const double w0 = 2.0 * M_PI * (double) j / (double) (kTaps - 1);
                 const double window = 0.42 - 0.5 * std::cos(w0) + 0.08 * std::cos(2.0 * w0);
-                const double v = sinc * window;
-                kernel_[(size_t) phase * kTaps + j] = (float) v;
-                sum += v;
+                tmp[(size_t) j] = sinc * window;
+                sum += tmp[(size_t) j];
             }
-            // 每相位归一化到 DC 增益 1：不做的话不同相位亮度不同，会听成"抖动"
-            if (std::fabs(sum) > 1e-9) {
-                const float inv = (float) (1.0 / sum);
-                for (int j = 0; j < kTaps; ++j) kernel_[(size_t) phase * kTaps + j] *= inv;
+            // 归一化到 DC 增益 1（亮度一致）；sum 太小说明构核出错，宁可不缩放也不放大
+            const double inv = (std::fabs(sum) > 0.2) ? (1.0 / sum) : 1.0;
+            for (int j = 0; j < kTaps; ++j) {
+                kernel_[(size_t) phase * kTaps + j] = (float) (tmp[(size_t) j] * inv);
             }
         }
+
         return true;
     }
 

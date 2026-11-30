@@ -72,10 +72,12 @@ class NativeHrtfTest {
             // 默认朝向：右=+X 上=+Y 前=-Z
             session.setHrtfListener(floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, -1f))
 
-            // 喂够两块以上，让内部 256 帧的流水跑起来。
-            // 只用左声道发声：这样"左右是否真的不同"才有意义（对称输入必然相同）。
-            val frames = 2048
+            // 喂 8192 帧（约 186ms）：Steam Audio 的 Ambisonics 双耳渲染内部有上千样本延迟，
+            // 喂 2048 帧时输出还全是零，会误判成"链没接上"。
+            // 只用左声道发声：对称输入在双耳渲染下必然左右相同，测不出方向。
+            val frames = 8192
             val input = tone(frames, leftOnly = true)
+
 
             val output = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
             session.feed(direct(input), 0, input.size, output, 0, 1f, false)
