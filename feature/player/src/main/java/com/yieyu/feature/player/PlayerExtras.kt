@@ -8,6 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Repeat
@@ -40,9 +44,17 @@ internal fun TuningDialog(
         onDismissRequest = { onIntent(PlayerIntent.ToggleTuning) },
         title = { Text("音质与增益") },
         text = {
-            Column {
+            // 这一页的内容已经比一屏高：音质档位 / 增益 / 味精 / EQ / 混响 / 环绕。
+            // 原先 Column 没有滚动，下面的混响与环绕被直接裁掉 —— 用户点不到，
+            // 于是就变成"算法都是假数据、听不出区别"。必须可滚动。
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     text = "音质档位",
+
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
