@@ -174,6 +174,12 @@ try {
 // 少数内核的 ABI 文件和头文件不同名（历史原因），显式登记而不是放宽规则
 const ABI_ALIAS = { convolver: 'conv' };
 
+// 有些 dsp/*.h 不是独立内核，而是某个内核的**附属数据表**（被别人的 .cpp include 进来）。
+// 它们没有自己的 ABI、没有独立编译单元、也不该单独有仪器测试——
+// 硬给它们造一个 eq31_presets_abi.cpp 才是真正的技术债。
+// 这里显式登记"附属关系"，检查时改按其宿主内核（host）的口径判定。
+const SUBORDINATE = { eq31_presets: 'eq31' };
+
 
 const testText = code
   .filter((f) => /\/androidTest\//.test(f))
@@ -186,7 +192,8 @@ const javakText = code
 
 findings.dspModules = [];
 for (const header of DSP_FILES) {
-  const base = header.split('/').pop().replace(/\.h$/, '');      // eq31 / vinyl / hrtf / hires ...
+  const declared = header.split('/').pop().replace(/\.h$/, '');  // eq31 / vinyl / hrtf / hires ...
+  const base = SUBORDINATE[declared] || declared;                 // 附属表 → 宿主内核
   const alias = ABI_ALIAS[base] || base;
   const abi = code.find((f) => f.endsWith('/dsp/' + alias + '_abi.cpp'));
 

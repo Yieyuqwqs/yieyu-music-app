@@ -111,7 +111,14 @@ node tools/ci.mjs failed            # CI 红了，直接抓失败原文
 
 ## 八、还没做（按用户定的顺序）
 
-1. **自研 9 组 31 段曲线**（用户已选：不用老项目的十段插值，要 31 段原生设计）
+1. ✅ **自研 9 组 31 段曲线**（2026-11-30 完成）
+   - 唯一真相：`core/native/src/main/cpp/dsp/eq31_presets.h`，9 组各 31 个显式 dB 值
+     （平坦/低音/人声/高音/摇滚/流行/古典/电子/柔和）
+   - 取表通道：`yieyu_eq31_preset_gains` → JNI 挂在 `NativeAudioBridge.nativeEqPresetGains`，不必建会话
+   - Kotlin 侧 `EqPreset` 只留 id + 中文名，**不再按频率插值**；取不到表返回 null，界面如实说"不可用"
+   - 防线：自检规则 34（每组 31 值 / ±12dB / 9 组 / Kotlin 禁止自算）+ 仪器测试 `NativeEqPresetTest`（5 例）
+   - 踩坑：审计工具把新数据表当"独立内核"要求 ABI/CMake/测试 → 已在 `tools/audit.mjs` 登记"附属表"
+     （SUBORDINATE），而不是造一个假 ABI 文件
 2. 预设保存/自定义（老项目有 `UserSoundEffectPreset` JSON）
 3. 真机长跑（切歌/后台/蓝牙切换下的会话重建计数）
 4. UI 大改（`design/` 下的三份规范是准绳，不是现在的界面）

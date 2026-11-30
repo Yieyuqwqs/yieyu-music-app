@@ -1,5 +1,7 @@
 #include "eq31_abi.h"
 
+#include "eq31_presets.h"
+
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -21,7 +23,17 @@ static void eq31_bind_planar(yieyu_eq31 *eq) {
     }
 }
 
-extern "C" yieyu_eq31 *yieyu_eq31_create(int sample_rate, int channels) {
+extern "C" int yieyu_eq31_preset_count(void) { return yieyu::EQ31_PRESET_COUNT; }
+
+int yieyu_eq31_preset_gains(int preset, float *out_db, int capacity) {
+    if (out_db == nullptr || capacity < yieyu::EQ31_PRESET_BANDS) return 0;
+    const float *table = yieyu::eq31_preset_gains(preset);
+    if (table == nullptr) return 0;
+    for (int i = 0; i < yieyu::EQ31_PRESET_BANDS; ++i) out_db[i] = table[i];
+    return yieyu::EQ31_PRESET_BANDS;
+}
+
+yieyu_eq31 *yieyu_eq31_create(int sample_rate, int channels) {
     if (sample_rate < 8000 || sample_rate > 768000) return NULL;
     if (channels < 1 || channels > yieyu::kMaxChannels) return NULL;
 

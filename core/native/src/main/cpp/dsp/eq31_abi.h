@@ -27,6 +27,19 @@ void yieyu_eq31_destroy(yieyu_eq31 *eq);
 void yieyu_eq31_set_gains31(yieyu_eq31 *eq, const float *gains_db, int count);
 void yieyu_eq31_set_gains10(yieyu_eq31 *eq, const float *gains_db, int count);
 
+/** 内置曲线组数（9：平坦/低音/人声/高音/摇滚/流行/古典/电子/柔和） */
+int yieyu_eq31_preset_count(void);
+
+/**
+ * 取第 preset 组的 31 段增益（dB）。
+ *
+ * @param out_db    调用方提供的缓冲
+ * @param capacity  缓冲容量（段数）
+ * @return 写入的段数；preset 非法或容量不足返回 0（调用方不得当作"全 0dB"）
+ * @note 返回的是只读静态表，本函数只做拷贝，不分配、不持锁。
+ */
+int yieyu_eq31_preset_gains(int preset, float *out_db, int capacity);
+
 /** 段数：10 / 31 / 0（关） */
 void yieyu_eq31_set_bands(yieyu_eq31 *eq, int bands);
 void yieyu_eq31_set_enabled(yieyu_eq31 *eq, int enabled);

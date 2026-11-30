@@ -11,8 +11,29 @@
 
 #include "eq31_abi.h"
 
+#include "eq31_presets.h"
+
 static inline yieyu_eq31 *eq31_of(jlong handle) {
     return (yieyu_eq31 *) (intptr_t) handle;
+}
+
+/* 曲线表：挂在 NativeAudioBridge 上（那边是唯一持有 .so 的对象），不经过会话 */
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativeEqPresetCount(
+        JNIEnv *, jobject /*thiz*/) {
+    return (jint) yieyu_eq31_preset_count();
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativeEqPresetGains(
+        JNIEnv *env, jobject /*thiz*/, jint preset, jfloatArray out) {
+    if (out == nullptr) return 0;
+    if (env->GetArrayLength(out) < yieyu::EQ31_PRESET_BANDS) return 0;
+    float table[yieyu::EQ31_PRESET_BANDS];
+    const int written = yieyu_eq31_preset_gains((int) preset, table, yieyu::EQ31_PRESET_BANDS);
+    if (written <= 0) return 0;
+    env->SetFloatArrayRegion(out, 0, written, table);
+    return (jint) written;
 }
 
 extern "C" JNIEXPORT jlong JNICALL

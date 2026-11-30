@@ -25,6 +25,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import com.yieyu.core.nativebridge.NativeAudioBridge
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -128,8 +130,13 @@ internal fun TuningDialog(
                         )
                     }
                 }
+                val curvesReady = remember { NativeAudioBridge.eqPresetCount > 0 }
                 Text(
-                    text = "先听差别：低音 / 人声 / 高音各 31 段曲线不同；「关」时 C 层完全旁路。",
+                    text = if (curvesReady) {
+                        "9 组曲线都是 C 层逐段设计的 31 个数（不是插值）；「关」时完全旁路。"
+                    } else {
+                        "曲线表没加载（so 不可用）：均衡器暂时不能用，不会拿假曲线糊过去。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),

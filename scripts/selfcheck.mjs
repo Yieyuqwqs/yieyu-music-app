@@ -1246,6 +1246,102 @@ export function checkUnbufferedDispatch(files) {
   return problems;
 }
 
+/**
+ * 规则 34：31 段曲线表必须逐组 31 个值、且不越界
+ *
+ * 真实事故形态：往 C++ 曲线表里手写 31 个数，少打一个（或删掉一个 0）——
+ * 后续所有段**整体错位一位**，编译照过、测试照过、声音只是"有点怪"。
+ * 这类错误只能靠机器数：一组 31 个，少一个就报，报在第几组第几行。
+ *
+ * 同时守住"单一真相"：Kotlin 侧不许再按频率插值算曲线
+ * （`hz <= 200 -> ...` 那种写法是 10 段时代的产物，31 段插值听感是塌的，
+ *  而且会和 C 侧的中心频率表各写一套，改一处另一处不跟）。
+ */
+export function checkEqPresets(files) {
+  const problems = [];
+  const header = files.find((f) => /\/dsp\/eq31_presets\.h$/.test(f.path));
+  if (!header) {
+    problems.push({
+      rule: 'eq-presets',
+      file: 'core/native/src/main/cpp/dsp/eq31_presets.h',
+      line: 0,
+      message: '找不到 31 段曲线表（是否改名/移动？测试与 ABI 都指着它）',
+    });
+    return problems;
+  }
+  const raw = header.original;
+  const lines = raw.split('\n');
+
+  const bandsDecl = raw.match(/constexpr\s+int\s+EQ31_PRESET_BANDS\s*=\s*(\d+)\s*;/);
+  const bands = bandsDecl ? Number(bandsDecl[1]) : 0;
+  if (bands !== 31) {
+    problems.push({
+      rule: 'eq-presets',
+      file: header.path,
+      line: 0,
+      message: 'EQ31_PRESET_BANDS 应为 31（当前 ' + bands + '）；段数一变，界面推子数量与 C 侧会错位',
+    });
+  }
+
+  const tableRe = /static const float (k\w+)\[[^\]]*\] = \{([^}]*)\}/g;
+  let found = 0;
+  for (const m of raw.matchAll(tableRe)) {
+    found += 1;
+    const name = m[1];
+    const values = m[2].split(',').map((t) => t.trim()).filter(Boolean);
+    const startLine = raw.slice(0, m.index).split('\n').length;
+    if (values.length !== bands) {
+      problems.push({
+        rule: 'eq-presets',
+        file: header.path,
+        line: startLine,
+        message: name + ' 有 ' + values.length + ' 个值，应为 ' + bands + ' 个（少一个就整段错位，声音会怪但不报错）',
+      });
+      continue;
+    }
+    values.forEach((token, index) => {
+      const value = Number(token.replace(/f$/i, ''));
+      if (!Number.isFinite(value)) {
+        problems.push({ rule: 'eq-presets', file: header.path, line: startLine + 1, message: name + ' 第 ' + (index + 1) + ' 段不是数字：' + token });
+      } else if (Math.abs(value) > 12) {
+        problems.push({
+          rule: 'eq-presets',
+          file: header.path,
+          line: startLine + 1,
+          message: name + ' 第 ' + (index + 1) + ' 段 ' + value + 'dB 超出 ±12（31 段窄带大增益容易啸叫）',
+        });
+      }
+    });
+  }
+
+  if (found !== 9) {
+    problems.push({
+      rule: 'eq-presets',
+      file: header.path,
+      line: 0,
+      message: '曲线组数是 ' + found + '，界面与 C 侧约定 9 组（组数变了要同步 EqPreset 枚举与仪器测试）',
+    });
+  }
+
+  // Kotlin 侧不许再自算曲线
+  const kt = files.find((f) => /\/EqPresets\.kt$/.test(f.path));
+  if (kt) {
+    const ktRaw = kt.original;
+    ktRaw.split('\n').forEach((line, index) => {
+      if (/^\s*(\*|\/\/)/.test(line)) return;                    // 注释里讲历史不算
+      if (/hz\s*[<>]=?\s*\d/.test(line)) {
+        problems.push({
+          rule: 'eq-presets',
+          file: kt.path,
+          line: index + 1,
+          message: '又在 Kotlin 里按频率插值算曲线了：曲线表的唯一真相在 dsp/eq31_presets.h',
+        });
+      }
+    });
+  }
+  return problems;
+}
+
 function run(files) {
   const problems = [];
   for (const file of files) {
@@ -1270,6 +1366,7 @@ function run(files) {
   problems.push(...checkIncludeResolvable(files));
   problems.push(...checkAudioThreadSafety(files));
   problems.push(...checkJniSymbols(files));
+  problems.push(...checkEqPresets(files));
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   try {
@@ -1980,6 +2077,58 @@ function selftest() {
   expect(
     '规则32 清单有、房间没用（白下载）',
     checkIrManifestParity(['ir/a.wav'], ['ir/a.wav', 'ir/d.wav']),
+  );
+
+  const presetHeader = (body) =>
+    'core/native/src/main/cpp/dsp/eq31_presets.h';
+  const nineTables = (extra) => {
+    const rows = [];
+    for (let i = 0; i < 9; i++) {
+      rows.push('static const float k' + i + '[EQ31_PRESET_BANDS] = {' + extra(i) + '};');
+    }
+    return 'namespace yieyu {\n' +
+      'constexpr int EQ31_PRESET_COUNT = 9;\n' +
+      'constexpr int EQ31_PRESET_BANDS = 31;\n' +
+      rows.join('\n') + '\n}\n';
+  };
+  const thirtyOne = (v) => Array.from({ length: 31 }, () => v).join(',');
+  const presetFixture = (headerText, ktText = 'package p\nenum class EqPreset(val nativeId: Int) { OFF("关", -1) }\n') => [
+    fixture(presetHeader(), headerText),
+    fixture('feature/player/src/main/java/com/yieyu/feature/player/EqPresets.kt', ktText),
+  ];
+
+  expect(
+    '规则34 九组各 31 个值放行',
+    checkEqPresets(presetFixture(nineTables(() => thirtyOne('0')))),
+    0,
+  );
+  expect(
+    '规则34 少一个值必须报（整段错位）',
+    checkEqPresets(presetFixture(nineTables((i) => (i === 3 ? thirtyOne('0').slice(0, -2) : thirtyOne('0'))))),
+  );
+  expect(
+    '规则34 增益超 ±12 必须报',
+    checkEqPresets(presetFixture(nineTables((i) => (i === 2 ? '20,' + thirtyOne('0') : thirtyOne('0'))))),
+  );
+  expect(
+    '规则34 组数不是 9 要报',
+    checkEqPresets(presetFixture('namespace yieyu {\nconstexpr int EQ31_PRESET_BANDS = 31;\n' +
+      'static const float k0[EQ31_PRESET_BANDS] = {' + thirtyOne('0') + '};\n}\n')),
+  );
+  expect(
+    '规则34 Kotlin 里重新插值算曲线必须报',
+    checkEqPresets(presetFixture(
+      nineTables(() => thirtyOne('0')),
+      'package p\nfun gains(hz: Int) = when { hz <= 80 -> 6f\n else -> 0f }\n',
+    )),
+  );
+  expect(
+    '规则34 注释里讲插值历史不算',
+    checkEqPresets(presetFixture(
+      nineTables(() => thirtyOne('0')),
+      'package p\n// 以前是 hz <= 80 -> 6f 那种插值\nval a = 1\n',
+    )),
+    0,
   );
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，

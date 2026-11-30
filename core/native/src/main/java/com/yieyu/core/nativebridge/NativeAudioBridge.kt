@@ -12,6 +12,9 @@ object NativeAudioBridge {
     /** UI 柱子数 */
     const val BIN_COUNT = 32
 
+    /** 31 段均衡的段数（三分之一倍频程 20Hz~20kHz） */
+    const val EQ_PRESET_BANDS = 31
+
     private const val LIBRARY_NAME = "yieyu_native"
 
     val isAvailable: Boolean
@@ -92,6 +95,29 @@ object NativeAudioBridge {
     private external fun nativeApplyGainSoft(pcm: ShortArray, length: Int, gain: Float)
 
     private external fun nativePeakLevel(pcm: ShortArray, length: Int, channels: Int): Float
+
+    /**
+     * 内置均衡曲线组数；so 未加载返回 0（界面据此显示"不可用"，不伪造）。
+     */
+    val eqPresetCount: Int
+        get() = if (isAvailable) nativeEqPresetCount() else 0
+
+    /**
+     * 取第 [preset] 组的 31 段增益（dB）。
+     *
+     * 曲线表的唯一真相在 C++（`dsp/eq31_presets.h`）：Kotlin 只拿数据画图，
+     * 不再自己按频率插值算曲线，避免两边各算一套。
+     *
+     * @return 31 个 dB 值；so 未加载 / preset 非法时返回 null（**不要**当成全 0dB）
+     */
+    fun eqPresetGains(preset: Int): FloatArray? {
+        if (!isAvailable || preset < 0) return null
+        val out = FloatArray(EQ_PRESET_BANDS)
+        return if (nativeEqPresetGains(preset, out) == EQ_PRESET_BANDS) out else null
+    }
+
+    private external fun nativeEqPresetCount(): Int
+    private external fun nativeEqPresetGains(preset: Int, gainsDb: FloatArray): Int
 
     private external fun nativeVersion(): String
 
