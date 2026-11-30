@@ -79,7 +79,10 @@ class LibraryStore @Inject constructor(
      * 正常耗时个位数毫秒。但**必须带超时兜底**——如果磁盘正在被别的进程锁住或者文件坏了，
      * 卡住主线程的代价远大于"这次先显示空库"。
      */
+    // selfcheck-allow: main-thread-blocking 启动期一次性读本地库，带 2s 超时兜底。
+    // 已知债务（PLAN P4-3）：首帧仍可能在冷启动时等磁盘，之后要改成"先空库、异步补数据"。
     private fun readFromDisk(): LibrarySnapshot = runBlocking {
+
         val raw = runCatching {
             withTimeoutOrNull(BOOT_TIMEOUT_MS) {
                 context.libraryDataStore.data.first()[KEY_LIBRARY]

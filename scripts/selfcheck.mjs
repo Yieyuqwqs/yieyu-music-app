@@ -1174,6 +1174,72 @@ export function checkConvDebugConsistency(files) {
   return problems;
 }
 
+/**
+ * 规则 26：主线程阻塞原语
+ *
+ * "点了没反应"最常见的根因不是触摸延迟，而是主线程被 IO/阻塞调用占住：
+ * 输入事件只能排队，`wq` 越堆越长，最后一律表现为"卡手"。
+ * 所以这三个原语在主代码（非测试）里出现即失败，要阻塞就明写豁免标记。
+ */
+export function checkMainThreadBlocking(files) {
+  const problems = [];
+  const patterns = [
+    { re: /\brunBlocking\s*[({]/, why: 'runBlocking 会把整条主线程停住，输入事件全部排队' },
+    { re: /\bThread\.sleep\s*\(/, why: 'Thread.sleep 在主线程上等于停帧' },
+    { re: /\bSystemClock\.sleep\s*\(/, why: 'SystemClock.sleep 同上，而且不休眠中断' },
+  ];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    if (/(androidTest|\/test\/)/.test(file.path)) continue;
+    const raw = file.original.split('\n');
+    maskComments(file.original)
+      .split('\n')
+      .forEach((line, index) => {
+        for (const { re, why } of patterns) {
+          if (!re.test(line)) continue;
+          // 豁免标记写在上一行或上面几行都算（理由通常要写两三行）
+          const near = [raw[index], raw[index - 1], raw[index - 2], raw[index - 3]]
+            .filter(Boolean)
+            .join(' ');
+          if (near.includes('selfcheck-allow: main-thread-blocking')) return;
+
+          problems.push({ rule: 'main-thread-blocking', file: file.path, line: index + 1, message: why });
+        }
+      });
+  }
+  return problems;
+}
+
+/**
+ * 规则 27：普通滚动不要开无缓冲分发
+ *
+ * `View.requestUnbufferedDispatch()` 只适合手写/绘画那种局部增量场景。
+ * 普通列表滚动开它，会失去系统重采样、增加唤醒与分发压力，观感反而更抖。
+ * 真需要时写 `// selfcheck-allow: unbuffered-dispatch` 说明理由。
+ */
+export function checkUnbufferedDispatch(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    if (/(androidTest|\/test\/)/.test(file.path)) continue;
+    const raw = file.original.split('\n');
+    maskComments(file.original)
+      .split('\n')
+      .forEach((line, index) => {
+        if (!/requestUnbufferedDispatch\s*\(/.test(line)) return;
+        const near = [raw[index], raw[index - 1], raw[index - 2]].filter(Boolean).join(' ');
+        if (near.includes('selfcheck-allow: unbuffered-dispatch')) return;
+        problems.push({
+          rule: 'unbuffered-dispatch',
+          file: file.path,
+          line: index + 1,
+          message: '普通滚动不要开无缓冲分发（会失去重采样、加重分发压力）；仅手写场景可开，并写豁免标记说明',
+        });
+      });
+  }
+  return problems;
+}
+
 function run(files) {
   const problems = [];
   for (const file of files) {
@@ -1212,6 +1278,8 @@ function run(files) {
   problems.push(...checkTestSignalPhase(files));
   problems.push(...checkShellGrepAlternation());
   problems.push(...checkConvDebugConsistency(files));
+  problems.push(...checkMainThreadBlocking(files));
+  problems.push(...checkUnbufferedDispatch(files));
 
   // 规则 10：cpp 未进 CMake
   const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
@@ -1453,6 +1521,42 @@ function selftest() {
       fixture('core/native/src/main/cpp/dsp/conv_abi.cpp', 'const int values[10] = {0};'),
       fixture('core/native/src/main/cpp/native_bridge.cpp', 'jint values[10] = {0};'),
     ]),
+  );
+
+  expect(
+    '规则26 标记写在两行之前也放行',
+    checkMainThreadBlocking([
+      fixture('feature/x/Y.kt', '// 说明第一行\n// selfcheck-allow: main-thread-blocking\nfun load() { runBlocking { fetch() } }'),
+    ]),
+    0,
+  );
+  expect(
+    '规则26 主线程 runBlocking',
+
+    checkMainThreadBlocking([fixture('feature/x/Y.kt', 'fun load() { runBlocking { fetch() } }')]),
+  );
+  expect(
+    '规则26 测试里允许',
+    checkMainThreadBlocking([fixture('core/x/src/test/java/T.kt', 'runBlocking { fetch() }')]),
+    0,
+  );
+  expect(
+    '规则26 豁免标记生效',
+    checkMainThreadBlocking([
+      fixture('feature/x/Y.kt', '// selfcheck-allow: main-thread-blocking\nfun load() { runBlocking { fetch() } }'),
+    ]),
+    0,
+  );
+  expect(
+    '规则27 无缓冲分发',
+    checkUnbufferedDispatch([fixture('feature/x/Canvas.kt', 'view.requestUnbufferedDispatch(event)')]),
+  );
+  expect(
+    '规则27 豁免后放行',
+    checkUnbufferedDispatch([
+      fixture('feature/x/Canvas.kt', '// selfcheck-allow: unbuffered-dispatch 手写场景\nview.requestUnbufferedDispatch(event)'),
+    ]),
+    0,
   );
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
