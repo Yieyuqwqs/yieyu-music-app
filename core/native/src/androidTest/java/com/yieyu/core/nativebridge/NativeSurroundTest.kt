@@ -92,7 +92,30 @@ class NativeSurroundTest {
     }
 
     @Test
+    fun silenceIn_staysSilentInEveryMode() {
+        // 环绕内核里没有任何反馈回路，静音进去必须静音出来。
+        // 这条专门防"自激/直流泄漏"——那会表现为底噪变大、电流声。
+        NativeAudioSession(sampleRate, 2).use { session ->
+            val frames = 4096
+            val silence = ByteArray(frames * 2 * 2)
+            for (mode in 1..3) {
+                val output = ByteBuffer.allocateDirect(silence.size).order(ByteOrder.LITTLE_ENDIAN)
+                session.setSurround(mode, 1f, 0.3f)
+                session.feed(direct(silence), 0, silence.size, output, 0, 1f, false)
+                val result = ByteArray(silence.size)
+                output.position(0)
+                output.get(result)
+                val check = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                var peak = 0
+                while (check.hasRemaining()) peak = maxOf(peak, abs(check.get().toInt()))
+                assertEquals("模式 $mode 下静音输入产生了输出（自激/直流泄漏）", 0, peak)
+            }
+        }
+    }
+
+    @Test
     fun output_staysInRangeAtFullScale() {
+
         NativeAudioSession(sampleRate, 2).use { session ->
             val frames = 1024
             // 同相满刻度方波。原来写成逐样本交替 = 左右反相，

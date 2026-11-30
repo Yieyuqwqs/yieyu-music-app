@@ -205,9 +205,11 @@ apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 *
 
     /* 1.6) 环绕：放在最后（空间处理应在音色塑造之后），关掉即逐字节直通。 */
 
-    if (out != nullptr && session->surround_mode != 0 && session->surround != nullptr) {
+    // 条件只看"实例是否存在"：关闭后还要让权重衰减完（内核不 active 时自己直通）
+    if (out != nullptr && session->surround != nullptr) {
         yieyu_surround_process_i16(session->surround, out, out, sample_count);
     }
+
 
     /* 1.7) 头追空间音频：整条链的最后一步，把立体声渲染成双耳。
      *      只在真的可用时处理；关掉即逐字节直通（零延迟）。 */
@@ -472,9 +474,16 @@ extern "C" void yieyu_session_set_surround(yieyu_session *session, int mode, flo
     if (session == nullptr) return;
 
     if (mode <= 0) {
-        session->surround_mode = 0; /* 关闭：不处理，逐字节透传 */
+        session->surround_mode = 0;
+        // 不能立刻停处理：权重还在，突然停会留下"半个效果"的爆音尾巴。
+        // 让内核继续把权重衰减到 0（它自己判定 active()），之后自然逐字节直通。
+        if (session->surround != nullptr) {
+            yieyu_surround_set_mode(session->surround, 0);
+            yieyu_surround_set_enabled(session->surround, 0);
+        }
         return;
     }
+
 
     if (session->surround == nullptr) {
         session->surround = yieyu_surround_create(session->sample_rate, session->channels);
