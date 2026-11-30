@@ -99,7 +99,29 @@ internal object LibraryCodec {
     )
 
     /** 收藏开关：已收藏则移除，未收藏则置顶（用户刚点的歌应该一眼看到） */
+    /**
+     * 合并"磁盘上已有的"与"内存里刚改的"两份快照。
+     *
+     * 为什么需要它：启动读盘改成异步之后，理论上存在"读盘还没回来，用户已经点了收藏"
+     * 的窗口。这时直接以内存为准去落盘，会把磁盘上的老数据整份覆盖掉（数据丢失）；
+     * 直接以磁盘为准，又会把用户刚点的收藏抹掉。所以两边取并集：
+     * - 收藏 / 歌单：内存优先，磁盘里缺的补上（按 id 去重）
+     * - 最近播放：两边合并后按时间倒序，保留上限条数
+     */
+    fun merge(disk: LibrarySnapshot, memory: LibrarySnapshot): LibrarySnapshot {
+        val favoriteIds = memory.favorites.map { it.id }.toSet()
+        val playlistsIds = memory.playlists.map { it.id }.toSet()
+        val favorites = memory.favorites + disk.favorites.filterNot { it.id in favoriteIds }
+        val playlists = memory.playlists + disk.playlists.filterNot { it.id in playlistsIds }
+        val recents = (memory.recents + disk.recents)
+            .distinctBy { it.song.id to it.playedAt }
+            .sortedByDescending { it.playedAt }
+            .take(LibrarySnapshot.MAX_RECENTS)
+        return sanitize(LibrarySnapshot(favorites = favorites, recents = recents, playlists = playlists))
+    }
+
     fun toggleFavorite(current: List<Song>, song: Song): List<Song> {
+
         if (song.id.isBlank()) return current
         val rest = current.filterNot { it.id == song.id }
         return if (rest.size == current.size) listOf(song) + rest else rest

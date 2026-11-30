@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -45,7 +45,25 @@ class LibraryStore @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
 
-    private val _snapshot = MutableStateFlow(readFromDisk())
+    // 启动时不再同步读盘：那份"几 KB 的 JSON"在冷启动首帧上仍然是一次磁盘等待，
+    // 而主线程等盘就是"点了没反应"的源头之一（规则 26 监控的正是这个）。
+    // 现在先给空库让首帧立刻画出来，读盘在 IO 线程补上。
+    private val _snapshot = MutableStateFlow(LibrarySnapshot())
+
+    /** 读盘完成信号：写盘前要等它，否则可能拿空库覆盖磁盘上的老数据 */
+    private val loadGate = kotlinx.coroutines.CompletableDeferred<LibrarySnapshot>()
+
+    init {
+        scope.launch {
+            val disk = runCatching { readFromDiskSuspend() }.getOrDefault(LibrarySnapshot())
+            // 读盘期间用户可能已经操作过（收藏/播放记录）：两边取并集，谁都不丢
+            val merged = LibraryCodec.merge(disk, _snapshot.value)
+            _snapshot.value = merged
+            loadGate.complete(disk)
+            if (merged != disk) persist(merged)
+        }
+    }
+
 
     /** UI 订阅这个；永远是最新内存态 */
     val snapshot: StateFlow<LibrarySnapshot> = _snapshot.asStateFlow()
@@ -60,8 +78,15 @@ class LibraryStore @Inject constructor(
 
     private suspend fun persist(target: LibrarySnapshot) {
         writeMutex.withLock {
+            // 先确保盘上的老数据已经并进来，再落盘；否则冷启动瞬间的第一次点击
+            // 会用"只有一条收藏"的空库覆盖掉整个用户库（真丢数据，不只是显示问题）
+            if (!loadGate.isCompleted) {
+                val disk = loadGate.await()
+                _snapshot.value = LibraryCodec.merge(disk, _snapshot.value)
+            }
             // 只写"最新"就行：UI 已经看到的内存态才是真相，落后的中间态没必要写盘
             val latest = _snapshot.value
+
             runCatching {
                 context.libraryDataStore.edit { prefs ->
                     prefs[KEY_LIBRARY] = LibraryCodec.encode(latest)
@@ -73,23 +98,22 @@ class LibraryStore @Inject constructor(
     }
 
     /**
-     * 启动时同步读一次。
+     * 读一次磁盘（**只在 IO 线程调用**，由 init 里的协程触发）。
      *
-     * 为什么敢在这里 runBlocking：这是一份来源单一、体积很小（几 KB～几十 KB）的本地文件，
-     * 正常耗时个位数毫秒。但**必须带超时兜底**——如果磁盘正在被别的进程锁住或者文件坏了，
-     * 卡住主线程的代价远大于"这次先显示空库"。
+     * 以前这里是 runBlocking：虽然只有几 KB、正常几毫秒，但那是一次真实的主线程磁盘等待，
+     * 冷启动首帧会被它拖住 —— 就是"点了没反应"的来源之一。
+     * 现在改成异步：首帧先画空库，数据到了自动刷新（StateFlow 会推给 UI）。
+     * 超时兜底保留：磁盘被锁住时先用空库继续跑，不卡任何东西。
      */
-    // selfcheck-allow: main-thread-blocking 启动期一次性读本地库，带 2s 超时兜底。
-    // 已知债务（PLAN P4-3）：首帧仍可能在冷启动时等磁盘，之后要改成"先空库、异步补数据"。
-    private fun readFromDisk(): LibrarySnapshot = runBlocking {
-
+    private suspend fun readFromDiskSuspend(): LibrarySnapshot {
         val raw = runCatching {
             withTimeoutOrNull(BOOT_TIMEOUT_MS) {
                 context.libraryDataStore.data.first()[KEY_LIBRARY]
             }
         }.getOrNull()
-        LibraryCodec.decode(raw)
+        return LibraryCodec.decode(raw)
     }
+
 
     private companion object {
         const val BOOT_TIMEOUT_MS = 2_000L

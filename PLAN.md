@@ -30,7 +30,8 @@
 | --- | --- | --- | --- |
 | P4-1 | 统一手势层 `GestureHost`：一次裁定归属 + 自研惯性插值，杜绝"一帧多写" | `design/INTERACTION.md` 三-2 | ⏳ 待做 |
 | P4-2 | 自研前台媒体通知（`MediaNotification.Provider` + RemoteViews + 更新节流） | `design/INTERACTION.md` 三-4 | ⏳ 待做 |
-| P4-3 | 冷启动首次读库改异步（现在 `LibraryStore.readFromDisk` 用 runBlocking 读盘，带 2s 兜底） | 规则 26 豁免注释里记的已知债务 | ⏳ 待做 |
+| P4-3 | 冷启动首次读库改异步；写盘前先合并磁盘态，避免"读盘未回 + 用户操作"导致覆盖丢库 | 规则 26 + `LibraryCodec.merge` 单测（5 例） | ✅ 已完成 |
+
 
 ## P2 逐项进度与拆分
 
