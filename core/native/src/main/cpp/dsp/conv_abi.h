@@ -25,8 +25,15 @@ int yieyu_conv_load_wav(yieyu_conv *c, const uint8_t *bytes, int size);
 /** 是否已就绪（有可用 IR） */
 int yieyu_conv_ready(yieyu_conv *c);
 
-/** 干湿：0 = 纯干声，1 = 纯湿声 */
+/** 干湿：0 = 纯干声，1 = 纯湿声（内部映射到效果音量 0~240%） */
 void yieyu_conv_set_wet(yieyu_conv *c, float wet);
+
+/**
+ * 干/湿双音量（老项目的「原声音量 / 效果音量」）。
+ * @param dry 0~1；@param wet_gain 0~2.4（240%）
+ */
+void yieyu_conv_set_mix(yieyu_conv *c, float dry, float wet_gain);
+
 void yieyu_conv_set_enabled(yieyu_conv *c, int on);
 void yieyu_conv_reset(yieyu_conv *c);
 

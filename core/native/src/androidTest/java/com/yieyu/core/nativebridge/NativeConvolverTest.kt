@@ -26,21 +26,26 @@ class NativeConvolverTest {
     private val sampleRate = 44_100
 
     /** 造一个 16 位单声道 WAV（samples 为 -1..1 的浮点） */
-    private fun wav(samples: FloatArray, rate: Int = 44_100): ByteArray {
+    private fun wav(samples: FloatArray, rate: Int = 44_100): ByteArray = wavPcm(samples, channels = 1, rate = rate)
+
+    /** 造多声道 WAV：samples 已按帧交错 */
+    private fun wavPcm(samples: FloatArray, channels: Int, rate: Int): ByteArray {
 
         val dataBytes = samples.size * 2
         val out = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+
         out.put("RIFF".toByteArray())
         out.putInt(36 + dataBytes)
         out.put("WAVE".toByteArray())
         out.put("fmt ".toByteArray())
         out.putInt(16)
         out.putShort(1)                     // PCM
-        out.putShort(1)                     // 单声道
+        out.putShort(channels.toShort())    // 声道数
         out.putInt(rate)
-        out.putInt(rate * 2)                // byteRate
+        out.putInt(rate * 2 * channels)     // byteRate
 
-        out.putShort(2)                     // blockAlign
+        out.putShort((2 * channels).toShort())  // blockAlign
+
         out.putShort(16)                    // bits
         out.put("data".toByteArray())
         out.putInt(dataBytes)
@@ -112,7 +117,13 @@ class NativeConvolverTest {
             }
             val inPeak = peak(input)
             val outPeak = peak(result)
-            assertTrue("输出几乎全静音（$outPeak / $inPeak），卷积链没接上", outPeak > inPeak / 4)
+            // 单点脉冲只有 1 个样本的能量，按 -58dBFS 参考归一化后本来就该**明显小于**原声，
+            // 所以这里只钉"链子通没通"（非零且不超过原声），响度校准由
+            // denseIrLoudness_matchesInput 那条测。历史上这条断言写的是 > inPeak/4，
+            // 那是按旧的 0.1/rms 归一化写的，正是"响 23dB"的元凶。
+            assertTrue("卷积输出为零（$outPeak）→ 链子没通", outPeak > 0)
+            assertTrue("单点脉冲不该比原声更响（$outPeak / $inPeak）", outPeak <= inPeak)
+
         }
     }
 
@@ -237,4 +248,112 @@ class NativeConvolverTest {
             assertArrayEquals("关闭混响必须逐字节直通", input, result)
         }
     }
+
+    /** 确定性伪随机：测试之间不能有随机差异，否则回归无意义 */
+    private fun noise(count: Int, seed: Long = 12345L): FloatArray {
+        var state = seed
+        return FloatArray(count) {
+            state = state * 6364136223846793005L + 1442695040888963407L
+            val v = ((state ushr 33).toInt() % 2001) - 1000
+            v / 1000.0f
+        }
+    }
+
+    @Test
+    fun denseIrLoudness_matchesInput() {
+        // 这条钉"归一化量级"：真实房间 IR 的能量是密的，
+        // 装进去之后湿声整体响度应当和原声同一量级（老项目 -58dBFS 参考 + 240% 效果音量）。
+        // 历史 bug：旧归一化 0.1/rms 让湿声比原声**响 23dB**，听感是糊了一层白噪。
+        NativeAudioSession(sampleRate, 2).use { session ->
+            // 1 秒指数衰减的噪声 IR（模拟真实房间）。噪声先算好，别在循环里重复生成
+            val frames = sampleRate
+            val source = noise(frames)
+            val ir = FloatArray(frames) { i ->
+                val decay = Math.exp(-3.0 * i / frames).toFloat()
+                source[i] * decay * 0.5f
+            }
+
+            assertTrue("真实形状的 IR 应装载成功", session.loadIr(wav(ir)))
+            session.setReverb(preset = 3, wet = 1.0f)
+
+            val input = tone(8192, freq = 220.0, amplitude = 6000.0)
+            val output = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
+            session.feed(direct(input), 0, input.size, output, 0, 1f, false)
+            val result = ByteArray(input.size)
+            output.position(0)
+            output.get(result)
+
+            fun rms(bytes: ByteArray): Double {
+                val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                var sum = 0.0
+                var n = 0
+                while (b.hasRemaining()) {
+                    val v = b.get().toDouble() / 32768.0
+                    sum += v * v
+                    n++
+                }
+                return Math.sqrt(sum / n)
+            }
+            val ratio = rms(result) / rms(input)
+            assertTrue("湿声/原声 = $ratio，超出 0.1~3 的合理区间（归一化又跑偏了）", ratio > 0.1 && ratio < 3.0)
+        }
+    }
+
+    @Test
+    fun fourChannelIr_loadsAsTrueStereo() {
+        // 4 声道 = 真立体声矩阵：[LL, LR, RL, RR]
+        // 这条钉两件事：① 4 声道不再被 load_ir 拒绝；② 左右确实走了不同核，不是同一份东西。
+        NativeAudioSession(sampleRate, 2).use { session ->
+            val frames = 4096
+            val ir = FloatArray(frames * 4)
+            for (i in 0 until frames) {
+                ir[i * 4 + 0] = if (i == 0) 1.0f else 0f            // LL：直达
+                ir[i * 4 + 1] = if (i == 64) 0.5f else 0f           // LR：跨到右耳
+                ir[i * 4 + 2] = 0f                                  // RL：不给（左右必然不同）
+                ir[i * 4 + 3] = if (i == 0) 1.0f else 0f            // RR：直达
+            }
+            assertTrue("4 声道 IR 必须能装载（历史 bug：直接拒绝→静默回退算法混响）", session.loadIr(wavPcm(ir, channels = 4, rate = sampleRate)))
+            session.setReverb(preset = 3, wet = 1.0f)
+            assertTrue("4 声道 IR 装载后应就绪", session.irReady)
+            val dbg = session.convDebug()
+            assertTrue("应有分区（dbg=${dbg.joinToString()}）", dbg[2] > 0)
+
+            val input = tone(4096)
+            val output = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
+            session.feed(direct(input), 0, input.size, output, 0, 1f, false)
+            val result = ByteArray(input.size)
+            output.position(0)
+            output.get(result)
+
+            val b = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            var diff = 0L
+            var energy = 0L
+            while (b.hasRemaining()) {
+                val l = b.get().toInt()
+                val r = if (b.hasRemaining()) b.get().toInt() else 0
+                diff += abs(l - r).toLong()
+                energy += (abs(l) + abs(r)).toLong()
+            }
+            assertTrue("左右输出完全一致 → 4 声道被当成单声道用了", diff > 0)
+            assertTrue("输出全静音（energy=$energy）", energy > 0)
+        }
+    }
+
+    @Test
+    fun irAtDifferentSampleRate_isResampled() {
+        // 48k 的 IR 放进 44.1k 会话：必须走重采样而不是"当 44.1k 用"
+        NativeAudioSession(sampleRate, 2).use { session ->
+            val frames = 48_000
+            val ir = FloatArray(frames) { i -> (Math.exp(-4.0 * i / frames) * 0.4).toFloat() }
+            assertTrue(
+                "48k 的 IR 应该能装载（内核负责重采样）",
+                session.loadIr(wav(ir, rate = 48_000)),
+            )
+            session.setReverb(preset = 3, wet = 1.0f)
+            assertTrue("重采样后应就绪", session.irReady)
+            val dbg = session.convDebug()
+            assertTrue("分区数应为 44.1k 下的长度（dbg=${dbg.joinToString()}）", dbg[2] > 0)
+        }
+    }
 }
+

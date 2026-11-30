@@ -1351,13 +1351,17 @@ function run(files) {
 export function checkIrAssets(entries) {
   const problems = [];
   let allowed = [1, 2];
+  let resamples = false;
   try {
     const src = readFileSync('core/native/src/main/cpp/dsp/convolver.h', 'utf8');
     const found = [...src.matchAll(/ir_channels\s*!=\s*(\d+)/g)].map((m) => Number(m[1]));
     if (found.length > 0) allowed = [...new Set(found)];
+    // 内核自己能重采样，就不该再对 IR 采样率报警
+    resamples = /resample\s*\(/.test(src);
   } catch {
     // 解析不到就按 1/2 声道：误报比漏报更容易被发现
   }
+
 
   const list = entries || listIrAssets();
   for (const entry of list) {
@@ -1369,7 +1373,8 @@ export function checkIrAssets(entries) {
         message: `${entry.channels} 声道会被 load_ir 拒绝 → 静默回退算法混响（内核只接受 ${allowed.join('/')} 声道）`,
       });
     }
-    if (entry.sampleRate && entry.sampleRate !== 44100) {
+    if (!resamples && entry.sampleRate && entry.sampleRate !== 44100) {
+
       problems.push({
         rule: 'ir-asset-mismatch',
         file: entry.path,
@@ -1689,8 +1694,9 @@ function selftest() {
   );
 
   expect(
-    '规则29 4 声道 IR 会被内核拒绝',
+    '规则29 4 声道现在允许（内核支持矩阵卷积）',
     checkIrAssets([{ path: 'ir/bright-hall.wav', channels: 4, sampleRate: 44100 }]),
+    0,
   );
   expect(
     '规则29 2 声道 44.1k 放行',
@@ -1698,9 +1704,15 @@ function selftest() {
     0,
   );
   expect(
-    '规则29 采样率不匹配要报',
-    checkIrAssets([{ path: 'ir/48k.wav', channels: 2, sampleRate: 48000 }]),
+    '规则29 3 声道不支持要报',
+    checkIrAssets([{ path: 'ir/weird.wav', channels: 3, sampleRate: 44100 }]),
   );
+  expect(
+    '规则29 48k IR 放行（内核会重采样）',
+    checkIrAssets([{ path: 'ir/48k.wav', channels: 2, sampleRate: 48000 }]),
+    0,
+  );
+
 
   expect(
     '规则28 media3 不存在的 currentMetadata',
@@ -1762,9 +1774,8 @@ const HINT_RULES = new Set([
   'missing-suspend',
   'unresolved-import',
   'unknown-state-field',
-  // 4 声道 IR 还没支持：先提示。AUDIO-PARITY.md 方案 A 落地后移出本集合（改严格失败）
-  'ir-asset-mismatch',
 ]);
+
 
 
 const args = process.argv.slice(2);

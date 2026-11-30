@@ -11,6 +11,11 @@
 struct yieyu_conv {
     yieyu::ConvolverCore core;
     float wet = 1.0f;
+    /** 干声增益（默认随 wet 让位，见 set_mix） */
+    float dry_gain = 1.0f;
+    /** 湿声增益：老项目「效果音量」最大 240%，所以内部按 wet × 2.4 放大 */
+    float wet_gain = 2.4f;
+
     /** 原地处理时保存干声副本（避免把湿声当干声混，见 process_i16 注释） */
     std::vector<int16_t> dry_scratch;
 };
@@ -32,10 +37,25 @@ extern "C" int yieyu_conv_load_wav(yieyu_conv *c, const uint8_t *bytes, int size
     if (c == nullptr || bytes == nullptr || size <= 0) return 0;
     yieyu::WavData wav;
     if (!yieyu::parse_wav(bytes, size, &wav)) return 0;
-    // 采样率不同的 IR 也能用（房间感的绝对时长会变），不强制拒绝
-    if (!c->core.load_ir(wav.samples.data(), wav.frames, wav.channels)) return 0;
+    // 采样率不同的 IR 由内核重采样到会话率（老项目 WaveImpulse 同做法），
+    // 不重采样的话 48k 的 IR 在 44.1k 会话里房间会小 8.8%、尾巴偏亮。
+    if (!c->core.load_ir(wav.samples.data(), wav.frames, wav.channels, wav.sample_rate)) return 0;
     return 1;
 }
+
+/**
+ * 干/湿双音量（对应老项目的「原声音量 / 效果音量」）。
+ * wet_gain 允许到 2.4：卷积混响按 -58dBFS 参考归一化后本身偏轻，
+ * 不放大就"开了像没开"——这正是上一版听着没效果的原因之一。
+ */
+extern "C" void yieyu_conv_set_mix(yieyu_conv *c, float dry, float wet_gain) {
+    if (c == nullptr) return;
+    if (!(dry == dry)) dry = 1.0f;
+    if (!(wet_gain == wet_gain)) wet_gain = 0.0f;
+    c->dry_gain = dry < 0.0f ? 0.0f : (dry > 1.0f ? 1.0f : dry);
+    c->wet_gain = wet_gain < 0.0f ? 0.0f : (wet_gain > 2.4f ? 2.4f : wet_gain);
+}
+
 
 extern "C" int yieyu_conv_ready(yieyu_conv *c) {
     if (c == nullptr) return 0;
@@ -45,8 +65,15 @@ extern "C" int yieyu_conv_ready(yieyu_conv *c) {
 extern "C" void yieyu_conv_set_wet(yieyu_conv *c, float wet) {
     if (c == nullptr) return;
     if (!(wet == wet)) wet = 0.0f;  // NaN
-    c->wet = wet < 0.0f ? 0.0f : (wet > 1.0f ? 1.0f : wet);
+    const float clamped = wet < 0.0f ? 0.0f : (wet > 1.0f ? 1.0f : wet);
+    c->wet = clamped;
+    // 界面 0~100% 映射到老项目的「效果音量」0~240%：
+    // 卷积核按 -58dBFS 归一化，只给 100% 会"开了像没开"。
+    c->wet_gain = clamped * 2.4f;
+    // 干声随湿声略微让位，避免加混响后整体变响（"听着吵"的常见原因）
+    c->dry_gain = 1.0f - 0.35f * clamped;
 }
+
 
 extern "C" void yieyu_conv_set_enabled(yieyu_conv *c, int on) {
     if (c != nullptr) c->core.set_enabled(on);
@@ -103,9 +130,10 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
     if (!c->core.ready() || !c->core.enabled()) return frames;  // 直通路径：内核已 memcpy
 
     // 干湿混合：湿声来自卷积，干声取副本。
-    // 干声随 wet 略微让位，避免加混响后整体变响（这正是"听着吵"的常见原因）。
-    const float wet = c->wet;
-    const float dry = 1.0f - 0.35f * wet;
+    // 两个增益都能被 yieyu_conv_set_mix 覆盖（界面的原声/效果双滑杆）。
+    const float wet = c->wet_gain;
+    const float dry = c->dry_gain;
+
     for (int i = 0; i < sample_count; ++i) {
         const float mixed = (float) dry_source[i] * dry + (float) out[i] * wet;
 
