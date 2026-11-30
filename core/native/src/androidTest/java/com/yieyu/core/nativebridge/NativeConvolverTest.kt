@@ -339,6 +339,97 @@ class NativeConvolverTest {
         }
     }
 
+@Test
+    fun roomSwitch_crossfadesInsteadOfCutting() {
+        /*
+         * 这条钉的是用户报的"来回切换它有噪音"：
+         * 以前换房间 = 新 IR 装到同一个内核里 + wet_now 直接归零，
+         * 旧房间的尾巴从满音量瞬间消失，听感是一声"咔"。
+         * 现在的契约：换房间时两个内核并行 150ms 余弦交叉淡化，
+         * 因此
+         *   1. 输出里不能出现"台阶"（相邻样本差不能突然比切换前大很多）
+         *   2. 切换过程中不能掉到静音（干声与湿声都不该有空洞）
+         */
+        NativeAudioSession(sampleRate, 2).use { session ->
+            fun irA(): ByteArray = wav(
+                FloatArray(2048) { i -> (Math.exp(-6.0 * i / 2048) * 0.5).toFloat() },
+            )
+
+            fun irB(): ByteArray = wav(
+                FloatArray(4096) { i -> (Math.exp(-2.0 * i / 4096) * 0.5).toFloat() },
+            )
+
+            fun maxStep(bytes: ByteArray, previousTail: Int): Pair<Int, Int> {
+                val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                var step = 0
+                var last = previousTail
+                var peak = 0
+                while (b.hasRemaining()) {
+                    val v = b.get().toInt()
+                    val d = abs(v - last)
+                    if (d > step) step = d
+                    if (abs(v) > peak) peak = abs(v)
+                    last = v
+                }
+                return step to last
+            }
+
+            assertTrue(session.loadIr(irA()))
+            session.setReverb(preset = 3, wet = 1.0f)
+
+            val block = 1024
+            val input = tone(block)
+            var baselineStep = 0
+            var lastSample = 0
+
+            fun render(): ByteArray {
+                val out = ByteBuffer.allocateDirect(input.size).order(ByteOrder.LITTLE_ENDIAN)
+                session.feed(direct(input), 0, input.size, out, 0, 1f, false)
+                val result = ByteArray(input.size)
+                out.position(0)
+                out.get(result)
+                return result
+            }
+
+            // 先让旧房间跑稳，取"正常时的最大台阶"作为基线
+            repeat(6) {
+                val (step, last) = maxStep(render(), lastSample)
+                baselineStep = maxOf(baselineStep, step)
+                lastSample = last
+            }
+            assertTrue("基线台阶异常（$baselineStep）→ 先修好稳态再谈切换", baselineStep > 0)
+
+            // 换房间：这一块之前装载，之后继续出 8 块
+            assertTrue("换房间的 IR 必须装载成功", session.loadIr(irB()))
+
+            var switchStep = 0
+            var sum = 0.0
+            var count = 0
+            repeat(8) {
+                val bytes = render()
+                val (step, last) = maxStep(bytes, lastSample)
+                switchStep = maxOf(switchStep, step)
+                lastSample = last
+                val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                while (b.hasRemaining()) {
+                    val v = b.get().toDouble()
+                    sum += v * v
+                    count++
+                }
+            }
+
+            // 1) 不许有"台阶"：旧实现是瞬间切断尾巴，台阶会是基线的数倍到数十倍
+            assertTrue(
+                "换房间出现台阶（切换 $switchStep vs 基线 $baselineStep）→ 又变成硬切了",
+                switchStep <= baselineStep * 3 + 2000,
+            )
+            // 2) 不许有空洞：切换窗口内整体能量必须还在
+            val rms = if (count == 0) 0.0 else Math.sqrt(sum / count)
+            assertTrue("换房间时掉到静音（rms=$rms）→ 有干声空洞", rms > 100.0)
+            assertTrue("换完房间应该还就绪", session.irReady)
+        }
+    }
+
     @Test
     fun irAtDifferentSampleRate_isResampled() {
         // 48k 的 IR 放进 44.1k 会话：必须走重采样而不是"当 44.1k 用"

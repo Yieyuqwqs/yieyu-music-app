@@ -101,6 +101,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | preflight 误判 MediaStore（CI #403） | 规则用 `MediaStore` 裸词匹配，把"为什么不走 MediaStore"这句注释也算了进去 | 只匹配 import / `MediaStore.` / `MediaScannerConnection`，并排除 `.verify/` |
 | 补丁脚本自己语法错 | 中文引号/`${}` 撞外层模板字符串，补丁没打上还误以为改完了 | 改文件用"片段文件 + 纯字符串拼接"，少用内嵌模板 |
 | CI 报 `ReverbIr.kt:43:1 Unclosed comment`（行号跟问题无关） | KDoc 里把 `ir/*.wav` 当通配符写——**Kotlin 块注释会嵌套**，注释里的星号加斜杠又开一层，把后面的代码整段吃掉 | selfcheck 规则 31（词法扫描嵌套/未闭合注释）；注释里描述路径，不写通配符 |
+| 换混响房间"咔"一声 | 新 IR 装进同一个内核 + `wet_now` 直接归零 → 旧房间尾巴从满音量被硬切 | 双内核 A/B 150ms 余弦交叉淡化（`conv_abi.cpp`）；仪器测试 `roomSwitch_crossfadesInsteadOfCutting` 钉"台阶"与"空洞" |
 
 ## 六、工具（长期资产，不要删）
 
