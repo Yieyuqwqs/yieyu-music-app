@@ -58,14 +58,19 @@ extern "C" void yieyu_conv_reset(yieyu_conv *c) {
 
 extern "C" void yieyu_conv_debug(yieyu_conv *c, int *out, int count) {
     if (c == nullptr || out == nullptr || count <= 0) return;
-    const int values[5] = {
+    // [0..4] 状态；[5..7] 能量探针（IR 频域 / 输入频域 / 累加后频域），定标 1e6
+    const int values[8] = {
         c->core.ready() ? 1 : 0,
         c->core.enabled() ? 1 : 0,
         c->core.partitions(),
         (int) (c->core.blocks_done() > 2147483647ULL ? 2147483647ULL : c->core.blocks_done()),
         c->core.last_peak(),
+        c->core.probe_h(),
+        c->core.probe_x(),
+        c->core.probe_acc(),
     };
-    for (int i = 0; i < count && i < 5; ++i) out[i] = values[i];
+    for (int i = 0; i < count && i < 8; ++i) out[i] = values[i];
+
 }
 
 extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t *out,

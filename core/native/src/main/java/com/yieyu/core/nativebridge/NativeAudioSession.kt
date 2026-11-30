@@ -148,7 +148,8 @@ class NativeAudioSession(
      * 开了混响却听不出效果时，先看这四个数：全 0 表示卷积根本没跑。
      */
     fun convDebug(): IntArray {
-        val values = IntArray(5)
+        val values = IntArray(8)
+
         if (handle != 0L) nativeConvDebug(handle, values)
         return values
     }

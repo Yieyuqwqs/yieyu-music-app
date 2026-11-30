@@ -184,7 +184,14 @@ public:
                 h_re_[(size_t) p][(size_t) i] = (float) (value * scale);
             }
             fft_.forward(h_re_[(size_t) p].data(), h_im_[(size_t) p].data());
+            if (p == 0) {
+                for (int k = 0; k < kFft; ++k) {
+                    const float v = std::fabs(h_re_[(size_t) p][(size_t) k]);
+                    if (v > dbg_h_peak_) dbg_h_peak_ = v;
+                }
+            }
         }
+
 
         reset();
         ready_ = true;
@@ -193,8 +200,19 @@ public:
 
     bool ready() const { return ready_; }
 
+    /**
+     * 诊断探针（定标 1e6，避免整数化把小值抹成 0）：
+     *   h   = IR 频域最大幅值（0 → IR 没进 FFT）
+     *   x   = 输入块频域最大幅值（0 → 输入没进来）
+     *   acc = 累加后频域最大幅值（0 → 乘法结果被抹平）
+     */
+    int probe_h() const { return (int) (dbg_h_peak_ * 1e6f); }
+    int probe_x() const { return (int) (dbg_x_peak_ * 1e6f); }
+    int probe_acc() const { return (int) (dbg_acc_peak_ * 1e6f); }
+
     /** 诊断：分区数 / 已处理块数 / 最近一块湿声峰值（0~32767） */
     int partitions() const { return partitions_; }
+
     unsigned long long blocks_done() const { return blocks_done_; }
     int last_peak() const { return last_peak_; }
 
@@ -263,7 +281,12 @@ private:
         std::fill(in_im_.begin(), in_im_.end(), 0.0f);
         for (int i = 0; i < kBlock; ++i) in_re_[(size_t) i] = in_fifo_[(size_t) i];
         fft_.forward(in_re_.data(), in_im_.data());
+        for (int k = 0; k < kFft; ++k) {
+            const float v = std::fabs(in_re_[(size_t) k]);
+            if (v > dbg_x_peak_) dbg_x_peak_ = v;
+        }
         const int slot = hist_pos_ % partitions_;
+
         std::copy(in_re_.begin(), in_re_.end(), x_re_[(size_t) slot].begin());
         std::copy(in_im_.begin(), in_im_.end(), x_im_[(size_t) slot].begin());
 
@@ -283,8 +306,15 @@ private:
             }
         }
 
+        // 探针：累加后（逆变换前）频域最大幅值
+        for (int k = 0; k < kFft; ++k) {
+            const float v = std::fabs(acc_re_[(size_t) k]);
+            if (v > dbg_acc_peak_) dbg_acc_peak_ = v;
+        }
+
         // 3) 回到时域，重叠相加
         fft_.inverse(acc_re_.data(), acc_im_.data());
+
         for (int i = 0; i < kBlock; ++i) {
             out_fifo_[(size_t) i] = acc_re_[(size_t) i] + tail_[(size_t) i];
         }
@@ -313,6 +343,10 @@ private:
     int hist_pos_ = 0;
     unsigned long long blocks_done_ = 0;
     int last_peak_ = 0;
+    float dbg_h_peak_ = 0.0f;
+    float dbg_x_peak_ = 0.0f;
+    float dbg_acc_peak_ = 0.0f;
+
 
 
     FftRadix2 fft_;

@@ -185,9 +185,11 @@ class NativeConvolverTest {
             assertTrue("IR 应被切成 >0 个分区（dbg[2]=${dbg[2]}）", dbg[2] > 0)
             assertTrue("应已处理过整块（dbg[3]=${dbg[3]}）", dbg[3] > 0)
             assertTrue(
-                "卷积块跑过了但湿声峰值为 0（dbg=${dbg.joinToString()}) → IR/FFT 这一层有问题",
+                "湿声为零。dbg=${dbg.joinToString()} " +
+                    "（[5]=IR频域 [6]=输入频域 [7]=累加后频域，定标 1e6）",
                 dbg[4] > 0,
             )
+
 
 
 
