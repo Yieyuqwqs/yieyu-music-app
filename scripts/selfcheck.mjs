@@ -25,7 +25,7 @@
  *   node scripts/selfcheck.mjs --selftest # 只跑规则自测
  *   node scripts/selfcheck.mjs --verbose  # 打印跳过的规则
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
 // ---------------------------------------------------------------------------
@@ -1067,6 +1067,113 @@ function loadRepo() {
 // 汇总
 // ---------------------------------------------------------------------------
 
+/**
+ * 规则 23：测试信号左右反相
+ *
+ * 症状：卷积/抽头的湿声恒为 0，断言永远测不出东西（测了等于没测）。
+ * 根因：`ShortArray(n) { if (it % 2 == 0) 12000 else -12000 }` 这种"逐样本交替"，
+ *      在交错立体声里等于每一帧左 +A、右 -A —— 即**左右完全反相**；
+ *      而我们按单声道下混驱动 DSP，下混 (L+R)/2 正好是 0，等于没喂信号。
+ * 防线：测试里出现这种插值直接判失败。要交替就按帧交替 (it / 2) % 2。
+ */
+export function checkTestSignalPhase(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    if (!/(androidTest|\/test\/)/.test(file.path)) continue;
+    const lines = maskComments(file.original).split('\n');
+    // 注意：豁免标记写在注释里，而 maskComments 会把注释抹成空格，
+    // 所以标记要去未脱敏的原文里找。
+    const rawLines = file.original.split('\n');
+
+    lines.forEach((line, index) => {
+      if (!/if\s*\(\s*it\s*%\s*2\s*==\s*0\s*\)/.test(line)) return;
+      if (!/else\s+-/.test(line)) return;
+      // 反相不是永远错：测侧声道/声像时它恰恰是正确素材。
+      // 需要时在上一行或本行写 `// selfcheck-allow: test-signal-antiphase` 显式豁免。
+      const allowed = [rawLines[index], rawLines[index - 1], rawLines[index - 2]]
+        .filter(Boolean)
+        .some((l) => l.includes('selfcheck-allow: test-signal-antiphase'));
+
+      if (allowed) return;
+      problems.push({
+        rule: 'test-signal-antiphase',
+        file: file.path,
+        line: index + 1,
+        message:
+          '逐样本交替 = 左右声道完全反相；单声道下混 (L+R)/2 恰好为 0，测试会永远测不到湿声。' +
+          '改用同相正弦，或按帧交替 ((it / 2) % 2 == 0)',
+      });
+    });
+  }
+  return problems;
+}
+
+/**
+ * 规则 24：脚本里用 `grep "a\|b"`
+ *
+ * Android 的 grep 是 toybox 实现，**不支持 \| 交替**，而且不报错——
+ * 静默返回 0 结果，看起来就像"代码里没有这个东西"。
+ * 这一条曾让我误判"探针没写进文件"，白烧一轮排查。
+ */
+export function checkShellGrepAlternation() {
+  const problems = [];
+  const dir = 'scripts';
+  if (!existsSync(dir)) return problems;
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.sh')) continue;
+    const path = dir + '/' + name;
+    const text = readFileSync(path, 'utf8');
+    text.split('\n').forEach((line, index) => {
+      if (!/\bgrep\b/.test(line)) return;
+      if (!/\\\|/.test(line)) return;
+      problems.push({
+        rule: 'shell-grep-alternation',
+        file: path,
+        line: index + 1,
+        message: 'toybox grep 不支持 \\| 交替（静默返回 0）；用 grep -E，或拆成多次 grep',
+      });
+    });
+  }
+  return problems;
+}
+
+/**
+ * 规则 25：卷积诊断数组长度三处不一致
+ *
+ * convDebug 的探针要同时改三处：Kotlin 的 `IntArray(N)`、
+ * C ABI 的 `int values[N]`、JNI 的 `jint values[N]`。
+ * 少改一处不会编译失败，只会让新探针**静默读成 0**——
+ * 这次排查中我连踩两回（5→8→10）。所以让它机械地对齐。
+ */
+export function checkConvDebugConsistency(files) {
+  const problems = [];
+  const kt = files.find((f) => f.path.endsWith('nativebridge/NativeAudioSession.kt'));
+  const abi = files.find((f) => f.path.endsWith('dsp/conv_abi.cpp'));
+  const jni = files.find((f) => f.path.endsWith('cpp/native_bridge.cpp'));
+  const pick = (text, re) => {
+    const m = text ? text.match(re) : null;
+    return m ? Number(m[1]) : null;
+  };
+  const sizes = [
+    [kt, pick(kt && kt.original, /fun convDebug\(\)[\s\S]{0,200}?IntArray\((\d+)\)/)],
+    [abi, pick(abi && abi.original, /int values\[(\d+)\]/)],
+    [jni, pick(jni && jni.original, /jint values\[(\d+)\]/)],
+  ].filter(([file, size]) => file && size !== null);
+  const distinct = [...new Set(sizes.map(([, size]) => size))];
+  if (distinct.length > 1) {
+    for (const [file, size] of sizes) {
+      problems.push({
+        rule: 'conv-debug-size',
+        file: file.path,
+        line: 0,
+        message: `卷积诊断数组长度不一致（这里 ${size}，全仓库 ${distinct.join('/')}）；扩展探针时三处必须同时改`,
+      });
+    }
+  }
+  return problems;
+}
+
 function run(files) {
   const problems = [];
   for (const file of files) {
@@ -1102,6 +1209,9 @@ function run(files) {
       .flatMap((f) => checkShadowedVal(f.path, f.masked)),
   );
   problems.push(...checkNoAndroidInNativeMain(files));
+  problems.push(...checkTestSignalPhase(files));
+  problems.push(...checkShellGrepAlternation());
+  problems.push(...checkConvDebugConsistency(files));
 
   // 规则 10：cpp 未进 CMake
   const cmake = files.find((f) => f.path.endsWith('cpp/CMakeLists.txt'));
@@ -1156,9 +1266,14 @@ function run(files) {
 
 function selftest() {
   const cases = [];
+  // minCount = 0 表示"必须一条都不报"。
+  // 以前写成 problems.length >= minCount，传 0 时永远为真 ——
+  // 负向用例其实从没验过（假的安全性，正是自检最怕的东西）。
   const expect = (name, problems, minCount = 1) => {
-    cases.push({ name, ok: problems.length >= minCount, count: problems.length });
+    const ok = minCount === 0 ? problems.length === 0 : problems.length >= minCount;
+    cases.push({ name, ok, count: problems.length });
   };
+
   const fixture = (path, text) => {
     const masked = maskSource(text);
     const pkgMatch = masked.match(/^package\s+([\w.]+)/m);
@@ -1296,6 +1411,49 @@ function selftest() {
 
 
 
+
+  expect(
+    '规则23 反相的测试信号',
+    checkTestSignalPhase([
+      fixture(
+        'app/src/androidTest/java/x/T.kt',
+        'val s = ShortArray(n) { if (it % 2 == 0) 12000 else -12000 }',
+      ),
+    ]),
+  );
+  expect(
+    '规则23 同相/按帧交替不算',
+    checkTestSignalPhase([
+      fixture(
+        'app/src/androidTest/java/x/T.kt',
+        'val a = ShortArray(n) { if ((it / 2) % 2 == 0) 12000 else -12000 }',
+      ),
+    ]),
+    0,
+  );
+  expect(
+    '规则23 显式豁免后不报',
+    checkTestSignalPhase([
+      fixture(
+        'app/src/androidTest/java/x/T.kt',
+        '// selfcheck-allow: test-signal-antiphase\n' +
+          'val s = ShortArray(n) { if (it % 2 == 0) 12000 else -12000 }',
+      ),
+    ]),
+    0,
+  );
+  expect('规则24 shell 里的 grep 交替（当前仓库应为 0）', checkShellGrepAlternation(), 0);
+  expect(
+    '规则25 诊断数组长度不一致',
+    checkConvDebugConsistency([
+      fixture(
+        'core/native/src/main/java/com/yieyu/core/nativebridge/NativeAudioSession.kt',
+        'fun convDebug(): IntArray {\n    val values = IntArray(8)\n}',
+      ),
+      fixture('core/native/src/main/cpp/dsp/conv_abi.cpp', 'const int values[10] = {0};'),
+      fixture('core/native/src/main/cpp/native_bridge.cpp', 'jint values[10] = {0};'),
+    ]),
+  );
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
   // 而没人会发现（PASS 依旧会是 PASS）。

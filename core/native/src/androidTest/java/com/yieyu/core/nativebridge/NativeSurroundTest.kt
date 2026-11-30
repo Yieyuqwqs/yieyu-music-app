@@ -95,7 +95,10 @@ class NativeSurroundTest {
     fun output_staysInRangeAtFullScale() {
         NativeAudioSession(sampleRate, 2).use { session ->
             val frames = 1024
-            val shorts = ShortArray(frames * 2) { if (it % 2 == 0) 32767 else -32768 }
+            // 同相满刻度方波。原来写成逐样本交替 = 左右反相，
+            // 立体声处理里"反相"等于纯侧声道，测试就没在测正常素材了（规则 23）。
+            val shorts = ShortArray(frames * 2) { if ((it / 2) % 2 == 0) 32767 else -32768 }
+
             val bytes = ByteArray(shorts.size * 2)
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
 
