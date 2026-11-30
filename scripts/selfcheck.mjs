@@ -25,7 +25,8 @@
  *   node scripts/selfcheck.mjs --selftest # 只跑规则自测
  *   node scripts/selfcheck.mjs --verbose  # 打印跳过的规则
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+
 import { execSync } from 'node:child_process';
 
 // ---------------------------------------------------------------------------
@@ -1286,6 +1287,8 @@ function run(files) {
   problems.push(...checkMainThreadBlocking(files));
   problems.push(...checkUnbufferedDispatch(files));
   problems.push(...checkForbiddenApi(files));
+  problems.push(...checkIrAssets());
+
 
 
   // 规则 10：cpp 未进 CMake
@@ -1336,7 +1339,82 @@ function run(files) {
 }
 
 /**
+ * 规则 29：IR 资产的声道/采样率必须被卷积内核接受。
+ *
+ * 真实事故：13 个 IR 里有 3 个是 4 声道（含「大厅」bright-hall），
+ * 而 `load_ir()` 只接受 1/2 声道 → 装载失败 → **静默回退算法混响**。
+ * 界面上还是「大厅」，耳朵听到的是 Freeverb。这种"没报错但没生效"
+ * 只有读 wav 头才能发现，所以做成规则：不依赖编译、不依赖真机。
+ *
+ * 接受集从 convolver.h 的条件里解析，改内核时规则自动跟着变。
+ */
+export function checkIrAssets(entries) {
+  const problems = [];
+  let allowed = [1, 2];
+  try {
+    const src = readFileSync('core/native/src/main/cpp/dsp/convolver.h', 'utf8');
+    const found = [...src.matchAll(/ir_channels\s*!=\s*(\d+)/g)].map((m) => Number(m[1]));
+    if (found.length > 0) allowed = [...new Set(found)];
+  } catch {
+    // 解析不到就按 1/2 声道：误报比漏报更容易被发现
+  }
+
+  const list = entries || listIrAssets();
+  for (const entry of list) {
+    if (!allowed.includes(entry.channels)) {
+      problems.push({
+        rule: 'ir-asset-mismatch',
+        file: entry.path,
+        line: 0,
+        message: `${entry.channels} 声道会被 load_ir 拒绝 → 静默回退算法混响（内核只接受 ${allowed.join('/')} 声道）`,
+      });
+    }
+    if (entry.sampleRate && entry.sampleRate !== 44100) {
+      problems.push({
+        rule: 'ir-asset-mismatch',
+        file: entry.path,
+        line: 0,
+        message: `IR 采样率 ${entry.sampleRate} ≠ 44100，内核不做重采样 → 房间尺寸与音色偏`,
+      });
+    }
+  }
+  return problems;
+}
+
+/** 读 assets/ir/*.wav 的 fmt 头（只读前 64 字节，别把二进制读进内存） */
+function listIrAssets() {
+  const dir = 'app/src/main/assets/ir';
+  const out = [];
+  let names = [];
+  try {
+    names = readdirSync(dir).filter((n) => n.endsWith('.wav'));
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    const path = `ir/${name}`;
+    try {
+      const fd = openSync(`${dir}/${name}`, 'r');
+      const buffer = Buffer.alloc(64);
+      readSync(fd, buffer, 0, 64, 0);
+      closeSync(fd);
+      const at = buffer.indexOf('fmt ');
+      if (at < 0) continue;
+      out.push({
+        path,
+        channels: buffer.readUInt16LE(at + 10),
+        sampleRate: buffer.readUInt32LE(at + 12),
+      });
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+/**
  * 规则 28：禁用"看起来该有、其实不存在"的 API。
+
  *
  * 为什么需要这条：`player.currentMetadata` 这种写法**语法完全合法**，
  * Kotlin 编译器要到编译期才报 `Unresolved reference`，而我本地没有 JDK/Gradle，
@@ -1611,7 +1689,22 @@ function selftest() {
   );
 
   expect(
+    '规则29 4 声道 IR 会被内核拒绝',
+    checkIrAssets([{ path: 'ir/bright-hall.wav', channels: 4, sampleRate: 44100 }]),
+  );
+  expect(
+    '规则29 2 声道 44.1k 放行',
+    checkIrAssets([{ path: 'ir/ok.wav', channels: 2, sampleRate: 44100 }]),
+    0,
+  );
+  expect(
+    '规则29 采样率不匹配要报',
+    checkIrAssets([{ path: 'ir/48k.wav', channels: 2, sampleRate: 48000 }]),
+  );
+
+  expect(
     '规则28 media3 不存在的 currentMetadata',
+
     checkForbiddenApi([fixture('core/p/N.kt', 'package p\nclass N { fun f() { val m = player.currentMetadata } }')]),
   );
   expect(
@@ -1665,7 +1758,14 @@ function selftest() {
  * 不是换语言或用更快的循环能解决的问题。与其让它误报、被我习惯性忽略，
  * 不如明确降级为提示：有意义，但不阻塞。
  */
-const HINT_RULES = new Set(['missing-suspend', 'unresolved-import', 'unknown-state-field']);
+const HINT_RULES = new Set([
+  'missing-suspend',
+  'unresolved-import',
+  'unknown-state-field',
+  // 4 声道 IR 还没支持：先提示。AUDIO-PARITY.md 方案 A 落地后移出本集合（改严格失败）
+  'ir-asset-mismatch',
+]);
+
 
 const args = process.argv.slice(2);
 if (args.includes('--selftest')) {

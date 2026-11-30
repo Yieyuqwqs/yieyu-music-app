@@ -1,0 +1,84 @@
+# 混响 / 环绕：与老项目的差距排查（证据 + 方案）
+
+> 用户反馈："混响还有环绕已经做出来了但没接真实数据，跟老项目一比完全没有可比性。"
+> 这份文件是**排查结论**，不是实现说明。每条结论都能在代码里指到行。
+
+## 一、先排除"没接线"
+
+链路是通的，逐段核对过：
+
+```
+PlayerExtras 按钮 → PlayerIntent.Reverb/SurroundChanged → PlayerViewModel.process
+  → MusicPlayer.setReverb/setSurround → ExoMusicPlayer → SpectrumAudioProcessor
+  → SoundTap(NativeSoundTap) → yieyu_session_set_reverb/set_surround → audio_session.cpp
+```
+
+- `SpectrumAudioProcessor.onConfigure` 会把当前参数**重放**给新建的 tap（第 106~111 行），
+  所以切歌/换音质导致管道重建后不会丢效果。
+- `NativeSoundTap` 每个方法都是真转发，没有 TODO/空实现。
+- 关闭时逐字节直通（convolver/surround 都有 `active()` 判定），这点没问题。
+
+**结论：不是没接，是接上了但质量不达标。**
+
+## 二、混响：五个真实缺陷
+
+| # | 缺陷 | 证据（文件:行） | 后果 |
+| --- | --- | --- | --- |
+| 1 | **只接受 1/2 声道 IR**，4 声道直接拒绝 | `dsp/convolver.h` `load_ir()`：`ir_channels != 1 && ir_channels != 2 → return false` | `bright-hall.wav`（大厅，4ch）、`spreader50-65ms.wav`（卫生间，4ch）、`dining-living-true-stereo.wav` 全部装载失败 → **回退算法混响**。你以为在听大厅 IR，其实听的是 Freeverb |
+| 2 | 双声道 IR 被**混成单声道**再卷积 | 同上：`0.5f * (ir[idx*2] + ir[idx*2+1])` | 没有真立体声卷积，左右同一个房间冲激 → "所有房间都是一个大厅"的糊 |
+| 3 | **不做 IR 重采样** | `convolver.h` 无任何 resample；`WavReader` 也不重采样 | 音源是 48k 时，44.1k 的 IR 被当作 48k 用 → 房间小 8.8%、尾巴偏亮，越长越明显。**实测资产里 `s2_r4_bd.wav`、`s3_r1_bd.wav` 本身就是 48k**（规则 29 扫出来的） |
+
+| 4 | 归一化目标是经验值 `0.1/rms` | `convolver.h` `scale = 0.1/rms` | 与干声比例靠猜；老项目是 `10^(-58*0.05)/rms * 44100/rate * (4ch?0.5:1)`，有参考量级 |
+| 5 | **均匀分区**（块 256、FFT 1024） | `convolver.h` 头部注释明确写了"不照抄三档分区" | 早期反射被抹平、整体多 5.8ms 延迟；老项目 128/1024/8192 三档，早期反射清晰 |
+
+对照老项目（`Yieyu-music-main/android/sound-effects/.../WaveImpulse.java` /
+`PartitionedConvolver.java`）：
+
+- `WaveImpulse` 明确接受 **1/2/4 声道**，4 声道按真立体声矩阵卷积；
+- 装载时把 IR **重采样到会话采样率**（窗口加权插值）；
+- `PartitionedConvolver` 三档分区，每档独立 offset；
+- 归一化带采样率补偿与 4 声道减半。
+
+### 附带发现：效果的"推不上去"
+
+老项目卷积混响有 **原声音量 / 效果音量** 两个滑杆（截图里 80% / 240%），
+我们的 `wet` 只能到 100%。这也是"怎么调都不够味"的直接原因之一。
+
+## 三、环绕：算法逐常量一致，差在语境
+
+逐行比过 `SurroundProcessor.java` ↔ `dsp/surround.h`：
+
+- 常量表一致：`SPLIT_HZ 200`、`CROSS_LP 1600`、`REFLECT_LP 3000`、
+  `GATE_OFF 0.004 / GATE_ON 0.090`、`ROTATE_MID_DEPTH 0.35`、`OUTPUT_TRIM 1.045`
+- 模式→目标权重一致（WIDE/IMMERSE/ROTATE/VIPER 四条分支数值相同）
+- 平滑系数、能量门控、增益补偿一致
+
+**所以环绕本身不是"低配版"**。它听起来不如老项目，是两个环境差异：
+
+1. 老项目环绕前面接着**真实卷积混响**，空间线索是"房间 + 加宽"叠加；
+   我们前面是 Freeverb（缺陷 1、2、3），叠加后只剩"加宽 + 糊"。
+2. 老项目能推效果音量到 240%，空间项电平本来就更高。
+
+还有一个待验证项：**单声道素材**时 `channels < 2` 直接跳过环绕（老项目同逻辑），
+所以如果某些歌的流是单声道，环绕开了也没反应——这需要真机日志确认，不猜。
+
+## 四、下一步（三档方案，按代价排序）
+
+| 方案 | 内容 | 代码量 | 预期听感 |
+| --- | --- | --- | --- |
+| **A** | 修 4 声道 IR（矩阵卷积）+ IR 重采样到会话率 + 归一化改参考量级 | ~120 行 | 大厅/卫生间第一次真正用上 IR；房间之间能听出区别 |
+| **B** | A + 真立体声内核（L/R 各自 kernel）+ 原声/效果双音量（效果可 >100%） | ~200 行 | 宽度和"头外感"接近老项目 |
+| **C** | B + 三档分区（128/1024/8192） | ~150 行 | 早期反射清晰度对齐；CPU 上升，需真机压测 |
+
+**建议顺序：A → 装机听 → B → 装机听**。C 等 CPU 预算（我们已有 `timing()` 的 avg/max/超预算计数可判）。
+
+不做的事：不把老项目的 Java 卷积照抄过来（`jTransforms` 依赖、且我们已有 C++ 分区实现），
+只搬它解决过的**问题**：4 声道矩阵、采样率、三档分区、双音量。
+
+## 五、这次要顺手固化的检查（防复发）
+
+静态检查：扫 `app/src/main/assets/ir/*.wav` 的 wav 头，读出**声道数 / 采样率 / 位深**，
+与 `dsp/convolver.h` 的接受集比对——对不上就报，不依赖编译、不依赖真机。
+
+- 现状会命中 3 个 4 声道文件 → 先作为**提示**（不阻塞 CI），
+  A 方案落地后立刻改成**严格失败**，防止以后再加一个 4 声道 IR 又静默回退。
