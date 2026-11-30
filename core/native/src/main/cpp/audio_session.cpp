@@ -120,20 +120,22 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels, in
 
 extern "C" void yieyu_session_destroy(yieyu_session *session) {
     if (session == nullptr) return;
-    if (session->eq != nullptr) {
-        yieyu_vinyl_destroy(session->vinyl);
+    // 每个内核各自判空销毁。原来这段被 if (eq != nullptr) 整个罩住，
+    // 结果是"没开过 EQ 的会话销毁时，味精/环绕/混响/卷积全都泄漏"。
+    yieyu_vinyl_destroy(session->vinyl);
     yieyu_surround_destroy(session->surround);
     yieyu_reverb_destroy(session->reverb);
     yieyu_conv_destroy(session->conv);
-
-
-
     yieyu_eq31_destroy(session->eq);
-        session->eq = nullptr;
-    }
+    session->vinyl = nullptr;
+    session->surround = nullptr;
+    session->reverb = nullptr;
+    session->conv = nullptr;
+    session->eq = nullptr;
     /* std::vector 在这里自己析构，不需要任何 free */
     delete session;
 }
+
 
 extern "C" void yieyu_process_block(yieyu_session *session,
                                     const int16_t *in, int sample_count,

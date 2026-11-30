@@ -109,6 +109,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | `tools/ship.mjs` | 提交 + 等闸门 + 写报告，一条命令 | `node tools/ship.mjs --msg 说明.md 文件…` |
 | `tools/verify.mjs` | 本地静态检查 + 等 CI + 解析失败用例 | `node tools/verify.mjs [local\|ci\|all] [--out 文件]` |
 | `tools/table-fix.mjs` | 修被劈开的 Markdown 表格（续行接回 / 删中间空行） | `node tools/table-fix.mjs --write` |
+| `tools/conv-check.mjs` | 卷积算法验证：JS 重实现分区卷积，与朴素卷积逐点对比（无编译器也能验） | `node tools/conv-check.mjs` |
+
 
 
 
