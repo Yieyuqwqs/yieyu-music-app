@@ -20,37 +20,6 @@ class NativeLosslessProbe(
     fftSize: Int = DEFAULT_FFT,
 ) : Closeable {
 
-    /** 一次统计结果。字段含义与 C 侧 [yieyu::LosslessReport] 一一对应。 */
-    data class Report(
-        /** 高频截止点（Hz）；0 = 判不出来 */
-        val cutoffHz: Double,
-        /** 截止点以上的残余电平（dB，相对 1~4kHz）；越小说明切得越干净 */
-        val levelDb: Double,
-        /** 0..1：数据量与墙壁干净程度的乘积 */
-        val confidence: Double,
-        val verdict: Int,
-        /** 已累计的 FFT 帧数 */
-        val frames: Int,
-        /** 已统计秒数 */
-        val seconds: Double,
-    ) {
-        /** 有没有得出档位（帧数不够时是 false，界面必须如实说"还在攒"） */
-        val isConclusive: Boolean get() = verdict != VERDICT_UNKNOWN
-
-        /** 给人看的一句话结论；永远带"大概率"三个字 */
-        val label: String
-            get() = when (verdict) {
-                VERDICT_TRUE -> "大概率真无损（截止 ${fmt(cutoffHz)}）"
-                VERDICT_320 -> "大概率 320k 转码（截止 ${fmt(cutoffHz)}）"
-                VERDICT_MID -> "大概率 192~256k（截止 ${fmt(cutoffHz)}）"
-                VERDICT_LOW -> "大概率 128k 或更低（截止 ${fmt(cutoffHz)}）"
-                else -> "还判不了（已统计 ${"%.1f".format(seconds)} 秒）"
-            }
-
-        private fun fmt(hz: Double): String =
-            if (hz >= 1000.0) "%.1fk".format(hz / 1000.0) else "%.0fHz".format(hz)
-    }
-
     private var handle: Long = 0L
 
     val isReady: Boolean get() = handle != 0L
@@ -78,11 +47,11 @@ class NativeLosslessProbe(
         if (handle == 0L) 0 else nativeDrain(handle, maxFrames)
 
     /** 取当前统计；so 未加载或参数异常返回 null（不要当成"已有结论"） */
-    fun report(): Report? {
+    fun report(): LosslessReport? {
         if (handle == 0L) return null
         val out = DoubleArray(SLOTS)
         if (nativeReport(handle, out) != SLOTS) return null
-        return Report(
+        return LosslessReport(
             cutoffHz = out[0],
             levelDb = out[1],
             confidence = out[2],
@@ -114,11 +83,11 @@ class NativeLosslessProbe(
     companion object {
         /** 4096 点在 44.1k 下约 10.8Hz/bin：判 14.5k/16k/19.5k 这三道坎够用 */
         const val DEFAULT_FFT = 4096
-        const val VERDICT_UNKNOWN = 0
-        const val VERDICT_TRUE = 1
-        const val VERDICT_320 = 2
-        const val VERDICT_MID = 3
-        const val VERDICT_LOW = 4
-        private const val SLOTS = 6
+        const val VERDICT_UNKNOWN = LosslessReport.VERDICT_UNKNOWN
+        const val VERDICT_TRUE = LosslessReport.VERDICT_TRUE
+        const val VERDICT_320 = LosslessReport.VERDICT_320
+        const val VERDICT_MID = LosslessReport.VERDICT_MID
+        const val VERDICT_LOW = LosslessReport.VERDICT_LOW
+        private const val SLOTS = LosslessReport.SLOTS
     }
 }

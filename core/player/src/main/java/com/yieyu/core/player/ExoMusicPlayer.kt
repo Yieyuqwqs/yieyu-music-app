@@ -168,6 +168,8 @@ class ExoMusicPlayer @Inject constructor(
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val id = mediaItem?.mediaId ?: return
+            // 换了歌：假无损的统计必须清零，否则会把上一首的频谱算到这一首头上
+            spectrumProcessor.resetLossless()
             val songs = _state.value.queue
             val index = songs.indexOfFirst { it.id == id }
             updateState {
@@ -815,6 +817,7 @@ class ExoMusicPlayer @Inject constructor(
             " playing=" + exoPlayer.isPlaying +
             " items=" + exoPlayer.mediaItemCount +
             " pos=" + exoPlayer.currentPosition +
+            " ll=" + (spectrumProcessor.pollLossless()?.short ?: "-") +
             " err=" + errorText
         _state.update { it.copy(audioDebug = line) }
     }

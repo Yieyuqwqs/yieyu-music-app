@@ -27,6 +27,10 @@
 
 #include "vinyl_abi.h"
 
+#include "lossless_probe.h"
+
+#include <memory>
+
 
 #include <cmath>
 #include <cstdint>
@@ -44,6 +48,9 @@ struct yieyu_session {
     /* 单声道混音后的样本（环形），以及分析时用来把窗口拉平的缓冲 */
     std::vector<int16_t> ring;
     std::vector<int16_t> fft_block;
+
+    /* 假无损鉴别器：常驻（不吃声音，只读输入做统计），音频线程只喂不做 FFT */
+    std::unique_ptr<yieyu::LosslessProbe> lossless;
 
     /* 味精（黑胶/胆机）：按需创建，关闭时一个样本都不动 */
     yieyu_vinyl *vinyl = nullptr;
@@ -114,6 +121,14 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels, in
     session->channels = channels;
     session->fft_size = round_pow2(fft_size > 0 ? fft_size : 1024);
     session->bin_count = bin_count;
+
+    /* 鉴别器用固定 4096 点：约 10.8Hz/bin（44.1k），判 14.5k/16k/19.5k 三道坎够用。
+     * 与频谱显示的 fft_size 无关 —— 视觉要快，判档要细，两件事别绑在一起。 */
+    try {
+        session->lossless = std::make_unique<yieyu::LosslessProbe>(sample_rate, channels, 4096);
+    } catch (...) {
+        session->lossless = nullptr;  /* 建不起来就当没有这个功能，绝不拖垮播放 */
+    }
 
     /* 环形缓冲至少装得下两帧，否则 analyze 永远取不到完整窗口 */
     int capacity = YIEYU_SESSION_RING_CAPACITY;
@@ -226,6 +241,12 @@ apply_gain = 0 时只有 memcpy —— 这条路径不可能把声音改坏。 *
     }
 
 
+
+    /* 1.9) 假无损鉴别器：喂的是**原始输入**（处理前），否则自己加的 EQ 会把结论带偏。
+     *      只做下混 + 入队，FFT 由 UI 线程 poll 时做。 */
+    if (session->lossless) {
+        session->lossless->feed(in, sample_count, session->channels);
+    }
 
     /* 2) 统计 + 环形缓冲（用原始输入：频谱显示的是"处理前"的声音）。音频线程上就这么多活儿。 */
     const int channels = session->channels > 0 ? session->channels : 1;
@@ -581,4 +602,23 @@ extern "C" int yieyu_session_vinyl_enabled(yieyu_session *session) {
 
 extern "C" int yieyu_session_eq_enabled(yieyu_session *session) {
     return session != nullptr && session->eq_enabled != 0 ? 1 : 0;
+}
+
+extern "C" int yieyu_session_lossless_poll(yieyu_session *session, double *out, int capacity) {
+    if (session == nullptr || out == nullptr || capacity < YIEYU_LOSSLESS_SLOTS) return 0;
+    if (!session->lossless) return 0;
+    /* 先补做最多 16 帧 FFT（约 1.5 秒音频），再取结论 —— 分析全在这一侧，音频线程不碰 */
+    session->lossless->drain(16);
+    const yieyu::LosslessReport report = session->lossless->report();
+    out[0] = report.cutoff_hz;
+    out[1] = report.level_db;
+    out[2] = report.confidence;
+    out[3] = static_cast<double>(report.verdict);
+    out[4] = static_cast<double>(report.frames);
+    out[5] = report.seconds;
+    return YIEYU_LOSSLESS_SLOTS;
+}
+
+extern "C" void yieyu_session_lossless_reset(yieyu_session *session) {
+    if (session != nullptr && session->lossless) session->lossless->reset();
 }

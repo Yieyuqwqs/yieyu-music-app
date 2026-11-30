@@ -34,6 +34,16 @@ interface SoundTap : Closeable {
     fun analyze(bins: FloatArray): Int
 
     /**
+     * UI 线程调用：取一次假无损统计（内部会补做 FFT，别在音频线程调）。
+     * 默认 null = 这个抽头没有鉴别器；调用方必须如实处理，不能当成"真无损"。
+     */
+    fun pollLossless(): LosslessReport? = null
+
+    /** 切歌时清空鉴别统计。默认空实现 */
+    fun resetLossless() {
+    }
+
+    /**
      * 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。
      * 默认空实现：假实现（单测）可以不关心 EQ。
      */
@@ -124,6 +134,12 @@ class NativeSoundTap(
     ) != null
 
     override fun analyze(bins: FloatArray): Int = session.analyze(bins)
+
+    override fun pollLossless(): LosslessReport? = session.pollLossless()
+
+    override fun resetLossless() {
+        session.resetLossless()
+    }
 
     override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
         session.setEq(enabled = enabled, bands = bands, gainsDb = gainsDb)

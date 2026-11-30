@@ -240,6 +240,27 @@ class NativeAudioSession(
         return nativeAnalyze(handle, bins, bins.size)
     }
 
+    /**
+     * 假无损：取一次统计。
+     *
+     * 内部会先补做最多 16 帧 FFT（约 1.5 秒音频），所以**只在 UI 线程调**。
+     * 返回 null = 这条会话没有鉴别器（so 未加载 / 创建失败），界面要如实说"不可用"。
+     */
+    fun pollLossless(): LosslessReport? {
+        if (handle == 0L) return null
+        val out = DoubleArray(LosslessReport.SLOTS)
+        return if (nativeLosslessPoll(handle, out) == LosslessReport.SLOTS) {
+            LosslessReport.fromSlots(out)
+        } else {
+            null
+        }
+    }
+
+    /** 清空鉴别统计（切歌时调） */
+    fun resetLossless() {
+        if (handle != 0L) nativeLosslessReset(handle)
+    }
+
     override fun close() {
         if (handle != 0L) {
             nativeDestroy(handle)
@@ -269,6 +290,8 @@ class NativeAudioSession(
     ): Boolean
 
     private external fun nativeAnalyze(handle: Long, binsOut: FloatArray, maxBins: Int): Int
+    private external fun nativeLosslessPoll(handle: Long, out: DoubleArray): Int
+    private external fun nativeLosslessReset(handle: Long)
 
     private external fun nativeSetEq(
         handle: Long,

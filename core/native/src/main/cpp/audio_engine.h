@@ -174,6 +174,24 @@ int yieyu_session_eq_enabled(yieyu_session *session);
  */
 int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int max_bins);
 
+/* ------------------------------------------------------------------ */
+/* 假无损鉴别器（挂在这个会话上，跟播放同一条音频流）                    */
+/* ------------------------------------------------------------------ */
+
+#define YIEYU_LOSSLESS_SLOTS 6
+
+/**
+ * 取一次统计。**内部会先抽干环形缓冲里的 FFT 帧**（最多 16 帧），
+ * 所以这是"分析线程"接口：不要从音频回调里调。
+ *
+ * out 顺序：[0] cutoff_hz [1] level_db [2] confidence [3] verdict [4] frames [5] seconds
+ * @return 写入槽数；没数据/参数非法返回 0（调用方不得当作"已判定"）
+ */
+int yieyu_session_lossless_poll(yieyu_session *session, double *out, int capacity);
+
+/** 清空统计（切歌时调；换格式会重建会话，不用手动清） */
+void yieyu_session_lossless_reset(yieyu_session *session);
+
 /* ---- Steam Audio（可选依赖）---- */
 /** 编译期是否链接了 Steam Audio：1 = 链上了 */
 int yieyu_phonon_available(void);

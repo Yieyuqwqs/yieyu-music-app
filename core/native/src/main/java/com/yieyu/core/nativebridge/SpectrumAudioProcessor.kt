@@ -291,6 +291,23 @@ class SpectrumAudioProcessor(
 
 
     /**
+     * UI 线程调用：取一次假无损统计。
+     *
+     * 内部会补做最多 16 帧 FFT（约 1.5 秒音频），所以别在音频线程调。
+     * 返回 null = 这条路不可用（抽头没建起来 / so 没加载），界面必须如实显示"不可用"。
+     */
+    fun pollLossless(): LosslessReport? {
+        val current = tap ?: return null
+        if (!current.isReady) return null
+        return runCatching { current.pollLossless() }.getOrNull()
+    }
+
+    /** 切歌时清空统计；抽头没建好就什么都不用做 */
+    fun resetLossless() {
+        runCatching { tap?.resetLossless() }
+    }
+
+    /**
      * UI 线程调用：取一帧频谱。
      * 抽头不可用或没有新数据时返回 0，调用方跳过这一帧即可。
      */

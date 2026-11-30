@@ -13,8 +13,8 @@ import org.junit.Test
  *
  * 用合成信号验证四道坎——这几条错了，界面给出的结论就是瞎猜：
  * 1. 满频段内容 → 判"大概率真无损"
- * 2. 只有 16k 以下内容 → 判"320k 档"
- * 3. 只有 12k 以下内容 → 判"128k 或更低"
+ * 2. 只有 17k 以下内容 → 判"320k 档"
+ * 3. 只有 11.5k 以下内容 → 判"128k 或更低"
  * 4. 只喂 0.2 秒 → **不给结论**（宁可说不知道，也不能拿几帧音频断言）
  *
  * 合成方法：在 1k~上限之间铺一串正弦（间隔 400Hz），再用汉宁窗淡入淡出避免咔哒。
@@ -77,12 +77,12 @@ class NativeLosslessProbeTest {
     }
 
     @Test
-    fun cutAt16k_isReportedAs320k() {
-        val report = analyze(15_500.0)
-        assertTrue("16k 截断应判 320k 档，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_320)
+    fun cutAt17k_isReportedAs320k() {
+        val report = analyze(17_000.0)
+        assertTrue("17k 截断应判 320k 档，实际：${report.label}", report.verdict == NativeLosslessProbe.VERDICT_320)
         assertTrue(
-            "截止点应落在 15k~17k，实际 ${report.cutoffHz}",
-            report.cutoffHz in 14_800.0..17_200.0,
+            "截止点应落在 16k~18k，实际 ${report.cutoffHz}",
+            report.cutoffHz in 16_200.0..18_000.0,
         )
     }
 

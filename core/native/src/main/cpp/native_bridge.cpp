@@ -256,6 +256,26 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeAnalyze(
     return written;
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeLosslessPoll(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jdoubleArray out) {
+    yieyu_session *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr || out == nullptr) return 0;
+    if (env->GetArrayLength(out) < YIEYU_LOSSLESS_SLOTS) return 0;
+
+    double report[YIEYU_LOSSLESS_SLOTS];
+    const int written = yieyu_session_lossless_poll(session, report, YIEYU_LOSSLESS_SLOTS);
+    if (written <= 0) return 0;
+    env->SetDoubleArrayRegion(out, 0, written, report);
+    return written;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeLosslessReset(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    yieyu_session_lossless_reset((yieyu_session *) (intptr_t) handle);
+}
+
 // ---- Steam Audio 自检 ----
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativePhononAvailable(
