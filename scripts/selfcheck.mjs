@@ -1492,6 +1492,27 @@ function run(files) {
     problems.push({ rule: 'probe-sim', path: 'scripts/selfcheck.mjs', line: 0, message: '阈值对比失败：' + error.message });
   }
   problems.push(...checkDuplicateMacroDefines(files));
+  try {
+    const irNoticePath = 'NOTICE-ir.txt';
+    const steamNoticePath = 'NOTICE-steamaudio.txt';
+    const fetchIrPath = 'scripts/fetch-ir.sh';
+    if (existsSync(fetchIrPath)) {
+      const fetchText = readFileSync(fetchIrPath, 'utf8');
+      const block = /MANIFEST="([\s\S]*?)"\n/.exec(fetchText);
+      const names = block
+        ? block[1].split('\n').map((line) => line.trim().split(/\s+/)[0]).filter(Boolean)
+        : [];
+      problems.push(
+        ...checkNoticeCoverage(
+          existsSync(irNoticePath) ? readFileSync(irNoticePath, 'utf8') : '',
+          existsSync(steamNoticePath) ? readFileSync(steamNoticePath, 'utf8') : '',
+          names,
+        ),
+      );
+    }
+  } catch (error) {
+    problems.push({ rule: 'notice', file: 'scripts/selfcheck.mjs', line: 0, message: '署名检查失败：' + error.message });
+  }
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   try {
@@ -1837,6 +1858,68 @@ export function checkKotlinNestedComment(path, original) {
   }
   return problems;
 }
+/**
+ * 规则 40：用到第三方素材就必须有署名文件，且清单逐个覆盖（发布合规）。
+ *
+ * 事故背景：IR 是 OpenAIR 的 CC BY 3.0 素材，早期只在 fetch 脚本注释里写了一句出处，
+ * 仓库里没有署名文件——CC BY 的署名义务是"分发时可见"，写在注释里等于没有。
+ * 这类错误不会让任何测试变红，只会在上架/被投诉时炸。
+ *
+ * 判据：
+ *   ① IR 清单（scripts/fetch-ir.sh 的 MANIFEST）里每个 wav 都必须在 NOTICE-ir.txt 出现
+ *   ② NOTICE-steamaudio.txt 必须存在且写明 Apache License 2.0
+ *   ③ NOTICE-ir.txt 必须写明 CC BY 3.0
+ * 不校验作者姓名：署名信息不全时宁可写"待补"，也不编造（见文件里的补充说明）。
+ */
+export function checkNoticeCoverage(irNotice, steamNotice, manifestNames) {
+  const problems = [];
+  const irText = irNotice || '';
+  const steamText = steamNotice || '';
+  if (!irText) {
+    problems.push({
+      rule: 'notice',
+      file: 'NOTICE-ir.txt',
+      line: 0,
+      message: '缺少 IR 署名文件：分发 CC BY 素材必须有可见署名',
+    });
+  } else {
+    if (!/CC BY 3\.0|CC-BY-3\.0|Creative Commons Attribution 3\.0/.test(irText)) {
+      problems.push({
+        rule: 'notice',
+        file: 'NOTICE-ir.txt',
+        line: 0,
+        message: 'IR 署名文件没写明许可证 CC BY 3.0',
+      });
+    }
+    for (const name of manifestNames) {
+      if (!irText.includes(name)) {
+        problems.push({
+          rule: 'notice',
+          file: 'NOTICE-ir.txt',
+          line: 0,
+          message: '清单里的 ' + name + ' 没有出现在署名文件里（加了 IR 没写署名）',
+        });
+      }
+    }
+  }
+  if (!steamText) {
+    problems.push({
+      rule: 'notice',
+      file: 'NOTICE-steamaudio.txt',
+      line: 0,
+      message: '缺少 Steam Audio 署名文件（Apache-2.0 要求随分发保留）',
+    });
+  } else if (!/Apache License, Version 2\.0|Apache-2\.0/.test(steamText)) {
+    problems.push({
+      rule: 'notice',
+      file: 'NOTICE-steamaudio.txt',
+      line: 0,
+      message: 'Steam Audio 署名文件没写明 Apache License 2.0',
+    });
+  }
+  return problems;
+}
+
 /**
  * 规则 39：同名宏只能在仓库里定义一次（CI #454）。
  *
@@ -2361,6 +2444,17 @@ function selftest() {
   const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
   const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
   // 规则 39：同一个宏两个值（CI #454 原样）
+  const irNoticeOk = 'CC BY 3.0\nbright-hall.wav\ncinema-diningroom.wav\n';
+  const steamNoticeOk = 'Licensed under the Apache License, Version 2.0.\n';
+  expect('规则40 署名齐全放行', checkNoticeCoverage(irNoticeOk, steamNoticeOk, ['bright-hall.wav']), 0);
+  expect(
+    '规则40 清单里的 IR 没署名必须报',
+    checkNoticeCoverage(irNoticeOk, steamNoticeOk, ['bright-hall.wav', 'feedback-spring.wav']),
+    1,
+  );
+  expect('规则40 缺 IR 署名文件必须报', checkNoticeCoverage('', steamNoticeOk, ['bright-hall.wav']), 1);
+  expect('规则40 缺 Steam Audio 署名必须报', checkNoticeCoverage(irNoticeOk, '', ['bright-hall.wav']), 1);
+  expect('规则40 许可证没写清楚必须报', checkNoticeCoverage('这里只有文件名 bright-hall.wav', steamNoticeOk, ['bright-hall.wav']), 1);
   expect(
     '规则39 同宏两值必须报',
     checkDuplicateMacroDefines([

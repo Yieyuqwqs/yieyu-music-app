@@ -1,0 +1,29 @@
+本产品包含混响脉冲响应（IR）音频素材，原始出处为 OpenAIR（Open Acoustics Impulse Response database）。
+  https://www.openairlib.net
+  许可证：Creative Commons Attribution 3.0 Unported（CC BY 3.0）
+  https://creativecommons.org/licenses/by/3.0/
+
+按 CC BY 3.0 要求，我们在此署名原作者与出处。这批文件经由本项目发起人自己的镜像仓库取得，未做音频内容修改：
+
+  https://github.com/Yieyuqwqs/Yieyu-music/tree/main/android/sound-effects/src/main/assets/lx_sound_effects
+
+随本产品分发的文件（13 个，SHA-256 见 scripts/fetch-ir.sh 的 MANIFEST）：
+  bright-hall.wav
+  cardiod-35-10-spread.wav
+  cinema-diningroom.wav
+  dining-living-true-stereo.wav
+  feedback-spring.wav
+  filter-telephone.wav
+  living-bedroom-leveled.wav
+  matrix-reverb1.wav
+  matrix-reverb2.wav
+  s2_r4_bd.wav
+  s3_r1_bd.wav
+  spreader50-65ms.wav
+  tim-omni-35-10-magnetic.wav
+
+署名补充说明（诚实记录，不编造）：
+  以上文件名沿用 OpenAIR 数据集里的命名，但**逐条到原作者/录音地点**的对应关系尚未核实，
+  因此这里只做数据集级别署名（出处 + 许可证 + 未修改声明），不虚构个人姓名。
+  后续补法：到 https://www.openairlib.net 按文件名检索条目，把每个条目的作者与场地填到本文件，
+  规则 40 只校验"清单里每个 IR 都在本文件出现"，不校验作者字段——宁可标注"待补"，也不填假的。

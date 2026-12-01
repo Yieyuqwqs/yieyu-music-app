@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  法律/署名文案（发布前合规用）。
+  为什么放资源而不是硬编码：关于页由 P4 重建，届时直接引用这些字符串，
+  免得"文案写在代码里"和"NOTICE 文件里"两份对不上（规则 40 只钉文件，钉不到界面）。
+
+  与文件对应关系：
+    legal_notice_steamaudio → NOTICE-steamaudio.txt（Apache-2.0）
+    legal_notice_ir          → NOTICE-ir.txt（CC BY 3.0，OpenAIR）
+-->
+<resources>
+    <string name="legal_notice_steamaudio">本应用使用 Steam Audio（Valve Corporation，Apache License 2.0）提供空间音频与头相关传输函数。</string>
+    <string name="legal_notice_ir">混响素材来自 OpenAIR 脉冲响应数据集（CC BY 3.0），仅用于混响卷积，未修改音频内容。</string>
+    <string name="legal_notice_opensource">完整第三方许可与署名见应用内「关于」页；源码仓库内的 NOTICE-*.txt 为权威副本。</string>
+</resources>
