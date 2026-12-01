@@ -34,6 +34,11 @@
   `extern "C"` 只用于 ABI 边界
 - **新文件先写 import 区再写实现**：这台机器没有编译器，漏 import 只能等 CI 红（#462 两次都是这个）
 - **调用库 API 前先确认它是公开 API**：拿不准就用 Android 自带能力，别借库内部实现（规则 46）
+- **自绘通知（RemoteViews）三件事，缺一件就是"CI 全绿、真机看不到通知"**：
+  ① 引用的 `R.id.X` 必须在对应布局文件里真实存在（展开态独占控件列白名单）——规则 45
+  ② 不碰 `MediaButtonReceiver` / `buildMediaButtonPendingIntent` 这类库内部 API，动作走自己模块的显式广播
+  ③ 新文件先把 import 区写全再写正文（本地没编译器，漏 import 只能等 5 分钟 CI 告诉你）
+- **改完跑 `sh scripts/preflight.sh`**：能本地抓到的错，绝不留到 CI 那一轮
 - 不往仓库塞大二进制；第三方 SDK 走 `scripts/fetch-steamaudio.sh` 那种"下载 + 校验 + 条件链接"
 - 不抄第三方项目的 UI 资源（背景图/字体/图标）
 
