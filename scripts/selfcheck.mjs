@@ -2205,6 +2205,77 @@ export function checkDuplicateMacroDefines(files) {
  * 加的时候以为能定位问题，真出事时导出里根本没有那一节，等于白记。
  * 规则口径：core 下任何名为 *Probe.kt 的文件，它的对象名必须在本文件之外被引用。
  */
+/**
+ * 规则 45：自绘通知引用的控件 id，必须在布局里真实存在。
+ *
+ * 为什么这条规则值钱：RemoteViews 的 id 写错**不会**在编译期报错，
+ * 编译、单测、静态检查全都过，一直到真机通知栏 inflate 时才炸——
+ * 表现是"通知消失"或系统提示"某应用的通知无法显示"。
+ * 这是本项目最贵的一类错误：CI 全绿但用户看不到通知。
+ *
+ * 口径：
+ * - 自绘代码里出现的 R.id.X 必须存在于本模块的每个布局中
+ * - 只有展开态才有的控件（进度、收藏）列进白名单，必须且只能出现在 expanded 布局
+ */
+export function checkNotificationIds(layouts, builderText) {
+  const problems = [];
+  if (!layouts || layouts.length === 0 || !builderText) return problems;
+  const expandedOnly = new Set(['yieyu_progress', 'yieyu_favorite']);
+
+  const idsOf = (text) => new Set(Array.from(text.matchAll(/@\+id\/(\w+)/g)).map((m) => m[1]));
+  const layoutIds = layouts.map((layout) => ({
+    file: layout.file,
+    expanded: /expanded/.test(layout.file),
+    ids: idsOf(layout.text),
+  }));
+  const referenced = Array.from(new Set(Array.from(builderText.matchAll(/R\.id\.(\w+)/g)).map((m) => m[1])));
+
+  for (const id of referenced) {
+    const holders = layoutIds.filter((layout) => layout.ids.has(id));
+    if (holders.length === 0) {
+      problems.push({
+        rule: 'notification-ids',
+        file: layouts[0].file,
+        line: 0,
+        message: 'R.id.' + id + ' 在任何布局里都不存在——真机 inflate 会崩，通知直接不显示',
+      });
+      continue;
+    }
+    if (expandedOnly.has(id)) {
+      const wrong = holders.filter((layout) => !layout.expanded);
+      if (wrong.length > 0) {
+        problems.push({
+          rule: 'notification-ids',
+          file: wrong[0].file,
+          line: 0,
+          message: id + ' 只应出现在展开态布局（紧凑态没有它）',
+        });
+      }
+      const missing = layoutIds.filter((layout) => layout.expanded && !layout.ids.has(id));
+      if (missing.length > 0) {
+        problems.push({
+          rule: 'notification-ids',
+          file: missing[0].file,
+          line: 0,
+          message: '展开态缺少 ' + id + '，但自绘代码会往里写数据',
+        });
+      }
+      continue;
+    }
+    for (const layout of layoutIds) {
+      if (!layout.ids.has(id)) {
+        problems.push({
+          rule: 'notification-ids',
+          file: layout.file,
+          line: 0,
+          message: '布局缺少 ' + id + '，但自绘代码会往里写数据（inflate 后为 null 会崩）',
+        });
+      }
+    }
+  }
+  return problems;
+}
+
 export function checkProbeOrphans(files) {
   const problems = [];
   for (const file of files) {
@@ -2806,6 +2877,30 @@ function selftest() {
   );
 // 规则 44：探针不许孤儿（有记录没读取）
   const orphanProbe = [{ path: 'core/player/src/main/java/com/x/FooProbe.kt', text: 'object FooProbe { }' }];
+// 规则 45：自绘通知的 id 必须真的在布局里
+  const notifLayouts = (compactIds, expandedIds) => [
+    { file: 'res/layout/n_compact.xml', text: compactIds.map((id) => '@+id/' + id).join('\n') },
+    { file: 'res/layout/n_expanded.xml', text: expandedIds.map((id) => '@+id/' + id).join('\n') },
+  ];
+  const builder = (ids) => ids.map((id) => 'views.setTextViewText(R.id.' + id + ', text)').join('\n');
+  const baseIds = ['yieyu_title', 'yieyu_prev'];
+  expect('规则45 布局齐全放行', checkNotificationIds(
+    notifLayouts(baseIds.concat('yieyu_progress'), baseIds.concat('yieyu_progress')),
+    builder(baseIds),
+  ), 0);
+  expect('规则45 紧凑态缺 id 要报', checkNotificationIds(
+    notifLayouts(['yieyu_title'], ['yieyu_title', 'yieyu_prev']),
+    builder(['yieyu_title', 'yieyu_prev']),
+  ), 1);
+  expect('规则45 进度写进紧凑态要报', checkNotificationIds(
+    notifLayouts(baseIds.concat('yieyu_progress'), baseIds.concat('yieyu_progress')),
+    builder(baseIds.concat('yieyu_progress')),
+  ), 1);
+  expect('规则45 布局里没有这个 id 要报', checkNotificationIds(
+    notifLayouts(baseIds, baseIds),
+    builder(baseIds.concat('yieyu_ghost')),
+  ), 1);
+
   expect('规则44 有读者放行', checkProbeOrphans(orphanProbe.concat([
     { path: 'app/src/main/java/com/x/Report.kt', text: 'FooProbe.render()' },
   ])), 0);

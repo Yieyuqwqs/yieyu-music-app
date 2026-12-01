@@ -130,7 +130,31 @@ class YieyuMediaNotificationProvider(
                     .setShowActionsInCompactView(0, 1, 2),
             )
         contentIntent?.let { builder.setContentIntent(it) }
+
+        // 自绘版式：拿不到就退回标准 MediaStyle（宁可样式普通，也不能没有通知）
+        val content = NotificationPaint.content(
+            title = metadata?.title,
+            artist = metadata?.artist,
+            album = metadata?.albumTitle,
+            isPlaying = player.isPlaying,
+            positionMs = player.currentPosition,
+            durationMs = player.duration,
+        )
+        var styled = false
+        RemoteNotificationViews.build(context, player, content)?.let { (compact, expanded) ->
+            builder.setCustomContentView(compact)
+            builder.setCustomBigContentView(expanded)
+            builder.setStyle(null)
+            styled = true
+        }
+        if (!styled) {
+            builder.setStyle(
+                MediaStyleNotificationHelper.MediaStyle(mediaSession)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+        }
         return builder.build()
+
     }
 
     private fun createChannel() {

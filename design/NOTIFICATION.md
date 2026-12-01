@@ -47,6 +47,13 @@ PlaybackService (MediaSessionService)
 
 ## 四、RemoteViews 布局（紧凑态 + 展开态）
 
+> **实现状态（2026-12-01）**：已落地。布局 `core/player/src/main/res/layout/yieyu_notification_compact.xml`
+> 与 `..._expanded.xml`，构建在 `RemoteNotificationViews.kt`，文案与进度在 `NotificationPaint.kt`（6 例单测）。
+> 三条硬约束写进了代码注释：只用基础控件、不跨模块引资源、整体 try 失败退回标准样式。
+> 规则 45 钉住"引用的 id 必须真的在布局里"——这类错编译期查不出来，只会在真机通知栏炸。
+> **未完成**：封面仍是圆角占位（播放链路没有 artwork 管线）；收藏按钮主动隐藏（没有收藏同步）。
+
+
 紧凑态（高度受系统限制，只放最必要）：
 ```
 [封面 64dp] 标题（1 行，省略号）
