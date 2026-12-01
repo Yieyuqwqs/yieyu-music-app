@@ -1,5 +1,6 @@
 package com.yieyu.core.network.di
 
+import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.CatalogRepository
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
@@ -20,6 +21,7 @@ import com.yieyu.core.network.MusicSourceConfig
 import com.yieyu.core.network.net.CleartextGuardInterceptor
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.source.MusicApiServiceImpl
+import com.yieyu.core.network.source.NetworkArtworkSource
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -74,6 +76,10 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindMusicApiService(impl: MusicApiServiceImpl): MusicApiService
+
+    @Binds
+    @Singleton
+    abstract fun bindArtworkSource(impl: NetworkArtworkSource): ArtworkSource
 
     @Binds
     @Singleton

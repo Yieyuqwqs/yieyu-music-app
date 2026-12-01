@@ -16,10 +16,12 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
+import com.yieyu.core.player.artwork.ArtworkCache
 import com.yieyu.core.player.audio.HeadTracker
 import com.yieyu.core.player.audio.HiresAudioProcessor
 
@@ -67,6 +69,8 @@ class ExoMusicPlayer @Inject constructor(
     private val urlResolver: UrlResolver,
     private val store: PlaybackStore,
     private val playbackSettings: PlaybackSettings,
+    private val artworkCache: ArtworkCache,
+    private val artworkSource: ArtworkSource,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -188,6 +192,7 @@ class ExoMusicPlayer @Inject constructor(
                 )
             }
             prefetchAhead()
+            warmArtwork()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -316,6 +321,7 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
             prefetchAhead()
+            warmArtwork()
         }
     }
 
@@ -751,19 +757,60 @@ class ExoMusicPlayer @Inject constructor(
     /**
      * [resolvedUrl] 非空时用真实直链；否则用 `yieyu://song/{id}` 伪协议交给 ResolvingDataSource 懒解析。
      */
-    private fun toMediaItem(song: Song, resolvedUrl: String? = null): MediaItem = MediaItem.Builder()
-        .setMediaId(song.id)
-        .setUri(Uri.parse(resolvedUrl ?: (MEDIA_URI_PREFIX + Uri.encode(song.id))))
-        .setMediaMetadata(
-            MediaMetadata.Builder()
-                .setTitle(song.title)
-                .setArtist(song.artist)
-                .setArtworkUri(song.coverUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))
-                .setIsBrowsable(false)
-                .setIsPlayable(true)
-                .build(),
-        )
-        .build()
+    private fun toMediaItem(song: Song, resolvedUrl: String? = null): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setArtworkUri(song.coverUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+        // 命中封面缓存就直接带上：通知栏第一帧就有图，不用等网络
+        artworkCache.peek(song.coverUrl)?.let { bytes ->
+            metadata.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+        }
+        return MediaItem.Builder()
+            .setMediaId(song.id)
+            .setUri(Uri.parse(resolvedUrl ?: (MEDIA_URI_PREFIX + Uri.encode(song.id))))
+            .setMediaMetadata(metadata.build())
+            .build()
+    }
+
+    /**
+     * 预取封面：只补"还没图、且不是当前正在播放"的那几首。
+     *
+     * 为什么不动当前这首：换 MediaItem 会重新准备播放源，为了封面去换一版
+     * 换来的是切歌瞬间的毛刺——这个项目已经为"没有毛刺"付过太多学费。
+     * 当前这首等下次被重建（重启/重新入队）时自然就有图了。
+     */
+    private fun warmArtwork() {
+        val current = exoPlayer.currentMediaItemIndex
+        if (current < 0) return
+        val last = minOf(current + ARTWORK_AHEAD, exoPlayer.mediaItemCount - 1)
+        if (last < current) return
+        for (index in current..last) {
+            val item = exoPlayer.getMediaItemAt(index)
+            val url = item.mediaMetadata.artworkUri?.toString() ?: continue
+            if (artworkCache.peek(url) != null) continue
+            scope.launch {
+                val bytes = artworkCache.ensure(url, artworkSource) ?: return@launch
+                if (isReleased) return@launch
+                // 只在它还没成为当前曲时替换，避免打断正在播放的那首
+                if (index == exoPlayer.currentMediaItemIndex) return@launch
+                if (index >= exoPlayer.mediaItemCount) return@launch
+                val live = exoPlayer.getMediaItemAt(index)
+                if (live.mediaId != item.mediaId) return@launch
+                if (live.mediaMetadata.artworkData != null) return@launch
+                exoPlayer.replaceMediaItem(index, withArtwork(live, bytes))
+            }
+        }
+    }
+
+    private fun withArtwork(item: MediaItem, bytes: ByteArray): MediaItem {
+        val metadata = item.mediaMetadata.buildUpon()
+            .setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            .build()
+        return item.buildUpon().setMediaMetadata(metadata).build()
+    }
 
     private fun startPlaybackService() {
         runCatching {
@@ -873,6 +920,9 @@ class ExoMusicPlayer @Inject constructor(
         const val MEDIA_URI_PREFIX = "yieyu://song/"
         const val PERSIST_INTERVAL_MS = 10_000L
         const val PREFETCH_COUNT = 2
+
+        /** 封面预取窗口：当前曲往后 2 首（与音频预取同宽，别为一首歌拉一队请求） */
+        const val ARTWORK_AHEAD = 2
         const val REGISTRY_CAPACITY = 200
     }
 }
