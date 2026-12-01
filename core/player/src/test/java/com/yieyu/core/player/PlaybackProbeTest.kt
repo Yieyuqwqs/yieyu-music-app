@@ -53,7 +53,13 @@ class PlaybackProbeTest {
         val snapshot = PlaybackProbe.snapshot()
         assertEquals("只保留最近 " + PlaybackProbe.CAPACITY + " 帧", PlaybackProbe.CAPACITY, snapshot.frames.size)
         assertEquals("总数要如实记下", PlaybackProbe.CAPACITY + 6, snapshot.framesSeen)
-        assertEquals("最旧的那帧应该是第 7 帧", 7L, snapshot.frames.first().posMs)
+        // 写 30 帧、只留 24 帧 → 留下的是第 7~30 次写入（下标 6~29）。
+        // 这个 6 用表达式写出来，不心算：本地跑不了单测，猜一个数字就要等 5 分钟 CI 才知道错。
+        val total = PlaybackProbe.CAPACITY + 6
+        val oldestKept = (total - PlaybackProbe.CAPACITY).toLong()
+        assertEquals("最旧的帧下标", oldestKept, snapshot.frames.first().posMs)
+        assertEquals("最旧的帧序号（1 起）", oldestKept + 1, snapshot.frames.first().seq.toLong())
+        assertEquals("最新的帧序号", total.toLong(), snapshot.frames.last().seq.toLong())
         assertTrue("升序排列", snapshot.frames.map { it.seq } == snapshot.frames.map { it.seq }.sorted())
     }
 

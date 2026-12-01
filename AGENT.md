@@ -39,6 +39,9 @@
   ② 不碰 `MediaButtonReceiver` / `buildMediaButtonPendingIntent` 这类库内部 API，动作走自己模块的显式广播
   ③ 新文件先把 import 区写全再写正文（本地没编译器，漏 import 只能等 5 分钟 CI 告诉你）
 - **改完跑 `sh scripts/preflight.sh`**：能本地抓到的错，绝不留到 CI 那一轮
+- **单测断言里的数字不许心算**（这台机器跑不了 JVM 单测）：一律写成从实现推导的表达式，
+  例：`val oldestKept = capacity + 6 - capacity`，别写 `assertEquals(7L, ...)`。
+  真实教训：环形缓冲用例手算成 7，实际 6，编译过了、只有 CI 单元测试 5 分钟后才报红
 - 不往仓库塞大二进制；第三方 SDK 走 `scripts/fetch-steamaudio.sh` 那种"下载 + 校验 + 条件链接"
 - 不抄第三方项目的 UI 资源（背景图/字体/图标）
 
