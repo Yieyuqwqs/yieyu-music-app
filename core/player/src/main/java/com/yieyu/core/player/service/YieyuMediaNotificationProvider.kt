@@ -56,16 +56,48 @@ class YieyuMediaNotificationProvider(
             hasNext = player.hasNextMediaItem(),
         )
         val notification = if (throttle.shouldRender(key)) {
-            build(mediaSession, actionFactory).also { cached = it }
+            safeBuild(mediaSession, actionFactory).also { cached = it }
         } else {
             // 语义没变：直接复用上一次构建好的对象，避免重复构建开销
-            cached ?: build(mediaSession, actionFactory).also { cached = it }
-
+            cached ?: safeBuild(mediaSession, actionFactory).also { cached = it }
         }
         return MediaNotification(NOTIFICATION_ID, notification)
     }
 
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean = false
+
+    /**
+     * 构建通知包一层：**抛异常也不能没有通知**。
+     *
+     * 之前 build() 里任何一处运行时错误（自绘布局资源、封面解码、NullPointer）都会让
+     * media3 那次通知更新静默失败——表现正是"歌在放，通知栏里什么都没有"。
+     * 现在降级成最小可用通知，并把异常记进 NotificationProbe，自检行能直接读出来。
+     */
+    private fun safeBuild(
+        mediaSession: MediaSession,
+        actionFactory: MediaNotification.ActionFactory,
+    ): Notification = runCatching {
+        build(mediaSession, actionFactory)
+    }.onSuccess {
+        NotificationProbe.noteBuilt()
+    }.getOrElse { error ->
+        NotificationProbe.noteError(error)
+        fallback(mediaSession)
+    }
+
+    /** 兜底通知：只有标题和播放器动作，不碰 RemoteViews、不读封面 */
+    private fun fallback(mediaSession: MediaSession): Notification {
+        val metadata = mediaSession.player.currentMediaItem?.mediaMetadata
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(metadata?.title?.toString() ?: "正在播放")
+            .setContentText(metadata?.artist?.toString() ?: "")
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setStyle(MediaStyleNotificationHelper.MediaStyle(mediaSession))
+            .build()
+    }
 
     private fun build(
         mediaSession: MediaSession,

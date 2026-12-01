@@ -40,6 +40,7 @@
 | 11 | 发布前清理（测试代码、日志、体积） | P6 | 🟨 | 见第 3 节清单 | 功能冻结后 |
 | 12 | 开源许可合规 | 发布 | 🟨 | ✅ 文件侧：`NOTICE-steamaudio.txt` + `NOTICE-ir.txt` + `strings_legal.xml`；规则 40 钉住"清单 IR 逐个署名"；⏳ 界面侧：关于页展示随 P4 一起接 | — |
 | 15 | 播放黑匣子（出事前后 12 秒可导出） | P3 | ✅ | `PlaybackProbe` 8 例单测 + 报告「七之二」节；规则 44 钉住"探针不许孤儿" | — |
+| 17 | 通知真机可见性（歌在放、通知栏却看不到） | P4-2b | 🟨 | 已加`NotificationProbe`：自检行显示 `ntf=1/0 nerr= nago=`；构建通知抛异常时降级成最小通知并在 `nerr` 里露出异常名；起服务失败也记进去 | 装新包后截图自检行，按 `ntf/nerr` 定位 |
 | 16 | 通知封面接入 artwork 管线 | P4-2b | ✅ | `ArtworkSource`(domain) + `NetworkArtworkSource`(okhttp, ≤2MB) + `ArtworkCache`(cacheDir, 120 张, SHA-1 命名, 校验图片头) + 建 MediaItem 时命中缓存直接带 `artworkData`；预取窗口=当前+2 首；`ArtworkCacheTest` 8 例单测。**已知限制**：正在播的那首不换 MediaItem（换=重新准备=可能毛刺），播过的歌下次入队才有图 | — |
 | 14 | 明文 http 默认拦截（安全姿势） | 发布 | ✅ | `CleartextGuard` + 设置开关 `ALLOW_HTTP`；单测 4 例；规则 43 防回退 | — |
 | 13 | 隐私与权限说明 | 发布 | 🟨 | ✅ `PRIVACY.md`（收集什么/发给谁/六条权限表+降级/明文流量风险）+ 规则 41 钉住"权限必须进表"；⏳ 界面侧随 P4 关于页接 | — |

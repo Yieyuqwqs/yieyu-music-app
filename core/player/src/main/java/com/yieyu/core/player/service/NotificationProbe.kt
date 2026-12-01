@@ -1,0 +1,62 @@
+package com.yieyu.core.player.service
+
+import android.app.NotificationManager
+import android.content.Context
+import android.os.SystemClock
+
+/**
+ * 通知栏有没有真的把通知挂上去——**可判读**，不靠截图猜。
+ *
+ * ## 为什么需要
+ * 真机上出现过"歌在放、自检行一切正常、通知栏里却没有这条媒体通知"。
+ * 那种情况下能看到的只有一张下拉通知栏的截图，而"没有"这件事在截图里
+ * 和"被用户划掉了""被免打扰吞了""服务没起来"长得一模一样。
+ *
+ * 这里把三件事记成一行字，塞进音频自检行：
+ * - `ntf=1/0`：系统当前**确实**持有我们的通知（`activeNotifications` 只返回本应用的）
+ * - `nerr=`：上一次构建通知抛的异常（有的话）
+ * - `nago=`：距上次成功构建通知多久（毫秒）
+ *
+ * 判读方式：
+ * - `ntf=1` → 通知在，看不到就是被划掉或被系统 UI 折叠
+ * - `ntf=0 nerr=-` → 我们压根没构建过（服务没起来 / 没走前台）
+ * - `ntf=0 nerr=Xxx` → 构建抛异常，异常名直接指出断点
+ */
+object NotificationProbe {
+
+    @Volatile
+    private var lastError: String? = null
+
+    @Volatile
+    private var lastBuiltAt: Long = 0L
+
+    /** 通知构建成功一次 */
+    fun noteBuilt() {
+        lastBuiltAt = SystemClock.elapsedRealtime()
+        lastError = null
+    }
+
+    /** 通知构建抛异常 */
+    fun noteError(error: Throwable) {
+        lastError = error.javaClass.simpleName + ":" + (error.message ?: "-")
+    }
+
+    /** 异常文本（没有就返回 "-"） */
+    fun lastErrorText(): String = lastError ?: "-"
+
+    /** 系统里是否真的挂着我们的媒体通知 */
+    fun isPosted(context: Context, notificationId: Int): Boolean = runCatching {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+        manager.activeNotifications?.any { it.id == notificationId } == true
+    }.getOrDefault(false)
+
+    /** 一行诊断：ntf=1/0 nerr=- nago=123ms */
+    fun summary(context: Context, notificationId: Int = YieyuMediaNotificationProvider.NOTIFICATION_ID): String {
+        val posted = isPosted(context, notificationId)
+        val ago = if (lastBuiltAt == 0L) -1L else SystemClock.elapsedRealtime() - lastBuiltAt
+        return "ntf=" + (if (posted) 1 else 0) +
+            " nerr=" + lastErrorText().take(60) +
+            " nago=" + (if (ago < 0) "-" else ago.toString() + "ms")
+    }
+}

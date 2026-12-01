@@ -31,6 +31,7 @@ import com.yieyu.core.player.audio.SpectrumRenderersFactory
 import com.yieyu.core.player.data.PlaybackSnapshot
 import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.player.playback.UrlResolver
+import com.yieyu.core.player.service.NotificationProbe
 import com.yieyu.core.player.service.PlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
@@ -813,9 +814,11 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private fun startPlaybackService() {
+        // 起不来也要留下证据：Android 12 后台起服务会抛 ForegroundServiceStartNotAllowed，
+        // 以前被 runCatching 吞掉，表现就是"歌在放、通知栏没东西"
         runCatching {
             appContext.startService(Intent(appContext, PlaybackService::class.java))
-        }
+        }.onFailure { NotificationProbe.noteError(it) }
     }
 
     private suspend fun progressTicker() {
@@ -868,6 +871,7 @@ class ExoMusicPlayer @Inject constructor(
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         val duration = exoPlayer.duration
         val line = "tap=" + tapDebug.get() +
+            " | " + NotificationProbe.summary(appContext) +
             " | st=" + state +
             " want=" + exoPlayer.playWhenReady +
             " playing=" + exoPlayer.isPlaying +

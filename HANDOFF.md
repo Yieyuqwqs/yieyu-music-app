@@ -119,6 +119,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 仪器测试编译报"不实现抽象成员 `createCustomAction`"（#466） | 照着印象实现 `MediaNotification.ActionFactory`，实际 1.4.1 有**四个**抽象成员（两大自定义动作 + 建 PendingIntent） | 实现第三方接口前先拉对应版本源码核对（这次是 raws.githubusercontent 上 `androidx/media/1.4.1` 的 `MediaNotification.java`），不靠记忆 |
 | 仪器测试报"`onNotificationChanged` overrides nothing" + "不实现抽象成员"（同一处） | `Provider.Callback` 的参数是 `MediaNotification`，不是 `Notification`；参数写错时编译器只会说"没实现"，指向性很差 | 看到"不实现抽象成员 + overrides nothing"成对出现，先怀疑**参数类型**写错，而不是方法名 |
 | 仪器测试断言"点通知主体必须能回到 App"失败（#467） | 测试跑在**库模块**（`com.yieyu.core.player`）里，没有可启动的 Activity，provider 走 `getLaunchIntentForPackage` 自然拿到 null | 用例里显式 `MediaSession.setSessionActivity(...)`——真机上这个值本来就由 PlaybackService 设置，这样验的是"provider 有没有用上它"，而不是系统会不会启动 App |
+| 歌在放、自检行正常，但通知栏里没有媒体通知（真机截图） | 三种"看起来一样"的原因分不清：构建通知抛异常 / 服务没起来 / 通知被划掉或被系统吞。以前只能靠截图猜，而截图里"没有"不携带任何信息 | `NotificationProbe`：自检行加 `ntf=`（系统是否真持有 id=1001）`nerr=`（构建异常名）`nago=`；provider 构建失败降级成最小通知；`startService` 失败也记进 `nerr` |
 
 ## 五之二、本地查不出、只能等 CI 的错（分类 + 自查口诀）
 
