@@ -199,7 +199,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
 | 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
 | 只看最近一次 CI | `node tools/ci.mjs` |
-| 静态自检（42 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 静态自检（43 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
 | 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
 | 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
 | 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |

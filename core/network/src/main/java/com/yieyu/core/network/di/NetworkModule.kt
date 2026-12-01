@@ -17,6 +17,7 @@ import com.yieyu.core.network.source.CatalogRepositoryImpl
 import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
+import com.yieyu.core.network.net.CleartextGuardInterceptor
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.source.MusicApiServiceImpl
 import dagger.Binds
@@ -44,7 +45,9 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    fun provideOkHttpClient(settings: RemoteApiSettings): OkHttpClient = OkHttpClient.Builder()
+        // 明文 http 默认拦下：自建网关确实常见没有证书，但"能连"不等于"该默认允许"
+        .addInterceptor(CleartextGuardInterceptor { settings.allowCleartext() })
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)

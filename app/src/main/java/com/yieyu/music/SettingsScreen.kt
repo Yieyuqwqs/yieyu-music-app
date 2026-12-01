@@ -87,6 +87,27 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     placeholder = "c.wwwweb.top（不用填结尾斜杠）",
                     onChange = viewModel::onBaseUrl,
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "ALLOW_HTTP（允许明文 http）",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = state.allowCleartext,
+                        onCheckedChange = viewModel::onAllowCleartext,
+                    )
+                }
+                if (!state.allowCleartext) {
+                    Text(
+                        text = "» 默认只允许 https：明文直链可能被替换，自建免证书网关才需要打开",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 TechField(
                     label = "API_KEY（网关密钥，仅 LX-Source 类服务用）",
                     value = state.apiKey,

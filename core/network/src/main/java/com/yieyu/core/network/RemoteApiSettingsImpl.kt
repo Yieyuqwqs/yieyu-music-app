@@ -55,6 +55,12 @@ class RemoteApiSettingsImpl @Inject constructor(
 
     override fun authst(): String = prefs.getString(KEY_AUTHST, null).orEmpty().trim()
 
+    override fun allowCleartext(): Boolean = prefs.getBoolean(KEY_ALLOW_CLEARTEXT, false)
+
+    override fun updateAllowCleartext(value: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_CLEARTEXT, value).apply()
+    }
+
     override fun updateAuthst(value: String) {
         val trimmed = value.trim()
         prefs.edit().apply {
@@ -75,6 +81,9 @@ class RemoteApiSettingsImpl @Inject constructor(
         const val KEY_API_KEY = "api_key"
         const val KEY_HEADER = "key_header"
         const val KEY_IN_QUERY = "key_in_query"
+
+        /** 明文 http 开关：默认关，用户显式打开才放行（见 CleartextGuard） */
+        const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
 
         /** 卡密：IKUN 系 QQ/酷狗/酷我 取链必需，网易云不需要 */
         const val KEY_AUTHST = "authst"

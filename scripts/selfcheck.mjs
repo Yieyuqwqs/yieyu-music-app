@@ -1555,6 +1555,24 @@ function run(files) {
   } catch (error) {
     problems.push({ rule: 'probe-decisions', file: 'scripts/selfcheck.mjs', line: 0, message: '探针决策检查失败：' + error.message });
   }
+  try {
+    const manifests = execSync(
+      "find . -name 'AndroidManifest.xml' -not -path './build/*' -not -path '*/build/*' -print",
+      { encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter(Boolean);
+    const allowsCleartext = manifests.some((path) =>
+      /usesCleartextTraffic\s*=\s*"true"/.test(readFileSync(path, 'utf8')),
+    );
+    const kotlinText = files
+      .filter((file) => file.path.endsWith('.kt'))
+      .map((file) => file.original)
+      .join('\n');
+    problems.push(...checkCleartextGuard(allowsCleartext, kotlinText));
+  } catch (error) {
+    problems.push({ rule: 'cleartext-guard', file: 'scripts/selfcheck.mjs', line: 0, message: '明文守卫检查失败：' + error.message });
+  }
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   try {
@@ -1900,6 +1918,38 @@ export function checkKotlinNestedComment(path, original) {
   }
   return problems;
 }
+/**
+ * 规则 43：Manifest 允许明文流量时，代码里必须有默认拦截的守卫（安全姿势不许回退）。
+ *
+ * 背景：为了支持免证书的自建网关，Manifest 保留 usesCleartextTraffic="true"。
+ * 这是个"能力"，不是"许可"——真正的许可由设置里的开关决定，默认关闭。
+ * 有三处一起成立才算守住，任何一处被顺手改掉都不会编译失败，只会静默变危险：
+ *   ① 领域接口默认 `allowCleartext(): Boolean = false`
+ *   ② 存在拦截器且抛出可读错误（CleartextGuardInterceptor）
+ *   ③ OkHttp 构建时真的挂上它（NetworkModule 里 addInterceptor）
+ */
+export function checkCleartextGuard(manifestCleartext, kotlinText) {
+  const problems = [];
+  if (!manifestCleartext) return problems;
+  const text = kotlinText || '';
+  const demand = (ok, message) => {
+    if (!ok) problems.push({ rule: 'cleartext-guard', file: 'core/network', line: 0, message });
+  };
+  demand(
+    /fun allowCleartext\(\): Boolean = false/.test(text),
+    'Manifest 允许明文流量，但设置项默认值不是 false（默认放行 http = 直链可被替换）',
+  );
+  demand(
+    /class CleartextGuardInterceptor/.test(text) && /shouldBlock\(/.test(text),
+    'Manifest 允许明文流量，但找不到 CleartextGuardInterceptor / CleartextPolicy.shouldBlock（没有守门人）',
+  );
+  demand(
+    /addInterceptor\(CleartextGuardInterceptor/.test(text),
+    '拦截器写了但没挂到 OkHttp 上（等于摆着看的门）',
+  );
+  return problems;
+}
+
 /**
  * 规则 42：诊断探针必须有决策记录（P6 清理不许凭印象）。
  *
@@ -2600,6 +2650,18 @@ function selftest() {
   const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
   const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
   // 规则 39：同一个宏两个值（CI #454 原样）
+  const guardOk =
+    'fun allowCleartext(): Boolean = false\n' +
+    'class CleartextGuardInterceptor(private val allow: () -> Boolean) : Interceptor {\n' +
+    '  override fun intercept(chain: Interceptor.Chain): Response {\n' +
+    '    if (!CleartextPolicy.shouldBlock(url.isHttps, allow())) return chain.proceed(chain.request())\n' +
+    '  }\n' +
+    '}\n' +
+    'fun client() = OkHttpClient.Builder().addInterceptor(CleartextGuardInterceptor { false }).build()\n';
+  expect('规则43 明文开关 + 守卫 + 挂载齐全放行', checkCleartextGuard(true, guardOk), 0);
+  expect('规则43 关掉了开关（Manifest 仍允许明文）必须报', checkCleartextGuard(true, guardOk.replace(': Boolean = false', ': Boolean = true')), 1);
+  expect('规则43 有开关但没有守卫必须报', checkCleartextGuard(true, 'fun allowCleartext(): Boolean = false'), 2);
+  expect('规则43 Manifest 不允许明文时不参与', checkCleartextGuard(false, ''), 0);
   expect(
     '规则42 探针都有决定放行',
     checkProbeDecisions([{ path: 'a.h', ids: ['dbg_x_peak_'] }], 'dbg_x_peak_ 保留但开关化\n'),

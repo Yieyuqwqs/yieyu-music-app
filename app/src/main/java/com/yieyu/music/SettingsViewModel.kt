@@ -28,6 +28,8 @@ data class SettingsUiState(
     val apiKey: String = "",
     val keyHeader: String = "X-API-KEY",
     val keyInQuery: Boolean = false,
+    /** 是否允许明文 http（默认关；打开才放行自建无证书网关） */
+    val allowCleartext: Boolean = false,
     val customized: Boolean = false,
     val platform: String = "",
     /** 卡密（服务端 authst）：IKUN 系 QQ/酷狗/酷我 取链必需，网易云不需要 */
@@ -74,6 +76,7 @@ class SettingsViewModel @Inject constructor(
         authst = remoteApi.authst(),
         keyHeader = remoteApi.keyHeader(),
         keyInQuery = remoteApi.keyInQuery(),
+        allowCleartext = remoteApi.allowCleartext(),
         customized = remoteApi.isCustomized(),
         platform = sourceSettings.platform().label,
         platformNeedsAuthst = sourceSettings.platform().requiresAuthst,
@@ -124,6 +127,12 @@ class SettingsViewModel @Inject constructor(
     fun onAuthst(value: String) { _state.value = _state.value.copy(authst = value) }
     fun onKeyHeader(value: String) { _state.value = _state.value.copy(keyHeader = value) }
     fun onKeyInQuery(value: Boolean) { _state.value = _state.value.copy(keyInQuery = value) }
+
+    /** 明文 http 开关：改完立刻生效（OkHttp 每次请求都读一次设置） */
+    fun onAllowCleartext(value: Boolean) {
+        remoteApi.updateAllowCleartext(value)
+        _state.value = _state.value.copy(allowCleartext = value)
+    }
 
     fun save() {
         val snapshot = _state.value
