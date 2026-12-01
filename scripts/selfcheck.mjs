@@ -1616,7 +1616,16 @@ function run(files) {
   const sources = files.map((f) => ({ path: f.path, text: f.original }));
   problems.push(...checkMediaSessionServiceStarted(files));
   problems.push(...checkClassLiteralImports(files));
-  problems.push(...checkChecklistDanger(sources));
+  // 注意：loadRepo 只加载 .kt/.cpp/.h/.yml/.sh，**不含 .md**。
+  // 上一版把清单检查挂在 sources 上，本地跑永远是绿的（假的安全性，selftest 却全过）。
+  // 这里必须自己读盘。
+  problems.push(
+    ...checkChecklistDanger(
+      ['PROJECT.md']
+        .filter((path) => existsSync(path))
+        .map((path) => ({ path, text: readFileSync(path, 'utf8') })),
+    ),
+  );
   problems.push(...checkProbeOrphans(sources));
   for (const file of files) {
     problems.push(...checkNoLibraryInternalApi(file.original, file.path));
@@ -2580,6 +2589,17 @@ function selftest() {
   expect('规则51 正常条目不报', checkChecklistDanger([
     { path: 'PROJECT.md', text: '- [ ] 修复播放器\n- [ ] 删除临时调试分支 docs/tmp.md\n' },
   ]), 0);
+
+  // 规则 51 的生产路径必须自己读盘（loadRepo 不含 .md，挂在 sources 上是死规则）
+  expect(
+    '规则51 主流程直接读 PROJECT.md',
+    /checkChecklistDanger\([\s\S]{0,200}readFileSync\('PROJECT\.md'/.test(
+      fs.readFileSync(new URL(import.meta.url), 'utf8'),
+    )
+      ? []
+      : [{ rule: 'meta', file: 'scripts/selfcheck.mjs', line: 0, message: 'x' }],
+    0,
+  );
 
   // 规则 50：X::class 缺 import（这轮真的就是这么红的）
   expect('规则50 删了 import 还在用类字面量', checkClassLiteralImports([
