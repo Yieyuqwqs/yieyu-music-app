@@ -32,6 +32,8 @@
 - 提交说明写**为什么**，不是写"改了啥"
 - native 侧：DSP 内核一律 C++17（类 + std::vector + RAII，不手写 malloc）；
   `extern "C"` 只用于 ABI 边界
+- **新文件先写 import 区再写实现**：这台机器没有编译器，漏 import 只能等 CI 红（#462 两次都是这个）
+- **调用库 API 前先确认它是公开 API**：拿不准就用 Android 自带能力，别借库内部实现（规则 46）
 - 不往仓库塞大二进制；第三方 SDK 走 `scripts/fetch-steamaudio.sh` 那种"下载 + 校验 + 条件链接"
 - 不抄第三方项目的 UI 资源（背景图/字体/图标）
 
