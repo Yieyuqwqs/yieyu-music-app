@@ -1,7 +1,6 @@
 package com.yieyu.core.player
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -827,11 +826,8 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private fun startPlaybackService() {
-        // 起不来也要留下证据：Android 12 后台起服务会抛 ForegroundServiceStartNotAllowed，
-        // 以前被 runCatching 吞掉，表现就是"歌在放、通知栏没东西"
-        runCatching {
-            appContext.startService(Intent(appContext, PlaybackService::class.java))
-        }.onFailure { NotificationProbe.noteError(it) }
+        // 统一走 PlaybackServiceStarter（起不来会记进自检行的 svc=STOPPED(原因)）
+        serviceStarter.ensureStarted()
     }
 
     private suspend fun progressTicker() {

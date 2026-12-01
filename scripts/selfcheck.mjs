@@ -1615,6 +1615,7 @@ function run(files) {
   // 规则 44/45/46/47：以前只在 selftest 里出现过、主流程根本没调用（= 假的安全性）
   const sources = files.map((f) => ({ path: f.path, text: f.original }));
   problems.push(...checkMediaSessionServiceStarted(files));
+  problems.push(...checkClassLiteralImports(files));
   problems.push(...checkProbeOrphans(sources));
   for (const file of files) {
     problems.push(...checkNoLibraryInternalApi(file.original, file.path));
@@ -2360,6 +2361,56 @@ export function checkNotificationIds(layouts, builderText) {
  * 这类错误编译器不会报（服务声明合法、类也编译得过），只能靠"结构检查"抓：
  * 有服务类 → 必须有 startService / startForegroundService / SessionToken 引用。
  */
+/**
+ * 规则 50：`X::class` 引用了仓库里的类，就必须 import 它。
+ *
+ * 为什么：删一个 import 时最容易漏掉"别处还在用这个名字"，编译器要等到 CI 才报
+ * （这轮就是这么红的：ExoMusicPlayer 里 `PlaybackService::class` 的 import 被我删了）。
+ * 这类错 100% 机械可判，丢给脚本比丢给 CI 便宜得多。
+ */
+export function checkClassLiteralImports(files) {
+  const index = new Map();
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const pkg = (file.masked.match(/^package\s+([\w.]+)/m) || [])[1] || '';
+    const re = /^(?:public |internal |private |abstract |open |sealed |data |enum |annotation )*(?:class|object|interface)\s+([A-Z]\w*)/gm;
+    let m;
+    while ((m = re.exec(file.masked)) !== null) {
+      if (!index.has(m[1])) index.set(m[1], pkg);
+    }
+  }
+
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const pkg = (file.masked.match(/^package\s+([\w.]+)/m) || [])[1] || '';
+    const imports = new Set(
+      [...file.masked.matchAll(/^import\s+([\w.]+)/gm)].map((m) => m[1]),
+    );
+    const wildcards = [...imports].filter((i) => i.endsWith('.*')).map((i) => i.slice(0, -1));
+    const seen = new Set();
+    const re = /\b([A-Z]\w*)::class\b/g;
+    let m;
+    while ((m = re.exec(file.masked)) !== null) {
+      const name = m[1];
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const declPkg = index.get(name);
+      if (declPkg === undefined || declPkg === pkg) continue;
+      if (imports.has(declPkg + '.' + name)) continue;
+      if (wildcards.some((w) => declPkg === w || declPkg.startsWith(w + '.'))) continue;
+      const line = file.masked.slice(0, m.index).split('\n').length;
+      problems.push({
+        rule: 'class-literal-import',
+        file: file.path,
+        line,
+        message: name + '::class 未 import（应导入 ' + declPkg + '.' + name + '）：删 import 时最容易漏，编译期才报',
+      });
+    }
+  }
+  return problems;
+}
+
 export function checkMediaSessionServiceStarted(files) {
   const problems = [];
   for (const file of files) {
@@ -2491,6 +2542,20 @@ function selftest() {
     const pkgMatch = masked.match(/^package\s+([\w.]+)/m);
     return { path, original: text, masked, pkg: pkgMatch ? pkgMatch[1] : null };
   };
+
+  // 规则 50：X::class 缺 import（这轮真的就是这么红的）
+  expect('规则50 删了 import 还在用类字面量', checkClassLiteralImports([
+    fixture('core/player/src/main/java/a/Svc.kt', 'package a\nclass PlaybackService\n'),
+    fixture('core/player/src/main/java/b/Use.kt', 'package b\nval k = PlaybackService::class\n'),
+  ]));
+  expect('规则50 有 import 就不报', checkClassLiteralImports([
+    fixture('core/player/src/main/java/a/Svc.kt', 'package a\nclass PlaybackService\n'),
+    fixture('core/player/src/main/java/b/Use.kt', 'package b\nimport a.PlaybackService\nval k = PlaybackService::class\n'),
+  ]), 0);
+  expect('规则50 同包不报', checkClassLiteralImports([
+    fixture('core/player/src/main/java/a/Svc.kt', 'package a\nclass PlaybackService\n'),
+    fixture('core/player/src/main/java/a/Use.kt', 'package a\nval k = PlaybackService::class\n'),
+  ]), 0);
 
   // 规则 49：MediaSessionService 没人启动（真机上表现为"有声音、没通知"）
   expect('规则49 服务没人启动', checkMediaSessionServiceStarted([
