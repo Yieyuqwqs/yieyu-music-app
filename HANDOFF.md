@@ -122,6 +122,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 仪器测试报"`onNotificationChanged` overrides nothing" + "不实现抽象成员"（同一处） | `Provider.Callback` 的参数是 `MediaNotification`，不是 `Notification`；参数写错时编译器只会说"没实现"，指向性很差 | 看到"不实现抽象成员 + overrides nothing"成对出现，先怀疑**参数类型**写错，而不是方法名 |
 | 仪器测试断言"点通知主体必须能回到 App"失败（#467） | 测试跑在**库模块**（`com.yieyu.core.player`）里，没有可启动的 Activity，provider 走 `getLaunchIntentForPackage` 自然拿到 null | 用例里显式 `MediaSession.setSessionActivity(...)`——真机上这个值本来就由 PlaybackService 设置，这样验的是"provider 有没有用上它"，而不是系统会不会启动 App |
 | 歌在放、自检行正常，但通知栏里没有媒体通知（真机截图） | 三种"看起来一样"的原因分不清：构建通知抛异常 / 服务没起来 / 通知被划掉或被系统吞。以前只能靠截图猜，而截图里"没有"不携带任何信息 | `NotificationProbe`：自检行加 `ntf=`（系统是否真持有 id=1001）`nerr=`（构建异常名）`nago=`；provider 构建失败降级成最小通知；`startService` 失败也记进 `nerr` |
+| 歌在放、频谱在跳、自检行全绿，**通知栏却完全空**（真机截图 + `svc` 缺字段） | 根因不是通知构建失败：**没有任何代码启动过 `PlaybackService`**。ExoPlayer 是 Hilt 单例，UI 直接操作它就有声音；而 MediaSession/通知/锁屏/耳机键都挂在 `MediaSessionService` 上，服务不活它们根本不存在。编译器不会报（类合法、声明合法） | 播放入口统一成 `startPlayback()`，里面先 `serviceStarter.ensureStarted()`；自检行加 `svc=RUNNING/STOPPED`；规则 49 做结构检查：声明了 MediaSessionService 就必须有人 startService/SessionToken 拉起 |
 
 ## 五之二、本地查不出、只能等 CI 的错（分类 + 自查口诀）
 

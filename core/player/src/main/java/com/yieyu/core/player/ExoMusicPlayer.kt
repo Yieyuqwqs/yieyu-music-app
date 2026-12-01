@@ -32,7 +32,7 @@ import com.yieyu.core.player.data.PlaybackSnapshot
 import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.player.playback.UrlResolver
 import com.yieyu.core.player.service.NotificationProbe
-import com.yieyu.core.player.service.PlaybackService
+import com.yieyu.core.player.service.PlaybackServiceStarter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -72,6 +72,7 @@ class ExoMusicPlayer @Inject constructor(
     private val playbackSettings: PlaybackSettings,
     private val artworkCache: ArtworkCache,
     private val artworkSource: ArtworkSource,
+    private val serviceStarter: PlaybackServiceStarter,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -320,7 +321,7 @@ class ExoMusicPlayer @Inject constructor(
             )
             applyPlayMode(_state.value.playMode)
             exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
+            startPlayback()
             prefetchAhead()
             warmArtwork()
         }
@@ -357,6 +358,7 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.prepare()
         }
         exoPlayer.play()
+        serviceStarter.ensureStarted()
         updateState { it.copy(error = null) }
     }
 
@@ -364,12 +366,23 @@ class ExoMusicPlayer @Inject constructor(
         if (_state.value.isPlaying) pause() else resume()
     }
 
+    /**
+     * 开始播的唯一入口：先保证播放服务活着，再推播放状态。
+     *
+     * 顺序不能反：服务不活时，自检行会记下 `svc=STOPPED`，
+     * 而通知栏会是空的（MediaSession 只存在于服务里）。
+     */
+    private fun startPlayback() {
+        exoPlayer.playWhenReady = true
+        serviceStarter.ensureStarted()
+    }
+
     override fun playAt(index: Int) {
         if (isReleased) return
         val queue = _state.value.queue
         if (index !in queue.indices) return
         exoPlayer.seekTo(index, 0L)
-        exoPlayer.playWhenReady = true
+        startPlayback()
         prefetchAhead()
     }
 
@@ -393,7 +406,7 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased) return
         if (!exoPlayer.hasNextMediaItem()) return
         exoPlayer.seekToNextMediaItem()
-        exoPlayer.playWhenReady = true
+        startPlayback()
         prefetchAhead()
     }
 
@@ -404,7 +417,7 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.hasPreviousMediaItem() -> exoPlayer.seekToPreviousMediaItem()
             else -> exoPlayer.seekTo(0L)
         }
-        exoPlayer.playWhenReady = true
+        startPlayback()
     }
 
     override fun seekTo(positionMs: Long) {
@@ -640,7 +653,7 @@ class ExoMusicPlayer @Inject constructor(
         if (canSkip) {
             updateState { it.copy(isBuffering = false, isPlaying = false, error = "「${song.title}」播放失败，已跳过") }
             exoPlayer.seekToNextMediaItem()
-            exoPlayer.playWhenReady = true
+            startPlayback()
         } else {
             updateState { it.copy(isBuffering = false, isPlaying = false, error = finalMessage) }
         }

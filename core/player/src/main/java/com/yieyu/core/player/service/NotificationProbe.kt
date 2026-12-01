@@ -52,6 +52,31 @@ object NotificationProbe {
         channelResets += 1
     }
 
+    /** PlaybackService 是否活着（服务不活 = 通知永远不会出现） */
+    @Volatile
+    private var serviceRunning: Boolean = false
+
+    /** 最后一次 startService 抛的异常 */
+    @Volatile
+    private var startFailure: String? = null
+
+    /** 服务生命周期回报 */
+    fun noteServiceRunning(running: Boolean) {
+        serviceRunning = running
+    }
+
+    /** 拉起服务失败（比如被系统限制后台启动） */
+    fun noteServiceStartFailure(error: Throwable) {
+        startFailure = error.javaClass.simpleName + ":" + (error.message ?: "-")
+    }
+
+    /** `RUNNING` / `STOPPED`，拉起失败时带原因 */
+    fun serviceStateText(): String {
+        val state = if (serviceRunning) "RUNNING" else "STOPPED"
+        val failure = startFailure ?: return state
+        return state + "(" + failure.take(40) + ")"
+    }
+
     /** 自愈次数（0 表示渠道一直正常） */
     fun channelResetCount(): Int = channelResets
 
@@ -77,7 +102,8 @@ object NotificationProbe {
         val ago = if (lastBuiltAt == 0L) -1L else SystemClock.elapsedRealtime() - lastBuiltAt
         val channel = ChannelGuard.currentLabel(context, YieyuMediaNotificationProvider.CHANNEL_ID)
         val permitted = if (ChannelGuard.notificationsEnabled(context)) "ok" else "off"
-        return "ntf=" + (if (posted) 1 else 0) +
+        return "svc=" + serviceStateText() +
+            " ntf=" + (if (posted) 1 else 0) +
             " ch=" + channel +
             " perm=" + permitted +
             " nerr=" + lastErrorText().take(60) +

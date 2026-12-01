@@ -68,6 +68,14 @@
 
 ---
 
+### media3 1.4.1 的"谁负责前台化"（已核对源码，别再猜）
+
+- `MediaSessionService.onStartCommand` 处理媒体按钮；**拉起服务用 `startService`**
+- 通知与前台化都在 `MediaNotificationManager.updateNotification(session, startInForegroundRequired)`：
+  需要前台时它自己调 `ContextCompat.startForegroundService` + `setForegroundServiceNotification`
+- 结论：**应用侧只要把服务叫起来**，不要自己再 `startForegroundService`（会和 media3 抢前台）
+- 源码路径（rel 1.4.1）：`libraries/session/src/main/java/androidx/media3/session/MediaNotificationManager.java`
+
 ## 三、许可证与署名
 
 | 组件 | 许可证 | 我们的处理 |

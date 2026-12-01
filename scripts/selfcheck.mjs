@@ -1614,6 +1614,7 @@ function run(files) {
 
   // 规则 44/45/46/47：以前只在 selftest 里出现过、主流程根本没调用（= 假的安全性）
   const sources = files.map((f) => ({ path: f.path, text: f.original }));
+  problems.push(...checkMediaSessionServiceStarted(files));
   problems.push(...checkProbeOrphans(sources));
   for (const file of files) {
     problems.push(...checkNoLibraryInternalApi(file.original, file.path));
@@ -2348,6 +2349,45 @@ export function checkNotificationIds(layouts, builderText) {
   return problems;
 }
 
+/**
+ * 规则 49：声明了 MediaSessionService 子类，就一定有地方**启动**它。
+ *
+ * ## 为什么要有这条（真机踩了整整三轮）
+ * 症状：歌能放、进度在走、自检行全绿，通知栏却是空的。
+ * 根因：ExoPlayer 是 Hilt 单例，UI 直接操作它就出声了；而 MediaSession、通知、
+ * 锁屏控制、耳机按键全部挂在 MediaSessionService 上——**服务从来没被启动**。
+ *
+ * 这类错误编译器不会报（服务声明合法、类也编译得过），只能靠"结构检查"抓：
+ * 有服务类 → 必须有 startService / startForegroundService / SessionToken 引用。
+ */
+export function checkMediaSessionServiceStarted(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const match = file.masked.match(/class\s+(\w+)\s*:\s*MediaSessionService\s*\(\s*\)/);
+    if (!match) continue;
+    const name = match[1];
+    const started = files.some((other) => {
+      if (!other.path.endsWith('.kt')) return false;
+      const text = other.original;
+      const buildsIntent = text.includes(name + '::class');
+      const starts = /startService|startForegroundService|SessionToken/.test(other.masked);
+      return buildsIntent && starts;
+    });
+    if (!started) {
+      problems.push({
+        rule: 'mediasession-service-started',
+        file: file.path,
+        line: 0,
+        message:
+          '声明了 ' + name + '（MediaSessionService）但没有任何地方 startService/SessionToken 拉起它：' +
+          '通知栏、锁屏控制、耳机按键永远都不会出现',
+      });
+    }
+  }
+  return problems;
+}
+
 export function checkProbeOrphans(files) {
   const problems = [];
   for (const file of files) {
@@ -2451,6 +2491,19 @@ function selftest() {
     const pkgMatch = masked.match(/^package\s+([\w.]+)/m);
     return { path, original: text, masked, pkg: pkgMatch ? pkgMatch[1] : null };
   };
+
+  // 规则 49：MediaSessionService 没人启动（真机上表现为"有声音、没通知"）
+  expect('规则49 服务没人启动', checkMediaSessionServiceStarted([
+    fixture('core/player/src/main/java/p/PlaybackService.kt', 'package p\nclass PlaybackService : MediaSessionService() {\n}\n'),
+  ]));
+  expect('规则49 有人 startService 拉起', checkMediaSessionServiceStarted([
+    fixture('core/player/src/main/java/p/PlaybackService.kt', 'package p\nclass PlaybackService : MediaSessionService() {\n}\n'),
+    fixture('core/player/src/main/java/p/PlaybackServiceStarter.kt', 'package p\nclass S {\n  fun go(ctx: Context) {\n    val i = Intent(ctx, PlaybackService::class.java)\n    ctx.startService(i)\n  }\n}\n'),
+  ]), 0);
+  expect('规则49 只有类引用不算启动', checkMediaSessionServiceStarted([
+    fixture('core/player/src/main/java/p/PlaybackService.kt', 'package p\nclass PlaybackService : MediaSessionService() {\n}\n'),
+    fixture('core/player/src/main/java/p/Other.kt', 'package p\nval k = PlaybackService::class\n'),
+  ]));
 
   expect('规则1 字符串模板吞标识符', checkTemplateIdentifier('A.kt', 'val s = "in=$countB"'));
   expect('规则1 注释里的不算', checkTemplateIdentifier('B.kt', '// 示例 "$countB"\nval s = "in=${count}B"'), 0);

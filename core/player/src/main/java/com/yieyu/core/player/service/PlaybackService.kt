@@ -24,6 +24,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // 自检行靠这个字段判断"服务到底活没活"（服务不活 → 通知永远不会有）
+        NotificationProbe.noteServiceRunning(true)
         // 自研通知：自己的渠道/动作集 + 按语义指纹缓存（避免每次状态变化重建）
         setMediaNotificationProvider(YieyuMediaNotificationProvider(this))
         val sessionActivity: PendingIntent? = packageManager
@@ -53,6 +55,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        NotificationProbe.noteServiceRunning(false)
         mediaSession?.run {
             // 播放器是全局单例，这里只释放会话，不 release ExoPlayer
             player.pause()
