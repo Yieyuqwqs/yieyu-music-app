@@ -66,9 +66,14 @@ class PlaybackService : MediaSessionService() {
             return super.onConnect(session, controller)
         }
 
-        override fun onDisconnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
-            super.onDisconnect(session, controller)
+        override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            // 这里 connectedControllers 已经包含刚连上的那个，读数最准
             NotificationProbe.noteControllers(session.connectedControllers.size)
+        }
+
+        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            // media3 的方法名是 onDisconnected（不是 onDisconnect）——#479 就红在这一个 d 上
+            NotificationProbe.noteControllers((session.connectedControllers.size - 1).coerceAtLeast(0))
         }
     }
 

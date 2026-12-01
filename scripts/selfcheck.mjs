@@ -1618,6 +1618,7 @@ function run(files) {
   problems.push(...checkMediaSessionServiceStarted(files));
   problems.push(...checkClassLiteralImports(files));
   problems.push(...checkEngineNotLeakedToUi(files));
+  problems.push(...checkMediaSessionCallbackHome(files));
   // 注意：loadRepo 只加载 .kt/.cpp/.h/.yml/.sh，**不含 .md**。
   // 上一版把清单检查挂在 sources 上，本地跑永远是绿的（假的安全性，selftest 却全过）。
   // 这里必须自己读盘。
@@ -2416,7 +2417,112 @@ export function checkChecklistDanger(sources) {
  * 绕开了 MediaSession。改成 SessionMusicPlayer 之后，一旦有人图省事又去注入引擎，
  * 通知链会再次静默失效——这种回归必须挡在提交前，而不是等真机听出来。
  */
-export function checkEngineNotLeakedToUi(files) {
+/**
+ * 规则 53：media3 回调归属别搞混（#478 红的原样）。
+ *
+ * `onConnect` / `onDisconnect` / `onCustomCommand` 属于 `MediaSession.Callback`；
+ * `MediaSessionService` 只认 `onGetSession` / `onTaskRemoved` / `onUpdateNotification`。
+ * 写错时编译器只说 "overrides nothing"，指向性极差——所以在这里一次性钉死。
+ */
+function bodyOf(text, braceAt) {
+  let depth = 0;
+  for (let i = braceAt; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(braceAt, i + 1);
+    }
+  }
+  return text.slice(braceAt);
+}
+
+function overridesIn(slice, name) {
+  const re = new RegExp('override\\s+fun\\s+' + name + '\\s*\\(', 'g');
+  const hits = [];
+  let m;
+  while ((m = re.exec(slice)) !== null) hits.push(m.index);
+  return hits;
+}
+
+export function checkMediaSessionCallbackHome(files) {
+  const problems = [];
+  const sessionOnly = ['onGetSession', 'onTaskRemoved', 'onUpdateNotification'];
+  const callbackOnly = ['onConnect', 'onPostConnect', 'onDisconnected', 'onCustomCommand'];
+
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    const text = file.masked;
+    const lineOf = (index) => text.slice(0, index).split('\\n').length;
+
+    // 先算出文件里所有 MediaSession.Callback 对象体的绝对区间：
+    // 它们往往就嵌在服务类里，扫服务体时必须跳过，否则会把合法的 onConnect 误报
+    const cbRanges = [];
+    {
+      const scan = /MediaSession\.Callback\s*\{/g;
+      let hit;
+      while ((hit = scan.exec(text)) !== null) {
+        const brace = text.indexOf('{', hit.index);
+        if (brace < 0) continue;
+        cbRanges.push([brace, brace + bodyOf(text, brace).length]);
+      }
+    }
+    const insideCallback = (abs) => cbRanges.some(([a, b]) => abs >= a && abs < b);
+
+    // 服务类体：只在这个范围里看，且跳过内嵌的 Callback 对象
+    const serviceDecl = /class\s+[A-Z]\w*[^{]*:\s*MediaSessionService\s*\(/.exec(text);
+    if (serviceDecl) {
+      const brace = text.indexOf('{', serviceDecl.index);
+      const slice = brace >= 0 ? bodyOf(text, brace) : '';
+      for (const name of callbackOnly) {
+        for (const offset of overridesIn(slice, name)) {
+          if (insideCallback(brace + offset)) continue;
+          problems.push({
+            rule: 'media3-callback-home',
+            file: file.path,
+            line: lineOf(brace + offset),
+            message: name + ' 属于 MediaSession.Callback，不在 MediaSessionService 上（要用 setCallback 挂）',
+          });
+        }
+      }
+    }
+
+    // 3) 拼写陷阱：media3 的方法是 onDisconnected，不是 onDisconnect（#479 就死在一个 d 上）
+    const cbTypo = /MediaSession\.Callback\s*\{/g;
+    let typoHit;
+    while ((typoHit = cbTypo.exec(text)) !== null) {
+      const brace = text.indexOf('{', typoHit.index);
+      if (brace < 0) continue;
+      const slice = bodyOf(text, brace);
+      for (const offset of overridesIn(slice, 'onDisconnect')) {
+        problems.push({
+          rule: 'media3-callback-home',
+          file: file.path,
+          line: lineOf(brace + offset),
+          message: 'media3 里叫 onDisconnected（多个 d）：写成 onDisconnect 会 overrides nothing',
+        });
+      }
+    }
+    // Callback 对象体：反过来查服务专属回调
+    const cbRe = /MediaSession\.Callback\s*\{/g;
+    let cb;
+    while ((cb = cbRe.exec(text)) !== null) {
+      const brace = text.indexOf('{', cb.index);
+      const slice = brace >= 0 ? bodyOf(text, brace) : '';
+      for (const name of sessionOnly) {
+        for (const offset of overridesIn(slice, name)) {
+          problems.push({
+            rule: 'media3-callback-home',
+            file: file.path,
+            line: lineOf(brace + offset),
+            message: name + ' 属于 MediaSessionService，不在 Session.Callback 上',
+          });
+        }
+      }
+    }
+  }
+  return problems;
+}export function checkEngineNotLeakedToUi(files) {
   const problems = [];
   for (const file of files) {
     if (!file.path.endsWith('.kt')) continue;
@@ -2632,6 +2738,19 @@ function selftest() {
     0,
   );
 
+  // 规则 53：media3 回调归属
+  expect('规则53 服务里写 onConnect 必须报', checkMediaSessionCallbackHome([
+    fixture('core/player/src/main/java/a/Svc.kt', 'package a\nclass Svc : MediaSessionService() {\n    override fun onConnect(session: X, c: Y): Z = TODO()\n}\n'),
+  ]));
+  expect('规则53 onDisconnect 少个 d 必须报', checkMediaSessionCallbackHome([
+    fixture('core/player/src/main/java/a/Cb.kt', 'package a\nval cb = object : MediaSession.Callback {\n    override fun onDisconnect(session: X, c: Y) {}\n}\n'),
+  ]));
+  expect('规则53 Callback 里写 onConnect 不报', checkMediaSessionCallbackHome([
+    fixture('core/player/src/main/java/a/Cb.kt', 'package a\nval cb = object : MediaSession.Callback {\n    override fun onConnect(session: X, c: Y): Z = TODO()\n}\n'),
+  ]), 0);
+  expect('规则53 服务里写 onGetSession 不报', checkMediaSessionCallbackHome([
+    fixture('core/player/src/main/java/a/Svc.kt', 'package a\nclass Svc : MediaSessionService() {\n    override fun onGetSession(c: Y): Z? = null\n}\n'),
+  ]), 0);
   // 规则 52：UI 不许直接引用引擎类
   expect('规则52 UI 引用引擎必须报', checkEngineNotLeakedToUi([
     fixture('feature/player/src/main/java/a/Vm.kt', 'package a\nimport com.yieyu.core.player.ExoMusicPlayer\nclass Vm(val p: ExoMusicPlayer)\n'),
