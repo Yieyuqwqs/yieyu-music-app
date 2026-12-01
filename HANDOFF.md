@@ -118,6 +118,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 自绘通知编译报 `buildMediaButtonPendingIntent` 未解析（#462） | 用了 media3 库内部 API（看着像公开的） | 改自己模块的显式广播 `NotificationActionReceiver`；规则 46 拦库内部符号（注释里出现也算） |
 | 仪器测试编译报"不实现抽象成员 `createCustomAction`"（#466） | 照着印象实现 `MediaNotification.ActionFactory`，实际 1.4.1 有**四个**抽象成员（两大自定义动作 + 建 PendingIntent） | 实现第三方接口前先拉对应版本源码核对（这次是 raws.githubusercontent 上 `androidx/media/1.4.1` 的 `MediaNotification.java`），不靠记忆 |
 | 仪器测试报"`onNotificationChanged` overrides nothing" + "不实现抽象成员"（同一处） | `Provider.Callback` 的参数是 `MediaNotification`，不是 `Notification`；参数写错时编译器只会说"没实现"，指向性很差 | 看到"不实现抽象成员 + overrides nothing"成对出现，先怀疑**参数类型**写错，而不是方法名 |
+| 仪器测试断言"点通知主体必须能回到 App"失败（#467） | 测试跑在**库模块**（`com.yieyu.core.player`）里，没有可启动的 Activity，provider 走 `getLaunchIntentForPackage` 自然拿到 null | 用例里显式 `MediaSession.setSessionActivity(...)`——真机上这个值本来就由 PlaybackService 设置，这样验的是"provider 有没有用上它"，而不是系统会不会启动 App |
 
 ## 五之二、本地查不出、只能等 CI 的错（分类 + 自查口诀）
 

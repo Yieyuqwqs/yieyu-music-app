@@ -56,7 +56,13 @@ class NotificationControlsTest {
         context = instrumentation.targetContext
         onMain {
             player = ExoPlayer.Builder(context).build()
-            session = MediaSession.Builder(context, player).build()
+            // 必须给会话设 sessionActivity，通知主体的点击才有去处。
+            // 真机上这个值由 PlaybackService 设（打开 App 的 PendingIntent）；
+            // 测试跑在**库模块**里，没有可启动的 Activity，所以这里放一个广播 PI 占位——
+            // 这条用例验的是"provider 有没有把 sessionActivity 用上"，不是系统会不会启动 App。
+            session = MediaSession.Builder(context, player)
+                .setSessionActivity(broadcastPending(0L))
+                .build()
             player.setMediaItem(
                 MediaItem.Builder()
                     .setMediaId("test-song")
@@ -115,9 +121,9 @@ class NotificationControlsTest {
     }
 
     @Test
-    fun contentIntent_opensTheApp() {
+    fun contentIntent_usesSessionActivity() {
         val notification = buildNotification()
-        assertNotNull("点通知主体必须能回到 App", notification.contentIntent)
+        assertNotNull("provider 没把 sessionActivity 用上：点通知主体回不到 App", notification.contentIntent)
     }
 
     // ---------------------------------------------------------------- 工具
