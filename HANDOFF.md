@@ -121,6 +121,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | --- | --- | --- |
 | `scripts/preflight.sh` | 结构/红线不变量 + 静态自检 + 根因审计（后两者需 node） | `sh scripts/preflight.sh` |
 | `scripts/selfcheck.mjs` | 静态规则集（条数以 `--selftest` 输出为准，别在文档里写死数字） | `node scripts/selfcheck.mjs` |
+| `PROBES.md` | 诊断探针的保留/开关化/改名决定（P6 执行依据） |
 | `tools/audit.mjs` | 根因审计：重复定义 / 特判堆积 / 字符串补丁 / 待办 | `node tools/audit.mjs [--strict]` |
 | `tools/ci.mjs` | 等 CI、报结论、抓编译错误原文 | `node tools/ci.mjs watch` |
 | `scripts/fetch-steamaudio.sh` | 取 Steam Audio（校验 SHA-256，失败则编 stub） | `sh scripts/fetch-steamaudio.sh` |
@@ -198,7 +199,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
 | 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
 | 只看最近一次 CI | `node tools/ci.mjs` |
-| 静态自检（41 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 静态自检（42 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
 | 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
 | 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
 | 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |

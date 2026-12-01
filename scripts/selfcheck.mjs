@@ -1539,6 +1539,22 @@ function run(files) {
   } catch (error) {
     problems.push({ rule: 'permission-disclosure', file: 'scripts/selfcheck.mjs', line: 0, message: '权限披露检查失败：' + error.message });
   }
+  try {
+    /* 与 tools/audit.mjs ⑥ 同一套正则与阈值：两边必须永远列同一批文件 */
+    const probeRe = /\b(dbg_[a-z_]+|probe_[a-z_]+|last_peak_|blocks_done_)\b/g;
+    const probeFiles = [];
+    for (const file of files) {
+      if (!/\.(c|cpp|cc|h|hpp)$/.test(file.path)) continue;
+      const ids = [...new Set(file.original.match(probeRe) || [])];
+      const count = (file.original.match(probeRe) || []).length;
+      if (count >= 4) probeFiles.push({ path: file.path, ids });
+    }
+    problems.push(
+      ...checkProbeDecisions(probeFiles, existsSync('PROBES.md') ? readFileSync('PROBES.md', 'utf8') : ''),
+    );
+  } catch (error) {
+    problems.push({ rule: 'probe-decisions', file: 'scripts/selfcheck.mjs', line: 0, message: '探针决策检查失败：' + error.message });
+  }
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   try {
@@ -1884,6 +1900,45 @@ export function checkKotlinNestedComment(path, original) {
   }
   return problems;
 }
+/**
+ * 规则 42：诊断探针必须有决策记录（P6 清理不许凭印象）。
+ *
+ * 事故背景：探针是"排查时救命、收尾时碍眼"的东西。
+ * 没有决策记录时有两种后果，都很难看：
+ *   ① 一刀删光 → 下次"没声音"又要从零重加，白烧一整轮
+ *   ② 一个不删 → 内部结构常年暴露在接口里，release 包带着一堆 dbg_ 字段
+ * 所以要求：被审计 ⑥ 列出来的每个探针标识符，都必须在 PROBES.md 有"保留/开关化/改名/删除"的决定。
+ *
+ * 判据：与 tools/audit.mjs 完全同一套（同正则、同阈值 ≥4），
+ * 这样"审计列出来的"和"规则要求的"永远是同一批，不会各自漂移。
+ */
+export function checkProbeDecisions(probeFiles, probesText) {
+  const problems = [];
+  const text = probesText || '';
+  if (probeFiles.length > 0 && !text) {
+    problems.push({
+      rule: 'probe-decisions',
+      file: 'PROBES.md',
+      line: 0,
+      message: '有探针文件但没有 PROBES.md：P6 清理会变成拍脑袋',
+    });
+    return problems;
+  }
+  for (const file of probeFiles) {
+    for (const id of file.ids) {
+      if (!text.includes(id)) {
+        problems.push({
+          rule: 'probe-decisions',
+          file: file.path,
+          line: 0,
+          message: '探针 ' + id + ' 没有在 PROBES.md 里的决定（保留/开关化/改名/删除）',
+        });
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * 规则 41：Manifest 里每个权限都必须在 PRIVACY.md 的**权限表**里有解释（发布合规）。
  *
@@ -2545,6 +2600,18 @@ function selftest() {
   const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
   const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
   // 规则 39：同一个宏两个值（CI #454 原样）
+  expect(
+    '规则42 探针都有决定放行',
+    checkProbeDecisions([{ path: 'a.h', ids: ['dbg_x_peak_'] }], 'dbg_x_peak_ 保留但开关化\n'),
+    0,
+  );
+  expect(
+    '规则42 新探针没写决定必须报',
+    checkProbeDecisions([{ path: 'a.h', ids: ['dbg_x_peak_', 'dbg_new_thing_'] }], 'dbg_x_peak_ 保留\n'),
+    1,
+  );
+  expect('规则42 没有探针文件时不需要 PROBES.md', checkProbeDecisions([], ''), 0);
+  expect('规则42 有探针但没有 PROBES.md 必须报', checkProbeDecisions([{ path: 'a.h', ids: ['probe_x'] }], ''), 1);
   const privacyOk =
     '## 三、权限清单\n\n' +
     '| 权限 | 用途 | 降级 |\n| --- | --- | --- |\n' +
