@@ -26,6 +26,7 @@
  *   node scripts/selfcheck.mjs --verbose  # 打印跳过的规则
  */
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import fs from 'node:fs';
 
 import { execSync } from 'node:child_process';
 
@@ -1616,6 +1617,7 @@ function run(files) {
   const sources = files.map((f) => ({ path: f.path, text: f.original }));
   problems.push(...checkMediaSessionServiceStarted(files));
   problems.push(...checkClassLiteralImports(files));
+  problems.push(...checkEngineNotLeakedToUi(files));
   // 注意：loadRepo 只加载 .kt/.cpp/.h/.yml/.sh，**不含 .md**。
   // 上一版把清单检查挂在 sources 上，本地跑永远是绿的（假的安全性，selftest 却全过）。
   // 这里必须自己读盘。
@@ -2407,6 +2409,35 @@ export function checkChecklistDanger(sources) {
   return problems;
 }
 
+/**
+ * 规则 52：UI 层不得直接依赖播放引擎类（`ExoMusicPlayer`）。
+ *
+ * 为什么：2026-12-02 那次"通知永远不出现"的根因就是 UI 直接操作引擎单例，
+ * 绕开了 MediaSession。改成 SessionMusicPlayer 之后，一旦有人图省事又去注入引擎，
+ * 通知链会再次静默失效——这种回归必须挡在提交前，而不是等真机听出来。
+ */
+export function checkEngineNotLeakedToUi(files) {
+  const problems = [];
+  for (const file of files) {
+    if (!file.path.endsWith('.kt')) continue;
+    // 路径可能是 './core/player/...'：先归一，否则"内核自己的用法"会被误报
+    const rel = file.path.replace(/^\.\//, '');
+    if (rel.startsWith('core/player/')) continue;
+    const re = /\bExoMusicPlayer\b/g;
+    let m;
+    while ((m = re.exec(file.masked)) !== null) {
+      const line = file.masked.slice(0, m.index).split('\n').length;
+      problems.push({
+        rule: 'engine-leak',
+        file: file.path,
+        line,
+        message: 'UI 层直接依赖 ExoMusicPlayer：只能注入 MusicPlayer（否则又绕开 MediaSession，通知会静默失效）',
+      });
+    }
+  }
+  return problems;
+}
+
 export function checkClassLiteralImports(files) {
   const index = new Map();
   for (const file of files) {
@@ -2600,6 +2631,14 @@ function selftest() {
       : [{ rule: 'meta', file: 'scripts/selfcheck.mjs', line: 0, message: 'x' }],
     0,
   );
+
+  // 规则 52：UI 不许直接引用引擎类
+  expect('规则52 UI 引用引擎必须报', checkEngineNotLeakedToUi([
+    fixture('feature/player/src/main/java/a/Vm.kt', 'package a\nimport com.yieyu.core.player.ExoMusicPlayer\nclass Vm(val p: ExoMusicPlayer)\n'),
+  ]));
+  expect('规则52 内核自己用不报', checkEngineNotLeakedToUi([
+    fixture('core/player/src/main/java/com/yieyu/core/player/Di.kt', 'package a\nclass D(val p: ExoMusicPlayer)\n'),
+  ]), 0);
 
   // 规则 50：X::class 缺 import（这轮真的就是这么红的）
   expect('规则50 删了 import 还在用类字面量', checkClassLiteralImports([

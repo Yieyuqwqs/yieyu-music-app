@@ -2,12 +2,8 @@ package com.yieyu.core.player.service
 
 import android.app.PendingIntent
 import android.content.Intent
-import androidx.core.content.ContextCompat
-import android.content.ComponentName
-import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
-import androidx.media3.session.SessionToken
 import com.yieyu.core.player.ExoMusicPlayer
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -25,20 +21,6 @@ class PlaybackService : MediaSessionService() {
     lateinit var musicPlayer: ExoMusicPlayer
 
     private var mediaSession: MediaSession? = null
-
-    /**
-     * 只为"让通知出现"而存在的控制器。
-     *
-     * media3 的契约写得很清楚（MediaSessionService.onGetSession 的 javadoc）：
-     * **只有当有 MediaController 用本服务的 SessionToken 连进来时**，服务才会把
-     * onGetSession 返回的会话纳入管理；而被纳入管理，才会有内部通知控制器、
-     * 才会有 updateNotification。
-     *
-     * 我们的 UI 直接操作 Hilt 单例 ExoPlayer（不上 controller），于是从来没有
-     * 任何 controller 连进来 → 会话不被接管 → 通知永远不出现。
-     * 真机读数正好对上：svc=RUNNING（服务活着）、ch=low（渠道建了）、nago=-（通知从没构建）。
-     */
-    private var notificationController: MediaController? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -62,16 +44,21 @@ class PlaybackService : MediaSessionService() {
             .apply { sessionActivity?.let { setSessionActivity(it) } }
             .build()
 
-        // 连一个自己的 controller：这是 media3 通知链的"开关"，不是多余的东西
-        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        val future = MediaController.Builder(this, token).buildAsync()
-        future.addListener(
-            {
-                notificationController = runCatching { future.get() }.getOrNull()
-                NotificationProbe.noteControllers(mediaSession?.connectedControllers?.size ?: 0)
-            },
-            ContextCompat.getMainExecutor(this),
-        )
+        // 通知链的开关是「有没有 controller 连进来」。现在由 SessionMusicPlayer（UI 入口）
+        // 主动连会话，服务这边不再自连——自连只是把症状盖住，遥控永远接不上。
+    }
+
+    override fun onConnect(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+    ): MediaSession.ConnectionResult {
+        NotificationProbe.noteControllers(session.connectedControllers.size)
+        return super.onConnect(session, controller)
+    }
+
+    override fun onDisconnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+        super.onDisconnect(session, controller)
+        NotificationProbe.noteControllers(session.connectedControllers.size)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -85,8 +72,6 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         NotificationProbe.noteServiceRunning(false)
-        notificationController?.release()
-        notificationController = null
         mediaSession?.run {
             // 播放器是全局单例，这里只释放会话，不 release ExoPlayer
             player.pause()

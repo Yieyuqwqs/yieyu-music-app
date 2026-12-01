@@ -1,4 +1,6 @@
 # 项目总清单（唯一权威待办表）
+| 17b | 通知根因整改：UI 不再直连引擎，改走 `SessionMusicPlayer`→`MediaController`→会话（删掉服务里自连 controller 的补丁） | P4-2b | 🟨 | 新增 `SessionMusicPlayer`（178 行）；`PlayerModule` 绑定改它；服务 `onConnect/onDisconnect` 上报控制器数；规则 52 禁止 UI 引用引擎类 | 装包后看自检行 `ctl`：应 ≥1 且 `ntf=1`；再验耳机键、切后台、锁屏 |
+| 17c | 远程控制回归（耳机键 / 车机 / 锁屏卡片 / 手表） | P4-2c | ⬜ | 架构上已具备（都走会话），尚无真机验证 | 每类设备各记一条实测结论 |
 
 > 你只问一句"现在要做什么"，答案永远在这份文件里。
 > 其它文档的定位：`PLAN.md` = 阶段划分与验收口径；`STABILITY.md` = 长跑怎么做；
@@ -44,7 +46,7 @@
 | 11 | 发布前清理（测试代码、日志、体积） | P6 | 🟨 | 见第 3 节清单 | 功能冻结后 |
 | 12 | 开源许可合规 | 发布 | 🟨 | ✅ 文件侧：`NOTICE-steamaudio.txt` + `NOTICE-ir.txt` + `strings_legal.xml`；规则 40 钉住"清单 IR 逐个署名"；⏳ 界面侧：关于页展示随 P4 一起接 | — |
 | 15 | 播放黑匣子（出事前后 12 秒可导出） | P3 | ✅ | `PlaybackProbe` 8 例单测 + 报告「七之二」节；规则 44 钉住"探针不许孤儿" | — |
-| 17 | 通知真机可见性（歌在放、通知栏却看不到） | P4-2b | 🟨 | 自检行：`ntf`(系统是否持有) `ch`(渠道档位，`none`=被关死) `perm`(应用级开关) `nerr`(构建异常) `rch`(渠道自愈次数)；`ChannelGuard` 会把被关死的渠道删掉重建一次；规则 47 防绕过 | 装新包后截图自检行：`ntf=0 ch=none` = 渠道被关（已自愈，`rch>0`）；`perm=off` = 系统里关了本应用通知 |
+| 17 | 通知真机可见性（歌在放、通知栏却看不到）——**根因整改** | P4-2b | 🟨 | 自检行：`ntf`(系统是否持有) `ch`(渠道档位，`none`=被关死) `perm`(应用级开关) `nerr`(构建异常) `rch`(渠道自愈次数)；`ChannelGuard` 会把被关死的渠道删掉重建一次；规则 47 防绕过 | 装新包后截图自检行：`ntf=0 ch=none` = 渠道被关（已自愈，`rch>0`）；`perm=off` = 系统里关了本应用通知 |
 | 16 | 通知封面接入 artwork 管线 | P4-2b | ✅ | `ArtworkSource`(domain) + `NetworkArtworkSource`(okhttp, ≤2MB) + `ArtworkCache`(cacheDir, 120 张, SHA-1 命名, 校验图片头) + 建 MediaItem 时命中缓存直接带 `artworkData`；预取窗口=当前+2 首；`ArtworkCacheTest` 8 例单测。**已知限制**：正在播的那首不换 MediaItem（换=重新准备=可能毛刺），播过的歌下次入队才有图 | — |
 | 14 | 明文 http 默认拦截（安全姿势） | 发布 | ✅ | `CleartextGuard` + 设置开关 `ALLOW_HTTP`；单测 4 例；规则 43 防回退 | — |
 | 13 | 隐私与权限说明 | 发布 | 🟨 | ✅ `PRIVACY.md`（收集什么/发给谁/六条权限表+降级/明文流量风险）+ 规则 41 钉住"权限必须进表"；⏳ 界面侧随 P4 关于页接 | — |

@@ -58,6 +58,10 @@
   真实教训：环形缓冲用例手算成 7，实际 6，编译过了、只有 CI 单元测试 5 分钟后才报红
 - 不往仓库塞大二进制；第三方 SDK 走 `scripts/fetch-steamaudio.sh` 那种"下载 + 校验 + 条件链接"
 - 不抄第三方项目的 UI 资源（背景图/字体/图标）
+- **播放只有一个入口**：UI（`app/`、`feature/`）只允许注入 `MusicPlayer`，
+  传输动作一律经 `SessionMusicPlayer` → `MediaController` → `MediaSession`。
+  引擎类 `ExoMusicPlayer` 只许出现在 `core:player` 里（规则 52 直接拦）。
+  为什么：绕开会话 = 通知与遥控（耳机键/车机/手表）永远接不上，且不会报错，只会在真机上"看不到"。
 
 ## 四、汇报格式（尽量短）
 
