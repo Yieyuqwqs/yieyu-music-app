@@ -1513,6 +1513,32 @@ function run(files) {
   } catch (error) {
     problems.push({ rule: 'notice', file: 'scripts/selfcheck.mjs', line: 0, message: '署名检查失败：' + error.message });
   }
+  try {
+    const privacyPath = 'PRIVACY.md';
+    /* listFiles() 只收源码类文件，Manifest 是 XML —— 必须自己找，否则权限集合恒为空（这个坑当场踩了） */
+    const manifestPaths = execSync(
+      "find . -name 'AndroidManifest.xml' -not -path './build/*' -not -path '*/build/*' -print",
+      { encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter(Boolean);
+    const permissions = new Set();
+    let cleartext = false;
+    for (const manifestPath of manifestPaths) {
+      const text = readFileSync(manifestPath, 'utf8');
+      for (const match of text.matchAll(/android\.permission\.[A-Z_]+/g)) permissions.add(match[0]);
+      if (/usesCleartextTraffic\s*=\s*"true"/.test(text)) cleartext = true;
+    }
+    problems.push(
+      ...checkPermissionDisclosure(
+        [...permissions],
+        cleartext,
+        existsSync(privacyPath) ? readFileSync(privacyPath, 'utf8') : '',
+      ),
+    );
+  } catch (error) {
+    problems.push({ rule: 'permission-disclosure', file: 'scripts/selfcheck.mjs', line: 0, message: '权限披露检查失败：' + error.message });
+  }
   problems.push(...checkCmakeSources());
   problems.push(...checkDocsDrift());
   try {
@@ -1858,6 +1884,81 @@ export function checkKotlinNestedComment(path, original) {
   }
   return problems;
 }
+/**
+ * 规则 41：Manifest 里每个权限都必须在 PRIVACY.md 的**权限表**里有解释（发布合规）。
+ *
+ * 事故背景：加权限是最容易"顺手就做"的事——为了一行锁屏保活加 WAKE_LOCK，
+ * 为了弹通知加 POST_NOTIFICATIONS。代码没人反对，但商店审核和用户看到的是
+ * 一个"申请了六七个权限却说不清为什么"的应用。这类问题同样不会让测试变红。
+ *
+ * 为什么只认"表格行"：PRIVACY.md 里还有一段"我们没有申请这些权限"的说明，
+ * 那段文字会把 CAMERA/READ_MEDIA_AUDIO 之类名字都写进去。若按"全文出现"判定，
+ * 偷偷加一个媒体读取权限也不会报（这个漏洞在实现时当场被负向用例抓住）。
+ * 所以只认 ## 三 节里以 | 开头的表格行：表格才是"用途 + 降级"的正式披露位置。
+ */
+export function checkPermissionDisclosure(manifestPermissions, manifestCleartext, privacyText) {
+  const problems = [];
+  const text = privacyText || '';
+  if (!text) {
+    problems.push({
+      rule: 'permission-disclosure',
+      file: 'PRIVACY.md',
+      line: 0,
+      message: '缺少隐私与权限说明文件（申请了权限就必须说明用途）',
+    });
+    return problems;
+  }
+
+  const sectionStart = text.search(/^##\s*三/m);
+  const sectionEnd = sectionStart >= 0 ? text.slice(sectionStart + 3).search(/^##\s/m) : -1;
+  const section =
+    sectionStart >= 0
+      ? sectionEnd >= 0
+        ? text.slice(sectionStart, sectionStart + 3 + sectionEnd)
+        : text.slice(sectionStart)
+      : '';
+  const rows = section.split('\n').filter((line) => line.trim().startsWith('|'));
+
+  const hasPermission = (name) => {
+    const short = name.split('.').pop();
+    return rows.some((row) => row.includes(name) || new RegExp('\\b' + short + '\\b').test(row));
+  };
+
+  for (const name of manifestPermissions) {
+    if (!hasPermission(name)) {
+      problems.push({
+        rule: 'permission-disclosure',
+        file: 'PRIVACY.md',
+        line: 0,
+        message: 'Manifest 申请了 ' + name.split('.').pop() + '，但权限表里没有它的用途与降级行为',
+      });
+    }
+  }
+
+  const documented = new Set();
+  for (const row of rows) for (const match of row.match(/android\.permission\.[A-Z_]+/g) || []) documented.add(match);
+  for (const name of documented) {
+    if (!manifestPermissions.includes(name)) {
+      problems.push({
+        rule: 'permission-disclosure',
+        file: 'PRIVACY.md',
+        line: 0,
+        message: '权限表写了 ' + name + '，但 Manifest 里没有（文档与实现不符）',
+      });
+    }
+  }
+
+  if (manifestCleartext && !/usesCleartextTraffic|明文流量/.test(text)) {
+    problems.push({
+      rule: 'permission-disclosure',
+      file: 'PRIVACY.md',
+      line: 0,
+      message: '开了 usesCleartextTraffic 却没写明文流量风险说明',
+    });
+  }
+  return problems;
+}
+
 /**
  * 规则 40：用到第三方素材就必须有署名文件，且清单逐个覆盖（发布合规）。
  *
@@ -2444,6 +2545,36 @@ function selftest() {
   const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
   const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
   // 规则 39：同一个宏两个值（CI #454 原样）
+  const privacyOk =
+    '## 三、权限清单\n\n' +
+    '| 权限 | 用途 | 降级 |\n| --- | --- | --- |\n' +
+    '| android.permission.INTERNET | 联网取流 | 只能播本地 |\n' +
+    '| android.permission.POST_NOTIFICATIONS | 媒体通知 | 播放照常，无通知控件 |\n\n' +
+    '另外我们没有申请 READ_MEDIA_AUDIO 等权限；usesCleartextTraffic 明文流量风险已说明。\n';
+  expect(
+    '规则41 权限都披露了放行',
+    checkPermissionDisclosure(['android.permission.INTERNET', 'android.permission.POST_NOTIFICATIONS'], true, privacyOk),
+    0,
+  );
+  expect(
+    '规则41 多申请一个权限必须报（哪怕正文提到过它）',
+    checkPermissionDisclosure(
+      ['android.permission.INTERNET', 'android.permission.READ_MEDIA_AUDIO'],
+      true,
+      privacyOk,
+    ),
+    1,
+  );
+  expect(
+    '规则41 权限表写了 Manifest 没有必须报',
+    checkPermissionDisclosure(
+      ['android.permission.INTERNET'],
+      false,
+      '## 三、权限\n\n| 权限 | 用途 |\n| --- | --- |\n| android.permission.CAMERA | 拍照 |\n',
+    ),
+    1,
+  );
+  expect('规则41 明文流量没说明必须报', checkPermissionDisclosure(['android.permission.INTERNET'], true, '## 三、权限\n| android.permission.INTERNET | 联网 |\n'), 1);
   const irNoticeOk = 'CC BY 3.0\nbright-hall.wav\ncinema-diningroom.wav\n';
   const steamNoticeOk = 'Licensed under the Apache License, Version 2.0.\n';
   expect('规则40 署名齐全放行', checkNoticeCoverage(irNoticeOk, steamNoticeOk, ['bright-hall.wav']), 0);

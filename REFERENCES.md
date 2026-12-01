@@ -74,6 +74,7 @@
 | --- | --- | --- |
 | Steam Audio（Valve） | Apache-2.0 | `NOTICE-steamaudio.txt`，二进制构建前下载，不入库 |
 | 混响 IR（13 个 wav，OpenAIR） | CC BY 3.0 | `NOTICE-ir.txt`（数据集级署名 + 未修改声明）；构建时下载不入库；规则 40 钉住"清单每个 IR 都有署名" |
+| 本项目自身 | 见仓库 LICENSE（未定则发布前补） | `PRIVACY.md` 说明数据流向，`NOTICE-*.txt` 说明第三方素材 |
 | eq31.h / vinyl.h / 各 Java 类 | 用户自有代码 | 迁移时在文件头注明来源 |
 
 ## 四、如果用新的 AI 会话接手
