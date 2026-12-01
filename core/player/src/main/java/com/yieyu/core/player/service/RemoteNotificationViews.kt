@@ -2,6 +2,8 @@ package com.yieyu.core.player.service
 
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -11,8 +13,9 @@ import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.media3.common.Player
-import androidx.media3.session.MediaButtonReceiver
+import com.yieyu.core.player.PlaybackProbe
 import com.yieyu.core.player.R
+
 
 /**
  * 自绘通知的两套版式（紧凑 / 展开）。
@@ -24,15 +27,25 @@ import com.yieyu.core.player.R
  * - 任何一次 inflate 失败都表现为"通知消失"或系统提示，所以这里**整体 try**，
  *   失败就返回 null，由调用方退回标准 MediaStyle —— 宁可样式普通，也不能没有通知
  *
- * ## 为什么不自己写 PendingIntent 的播控逻辑
- * media3 的 `MediaButtonReceiver.buildMediaButtonPendingIntent` 会把点击变成
- * 标准媒体按键事件，由 MediaSession 自己接住。自己造广播接收器就是重复实现它，
- * 而且容易在"通知被点击时进程已死"的情况下丢事件。
+ * ## 播控点击怎么走
+ * RemoteViews 用不了 `NotificationCompat.Action`，只能塞 PendingIntent。
+ * 这里发**显式广播**给 [NotificationActionReceiver]（exported=false），
+ * 由它调 `MusicPlayer.toggle/next/previous`。
+ * 曾经试过 media3 的媒体按键桥，但那是库内部 API，版本一变就编译不过（CI #462 就是这么红的），
+ * 换成 Android 自带的显式广播后，只依赖稳定接口。
+
  */
 object RemoteNotificationViews {
 
     private const val CORNER_DP = 8f
     private const val COVER_PX = 52
+
+    // 三个按钮各自的 requestCode：共用一个会让后建的 PendingIntent 覆盖前面的，
+    // 表现是"点上一首却暂停了"。这个坑在别的项目上很常见，这里一次写死。
+    private const val REQUEST_PREVIOUS = 101
+    private const val REQUEST_TOGGLE = 102
+    private const val REQUEST_NEXT = 103
+
 
     /**
      * 构建两套版式。
@@ -87,9 +100,19 @@ object RemoteNotificationViews {
         views.setImageViewResource(R.id.yieyu_prev, android.R.drawable.ic_media_previous)
         views.setImageViewResource(R.id.yieyu_next, android.R.drawable.ic_media_next)
 
-        views.setOnClickPendingIntent(R.id.yieyu_prev, mediaButton(context, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))
-        views.setOnClickPendingIntent(R.id.yieyu_toggle, mediaButton(context, Player.COMMAND_PLAY_PAUSE))
-        views.setOnClickPendingIntent(R.id.yieyu_next, mediaButton(context, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+        views.setOnClickPendingIntent(
+            R.id.yieyu_prev,
+            action(context, NotificationActionReceiver.ACTION_PREVIOUS, REQUEST_PREVIOUS),
+        )
+        views.setOnClickPendingIntent(
+            R.id.yieyu_toggle,
+            action(context, NotificationActionReceiver.ACTION_TOGGLE, REQUEST_TOGGLE),
+        )
+        views.setOnClickPendingIntent(
+            R.id.yieyu_next,
+            action(context, NotificationActionReceiver.ACTION_NEXT, REQUEST_NEXT),
+        )
+
 
         // 上一首/下一首不可用时就隐藏，避免点了没反应（比画成灰色更诚实）
         views.setViewVisibility(
@@ -116,8 +139,27 @@ object RemoteNotificationViews {
         views.setProgressBar(R.id.yieyu_progress, 100, content.progress, false)
     }
 
-    private fun mediaButton(context: Context, command: Int): PendingIntent =
-        MediaButtonReceiver.buildMediaButtonPendingIntent(context, command)
+    /**
+     * 点击 → 显式广播 → [NotificationActionReceiver]。
+     *
+     * 为什么不用 media3 的媒体按键桥：那是库内部 API，这次升级就是因为它的签名
+     * 对不上而编译失败（`buildMediaButtonPendingIntent` 未解析）。显式广播只依赖
+     * Android 自己的 API，永远能编过，行为也一眼看得懂。
+     *
+     * requestCode 必须各用各的：PendingIntent 的复用规则是
+     * (action, requestCode, Intent 的 filterEquals)，三个按钮若共用一个 requestCode，
+     * 后创建的那个会把前面的"覆盖"掉——表现是"点上一首却暂停了"。
+     */
+    private fun action(context: Context, action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).setAction(action)
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
 
     /**
      * 取 artwork。目前播放链路没有把封面塞进 MediaMetadata，

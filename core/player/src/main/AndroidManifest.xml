@@ -17,5 +17,9 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- 自绘通知上的按钮：显式广播，exported=false（外部应用无法触发） -->
+        <receiver
+            android:name=".service.NotificationActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

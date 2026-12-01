@@ -2217,6 +2217,33 @@ export function checkDuplicateMacroDefines(files) {
  * - 自绘代码里出现的 R.id.X 必须存在于本模块的每个布局中
  * - 只有展开态才有的控件（进度、收藏）列进白名单，必须且只能出现在 expanded 布局
  */
+/**
+ * 规则 46：不许用 media3 的"按键桥"内部 API。
+ *
+ * 真实事故（CI #462）：自绘通知要 PendingIntent，我用了
+ * `MediaButtonReceiver.buildMediaButtonPendingIntent`——看着像公开 API，
+ * 实际是库内部实现，编译直接 "Unresolved reference"。
+ * 这类引用**本地没有编译器就发现不了**，又是一轮 5 分钟 CI。
+ *
+ * 现在改成自己模块里的显式广播（NotificationActionReceiver），只依赖 Android 自带 API。
+ * 规则口径：源码里出现这些库内部符号就失败，连注释里写也不行（避免下次照着抄）。
+ */
+export function checkNoLibraryInternalApi(sourceText, label) {
+  const banned = ['buildMediaButtonPendingIntent', 'MediaButtonReceiver'];
+  const problems = [];
+  for (const name of banned) {
+    if (sourceText.includes(name)) {
+      problems.push({
+        rule: 'lib-internal-api',
+        file: label || '?',
+        line: 0,
+        message: name + ' 是 media3 库内部 API，跨版本会编译不过；用自己模块的显式广播',
+      });
+    }
+  }
+  return problems;
+}
+
 export function checkNotificationIds(layouts, builderText) {
   const problems = [];
   if (!layouts || layouts.length === 0 || !builderText) return problems;
@@ -2884,6 +2911,14 @@ function selftest() {
   ];
   const builder = (ids) => ids.map((id) => 'views.setTextViewText(R.id.' + id + ', text)').join('\n');
   const baseIds = ['yieyu_title', 'yieyu_prev'];
+// 规则 46：库内部 API 一律不许用
+  expect('规则46 显式广播放行', checkNoLibraryInternalApi('PendingIntent.getBroadcast(context, 1, intent, 0)'), 0);
+  expect(
+    '规则46 用了媒体按键桥要报',
+    checkNoLibraryInternalApi('MediaButtonReceiver.buildMediaButtonPendingIntent(context, 127)'),
+    2,
+  );
+
   expect('规则45 布局齐全放行', checkNotificationIds(
     notifLayouts(baseIds.concat('yieyu_progress'), baseIds.concat('yieyu_progress')),
     builder(baseIds),
