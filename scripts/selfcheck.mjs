@@ -1612,6 +1612,30 @@ function run(files) {
   problems.push(...checkNestedTypeRefs(files));
   problems.push(...checkEmulatorRetry(files));
 
+  // 规则 44/45/46/47：以前只在 selftest 里出现过、主流程根本没调用（= 假的安全性）
+  const sources = files.map((f) => ({ path: f.path, text: f.original }));
+  problems.push(...checkProbeOrphans(sources));
+  for (const file of files) {
+    problems.push(...checkNoLibraryInternalApi(file.original, file.path));
+    if (file.path.includes('core/player/') && !file.path.endsWith('ChannelGuard.kt')) {
+      problems.push(...checkChannelGuard(file.original, file.path));
+    }
+  }
+  try {
+    const layoutDir = 'core/player/src/main/res/layout';
+    const layouts = existsSync(layoutDir)
+      ? readdirSync(layoutDir)
+          .filter((name) => name.startsWith('notification'))
+          .map((name) => ({ file: layoutDir + '/' + name, text: readFileSync(layoutDir + '/' + name, 'utf8') }))
+      : [];
+    const builderPath = 'core/player/src/main/java/com/yieyu/core/player/service/RemoteNotificationViews.kt';
+    if (layouts.length > 0 && existsSync(builderPath)) {
+      problems.push(...checkNotificationIds(layouts, readFileSync(builderPath, 'utf8')));
+    }
+  } catch (error) {
+    problems.push({ rule: 'notification-ids', file: 'scripts/selfcheck.mjs', line: 0, message: '自绘通知检查失败：' + error.message });
+  }
+
 
 
 
@@ -2228,6 +2252,27 @@ export function checkDuplicateMacroDefines(files) {
  * 现在改成自己模块里的显式广播（NotificationActionReceiver），只依赖 Android 自带 API。
  * 规则口径：源码里出现这些库内部符号就失败，连注释里写也不行（避免下次照着抄）。
  */
+/**
+ * 规则 47：通知渠道必须经过 ChannelGuard，不许直接 createNotificationChannel。
+ *
+ * 真实教训：安卓 12+ 用户可以把某个渠道关成"无"，而**已存在渠道的 importance
+ * 程序改不回来**——直接 createNotificationChannel 对已关死的渠道是空操作。
+ * 结果就是"歌在放、代码全对、通知栏永远空着"，而且没有任何报错。
+ *
+ * 口径：core/player 里除 ChannelGuard.kt 之外出现 createNotificationChannel( 就失败。
+ */
+export function checkChannelGuard(sourceText, label) {
+  const problems = [];
+  if (!sourceText.includes('createNotificationChannel(')) return problems;
+  problems.push({
+    rule: 'channel-guard',
+    file: label || '?',
+    line: 0,
+    message: '不许直接建渠道：走 ChannelGuard.ensure(...)，否则渠道被关死后永远不显示通知',
+  });
+  return problems;
+}
+
 export function checkNoLibraryInternalApi(sourceText, label) {
   const banned = ['buildMediaButtonPendingIntent', 'MediaButtonReceiver'];
   const problems = [];
@@ -2912,6 +2957,13 @@ function selftest() {
   const builder = (ids) => ids.map((id) => 'views.setTextViewText(R.id.' + id + ', text)').join('\n');
   const baseIds = ['yieyu_title', 'yieyu_prev'];
 // 规则 46：库内部 API 一律不许用
+  // 规则 47：渠道必须走 ChannelGuard
+  expect('规则47 走 ChannelGuard 放行', checkChannelGuard('ChannelGuard.ensure(context, "c", "n", 2, "d")'), 0);
+  expect(
+    '规则47 直接建渠道要报',
+    checkChannelGuard('manager.createNotificationChannel(NotificationChannel("c", "n", 2))'),
+  );
+
   expect('规则46 显式广播放行', checkNoLibraryInternalApi('PendingIntent.getBroadcast(context, 1, intent, 0)'), 0);
   expect(
     '规则46 用了媒体按键桥要报',
@@ -3000,6 +3052,17 @@ function selftest() {
       name: '元测试：每条规则都有自测' + (missing.length > 0 ? '（缺 ' + missing.join(',') + '）' : ''),
       ok: missing.length === 0,
       count: missing.length,
+    });
+    // 规则只在 selftest 里出现 = 假的安全性：真代码里从没被调用，PASS 依旧 PASS。
+    // 真实事故：规则 44/45/46 写完只加了自测，主流程一次都没接，等于不存在。
+    const runStart = source.indexOf('function run(files)');
+    const runBody = source.slice(runStart, source.indexOf('\n  return problems;\n', runStart));
+    const auditText = existsSync('tools/audit.mjs') ? readFileSync('tools/audit.mjs', 'utf8') : '';
+    const unwired = declared.filter((name) => !runBody.includes(name + '(') && !auditText.includes(name));
+    cases.push({
+      name: '元测试：每条规则都接进了主流程' + (unwired.length > 0 ? '（没接 ' + unwired.join(',') + '）' : ''),
+      ok: unwired.length === 0,
+      count: unwired.length,
     });
   } catch (error) {
     cases.push({ name: '元测试：读取自身源码失败（' + error.message + '）', ok: false, count: 0 });

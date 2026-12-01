@@ -114,6 +114,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | native job 报 `could not connect to TCP port 5554: Connection refused`（#450） | 宿主 KVM 抖动，模拟器压根没起来——**不是代码错**，却最容易让人去改一堆本来对的代码 | workflow 加 `emulator-boot-timeout` + 第一次 `continue-on-error` + `-wipe-data` 重试一次；`tools/ci.mjs` 打印"判定：环境抖动"；selfcheck 规则 36 钉住这套配置不能被删 |
 | 仪器测试报"Process crashed"、假无损在界面永远是 `-`（CI #454） | `YIEYU_LOSSLESS_SLOTS` 被定义两次（ABI 头 = 8，`audio_engine.h` = 6）。JNI 按 6 开栈数组、内核按 8 回填 → 越界写坏栈；且返回值 6 ≠ Kotlin 的 8，`pollLossless()` 恒为 null。编译全绿，只有仪器测试炸 | 槽位数只在 `dsp/lossless_probe_abi.h` 定义一次；`fill_slots(out, capacity)` 带容量；JNI 要求"写入数 == 槽位数"；三处 `static_assert` 对齐；selfcheck 规则 39 拦"同名宏两值"（注入故障已验证会响，同值/守卫/LOG_TAG 不误报） |
 | 本地 selfcheck 全绿、CI 报 `macro-duplicate`（#456） | 两条错：①扫描把**构建时下载**的 Steam Audio 头（`cpp/include/phonon*.h`，被 gitignore，本地根本没有）当自家代码；②把 `#if/#else` 分支里的互斥定义（`IPLAPI` 的 dllexport/visibility、`IPL_NUM_BANDS` 11/3）当成"两个值" | 扫描排除第三方与生成物（`*/include/phonon*.h`、`third_party/`、`node_modules/`）；规则 39 改成只把**带 `#else/#elif` 的条件块**算互斥（按深度一刀切会让 include 守卫把规则弄哑——这个坑修的时候当场又踩了一次，已加自测钉住） |
+| 歌在放、通知栏里什么都没有、自检行 `ntf=0 nerr=-` | 通知**渠道**被用户关成了"无"（安卓 12+ 可以长按通知彻底关掉某个渠道）。已存在渠道的 importance **程序改不回来**，`createNotificationChannel` 对它是空操作，且没有任何报错 | `ChannelGuard.ensure()` 发现 `IMPORTANCE_NONE` 就删掉重建一次（尊重用户，只自愈一次）；自检行加 `ch=`(渠道档位) `perm=`(应用级开关) `rch=`(自愈次数)；规则 47 禁止绕过 ChannelGuard 直接建渠道 |
+| 规则写了、自测也过了，但**主流程根本没调用**（规则 44/45/46 中招） | 规则函数加进 selftest 不等于会跑：`run()` 里没有那一行，它永远不参与判定，PASS 依旧是 PASS——"假的安全性" | 元测试「每条规则都接进了主流程」：`export function check*` 必须在 `run()`（或 `tools/audit.mjs`）里出现，否则自测直接失败 |
 | 自绘通知编译报 `Unresolved reference 'PlaybackProbe'`（#462） | 新文件在 `service` 包，黑匣子在 `core.player` 根包，漏 import | 本地没有编译器，静态规则查不出；靠习惯：新文件先写 import 区，见五之二 |
 | 自绘通知编译报 `buildMediaButtonPendingIntent` 未解析（#462） | 用了 media3 库内部 API（看着像公开的） | 改自己模块的显式广播 `NotificationActionReceiver`；规则 46 拦库内部符号（注释里出现也算） |
 | 仪器测试编译报"不实现抽象成员 `createCustomAction`"（#466） | 照着印象实现 `MediaNotification.ActionFactory`，实际 1.4.1 有**四个**抽象成员（两大自定义动作 + 建 PendingIntent） | 实现第三方接口前先拉对应版本源码核对（这次是 raws.githubusercontent 上 `androidx/media/1.4.1` 的 `MediaNotification.java`），不靠记忆 |
@@ -251,7 +253,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
 | 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
 | 只看最近一次 CI | `node tools/ci.mjs` |
-| 静态自检（46 规则，每条带自测） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 静态自检（47 规则，每条带自测 + 元测试"规则必须接进主流程"） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
 | 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
 | 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
 | 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |

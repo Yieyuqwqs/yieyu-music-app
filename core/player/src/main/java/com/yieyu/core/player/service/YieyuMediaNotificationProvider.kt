@@ -1,11 +1,9 @@
 package com.yieyu.core.player.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -187,18 +185,15 @@ class YieyuMediaNotificationProvider(
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "播放控制",
-            NotificationManager.IMPORTANCE_LOW,   // 不带提示音，避免换歌一直叮
-        ).apply {
-            description = "显示当前播放并控制播放/暂停"
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
+        // 渠道被用户关成"无"时自愈重建一次：否则代码全对、通知永远不显示
+        val healed = ChannelGuard.ensure(
+            context = context,
+            channelId = CHANNEL_ID,
+            name = "播放控制",
+            importance = NotificationManager.IMPORTANCE_LOW,   // 不带提示音，避免换歌一直叮
+            description = "显示当前播放并控制播放/暂停",
+        )
+        if (healed) NotificationProbe.noteChannelReset()
     }
 
     companion object {

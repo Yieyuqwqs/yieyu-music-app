@@ -143,7 +143,7 @@ object RemoteNotificationViews {
      * 点击 → 显式广播 → [NotificationActionReceiver]。
      *
      * 为什么不用 media3 的媒体按键桥：那是库内部 API，这次升级就是因为它的签名
-     * 对不上而编译失败（`buildMediaButtonPendingIntent` 未解析）。显式广播只依赖
+     * 对不上而编译失败（media3 的"按键桥"内部 API 在 1.4.x 已换名/移除）。显式广播只依赖
      * Android 自己的 API，永远能编过，行为也一眼看得懂。
      *
      * requestCode 必须各用各的：PendingIntent 的复用规则是

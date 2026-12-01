@@ -21,6 +21,8 @@ import android.os.SystemClock
  * - `ntf=1` → 通知在，看不到就是被划掉或被系统 UI 折叠
  * - `ntf=0 nerr=-` → 我们压根没构建过（服务没起来 / 没走前台）
  * - `ntf=0 nerr=Xxx` → 构建抛异常，异常名直接指出断点
+ * - `ntf=0 ch=none` → **渠道被用户关死了**（已自动删掉重建一次，`rch` 会计数）
+ * - `ntf=0 perm=off` → 系统里把本应用通知整体关了（用户要去设置里开，代码无能为力）
  */
 object NotificationProbe {
 
@@ -29,6 +31,10 @@ object NotificationProbe {
 
     @Volatile
     private var lastBuiltAt: Long = 0L
+
+    /** 渠道被关死、我们把它删掉重建的次数（>0 说明用户关过通知，已自愈一次） */
+    @Volatile
+    private var channelResets: Int = 0
 
     /** 通知构建成功一次 */
     fun noteBuilt() {
@@ -41,6 +47,14 @@ object NotificationProbe {
         lastError = error.javaClass.simpleName + ":" + (error.message ?: "-")
     }
 
+    /** 渠道被关成"无"，自愈重建了一次 */
+    fun noteChannelReset() {
+        channelResets += 1
+    }
+
+    /** 自愈次数（0 表示渠道一直正常） */
+    fun channelResetCount(): Int = channelResets
+
     /** 异常文本（没有就返回 "-"） */
     fun lastErrorText(): String = lastError ?: "-"
 
@@ -51,12 +65,23 @@ object NotificationProbe {
         manager.activeNotifications?.any { it.id == notificationId } == true
     }.getOrDefault(false)
 
-    /** 一行诊断：ntf=1/0 nerr=- nago=123ms */
+    /**
+     * 一行诊断：`ntf=1 ch=low perm=ok nerr=- nago=123ms rch=0`
+     *
+     * - `ch=` 渠道 importance 缩写（none = 渠道被关死，通知永远不显示）
+     * - `perm=` 应用级通知开关（off = 系统里把本应用通知关了，与渠道无关）
+     * - `rch=` 渠道自愈次数（>0 说明用户关过，已自动重建一次）
+     */
     fun summary(context: Context, notificationId: Int = YieyuMediaNotificationProvider.NOTIFICATION_ID): String {
         val posted = isPosted(context, notificationId)
         val ago = if (lastBuiltAt == 0L) -1L else SystemClock.elapsedRealtime() - lastBuiltAt
+        val channel = ChannelGuard.currentLabel(context, YieyuMediaNotificationProvider.CHANNEL_ID)
+        val permitted = if (ChannelGuard.notificationsEnabled(context)) "ok" else "off"
         return "ntf=" + (if (posted) 1 else 0) +
+            " ch=" + channel +
+            " perm=" + permitted +
             " nerr=" + lastErrorText().take(60) +
-            " nago=" + (if (ago < 0) "-" else ago.toString() + "ms")
+            " nago=" + (if (ago < 0) "-" else ago.toString() + "ms") +
+            " rch=" + channelResets
     }
 }
