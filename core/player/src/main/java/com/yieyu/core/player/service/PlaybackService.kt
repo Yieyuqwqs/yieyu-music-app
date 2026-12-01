@@ -42,23 +42,34 @@ class PlaybackService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, musicPlayer.player)
             .apply { sessionActivity?.let { setSessionActivity(it) } }
+            .setCallback(sessionCallback)
             .build()
 
         // 通知链的开关是「有没有 controller 连进来」。现在由 SessionMusicPlayer（UI 入口）
         // 主动连会话，服务这边不再自连——自连只是把症状盖住，遥控永远接不上。
     }
 
-    override fun onConnect(
-        session: MediaSession,
-        controller: MediaSession.ControllerInfo,
-    ): MediaSession.ConnectionResult {
-        NotificationProbe.noteControllers(session.connectedControllers.size)
-        return super.onConnect(session, controller)
-    }
+    /**
+     * 会话回调：onConnect/onDisconnect 属于 MediaSession.Callback，不属于 MediaSessionService
+     * （#478 就红在这——按印象写在服务上，编译器只说 overrides nothing）。
+     *
+     * 这里只做一件事：把"当前有几个 controller 连进来"写进自检行的 ctl 字段。
+     * 这个数就是通知链有没有被接管的直接证据，比截图猜强得多。
+     */
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            // 回调发生时新 controller 还没计入 connectedControllers，+1 是本次连接
+            NotificationProbe.noteControllers(session.connectedControllers.size + 1)
+            return super.onConnect(session, controller)
+        }
 
-    override fun onDisconnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
-        super.onDisconnect(session, controller)
-        NotificationProbe.noteControllers(session.connectedControllers.size)
+        override fun onDisconnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            super.onDisconnect(session, controller)
+            NotificationProbe.noteControllers(session.connectedControllers.size)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
