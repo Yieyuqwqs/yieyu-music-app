@@ -84,8 +84,8 @@ object RemoteNotificationViews {
             views.setViewVisibility(R.id.yieyu_subtitle, View.VISIBLE)
             views.setTextViewText(R.id.yieyu_subtitle, content.subtitle)
         }
-        // 封面：目前没有 artwork 管线（metadata 里没有 artworkData），
-        // 用"圆角占位"而不是留空白块——空白看起来像加载失败。
+        // 封面：命中 ArtworkCache 时 metadata 里有 artworkData，直接出真图；
+        // 没命中（新歌第一次播）用"圆角占位"而不是留空白块——空白看起来像加载失败。
         views.setImageViewBitmap(R.id.yieyu_cover, roundedCover(artworkOf(player) ?: placeholderCover(context)))
     }
 
@@ -162,8 +162,8 @@ object RemoteNotificationViews {
 
 
     /**
-     * 取 artwork。目前播放链路没有把封面塞进 MediaMetadata，
-     * 所以这里绝大多数时候返回 null；一旦 P4 把 artwork 管线接上，这里自动生效。
+     * 取 artwork：播放链路在建 MediaItem 时命中 ArtworkCache 就会把字节塞进
+     * MediaMetadata.artworkData，这里自动出真图；没命中就退回占位图。
      */
     private fun artworkOf(player: Player): Bitmap? = runCatching {
         val data = player.currentMediaItem?.mediaMetadata?.artworkData ?: return@runCatching null

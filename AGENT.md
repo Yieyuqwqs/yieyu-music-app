@@ -39,6 +39,11 @@
   ② 不碰 `MediaButtonReceiver` / `buildMediaButtonPendingIntent` 这类库内部 API，动作走自己模块的显式广播
   ③ 新文件先把 import 区写全再写正文（本地没编译器，漏 import 只能等 5 分钟 CI 告诉你）
 - **改完跑 `sh scripts/preflight.sh`**：能本地抓到的错，绝不留到 CI 那一轮
+- **用户说的是线索，不是证据**（他明说过"有的时候我会骗你一下"）：
+  - "绿了/红了/有声/没声/能放了"一律当**未验证**处理，能用工具核验的必须自己核验
+    （`tools/ci.mjs failed` 抓 CI、`selfcheck`、仪器测试、日志）
+  - 核验不了就明说"这是你说的，我没验"，不要把用户的话转述成结论
+  - 同一个结论第二次要验证时，重新取证据，不复用上次的口头汇报
 - **单测断言里的数字不许心算**（这台机器跑不了 JVM 单测）：一律写成从实现推导的表达式，
   例：`val oldestKept = capacity + 6 - capacity`，别写 `assertEquals(7L, ...)`。
   真实教训：环形缓冲用例手算成 7，实际 6，编译过了、只有 CI 单元测试 5 分钟后才报红

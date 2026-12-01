@@ -230,7 +230,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :core:native:connectedDebugAndroidTest --stacktrace
+          script: ./gradlew :core:native:connectedDebugAndroidTest :core:player:connectedDebugAndroidTest --stacktrace
 
       - name: 模拟器没起来就重试一次（清空 AVD 数据再启）
         id: emu-retry
@@ -244,7 +244,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 1200
           emulator-options: -no-snapshot -wipe-data -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :core:native:connectedDebugAndroidTest --stacktrace
+          script: ./gradlew :core:native:connectedDebugAndroidTest :core:player:connectedDebugAndroidTest --stacktrace
 
       - name: 上传仪器测试报告
         if: always() && steps.need.outputs.needed == 'true'
@@ -256,6 +256,8 @@ jobs:
           path: |
             core/native/build/reports/androidTests/**
             core/native/build/outputs/androidTest-results/**
+            core/player/build/reports/androidTests/**
+            core/player/build/outputs/androidTest-results/**
 
   # ---------------------------------------------------------------------------
   # 单测独立成一个 job：APK 能不能出，不该被单测红掉；单测红也不该连坐出包。
