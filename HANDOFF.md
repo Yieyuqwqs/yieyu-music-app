@@ -116,6 +116,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 本地 selfcheck 全绿、CI 报 `macro-duplicate`（#456） | 两条错：①扫描把**构建时下载**的 Steam Audio 头（`cpp/include/phonon*.h`，被 gitignore，本地根本没有）当自家代码；②把 `#if/#else` 分支里的互斥定义（`IPLAPI` 的 dllexport/visibility、`IPL_NUM_BANDS` 11/3）当成"两个值" | 扫描排除第三方与生成物（`*/include/phonon*.h`、`third_party/`、`node_modules/`）；规则 39 改成只把**带 `#else/#elif` 的条件块**算互斥（按深度一刀切会让 include 守卫把规则弄哑——这个坑修的时候当场又踩了一次，已加自测钉住） |
 | 自绘通知编译报 `Unresolved reference 'PlaybackProbe'`（#462） | 新文件在 `service` 包，黑匣子在 `core.player` 根包，漏 import | 本地没有编译器，静态规则查不出；靠习惯：新文件先写 import 区，见五之二 |
 | 自绘通知编译报 `buildMediaButtonPendingIntent` 未解析（#462） | 用了 media3 库内部 API（看着像公开的） | 改自己模块的显式广播 `NotificationActionReceiver`；规则 46 拦库内部符号（注释里出现也算） |
+| 仪器测试编译报"不实现抽象成员 `createCustomAction`"（#466） | 照着印象实现 `MediaNotification.ActionFactory`，实际 1.4.1 有**四个**抽象成员（两大自定义动作 + 建 PendingIntent） | 实现第三方接口前先拉对应版本源码核对（这次是 raws.githubusercontent 上 `androidx/media/1.4.1` 的 `MediaNotification.java`），不靠记忆 |
+| 仪器测试报"`onNotificationChanged` overrides nothing" + "不实现抽象成员"（同一处） | `Provider.Callback` 的参数是 `MediaNotification`，不是 `Notification`；参数写错时编译器只会说"没实现"，指向性很差 | 看到"不实现抽象成员 + overrides nothing"成对出现，先怀疑**参数类型**写错，而不是方法名 |
 
 ## 五之二、本地查不出、只能等 CI 的错（分类 + 自查口诀）
 

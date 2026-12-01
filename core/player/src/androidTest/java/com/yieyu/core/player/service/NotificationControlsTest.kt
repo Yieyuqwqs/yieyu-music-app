@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import androidx.core.app.NotificationCompat
@@ -137,6 +138,17 @@ class NotificationControlsTest {
         return result as T
     }
 
+    private fun broadcastPending(code: Long): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java)
+            .setAction(NotificationActionReceiver.ACTION_TOGGLE)
+        return PendingIntent.getBroadcast(
+            context,
+            code.toInt(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
     private fun inflate(notification: Notification): View {
         val remoteViews = notification.contentView ?: error("没有自绘版式")
         val root = FrameLayout(context)
@@ -151,21 +163,42 @@ class NotificationControlsTest {
                 icon: IconCompat,
                 title: CharSequence,
                 command: Int,
+            ): NotificationCompat.Action = mediaAction(icon, title, command)
+
+            // media3 1.4.1 的 ActionFactory 有四个抽象成员（文档看着只有两个）。
+            // 测试只需要能让 provider 造出通知，自定义动作一律返回同一个占位动作。
+            override fun createCustomAction(
+                mediaSession: MediaSession,
+                icon: IconCompat,
+                title: CharSequence,
+                customAction: String,
+                extras: Bundle,
+            ): NotificationCompat.Action = mediaAction(icon, title, customAction.hashCode())
+
+            override fun createCustomActionFromCustomCommandButton(
+                mediaSession: MediaSession,
+                customCommandButton: CommandButton,
+            ): NotificationCompat.Action =
+                mediaAction(null, "自定义", customCommandButton.hashCode())
+
+            override fun createMediaActionPendingIntent(
+                mediaSession: MediaSession,
+                command: Long,
+            ): PendingIntent = broadcastPending(command.toInt().toLong())
+
+            private fun mediaAction(
+                icon: IconCompat?,
+                title: CharSequence,
+                code: Int,
             ): NotificationCompat.Action {
-                // 测试不关心按下去发生什么，只要能造出合法的 PendingIntent
-                val intent = Intent(context, NotificationActionReceiver::class.java)
-                    .setAction(NotificationActionReceiver.ACTION_TOGGLE)
-                val pending = PendingIntent.getBroadcast(
-                    context,
-                    command,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-                return NotificationCompat.Action.Builder(icon, title, pending).build()
+                val safeIcon = icon ?: IconCompat.createWithResource(context, android.R.drawable.ic_media_play)
+                return NotificationCompat.Action.Builder(safeIcon, title, broadcastPending(code.toLong())).build()
             }
         }
         val callback = object : MediaNotification.Provider.Callback {
-            override fun onNotificationChanged(notification: Notification) = Unit
+            // 注意参数类型是 MediaNotification，不是 Notification——
+            // 写成 Notification 编译器只会说"不实现抽象成员"，很容易看歪
+            override fun onNotificationChanged(notification: MediaNotification) = Unit
         }
         provider.createNotification(
             session,
