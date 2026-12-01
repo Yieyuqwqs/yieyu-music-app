@@ -73,6 +73,13 @@ for (const path of WATCHED) {
   if (local !== remote.sha) drift.push({ path, note: '本地与远端 HEAD 不一致' });
 }
 
+if (process.argv.includes('--json')) {
+  console.log(
+    JSON.stringify({ ok: drift.length === 0 && missingLocal.length === 0, drift: drift.map((d) => d.path), missing: missingLocal }),
+  );
+  process.exit(drift.length === 0 && missingLocal.length === 0 ? 0 : 1);
+}
+
 if (missingLocal.length > 0) {
   console.log('DOCS MISSING  本地缺少这些被监视的文件：');
   for (const path of missingLocal) console.log('  - ' + path);

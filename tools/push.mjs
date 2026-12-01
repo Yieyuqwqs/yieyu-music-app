@@ -21,6 +21,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
+import { evaluateGate } from './gate.mjs';
 import { homedir } from 'node:os';
 
 const OWNER = process.env.GH_OWNER || 'Yieyuqwqs';
@@ -75,6 +76,25 @@ async function call(path, init) {
 
 const t0 = Date.now();
 const stage = (name) => console.log('  [' + String(Date.now() - t0).padStart(5) + 'ms] ' + name);
+
+// ---- 开工闸门：没有 begin 凭据不许推（见 tools/gate.mjs 的原理） ----
+{
+  const markerPath = '.verify/begin.json';
+  const marker = existsSync(markerPath) ? JSON.parse(readFileSync(markerPath, 'utf8')) : null;
+  let remoteHead = '';
+  try {
+    remoteHead = (await call('/repos/' + OWNER + '/' + REPO + '/git/ref/heads/' + BRANCH)).object.sha;
+  } catch (error) {
+    console.log('PUSH 拒绝：取不到远端 HEAD（' + error.message + '）');
+    process.exit(3);
+  }
+  const gate = evaluateGate(marker, { head: remoteHead, paths: [...paths, ...deletes] });
+  if (!gate.ok) {
+    console.log('PUSH 拒绝：' + gate.reason);
+    console.log('  → ' + gate.hint);
+    process.exit(3);
+  }
+}
 
 // ---- 单文件快速路径 ----
 // GitHub API 实测：首次请求 2.6s（TLS 握手），之后每次约 650ms。

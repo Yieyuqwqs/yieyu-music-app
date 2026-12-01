@@ -151,6 +151,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 工具 | 用途 | 用法 |
 | --- | --- | --- |
 | `scripts/preflight.sh` | 结构/红线不变量 + 静态自检 + 根因审计（后两者需 node） | `sh scripts/preflight.sh` |
+| `tools/begin.mjs` | 开工报到：远端 HEAD + 文档漂移 + 清单证据 + 最近 CI，写 `.verify/begin.json` 当推送凭据 |
+| `tools/gate.mjs` | 推送闸门：无凭据 / 过期(>12h) / HEAD 变了 / 清单 LIE / 文档漂移没一起推 → 拒绝（自带 7 条自测） |
 | `tools/status.mjs` | 清单 ✅ 的证据核对：测试数/文件存在/符号存在；勾了但无证据 = STATUS LIE（preflight 会失败），有证据没勾 = STALE 提醒 |
 | `scripts/selfcheck.mjs` | 静态规则集（条数以 `--selftest` 输出为准，别在文档里写死数字） | `node scripts/selfcheck.mjs` |
 | `PROBES.md` | 诊断探针的保留/开关化/改名决定（P6 执行依据） |
