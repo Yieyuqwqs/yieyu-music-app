@@ -227,7 +227,13 @@ internal object OnDeviceReport {
                 } + "\n",
         )
 
+        append("\n==== 七之二、播放黑匣子（出事前后 12 秒） ====\n")
+        // 这一节回答的是"那一刻播放器在干什么"——截图只能抓到一眼，黑匣子给整段轨迹。
+        append(com.yieyu.core.player.PlaybackProbe.render())
+        append("\n")
+
         append("\n==== 八、系统音频输出 ====\n")
+
 
         runCatching {
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager

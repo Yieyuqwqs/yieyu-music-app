@@ -2198,6 +2198,32 @@ export function checkDuplicateMacroDefines(files) {
  * 或者只改模拟器不改 C++，两边就会说不同的话，而仪器测试要 5 分钟才告诉你。
  * 六个常量必须两边都在：阈值 -55.0、下界 8000.0、上界 21000.0、三档分界。
  */
+/**
+ * 规则 44：探针不许"孤儿"——记了就一定有人读。
+ *
+ * 真实教训：这项目里已经出现过两次"探针写了没人看"的情况，
+ * 加的时候以为能定位问题，真出事时导出里根本没有那一节，等于白记。
+ * 规则口径：core 下任何名为 *Probe.kt 的文件，它的对象名必须在本文件之外被引用。
+ */
+export function checkProbeOrphans(files) {
+  const problems = [];
+  for (const file of files) {
+    const match = file.path.match(/\/([A-Za-z0-9]+Probe)\.kt$/);
+    if (!match) continue;
+    const name = match[1];
+    const readers = files.filter((f) => f.path !== file.path && f.text.includes(name));
+    if (readers.length === 0) {
+      problems.push({
+        rule: 'probe-orphan',
+        file: file.path,
+        line: 0,
+        message: name + ' 没有任何地方读取——记了也没人看，出问题时导出里不会有这一节',
+      });
+    }
+  }
+  return problems;
+}
+
 export function checkProbeSimParity(headerText, simText) {
   const problems = [];
   if (!headerText || !simText) return problems;
@@ -2778,6 +2804,16 @@ function selftest() {
     ]),
     0,
   );
+// 规则 44：探针不许孤儿（有记录没读取）
+  const orphanProbe = [{ path: 'core/player/src/main/java/com/x/FooProbe.kt', text: 'object FooProbe { }' }];
+  expect('规则44 有读者放行', checkProbeOrphans(orphanProbe.concat([
+    { path: 'app/src/main/java/com/x/Report.kt', text: 'FooProbe.render()' },
+  ])), 0);
+  expect('规则44 没人读必须报', checkProbeOrphans(orphanProbe), 1);
+  expect('规则44 没有探针文件不参与', checkProbeOrphans([
+    { path: 'core/player/src/main/java/com/x/Player.kt', text: 'class Player' },
+  ]), 0);
+
   expect('规则37 两边一致放行', checkProbeSimParity(probeHeaderOk, probeSimOk), 0);
   expect(
     '规则37 只改 C++ 阈值要报',

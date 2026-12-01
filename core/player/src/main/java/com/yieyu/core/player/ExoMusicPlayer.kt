@@ -161,6 +161,11 @@ class ExoMusicPlayer @Inject constructor(
     private var isReleased = false
     private var lastPersistMs = 0L
 
+    /** 黑匣子去重：只有状态/错误**变化**才记事件，否则 500ms 一条会把现场冲光 */
+    private var lastProbeState = ""
+    private var lastProbeError = ""
+
+
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
 
@@ -811,15 +816,40 @@ class ExoMusicPlayer @Inject constructor(
             error == null -> "-"
             else -> error.errorCodeName + ":" + (error.message ?: "-")
         }.take(160)
+        val lossless = spectrumProcessor.pollLossless()?.short ?: "-"
+        val items = exoPlayer.mediaItemCount
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val duration = exoPlayer.duration
         val line = "tap=" + tapDebug.get() +
             " | st=" + state +
             " want=" + exoPlayer.playWhenReady +
             " playing=" + exoPlayer.isPlaying +
-            " items=" + exoPlayer.mediaItemCount +
-            " pos=" + exoPlayer.currentPosition +
-            " ll=" + (spectrumProcessor.pollLossless()?.short ?: "-") +
+            " items=" + items +
+            " pos=" + position +
+            " ll=" + lossless +
             " err=" + errorText
         _state.update { it.copy(audioDebug = line) }
+
+        // 黑匣子：把"这一秒的真实状态"存进内存（500ms 一帧，24 帧约 12 秒）
+        PlaybackProbe.record(
+            state = state,
+            want = exoPlayer.playWhenReady,
+            playing = exoPlayer.isPlaying,
+            items = items,
+            posMs = position,
+            durMs = duration,
+            err = errorText,
+            extra = "tap=" + tapDebug.get() + " ll=" + lossless,
+        )
+        if (state != lastProbeState) {
+            PlaybackProbe.mark("状态 -> " + state + "（want=" + exoPlayer.playWhenReady + " items=" + items + "）")
+            lastProbeState = state
+        }
+        if (error != null && errorText != lastProbeError) {
+            PlaybackProbe.mark("播放器错误 -> " + errorText)
+            lastProbeError = errorText
+        }
+
     }
 
     private fun updateState(block: (PlaybackState) -> PlaybackState) {
