@@ -68,6 +68,19 @@
 
 ---
 
+### media3 1.4.1 通知链的前置条件（已核对源码）
+
+`MediaSessionService.onGetSession` 的 javadoc 原文：*"The service automatically maintains the returned
+sessions... You don't need to manually call addSession"* ——**但它只在"有 MediaController 用本服务
+SessionToken 连进来"时才会被调用**。没有人连 → 会话不进 `sessions` → `MediaNotificationManager`
+不会 `addSession` → 内部控制器不存在 → `updateNotification` 永不触发 → 通知永不出现。
+
+`MediaNotificationManager.shouldShowNotification()` 还要求：内部 controller 已连上、时间线非空、
+播放状态不是 IDLE。
+
+**结论**：只要 UI 绕开 MediaController 直接操作 ExoPlayer，就必须自己连一个 controller，
+否则通知栏、锁屏控制、耳机键都不会有。
+
 ### media3 1.4.1 的"谁负责前台化"（已核对源码，别再猜）
 
 - `MediaSessionService.onStartCommand` 处理媒体按钮；**拉起服务用 `startService`**

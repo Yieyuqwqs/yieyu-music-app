@@ -123,6 +123,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 仪器测试断言"点通知主体必须能回到 App"失败（#467） | 测试跑在**库模块**（`com.yieyu.core.player`）里，没有可启动的 Activity，provider 走 `getLaunchIntentForPackage` 自然拿到 null | 用例里显式 `MediaSession.setSessionActivity(...)`——真机上这个值本来就由 PlaybackService 设置，这样验的是"provider 有没有用上它"，而不是系统会不会启动 App |
 | 歌在放、自检行正常，但通知栏里没有媒体通知（真机截图） | 三种"看起来一样"的原因分不清：构建通知抛异常 / 服务没起来 / 通知被划掉或被系统吞。以前只能靠截图猜，而截图里"没有"不携带任何信息 | `NotificationProbe`：自检行加 `ntf=`（系统是否真持有 id=1001）`nerr=`（构建异常名）`nago=`；provider 构建失败降级成最小通知；`startService` 失败也记进 `nerr` |
 | 歌在放、频谱在跳、自检行全绿，**通知栏却完全空**（真机截图，`ntf=0 nerr=-`） | **修正过的结论**：启动调用是有的，但只在 `play()` 那条路径里（`startService` 失败还被 runCatching 吞了）；`resume()/next()/previous()/playAt()` 都不启动服务。而 MediaSession、通知、锁屏、耳机键都挂在 `MediaSessionService` 上，服务不活它们不存在，编译器也不会报 | 播放入口全部收进 `startPlayback()` → 先 `serviceStarter.ensureStarted()` 再推状态；自检行加 `svc=RUNNING/STOPPED(原因)`，**下一次截图就能指认断点**；规则 49 结构检查（声明了 MediaSessionService 就必须有人拉起）；规则 50 抓"删 import 仍在用类字面量"（本轮真的这么红的） |
+| 服务活着（`svc=RUNNING`）、渠道建了（`ch=low`），通知仍不出现（`ntf=0 nago=-`），真机截图 | **media3 的会话只有在有 `MediaController` 连进来时才被服务接管**（`MediaSessionService.onGetSession` javadoc 明写"service automatically maintains the returned sessions"——但前提是有人连）。我们 UI 直接操作 Hilt 单例 ExoPlayer，从不连 controller → 会话不被接管 → 内部通知控制器不存在 → `createNotification` 一次都不会被调用 | 服务里自建一个 `MediaController`（`SessionToken` + 自身组件名，异步 build，`onDestroy` 释放）；自检行加 `ctl=`（会话连着的 controller 数，0 = 通知链没开启） |
 
 ## 五之二、本地查不出、只能等 CI 的错（分类 + 自查口诀）
 

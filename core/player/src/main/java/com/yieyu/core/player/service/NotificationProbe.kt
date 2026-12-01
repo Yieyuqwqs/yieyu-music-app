@@ -60,6 +60,15 @@ object NotificationProbe {
     @Volatile
     private var startFailure: String? = null
 
+    /** 会话当前连着的 controller 数量（0 = 没有任何 controller 连进来，media3 就不会管通知） */
+    @Volatile
+    private var controllerCount: Int = 0
+
+    /** 会话连上 controller 后回报 */
+    fun noteControllers(count: Int) {
+        controllerCount = count
+    }
+
     /** 服务生命周期回报 */
     fun noteServiceRunning(running: Boolean) {
         serviceRunning = running
@@ -103,6 +112,7 @@ object NotificationProbe {
         val channel = ChannelGuard.currentLabel(context, YieyuMediaNotificationProvider.CHANNEL_ID)
         val permitted = if (ChannelGuard.notificationsEnabled(context)) "ok" else "off"
         return "svc=" + serviceStateText() +
+            " ctl=" + controllerCount +
             " ntf=" + (if (posted) 1 else 0) +
             " ch=" + channel +
             " perm=" + permitted +
