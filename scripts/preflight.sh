@@ -124,6 +124,15 @@ if grep -q 'service.PlaybackService' core/player/src/main/AndroidManifest.xml; t
   fi
 fi
 
+# ---------- 8.5 清单勾选必须拿得出证据（"已完成"不能只靠手勾） ----------
+if command -v node >/dev/null 2>&1 && [ -f tools/status.mjs ]; then
+  if node tools/status.mjs; then
+    ok "清单与事实一致（tools/status.mjs）"
+  else
+    fail "清单里勾了「已完成」但证据不成立（见 STATUS LIE；别改证据，改代码或改勾）"
+  fi
+fi
+
 sh scripts/check_impl.sh || FAILED=1
 
 # ---------- 9. 假无损判墙算法的本地等价验证（2 秒，替代一轮 5 分钟模拟器） ----------
