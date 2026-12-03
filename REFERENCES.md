@@ -5,6 +5,20 @@
 
 ---
 
+
+### QQ 音乐搜索接口（实测 2026-12-03，未登录）
+
+```
+POST https://u.y.qq.com/cgi-bin/musicu.fcg
+{"comm":{"ct":"19","cv":"1859","uin":"0"},
+ "req":{"method":"DoSearchForQQMusicDesktop","module":"music.search.SearchCgiService",
+        "param":{"grp":1,"num_per_page":5,"page_num":1,"query":"周杰伦","search_type":0}}}
+```
+
+- HTTP 200，但 `req.code=2001`，`body.song.list` 为空
+- 响应里带 `feedbackURL: .../common_login.html?QQAppid=100497308` → **匿名调用已被要求登录**
+- 结论：**不做客户端 QQ 搜索**（平台账号登录是红线）。QQ 只能靠卡密+已解析 id 播，
+  搜索留在网易云。这条写进文档，避免下一轮又去试一遍浪费 CI。
 ## 一、Yieyu-music-lxsp（用户自己的另一个项目，React Native + Android 原生模块）
 
 - 本地路径（这台机器上）：`~/repo_work/Yieyu-music-lxsp-main`

@@ -44,6 +44,7 @@
 | 9g | 假无损：播放页完整面板 | P4 | 🟨 | 照 `PLAN.md` F1 排版（结论 24sp + 置信度条 + 三数字 + 频谱 160dp + 依据折叠） | UI 阶段 |
 | 9h | 假无损：**用户能看到结论文本**（音质与增益面板） | P2.5 | ✅ | `PlaybackState.losslessLabel` ← `LosslessReport.label`（永远带"大概率"）；面板新增一栏 + 未攒够样本时明说；`PlayerReducerTest` 新增 1 例防"按钮做了没接数据" | 装包后打开音质与增益，播十几秒应出现一句话结论 |
 | 18 | 音译歌词（romalrc） | P2 | ✅ | `NeteaseLyric.roma` + `LyricResponseEntity.romaRaw` + `Lyric.withRoma`（容差对齐、撞行不重复）+ 沉浸歌词与歌词窗各一行小字；`LyricRomaTest` 5 例；仓库层不再"缺译文就 return" | 找首日韩曲，歌词页应出现第三行音译 |
+| 19 | 多平台检索的**现实边界**（QQ 搜索匿名不可用） | P2 | ✅ | 实测 `musicu.fcg` 匿名返回 `code=2001` + 登录提示，空列表；结论：不接账号登录（红线），QQ/酷狗/酷我走「卡密 + 已知 id 播放」，搜索仍限网易云。已写入 `REFERENCES.md`；UI 侧 `PlatformSelector` 早已灰显并注明「搜索未接入（仅解析）」，本次把这个说法补上了实测出处 | 若日后有卡密，只需验播放，不必再试搜索 |
 | 10 | 诊断探针清理决策 | P6 | ✅ | `PROBES.md` 逐项决定：保留 3 / 开关化 5+5 / 改名 1 / **删除 0**；规则 42 钉住"新探针必须登记决定" | — |
 | 11 | 发布前清理（测试代码、日志、体积） | P6 | 🟨 | 见第 3 节清单 | 功能冻结后 |
 | 12 | 开源许可合规 | 发布 | 🟨 | ✅ 文件侧：`NOTICE-steamaudio.txt` + `NOTICE-ir.txt` + `strings_legal.xml`；规则 40 钉住"清单 IR 逐个署名"；⏳ 界面侧：关于页展示随 P4 一起接 | — |
