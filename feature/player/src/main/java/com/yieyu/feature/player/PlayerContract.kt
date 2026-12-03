@@ -32,6 +32,8 @@ data class PlayerUiState(
     val gain: Float = 1f,
     /** 音频抽头自检（最近一条）。没有 adb/logcat 时，这就是唯一能看见的现场证据 */
     val audioDebug: String? = null,
+    /** 无损鉴别的人话结论（C++ 实时统计）；null = 还没数据 */
+    val losslessLabel: String? = null,
     /** 调音面板是否展开 */
     val showTuning: Boolean = false,
     /** 31 段 EQ 预设 */

@@ -875,7 +875,8 @@ class ExoMusicPlayer @Inject constructor(
             error == null -> "-"
             else -> error.errorCodeName + ":" + (error.message ?: "-")
         }.take(160)
-        val lossless = spectrumProcessor.pollLossless()?.short ?: "-"
+        val losslessReport = spectrumProcessor.pollLossless()
+        val lossless = losslessReport?.short ?: "-"
         val items = exoPlayer.mediaItemCount
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
         val duration = exoPlayer.duration
@@ -888,7 +889,7 @@ class ExoMusicPlayer @Inject constructor(
             " pos=" + position +
             " ll=" + lossless +
             " err=" + errorText
-        _state.update { it.copy(audioDebug = line) }
+        _state.update { it.copy(audioDebug = line, losslessLabel = losslessReport?.label) }
 
         // 黑匣子：把"这一秒的真实状态"存进内存（500ms 一帧，24 帧约 12 秒）
         PlaybackProbe.record(

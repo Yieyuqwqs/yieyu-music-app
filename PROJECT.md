@@ -42,6 +42,7 @@
 | 9e | 假无损鉴别器**内核**（C++ 累加谱 + 找墙 + 档位/置信度） | P2.5 | ✅ | `NativeLosslessProbeTest` 5 例：满频段/16k/12k/样本不足/重置 | — |
 | 9f | 假无损：接进会话（feed/poll/reset + 自检行 ll=） | P2.5 | ✅ | `NativeSessionLosslessTest` 2 例走真实 process_block；切歌清零；音频线程不碰 FFT | — |
 | 9g | 假无损：播放页完整面板 | P4 | 🟨 | 照 `PLAN.md` F1 排版（结论 24sp + 置信度条 + 三数字 + 频谱 160dp + 依据折叠） | UI 阶段 |
+| 9h | 假无损：**用户能看到结论文本**（音质与增益面板） | P2.5 | ✅ | `PlaybackState.losslessLabel` ← `LosslessReport.label`（永远带"大概率"）；面板新增一栏 + 未攒够样本时明说；`PlayerReducerTest` 新增 1 例防"按钮做了没接数据" | 装包后打开音质与增益，播十几秒应出现一句话结论 |
 | 10 | 诊断探针清理决策 | P6 | ✅ | `PROBES.md` 逐项决定：保留 3 / 开关化 5+5 / 改名 1 / **删除 0**；规则 42 钉住"新探针必须登记决定" | — |
 | 11 | 发布前清理（测试代码、日志、体积） | P6 | 🟨 | 见第 3 节清单 | 功能冻结后 |
 | 12 | 开源许可合规 | 发布 | 🟨 | ✅ 文件侧：`NOTICE-steamaudio.txt` + `NOTICE-ir.txt` + `strings_legal.xml`；规则 40 钉住"清单 IR 逐个署名"；⏳ 界面侧：关于页展示随 P4 一起接 | — |
