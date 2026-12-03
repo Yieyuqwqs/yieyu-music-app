@@ -63,11 +63,20 @@ class MusicRepositoryImpl @Inject constructor(
             if (parsed.lines.isNotEmpty()) parsed else response.toDomain()
         }
 
-        // 译文同样交给 C 解析器，再按时间对齐合并（纯领域逻辑，见 Lyric.withTranslation）
+        // 译文与音译都交给 C 解析器，再按时间对齐合并（纯领域逻辑，见 withTranslation / withRoma）
+        // 两者独立：没有译文也要继续尝试音译，所以不能再"缺译文就 return"
+        var merged = main
         val translationRaw = response.translationRaw
-        if (translationRaw.isNullOrBlank() || main.lines.isEmpty()) return main
-        val translation = lyricParser.parse(translationRaw)
-        return if (translation.lines.isEmpty()) main else main.withTranslation(translation)
+        if (!translationRaw.isNullOrBlank() && merged.lines.isNotEmpty()) {
+            val translation = lyricParser.parse(translationRaw)
+            if (translation.lines.isNotEmpty()) merged = merged.withTranslation(translation)
+        }
+        val romaRaw = response.romaRaw
+        if (!romaRaw.isNullOrBlank() && merged.lines.isNotEmpty()) {
+            val roma = lyricParser.parse(romaRaw)
+            if (roma.lines.isNotEmpty()) merged = merged.withRoma(roma)
+        }
+        return merged
     }
 
     private fun isSuccess(code: Int): Boolean = code == 0 || code == 200

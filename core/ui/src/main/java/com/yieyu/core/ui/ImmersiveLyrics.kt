@@ -39,6 +39,8 @@ data class LyricLineUi(
     val timeMs: Long,
     val text: String,
     val translation: String? = null,
+    /** 音译（罗马音）；null = 这首没有 */
+    val roma: String? = null,
     val words: List<LyricWordUi> = emptyList(),
 )
 
@@ -120,6 +122,21 @@ fun ImmersiveLyrics(
                         },
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                // 音译（同上合并逻辑；日韩曲才有，中文曲不占位）
+                line.roma?.let { text ->
+                    Text(
+                        text = text,
+                        fontSize = if (isActive) 13.sp else 11.sp,
+                        lineHeight = 16.sp,
+                        color = if (isActive) {
+                            highlight.copy(alpha = 0.62f)
+                        } else {
+                            Color.White.copy(alpha = 0.24f)
+                        },
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 1.dp),
                     )
                 }
             }

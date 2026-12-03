@@ -97,6 +97,18 @@ fun LyricWindow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                line.roma?.let { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                            alpha = if (isActive) 0.55f else 0.26f,
+                        ),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

@@ -170,6 +170,7 @@ fun PlayerScreen(
                             timeMs = line.timeMs,
                             text = line.text,
                             translation = line.translation,
+                            roma = line.roma,
                             words = line.words.map { LyricWordUi(it.text, it.startMs, it.durationMs) },
                         )
                     },

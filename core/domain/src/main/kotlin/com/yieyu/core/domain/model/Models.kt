@@ -64,6 +64,8 @@ data class LyricLine(
     val timeMs: Long,
     val text: String,
     val translation: String? = null,
+    /** 音译（罗马音）；日韩曲的 romalrc，和老港台音的"拼音版"共用这一栏 */
+    val roma: String? = null,
     /** 逐字时间轴；为空表示只有行级时间（老数据、或该曲没有逐字歌词） */
     val words: List<LyricWord> = emptyList(),
 )
@@ -85,6 +87,21 @@ data class Lyric(val lines: List<LyricLine> = emptyList()) {
             lines = lines.map { line ->
                 val hit = byTime.firstOrNull { kotlin.math.abs(it.timeMs - line.timeMs) <= toleranceMs }
                 if (hit == null || hit.text == line.text) line else line.copy(translation = hit.text)
+            },
+        )
+    }
+
+    /**
+     * 把「音译歌词」按时间对齐合并进来，规则与 [withTranslation] 完全一致：
+     * 容差匹配、对不上就留空（缺音译比错位好）。
+     */
+    fun withRoma(roma: Lyric, toleranceMs: Long = 60L): Lyric {
+        if (lines.isEmpty() || roma.lines.isEmpty()) return this
+        val byTime = roma.lines
+        return copy(
+            lines = lines.map { line ->
+                val hit = byTime.firstOrNull { kotlin.math.abs(it.timeMs - line.timeMs) <= toleranceMs }
+                if (hit == null || hit.text == line.text) line else line.copy(roma = hit.text)
             },
         )
     }

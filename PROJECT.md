@@ -1,5 +1,5 @@
 # 项目总清单（唯一权威待办表）
-| 17b | 通知根因整改：UI 不再直连引擎，改走 `SessionMusicPlayer`→`MediaController`→会话（删掉服务里自连 controller 的补丁） | P4-2b | 🟨 | 新增 `SessionMusicPlayer`（178 行）；`PlayerModule` 绑定改它；服务 `onConnect/onDisconnect` 上报控制器数；规则 52 禁止 UI 引用引擎类 | 装包后看自检行 `ctl`：应 ≥1 且 `ntf=1`；再验耳机键、切后台、锁屏 |
+| 17b | 通知根因整改：UI 不再直连引擎，改走 `SessionMusicPlayer`→`MediaController`→会话（删掉服务里自连 controller 的补丁） | P4-2b | 🟨 | 新增 `SessionMusicPlayer`（178 行）；`PlayerModule` 绑定改它；会话回调 `onConnect/onPostConnect/onDisconnected` 上报控制器数；规则 52 禁 UI 引引擎、规则 53 钉回调归属与拼写 | 装包后看自检行 `ctl`：应 ≥1 且 `ntf=1`；再验耳机键、切后台、锁屏 |
 | 17c | 远程控制回归（耳机键 / 车机 / 锁屏卡片 / 手表） | P4-2c | ⬜ | 架构上已具备（都走会话），尚无真机验证 | 每类设备各记一条实测结论 |
 
 > 你只问一句"现在要做什么"，答案永远在这份文件里。
@@ -43,6 +43,7 @@
 | 9f | 假无损：接进会话（feed/poll/reset + 自检行 ll=） | P2.5 | ✅ | `NativeSessionLosslessTest` 2 例走真实 process_block；切歌清零；音频线程不碰 FFT | — |
 | 9g | 假无损：播放页完整面板 | P4 | 🟨 | 照 `PLAN.md` F1 排版（结论 24sp + 置信度条 + 三数字 + 频谱 160dp + 依据折叠） | UI 阶段 |
 | 9h | 假无损：**用户能看到结论文本**（音质与增益面板） | P2.5 | ✅ | `PlaybackState.losslessLabel` ← `LosslessReport.label`（永远带"大概率"）；面板新增一栏 + 未攒够样本时明说；`PlayerReducerTest` 新增 1 例防"按钮做了没接数据" | 装包后打开音质与增益，播十几秒应出现一句话结论 |
+| 18 | 音译歌词（romalrc） | P2 | ✅ | `NeteaseLyric.roma` + `LyricResponseEntity.romaRaw` + `Lyric.withRoma`（容差对齐、撞行不重复）+ 沉浸歌词与歌词窗各一行小字；`LyricRomaTest` 5 例；仓库层不再"缺译文就 return" | 找首日韩曲，歌词页应出现第三行音译 |
 | 10 | 诊断探针清理决策 | P6 | ✅ | `PROBES.md` 逐项决定：保留 3 / 开关化 5+5 / 改名 1 / **删除 0**；规则 42 钉住"新探针必须登记决定" | — |
 | 11 | 发布前清理（测试代码、日志、体积） | P6 | 🟨 | 见第 3 节清单 | 功能冻结后 |
 | 12 | 开源许可合规 | 发布 | 🟨 | ✅ 文件侧：`NOTICE-steamaudio.txt` + `NOTICE-ir.txt` + `strings_legal.xml`；规则 40 钉住"清单 IR 逐个署名"；⏳ 界面侧：关于页展示随 P4 一起接 | — |

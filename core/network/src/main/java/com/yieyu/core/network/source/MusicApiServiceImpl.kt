@@ -100,6 +100,7 @@ class MusicApiServiceImpl @Inject constructor(
                 raw = lyric.lrc,
                 translationRaw = lyric.translation,
                 wordRaw = lyric.yrc,
+                romaRaw = lyric.roma,
             )
         }
     } catch (e: SourceError) {

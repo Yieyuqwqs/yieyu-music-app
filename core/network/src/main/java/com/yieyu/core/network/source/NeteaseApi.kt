@@ -34,7 +34,13 @@ data class NeteasePage(val songs: List<NeteaseSong>, val total: Int)
  * [yrc] 是网易云的逐字歌词：实测只有带 `yv=-1` 或走 `/api/song/lyric/v1` 时才返回，
  * 老接口 `/api/song/lyric` 不带这个参数就完全没有这个字段。
  */
-data class NeteaseLyric(val lrc: String?, val translation: String?, val yrc: String?)
+data class NeteaseLyric(
+    val lrc: String?,
+    val translation: String?,
+    val yrc: String?,
+    /** 音译（romalrc）：老接口不返回，只有 v1 + yrv=-1 才有 */
+    val roma: String? = null,
+)
 
 /**
  * 搜索在客户端完成：直接调网易云公开接口，**不经过解析服务、不需要密钥**。
@@ -90,7 +96,10 @@ class NeteaseApi @Inject constructor(
             ?.contentOrNull?.takeIf { it.isNotBlank() }
         val yrc = ((body["yrc"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
             ?.contentOrNull?.takeIf { it.isNotBlank() }
-        return NeteaseLyric(lrc, translation, yrc)
+        // 音译：日韩曲常见；中文曲一般是空串。拿不到就当没有，不影响正文
+        val roma = ((body["romalrc"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
+            ?.contentOrNull?.takeIf { it.isNotBlank() }
+        return NeteaseLyric(lrc, translation, yrc, roma)
     }
 
     // ------------------------------------------------------------ 内部

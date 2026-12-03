@@ -52,6 +52,9 @@ data class LyricResponseEntity(
     val raw: String? = null,
     /** 翻译歌词（与 [raw] 同一套时间轴）；没有就为 null */
     val translationRaw: String? = null,
+
+    /** 音译原文（网易云 romalrc） */
+    val romaRaw: String? = null,
     /**
      * 逐字歌词原始文本（网易云 yrc，混合了 JSON 元信息行与括号时间标签）。
      * 解析在 C 侧完成；为 null 表示这首没有逐字，UI 退回行级高亮。
