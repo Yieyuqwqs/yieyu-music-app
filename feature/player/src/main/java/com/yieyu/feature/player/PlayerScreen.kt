@@ -133,6 +133,7 @@ import com.yieyu.core.ui.ImmersiveLyrics
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.LyricWordUi
+import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.formatDuration
 import com.yieyu.core.ui.rememberCoverColor
 import kotlin.math.abs

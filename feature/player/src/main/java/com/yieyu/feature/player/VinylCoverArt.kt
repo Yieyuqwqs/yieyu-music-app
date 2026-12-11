@@ -77,16 +77,17 @@ fun VinylCoverArt(
     LaunchedEffect(Unit) {
         var lastMs = -1L
         while (true) {
-            withFrameMillis { frameMs ->
-                if (lastMs >= 0L && spinSpeed.value > 0.001f) {
-                    val dt = (frameMs - lastMs).coerceIn(0L, 50L)
-                    val next = angle.value +
-                        dt.toFloat() * 360f / REVOLUTION_MS * spinSpeed.value
-                    // 整圈归零避免角度无限累积丢精度（视觉无差）
-                    angle.snapTo(if (next >= 360f) next - 360f else next)
-                }
-                lastMs = frameMs
+            // withFrameMillis 的回调不是挂起上下文，只取帧时间；
+            // snapTo 回到协程体里调用
+            val frameMs = withFrameMillis { it }
+            if (lastMs >= 0L && spinSpeed.value > 0.001f) {
+                val dt = (frameMs - lastMs).coerceIn(0L, 50L)
+                val next = angle.value +
+                    dt.toFloat() * 360f / REVOLUTION_MS * spinSpeed.value
+                // 整圈归零避免角度无限累积丢精度（视觉无差）
+                angle.snapTo(if (next >= 360f) next - 360f else next)
             }
+            lastMs = frameMs
         }
     }
 
