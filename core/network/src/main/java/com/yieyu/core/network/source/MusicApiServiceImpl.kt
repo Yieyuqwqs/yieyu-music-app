@@ -75,11 +75,58 @@ class MusicApiServiceImpl @Inject constructor(
         }
     }
 
+    override suspend fun searchByLyric(
+        fragment: String,
+        pageSize: Int,
+        platform: MusicPlatform,
+    ): SearchResponseEntity {
+        if (fragment.isBlank()) {
+            return SearchResponseEntity(code = 400, message = "歌词片段是空的")
+        }
+        if (!remoteConfig.searchEnabled(platform)) {
+            return SearchResponseEntity(
+                code = 503,
+                message = "${platform.label}搜索已被远程配置临时关闭，稍后再试",
+            )
+        }
+        val provider = providers[platform]
+            ?: return SearchResponseEntity(
+                code = 400,
+                message = SourceProtocol.noSearchMessage(platform),
+            )
+        return try {
+            val result = provider.searchByLyric(fragment, pageSize)
+            SearchResponseEntity(
+                code = 0,
+                songs = result.songs.map { it.toEntity() },
+                total = result.total,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: SourceError) {
+            SearchResponseEntity(code = e.code, message = e.message)
+        } catch (e: Exception) {
+            SearchResponseEntity(code = 502, message = e.message ?: "歌词搜索失败")
+        }
+    }
+
     override suspend fun suggestions(keyword: String, platform: MusicPlatform): List<String> {
         if (keyword.isBlank() || !remoteConfig.searchEnabled(platform)) return emptyList()
         val provider = providers[platform] ?: return emptyList()
         return try {
             provider.suggest(keyword)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    override suspend fun hotKeywords(): List<String> {
+        // 热搜只有网易云匿名可得；远程配置关掉网易云搜索时一并停
+        if (!remoteConfig.searchEnabled(MusicPlatform.NETEASE)) return emptyList()
+        return try {
+            providers[MusicPlatform.NETEASE]?.hotKeywords().orEmpty()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {

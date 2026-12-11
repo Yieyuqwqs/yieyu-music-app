@@ -58,6 +58,7 @@ data class NeteaseLyric(
  * | 封面 | `GET /api/song/detail?ids=[...]`（搜索接口只给 picId，所以要批量补） |
  * | 歌词 | `GET /api/song/lyric?id=&lv=-1&kv=-1&tv=-1` |
  * | 联想 | `GET /api/search/suggest/web?s=` |
+ * | 热搜 | `GET /api/search/hot?type=1111`（匿名实测 200，2026-12-12） |
  *
  * 实测（本机 curl）：搜索 200 有结果、歌词 200、详情 200 带 picUrl。
  */
@@ -84,6 +85,24 @@ class NeteaseApi @Inject constructor(
         return page1.copy(songs = fillCovers(page1.songs))
     }
 
+    /**
+     * 真歌词搜索：type=1006 按歌词内容匹配（公开接口，匿名可用）。
+     * 返回形态与普通搜索同构（result.songs），复用同一解析与补封面。
+     * 接口若改版回空/非 JSON，如实回空页，上层会标该平台无结果，
+     * 不拿普通搜索结果冒充歌词命中。
+     */
+    suspend fun searchLyrics(fragment: String, pageSize: Int): NeteasePage {
+        val kw = fragment.trim()
+        if (kw.isEmpty()) return NeteasePage(emptyList(), 0)
+        val size = pageSize.coerceIn(1, 100)
+        val body = get(
+            "/api/search/get?s=${encode(kw)}&type=1006&limit=$size&offset=0",
+        ) ?: return NeteasePage(emptyList(), 0)
+        val page = parseSearch(body)
+        if (page.songs.isEmpty()) return page
+        return page.copy(songs = fillCovers(page.songs))
+    }
+
     suspend fun suggest(keyword: String): List<String> {
         if (keyword.isBlank()) return emptyList()
         val body = try {
@@ -94,6 +113,18 @@ class NeteaseApi @Inject constructor(
             null
         } ?: return emptyList()
         return parseSuggest(body)
+    }
+
+    /** 热搜词：公开接口匿名可得；失败返回空，界面如实不展示 */
+    suspend fun hotKeywords(): List<String> {
+        val body = try {
+            get("/api/search/hot?type=1111")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
+        return parseHotKeywords(body)
     }
 
     /**
@@ -327,6 +358,19 @@ internal fun parseCovers(body: JsonObject): Map<String, String> {
         if (!picUrl.isNullOrBlank()) result[id] = SourceProtocol.toHttps(picUrl)
     }
     return result
+}
+
+internal fun parseHotKeywords(body: JsonObject): List<String> {
+    val hots = (body["result"] as? JsonObject)?.get("hots") as? JsonArray
+        ?: return emptyList()
+    return hots
+        .mapNotNull { e ->
+            ((e as? JsonObject)?.get("first") as? JsonPrimitive)?.contentOrNull
+        }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(20)
 }
 
 internal fun parseSuggest(body: JsonObject): List<String> {

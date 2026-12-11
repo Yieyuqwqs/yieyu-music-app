@@ -198,6 +198,38 @@ fun ArtistRoute(
                 }
             }
 
+            if (artist.similarArtists.isNotEmpty()) {
+                item { SectionLabel("合作关系图") }
+                item {
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        val graph = remember(artist) {
+                            com.yieyu.core.domain.util.ArtistRelationGraph.fromSimilar(
+                                centerName = artist.name,
+                                centerId = artist.id.takeIf { it.isNotBlank() },
+                                platform = artist.source,
+                                similar = artist.similarArtists,
+                            )
+                        }
+                        ArtistRelationGraphView(graph) { node ->
+                            if (node.name != artist.name) {
+                                onOpenSimilarArtist(
+                                    node.platform.apiValue,
+                                    node.artistId,
+                                    node.name,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "中心是${artist.name}，连线粗细按合作首数；" +
+                                "依据是热门歌曲里的真实合作关系，点节点进歌手页。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+
             if (artist.albums.isNotEmpty()) {
                 item { SectionLabel("专辑") }
                 item {

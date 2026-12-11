@@ -83,6 +83,32 @@ internal fun PracticeHearingPage(
         )
     }
 
+    // ---------------------------------------------------------- 一键 K歌
+    SettingsSectionTitle("一键 K歌")
+    SettingsNote(
+        "一键组合：伴奏（消人声）+ 大字歌词 + 录音打分。退出恢复进入前的人声设置；" +
+            "伴奏是中置软掩蔽而非 AI 分离，残留人声属正常。建议戴耳机唱。",
+    )
+    if (!state.karaokeOn) {
+        Button(onClick = { viewModel.enterKaraoke() }) {
+            Text("进入 K歌模式")
+        }
+    } else {
+        KaraokeBigLyric(viewModel)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Button(onClick = { viewModel.exitKaraoke() }) {
+                Text("退出 K歌（恢复原设置）")
+            }
+            if (state.isRecording) {
+                SettingsNote("录音打分中 ${state.recordElapsedSeconds.roundToInt()}s")
+            }
+        }
+    }
+
     // ---------------------------------------------------------- 练歌模式
     SettingsSectionTitle("练歌模式")
     SettingsNote(
@@ -412,5 +438,52 @@ private fun PitchCurve(points: List<SingingScorer.CurvePoint>) {
             lastTime = point.atSeconds
         }
         drawPath(path, accent, style = Stroke(width = 3f))
+    }
+}
+
+/**
+ * K歌大字歌词：当前行大字、下一行预告、上一行淡显。
+ * 数据源与播放页共用 NowPlayingLyricStore；没歌词如实显示，
+ * 不编造。只收集 positionMs 叶子流，逐 tick 不重组整页。
+ */
+@Composable
+private fun KaraokeBigLyric(viewModel: PracticeHearingViewModel) {
+    val tokens = LocalYieYuTokens.current
+    val snapshot by viewModel.lyricSnapshot.collectAsStateWithLifecycle()
+    val positionMs by viewModel.positionMs.collectAsStateWithLifecycle()
+    val lines = snapshot.lyric.lines
+    if (lines.isEmpty()) {
+        SettingsNote(
+            when {
+                snapshot.loading -> "歌词加载中…"
+                snapshot.failed -> "这首歌歌词拉取失败，大字歌词暂不可用（伴奏与录音不受影响）"
+                else -> "这首歌没有歌词，大字歌词暂不可用（伴奏与录音不受影响）"
+            },
+        )
+        return
+    }
+    val currentIndex = lines.indexOfLast { it.timeMs <= positionMs }
+    val previous = lines.getOrNull(currentIndex - 1)
+    val current = lines.getOrNull(currentIndex)
+    val next = lines.getOrNull(currentIndex + 1)
+    previous?.let { line ->
+        Text(
+            text = line.text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tokens.onBackgroundVariant,
+        )
+    }
+    Text(
+        text = current?.text ?: "♪ 前奏 ♪",
+        style = MaterialTheme.typography.displaySmall,
+        fontWeight = FontWeight.Medium,
+        color = tokens.onBackground,
+    )
+    next?.let { line ->
+        Text(
+            text = line.text,
+            style = MaterialTheme.typography.titleLarge,
+            color = tokens.onBackgroundVariant,
+        )
     }
 }

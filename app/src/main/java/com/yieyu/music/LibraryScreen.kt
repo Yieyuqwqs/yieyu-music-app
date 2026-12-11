@@ -82,6 +82,8 @@ fun LibraryRoute(
     onOpenPlaylist: (String) -> Unit,
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
+    /** 关系图点节点进歌手页：(平台 apiValue, 歌手 id, 歌手名) */
+    onOpenArtistByRef: (String, String?, String) -> Unit = { _, _, _ -> },
     /** 系统分享带进来的文本：打开导入板块预填，消费后回调清掉上游流 */
     sharedImportText: String? = null,
     onSharedImportConsumed: () -> Unit = {},
@@ -92,6 +94,23 @@ fun LibraryRoute(
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val library by viewModel.snapshot.collectAsStateWithLifecycle()
     val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
+    // 收藏排序：选择持久化在 AppPrefs，播放次数来自听歌统计
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    val stats by viewModel.statsSnapshot.collectAsStateWithLifecycle()
+    val sortedFavorites = remember(library.favorites, stats, appPrefs.favoriteSortMode) {
+        val playCounts = stats.songs.associate {
+            com.yieyu.core.domain.model.SongSelection.keyOf(it.song) to it.playCount
+        }
+        com.yieyu.core.domain.model.FavoriteSortLogic.sort(
+            library.favorites,
+            appPrefs.favoriteSortMode,
+        ) { song ->
+            playCounts[
+                com.yieyu.core.domain.model.SongSelection.keyOf(song),
+            ] ?: 0
+        }
+    }
+    var showFavoritesPage by rememberSaveable { mutableStateOf(false) }
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var showClearRecentsConfirm by rememberSaveable { mutableStateOf(false) }
@@ -153,7 +172,18 @@ fun LibraryRoute(
 
     Box(Modifier.fillMaxSize()) {
     val currentExtraPage = LibraryExtraPage.entries.firstOrNull { it.name == extraPage }
-    if (currentExtraPage != null) {
+    if (showFavoritesPage) {
+        FavoritesPage(
+            library = library,
+            stats = stats,
+            nowPlaying = nowPlaying,
+            viewModel = viewModel,
+            onBack = { showFavoritesPage = false },
+            onMessage = { showMessage(it) },
+            onOpenArtist = onOpenArtist,
+            onOpenAlbum = onOpenAlbum,
+        )
+    } else if (currentExtraPage != null) {
         LibraryExtraHost(
             page = currentExtraPage,
             viewModel = extrasViewModel,
@@ -162,6 +192,8 @@ fun LibraryRoute(
             onOpenArtist = onOpenArtist,
             onOpenAlbum = onOpenAlbum,
             sharedImportText = pendingSharedText,
+            onOpenPlaylist = onOpenPlaylist,
+            onOpenArtistByRef = onOpenArtistByRef,
         )
     } else {
     Column(Modifier.fillMaxSize()) {
@@ -189,7 +221,21 @@ fun LibraryRoute(
         ) {
             // ---------- 我喜欢的 ----------
             item {
-                SectionTitle("我喜欢的 · ${library.favorites.size} 首")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionTitle(
+                        "我喜欢的 · ${library.favorites.size} 首" +
+                            " · ${appPrefs.favoriteSortMode.label}",
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (library.favorites.isNotEmpty()) {
+                        TextButton(onClick = { showFavoritesPage = true }) {
+                            Text("排序 / 多选")
+                        }
+                    }
+                }
             }
             item {
                 if (library.favorites.isEmpty()) {
@@ -198,17 +244,17 @@ fun LibraryRoute(
                     LazyRow(
                         state = rememberRetainedLazyListState(
                             "library:favorites",
-                            itemCount = library.favorites.size,
+                            itemCount = sortedFavorites.size,
                         ),
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(library.favorites, key = { it.identityKey() }) { song ->
+                        items(sortedFavorites, key = { it.identityKey() }) { song ->
                             FavoriteChip(
                                 song = song,
                                 highlighted = nowPlaying.highlighted(song),
-                                onClick = { viewModel.playFrom(library.favorites, song) },
+                                onClick = { viewModel.playFrom(sortedFavorites, song) },
                                 onLongClick = { actionSong = song },
                                 onUnfavorite = { toggleFavoriteWithUndo(song) },
                                 onOpenArtist = onOpenArtist,

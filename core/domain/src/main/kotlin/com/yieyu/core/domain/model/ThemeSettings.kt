@@ -276,6 +276,25 @@ data class ThemeSettings(
      * 默认开；关掉后第二行恒显歌手名。
      */
     val miniPlayerLyricEnabled: Boolean = true,
+    /**
+     * 歌词译文显示开关：关掉后播放页/沉浸歌词/桌面歌词都不再显示译文
+     * （桌面歌词第二行回退下一行）。译文本身来自歌词源，缺译文的行
+     * 本来就不显示——开关只管「有译文时显不显」，不编造译文。默认开。
+     */
+    val lyricTranslationEnabled: Boolean = true,
+    /** 歌词音译（罗马音）显示开关，口径同 [lyricTranslationEnabled]。默认开。 */
+    val lyricRomaEnabled: Boolean = true,
+    /**
+     * 汉字拼音注音开关：本地拼音表逐字注音（多音字取常用音、表外字不注）。
+     * 默认关——注音行会加高每行版式，只给需要的人开；表按需加载。
+     */
+    val lyricPinyinEnabled: Boolean = false,
+    /**
+     * 合唱双色开关：双人对唱按声部分色 + 左右对齐。
+     * 判定依据见 DuetLyrics（歌词标记优先、双人歌手交替推测），
+     * 识别不出双人时不上色。默认关。
+     */
+    val lyricDuetEnabled: Boolean = false,
 ) {
     /**
      * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
@@ -362,7 +381,8 @@ data class ThemeSettings(
         // v7：新增动态取色三字段（accentMode/manualAccentArgb/backgroundAccentArgb）；
         //     旧数据默认手动模式，manualAccentArgb 回填为当时的 accentArgb
         // v8：新增迷你播放器当前歌词行开关（旧数据缺字段默认开）
-        const val CURRENT_SCHEMA_VERSION = 8
+        // v9：新增译文/罗马音/拼音/合唱双色四开关（旧数据缺字段回退各自默认值）
+        const val CURRENT_SCHEMA_VERSION = 9
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f

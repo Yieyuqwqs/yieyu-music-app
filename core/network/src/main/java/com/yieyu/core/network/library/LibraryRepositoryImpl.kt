@@ -87,6 +87,16 @@ class LibraryRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun setPlaylistCover(id: String, coverPath: String?, nowMs: Long) {
+        store.update { current ->
+            current.copy(
+                playlists = LibraryCodec.setPlaylistCover(
+                    current.playlists, id, coverPath, nowMs,
+                ),
+            )
+        }
+    }
+
     override fun deletePlaylist(id: String) {
         store.update { current ->
             current.copy(playlists = LibraryCodec.deletePlaylist(current.playlists, id))

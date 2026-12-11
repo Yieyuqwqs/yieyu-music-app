@@ -65,7 +65,17 @@ interface PlatformSearchProvider {
 
     suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage
 
+    /**
+     * 按歌词片段搜。默认退回关键词搜索（多数平台没有歌词搜索接口，
+     * 命中校验在上层取词完成）；有真歌词搜索的平台（网易云）覆写。
+     */
+    suspend fun searchByLyric(fragment: String, pageSize: Int): PlatformSearchPage =
+        search(fragment, page = 1, pageSize = pageSize)
+
     suspend fun suggest(keyword: String): List<String> = emptyList()
+
+    /** 平台热搜词；只有匿名可得的平台实现，其余返回空（不编造） */
+    suspend fun hotKeywords(): List<String> = emptyList()
 
     /** 按整首歌查歌词（平台 + id）；该平台无歌词接口/无此歌歌词时返回 null */
     suspend fun lyric(song: Song): PlatformLyric? = null

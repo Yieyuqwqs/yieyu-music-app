@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Comment
@@ -59,7 +60,9 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NoteAlt
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -187,6 +190,7 @@ fun PlayerRoute(
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
         onLoadCrossSource = viewModel::loadCrossSource,
+        onImportEqCurves = viewModel::importEqCurves,
     )
 }
 
@@ -226,6 +230,8 @@ fun PlayerScreen(
     onOpenAlbum: (Song) -> Unit = {},
     /** 「更多 > 歌曲 > 换源」拉跨平台同曲候选；null 不给入口 */
     onLoadCrossSource: (suspend (Song) -> List<com.yieyu.core.domain.util.CrossSourceCandidate>)? = null,
+    /** EQ 预设文件导入：存下并返回实际条数 */
+    onImportEqCurves: (List<com.yieyu.core.domain.model.EqCurve>) -> Int = { 0 },
 ) {
     val tokens = LocalYieYuTokens.current
     val context = LocalContext.current
@@ -238,6 +244,9 @@ fun PlayerScreen(
         showLyrics = coverStyle == CoverStyle.LYRICS_ONLY
     }
     var showLyricPoster by remember { mutableStateOf(false) }
+    var showLyricVideo by remember { mutableStateOf(false) }
+    var showSongNotes by remember { mutableStateOf(false) }
+    var showSongStory by remember { mutableStateOf(false) }
     var showSpectrum by rememberSaveable { mutableStateOf(true) }
     var moreSection by remember { mutableStateOf<MoreSection?>(null) }
     var playlistTarget by remember { mutableStateOf<Song?>(null) }
@@ -603,6 +612,18 @@ fun PlayerScreen(
                 moreSection = null
                 showLyricPoster = true
             },
+            onLyricVideo = {
+                moreSection = null
+                showLyricVideo = true
+            },
+            onSongNotes = {
+                moreSection = null
+                showSongNotes = true
+            },
+            onSongStory = {
+                moreSection = null
+                showSongStory = true
+            },
             onInfo = {
                 moreSection = null
                 showInfo = true
@@ -752,6 +773,34 @@ fun PlayerScreen(
         )
     }
 
+    if (showLyricVideo) {
+        LyricVideoDialog(
+            state = state,
+            positionFlow = positionFlow,
+            coverColor = coverColor,
+            onDismiss = { showLyricVideo = false },
+        )
+    }
+
+    if (showSongNotes) {
+        state.song?.let { song ->
+            SongNotesSheet(
+                song = song,
+                positionFlow = positionFlow,
+                onSeek = { onIntent(PlayerIntent.SeekCommit(it)) },
+                onDismiss = { showSongNotes = false },
+            )
+        }
+    }
+
+    if (showSongStory) {
+        SongStoryDialog(
+            state = state,
+            coverColor = coverColor,
+            onDismiss = { showSongStory = false },
+        )
+    }
+
     if (state.showEqEditor) {
         EqEditor(
             gains = state.eqGains,
@@ -767,6 +816,7 @@ fun PlayerScreen(
             onCustomApplied = { onIntent(PlayerIntent.EqCustomApplied(it)) },
             onSaveCustom = { onIntent(PlayerIntent.EqCustomSaveRequested(it)) },
             onDeleteCustom = { onIntent(PlayerIntent.EqCustomDeleted(it)) },
+            onImportCurves = onImportEqCurves,
             onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
             onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
         )
@@ -1009,6 +1059,7 @@ private fun ImmersiveLyricsLeaf(
         positionState = positionState,
         modifier = modifier,
         onLineClick = { onIntent(PlayerIntent.SeekCommit(it)) },
+        artist = state.song?.artist.orEmpty(),
     )
 }
 
@@ -1025,6 +1076,7 @@ private fun LyricWindowLeaf(
         positionState = positionState,
         height = height,
         onLineClick = { onIntent(PlayerIntent.SeekCommit(it)) },
+        artist = state.song?.artist.orEmpty(),
     )
 }
 
@@ -1837,6 +1889,9 @@ private fun MoreSheet(
     onOpenAlbum: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onLyricPoster: () -> Unit,
+    onLyricVideo: () -> Unit = {},
+    onSongNotes: () -> Unit = {},
+    onSongStory: () -> Unit = {},
     onInfo: () -> Unit,
     onShare: () -> Unit,
     onQuality: () -> Unit,
@@ -1876,7 +1931,7 @@ private fun MoreSheet(
                 MenuRow(
                     icon = Icons.Filled.MusicNote,
                     label = "歌曲",
-                    sublabel = "收藏 / 下载 / 加歌单 / 换源 / 海报 / 分享",
+                    sublabel = "收藏 / 下载 / 加歌单 / 换源 / 海报 / 视频 / 笔记 / 故事",
                     chevron = true,
                     onClick = { onSectionChange(MoreSection.SONG) },
                 )
@@ -1948,6 +2003,7 @@ private fun MoreSheet(
                 MultibandSection(state = state, onIntent = onIntent)
                 HeadphoneSection(state = state, onIntent = onIntent)
                 ChannelSection(state = state, onIntent = onIntent)
+                NoiseMixSection()
             }
             MoreSection.SONG -> {
                 val song = state.song
@@ -2002,6 +2058,31 @@ private fun MoreSheet(
                     },
                     enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
                     onClick = onLyricPoster,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Movie,
+                    label = "歌词视频",
+                    sublabel = if (state.lyric.lines.isEmpty()) {
+                        "暂无歌词，生成不了视频"
+                    } else {
+                        "封面 + 歌词滚动的无声视频，可选片段"
+                    },
+                    enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
+                    onClick = onLyricVideo,
+                )
+                MenuRow(
+                    icon = Icons.Filled.NoteAlt,
+                    label = "时间戳笔记",
+                    sublabel = "在当前时间点记一句话，点按跳播",
+                    enabled = state.song != null,
+                    onClick = onSongNotes,
+                )
+                MenuRow(
+                    icon = Icons.Filled.AutoStories,
+                    label = "歌曲故事卡",
+                    sublabel = "封面 / 歌词句 / 你的收听数据生成分享图",
+                    enabled = state.song != null,
+                    onClick = onSongStory,
                 )
                 MenuRow(
                     icon = Icons.Filled.Share,
@@ -2100,6 +2181,7 @@ private fun MoreSheet(
                     checked = lyricAnimationEnabled,
                     onCheckedChange = onLyricAnimationChange,
                 )
+                LyricOffsetSection()
             }
         }
         Spacer(Modifier.height(12.dp))

@@ -54,7 +54,12 @@ class LibraryExtrasViewModel @Inject constructor(
     private val backup: BackupRepository,
     private val playlistImport: PlaylistImportRepository,
     private val shareImport: ShareImportRepository,
+    diaryStore: ListeningDiaryStore,
 ) : ViewModel() {
+
+    /** 听歌日记条目（心情日历数据源，只存本机） */
+    val diaryEntries: StateFlow<List<com.yieyu.core.domain.model.DiaryEntry>> =
+        diaryStore.entries
 
     val playbackState: StateFlow<PlaybackState> = player.state
     val librarySnapshot: StateFlow<LibrarySnapshot> = library.snapshot

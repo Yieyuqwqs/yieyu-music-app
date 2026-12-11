@@ -184,7 +184,8 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                         },
                     )
                     Text(
-                        text = "译文优先：当前行有译文时第二行显示译文，没有则显示下一行",
+                        text = "译文/罗马音优先：当前行有对应文本时第二行显示它，没有则显示下一行；" +
+                            "歌词显示总开关关掉译文/罗马音时同样回退下一行",
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.onBackgroundVariant,

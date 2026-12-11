@@ -210,6 +210,10 @@ internal fun SongLine(
     buffering: Boolean = false,
     /** 行尾额外按钮（如歌单页的删除、最近播放的加入歌单），排在 ⋯ 之后 */
     trailing: (@Composable () -> Unit)? = null,
+    /** 多选模式的长按（进入多选）；非 null 时长按走它而不是 ⋯ 菜单 */
+    onLongClick: (() -> Unit)? = null,
+    /** 多选选中态；null = 不在多选模式（不画勾选框） */
+    selected: Boolean? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     Surface(
@@ -217,10 +221,10 @@ internal fun SongLine(
         color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.82f),
         modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(16.dp),
             onClick = onClick,
-            onLongClick = onClickMore?.let { more ->
+            onLongClick = (onLongClick ?: onClickMore)?.let { action ->
                 {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    more()
+                    action()
                 }
             },
         ),
@@ -229,6 +233,12 @@ internal fun SongLine(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selected != null) {
+                androidx.compose.material3.Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onClick() },
+                )
+            }
             Box {
                 CoverImage(
                     model = song.coverUrl,

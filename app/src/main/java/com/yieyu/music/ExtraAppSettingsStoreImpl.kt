@@ -21,6 +21,11 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
     @ApplicationContext private val context: Context,
     private val diaryStore: ListeningDiaryStore,
     private val sceneController: DeviceSceneController,
+    private val gesturePrefs: GesturePrefs,
+    private val capsuleStore: TimeCapsuleStore,
+    private val smartRadio: SmartRadioController,
+    private val noiseMix: com.yieyu.core.player.NoiseMixController,
+    private val songNoteStore: SongNoteStore,
 ) : ExtraAppSettingsStore {
 
     override fun snapshot(): ExtraAppSettings {
@@ -56,6 +61,12 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                 .map { it.name },
             listeningDiaryText = diaryStore.exportText().takeIf { it.isNotEmpty() },
             deviceSceneText = sceneController.exportText(),
+            songNotesText = songNoteStore.exportText().takeIf { it.isNotEmpty() },
+            gestureSettingsText = gesturePrefs.exportText(),
+            timeCapsuleText = capsuleStore.exportText().takeIf { it.isNotEmpty() },
+            smartRadioEnabled = smartRadio.enabled.value,
+            favoriteSortMode = prefs.favoriteSortMode.name,
+            noiseMixText = noiseMix.exportText(),
         )
     }
 
@@ -91,6 +102,11 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                     ?: current.localMinDurationSec,
                 localLosslessOnly = settings.localLosslessOnly
                     ?: current.localLosslessOnly,
+                favoriteSortMode = settings.favoriteSortMode
+                    ?.let {
+                        com.yieyu.core.domain.model.FavoriteSortMode.fromName(it)
+                    }
+                    ?: current.favoriteSortMode,
             )
         }
         settings.hapticsEnabled?.let { enabled ->
@@ -119,6 +135,11 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         }
         settings.listeningDiaryText?.let { diaryStore.importText(it) }
         settings.deviceSceneText?.let { sceneController.importText(it) }
+        settings.songNotesText?.let { songNoteStore.importText(it) }
+        settings.gestureSettingsText?.let { gesturePrefs.importText(it) }
+        settings.timeCapsuleText?.let { capsuleStore.importText(it) }
+        settings.smartRadioEnabled?.let { smartRadio.setEnabled(it) }
+        settings.noiseMixText?.let { noiseMix.importText(it) }
         // downloadedFonts 只作清单记录：字体选择已随主题恢复，
         // 文件缺失时字体设置页显示「需下载」，不在这里自动下载
     }

@@ -45,7 +45,10 @@ import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricEntrance
 import com.yieyu.core.ui.lyricTypeScale
+import com.yieyu.core.ui.rememberLyricDisplay
 import com.yieyu.core.ui.rememberLyricFontFamily
+import com.yieyu.core.ui.rememberPinyinLine
+import com.yieyu.core.domain.util.DuetVoice
 import kotlinx.coroutines.delay
 
 /**
@@ -63,6 +66,8 @@ fun LyricWindow(
     modifier: Modifier = Modifier,
     height: androidx.compose.ui.unit.Dp = 150.dp,
     onLineClick: ((Long) -> Unit)? = null,
+    /** 歌手名（合唱双色判定用） */
+    artist: String = "",
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
@@ -85,6 +90,8 @@ fun LyricWindow(
     val uiLines = remember(lines) {
         lines.map { LyricLineUi(it.timeMs, it.text, it.translation, it.roma) }
     }
+    // 译文/罗马音/拼音/合唱双色四开关与沉浸歌词同一判定
+    val display = rememberLyricDisplay(uiLines, artist)
     val activeIndex by remember(uiLines) {
         derivedStateOf { activeLineIndex(uiLines, positionState.value) }
     }
@@ -186,8 +193,24 @@ fun LyricWindow(
                 animationSpec = tween(if (settings.lyricAnimationEnabled) 320 else 0),
                 label = "lyric-window-alpha",
             )
+            val voice = display.voiceAt(index)
+            val voiceColor = when (voice) {
+                DuetVoice.FIRST, DuetVoice.BOTH -> tokens.accent
+                DuetVoice.SECOND -> display.secondVoiceColor
+            }
+            val lineAlign = when (voice) {
+                DuetVoice.FIRST -> TextAlign.Start
+                DuetVoice.SECOND -> TextAlign.End
+                DuetVoice.BOTH -> TextAlign.Center
+            }
+            val displayText = display.displayText(index, line.text)
+            val pinyin = rememberPinyinLine(displayText, display.showPinyin)
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+                horizontalAlignment = when (voice) {
+                    DuetVoice.FIRST -> Alignment.Start
+                    DuetVoice.SECOND -> Alignment.End
+                    DuetVoice.BOTH -> Alignment.CenterHorizontally
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
@@ -205,15 +228,33 @@ fun LyricWindow(
                         holdRadius = manualScrolling,
                         instantRadius = programmaticScrolling,
                     )
-                    .padding(horizontal = 8.dp, vertical = (3.5f * typeScale.lineSpacing).dp),
+                    .padding(
+                        start = if (voice == DuetVoice.SECOND) 56.dp else 8.dp,
+                        end = if (voice == DuetVoice.FIRST) 56.dp else 8.dp,
+                        top = (3.5f * typeScale.lineSpacing).dp,
+                        bottom = (3.5f * typeScale.lineSpacing).dp,
+                    ),
             ) {
+                pinyin?.let { text ->
+                    Text(
+                        text = text,
+                        fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
+                        fontFamily = lyricFontFamily,
+                        color = tokens.onBackground.copy(
+                            alpha = if (isActive) 0.75f else 0.55f,
+                        ),
+                        textAlign = lineAlign,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (isActive && line.words.isNotEmpty()) {
                     WordByWordText(
                         words = line.words.map {
                             LyricWordUi(it.text, it.startMs, it.durationMs)
                         },
                         positionState = positionState,
-                        activeColor = tokens.accent,
+                        activeColor = voiceColor,
                         dimColor = tokens.onBackground.copy(alpha = 0.5f),
                         fontSize = typeScale.windowActiveSp.sp,
                         lineHeight = typeScale.lineHeightSp(typeScale.windowActiveSp).sp,
@@ -221,7 +262,7 @@ fun LyricWindow(
                     )
                 } else {
                     Text(
-                        text = line.text,
+                        text = displayText,
                         fontSize = (if (isActive) {
                             typeScale.windowActiveSp
                         } else {
@@ -230,30 +271,34 @@ fun LyricWindow(
                         lineHeight = typeScale.lineHeightSp(typeScale.windowActiveSp).sp,
                         fontFamily = lyricFontFamily,
                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isActive) tokens.accent else tokens.onBackground,
-                        textAlign = TextAlign.Center,
+                        color = when {
+                            isActive -> voiceColor
+                            voice == DuetVoice.BOTH -> tokens.onBackground
+                            else -> voiceColor.copy(alpha = 0.8f)
+                        },
+                        textAlign = lineAlign,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                line.translation?.let { text ->
+                if (display.showTranslation) line.translation?.let { text ->
                     Text(
                         text = text,
                         fontSize = (typeScale.translationSp - 3f).coerceAtLeast(10f).sp,
                         fontFamily = lyricFontFamily,
                         color = tokens.onBackground.copy(alpha = if (isActive) 0.85f else 0.62f),
-                        textAlign = TextAlign.Center,
+                        textAlign = lineAlign,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                line.roma?.let { text ->
+                if (display.showRoma) line.roma?.let { text ->
                     Text(
                         text = text,
                         fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
                         fontFamily = lyricFontFamily,
                         color = tokens.onBackground.copy(alpha = if (isActive) 0.7f else 0.55f),
-                        textAlign = TextAlign.Center,
+                        textAlign = lineAlign,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

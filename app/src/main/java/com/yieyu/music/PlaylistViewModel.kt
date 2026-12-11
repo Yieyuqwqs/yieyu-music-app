@@ -1,7 +1,10 @@
 package com.yieyu.music
 
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
@@ -17,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * 自建歌单详情页。
@@ -30,6 +34,7 @@ class PlaylistViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val downloads: DownloadRepository,
     private val favorites: FavoriteRepository,
+    private val coverStore: PlaylistCoverStore,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -111,6 +116,55 @@ class PlaylistViewModel @Inject constructor(
     }
 
     fun delete() {
+        // 歌单没了，自定义封面文件也别留孤儿
+        coverStore.deleteCover(playlist()?.customCoverPath)
         library.deletePlaylist(playlistId)
+    }
+
+    // ---- 多选批量 ----
+
+    /** 批量从本歌单移除，返回实际移除数 */
+    fun removeAll(songs: List<Song>): Int {
+        val before = playlist()?.songs?.size ?: return 0
+        songs.forEach { library.removeFromPlaylist(playlistId, it) }
+        val after = playlist()?.songs?.size ?: 0
+        return (before - after).coerceAtLeast(0)
+    }
+
+    /** 批量加入另一个歌单，返回实际新增数 */
+    fun addAllToPlaylist(targetPlaylistId: String, songs: List<Song>): Int =
+        library.addAllToPlaylist(targetPlaylistId, songs)
+
+    /** 新建歌单并批量加入，返回实际新增数；建失败返回 -1 */
+    fun createPlaylistAndAddAll(name: String, songs: List<Song>): Int {
+        val created = library.createPlaylist(name) ?: return -1
+        return library.addAllToPlaylist(created.id, songs)
+    }
+
+    /** 选图后降采样解码给裁剪界面；null = 读不到/格式不支持 */
+    suspend fun decodeCoverForCrop(uri: Uri): Bitmap? = coverStore.decodeForCrop(uri)
+
+    /** 裁剪确认：切图存盘 → 路径记进歌单并落盘；结果走 message 提示 */
+    fun applyCover(
+        bitmap: Bitmap,
+        square: com.yieyu.core.domain.util.PlaylistCoverCrop.Square,
+    ) {
+        viewModelScope.launch {
+            val path = coverStore.saveCropped(playlistId, bitmap, square)
+            bitmap.recycle()
+            if (path == null) {
+                showMessage("封面保存失败，换一张图试试")
+            } else {
+                library.setPlaylistCover(playlistId, path)
+                showMessage("歌单封面已更新")
+            }
+        }
+    }
+
+    /** 恢复默认封面（借首曲封面），并删掉自定义封面文件 */
+    fun clearCover() {
+        coverStore.deleteCover(playlist()?.customCoverPath)
+        library.setPlaylistCover(playlistId, null)
+        showMessage("已恢复默认封面")
     }
 }

@@ -126,6 +126,29 @@ class PlayerViewModel @Inject constructor(
         themeSettingsRepository.update { it.copy(lyricAnimationEnabled = enabled) }
     }
 
+    /**
+     * EQ 预设文件导入：逐条存进自存曲线（同名覆盖，与手存同规则），
+     * 返回实际存下的条数。存储是 SharedPreferences 同步写，
+     * 条数上限已在解析层卡住，这里同步完成好让界面如实报数。
+     */
+    fun importEqCurves(curves: List<EqCurve>): Int {
+        var saved = 0
+        for (curve in curves) {
+            if (runCatching { eqPresetStore.save(curve) }
+                    .getOrDefault(false)
+            ) {
+                saved++
+            }
+        }
+        if (saved > 0) {
+            eqLoadGen++
+            runCatching { eqPresetStore.all() }.getOrNull()?.let {
+                dispatch(PlayerIntent.EqCustomLoaded(it))
+            }
+        }
+        return saved
+    }
+
     /** 已提示过歌词失败的歌曲键：同一首失败只 Toast 一次 */
     private var lyricFailedToastKey: String? = null
 

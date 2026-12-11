@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -99,6 +101,8 @@ internal enum class LibraryExtraPage(val title: String) {
     PODCAST("播客 / 有声书"),
     RECORDER("高清录音"),
     PRO_TOOLS("专业工具"),
+    VISUALS("资料库可视化"),
+    DISCOVERY("发现与歌单智能"),
 }
 
 @Composable
@@ -111,11 +115,29 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
             modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
         )
         LazyRow(
-            state = rememberRetainedLazyListState("library:tools", itemCount = 9),
+            state = rememberRetainedLazyListState("library:tools", itemCount = 11),
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item {
+                ToolCard(
+                    Icons.Filled.Search,
+                    "发现与智能",
+                    "歌词搜歌 / 失效替换 / 配速 / 胶囊 / 识曲 / 续播",
+                ) {
+                    onOpen(LibraryExtraPage.DISCOVERY)
+                }
+            }
+            item {
+                ToolCard(
+                    Icons.Filled.GridView,
+                    "资料库可视化",
+                    "封面墙 / 时间线 / 关系图 / 心情日历",
+                ) {
+                    onOpen(LibraryExtraPage.VISUALS)
+                }
+            }
             item {
                 ToolCard(Icons.Filled.BarChart, "听歌统计", "时长 / 次数 / 周视图") {
                     onOpen(LibraryExtraPage.STATS)
@@ -229,6 +251,10 @@ internal fun LibraryExtraHost(
     onOpenAlbum: (Song) -> Unit,
     /** 系统分享（ACTION_SEND）带进来的文本，进导入页预填 */
     sharedImportText: String? = null,
+    /** 封面墙点歌单砖进歌单详情 */
+    onOpenPlaylist: (String) -> Unit = {},
+    /** 关系图点节点进歌手页：(平台 apiValue, 歌手 id, 歌手名) */
+    onOpenArtistByRef: (String, String?, String) -> Unit = { _, _, _ -> },
 ) {
     BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize()) {
@@ -247,6 +273,16 @@ internal fun LibraryExtraHost(
             LibraryExtraPage.PRO_TOOLS -> ProToolsHost(onMessage = onMessage)
             LibraryExtraPage.PODCAST -> PodcastLibraryPage(onMessage = onMessage)
             LibraryExtraPage.RECORDER -> HiResRecorderPage()
+            LibraryExtraPage.DISCOVERY -> DiscoverySmartPage(
+                onMessage = onMessage,
+                onOpenArtist = onOpenArtist,
+                onOpenAlbum = onOpenAlbum,
+            )
+            LibraryExtraPage.VISUALS -> LibraryVisualsHost(
+                viewModel = viewModel,
+                onOpenPlaylist = onOpenPlaylist,
+                onOpenArtistByRef = onOpenArtistByRef,
+            )
         }
     }
 }
@@ -982,7 +1018,7 @@ private fun BackupPage(
             Spacer(Modifier.height(8.dp))
             Text(
                 "不会导出：解析服务地址与密钥、cookie/登录态、主题背景图文件、" +
-                    "下载任务、播放队列、听歌统计。",
+                    "歌单自定义封面图、下载任务、播放队列、听歌统计。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

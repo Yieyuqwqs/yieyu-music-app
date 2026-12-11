@@ -47,10 +47,15 @@ enum class DesktopLyricAlign(val label: String) {
     }
 }
 
-/** 第二行显示什么：下一行预告，或当前行译文（无译文时回退下一行） */
+/**
+ * 第二行显示什么：下一行预告，或当前行译文/罗马音（无则回退下一行）。
+ * 译文/罗马音还受歌词显示总开关管辖（ThemeSettings），关掉时回退下一行，
+ * 与播放页一致，不在桌面歌词单独开后门。
+ */
 enum class DesktopLyricSecondLine(val label: String) {
     NEXT("下一行"),
     TRANSLATION("译文优先"),
+    ROMA("罗马音优先"),
     ;
 
     companion object {

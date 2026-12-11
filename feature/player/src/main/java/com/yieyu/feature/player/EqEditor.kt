@@ -65,8 +65,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import com.yieyu.core.domain.codec.EqPresetJson
 import com.yieyu.core.domain.model.EqCurve
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -111,6 +119,8 @@ internal fun EqEditor(
     onCustomApplied: (String) -> Unit = {},
     onSaveCustom: (String) -> Unit = {},
     onDeleteCustom: (String) -> Unit = {},
+    /** 预设文件导入：存下并返回实际条数（同名覆盖） */
+    onImportCurves: (List<EqCurve>) -> Int = { 0 },
     onResetGains: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -120,6 +130,81 @@ internal fun EqEditor(
     var activeBand by remember { mutableStateOf<Int?>(null) }
     var saveDialogOpen by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
+    // 预设文件导入/导出结果（如实报：成功条数/跳过原因/失败原因）
+    var fileMessage by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        // 导出全部自存曲线；一条都没有时导出当前曲线（不导出空文件装样子）
+        val curves = customPresets.ifEmpty {
+            listOf(
+                EqCurve(
+                    name = customName ?: "当前曲线",
+                    gainsDb = localGains.toList(),
+                ),
+            )
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)
+                        ?.bufferedWriter()?.use { writer ->
+                            writer.write(EqPresetJson.export(curves))
+                        } ?: error("打不开所选文件")
+                }
+            }
+            fileMessage = result.fold(
+                onSuccess = { "已导出 ${curves.size} 条 EQ 预设（JSON，31 段）" },
+                onFailure = { "导出失败：${it.message ?: "未知错误"}" },
+            )
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()?.use { it.readText() }
+                }.getOrNull()
+            }
+            fileMessage = if (text == null) {
+                "导入失败：读不到所选文件"
+            } else {
+                when (val parsed = EqPresetJson.import(text)) {
+                    is EqPresetJson.ImportResult.Failure ->
+                        "导入失败：${parsed.reason}"
+                    is EqPresetJson.ImportResult.Success -> {
+                        val saved = onImportCurves(parsed.curves)
+                        buildString {
+                            append("已导入 $saved 条 EQ 预设（同名覆盖）")
+                            if (parsed.clampedCount > 0) {
+                                append(
+                                    "\n${parsed.clampedCount} 条增益超出 " +
+                                        "±12dB，已夹回",
+                                )
+                            }
+                            if (parsed.skipped.isNotEmpty()) {
+                                append("\n跳过 ${parsed.skipped.size} 条：")
+                                parsed.skipped.take(5).forEach {
+                                    append("\n· $it")
+                                }
+                                if (parsed.skipped.size > 5) {
+                                    append("\n· …其余略")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // 预设/自定义/归零从外部换曲线时同步进来；拖动中以手指为准，不被回流打断
     LaunchedEffect(gains) {
@@ -240,7 +325,7 @@ internal fun EqEditor(
                     },
                 )
 
-                // ---- 底栏：提示 + 全部归零胶囊 ----
+                // ---- 底栏：提示 + 预设文件导入/导出 + 全部归零胶囊 ----
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -251,6 +336,22 @@ internal fun EqEditor(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
+                    TextButton(onClick = {
+                        runCatching {
+                            importLauncher.launch(
+                                arrayOf("application/json", "text/plain", "*/*"),
+                            )
+                        }.onFailure {
+                            fileMessage = "这台设备没有可用的文件选择器"
+                        }
+                    }) { Text("导入预设") }
+                    TextButton(onClick = {
+                        runCatching {
+                            exportLauncher.launch("yieyu-eq-presets.json")
+                        }.onFailure {
+                            fileMessage = "这台设备没有可用的文件选择器"
+                        }
+                    }) { Text("导出预设") }
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -291,6 +392,17 @@ internal fun EqEditor(
             },
             dismissButton = {
                 TextButton(onClick = { saveDialogOpen = false }) { Text("算了") }
+            },
+        )
+    }
+
+    fileMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { fileMessage = null },
+            title = { Text("EQ 预设文件") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { fileMessage = null }) { Text("知道了") }
             },
         )
     }

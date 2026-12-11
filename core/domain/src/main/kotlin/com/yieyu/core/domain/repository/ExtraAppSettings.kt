@@ -40,6 +40,19 @@ data class ExtraAppSettings(
     // ---- 玩法：听歌日记 / 蓝牙场景（编解码文本，格式见 domain 两个 Codec）----
     val listeningDiaryText: String? = null,
     val deviceSceneText: String? = null,
+    /** 时间戳音乐笔记（编解码文本，格式见 domain SongNoteCodec） */
+    val songNotesText: String? = null,
+    // ---- 发现与歌单智能：时间胶囊（歌曲快照文本，格式见 TimeCapsuleCodec）
+    // 与智能续播电台开关。胶囊到期前不可见是界面纪律，备份里是明文快照，
+    // 与收藏/歌单同级，不假装加密 ----
+    val timeCapsuleText: String? = null,
+    val smartRadioEnabled: Boolean? = null,
+    /** 收藏排序方式（枚举名；不认识回退默认） */
+    val favoriteSortMode: String? = null,
+    /** 白噪音混音设置（编解码文本，格式见 NoiseMixCodec） */
+    val noiseMixText: String? = null,
+    // ---- A 线手势/变速设置（编解码文本，见 GestureSettingsCodec）----
+    val gestureSettingsText: String? = null,
 )
 
 /** app 层杂项设置的备份读写端口（实现在 app，见 ExtraAppSettingsStoreImpl） */

@@ -1652,6 +1652,25 @@ class ExoMusicPlayer @Inject constructor(
         updateState { it.copy(speed = featureOptions.speed) }
     }
 
+    /**
+     * 瞬时倍速：不写 featureOptions/偏好，只改 ExoPlayer 参数
+     * （音频链 applyPlaybackParameters 会把 speed 分发给 Sonic/
+     * 声码器，保调不变）。切歌重建时 applyPlaybackParameters 会
+     * 按持久倍速恢复，变速训练的 tick 会在 250ms 内重新下发，
+     * 自愈。状态里的 speed 同步为瞬时值，界面显示真实倍速。
+     */
+    override fun setSpeedTransient(speed: Float) {
+        if (isReleased) return
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        runCatching {
+            exoPlayer.playbackParameters = PlaybackParameters(
+                clamped,
+                PlaybackFeatureMath.pitchRatio(featureOptions.pitchSemitones),
+            )
+        }
+        updateState { it.copy(speed = clamped) }
+    }
+
     override fun setPitchSemitones(semitones: Int) {
         if (isReleased) return
         persistFeatureOptions { it.copy(pitchSemitones = semitones) }

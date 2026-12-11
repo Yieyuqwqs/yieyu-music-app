@@ -156,6 +156,11 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
 
         is SearchIntent.LoadHistory -> current
 
+        is SearchIntent.LoadHotKeywords -> current
+
+        is SearchIntent.HotKeywordsLoaded ->
+            current.copy(hotKeywords = intent.items.distinct().take(20))
+
         is SearchIntent.LoadPlatform -> current
 
         is SearchIntent.OpenPlatformDialog -> current.copy(showPlatformDialog = true)

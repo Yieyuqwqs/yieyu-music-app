@@ -78,3 +78,16 @@ class GetSuggestionsUseCase @Inject constructor(
         }
     }
 }
+
+class GetHotKeywordsUseCase @Inject constructor(
+    private val repository: MusicRepository,
+) {
+    /** 网易云热搜词；拿不到返回空，界面不编造 */
+    suspend operator fun invoke(): List<String> = try {
+        repository.hotKeywords()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
+    }
+}

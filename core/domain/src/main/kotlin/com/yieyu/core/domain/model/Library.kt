@@ -13,9 +13,17 @@ data class UserPlaylist(
     val createdAt: Long,
     val updatedAt: Long = createdAt,
     val songs: List<Song> = emptyList(),
+    /**
+     * 用户自选封面的本机文件路径（file:// 形态，裁剪后存私有目录）。
+     * 只存本机、不随备份走（与背景图同口径：路径换台设备无意义，
+     * 界面如实标注）；null = 没设过，封面借首曲的。
+     */
+    val customCoverPath: String? = null,
 ) {
-    /** 封面先借首曲的封面（P0 不做自定义封面） */
-    val coverUrl: String? get() = songs.firstOrNull()?.coverUrl
+    /** 展示封面：自定义优先，其次借首曲的封面 */
+    val coverUrl: String?
+        get() = customCoverPath?.takeIf { it.isNotBlank() }
+            ?: songs.firstOrNull()?.coverUrl
 }
 
 /** 一条播放记录：谁、什么时候放的 */

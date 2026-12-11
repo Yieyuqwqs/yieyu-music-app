@@ -185,14 +185,14 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.PRACTICE_HEARING,
-                "练歌打分、当前和弦、现场模式与听力保护",
-                "练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音",
+                "一键K歌、练歌打分、当前和弦、现场模式与听力保护",
+                "K歌 一键K歌 练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音 大字歌词",
                 Icons.Filled.Mic,
             ),
             SettingsEntry(
                 SettingsPage.FOCUS_STATS,
-                "番茄专注、敲击切歌、空间声场、听歌成就与流量报告",
-                "番茄 专注 白噪音 敲击 切歌 空间 声场 定位 成就 徽章 流量 省流量 统计",
+                "番茄专注、敲击/摇一摇/隔空手势切歌、耳机断开续播、变速训练、空间声场与统计",
+                "番茄 专注 白噪音 敲击 摇一摇 隔空 手势 挥手 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 成就 徽章 流量 省流量 统计",
                 Icons.Filled.SelfImprovement,
             ),
         ),

@@ -33,6 +33,13 @@ class MusicApp : Application() {
     @Inject
     lateinit var tapSkipController: TapSkipController
 
+    /** 摇一摇/耳机断开续播：开关默认关，关时 start() 不注册传感器/路由回调 */
+    @Inject
+    lateinit var shakeSkipController: ShakeSkipController
+
+    @Inject
+    lateinit var earPresenceController: EarPresenceController
+
     /** 番茄专注：start() 恢复被进程回收打断的会话（没会话则无事） */
     @Inject
     lateinit var focusController: FocusController
@@ -48,6 +55,18 @@ class MusicApp : Application() {
     @Inject
     lateinit var deviceSceneController: DeviceSceneController
 
+    /** 智能续播电台：开关默认关，关时 start() 不挂轮询 */
+    @Inject
+    lateinit var smartRadioController: SmartRadioController
+
+    /** 时间胶囊：start() 重排程到期提醒并补发已到期的 */
+    @Inject
+    lateinit var timeCapsuleStore: TimeCapsuleStore
+
+    /** 白噪音混音：开关关时只挂观察，音乐在播才叠加合成底噪 */
+    @Inject
+    lateinit var noiseMixController: com.yieyu.core.player.NoiseMixController
+
     override fun onCreate() {
         super.onCreate()
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
@@ -61,9 +80,14 @@ class MusicApp : Application() {
         runCatching { widgetUpdater.start() }
         runCatching { lyricPushController.start() }
         runCatching { tapSkipController.start() }
+        runCatching { shakeSkipController.start() }
+        runCatching { earPresenceController.start() }
         runCatching { focusController.start() }
         runCatching { deviceSceneController.start() }
+        runCatching { noiseMixController.start() }
         runCatching { smartCacheManager.start() }
+        runCatching { smartRadioController.start() }
+        runCatching { timeCapsuleStore.start() }
         // 缓存上限：启动时后台执行一次淘汰（设置里改上限时也会立即执行）
         val cacheLimitMb = AppPrefs.cacheLimitMb(this)
         if (cacheLimitMb > 0) {

@@ -71,6 +71,16 @@ data class LyricCalibration(
         return lyric.copy(lines = lines)
     }
 
+    /**
+     * 播放页快速微调：整体偏移步进 [deltaMs]（正 = 推迟，负 = 提前），
+     * 钳在 ±[MAX_OFFSET_MS]；逐行偏移原样保留。重置走
+     * `copy(globalOffsetMs = 0)`（只归零整体，不动逐行校准）。
+     */
+    fun steppedGlobalOffset(deltaMs: Long): LyricCalibration = copy(
+        globalOffsetMs = (globalOffsetMs + deltaMs)
+            .coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS),
+    )
+
     /** 设某一行的逐行偏移（0 = 清除该行）；[totalLines] 更新指纹 */
     fun withLineOffset(index: Int, offsetMs: Long, totalLines: Int): LyricCalibration {
         val next = lineOffsetsMs.toMutableMap()

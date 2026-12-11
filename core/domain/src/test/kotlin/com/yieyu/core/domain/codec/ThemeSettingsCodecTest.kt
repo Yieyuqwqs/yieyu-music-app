@@ -237,4 +237,25 @@ class ThemeSettingsCodecTest {
         // 无采样不强加遮罩
         assertEquals(0f, ThemeSettings().requiredScrimAlpha(), 0.0001f)
     }
+
+    @Test
+    fun lyricDisplayToggles_roundTripAndOldDataDefaults() {
+        val settings = ThemeSettings(
+            lyricTranslationEnabled = false,
+            lyricRomaEnabled = false,
+            lyricPinyinEnabled = true,
+            lyricDuetEnabled = true,
+        )
+        val decoded = ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings))
+        assertEquals(false, decoded.lyricTranslationEnabled)
+        assertEquals(false, decoded.lyricRomaEnabled)
+        assertEquals(true, decoded.lyricPinyinEnabled)
+        assertEquals(true, decoded.lyricDuetEnabled)
+        // 旧数据没有这四行：译文/罗马音默认开，拼音/双色默认关
+        val old = ThemeSettingsCodec.decode("schemaVersion=8\naccentArgb=-16777216")
+        assertEquals(true, old.lyricTranslationEnabled)
+        assertEquals(true, old.lyricRomaEnabled)
+        assertEquals(false, old.lyricPinyinEnabled)
+        assertEquals(false, old.lyricDuetEnabled)
+    }
 }

@@ -13,8 +13,17 @@ class NeteaseSearchProvider @Inject constructor(
 
     override val platform: MusicPlatform = MusicPlatform.NETEASE
 
-    override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
-        val result = api.search(keyword, page, pageSize)
+    override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage =
+        api.search(keyword, page, pageSize).toPlatformPage()
+
+    /** 网易云真歌词搜索（type=1006）；其余平台无此接口走关键词+取词校验 */
+    override suspend fun searchByLyric(
+        fragment: String,
+        pageSize: Int,
+    ): PlatformSearchPage = api.searchLyrics(fragment, pageSize).toPlatformPage()
+
+    private fun NeteasePage.toPlatformPage(): PlatformSearchPage {
+        val result = this
         return PlatformSearchPage(
             songs = result.songs.map { song ->
                 PlatformSong(
@@ -36,6 +45,8 @@ class NeteaseSearchProvider @Inject constructor(
     }
 
     override suspend fun suggest(keyword: String): List<String> = api.suggest(keyword)
+
+    override suspend fun hotKeywords(): List<String> = api.hotKeywords()
 
     override suspend fun lyric(song: Song): PlatformLyric? {
         val lyric = api.lyric(song.id)

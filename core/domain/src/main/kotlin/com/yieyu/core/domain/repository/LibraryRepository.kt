@@ -58,6 +58,17 @@ interface LibraryRepository {
 
     fun renamePlaylist(id: String, name: String, nowMs: Long = System.currentTimeMillis())
 
+    /**
+     * 设置/清除歌单自定义封面。[coverPath] 是本机文件地址（file://），
+     * null = 恢复默认（借首曲封面）。文件本身的写入/删除由调用方负责，
+     * 这里只记路径并落盘。
+     */
+    fun setPlaylistCover(
+        id: String,
+        coverPath: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    )
+
     fun deletePlaylist(id: String)
 
     /** 加入歌单；已存在（同平台同 id）返回 false，不重复插入 */

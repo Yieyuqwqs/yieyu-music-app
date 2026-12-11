@@ -193,6 +193,8 @@ class BackupCodecTest {
                 resolveOrder = listOf("CUSTOM", "DIRECT", "GATEWAY"),
                 desktopLyricFontSizeSp = 22f,
                 downloadedFonts = listOf("LXGW_WENKAI", "NOT_A_FONT"),
+                favoriteSortMode = "PLAY_COUNT",
+                noiseMixText = "1;RAIN;0.55",
             ),
             downloadQuality = AudioQuality.FLAC,
             hasVideoWallpaper = true,
@@ -214,6 +216,8 @@ class BackupCodecTest {
         )
         // 未知字体名被清洗掉，只留真实可下载款
         assertEquals(listOf("LXGW_WENKAI"), data.extra?.downloadedFonts)
+        assertEquals("PLAY_COUNT", data.extra?.favoriteSortMode)
+        assertEquals("1;RAIN;0.55", data.extra?.noiseMixText)
         assertEquals(AudioQuality.FLAC, data.downloadQuality)
         assertEquals(true, data.hasVideoWallpaper)
     }
@@ -259,5 +263,35 @@ class BackupCodecTest {
         assertEquals(listOf("4"), merged.playlists[0].songs.map { it.id })
         // 最近播放同歌取最新时间
         assertEquals(9_000L, merged.recents.first { it.song.id == "3" }.playedAt)
+    }
+
+    @Test
+    fun lyricDisplayTogglesAndSongNotes_roundTripAndOldBackupAbsent() {
+        // 四开关非默认值 + 笔记文本往返
+        val exported = export(
+            theme = ThemeSettings(
+                lyricTranslationEnabled = false,
+                lyricRomaEnabled = false,
+                lyricPinyinEnabled = true,
+                lyricDuetEnabled = true,
+            ),
+            extra = ExtraAppSettings(songNotesText = "n1\tNETEASE\ts1\t65000\t1\t1\t歌\t歌手\t副歌"),
+        )
+        val data = BackupCodec.decode(exported)
+        assertEquals(false, data.theme?.lyricTranslationEnabled)
+        assertEquals(false, data.theme?.lyricRomaEnabled)
+        assertEquals(true, data.theme?.lyricPinyinEnabled)
+        assertEquals(true, data.theme?.lyricDuetEnabled)
+        assertTrue(data.extra?.songNotesText!!.contains("副歌"))
+        // 默认值不写字段（旧备份同形、校验和不受影响），解码回填默认值
+        val oldStyle = export(extra = ExtraAppSettings())
+        assertFalse(oldStyle.contains("lyricPinyinEnabled"))
+        assertFalse(oldStyle.contains("songNotesText"))
+        val oldData = BackupCodec.decode(oldStyle)
+        assertEquals(true, oldData.theme?.lyricTranslationEnabled)
+        assertEquals(true, oldData.theme?.lyricRomaEnabled)
+        assertEquals(false, oldData.theme?.lyricPinyinEnabled)
+        assertEquals(false, oldData.theme?.lyricDuetEnabled)
+        assertEquals(null, oldData.extra?.songNotesText)
     }
 }

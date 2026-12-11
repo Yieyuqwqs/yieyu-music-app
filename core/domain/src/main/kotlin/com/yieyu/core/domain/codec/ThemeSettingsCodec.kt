@@ -57,6 +57,10 @@ object ThemeSettingsCodec {
             appendLine("backgroundZoom=${s.backgroundZoom}")
             appendLine("backgroundDriftEnabled=${s.backgroundDriftEnabled}")
             appendLine("miniPlayerLyricEnabled=${s.miniPlayerLyricEnabled}")
+            appendLine("lyricTranslationEnabled=${s.lyricTranslationEnabled}")
+            appendLine("lyricRomaEnabled=${s.lyricRomaEnabled}")
+            appendLine("lyricPinyinEnabled=${s.lyricPinyinEnabled}")
+            appendLine("lyricDuetEnabled=${s.lyricDuetEnabled}")
         }.trimEnd()
     }
 
@@ -146,6 +150,15 @@ object ThemeSettingsCodec {
                 // 旧数据没有这一行：保持默认开，不迁移不丢数据
                 "miniPlayerLyricEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(miniPlayerLyricEnabled = it) } ?: result
+                // 旧数据没有这四行：保持各自默认（译文/罗马音开，拼音/双色关）
+                "lyricTranslationEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricTranslationEnabled = it) } ?: result
+                "lyricRomaEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricRomaEnabled = it) } ?: result
+                "lyricPinyinEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricPinyinEnabled = it) } ?: result
+                "lyricDuetEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricDuetEnabled = it) } ?: result
                 else -> result
             }
         }

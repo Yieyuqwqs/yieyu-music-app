@@ -155,6 +155,19 @@ class PlaygroundViewModel @Inject constructor(
     fun sceneSetGain(kind: SceneKind, gain: Float) =
         sceneController.setSceneGain(kind, gain)
 
+    // 每设备专属档案（优先级高于场景归类）
+    fun deviceSaveCurrentProfile(): Boolean =
+        sceneController.saveCurrentAsDeviceProfile()
+
+    fun deviceDeleteProfile(deviceKey: String) =
+        sceneController.deleteDeviceProfile(deviceKey)
+
+    fun deviceSetGain(deviceKey: String, gain: Float) =
+        sceneController.setDeviceGain(deviceKey, gain)
+
+    fun deviceApplyProfileNow(deviceKey: String) =
+        sceneController.applyDeviceProfileNow(deviceKey)
+
     companion object {
         /** 本地时区当天 [00:00, 次日00:00)；不用固定 86400000，夏令时日不是 24 小时 */
         fun dayBounds(nowMs: Long): Pair<Long, Long> {

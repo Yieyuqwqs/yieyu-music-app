@@ -230,7 +230,7 @@ fun LyricPosterDialog(
                             busy = true
                             scope.launch {
                                 val message = withContext(Dispatchers.IO) {
-                                    savePosterToGallery(context, bitmap, song)
+                                    saveImageBitmapToGallery(context, bitmap, "YieYuMusic-${song?.title?.take(24) ?: "lyric"}")
                                 }
                                 busy = false
                                 Toast.makeText(context, message, Toast.LENGTH_SHORT)
@@ -245,7 +245,7 @@ fun LyricPosterDialog(
                             busy = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.IO) {
-                                    sharePoster(context, bitmap)
+                                    shareImageBitmap(context, bitmap, "分享歌词海报")
                                 }
                                 busy = false
                                 if (!ok) {
@@ -264,8 +264,8 @@ fun LyricPosterDialog(
     }
 }
 
-private const val POSTER_WIDTH = 1080
-private const val POSTER_HEIGHT = 1350
+internal const val POSTER_WIDTH = 1080
+internal const val POSTER_HEIGHT = 1350
 
 /** Canvas 绘制海报（IO 线程调用）。背景图/封面加载失败时降级渐变底，不抛。 */
 private suspend fun renderLyricPoster(
@@ -278,7 +278,7 @@ private suspend fun renderLyricPoster(
     val bitmap = Bitmap.createBitmap(POSTER_WIDTH, POSTER_HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    val background = loadBackgroundBitmap(context, song, settings)
+    val background = loadLyricBackgroundBitmap(context, song, settings)
     if (background != null) {
         drawBlurredCoverFill(canvas, background)
         if (background != bitmap) background.recycle()
@@ -289,7 +289,7 @@ private suspend fun renderLyricPoster(
                 0f,
                 0f,
                 POSTER_HEIGHT.toFloat(),
-                darken(fallbackColorArgb, 0.55f),
+                darkenArgb(fallbackColorArgb, 0.55f),
                 AndroidColor.BLACK,
                 Shader.TileMode.CLAMP,
             )
@@ -396,13 +396,13 @@ private suspend fun renderLyricPoster(
         textAlign = Paint.Align.CENTER
     }
     canvas.drawText(
-        ellipsize(song.title, titlePaint, textWidth.toFloat()),
+        ellipsizeText(song.title, titlePaint, textWidth.toFloat()),
         POSTER_WIDTH / 2f,
         POSTER_HEIGHT - 196f,
         titlePaint,
     )
     canvas.drawText(
-        ellipsize(song.artist, artistPaint, textWidth.toFloat()),
+        ellipsizeText(song.artist, artistPaint, textWidth.toFloat()),
         POSTER_WIDTH / 2f,
         POSTER_HEIGHT - 138f,
         artistPaint,
@@ -411,7 +411,8 @@ private suspend fun renderLyricPoster(
     return bitmap
 }
 
-private suspend fun loadBackgroundBitmap(
+/** 背景图加载（海报/歌词视频/故事卡共用）：自定义背景优先，其次封面 */
+internal suspend fun loadLyricBackgroundBitmap(
     context: Context,
     song: Song,
     settings: ThemeSettings,
@@ -461,19 +462,25 @@ private fun decodeSampledFile(path: String, targetWidth: Int): Bitmap? {
 }
 
 /** 缩小再放大实现柔和模糊，同时 crop-fill 铺满画布（不拉伸变形） */
-private fun drawBlurredCoverFill(canvas: Canvas, source: Bitmap) {
+/** 模糊铺满画布（海报/歌词视频/故事卡共用）；尺寸默认海报规格 */
+internal fun drawBlurredCoverFill(
+    canvas: Canvas,
+    source: Bitmap,
+    targetWidth: Int = POSTER_WIDTH,
+    targetHeight: Int = POSTER_HEIGHT,
+) {
     val smallWidth = 90
     val smallHeight = (smallWidth.toFloat() * source.height / source.width)
         .toInt().coerceAtLeast(1)
     val small = Bitmap.createScaledBitmap(source, smallWidth, smallHeight, true)
     val scale = maxOf(
-        POSTER_WIDTH.toFloat() / small.width,
-        POSTER_HEIGHT.toFloat() / small.height,
+        targetWidth.toFloat() / small.width,
+        targetHeight.toFloat() / small.height,
     )
     val drawWidth = small.width * scale
     val drawHeight = small.height * scale
-    val left = (POSTER_WIDTH - drawWidth) / 2f
-    val top = (POSTER_HEIGHT - drawHeight) / 2f
+    val left = (targetWidth - drawWidth) / 2f
+    val top = (targetHeight - drawHeight) / 2f
     val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     canvas.drawBitmap(
         small,
@@ -484,13 +491,13 @@ private fun drawBlurredCoverFill(canvas: Canvas, source: Bitmap) {
     if (small != source) small.recycle()
 }
 
-private fun darken(argb: Int, factor: Float): Int = AndroidColor.rgb(
+internal fun darkenArgb(argb: Int, factor: Float): Int = AndroidColor.rgb(
     (AndroidColor.red(argb) * factor).toInt(),
     (AndroidColor.green(argb) * factor).toInt(),
     (AndroidColor.blue(argb) * factor).toInt(),
 )
 
-private fun ellipsize(text: String, paint: TextPaint, maxWidth: Float): String {
+internal fun ellipsizeText(text: String, paint: TextPaint, maxWidth: Float): String {
     if (paint.measureText(text) <= maxWidth) return text
     var result = text
     while (result.isNotEmpty() && paint.measureText("$result…") > maxWidth) {
@@ -499,8 +506,8 @@ private fun ellipsize(text: String, paint: TextPaint, maxWidth: Float): String {
     return "$result…"
 }
 
-/** 写缓存并拉起系统分享（FileProvider 授权读） */
-private fun sharePoster(context: Context, bitmap: Bitmap): Boolean {
+/** 写缓存并拉起系统分享图片（FileProvider 授权读；海报/故事卡共用） */
+internal fun shareImageBitmap(context: Context, bitmap: Bitmap, chooserTitle: String): Boolean {
     return runCatching {
         val dir = File(context.cacheDir, "posters").apply { mkdirs() }
         val file = File(dir, "lyric-poster-${System.currentTimeMillis()}.jpg")
@@ -518,7 +525,7 @@ private fun sharePoster(context: Context, bitmap: Bitmap): Boolean {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(
-            Intent.createChooser(intent, "分享歌词海报")
+            Intent.createChooser(intent, chooserTitle)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         true
@@ -530,9 +537,12 @@ private fun sharePoster(context: Context, bitmap: Bitmap): Boolean {
  * 更低版本没有免权限写公共相册的路，落到 App 外部目录并如实告知路径，
  * 不为这一件事申请 WRITE_EXTERNAL_STORAGE。
  */
-private fun savePosterToGallery(context: Context, bitmap: Bitmap, song: Song?): String {
-    val fileName = "YieYuMusic-${song?.title?.take(24) ?: "lyric"}-" +
-        "${System.currentTimeMillis()}.jpg"
+internal fun saveImageBitmapToGallery(
+    context: Context,
+    bitmap: Bitmap,
+    baseName: String,
+): String {
+    val fileName = "$baseName-${System.currentTimeMillis()}.jpg"
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)

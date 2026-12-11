@@ -21,7 +21,13 @@ class LibraryViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val library: LibraryRepository,
     private val downloads: DownloadRepository,
+    private val stats: com.yieyu.core.domain.repository.ListeningStatsRepository,
 ) : ViewModel() {
+
+    /** 听歌统计（收藏按播放次数排序用；无记录的歌算 0 次） */
+    val statsSnapshot: StateFlow<
+        com.yieyu.core.domain.model.ListeningStatsSnapshot,
+        > = stats.snapshot
 
     /**
      * 播放状态原始流。界面不要整份收集（position 每秒变会整页重组），
@@ -86,4 +92,32 @@ class LibraryViewModel @Inject constructor(
         val created = library.createPlaylist(name) ?: return false
         return library.addToPlaylist(created.id, song)
     }
+
+    // ---- 多选批量（收藏页）----
+
+    /** 批量取消收藏：只对真的收藏着的动手，返回实际移除数 */
+    fun unfavoriteAll(songs: List<Song>): Int {
+        var removed = 0
+        for (song in songs) {
+            if (library.isFavorite(song)) {
+                library.toggleFavorite(song)
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /** 批量加入已有歌单，返回实际新增数（重复跳过） */
+    fun addAllToPlaylist(playlistId: String, songs: List<Song>): Int =
+        library.addAllToPlaylist(playlistId, songs)
+
+    /** 新建歌单并批量加入，返回实际新增数；建失败返回 -1 */
+    fun createPlaylistAndAddAll(name: String, songs: List<Song>): Int {
+        val created = library.createPlaylist(name) ?: return -1
+        return library.addAllToPlaylist(created.id, songs)
+    }
+
+    /** 批量下载（默认音质），返回实际新增数；异常返回 -1 */
+    fun downloadAll(songs: List<Song>): Int =
+        catching { downloads.enqueue(songs) }.getOrElse { -1 }
 }

@@ -19,6 +19,8 @@ import com.yieyu.core.domain.util.LiveMode
 import com.yieyu.core.domain.util.PitchDetection
 import com.yieyu.core.domain.util.SingingScorer
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.NowPlayingLyric
+import com.yieyu.core.player.NowPlayingLyricStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -55,6 +57,7 @@ class PracticeHearingViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val player: MusicPlayer,
     private val audioEffectSettings: AudioEffectSettings,
+    private val lyricStore: NowPlayingLyricStore,
 ) : ViewModel() {
 
     enum class HearingPhase { IDLE, PLAYING_TONE, AWAITING_ANSWER, DONE }
@@ -67,6 +70,8 @@ class PracticeHearingViewModel @Inject constructor(
         val chordSummary: String? = null,
         // 练歌
         val accompanimentOn: Boolean = false,
+        /** 一键 K歌组合模式（伴奏+大字歌词+录音）是否进行中 */
+        val karaokeOn: Boolean = false,
         val vocalStrength: Float = 0.8f,
         val isRecording: Boolean = false,
         val recordElapsedSeconds: Float = 0f,
@@ -97,6 +102,12 @@ class PracticeHearingViewModel @Inject constructor(
 
     private val _state = MutableStateFlow(loadInitial())
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    /** K歌大字歌词数据源：与播放页/桌面歌词共用一份，不重复拉取 */
+    val lyricSnapshot: StateFlow<NowPlayingLyric> = lyricStore.snapshot
+
+    /** 逐 tick 进度（大字歌词当前行判定用，叶子节点单独收集） */
+    val positionMs: StateFlow<Long> = player.positionMs
 
     private val prefs =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -190,6 +201,36 @@ class PracticeHearingViewModel @Inject constructor(
     fun setVocalStrength(strength: Float) {
         _state.update { it.copy(vocalStrength = strength) }
         if (_state.value.accompanimentOn) player.setVocal(1, strength)
+    }
+
+    /** 进入 K歌前伴奏是否本来就开着（退出时据此决定是否恢复） */
+    private var karaokePrevAccompaniment = false
+
+    /**
+     * 一键 K歌：伴奏（人声消除）+ 大字歌词（界面）+ 录音打分
+     * 一键组合进入。进入前的人声设置由 [setAccompaniment] 快照，
+     * 退出时原样恢复；没麦克风权限时只开伴奏+大字歌词并如实
+     * 提示，界面引导授权后可再点录音。
+     */
+    fun enterKaraoke() {
+        if (_state.value.karaokeOn) return
+        karaokePrevAccompaniment = _state.value.accompanimentOn
+        setAccompaniment(true)
+        _state.update { it.copy(karaokeOn = true) }
+        when {
+            _state.value.isRecording -> Unit
+            hasMicPermission() -> startRecording()
+            else -> message("K歌已开（伴奏+大字歌词）；授权麦克风后点「开始练歌」即可录音打分")
+        }
+    }
+
+    /** 退出 K歌：停录音打分，恢复进入前的人声设置 */
+    fun exitKaraoke() {
+        if (!_state.value.karaokeOn) return
+        if (_state.value.isRecording) stopRecording()
+        if (!karaokePrevAccompaniment) setAccompaniment(false)
+        _state.update { it.copy(karaokeOn = false) }
+        message("已退出 K歌，恢复进入前的人声设置")
     }
 
     fun toggleRecording() {
@@ -677,6 +718,10 @@ class PracticeHearingViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        // 页面销毁时 K歌还没退出：恢复人声设置，别把伴奏留给日常播放
+        if (_state.value.karaokeOn && !karaokePrevAccompaniment) {
+            runCatching { setAccompaniment(false) }
+        }
         stopRequested = true
         recordJob?.cancel()
         stopRecordingPlayback()

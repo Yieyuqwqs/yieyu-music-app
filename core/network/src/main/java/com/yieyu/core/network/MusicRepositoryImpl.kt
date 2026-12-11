@@ -42,6 +42,22 @@ class MusicRepositoryImpl @Inject constructor(
             .distinctBy { it.source to it.id }
     }
 
+    override suspend fun searchByLyric(
+        fragment: String,
+        pageSize: Int,
+        platform: MusicPlatform,
+    ): List<Song> {
+        val kw = fragment.trim()
+        if (kw.isEmpty()) throw ApiException(400, "歌词片段是空的")
+        val response = api.searchByLyric(kw, pageSize.coerceIn(1, 100), platform)
+        if (!isSuccess(response.code)) {
+            throw ApiException(response.code, response.message ?: "歌词搜索失败")
+        }
+        return response.songs.map { it.toDomain(platform) }
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.source to it.id }
+    }
+
     override suspend fun getPlayUrl(
         songId: String,
         quality: AudioQuality,
@@ -71,6 +87,14 @@ class MusicRepositoryImpl @Inject constructor(
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    override suspend fun hotKeywords(): List<String> = try {
+        api.hotKeywords()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
     }
 
     override suspend fun getLyric(song: Song): Lyric {

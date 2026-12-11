@@ -10,6 +10,7 @@ import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.domain.repository.SongPartsRepository
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
+import com.yieyu.core.domain.usecase.GetHotKeywordsUseCase
 import com.yieyu.core.domain.usecase.GetSuggestionsUseCase
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
@@ -28,6 +29,7 @@ class SearchViewModel @Inject constructor(
     private val historyRepository: SearchHistoryRepository,
     private val sourceSettings: MusicSourceSettings,
     private val getSuggestions: GetSuggestionsUseCase,
+    private val getHotKeywords: GetHotKeywordsUseCase,
     private val player: MusicPlayer,
     private val favorites: FavoriteRepository,
     private val downloads: DownloadRepository,
@@ -63,6 +65,7 @@ class SearchViewModel @Inject constructor(
             }
         }
         dispatch(SearchIntent.LoadHistory)
+        dispatch(SearchIntent.LoadHotKeywords)
         dispatch(SearchIntent.LoadPlatform)
         dispatch(SearchIntent.RefreshFavorites)
     }
@@ -128,6 +131,9 @@ class SearchViewModel @Inject constructor(
 
                 is SearchIntent.LoadHistory ->
                     dispatch(SearchIntent.HistoryLoaded(historyRepository.history()))
+
+                is SearchIntent.LoadHotKeywords ->
+                    dispatch(SearchIntent.HotKeywordsLoaded(getHotKeywords()))
 
                 is SearchIntent.ClearHistory -> {
                     historyRepository.clear()

@@ -82,6 +82,7 @@ class FocusAndStatsViewModel @Inject constructor(
 @Composable
 internal fun FocusAndStatsPage(
     viewModel: FocusAndStatsViewModel = hiltViewModel(),
+    gestureViewModel: GestureTempoViewModel = hiltViewModel(),
 ) {
     var expanded by rememberSaveable { mutableStateOf("focus") }
 
@@ -98,6 +99,34 @@ internal fun FocusAndStatsPage(
         expanded = expanded == "tap",
         onToggle = { expanded = if (expanded == "tap") "" else "tap" },
     ) { TapSkipSection(viewModel) }
+
+    ExpandableSection(
+        title = "摇一摇切歌",
+        subtitle = "往复摇动切下一首 · 默认关 · 走路放桌不误切",
+        expanded = expanded == "shake",
+        onToggle = { expanded = if (expanded == "shake") "" else "shake" },
+    ) { ShakeSkipSection(gestureViewModel) }
+
+    ExpandableSection(
+        title = "耳机断开暂停 · 重连续播",
+        subtitle = "断开/入盒暂停 · 重连自动续播 · 默认关",
+        expanded = expanded == "ear",
+        onToggle = { expanded = if (expanded == "ear") "" else "ear" },
+    ) { EarPresenceSection(gestureViewModel) }
+
+    ExpandableSection(
+        title = "隔空挥手切歌",
+        subtitle = "前摄帧差判定 · 只在本板块展开时开相机 · 默认关",
+        expanded = expanded == "air",
+        onToggle = { expanded = if (expanded == "air") "" else "air" },
+    ) { AirGestureSection(gestureViewModel) }
+
+    ExpandableSection(
+        title = "变速训练",
+        subtitle = "起始→目标速度平滑渐变 · 保调 · 到点保持",
+        expanded = expanded == "tempo",
+        onToggle = { expanded = if (expanded == "tempo") "" else "tempo" },
+    ) { TempoRampSection(gestureViewModel) }
 
     ExpandableSection(
         title = "空间声场定位",

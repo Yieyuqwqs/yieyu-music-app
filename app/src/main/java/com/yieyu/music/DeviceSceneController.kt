@@ -5,6 +5,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import com.yieyu.core.domain.model.DeviceProfile
 import com.yieyu.core.domain.model.DeviceSceneCodec
 import com.yieyu.core.domain.model.DeviceSceneConfig
 import com.yieyu.core.domain.model.DeviceSceneLogic
@@ -27,6 +28,12 @@ data class CurrentOutput(
     val kind: OutputKind,
     /** 当前套用的场景；null = 不参与切换（未归类蓝牙/其它设备） */
     val scene: SceneKind?,
+    /** 蓝牙设备标识（地址优先、无地址退名字）；认不出为 null */
+    val deviceKey: String? = null,
+    /** deviceKey 是否来自蓝牙地址（false = 只有名字，同名共用档案） */
+    val keyIsAddress: Boolean = false,
+    /** 当前设备是否有专属档案（套用优先级高于场景） */
+    val hasDeviceProfile: Boolean = false,
 )
 
 /**
@@ -57,8 +64,11 @@ class DeviceSceneController @Inject constructor(
     private val _currentOutput = MutableStateFlow<CurrentOutput?>(null)
     val currentOutput: StateFlow<CurrentOutput?> = _currentOutput.asStateFlow()
 
-    /** 上一次已套用的场景（捕获目标）；null = 还没套用过 */
+    /** 上一次已套用的场景（界面展示）；null = 还没套用过 */
     private var appliedScene: SceneKind? = null
+
+    /** 上一次已套用的目标 id（专属档案/场景，捕获按它走） */
+    private var appliedTargetId: String? = null
     private var started = false
 
     private val callback = object : AudioDeviceCallback() {
@@ -86,6 +96,7 @@ class DeviceSceneController @Inject constructor(
         if (enabled) {
             // 打开瞬间按当前设备套用（previous 视为无，不捕获残留设置）
             appliedScene = null
+            appliedTargetId = null
             evaluate()
         }
     }
@@ -112,11 +123,70 @@ class DeviceSceneController @Inject constructor(
         updateConfig { it.withProfile(kind, captureCurrent()) }
     }
 
-    /** 立即套用某场景（手动应用入口；不改自动判定状态） */
+    /** 立即套用某场景（手动应用入口；捕获目标随之切到该场景） */
     fun applyNow(kind: SceneKind) {
         applyProfile(_config.value.profileOf(kind))
         appliedScene = kind
+        appliedTargetId = "scene:${kind.name}"
         _currentOutput.update { it?.copy(scene = kind) }
+    }
+
+    /**
+     * 给当前蓝牙设备建/更新专属档案（把当前音量+EQ 存进去）。
+     * 认不出设备（无名无地址/非蓝牙）返回 false，界面如实提示，不猜。
+     */
+    fun saveCurrentAsDeviceProfile(): Boolean {
+        val output = _currentOutput.value ?: detectOutput() ?: return false
+        val key = output.deviceKey ?: return false
+        if (output.kind != OutputKind.BLUETOOTH) return false
+        updateConfig {
+            it.withDeviceProfile(
+                DeviceProfile(
+                    deviceKey = key,
+                    displayName = output.name,
+                    keyIsAddress = output.keyIsAddress,
+                    profile = captureCurrent(),
+                ),
+            )
+        }
+        // 当前声音就是这份档案：捕获目标切过去，之后调整沉淀进专属档案
+        appliedTargetId = "dev:$key"
+        evaluate()
+        return true
+    }
+
+    /** 删除某台设备的专属档案（之后回落到场景归类） */
+    fun deleteDeviceProfile(deviceKey: String) {
+        updateConfig { it.withoutDeviceProfile(deviceKey) }
+        if (appliedTargetId == "dev:${deviceKey.trim()}") {
+            // 档案没了：下一次评估按场景重新套用，不捕获进已删档案
+            appliedTargetId = null
+            appliedScene = null
+        }
+        evaluate()
+    }
+
+    /** 改某专属档案的音量（界面滑杆）；正是当前设备时立即生效 */
+    fun setDeviceGain(deviceKey: String, gain: Float) {
+        val key = deviceKey.trim()
+        val existing = _config.value.deviceProfiles[key] ?: return
+        updateConfig {
+            it.withDeviceProfile(
+                existing.copy(profile = existing.profile.copy(gain = gain)),
+            )
+        }
+        if (appliedTargetId == "dev:$key" && _config.value.autoSwitch) {
+            _config.value.deviceProfiles[key]?.let {
+                player.setGain(it.profile.gain)
+            }
+        }
+    }
+
+    /** 立即套用某专属档案（手动应用入口） */
+    fun applyDeviceProfileNow(deviceKey: String) {
+        val device = _config.value.deviceProfiles[deviceKey.trim()] ?: return
+        applyProfile(device.profile)
+        appliedTargetId = "dev:${device.deviceKey}"
     }
 
     /** 备份导出文本 */
@@ -128,6 +198,7 @@ class DeviceSceneController @Inject constructor(
         _config.value = decoded
         prefs.edit().putString(KEY, DeviceSceneCodec.encode(decoded)).apply()
         appliedScene = null
+        appliedTargetId = null
         evaluate()
     }
 
@@ -147,25 +218,47 @@ class DeviceSceneController @Inject constructor(
         val nextScene = output?.let {
             DeviceSceneLogic.sceneFor(it.kind, it.name, config)
         }
-        val transition = DeviceSceneLogic.transition(
-            previous = appliedScene,
-            next = nextScene,
+        // 目标级决策：专属档案优先于场景；两台同场景耳机档案不同也切换
+        val nextTarget = output?.let {
+            DeviceSceneLogic.targetFor(it.kind, it.name, it.deviceKey, config)
+        }
+        val transition = DeviceSceneLogic.targetTransition(
+            previousId = appliedTargetId,
+            next = nextTarget,
             autoSwitch = config.autoSwitch,
         )
-        transition.captureInto?.let { captureInto ->
+        transition.captureIntoId?.let { captureIntoId ->
             val captured = captureCurrent()
-            updateConfig { it.withProfile(captureInto, captured) }
+            updateConfig {
+                DeviceSceneLogic.captureInto(it, captureIntoId, captured)
+            }
         }
-        val applyScene = transition.apply
-        if (applyScene != null) {
-            applyProfile(_config.value.profileOf(applyScene))
-            appliedScene = applyScene
-        } else if (nextScene == null) {
-            // 切到不参与场景的设备：保持当前声音，appliedScene 不动，
-            // 回到原场景设备时判定为同场景不重复套用（声音本来就是它）
+        val applyTarget = transition.apply
+        if (applyTarget != null) {
+            // 捕获可能刚更新了配置，套用以最新配置里的目标为准
+            val fresh = output?.let {
+                DeviceSceneLogic.targetFor(
+                    it.kind,
+                    it.name,
+                    it.deviceKey,
+                    _config.value,
+                )
+            } ?: applyTarget
+            applyProfile(fresh.profile)
+            appliedTargetId = fresh.id
+            appliedScene = when (fresh) {
+                is DeviceSceneLogic.ProfileTarget.Scene -> fresh.kind
+                is DeviceSceneLogic.ProfileTarget.Device -> nextScene
+            }
         }
+        // 切到不参与的目标（未归类且无专属档案/其它）：保持当前声音，
+        // appliedTargetId 不动，回到原设备判定为同目标不重复套用
         _currentOutput.value = output?.copy(
-            scene = nextScene ?: appliedScene?.takeIf { output.kind == OutputKind.OTHER },
+            scene = nextScene
+                ?: appliedScene?.takeIf { output.kind == OutputKind.OTHER },
+            hasDeviceProfile = output.deviceKey?.let {
+                it in _config.value.deviceProfiles
+            } ?: false,
         )
     }
 
@@ -198,11 +291,29 @@ class DeviceSceneController @Inject constructor(
         }.getOrDefault(emptyList())
         // 按 Android 媒体路由的实际优先级挑当前输出
         val picked = devices.minByOrNull { priorityOf(it.type) } ?: return null
+        val kind = kindOf(picked.type)
+        val productName = picked.productName?.toString()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        // 蓝牙地址 API 28+ 才有；系统可能给空/匿名地址，
+        // 那时退回设备名做标识（同名共用档案，界面标注），不编造
+        val address = if (kind == OutputKind.BLUETOOTH &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        ) {
+            runCatching { picked.address?.trim() }.getOrNull()
+                ?.takeIf { it.isNotEmpty() && it != "02:00:00:00:00:00" }
+        } else {
+            null
+        }
         return CurrentOutput(
-            name = picked.productName?.toString()?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: defaultNameOf(picked.type),
-            kind = kindOf(picked.type),
+            name = productName ?: defaultNameOf(picked.type),
+            kind = kind,
             scene = null,
+            deviceKey = if (kind == OutputKind.BLUETOOTH) {
+                DeviceProfile.keyOf(productName, address)
+            } else {
+                null
+            },
+            keyIsAddress = address != null,
         )
     }
 

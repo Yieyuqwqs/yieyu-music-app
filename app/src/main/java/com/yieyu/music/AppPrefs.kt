@@ -2,6 +2,7 @@ package com.yieyu.music
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.yieyu.core.domain.model.FavoriteSortMode
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.ui.AppLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +52,8 @@ data class AppPrefsState(
     val localMinDurationSec: Int = 0,
     /** 本地扫描过滤：只保留无损格式（flac/wav/ape/alac/dsd） */
     val localLosslessOnly: Boolean = false,
+    /** 收藏排序方式（歌单页选，持久化，进备份） */
+    val favoriteSortMode: FavoriteSortMode = FavoriteSortMode.RECENT_FIRST,
 )
 
 object AppPrefs {
@@ -84,6 +87,9 @@ object AppPrefs {
                 .toSet(),
             localMinDurationSec = p.getInt(KEY_LOCAL_MIN_SEC, 0).coerceAtLeast(0),
             localLosslessOnly = p.getBoolean(KEY_LOCAL_LOSSLESS_ONLY, false),
+            favoriteSortMode = FavoriteSortMode.fromName(
+                p.getString(KEY_FAVORITE_SORT, null),
+            ),
         )
     }
 
@@ -104,6 +110,7 @@ object AppPrefs {
             putString(KEY_RESOLVE_DISABLED, next.resolveDisabled.joinToString(",") { it.name })
             putInt(KEY_LOCAL_MIN_SEC, next.localMinDurationSec)
             putBoolean(KEY_LOCAL_LOSSLESS_ONLY, next.localLosslessOnly)
+            putString(KEY_FAVORITE_SORT, next.favoriteSortMode.name)
             apply()
         }
     }
@@ -141,4 +148,5 @@ object AppPrefs {
     private const val KEY_RESOLVE_DISABLED = "resolve_disabled"
     private const val KEY_LOCAL_MIN_SEC = "local_min_duration_sec"
     private const val KEY_LOCAL_LOSSLESS_ONLY = "local_lossless_only"
+    private const val KEY_FAVORITE_SORT = "favorite_sort_mode"
 }

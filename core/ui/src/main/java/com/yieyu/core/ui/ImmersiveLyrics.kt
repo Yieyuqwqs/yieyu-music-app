@@ -84,6 +84,8 @@ fun ImmersiveLyrics(
     modifier: Modifier = Modifier,
     highlight: Color? = null,
     onLineClick: ((Long) -> Unit)? = null,
+    /** 歌手名（合唱双色判定用）；不传则只认歌词自带标记 */
+    artist: String = "",
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
@@ -91,6 +93,7 @@ fun ImmersiveLyrics(
     val baseColor = tokens.onBackground
 
     val sortedLines = remember(lines) { lines.sortedBy { it.timeMs } }
+    val display = rememberLyricDisplay(sortedLines, artist)
     val linesKey = remember(sortedLines) { sortedLines.hashCode() }
     // 高亮行用 derivedStateOf 读单一时钟：时钟逐帧走，这里只在换行时重组。
     // 旧实现 positionMs 是 Long 参数，tick 每 250ms 让整列+所有可见行重组，
@@ -238,6 +241,12 @@ fun ImmersiveLyrics(
             val currentOnLineClick by rememberUpdatedState(onLineClick)
             LyricLineItem(
                 line = line,
+                displayText = display.displayText(index, line.text),
+                voice = display.voiceAt(index),
+                secondVoiceColor = display.secondVoiceColor,
+                showTranslation = display.showTranslation,
+                showRoma = display.showRoma,
+                showPinyin = display.showPinyin,
                 isActive = isActive,
                 distance = distance,
                 positionState = positionState,
@@ -272,6 +281,12 @@ fun ImmersiveLyrics(
 @Composable
 private fun LyricLineItem(
     line: LyricLineUi,
+    displayText: String,
+    voice: com.yieyu.core.domain.util.DuetVoice,
+    secondVoiceColor: Color,
+    showTranslation: Boolean,
+    showRoma: Boolean,
+    showPinyin: Boolean,
     isActive: Boolean,
     distance: Int,
     positionState: State<Long>,
@@ -302,8 +317,20 @@ private fun LyricLineItem(
         label = "lyric-alpha",
     )
 
+    // 合唱双色：第一声部左对齐用强调色，第二声部右对齐用派生色，
+    // 合唱行（BOTH）保持原左对齐。非当前行也带声部色（弱化），
+    // 一眼能看出接下来谁唱；当前行声部色全亮。
+    val isSecondVoice = voice == com.yieyu.core.domain.util.DuetVoice.SECOND
+    val voiceColor = when (voice) {
+        com.yieyu.core.domain.util.DuetVoice.FIRST -> activeColor
+        com.yieyu.core.domain.util.DuetVoice.SECOND -> secondVoiceColor
+        com.yieyu.core.domain.util.DuetVoice.BOTH -> activeColor
+    }
+    val textAlign = if (isSecondVoice) TextAlign.End else TextAlign.Start
+    val pinyin = rememberPinyinLine(displayText, showPinyin)
+
     Column(
-        horizontalAlignment = Alignment.Start,
+        horizontalAlignment = if (isSecondVoice) Alignment.End else Alignment.Start,
         modifier = Modifier
             .fillMaxWidth()
             .then(
@@ -322,13 +349,29 @@ private fun LyricLineItem(
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
             )
-            .padding(start = 24.dp, top = 4.dp, end = 28.dp, bottom = 4.dp),
+            .padding(
+                start = if (isSecondVoice) 64.dp else 24.dp,
+                top = 4.dp,
+                end = if (isSecondVoice) 24.dp else 28.dp,
+                bottom = 4.dp,
+            ),
     ) {
+        // 拼音注音在汉字行上方小字；表外字保留原字，无可注汉字时整行不出现
+        pinyin?.let { text ->
+            Text(
+                text = text,
+                fontSize = typeScale.romaSp.sp,
+                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                fontFamily = fontFamily,
+                color = baseColor.copy(alpha = if (isActive) 0.75f else 0.55f),
+                textAlign = textAlign,
+            )
+        }
         if (isActive && line.words.isNotEmpty()) {
             WordByWordText(
                 words = line.words,
                 positionState = positionState,
-                activeColor = activeColor,
+                activeColor = voiceColor,
                 dimColor = baseColor.copy(alpha = 0.45f),
                 fontSize = typeScale.immersiveSp.sp,
                 lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
@@ -336,18 +379,23 @@ private fun LyricLineItem(
             )
         } else {
             Text(
-                text = line.text,
+                text = displayText,
                 fontSize = typeScale.immersiveSp.sp,
                 lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
                 fontFamily = fontFamily,
                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (isActive) activeColor else baseColor,
-                textAlign = TextAlign.Start,
+                color = when {
+                    isActive -> voiceColor
+                    voice == com.yieyu.core.domain.util.DuetVoice.BOTH -> baseColor
+                    else -> voiceColor.copy(alpha = 0.8f)
+                },
+                textAlign = textAlign,
             )
         }
-        // 译文 / 音译只在当前行展开，淡入 + 纵向展开，不挤跳版式
+        // 译文 / 音译只在当前行展开，淡入 + 纵向展开，不挤跳版式；
+        // 开关关掉时整段不出现（缺译文的行本来就不显示，不编造）
         AnimatedVisibility(
-            visible = isActive && line.translation != null,
+            visible = isActive && showTranslation && line.translation != null,
             enter = fadeIn(tween(300)) + expandVertically(tween(300)),
             exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
         ) {
@@ -356,13 +404,13 @@ private fun LyricLineItem(
                 fontSize = typeScale.translationSp.sp,
                 lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,
                 fontFamily = fontFamily,
-                color = activeColor.copy(alpha = 0.82f),
-                textAlign = TextAlign.Start,
+                color = voiceColor.copy(alpha = 0.82f),
+                textAlign = textAlign,
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
         AnimatedVisibility(
-            visible = isActive && line.roma != null,
+            visible = isActive && showRoma && line.roma != null,
             enter = fadeIn(tween(300)) + expandVertically(tween(300)),
             exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
         ) {
@@ -372,12 +420,12 @@ private fun LyricLineItem(
                 lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
                 fontFamily = fontFamily,
                 color = baseColor.copy(alpha = 0.68f),
-                textAlign = TextAlign.Start,
+                textAlign = textAlign,
                 modifier = Modifier.padding(top = 1.dp),
             )
         }
         // 非当前行也保留译文的弱提示，避免滚动时信息忽有忽无
-        if (!isActive) {
+        if (!isActive && showTranslation) {
             line.translation?.let { text ->
                 Text(
                     text = text,
@@ -385,7 +433,7 @@ private fun LyricLineItem(
                     lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
                     fontFamily = fontFamily,
                     color = baseColor.copy(alpha = 0.55f),
-                    textAlign = TextAlign.Start,
+                    textAlign = textAlign,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }

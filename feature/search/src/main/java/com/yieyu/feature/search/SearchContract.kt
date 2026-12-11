@@ -49,9 +49,12 @@ data class SearchUiState(
     val showPlatformDialog: Boolean = false,
     /** 搜索联想 */
     val suggestions: List<String> = emptyList(),
+    /** 网易云热搜词（真实来源，界面标注）；拿不到为空，不编造 */
+    val hotKeywords: List<String> = emptyList(),
 ) : UiState {
 
     val showHistory: Boolean get() = history.isNotEmpty() && songs.isEmpty()
+    val showHotKeywords: Boolean get() = hotKeywords.isNotEmpty() && songs.isEmpty()
     val showEmpty: Boolean get() = hasSearched && songs.isEmpty() && !isSearching && error == null
 }
 
@@ -82,6 +85,8 @@ sealed interface SearchIntent : MviIntent {
     data class HistoryClicked(val keyword: String) : SearchIntent
     data object ClearHistory : SearchIntent
     data object LoadHistory : SearchIntent
+    data object LoadHotKeywords : SearchIntent
+    data class HotKeywordsLoaded(val items: List<String>) : SearchIntent
     data object LoadPlatform : SearchIntent
     data object OpenPlatformDialog : SearchIntent
     data object DismissPlatformDialog : SearchIntent

@@ -172,6 +172,12 @@ private val LICENSE_ENTRIES = listOf(
         "耳机校正曲线，测量者署名见文件",
     ),
     LicenseEntry(
+        "Unicode Unihan 拼音数据",
+        "Unicode License v3",
+        "NOTICE-unihan.txt",
+        "汉字拼音注音表（常用字读音），本地生成随包",
+    ),
+    LicenseEntry(
         "霞鹜文楷",
         "SIL OFL 1.1",
         "LXGWWenKai-OFL.txt",

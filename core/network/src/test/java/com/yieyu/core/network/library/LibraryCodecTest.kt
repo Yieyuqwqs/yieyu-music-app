@@ -302,4 +302,22 @@ class LibraryCodecTest {
         assertEquals("https://example.com/7.jpg", p.coverUrl)
         assertNull(LibraryCodec.newPlaylist("p2", "空", 1L).coverUrl)
     }
+
+    @Test
+    fun playlist_customCoverSurvivesEncodeDecode_andClearsToDefault() {
+        val base = LibraryCodec.newPlaylist("p1", "封面", 1L)
+            .copy(songs = listOf(song("7")))
+        val withCover = LibraryCodec.setPlaylistCover(
+            listOf(base), "p1", "file:///data/cover.jpg", 2L,
+        )
+        assertEquals("file:///data/cover.jpg", withCover[0].coverUrl)
+        val decoded = LibraryCodec.decode(
+            LibraryCodec.encode(LibrarySnapshot(playlists = withCover)),
+        )
+        assertEquals("file:///data/cover.jpg", decoded.playlists[0].customCoverPath)
+        // 恢复默认：清掉路径后回到首曲封面
+        val cleared = LibraryCodec.setPlaylistCover(withCover, "p1", null, 3L)
+        assertNull(cleared[0].customCoverPath)
+        assertEquals("https://example.com/7.jpg", cleared[0].coverUrl)
+    }
 }

@@ -98,4 +98,23 @@ class LyricCalibrationTest {
         val cleared = set.withLineOffset(1, 0L, totalLines = 3)
         assertEquals(LyricCalibration(), cleared)
     }
+
+    @Test
+    fun steppedGlobalOffset_stepsClampsAndKeepsLineOffsets() {
+        val base = LyricCalibration().withLineOffset(1, 300L, totalLines = 3)
+        val stepped = base.steppedGlobalOffset(100L).steppedGlobalOffset(-250L)
+        assertEquals(-150L, stepped.globalOffsetMs)
+        // 逐行校准不被整体微调冲掉
+        assertEquals(mapOf(1 to 300L), stepped.lineOffsetsMs)
+        // 钳在 ±MAX，不越界
+        assertEquals(
+            LyricCalibration.MAX_OFFSET_MS,
+            base.steppedGlobalOffset(Long.MAX_VALUE / 2).globalOffsetMs,
+        )
+        assertEquals(
+            -LyricCalibration.MAX_OFFSET_MS,
+            LyricCalibration(globalOffsetMs = -LyricCalibration.MAX_OFFSET_MS)
+                .steppedGlobalOffset(-100L).globalOffsetMs,
+        )
+    }
 }

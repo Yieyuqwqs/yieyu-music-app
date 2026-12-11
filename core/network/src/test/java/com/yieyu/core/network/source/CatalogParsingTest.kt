@@ -247,4 +247,19 @@ class CatalogParsingTest {
 
         assertTrue(parseArtistAlbums(json("""{"code":200}""")).isEmpty())
     }
+
+    @Test
+    fun hotKeywords_readsHotsFirstField_andToleratesMissing() {
+        // 字段结构照 2026-12-12 匿名实测响应：result.hots[].first
+        val body = json(
+            """{"code":200,"result":{"hots":[
+                {"first":"一眼万年","second":1,"third":null,"iconType":1},
+                {"first":"后来的我们","second":1,"third":null,"iconType":1},
+                {"first":"一眼万年","second":1},
+                {"first":"  ","second":1}
+            ]}}""",
+        )
+        assertEquals(listOf("一眼万年", "后来的我们"), parseHotKeywords(body))
+        assertTrue(parseHotKeywords(json("""{"code":400}""")).isEmpty())
+    }
 }

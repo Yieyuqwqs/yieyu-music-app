@@ -471,6 +471,16 @@ private fun MusicAppRoot(
                     },
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
+                    onOpenArtistByRef = { platform, id, name ->
+                        navigateDetail(
+                            route = AppRoute.Artist.route(platform, id, name),
+                            pattern = AppRoute.Artist.route,
+                            alreadyThere = isOnDetail(
+                                AppRoute.Artist.route, platform, id,
+                                AppRoute.Artist.ARG_ID,
+                            ),
+                        )
+                    },
                     sharedImportText = sharedImportText,
                     onSharedImportConsumed = onSharedImportConsumed,
                 )

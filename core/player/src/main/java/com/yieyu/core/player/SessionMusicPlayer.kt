@@ -212,6 +212,8 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun setSpeed(speed: Float) = engine.setSpeed(speed)
 
+    override fun setSpeedTransient(speed: Float) = engine.setSpeedTransient(speed)
+
     override fun setPitchSemitones(semitones: Int) = engine.setPitchSemitones(semitones)
 
     override fun setCrossfadeMs(ms: Int) = engine.setCrossfadeMs(ms)

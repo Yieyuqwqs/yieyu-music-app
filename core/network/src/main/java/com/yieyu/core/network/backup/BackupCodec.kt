@@ -215,6 +215,12 @@ internal object BackupCodec {
                             it.accentMode != com.yieyu.core.domain.model.AccentMode.MANUAL
                         },
                     beatPulseEnabled = it.beatPulseEnabled.takeIf { v -> !v },
+                    // 四开关取默认值时写 null（字段缺席），与旧备份同形
+                    lyricTranslationEnabled = it.lyricTranslationEnabled
+                        .takeIf { v -> !v },
+                    lyricRomaEnabled = it.lyricRomaEnabled.takeIf { v -> !v },
+                    lyricPinyinEnabled = it.lyricPinyinEnabled.takeIf { v -> v },
+                    lyricDuetEnabled = it.lyricDuetEnabled.takeIf { v -> v },
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -416,6 +422,11 @@ internal object BackupCodec {
                     manualAccentArgb = it.manualAccentArgb ?: it.accentArgb,
                     // 旧备份没有节拍同步开关：回退默认开
                     beatPulseEnabled = it.beatPulseEnabled ?: true,
+                    // 旧备份没有四开关：译文/罗马音回退开，拼音/双色回退关
+                    lyricTranslationEnabled = it.lyricTranslationEnabled ?: true,
+                    lyricRomaEnabled = it.lyricRomaEnabled ?: true,
+                    lyricPinyinEnabled = it.lyricPinyinEnabled ?: false,
+                    lyricDuetEnabled = it.lyricDuetEnabled ?: false,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -617,6 +628,11 @@ internal data class ThemeDto(
     val manualAccentArgb: Int? = null,
     /** 节拍同步开关，同上：可空排末尾，旧备份校验和不受影响 */
     val beatPulseEnabled: Boolean? = null,
+    /** 歌词译文/罗马音/拼音/合唱双色四开关，同上：可空排末尾 */
+    val lyricTranslationEnabled: Boolean? = null,
+    val lyricRomaEnabled: Boolean? = null,
+    val lyricPinyinEnabled: Boolean? = null,
+    val lyricDuetEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -701,6 +717,13 @@ internal data class ExtraDto(
     val downloadedFonts: List<String>? = null,
     val listeningDiaryText: String? = null,
     val deviceSceneText: String? = null,
+    val gestureSettingsText: String? = null,
+    /** 时间戳音乐笔记文本（编解码见 domain SongNoteCodec）；可空排末尾，旧备份校验和不受影响 */
+    val songNotesText: String? = null,
+    val timeCapsuleText: String? = null,
+    val smartRadioEnabled: Boolean? = null,
+    val favoriteSortMode: String? = null,
+    val noiseMixText: String? = null,
 ) {
     fun toDomain(): ExtraAppSettings = ExtraAppSettings(
         language = language?.take(16),
@@ -728,6 +751,13 @@ internal data class ExtraDto(
         // 日记/场景文本限长防脏备份撑爆；内容合法性由各自 Codec 解码时清洗
         listeningDiaryText = listeningDiaryText?.take(512_000),
         deviceSceneText = deviceSceneText?.take(64_000),
+        gestureSettingsText = gestureSettingsText?.take(4_000),
+        songNotesText = songNotesText?.take(1_024_000),
+        // 胶囊上限 50 只 × 500 首，文本限长防脏备份撑爆；内容由 Codec 清洗
+        timeCapsuleText = timeCapsuleText?.take(2_000_000),
+        smartRadioEnabled = smartRadioEnabled,
+        favoriteSortMode = favoriteSortMode?.take(32),
+        noiseMixText = noiseMixText?.take(256),
         downloadedFonts = downloadedFonts
             ?.filter { name ->
                 com.yieyu.core.domain.model.AppFont.entries
@@ -761,6 +791,12 @@ internal data class ExtraDto(
             downloadedFonts = settings.downloadedFonts,
             listeningDiaryText = settings.listeningDiaryText,
             deviceSceneText = settings.deviceSceneText,
+            gestureSettingsText = settings.gestureSettingsText,
+            songNotesText = settings.songNotesText,
+            timeCapsuleText = settings.timeCapsuleText,
+            smartRadioEnabled = settings.smartRadioEnabled,
+            favoriteSortMode = settings.favoriteSortMode,
+            noiseMixText = settings.noiseMixText,
         )
     }
 }

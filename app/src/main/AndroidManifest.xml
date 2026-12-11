@@ -17,6 +17,12 @@
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="false" />
+    <!-- 隔空挥手切歌：运行时才请求，只在手势设置页展开时开前摄，
+         帧只在内存算质心不保存；无前摄设备也能装（required=false） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera.front"
+        android:required="false" />
     <!-- DLNA 发现要收 SSDP 组播应答：组播锁 + WiFi 状态 -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -76,6 +82,23 @@
         <receiver
             android:name=".MusicAlarmReceiver"
             android:exported="false" />
+
+        <!-- 时间胶囊到期提醒（本应用 PendingIntent，exported=false） -->
+        <receiver
+            android:name=".TimeCapsuleReceiver"
+            android:exported="false" />
+
+        <!-- 开机/更新/改时区后重排胶囊提醒：系统广播必须 exported=true -->
+        <receiver
+            android:name=".TimeCapsuleBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- 开机/更新/改时区后重排闹钟：系统广播必须 exported=true -->
         <receiver

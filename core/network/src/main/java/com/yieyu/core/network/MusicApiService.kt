@@ -40,6 +40,16 @@ interface MusicApiService {
     suspend fun getLyric(songId: String): LyricResponseEntity =
         getLyric(Song(id = songId, title = "", artist = "", source = MusicPlatform.NETEASE))
 
+    /** 按歌词片段搜；默认退回普通搜索，有真歌词搜索的平台在实现层分发 */
+    suspend fun searchByLyric(
+        fragment: String,
+        pageSize: Int,
+        platform: MusicPlatform,
+    ): SearchResponseEntity = search(fragment, page = 1, pageSize = pageSize, platform = platform)
+
     /** 搜索联想；平台不支持时返回空列表 */
     suspend fun suggestions(keyword: String, platform: MusicPlatform): List<String> = emptyList()
+
+    /** 网易云热搜词（匿名公开接口）；拿不到返回空列表 */
+    suspend fun hotKeywords(): List<String> = emptyList()
 }

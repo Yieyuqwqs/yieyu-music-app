@@ -79,6 +79,27 @@ class LyricAppearanceViewModel @Inject constructor(
         repository.update { it.copy(miniPlayerLyricEnabled = enabled) }
     }
 
+    /** 歌词显示四开关：与字体同存 ThemeSettings（持久化+备份），播放页/桌面歌词同步 */
+    fun setLyricTranslationEnabled(enabled: Boolean) {
+        commitPreview()
+        repository.update { it.copy(lyricTranslationEnabled = enabled) }
+    }
+
+    fun setLyricRomaEnabled(enabled: Boolean) {
+        commitPreview()
+        repository.update { it.copy(lyricRomaEnabled = enabled) }
+    }
+
+    fun setLyricPinyinEnabled(enabled: Boolean) {
+        commitPreview()
+        repository.update { it.copy(lyricPinyinEnabled = enabled) }
+    }
+
+    fun setLyricDuetEnabled(enabled: Boolean) {
+        commitPreview()
+        repository.update { it.copy(lyricDuetEnabled = enabled) }
+    }
+
     fun setFontSize(value: Float) = preview { it.copy(lyricFontSizeSp = value) }
     fun setLineSpacing(value: Float) = preview { it.copy(lyricLineSpacing = value) }
 
@@ -209,6 +230,36 @@ fun LyricAppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
 
+            Text("歌词显示", style = MaterialTheme.typography.bodyMedium)
+            SettingsToggleRow(
+                title = "显示译文",
+                hint = "歌词源带译文时在原文下显示（播放页、沉浸歌词、桌面歌词同步）；" +
+                    "没有译文的歌不会凭空生成译文",
+                checked = settings.lyricTranslationEnabled,
+                onChange = viewModel::setLyricTranslationEnabled,
+            )
+            SettingsToggleRow(
+                title = "显示罗马音",
+                hint = "日韩曲等带音译歌词时显示罗马音行；没有音译的歌不显示",
+                checked = settings.lyricRomaEnabled,
+                onChange = viewModel::setLyricRomaEnabled,
+            )
+            SettingsToggleRow(
+                title = "汉字拼音注音",
+                hint = "本地拼音表逐字注音（约 5000 常用字，不联网）；" +
+                    "多音字取常用读音，生僻字不注音，可能与语境不符",
+                checked = settings.lyricPinyinEnabled,
+                onChange = viewModel::setLyricPinyinEnabled,
+            )
+            SettingsToggleRow(
+                title = "合唱双色",
+                hint = "双人对唱按声部分色并左右对齐：优先按歌词自带的男/女/合标记，" +
+                    "无标记时歌手为双人才按行交替推测（合唱段可能不准）；" +
+                    "识别不出双人时不上色",
+                checked = settings.lyricDuetEnabled,
+                onChange = viewModel::setLyricDuetEnabled,
+            )
+
             // 即时预览：三行模拟沉浸歌词（当前行高亮 + 译文 + 邻行）
             Column(
                 modifier = Modifier
@@ -239,7 +290,7 @@ fun LyricAppearanceSettingsSection(
                         color = tokens.accent,
                         textAlign = TextAlign.Center,
                     )
-                    Text(
+                    if (settings.lyricTranslationEnabled) Text(
                         text = "translation preview",
                         fontSize = typeScale.translationSp.sp,
                         lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,

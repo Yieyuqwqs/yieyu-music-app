@@ -136,6 +136,100 @@ object AudioFingerprint {
         return best
     }
 
+    /** 片段匹配结果：相似度 + 片段在参考曲中的起始位置（秒） */
+    data class SnippetMatch(
+        val similarity: Float,
+        val offsetSeconds: Float,
+    )
+
+    /** 听歌识曲判定阈值：麦克风经扬声器/房间退化比文件转码更狠，
+     *  低于文件同源阈值 [MATCH_THRESHOLD]，但仍远高于异曲约 0.51 的基线 */
+    const val SNIPPET_MATCH_THRESHOLD = 0.60f
+
+    /** 片段最短帧数（约 3 秒）：再短区分度不够，宁可不判 */
+    const val MIN_SNIPPET_FRAMES = 260
+
+    /**
+     * 在整首参考指纹里找一段查询指纹（听歌识曲：麦克风片段 vs 本地整曲）。
+     * 粗到细两段搜索：先以 4 帧步进、抽样比对定位候选偏移，
+     * 再在候选附近逐帧全量比对取最佳。复杂度约
+     * O(参考帧数/4 × 查询抽样数)，整曲 3 分钟 + 片段 10 秒约 40 万次
+     * bitCount，百首量级在后台线程可接受；不对每首做全偏移全量比对。
+     * 查询太短/参考为空返回 null（判不了就不判，不给假结果）。
+     */
+    fun matchSnippet(query: IntArray, reference: IntArray): SnippetMatch? {
+        if (query.size < MIN_SNIPPET_FRAMES || reference.size < query.size / 2) {
+            return null
+        }
+        val maxOffset = reference.size - query.size / 2
+        if (maxOffset < 0) return null
+        // 粗扫：抽样帧比对，保留最佳偏移
+        var bestOffset = 0
+        var bestCoarse = -1f
+        var offset = 0
+        while (offset <= maxOffset) {
+            val sim = sampledSimilarity(query, reference, offset)
+            if (sim > bestCoarse) {
+                bestCoarse = sim
+                bestOffset = offset
+            }
+            offset += COARSE_STEP_FRAMES
+        }
+        // 精扫：候选 ±粗步进内逐帧全量比对
+        var best = 0f
+        var bestFineOffset = bestOffset
+        val from = max(0, bestOffset - COARSE_STEP_FRAMES)
+        val until = min(maxOffset, bestOffset + COARSE_STEP_FRAMES)
+        for (candidate in from..until) {
+            val sim = fullSimilarity(query, reference, candidate)
+            if (sim > best) {
+                best = sim
+                bestFineOffset = candidate
+            }
+        }
+        // 帧步进 = HOP/SAMPLE_RATE 秒
+        return SnippetMatch(
+            similarity = best,
+            offsetSeconds = bestFineOffset * HOP.toFloat() / SAMPLE_RATE,
+        )
+    }
+
+    private const val COARSE_STEP_FRAMES = 4
+    private const val COARSE_SAMPLE_STRIDE = 8
+
+    /** 抽样相似度：每 [COARSE_SAMPLE_STRIDE] 帧比一帧，粗扫定位用 */
+    private fun sampledSimilarity(
+        query: IntArray,
+        reference: IntArray,
+        offset: Int,
+    ): Float {
+        var bits = 0
+        var frames = 0
+        var i = 0
+        while (i < query.size && offset + i < reference.size) {
+            bits += Integer.bitCount(query[i] xor reference[offset + i])
+            frames++
+            i += COARSE_SAMPLE_STRIDE
+        }
+        if (frames == 0) return 0f
+        return 1f - bits.toFloat() / (frames * 32f)
+    }
+
+    /** 全量相似度：查询与参考在 [offset] 处重叠部分逐帧比对 */
+    private fun fullSimilarity(
+        query: IntArray,
+        reference: IntArray,
+        offset: Int,
+    ): Float {
+        val overlap = min(query.size, reference.size - offset)
+        if (overlap <= 0) return 0f
+        var bits = 0
+        for (i in 0 until overlap) {
+            bits += Integer.bitCount(query[i] xor reference[offset + i])
+        }
+        return 1f - bits.toFloat() / (overlap * 32f)
+    }
+
     /** 一条可比对的本地条目：[id] 由调用方定义（uri/任务 id），时长做预筛 */
     class Entry(
         val id: String,

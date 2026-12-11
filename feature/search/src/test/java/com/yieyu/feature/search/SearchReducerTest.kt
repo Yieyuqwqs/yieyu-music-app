@@ -252,6 +252,17 @@ class SearchReducerTest {
     }
 
     @Test
+    fun hotKeywordsLoaded_dedupesAndShowsOnlyWithoutResults() {
+        val loaded = reduce(
+            initial,
+            SearchIntent.HotKeywordsLoaded(listOf("热歌", "新歌", "热歌")),
+        )
+        assertEquals(listOf("热歌", "新歌"), loaded.hotKeywords)
+        assertTrue(loaded.showHotKeywords)
+        assertTrue(!loaded.copy(songs = listOf(song("1"))).showHotKeywords)
+    }
+
+    @Test
     fun historyLoaded_andClicked_startsSearch() {
         val loaded = reduce(initial, SearchIntent.HistoryLoaded(listOf("夜", "海", "夜")))
         assertEquals(listOf("夜", "海"), loaded.history)

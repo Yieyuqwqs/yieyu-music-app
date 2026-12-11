@@ -47,7 +47,24 @@ interface MusicRepository {
     suspend fun getLyric(songId: String): Lyric =
         getLyric(Song(id = songId, title = "", artist = "", source = MusicPlatform.NETEASE))
 
+    /**
+     * 按歌词片段搜歌。网易云有真歌词搜索（type=1006）；其余平台
+     * 没有歌词搜索接口，默认退回关键词搜索，命中与否由上层取词校验
+     * （见 LyricSearchFinder），不在这一层假装是歌词命中。
+     */
+    suspend fun searchByLyric(
+        fragment: String,
+        pageSize: Int = 20,
+        platform: MusicPlatform,
+    ): List<Song> = search(fragment, page = 1, pageSize = pageSize, platform = platform)
+
     /** 搜索联想；[platform] 为 null 时用当前平台，平台不支持时返回空列表 */
     suspend fun suggestions(keyword: String, platform: MusicPlatform? = null): List<String> =
         emptyList()
+
+    /**
+     * 平台热搜词（真实来源：网易云公开热搜接口，匿名可得，2026-12-12 实测）。
+     * 拿不到返回空列表，界面如实不展示，绝不编造热词。
+     */
+    suspend fun hotKeywords(): List<String> = emptyList()
 }

@@ -390,6 +390,52 @@ fun SearchScreen(
                 }
             }
 
+            if (state.showHotKeywords) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "热搜 · 网易云",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                LazyRow(
+                    state = rememberRetainedLazyListState(
+                        "search:hot",
+                        itemCount = state.hotKeywords.size,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.hotKeywords, key = { it }) { keyword ->
+                        CapsuleChip(
+                            selected = false,
+                            onClick = {
+                                dismissKeyboard()
+                                onIntent(SearchIntent.HistoryClicked(keyword))
+                            },
+                            label = {
+                                Text(
+                                    keyword,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+                Text(
+                    text = "热词来自网易云公开热搜，点按用当前平台搜索",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, top = 4.dp),
+                )
+            }
+
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.songs.isNotEmpty() -> {

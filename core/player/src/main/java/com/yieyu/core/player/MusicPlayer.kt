@@ -400,6 +400,14 @@ interface MusicPlayer {
     /** 倍速 0.5-2.0（保调）；持久化，重启恢复 */
     fun setSpeed(speed: Float) = Unit
 
+    /**
+     * 瞬时倍速（保调）：只下发引擎 + 更新状态，**不落盘**。
+     * 变速训练逐 tick 渐变用它（每 tick 写偏好既费电又冲掉用户
+     * 原倍速）；训练到点/取消时调用方用 [setSpeed] 提交最终值
+     * 或恢复原值。默认回退 [setSpeed] 给 fake/替身。
+     */
+    fun setSpeedTransient(speed: Float) = setSpeed(speed)
+
     /** 变调（半音 -6..+6，0 = 原调）；持久化 */
     fun setPitchSemitones(semitones: Int) = Unit
 

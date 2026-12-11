@@ -1037,6 +1037,13 @@ private fun ScenePage(
                         Text(current.name, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             when {
+                                current.hasDeviceProfile ->
+                                    "已套用这台设备的专属档案（优先于场景）" +
+                                        if (current.keyIsAddress) {
+                                            "，按蓝牙地址识别"
+                                        } else {
+                                            "，系统没给地址、按名字识别（同名共用）"
+                                        }
                                 current.kind == OutputKind.BLUETOOTH &&
                                     current.scene == null ->
                                     "蓝牙设备还没归类：告诉我它是耳机还是音箱，" +
@@ -1048,6 +1055,35 @@ private fun ScenePage(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (current.kind == OutputKind.BLUETOOTH &&
+                            current.deviceKey != null
+                        ) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    if (viewModel.deviceSaveCurrentProfile()) {
+                                        onMessage(
+                                            "已把当前音量与 EQ 存为「${current.name}」" +
+                                                "的专属档案，之后连接自动套用",
+                                        )
+                                    } else {
+                                        onMessage(
+                                            "认不出这台设备（系统没给名字/地址），" +
+                                                "建不了专属档案",
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (current.hasDeviceProfile) {
+                                        "用当前音量与 EQ 更新专属档案"
+                                    } else {
+                                        "为这台设备建专属档案（当前音量与 EQ）"
+                                    },
+                                )
+                            }
+                        }
                         if (current.kind == OutputKind.BLUETOOTH) {
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1168,6 +1204,104 @@ private fun ScenePage(
                 }
             }
         }
+        if (config.deviceProfiles.isNotEmpty()) {
+            item { SectionLabel("每台设备的专属档案") }
+            items(
+                config.deviceProfiles.values.toList(),
+                key = { it.deviceKey },
+            ) { device ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    device.displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    (if (device.keyIsAddress) {
+                                        "按蓝牙地址识别"
+                                    } else {
+                                        "按名字识别（同名共用）"
+                                    }) +
+                                        " · EQ：${if (device.profile.eqEnabled) "开" else "关"}" +
+                                        (device.profile.eqCustomName?.let { " · $it" }
+                                            ?: device.profile.eqPresetName
+                                                ?.let { " · 预设 $it" }
+                                            ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            if (output?.deviceKey == device.deviceKey) {
+                                Text(
+                                    "使用中",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "音量",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Slider(
+                                value = device.profile.gain,
+                                onValueChange = {
+                                    viewModel.deviceSetGain(device.deviceKey, it)
+                                },
+                                valueRange = 0.1f..2f,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${(device.profile.gain * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.deviceApplyProfileNow(
+                                        device.deviceKey,
+                                    )
+                                    onMessage(
+                                        "已套用「${device.displayName}」的专属档案",
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("立即应用") }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.deviceDeleteProfile(
+                                        device.deviceKey,
+                                    )
+                                    onMessage(
+                                        "已删除「${device.displayName}」的专属档案，" +
+                                            "之后按场景归类走",
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    "删除档案",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (config.bluetoothAssignments.isNotEmpty()) {
             item { SectionLabel("已归类的蓝牙设备") }
             items(
@@ -1197,8 +1331,9 @@ private fun ScenePage(
             HintText(
                 "有线耳机自动算耳机场景，手机外放算音箱场景；" +
                     "蓝牙设备归类一次后按设备名记住（同名设备会共用归类）。" +
-                    "EQ 曲线在播放页调音面板里调，调好后「保存当前为此场景」，" +
-                    "或开着自动切换时切走自动存回。",
+                    "专属档案优先于场景：给每副耳机各存一套 EQ/音量，" +
+                    "连接自动套用、切走自动存回（需开自动切换）。" +
+                    "EQ 曲线在播放页调音面板里调，调好后保存为场景/专属档案。",
             )
         }
     }

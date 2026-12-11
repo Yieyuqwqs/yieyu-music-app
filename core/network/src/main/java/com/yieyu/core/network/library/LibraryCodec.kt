@@ -48,6 +48,7 @@ internal object LibraryCodec {
                     createdAt = p.createdAt,
                     updatedAt = p.updatedAt,
                     songs = p.songs.map { it.toDto() },
+                    customCoverPath = p.customCoverPath,
                 )
             },
         ),
@@ -79,6 +80,7 @@ internal object LibraryCodec {
                         createdAt = p.createdAt,
                         updatedAt = p.updatedAt,
                         songs = p.songs.mapNotNull { it.toDomainOrNull() },
+                        customCoverPath = p.customCoverPath?.takeIf { it.isNotBlank() },
                     )
                 },
             ),
@@ -109,6 +111,7 @@ internal object LibraryCodec {
             .take(LibrarySnapshot.MAX_PLAYLISTS)
             .map { p ->
                 p.copy(
+                    customCoverPath = p.customCoverPath?.takeIf { it.isNotBlank() },
                     songs = p.songs.filter { it.id.isNotBlank() }
                         .distinctBy { keyOf(it) }
                         .take(LibrarySnapshot.MAX_PLAYLIST_SONGS),
@@ -181,6 +184,23 @@ internal object LibraryCodec {
 
     fun deletePlaylist(current: List<UserPlaylist>, id: String): List<UserPlaylist> =
         current.filterNot { it.id == id }
+
+    /** 设置/清除自定义封面路径（null = 恢复默认借首曲封面） */
+    fun setPlaylistCover(
+        current: List<UserPlaylist>,
+        id: String,
+        coverPath: String?,
+        nowMs: Long,
+    ): List<UserPlaylist> = current.map { p ->
+        if (p.id == id) {
+            p.copy(
+                customCoverPath = coverPath?.takeIf { it.isNotBlank() },
+                updatedAt = nowMs,
+            )
+        } else {
+            p
+        }
+    }
 
     /** 返回 null 表示"没加进去"（歌单不存在或这首歌已在里面），调用方据此给提示 */
     fun addToPlaylist(
@@ -278,4 +298,6 @@ internal data class PlaylistDto(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val songs: List<SongDto> = emptyList(),
+    /** 自定义封面本机路径；旧数据没有此字段为 null（加字段不升版本） */
+    val customCoverPath: String? = null,
 )

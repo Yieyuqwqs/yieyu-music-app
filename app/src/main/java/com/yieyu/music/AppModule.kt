@@ -51,6 +51,12 @@ abstract class AppModule {
         impl: ExtraAppSettingsStoreImpl,
     ): com.yieyu.core.domain.repository.ExtraAppSettingsStore
 
+    /** 时间戳音乐笔记（播放页记/跳播，进备份） */
+    @Binds
+    abstract fun songNoteRepository(
+        impl: SongNoteStore,
+    ): com.yieyu.core.domain.repository.SongNoteRepository
+
     companion object {
 
         @Provides

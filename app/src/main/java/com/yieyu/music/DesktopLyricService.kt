@@ -700,16 +700,22 @@ class DesktopLyricService : Service() {
     private fun secondLineVisibility(): Int =
         if (style.style == DesktopLyricStyle.SINGLE) View.GONE else View.VISIBLE
 
-    /** 第二行内容：译文优先且当前行有译文时显示译文，否则下一行 */
+    /**
+     * 第二行内容：译文/罗马音优先且当前行有对应文本时显示它，否则下一行。
+     * 歌词显示总开关（译文/罗马音）关掉时同样回退下一行，与播放页同步。
+     */
     private fun secondLineText(
         current: com.yieyu.core.domain.model.LyricLine,
         next: com.yieyu.core.domain.model.LyricLine?,
-    ): String =
-        if (style.secondLine == DesktopLyricSecondLine.TRANSLATION) {
+    ): String = when {
+        style.secondLine == DesktopLyricSecondLine.TRANSLATION &&
+            theme.lyricTranslationEnabled ->
             current.translation?.takeIf { it.isNotBlank() } ?: next?.text.orEmpty()
-        } else {
-            next?.text.orEmpty()
-        }
+        style.secondLine == DesktopLyricSecondLine.ROMA &&
+            theme.lyricRomaEnabled ->
+            current.roma?.takeIf { it.isNotBlank() } ?: next?.text.orEmpty()
+        else -> next?.text.orEmpty()
+    }
 
     /** 文本没变就不 setText，避免逐帧 relayout 让 WRAP_CONTENT 窗口抖动 */
     private fun setTextIfChanged(view: TextView, text: CharSequence) {

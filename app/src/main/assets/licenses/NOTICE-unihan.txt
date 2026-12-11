@@ -1,0 +1,10 @@
+Unicode Unihan Database — 汉字拼音注音数据
+
+本应用的汉字拼音注音表（约 5089 个常用字）由 Unicode Unihan 数据库的
+kMandarin 读音与 kFrequency 常用字集生成，未联网获取，全部随包本地使用。
+
+数据版权归 Unicode, Inc. 所有，按 Unicode License v3 使用：
+https://www.unicode.org/license.txt
+Unihan 数据库主页：https://www.unicode.org/charts/unihan.html
+
+多音字只取 Unihan 首选读音，注音可能与具体语境不符。
