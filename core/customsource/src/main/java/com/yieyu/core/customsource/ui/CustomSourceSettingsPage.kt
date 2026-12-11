@@ -6,11 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +52,10 @@ import kotlinx.coroutines.withContext
  * 导入三条路：粘贴 / 链接 / 文件。导入即在沙箱里探活，跑不通不落盘、
  * 错误原样显示。脚本能发网络请求（包括局域网），所以警告写在最前面，
  * 不藏在二级页面里。
+ *
+ * 本页是嵌进设置子页滚动容器（LazyColumn 的单个 item）里的一个小节，
+ * 自己绝不能再是可滚动组件：嵌套 LazyColumn 会以无限高度测量，
+ * 一进页面就抛 IllegalStateException 崩溃（真机已复现）。滚动交给宿主。
  */
 
 data class CustomSourceUiState(
@@ -102,6 +104,12 @@ class CustomSourceViewModel @Inject constructor(
                 _state.update { it.copy(busy = false, message = successMessage) }
             } catch (e: CustomSourceException) {
                 _state.update { it.copy(busy = false, message = e.message) }
+            } catch (e: LinkageError) {
+                // 脚本引擎 native 库加载失败（ABI/R8 keep 等）是 Error 不是 Exception，
+                // 不接住会直接崩；降级成提示，其余解析通道不受影响
+                _state.update {
+                    it.copy(busy = false, message = "脚本引擎加载失败：${e.message ?: "未知错误"}")
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(busy = false, message = "操作失败：${e.message ?: "未知错误"}")
@@ -130,82 +138,82 @@ fun CustomSourceSettingsPage(
         viewModel.importFile(context, uri)
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
+    Column(
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("自定义源（落雪脚本）", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "脚本在沙箱里运行，只能发网络请求，碰不到你的账号、文件和设置。" +
-                        "但它能访问你所在的网络（包括局域网），只导入你信任的来源。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { showPasteDialog = true },
-                        enabled = !state.busy,
-                    ) { Text("粘贴导入") }
-                    OutlinedButton(
-                        onClick = { showLinkDialog = true },
-                        enabled = !state.busy,
-                    ) { Text("链接导入") }
-                    OutlinedButton(
-                        onClick = { fileLauncher.launch(arrayOf("*/*")) },
-                        enabled = !state.busy,
-                    ) { Text("文件导入") }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("自定义源（落雪脚本）", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "脚本在沙箱里运行，只能发网络请求，碰不到你的账号、文件和设置。" +
+                    "但它能访问你所在的网络（包括局域网），只导入你信任的来源。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { showPasteDialog = true },
+                    enabled = !state.busy,
+                ) { Text("粘贴导入") }
+                OutlinedButton(
+                    onClick = { showLinkDialog = true },
+                    enabled = !state.busy,
+                ) { Text("链接导入") }
+                OutlinedButton(
+                    onClick = { fileLauncher.launch(arrayOf("*/*")) },
+                    enabled = !state.busy,
+                ) { Text("文件导入") }
+            }
+            if (state.busy) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator()
+                    Text("正在沙箱里验证脚本…", style = MaterialTheme.typography.bodyMedium)
                 }
-                if (state.busy) {
+            }
+            state.message?.let { message ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Row(
+                        modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        CircularProgressIndicator()
-                        Text("正在沙箱里验证脚本…", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                state.message?.let { message ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { viewModel.dismissMessage() }) {
-                                Text("知道了")
-                            }
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { viewModel.dismissMessage() }) {
+                            Text("知道了")
                         }
                     }
                 }
-                if (sources.isEmpty()) {
-                    Text(
-                        "还没有自定义源。导入后，播放取链会按「解析通道排序」尝试脚本，" +
-                            "失败自动回落到解析服务。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            }
+            if (sources.isEmpty()) {
+                Text(
+                    "还没有自定义源。导入后，播放取链会按「解析通道排序」尝试脚本，" +
+                        "失败自动回落到解析服务。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
-        items(sources, key = { it.id }) { source ->
-            CustomSourceCard(
-                source = source,
-                busy = state.busy,
-                onEnabledChange = { viewModel.setEnabled(source.id, it) },
-                onMoveUp = { viewModel.moveUp(source.id) },
-                onUpdate = { viewModel.update(source.id) },
-                onDelete = { deleteTarget = source },
-            )
+        sources.forEach { source ->
+            key(source.id) {
+                CustomSourceCard(
+                    source = source,
+                    busy = state.busy,
+                    onEnabledChange = { viewModel.setEnabled(source.id, it) },
+                    onMoveUp = { viewModel.moveUp(source.id) },
+                    onUpdate = { viewModel.update(source.id) },
+                    onDelete = { deleteTarget = source },
+                )
+            }
         }
     }
 

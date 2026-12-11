@@ -194,15 +194,17 @@ class CustomSourceStore(
     private fun indexFile(): File = File(directory, "index.json")
 
     private fun loadFromDisk() {
-        val file = indexFile()
-        if (!file.isFile) return
-        val root = runCatching {
-            json.parseToJsonElement(file.readText(Charsets.UTF_8)) as JsonObject
-        }.getOrNull() ?: return
-        _sources.value = (root["sources"] as? JsonArray)
-            ?.mapNotNull { element -> (element as? JsonObject)?.let { parseSource(it) } }
-            ?.filter { scriptFile(it.id).isFile }
-            ?: emptyList()
+        // 构造期调用（Hilt 注入即触发）：索引损坏/读失败只降级为空列表，
+        // 绝不能让设置页入口因为一份坏索引崩掉
+        runCatching {
+            val file = indexFile()
+            if (!file.isFile) return
+            val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)) as JsonObject
+            _sources.value = (root["sources"] as? JsonArray)
+                ?.mapNotNull { element -> (element as? JsonObject)?.let { parseSource(it) } }
+                ?.filter { scriptFile(it.id).isFile }
+                ?: emptyList()
+        }
     }
 
     private suspend fun persistLocked() {

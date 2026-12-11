@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -60,6 +61,7 @@ import com.yieyu.core.player.audio.HeaderAwareDataSources
 import com.yieyu.core.nativebridge.NativeExpander
 import com.yieyu.core.nativebridge.NativeMultiband
 import com.yieyu.core.domain.util.IrLibrary
+import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
 import com.yieyu.core.player.audio.VocoderAudioProcessor
 import com.yieyu.core.player.audio.YieyuAudioProcessorChain
@@ -732,6 +734,10 @@ class ExoMusicPlayer @Inject constructor(
             when (playbackState) {
                 Player.STATE_BUFFERING -> updateState { it.copy(isBuffering = true) }
                 Player.STATE_READY -> {
+                    logPlayback(
+                        "state READY durationMs=${exoPlayer.duration} " +
+                            "playWhenReady=${exoPlayer.playWhenReady}",
+                    )
                     consecutiveFailures = 0
                     _state.value.currentSong?.let { streamFailureCounts.remove(keyOf(it)) }
                     updateState {
@@ -771,6 +777,10 @@ class ExoMusicPlayer @Inject constructor(
                 cause = cause.cause
             }
             val gen = queueGen
+            logPlaybackWarn(
+                "playerError code=${error.errorCode} notReady=${notReady != null} " +
+                    "error=${error.javaClass.simpleName}: ${error.message}",
+            )
             if (notReady != null) {
                 // 正常路径：缓存里还没有地址（首次播放 / 切到没预取的那首）
                 warmUpJob?.cancel()
@@ -856,6 +866,21 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- 队列
 
+    /**
+     * 播放链路防御日志（tag yieyu-playback，与解析通道日志同 tag）：
+     * 只记平台/音质/队列规模/状态码/耗时，不记歌名/id/直链/请求头，
+     * 错误文案过 [LogRedactor]。「放不了歌」时 logcat 按 tag 过滤
+     * 就能逐段看：点歌→解析→prepare→READY/ERROR 卡在哪一环。
+     * runCatching 包裹：日志绝不能成为播放失败的新原因。
+     */
+    private fun logPlayback(message: String) {
+        runCatching { Log.i(LogRedactor.PLAYBACK_LOG_TAG, message) }
+    }
+
+    private fun logPlaybackWarn(message: String) {
+        runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, LogRedactor.redact(message)) }
+    }
+
     override fun setQueue(songs: List<Song>, startIndex: Int) {
         if (isReleased) return
         if (songs.isEmpty()) {
@@ -902,6 +927,11 @@ class ExoMusicPlayer @Inject constructor(
         setEnvelopeVolume(1f)
 
         val index = startIndex.coerceIn(0, songs.lastIndex)
+        logPlayback(
+            "setQueue size=${songs.size} index=$index " +
+                "platform=${songs[index].source.name} " +
+                "quality=${qualityFor(songs[index]).name}",
+        )
         songs.forEach { songRegistry[keyOf(it)] = it }
 
         _state.update {
@@ -957,6 +987,10 @@ class ExoMusicPlayer @Inject constructor(
             )
             pendingSeekMs = null
             applyPlayMode(_state.value.playMode)
+            logPlayback(
+                "prepare firstResolved=${first != null} " +
+                    "playWhenReady=$desiredPlayWhenReady",
+            )
             exoPlayer.prepare()
             // 窗口内用户按了暂停：落队列但不回魂
             exoPlayer.playWhenReady = desiredPlayWhenReady
@@ -994,7 +1028,14 @@ class ExoMusicPlayer @Inject constructor(
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        // 原先静默吞掉：真机上只看到「播放失败」四个字、无从定位。
+        // 失败原因进日志（脱敏），返回值语义不变（null 走自愈链）。
+        logPlaybackWarn(
+            "resolveCatching fail platform=${song.source.name} " +
+                "quality=${quality.name} force=$force " +
+                "error=${e.javaClass.simpleName}: ${e.message}",
+        )
         null
     }
 
@@ -3019,6 +3060,10 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased || gen != queueGen) return
         // 解析期间用户已切走：成功不盲目 prepare，失败更不能拿当前歌去降档/跳歌
         if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
+        logPlayback(
+            "warmUp resolved=${resolved != null} " +
+                "exoState=${exoPlayer.playbackState}",
+        )
         if (resolved != null) {
             if (exoPlayer.playbackState == Player.STATE_IDLE) {
                 runCatching { exoPlayer.prepare() }
@@ -3126,6 +3171,10 @@ class ExoMusicPlayer @Inject constructor(
         }
 
         consecutiveFailures++
+        logPlaybackWarn(
+            "recover exhausted platform=${song.source.name} " +
+                "consecutiveFailures=$consecutiveFailures message=$finalMessage",
+        )
         val snapshot = _state.value
         val canSkip = playbackSettings.options().autoSkipOnError &&
             snapshot.queue.size > 1 &&

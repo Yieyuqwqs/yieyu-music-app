@@ -1,11 +1,13 @@
 package com.yieyu.core.player.playback
 
+import android.util.Log
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.usecase.CrossSourceFinder
+import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.domain.model.SmartCachePolicy
 import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
@@ -212,11 +214,23 @@ class UrlResolver @Inject constructor(
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
         val key = keyOf("${song.source.name}|${song.id}", quality)
         if (!force) peek(key)?.let { return it }
-        // 智能离线缓存音质达标时直接用本地文件（force 重解析也一样：
-        // 本地文件不存在过期问题，失败自愈不该绕开它去打网络）
-        offlineCache?.entryFor(song)
-            ?.takeIf { SmartCachePolicy.preferCached(it.quality, quality) }
-            ?.let { entry -> offlineCachedUrl(entry)?.let { return it } }
+        // 智能离线缓存音质达标时直接用本地文件。force（失败自愈重解析）
+        // 例外：force 的前提就是「上次拿到的播不动」，若上次正是这个
+        // 缓存文件（损坏/占位音频/加密流被缓存），再优先返回它会让
+        // 自愈链每一档都撞回同一个坏文件、永远绕不开。force 先联网，
+        // 联网失败仍有下面的离线兜底，不丢断网可播。
+        if (!force) {
+            offlineCache?.entryFor(song)
+                ?.takeIf { SmartCachePolicy.preferCached(it.quality, quality) }
+                ?.let { entry ->
+                    offlineCachedUrl(entry)?.let {
+                        logInfo("resolve offline-cache hit platform=${song.source.name} " +
+                                "quality=${quality.name} cachedQuality=${entry.quality.name}",
+                        )
+                        return it
+                    }
+                }
+        }
         val startedAt = System.currentTimeMillis()
         val genAtStart = clearGeneration
         val keyGenAtStart = keyGenerations[key] ?: 0L
@@ -227,7 +241,13 @@ class UrlResolver @Inject constructor(
         try {
             return entry.mutex.withLock {
                 val hit = peek(key)
-                if (hit != null && (!force || hit.cachedAtMs >= startedAt)) {
+                // force 时离线文件条目不算「刚刷新过」：peek 每次现造
+                // CachedUrl、cachedAtMs 恒为当前时刻，不排除 file: 会
+                // 把上面的 force 绕行又堵回去
+                if (hit != null && (!force ||
+                        (hit.cachedAtMs >= startedAt && !hit.url.startsWith("file:"))
+                    )
+                ) {
                     // 非 force 命中直接用；force 时若等待期间别人刚刷新过，也不用再打一次
                     return@withLock hit
                 }
@@ -245,6 +265,12 @@ class UrlResolver @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    logWarn(LogRedactor.redact(
+                            "resolve provider fail platform=${song.source.name} " +
+                                "quality=${quality.name} force=$force " +
+                                "error=${e.javaClass.simpleName}: ${e.message}",
+                        ),
+                    )
                     // 联网解析失败先看离线缓存兜底（低档缓存也用，
                     // 实际音质如实标注）：断网时常听歌照样能播
                     offlineCache?.entryFor(song)?.let { entry ->
@@ -431,6 +457,16 @@ class UrlResolver @Inject constructor(
     }
 
     companion object {
+        // runCatching：JVM 单测里 android.util.Log 是 Stub 会抛，
+        // 日志绝不能成为解析失败的新原因
+        private fun logInfo(message: String) {
+            runCatching { Log.i(LogRedactor.PLAYBACK_LOG_TAG, message) }
+        }
+
+        private fun logWarn(message: String) {
+            runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
+        }
+
         const val CAPACITY = 64
 
         /**

@@ -800,7 +800,7 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     ResolvePrioritySection()
 
     SettingsSectionTitle("JS 自定义音源")
-    CustomSourceSettingsPage()
+    CustomSourceSectionGuard()
 
     SettingsSectionTitle("热更新（远程配置）")
     SettingsNote("只热更配置，不热更代码")
@@ -823,6 +823,30 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
 }
 
 // ---------------------------------------------------------------- 音乐库与存储
+
+/**
+ * 自定义源小节的入口兜底：注入/组合期异常（坏索引、引擎类加载失败等）
+ * 只降级这一小节并给重试，不拖垮整个解析页。注意布局期异常（如嵌套
+ * 可滚动组件的无限高度测量）不在组合期抛出、try-catch 接不住，
+ * 那类问题靠小节自身不做滚动容器根治，见 CustomSourceSettingsPage。
+ */
+@Composable
+private fun CustomSourceSectionGuard() {
+    var error by remember { mutableStateOf<String?>(null) }
+    val currentError = error
+    if (currentError != null) {
+        SettingsNote("自定义音源暂时打不开：$currentError。上面的解析服务与优先级不受影响。")
+        TextButton(onClick = { error = null }) { Text("重试") }
+        return
+    }
+    try {
+        CustomSourceSettingsPage()
+    } catch (e: Exception) {
+        error = e.message ?: e.javaClass.simpleName
+    } catch (e: LinkageError) {
+        error = e.message ?: e.javaClass.simpleName
+    }
+}
 
 /**
  * 解析优先级：三通道排序 + 各自开关，持久化后下一首解析立即按新顺序走

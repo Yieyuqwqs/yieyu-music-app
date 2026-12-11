@@ -14,6 +14,9 @@ object LogRedactor {
 
     const val MASK = "[已脱敏]"
 
+    /** 播放链路防御日志统一 tag（解析/播放器共用，logcat 按此过滤） */
+    const val PLAYBACK_LOG_TAG = "yieyu-playback"
+
     /** 键名即凭据的键值对：`Cookie: a=b; c=d` / `apiKey=xxx` / `"token":"xxx"` */
     private val KEY_VALUE = Regex(
         "(?i)(cookie|set-cookie|authorization|x-request-key|api[_-]?key|" +

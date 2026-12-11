@@ -1,11 +1,13 @@
 package com.yieyu.music
 
 import android.content.Context
+import android.util.Log
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
+import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
 import dagger.Binds
@@ -59,6 +61,15 @@ abstract class AppModule {
 
     companion object {
 
+        // runCatching：日志绝不能成为解析失败的新原因（单测 Stub 同理）
+        private fun logInfo(message: String) {
+            runCatching { Log.i(LogRedactor.PLAYBACK_LOG_TAG, message) }
+        }
+
+        private fun logWarn(message: String) {
+            runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
+        }
+
         @Provides
         @Singleton
         fun providePlayUrlProvider(
@@ -73,9 +84,17 @@ abstract class AppModule {
                 return@PlayUrlProvider ResolvedSource(url = uri, actualQuality = quality)
             }
             val (order, disabled) = AppPrefs.resolveChain(context)
+            // 播放链路防御日志（脱敏）：只记平台/音质/通道/结果与耗时，
+            // 不记歌名/id/直链/请求头；错误文案过 LogRedactor（可能带签名 URL）。
+            // 「放不了歌」时 logcat 里逐通道看卡在哪一环，不用猜。
+            logInfo("resolve start platform=${song.source.name} quality=${quality.name} " +
+                    "order=${order.joinToString(",") { it.name }} " +
+                    "disabled=${disabled.joinToString(",") { it.name }}",
+            )
             val failures = mutableListOf<String>()
             for (channel in order) {
                 if (channel in disabled) continue
+                val channelStartedAt = System.currentTimeMillis()
                 try {
                     val playUrl = when (channel) {
                         // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
@@ -85,6 +104,12 @@ abstract class AppModule {
                                 ?.resolve(song, quality)
                     }
                     if (playUrl != null) {
+                        logInfo("resolve ok channel=${channel.name} " +
+                                "platform=${song.source.name} " +
+                                "actualQuality=${playUrl.quality.name} " +
+                                "encrypted=${playUrl.encrypted} " +
+                                "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
+                        )
                         return@PlayUrlProvider ResolvedSource(
                             url = playUrl.url,
                             headers = playUrl.headers,
@@ -95,13 +120,29 @@ abstract class AppModule {
                         )
                     }
                     // 通道未注册/对这首歌无结果：记一笔，继续下一通道
+                    logInfo("resolve empty channel=${channel.name} " +
+                            "platform=${song.source.name} " +
+                            "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
+                    )
                     failures += "${channel.label}：暂无可用解析"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    logWarn(LogRedactor.redact(
+                            "resolve fail channel=${channel.name} " +
+                                "platform=${song.source.name} " +
+                                "error=${e.javaClass.simpleName}: ${e.message} " +
+                                "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
+                        ),
+                    )
                     failures += "${channel.label}：${e.message ?: e.javaClass.simpleName}"
                 }
             }
+            logWarn(LogRedactor.redact(
+                    "resolve all-failed platform=${song.source.name} " +
+                        "quality=${quality.name} failures=${failures.joinToString(";")}",
+                ),
+            )
             throw IllegalStateException(
                 if (failures.isEmpty()) {
                     "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个"

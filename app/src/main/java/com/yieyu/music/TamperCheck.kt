@@ -15,12 +15,15 @@ import java.security.MessageDigest
  * 启动防篡改自检：签名证书指纹 / 调试器 / ptrace / 注入框架。
  *
  * 处置口径（与 [SecurityState] 一致，宁可放过不可误杀）：
- * - **确凿信号才降级**：签名与预期指纹不符（重打包）、或 maps 里
- *   有注入框架特征。降级 = 网络层摘凭据头，App 照常可用，不崩不锁。
- * - **软信号只记日志**：调试器附着、TracerPid、debuggable 构建。
- *   开发者自己、厂商调试工具都会触发，拿它降级是误杀正常用户。
+ * - **确凿信号才降级**：只有签名与预期指纹不符（重打包）一条。
+ *   降级 = 网络层摘凭据头，App 照常可用，不崩不锁。
+ * - **软信号只记日志**：注入框架特征（Frida/Xposed/LSPosed）、
+ *   调试器附着、TracerPid、debuggable 构建。尤其 LSPosed：
+ *   Lyricon 歌词推送要求用户装它，进程里有其特征是正常状态；
+ *   拿它摘头会让玩机用户解析全灭（「放不了歌」真机报告）。
  * - **debug 构建永不降级**：本地签名与正式指纹必然不同，强制校验
- *   只会让开发版自废武功。
+ *   只会让开发版自废武功。判定同时认 FLAG_DEBUGGABLE 与
+ *   BuildConfig.DEBUG，任一为真即按 debug 处理。
  * - **预期指纹未注入时签名项不判**：正式 keystore 就绪前
  *   BuildConfig.EXPECTED_CERT_SHA256 为空，此时只记录实际指纹
  *   前缀供配置时抄录，绝不凭空判篡改。
@@ -53,11 +56,8 @@ object TamperCheck {
         }
         SecurityState.update(
             compromised = report.compromised,
-            reason = when {
-                report.signatureMatches == false -> "signature-mismatch"
-                report.injectionMask != 0 -> "injection-mask=${report.injectionMask}"
-                else -> ""
-            },
+            // 只有签名不符进降级原因；注入掩码是软信号，只出现在下面日志里
+            reason = if (report.compromised) "signature-mismatch" else "",
         )
         // 只记布尔/掩码，不记指纹全文与任何凭据；再过一遍脱敏兜底
         Log.w(
@@ -74,14 +74,17 @@ object TamperCheck {
     }
 
     private fun check(context: Context): Report {
-        val debuggable =
+        // 双保险：manifest 的 debuggable 标志与构建类型任一为真都算 debug，
+        // debug 永不降级（见 SecurityState.decideCompromised）
+        val debuggable = BuildConfig.DEBUG ||
             (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val debuggerAttached = Debug.isDebuggerConnected() || Debug.waitingForDebugger()
         val tracerPid = NativeSecurity.tracerPid()
         val injectionMask = NativeSecurity.injectionMask()
         val signatureMatches = signatureMatches(context)
-        val compromised = !debuggable &&
-            (signatureMatches == false || injectionMask != 0)
+        // 注入掩码/调试器/TracerPid 只记录不降级：LSPosed 是本 App
+        // Lyricon 功能的正常前置，拿它摘凭据头 = 玩机用户放不了歌
+        val compromised = SecurityState.decideCompromised(debuggable, signatureMatches)
         return Report(
             debuggable = debuggable,
             debuggerAttached = debuggerAttached,
@@ -103,7 +106,10 @@ object TamperCheck {
             .filter { it.isNotEmpty() }
             .toSet()
         if (expected.isEmpty()) return null
-        val actual = signingCertSha256(context)
+        val actual = runCatching { signingCertSha256(context) }.getOrDefault(emptyList())
+        // 读不到证书（PackageManager 异常/signingInfo 为空）= 未判定，
+        // 不能当「不符」处理：空集合 any{} 恒 false 会把正常包误判重打包
+        if (actual.isEmpty()) return null
         return actual.any { it in expected }
     }
 
