@@ -42,8 +42,17 @@ class ThemeSettingsCodecTest {
             backgroundFocusY = 0.8f,
             backgroundZoom = 1.6f,
             backgroundDriftEnabled = true,
+            miniPlayerLyricEnabled = false,
         )
         assertEquals(settings, ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)))
+    }
+
+    @Test
+    fun decode_oldDataWithoutMiniPlayerLyric_defaultsOn() {
+        // v7 及更早没有迷你歌词开关：默认开并升到当前 schema
+        val decoded = ThemeSettingsCodec.decode("schemaVersion=7\nblurRadiusDp=10")
+        assertEquals(true, decoded.miniPlayerLyricEnabled)
+        assertEquals(ThemeSettings.CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
     }
 
     @Test

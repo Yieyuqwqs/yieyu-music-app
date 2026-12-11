@@ -15,7 +15,8 @@ import kotlinx.coroutines.flow.update
  *
  * 与 ThemeSettings 分开存：悬浮窗样式（字号/颜色/底透明度/位置/锁定）
  * 只服务桌面歌词，不进主题 schema；字体族则复用主题的歌词字体设置，
- * 两边一致。位置存像素坐标（-1 = 未拖过，用默认位置）。
+ * 两边一致。位置存像素：横向是相对屏幕中心的偏移（窗口水平居中
+ * gravity，行宽变化时中心不动），纵向是距顶距离。
  */
 data class DesktopLyricSettings(
     /** 用户期望状态：开 = 应有悬浮窗（权限被收回/进程被杀时与实际运行状态可能不一致） */
@@ -27,9 +28,15 @@ data class DesktopLyricSettings(
     val textArgb: Int = DEFAULT_TEXT_ARGB,
     /** 悬浮窗底色（黑）不透明度 0..0.9 */
     val backgroundAlpha: Float = DEFAULT_BG_ALPHA,
-    /** 锁定 = 触摸穿透 + 隐藏窗内按钮，只能从通知栏/设置解锁 */
+    /**
+     * 锁定 = 摘掉拖动把手窗、全触摸穿透，只能从通知栏/设置解锁。
+     * 歌词窗本身无论锁定与否都穿透（FLAG_NOT_TOUCHABLE），锁定只管把手。
+     * 持久化：重启后保持锁定，不会突然冒出把手挡操作。
+     */
     val locked: Boolean = false,
-    val windowX: Int = -1,
+    /** 相对屏幕中心的横向偏移 px；[UNSET_POSITION] = 未拖过/已重置，居中 */
+    val windowCenterOffsetX: Int = UNSET_POSITION,
+    /** 距屏幕顶部 px；-1 = 未拖过/已重置，用默认位置 */
     val windowY: Int = -1,
 ) {
     fun normalized(): DesktopLyricSettings = copy(
@@ -39,6 +46,7 @@ data class DesktopLyricSettings(
         textArgb = textArgb or ALPHA_OPAQUE,
         backgroundAlpha = backgroundAlpha.finiteOr(DEFAULT_BG_ALPHA)
             .coerceIn(0f, MAX_BG_ALPHA),
+        windowY = if (windowY < -1) -1 else windowY,
     )
 
     companion object {
@@ -50,6 +58,9 @@ data class DesktopLyricSettings(
         const val DEFAULT_HIGHLIGHT_ARGB: Int = 0xFFFFD54F.toInt()
         const val DEFAULT_TEXT_ARGB: Int = 0xFFFFFFFF.toInt()
         private const val ALPHA_OPAQUE: Int = 0xFF000000.toInt()
+
+        /** 横向偏移的「未设置」哨兵（偏移本身可正可负，不能用 -1） */
+        const val UNSET_POSITION: Int = Int.MIN_VALUE
 
         /** 桌面歌词文字色快捷色板（只是取色快捷方式） */
         val COLOR_SWATCHES: List<Int> = listOf(
@@ -107,7 +118,12 @@ object DesktopLyricStore {
                     DesktopLyricSettings.DEFAULT_BG_ALPHA,
                 ),
                 locked = p.getBoolean("locked", false),
-                windowX = p.getInt("windowX", -1),
+                // 旧 windowX 是左上角绝对坐标，与中心偏移语义不同，不迁移：
+                // 升级后位置回默认居中一次，拖一次即按新语义落盘
+                windowCenterOffsetX = p.getInt(
+                    "windowCenterOffsetX",
+                    DesktopLyricSettings.UNSET_POSITION,
+                ),
                 windowY = p.getInt("windowY", -1),
             ).normalized()
         }
@@ -124,7 +140,7 @@ object DesktopLyricStore {
             ?.putInt("textArgb", s.textArgb)
             ?.putFloat("backgroundAlpha", s.backgroundAlpha)
             ?.putBoolean("locked", s.locked)
-            ?.putInt("windowX", s.windowX)
+            ?.putInt("windowCenterOffsetX", s.windowCenterOffsetX)
             ?.putInt("windowY", s.windowY)
             ?.apply()
     }

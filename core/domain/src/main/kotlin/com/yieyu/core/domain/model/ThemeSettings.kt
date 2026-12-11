@@ -264,6 +264,12 @@ data class ThemeSettings(
      * 暂停播放 / App 退后台 / 系统省电模式时自动停；默认关（省电优先，用户主动开）。
      */
     val backgroundDriftEnabled: Boolean = false,
+    /**
+     * 迷你播放器当前歌词行：标题下方小字实时显示当前行，
+     * 无歌词/间奏/加载失败时回退歌手名（槽位恒高，开关不改变底栏高度）。
+     * 默认开；关掉后第二行恒显歌手名。
+     */
+    val miniPlayerLyricEnabled: Boolean = true,
 ) {
     /**
      * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
@@ -349,7 +355,8 @@ data class ThemeSettings(
         //     旧数据无 textMode 时默认随背景图，亮度由启动回填采样补齐
         // v7：新增动态取色三字段（accentMode/manualAccentArgb/backgroundAccentArgb）；
         //     旧数据默认手动模式，manualAccentArgb 回填为当时的 accentArgb
-        const val CURRENT_SCHEMA_VERSION = 7
+        // v8：新增迷你播放器当前歌词行开关（旧数据缺字段默认开）
+        const val CURRENT_SCHEMA_VERSION = 8
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f

@@ -16,8 +16,11 @@ import com.yieyu.core.domain.repository.ListeningStatsRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaylistImportException
 import com.yieyu.core.domain.repository.PlaylistImportRepository
+import com.yieyu.core.domain.repository.ShareImportRepository
 import com.yieyu.core.domain.util.PlaylistImportLink
 import com.yieyu.core.domain.util.PlaylistImportLinkParser
+import com.yieyu.core.domain.util.ShareImportLink
+import com.yieyu.core.domain.util.ShareImportLinkParser
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.PlaybackState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,6 +52,7 @@ class LibraryExtrasViewModel @Inject constructor(
     private val stats: ListeningStatsRepository,
     private val backup: BackupRepository,
     private val playlistImport: PlaylistImportRepository,
+    private val shareImport: ShareImportRepository,
 ) : ViewModel() {
 
     val playbackState: StateFlow<PlaybackState> = player.state
@@ -112,7 +116,8 @@ class LibraryExtrasViewModel @Inject constructor(
     private var importJob: Job? = null
 
     /**
-     * 解析粘贴内容并拉取歌单预览。[bareIdPlatform] 是用户为纯数字 id 选的平台。
+     * 解析粘贴/分享内容并拉取预览：番茄分享单曲走分享导入，
+     * 其余走歌单导入。[bareIdPlatform] 是用户为纯数字 id 选的平台。
      * 短链先跟一次跳转再解析。失败原因如实进 [PlaylistImportUiState.Failed]。
      */
     fun fetchImport(text: String, bareIdPlatform: MusicPlatform) {
@@ -120,6 +125,17 @@ class LibraryExtrasViewModel @Inject constructor(
         importJob = viewModelScope.launch {
             _importState.value = PlaylistImportUiState.Loading
             try {
+                // 分享单曲优先：番茄链接在歌单解析器里只会得到「认不出」
+                val share = ShareImportLinkParser.parse(text)
+                if (share is ShareImportLink.FanqieSong) {
+                    val imported = shareImport.fetchFanqieSong(
+                        url = share.url,
+                        textTitle = share.textTitle,
+                        textArtist = share.textArtist,
+                    )
+                    _importState.value = PlaylistImportUiState.Preview(imported)
+                    return@launch
+                }
                 val target = when (val parsed = PlaylistImportLinkParser.parse(text)) {
                     is PlaylistImportLink.Parsed -> parsed.platform to parsed.playlistId
                     is PlaylistImportLink.BareId -> bareIdPlatform to parsed.playlistId
@@ -190,9 +206,34 @@ class LibraryExtrasViewModel @Inject constructor(
             if (imported.missingCount > 0) {
                 append("（${imported.missingCount} 首没拿到，可能已下架或超过上限）")
             }
-            if (imported.platform == MusicPlatform.QQ) {
-                append("。QQ 歌曲当前解析被拒，暂时播不了")
+            if (imported.isSingleSong) {
+                append("。播放时自动匹配其他平台同曲音源")
             }
+        }
+    }
+
+    /** 预览态直接播放（分享单曲：播放走跨平台换源，实际来源界面标注） */
+    fun playPreview() {
+        val imported = (_importState.value as? PlaylistImportUiState.Preview)?.imported
+            ?: return
+        val first = imported.songs.firstOrNull() ?: return
+        player.play(first, imported.songs)
+    }
+
+    /** 预览态收藏单曲（分享单曲不必先建歌单）；返回提示文案 */
+    fun favoritePreview(): String? {
+        val imported = (_importState.value as? PlaylistImportUiState.Preview)?.imported
+            ?: return null
+        val song = imported.songs.firstOrNull() ?: return null
+        val wasFavorite = library.snapshot.value.favorites.any {
+            it.source == song.source && it.id == song.id
+        }
+        if (!wasFavorite) library.toggleFavorite(song)
+        _importState.value = PlaylistImportUiState.Idle
+        return if (wasFavorite) {
+            "「${song.title}」已在收藏里了"
+        } else {
+            "已收藏「${song.title}」，播放时自动匹配其他平台同曲音源"
         }
     }
 

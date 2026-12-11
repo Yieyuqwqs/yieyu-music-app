@@ -158,7 +158,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.PLAYER,
                 "封面、歌曲信息、进度与迷你播放器",
-                "播放器 封面 唱片 频谱 进度 迷你播放器 MiniPlayer",
+                "播放器 封面 唱片 频谱 进度 迷你播放器 MiniPlayer 迷你歌词 当前歌词行",
                 Icons.Filled.Album,
             ),
             SettingsEntry(

@@ -1,7 +1,13 @@
 package com.yieyu.core.player.service
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import com.yieyu.core.domain.repository.ArtworkSource
@@ -53,6 +59,23 @@ class PlaybackService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
     private var libraryCallback: YieyuLibraryCallback? = null
+    private var notificationProvider: YieyuMediaNotificationProvider? = null
+
+    /** 上次事件驱动重发通知的时刻：亮屏+解锁连发两个广播，只重发一次 */
+    private var lastNotificationRefreshMs = 0L
+
+    /**
+     * 息屏期间国产 ROM 清掉媒体通知、或用户划掉前台服务通知后，
+     * 播放状态不变 media3 不会自己补发，锁屏/状态栏就一直没有播控
+     * （真机 bug）。亮屏/解锁是天然的恢复点：事件驱动、幂等同 ID 重发，
+     * 不轮询、不保活刷通知。系统广播不受 exported 限制，仍显式声明
+     * NOT_EXPORTED（targetSdk 35 动态注册必须声明）。
+     */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            refreshNotificationIfNeeded()
+        }
+    }
 
     /** 搜索/资料库通知的协程域；随服务销毁取消，不泄漏到下一次服务实例 */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -60,8 +83,22 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        liveInstance = this
         // 媒体通知：系统 MediaStyle + 封面大图/取色，封面管线与播放侧共用同一缓存
-        setMediaNotificationProvider(YieyuMediaNotificationProvider(this, artworkCache, artworkSource))
+        val provider = YieyuMediaNotificationProvider(this, artworkCache, artworkSource)
+        notificationProvider = provider
+        setMediaNotificationProvider(provider)
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
         val sessionActivity: PendingIntent? = packageManager
 
             .getLaunchIntentForPackage(packageName)
@@ -109,6 +146,26 @@ class PlaybackService : MediaLibraryService() {
         controllerInfo: MediaSession.ControllerInfo,
     ): MediaLibrarySession? = mediaSession
 
+    /**
+     * 有队列且处于可播/暂停态时幂等重发一次媒体通知（同 ID 更新不闪烁）。
+     * IDLE/ENDED 时 media3 本来就该收起通知，这里不跟它对着干；
+     * 1.5 秒内重复触发（亮屏+解锁、连点播放）只发一次，主线程零重活：
+     * 指纹未变时 Provider 直接复用缓存的通知对象。
+     */
+    fun refreshNotificationIfNeeded() {
+        val player = mediaSession?.player ?: return
+        if (player.mediaItemCount == 0) return
+        if (player.playbackState != Player.STATE_READY &&
+            player.playbackState != Player.STATE_BUFFERING
+        ) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastNotificationRefreshMs < REFRESH_DEDUPE_MS) return
+        lastNotificationRefreshMs = now
+        notificationProvider?.refresh()
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
@@ -118,6 +175,9 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         isRunning = false
+        if (liveInstance === this) liveInstance = null
+        runCatching { unregisterReceiver(screenReceiver) }
+        notificationProvider = null
         serviceScope.cancel()
         mediaSession?.run {
             // 播放器是全局单例：只释放会话，不 pause、不 release ExoPlayer。
@@ -138,6 +198,20 @@ class PlaybackService : MediaLibraryService() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        /** 活着的服务实例（同进程）：启动器靠它在「服务在、通知没了」时重发 */
+        @Volatile
+        private var liveInstance: PlaybackService? = null
+
+        /**
+         * 服务已活但通知可能已被 ROM 清掉/用户划掉时，事件驱动重发一次。
+         * 同进程直调，不发广播不轮询；服务不活时无事发生（启动器负责拉起）。
+         */
+        fun requestNotificationRefresh() {
+            liveInstance?.refreshNotificationIfNeeded()
+        }
+
+        private const val REFRESH_DEDUPE_MS = 1_500L
 
         /** 通知点击带此 extra（true）= 打开播放页；MainActivity 消费后应 removeExtra */
         const val EXTRA_OPEN_PLAYER = PlaybackIntents.EXTRA_OPEN_PLAYER

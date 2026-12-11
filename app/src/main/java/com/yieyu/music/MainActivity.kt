@@ -175,6 +175,12 @@ class MainActivity : ComponentActivity() {
      */
     private val openPlayerRequests = MutableStateFlow(false)
 
+    /**
+     * 系统分享（ACTION_SEND text/plain）带进来的文本：跳歌单页导入板块预填。
+     * 只预填不自动拉取；界面消费后清掉，避免旋转/重组重复跳页。
+     */
+    private val sharedImportTexts = MutableStateFlow<String?>(null)
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
@@ -186,6 +192,7 @@ class MainActivity : ComponentActivity() {
             openPlayerRequests.value = true
         }
         handleOpenAudioIntent(intent)
+        handleShareIntent(intent)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         setContent {
@@ -249,6 +256,8 @@ class MainActivity : ComponentActivity() {
                     MusicAppRoot(
                         openPlayerRequests = openPlayerRequests,
                         onOpenPlayerConsumed = { openPlayerRequests.value = false },
+                        sharedImportTexts = sharedImportTexts,
+                        onSharedImportConsumed = { sharedImportTexts.value = null },
                     )
                     }
                 }
@@ -265,6 +274,17 @@ class MainActivity : ComponentActivity() {
             openPlayerRequests.value = true
         }
         handleOpenAudioIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    /** 其他 App 分享文本进来：只取 EXTRA_TEXT，跳导入页预填（不自动拉取） */
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        if (intent.type?.startsWith("text/") != true) return
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+        if (!text.isNullOrEmpty()) {
+            sharedImportTexts.value = text
+        }
     }
 
     /**
@@ -302,6 +322,8 @@ class MainActivity : ComponentActivity() {
 private fun MusicAppRoot(
     openPlayerRequests: MutableStateFlow<Boolean>,
     onOpenPlayerConsumed: () -> Unit,
+    sharedImportTexts: MutableStateFlow<String?>,
+    onSharedImportConsumed: () -> Unit,
 ) {
     // 只为了启动它：这个 ViewModel 没有界面，负责在歌变化时写一条播放记录。
     // 挂在根布局是为了让"最近播放"覆盖整个 App，而不是只有歌单页打开时才记。
@@ -327,6 +349,20 @@ private fun MusicAppRoot(
                 navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
             }
             onOpenPlayerConsumed()
+        }
+    }
+    // 系统分享文本 -> 歌单页导入板块预填（文本经 LibraryRoute 往下传，
+    // 消费后清掉流，旋转/重组不重复跳）
+    val sharedImportText by sharedImportTexts.collectAsStateWithLifecycle()
+    LaunchedEffect(sharedImportText) {
+        if (sharedImportText != null &&
+            navController.currentDestination?.route != AppRoute.Library.route
+        ) {
+            navController.navigate(AppRoute.Library.route) {
+                popUpTo(AppRoute.Search.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
     }
     // Player 和 Queue 都隐藏底栏：Queue 上还显示 MiniPlayer 的话，
@@ -416,6 +452,9 @@ private fun MusicAppRoot(
             composable(AppRoute.Search.route) {
                 BottomReservedPage(reservedBottom) {
                 SearchRoute(
+                    header = {
+                        HomeGreetingHeader(fallbackZh = "夜雨音乐", fallbackEn = "Yieyu Music")
+                    },
                     onOpenDiscover = {
                         navController.navigate(AppRoute.Discover.route) { launchSingleTop = true }
                     },
@@ -432,6 +471,8 @@ private fun MusicAppRoot(
                     },
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
+                    sharedImportText = sharedImportText,
+                    onSharedImportConsumed = onSharedImportConsumed,
                 )
                             }
             }

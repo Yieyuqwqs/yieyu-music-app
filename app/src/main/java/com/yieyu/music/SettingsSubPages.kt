@@ -1,10 +1,23 @@
 package com.yieyu.music
 
+import android.Manifest
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.runtime.DisposableEffect
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.yieyu.core.player.service.ChannelGuard
+import com.yieyu.core.player.service.YieyuMediaNotificationProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -166,6 +179,9 @@ private fun ThemePage() {
 @Composable
 private fun InterfacePage(onNavigate: (SettingsPage) -> Unit) {
     val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+
+    SettingsSectionTitle(tr("首页问候", "Home greeting"))
+    HomeGreetingSettingsSection()
 
     SettingsSectionTitle(tr("字体", "Font"))
     FontSettingsSection()
@@ -350,6 +366,7 @@ private fun PlayerPage() {
         checked = appPrefs.miniPlayerEnabled,
         onChange = { value -> AppPrefs.update { it.copy(miniPlayerEnabled = value) } },
     )
+    MiniPlayerLyricToggleRow()
 }
 
 @Composable
@@ -377,6 +394,7 @@ private fun NotificationPage(
     SettingsNote(
         "通知栏提供播放控制与当前歌曲信息，样式随系统媒体通知走，未接入自定义操作按钮配置。",
     )
+    NotificationHealthSection()
 
     SettingsSectionTitle("蓝牙 / 车载歌词推送")
     SettingsNote(
@@ -410,6 +428,160 @@ private fun NotificationPage(
     )
     TextButton(onClick = { onNavigate(SettingsPage.DESKTOP_LYRIC) }) {
         Text("桌面悬浮歌词去「桌面歌词设置」")
+    }
+}
+
+/**
+ * 锁屏/状态栏播控的真实状态与引导：权限被拒、渠道被关低/关死、
+ * 电池优化杀后台，任何一项都会让「歌在放、锁屏没播控」，
+ * 且程序都改不了（渠道重要性只有用户能改），只能如实展示 + 跳系统设置。
+ * 从系统设置回来（ON_RESUME）自动刷新，不用重进页面。
+ */
+@Composable
+private fun NotificationHealthSection() {
+    val context = LocalContext.current
+    var refreshTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { refreshTick++ }
+
+    // refreshTick 变化即重读系统状态（纯本地查询，零网络零重活）
+    val health = remember(refreshTick) { readNotificationHealth(context) }
+
+    SettingsSectionTitle("锁屏 / 状态栏播控状态")
+    SettingsInfoRow(
+        "通知权限",
+        when {
+            health.permissionGranted && health.notificationsEnabled -> "已允许"
+            !health.permissionGranted -> "未允许（锁屏与状态栏都不会显示）"
+            else -> "系统里已关闭本应用通知"
+        },
+    )
+    SettingsInfoRow(
+        "「播放控制」渠道",
+        when (health.channelImportance) {
+            null -> "尚未创建（播放一次后生成）"
+            NotificationManager.IMPORTANCE_NONE -> "已被关成「无」，程序改不回来"
+            NotificationManager.IMPORTANCE_MIN,
+            NotificationManager.IMPORTANCE_LOW,
+            -> "被关低，锁屏/状态栏可能不显示"
+            else -> "正常"
+        },
+    )
+    SettingsInfoRow(
+        "后台运行（电池优化）",
+        if (health.ignoringBatteryOptimizations) {
+            "已放行，息屏不易被杀"
+        } else {
+            "受电池优化限制，息屏可能被杀后台"
+        },
+    )
+    if (!health.permissionGranted &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    ) {
+        TextButton(
+            onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+        ) { Text("请求通知权限") }
+    }
+    if (!health.notificationsEnabled || !health.permissionGranted) {
+        TextButton(onClick = { openAppNotificationSettings(context) }) {
+            Text("去系统设置打开通知（并允许锁屏显示）")
+        }
+    }
+    if (health.channelImportance != null &&
+        health.channelImportance < NotificationManager.IMPORTANCE_DEFAULT
+    ) {
+        TextButton(onClick = { openChannelNotificationSettings(context) }) {
+            Text("去把「播放控制」渠道调回默认重要性")
+        }
+    }
+    if (!health.ignoringBatteryOptimizations) {
+        TextButton(onClick = { requestIgnoreBatteryOptimizations(context) }) {
+            Text("允许后台运行（忽略电池优化）")
+        }
+    }
+    SettingsNote(
+        "国产系统（小米/OPPO/vivo 等）还可能需要在系统管家里单独允许本应用" +
+            "「自启动 / 后台运行 / 锁屏显示通知」，那部分没有统一入口，只能手动开。",
+    )
+}
+
+private data class NotificationHealth(
+    val permissionGranted: Boolean,
+    val notificationsEnabled: Boolean,
+    val channelImportance: Int?,
+    val ignoringBatteryOptimizations: Boolean,
+)
+
+private fun readNotificationHealth(context: Context): NotificationHealth {
+    val permissionGranted =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+    val manager =
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    return NotificationHealth(
+        permissionGranted = permissionGranted,
+        notificationsEnabled = manager?.areNotificationsEnabled() ?: false,
+        channelImportance = ChannelGuard.importanceOf(
+            context,
+            YieyuMediaNotificationProvider.CHANNEL_ID,
+        ),
+        ignoringBatteryOptimizations =
+            power?.isIgnoringBatteryOptimizations(context.packageName) ?: false,
+    )
+}
+
+private fun openAppNotificationSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    } else {
+        Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null),
+        )
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun openChannelNotificationSettings(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+        openAppNotificationSettings(context)
+        return
+    }
+    val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        .putExtra(
+            Settings.EXTRA_CHANNEL_ID,
+            YieyuMediaNotificationProvider.CHANNEL_ID,
+        )
+    runCatching { context.startActivity(intent) }
+        .onFailure { openAppNotificationSettings(context) }
+}
+
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    // 直接弹系统放行框（需清单声明 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS）；
+    // 某些 ROM 拦截时退到电池优化列表页让用户手动找本应用
+    val direct = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.fromParts("package", context.packageName, null),
+    )
+    runCatching { context.startActivity(direct) }.onFailure {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 }
 

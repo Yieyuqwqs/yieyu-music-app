@@ -5,9 +5,12 @@ import com.yieyu.core.domain.repository.MusicPlatform
 /**
  * 粘贴的歌单链接/分享文案 → (平台, 歌单 id) 的纯解析。
  *
- * 只认网易云与 QQ 两种（本 App 能匿名拿到歌单详情的就这两家，实测见
- * 数据层 PlaylistImportRepositoryImpl 的注释）。解析失败要给人话原因，
- * 不许笼统报「格式错误」——用户粘错的是单曲链接还是别的平台，要说清。
+ * 认网易云 / QQ / 酷狗 / 酷我 / 哔哩收藏夹五种歌单链接（数据层
+ * PlaylistImportRepositoryImpl 五家都有匿名/登录拉取实现，实测见其注释；
+ * 此前链接层只放行网易/QQ，后三家的拉取代码一直够不着）。
+ * 番茄分享单曲不在这里解析，走 [ShareImportLinkParser]。
+ * 解析失败要给人话原因，不许笼统报「格式错误」——用户粘错的是
+ * 单曲链接还是别的平台，要说清。
  */
 sealed interface PlaylistImportLink {
 
@@ -51,7 +54,7 @@ object PlaylistImportLinkParser {
         // 分享文案里通常混着歌单名等文字，先把 URL 抠出来
         val url = URL_REGEX.find(text)?.value?.trimEnd('.', ',', ')', ']', '}')
             ?: return PlaylistImportLink.Invalid(
-                "没找到链接。可以粘贴网易云/QQ 的歌单分享链接，或纯数字歌单 ID",
+                "没找到链接。可以粘贴歌单分享链接、番茄分享单曲，或纯数字歌单 ID",
             )
         return parseUrl(url)
     }
@@ -72,12 +75,18 @@ object PlaylistImportLinkParser {
                 host == "c.y.qq.com" || host == "i.y.qq.com" ->
                 parseQq(url, lower)
 
-            host.contains("kugou") || host.contains("kuwo") || host.contains("bilibili") ||
-                host.contains("joox") ->
-                PlaylistImportLink.Invalid("暂只支持导入网易云和 QQ 的歌单，这个链接是其他平台的")
+            isHostOrSubdomain(host, "kugou.com") -> parseKugou(lower)
+
+            isHostOrSubdomain(host, "kuwo.cn") -> parseKuwo(lower)
+
+            isHostOrSubdomain(host, "bilibili.com") -> parseBilibili(url, lower)
+
+            host.contains("joox") ->
+                PlaylistImportLink.Invalid("JOOX 受地区/登录限制，暂不支持导入它的歌单")
 
             else -> PlaylistImportLink.Invalid(
-                "认不出这个链接。暂只支持网易云（$NETEASE_HOST）和 QQ（y.qq.com）的歌单链接",
+                "认不出这个链接。支持网易云/QQ/酷狗/酷我歌单、哔哩收藏夹，" +
+                    "以及番茄分享单曲链接",
             )
         }
     }
@@ -122,6 +131,49 @@ object PlaylistImportLinkParser {
             PlaylistImportLink.Invalid("链接里没找到歌单 ID，确认这是歌单分享链接")
         } else {
             PlaylistImportLink.Parsed(MusicPlatform.QQ, id)
+        }
+    }
+
+    private fun parseKugou(lower: String): PlaylistImportLink {
+        if (lower.contains("/song/") || lower.contains("#hash=")) {
+            return PlaylistImportLink.Invalid("这是酷狗单曲链接，不是歌单链接")
+        }
+        // 形态：www.kugou.com/yy/special/single/123.html、m.kugou.com/plist/list/123
+        val id = Regex("""/special/single/(\d+)""").find(lower)?.groupValues?.get(1)
+            ?: Regex("""/plist/list/(\d+)""").find(lower)?.groupValues?.get(1)
+        return if (id.isNullOrBlank()) {
+            PlaylistImportLink.Invalid("链接里没找到酷狗歌单 ID，确认这是歌单分享链接")
+        } else {
+            PlaylistImportLink.Parsed(MusicPlatform.KUGOU, id)
+        }
+    }
+
+    private fun parseKuwo(lower: String): PlaylistImportLink {
+        if (lower.contains("/play_detail/")) {
+            return PlaylistImportLink.Invalid("这是酷我单曲链接，不是歌单链接")
+        }
+        // 形态：www.kuwo.cn/playlist_detail/123
+        val id = Regex("""/playlist_detail/(\d+)""").find(lower)?.groupValues?.get(1)
+        return if (id.isNullOrBlank()) {
+            PlaylistImportLink.Invalid("链接里没找到酷我歌单 ID，确认这是歌单分享链接")
+        } else {
+            PlaylistImportLink.Parsed(MusicPlatform.KUWO, id)
+        }
+    }
+
+    private fun parseBilibili(url: String, lower: String): PlaylistImportLink {
+        if (lower.contains("/video/bv") || lower.contains("/video/av")) {
+            return PlaylistImportLink.Invalid(
+                "这是哔哩视频链接，不是收藏夹链接；单曲可以直接在搜索里找",
+            )
+        }
+        // 形态：space.bilibili.com/{uid}/favlist?fid=123、www.bilibili.com/list/ml123
+        val id = queryParam(url, "fid")?.takeIf { it.all(Char::isDigit) }
+            ?: Regex("""/list/ml(\d+)""").find(lower)?.groupValues?.get(1)
+        return if (id.isNullOrBlank()) {
+            PlaylistImportLink.Invalid("链接里没找到哔哩收藏夹 ID（fid），确认这是收藏夹分享链接")
+        } else {
+            PlaylistImportLink.Parsed(MusicPlatform.BILIBILI, id)
         }
     }
 

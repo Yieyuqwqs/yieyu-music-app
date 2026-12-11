@@ -44,6 +44,8 @@ class BackupCodecTest {
             backgroundImagePath = "/data/user/0/com.yieyu.musicplayer/files/bg.jpg",
             accentArgb = 0xFF112233.toInt(),
         ),
+        greetingEnabled: Boolean? = null,
+        nickname: String? = null,
     ): String = BackupCodec.encode(
         library = sampleLibrary(),
         playback = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
@@ -53,6 +55,8 @@ class BackupCodecTest {
         theme = theme,
         eqPresets = listOf(EqCurve("我的曲线", List(31) { 1f })),
         nowMs = 123_456L,
+        greetingEnabled = greetingEnabled,
+        nickname = nickname,
     )
 
     @Test
@@ -115,6 +119,48 @@ class BackupCodecTest {
         )
         val data = BackupCodec.decode(injected)
         assertEquals(2, data.library.favorites.size)
+    }
+
+    @Test
+    fun miniPlayerLyricEnabled_roundTripsAndOldBackupFieldAbsent() {
+        // 新备份：开关关能往返
+        val off = export(theme = ThemeSettings(miniPlayerLyricEnabled = false))
+        assertTrue(off.contains("\"miniPlayerLyricEnabled\": false"))
+        assertEquals(false, BackupCodec.decode(off).theme?.miniPlayerLyricEnabled)
+        // 旧备份兼容的根基：字段为 null 时规范编码整行缺席，
+        // 旧文件按无此字段算的校验和解码后重编码仍对得上（非空默认值会挂校验）
+        val canonical = kotlinx.serialization.json.Json {
+            encodeDefaults = true
+            explicitNulls = false
+        }
+        val oldThemeJson = canonical.encodeToString(
+            ThemeDto.serializer(),
+            ThemeDto(),
+        )
+        assertFalse(oldThemeJson.contains("miniPlayerLyricEnabled"))
+        assertEquals(null, ThemeDto().miniPlayerLyricEnabled)
+    }
+
+    @Test
+    fun greetingNickname_roundTripsAndOldBackupFieldAbsent() {
+        // 新备份：开关 + 昵称往返（昵称落盘前清洗限长）
+        val exported = export(greetingEnabled = false, nickname = "  夜雨  ")
+        assertTrue(exported.contains("\"greetingEnabled\": false"))
+        assertTrue(exported.contains("\"nickname\": \"夜雨\""))
+        val data = BackupCodec.decode(exported)
+        assertEquals(false, data.greetingEnabled)
+        assertEquals("夜雨", data.nickname)
+        // 空昵称不写字段；旧备份（无此二字段）解码为 null、校验和照常通过，
+        // 导入层据此不覆盖本机现值
+        val oldStyle = export()
+        assertFalse(oldStyle.contains("greetingEnabled"))
+        assertFalse(oldStyle.contains("\"nickname\""))
+        val oldData = BackupCodec.decode(oldStyle)
+        assertEquals(null, oldData.greetingEnabled)
+        assertEquals(null, oldData.nickname)
+        // 篡改昵称会被校验和拦下
+        val tampered = exported.replace("夜雨", "别人")
+        assertThrows(BackupException::class.java) { BackupCodec.decode(tampered) }
     }
 
     @Test

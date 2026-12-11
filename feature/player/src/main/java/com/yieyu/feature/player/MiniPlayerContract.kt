@@ -18,6 +18,8 @@ data class MiniPlayerUiState(
     /** 倍速：进度线外推要乘它，否则 2 倍速时进度线系统性滞后 */
     val speed: Float = 1f,
     val error: String? = null,
+    /** 实际在播来源；与歌曲平台不同 = 已换源，标题行如实标注 */
+    val actualSource: com.yieyu.core.domain.repository.MusicPlatform? = null,
 ) : UiState
 
 sealed interface MiniPlayerIntent : MviIntent {

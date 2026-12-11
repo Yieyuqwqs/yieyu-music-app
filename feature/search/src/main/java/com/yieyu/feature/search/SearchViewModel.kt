@@ -159,6 +159,23 @@ class SearchViewModel @Inject constructor(
                     )
                 }
 
+                is SearchIntent.PlayCrossSource -> {
+                    val current = player.state.value.currentSong
+                    val isCurrent = current != null &&
+                        current.source == intent.original.source &&
+                        current.id == intent.original.id
+                    if (isCurrent) {
+                        player.replaceCurrent(intent.candidate.song)
+                    } else {
+                        player.play(intent.candidate.song)
+                    }
+                    sendEffect(
+                        SearchEffect.ShowMessage(
+                            "已换源：${intent.candidate.song.source.label} · ${intent.candidate.song.title}",
+                        ),
+                    )
+                }
+
                 is SearchIntent.RefreshFavorites -> dispatch(
                     SearchIntent.FavoritesLoaded(
                         favorites.favorites().map { it.favoriteKey() }.toSet(),
@@ -179,6 +196,25 @@ class SearchViewModel @Inject constructor(
     /** 菜单「选择分P」展开时拉列表（哔哩多P）；失败抛给菜单如实呈现 */
     suspend fun loadParts(song: Song): List<com.yieyu.core.domain.model.SongPart> =
         songParts.parts(song)
+
+    /** 菜单「换源」展开时找其他平台同曲候选；全平台搜索失败抛给菜单如实呈现 */
+    suspend fun loadCrossSource(
+        song: Song,
+    ): List<com.yieyu.core.domain.util.CrossSourceCandidate> {
+        val finder = com.yieyu.core.domain.usecase.CrossSourceFinder { platform, keyword ->
+            searchMusic(keyword, page = 1, pageSize = 20, platform = platform).getOrThrow()
+        }
+        val result = finder.find(song)
+        if (result.candidates.isEmpty() &&
+            result.failedPlatforms.isNotEmpty() &&
+            result.failedPlatforms.size == result.searchedPlatforms.size
+        ) {
+            throw IllegalStateException(
+                "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
+            )
+        }
+        return result.candidates
+    }
 
     fun playNext(song: Song) = dispatch(SearchIntent.PlayNext(song))
 

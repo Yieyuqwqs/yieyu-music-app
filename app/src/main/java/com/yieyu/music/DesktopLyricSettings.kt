@@ -84,7 +84,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
             Text(
-                text = "在其他应用上层显示当前行与下一行，逐字高亮；可拖动，锁定后触摸穿透",
+                text = "在其他应用上层显示当前行与下一行，逐字高亮；歌词区域始终触摸穿透，只有歌词上方的小把手可拖动/锁定",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.onBackgroundVariant,
@@ -95,7 +95,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                     Text("开启桌面歌词", style = MaterialTheme.typography.bodyMedium)
                     Text(
                         text = when {
-                            settings.enabled && running -> "悬浮窗运行中，通知栏也可锁定/关闭"
+                            settings.enabled && running -> "悬浮窗运行中，通知栏也可锁定/解锁/关闭"
                             settings.enabled && !hasPermission ->
                                 "已开启但缺悬浮窗权限，授权后自动显示"
                             settings.enabled -> "已开启，正在启动悬浮窗…"
@@ -182,7 +182,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                     Column(Modifier.weight(1f)) {
                         Text("锁定模式", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            text = "锁定后悬浮窗触摸穿透、不挡操作；从通知栏或这里解锁",
+                            text = "锁定后把手隐藏、全穿透不挡操作；从通知栏「解锁」或这里解锁，解锁后把手回来可拖动",
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.onBackgroundVariant,
@@ -201,7 +201,11 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                 TextButton(
                     onClick = {
                         DesktopLyricStore.update(context) {
-                            it.copy(windowX = -1, windowY = -1)
+                            it.copy(
+                                windowCenterOffsetX =
+                                    DesktopLyricSettings.UNSET_POSITION,
+                                windowY = -1,
+                            )
                         }
                     },
                 ) { Text("重置悬浮窗位置") }

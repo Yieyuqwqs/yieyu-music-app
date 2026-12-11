@@ -55,6 +55,7 @@ object ThemeSettingsCodec {
             appendLine("backgroundFocusY=${s.backgroundFocusY}")
             appendLine("backgroundZoom=${s.backgroundZoom}")
             appendLine("backgroundDriftEnabled=${s.backgroundDriftEnabled}")
+            appendLine("miniPlayerLyricEnabled=${s.miniPlayerLyricEnabled}")
         }.trimEnd()
     }
 
@@ -139,6 +140,9 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(backgroundZoom = it) } ?: result
                 "backgroundDriftEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(backgroundDriftEnabled = it) } ?: result
+                // 旧数据没有这一行：保持默认开，不迁移不丢数据
+                "miniPlayerLyricEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(miniPlayerLyricEnabled = it) } ?: result
                 else -> result
             }
         }

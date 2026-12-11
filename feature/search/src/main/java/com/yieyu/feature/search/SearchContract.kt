@@ -101,6 +101,12 @@ sealed interface SearchIntent : MviIntent {
     /** 菜单里选定一P（哔哩多P）：以全部分P为队列从该P连播 */
     data class PlayPart(val part: SongPart, val parts: List<SongPart>) : SearchIntent
 
+    /** 菜单「换源」选定其他平台同曲版本：当前曲原地替换，否则以该版本播放 */
+    data class PlayCrossSource(
+        val original: Song,
+        val candidate: com.yieyu.core.domain.util.CrossSourceCandidate,
+    ) : SearchIntent
+
     /** 打开操作菜单前刷新收藏态（别处改过收藏，这里不能拿旧的） */
     data object RefreshFavorites : SearchIntent
     data class FavoritesLoaded(val keys: Set<String>) : SearchIntent

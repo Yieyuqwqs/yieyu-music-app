@@ -126,6 +126,30 @@ class YieyuMediaNotificationProvider(
 
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean = false
 
+    /**
+     * 事件驱动的幂等重发（亮屏/解锁/再次点播时由 PlaybackService 调用）：
+     * 国产 ROM 会在息屏期间把低优先级媒体通知从锁屏/状态栏清掉，或用户在
+     * Android 14+ 划掉了前台服务通知——歌还在放，但播放状态没变，
+     * media3 不会自己再发一次，于是锁屏控制一直缺席到下一次切歌。
+     *
+     * 这里经上次的 callback 把通知再交给 media3 一次：指纹没变时
+     * [createNotification] 直接返回缓存的同一通知对象、同 ID 更新，
+     * 不重建、不闪烁、不响铃（onlyAlertOnce）；语义变了才重建一次。
+     * 还没发过通知（没播过）时无事可做，返回 false。
+     */
+    fun refresh(): Boolean {
+        val request = lastRequest ?: return false
+        request.callback.onNotificationChanged(
+            createNotification(
+                request.session,
+                request.customLayout,
+                request.actionFactory,
+                request.callback,
+            ),
+        )
+        return true
+    }
+
     // ---------------------------------------------------------------- 构建
 
     private fun build(
@@ -149,8 +173,16 @@ class YieyuMediaNotificationProvider(
             .setContentText(content.text)
             .setSubText(content.subText)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            // 不能用 PRIORITY_LOW：国产 ROM 把低优先级当「静默通知」，
+            // 无状态栏图标、锁屏不显示、息屏后被清掉且不再回来（真机 bug）。
+            // 不打扰靠渠道级无声/无震动 + onlyAlertOnce，不靠降优先级。
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            // 播放中不可划掉（防锁屏清理/一键清除误杀播控）；暂停后可划，
+            // 尊重用户「不要了」的明确动作。指纹含播放意图，翻转必重建。
+            .setOngoing(showPause)
+            // 前台服务通知立即展示，不走系统最长 10 秒的延迟展示窗口
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setColor(artwork?.accentColor ?: ThemeSettings.DEFAULT_ACCENT_ARGB)
@@ -214,7 +246,13 @@ class YieyuMediaNotificationProvider(
             .setSmallIcon(R.drawable.ic_notification_music_note)
             .setContentTitle(content.title)
             .setContentText(content.text)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(
+                mediaSession.player.isPlaying || mediaSession.player.playWhenReady,
+            )
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .addAction(
@@ -250,6 +288,7 @@ class YieyuMediaNotificationProvider(
         NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_music_note)
             .setContentTitle(NotificationPaint.UNKNOWN_TITLE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .build()
     }
@@ -362,19 +401,28 @@ class YieyuMediaNotificationProvider(
     // ---------------------------------------------------------------- 渠道
 
     private fun createChannel() {
-        // 渠道被用户关成"无"时同 ID 救不回来（见 ChannelGuard），这里只保证存在
+        // 渠道被用户关成"无"时同 ID 救不回来（见 ChannelGuard），这里只保证存在。
+        // IMPORTANCE_DEFAULT 而非 LOW：LOW 在国产 ROM 上是「静默通知」，
+        // 无状态栏图标、锁屏不显示、息屏清理后消失（真机 bug 根因之一）。
+        // 不响铃不震动由 ChannelGuard 的渠道级 setSound(null)+关震动保证，
+        // 与重要性无关；同 ID 更新 + onlyAlertOnce 也不会反复打扰。
         ChannelGuard.ensure(
             context = context,
             channelId = CHANNEL_ID,
             name = "播放控制",
-            importance = NotificationManager.IMPORTANCE_LOW, // 不响铃不震动，避免换歌一直叮
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
             description = "显示当前播放并控制播放/暂停",
         )
+        // 退役渠道清掉，免得系统设置里多个同名「播放控制」让用户开错
+        ChannelGuard.deleteChannels(context, LEGACY_CHANNEL_IDS)
     }
 
     companion object {
         // v2：旧渠道若被用户关成 NONE，同 ID 重建恢复原设置救不回来，只能迁新 ID 一次
-        const val CHANNEL_ID = "yieyu_playback_v2"
+        // v3：v2 是 IMPORTANCE_LOW，国产 ROM 当静默通知藏锁屏/状态栏；
+        // 已存在渠道的重要性程序改不了，只能再迁一次新 ID（同 v2 的教训）
+        const val CHANNEL_ID = "yieyu_playback_v3"
+        private val LEGACY_CHANNEL_IDS = listOf("yieyu_playback", "yieyu_playback_v2")
         const val NOTIFICATION_ID = 1001
 
         /** 大图目标边长：展开态/锁屏够清晰，再大只是让 RemoteViews 传输变重 */

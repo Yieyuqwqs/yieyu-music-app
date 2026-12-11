@@ -264,6 +264,13 @@ class ExoMusicPlayer @Inject constructor(
     /** 解析窗口内的 seek 目标，落队列时一并应用 */
     private var pendingSeekMs: Long? = null
 
+    /**
+     * 下一次 setQueue 的起始进度（手动换源保进度用）：setQueue 会清
+     * pendingSeekMs，且首曲缓存命中时解析可能同步落地，事后补写来不及，
+     * 所以先寄存、setQueue 消费。
+     */
+    private var nextQueueSeekMs: Long? = null
+
     private var recoveryJob: Job? = null
     private var warmUpJob: Job? = null
 
@@ -286,6 +293,13 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 已试过 http 回退的歌（key 带代次语义：换队列时清空），防止失败后无限回退 */
     private val fallbackTried = mutableSetOf<String>()
+
+    /**
+     * 流级播放失败计数（直链拿到了但播不动：CDN 403/地区拦截在流上暴露）。
+     * 第一次多半是直链过期，同音质重解析即可；第二次还失败才跨平台换源，
+     * 免得一次网络抖动就把来源换掉。换队列清空、播通清该曲。
+     */
+    private val streamFailureCounts = mutableMapOf<String, Int>()
 
     /** 用户选的音质档位；省流量封顶只影响解析时用的档位，不改这个值 */
     @Volatile
@@ -355,6 +369,14 @@ class ExoMusicPlayer @Inject constructor(
                     actualQuality = urlResolver
                         .peek(UrlResolver.keyOf(keyOf(songs[index]), qualityFor(songs[index])))
                         ?.actualQuality,
+                    // 实际来源随缓存条目走：预取/预热时已换源的歌，
+                    // 切到它时标注不能丢（更不能冒充原平台）
+                    actualSource = urlResolver
+                        .peek(UrlResolver.keyOf(keyOf(songs[index]), qualityFor(songs[index])))
+                        ?.actualSource,
+                    sourceSwitchNote = urlResolver
+                        .peek(UrlResolver.keyOf(keyOf(songs[index]), qualityFor(songs[index])))
+                        ?.sourceSwitchNote,
                 )
             }
             onTrackTransition(songs[index], reason)
@@ -380,6 +402,7 @@ class ExoMusicPlayer @Inject constructor(
                 Player.STATE_BUFFERING -> updateState { it.copy(isBuffering = true) }
                 Player.STATE_READY -> {
                     consecutiveFailures = 0
+                    _state.value.currentSong?.let { streamFailureCounts.remove(keyOf(it)) }
                     updateState {
                         val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: it.durationMs
                         it.copy(isBuffering = false, durationMs = duration)
@@ -503,9 +526,11 @@ class ExoMusicPlayer @Inject constructor(
         // 降档记录只属于上一条队列，换队列重播不该还是降档版
         effectiveQuality.clear()
         fallbackTried.clear()
+        streamFailureCounts.clear()
         desiredPlayWhenReady = true
         queuePending = true
-        pendingSeekMs = null
+        pendingSeekMs = nextQueueSeekMs
+        nextQueueSeekMs = null
         // 新队列：A-B 点属于旧歌，清掉；淡化包络复位（新歌淡入走 transition）
         clearAbLoopInternal()
         fadeInJob?.cancel()
@@ -528,6 +553,8 @@ class ExoMusicPlayer @Inject constructor(
                 playWhenReady = true,
                 error = null,
                 actualQuality = null,
+                actualSource = null,
+                sourceSwitchNote = null,
                 isQualitySwitching = false,
             )
         }
@@ -587,7 +614,13 @@ class ExoMusicPlayer @Inject constructor(
     ): com.yieyu.core.player.playback.CachedUrl? = try {
         urlResolver.resolve(song, quality, force = force).also { cached ->
             if (_state.value.currentSong?.let { keyOf(it) } == keyOf(song)) {
-                updateState { it.copy(actualQuality = cached.actualQuality) }
+                updateState {
+                    it.copy(
+                        actualQuality = cached.actualQuality,
+                        actualSource = cached.actualSource,
+                        sourceSwitchNote = cached.sourceSwitchNote,
+                    )
+                }
             }
         }
     } catch (e: CancellationException) {
@@ -825,6 +858,27 @@ class ExoMusicPlayer @Inject constructor(
                 playWhenReady = true,
             )
         }
+    }
+
+    /**
+     * 手动换源：当前曲换成其他平台版本，队列其余曲目与下标不变，
+     * 从原进度继续播。走 setQueue 全量重建（解析窗口/代次守卫现成），
+     * 进度靠 pendingSeekMs 在首曲落地时带上。
+     */
+    override fun replaceCurrent(song: Song) {
+        if (isReleased) return
+        val snapshot = _state.value
+        val index = snapshot.index
+        if (snapshot.currentSong == null || index !in snapshot.queue.indices) {
+            play(song)
+            return
+        }
+        if (keyOf(snapshot.currentSong) == keyOf(song)) return
+        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val newQueue = snapshot.queue.toMutableList().apply { this[index] = song }
+        // 原进度寄存给 setQueue 消费，首曲落地时带上（时长对不齐时 Exo 钳制）
+        nextQueueSeekMs = position
+        setQueue(newQueue, index)
     }
 
     override fun pause() {
@@ -1789,6 +1843,38 @@ class ExoMusicPlayer @Inject constructor(
             )
             rebuildCurrent()
             return
+        }
+
+        // 流级失败第二次：直链能拿到但播不动（CDN 403/地区拦截），
+        // 同音质重解析大概率还是同一条死链，改跨平台匹配同曲换源。
+        // 已经是换源在播的歌不再换（候选大概率还是同一个，会打转），
+        // 交给下面的降档/报错如实收尾。
+        if (error != null && failedEntry?.actualSource == song.source) {
+            val failures = (streamFailureCounts[songKey] ?: 0) + 1
+            streamFailureCounts[songKey] = failures
+            if (failures >= 2) {
+                updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
+                val crossed = try {
+                    urlResolver.resolveViaCrossSource(song, qualityFor(song))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (isReleased || gen != queueGen) return
+                if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
+                if (crossed != null) {
+                    updateState {
+                        it.copy(
+                            actualQuality = crossed.actualQuality,
+                            actualSource = crossed.actualSource,
+                            sourceSwitchNote = crossed.sourceSwitchNote,
+                        )
+                    }
+                    rebuildCurrent()
+                    return
+                }
+            }
         }
 
         urlResolver.invalidate(songKey, qualityFor(song))

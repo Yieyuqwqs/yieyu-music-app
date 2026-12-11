@@ -146,6 +146,8 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun retryCurrent() = transport { engine.retryCurrent() }
 
+    override fun replaceCurrent(song: Song) = transport { engine.replaceCurrent(song) }
+
     override fun stop() = transport { engine.stop() }
 
     // ---------- 队列 / 解析 / 音质：引擎侧（同一实例，与会话共享队列） ----------

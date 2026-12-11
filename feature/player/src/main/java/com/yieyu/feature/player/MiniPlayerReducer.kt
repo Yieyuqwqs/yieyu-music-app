@@ -16,6 +16,7 @@ internal object MiniPlayerReducer : Reducer<MiniPlayerUiState, MiniPlayerIntent>
                 durationMs = intent.playback.durationMs,
                 speed = intent.playback.speed,
                 error = intent.playback.error,
+                actualSource = intent.playback.actualSource,
             )
 
             MiniPlayerIntent.TogglePlay -> current

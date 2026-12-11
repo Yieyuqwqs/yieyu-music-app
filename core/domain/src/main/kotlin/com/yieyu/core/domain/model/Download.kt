@@ -70,11 +70,12 @@ data class DownloadQualityOption(
  *   不给点了也下不到的无损假档位；
  * - 哔哩：AAC 两档之外，Hi-Res 视频在大会员登录时下发 FLAC(30251)，
  *   给 FLAC 档并注明条件，拿不到自动降档（匿名实测节点存在但流为空）；
- * - JOOX/番茄：未接入，返回空列表，UI 据此明说无法下载。
+ * - JOOX：直连最高 320k（r320Url），给 STANDARD/HIGH；地区受限时
+ *   如实失败。番茄：未接入，返回空列表，UI 据此明说无法下载。
  */
 fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> = when (this) {
-    MusicPlatform.JOOX, MusicPlatform.FANQIE -> emptyList()
-    MusicPlatform.KUGOU, MusicPlatform.QISHUI -> listOf(
+    MusicPlatform.FANQIE -> emptyList()
+    MusicPlatform.JOOX, MusicPlatform.KUGOU, MusicPlatform.QISHUI -> listOf(
         DownloadQualityOption(AudioQuality.STANDARD),
         DownloadQualityOption(AudioQuality.HIGH, "直连最高档，实际码率以平台为准"),
     )
@@ -112,7 +113,8 @@ fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> = when (
  * null 表示没什么特别要交代的。
  */
 fun MusicPlatform.downloadQualityNote(): String? = when (this) {
-    MusicPlatform.JOOX, MusicPlatform.FANQIE -> "${label}未接入，无法下载"
+    MusicPlatform.FANQIE -> "${label}未接入，无法下载"
+    MusicPlatform.JOOX -> "JOOX 需服务区网络+账号直连下载；大陆地区受限（code=-2）时会如实失败"
     MusicPlatform.QQ -> "QQ 需登录后直连下载；未登录时解析网关回 403"
     MusicPlatform.KUGOU -> "酷狗免费曲目可直连下载；付费曲目需 VIP 登录"
     MusicPlatform.QISHUI ->

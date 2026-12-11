@@ -35,6 +35,10 @@ data class PlayerUiState(
     val quality: AudioQuality = AudioQuality.HIGH,
     /** 解析服务回报的实际音质（可能低于请求档）；null = 未知 */
     val actualQuality: AudioQuality? = null,
+    /** 实际在播的来源平台；与歌曲平台不同 = 已跨平台换源，界面如实标注 */
+    val actualSource: com.yieyu.core.domain.repository.MusicPlatform? = null,
+    /** 换源说明；没换源为 null */
+    val sourceSwitchNote: String? = null,
     /** 音质切换中（新档位未落地），调音面板显示指示并禁用连点 */
     val isQualitySwitching: Boolean = false,
     /** 省流量正在封顶（计费网络）：[quality] 是用户档位，实际解析按上限走 */
@@ -256,6 +260,11 @@ sealed interface PlayerIntent : MviIntent {
     data class CreatePlaylistAndAdd(val name: String, val song: Song?) : PlayerIntent
     /** 下载当前歌（DownloadRepository 入队）；[song] 是点击时快照 */
     data class DownloadCurrent(val song: Song?) : PlayerIntent
+
+    /** 手动换源选定其他平台同曲版本：原地替换当前曲保队列保进度 */
+    data class PlayCrossSource(
+        val candidate: com.yieyu.core.domain.util.CrossSourceCandidate,
+    ) : PlayerIntent
 
 }
 

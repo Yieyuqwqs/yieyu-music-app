@@ -160,12 +160,15 @@ class SourceMapperTest {
             com.yieyu.core.domain.repository.PlatformSearchLevel.DEGRADED,
             MusicPlatform.QQ.searchLevel,
         )
-        // 哔哩无网关映射但 dash 音频流直连可播；汽水 search/all 直搜；
-        // JOOX（code=-2 地区/登录）/番茄（滑块验证）未接入
+        // 哔哩无网关映射但 dash 音频流匿名直连可播；汽水 search/all 直搜，
+        // 版权曲目匿名只有试听、被时长校验拦截不冒充全曲；
+        // JOOX 已接入降级搜索+直连（大陆出口 code=-2 地区受限，
+        // 需服务区网络+账号）；番茄（无 Web 面、滑块验证）未接入
         assertTrue(MusicPlatform.BILIBILI.searchable)
         assertFalse(MusicPlatform.BILIBILI.resolvable)
         assertTrue(MusicPlatform.BILIBILI.directPlay)
-        assertFalse(MusicPlatform.JOOX.searchable)
+        assertTrue(MusicPlatform.JOOX.searchable)
+        assertTrue(MusicPlatform.JOOX.directPlay)
         assertFalse(MusicPlatform.FANQIE.searchable)
         assertTrue(MusicPlatform.QISHUI.searchable)
         assertTrue(MusicPlatform.QISHUI.resolvable)
@@ -175,9 +178,16 @@ class SourceMapperTest {
         assertTrue(MusicPlatform.KUGOU.resolveBlocked)
         assertTrue(MusicPlatform.QQ.directPlay)
         assertTrue(MusicPlatform.KUGOU.directPlay)
+        // 文案与实测逐字对齐：酷狗/哔哩匿名可播、QQ 需登录、
+        // 汽水匿名试听被拦截、JOOX 需服务区网络+账号、番茄无 Web 面
         assertEquals("可搜索 · 免费曲目可直连播放（付费需 VIP 登录）", MusicPlatform.KUGOU.capabilityNote)
-        assertEquals("未接入（地区/登录限制）", MusicPlatform.JOOX.capabilityNote)
-        assertEquals("未接入（滑块验证，无匿名路径）", MusicPlatform.FANQIE.capabilityNote)
-        assertEquals("可搜索 · 可播放（视频音频流）", MusicPlatform.BILIBILI.capabilityNote)
+        assertEquals("降级搜索（信息不全）· 登录后可直连播放", MusicPlatform.QQ.capabilityNote)
+        assertEquals("可搜索 · 部分曲目匿名仅试听，登录后直连完整版", MusicPlatform.QISHUI.capabilityNote)
+        assertEquals("需服务区网络+账号：可搜索 · 可直连播放（大陆地区受限）", MusicPlatform.JOOX.capabilityNote)
+        assertEquals("未接入（无 Web 面，滑块验证无匿名路径）", MusicPlatform.FANQIE.capabilityNote)
+        assertEquals(
+            "可搜索 · 可播放（视频音频流，支持多P；Hi-Res 需大会员登录）",
+            MusicPlatform.BILIBILI.capabilityNote,
+        )
     }
 }

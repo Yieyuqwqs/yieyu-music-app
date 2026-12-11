@@ -37,7 +37,27 @@ class PlayerViewModel @Inject constructor(
     private val themeSettingsRepository: ThemeSettingsRepository,
     private val library: LibraryRepository,
     private val downloads: DownloadRepository,
+    private val musicRepository: com.yieyu.core.domain.repository.MusicRepository,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
+
+    /** 「更多 > 歌曲 > 换源」展开时找其他平台同曲候选；全平台搜索失败抛给面板如实呈现 */
+    suspend fun loadCrossSource(
+        song: Song,
+    ): List<com.yieyu.core.domain.util.CrossSourceCandidate> {
+        val finder = com.yieyu.core.domain.usecase.CrossSourceFinder { platform, keyword ->
+            musicRepository.search(keyword, page = 1, pageSize = 20, platform = platform)
+        }
+        val result = finder.find(song)
+        if (result.candidates.isEmpty() &&
+            result.failedPlatforms.isNotEmpty() &&
+            result.failedPlatforms.size == result.searchedPlatforms.size
+        ) {
+            throw IllegalStateException(
+                "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
+            )
+        }
+        return result.candidates
+    }
 
 
     override val reducer: Reducer<PlayerUiState, PlayerIntent> = PlayerReducer
@@ -471,6 +491,14 @@ class PlayerViewModel @Inject constructor(
                         ),
                     )
                 }
+            }
+            is PlayerIntent.PlayCrossSource -> {
+                player.replaceCurrent(intent.candidate.song)
+                sendEffect(
+                    PlayerEffect.ShowMessage(
+                        "已换源：${intent.candidate.song.source.label} · ${intent.candidate.song.title}",
+                    ),
+                )
             }
             else -> Unit
         }

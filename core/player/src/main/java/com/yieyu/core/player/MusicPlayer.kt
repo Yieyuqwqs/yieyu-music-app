@@ -49,6 +49,14 @@ data class PlaybackState(
     val quality: AudioQuality = AudioQuality.HIGH,
     /** 解析服务回报的实际音质（可能低于请求档）；null = 还没解析出当前曲 */
     val actualQuality: AudioQuality? = null,
+    /**
+     * 当前曲**实际在播的来源平台**；null = 还没解析出。
+     * 与 [Song.source] 不同时说明发生了跨平台换源（原平台失败/无直连），
+     * 界面必须如实标注，不许冒充原平台。原因见 [sourceSwitchNote]。
+     */
+    val actualSource: com.yieyu.core.domain.repository.MusicPlatform? = null,
+    /** 换源说明（如「QQ音乐播放失败，已换源：酷我音乐」）；没换源为 null */
+    val sourceSwitchNote: String? = null,
     /** 音质切换中（新档位解析/重建未落地）；界面据此显示切换指示、禁用连点 */
     val isQualitySwitching: Boolean = false,
     val gain: Float = 1f,
@@ -235,6 +243,12 @@ interface MusicPlayer {
 
     /** 错误后重试当前曲：清缓存重新解析并播放 */
     fun retryCurrent() = Unit
+
+    /**
+     * 把当前曲换成 [song]（手动换源选了其他平台版本）：队列其余曲目与
+     * 当前下标不变，从原进度继续。无当前曲时等同 [play]。
+     */
+    fun replaceCurrent(song: Song) = play(song)
 
     fun setPlayMode(mode: PlayMode)
     /** 音质档位，改变后当前曲目会按新档位重新取地址 */

@@ -6,6 +6,7 @@ import com.yieyu.core.domain.repository.BackupImportStrategy
 import com.yieyu.core.domain.repository.BackupPreview
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.EqPresetStore
+import com.yieyu.core.domain.repository.HomeGreetingSettings
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.PlaybackSettings
@@ -29,6 +30,7 @@ class BackupRepositoryImpl @Inject constructor(
     private val searchHistory: SearchHistoryRepository,
     private val themeSettings: ThemeSettingsRepository,
     private val eqPresetStore: EqPresetStore,
+    private val greetingSettings: HomeGreetingSettings,
 ) : BackupRepository {
 
     /** 预览过、待确认的备份；apply 用的就是这份，不重新解析文件 */
@@ -44,6 +46,8 @@ class BackupRepositoryImpl @Inject constructor(
         theme = themeSettings.settings.value,
         eqPresets = eqPresetStore.all(),
         nowMs = nowMs,
+        greetingEnabled = greetingSettings.prefs.value.enabled,
+        nickname = greetingSettings.prefs.value.nickname,
     )
 
     override fun previewImport(text: String): BackupPreview {
@@ -94,6 +98,15 @@ class BackupRepositoryImpl @Inject constructor(
                 // 均衡预设整体替换
                 eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
                 data.eqPresets.forEach { eqPresetStore.save(it) }
+                // 首页问候开关/昵称：旧备份没有此字段（null）就不动本机现值
+                if (data.greetingEnabled != null || data.nickname != null) {
+                    greetingSettings.update { current ->
+                        current.copy(
+                            enabled = data.greetingEnabled ?: current.enabled,
+                            nickname = data.nickname ?: current.nickname,
+                        )
+                    }
+                }
                 // 搜索历史整体替换（history() 是新→旧，add 是置顶，所以倒序加）
                 searchHistory.clear()
                 data.searchHistory.asReversed().forEach { searchHistory.add(it) }

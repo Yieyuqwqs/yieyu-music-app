@@ -29,8 +29,12 @@ enum class PlatformSearchLevel {
  *   但版权曲目匿名只有 30–60 秒试听（时长校验拦截，不拿试听冒充全曲），
  *   登录后直连完整版；解析网关给的直链是 CENC 加密（enca/senc 盒实测），不可播
  * - 哔哩：pagelist + playurl dash 音频流匿名直连可播（需 Referer 头）
- * - JOOX：搜索接口回 code=-2、结果恒空（地区/登录限制）→ 未接入
- * - 番茄：搜索 API 空响应 + 滑块验证，无匿名路径 → 未接入
+ * - JOOX：web_search/web_get_songinfo 已真接入（登录 cookie 只发
+ *   joox.com、country 取账号 reg_country），但服务端按 IP 判地区版权：
+ *   大陆出口实测 code=-2 恒空、登录也绕不过，明确报地区受限；
+ *   服务区网络+服务区账号才可搜可播（封面字段不保证，故降级搜索）
+ * - 番茄：没有 Web 面、只有 App，搜索 API 空响应 + 设备风控滑块验证，
+ *   无匿名路径 → 未接入
  */
 enum class MusicPlatform(
     val label: String,
@@ -69,7 +73,10 @@ enum class MusicPlatform(
         "酷我音乐", "kuwo",
         searchLevel = PlatformSearchLevel.FULL, resolvable = true,
     ),
-    JOOX("JOOX", "joox"),
+    JOOX(
+        "JOOX", "joox",
+        searchLevel = PlatformSearchLevel.DEGRADED, directPlay = true,
+    ),
     FANQIE("番茄听书", "fanqie"),
     QISHUI(
         "汽水音乐", "qishui",
@@ -96,8 +103,8 @@ enum class MusicPlatform(
             KUGOU -> "可搜索 · 免费曲目可直连播放（付费需 VIP 登录）"
             QISHUI -> "可搜索 · 部分曲目匿名仅试听，登录后直连完整版"
             BILIBILI -> "可搜索 · 可播放（视频音频流，支持多P；Hi-Res 需大会员登录）"
-            JOOX -> "未接入（地区/登录限制）"
-            FANQIE -> "未接入（滑块验证，无匿名路径）"
+            JOOX -> "需服务区网络+账号：可搜索 · 可直连播放（大陆地区受限）"
+            FANQIE -> "未接入（无 Web 面，滑块验证无匿名路径）"
         }
 }
 

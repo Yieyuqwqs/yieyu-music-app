@@ -41,7 +41,8 @@ import kotlinx.serialization.json.putJsonArray
  *   未登录直接如实报错引导登录，不浪费一次注定失败的请求。
  *
  * 网易云/酷我网关解析本就全通，不重复造直连（返回 null 跳过本通道）；
- * JOOX/番茄无匿名路径，同样返回 null，能力标签已如实标注未接入。
+ * JOOX 走 web_get_songinfo 直连（见 JooxSearchProvider，地区受限
+ * code=-2 如实报错）；番茄无路径，返回 null，标签如实标注未接入。
  */
 @Singleton
 class DirectPlayResolver @Inject constructor(
@@ -73,6 +74,7 @@ class DirectPlayResolver @Inject constructor(
             MusicPlatform.KUGOU -> resolveKugou(song, quality)
             MusicPlatform.BILIBILI -> resolveBilibili(song, quality)
             MusicPlatform.QISHUI -> resolveQishui(song, quality)
+            MusicPlatform.JOOX -> resolveJoox(song, quality)
             else -> null
         }
 
@@ -274,6 +276,29 @@ class DirectPlayResolver @Inject constructor(
             QishuiPlayResult.Unavailable ->
                 throw SourceError(404, "汽水这首取不到播放直链（可能已下架）")
         }
+    }
+
+    // ---------------------------------------------------------------- JOOX
+
+    private suspend fun resolveJoox(song: Song, quality: AudioQuality): ResolvedPlay {
+        val songId = song.id.trim()
+        if (songId.isEmpty()) throw SourceError(400, "这首歌没有 JOOX songid")
+        val cookie = accountStore.cookie(MusicPlatform.JOOX)
+        val country = jooxCountry(cookie)
+        // cookie 由 PlatformHttp 白名单只发 https://api.joox.com（joox.com 后缀），
+        // wmid 参数同域；地区受限 code=-2 在解析里明确报错，不装无直链
+        val text = http.getText(
+            jooxSongInfoUrl(songId, country, CookieHeaders.value(cookie, "wmid")),
+            MusicPlatform.JOOX.label,
+            headers = JooxSearchProvider.JOOX_HEADERS,
+        )
+        return parseJooxSongInfo(
+            text = text,
+            json = json,
+            requested = quality,
+            country = country,
+            loggedIn = accountStore.account(MusicPlatform.JOOX).isLoggedIn,
+        )
     }
 
     private companion object {

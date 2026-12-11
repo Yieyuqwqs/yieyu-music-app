@@ -82,6 +82,9 @@ fun LibraryRoute(
     onOpenPlaylist: (String) -> Unit,
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
+    /** 系统分享带进来的文本：打开导入板块预填，消费后回调清掉上游流 */
+    sharedImportText: String? = null,
+    onSharedImportConsumed: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
     extrasViewModel: LibraryExtrasViewModel = hiltViewModel(),
 ) {
@@ -101,6 +104,15 @@ fun LibraryRoute(
     var actionSong by remember { mutableStateOf<Song?>(null) }
     // 资料库工具子页（统计/智能歌单/导入/备份）：在 Tab 内切换，不占底部导航
     var extraPage by rememberSaveable { mutableStateOf<String?>(null) }
+    // 系统分享文本先落本地再消费上游流，免得清流后导入页还没组合就丢文本
+    var pendingSharedText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(sharedImportText) {
+        if (!sharedImportText.isNullOrBlank()) {
+            pendingSharedText = sharedImportText
+            extraPage = LibraryExtraPage.IMPORT.name
+            onSharedImportConsumed()
+        }
+    }
 
     fun showMessage(text: String) {
         message = text
@@ -149,6 +161,7 @@ fun LibraryRoute(
             onMessage = { showMessage(it) },
             onOpenArtist = onOpenArtist,
             onOpenAlbum = onOpenAlbum,
+            sharedImportText = pendingSharedText,
         )
     } else {
     Column(Modifier.fillMaxSize()) {

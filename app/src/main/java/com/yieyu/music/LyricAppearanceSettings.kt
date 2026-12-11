@@ -73,6 +73,12 @@ class LyricAppearanceViewModel @Inject constructor(
         repository.update { it.copy(lyricFontFamily = family) }
     }
 
+    /** 迷你播放器当前歌词行开关：与歌词外观同存 ThemeSettings（持久化+备份） */
+    fun setMiniPlayerLyricEnabled(enabled: Boolean) {
+        commitPreview()
+        repository.update { it.copy(miniPlayerLyricEnabled = enabled) }
+    }
+
     fun setFontSize(value: Float) = preview { it.copy(lyricFontSizeSp = value) }
     fun setLineSpacing(value: Float) = preview { it.copy(lyricLineSpacing = value) }
 
@@ -107,6 +113,24 @@ class LyricAppearanceViewModel @Inject constructor(
     private companion object {
         const val COMMIT_DEBOUNCE_MS = 300L
     }
+}
+
+/**
+ * 迷你播放器当前歌词行开关（放「播放与歌词 → 播放器」子页的迷你播放器小节）。
+ * 关掉后标题下方恒显歌手名；开关不改变迷你条高度（歌词行槽位恒高）。
+ */
+@Composable
+fun MiniPlayerLyricToggleRow(
+    viewModel: LyricAppearanceViewModel = hiltViewModel(),
+) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    SettingsToggleRow(
+        title = "迷你播放器显示当前歌词",
+        hint = "标题下方小字实时跟随当前歌词行（有逐字时间轴时逐字高亮）；" +
+            "无歌词、间奏或加载失败时显示歌手名。关掉后恒显歌手名，迷你条高度不变",
+        checked = settings.miniPlayerLyricEnabled,
+        onChange = viewModel::setMiniPlayerLyricEnabled,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

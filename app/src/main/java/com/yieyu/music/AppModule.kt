@@ -32,9 +32,17 @@ import kotlinx.coroutines.CancellationException
 @InstallIn(SingletonComponent::class)
 abstract class AppModule {
 
-    /** 直连/自定义源模块往这个集合里注册；没人注册时是空集，链上只剩网关 */
+    /**
+     * 直连/自定义源模块往这个集合里注册；没人注册时是空集，链上只剩网关。
+     *
+     * `@JvmSuppressWildcards` 不能省：Kotlin 的 Set 是协变的，裸写
+     * Set<ChannelPlayUrlProvider> 在 JVM 签名里是 Set<? extends …>，
+     * 而 Dagger @IntoSet 贡献绑定的是精确的 Set<ChannelPlayUrlProvider>，
+     * 两边对不上 Hilt 就报缺失绑定。声明与注入两处统一抑制通配，
+     * 各模块的 @IntoSet 贡献本身只返回单类型、无需改动。
+     */
     @Multibinds
-    abstract fun channelProviders(): Set<ChannelPlayUrlProvider>
+    abstract fun channelProviders(): Set<@JvmSuppressWildcards ChannelPlayUrlProvider>
 
     companion object {
 
@@ -43,7 +51,7 @@ abstract class AppModule {
         fun providePlayUrlProvider(
             @ApplicationContext context: Context,
             getPlayUrl: GetPlayUrlUseCase,
-            channelProviders: Set<ChannelPlayUrlProvider>,
+            channelProviders: Set<@JvmSuppressWildcards ChannelPlayUrlProvider>,
         ): PlayUrlProvider = PlayUrlProvider { song, quality ->
             // 本地文件：SAF Uri 即直链，不联网、不走解析通道
             if (song.isLocalFile()) {

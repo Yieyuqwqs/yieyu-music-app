@@ -2,8 +2,13 @@ package com.yieyu.core.player.playback
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.isLocalFile
+import com.yieyu.core.domain.usecase.CrossSourceFinder
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,6 +29,13 @@ data class CachedUrl(
     val cachedAtMs: Long = System.currentTimeMillis(),
     val fallbackUrl: String? = null,
     val actualQuality: AudioQuality? = null,
+    /**
+     * 这条直链实际来自哪个平台。跨平台换源时与歌曲自己的平台不同，
+     * 界面据此如实标注（不冒充原平台）；普通解析等于歌曲平台。
+     */
+    val actualSource: MusicPlatform? = null,
+    /** 换源说明（原平台为何没播成、换到了哪）；没换源为 null */
+    val sourceSwitchNote: String? = null,
 )
 
 /**
@@ -34,11 +46,74 @@ data class CachedUrl(
  *    协议文档也要求「不要缓存直链超过 5 分钟」「不要跨设备分发」。
  * 2. 播放器每次 open 都会问地址（含 seek/重试），必须 O(1) 命中，不能让它等网络。
  * 3. 同一首歌可能被「预取」和「正在播」同时请求，single-flight 保证只打一次网络。
+ *
+ * 跨平台换源也落在这里：原平台解析失败（地区受限/试听拦截/无直连，
+ * 都表现为解析通道抛错）时，按同名+同歌手+时长接近去其他已接入平台
+ * 匹配同曲（[CrossSourceFinder] + SongMatcher 严格判定），匹配上就用
+ * 候选歌曲走同一条解析通道链取链，结果带 [CachedUrl.actualSource]
+ * 与说明标注。放在解析层而不是播放器错误处理里，是因为首曲解析、
+ * 自动切歌预热、失败自愈重试都汇到这里，一处实现全路径受益；
+ * 预取不换源（只是优化，不值得为下一首提前搜五个平台）。
  */
 @Singleton
 class UrlResolver @Inject constructor(
     private val provider: PlayUrlProvider,
+    musicRepository: MusicRepository,
 ) {
+
+    /** 单测替身：不接跨平台换源（搜索恒空） */
+    internal constructor(provider: PlayUrlProvider) : this(
+        provider,
+        object : MusicRepository {
+            override suspend fun search(
+                keyword: String,
+                page: Int,
+                pageSize: Int,
+                platform: MusicPlatform?,
+            ): List<Song> = emptyList()
+
+            override suspend fun getPlayUrl(
+                songId: String,
+                quality: AudioQuality,
+                source: MusicPlatform,
+            ) = throw IllegalStateException("test stub")
+
+            override suspend fun getLyric(song: Song) =
+                com.yieyu.core.domain.model.Lyric.EMPTY
+        },
+    )
+
+    private val crossSourceFinder = CrossSourceFinder { platform, keyword ->
+        musicRepository.search(keyword, page = 1, pageSize = 20, platform = platform)
+    }
+
+    /**
+     * 换源查找结果缓存（songKey → 结果+时刻）：播放失败自愈会同音质重试
+     * +逐档降档，每档解析失败都触发换源查找的话，同一首歌要搜五遍
+     * 五个平台——既打网络又拖长失败恢复。缓存 10 分钟（含「没匹配到」
+     * 的负结果），重试只复用候选逐个试解析，不重复搜索。
+     */
+    private val crossFindCache =
+        object : LinkedHashMap<String, Pair<Long, CrossSourceFinder.Result>>(16, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Pair<Long, CrossSourceFinder.Result>>?,
+            ): Boolean = size > CROSS_CACHE_CAPACITY
+        }
+
+    @Synchronized
+    private fun cachedCrossFind(songKey: String): CrossSourceFinder.Result? {
+        val hit = crossFindCache[songKey] ?: return null
+        if (System.currentTimeMillis() - hit.first > CROSS_CACHE_TTL_MS) {
+            crossFindCache.remove(songKey)
+            return null
+        }
+        return hit.second
+    }
+
+    @Synchronized
+    private fun putCrossFind(songKey: String, result: CrossSourceFinder.Result) {
+        crossFindCache[songKey] = System.currentTimeMillis() to result
+    }
 
     private val cache = object : LinkedHashMap<String, CachedUrl>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedUrl>?): Boolean =
@@ -79,11 +154,17 @@ class UrlResolver @Inject constructor(
         return hit
     }
 
-    /** 解析（命中缓存直接返回）。同一 key 并发只打一次网络。 */
+    /**
+     * 解析（命中缓存直接返回）。同一 key 并发只打一次网络。
+     *
+     * [allowCrossSource]：原平台解析失败时是否自动跨平台换源。
+     * 正在播/切歌预热/失败自愈传 true；预取传 false。
+     */
     suspend fun resolve(
         song: Song,
         quality: AudioQuality,
         force: Boolean = false,
+        allowCrossSource: Boolean = true,
     ): CachedUrl {
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
         val key = keyOf("${song.source.name}|${song.id}", quality)
@@ -102,15 +183,25 @@ class UrlResolver @Inject constructor(
                     // 非 force 命中直接用；force 时若等待期间别人刚刷新过，也不用再打一次
                     return@withLock hit
                 }
-                val resolved: ResolvedSource = provider.resolve(song, quality)
-                val cached = CachedUrl(
-                    url = resolved.url,
-                    headers = resolved.headers,
-                    expiresAtMs = resolved.expiresAtMs,
-                    encrypted = resolved.encrypted,
-                    fallbackUrl = resolved.fallbackUrl,
-                    actualQuality = resolved.actualQuality,
-                )
+                val cached = try {
+                    val resolved: ResolvedSource = provider.resolve(song, quality)
+                    CachedUrl(
+                        url = resolved.url,
+                        headers = resolved.headers,
+                        expiresAtMs = resolved.expiresAtMs,
+                        encrypted = resolved.encrypted,
+                        fallbackUrl = resolved.fallbackUrl,
+                        actualQuality = resolved.actualQuality,
+                        actualSource = song.source,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // 原平台解析失败（地区受限/试听拦截/无直连都汇到这里）：
+                    // 自动跨平台匹配同曲换源；换不到把原因并进原错误如实抛
+                    if (!allowCrossSource) throw e
+                    crossSourceResolve(song, quality, e) ?: throw e
+                }
                 // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
                 if (genAtStart == clearGeneration &&
                     keyGenAtStart == (keyGenerations[key] ?: 0L)
@@ -125,6 +216,102 @@ class UrlResolver @Inject constructor(
                 if (entry.refs <= 0) locks.remove(key, entry)
             }
         }
+    }
+
+    /**
+     * 强制跨平台换源解析（不先试原平台）：直链拿到了但播放失败
+     * （CDN 403/地区拦截在流上才暴露）时，播放器自愈链最后一步用。
+     * 成功则写入原曲缓存键并返回；无可换候选/候选也失败返回 null。
+     */
+    suspend fun resolveViaCrossSource(song: Song, quality: AudioQuality): CachedUrl? {
+        val cached = crossSourceResolve(song, quality, cause = null) ?: return null
+        put(keyOf("${song.source.name}|${song.id}", quality), cached)
+        return cached
+    }
+
+    /**
+     * 跨平台匹配同曲并逐个候选尝试解析。只自动用
+     * [com.yieyu.core.domain.util.MatchAssessment.autoAcceptable] 的候选
+     * （高置信，或仅缺时长没法校验）；中置信其余情况留给手动换源。
+     * 全部失败时若 [cause] 非空，把换源结论并进它的消息再抛
+     * （用户要知道「试过换源了」而不是只看到原平台的错）。
+     */
+    private suspend fun crossSourceResolve(
+        song: Song,
+        quality: AudioQuality,
+        cause: Exception?,
+    ): CachedUrl? {
+        if (song.isLocalFile() || song.title.isBlank()) return null
+        val songKey = "${song.source.name}|${song.id}"
+        val found = cachedCrossFind(songKey) ?: try {
+            crossSourceFinder.find(song).also { putCrossFind(songKey, it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        // 自动换源最多试 3 个候选：再多就是拿播放恢复时间换成功率，不值
+        val auto = found.candidates
+            .filter { it.assessment.autoAcceptable }
+            .take(MAX_AUTO_CROSS_TRIES)
+        val tried = mutableListOf<String>()
+        for (candidate in auto) {
+            try {
+                val resolved = provider.resolve(candidate.song, quality)
+                val note = buildString {
+                    append(song.source.label)
+                    append(
+                        if (cause == null) {
+                            "播放失败，已换源："
+                        } else {
+                            "无法播放，已换源："
+                        },
+                    )
+                    append(candidate.song.source.label)
+                    if (candidate.assessment.downgrades.isNotEmpty()) {
+                        append("（")
+                        append(candidate.assessment.label)
+                        append("）")
+                    }
+                }
+                val cached = CachedUrl(
+                    url = resolved.url,
+                    headers = resolved.headers,
+                    expiresAtMs = resolved.expiresAtMs,
+                    encrypted = resolved.encrypted,
+                    fallbackUrl = resolved.fallbackUrl,
+                    actualQuality = resolved.actualQuality,
+                    actualSource = candidate.song.source,
+                    sourceSwitchNote = note,
+                )
+                // 候选自己的键也存一份：之后直接播候选版本不用再解析
+                put(
+                    keyOf(
+                        "${candidate.song.source.name}|${candidate.song.id}",
+                        quality,
+                    ),
+                    cached.copy(sourceSwitchNote = null),
+                )
+                return cached
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                tried += "${candidate.song.source.label}：${e.message ?: "解析失败"}"
+            }
+        }
+        if (cause != null && found.searchedPlatforms.isNotEmpty()) {
+            val summary = when {
+                auto.isEmpty() && found.candidates.isNotEmpty() ->
+                    "其他平台有疑似同曲但置信不足，未自动换源，可在歌曲菜单手动换源"
+                auto.isEmpty() ->
+                    "已在${found.searchedPlatforms.joinToString("、") { it.label }}" +
+                        "找过同名同歌手版本，未匹配到"
+                else ->
+                    "已尝试换源但均失败（${tried.joinToString("；")}）"
+            }
+            throw IllegalStateException("${cause.message ?: "解析失败"}；$summary", cause)
+        }
+        return null
     }
 
     /** [songKey] 形如 "NETEASE|123"，与 resolve 的键一致（带平台） */
@@ -154,7 +341,9 @@ class UrlResolver @Inject constructor(
         for (song in songs.distinctBy { "${it.source.name}|${it.id}" }.take(PREFETCH_MAX)) {
             scope.launch {
                 try {
-                    resolve(song, quality)
+                    // 预取不换源：为下一首提前搜五个平台不值得，
+                    // 真切到它解析失败时 resolve 会自动换
+                    resolve(song, quality, allowCrossSource = false)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -196,6 +385,13 @@ class UrlResolver @Inject constructor(
         const val SAFE_TTL_MS = 5 * 60 * 1000L
 
         const val PREFETCH_MAX = 4
+
+        /** 自动换源单次最多尝试的候选数（上限防恢复链拖长） */
+        const val MAX_AUTO_CROSS_TRIES = 3
+
+        /** 换源查找结果缓存：容量与 TTL（负结果也缓存，防反复搜） */
+        const val CROSS_CACHE_CAPACITY = 32
+        const val CROSS_CACHE_TTL_MS = 10 * 60 * 1000L
 
         /** [songKey] 应带平台，如 "NETEASE|123" */
         fun keyOf(songKey: String, quality: AudioQuality): String = "$songKey|${quality.name}"

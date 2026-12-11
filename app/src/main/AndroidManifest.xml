@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 桌面歌词悬浮窗：运行时还要用户在系统设置里手动授权（设置页引导） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 设置页「允许后台运行」直达系统放行框：息屏被电池优化杀后台时
+         锁屏播控会消失；只在用户点按钮时请求，不自动弹 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Lyricon Provider SDK 声明 minSdk 27；本 App minSdk 24，运行时按
          API 27+ 门控推送（低版本开关打开也不推送），故允许合并 -->
@@ -86,6 +89,13 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="audio/*" />
+            </intent-filter>
+            <!-- 其他 App 分享文本进来（番茄分享单曲/歌单链接）：进导入页预填，
+                 不自动拉取，用户点按钮确认后才解析 -->
+            <intent-filter android:label="导入到 YieYu Music">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
     </application>

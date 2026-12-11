@@ -68,10 +68,36 @@ assertTrue(qqSong is PlaylistImportLink.Invalid)
 }
 
 @Test
+fun kugouKuwoBilibiliPlaylistLinks() {
+assertEquals(
+PlaylistImportLink.Parsed(MusicPlatform.KUGOU, "123456"),
+PlaylistImportLinkParser.parse("https://www.kugou.com/yy/special/single/123456.html"),
+)
+assertEquals(
+PlaylistImportLink.Parsed(MusicPlatform.KUWO, "123456"),
+PlaylistImportLinkParser.parse("https://www.kuwo.cn/playlist_detail/123456"),
+)
+assertEquals(
+PlaylistImportLink.Parsed(MusicPlatform.BILIBILI, "123456"),
+PlaylistImportLinkParser.parse("https://space.bilibili.com/999/favlist?fid=123456"),
+)
+assertEquals(
+PlaylistImportLink.Parsed(MusicPlatform.BILIBILI, "123456"),
+PlaylistImportLinkParser.parse("https://www.bilibili.com/list/ml123456"),
+)
+// 单曲/视频链接明确拒绝，不拿去查歌单
+assertTrue(
+PlaylistImportLinkParser.parse("https://www.kuwo.cn/play_detail/123")
+is PlaylistImportLink.Invalid,
+)
+assertTrue(
+PlaylistImportLinkParser.parse("https://www.bilibili.com/video/BV1xx411c7mD")
+is PlaylistImportLink.Invalid,
+)
+}
+
+@Test
 fun otherPlatformAndGarbageRejected() {
-val kugou = PlaylistImportLinkParser.parse("https://www.kugou.com/yy/special/single/123.html")
-assertTrue(kugou is PlaylistImportLink.Invalid)
-assertTrue((kugou as PlaylistImportLink.Invalid).reason.contains("其他平台"))
 
 assertTrue(PlaylistImportLinkParser.parse("") is PlaylistImportLink.Invalid)
 assertTrue(PlaylistImportLinkParser.parse("随便一段话") is PlaylistImportLink.Invalid)

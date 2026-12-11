@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -183,6 +184,7 @@ fun PlayerRoute(
         onLyricAnimationChange = viewModel::setLyricAnimationEnabled,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
+        onLoadCrossSource = viewModel::loadCrossSource,
     )
 }
 
@@ -217,6 +219,8 @@ fun PlayerScreen(
     onLyricAnimationChange: (Boolean) -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
+    /** 「更多 > 歌曲 > 换源」拉跨平台同曲候选；null 不给入口 */
+    onLoadCrossSource: (suspend (Song) -> List<com.yieyu.core.domain.util.CrossSourceCandidate>)? = null,
 ) {
     val tokens = LocalYieYuTokens.current
     val context = LocalContext.current
@@ -236,6 +240,7 @@ fun PlayerScreen(
     var showVolume by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
     var showComments by remember { mutableStateOf(false) }
+    var showCrossSource by remember { mutableStateOf(false) }
     // 歌词模式控制区：默认显示、3 秒无操作自动隐藏、点按唤回（overlay 不挤歌词）
     var controlsVisible by remember { mutableStateOf(true) }
     var lastWakeMs by remember { mutableLongStateOf(0L) }
@@ -603,7 +608,30 @@ fun PlayerScreen(
                 moreSection = null
                 showComments = true
             },
+            onCrossSource = if (onLoadCrossSource != null) {
+                {
+                    moreSection = null
+                    showCrossSource = true
+                }
+            } else {
+                null
+            },
         )
+    }
+
+    if (showCrossSource && onLoadCrossSource != null) {
+        state.song?.let { song ->
+            CrossSourceSheet(
+                song = song,
+                actualSource = state.actualSource,
+                onLoad = { onLoadCrossSource(song) },
+                onPick = { candidate ->
+                    showCrossSource = false
+                    onIntent(PlayerIntent.PlayCrossSource(candidate))
+                },
+                onDismiss = { showCrossSource = false },
+            )
+        }
     }
 
     playlistTarget?.let { target ->
@@ -1416,6 +1444,14 @@ private fun StatusSlot(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
                     color = tokens.onBackgroundVariant,
                 )
             }
+            // 跨平台换源说明：实际来源如实标注，不冒充原平台
+            state.sourceSwitchNote != null -> Text(
+                text = state.sourceSwitchNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onBackgroundVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             else -> PlaybackFeatureStatus(state)
         }
     }
@@ -1640,6 +1676,91 @@ private fun SwitchRow(
 }
 
 /**
+ * 手动换源候选面板：展开才去其他平台搜同曲，候选带置信标注；
+ * 没匹配到/搜索失败如实呈现。点选原地替换当前曲保队列保进度。
+ */
+@Composable
+private fun CrossSourceSheet(
+    song: Song,
+    actualSource: com.yieyu.core.domain.repository.MusicPlatform?,
+    onLoad: suspend () -> List<com.yieyu.core.domain.util.CrossSourceCandidate>,
+    onPick: (com.yieyu.core.domain.util.CrossSourceCandidate) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    var result by remember(song.source, song.id) {
+        mutableStateOf<Result<List<com.yieyu.core.domain.util.CrossSourceCandidate>>?>(null)
+    }
+    var retry by remember(song.source, song.id) { mutableStateOf(0) }
+    LaunchedEffect(retry) {
+        if (result == null) {
+            result = try {
+                Result.success(onLoad())
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+    PlayerSheet(onDismiss = onDismiss) {
+        SheetHeader(title = "换源", onClose = onDismiss)
+        Text(
+            text = "「${song.title}」原平台 ${song.source.label}" +
+                (actualSource?.takeIf { it != song.source }
+                    ?.let { "，当前实际来源 ${it.label}" } ?: "") +
+                "。点选后以该平台版本继续播，进度保留。",
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        val current = result
+        when {
+            current == null -> Text(
+                text = "正在其他平台找同名同歌手的版本…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.onBackgroundVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+            )
+            current.isFailure -> {
+                Text(
+                    text = "换源查找失败：${current.exceptionOrNull()?.message ?: "网络错误"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.onBackgroundVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                )
+                MenuRow(
+                    icon = Icons.Filled.SwapHoriz,
+                    label = "重试",
+                    onClick = {
+                        result = null
+                        retry++
+                    },
+                )
+            }
+            current.getOrThrow().isEmpty() -> Text(
+                text = "其他平台没匹配到同名同歌手、时长接近的版本。" +
+                    "同名异曲和 Live/Remix 等不同版本不会列进来，免得换错歌。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.onBackgroundVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+            )
+            else -> current.getOrThrow().forEach { candidate ->
+                MenuRow(
+                    icon = Icons.Filled.MusicNote,
+                    label = candidate.song.source.label,
+                    sublabel = "${candidate.song.title} — " +
+                        candidate.song.artist.ifBlank { "未知歌手" } +
+                        " · ${candidate.assessment.label}",
+                    onClick = { onPick(candidate) },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+/**
  * 「更多」分层面板：第一层只列 播放/音效/歌曲/显示 四个板块 + 两个直达项，
  * 点板块进小板块（返回箭头回第一层），每层项数克制，不再一页堆全部。
  */
@@ -1671,6 +1792,8 @@ private fun MoreSheet(
     onQuality: () -> Unit,
     onEqEditor: () -> Unit,
     onComments: () -> Unit,
+    /** 手动换源入口；null 不显示（本地文件/未接线） */
+    onCrossSource: (() -> Unit)? = null,
 ) {
     val tokens = LocalYieYuTokens.current
     PlayerSheet(onDismiss = onDismiss) {
@@ -1702,7 +1825,7 @@ private fun MoreSheet(
                 MenuRow(
                     icon = Icons.Filled.MusicNote,
                     label = "歌曲",
-                    sublabel = "收藏 / 下载 / 加歌单 / 海报 / 分享",
+                    sublabel = "收藏 / 下载 / 加歌单 / 换源 / 海报 / 分享",
                     chevron = true,
                     onClick = { onSectionChange(MoreSection.SONG) },
                 )
@@ -1793,6 +1916,19 @@ private fun MoreSheet(
                     chevron = true,
                     onClick = onAddToPlaylist,
                 )
+                if (onCrossSource != null) {
+                    MenuRow(
+                        icon = Icons.Filled.SwapHoriz,
+                        label = "换源",
+                        sublabel = state.actualSource
+                            ?.takeIf { it != song?.source }
+                            ?.let { "当前实际来源 ${it.label} · 点选其他平台版本" }
+                            ?: "其他平台同名同歌手版本",
+                        enabled = state.hasMedia,
+                        chevron = true,
+                        onClick = onCrossSource,
+                    )
+                }
                 MenuRow(
                     icon = Icons.Filled.Image,
                     label = "歌词海报",
@@ -1967,7 +2103,15 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                     InfoRow("歌名", song.title)
                     InfoRow("歌手", song.artist.ifBlank { "未知歌手" })
                     InfoRow("专辑", song.album?.takeIf { it.isNotBlank() } ?: "—")
-                    InfoRow("平台", song.source.label)
+                    InfoRow(
+                        "平台",
+                        song.source.label + (
+                            state.actualSource
+                                ?.takeIf { it != song.source }
+                                ?.let { " · 实际播放来源 ${it.label}（已换源）" }
+                                ?: ""
+                            ),
+                    )
                     InfoRow(
                         "音质",
                         "请求 ${state.quality.label}" +

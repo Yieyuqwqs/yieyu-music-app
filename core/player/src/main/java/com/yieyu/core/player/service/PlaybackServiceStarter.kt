@@ -35,7 +35,13 @@ class PlaybackServiceStarter @Inject constructor(
      * media3 会立刻前台化）；false = 普通启动（前台场景建队列等）。
      */
     fun ensureStarted(foreground: Boolean = false) {
-        if (PlaybackService.isRunning) return
+        if (PlaybackService.isRunning) {
+            // 服务活着 ≠ 通知还在：息屏被 ROM 清掉/用户划掉后播放状态不变，
+            // media3 不会自己补发。每次「即将播放/建队列」顺手幂等重发一次
+            // （同 ID、服务内 1.5s 去重），锁屏播控靠事件恢复，不靠轮询。
+            PlaybackService.requestNotificationRefresh()
+            return
+        }
         val intent = Intent(context, PlaybackService::class.java)
         // 起不来不抛（后台启动限制等）：isRunning 仍为 false，下次 ensureStarted 会重试
         runCatching {

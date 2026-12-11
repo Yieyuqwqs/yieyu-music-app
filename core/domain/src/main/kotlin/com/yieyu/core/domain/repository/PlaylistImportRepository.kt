@@ -12,6 +12,10 @@ data class ImportedPlaylist(
     /** 平台报的曲目总数；实际拿到的可能更少（下架/上限截断），差额要如实告诉用户 */
     val declaredTrackCount: Int = 0,
     val songs: List<Song> = emptyList(),
+    /** 分享单曲导入（只有一首、来源平台可能无直连，播放走跨平台换源） */
+    val isSingleSong: Boolean = false,
+    /** 给用户看的来源说明（如「番茄分享页解析，播放时自动匹配其他平台音源」） */
+    val note: String? = null,
 ) {
     /** 有曲目没拿到（下架或超过导入上限） */
     val missingCount: Int get() = (declaredTrackCount - songs.size).coerceAtLeast(0)

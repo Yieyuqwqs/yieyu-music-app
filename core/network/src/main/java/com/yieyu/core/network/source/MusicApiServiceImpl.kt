@@ -33,12 +33,13 @@ class MusicApiServiceImpl @Inject constructor(
     qq: QqSearchProvider,
     bilibili: BilibiliSearchProvider,
     qishui: QishuiSearchProvider,
+    joox: JooxSearchProvider,
     private val resolver: ResolveClient,
     private val remoteConfig: RemoteConfigRepository,
 ) : MusicApiService {
 
     private val providers: Map<MusicPlatform, PlatformSearchProvider> =
-        listOf(netease, kuwo, kugou, qq, bilibili, qishui).associateBy { it.platform }
+        listOf(netease, kuwo, kugou, qq, bilibili, qishui, joox).associateBy { it.platform }
 
     override suspend fun search(
         keyword: String,

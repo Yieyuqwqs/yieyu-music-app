@@ -66,6 +66,9 @@ internal object BackupCodec {
         val searchHistory: List<String>,
         val theme: ThemeSettings?,
         val eqPresets: List<EqCurve>,
+        /** 首页问候开关/昵称；旧备份没有此字段为 null，导入时不覆盖本机 */
+        val greetingEnabled: Boolean? = null,
+        val nickname: String? = null,
     )
 
     fun encode(
@@ -77,6 +80,8 @@ internal object BackupCodec {
         theme: ThemeSettings,
         eqPresets: List<EqCurve>,
         nowMs: Long,
+        greetingEnabled: Boolean? = null,
+        nickname: String? = null,
     ): String {
         val payload = PayloadDto(
             favorites = library.favorites.map { it.toDto() },
@@ -171,11 +176,17 @@ internal object BackupCodec {
                     backgroundFocusY = it.backgroundFocusY,
                     backgroundZoom = it.backgroundZoom,
                     backgroundDriftEnabled = it.backgroundDriftEnabled,
+                    miniPlayerLyricEnabled = it.miniPlayerLyricEnabled,
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
                 EqPresetDto(name = it.name, gainsDb = it.gainsDb)
             },
+            greetingEnabled = greetingEnabled,
+            // 空昵称写 null（字段缺席）：与旧备份同形，也少暴露无意义字段
+            nickname = nickname?.let {
+                com.yieyu.core.domain.util.HomeGreeting.sanitizeNickname(it)
+            }?.takeIf { it.isNotEmpty() },
         )
         val file = BackupFileDto(
             format = FORMAT,
@@ -324,11 +335,17 @@ internal object BackupCodec {
                     backgroundFocusY = it.backgroundFocusY,
                     backgroundZoom = it.backgroundZoom,
                     backgroundDriftEnabled = it.backgroundDriftEnabled,
+                    // 旧备份没有此字段（null）：回退默认开，与 ThemeSettings 起始值一致
+                    miniPlayerLyricEnabled = it.miniPlayerLyricEnabled ?: true,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
                 payload.eqPresets.map { EqCurve(name = it.name, gainsDb = it.gainsDb) },
             ),
+            greetingEnabled = payload.greetingEnabled,
+            nickname = payload.nickname?.let {
+                com.yieyu.core.domain.util.HomeGreeting.sanitizeNickname(it)
+            }?.takeIf { it.isNotEmpty() },
         )
     }
 
@@ -410,6 +427,13 @@ internal data class PayloadDto(
     val searchHistory: List<String> = emptyList(),
     val theme: ThemeDto? = null,
     val eqPresets: List<EqPresetDto> = emptyList(),
+    /**
+     * 首页问候开关 + 昵称。刻意可空且排在末尾：旧备份没有这两行，
+     * explicitNulls=false 让规范编码里整行缺席，旧备份校验和仍对得上；
+     * 新备份才写。非空默认值会让旧备份解码后重编码多行、校验和必挂。
+     */
+    val greetingEnabled: Boolean? = null,
+    val nickname: String? = null,
 )
 
 @Serializable
@@ -471,6 +495,13 @@ internal data class ThemeDto(
     val backgroundFocusY: Float = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
     val backgroundZoom: Float = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
     val backgroundDriftEnabled: Boolean = false,
+    /**
+     * 迷你播放器歌词行开关。刻意可空：旧备份没有此字段时为 null，
+     * explicitNulls=false 让它在规范编码里整行缺席，旧备份的校验和
+     * （按无此字段的 payload 算的）仍对得上；新备份写 true/false。
+     * 非空默认值会让旧备份解码后重编码多一行、校验和必挂。
+     */
+    val miniPlayerLyricEnabled: Boolean? = null,
 )
 
 @Serializable

@@ -117,7 +117,7 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
                 }
             }
             item {
-                ToolCard(Icons.Filled.PlaylistAdd, "导入歌单", "网易云 / QQ 链接") {
+                ToolCard(Icons.Filled.PlaylistAdd, "导入歌单", "分享单曲 / 歌单链接") {
                     onOpen(LibraryExtraPage.IMPORT)
                 }
             }
@@ -172,6 +172,8 @@ internal fun LibraryExtraHost(
     onMessage: (String) -> Unit,
     onOpenArtist: (Song) -> Unit,
     onOpenAlbum: (Song) -> Unit,
+    /** 系统分享（ACTION_SEND）带进来的文本，进导入页预填 */
+    sharedImportText: String? = null,
 ) {
     BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize()) {
@@ -179,7 +181,7 @@ internal fun LibraryExtraHost(
         when (page) {
             LibraryExtraPage.STATS -> StatsPage(viewModel, onOpenArtist, onOpenAlbum)
             LibraryExtraPage.SMART -> SmartPage(viewModel, onOpenArtist, onOpenAlbum)
-            LibraryExtraPage.IMPORT -> ImportPage(viewModel, onMessage)
+            LibraryExtraPage.IMPORT -> ImportPage(viewModel, onMessage, sharedImportText)
             LibraryExtraPage.BACKUP -> BackupPage(viewModel, onMessage)
         }
     }
@@ -577,9 +579,15 @@ private fun SmartCard(
 private fun ImportPage(
     viewModel: LibraryExtrasViewModel,
     onMessage: (String) -> Unit,
+    sharedImportText: String? = null,
 ) {
     val state by viewModel.importState.collectAsStateWithLifecycle()
     var text by rememberSaveable { mutableStateOf("") }
+    // 系统分享带进来的文本预填（新分享覆盖旧输入，只填不自动拉取，
+    // 拉不拉由用户点按钮确认）
+    androidx.compose.runtime.LaunchedEffect(sharedImportText) {
+        if (!sharedImportText.isNullOrBlank()) text = sharedImportText
+    }
     var barePlatformName by rememberSaveable { mutableStateOf(MusicPlatform.NETEASE.name) }
     val barePlatform = MusicPlatform.entries.firstOrNull { it.name == barePlatformName }
         ?: MusicPlatform.NETEASE
@@ -590,10 +598,30 @@ private fun ImportPage(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {
         item {
+            // 小板块一：分享单曲
             Text(
-                "粘贴网易云或 QQ 的歌单分享链接（或纯数字歌单 ID），" +
+                "分享单曲",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "粘贴番茄音乐的分享文案或链接（也可以在番茄里点分享、选本 App），" +
+                    "解析出歌名/歌手后预览。番茄无直连播放，点播时自动匹配" +
+                    "其他平台同名同歌手版本，实际来源会如实标注。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            // 小板块二：歌单链接
+            Text(
+                "歌单链接",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "粘贴网易云 / QQ / 酷狗 / 酷我歌单或哔哩收藏夹链接（或纯数字歌单 ID），" +
                     "拉取后预览确认，再存成本地歌单。匿名接口，不需要登录；" +
-                    "私密歌单拿不到。QQ 歌曲当前解析被拒，导入后暂时播不了。",
+                    "私密歌单拿不到。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -601,8 +629,8 @@ private fun ImportPage(
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                label = { Text("歌单链接或 ID") },
-                placeholder = { Text("https://music.163.com/#/playlist?id=…") },
+                label = { Text("分享文案 / 链接 / 歌单 ID") },
+                placeholder = { Text("【音乐《歌名》—歌手】… 或歌单链接") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 maxLines = 4,
@@ -635,7 +663,7 @@ private fun ImportPage(
                     Spacer(Modifier.width(8.dp))
                     Text("拉取中…")
                 } else {
-                    Text("拉取歌单预览")
+                    Text("拉取预览")
                 }
             }
         }
@@ -698,12 +726,12 @@ private fun ImportPage(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
-                        if (imported.platform == MusicPlatform.QQ) {
+                        imported.note?.let { note ->
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "QQ 歌曲当前解析服务拒绝取链，导入后暂时播不了，先存着。",
+                                note,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Spacer(Modifier.height(8.dp))
@@ -723,15 +751,43 @@ private fun ImportPage(
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = {
-                                    viewModel.confirmImport()?.let(onMessage)
-                                },
-                                modifier = Modifier.weight(1f),
-                            ) { Text("导入为本地歌单") }
-                            OutlinedButton(onClick = { viewModel.resetImport() }) {
-                                Text("取消")
+                        if (imported.isSingleSong) {
+                            // 分享单曲：直接播（自动换源）/ 收藏 / 建歌单，三选一
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = { viewModel.playPreview() },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("播放") }
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.favoritePreview()?.let(onMessage)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("收藏") }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.confirmImport()?.let(onMessage)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("导入为本地歌单") }
+                                OutlinedButton(onClick = { viewModel.resetImport() }) {
+                                    Text("取消")
+                                }
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        viewModel.confirmImport()?.let(onMessage)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("导入为本地歌单") }
+                                OutlinedButton(onClick = { viewModel.resetImport() }) {
+                                    Text("取消")
+                                }
                             }
                         }
                     }

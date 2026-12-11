@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongPart
+import com.yieyu.core.domain.util.CrossSourceCandidate
 import com.yieyu.core.domain.model.downloadQualityNote
 import com.yieyu.core.domain.model.downloadQualityOptions
 
@@ -47,6 +48,10 @@ import com.yieyu.core.domain.model.downloadQualityOptions
  * - 「选择分P」同为两级（哔哩多P视频）：展开时才拉分P列表
  *   （[onLoadParts]），点一P以全部分P为队列从该P开始播
  *   （[onPlayPart]）；单P/拉取失败都如实呈现，不给假列表；
+ * - 「换源」同为两级（跨平台同曲）：展开时才去其他平台搜同曲
+ *   （[onLoadCrossSource]），候选带置信标注（高/中置信、时长差、
+ *   未校验项），点选以该平台版本播放（[onPlayCrossSource]）；
+ *   没匹配到/搜索失败都如实呈现，不给假候选；
  * - core/ui 不引图标库（见 [CoverImage]），所以是纯文字行，行高 ≥52dp 好点。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,11 +76,16 @@ fun SongActionsSheet(
     onLoadParts: (suspend () -> List<SongPart>)? = null,
     /** 点选一P：该P + 全部分P（调用方以全部分P为队列从该P播） */
     onPlayPart: ((SongPart, List<SongPart>) -> Unit)? = null,
+    /** 拉跨平台同曲候选；与 [onPlayCrossSource] 都非 null 才显示「换源」 */
+    onLoadCrossSource: (suspend () -> List<CrossSourceCandidate>)? = null,
+    /** 点选候选：以该平台版本播放（当前曲则原地替换保队列保进度） */
+    onPlayCrossSource: ((CrossSourceCandidate) -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
-    // 换一首歌打开菜单时回到第一级，不停留在上一首的音质/分P板块
+    // 换一首歌打开菜单时回到第一级，不停留在上一首的音质/分P/换源板块
     var showQuality by remember(song.source, song.id) { mutableStateOf(false) }
     var showParts by remember(song.source, song.id) { mutableStateOf(false) }
+    var showCrossSource by remember(song.source, song.id) { mutableStateOf(false) }
     // 分P板块状态：null=未拉/拉取中，Result 区分失败与空（单P）
     var partsResult by remember(song.source, song.id) {
         mutableStateOf<Result<List<SongPart>>?>(null)
@@ -85,6 +95,22 @@ fun SongActionsSheet(
         if (showParts && onLoadParts != null && partsResult == null) {
             partsResult = try {
                 Result.success(onLoadParts())
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+    // 换源板块状态：与分P同构（null=未拉/拉取中）
+    var crossResult by remember(song.source, song.id) {
+        mutableStateOf<Result<List<CrossSourceCandidate>>?>(null)
+    }
+    var crossRetry by remember(song.source, song.id) { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(showCrossSource, crossRetry) {
+        if (showCrossSource && onLoadCrossSource != null && crossResult == null) {
+            crossResult = try {
+                Result.success(onLoadCrossSource())
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -188,7 +214,93 @@ fun SongActionsSheet(
                 }
             }
 
-            if (showParts && onLoadParts != null && onPlayPart != null) {
+            if (showCrossSource && onLoadCrossSource != null && onPlayCrossSource != null) {
+                // ---- 第二级：换源（跨平台同曲候选）----
+                actionRow("‹ 换源", { showCrossSource = false }, trailing = song.source.label)
+                val result = crossResult
+                when {
+                    result == null -> Text(
+                        text = "正在其他平台找同名同歌手的版本…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    result.isFailure -> {
+                        Text(
+                            text = "换源查找失败：${result.exceptionOrNull()?.message ?: "网络错误"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        )
+                        actionRow("重试", {
+                            crossResult = null
+                            crossRetry++
+                        })
+                    }
+                    result.getOrThrow().isEmpty() -> Text(
+                        text = "其他平台没匹配到同名同歌手、时长接近的版本。" +
+                            "同名异曲和 Live/Remix 等不同版本不会列进来，免得换错歌。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    else -> {
+                        val candidates = result.getOrThrow()
+                        Text(
+                            text = "点选后以该平台版本播放，实际来源会如实标注",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        )
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            modifier = Modifier.heightIn(max = 420.dp),
+                        ) {
+                            items(candidates.size) { index ->
+                                val candidate = candidates[index]
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .clickable {
+                                            haptics.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove,
+                                            )
+                                            onDismiss()
+                                            onPlayCrossSource(candidate)
+                                        }
+                                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = candidate.song.source.label,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${candidate.song.title} — " +
+                                                candidate.song.artist.ifBlank { "未知歌手" } +
+                                                " · ${candidate.assessment.label}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (candidate.song.durationMs > 0) {
+                                        Text(
+                                            text = formatDuration(candidate.song.durationMs),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (showParts && onLoadParts != null && onPlayPart != null) {
                 // ---- 第二级：选择分P（哔哩多P视频）----
                 actionRow("‹ 选择分P", { showParts = false }, trailing = song.source.label)
                 val result = partsResult
@@ -388,6 +500,16 @@ fun SongActionsSheet(
                         null
                     },
                     trailing = "›",
+                )
+                // 换源入口：本地文件没法跨平台匹配，调用方传 null 不显示
+                actionRow(
+                    label = "换源",
+                    action = if (onLoadCrossSource != null && onPlayCrossSource != null) {
+                        { showCrossSource = true }
+                    } else {
+                        null
+                    },
+                    trailing = "其他平台同曲 ›",
                 )
                 // 没名字也没 id 时入口是假的，不显示（与 ArtistAlbumText 的可点规则一致）
                 actionRow(

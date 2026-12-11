@@ -127,9 +127,21 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
+    abstract fun bindHomeGreetingSettings(
+        impl: com.yieyu.core.network.HomeGreetingSettingsImpl,
+    ): com.yieyu.core.domain.repository.HomeGreetingSettings
+
+    @Binds
+    @Singleton
     abstract fun bindPlaylistImportRepository(
         impl: PlaylistImportRepositoryImpl,
     ): PlaylistImportRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindShareImportRepository(
+        impl: com.yieyu.core.network.source.ShareImportRepositoryImpl,
+    ): com.yieyu.core.domain.repository.ShareImportRepository
 
     @Binds
     @Singleton

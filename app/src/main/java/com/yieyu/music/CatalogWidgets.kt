@@ -116,8 +116,10 @@ internal fun SongActionsHost(
     onRemove: ((Song) -> Unit)? = null,
     removeLabel: String = "移除",
 ) {
-    // 分P接线各列表共用（哔哩多P）；无条件取 VM 保证组合调用顺序稳定
+    // 分P/换源接线各列表共用；无条件取 VM 保证组合调用顺序稳定
     val partsViewModel: SongPartsViewModel =
+        androidx.hilt.navigation.compose.hiltViewModel()
+    val crossSourceViewModel: CrossSourceViewModel =
         androidx.hilt.navigation.compose.hiltViewModel()
     if (song == null) return
     val isBilibili = song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
@@ -141,6 +143,16 @@ internal fun SongActionsHost(
         },
         onPlayPart = if (isBilibili) {
             partsViewModel::playPart
+        } else {
+            null
+        },
+        onLoadCrossSource = if (CrossSourceViewModel.canCrossSource(song)) {
+            { crossSourceViewModel.candidates(song) }
+        } else {
+            null
+        },
+        onPlayCrossSource = if (CrossSourceViewModel.canCrossSource(song)) {
+            { candidate -> crossSourceViewModel.playCandidate(song, candidate) }
         } else {
             null
         },

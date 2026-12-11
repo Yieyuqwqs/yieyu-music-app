@@ -47,6 +47,7 @@ fun DiscoverRoute(
 
     Column(Modifier.fillMaxSize()) {
         SimpleTopBar(title = "发现 · 网易云", onBack = onBack)
+        HomeGreetingHeader(fallbackZh = "逛一逛", fallbackEn = "Browse")
 
         if (state.loading) {
             CenterHint(text = "", loading = true)

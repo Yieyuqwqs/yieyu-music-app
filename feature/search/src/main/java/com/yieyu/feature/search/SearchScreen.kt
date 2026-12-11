@@ -82,6 +82,8 @@ import com.yieyu.core.ui.highlightCombinedClickable
 
 @Composable
 fun SearchRoute(
+    /** 首页问候区插槽（app 层注入，feature 层不感知设置/统计） */
+    header: @Composable () -> Unit = {},
     onOpenDiscover: () -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
@@ -103,11 +105,13 @@ fun SearchRoute(
     SearchScreen(
         state = state,
         onIntent = viewModel::dispatch,
+        header = header,
         onOpenDiscover = onOpenDiscover,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
         downloadQuality = downloadQuality,
         onLoadParts = viewModel::loadParts,
+        onLoadCrossSource = viewModel::loadCrossSource,
     )
 }
 
@@ -116,12 +120,15 @@ fun SearchScreen(
     state: SearchUiState,
     onIntent: (SearchIntent) -> Unit,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
     onOpenDiscover: () -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
     downloadQuality: AudioQuality? = null,
     /** 菜单「选择分P」拉列表（哔哩多P）；null 不给入口 */
     onLoadParts: (suspend (Song) -> List<com.yieyu.core.domain.model.SongPart>)? = null,
+    /** 菜单「换源」拉跨平台同曲候选；null 不给入口 */
+    onLoadCrossSource: (suspend (Song) -> List<com.yieyu.core.domain.util.CrossSourceCandidate>)? = null,
 ) {
     // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
     // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
@@ -215,6 +222,7 @@ fun SearchScreen(
                 .fillMaxSize()
                 .imePadding(),
         ) {
+            header()
             // 发现入口：不改底部 Tab，多一条"逛"的路就够
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp),
@@ -546,6 +554,15 @@ fun SearchScreen(
                     { part, parts ->
                         sheetSong = null
                         onIntent(SearchIntent.PlayPart(part, parts))
+                    }
+                } else {
+                    null
+                },
+                onLoadCrossSource = onLoadCrossSource?.let { load -> { load(song) } },
+                onPlayCrossSource = if (onLoadCrossSource != null) {
+                    { candidate ->
+                        sheetSong = null
+                        onIntent(SearchIntent.PlayCrossSource(song, candidate))
                     }
                 } else {
                     null

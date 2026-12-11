@@ -23,6 +23,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 playMode = intent.playback.playMode,
                 quality = intent.playback.quality,
                 actualQuality = intent.playback.actualQuality,
+                actualSource = intent.playback.actualSource,
+                sourceSwitchNote = intent.playback.sourceSwitchNote,
                 isQualitySwitching = intent.playback.isQualitySwitching,
                 dataSaverActive = intent.playback.dataSaverActive,
                 dataSaverQuality = intent.playback.dataSaverQuality,

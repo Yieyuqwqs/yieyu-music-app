@@ -26,7 +26,7 @@ class DownloadQualityOptionsTest {
 
     @Test
     fun unconnectedPlatforms_noOptionsAndExplained() {
-        for (platform in listOf(MusicPlatform.JOOX, MusicPlatform.FANQIE)) {
+        for (platform in listOf(MusicPlatform.FANQIE)) {
             assertTrue(platform.downloadQualityOptions().isEmpty())
             assertNotNull(platform.downloadQualityNote())
         }
@@ -38,6 +38,7 @@ class DownloadQualityOptionsTest {
         for (platform in listOf(
             MusicPlatform.KUGOU,
             MusicPlatform.QISHUI,
+            MusicPlatform.JOOX,
         )) {
             assertEquals(
                 listOf(AudioQuality.STANDARD, AudioQuality.HIGH),
@@ -76,5 +77,6 @@ class DownloadQualityOptionsTest {
         assertTrue(MusicPlatform.QQ.downloadQualityNote()?.contains("登录") == true)
         assertTrue(MusicPlatform.KUGOU.downloadQualityNote()?.contains("VIP") == true)
         assertTrue(MusicPlatform.QISHUI.downloadQualityNote()?.contains("加密") == true)
+        assertTrue(MusicPlatform.JOOX.downloadQualityNote()?.contains("地区受限") == true)
     }
 }
