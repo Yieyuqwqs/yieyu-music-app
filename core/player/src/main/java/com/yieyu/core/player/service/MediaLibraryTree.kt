@@ -401,7 +401,8 @@ class YieyuLibraryCallback(
 
     // ---------------------------------------------------------------- 树数据
 
-    private fun childrenOf(parentId: String): List<MediaItem>? = when {
+    private fun childrenOf(parentId: String): List<MediaItem>? {
+        return when {
         parentId == ROOT -> listOf(
             folderItem(FAVORITES, "收藏", library.favorites.size),
             folderItem(PLAYLISTS, "我的歌单", library.playlists.size),
@@ -428,9 +429,11 @@ class YieyuLibraryCallback(
             }
         }
         else -> null
+        }
     }
 
-    private fun itemOf(mediaId: String): MediaItem? = when {
+    private fun itemOf(mediaId: String): MediaItem? {
+        return when {
         mediaId == ROOT -> folderItem(ROOT, "YieYu Music", 0)
         mediaId == FAVORITES -> folderItem(FAVORITES, "收藏", library.favorites.size)
         mediaId == PLAYLISTS -> folderItem(PLAYLISTS, "我的歌单", library.playlists.size)
@@ -461,6 +464,7 @@ class YieyuLibraryCallback(
             songItem(song, parts[1], songs.indexOf(song))
         }
         else -> null
+        }
     }
 
     /** 文件夹 id -> 其歌曲列表（点播文件夹用）；非文件夹返回 null */
