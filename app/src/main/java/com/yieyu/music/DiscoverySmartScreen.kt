@@ -1214,7 +1214,7 @@ private fun RadioSection(
                         modifier = Modifier.weight(1f),
                     ) { Text("刷新预览") }
                 }
-                if (preview != null && preview.tracks.isNotEmpty()) {
+                if (preview?.tracks?.isNotEmpty() == true) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "续播预览（依据逐首标注）",

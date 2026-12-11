@@ -234,9 +234,11 @@ private fun CoverWallPage(
         ) {
             staggeredItems(shown, key = { it.key }) { tile ->
                 CoverWallTile(tile) {
+                    val playlistId = tile.playlistId
+                    val tileSong = tile.song
                     when {
-                        tile.playlistId != null -> onOpenPlaylist(tile.playlistId)
-                        tile.song != null -> viewModel.playFrom(library.favorites, tile.song)
+                        playlistId != null -> onOpenPlaylist(playlistId)
+                        tileSong != null -> viewModel.playFrom(library.favorites, tileSong)
                     }
                 }
             }
@@ -766,7 +768,8 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-            if (cell?.dayStartMs == null) {
+            val dayStartMs = cell?.dayStartMs
+            if (cell == null || dayStartMs == null) {
                 Text(
                     text = "点一个日子，看看那天的心情和歌。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -778,7 +781,7 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
                 SimpleDateFormat("yyyy年M月d日", Locale.CHINA)
             }
             Text(
-                text = dateFormat.format(Date(cell.dayStartMs)),
+                text = dateFormat.format(Date(dayStartMs)),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
             )
@@ -822,11 +825,12 @@ private fun MoodDayDetail(cell: MoodCalendar.Cell?) {
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            val topSong = cell.entry?.topSongTitle
+            val entry = cell.entry
+            val topSong = entry?.topSongTitle
             if (!topSong.isNullOrBlank()) {
                 Text(
                     text = "那天最常听：《$topSong》" +
-                        (cell.entry.topSongArtist?.let { " · $it" } ?: ""),
+                        (entry?.topSongArtist?.let { " · $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
