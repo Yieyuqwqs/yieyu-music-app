@@ -148,12 +148,30 @@ class SourceMapperTest {
         assertEquals("1431292823", MusicPlatform.NETEASE.normalizeMusicId(" 1431292823 "))
     }
 
-    /** 云端实测结论钉在代码里：QQ/酷狗/酷我要卡密，网易云不要 */
+    /** 能力标记与 2026-12-11 匿名实测对齐：能搜/能解析如实标，未接入不假装 */
     @Test
-    fun requiresAuthst_matchesServerBehaviour() {
-        assertFalse(MusicPlatform.NETEASE.requiresAuthst)
-        assertTrue(MusicPlatform.QQ.requiresAuthst)
-        assertTrue(MusicPlatform.KUGOU.requiresAuthst)
-        assertTrue(MusicPlatform.KUWO.requiresAuthst)
+    fun platformCapability_matchesMeasuredReality() {
+        assertTrue(MusicPlatform.NETEASE.searchable)
+        assertTrue(MusicPlatform.NETEASE.resolvable)
+        assertTrue(MusicPlatform.KUWO.searchable)
+        assertTrue(MusicPlatform.KUGOU.searchable)
+        // QQ 正式搜索要登录，只有 smartbox 降级搜索
+        assertEquals(
+            com.yieyu.core.domain.repository.PlatformSearchLevel.DEGRADED,
+            MusicPlatform.QQ.searchLevel,
+        )
+        // 哔哩可搜不可播；汽水降级可搜可解析；JOOX/番茄未接入
+        assertTrue(MusicPlatform.BILIBILI.searchable)
+        assertFalse(MusicPlatform.BILIBILI.resolvable)
+        assertFalse(MusicPlatform.JOOX.searchable)
+        assertFalse(MusicPlatform.FANQIE.searchable)
+        assertTrue(MusicPlatform.QISHUI.searchable)
+        assertTrue(MusicPlatform.QISHUI.resolvable)
+        // QQ/酷狗解析实测被默认服务拒绝，文案如实标暂不可播放
+        assertTrue(MusicPlatform.QQ.resolveBlocked)
+        assertTrue(MusicPlatform.KUGOU.resolveBlocked)
+        assertEquals("可搜索 · 暂不可播放", MusicPlatform.KUGOU.capabilityNote)
+        assertEquals("未接入", MusicPlatform.JOOX.capabilityNote)
+        assertEquals("可搜索 · 暂不可播放", MusicPlatform.BILIBILI.capabilityNote)
     }
 }

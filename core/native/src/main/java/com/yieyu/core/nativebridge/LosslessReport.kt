@@ -1,5 +1,7 @@
 package com.yieyu.core.nativebridge
 
+import java.util.Locale
+
 /**
  * 假无损鉴别的一次统计结果，C 侧 [yieyu::LosslessReport] 的 Kotlin 镜像。
  *
@@ -35,19 +37,20 @@ data class LosslessReport(
             VERDICT_MID -> "大概率 192~256k · ${score} 分（硬削在 ${fmt(cutoffHz)}）"
             VERDICT_LOW -> "大概率 128k 或更低 · ${score} 分（硬削在 ${fmt(cutoffHz)}）"
             VERDICT_SOFT -> "高频自然衰减到 ${fmt(cutoffHz)}，判不了真假 · ${score} 分"
-            else -> "还判不了（已统计 ${"%.1f".format(seconds)} 秒）"
+            else -> "还判不了（已统计 ${"%.1f".format(Locale.US, seconds)} 秒）"
         }
 
     /** 一行紧凑写法，塞进音频自检行用（完整面板见 P4） */
     val short: String
         get() = if (!isConclusive) {
-            "?" + "%.0fs".format(seconds)
+            "?" + "%.0fs".format(Locale.US, seconds)
         } else {
-            "%.1fk/%.2f/%d".format(cutoffHz / 1000.0, confidence, verdict)
+            "%.1fk/%.2f/%d".format(Locale.US, cutoffHz / 1000.0, confidence, verdict)
         }
 
     private fun fmt(hz: Double): String =
-        if (hz >= 1000.0) "%.1fk".format(hz / 1000.0) else "%.0fHz".format(hz)
+        if (hz >= 1000.0) "%.1fk".format(Locale.US, hz / 1000.0)
+        else "%.0fHz".format(Locale.US, hz)
 
     companion object {
         const val VERDICT_UNKNOWN = 0
@@ -60,19 +63,35 @@ data class LosslessReport(
         /** JNI 一次回填的槽位数 */
         const val SLOTS = 8
 
-        /** 从 JNI 的 6 个槽位还原；长度不对返回 null（不猜） */
+        /**
+         * 从 JNI 槽位还原；长度不对返回 null（不猜）。
+         * 槽位值全部做有限性/范围钳制：native 回填 NaN 或超大帧数时
+         * 不能让 Double→Int 溢出成负数、或把 NaN 带进界面格式化。
+         * 格式化固定 Locale.US，避免逗号小数点地区把 "19,5k" 塞进自检行解析。
+         */
         fun fromSlots(slots: DoubleArray): LosslessReport? {
             if (slots.size < SLOTS) return null
             return LosslessReport(
-                cutoffHz = slots[0],
-                dropDb = slots[1],
-                confidence = slots[2],
-                verdict = slots[3].toInt(),
-                score = slots[6].toInt(),
-                hardEdge = slots[7].toInt(),
-                frames = slots[4].toInt(),
-                seconds = slots[5],
+                cutoffHz = finiteNonNegative(slots[0]),
+                dropDb = if (slots[1].isFinite()) slots[1] else 0.0,
+                confidence = if (slots[2].isFinite()) slots[2].coerceIn(0.0, 1.0) else 0.0,
+                verdict = slots[3].toIntClamped(VERDICT_UNKNOWN, VERDICT_SOFT),
+                score = slots[6].toIntClamped(0, 100),
+                hardEdge = slots[7].toIntClamped(0, 1),
+                frames = slots[4].toIntClamped(0, Int.MAX_VALUE),
+                seconds = finiteNonNegative(slots[5]),
             )
+        }
+
+        private fun finiteNonNegative(value: Double): Double =
+            if (value.isFinite() && value > 0.0) value else 0.0
+
+        /** NaN→min；超界钳到 [min, max]（含 >Int.MAX_VALUE 的帧数） */
+        private fun Double.toIntClamped(min: Int, max: Int): Int = when {
+            isNaN() -> min
+            this <= min.toDouble() -> min
+            this >= max.toDouble() -> max
+            else -> toInt()
         }
     }
 }

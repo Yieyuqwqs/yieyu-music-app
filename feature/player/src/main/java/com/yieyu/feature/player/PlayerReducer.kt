@@ -6,42 +6,76 @@ import com.yieyu.core.mvi.Reducer
 internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
     override fun reduce(current: PlayerUiState, intent: PlayerIntent): PlayerUiState = when (intent) {
-        is PlayerIntent.PlaybackUpdated -> current.copy(
-            song = intent.playback.currentSong,
-            isPlaying = intent.playback.isPlaying,
-            isBuffering = intent.playback.isBuffering,
-            hasNext = intent.playback.hasNext,
-            hasPrevious = intent.playback.hasPrevious,
-            positionMs = intent.playback.positionMs,
-            durationMs = intent.playback.durationMs,
-            error = intent.playback.error,
-            playMode = intent.playback.playMode,
-            quality = intent.playback.quality,
-            gain = intent.playback.gain,
-            audioDebug = intent.playback.audioDebug,
-            losslessLabel = intent.playback.losslessLabel,
-            seekProgressMs = if (current.isSeeking) {
-                current.seekProgressMs
-            } else {
-                intent.playback.positionMs
-            },
-        )
+        is PlayerIntent.PlaybackUpdated -> {
+            val songChanged = current.song?.let { "${it.source.name}|${it.id}" } !=
+                intent.playback.currentSong?.let { "${it.source.name}|${it.id}" } ||
+                current.song == null && intent.playback.currentSong != null
+            current.copy(
+                song = intent.playback.currentSong,
+                isPlaying = intent.playback.isPlaying,
+                playWhenReady = intent.playback.playWhenReady,
+                isBuffering = intent.playback.isBuffering,
+                hasNext = intent.playback.hasNext,
+                hasPrevious = intent.playback.hasPrevious,
+                positionMs = intent.playback.positionMs,
+                durationMs = intent.playback.durationMs,
+                error = intent.playback.error,
+                playMode = intent.playback.playMode,
+                quality = intent.playback.quality,
+                actualQuality = intent.playback.actualQuality,
+                isQualitySwitching = intent.playback.isQualitySwitching,
+                lyricFailed = if (songChanged) false else current.lyricFailed,
+                gain = intent.playback.gain,
+                audioDebug = intent.playback.audioDebug,
+                losslessLabel = intent.playback.losslessLabel,
+                // 拖进度期间切歌：旧歌的 seek 状态作废，松手不能把新歌 seek 到旧位置
+                isSeeking = if (songChanged) false else current.isSeeking,
+                seekProgressMs = if (current.isSeeking && !songChanged) {
+                    current.seekProgressMs
+                } else {
+                    intent.playback.positionMs
+                },
+                isFavorite = if (songChanged) false else current.isFavorite,
+            )
+        }
 
-        is PlayerIntent.LyricLoaded -> current.copy(lyric = intent.lyric)
+        is PlayerIntent.LyricLoaded ->
+            if (intent.songKey == current.song?.let { "${it.source.name}|${it.id}" }) {
+                current.copy(lyric = intent.lyric, lyricFailed = false)
+            } else {
+                current
+            }
+
+        is PlayerIntent.LyricFailed ->
+            if (intent.songKey == current.song?.let { "${it.source.name}|${it.id}" }) {
+                current.copy(lyricFailed = true)
+            } else {
+                current
+            }
+
+        PlayerIntent.RetryLyric -> current.copy(lyricFailed = false)
+        PlayerIntent.Retry -> current.copy(error = null, isBuffering = true)
 
         is PlayerIntent.SeekPreview -> current.copy(
             isSeeking = true,
             seekProgressMs = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L)),
         )
 
-        is PlayerIntent.SeekCommit -> current.copy(
-            isSeeking = false,
-            positionMs = intent.positionMs,
+        is PlayerIntent.SeekCommit -> {
+            val target = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L))
+            current.copy(isSeeking = false, positionMs = target, seekProgressMs = target)
+        }
+
+        is PlayerIntent.QualityChanged -> current.copy(
+            quality = intent.quality,
+            // 乐观亮起切换指示，不等播放器回派；同档位/无歌不亮
+            isQualitySwitching = intent.quality != current.quality && current.song != null,
+            actualQuality = if (intent.quality != current.quality) null else current.actualQuality,
         )
 
-        is PlayerIntent.QualityChanged -> current.copy(quality = intent.quality)
-
-        is PlayerIntent.GainChanged -> current.copy(gain = intent.gain)
+        is PlayerIntent.GainChanged -> current.copy(
+            gain = if (intent.gain.isFinite()) intent.gain.coerceIn(0.1f, 4f) else 1f,
+        )
 
         PlayerIntent.ToggleTuning -> current.copy(showTuning = !current.showTuning)
 
@@ -85,50 +119,83 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
 
         is PlayerIntent.ReverbChanged -> current.copy(
             reverbPreset = intent.preset,
-            reverbWet = intent.wet,
+            reverbWet = if (intent.wet.isFinite()) intent.wet.coerceIn(0f, 1f) else current.reverbWet,
         )
 
-        is PlayerIntent.ReverbDryChanged -> current.copy(reverbDry = intent.dry)
+        is PlayerIntent.ReverbDryChanged -> current.copy(
+            reverbDry = if (intent.dry.isFinite()) intent.dry.coerceIn(0f, 2f) else current.reverbDry,
+        )
 
         is PlayerIntent.SurroundChanged -> current.copy(
-
             surroundMode = intent.mode,
-            surroundAmount = intent.amount,
-            surroundSpeed = intent.speedHz,
+            surroundAmount = if (intent.amount.isFinite()) {
+                intent.amount.coerceIn(0f, 1f)
+            } else {
+                current.surroundAmount
+            },
+            surroundSpeed = if (intent.speedHz.isFinite()) {
+                intent.speedHz.coerceAtLeast(0f)
+            } else {
+                current.surroundSpeed
+            },
         )
 
 
         is PlayerIntent.EqGainChanged -> {
             // 数组要复制：直接改原数组不会产生新对象，Compose 不会重组
             val next = current.eqGains.copyOf()
-            if (intent.index in next.indices) next[intent.index] = intent.db
-            current.copy(eqGains = next, eqEnabled = true)
+            if (intent.index in next.indices) {
+                next[intent.index] = if (intent.db.isFinite()) intent.db else 0f
+            }
+            // 手动改过就不再是预设/自定义曲线原样，高亮必须失效
+            current.copy(
+                eqGains = next,
+                eqEnabled = true,
+                eqPreset = EqPreset.OFF,
+                eqCustomName = null,
+            )
         }
 
-        PlayerIntent.ResetEqGains -> current.copy(eqGains = FloatArray(EQ_BAND_HZ.size))
+        PlayerIntent.ResetEqGains -> current.copy(
+            eqGains = FloatArray(EQ_BAND_HZ.size),
+            eqEnabled = false,
+            eqPreset = EqPreset.OFF,
+            eqCustomName = null,
+        )
 
         PlayerIntent.ToggleEqEditor -> current.copy(showEqEditor = !current.showEqEditor)
 
         is PlayerIntent.HiresChanged -> current.copy(hiresTarget = intent.targetRate)
-        is PlayerIntent.HrtfToggled -> current.copy(
-
-            // 真的开上了才算 enabled；SDK 缺失时如实保持关闭，不假装
-            hrtfEnabled = intent.enabled,
-            hrtfAvailable = current.hrtfAvailable,
-        )
+        // enabled 由 VM 拿到 setHrtf 返回值后 reduce，reducer 不假装生效
+        is PlayerIntent.HrtfToggled -> current
         is PlayerIntent.VinylToggled -> current.copy(vinylEnabled = intent.enabled)
 
 
         is PlayerIntent.VinylAmountChanged -> current.copy(
-            vinylAmount = intent.amount.coerceIn(0f, 1f),
-            vinylEnabled = true,
+            vinylAmount = if (intent.amount.isFinite()) intent.amount.coerceIn(0f, 1f) else current.vinylAmount,
+            // 拖含量不擅自打开开关
         )
 
-        is PlayerIntent.FavoriteLoaded -> current.copy(isFavorite = intent.isFavorite)
+        is PlayerIntent.FavoriteLoaded ->
+            if (intent.songKey == current.song?.let { "${it.source.name}|${it.id}" }) {
+                current.copy(isFavorite = intent.isFavorite)
+            } else {
+                current
+            }
 
-        PlayerIntent.ToggleFavorite -> current.copy(isFavorite = !current.isFavorite)
+        is PlayerIntent.ToggleFavorite ->
+            // 只乐观翻转当前曲的收藏态；点的是已切走的旧歌快照时不污染新歌 UI
+            if (intent.song != null &&
+                intent.song.let { "${it.source.name}|${it.id}" } ==
+                current.song?.let { "${it.source.name}|${it.id}" }
+            ) {
+                current.copy(isFavorite = !current.isFavorite)
+            } else {
+                current
+            }
 
-        PlayerIntent.CyclePlayMode -> current
+        // 乐观推进：连点两次前进两档
+        PlayerIntent.CyclePlayMode -> current.copy(playMode = current.playMode.next())
         PlayerIntent.TogglePlay -> current
         PlayerIntent.Next -> current
         PlayerIntent.Previous -> current

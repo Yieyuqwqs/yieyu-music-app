@@ -6,13 +6,17 @@
  *  2. 调内核的参数
  *  3. 平面 float → 交错 PCM16（+32767 限幅）
  *
- * 音频线程上零分配：所有缓冲在 create 时按最大声道数一次性备好。
+ * 音频线程上零分配：所有缓冲在 create 时按最大声道数一次性备好，
+ * 超过单块容量的输入分块处理（旧实现 >8192 帧 memcpy 后返回 0，
+ * 调用方会误判"不可用"并回退，审查条目 37）。
+ * 关闭时逐字节 memcpy 透传并返回帧数，不走有损的 float 往返。
  */
 #include "vinyl_abi.h"
 
 #include "vinyl.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -35,28 +39,29 @@ struct yieyu_vinyl {
     yieyu::vinyl::VinylCore core;
     int channels = 2;
 
-    // 平面缓冲：data[ch] 指向 planar[ch * capacity]
     std::vector<float> planar_in;
     std::vector<float> planar_out;
-    float* in_ptrs[kMaxChannels] = {};
-    float* out_ptrs[kMaxChannels] = {};
+    float *in_ptrs[kMaxChannels] = {};
+    float *out_ptrs[kMaxChannels] = {};
     int capacity = 0;
+    /* abi 镜像开关（原子）：关闭时 process 直接透传 */
+    std::atomic<int> enabled{0};
+    std::atomic<int> reset_pending{0};
 };
 
 extern "C" yieyu_vinyl *yieyu_vinyl_create(int sample_rate, int channels) {
+    if (sample_rate < 8000 || sample_rate > 768000) return nullptr;
     if (channels < 1 || channels > kMaxChannels) return nullptr;
 
     auto *v = new (std::nothrow) yieyu_vinyl();
     if (v == nullptr) return nullptr;
-    if (!v->core.configure(sample_rate, channels)) {
-        delete v;
-        return nullptr;
-    }
-    v->channels = channels;
-
-    // 单块上限 8192 帧，够任何 AudioTrack 缓冲
-    v->capacity = 8192;
     try {
+        if (!v->core.configure(sample_rate, channels)) {
+            delete v;
+            return nullptr;
+        }
+        v->channels = channels;
+        v->capacity = 8192;
         v->planar_in.assign(static_cast<size_t>(kMaxChannels) * v->capacity, 0.0f);
         v->planar_out.assign(static_cast<size_t>(kMaxChannels) * v->capacity, 0.0f);
     } catch (...) {
@@ -67,6 +72,8 @@ extern "C" yieyu_vinyl *yieyu_vinyl_create(int sample_rate, int channels) {
         v->in_ptrs[ch] = v->planar_in.data() + static_cast<long>(ch) * v->capacity;
         v->out_ptrs[ch] = v->planar_out.data() + static_cast<long>(ch) * v->capacity;
     }
+    v->enabled.store(0);
+    v->core.setEnabled(false);
     return v;
 }
 
@@ -91,10 +98,12 @@ extern "C" void yieyu_vinyl_set_lpf(yieyu_vinyl *v, int on) {
     if (v != nullptr) v->core.setLpf(on != 0);
 }
 extern "C" void yieyu_vinyl_set_enabled(yieyu_vinyl *v, int on) {
-    if (v != nullptr) v->core.setEnabled(on != 0);
+    if (v == nullptr) return;
+    v->enabled.store(on != 0 ? 1 : 0);
+    v->core.setEnabled(on != 0);
 }
 extern "C" void yieyu_vinyl_reset(yieyu_vinyl *v) {
-    if (v != nullptr) v->core.reset();
+    if (v != nullptr) v->reset_pending.store(1);
 }
 
 extern "C" int yieyu_vinyl_process_i16(yieyu_vinyl *v, const int16_t *in, int16_t *out,
@@ -102,30 +111,56 @@ extern "C" int yieyu_vinyl_process_i16(yieyu_vinyl *v, const int16_t *in, int16_
     if (v == nullptr || in == nullptr || out == nullptr || sample_count <= 0) return 0;
 
     const int frames = sample_count / v->channels;
-    if (frames <= 0) return 0;
-    if (frames > v->capacity) {
-        // 超过预分配上限时不做处理，直接直通 —— 宁可不加料，也不能写越界
-        memcpy(out, in, static_cast<size_t>(sample_count) * sizeof(int16_t));
-        return 0;
-    }
+    const int tail_samples = sample_count - frames * v->channels;
 
-    // 交错 i16 → 平面 float
-    for (int ch = 0; ch < v->channels; ++ch) {
-        float *plane = v->in_ptrs[ch];
-        for (int frame = 0; frame < frames; ++frame) {
-            plane[frame] = static_cast<float>(in[frame * v->channels + ch]) * (1.0f / 32768.0f);
+    /* 关闭 = 逐字节透传并返回帧数（旧实现仍走 float 往返，幅值减 1） */
+    if (v->enabled.load() == 0) {
+        if (out != in) {
+            std::memcpy(out, in, static_cast<size_t>(sample_count) * sizeof(int16_t));
         }
+        return frames;
     }
 
-    v->core.process(v->in_ptrs, frames, v->channels);
+    if (v->reset_pending.exchange(0) != 0) v->core.reset();
+    int done = 0;
+    try {
+        while (done < frames) {
+            const int chunk = std::min(frames - done, v->capacity);
+            const int16_t *src = in + static_cast<size_t>(done) * v->channels;
+            int16_t *dst = out + static_cast<size_t>(done) * v->channels;
 
-    // 平面 float → 交错 i16（内核就地写进 in_ptrs）
-    for (int ch = 0; ch < v->channels; ++ch) {
-        const float *plane = v->in_ptrs[ch];
-        for (int frame = 0; frame < frames; ++frame) {
-            const float value = clamp1(plane[frame]);
-            out[frame * v->channels + ch] = static_cast<int16_t>(std::lround(value * 32767.0f));
+            for (int ch = 0; ch < v->channels; ++ch) {
+                float *plane = v->in_ptrs[ch];
+                for (int frame = 0; frame < chunk; ++frame) {
+                    plane[frame] =
+                        static_cast<float>(src[frame * v->channels + ch]) *
+                        (1.0f / 32768.0f);
+                }
+            }
+
+            v->core.process(v->in_ptrs, chunk, v->channels);
+
+            for (int ch = 0; ch < v->channels; ++ch) {
+                const float *plane = v->in_ptrs[ch];
+                for (int frame = 0; frame < chunk; ++frame) {
+                    const float value = clamp1(plane[frame]);
+                    dst[frame * v->channels + ch] =
+                        static_cast<int16_t>(std::lround(value * 32767.0f));
+                }
+            }
+            done += chunk;
         }
+    } catch (...) {
+        if (out != in) {
+            std::memcpy(out, in, static_cast<size_t>(sample_count) * sizeof(int16_t));
+        }
+        return frames;
     }
-    return frames;
+
+    if (tail_samples > 0 && out != in) {
+        const size_t offset = static_cast<size_t>(frames) * v->channels;
+        std::memcpy(out + offset, in + offset,
+                    static_cast<size_t>(tail_samples) * sizeof(int16_t));
+    }
+    return done;
 }

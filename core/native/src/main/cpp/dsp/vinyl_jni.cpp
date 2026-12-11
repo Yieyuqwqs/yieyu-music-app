@@ -10,6 +10,26 @@
 
 #include <cstdint>
 
+/*
+ * DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
+ * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。
+ * offset/length 单位为字节；要求 0<=offset、length>=0、
+ * offset+length<=capacity（int64 防溢出）、地址 2 字节对齐（int16）。
+ */
+static bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
+                            int64_t length, const uint8_t **out_addr) {
+    if (buffer == nullptr || offset < 0 || length < 0) return false;
+    const jlong capacity = env->GetDirectBufferCapacity(buffer);
+    if (capacity < 0) return false; /* 非 direct */
+    if (offset + length > (int64_t) capacity) return false;
+    const uint8_t *base = (const uint8_t *) env->GetDirectBufferAddress(buffer);
+    if (base == nullptr) return false;
+    if (((uintptr_t) (base + offset) & 1u) != 0) return false;
+    *out_addr = base + offset;
+    return true;
+}
+
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_yieyu_core_nativebridge_NativeVinyl_nativeCreate(JNIEnv *, jclass, jint sampleRate,
                                                          jint channels) {
@@ -52,12 +72,18 @@ Java_com_yieyu_core_nativebridge_NativeVinyl_nativeProcess(JNIEnv *env, jclass, 
                                                           jobject output, jint outputOffsetSamples,
                                                           jint sampleCount) {
     auto *v = (yieyu_vinyl *) (intptr_t) handle;
-    if (v == nullptr || input == nullptr || output == nullptr || sampleCount <= 0) return 0;
-
-    auto *in = (int16_t *) env->GetDirectBufferAddress(input);
-    auto *out = (int16_t *) env->GetDirectBufferAddress(output);
-    if (in == nullptr || out == nullptr) return 0;
-
-    return (jint) yieyu_vinyl_process_i16(v, in + inputOffsetSamples, out + outputOffsetSamples,
-                                          (int) sampleCount);
+    if (v == nullptr || sampleCount <= 0) return 0;
+    /* offset 单位是样本：换算成字节后按容量校验（int64 防溢出） */
+    const uint8_t *in = nullptr;
+    const uint8_t *out = nullptr;
+    if (!direct_range_ok(env, input, (int64_t) inputOffsetSamples * 2,
+                         (int64_t) sampleCount * 2, &in)) return 0;
+    if (!direct_range_ok(env, output, (int64_t) outputOffsetSamples * 2,
+                         (int64_t) sampleCount * 2, &out)) return 0;
+    try {
+        return (jint) yieyu_vinyl_process_i16(v, (const int16_t *) in,
+                                              (int16_t *) out, (int) sampleCount);
+    } catch (...) {
+        return 0;
+    }
 }

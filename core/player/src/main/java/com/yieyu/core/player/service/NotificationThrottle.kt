@@ -20,6 +20,13 @@ class NotificationThrottle {
         val isFavorite: Boolean,
         val hasPrevious: Boolean,
         val hasNext: Boolean,
+        // 元数据后到/被修正时也要重建，否则旧标题/占位封面一直挂着
+        val title: String? = null,
+        val artist: String? = null,
+        val album: String? = null,
+        val artworkHash: Int = 0,
+        val durationMs: Long = 0L,
+        val playWhenReady: Boolean = false,
     )
 
     var lastKey: Key? = null
@@ -35,6 +42,15 @@ class NotificationThrottle {
         lastKey = key
         rendered++
         return true
+    }
+
+    /** 只判断不提交：构建成功后才 commit，瞬时失败不会被缓存成永久降级 */
+    fun needsRender(key: Key): Boolean = key != lastKey
+
+    fun commit(key: Key) {
+        if (key == lastKey) return
+        lastKey = key
+        rendered++
     }
 
     fun reset() {

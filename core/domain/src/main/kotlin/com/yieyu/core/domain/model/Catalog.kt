@@ -33,6 +33,8 @@ data class AlbumSummary(
     val name: String,
     val coverUrl: String? = null,
     val publishYear: String? = null,
+    val source: com.yieyu.core.domain.repository.MusicPlatform =
+        com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
 
 /** 专辑详情 */
@@ -41,8 +43,11 @@ data class AlbumDetail(
     val name: String,
     val coverUrl: String? = null,
     val artist: String? = null,
+    val artistId: String? = null,
     val publishYear: String? = null,
     val songs: List<Song> = emptyList(),
+    val source: com.yieyu.core.domain.repository.MusicPlatform =
+        com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
 
 /** 歌手详情：热门歌曲 + 专辑 */
@@ -53,6 +58,8 @@ data class ArtistDetail(
     val albumCount: Int = 0,
     val hotSongs: List<Song> = emptyList(),
     val albums: List<AlbumSummary> = emptyList(),
+    val source: com.yieyu.core.domain.repository.MusicPlatform =
+        com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
 
 /**

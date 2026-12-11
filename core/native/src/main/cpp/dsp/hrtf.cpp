@@ -44,49 +44,72 @@ struct HrtfCore::Impl {
     IPLAudioBuffer world{};
     IPLAudioBuffer head{};
     IPLAudioBuffer out{};
-    bool buffers = false;
+    // 逐个记录已分配的缓冲：中途失败也能逐项释放，不泄漏
+    bool mono_alloc = false;
+    bool encoded_alloc = false;
+    bool world_alloc = false;
+    bool head_alloc = false;
+    bool out_alloc = false;
 #endif
 };
 
-HrtfCore::HrtfCore() : impl_(new (std::nothrow) Impl()) {}
+/** 逐项释放 Impl 持有的 SDK 对象（顺序与创建相反）；nullptr 安全 */
+void HrtfCore::release_impl(Impl *impl) {
+#if YIEYU_HAVE_PHONON
+    if (impl == nullptr) return;
+    if (impl->binaural != nullptr) iplAmbisonicsBinauralEffectRelease(&impl->binaural);
+    if (impl->rotation != nullptr) iplAmbisonicsRotationEffectRelease(&impl->rotation);
+    if (impl->encode_left != nullptr) iplAmbisonicsEncodeEffectRelease(&impl->encode_left);
+    if (impl->encode_right != nullptr) iplAmbisonicsEncodeEffectRelease(&impl->encode_right);
+    if (impl->hrtf != nullptr) iplHRTFRelease(&impl->hrtf);
+    if (impl->context != nullptr) {
+        if (impl->mono_alloc) iplAudioBufferFree(impl->context, &impl->mono);
+        if (impl->encoded_alloc) iplAudioBufferFree(impl->context, &impl->encoded);
+        if (impl->world_alloc) iplAudioBufferFree(impl->context, &impl->world);
+        if (impl->head_alloc) iplAudioBufferFree(impl->context, &impl->head);
+        if (impl->out_alloc) iplAudioBufferFree(impl->context, &impl->out);
+        iplContextRelease(&impl->context);
+    }
+#else
+    (void) impl;
+#endif
+}
+
+HrtfCore::HrtfCore() : impl_(new (std::nothrow) Impl()) {
+    const float identity[9] = {1, 0, 0, 0, 1, 0, 0, 0, -1};
+    for (int i = 0; i < 9; ++i) listener_atomic_[i].store(identity[i], std::memory_order_relaxed);
+}
 
 HrtfCore::~HrtfCore() {
-#if YIEYU_HAVE_PHONON
-    if (impl_ != nullptr && impl_->context != nullptr) {
-        // 释放顺序与创建相反：效果 → HRTF → 缓冲 → 上下文
-        if (impl_->binaural != nullptr) iplAmbisonicsBinauralEffectRelease(&impl_->binaural);
-        if (impl_->rotation != nullptr) iplAmbisonicsRotationEffectRelease(&impl_->rotation);
-        if (impl_->encode_left != nullptr) iplAmbisonicsEncodeEffectRelease(&impl_->encode_left);
-        if (impl_->encode_right != nullptr) iplAmbisonicsEncodeEffectRelease(&impl_->encode_right);
-        if (impl_->hrtf != nullptr) iplHRTFRelease(&impl_->hrtf);
-        if (impl_->buffers) {
-            iplAudioBufferFree(impl_->context, &impl_->mono);
-            iplAudioBufferFree(impl_->context, &impl_->encoded);
-            iplAudioBufferFree(impl_->context, &impl_->world);
-            iplAudioBufferFree(impl_->context, &impl_->head);
-            iplAudioBufferFree(impl_->context, &impl_->out);
-        }
-        iplContextRelease(&impl_->context);
-    }
-#endif
+    release_impl(impl_);
     delete impl_;
 }
 
 
 bool HrtfCore::configure(int sample_rate, int channels) {
 #if YIEYU_HAVE_PHONON
-    if (impl_ == nullptr) return false;
     if (sample_rate < 8000 || sample_rate > 192000) return false;
     if (channels != 2) return false;       // 双耳渲染只有立体声有意义
-    sample_rate_ = sample_rate;
-    channels_ = channels;
-    configured_ = false;
-    ready_ = false;
+    // 在本地新 Impl 上完整建好再交换：中途失败逐项释放、旧配置原样保留；
+    // 重复 configure 不再覆盖指针泄漏旧对象。
+    // 前提：configure 不与 process 并发（set_enabled/set_listener/reset 可并发）。
+    Impl *next = new (std::nothrow) Impl();
+    if (next == nullptr) return false;
+    const auto fail = [next]() {
+        release_impl(next);
+        delete next;
+        return false;
+    };
 
     IPLContextSettings context_settings{};
     context_settings.version = STEAMAUDIO_VERSION;
+    // 按 ABI 选 SIMD：NEON 只在 ARM 上合法，x86_64 用 SSE2 基线
+#if defined(__aarch64__) || defined(__arm__)
     context_settings.simdLevel = IPL_SIMDLEVEL_NEON;
-    if (iplContextCreate(&context_settings, &impl_->context) != IPL_STATUS_SUCCESS) return false;
+#else
+    context_settings.simdLevel = IPL_SIMDLEVEL_SSE2;
+#endif
+    if (iplContextCreate(&context_settings, &next->context) != IPL_STATUS_SUCCESS) return fail();
 
     IPLAudioSettings audio_settings{sample_rate, kFrame};
 
@@ -94,40 +117,49 @@ bool HrtfCore::configure(int sample_rate, int channels) {
     hrtf_settings.type = IPL_HRTFTYPE_DEFAULT;
     hrtf_settings.volume = 1.0f;
     hrtf_settings.normType = IPL_HRTFNORMTYPE_RMS;
-    if (iplHRTFCreate(impl_->context, &audio_settings, &hrtf_settings, &impl_->hrtf) != IPL_STATUS_SUCCESS) {
-        return false;
+    if (iplHRTFCreate(next->context, &audio_settings, &hrtf_settings, &next->hrtf) != IPL_STATUS_SUCCESS) {
+        return fail();
     }
 
     IPLAmbisonicsEncodeEffectSettings encode_settings{};
     encode_settings.maxOrder = 1;
-    if (iplAmbisonicsEncodeEffectCreate(impl_->context, &audio_settings, &encode_settings, &impl_->encode_left) != IPL_STATUS_SUCCESS ||
-        iplAmbisonicsEncodeEffectCreate(impl_->context, &audio_settings, &encode_settings, &impl_->encode_right) != IPL_STATUS_SUCCESS) {
-        return false;
+    if (iplAmbisonicsEncodeEffectCreate(next->context, &audio_settings, &encode_settings, &next->encode_left) != IPL_STATUS_SUCCESS ||
+        iplAmbisonicsEncodeEffectCreate(next->context, &audio_settings, &encode_settings, &next->encode_right) != IPL_STATUS_SUCCESS) {
+        return fail();
     }
 
     IPLAmbisonicsRotationEffectSettings rotation_settings{};
     rotation_settings.maxOrder = 1;
-    if (iplAmbisonicsRotationEffectCreate(impl_->context, &audio_settings, &rotation_settings, &impl_->rotation) != IPL_STATUS_SUCCESS) {
-        return false;
+    if (iplAmbisonicsRotationEffectCreate(next->context, &audio_settings, &rotation_settings, &next->rotation) != IPL_STATUS_SUCCESS) {
+        return fail();
     }
 
     IPLAmbisonicsBinauralEffectSettings binaural_settings{};
-    binaural_settings.hrtf = impl_->hrtf;
+    binaural_settings.hrtf = next->hrtf;
     binaural_settings.maxOrder = 1;
-    if (iplAmbisonicsBinauralEffectCreate(impl_->context, &audio_settings, &binaural_settings, &impl_->binaural) != IPL_STATUS_SUCCESS) {
-        return false;
+    if (iplAmbisonicsBinauralEffectCreate(next->context, &audio_settings, &binaural_settings, &next->binaural) != IPL_STATUS_SUCCESS) {
+        return fail();
     }
 
-    if (iplAudioBufferAllocate(impl_->context, 1, kFrame, &impl_->mono) != IPL_STATUS_SUCCESS) return false;
-    if (iplAudioBufferAllocate(impl_->context, 4, kFrame, &impl_->encoded) != IPL_STATUS_SUCCESS) return false;
-    if (iplAudioBufferAllocate(impl_->context, 4, kFrame, &impl_->world) != IPL_STATUS_SUCCESS) return false;
-    if (iplAudioBufferAllocate(impl_->context, 4, kFrame, &impl_->head) != IPL_STATUS_SUCCESS) return false;
-    if (iplAudioBufferAllocate(impl_->context, 2, kFrame, &impl_->out) != IPL_STATUS_SUCCESS) return false;
-    impl_->buffers = true;
+    if (iplAudioBufferAllocate(next->context, 1, kFrame, &next->mono) != IPL_STATUS_SUCCESS) return fail();
+    next->mono_alloc = true;
+    if (iplAudioBufferAllocate(next->context, 4, kFrame, &next->encoded) != IPL_STATUS_SUCCESS) return fail();
+    next->encoded_alloc = true;
+    if (iplAudioBufferAllocate(next->context, 4, kFrame, &next->world) != IPL_STATUS_SUCCESS) return fail();
+    next->world_alloc = true;
+    if (iplAudioBufferAllocate(next->context, 4, kFrame, &next->head) != IPL_STATUS_SUCCESS) return fail();
+    next->head_alloc = true;
+    if (iplAudioBufferAllocate(next->context, 2, kFrame, &next->out) != IPL_STATUS_SUCCESS) return fail();
+    next->out_alloc = true;
 
-    reset();
+    release_impl(impl_);
+    delete impl_;
+    impl_ = next;
+    sample_rate_ = sample_rate;
+    channels_ = channels;
+    clear_buffers();
     configured_ = true;
-    ready_ = true;
+    ready_.store(true, std::memory_order_release);
     return true;
 #else
     (void) sample_rate;
@@ -136,26 +168,49 @@ bool HrtfCore::configure(int sample_rate, int channels) {
 #endif
 }
 
-void HrtfCore::reset() {
+void HrtfCore::clear_buffers() {
     std::memset(in0_, 0, sizeof(in0_));
     std::memset(in1_, 0, sizeof(in1_));
     std::memset(out0_, 0, sizeof(out0_));
     std::memset(out1_, 0, sizeof(out1_));
     pos_ = 0;
-    last_diff_ = 0;
-    blocks_done_ = 0;
-    sanitized_ = 0;
+}
+
+/** 任意线程可调：清缓冲与 SDK 状态重置都推迟到音频线程下一块执行 */
+void HrtfCore::reset() {
+    clear_pending_.store(true, std::memory_order_release);
+    sdk_reset_pending_.store(true, std::memory_order_release);
+    last_diff_.store(0, std::memory_order_relaxed);
+    blocks_done_.store(0, std::memory_order_relaxed);
+    sanitized_.store(0, std::memory_order_relaxed);
 }
 
 void HrtfCore::set_listener(const float values[9]) {
     if (values == nullptr) return;
     if (!finite9(values)) return;   // 姿态坏了宁可不更新，也不能把声场甩飞
-    for (int i = 0; i < 9; ++i) listener_[i] = values[i];
+    // 序号锁写：奇数=写中，偶数=稳定；渲染线程读到奇数/变化就重试
+    listener_seq_.fetch_add(1, std::memory_order_acq_rel);
+    for (int i = 0; i < 9; ++i) listener_atomic_[i].store(values[i], std::memory_order_relaxed);
+    listener_seq_.fetch_add(1, std::memory_order_release);
+}
+
+const float *HrtfCore::listener() const {
+    for (int i = 0; i < 9; ++i) {
+        listener_snapshot_[i] = listener_atomic_[i].load(std::memory_order_relaxed);
+    }
+    return listener_snapshot_;
 }
 
 void HrtfCore::render_chunk() {
 #if YIEYU_HAVE_PHONON
-    if (!ready_ || impl_ == nullptr) return;
+    if (!ready() || impl_ == nullptr) return;
+    if (sdk_reset_pending_.exchange(false, std::memory_order_acq_rel)) {
+        // 重置 SDK 内部状态（卷积尾巴等），不只是清本地缓冲
+        iplAmbisonicsEncodeEffectReset(impl_->encode_left);
+        iplAmbisonicsEncodeEffectReset(impl_->encode_right);
+        iplAmbisonicsRotationEffectReset(impl_->rotation);
+        iplAmbisonicsBinauralEffectReset(impl_->binaural);
+    }
 
     // 清空累加缓冲（世界坐标系下的声场）
     for (int ch = 0; ch < 4; ++ch) {
@@ -181,10 +236,17 @@ void HrtfCore::render_chunk() {
     }
 
     // 按头部朝向旋转声场
+    float pose[9];
+    for (;;) {  // 序号锁读：9 个数必来自同一次 set_listener
+        const unsigned long long seq = listener_seq_.load(std::memory_order_acquire);
+        if ((seq & 1ULL) != 0) continue;
+        for (int i = 0; i < 9; ++i) pose[i] = listener_atomic_[i].load(std::memory_order_relaxed);
+        if (listener_seq_.load(std::memory_order_acquire) == seq) break;
+    }
     IPLAmbisonicsRotationEffectParams rotation_params{};
-    rotation_params.orientation.right = IPLVector3{listener_[0], listener_[1], listener_[2]};
-    rotation_params.orientation.up = IPLVector3{listener_[3], listener_[4], listener_[5]};
-    rotation_params.orientation.ahead = IPLVector3{listener_[6], listener_[7], listener_[8]};
+    rotation_params.orientation.right = IPLVector3{pose[0], pose[1], pose[2]};
+    rotation_params.orientation.up = IPLVector3{pose[3], pose[4], pose[5]};
+    rotation_params.orientation.ahead = IPLVector3{pose[6], pose[7], pose[8]};
     rotation_params.orientation.origin = IPLVector3{0.0f, 0.0f, 0.0f};
     rotation_params.order = 1;
     iplAmbisonicsRotationEffectApply(impl_->rotation, &rotation_params, &impl_->world, &impl_->head);
@@ -202,27 +264,28 @@ void HrtfCore::render_chunk() {
         // HRTF 偶发的非有限值会让整块变噪声：清零并计数（诊断能看见）
         if (!(l > -8.0f && l < 8.0f)) {
             l = 0.0f;
-            ++sanitized_;
+            sanitized_.fetch_add(1, std::memory_order_relaxed);
         }
         if (!(r > -8.0f && r < 8.0f)) {
             r = 0.0f;
-            ++sanitized_;
+            sanitized_.fetch_add(1, std::memory_order_relaxed);
         }
         out0_[i] = l;
         out1_[i] = r;
         const int d = (int) (std::fabs(l - r) * 32767.0f);
         if (d > diff) diff = d;
     }
-    last_diff_ = diff;
-    ++blocks_done_;
+    last_diff_.store(diff, std::memory_order_relaxed);
+    blocks_done_.fetch_add(1, std::memory_order_relaxed);
 #endif
 }
 
 int HrtfCore::process_i16(const int16_t *in, int16_t *out, int sample_count) {
     if (in == nullptr || out == nullptr || sample_count <= 0) return 0;
     const int frames = sample_count / 2;
-    if (!ready_ || !enabled_ || channels_ != 2) {
-        std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));  // 关 = 直通，零延迟
+    if (clear_pending_.exchange(false, std::memory_order_acq_rel)) clear_buffers();
+    if (!ready() || !enabled() || channels_ != 2) {
+        std::memmove(out, in, (size_t) sample_count * sizeof(int16_t));  // 关 = 直通，零延迟
         return frames;
     }
 
@@ -239,6 +302,8 @@ int HrtfCore::process_i16(const int16_t *in, int16_t *out, int sample_count) {
             render_chunk();
         }
     }
+    const int tail = sample_count - frames * 2;
+    if (tail > 0) std::memmove(out + frames * 2, in + frames * 2, (size_t) tail * sizeof(int16_t));
     return frames;
 }
 

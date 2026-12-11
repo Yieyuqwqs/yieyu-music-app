@@ -18,11 +18,21 @@ constexpr float kPi = 3.14159265358979323846f;
 thread_local std::vector<float> g_re;
 thread_local std::vector<float> g_im;
 
-void ensureCapacity(int n) {
-    const size_t size = static_cast<size_t>(n);
-    if (g_re.size() != size) {
-        g_re.assign(size, 0.0f);
-        g_im.assign(size, 0.0f);
+/* FFT 上限 8192：首次使用时一次性预分配到上限，之后 resize 只改 size 不分配，
+ * 音频/UI 线程稳态零分配；分配失败返回 false，绝不让 bad_alloc 穿透 extern "C"。 */
+constexpr int kMaxFftSize = 8192;
+
+bool ensureCapacity(int n) {
+    try {
+        if (g_re.capacity() < static_cast<size_t>(kMaxFftSize)) {
+            g_re.reserve(static_cast<size_t>(kMaxFftSize));
+            g_im.reserve(static_cast<size_t>(kMaxFftSize));
+        }
+        g_re.resize(static_cast<size_t>(n));
+        g_im.resize(static_cast<size_t>(n));
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 
@@ -64,7 +74,7 @@ void fft(std::vector<float> &re, std::vector<float> &im) {
 
 /** 把任意 fft_size 收成 [64, 8192] 内的 2 的幂（radix-2 的硬要求，旧实现没校验） */
 int normalizeFftSize(int requested) {
-    int n = std::max(64, std::min(8192, requested));
+    int n = std::max(64, std::min(kMaxFftSize, requested));
     int power = 64;
     while (power * 2 <= n) {
         power *= 2;
@@ -78,9 +88,13 @@ inline float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); 
 
 int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
                          int fft_size, float *out_bins, int bin_count) {
-    if (pcm == nullptr || out_bins == nullptr || sample_count <= 0 || channels <= 0 || bin_count <= 0) {
+    if (pcm == nullptr || out_bins == nullptr || sample_count <= 0 || bin_count <= 0) {
         return 0;
     }
+    /* 声道数封顶 8：channels 极大时 frames/base 计算与 acc 累加都会溢出 */
+    if (channels < 1 || channels > 8) return 0;
+    /* 先把整个输出清零：bin_count > half 时尾部 bin 以前残留上一帧的旧值 */
+    for (int b = 0; b < bin_count; ++b) out_bins[b] = 0.0f;
     const int n = normalizeFftSize(fft_size);
 
     const int frames = sample_count / channels;
@@ -88,7 +102,7 @@ int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
         return 0;
     }
 
-    ensureCapacity(n);
+    if (!ensureCapacity(n)) return 0;
     std::fill(g_re.begin(), g_re.end(), 0.0f);
     std::fill(g_im.begin(), g_im.end(), 0.0f);
 
@@ -136,5 +150,5 @@ int yieyu_spectrum_pcm16(const int16_t *pcm, int sample_count, int channels,
 }
 
 extern "C" const char *yieyu_engine_version(void) {
-    return "yieyu-audio-engine/1.1 (C11 + C++17 JNI, fft=radix2, window=hann, rt=noalloc)";
+    return "yieyu-audio-engine/1.2 (C11 + C++17 JNI, fft=radix2, window=hann, rt=noalloc)";
 }

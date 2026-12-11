@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <utility>
 #include <vector>
 
 namespace yieyu {
@@ -41,59 +42,54 @@ public:
     bool configure(int sample_rate, int channels) noexcept {
         if (sample_rate < 8000 || sample_rate > 192000) return false;
         if (channels < 1 || channels > 8) return false;
-        sample_rate_ = sample_rate;
-        channels_ = channels;
-
         // Freeverb 的经典延迟（44.1k 基准），按采样率缩放
         static const int comb_tuning[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
         static const int allpass_tuning[4] = {556, 441, 341, 225};
         const double scale = (double) sample_rate / 44100.0;
-
-        comb_len_.clear();
-        allpass_len_.clear();
-        for (int i = 0; i < 8; ++i) comb_len_.push_back((int) (comb_tuning[i] * scale));
-        for (int i = 0; i < 4; ++i) allpass_len_.push_back((int) (allpass_tuning[i] * scale));
-
         try {
-            comb_l_.assign(8, std::vector<float>());
-            comb_r_.assign(8, std::vector<float>());
-            comb_pos_l_.assign(8, 0);
-            comb_pos_r_.assign(8, 0);
-            comb_store_l_.assign(8, 0.0f);
-            comb_store_r_.assign(8, 0.0f);
+            std::vector<int> comb_len, allpass_len;
             for (int i = 0; i < 8; ++i) {
-                comb_l_[(size_t) i].assign((size_t) comb_len_[(size_t) i] + 2, 0.0f);
-                // 右声道偏移质数，制造去相关（否则两个声道完全一样 = 假立体声）
-                comb_r_[(size_t) i].assign((size_t) comb_len_[(size_t) i] + 23, 0.0f);
+                comb_len.push_back(std::max(1, (int) (comb_tuning[i] * scale)));
             }
-            allpass_l_.assign(4, std::vector<float>());
-            allpass_r_.assign(4, std::vector<float>());
-            allpass_pos_l_.assign(4, 0);
-            allpass_pos_r_.assign(4, 0);
             for (int i = 0; i < 4; ++i) {
-                allpass_l_[(size_t) i].assign((size_t) allpass_len_[(size_t) i] + 2, 0.0f);
-                allpass_r_[(size_t) i].assign((size_t) allpass_len_[(size_t) i] + 23, 0.0f);
+                allpass_len.push_back(std::max(1, (int) (allpass_tuning[i] * scale)));
             }
+            std::vector<std::vector<float>> comb_l(8), comb_r(8), allpass_l(4), allpass_r(4);
+            for (int i = 0; i < 8; ++i) {
+                comb_l[(size_t) i].assign((size_t) comb_len[(size_t) i] + 2, 0.0f);
+                // 右声道偏移质数，制造去相关（否则两个声道完全一样 = 假立体声）
+                comb_r[(size_t) i].assign((size_t) comb_len[(size_t) i] + 23, 0.0f);
+            }
+            for (int i = 0; i < 4; ++i) {
+                allpass_l[(size_t) i].assign((size_t) allpass_len[(size_t) i] + 2, 0.0f);
+                allpass_r[(size_t) i].assign((size_t) allpass_len[(size_t) i] + 23, 0.0f);
+            }
+            std::vector<int> comb_pos_l(8, 0), comb_pos_r(8, 0), allpass_pos_l(4, 0), allpass_pos_r(4, 0);
+            std::vector<float> comb_store_l(8, 0.0f), comb_store_r(8, 0.0f);
+            // 全部建好再提交：OOM 时旧配置原样保留，异常不穿透 noexcept
+            comb_len_ = std::move(comb_len);
+            allpass_len_ = std::move(allpass_len);
+            comb_l_ = std::move(comb_l);
+            comb_r_ = std::move(comb_r);
+            allpass_l_ = std::move(allpass_l);
+            allpass_r_ = std::move(allpass_r);
+            comb_pos_l_ = std::move(comb_pos_l);
+            comb_pos_r_ = std::move(comb_pos_r);
+            allpass_pos_l_ = std::move(allpass_pos_l);
+            allpass_pos_r_ = std::move(allpass_pos_r);
+            comb_store_l_ = std::move(comb_store_l);
+            comb_store_r_ = std::move(comb_store_r);
         } catch (...) {
             return false;
         }
-        reset();
+        sample_rate_ = sample_rate;
+        channels_ = channels;
+        reset_state();
         return true;
     }
 
-    void reset() noexcept {
-        for (auto &v : comb_l_) std::fill(v.begin(), v.end(), 0.0f);
-        for (auto &v : comb_r_) std::fill(v.begin(), v.end(), 0.0f);
-        for (auto &v : allpass_l_) std::fill(v.begin(), v.end(), 0.0f);
-        for (auto &v : allpass_r_) std::fill(v.begin(), v.end(), 0.0f);
-        std::fill(comb_pos_l_.begin(), comb_pos_l_.end(), 0);
-        std::fill(comb_pos_r_.begin(), comb_pos_r_.end(), 0);
-        std::fill(allpass_pos_l_.begin(), allpass_pos_l_.end(), 0);
-        std::fill(allpass_pos_r_.begin(), allpass_pos_r_.end(), 0);
-        smooth_wet_ = wet_.load();
-        smooth_room_ = room_.load();
-        smooth_damp_ = damp_.load();
-    }
+    /** 任意线程可调：置标志，音频线程在下一块 process 开头清状态 */
+    void reset() noexcept { reset_pending_.store(true, std::memory_order_release); }
 
     void set_preset(int preset) noexcept {
         if (preset < 0) preset = kOff;
@@ -121,30 +117,45 @@ public:
     /** @return 处理过的帧数（关闭时只做一次 memcpy） */
     int process_i16(const int16_t *in, int16_t *out, int sample_count) noexcept {
         if (in == nullptr || out == nullptr || sample_count <= 0) return 0;
+        if (channels_ < 1 || comb_l_.size() != 8) {
+            std::memmove(out, in, (size_t) sample_count * sizeof(int16_t));
+            return 0;
+        }
         const int frames = sample_count / channels_;
+        if (reset_pending_.exchange(false, std::memory_order_acq_rel)) reset_state();
         if (enabled_.load() == 0 || preset_.load() == kOff || wet_.load() <= 0.0f) {
-            std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
+            std::memmove(out, in, (size_t) sample_count * sizeof(int16_t));
             return frames;
         }
 
-        // 回写成员，否则平滑值永远停在初值（0），混响量推上去也没反应。
-        // 这个坑和 surround.h 里的是同一个，仪器测试一并抓出来了。
-        smooth_wet_ = smooth(smooth_wet_, wet_.load(), 0.06f);
-        smooth_room_ = smooth(smooth_room_, room_.load(), 0.06f);
-        smooth_damp_ = smooth(smooth_damp_, damp_.load(), 0.06f);
-        const float wet = smooth_wet_;
-        const float room = smooth_room_;
-        const float damp = smooth_damp_;
-
-        const float feedback = 0.7f + 0.28f * room;      // 恒 < 0.98，绝不自激
-        const float damp1 = damp * 0.4f;
-        const float damp2 = 1.0f - damp1;
-        const float dry = 1.0f - 0.35f * wet;
+        // 平滑系数按本块时长换算（约 50ms 时间常数），块大小不再改变实际时长；
+        // 块内逐帧线性插值，大块也不会阶梯跳变。
+        const double dt = (double) frames / (double) sample_rate_;
+        float coef = (float) (1.0 - std::exp(-dt / 0.050));
+        if (!(coef > 0.0f && coef < 1.0f)) coef = frames > 0 ? 1.0f : 0.0f;
+        const float wet0 = smooth_wet_;
+        const float room0 = smooth_room_;
+        const float damp0 = smooth_damp_;
+        smooth_wet_ = smooth(smooth_wet_, wet_.load(), coef);
+        smooth_room_ = smooth(smooth_room_, room_.load(), coef);
+        smooth_damp_ = smooth(smooth_damp_, damp_.load(), coef);
+        if (!std::isfinite(smooth_wet_)) smooth_wet_ = 0.0f;
+        if (!std::isfinite(smooth_room_)) smooth_room_ = 0.55f;
+        if (!std::isfinite(smooth_damp_)) smooth_damp_ = 0.5f;
+        const float inv_frames = frames > 0 ? 1.0f / (float) frames : 0.0f;
 
         for (int f = 0; f < frames; ++f) {
+            const float t = (float) (f + 1) * inv_frames;
+            const float wet = wet0 + (smooth_wet_ - wet0) * t;
+            const float room = room0 + (smooth_room_ - room0) * t;
+            const float damp = damp0 + (smooth_damp_ - damp0) * t;
+            const float feedback = 0.7f + 0.28f * room;      // 恒 < 0.98，绝不自激
+            const float damp1 = damp * 0.4f;
+            const float damp2 = 1.0f - damp1;
+            const float dry = 1.0f - 0.35f * wet;
+
             const float input_l = to_float(in[f * channels_ + 0]);
             const float input_r = channels_ > 1 ? to_float(in[f * channels_ + 1]) : input_l;
-            // 两个声道都喂同一份输入，靠延迟长度的差异做去相关
             const float feed = (input_l + input_r) * 0.5f;
 
             float out_l = 0.0f;
@@ -167,11 +178,35 @@ public:
             if (channels_ > 1) out[f * channels_ + 1] = to_i16(input_r * dry + out_r * wet);
             for (int c = 2; c < channels_; ++c) out[f * channels_ + c] = in[f * channels_ + c];
         }
+        const int tail = sample_count - frames * channels_;
+        if (tail > 0) {  // 非整帧尾巴直通
+            std::memmove(out + (size_t) frames * channels_, in + (size_t) frames * channels_,
+                         (size_t) tail * sizeof(int16_t));
+        }
         return frames;
     }
 
 private:
-    static float clamp01(float v) noexcept { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+    static float clamp01(float v) noexcept {
+        if (!std::isfinite(v)) return 0.0f;  // NaN 不再放行毒化平滑状态
+        return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+    }
+
+    void reset_state() noexcept {
+        for (auto &v : comb_l_) std::fill(v.begin(), v.end(), 0.0f);
+        for (auto &v : comb_r_) std::fill(v.begin(), v.end(), 0.0f);
+        for (auto &v : allpass_l_) std::fill(v.begin(), v.end(), 0.0f);
+        for (auto &v : allpass_r_) std::fill(v.begin(), v.end(), 0.0f);
+        std::fill(comb_pos_l_.begin(), comb_pos_l_.end(), 0);
+        std::fill(comb_pos_r_.begin(), comb_pos_r_.end(), 0);
+        std::fill(allpass_pos_l_.begin(), allpass_pos_l_.end(), 0);
+        std::fill(allpass_pos_r_.begin(), allpass_pos_r_.end(), 0);
+        std::fill(comb_store_l_.begin(), comb_store_l_.end(), 0.0f);
+        std::fill(comb_store_r_.begin(), comb_store_r_.end(), 0.0f);
+        smooth_wet_ = clamp01(wet_.load());
+        smooth_room_ = clamp01(room_.load());
+        smooth_damp_ = clamp01(damp_.load());
+    }
     static float smooth(float current, float target, float coeff) noexcept {
         return current + (target - current) * coeff;
     }
@@ -218,6 +253,7 @@ private:
     std::atomic<float> wet_{0.0f};
     std::atomic<float> room_{0.55f};
     std::atomic<float> damp_{0.5f};
+    std::atomic<bool> reset_pending_{false};
 };
 
 } // namespace yieyu

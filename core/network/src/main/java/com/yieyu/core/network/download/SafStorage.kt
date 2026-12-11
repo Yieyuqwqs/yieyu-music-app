@@ -35,7 +35,8 @@ class SafStorage @Inject constructor(
         return runCatching {
             val projection = arrayOf(DocumentsContract.Document.COLUMN_SIZE)
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getLong(0) else null
+                // COLUMN_SIZE 可能为 null，getLong 对 null 返回 0，会把已有文件误判成空文件
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).coerceAtLeast(0L) else null
             }
         }.getOrNull()
     }
@@ -80,6 +81,9 @@ class SafStorage @Inject constructor(
 
     /** 追加一行文本（不存在就创建）。用于把诊断日志写到用户选的目录里。 */
     fun appendText(treeUri: Uri, name: String, text: String): Boolean = runCatching {
+        // 诊断日志封顶：无限追加会把用户目录里塞出一个越来越大的文件
+        val size = existingSize(treeUri, name) ?: 0L
+        if (size > MAX_LOG_BYTES) delete(treeUri, name)
         val existing = findChild(treeUri, name)
         val output = if (existing != null) {
             context.contentResolver.openOutputStream(existing, "wa")
@@ -107,6 +111,10 @@ class SafStorage @Inject constructor(
         findChild(treeUri, name)?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
     }
 
+    private companion object {
+        const val MAX_LOG_BYTES = 1024L * 1024
+    }
+
     private fun findChild(treeUri: Uri, name: String): Uri? = runCatching {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri,
@@ -118,8 +126,8 @@ class SafStorage @Inject constructor(
         )
         context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
             while (cursor.moveToNext()) {
-                val documentId = cursor.getString(0)
-                val displayName = cursor.getString(1)
+                val documentId = cursor.getString(0) ?: continue
+                val displayName = cursor.getString(1) ?: continue
                 if (displayName == name) {
                     return DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
                 }

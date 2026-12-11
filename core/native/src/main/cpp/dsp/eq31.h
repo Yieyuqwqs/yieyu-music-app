@@ -295,13 +295,22 @@ public:
     }
 
     // ---- 参数（UI 线程写，音频线程读，全部无锁）----
+    /** 10 段增益入口（dB，kTenBands 个）；refreshTargets 里逐项钳制/挡 NaN */
     void setGains10(const float* gains) {
+        if (gains == nullptr) return;
         for (int i = 0; i < kTenBands; ++i) gain10_[i].store(gains[i], std::memory_order_relaxed);
     }
     void setGains31(const float* gains) {
+        if (gains == nullptr) return;
         for (int i = 0; i < kMaxBands; ++i) gain31_[i].store(gains[i], std::memory_order_relaxed);
     }
-    void setBands(int bands) { bands_.store(bands, std::memory_order_relaxed); }
+    /** 只接受 0（关）/10/31；非法值（如 20）拒绝并保留当前档位，
+        否则 process 会把非 10 值当 31 链、activeBands_ 永不相等而反复交叉淡变双重处理 */
+    void setBands(int bands) {
+        if (bands != 0 && bands != kTenBands && bands != kMaxBands) return;
+        bands_.store(bands, std::memory_order_relaxed);
+    }
+    int bands() const { return bands_.load(std::memory_order_relaxed); }
     void setEnabled(bool on) { enabled_.store(on ? 1 : 0, std::memory_order_relaxed); }
     void setHeadroom(bool on) { headroom_.store(on ? 1 : 0, std::memory_order_relaxed); }
 
@@ -322,7 +331,8 @@ public:
         if (rate_ <= 0 || frames <= 0 || channels <= 0) return;
         if (channels > channels_) return;  // 没有按这个声道数配置过：宁可不处理
 
-        const int wantBands = bands_.load(std::memory_order_relaxed);
+        int wantBands = bands_.load(std::memory_order_relaxed);
+        if (wantBands != 0 && wantBands != kTenBands && wantBands != kMaxBands) wantBands = 0;
         const bool wantOn = enabled_.load(std::memory_order_relaxed) != 0 && wantBands > 0;
         const bool headroom = headroom_.load(std::memory_order_relaxed) != 0;
 
@@ -499,9 +509,24 @@ private:
         xf_ = 0.f;
     }
 
+    /**
+     * 软限幅：|x|<=0.9 原样，之上以导数连续的指数膝逼近 ±1。
+     * trim 只抵 +6dB 以上的提升，满幅信号在 +6dB 内提升仍会被 ABI 层硬削；
+     * 这里把峰值软压回 1 以内。平坦（无活段、trim=1、未交叉淡变）时调用方
+     * 跳过本函数，逐字节透传不变。
+     */
+    static float softLimit(float x) {
+        if (!std::isfinite(x)) return 0.f;
+        const float ax = std::fabs(x);
+        if (ax <= 0.9f) return x;
+        const float y = 1.f - 0.1f * std::exp(-(ax - 0.9f) * 10.f);
+        return x < 0.f ? -y : y;
+    }
+
     void applyChunk(float* const* data, int pos, int n, int channels) {
         const float w0 = wet_;
         const float dw = (wetNext_ - wet_) / static_cast<float>(n);
+        const bool flat = !xfading_ && cur_->liveCount == 0 && trim_ == 1.f;
         for (int ch = 0; ch < channels; ++ch) {
             float* d = data[ch] + pos;
             for (int i = 0; i < n; ++i) scratch_[i] = d[i] * trim_;
@@ -517,8 +542,13 @@ private:
                 const float dry = d[i];
                 float out = dry + (scratch_[i] - dry) * w;
                 w += dw;
-                // NaN / Inf / 爆表 -> 静音兜底（!(a>b) 对 NaN 恒为 true）
-                if (!(out > -8.f && out < 8.f)) out = 0.f;
+                if (flat) {
+                    out = dry;  // 平坦逐字节透传（连乘法误差都不引入）
+                } else if (!std::isfinite(out)) {
+                    out = 0.f;
+                } else {
+                    out = softLimit(out);
+                }
                 d[i] = out;
             }
         }

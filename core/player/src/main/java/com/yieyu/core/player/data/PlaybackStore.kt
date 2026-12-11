@@ -47,18 +47,27 @@ class PlaybackStore @Inject constructor(
             quality = prefs[KEY_QUALITY]?.let { name ->
                 runCatching { AudioQuality.valueOf(name) }.getOrNull()
             } ?: AudioQuality.HIGH,
-            gain = prefs[KEY_GAIN] ?: 1f,
+            gain = (prefs[KEY_GAIN] ?: 1f).let { if (it.isFinite()) it else 1f },
         )
+    }
+
+    /** stop 时清盘：否则冷启动会把已停掉的队列复活 */
+    suspend fun clear() {
+        context.playbackStore.edit { it.clear() }
     }
 
     suspend fun save(snapshot: PlaybackSnapshot) {
         context.playbackStore.edit { prefs ->
             prefs[KEY_QUEUE] = PlaybackCodec.encodeQueue(snapshot.queue)
-            prefs[KEY_INDEX] = snapshot.index
-            prefs[KEY_POSITION] = snapshot.positionMs
+            prefs[KEY_INDEX] = if (snapshot.queue.isEmpty()) {
+                0
+            } else {
+                snapshot.index.coerceIn(0, snapshot.queue.lastIndex)
+            }
+            prefs[KEY_POSITION] = snapshot.positionMs.coerceAtLeast(0L)
             prefs[KEY_PLAY_MODE] = snapshot.playMode.name
             prefs[KEY_QUALITY] = snapshot.quality.name
-            prefs[KEY_GAIN] = snapshot.gain
+            prefs[KEY_GAIN] = if (snapshot.gain.isFinite()) snapshot.gain else 1f
         }
     }
 

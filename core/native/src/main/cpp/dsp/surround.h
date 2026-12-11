@@ -22,10 +22,12 @@
 #define YIEYU_SURROUND_H
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace yieyu {
@@ -42,12 +44,19 @@ public:
     bool configure(int sample_rate, int channels) {
         if (sample_rate < 8000 || sample_rate > 768000) return false;
         if (channels < 1 || channels > 8) return false;
+        const int delay_size = std::max<int>(512, (int) std::lround(sample_rate * 0.024));
+        std::vector<float> delay_l, delay_r;
+        try {
+            delay_l.assign((size_t) delay_size, 0.0f);
+            delay_r.assign((size_t) delay_size, 0.0f);
+        } catch (...) {
+            return false;  // OOM 转 false，不让异常穿透到 ABI/JNI
+        }
         channels_ = channels;
         sample_rate_ = sample_rate;
-
-        delay_size_ = std::max<int>(512, (int) std::lround(sample_rate * 0.024));
-        delay_l_.assign((size_t) delay_size_, 0.0f);
-        delay_r_.assign((size_t) delay_size_, 0.0f);
+        delay_l_ = std::move(delay_l);
+        delay_r_ = std::move(delay_r);
+        delay_size_ = delay_size;
         write_ = 0;
         cross_delay_ = std::lround(0.0006f * (float) sample_rate);
         cross_span_ = std::lround(0.0003f * (float) sample_rate);
@@ -56,69 +65,63 @@ public:
         split_a0_ = (float) (1.0 - std::exp(-2.0 * M_PI * kSplitHz / sample_rate));
         cross_a0_ = (float) (1.0 - std::exp(-2.0 * M_PI * kCrossLpHz / sample_rate));
         reflect_a0_ = (float) (1.0 - std::exp(-2.0 * M_PI * kReflectLpHz / sample_rate));
-        smooth_coef_ = (float) (1.0 - std::exp(-128.0 / (kSmoothSeconds * sample_rate)));
         energy_coef_ = (float) (1.0 - std::exp(-1.0 / (kEnergySeconds * sample_rate)));
         gain_coef_ = (float) (1.0 - std::exp(-1.0 / (kGainSeconds * sample_rate)));
-        dirty_ = true;
-        reset();
+        dirty_.store(true, std::memory_order_release);
+        reset_state();
         return true;
     }
 
     void set_mode(int mode) {
-        int next = (mode >= MODE_OFF && mode <= MODE_VIPER) ? mode : MODE_OFF;
-        if (next == mode_) return;
-        mode_ = next;
-        dirty_ = true;
+        const int next = (mode >= MODE_OFF && mode <= MODE_VIPER) ? mode : MODE_OFF;
+        if (next == mode_.load(std::memory_order_relaxed)) return;
+        mode_.store(next, std::memory_order_release);
+        dirty_.store(true, std::memory_order_release);
     }
 
     void set_amount(float amount) {
-        float next = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
-        if (std::fabs(next - strength_) < 1e-4f) return;
-        strength_ = next;
-        dirty_ = true;
+        if (!std::isfinite(amount)) amount = 0.0f;  // NaN/Inf 回退默认，不进状态
+        const float next = amount < 0.0f ? 0.0f : (amount > 1.0f ? 1.0f : amount);
+        if (std::fabs(next - strength_.load(std::memory_order_relaxed)) < 1e-4f) return;
+        strength_.store(next, std::memory_order_release);
+        dirty_.store(true, std::memory_order_release);
     }
 
     void set_speed(float hz) {
-        float next = hz < 0.02f ? 0.02f : (hz > 0.6f ? 0.6f : hz);
-        if (std::fabs(next - speed_) < 1e-4f) return;
-        speed_ = next;
+        if (!std::isfinite(hz)) hz = 0.12f;
+        const float next = hz < 0.02f ? 0.02f : (hz > 0.6f ? 0.6f : hz);
+        speed_.store(next, std::memory_order_release);
     }
 
     /** 关 = 逐字节直通；但权重还在衰减时要继续处理一小会儿，否则会留下"半个效果" */
-    void set_enabled(int on) { enabled_ = on != 0 ? 1 : 0; }
-    bool enabled() const { return enabled_ != 0; }
+    void set_enabled(int on) { enabled_.store(on != 0 ? 1 : 0, std::memory_order_release); }
+    bool enabled() const { return enabled_.load(std::memory_order_acquire) != 0; }
 
-    void reset() {
-        lo_l_ = lo_r_ = 0.0f;
-        cross_lp_l_ = cross_lp_r_ = 0.0f;
-        reflect_lp_l_ = reflect_lp_r_ = 0.0f;
-        mid_energy_ = side_energy_ = 0.0f;
-        gate_ = 0.0f;
-        gain_ = 1.0f;
-        phase_ = 0.0;
-        write_ = 0;
-        wide_ = cross_ = reflect_ = rotate_ = bass_mono_ = 0.0f;
-        for (size_t i = 0; i < delay_l_.size(); ++i) delay_l_[i] = 0.0f;
-        for (size_t i = 0; i < delay_r_.size(); ++i) delay_r_[i] = 0.0f;
-    }
+    /** 任意线程可调：置标志，音频线程在下一块 process 开头清状态 */
+    void reset() { reset_pending_.store(true, std::memory_order_release); }
 
     /** 关掉之后权重还没衰减完，也要继续输出（避免半途而废的尾巴） */
     bool active() const {
-        return enabled_ != 0 || wide_ > 1e-4f || cross_ > 1e-4f || reflect_ > 1e-4f ||
+        return enabled() || wide_ > 1e-4f || cross_ > 1e-4f || reflect_ > 1e-4f ||
                rotate_ > 1e-4f || bass_mono_ > 1e-4f;
     }
 
     /** 交错 PCM16 原地处理；非立体声或完全关闭时逐字节直通 */
     int process_i16(const int16_t *in, int16_t *out, int sample_count) {
         if (in == nullptr || out == nullptr || sample_count <= 0) return 0;
+        if (channels_ < 1) {
+            std::memmove(out, in, (size_t) sample_count * sizeof(int16_t));
+            return 0;
+        }
         const int frames = sample_count / channels_;
+        if (reset_pending_.exchange(false, std::memory_order_acq_rel)) reset_state();
         if (channels_ != 2 || delay_size_ <= 0 || !active()) {
-            std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
+            std::memmove(out, in, (size_t) sample_count * sizeof(int16_t));
             return frames;
         }
 
         update_targets();
-        smooth();
+        smooth(frames);
 
         const float a_split = split_a0_;
         const float a_cross = cross_a0_;
@@ -131,11 +134,9 @@ public:
         const float mid_depth = rotate_ * kRotateMidDepth;
         const float bass = bass_mono_;
         const bool spinning = rotate_ > 0.001f;
-        const double increment = 2.0 * M_PI * speed_ / (double) sample_rate_;
-        const float gate_scale = gate_;
-        const float gated_cross = cross_ * gate_scale;
-        const float gated_reflect = reflect_ * gate_scale;
-        const float gated_mid = mid_depth * gate_scale;
+        const double increment = 2.0 * M_PI * speed_.load(std::memory_order_relaxed) / (double) sample_rate_;
+        const float gate_coef = (float) (1.0 - std::exp(-1.0 / (0.016 * (double) sample_rate_)));
+        float gate = gate_;
 
         float lo_l = lo_l_;
         float lo_r = lo_r_;
@@ -163,6 +164,19 @@ public:
             const float side = (hi_l - hi_r) * 0.5f;
             m2 += a_energy * (mid * mid - m2);
             s2 += a_energy * (side * side - s2);
+            // 门控逐样本推进（约 16ms），不再按块跳变
+            {
+                const float total_e = m2 + s2 + 1e-9f;
+                const float ratio = s2 / total_e;
+                float gate_target;
+                if (ratio <= kGateOffRatio) gate_target = 0.0f;
+                else if (ratio >= kGateOnRatio) gate_target = 1.0f;
+                else gate_target = (ratio - kGateOffRatio) / (kGateOnRatio - kGateOffRatio);
+                gate += (gate_target - gate) * gate_coef;
+            }
+            const float gated_cross = cross_ * gate;
+            const float gated_reflect = reflect_ * gate;
+            const float gated_mid = mid_depth * gate;
 
             const float pan = spinning ? (float) std::sin(ph) : 0.0f;
             // 时延用线性插值读取：LFO 扫动时不会有一采样一跳的"拉链"声
@@ -212,17 +226,23 @@ public:
             out[i * 2 + 1] = to_i16(out_r);
         }
 
-        lo_l_ = lo_l;
-        lo_r_ = lo_r;
-        cross_lp_l_ = cl_l;
-        cross_lp_r_ = cl_r;
-        reflect_lp_l_ = rl_l;
-        reflect_lp_r_ = rl_r;
-        mid_energy_ = m2;
-        side_energy_ = s2;
-        gain_ = g;
-        phase_ = ph;
+        gain_ = std::isfinite(g) ? g : 1.0f;
+        phase_ = std::isfinite(ph) ? ph : 0.0;
         write_ = w;
+        gate_ = std::isfinite(gate) ? gate : 0.0f;
+        lo_l_ = std::isfinite(lo_l) ? lo_l : 0.0f;
+        lo_r_ = std::isfinite(lo_r) ? lo_r : 0.0f;
+        cross_lp_l_ = std::isfinite(cl_l) ? cl_l : 0.0f;
+        cross_lp_r_ = std::isfinite(cl_r) ? cl_r : 0.0f;
+        reflect_lp_l_ = std::isfinite(rl_l) ? rl_l : 0.0f;
+        reflect_lp_r_ = std::isfinite(rl_r) ? rl_r : 0.0f;
+        mid_energy_ = std::isfinite(m2) ? m2 : 0.0f;
+        side_energy_ = std::isfinite(s2) ? s2 : 0.0f;
+        const int tail = sample_count - frames * channels_;
+        if (tail > 0) {  // 非整帧尾巴直通
+            std::memmove(out + (size_t) frames * channels_, in + (size_t) frames * channels_,
+                         (size_t) tail * sizeof(int16_t));
+        }
         return frames;
     }
 
@@ -246,18 +266,22 @@ private:
     }
 
     static float read_delay(const float *buffer, float position, int size) {
-        int first = (int) position;
-        if (first >= size) first -= size;
+        if (buffer == nullptr || size <= 0 || !std::isfinite(position)) return 0.0f;
+        position = std::fmod(position, (float) size);
+        if (position < 0.0f) position += (float) size;
+        int first = (int) position;  // position 已在 [0,size)，转换安全
+        if (first < 0) first = 0;
+        if (first >= size) first = size - 1;
         const int second = (first + 1 == size) ? 0 : first + 1;
-        const float fraction = position - (float) first;
+        float fraction = position - (float) first;
+        if (!(fraction >= 0.0f && fraction <= 1.0f)) fraction = 0.0f;
         return buffer[first] + (buffer[second] - buffer[first]) * fraction;
     }
 
     void update_targets() {
-        if (!dirty_) return;
-        dirty_ = false;
-        const float s = strength_;
-        switch (mode_) {
+        if (!dirty_.exchange(false, std::memory_order_acq_rel)) return;
+        const float s = strength_.load(std::memory_order_relaxed);
+        switch (mode_.load(std::memory_order_relaxed)) {
             case MODE_WIDE:
                 target_wide_ = 0.30f + 0.30f * s;
                 target_cross_ = 0.10f + 0.06f * s;
@@ -292,36 +316,48 @@ private:
         }
     }
 
-    void smooth() {
-        float c = smooth_coef_;
-        if (c <= 0.0f || c >= 1.0f) c = 0.125f;
-        wide_ += (target_wide_ - wide_) * c;
-        cross_ += (target_cross_ - cross_) * c;
-        reflect_ += (target_reflect_ - reflect_) * c;
-        rotate_ += (target_rotate_ - rotate_) * c;
-        bass_mono_ += (target_bass_ - bass_mono_) * c;
+    /** 权重平滑按本块帧数换算（20ms 时间常数），块大小不再改变实际时长 */
+    void smooth(int frames) {
+        const double dt = (double) frames / (double) sample_rate_;
+        float c = (float) (1.0 - std::exp(-dt / (double) kSmoothSeconds));
+        if (!(c > 0.0f && c < 1.0f)) c = frames > 0 ? 1.0f : 0.0f;
+        // 关闭时目标归零：权重衰减完 active() 变假，回到逐字节直通
+        const bool on = enabled();
+        const float tw = on ? target_wide_ : 0.0f;
+        const float tc = on ? target_cross_ : 0.0f;
+        const float tr = on ? target_reflect_ : 0.0f;
+        const float trot = on ? target_rotate_ : 0.0f;
+        const float tb = on ? target_bass_ : 0.0f;
+        wide_ += (tw - wide_) * c;
+        cross_ += (tc - cross_) * c;
+        reflect_ += (tr - reflect_) * c;
+        rotate_ += (trot - rotate_) * c;
+        bass_mono_ += (tb - bass_mono_) * c;
+    }
 
-        // 门控：side/mid 能量比太低（单声道素材）就关掉空间项，避免梳状染色
-        const float total = mid_energy_ + side_energy_ + 1e-9f;
-        const float ratio = side_energy_ / total;
-        float target;
-        if (ratio <= kGateOffRatio) {
-            target = 0.0f;
-        } else if (ratio >= kGateOnRatio) {
-            target = 1.0f;
-        } else {
-            target = (ratio - kGateOffRatio) / (kGateOnRatio - kGateOffRatio);
-        }
-        gate_ += (target - gate_) * 0.15f;
+    void reset_state() {
+        lo_l_ = lo_r_ = 0.0f;
+        cross_lp_l_ = cross_lp_r_ = 0.0f;
+        reflect_lp_l_ = reflect_lp_r_ = 0.0f;
+        mid_energy_ = side_energy_ = 0.0f;
+        gate_ = 0.0f;
+        gain_ = 1.0f;
+        phase_ = 0.0;
+        write_ = 0;
+        wide_ = cross_ = reflect_ = rotate_ = bass_mono_ = 0.0f;
+        std::fill(delay_l_.begin(), delay_l_.end(), 0.0f);
+        std::fill(delay_r_.begin(), delay_r_.end(), 0.0f);
     }
 
     int sample_rate_ = 44100;
     int channels_ = 2;
-    int mode_ = MODE_OFF;
-    int enabled_ = 0;
-    float strength_ = 0.0f;
-    float speed_ = 0.12f;
-    bool dirty_ = true;
+    // UI 线程写、音频线程读的参数全部原子
+    std::atomic<int> mode_{MODE_OFF};
+    std::atomic<int> enabled_{0};
+    std::atomic<float> strength_{0.0f};
+    std::atomic<float> speed_{0.12f};
+    std::atomic<bool> dirty_{true};
+    std::atomic<bool> reset_pending_{false};
 
     float target_wide_ = 0.0f;
     float target_cross_ = 0.0f;
@@ -335,7 +371,6 @@ private:
     float rotate_ = 0.0f;
     float bass_mono_ = 0.0f;
 
-    float smooth_coef_ = 0.125f;
     float energy_coef_ = 0.0f;
     float gain_coef_ = 0.0f;
     float split_a0_ = 0.0f;

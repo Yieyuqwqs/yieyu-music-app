@@ -32,8 +32,9 @@ class SpectrumRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink? {
-        if (!enableAudioTap) {
-            // 系统默认管线：不加任何 AudioProcessor。
+        if (!enableAudioTap && hires == null) {
+            // 系统默认管线：不加任何 AudioProcessor。关抽头排查无声时升频仍应生效，
+            // 不能被抽头开关绑死（排查变量要单一）。
             // 返回类型是可空的——Media3 的 buildAudioSink 在 Java 侧就是 platform type，
             // 父类允许返回 null 表示"不装音频渲染器"，这里如实透传。
             return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
@@ -46,8 +47,10 @@ class SpectrumRenderersFactory(
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioProcessors(
                 buildList<AudioProcessor> {
-                    add(processor)
-                    // 升频放在最后：音效仍按源采样率处理（省算力），输出率交给 sink
+                    if (enableAudioTap) add(processor)
+                    // 升频放在最后：音效仍按源采样率处理（省算力），输出率交给 sink。
+                    // 注：链路是 PCM16，24bit 源会先截断到 16bit——Hi-Res 只升采样率，
+                    // 界面文案需如实说明，不能宣称保位深。
                     if (hires != null) add(hires)
                 }.toTypedArray(),
             )

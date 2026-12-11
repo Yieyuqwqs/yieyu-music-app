@@ -14,6 +14,8 @@ import com.yieyu.core.player.PlaybackState
 data class PlayerUiState(
     val song: Song? = null,
     val isPlaying: Boolean = false,
+    /** 用户意图：缓冲中 isPlaying=false 但 playWhenReady=true，图标/无障碍按它判 */
+    val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     val hasNext: Boolean = false,
     val hasPrevious: Boolean = false,
@@ -24,10 +26,16 @@ data class PlayerUiState(
     val error: String? = null,
     /** 歌词（C 解析器产出，失败时由 Kotlin 兜底） */
     val lyric: Lyric = Lyric.EMPTY,
+    /** 当前曲歌词加载失败（同曲不自动重试，界面给手动重试入口） */
+    val lyricFailed: Boolean = false,
     /** 播放模式 */
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     /** 音质档位 */
     val quality: AudioQuality = AudioQuality.HIGH,
+    /** 解析服务回报的实际音质（可能低于请求档）；null = 未知 */
+    val actualQuality: AudioQuality? = null,
+    /** 音质切换中（新档位未落地），调音面板显示指示并禁用连点 */
+    val isQualitySwitching: Boolean = false,
     /** C 层主增益（1.0 = 原样） */
     val gain: Float = 1f,
     /** 音频抽头自检（最近一条）。没有 adb/logcat 时，这就是唯一能看见的现场证据 */
@@ -64,7 +72,8 @@ data class PlayerUiState(
     /** 头追空间音频：开关与"真的可用吗"必须分开存 —— 不可用时界面要如实说明 */
 
     val hrtfEnabled: Boolean = false,
-    val hrtfAvailable: Boolean = false,
+    /** null = 还没探测过，不能宣称不可用 */
+    val hrtfAvailable: Boolean? = null,
     /** 31 段编辑面板是否展开 */
     val showEqEditor: Boolean = false,
     /** 用户自存的曲线（保存顺序；同名后者在前者之后覆盖） */
@@ -100,11 +109,21 @@ sealed interface PlayerIntent : MviIntent {
     data class SeekPreview(val positionMs: Long) : PlayerIntent
     data class SeekCommit(val positionMs: Long) : PlayerIntent
     data class PlaybackUpdated(val playback: PlaybackState) : PlayerIntent
-    data class LyricLoaded(val lyric: Lyric) : PlayerIntent
+    /** [songKey] = source|id，reducer 校验仍是当前歌才收，旧歌词不覆盖新歌 */
+    data class LyricLoaded(val songKey: String?, val lyric: Lyric) : PlayerIntent
+    data class LyricFailed(val songKey: String?) : PlayerIntent
+    /** 手动重试当前曲歌词（失败后同曲不自动重试，只有这个入口/切歌才再请求） */
+    data object RetryLyric : PlayerIntent
+    /** 播放错误重试当前曲（重新解析） */
+    data object Retry : PlayerIntent
     data object CyclePlayMode : PlayerIntent
     data object ToggleTuning : PlayerIntent
-    data object ToggleFavorite : PlayerIntent
-    data class FavoriteLoaded(val isFavorite: Boolean) : PlayerIntent
+    /**
+     * 收藏切换带**点击时歌曲快照**：连点/切歌竞态下收藏的是点到的那首，
+     * 不是 process 协程跑起来时恰好在播的那首。
+     */
+    data class ToggleFavorite(val song: Song?) : PlayerIntent
+    data class FavoriteLoaded(val songKey: String?, val isFavorite: Boolean) : PlayerIntent
     data class QualityChanged(val quality: AudioQuality) : PlayerIntent
     data class GainChanged(val gain: Float) : PlayerIntent
     data class EqPresetChanged(val preset: EqPreset) : PlayerIntent

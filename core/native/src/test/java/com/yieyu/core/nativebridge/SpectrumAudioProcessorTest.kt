@@ -36,11 +36,52 @@ class SpectrumAudioProcessorTest {
         var eqCalls = 0
         var lastEqEnabled: Boolean? = null
         var lastEqGains: FloatArray? = null
+        var vinylCalls = 0
+        var closed = false
+        var flushCalls = 0
+        var hrtfCalls = 0
+        var lastHrtfEnabled: Boolean? = null
+        var hrtfResult = true
+        var listenerCalls = 0
+        var failFeedTimes = 0
+        var throwOnSetEq = false
+        var throwOnAnalyze = false
+        var analyzeCalls = 0
+        var analyzeBinsToWrite = 0
 
-        override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
+        override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean {
             eqCalls++
             lastEqEnabled = enabled
             lastEqGains = gainsDb
+            if (throwOnSetEq) throw IllegalStateException("模拟 setEq 爆炸")
+            return true
+        }
+
+        override fun setVinyl(
+            enabled: Boolean,
+            amount: Float,
+            tube: Boolean,
+            noise: Boolean,
+            wow: Boolean,
+        ): Boolean {
+            vinylCalls++
+            return true
+        }
+
+        override fun setHrtf(enabled: Boolean): Boolean {
+            hrtfCalls++
+            lastHrtfEnabled = enabled
+            return enabled && hrtfResult
+        }
+
+        override fun setHrtfListener(values: FloatArray): Boolean {
+            listenerCalls++
+            return true
+        }
+
+        override fun flush(): Boolean {
+            flushCalls++
+            return true
         }
 
         override fun feed(
@@ -55,6 +96,10 @@ class SpectrumAudioProcessorTest {
             feedCalls++
             lastApplyGain = applyGain
             if (throwOnFeed) throw IllegalStateException("模拟抽头爆炸")
+            if (failFeedTimes > 0) {
+                failFeedTimes--
+                return false
+            }
             val source = input.duplicate()
             source.position(inputOffset)
             source.limit(inputOffset + lengthBytes)
@@ -64,9 +109,17 @@ class SpectrumAudioProcessorTest {
             return true
         }
 
-        override fun analyze(bins: FloatArray): Int = 0
+        override fun analyze(bins: FloatArray): Int {
+            analyzeCalls++
+            if (throwOnAnalyze) throw IllegalStateException("模拟 analyze 爆炸")
+            val written = minOf(analyzeBinsToWrite, bins.size)
+            for (i in 0 until written) bins[i] = 0.5f
+            return written
+        }
 
-        override fun close() = Unit
+        override fun close() {
+            closed = true
+        }
     }
 
     private fun processor(tap: SoundTap?): SpectrumAudioProcessor =
@@ -211,4 +264,158 @@ class SpectrumAudioProcessorTest {
         assertEquals(false, tap.lastEqEnabled)
     }
 
+
+    @Test
+    fun gain_isSanitized() {
+        val processor = processor(FakeTap())
+        processor.gain = Float.NaN
+        assertEquals(1f, processor.gain, 0.001f)
+        processor.gain = Float.POSITIVE_INFINITY
+        assertEquals(1f, processor.gain, 0.001f)
+        processor.gain = 0f
+        assertEquals(SpectrumAudioProcessor.MIN_GAIN, processor.gain, 0.001f)
+        processor.gain = -5f
+        assertEquals(SpectrumAudioProcessor.MIN_GAIN, processor.gain, 0.001f)
+        processor.gain = 100f
+        assertEquals(SpectrumAudioProcessor.MAX_GAIN, processor.gain, 0.001f)
+    }
+
+    @Test
+    fun transientFeedFailures_recoverAndDoNotFuse() {
+        val tap = FakeTap().apply { failFeedTimes = 2 }
+        val processor = processor(tap)
+        configureAndFlush(processor)
+        repeat(3) {
+            val input = pcmBytes(64)
+            processor.queueInput(inputBuffer(input))
+            assertArrayEquals(input, drain(processor))
+        }
+        assertEquals("瞬时失败后应继续尝试抽头", 3, tap.feedCalls)
+        assertFalse(AudioRuntimeStats.broken)
+    }
+
+    @Test
+    fun repeatedFeedFailures_fuseAndSyncStats_thenConfigureResets() {
+        val badTap = FakeTap().apply { failFeedTimes = 100 }
+        val goodTap = FakeTap()
+        val taps = ArrayDeque(listOf<SoundTap>(badTap, goodTap))
+        val processor = SpectrumAudioProcessor(tapFactory = { _, _ -> taps.removeFirst() })
+        configureAndFlush(processor)
+        repeat(3) {
+            val input = pcmBytes(64)
+            processor.queueInput(inputBuffer(input))
+            assertArrayEquals(input, drain(processor))
+        }
+        assertTrue("连续失败应熔断并同步 stats", AudioRuntimeStats.broken)
+        val input = pcmBytes(64)
+        processor.queueInput(inputBuffer(input))
+        assertEquals("熔断后不再调用抽头", 3, badTap.feedCalls)
+        assertArrayEquals(input, drain(processor))
+
+        // 换采样率重新 configure（新 tap）应清除熔断
+        configureAndFlush(processor, AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
+        assertFalse(AudioRuntimeStats.broken)
+        val next = pcmBytes(64)
+        processor.queueInput(inputBuffer(next))
+        assertEquals(1, goodTap.feedCalls)
+        assertArrayEquals(next, drain(processor))
+    }
+
+    @Test
+    fun unsupportedFormat_closesOldTapAndClearsStats() {
+        val tap = FakeTap()
+        val processor = processor(tap)
+        configureAndFlush(processor)
+        assertTrue(AudioRuntimeStats.configured)
+
+        configureAndFlush(
+            processor,
+            AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT),
+        )
+        assertTrue("不支持格式必须关旧 tap", tap.closed)
+        assertFalse(AudioRuntimeStats.configured)
+        assertFalse(AudioRuntimeStats.tapReady)
+        val eqCallsBefore = tap.eqCalls
+        processor.setEq(true, FloatArray(31))
+        assertEquals("旧 tap 不应再被 setter 误用", eqCallsBefore, tap.eqCalls)
+    }
+
+    @Test
+    fun hrtf_isReplayedOnConfigure() {
+        val tap = FakeTap()
+        val processor = processor(tap)
+        // 配置前请求 HRTF：没有 tap 时返回 false，但请求要记住
+        assertFalse(processor.setHrtf(true))
+        processor.setHrtfListener(FloatArray(9) { 0.1f })
+        configureAndFlush(processor)
+        assertEquals("configure 时应重放 setHrtf(true)", true, tap.lastHrtfEnabled)
+        assertTrue(processor.hrtfAvailable)
+        assertEquals("configure 时应重放 listener", 1, tap.listenerCalls)
+    }
+
+    @Test
+    fun hrtfListener_shortArrayIsRejected() {
+        val tap = FakeTap()
+        val processor = processor(tap)
+        configureAndFlush(processor)
+        assertTrue(processor.setHrtf(true))
+        processor.setHrtfListener(FloatArray(3))
+        assertEquals("少于 9 个值不许补零发送", 0, tap.listenerCalls)
+        processor.setHrtfListener(FloatArray(9) { Float.NaN })
+        assertEquals("含 NaN 的朝向不许发送", 0, tap.listenerCalls)
+    }
+
+    @Test
+    fun setterException_isIsolatedDuringConfigureReplay() {
+        val tap = FakeTap().apply { throwOnSetEq = true }
+        val processor = processor(tap)
+        // setEq 重放抛异常不能穿出 configure，且后续 setter 仍要下发
+        configureAndFlush(processor)
+        assertTrue("后续 setter 应继续下发", tap.vinylCalls > 0)
+        val input = pcmBytes(64)
+        processor.queueInput(inputBuffer(input))
+        assertArrayEquals(input, drain(processor))
+    }
+
+    @Test
+    fun analyze_clearsTailAndFusesAfterRepeatedFailures() {
+        val tap = FakeTap().apply { analyzeBinsToWrite = 2 }
+        val processor = processor(tap)
+        configureAndFlush(processor)
+        val bins = FloatArray(8) { 9f }
+        assertEquals(2, processor.analyze(bins))
+        assertEquals(0.5f, bins[0], 0.001f)
+        assertEquals("尾部旧值必须清零", 0f, bins[7], 0.001f)
+
+        tap.throwOnAnalyze = true
+        repeat(3) { assertEquals(0, processor.analyze(bins)) }
+        val callsBefore = tap.analyzeCalls
+        assertEquals(0, processor.analyze(bins))
+        assertEquals("分析熔断后不再重复抛", callsBefore, tap.analyzeCalls)
+    }
+
+    @Test
+    fun flush_forwardsToTap() {
+        val tap = FakeTap()
+        val processor = processor(tap)
+        configureAndFlush(processor)
+        val before = tap.flushCalls
+        processor.flush()
+        assertTrue("onFlush 应转发 tap.flush", tap.flushCalls > before)
+    }
+
+    @Test
+    fun nanParameters_fallBackToDefaults() {
+        val tap = FakeTap()
+        val processor = processor(tap)
+        configureAndFlush(processor)
+        // 不应抛异常，NaN 在门面层回退默认后下发
+        processor.setVinyl(true, Float.NaN, tube = true, noise = true, wow = true)
+        processor.setSurround(1, Float.NaN, Float.NaN)
+        processor.setReverb(3, Float.NaN)
+        processor.setReverbMix(Float.NaN, Float.POSITIVE_INFINITY)
+        processor.setEq(true, floatArrayOf(Float.NaN, Float.POSITIVE_INFINITY))
+        assertEquals(0f, tap.lastEqGains!![0], 0.001f)
+        assertEquals(0f, tap.lastEqGains!![1], 0.001f)
+    }
 }

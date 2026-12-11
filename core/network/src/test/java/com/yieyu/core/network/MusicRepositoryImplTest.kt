@@ -4,6 +4,7 @@ import com.yieyu.core.domain.lyric.LyricParser
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.LyricLine
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.network.model.AlbumEntity
@@ -25,7 +26,7 @@ class MusicRepositoryImplTest {
         lyricCode: Int = 0,
         lyricRaw: String? = rawLrc,
     ): MusicApiService = object : MusicApiService {
-        override suspend fun search(keyword: String, page: Int, pageSize: Int) =
+        override suspend fun search(keyword: String, page: Int, pageSize: Int, platform: MusicPlatform) =
             SearchResponseEntity(
                 code = 0,
                 songs = listOf(
@@ -40,7 +41,7 @@ class MusicRepositoryImplTest {
         override suspend fun getPlayUrl(songId: String, quality: String, source: MusicPlatform) =
             PlayUrlResponseEntity(code = 0, url = "https://cdn/a.mp3")
 
-        override suspend fun getLyric(songId: String) =
+        override suspend fun getLyric(song: Song) =
             LyricResponseEntity(code = lyricCode, message = "boom", raw = lyricRaw)
     }
 
@@ -105,13 +106,13 @@ class MusicRepositoryImplTest {
     @Test
     fun search_withDefaultPlatform_hasNoSongs() = runBlocking {
         val emptyApi = object : MusicApiService {
-            override suspend fun search(keyword: String, page: Int, pageSize: Int) =
+            override suspend fun search(keyword: String, page: Int, pageSize: Int, platform: MusicPlatform) =
                 SearchResponseEntity(code = 0)
 
             override suspend fun getPlayUrl(songId: String, quality: String, source: MusicPlatform) =
                 PlayUrlResponseEntity(code = 0)
 
-            override suspend fun getLyric(songId: String) = LyricResponseEntity(code = 0)
+            override suspend fun getLyric(song: Song) = LyricResponseEntity(code = 0)
         }
         assertTrue(repository(api = emptyApi).search("夜").isEmpty())
     }

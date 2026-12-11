@@ -2,7 +2,11 @@ package com.yieyu.music
 
 import androidx.lifecycle.ViewModel
 import com.yieyu.core.domain.model.DownloadTask
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.PlaybackState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.StateFlow
@@ -10,7 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 @HiltViewModel
 class DownloadViewModel @Inject constructor(
     private val downloads: DownloadRepository,
+    private val player: MusicPlayer,
+    private val favorites: FavoriteRepository,
 ) : ViewModel() {
+
+    /** 列表高亮用；界面 map+distinct 后再收集，position 跳动不重组整页 */
+    val playbackState: StateFlow<PlaybackState> = player.state
 
     val tasks: StateFlow<List<DownloadTask>> = downloads.tasks
 
@@ -27,4 +36,20 @@ class DownloadViewModel @Inject constructor(
     fun remove(id: String) = downloads.remove(id)
 
     fun clearFinished() = downloads.clearFinished()
+
+    fun playNext(song: Song) = player.playNext(song)
+
+    fun enqueue(song: Song) = player.enqueue(song)
+
+    fun isFavorite(song: Song): Boolean = favorites.isFavorite(song)
+
+    fun toggleFavorite(song: Song) = favorites.toggle(song)
+
+    /**
+     * 撤销移除：重新入队。已完成的文件还在目录里时 enqueue 会跳过已存在的，
+     * 所以撤销对已完成项可能只是把任务找不回来——界面文案按这个事实写。
+     */
+    fun restore(song: Song) {
+        downloads.enqueue(listOf(song))
+    }
 }

@@ -12,40 +12,46 @@ import androidx.palette.graphics.Palette
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** 从专辑封面提取主色（Material You 风格动态取色） */
 @Composable
 fun rememberCoverColor(url: String?, fallback: Color): State<Color> {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
+    // 状态只按 url 重置（切歌先回 fallback 再取色）；fallback/context 变化由 Effect 处理，
+    // 不进 remember 键，否则主题色一变就闪回默认色
     val state = remember(url) { mutableStateOf(fallback) }
 
-    LaunchedEffect(url) {
+    LaunchedEffect(url, fallback, context) {
         if (url.isNullOrBlank()) {
             state.value = fallback
             return@LaunchedEffect
         }
-        val color = extractDominantColor(context, url)
-        if (color != null) state.value = color
+        state.value = extractDominantColor(context, url) ?: fallback
     }
     return state
 }
 
 private suspend fun extractDominantColor(context: Context, url: String): Color? =
     withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val request = ImageRequest.Builder(context).data(url).size(96).build()
             val result = context.imageLoader.execute(request)
-            if (result !is SuccessResult) return@runCatching null
+            if (result !is SuccessResult) return@withContext null
             val bitmap = result.drawable.toBitmap()
             val palette = Palette.from(bitmap).clearFilters().generate()
             val swatch = palette.dominantSwatch
                 ?: palette.vibrantSwatch
                 ?: palette.mutedSwatch
-                ?: return@runCatching null
+                ?: return@withContext null
             Color(swatch.rgb)
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
     }
 
 private fun android.graphics.drawable.Drawable.toBitmap(): android.graphics.Bitmap {

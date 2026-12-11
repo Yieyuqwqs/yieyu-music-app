@@ -35,8 +35,9 @@ object PlaybackProbe {
     private val frames = arrayOfNulls<Frame>(CAPACITY)
     private val frameCount = AtomicInteger(0)
 
-    /** 只有变化才记事件，避免同一状态刷屏把现场挤掉 */
-    private val event = arrayOfNulls<String>(CAPACITY)
+    /** 只有变化才记事件，避免同一状态刷屏把现场挤掉。带 seq，环绕后按序输出。 */
+    private val event = arrayOfNulls<Pair<Int, String>>(CAPACITY)
+    private val lock = Any()
     private val eventCount = AtomicInteger(0)
     private var lastEvent = ""
 
@@ -80,6 +81,7 @@ object PlaybackProbe {
         err: String,
         extra: String = "",
     ) {
+        synchronized(lock) {
         val frame = Frame(
             seq = frameCount.get() + 1,
             state = state,
@@ -94,6 +96,7 @@ object PlaybackProbe {
         latest = frame
         val index = frameCount.getAndIncrement() % CAPACITY
         frames[index] = frame
+        }
     }
 
     /**
@@ -101,28 +104,34 @@ object PlaybackProbe {
      * 与上一条文本相同则丢弃：重复事件没有信息量，只会把缓冲区冲干净。
      */
     fun mark(text: String) {
-        if (text == lastEvent) return
-        lastEvent = text
-        val index = eventCount.getAndIncrement() % CAPACITY
-        event[index] = text
+        synchronized(lock) {
+            if (text == lastEvent) return
+            lastEvent = text
+            val seq = eventCount.getAndIncrement()
+            event[seq % CAPACITY] = seq to text
+        }
     }
 
-    fun snapshot(): Snapshot = Snapshot(
-        latest = latest,
-        frames = frames.filterNotNull().sortedBy { it.seq },
-        events = event.filterNotNull(),
-        framesSeen = frameCount.get(),
-        eventsSeen = eventCount.get(),
-    )
+    fun snapshot(): Snapshot = synchronized(lock) {
+        Snapshot(
+            latest = latest,
+            frames = frames.filterNotNull().sortedBy { it.seq },
+            events = event.filterNotNull().sortedBy { it.first }.map { it.second },
+            framesSeen = frameCount.get(),
+            eventsSeen = eventCount.get(),
+        )
+    }
 
     /** 清空（导出后或用户点"重置"时用；测试也用它保证用例独立） */
     fun reset() {
+        synchronized(lock) {
         frames.fill(null)
         event.fill(null)
         frameCount.set(0)
         eventCount.set(0)
         lastEvent = ""
         latest = null
+        }
     }
 
     /**

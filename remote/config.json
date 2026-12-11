@@ -2,6 +2,7 @@
   "version": 1,
   "baseUrl": "https://c.wwwweb.top",
   "searchEnabled": true,
-  "note": "改这个文件就能改线上配置，不用发新包：baseUrl 换解析服务、searchEnabled 一键关搜索。App 每次启动会拉一次，也可以在设置页点「检查更新」。",
-  "minQuality": null
+  "note": "改这个文件就能改线上配置，不用发新包：baseUrl 换解析服务、searchEnabled 一键关搜索、disabledSearchPlatforms 按平台关搜索（如 [\"kugou\"]）。App 每次启动会拉一次，也可以在设置页点「检查更新」。",
+  "minQuality": null,
+  "disabledSearchPlatforms": []
 }

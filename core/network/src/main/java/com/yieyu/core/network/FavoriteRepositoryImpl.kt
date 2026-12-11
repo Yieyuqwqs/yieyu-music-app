@@ -25,6 +25,9 @@ class FavoriteRepositoryImpl @Inject constructor(
 
     override fun isFavorite(songId: String): Boolean = favorites().any { it.id == songId }
 
+    override fun isFavorite(song: Song): Boolean =
+        favorites().any { LibraryCodec.keyOf(it) == LibraryCodec.keyOf(song) }
+
     override fun toggle(song: Song) {
         store.update { current ->
             current.copy(favorites = LibraryCodec.toggleFavorite(current.favorites, song))

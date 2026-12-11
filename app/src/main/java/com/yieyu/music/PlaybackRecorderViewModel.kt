@@ -8,9 +8,9 @@ import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 /**
@@ -19,7 +19,9 @@ import kotlinx.coroutines.launch
  * 为什么不写在歌单页里：歌单页不开着的时候，用户照样在听歌，
  * "最近播放"应该照记不误。放在根布局才能覆盖全 App 的播放行为。
  *
- * 只在**歌变化**时记一条，不按状态发射次数记——否则暂停/继续、进度更新都会刷一遍记录。
+ * 记录口径：**真的出声了**才记（isPlaying），按「平台|id|队列下标」去重——
+ * 仅 setQueue 待播、冷启动恢复、加载失败被跳过的歌不进最近播放；
+ * 同一首歌在队列里出现两次、单曲循环重播、播完重播都要各记一条。
  */
 @HiltViewModel
 class PlaybackRecorderViewModel @Inject constructor(
@@ -28,11 +30,23 @@ class PlaybackRecorderViewModel @Inject constructor(
     private val downloads: DownloadRepository,
 ) : ViewModel() {
 
-    private var lastRecordedId: String? = null
+    /** 本次播放会话已记录的键；歌曲完成/停止后清掉，重播能再记 */
+    private var lastRecordedKey: String? = null
+    private var lastPositionMs: Long = 0L
+
+    /** 诊断日志串行写队列：单协程消费，行序不乱、队列有界 */
+    private val diagnosticChannel = Channel<String>(capacity = 256)
+
+    private val debugSink: (String) -> Unit = { message ->
+        diagnosticChannel.trySend("[tap] $message")
+    }
 
     override fun onCleared() {
-        // 静态钩子必须清掉，否则 ViewModel 泄漏
-        SpectrumAudioProcessor.debugSink = null
+        // 只清自己装的钩子：新旧实例重叠时旧实例不能清掉新实例的 sink
+        if (SpectrumAudioProcessor.debugSink === debugSink) {
+            SpectrumAudioProcessor.debugSink = null
+        }
+        diagnosticChannel.close()
         super.onCleared()
     }
 
@@ -40,47 +54,78 @@ class PlaybackRecorderViewModel @Inject constructor(
         // 音频抽头的自检输出接到同一个 SAF 日志文件：
         // 以后再有"加了抽头就没声音"的情况，日志里能直接看到
         // configure 的格式、每块多少字节、增益是多少。
-        SpectrumAudioProcessor.debugSink = { message ->
-            viewModelScope.launch(Dispatchers.IO) { downloads.writeDiagnostic("[tap] $message") }
+        SpectrumAudioProcessor.debugSink = debugSink
+
+        viewModelScope.launch(Dispatchers.IO) {
+            for (line in diagnosticChannel) {
+                try {
+                    downloads.writeDiagnostic(line)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 写失败静默，不能影响播放，也不能让消费协程死亡
+                }
+            }
         }
 
         viewModelScope.launch {
-            player.state
-                .map { it.currentSong }
-                .distinctUntilChanged()
-                .collect { song ->
-                    val id = song?.id ?: return@collect
-                    if (id == lastRecordedId) return@collect
-                    lastRecordedId = id
-                    library.recordPlayed(song)
+            player.state.collect { state ->
+                val song = state.currentSong
+                if (song == null || state.isCompleted) {
+                    lastRecordedKey = null
+                    return@collect
                 }
+                if (!state.isPlaying) return@collect
+                // 单曲循环重播没有完成态：进度大幅回跳视为新一轮播放
+                if (state.positionMs < lastPositionMs - 5_000L) {
+                    lastRecordedKey = null
+                }
+                lastPositionMs = state.positionMs
+                val key = "${song.source.name}|${song.id}|${state.index}"
+                if (key == lastRecordedKey) return@collect
+                try {
+                    library.recordPlayed(song)
+                    // 成功后才记键：抛异常时下次 tick 还能重试，收集协程也不能死
+                    lastRecordedKey = key
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 记录失败不影响播放
+                }
+            }
         }
 
         // ---- 播放诊断 ----
         // 设备上没有 adb / Shizuku / logcat，唯一能拿到的证据是文件。
         // 用户选定的下载目录（SAF）是唯一"我们有写权限、用户能看、我也能读"的位置，
         // 所以把播放状态机的变化追加到 playback-log.txt。写失败一律静默，不能影响播放。
-        viewModelScope.launch(Dispatchers.IO) {
-            downloads.writeDiagnostic("=== recorder start ===")
-        }
+        diagnosticChannel.trySend("=== recorder start ===")
         viewModelScope.launch {
             var lastKey = ""
             player.state.collect { state ->
                 // 位置每 500ms 变一次，不参与去重，否则日志会被刷爆
                 val key = listOf(
-                    state.currentSong?.id,
+                    state.currentSong?.let { "${it.source.name}|${it.id}" },
+                    state.index,
                     state.isPlaying,
+                    state.playWhenReady,
                     state.isBuffering,
                     state.isCompleted,
+                    state.quality,
+                    state.actualQuality,
+                    state.playMode,
                     state.error,
                 ).joinToString("|")
                 if (key == lastKey) return@collect
                 lastKey = key
                 val line = "song=${state.currentSong?.id ?: "-"} " +
-                    "playing=${state.isPlaying} buffering=${state.isBuffering} " +
+                    "idx=${state.index} " +
+                    "playing=${state.isPlaying} want=${state.playWhenReady} " +
+                    "buffering=${state.isBuffering} " +
                     "completed=${state.isCompleted} pos=${state.positionMs} dur=${state.durationMs} " +
-                    "q=${state.quality.label} err=${state.error ?: "-"}"
-                viewModelScope.launch(Dispatchers.IO) { downloads.writeDiagnostic(line) }
+                    "q=${state.quality.label} actual=${state.actualQuality?.label ?: "-"} " +
+                    "err=${state.error ?: "-"}"
+                diagnosticChannel.trySend(line)
             }
         }
     }

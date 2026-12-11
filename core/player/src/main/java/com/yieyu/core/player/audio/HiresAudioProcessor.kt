@@ -39,11 +39,18 @@ class HiresAudioProcessor : BaseAudioProcessor() {
     private var inDirect: ByteBuffer? = null
     private var outDirect: ByteBuffer? = null
 
+    /** 非整帧的尾字节：留到下一块头部拼齐，绝不能丢（丢一个声道样本后续左右互换） */
+    private var leftover = ByteArray(0)
+    private var endOfStreamQueued = false
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         releaseResampler()
         active = false
         lastDebug = null
+        leftover = ByteArray(0)
+        endOfStreamQueued = false
         val target = targetRate
+        if (target != 96_000 && target != 192_000) return AudioProcessor.AudioFormat.NOT_SET
         if (target <= inputAudioFormat.sampleRate) return AudioProcessor.AudioFormat.NOT_SET
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioProcessor.AudioFormat.NOT_SET
         if (inputAudioFormat.channelCount !in 1..2) return AudioProcessor.AudioFormat.NOT_SET
@@ -60,7 +67,6 @@ class HiresAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val core = resampler
         if (!active || core == null) {
             // 直通：逐字节复制，绝不吃声音
@@ -72,34 +78,76 @@ class HiresAudioProcessor : BaseAudioProcessor() {
         }
         val channels = inputAudioFormat.channelCount
         val frameBytes = 2 * channels
-        val byteCount = inputBuffer.remaining()
-        val frames = byteCount / frameBytes
+        // 拼上上一块的尾字节，再切整帧；尾巴留给下一块。inputBuffer 必须消费到 limit。
+        val incoming = ByteArray(inputBuffer.remaining())
+        inputBuffer.get(incoming)
+        val joined = if (leftover.isEmpty()) incoming else leftover + incoming
+        val frames = joined.size / frameBytes
+        leftover = joined.copyOfRange(frames * frameBytes, joined.size)
         if (frames <= 0) {
             replaceOutputBuffer(0).flip()
             return
         }
-
-        val src = ensureIn(byteCount)
-        src.clear()
-        val limit = inputBuffer.limit()
-        inputBuffer.limit(inputBuffer.position() + frames * frameBytes)
-        src.put(inputBuffer)
-        inputBuffer.limit(limit)
-        src.flip()
-
-        val maxFrames = core.maxFrames(frames)
-        val dst = ensureOut(maxFrames * frameBytes)
-        dst.clear()
-        val produced = core.process(src, frames, dst, maxFrames)
-        val outBytes = produced * frameBytes
-        val out = replaceOutputBuffer(outBytes)
-        dst.position(0)
-        dst.limit(outBytes)
-        out.put(dst)
+        val producedBytes = produceBytes(core, joined, frames, frameBytes)
+        val out = replaceOutputBuffer(producedBytes.size)
+        out.put(producedBytes)
         out.flip()
     }
 
+    /** 重采样一帧块，返回产出字节（不直接写 outputBuffer，EOS 排空要累积） */
+    private fun produceBytes(core: NativeHires, bytes: ByteArray, frames: Int, frameBytes: Int): ByteArray {
+        val src = ensureIn(frames * frameBytes)
+        src.clear()
+        src.put(bytes, 0, frames * frameBytes)
+        src.flip()
+        val maxFrames = core.maxFrames(frames).coerceAtLeast(0)
+        if (maxFrames == 0) return ByteArray(0)
+        val dst = ensureOut(maxFrames * frameBytes)
+        dst.clear()
+        // native 返回值不可信时钳制，负数/超容量不能把播放打崩
+        val produced = core.process(src, frames, dst, maxFrames).coerceIn(0, maxFrames)
+        val out = ByteArray(produced * frameBytes)
+        dst.position(0)
+        dst.limit(out.size)
+        dst.get(out)
+        return out
+    }
+
+    override fun queueEndOfStream() {
+        val core = resampler
+        if (active && core != null && !endOfStreamQueued) {
+            endOfStreamQueued = true
+            // 排空滤波历史：喂静音帧把曲尾推出去，否则每首歌尾巴被截一小段。
+            // 尾字节不足一帧的部分补零成整帧一并送入。产出累积后一次写入。
+            val channels = inputAudioFormat.channelCount
+            val frameBytes = 2 * channels
+            val chunks = mutableListOf<ByteArray>()
+            if (leftover.isNotEmpty()) {
+                val padded = ByteArray(frameBytes)
+                leftover.copyInto(padded)
+                leftover = ByteArray(0)
+                chunks += produceBytes(core, padded, 1, frameBytes)
+            }
+            val silence = ByteArray(1024 * frameBytes)
+            var guard = 0
+            while (guard++ < 8) {
+                val chunk = produceBytes(core, silence, 1024, frameBytes)
+                if (chunk.isEmpty()) break
+                chunks += chunk
+                // 产出明显少于一整块静音的等效输出，说明历史已排空
+                if (chunk.size < 512 * frameBytes) break
+            }
+            val total = chunks.sumOf { it.size }
+            val out = replaceOutputBuffer(total)
+            chunks.forEach { out.put(it) }
+            out.flip()
+        }
+        super.queueEndOfStream()
+    }
+
     override fun onFlush() {
+        leftover = ByteArray(0)
+        endOfStreamQueued = false
         resampler?.reset()
     }
 
@@ -109,6 +157,8 @@ class HiresAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun releaseResampler() {
+        leftover = ByteArray(0)
+        endOfStreamQueued = false
         resampler?.close()
         resampler = null
         inDirect = null

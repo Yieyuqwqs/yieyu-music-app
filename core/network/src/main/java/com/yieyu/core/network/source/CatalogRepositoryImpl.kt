@@ -11,6 +11,7 @@ import com.yieyu.core.domain.repository.CatalogRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 在线目录的数据层实现。
@@ -25,13 +26,23 @@ import javax.inject.Singleton
 @Singleton
 class CatalogRepositoryImpl @Inject constructor(
     private val netease: NeteaseApi,
+    kuwo: KuwoSearchProvider,
+    kugou: KugouSearchProvider,
+    qq: QqSearchProvider,
+    bilibili: BilibiliSearchProvider,
+    qishui: QishuiSearchProvider,
+    neteaseProvider: NeteaseSearchProvider,
 ) : CatalogRepository {
+
+    /** 非网易云没有专辑/歌手目录接口，详情页靠各平台搜索降级凑（见 album/artist） */
+    private val providers: Map<MusicPlatform, PlatformSearchProvider> =
+        listOf(neteaseProvider, kuwo, kugou, qq, bilibili, qishui).associateBy { it.platform }
 
     private val cacheLock = Any()
     private val playlistCache = HashMap<String, CachedPlaylist>()
 
     override suspend fun personalizedPlaylists(limit: Int): List<OnlinePlaylist> =
-        netease.personalizedPlaylists(limit).map { it.toDomain() }
+        netease.personalizedPlaylists(limit.coerceIn(1, 100)).map { it.toDomain() }
 
     override suspend fun toplists(): List<ChartSummary> = netease.toplists().map {
         ChartSummary(
@@ -49,7 +60,9 @@ class CatalogRepositoryImpl @Inject constructor(
         val ids = detail.trackIds
         if (ids.isEmpty()) return SongPage()
 
-        val slice = ids.drop(offset).take(limit.coerceAtLeast(1))
+        // offset 为负时 drop() 直接抛异常；limit 也要封顶，别一次拉几千首详情
+        val from = offset.coerceAtLeast(0)
+        val slice = ids.drop(from).take(limit.coerceIn(1, 200))
         if (slice.isEmpty()) return SongPage()
 
         // 详情接口不保证返回顺序，也不保证全都回来（下架的歌会静默消失），
@@ -58,60 +71,182 @@ class CatalogRepositoryImpl @Inject constructor(
         val songs = slice.mapNotNull { byId[it]?.toDomain() }
         return SongPage(
             songs = songs,
-            hasMore = offset + slice.size < ids.size,
+            hasMore = from + slice.size < ids.size,
         )
     }
 
-    override suspend fun album(id: String): AlbumDetail? {
-        val album = netease.albumDetail(id) ?: return null
-        return AlbumDetail(
-            id = album.id,
-            name = album.name,
-            coverUrl = album.cover,
-            artist = album.artist,
-            publishYear = album.publishYear,
-            songs = album.songs.map { it.toDomain() },
-        )
-    }
-
-    override suspend fun artist(id: String): ArtistDetail? {
-        val artist = netease.artistDetail(id) ?: return null
-        // 专辑单独一个接口；拉失败就当没有专辑，不要让整页挂掉
-        val albums = runCatching { netease.artistAlbums(id) }.getOrDefault(emptyList())
-        return ArtistDetail(
-            id = artist.id,
-            name = artist.name,
-            avatarUrl = artist.avatar,
-            albumCount = artist.albumCount,
-            hotSongs = artist.hotSongs.map { it.toDomain() },
-            albums = albums.map {
-                AlbumSummary(
-                    id = it.id,
-                    name = it.name,
-                    coverUrl = it.cover,
-                    publishYear = it.publishYear,
+    override suspend fun album(
+        platform: MusicPlatform,
+        id: String?,
+        name: String?,
+    ): AlbumDetail? {
+        val albumId = id?.trim()?.takeIf { it.isNotBlank() && it != "-" }
+        val albumName = name?.trim()?.takeIf { it.isNotBlank() }
+        if (platform == MusicPlatform.NETEASE && albumId != null) {
+            val album = netease.albumDetail(albumId)
+            if (album != null) {
+                return AlbumDetail(
+                    id = album.id,
+                    name = album.name,
+                    coverUrl = album.cover,
+                    artist = album.artist,
+                    artistId = album.artistId,
+                    publishYear = album.publishYear,
+                    songs = album.songs.map { it.toDomain() },
+                    source = platform,
                 )
-            },
+            }
+            // 目录接口偶发验证墙/下架：有专辑名就降级按名搜，不让入口点了没反应
+            if (albumName == null) return null
+        }
+        // 非网易云（或网易云只有名字）：用该平台搜索按专辑名凑曲目，
+        // 有 albumId 时按 id 精确过滤，没有就按专辑名完全一致过滤
+        val keyword = albumName ?: return null
+        val songs = searchSongs(platform, keyword).filter { song ->
+            when {
+                albumId != null && song.albumId != null -> song.albumId == albumId
+                else -> song.album.equals(keyword, ignoreCase = true)
+            }
+        }
+        if (songs.isEmpty()) return null
+        val first = songs.first()
+        return AlbumDetail(
+            id = albumId ?: first.albumId.orEmpty(),
+            name = first.album ?: keyword,
+            coverUrl = first.coverUrl,
+            artist = first.artist.takeIf { it.isNotBlank() },
+            artistId = first.artistId,
+            songs = songs,
+            source = platform,
         )
     }
+
+    override suspend fun artist(
+        platform: MusicPlatform,
+        id: String?,
+        name: String?,
+    ): ArtistDetail? {
+        val artistId = id?.trim()?.takeIf { it.isNotBlank() && it != "-" }
+        val artistName = name?.trim()?.takeIf { it.isNotBlank() }
+        if (platform == MusicPlatform.NETEASE && artistId != null) {
+            val artist = netease.artistDetail(artistId)
+            if (artist != null) {
+                // 专辑单独一个接口；拉失败就当没有专辑，不要让整页挂掉
+                val albums = try {
+                    netease.artistAlbums(artistId)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                return ArtistDetail(
+                    id = artist.id,
+                    name = artist.name,
+                    avatarUrl = artist.avatar,
+                    albumCount = artist.albumCount,
+                    hotSongs = artist.hotSongs.map { it.toDomain() },
+                    albums = albums.map {
+                        AlbumSummary(
+                            id = it.id,
+                            name = it.name,
+                            coverUrl = it.cover,
+                            publishYear = it.publishYear,
+                            source = platform,
+                        )
+                    },
+                    source = platform,
+                )
+            }
+            if (artistName == null) return null
+        }
+        val keyword = artistName ?: return null
+        val songs = searchSongs(platform, keyword).filter { song ->
+            when {
+                artistId != null && song.artistId != null -> song.artistId == artistId
+                // 歌手串可能是「甲/乙」合唱，任一名字完全一致就算这位歌手的歌
+                else -> song.artist.split("/", "、", "&")
+                    .any { it.trim().equals(keyword, ignoreCase = true) }
+            }
+        }
+        if (songs.isEmpty()) return null
+        // 专辑列表从热门曲里按专辑分组派生：没有目录接口时这是能拿到的上限
+        val albums = songs
+            .filter { !it.album.isNullOrBlank() }
+            .groupBy { it.albumId ?: it.album.orEmpty() }
+            .map { (key, group) ->
+                AlbumSummary(
+                    id = group.first().albumId.orEmpty(),
+                    name = group.first().album.orEmpty(),
+                    coverUrl = group.first().coverUrl,
+                    source = platform,
+                )
+            }
+        return ArtistDetail(
+            id = artistId ?: songs.first().artistId.orEmpty(),
+            name = keyword,
+            avatarUrl = songs.first().coverUrl,
+            albumCount = albums.size,
+            hotSongs = songs,
+            albums = albums,
+            source = platform,
+        )
+    }
+
+    /** 详情降级用的平台搜索：两页凑够曲目，失败如实抛给上层显示错误态 */
+    private suspend fun searchSongs(platform: MusicPlatform, keyword: String): List<Song> {
+        val provider = providers[platform] ?: return emptyList()
+        val songs = mutableListOf<Song>()
+        for (page in 1..2) {
+            val result = provider.search(keyword, page, 50)
+            songs += result.songs.map { it.toDomain(platform) }
+            if (result.songs.size < 50) break
+        }
+        return songs.distinctBy { it.id }
+    }
+
+    private fun PlatformSong.toDomain(platform: MusicPlatform): Song = Song(
+        id = id,
+        title = name,
+        artist = artist,
+        album = album,
+        albumId = albumId,
+        artistId = artistId,
+        coverUrl = cover,
+        durationMs = durationMs,
+        source = platform,
+    )
 
     // ------------------------------------------------------------ 内部
 
+    // 同一歌单的并发请求只发一次（翻页+预加载同时进来时不重复打接口）
+    private val fetchLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
     private suspend fun detailCached(id: String): NeteasePlaylistDetail? {
-        val now = System.currentTimeMillis()
-        synchronized(cacheLock) {
-            playlistCache[id]?.let { cached ->
-                if (now - cached.at < CACHE_TTL_MS) return cached.detail
+        fun fresh(): NeteasePlaylistDetail? = synchronized(cacheLock) {
+            val cached = playlistCache[id] ?: return null
+            if (System.currentTimeMillis() - cached.at < CACHE_TTL_MS) {
+                cached.detail
+            } else {
                 playlistCache.remove(id)
+                null
             }
         }
-        // 网络请求放在锁外面：拿锁期间做 IO 会把所有翻页串行化
-        val detail = netease.playlistDetail(id) ?: return null
-        synchronized(cacheLock) {
-            if (playlistCache.size > MAX_CACHED_PLAYLISTS) playlistCache.clear()
-            playlistCache[id] = CachedPlaylist(now, detail)
+        fresh()?.let { return it }
+        val lock = fetchLocks.getOrPut(id) { kotlinx.coroutines.sync.Mutex() }
+        return lock.withLock {
+            fresh()?.let { return@withLock it }
+            val detail = netease.playlistDetail(id) ?: return@withLock null
+            synchronized(cacheLock) {
+                // 淘汰最旧的一条，而不是满了就整表清空（清空会让所有歌单同时回源）
+                while (playlistCache.size >= MAX_CACHED_PLAYLISTS) {
+                    val eldest = playlistCache.entries.minByOrNull { it.value.at }?.key ?: break
+                    playlistCache.remove(eldest)
+                }
+                // 时间戳记在拉取完成时：记在开始时 TTL 会被网络耗时吃掉一截
+                playlistCache[id] = CachedPlaylist(System.currentTimeMillis(), detail)
+            }
+            detail
         }
-        return detail
     }
 
     private fun NeteasePlaylistDetail.toDomain(): OnlinePlaylist = OnlinePlaylist(
@@ -129,6 +264,8 @@ class CatalogRepositoryImpl @Inject constructor(
         title = name,
         artist = artist,
         album = album,
+        albumId = albumId,
+        artistId = artistId,
         coverUrl = cover,
         durationMs = durationMs,
         // 目录里的一切都来自网易云公开接口，平台是确定的

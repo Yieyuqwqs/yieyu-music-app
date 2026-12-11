@@ -20,6 +20,10 @@ data class CachedUrl(
     val expiresAtMs: Long?,
     /** 这条直链可能加密（服务端回了 ekey）；只用于失败时的文案，不阻止播放 */
     val encrypted: Boolean = false,
+    /** 入缓存时刻：兜底 TTL 从这里算，不能每次 peek 用当前时间重算（那样永远不过期） */
+    val cachedAtMs: Long = System.currentTimeMillis(),
+    val fallbackUrl: String? = null,
+    val actualQuality: AudioQuality? = null,
 )
 
 /**
@@ -41,7 +45,18 @@ class UrlResolver @Inject constructor(
             size > CAPACITY
     }
 
-    private val locks = ConcurrentHashMap<String, Mutex>()
+    private class LockEntry {
+        val mutex = Mutex()
+        var refs = 0
+    }
+
+    private val locks = ConcurrentHashMap<String, LockEntry>()
+
+    /** invalidate/clearAll 代次：在飞解析完成时若代次已变，不把失效条目写回缓存 */
+    private val keyGenerations = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var clearGeneration = 0L
 
     /** 直链 → 请求头（DataSource 需要按解析后的 URL 取头，防 403） */
     private val headersByUrl = object : LinkedHashMap<String, Map<String, String>>(32, 0.75f, true) {
@@ -56,8 +71,9 @@ class UrlResolver @Inject constructor(
     @Synchronized
     fun peek(key: String): CachedUrl? {
         val hit = cache[key] ?: return null
-        if (isExpired(hit)) {
+        if (isExpired(hit, System.currentTimeMillis())) {
             cache.remove(key)
+            headersByUrl.remove(hit.url)
             return null
         }
         return hit
@@ -69,34 +85,63 @@ class UrlResolver @Inject constructor(
         quality: AudioQuality,
         force: Boolean = false,
     ): CachedUrl {
-        val key = keyOf(song.id, quality)
+        // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
+        val key = keyOf("${song.source.name}|${song.id}", quality)
         if (!force) peek(key)?.let { return it }
+        val startedAt = System.currentTimeMillis()
+        val genAtStart = clearGeneration
+        val keyGenAtStart = keyGenerations[key] ?: 0L
 
-        val lock = locks.getOrPut(key) { Mutex() }
-        return lock.withLock {
-            if (!force) peek(key)?.let { return@withLock it }
-            val resolved: ResolvedSource = provider.resolve(song, quality)
-            val entry = CachedUrl(
-                url = resolved.url,
-                headers = resolved.headers,
-                expiresAtMs = resolved.expiresAtMs,
-                encrypted = resolved.encrypted,
-            )
-            put(key, entry)
-            entry
+        val entry = synchronized(locks) {
+            locks.getOrPut(key) { LockEntry() }.also { it.refs++ }
+        }
+        try {
+            return entry.mutex.withLock {
+                val hit = peek(key)
+                if (hit != null && (!force || hit.cachedAtMs >= startedAt)) {
+                    // 非 force 命中直接用；force 时若等待期间别人刚刷新过，也不用再打一次
+                    return@withLock hit
+                }
+                val resolved: ResolvedSource = provider.resolve(song, quality)
+                val cached = CachedUrl(
+                    url = resolved.url,
+                    headers = resolved.headers,
+                    expiresAtMs = resolved.expiresAtMs,
+                    encrypted = resolved.encrypted,
+                    fallbackUrl = resolved.fallbackUrl,
+                    actualQuality = resolved.actualQuality,
+                )
+                // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
+                if (genAtStart == clearGeneration &&
+                    keyGenAtStart == (keyGenerations[key] ?: 0L)
+                ) {
+                    put(key, cached)
+                }
+                cached
+            }
+        } finally {
+            synchronized(locks) {
+                entry.refs--
+                if (entry.refs <= 0) locks.remove(key, entry)
+            }
         }
     }
 
-    fun invalidate(songId: String, quality: AudioQuality) {
-        put(keyOf(songId, quality), null)
+    /** [songKey] 形如 "NETEASE|123"，与 resolve 的键一致（带平台） */
+    fun invalidate(songKey: String, quality: AudioQuality) {
+        val key = keyOf(songKey, quality)
+        keyGenerations.merge(key, 1L) { a, b -> a + b }
+        put(key, null)
     }
 
     /** 清空全部直链缓存（设置页「清空播放链接缓存」用；直链本来就不该长期存着） */
     @Synchronized
     fun clearAll() {
+        clearGeneration++
         cache.clear()
         headersByUrl.clear()
-        locks.clear()
+        // 不清 locks：在飞请求还握着旧锁，清掉会让新请求建新锁并行打两次网络。
+        // 锁条目在 refs 归零时自回收，不会无界增长。
     }
 
     /** 当前缓存条数（设置页显示用） */
@@ -105,25 +150,40 @@ class UrlResolver @Inject constructor(
 
     /** 预取下一批（失败静默：预取只是优化，不该影响播放） */
     fun prefetch(scope: CoroutineScope, songs: List<Song>, quality: AudioQuality) {
-        for (song in songs) {
-            scope.launch { runCatching { resolve(song, quality) } }
+        // 去重 + 上限：预取只是优化，不能一口气起一队协程打网络
+        for (song in songs.distinctBy { "${it.source.name}|${it.id}" }.take(PREFETCH_MAX)) {
+            scope.launch {
+                try {
+                    resolve(song, quality)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // 预取失败静默
+                }
+            }
         }
     }
 
     @Synchronized
     fun put(key: String, value: CachedUrl?) {
+        val old = cache[key]
+        if (old != null && old.url != value?.url) headersByUrl.remove(old.url)
         if (value == null) {
             cache.remove(key)
         } else {
             cache[key] = value
-            if (value.headers.isNotEmpty()) headersByUrl[value.url] = value.headers
+            if (value.headers.isNotEmpty()) {
+                headersByUrl[value.url] = value.headers
+            } else {
+                headersByUrl.remove(value.url)
+            }
         }
     }
 
-    private fun isExpired(entry: CachedUrl): Boolean {
-        val now = System.currentTimeMillis()
-        val deadline = entry.expiresAtMs?.let { minOf(it, now + SAFE_TTL_MS) } ?: (now + SAFE_TTL_MS)
-        return now >= deadline
+    internal fun isExpired(entry: CachedUrl, nowMs: Long): Boolean {
+        // 兜底上限从入缓存时刻算：服务端给多久都最多信 SAFE_TTL
+        val deadline = minOf(entry.expiresAtMs ?: Long.MAX_VALUE, entry.cachedAtMs + SAFE_TTL_MS)
+        return nowMs >= deadline
     }
 
     companion object {
@@ -135,6 +195,9 @@ class UrlResolver @Inject constructor(
          */
         const val SAFE_TTL_MS = 5 * 60 * 1000L
 
-        fun keyOf(songId: String, quality: AudioQuality): String = "$songId|${quality.name}"
+        const val PREFETCH_MAX = 4
+
+        /** [songKey] 应带平台，如 "NETEASE|123" */
+        fun keyOf(songKey: String, quality: AudioQuality): String = "$songKey|${quality.name}"
     }
 }

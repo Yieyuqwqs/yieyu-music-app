@@ -22,7 +22,8 @@ fun SpectrumBars(
 ) {
     val activeColor = MaterialTheme.colorScheme.primary
     val secondaryColor = MaterialTheme.colorScheme.secondary
-    val idleColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    // 闲置柱也要看得见：0.14 在深色底上几乎消失，提到 0.30
+    val idleColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
 
     Canvas(modifier = modifier.fillMaxWidth().height(barHeight)) {
         if (bins.isEmpty()) return@Canvas

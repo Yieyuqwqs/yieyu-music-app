@@ -29,7 +29,8 @@ class PlayerReducerTest {
         assertEquals("1", next.song?.id)
         assertTrue(next.isPlaying)
         assertTrue(next.hasNext)
-        assertFalse(next.hasPrevious)
+        // 列表循环下第一首的上一首绕到最后一首，按钮可用
+        assertTrue(next.hasPrevious)
         assertEquals(0.1f, next.progress, 0.001f)
     }
 
@@ -109,6 +110,81 @@ class PlayerReducerTest {
         val opened = PlayerReducer.reduce(initial, PlayerIntent.ToggleTuning)
         assertTrue(opened.showTuning)
         assertFalse(PlayerReducer.reduce(opened, PlayerIntent.ToggleTuning).showTuning)
+    }
+
+    @Test
+    fun lyricLoaded_staleSong_isIgnored() {
+        val state = initial.copy(song = song("2"))
+        val lyric = com.yieyu.core.domain.model.Lyric(
+            listOf(com.yieyu.core.domain.model.LyricLine(0L, "old")),
+        )
+        val next = PlayerReducer.reduce(
+            state,
+            PlayerIntent.LyricLoaded("NETEASE|1", lyric),
+        )
+        assertTrue(next.lyric.lines.isEmpty())
+        val accepted = PlayerReducer.reduce(
+            state,
+            PlayerIntent.LyricLoaded("NETEASE|2", lyric),
+        )
+        assertEquals(1, accepted.lyric.lines.size)
+    }
+
+    @Test
+    fun playbackUpdated_songChange_resetsSeeking() {
+        val seeking = initial.copy(
+            song = song("1"),
+            isSeeking = true,
+            seekProgressMs = 9_000L,
+            durationMs = 10_000L,
+        )
+        val next = PlayerReducer.reduce(
+            seeking,
+            PlayerIntent.PlaybackUpdated(
+                PlaybackState(currentSong = song("2"), positionMs = 0L, durationMs = 5_000L),
+            ),
+        )
+        assertFalse(next.isSeeking)
+        assertEquals(0L, next.seekProgressMs)
+    }
+
+    @Test
+    fun cyclePlayMode_advancesOptimistically() {
+        val once = PlayerReducer.reduce(initial, PlayerIntent.CyclePlayMode)
+        val twice = PlayerReducer.reduce(once, PlayerIntent.CyclePlayMode)
+        assertEquals(PlayMode.SINGLE_LOOP, once.playMode)
+        assertEquals(PlayMode.SHUFFLE, twice.playMode)
+    }
+
+    @Test
+    fun resetEqGains_clearsEnabledAndHighlight() {
+        val state = initial.copy(
+            eqEnabled = true,
+            eqPreset = EqPreset.BASS,
+            eqCustomName = "mine",
+        )
+        val next = PlayerReducer.reduce(state, PlayerIntent.ResetEqGains)
+        assertFalse(next.eqEnabled)
+        assertEquals(EqPreset.OFF, next.eqPreset)
+        assertEquals(null, next.eqCustomName)
+    }
+
+    @Test
+    fun playbackUpdated_mapsPlayWhenReadyAndActualQuality() {
+        val next = PlayerReducer.reduce(
+            initial,
+            PlayerIntent.PlaybackUpdated(
+                PlaybackState(
+                    isPlaying = false,
+                    playWhenReady = true,
+                    isBuffering = true,
+                    quality = AudioQuality.FLAC,
+                    actualQuality = AudioQuality.HIGH,
+                ),
+            ),
+        )
+        assertTrue(next.playWhenReady)
+        assertEquals(AudioQuality.HIGH, next.actualQuality)
     }
 
     private fun song(id: String) = Song(id = id, title = "title-$id", artist = "artist")

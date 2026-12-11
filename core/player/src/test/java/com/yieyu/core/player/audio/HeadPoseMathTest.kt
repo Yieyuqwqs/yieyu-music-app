@@ -62,6 +62,17 @@ class HeadPoseMathTest {
     }
 
     @Test
+    fun enuYawNinety_mapsToYUpYaw() {
+        // Android ENU：水平转动绕 Z。绕 Z 转 90° 的相对四元数重映射后应是 yaw≈90°
+        val half = Math.toRadians(90.0) / 2.0
+        val enu = floatArrayOf(0f, 0f, sin(half).toFloat(), cos(half).toFloat())
+        val relative = HeadPoseMath.relativeFromEnu(enu, floatArrayOf(0f, 0f, 0f, 1f))
+        val pose = HeadPoseMath.poseFromRelative(relative, 0f)
+        assertEquals(90f, kotlin.math.abs(pose.yawDegrees), 1f)
+        assertTrue(kotlin.math.abs(pose.basis[8]) < 0.1f)
+    }
+
+    @Test
     fun predictionIsZeroWhenStill() {
         val pose = HeadPoseMath.poseFromRelative(floatArrayOf(0f, 0f, 0f, 1f), 0f)
         assertEquals(0f, pose.predictionDegrees, 1e-4f)

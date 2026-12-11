@@ -25,7 +25,10 @@ class QueueViewModel @Inject constructor(
     override suspend fun process(intent: QueueIntent) {
         when (intent) {
             is QueueIntent.SongClicked -> player.playAt(intent.index)
-            QueueIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
+            QueueIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode)
+            is QueueIntent.Remove -> player.removeFromQueue(intent.index)
+            is QueueIntent.Move -> player.moveInQueue(intent.from, intent.to)
+            QueueIntent.ClearQueue -> player.clearQueue()
             else -> Unit
         }
     }

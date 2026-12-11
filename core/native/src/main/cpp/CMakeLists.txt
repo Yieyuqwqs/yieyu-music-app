@@ -44,13 +44,36 @@ target_compile_options(yieyu_native PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:-frtti>
         -Wall
         -Wextra
-        -O2
+        # 只在 Release 强制 -O2，不覆盖 Debug 的 -O0（否则调试/覆盖率全被优化掉）
+        $<$<CONFIG:Release>:-O2>
+        $<$<CONFIG:RelWithDebInfo>:-O2>
 )
+
+# 符号默认隐藏：内部 C ABI 不外泄。JNI 入口靠 jni.h 的 JNIEXPORT
+# (__attribute__((visibility("default")))) 保持导出，Kotlin 侧照常能找到。
+set_target_properties(yieyu_native PROPERTIES
+        C_VISIBILITY_PRESET hidden
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+
+# 内核头 (convolver.h / hires.h / surround.h) 用 M_PI，它不是标准 C/C++ 宏：
+# glibc 在严格 -std=c++17 下会藏起来，bionic 则一直有。先探测，缺了才自备定义，
+# 避免与系统头里的定义重定义冲突。
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("#include <cmath>\nint main() { return M_PI > 3.0 ? 0 : 1; }"
+        YIEYU_HAVE_M_PI)
+if(NOT YIEYU_HAVE_M_PI)
+    target_compile_definitions(yieyu_native PRIVATE
+            "M_PI=3.14159265358979323846")
+endif()
 
 # ---- Steam Audio（可选）：当前 ABI 有 .so 就链接，没有就编 stub ----
 # 二进制不进仓库（单 ABI 18~21MB），由 scripts/fetch-steamaudio.sh 在构建前取。
 set(YIEYU_PHONON_SO "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libphonon.so")
-if(EXISTS "${YIEYU_PHONON_SO}")
+set(YIEYU_PHONON_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/phonon.h")
+# .so 和头必须同时在才启用：只有 .so 没头时以前会定义 YIEYU_HAVE_PHONON=1
+# 然后在 #include "phonon.h" 处构建失败，而不是如约编 stub。
+if(EXISTS "${YIEYU_PHONON_SO}" AND EXISTS "${YIEYU_PHONON_HEADER}")
     add_library(yieyu_phonon SHARED IMPORTED)
     set_target_properties(yieyu_phonon PROPERTIES IMPORTED_LOCATION "${YIEYU_PHONON_SO}")
     target_link_libraries(yieyu_native PRIVATE yieyu_phonon)
@@ -58,7 +81,7 @@ if(EXISTS "${YIEYU_PHONON_SO}")
     message(STATUS "[yieyu-dsp] Steam Audio 已链接：${ANDROID_ABI}")
 else()
     target_compile_definitions(yieyu_native PRIVATE YIEYU_HAVE_PHONON=0)
-    message(STATUS "[yieyu-dsp] Steam Audio 缺失（${ANDROID_ABI}），编 stub")
+    message(STATUS "[yieyu-dsp] Steam Audio 缺失或缺 phonon.h（${ANDROID_ABI}），编 stub")
 endif()
 
 find_library(log-lib log)

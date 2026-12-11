@@ -16,8 +16,10 @@ import android.os.Build
  *
  * 结果就是：代码、自检、日志全部正常，通知栏里永远什么都没有。
  *
- * 这里做的是"发现渠道被关死就删掉重建一次"：删掉之后重新创建，
- * 渠道回到默认 importance，用户如果想再关一次仍然可以关（尊重用户，只自愈一次）。
+ * 注意：同 ID 删掉重建**不能**自愈——Android 对已删渠道是软删除，
+ * 重建会恢复用户原来的设置（包括 NONE）。所以旧渠道被关死时只能一次性
+ * 迁移到新 ID（见 Provider 的 CHANNEL_ID v2）；新渠道再被用户关掉就如实
+ * 显示 ch=none，尊重用户选择，不再假报"已自愈"。
  *
  * 判读与决策分开：**决策是纯函数**（`shouldReset`），能在 JVM 单测里钉住，
  * 只有真正动手的 `apply` 才碰 Android API。
@@ -45,17 +47,17 @@ object ChannelGuard {
             ?: return false
 
         val existing = manager.getNotificationChannel(channelId)
-        if (existing != null && !shouldReset(existing.importance)) return false
         if (existing != null) {
-            // 关死的渠道只能删掉重建（已存在渠道的 importance 不允许程序修改）
-            manager.deleteNotificationChannel(channelId)
+            // 已存在（含被关成 NONE）：程序改不了 importance，同 ID 重建也恢复原设置。
+            // 不做假自愈，诊断行 ch=none 如实暴露，用户去系统设置开。
+            return false
         }
         val channel = NotificationChannel(channelId, name, importance).apply {
             this.description = description
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
-        return existing != null
+        return false
     }
 
     /** 渠道 importance 的一行缩写，给自检行用：hi/def/low/min/none/miss */

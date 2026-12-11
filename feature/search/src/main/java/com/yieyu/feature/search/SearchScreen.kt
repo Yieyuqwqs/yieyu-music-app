@@ -1,7 +1,12 @@
 package com.yieyu.feature.search
 
-import com.yieyu.core.ui.formatDuration
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,49 +24,67 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.SongActionsSheet
+import com.yieyu.core.ui.formatDuration
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 fun SearchRoute(
     onOpenDiscover: () -> Unit = {},
+    onOpenArtist: (Song) -> Unit = {},
+    onOpenAlbum: (Song) -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -75,7 +99,13 @@ fun SearchRoute(
         }
     }
 
-    SearchScreen(state = state, onIntent = viewModel::dispatch, onOpenDiscover = onOpenDiscover)
+    SearchScreen(
+        state = state,
+        onIntent = viewModel::dispatch,
+        onOpenDiscover = onOpenDiscover,
+        onOpenArtist = onOpenArtist,
+        onOpenAlbum = onOpenAlbum,
+    )
 }
 
 @Composable
@@ -84,10 +114,17 @@ fun SearchScreen(
     onIntent: (SearchIntent) -> Unit,
     modifier: Modifier = Modifier,
     onOpenDiscover: () -> Unit = {},
+    onOpenArtist: (Song) -> Unit = {},
+    onOpenAlbum: (Song) -> Unit = {},
 ) {
     // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
     // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val haptics = LocalHapticFeedback.current
+    // 收键盘统一走 clearFocus：键盘下去、光标也停，不会留着焦点又弹回来
+    val dismissKeyboard: () -> Unit = { focusManager.clearFocus() }
+
     var boxCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var rowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val density = LocalDensity.current
@@ -101,12 +138,76 @@ fun SearchScreen(
         }
     }
 
+    // 长按 / ⋯ 打开的歌曲操作菜单
+    var sheetSong by remember { mutableStateOf<Song?>(null) }
+    val openActions: (Song) -> Unit = { song ->
+        // 打开前刷新收藏态，别处改过收藏这里不能拿旧的
+        onIntent(SearchIntent.RefreshFavorites)
+        sheetSong = song
+    }
+
+    val listState = rememberLazyListState()
+    val currentState by rememberUpdatedState(state)
+    val currentOnIntent by rememberUpdatedState(onIntent)
+
+    // 拖动结果列表收键盘
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling -> if (scrolling) dismissKeyboard() }
+    }
+
+    // 距底 5 项触发加载更多：只看滚动位置，不靠页脚进组合
+    // （页脚一进组合就触发会在短列表/回弹时连翻打接口）
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val s = currentState
+            LoadMoreSignal(
+                nearEnd = info.totalItemsCount > 0 &&
+                    lastVisible >= info.totalItemsCount - 1 - LOAD_MORE_THRESHOLD,
+                canLoadMore = s.canLoadMore,
+                busy = s.isSearching || s.isLoadingMore,
+                stale = s.isStale,
+                failed = s.loadMoreFailed,
+                page = s.page,
+                songCount = s.songs.size,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { signal ->
+                if (signal.nearEnd && signal.canLoadMore && !signal.busy &&
+                    !signal.stale && !signal.failed
+                ) {
+                    currentOnIntent(SearchIntent.LoadMore)
+                }
+            }
+    }
+
+    // 新搜索提交时把旧列表滚回顶部（结果回来直接从头看）；
+    // 只在 isSearching 的那一刻触发，从别的页面返回不丢滚动位置
+    LaunchedEffect(state.searchedKeyword, state.platform) {
+        if (state.isSearching && state.songs.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    // 平台菜单展开时按返回只收菜单，不退出 App
+    BackHandler(enabled = state.showPlatformDialog) {
+        onIntent(SearchIntent.DismissPlatformDialog)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { boxCoordinates = it },
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .imePadding(),
+        ) {
             // 发现入口：不改底部 Tab，多一条"逛"的路就够
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp),
@@ -123,7 +224,7 @@ fun SearchScreen(
                     color = Color.White.copy(alpha = 0.7f),
                 ) {
                     Text(
-                        text = "推荐歌单 · 排行榜 ›",
+                        text = "网易云推荐歌单 · 排行榜 ›",
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
@@ -134,13 +235,12 @@ fun SearchScreen(
                 current = state.platform,
                 expanded = state.showPlatformDialog,
                 onToggle = {
-                    onIntent(
-                        if (state.showPlatformDialog) {
-                            SearchIntent.DismissPlatformDialog
-                        } else {
-                            SearchIntent.OpenPlatformDialog
-                        },
-                    )
+                    if (state.showPlatformDialog) {
+                        onIntent(SearchIntent.DismissPlatformDialog)
+                    } else {
+                        dismissKeyboard()
+                        onIntent(SearchIntent.OpenPlatformDialog)
+                    }
                 },
                 onCoordinates = { rowCoordinates = it },
             )
@@ -162,6 +262,18 @@ fun SearchScreen(
                 singleLine = true,
                 placeholder = { Text("搜索歌曲、歌手、专辑", style = MaterialTheme.typography.bodyLarge) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = if (state.keyword.isNotEmpty()) {
+                    {
+                        IconButton(
+                            // 清除只清关键词/结果，不收键盘：接着就能打新词，不闪烁
+                            onClick = { onIntent(SearchIntent.KeywordChanged("")) },
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "清除关键词")
+                        }
+                    }
+                } else {
+                    null
+                },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.White.copy(alpha = 0.55f),
                     unfocusedContainerColor = Color.White.copy(alpha = 0.4f),
@@ -170,8 +282,23 @@ fun SearchScreen(
                 ),
                 shape = RoundedCornerShape(14.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onIntent(SearchIntent.Submit) }),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        dismissKeyboard()
+                        onIntent(SearchIntent.Submit)
+                    },
+                ),
             )
+
+            // 新搜索在途且旧结果还在：顶部细进度条，列表置灰保留，不清屏转圈
+            if (state.isSearching && state.songs.isNotEmpty()) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+            }
 
             if (state.suggestions.isNotEmpty()) {
                 LazyRow(
@@ -179,9 +306,12 @@ fun SearchScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(state.suggestions) { suggestion ->
+                    items(state.suggestions, key = { it }) { suggestion ->
                         AssistChip(
-                            onClick = { onIntent(SearchIntent.HistoryClicked(suggestion)) },
+                            onClick = {
+                                dismissKeyboard()
+                                onIntent(SearchIntent.HistoryClicked(suggestion))
+                            },
                             label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
@@ -202,7 +332,10 @@ fun SearchScreen(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text("重试") }
+                    // 加载更多失败走页脚的手动重试，这里再给一个会变成整页重搜
+                    if (!state.loadMoreFailed) {
+                        TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text("重试") }
+                    }
                 }
             }
 
@@ -224,9 +357,12 @@ fun SearchScreen(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(state.history) { keyword ->
+                    items(state.history, key = { it }) { keyword ->
                         AssistChip(
-                            onClick = { onIntent(SearchIntent.HistoryClicked(keyword)) },
+                            onClick = {
+                                dismissKeyboard()
+                                onIntent(SearchIntent.HistoryClicked(keyword))
+                            },
                             label = { Text(keyword, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
@@ -235,20 +371,54 @@ fun SearchScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    state.songs.isNotEmpty() -> LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
-                            SongCard(
-                                song = song,
-                                isActive = state.nowPlaying?.id == song.id && state.isPlaying,
-                                onClick = { onIntent(SearchIntent.SongClicked(song, index)) },
-                            )
-                        }
-                        item {
-                            Footer(state = state, onLoadMore = { onIntent(SearchIntent.LoadMore) })
+                    state.songs.isNotEmpty() -> {
+                        // 改词/新搜索时旧结果置灰，动画过渡不跳变
+                        val listAlpha by animateFloatAsState(
+                            targetValue = if (state.isStale) 0.45f else 1f,
+                            label = "staleResultsAlpha",
+                        )
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(listAlpha),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                state.songs,
+                                key = { _, song -> "${song.source.name}:${song.id}" },
+                            ) { index, song ->
+                                val isCurrent = state.nowPlaying?.id == song.id &&
+                                    state.nowPlaying?.source == song.source
+                                SongCard(
+                                    song = song,
+                                    // 缓冲时 isPlaying=false 但意图在播：高亮不闪退
+                                    isActive = isCurrent &&
+                                        (state.isPlaying || state.playWhenReady),
+                                    isBuffering = isCurrent && state.isBuffering &&
+                                        (state.isPlaying || state.playWhenReady),
+                                    onClick = {
+                                        dismissKeyboard()
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.TextHandleMove,
+                                        )
+                                        onIntent(SearchIntent.SongClicked(song, index))
+                                    },
+                                    onOpenActions = { openActions(song) },
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum,
+                                )
+                            }
+                            item {
+                                Footer(
+                                    state = state,
+                                    onLoadMore = { onIntent(SearchIntent.LoadMore) },
+                                    onRetryLoadMore = {
+                                        onIntent(SearchIntent.LoadMoreRetry)
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -274,52 +444,126 @@ fun SearchScreen(
                     else -> Unit
                 }
             }
+        }
 
-            }
-
-        // 平台下拉：白底圆角卡片，贴着平台行往下展开（点空白处收起）
+        // 平台下拉：全屏 Dialog 承载，scrim 盖住底栏在内的整个窗口，
+        // 菜单展开时底栏点不到；返回键先收菜单（Dialog 自带 + 上面 BackHandler 兜底）
         if (state.showPlatformDialog) {
-            PlatformScrim(onDismiss = { onIntent(SearchIntent.DismissPlatformDialog) })
-            PlatformMenu(
-                current = state.platform,
-                onSelect = { platform ->
-                    onIntent(SearchIntent.PlatformChanged(platform))
-                    onIntent(SearchIntent.ApplyPlatform)
+            Dialog(
+                onDismissRequest = { onIntent(SearchIntent.DismissPlatformDialog) },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    PlatformScrim(
+                        onDismiss = { onIntent(SearchIntent.DismissPlatformDialog) },
+                    )
+                    PlatformMenu(
+                        current = state.platform,
+                        onSelect = { platform ->
+                            onIntent(SearchIntent.PlatformChanged(platform))
+                            onIntent(SearchIntent.ApplyPlatform)
+                        },
+                        onUnsupported = { platform ->
+                            Toast.makeText(
+                                context,
+                                "${platform.label}未接入：没有可用的匿名公开搜索接口（实测确认）",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 20.dp)
+                            .offset(y = menuTopOffset),
+                    )
+                }
+            }
+        }
+
+        // 歌曲操作菜单（共享组件，core/ui）：下一首/入队/收藏/下载/歌手/专辑
+        sheetSong?.let { song ->
+            SongActionsSheet(
+                song = song,
+                isFavorite = "${song.source.name}:${song.id}" in state.favoriteKeys,
+                onDismiss = { sheetSong = null },
+                onPlayNext = {
+                    sheetSong = null
+                    onIntent(SearchIntent.PlayNext(song))
                 },
-                onUnsupported = { platform ->
-                    Toast.makeText(
-                        context,
-                        "${platform.label} 搜索未接入：目前只有网易云有公开搜索接口（解析仍支持其它平台）",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                onEnqueue = {
+                    sheetSong = null
+                    onIntent(SearchIntent.Enqueue(song))
                 },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 20.dp)
-                    .offset(y = menuTopOffset),
+                onToggleFavorite = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    sheetSong = null
+                    onIntent(SearchIntent.ToggleFavorite(song))
+                },
+                onDownload = {
+                    sheetSong = null
+                    onIntent(SearchIntent.DownloadSong(song))
+                },
+                onOpenArtist = if (song.artistId.isNullOrBlank() && song.artist.isBlank()) {
+                    null
+                } else {
+                    {
+                        sheetSong = null
+                        onOpenArtist(song)
+                    }
+                },
+                onOpenAlbum = if (song.albumId.isNullOrBlank() && song.album.isNullOrBlank()) {
+                    null
+                } else {
+                    {
+                        sheetSong = null
+                        onOpenAlbum(song)
+                    }
+                },
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SongCard(song: Song, isActive: Boolean, onClick: () -> Unit) {
+private fun SongCard(
+    song: Song,
+    isActive: Boolean,
+    isBuffering: Boolean,
+    onClick: () -> Unit,
+    onOpenActions: () -> Unit,
+    onOpenArtist: (Song) -> Unit = {},
+    onOpenAlbum: (Song) -> Unit = {},
+) {
+    val haptics = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(16.dp)
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = shape,
         color = Color.White.copy(alpha = if (isActive) 0.92f else 0.66f),
         tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(),
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenActions()
+                },
+            ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AsyncImage(
+            // 统一封面组件：占位 + 淡入，不再是透明空洞
+            CoverImage(
                 model = song.coverUrl,
                 contentDescription = null,
-                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(10.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -334,37 +578,79 @@ private fun SongCard(song: Song, isActive: Boolean, onClick: () -> Unit) {
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    // 长标题跑马灯：只有溢出时才动，短标题静止
+                    modifier = Modifier.basicMarquee(),
                 )
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                com.yieyu.core.ui.ArtistAlbumText(
+                    song = song,
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
                 )
             }
-            Text(
-                text = formatDuration(song.durationMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (isBuffering) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+            } else {
+                Text(
+                    text = formatDuration(song.durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenActions()
+                },
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "更多操作：${song.title}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun Footer(state: SearchUiState, onLoadMore: () -> Unit) {
+private fun Footer(state: SearchUiState, onLoadMore: () -> Unit, onRetryLoadMore: () -> Unit) {
     when {
         state.isLoadingMore -> Box(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             contentAlignment = Alignment.Center,
         ) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
 
-        state.canLoadMore -> {
-            LaunchedEffect(state.songs.size) { onLoadMore() }
-            Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                Text("加载更多…", style = MaterialTheme.typography.labelSmall)
-            }
+        // 加载更多失败后绝不自动重试（以前失败态切回 canLoadMore 会让
+        // LaunchedEffect 重新进入、持久失败时无限打接口），只给手动重试
+        state.loadMoreFailed && !state.isStale -> Box(
+            Modifier.fillMaxWidth().padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            TextButton(onClick = onRetryLoadMore) { Text("加载失败，点此重试") }
+        }
+
+        state.isStale -> Box(
+            Modifier.fillMaxWidth().padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (state.isSearching) "正在搜索…" else "结果已过期，提交新关键词后更新",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        // 自动加载靠距底触发；页脚按钮是兜底（无障碍/触发没赶上时手动点）
+        state.canLoadMore -> Box(
+            Modifier.fillMaxWidth().padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            TextButton(onClick = onLoadMore) { Text("加载更多") }
         }
 
         else -> Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
@@ -377,3 +663,16 @@ private fun Footer(state: SearchUiState, onLoadMore: () -> Unit) {
     }
 }
 
+/** 距底加载的触发信号：任一字段变化都重新评估，distinct 后不会连发 */
+private data class LoadMoreSignal(
+    val nearEnd: Boolean,
+    val canLoadMore: Boolean,
+    val busy: Boolean,
+    val stale: Boolean,
+    val failed: Boolean,
+    val page: Int,
+    val songCount: Int,
+)
+
+/** 距列表底部还剩几项时预加载下一页 */
+private const val LOAD_MORE_THRESHOLD = 5

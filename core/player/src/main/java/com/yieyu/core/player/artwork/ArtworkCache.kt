@@ -3,8 +3,16 @@ package com.yieyu.core.player.artwork
 import com.yieyu.core.domain.repository.ArtworkSource
 import java.io.File
 import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
  * 封面磁盘缓存。
@@ -29,7 +37,17 @@ class ArtworkCache(
     private val maxFiles: Int = MAX_FILES,
 ) {
 
-    private val mutex = Mutex()
+    /** 按 URL single-flight：同图只下一次，不同图并行但全局限流（旧实现全局锁串行所有下载） */
+    private class KeyLock {
+        val mutex = Mutex()
+        var refs = 0
+    }
+
+    private val keyLocks = ConcurrentHashMap<String, KeyLock>()
+    private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+
+    /** 负缓存：坏图/超大/拉不到的 URL 短期内不重下，免得每次预取都打一遍网络 */
+    private val negativeCache = ConcurrentHashMap<String, Long>()
 
     /** 同步读缓存（命中且是合法图片才返回）。建 MediaItem 时调用，必须快。 */
     fun peek(url: String?): ByteArray? {
@@ -39,29 +57,66 @@ class ArtworkCache(
         if (file.length() <= 0L || file.length() > maxBytes) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         if (!looksLikeImage(bytes)) {
-            // 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍
-            runCatching { file.delete() }
+            // 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍。
+            // 删除前确认文件没被并发 ensure 换成新文件，避免误删刚写好的封面。
+            val lengthBefore = file.length()
+            val modifiedBefore = file.lastModified()
+            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore) {
+                runCatching { file.delete() }
+            }
             return null
         }
-        runCatching { file.setLastModified(System.currentTimeMillis()) }
+        // mtime 只为 LRU 淘汰：一天更新一次足够，别每次 peek 都写元数据
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() > MTIME_REFRESH_MS) {
+            runCatching { file.setLastModified(now) }
+        }
         return bytes
     }
 
     /**
      * 保证缓存里有这张图：命中直接返回；否则下载、校验、落盘。
-     * 并发调用只会下载一次（双重检查 + 互斥锁）。
+     * 同 URL 并发只下载一次；不同 URL 并行但全局最多 [MAX_CONCURRENT_DOWNLOADS] 个。
+     * 磁盘读写切 IO，不占调用方（主）线程。
      */
     suspend fun ensure(url: String?, source: ArtworkSource): ByteArray? {
         if (url.isNullOrBlank()) return null
-        peek(url)?.let { return it }
-        return mutex.withLock {
-            peek(url) ?: run {
-                val fetched = source.fetch(url) ?: return@withLock null
-                if (fetched.isEmpty() || fetched.size > maxBytes) return@withLock null
-                if (!looksLikeImage(fetched)) return@withLock null
-                writeAtomically(url, fetched)
-                prune()
+        withContext(Dispatchers.IO) { peek(url) }?.let { return it }
+        val now = System.currentTimeMillis()
+        negativeCache[url]?.let { expiresAt ->
+            if (now < expiresAt) return null
+            negativeCache.remove(url, expiresAt)
+        }
+        val keyLock = synchronized(keyLocks) {
+            keyLocks.getOrPut(url) { KeyLock() }.also { it.refs++ }
+        }
+        try {
+            return keyLock.mutex.withLock {
+                withContext(Dispatchers.IO) { peek(url) }?.let { return@withLock it }
+                val fetched = try {
+                    downloadSemaphore.withPermit { source.fetch(url) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (fetched == null || fetched.isEmpty() || fetched.size > maxBytes ||
+                    !looksLikeImage(fetched)
+                ) {
+                    negativeCache[url] = System.currentTimeMillis() + NEGATIVE_TTL_MS
+                    return@withLock null
+                }
+                negativeCache.remove(url)
+                withContext(Dispatchers.IO) {
+                    writeAtomically(url, fetched)
+                    prune()
+                }
                 fetched
+            }
+        } finally {
+            synchronized(keyLocks) {
+                keyLock.refs--
+                if (keyLock.refs <= 0) keyLocks.remove(url, keyLock)
             }
         }
     }
@@ -78,24 +133,38 @@ class ArtworkCache(
         runCatching {
             if (!dir.isDirectory && !dir.mkdirs()) return
             val target = fileFor(url)
-            val tmp = File(dir, target.name + ".tmp")
+            // tmp 带线程后缀：并发写同图不互相踩；rename 用 REPLACE_EXISTING 原子替换，
+            // 没有 delete-then-rename 的文件短暂不存在窗口
+            val tmp = File(dir, target.name + "." + Thread.currentThread().id + ".tmp")
             tmp.writeBytes(bytes)
-            if (target.exists() && !target.delete()) {
-                tmp.delete()
-                return
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: Exception) {
+                if (!tmp.renameTo(target)) tmp.delete()
             }
-            if (!tmp.renameTo(target)) tmp.delete()
         }
     }
 
-    /** 只按数量裁剪：封面文件本来就小，按字节数是过度设计 */
+    /** 按数量 + 总字节双裁剪（120 张 x 2MB 上限是 240MB，不能只看数量），顺带清过期 tmp */
     private fun prune() {
         runCatching {
-            val files = cachedFiles()
-            if (files.size <= maxFiles) return
-            files.sortedByDescending { it.lastModified() }
-                .drop(maxFiles)
-                .forEach { runCatching { it.delete() } }
+            val now = System.currentTimeMillis()
+            dir.listFiles()?.filter {
+                it.isFile && it.name.endsWith(".tmp") && now - it.lastModified() > TMP_MAX_AGE_MS
+            }?.forEach { runCatching { it.delete() } }
+            val files = cachedFiles().sortedByDescending { it.lastModified() }
+            var totalBytes = 0L
+            files.forEachIndexed { index, file ->
+                totalBytes += file.length()
+                if (index >= maxFiles || totalBytes > MAX_TOTAL_BYTES) {
+                    runCatching { file.delete() }
+                }
+            }
         }
     }
 
@@ -119,8 +188,17 @@ class ArtworkCache(
         val png = bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
             bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
         val webp = bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
-            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte()
-        return jpeg || png || webp
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        val gif = bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte()
+        // AVIF: ftyp box，品牌 avif/avis
+        val avif = bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte() &&
+            bytes[8] == 'a'.code.toByte() && bytes[9] == 'v'.code.toByte() &&
+            bytes[10] == 'i'.code.toByte()
+        return jpeg || png || webp || gif || avif
     }
 
     companion object {
@@ -131,5 +209,10 @@ class ArtworkCache(
         const val MAX_FILES = 120
 
         private const val SUFFIX = ".img"
+        private const val MAX_CONCURRENT_DOWNLOADS = 3
+        private const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
+        private const val NEGATIVE_TTL_MS = 10 * 60 * 1000L
+        private const val MTIME_REFRESH_MS = 24 * 60 * 60 * 1000L
+        private const val TMP_MAX_AGE_MS = 60 * 60 * 1000L
     }
 }

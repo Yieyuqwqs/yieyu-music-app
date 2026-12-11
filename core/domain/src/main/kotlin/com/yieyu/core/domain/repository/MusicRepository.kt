@@ -7,7 +7,16 @@ import com.yieyu.core.domain.model.Song
 
 /** Domain 层只认接口，数据层负责实现（当前实现：:core:network） */
 interface MusicRepository {
-    suspend fun search(keyword: String, page: Int = 1, pageSize: Int = 30): List<Song>
+    /**
+     * 搜索。[platform] 为 null 时用全局设置里的当前平台；
+     * 显式传平台时以它为准（搜索结果的 [Song.source] 刻这个平台）。
+     */
+    suspend fun search(
+        keyword: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+        platform: MusicPlatform? = null,
+    ): List<Song>
 
     /**
      * 取直链。
@@ -21,8 +30,17 @@ interface MusicRepository {
         source: MusicPlatform = MusicPlatform.NETEASE,
     ): PlayUrl
 
-    suspend fun getLyric(songId: String): Lyric
+    /**
+     * 取歌词。收整个 [Song]：歌词必须按「歌自己的平台」去查，
+     * 只拿 id 会把酷我/QQ 的 id 拿去查网易云，轻则没歌词、重则串词。
+     */
+    suspend fun getLyric(song: Song): Lyric
 
-    /** 搜索联想；平台不支持时返回空列表 */
-    suspend fun suggestions(keyword: String): List<String> = emptyList()
+    /** 兼容旧调用点：只给 id 时按网易云查。新代码请传 [Song]。 */
+    suspend fun getLyric(songId: String): Lyric =
+        getLyric(Song(id = songId, title = "", artist = "", source = MusicPlatform.NETEASE))
+
+    /** 搜索联想；[platform] 为 null 时用当前平台，平台不支持时返回空列表 */
+    suspend fun suggestions(keyword: String, platform: MusicPlatform? = null): List<String> =
+        emptyList()
 }

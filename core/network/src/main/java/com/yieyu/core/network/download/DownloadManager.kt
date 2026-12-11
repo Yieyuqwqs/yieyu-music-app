@@ -5,10 +5,14 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.source.ResolveClient
+import com.yieyu.core.network.source.ResolvedPlay
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,10 +32,10 @@ import okhttp3.Request
  * - **单线程顺序下载**：同时开几路下载会互相抢带宽，弱网下反而都慢；
  * - **不支持后台被杀后继续**：没有做前台服务，App 进程结束任务就停，
  *   重启后显示 PAUSED，用户点继续会**从断点续传**。这是如实的能力边界；
- * - **断点续传靠 HTTP Range**：服务端回 206 才能续；回 200 就从 0 重写，
- *   并且会如实把进度退回（不装作续上了）；
+ * - **断点续传靠 HTTP Range**：服务端回 206 且 Content-Range 起点对得上才能续；
+ *   回 200 就从 0 重写，并且会如实把进度退回（不装作续上了）；
  * - **失败不重试**：失败就停在 FAILED，把服务端的话原样留给用户点「重试」。
- *   自动重试在解析服务临时故障时会变成"无限重试 + 一直失败"，更难排查。
+ *   唯一例外：toHttps 升级过的直链拉不动、且用户已允许明文时，回退原始 http 地址试一次。
  */
 @Singleton
 class DownloadManager @Inject constructor(
@@ -39,6 +43,7 @@ class DownloadManager @Inject constructor(
     private val resolver: ResolveClient,
     private val store: DownloadStore,
     private val storage: SafStorage,
+    private val settings: RemoteApiSettings,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -51,7 +56,25 @@ class DownloadManager @Inject constructor(
 
     val hasTargetDir: Boolean get() = store.loadTargetUri() != null
 
+    private val workerLock = Any()
     private var worker: Job? = null
+
+    /**
+     * 每个任务的运行代次。暂停/删除/重新领取都会让代次 +1，
+     * 旧的下载循环凭代次发现自己已经过期并停下——
+     * 否则「暂停后立刻继续」会让新旧两个循环同时写同一个文件。
+     */
+    private val generations = HashMap<String, Int>()
+
+    private fun bumpGeneration(id: String): Int = synchronized(generations) {
+        val next = (generations[id] ?: 0) + 1
+        generations[id] = next
+        next
+    }
+
+    private fun isCurrent(id: String, generation: Int): Boolean =
+        synchronized(generations) { generations[id] == generation } &&
+            _tasks.value.firstOrNull { it.id == id }?.state == DownloadState.RUNNING
 
     init {
         // 上次没收完的任务：不自动开跑，等用户决定（避免一打开 App 就偷跑流量）
@@ -59,23 +82,25 @@ class DownloadManager @Inject constructor(
     }
 
     fun setTargetDir(treeUri: String?, label: String?) {
-        store.saveTargetDir(treeUri, label)
-        _dirLabel.value = label
+        val cleanLabel = label?.trim()?.take(200)?.takeIf { it.isNotEmpty() }
+        store.saveTargetDir(treeUri, cleanLabel)
+        _dirLabel.value = cleanLabel
     }
 
     fun enqueue(songs: List<Song>, quality: AudioQuality): Int {
         if (songs.isEmpty()) return 0
-        // 先在快照上算清楚要加哪些：把计数写在 update 的 lambda 里，CAS 重试会重复累加
-        val current = _tasks.value
-        val toAdd = songs
-            .distinctBy { it.id }
-            .filter { DownloadRules.shouldEnqueue(current, it.id, quality) }
-        if (toAdd.isEmpty()) return 0
         val now = System.currentTimeMillis()
+        var added = 0
+        // 去重判断和插入必须在同一次 update 里：先读快照再插入，
+        // 并发入队会把同一首歌加两遍（重复 id 让列表 key 撞车）。
         _tasks.update { list ->
+            val toAdd = songs
+                .distinctBy { it.source to it.id }
+                .filter { DownloadRules.shouldEnqueue(list, it, quality) }
+            added = toAdd.size
             list + toAdd.map { song ->
                 DownloadTask(
-                    id = DownloadRules.taskId(song.id, quality),
+                    id = DownloadRules.taskId(song, quality),
                     song = song,
                     quality = quality,
                     state = DownloadState.QUEUED,
@@ -83,12 +108,14 @@ class DownloadManager @Inject constructor(
                 )
             }
         }
+        if (added == 0) return 0
         store.saveTasks(_tasks.value)
         ensureWorker()
-        return toAdd.size
+        return added
     }
 
     fun pause(id: String) {
+        bumpGeneration(id)
         update(id) {
             if (it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED) {
                 it.copy(state = DownloadState.PAUSED)
@@ -114,6 +141,7 @@ class DownloadManager @Inject constructor(
     fun retry(id: String) = resume(id)
 
     fun remove(id: String) {
+        bumpGeneration(id)
         _tasks.update { list -> list.filterNot { it.id == id } }
         store.saveTasks(_tasks.value)
     }
@@ -125,7 +153,9 @@ class DownloadManager @Inject constructor(
     fun writeDiagnostic(entry: String): Boolean {
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) } ?: return false
         val stamp = System.currentTimeMillis()
-        return storage.appendText(treeUri, DIAG_FILE, "$stamp $entry\n")
+        // 一行就是一行：entry 里的换行不能伪造出多条日志，长度也封顶
+        val clean = entry.replace('\n', ' ').replace('\r', ' ').take(500)
+        return storage.appendText(treeUri, DIAG_FILE, "$stamp $clean\n")
     }
 
     fun clearFinished() {
@@ -136,112 +166,289 @@ class DownloadManager @Inject constructor(
     // ------------------------------------------------------------ 内部
 
     private fun ensureWorker() {
-        if (worker?.isActive == true) return
-        worker = scope.launch {
-            while (true) {
-                val next = _tasks.value.firstOrNull { it.state == DownloadState.QUEUED } ?: break
-                runCatching { runTask(next.id) }
-                    .onFailure { fail(next.id, it.message ?: "下载失败") }
+        synchronized(workerLock) {
+            if (worker?.isActive == true) return
+            worker = scope.launch {
+                while (true) {
+                    val next = _tasks.value.firstOrNull { it.state == DownloadState.QUEUED } ?: break
+                    try {
+                        runTask(next.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        fail(next.id, e.message ?: "下载失败")
+                    }
+                }
             }
         }
     }
 
+    private enum class Outcome { DONE, FAILED, ABORTED, RETRY_FALLBACK, RESTART_FROM_ZERO }
+
     private suspend fun runTask(taskId: String) {
-        val task = _tasks.value.firstOrNull { it.id == taskId } ?: return
+        // 领取任务：只有 QUEUED 才能转 RUNNING，代次在领取时定版
+        var claimed: DownloadTask? = null
+        _tasks.update { list ->
+            list.map { task ->
+                if (task.id == taskId && task.state == DownloadState.QUEUED) {
+                    claimed = task.copy(state = DownloadState.RUNNING, error = null)
+                    claimed!!
+                } else {
+                    task
+                }
+            }
+        }
+        val task = claimed ?: return
+        val generation = bumpGeneration(taskId)
+
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
-            ?: return fail(taskId, "还没有选择下载目录")
+            ?: return fail(taskId, generation, "还没有选择下载目录")
 
-        update(taskId) { it.copy(state = DownloadState.RUNNING, error = null) }
-
-        val resolved = runCatching {
+        val resolved = try {
             resolver.resolve(task.song.source, task.song.id, task.quality)
-        }.getOrElse { return fail(taskId, it.message ?: "获取下载地址失败") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return fail(taskId, generation, e.message ?: "获取下载地址失败")
+        }
+        if (!isCurrent(taskId, generation)) return
+        if (resolved.encrypted) {
+            // 加密直链下下来也是播不了的文件，如实失败而不是存一个坏文件标 DONE
+            return fail(taskId, generation, "这首歌的直链是加密的（带 ekey），下载下来也无法播放")
+        }
 
-        val fileName = DownloadRules.fileName(task.song.title, task.song.artist, resolved.url)
-        val existing = storage.existingSize(treeUri, fileName) ?: 0L
+        // 已有文件名就沿用（续传要对上同一个文件）；新任务按实际音质命名
+        val fileName = task.fileName
+            ?: DownloadRules.fileName(task.song, resolved.quality, resolved.url)
+        updateIfCurrent(taskId, generation) {
+            it.copy(fileName = fileName, actualQuality = resolved.quality)
+        }
+
+        val urls = buildList {
+            add(resolved.url)
+            // https 升级版拉不动时的回退：仅当用户已显式允许明文（CleartextGuard 同样会把关）
+            resolved.fallbackUrl?.takeIf { settings.allowCleartext() }?.let { add(it) }
+        }
+        for ((index, url) in urls.withIndex()) {
+            val hasFallback = index < urls.lastIndex
+            when (downloadOnce(task, generation, treeUri, url, fileName, resolved, false, hasFallback)) {
+                Outcome.DONE, Outcome.FAILED, Outcome.ABORTED -> return
+                Outcome.RETRY_FALLBACK -> Unit
+                Outcome.RESTART_FROM_ZERO -> {
+                    // 提供方不支持追加写：用同一地址、不带 Range 从头下一次
+                    when (downloadOnce(task, generation, treeUri, url, fileName, resolved, true, hasFallback)) {
+                        Outcome.DONE, Outcome.FAILED, Outcome.ABORTED -> return
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    private fun downloadOnce(
+        task: DownloadTask,
+        generation: Int,
+        treeUri: Uri,
+        url: String,
+        fileName: String,
+        resolved: ResolvedPlay,
+        restartFromZero: Boolean,
+        hasFallback: Boolean,
+    ): Outcome {
+        val taskId = task.id
+        val existing = if (restartFromZero) 0L else storage.existingSize(treeUri, fileName) ?: 0L
+
+        // 文件已经完整在目录里（上次下完但状态没存上）：直接标完成，别再发 Range 撞 416
+        val knownTotal = _tasks.value.firstOrNull { it.id == taskId }?.totalBytes ?: 0L
+        if (!restartFromZero && existing > 0L && knownTotal > 0L && existing >= knownTotal) {
+            markDone(taskId, generation, existing, knownTotal, fileName, resolved)
+            return Outcome.DONE
+        }
 
         val builder = Request.Builder()
-            .url(resolved.url)
+            .url(url)
             .get()
             .header("User-Agent", BuildConfig.STREAM_USER_AGENT)
         if (existing > 0L) builder.header("Range", "bytes=$existing-")
 
-        val response = runCatching { client.newCall(builder.build()).execute() }
-            .getOrElse { return fail(taskId, "网络错误：${it.message ?: "未知"}") }
+        val response = try {
+            client.newCall(builder.build()).execute()
+        } catch (e: IOException) {
+            if (hasFallback) return Outcome.RETRY_FALLBACK
+            fail(taskId, generation, "网络错误：${e.message ?: "未知"}")
+            return Outcome.FAILED
+        } catch (e: IllegalArgumentException) {
+            fail(taskId, generation, "下载地址不合法")
+            return Outcome.FAILED
+        }
 
         response.use { res ->
-            if (!res.isSuccessful) return fail(taskId, "下载失败：HTTP ${res.code}")
+            if (res.code == 416 && existing > 0L) {
+                // Range 超出文件长度 = 本地这份已经是全量
+                markDone(taskId, generation, existing, maxOf(knownTotal, existing), fileName, resolved)
+                return Outcome.DONE
+            }
+            if (!res.isSuccessful) {
+                if (hasFallback && res.code in FALLBACK_HTTP_CODES) return Outcome.RETRY_FALLBACK
+                fail(taskId, generation, "下载失败：HTTP ${res.code}")
+                return Outcome.FAILED
+            }
+            // 暂停/删除可能发生在解析和建连期间：打开文件（会截断）之前再确认一次
+            if (!isCurrent(taskId, generation)) return Outcome.ABORTED
+
+            val contentType = res.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+            if (contentType != null && contentType in NON_AUDIO_TYPES) {
+                fail(taskId, generation, "服务端返回的不是音频（$contentType），可能是错误页")
+                return Outcome.FAILED
+            }
+
             val append = res.code == 206 && existing > 0L
+            if (append) {
+                // 206 也要验起点：服务端若从 0 给，拼上去文件就损坏了
+                val rangeStart = parseContentRangeStart(res.header("Content-Range"))
+                if (rangeStart != null && rangeStart != existing) {
+                    fail(taskId, generation, "续传位置对不上（本地 $existing，服务端从 $rangeStart 给），已停止以免损坏文件")
+                    return Outcome.FAILED
+                }
+            }
             val startOffset = if (append) existing else 0L
 
             val mime = DownloadRules.mimeFor(fileName)
-            var opened = storage.open(treeUri, fileName, mime, append)
-            if (opened == null && append) {
-                // 提供方不支持追加写：退回从头下，进度如实归零（不假装续传成功）
-                opened = storage.open(treeUri, fileName, mime, false)
+            val sink = storage.open(treeUri, fileName, mime, append)
+            if (sink == null) {
+                if (append) {
+                    // 追加写不被支持：绝不能拿着 206 的后半段去截断重写（那会存出半首歌标 DONE），
+                    // 必须不带 Range 重新请求全量。
+                    return Outcome.RESTART_FROM_ZERO
+                }
+                fail(taskId, generation, "无法写入下载目录")
+                return Outcome.FAILED
             }
-            val sink = opened ?: return fail(taskId, "无法写入下载目录")
+            if (sink.startOffset != startOffset) {
+                sink.output.close()
+                fail(taskId, generation, "本地文件大小已变化（期望 $startOffset，实际 ${sink.startOffset}），请重试")
+                return Outcome.FAILED
+            }
 
             val body = res.body ?: run {
                 sink.output.close()
-                return fail(taskId, "服务端没有返回内容")
+                fail(taskId, generation, "服务端没有返回内容")
+                return Outcome.FAILED
             }
-            val totalFromServer = body.contentLength()
-            val total = if (totalFromServer > 0L) sink.startOffset + totalFromServer else task.totalBytes
+            val contentLength = body.contentLength()
+            val rangeTotal = parseContentRangeTotal(res.header("Content-Range"))
+            val total = when {
+                rangeTotal != null && rangeTotal > 0L -> rangeTotal
+                contentLength > 0L -> startOffset + contentLength
+                else -> 0L // 未知就如实未知，不拿上次的旧 total 冒充
+            }
             var written = sink.startOffset
             var lastUi = written
             var lastSaved = written
 
-            update(taskId) {
+            updateIfCurrent(taskId, generation) {
                 it.copy(bytesDownloaded = written, totalBytes = total, fileName = fileName, error = null)
             }
             store.saveTasks(_tasks.value)
 
-            body.byteStream().use { input ->
-                sink.output.use { output ->
-                    val buffer = ByteArray(BUFFER_SIZE)
-                    while (true) {
-                        // 每块都确认一次任务还在 RUNNING：暂停/删除要能立刻生效
-                        val state = _tasks.value.firstOrNull { it.id == taskId }?.state
-                        if (state != DownloadState.RUNNING) return
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        output.write(buffer, 0, read)
-                        written += read
-                        if (written - lastUi >= UI_STEP) {
-                            lastUi = written
-                            update(taskId) { it.copy(bytesDownloaded = written) }
+            try {
+                body.byteStream().use { input ->
+                    sink.output.use { output ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            // 每块都确认一次代次：暂停/删除要能立刻生效，
+                            // 且旧循环不能在新一轮开始后继续写。
+                            if (!isCurrent(taskId, generation)) return Outcome.ABORTED
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            written += read
+                            if (written - lastUi >= UI_STEP) {
+                                lastUi = written
+                                updateIfCurrent(taskId, generation) { it.copy(bytesDownloaded = written) }
+                            }
+                            if (written - lastSaved >= SAVE_STEP) {
+                                lastSaved = written
+                                updateIfCurrent(taskId, generation) { it.copy(bytesDownloaded = written) }
+                                store.saveTasks(_tasks.value)
+                            }
                         }
-                        if (written - lastSaved >= SAVE_STEP) {
-                            lastSaved = written
-                            update(taskId) { it.copy(bytesDownloaded = written) }
-                            store.saveTasks(_tasks.value)
-                        }
+                        output.flush()
                     }
-                    output.flush()
                 }
+            } catch (e: IOException) {
+                if (!isCurrent(taskId, generation)) return Outcome.ABORTED
+                // 还没写进任何新字节就断了、且有 http 回退地址：值得换地址试一次
+                if (hasFallback && written == startOffset) return Outcome.RETRY_FALLBACK
+                fail(taskId, generation, "下载中断：${e.message ?: "网络错误"}（已下载部分保留，可继续）")
+                return Outcome.FAILED
             }
 
-            update(taskId) {
-                it.copy(
-                    state = DownloadState.DONE,
-                    bytesDownloaded = written,
-                    totalBytes = maxOf(total, written),
-                    fileName = fileName,
-                    error = null,
-                )
+            if (!isCurrent(taskId, generation)) return Outcome.ABORTED
+            if (written <= 0L) {
+                fail(taskId, generation, "服务端返回了空文件")
+                return Outcome.FAILED
             }
-            store.saveTasks(_tasks.value)
+            if (total > 0L && written < total) {
+                // 流提前结束 ≠ 下完了：以前这里直接标 DONE，半首歌冒充完整文件
+                fail(taskId, generation, "下载不完整（$written / $total 字节），点继续可续传")
+                return Outcome.FAILED
+            }
+            markDone(taskId, generation, written, maxOf(total, written), fileName, resolved)
+            return Outcome.DONE
         }
     }
+
+    private fun markDone(
+        taskId: String,
+        generation: Int,
+        written: Long,
+        total: Long,
+        fileName: String,
+        resolved: ResolvedPlay,
+    ) {
+        updateIfCurrent(taskId, generation) {
+            it.copy(
+                state = DownloadState.DONE,
+                bytesDownloaded = written,
+                totalBytes = total,
+                fileName = fileName,
+                actualQuality = resolved.quality,
+                error = null,
+            )
+        }
+        store.saveTasks(_tasks.value)
+    }
+
+    private fun parseContentRangeStart(header: String?): Long? =
+        header?.let { CONTENT_RANGE.find(it)?.groupValues?.getOrNull(1)?.toLongOrNull() }
+
+    private fun parseContentRangeTotal(header: String?): Long? =
+        header?.let { CONTENT_RANGE.find(it)?.groupValues?.getOrNull(3)?.toLongOrNull() }
 
     private fun update(id: String, transform: (DownloadTask) -> DownloadTask) {
         _tasks.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
+    private fun updateIfCurrent(id: String, generation: Int, transform: (DownloadTask) -> DownloadTask) {
+        if (!isCurrent(id, generation)) return
+        update(id, transform)
+    }
+
     private fun fail(id: String, message: String) {
-        update(id) { it.copy(state = DownloadState.FAILED, error = message) }
+        update(id) {
+            if (it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED) {
+                it.copy(state = DownloadState.FAILED, error = message)
+            } else {
+                it
+            }
+        }
         store.saveTasks(_tasks.value)
+    }
+
+    private fun fail(id: String, generation: Int, message: String) {
+        if (!isCurrent(id, generation)) return
+        fail(id, message)
     }
 
     private companion object {
@@ -250,5 +457,8 @@ class DownloadManager @Inject constructor(
         const val BUFFER_SIZE = 64 * 1024
         const val UI_STEP = 128 * 1024L
         const val SAVE_STEP = 2L * 1024 * 1024
+        val FALLBACK_HTTP_CODES = setOf(403, 404, 410, 451)
+        val NON_AUDIO_TYPES = setOf("text/html", "application/json", "text/plain", "application/xml", "text/xml")
+        val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
     }
 }

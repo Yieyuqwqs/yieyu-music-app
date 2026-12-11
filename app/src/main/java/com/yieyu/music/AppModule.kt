@@ -28,6 +28,8 @@ object AppModule {
                 headers = playUrl.headers,
                 expiresAtMs = playUrl.expiresAt,
                 encrypted = playUrl.encrypted,
+                fallbackUrl = playUrl.fallbackUrl,
+                actualQuality = playUrl.quality,
             )
         }
 }

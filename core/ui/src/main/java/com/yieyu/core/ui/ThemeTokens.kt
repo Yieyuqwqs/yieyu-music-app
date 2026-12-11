@@ -1,0 +1,105 @@
+package com.yieyu.core.ui
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.yieyu.core.domain.model.ThemeSettings
+import com.yieyu.core.domain.util.Contrast
+
+/**
+ * 设计令牌：颜色 / 圆角 / 间距的唯一出处。
+ *
+ * 颜色全部由用户那一套 [ThemeSettings] 派生（没有预设主题）：
+ * 强调色过对比度修正、玻璃色随深浅文字模式翻面、遮罩有下限。
+ * 页面只读令牌，不再随手写裸色值和裸 dp。
+ */
+data class YieYuTokens(
+    val settings: ThemeSettings,
+    /** 过对比度修正后的强调色 */
+    val accent: Color,
+    val onAccent: Color,
+    /** 无背景图时的底色 / 有图时图片加载前的底色 */
+    val backgroundBase: Color,
+    val onBackground: Color,
+    val onBackgroundVariant: Color,
+    /** 玻璃卡底色（不含 alpha，alpha 用 [glassAlpha]） */
+    val glassTint: Color,
+    val glassBorder: Color,
+    val onGlass: Color,
+    val onGlassVariant: Color,
+    /** 背景遮罩色（不含 alpha，alpha 用 [scrimAlpha]，已含下限） */
+    val scrimColor: Color,
+    val scrimAlpha: Float,
+    val glassAlpha: Float,
+    val blurRadius: Dp,
+    val hasBackgroundImage: Boolean,
+) {
+    val darkText: Boolean get() = settings.darkText
+}
+
+object YieYuSpacing {
+    val xs: Dp = 4.dp
+    val sm: Dp = 8.dp
+    val md: Dp = 12.dp
+    val lg: Dp = 16.dp
+    val xl: Dp = 24.dp
+    val pageHorizontal: Dp = 16.dp
+}
+
+object YieYuShapes {
+    val small: Shape = RoundedCornerShape(12.dp)
+    val medium: Shape = RoundedCornerShape(18.dp)
+    val large: Shape = RoundedCornerShape(22.dp)
+    val extraLarge: Shape = RoundedCornerShape(28.dp)
+    val pill: Shape = RoundedCornerShape(50)
+}
+
+/** 强调色色板：只是取色快捷方式，不是预设主题——选完仍可继续调其余每一项 */
+val AccentSwatches: List<Int> = listOf(
+    0xFF3D5A80.toInt(), // 墨蓝
+    0xFFC0492F.toInt(), // 朱砂
+    0xFF2E7D6B.toInt(), // 青瓷
+    0xFF7C4DFF.toInt(), // 紫
+    0xFFD81B60.toInt(), // 玫红
+    0xFFF2994A.toInt(), // 橙
+    0xFF4CAF50.toInt(), // 绿
+    0xFF00ACC1.toInt(), // 青
+    0xFF8D6E63.toInt(), // 棕
+    0xFF546E7A.toInt(), // 灰蓝
+)
+
+fun ThemeSettings.toTokens(): YieYuTokens {
+    val s = normalized()
+    val accentArgb = Contrast.ensureContrast(s.accentArgb, s.darkText)
+    val accent = Color(accentArgb)
+    val onBackground = if (s.darkText) Color(0xFF20303F) else Color(0xFFF2F5F9)
+    val backgroundBase = if (s.darkText) {
+        Color(Contrast.mix(0xFFF4F8FC.toInt(), s.accentArgb, 0.08f))
+    } else {
+        Color(Contrast.mix(0xFF0B0E14.toInt(), s.accentArgb, 0.14f))
+    }
+    return YieYuTokens(
+        settings = s,
+        accent = accent,
+        onAccent = Color(Contrast.bestOnColor(accentArgb)),
+        backgroundBase = backgroundBase,
+        onBackground = onBackground,
+        onBackgroundVariant = onBackground.copy(alpha = 0.72f),
+        // 玻璃与文字反相：浅色文字压深色玻璃，深色文字压白色玻璃，
+        // 这样任意背景图上卡片里的字都有稳定的底
+        glassTint = if (s.darkText) Color.White else Color(0xFF10131A),
+        glassBorder = onBackground.copy(alpha = 0.28f),
+        onGlass = onBackground,
+        onGlassVariant = onBackground.copy(alpha = 0.72f),
+        scrimColor = if (s.darkText) Color.White else Color.Black,
+        scrimAlpha = s.scrimAlpha,
+        glassAlpha = s.glassAlpha,
+        blurRadius = s.blurRadiusDp.dp,
+        hasBackgroundImage = s.backgroundImagePath != null,
+    )
+}
+
+val LocalYieYuTokens = staticCompositionLocalOf { ThemeSettings().toTokens() }

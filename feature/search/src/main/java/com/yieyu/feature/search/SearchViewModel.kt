@@ -1,6 +1,10 @@
 package com.yieyu.feature.search
 
 import androidx.lifecycle.viewModelScope
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
@@ -10,9 +14,10 @@ import com.yieyu.core.mvi.Reducer
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -22,107 +27,260 @@ class SearchViewModel @Inject constructor(
     private val sourceSettings: MusicSourceSettings,
     private val getSuggestions: GetSuggestionsUseCase,
     private val player: MusicPlayer,
+    private val favorites: FavoriteRepository,
+    private val downloads: DownloadRepository,
 ) : MviViewModel<SearchUiState, SearchIntent, SearchEffect>(SearchUiState()) {
 
     override val reducer: Reducer<SearchUiState, SearchIntent> = SearchReducer
 
+    private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
+
     init {
         viewModelScope.launch {
-            player.state.collect { playback ->
-                reduce {
-                    it.copy(nowPlaying = playback.currentSong, isPlaying = playback.isPlaying)
+            try {
+                player.state.collect { playback ->
+                    reduce {
+                        it.copy(
+                            nowPlaying = playback.currentSong,
+                            isPlaying = playback.isPlaying,
+                            playWhenReady = playback.playWhenReady,
+                            isBuffering = playback.isBuffering,
+                        )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                sendEffect(SearchEffect.ShowMessage("播放状态同步失败：${e.message ?: "未知错误"}"))
             }
         }
         dispatch(SearchIntent.LoadHistory)
         dispatch(SearchIntent.LoadPlatform)
+        dispatch(SearchIntent.RefreshFavorites)
     }
 
-    override suspend fun process(intent: SearchIntent) {
-        loadSuggestionsIfNeeded(intent)
+    /**
+     * 搜索类 Intent 在 dispatch 当下同步启动/取消任务，参数取 reduce 后的状态快照。
+     * Reducer 拒绝的（连按回车、加载中再点加载更多）在这里直接不发请求——
+     * 以前 process 无条件执行，守卫等于没设。
+     */
+    override fun onDispatch(
+        intent: SearchIntent,
+        before: SearchUiState,
+        after: SearchUiState,
+    ) {
         when (intent) {
-            is SearchIntent.Submit -> runSearch(page = 1, keyword = currentState().keyword)
-
-            is SearchIntent.Retry -> runSearch(page = 1, keyword = currentState().keyword)
-
-            is SearchIntent.LoadMore -> runSearch(
-                page = currentState().page + 1,
-                keyword = currentState().keyword,
-            )
-
-            is SearchIntent.HistoryClicked -> runSearch(page = 1, keyword = intent.keyword)
-
-            SearchIntent.LoadPlatform ->
-                dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
-
-            is SearchIntent.ApplyPlatform -> {
-                sourceSettings.update(currentState().platform)
-                dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
-                sendEffect(SearchEffect.ShowMessage("已切换到${currentState().platform.label}"))
-                // 换源后立刻用新平台重搜：否则用户切了平台还看着上一份（或空白）结果
-                if (currentState().keyword.isNotBlank()) dispatch(SearchIntent.Submit)
+            is SearchIntent.KeywordChanged -> {
+                // 改词使在途搜索失效：取消任务，Reducer 已用代次兜底
+                if (after.requestId != before.requestId) searchJob?.cancel()
+                loadSuggestions(intent.value)
             }
 
-            is SearchIntent.LoadHistory ->
-                dispatch(SearchIntent.HistoryLoaded(historyRepository.history()))
-
-            is SearchIntent.ClearHistory -> {
-                historyRepository.clear()
-                dispatch(SearchIntent.HistoryLoaded(emptyList()))
+            is SearchIntent.Submit, is SearchIntent.Retry, is SearchIntent.HistoryClicked -> {
+                if (after.requestId != before.requestId && after.isSearching) {
+                    startSearch(
+                        page = 1,
+                        keyword = after.searchedKeyword,
+                        platform = after.platform,
+                        requestId = after.requestId,
+                    )
+                }
             }
 
-            is SearchIntent.SongClicked -> startPlayback(intent)
+            is SearchIntent.LoadMore, is SearchIntent.LoadMoreRetry -> {
+                if (!before.isLoadingMore && after.isLoadingMore) {
+                    startSearch(
+                        page = after.page + 1,
+                        keyword = after.searchedKeyword,
+                        platform = after.platform,
+                        requestId = after.requestId,
+                    )
+                }
+            }
+
+            is SearchIntent.ApplyPlatform -> searchJob?.cancel()
 
             else -> Unit
         }
     }
 
-    private fun loadSuggestionsIfNeeded(intent: SearchIntent) {
-        if (intent !is SearchIntent.KeywordChanged) return
+    override suspend fun process(intent: SearchIntent) {
+        try {
+            when (intent) {
+                SearchIntent.LoadPlatform ->
+                    dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
+
+                is SearchIntent.ApplyPlatform -> {
+                    sourceSettings.update(currentState().platform)
+                    dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
+                    sendEffect(SearchEffect.ShowMessage("已切换到${currentState().platform.label}"))
+                    // 换源后立刻用新平台重搜：否则用户切了平台还看着上一份（或空白）结果
+                    if (currentState().keyword.isNotBlank()) dispatch(SearchIntent.Submit)
+                }
+
+                is SearchIntent.LoadHistory ->
+                    dispatch(SearchIntent.HistoryLoaded(historyRepository.history()))
+
+                is SearchIntent.ClearHistory -> {
+                    historyRepository.clear()
+                    dispatch(SearchIntent.HistoryLoaded(emptyList()))
+                }
+
+                is SearchIntent.SongClicked -> startPlayback(intent)
+
+                is SearchIntent.PlayNext -> {
+                    player.playNext(intent.song)
+                    sendEffect(SearchEffect.ShowMessage("下一首播放：${intent.song.title}"))
+                }
+
+                is SearchIntent.Enqueue -> {
+                    player.enqueue(intent.song)
+                    sendEffect(SearchEffect.ShowMessage("已加入队列：${intent.song.title}"))
+                }
+
+                is SearchIntent.ToggleFavorite -> toggleFavorite(intent.song)
+
+                is SearchIntent.DownloadSong -> downloadSong(intent.song)
+
+                is SearchIntent.RefreshFavorites -> dispatch(
+                    SearchIntent.FavoritesLoaded(
+                        favorites.favorites().map { it.favoriteKey() }.toSet(),
+                    ),
+                )
+
+                else -> Unit
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            sendEffect(SearchEffect.ShowMessage(e.message ?: "操作失败"))
+        }
+    }
+
+    // ---- 歌曲操作菜单入口（UI 经 Intent 调用，这里是同一套逻辑的显式 API）----
+    fun playNext(song: Song) = dispatch(SearchIntent.PlayNext(song))
+
+    fun enqueue(song: Song) = dispatch(SearchIntent.Enqueue(song))
+
+    fun toggleFavorite(song: Song) {
+        favorites.toggle(song)
+        dispatch(
+            SearchIntent.FavoritesLoaded(
+                favorites.favorites().map { it.favoriteKey() }.toSet(),
+            ),
+        )
+        sendEffect(
+            SearchEffect.ShowMessage(
+                if (favorites.isFavorite(song)) "已收藏：${song.title}" else "已取消收藏：${song.title}",
+            ),
+        )
+    }
+
+    fun downloadSong(song: Song) {
+        if (!downloads.hasTargetDir) {
+            sendEffect(SearchEffect.ShowMessage("还没有选择下载目录，先去下载页选一个"))
+            return
+        }
+        val added = downloads.enqueue(listOf(song))
+        sendEffect(
+            SearchEffect.ShowMessage(
+                if (added > 0) "已加入下载队列：${song.title}" else "已在下载队列或已下载：${song.title}",
+            ),
+        )
+    }
+
+    private fun Song.favoriteKey(): String = "${source.name}:$id"
+
+    private fun loadSuggestions(rawKeyword: String) {
         suggestionJob?.cancel()
-        val keyword = intent.value.trim()
+        val keyword = rawKeyword.trim()
         if (keyword.length < 2) {
-            dispatch(SearchIntent.SuggestionsLoaded(emptyList()))
+            dispatch(SearchIntent.SuggestionsLoaded(emptyList(), keyword))
             return
         }
         suggestionJob = viewModelScope.launch {
             delay(SUGGEST_DEBOUNCE_MS)
-            dispatch(SearchIntent.SuggestionsLoaded(getSuggestions(keyword)))
+            val items = try {
+                getSuggestions(keyword, currentState().platform)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            // 联想接口不响应取消时，旧结果靠关键词比对在 Reducer 里被丢弃
+            ensureActive()
+            dispatch(SearchIntent.SuggestionsLoaded(items, keyword))
         }
     }
 
-    private suspend fun runSearch(page: Int, keyword: String) {
-        val trimmed = keyword.trim()
-        if (trimmed.isEmpty()) return
-
-        searchMusic(trimmed, page, PAGE_SIZE)
-            .onSuccess { songs ->
-                dispatch(
-                    SearchIntent.ResultArrived(
-                        songs = songs,
-                        page = page,
-                        hasMore = songs.size >= PAGE_SIZE,
-                    ),
-                )
-                if (page == 1) {
-                    if (songs.isEmpty()) {
-                        sendEffect(SearchEffect.ShowMessage("没有找到结果"))
-                    } else {
-                        historyRepository.add(trimmed)
-                        dispatch(SearchIntent.HistoryLoaded(historyRepository.history()))
+    private fun startSearch(page: Int, keyword: String, platform: MusicPlatform, requestId: Long) {
+        if (keyword.isBlank()) return
+        // 单一搜索 Job：新请求取消旧的，旧请求即使不响应取消，
+        // 结果也会被 Reducer 的代次校验丢弃
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            val result = try {
+                searchMusic(keyword, page, PAGE_SIZE, platform)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            ensureActive()
+            result
+                .onSuccess { songs ->
+                    dispatch(
+                        SearchIntent.ResultArrived(
+                            songs = songs,
+                            page = page,
+                            hasMore = songs.size >= PAGE_SIZE,
+                            requestId = requestId,
+                            keyword = keyword,
+                            platform = platform,
+                        ),
+                    )
+                    // 只有结果被接受（代次仍是当前）才写历史/弹提示
+                    if (page == 1 && currentState().requestId == requestId) {
+                        if (songs.isEmpty()) {
+                            sendEffect(SearchEffect.ShowMessage("没有找到结果"))
+                        } else {
+                            runCatching { historyRepository.add(keyword) }
+                                .onFailure { if (it is CancellationException) throw it }
+                            dispatch(
+                                SearchIntent.HistoryLoaded(
+                                    runCatching { historyRepository.history() }
+                                        .getOrElse {
+                                            if (it is CancellationException) throw it
+                                            currentState().history
+                                        },
+                                ),
+                            )
+                        }
                     }
                 }
-            }
-            .onFailure { error ->
-                dispatch(SearchIntent.Failed(error.message ?: "搜索失败"))
-                if (page == 1) sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
-            }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    dispatch(
+                        SearchIntent.Failed(
+                            message = error.message ?: "搜索失败",
+                            requestId = requestId,
+                            page = page,
+                        ),
+                    )
+                    if (page == 1 && currentState().requestId == requestId) {
+                        sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
+                    }
+                }
+        }
     }
 
     private fun startPlayback(intent: SearchIntent.SongClicked) {
         val songs = currentState().songs
-        val index = intent.index.takeIf { it in songs.indices }
-            ?: songs.indexOfFirst { it.id == intent.song.id }
+        // 下标指向的必须还是同一首（平台+id），列表变了就按身份找，找不到就单曲播
+        val index = intent.index
+            .takeIf { it in songs.indices && songs[it].isSameSong(intent.song) }
+            ?: songs.indexOfFirst { it.isSameSong(intent.song) }
 
         if (index < 0) {
             player.play(intent.song)
@@ -131,10 +289,12 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    private var suggestionJob: Job? = null
+    private fun com.yieyu.core.domain.model.Song.isSameSong(
+        other: com.yieyu.core.domain.model.Song,
+    ): Boolean = id == other.id && source == other.source
 
     private companion object {
-        const val PAGE_SIZE = 6
+        const val PAGE_SIZE = 24
         const val SUGGEST_DEBOUNCE_MS = 260L
     }
 }

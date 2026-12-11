@@ -29,8 +29,11 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * ## 现在的分工
  *
- * - **用户传输动作**（播放/暂停/切歌/seek/停止）→ 一律经 [controller] 走会话。
- *   UI 不再是"直接拨播放器"，而是像车机一样是会话的一个客户端。
+ * - **controller 只负责维持连接**（通知链的前提），传输动作统一走引擎：
+ *   经 controller 发命令会绕过引擎的 persist/重播阈值/空队列重建/清盘等语义，
+ *   同一动作连上与没连上结果不同（stop 不清队列、previous 不重播本首、
+ *   暂停位置不落盘）。引擎与会话共享同一 ExoPlayer 实例，状态天然一致；
+ *   外部遥控（耳机键/车机）仍经会话直达同一播放器。
  * - **队列构建、地址解析、音质档位、音效参数（EQ/混响/味精/升频/头追）** → 仍在
  *   [ExoMusicPlayer] 进程内直连。这些不是 media3 的状态，而是本地音频引擎的参数；
  *   会话与引擎在同一进程、同一个播放器实例上，因此界面看到的队列/进度与控制器一致。
@@ -45,84 +48,105 @@ class SessionMusicPlayer @Inject constructor(
     @Volatile
     private var controller: MediaController? = null
 
-    @Volatile
+    private val connectLock = Any()
     private var connecting = false
+
+    /** 连接代次：release 后在飞的 future 完成时不能把 controller 装回去复活 */
+    @Volatile
+    private var connectGen = 0L
 
     init {
         connect()
     }
 
-    /** 往会话上连一个控制器；失败不抛，交给自检行显示 */
+    /** 往会话上连一个控制器；失败不抛，交给自检行显示。断开后可重连自愈。 */
     private fun connect() {
-        if (controller != null || connecting) return
-        connecting = true
+        val gen: Long
+        synchronized(connectLock) {
+            val current = controller
+            if (current != null && current.isConnected) return
+            if (connecting) return
+            connecting = true
+            gen = connectGen
+        }
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
-        val future = MediaController.Builder(appContext, token).buildAsync()
+        val future = MediaController.Builder(appContext, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(controller: MediaController) {
+                    synchronized(connectLock) {
+                        if (this@SessionMusicPlayer.controller === controller) {
+                            this@SessionMusicPlayer.controller = null
+                        }
+                    }
+                    NotificationProbe.noteControllers(0)
+                    // 服务被杀/会话断开后主动重连，通知链自愈
+                    connect()
+                }
+            })
+            .buildAsync()
         future.addListener(
             {
-                connecting = false
                 val connected = runCatching { future.get() }.getOrNull()
-                controller = connected
-                if (connected == null) {
-                    NotificationProbe.noteControllers(0)
-                } else {
-                    // 服务 onConnect 也会记一次；这里先记，便于服务还没起来时也有读数
-                    NotificationProbe.noteControllers(1)
+                synchronized(connectLock) {
+                    connecting = false
+                    if (gen != connectGen) {
+                        // 已 release：释放刚连上的，不复活
+                        connected?.release()
+                        return@addListener
+                    }
+                    controller = connected
                 }
+                NotificationProbe.noteControllers(if (connected == null) 0 else 1)
             },
             ContextCompat.getMainExecutor(appContext),
         )
     }
 
     /**
-     * 传输动作统一出口。
-     *
-     * 连不上会话时才回落到引擎直连——这是**应急通道**，不是常态：
-     * 一旦走到这里，自检行 `ctl=0` 会立刻显示出来，不会被悄悄掩盖。
+     * 传输动作统一走引擎，controller 只维持连接保通知链。
+     * 每次动作前确保连接在（断开则重连），但动作本身不经 controller，
+     * 保证连上/没连上语义完全一致。
      */
-    private inline fun transport(
-        onController: (MediaController) -> Unit,
-        onFallback: () -> Unit,
-    ) {
-        val current = controller
-        if (current == null) {
-            connect()
-            onFallback()
-            return
-        }
-        runCatching { onController(current) }.onFailure { error ->
-            NotificationProbe.noteError(error)
-            onFallback()
-        }
+    private inline fun transport(action: () -> Unit) {
+        connect()
+        action()
     }
 
     override val state: StateFlow<PlaybackState> get() = engine.state
 
+    override val positionMs: StateFlow<Long> get() = engine.positionMs
+
     override val spectrum: StateFlow<FloatArray> get() = engine.spectrum
 
-    // ---------- 传输：走会话 ----------
+    // ---------- 传输：统一走引擎（controller 只保连接） ----------
 
-    override fun pause() = transport({ it.pause() }, { engine.pause() })
+    override fun pause() = transport { engine.pause() }
 
-    override fun resume() = transport({ it.play() }, { engine.resume() })
+    override fun resume() = transport { engine.resume() }
 
-    override fun toggle() = transport({ if (it.isPlaying) it.pause() else it.play() }, { engine.toggle() })
+    override fun toggle() = transport { engine.toggle() }
 
-    override fun seekTo(positionMs: Long) = transport({ it.seekTo(positionMs) }, { engine.seekTo(positionMs) })
+    override fun seekTo(positionMs: Long) = transport { engine.seekTo(positionMs) }
 
-    override fun next() = transport({ it.seekToNextMediaItem() }, { engine.next() })
+    override fun next() = transport { engine.next() }
 
-    override fun previous() = transport({ it.seekToPreviousMediaItem() }, { engine.previous() })
+    override fun previous() = transport { engine.previous() }
 
-    override fun playAt(index: Int) = transport(
-        {
-            it.seekToDefaultPosition(index)
-            it.play()
-        },
-        { engine.playAt(index) },
-    )
+    override fun playAt(index: Int) = transport { engine.playAt(index) }
 
-    override fun stop() = transport({ it.stop() }, { engine.stop() })
+    override fun playNext(song: Song) = transport { engine.playNext(song) }
+
+    override fun enqueue(song: Song) = transport { engine.enqueue(song) }
+
+    override fun removeFromQueue(index: Int) = transport { engine.removeFromQueue(index) }
+
+    override fun moveInQueue(from: Int, to: Int) = transport { engine.moveInQueue(from, to) }
+
+    override fun clearQueue() = transport { engine.clearQueue() }
+
+    override fun retryCurrent() = transport { engine.retryCurrent() }
+
+    override fun stop() = transport { engine.stop() }
 
     // ---------- 队列 / 解析 / 音质：引擎侧（同一实例，与会话共享队列） ----------
 
@@ -171,8 +195,14 @@ class SessionMusicPlayer @Inject constructor(
 
     /** 只释放控制器的连接，播放器归服务所有（服务活着歌就能继续播） */
     override fun release() {
-        controller?.release()
-        controller = null
+        val toRelease: MediaController?
+        synchronized(connectLock) {
+            connectGen++
+            connecting = false
+            toRelease = controller
+            controller = null
+        }
+        toRelease?.release()
         NotificationProbe.noteControllers(0)
     }
 }

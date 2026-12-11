@@ -60,8 +60,10 @@ object RemoteNotificationViews {
         val compact = RemoteViews(context.packageName, R.layout.yieyu_notification_compact)
         val expanded = RemoteViews(context.packageName, R.layout.yieyu_notification_expanded)
 
-        bindTextAndArt(context, compact, player, content)
-        bindTextAndArt(context, expanded, player, content)
+        // 封面只解码+圆角一次，两套版式共用（此前各解一遍，主线程双倍开销）
+        val cover = roundedCover(artworkOf(context, player) ?: placeholderCover(context))
+        bindTextAndArt(compact, content, cover)
+        bindTextAndArt(expanded, content, cover)
         bindButtons(context, compact, player, withFavorite = false)
         bindButtons(context, expanded, player, withFavorite = true)
         bindProgress(expanded, content)
@@ -72,10 +74,9 @@ object RemoteNotificationViews {
     }.getOrNull()
 
     private fun bindTextAndArt(
-        context: Context,
         views: RemoteViews,
-        player: Player,
         content: NotificationPaint.Content,
+        cover: Bitmap,
     ) {
         views.setTextViewText(R.id.yieyu_title, content.title)
         if (content.subtitle.isEmpty()) {
@@ -86,7 +87,7 @@ object RemoteNotificationViews {
         }
         // 封面：命中 ArtworkCache 时 metadata 里有 artworkData，直接出真图；
         // 没命中（新歌第一次播）用"圆角占位"而不是留空白块——空白看起来像加载失败。
-        views.setImageViewBitmap(R.id.yieyu_cover, roundedCover(artworkOf(player) ?: placeholderCover(context)))
+        views.setImageViewBitmap(R.id.yieyu_cover, cover)
     }
 
     private fun bindButtons(
@@ -95,7 +96,11 @@ object RemoteNotificationViews {
         player: Player,
         withFavorite: Boolean,
     ) {
-        val toggleIcon = if (player.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val toggleIcon = if (player.isPlaying || player.playWhenReady) {
+            android.R.drawable.ic_media_pause
+        } else {
+            android.R.drawable.ic_media_play
+        }
         views.setImageViewResource(R.id.yieyu_toggle, toggleIcon)
         views.setImageViewResource(R.id.yieyu_prev, android.R.drawable.ic_media_previous)
         views.setImageViewResource(R.id.yieyu_next, android.R.drawable.ic_media_next)
@@ -131,12 +136,9 @@ object RemoteNotificationViews {
     }
 
     private fun bindProgress(views: RemoteViews, content: NotificationPaint.Content) {
-        if (!content.hasProgress) {
-            views.setViewVisibility(R.id.yieyu_progress, View.GONE)
-            return
-        }
-        views.setViewVisibility(R.id.yieyu_progress, View.VISIBLE)
-        views.setProgressBar(R.id.yieyu_progress, 100, content.progress, false)
+        // RemoteViews 进度条不会被系统插值，构建时写多少就冻结多少；
+        // 没有定时刷新源时宁可隐藏，也不显示假进度。
+        views.setViewVisibility(R.id.yieyu_progress, View.GONE)
     }
 
     /**
@@ -165,14 +167,22 @@ object RemoteNotificationViews {
      * 取 artwork：播放链路在建 MediaItem 时命中 ArtworkCache 就会把字节塞进
      * MediaMetadata.artworkData，这里自动出真图；没命中就退回占位图。
      */
-    private fun artworkOf(player: Player): Bitmap? = runCatching {
+    private fun artworkOf(context: Context, player: Player): Bitmap? = runCatching {
         val data = player.currentMediaItem?.mediaMetadata?.artworkData ?: return@runCatching null
         if (data.isEmpty()) return@runCatching null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        // 目标是 52dp 不是 52px；宽高都约束，窄高图也不能解出大位图塞进 RemoteViews
+        val targetPx = dpToPx(context, COVER_PX.toFloat()).coerceAtLeast(COVER_PX)
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= COVER_PX) sample *= 2
+        while (bounds.outWidth / (sample * 2) >= targetPx &&
+            bounds.outHeight / (sample * 2) >= targetPx
+        ) {
+            sample *= 2
+        }
+        // 任一边仍超大（如 48x4000）继续采样到长边受控
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > targetPx * 4) sample *= 2
         BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }.getOrNull()
 

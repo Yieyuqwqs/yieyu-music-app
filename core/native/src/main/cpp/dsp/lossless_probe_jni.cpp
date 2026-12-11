@@ -8,6 +8,26 @@
 
 #include <cstdint>
 
+/*
+ * DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
+ * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。
+ * offset/length 单位为字节；要求 0<=offset、length>=0、
+ * offset+length<=capacity（int64 防溢出）、地址 2 字节对齐（int16）。
+ */
+static bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
+                            int64_t length, const uint8_t **out_addr) {
+    if (buffer == nullptr || offset < 0 || length < 0) return false;
+    const jlong capacity = env->GetDirectBufferCapacity(buffer);
+    if (capacity < 0) return false; /* 非 direct */
+    if (offset + length > (int64_t) capacity) return false;
+    const uint8_t *base = (const uint8_t *) env->GetDirectBufferAddress(buffer);
+    if (base == nullptr) return false;
+    if (((uintptr_t) (base + offset) & 1u) != 0) return false;
+    *out_addr = base + offset;
+    return true;
+}
+
+
 #include "lossless_probe_abi.h"
 
 static inline yieyu_lossless *probe_of(jlong handle) {
@@ -38,9 +58,9 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_yieyu_core_nativebridge_NativeLosslessProbe_nativeFeedDirect(
         JNIEnv *env, jobject /*thiz*/, jlong handle, jobject buffer, jint lengthBytes) {
     yieyu_lossless *probe = probe_of(handle);
-    if (probe == nullptr || buffer == nullptr || lengthBytes <= 0) return;
-    auto *address = (const uint8_t *) env->GetDirectBufferAddress(buffer);
-    if (address == nullptr) return;
+    if (probe == nullptr || lengthBytes <= 0 || (lengthBytes & 1) != 0) return;
+    const uint8_t *address = nullptr;
+    if (!direct_range_ok(env, buffer, 0, lengthBytes, &address)) return;
     yieyu_lossless_feed(probe, (const int16_t *) address, (int) (lengthBytes / 2), 0);
 }
 
@@ -51,9 +71,10 @@ Java_com_yieyu_core_nativebridge_NativeLosslessProbe_nativeFeedShorts(
     yieyu_lossless *probe = probe_of(handle);
     if (probe == nullptr || pcm == nullptr) return;
     const jsize length = env->GetArrayLength(pcm);
-    if (length <= 0) return;
+    if (env->ExceptionCheck() || length <= 0) return;
+    if (channels < 0 || channels > 8) return;
     jshort *data = env->GetShortArrayElements(pcm, nullptr);
-    if (data == nullptr) return;
+    if (data == nullptr) return; /* 异常已挂起，直接返回 */
     yieyu_lossless_feed(probe, (const int16_t *) data, (int) length, (int) channels);
     env->ReleaseShortArrayElements(pcm, data, JNI_ABORT);
 }
@@ -70,9 +91,11 @@ Java_com_yieyu_core_nativebridge_NativeLosslessProbe_nativeReport(
     yieyu_lossless *probe = probe_of(handle);
     if (probe == nullptr || out == nullptr) return 0;
     if (env->GetArrayLength(out) < YIEYU_LOSSLESS_SLOTS) return 0;
+    if (env->ExceptionCheck()) return 0;
     double report[YIEYU_LOSSLESS_SLOTS];
     const int written = yieyu_lossless_report(probe, report, YIEYU_LOSSLESS_SLOTS);
     if (written <= 0) return 0;
     env->SetDoubleArrayRegion(out, 0, written, report);
+    if (env->ExceptionCheck()) return 0;
     return (jint) written;
 }

@@ -23,7 +23,8 @@ typedef struct yieyu_eq31 yieyu_eq31;
 yieyu_eq31 *yieyu_eq31_create(int sample_rate, int channels);
 void yieyu_eq31_destroy(yieyu_eq31 *eq);
 
-/** 增益表（dB），count 上限 31；不足的部分按 0dB 处理 */
+/** 增益表（dB）：count==10 走十段链路并切 bands=10；其余按 31 段处理，
+ *  不足补 0dB、超出截断。非有限增益按 0dB 处理。 */
 void yieyu_eq31_set_gains31(yieyu_eq31 *eq, const float *gains_db, int count);
 void yieyu_eq31_set_gains10(yieyu_eq31 *eq, const float *gains_db, int count);
 

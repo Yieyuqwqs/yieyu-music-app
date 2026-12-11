@@ -91,8 +91,10 @@ internal fun PlatformScrim(
 /**
  * 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线。
  *
- * 搜索在客户端完成，目前只有网易云有公开搜索接口；其余平台**只支持解析直链**，
- * 所以灰掉并标一句「搜索未接入」，避免用户选了之后搜不到还以为坏了。
+ * 每项下面标真实能力（[MusicPlatform.capabilityNote]）：
+ * 可搜索·可播放 / 降级搜索·可播放 / 可搜索·暂不可播放 / 未接入。
+ * 能搜的（含降级与可搜不可播）都可选；未接入的灰掉，点了给如实说明，
+ * 避免用户选了之后搜不到还以为坏了。
  */
 @Composable
 internal fun PlatformMenu(
@@ -131,13 +133,13 @@ internal fun PlatformMenu(
                             else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                         },
                     )
-                    if (!searchable) {
-                        Text(
-                            text = "搜索未接入（仅解析）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        )
-                    }
+                    Text(
+                        text = platform.capabilityNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                            alpha = if (searchable) 0.75f else 0.5f,
+                        ),
+                    )
                 }
             }
         }

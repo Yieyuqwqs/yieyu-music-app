@@ -21,9 +21,13 @@ data class NeteaseSong(
     val id: String,
     val name: String,
     val artist: String,
+    /** 歌手列表原样保留：artist 是 "/" 拼的展示串，歌手名本身带 "/" 时拆不回来 */
+    val artists: List<String> = emptyList(),
     val album: String?,
     val cover: String?,
     val durationMs: Long,
+    val albumId: String? = null,
+    val artistId: String? = null,
 )
 
 data class NeteasePage(val songs: List<NeteaseSong>, val total: Int)
@@ -61,9 +65,13 @@ class NeteaseApi @Inject constructor(
 ) {
 
     suspend fun search(keyword: String, page: Int, pageSize: Int): NeteasePage {
-        val offset = (page.coerceAtLeast(1) - 1) * pageSize
+        val kw = keyword.trim()
+        if (kw.isEmpty()) throw SourceError(400, "搜索关键词是空的")
+        val size = pageSize.coerceIn(1, 100)
+        // page/pageSize 不钳制时 offset 会 Int 溢出成负数，服务端回的东西就没法看了
+        val offset = ((page.coerceIn(1, 10_000) - 1).toLong() * size).coerceAtMost(Int.MAX_VALUE.toLong())
         val body = get(
-            "/api/search/get?s=${encode(keyword)}&type=1&limit=$pageSize&offset=$offset",
+            "/api/search/get?s=${encode(kw)}&type=1&limit=$size&offset=$offset",
         ) ?: throw SourceError(502, "网易云搜索返回的不是 JSON")
         val page1 = parseSearch(body)
         if (page1.songs.isEmpty()) return page1
@@ -71,9 +79,14 @@ class NeteaseApi @Inject constructor(
     }
 
     suspend fun suggest(keyword: String): List<String> {
-        val body = runCatching {
-            get("/api/search/suggest/web?s=${encode(keyword)}")
-        }.getOrNull() ?: return emptyList()
+        if (keyword.isBlank()) return emptyList()
+        val body = try {
+            get("/api/search/suggest/web?s=${encode(keyword.trim())}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
         return parseSuggest(body)
     }
 
@@ -82,10 +95,14 @@ class NeteaseApi @Inject constructor(
      * 这里把两份都返回，由上层用 C 解析器分别解析再按时间对齐。
      */
     suspend fun lyric(songId: String): NeteaseLyric {
-        val body = runCatching {
+        val body = try {
             // v1 + yv=-1：这是拿到逐字歌词的条件（实测 2026-11-29）
             get("/api/song/lyric/v1?id=${encode(songId)}&lv=-1&kv=-1&tv=-1&yv=-1&ytv=-1&yrv=-1")
-        }.getOrNull() ?: return NeteaseLyric(null, null, null)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return NeteaseLyric(null, null, null)
 
         if ((body["nolyric"] as? JsonPrimitive)?.contentOrNull == "true") {
             return NeteaseLyric(null, null, null)
@@ -108,9 +125,20 @@ class NeteaseApi @Inject constructor(
     private suspend fun fillCovers(songs: List<NeteaseSong>): List<NeteaseSong> {
         val missing = songs.filter { it.cover.isNullOrBlank() }
         if (missing.isEmpty()) return songs
-        val ids = missing.take(50).joinToString(",") { it.id }
-        val body = runCatching { get("/api/song/detail?ids=[$ids]") }.getOrNull() ?: return songs
-        val covers = parseCovers(body)
+        // 分批补全（以前只补前 50 首，pageSize 更大时后面的封面永远是空的）；
+        // id 逐个编码，服务端数据里的怪字符不能拼进 query 改语义。
+        val covers = HashMap<String, String>()
+        missing.chunked(DETAIL_BATCH).forEach { chunk ->
+            val ids = chunk.joinToString(",") { encode(it.id) }
+            val body = try {
+                get("/api/song/detail?ids=[$ids]")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            } ?: return@forEach
+            covers.putAll(parseCovers(body))
+        }
         return songs.map { song ->
             if (song.cover.isNullOrBlank()) song.copy(cover = covers[song.id]) else song
         }
@@ -127,13 +155,24 @@ class NeteaseApi @Inject constructor(
     }
 
     suspend fun personalizedPlaylists(limit: Int): List<NeteasePlaylistDetail> {
-        val body = runCatching { get("/api/personalized/playlist?limit=$limit") }.getOrNull()
-            ?: return emptyList()
+        val body = try {
+            get("/api/personalized/playlist?limit=${limit.coerceIn(1, 100)}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
         return parsePersonalizedPlaylists(body)
     }
 
     suspend fun toplists(): List<NeteaseChart> {
-        val body = runCatching { get("/api/toplist/detail") }.getOrNull() ?: return emptyList()
+        val body = try {
+            get("/api/toplist/detail")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
         return parseToplists(body)
     }
 
@@ -144,19 +183,26 @@ class NeteaseApi @Inject constructor(
      * 这是「歌单全量歌曲」那条 404 接口的替代路线。
      */
     suspend fun songsByIds(ids: List<String>): List<NeteaseSong> {
-        if (ids.isEmpty()) return emptyList()
-        val result = ArrayList<NeteaseSong>(ids.size)
-        ids.chunked(DETAIL_BATCH).forEach { chunk ->
-            val body = runCatching {
-                get("/api/song/detail?ids=[${chunk.joinToString(",")}]")
-            }.getOrNull() ?: return@forEach
-            result += parseSongsByIds(body)
+        val wanted = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (wanted.isEmpty()) return emptyList()
+        val byId = HashMap<String, NeteaseSong>()
+        wanted.chunked(DETAIL_BATCH).forEach { chunk ->
+            val body = try {
+                get("/api/song/detail?ids=[${chunk.joinToString(",") { encode(it) }}]")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            } ?: return@forEach
+            parseSongsByIds(body).forEach { byId[it.id] = it }
         }
-        return result
+        // 按入参顺序返回：详情接口不保证顺序，调用方不该再自己排一遍
+        return wanted.mapNotNull { byId[it] }
     }
 
     suspend fun albumDetail(id: String): NeteaseAlbumDetail? {
-        val body = get("/api/album/${encode(id)}") ?: return null
+        // v1 接口实测更稳（老接口偶发 -462 验证墙）；曲目在顶层 songs，解析已兼容
+        val body = get("/api/v1/album/${encode(id)}") ?: return null
         return parseAlbumDetail(body)
     }
 
@@ -166,9 +212,13 @@ class NeteaseApi @Inject constructor(
     }
 
     suspend fun artistAlbums(id: String, limit: Int = 30): List<NeteaseAlbumMeta> {
-        val body = runCatching {
-            get("/api/artist/albums/${encode(id)}?limit=$limit&offset=0")
-        }.getOrNull() ?: return emptyList()
+        val body = try {
+            get("/api/artist/albums/${encode(id)}?limit=${limit.coerceIn(1, 100)}&offset=0")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
         return parseArtistAlbums(body)
     }
 
@@ -187,17 +237,38 @@ class NeteaseApi @Inject constructor(
         val text = withContext(Dispatchers.IO) {
             try {
                 client.newCall(request).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful && body.isBlank()) {
+                    // HTTP 失败就是失败：以前只要 body 非空就当成功解析，
+                    // 403/500 的错误页会被解析成「搜不到歌」，把真因藏起来。
+                    if (!response.isSuccessful) {
                         throw SourceError(response.code, "网易云接口 HTTP ${response.code}")
                     }
-                    body
+                    val source = response.body?.source()
+                    val buffer = okio.Buffer()
+                    var total = 0L
+                    if (source != null) {
+                        while (true) {
+                            val read = source.read(buffer, READ_CHUNK)
+                            if (read == -1L) break
+                            total += read
+                            if (total > MAX_RESPONSE_BYTES) {
+                                throw SourceError(502, "网易云接口响应过大")
+                            }
+                        }
+                    }
+                    buffer.readUtf8()
                 }
             } catch (e: IOException) {
                 throw SourceError(503, "连不上网易云：${e.message ?: "网络错误"}")
             }
         }
-        return runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+        val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
+        // 网易云业务码：HTTP 200 里也可能带 code=-460（风控）/404 等，
+        // 不看它就会把「被风控」显示成「没有结果」。
+        val code = (root["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        if (code != null && code != 200 && code != 0) {
+            throw SourceError(if (code in 100..599) code else 502, "网易云接口返回 code=$code")
+        }
+        return root
     }
 
     private fun encode(value: String): String =
@@ -208,6 +279,8 @@ class NeteaseApi @Inject constructor(
         const val DETAIL_BATCH = 50
 
         const val NETEASE_BASE = "https://music.163.com"
+        const val READ_CHUNK = 32L * 1024
+        const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
         val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
     }
 }
@@ -221,23 +294,34 @@ internal fun parseSearch(body: JsonObject): NeteasePage {
     val array = result["songs"] as? JsonArray ?: return NeteasePage(emptyList(), 0)
     val songs = array.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
-        val id = (item["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-        val name = (item["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-        val artists = (item["artists"] as? JsonArray)
-            ?.mapNotNull { a -> ((a as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull }
-            ?.filter { it.isNotBlank() }
-            .orEmpty()
+        val id = (item["id"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return@mapNotNull null
+        val name = (item["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null
+        val artistItems = (item["artists"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }.orEmpty()
+        val artists = artistItems
+            .mapNotNull { a -> (a["name"] as? JsonPrimitive)?.contentOrNull }
+            .filter { it.isNotBlank() }
         val album = item["album"] as? JsonObject
         NeteaseSong(
             id = id,
             name = name,
             artist = artists.joinToString("/"),
+            artists = artists,
             album = (album?.get("name") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
-            cover = (album?.get("picUrl") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
-            durationMs = (item["duration"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            albumId = (album?.get("id") as? JsonPrimitive)?.contentOrNull
+                ?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+            artistId = artistItems.firstOrNull()
+                ?.let { (it["id"] as? JsonPrimitive)?.contentOrNull }
+                ?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+            cover = (album?.get("picUrl") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+            durationMs = ((item["duration"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L),
         )
-    }
-    val total = (result["songCount"] as? JsonPrimitive)?.intOrNull ?: songs.size
+    }.distinctBy { it.id }
+    val total = ((result["songCount"] as? JsonPrimitive)?.intOrNull ?: songs.size)
+        .coerceAtLeast(songs.size)
     return NeteasePage(songs, total)
 }
 
@@ -247,8 +331,10 @@ internal fun parseCovers(body: JsonObject): Map<String, String> {
     for (element in array) {
         val item = element as? JsonObject ?: continue
         val id = (item["id"] as? JsonPrimitive)?.contentOrNull ?: continue
-        val picUrl = ((item["album"] as? JsonObject)?.get("picUrl") as? JsonPrimitive)?.contentOrNull
-        if (!picUrl.isNullOrBlank()) result[id] = picUrl
+        // 老字段 album、新字段 al 都认（和 parseSongArray 同一套兼容）
+        val album = item["album"] as? JsonObject ?: item["al"] as? JsonObject
+        val picUrl = (album?.get("picUrl") as? JsonPrimitive)?.contentOrNull
+        if (!picUrl.isNullOrBlank()) result[id] = SourceProtocol.toHttps(picUrl)
     }
     return result
 }

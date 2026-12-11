@@ -26,6 +26,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <utility>
 #include <vector>
 
 namespace yieyu {
@@ -40,10 +42,6 @@ public:
         if (out_rate < 8000 || out_rate > 384000) return false;
         if (out_rate == in_rate) return false;
 
-        in_rate_ = in_rate;
-        out_rate_ = out_rate;
-        channels_ = channels;
-
         int a = in_rate;
         int b = out_rate;
         while (b != 0) {
@@ -52,22 +50,37 @@ public:
             b = t;
         }
         const int g = a > 0 ? a : 1;
-        m_ = in_rate / g;    // 下采样因子
-        l_ = out_rate / g;   // 上采样因子
-        if (l_ <= 0 || m_ <= 0) return false;
+        const int m = in_rate / g;    // 下采样因子
+        const int l = out_rate / g;   // 上采样因子
+        if (l <= 0 || m <= 0) return false;
         // 核表大小上限：极端比例（44.1k → 384k = 1280 相位）也要能建但别爆内存
-        if ((long long) l_ * kTaps > 32768 * 8) return false;
-        step_ = (double) m_ / (double) l_;
+        if ((long long) l * kTaps > 32768 * 8) return false;
 
-        if (!build_kernel()) return false;
-
-        hist_size_ = kTaps + 8;
+        // 先在本地建好再提交：失败保留旧配置，不留半成品
+        std::vector<float> kernel;
+        if (!build_kernel(l, in_rate, out_rate, kernel)) return false;
+        // 历史环必须容纳整个核跨度：emit 时窗口为 [n0-47, n0]，且条件
+        // next_pos+kTaps<=total 保证 n0<=total-48，即最旧样本距最新约
+        // 94~95 个样本。原环长 56 会读到已被覆盖的新样本（波形失真）。
+        // 128（2 的幂，mask 取模）留 33 样本余量；对齐/延迟不变。
+        const int hist_size = 128;
+        std::vector<float> hist_l, hist_r;
         try {
-            hist_l_.assign((size_t) hist_size_, 0.0f);
-            hist_r_.assign((size_t) hist_size_, 0.0f);
+            hist_l.assign((size_t) hist_size, 0.0f);
+            hist_r.assign((size_t) hist_size, 0.0f);
         } catch (...) {
             return false;
         }
+        in_rate_ = in_rate;
+        out_rate_ = out_rate;
+        channels_ = channels;
+        m_ = m;
+        l_ = l;
+        step_ = (double) m_ / (double) l_;
+        kernel_ = std::move(kernel);
+        hist_l_ = std::move(hist_l);
+        hist_r_ = std::move(hist_r);
+        hist_size_ = hist_size;
         reset();
         configured_ = true;
         return true;
@@ -80,6 +93,8 @@ public:
         total_ = 0;
         // 先攒够 kTaps 个样本再开始输出：保证第一块就有完整的历史窗口
         next_pos_ = (double) kTaps;
+        last_rejected_ = false;
+        last_needed_ = 0;
     }
 
     bool ready() const { return configured_; }
@@ -90,8 +105,25 @@ public:
     /** 给定输入帧数，输出最多多少帧（调用方按这个分配缓冲） */
     int max_output_frames(int in_frames) const {
         if (!configured_ || in_frames <= 0) return 0;
-        return (int) ((double) in_frames * (double) l_ / (double) m_) + 8;
+        const double v = (double) in_frames * (double) l_ / (double) m_ + 8.0;
+        // 极大 in_frames 时 double->int 溢出是 UB：钳到 INT_MAX（调用方分配必然失败而非越界）
+        if (!(v < (double) std::numeric_limits<int>::max())) return std::numeric_limits<int>::max();
+        return (int) v;
     }
+
+    /** 若喂入 in_frames，本块将产生的确切输出帧数（容量校验用） */
+    int pending_output_frames(int in_frames) const {
+        if (!configured_ || in_frames <= 0) return 0;
+        const double final_total = (double) total_ + (double) in_frames;
+        if (next_pos_ + (double) kTaps > final_total) return 0;
+        const double count = std::floor((final_total - (double) kTaps - next_pos_) / step_ + 1e-6) + 1.0;
+        if (!(count < (double) std::numeric_limits<int>::max())) return std::numeric_limits<int>::max();
+        return count > 0.0 ? (int) count : 0;
+    }
+    /** 上一块是否因输出容量不足被整块拒绝（未消费任何输入） */
+    bool last_block_rejected() const { return last_rejected_; }
+    /** 上一块拒绝时所需的输出容量 */
+    int last_needed_frames() const { return last_needed_; }
 
     /**
      * @param in 交错 PCM16
@@ -102,7 +134,18 @@ public:
      */
     int process_i16(const int16_t *in, int in_frames, int16_t *out, int out_capacity_frames) {
         if (!configured_ || in == nullptr || out == nullptr) return 0;
-        if (in_frames <= 0 || out_capacity_frames <= 0) return 0;
+        if (in_frames <= 0 || out_capacity_frames < 0) return 0;
+        // 容量不足整块拒绝、不消费输入：原先中途 return 会丢弃剩余输入，
+        // 且下一块继续写历史会覆盖尚未输出的窗口。调用方查
+        // last_block_rejected()/last_needed_frames() 扩容后重喂同一块。
+        const int needed = pending_output_frames(in_frames);
+        if (needed > out_capacity_frames) {
+            last_rejected_ = true;
+            last_needed_ = needed;
+            return 0;
+        }
+        last_rejected_ = false;
+        last_needed_ = needed;
         int produced = 0;
 
         for (int f = 0; f < in_frames; ++f) {
@@ -110,12 +153,12 @@ public:
             const float r_in = (float) (channels_ == 2 ? in[f * channels_ + 1] : in[f * channels_]) / 32768.0f;
             hist_l_[(size_t) write_] = l_in;
             hist_r_[(size_t) write_] = r_in;
-            write_ = (write_ + 1 == hist_size_) ? 0 : write_ + 1;
+            write_ = (write_ + 1) & (hist_size_ - 1);  // hist_size_ 恒为 2 的幂
             ++total_;
 
             // 每喂一个样本，只要历史够长就吐输出
             while (next_pos_ + (double) kTaps <= (double) total_) {
-                if (produced >= out_capacity_frames) return produced;
+                if (produced >= out_capacity_frames) return produced;  // 兜底：正常不会走到
                 emit_one(out, produced);
                 ++produced;
                 next_pos_ += step_;
@@ -129,26 +172,37 @@ public:
     unsigned long long produced_total() const { return produced_total_; }
 
 private:
-    bool build_kernel() {
-        const size_t count = (size_t) l_ * (size_t) kTaps;
+    static bool build_kernel(int l, int in_rate, int out_rate, std::vector<float> &kernel) {
+        const size_t count = (size_t) l * (size_t) kTaps;
         try {
-            kernel_.assign(count, 0.0f);
+            kernel.assign(count, 0.0f);
         } catch (...) {
             return false;
         }
+        // 降采样抗混叠：核截止须随比例缩放。原核截止在输入奈奎斯特，
+        // 96k->48k 时 24k 以上内容直接折叠回带内。cut=min(1,0.92*out/in)：
+        // 升采样 cut=1 与原核逐位一致；降采样把过渡带压到输出奈奎斯特以内。
+        const double cut = std::min(1.0, 0.92 * (double) out_rate / (double) in_rate);
         // sinc 峰值必须落在窗中心：h[j] = sinc(j + frac - D) × Blackman(j)
         //
         // ⚠️ 曾经写成 sinc(j + frac)（单边半截核）：那是一组"半个 sinc"，
         // 某些相位的直流增益≈0，归一化时被放大两万倍，输出直接爆掉
         // （CI 里"过零 85212、峰值 6084"就是这个错，用 tools/hires-check.mjs 复现并定死的）。
         const double center = (double) (kTaps - 1) / 2.0;
-        std::vector<double> tmp((size_t) kTaps, 0.0);
-        for (int phase = 0; phase < l_; ++phase) {
-            const double frac = (double) phase / (double) l_;
+        std::vector<double> tmp;
+        try {
+            tmp.assign((size_t) kTaps, 0.0);
+        } catch (...) {
+            return false;
+        }
+        for (int phase = 0; phase < l; ++phase) {
+            const double frac = (double) phase / (double) l;
             double sum = 0.0;
             for (int j = 0; j < kTaps; ++j) {
                 const double t = (double) j + frac - center;
-                const double sinc = (std::fabs(t) < 1e-9) ? 1.0 : std::sin(M_PI * t) / (M_PI * t);
+                const double ct = cut * t;
+                const double sinc = (std::fabs(ct) < 1e-9) ? cut
+                                                           : std::sin(M_PI * ct) / (M_PI * t);
                 const double w0 = 2.0 * M_PI * (double) j / (double) (kTaps - 1);
                 const double window = 0.42 - 0.5 * std::cos(w0) + 0.08 * std::cos(2.0 * w0);
                 tmp[(size_t) j] = sinc * window;
@@ -157,7 +211,7 @@ private:
             // 归一化到 DC 增益 1（亮度一致）；sum 太小说明构核出错，宁可不缩放也不放大
             const double inv = (std::fabs(sum) > 0.2) ? (1.0 / sum) : 1.0;
             for (int j = 0; j < kTaps; ++j) {
-                kernel_[(size_t) phase * kTaps + j] = (float) (tmp[(size_t) j] * inv);
+                kernel[(size_t) phase * kTaps + j] = (float) (tmp[(size_t) j] * inv);
             }
         }
 
@@ -174,11 +228,11 @@ private:
         float acc_l = 0.0f;
         float acc_r = 0.0f;
         // 环形缓冲直接递减取下标，热路径里不做取模（48 次取模在 192k 下很贵）
-        int slot = (int) (n0 % (long long) hist_size_);
+        int slot = (int) (n0 & (long long) (hist_size_ - 1));
         for (int j = 0; j < kTaps; ++j) {
             acc_l += hist_l_[(size_t) slot] * coeff[j];
             acc_r += hist_r_[(size_t) slot] * coeff[j];
-            slot = (slot == 0) ? hist_size_ - 1 : slot - 1;
+            slot = (slot - 1) & (hist_size_ - 1);
         }
 
         out[frame_index * channels_] = to_i16(acc_l);
@@ -209,6 +263,8 @@ private:
     long long total_ = 0;
     double next_pos_ = 0.0;
     unsigned long long produced_total_ = 0;
+    bool last_rejected_ = false;
+    int last_needed_ = 0;
 };
 
 }  // namespace yieyu

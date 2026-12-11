@@ -2,6 +2,7 @@ package com.yieyu.core.player.service
 
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,20 +18,32 @@ import javax.inject.Singleton
  * 通知、锁屏控制、耳机按键全部挂在 `MediaSessionService` 上。服务不活，它们都不存在。
  * 自检行当时显示 `ntf=0 nerr=-`（我们压根没构建过通知），就是这个状态。
  *
- * ## 为什么不在这里调 startForegroundService
- * media3 1.4.1 的 `MediaNotificationManager.startForeground()` 自己会调
- * `ContextCompat.startForegroundService` + `setForegroundServiceNotification`。
- * 我们只要把服务叫起来，前台化由 media3 负责，避免两边抢 `startForeground`。
+ * ## 后台路径
+ * API 26+ 后台 `startService` 直接抛 IllegalStateException（通知按钮/遥控在后台
+ * resume 时服务起不来、进程可被回收）。所以「即将播放」时走
+ * `startForegroundService`，media3 的通知管理器随即 `startForeground`；
+ * 暂停态/仅建队列时不盲目 FGS（5 秒内不前台化会超时崩溃），走普通 startService。
+ * 服务已在运行时直接返回，不重复启动也不记假失败。
  */
 @Singleton
 class PlaybackServiceStarter @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
 
-    /** 幂等：重复调用只是再发一次 startService，系统不会多起实例 */
-    fun ensureStarted() {
+    /**
+     * 幂等拉起服务。
+     * @param foreground true = 即将播放，用 startForegroundService（后台也能起，
+     * media3 会立刻前台化）；false = 普通启动（前台场景建队列等）。
+     */
+    fun ensureStarted(foreground: Boolean = false) {
+        if (NotificationProbe.isServiceRunning()) return
         val intent = Intent(context, PlaybackService::class.java)
-        runCatching { context.startService(intent) }
-            .onFailure { NotificationProbe.noteServiceStartFailure(it) }
+        runCatching {
+            if (foreground) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure { NotificationProbe.noteServiceStartFailure(it) }
     }
 }

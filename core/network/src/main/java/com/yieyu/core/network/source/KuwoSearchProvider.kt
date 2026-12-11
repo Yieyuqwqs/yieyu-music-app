@@ -1,0 +1,135 @@
+package com.yieyu.core.network.source
+
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * 酷我：公开搜索接口 `search.kuwo.cn/r.s`（https，匿名实测 2026-12-11 可用）。
+ *
+ * 返回是**伪 JSON**（单引号、字段全大写），所以解析走字段提取而不是 JSON 解析器。
+ * 歌曲 id 在 `MUSICRID=MUSIC_51685512`，解析服务要的是剥掉前缀的数字 id。
+ * 专辑封面字段实测常为空，退到歌手图（`web_artistpic_short` + starheads 前缀，HEAD 200）。
+ * 歌词走 `www.kuwo.cn/newh5/singles/songinfoandlrc`，匿名可用，lrclist 转 LRC。
+ */
+@Singleton
+class KuwoSearchProvider @Inject constructor(
+    client: okhttp3.OkHttpClient,
+    json: Json,
+) : PlatformSearchProvider {
+
+    private val http = PlatformHttp(client, json)
+    private val jsonParser = json
+
+    override val platform: MusicPlatform = MusicPlatform.KUWO
+
+    override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
+        val size = pageSize.coerceIn(1, 100)
+        val pn = (page.coerceAtLeast(1) - 1).coerceAtMost(10_000)
+        val url = "https://search.kuwo.cn/r.s?all=${PlatformHttp.encode(keyword.trim())}" +
+            "&ft=music&itemset=web_2013&client=kt&pn=$pn&rn=$size&rformat=json&encoding=utf8"
+        val text = http.getText(url, platform.label)
+        return parseKuwoSearch(text)
+    }
+
+    /** 酷我没有可用的匿名联想接口（searchKey 实测回 illegal），用小页搜索的歌名作联想 */
+    override suspend fun suggest(keyword: String): List<String> = try {
+        search(keyword, page = 1, pageSize = 8).songs.map { it.name }.distinct().take(8)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    override suspend fun lyric(song: Song): PlatformLyric? {
+        val id = song.id.trim().removePrefix("MUSIC_")
+        if (id.isEmpty()) return null
+        val text = try {
+            http.getText(
+                "https://www.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${PlatformHttp.encode(id)}&httpsStatus=1",
+                platform.label,
+                headers = mapOf("Referer" to "https://www.kuwo.cn/"),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        val root = PlatformHttp.parseJsonObject(text, jsonParser) ?: return null
+        val lrc = parseKuwoLyric(root) ?: return null
+        return PlatformLyric(lrc = lrc)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 纯函数解析（单测直接喂实测样本）
+// ---------------------------------------------------------------------------
+
+internal fun parseKuwoSearch(text: String): PlatformSearchPage {
+    val total = Regex("""'TOTAL':'?(\d+)'?""").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    // 按 MUSICRID 切段逐首提取字段：伪 JSON 里有嵌套对象，整份转 JSON 不可靠
+    val ridPattern = Regex("""'MUSICRID':'MUSIC_(\d+)'""")
+    val matches = ridPattern.findAll(text).toList()
+    // 每条记录以 {'AARTIST': 开头，用它切段，避免字段串到下一首
+    val itemStarts = Regex("""\{'AARTIST':""").findAll(text).map { it.range.first }.toList()
+    val songs = matches.mapNotNull { match ->
+        val start = itemStarts.lastOrNull { it <= match.range.first } ?: match.range.first
+        val end = itemStarts.firstOrNull { it > match.range.first } ?: text.length
+        val segment = text.substring(start, end)
+        fun field(name: String): String? =
+            Regex("""'$name':'([^']*)'""").find(segment)
+                ?.groupValues?.get(1)?.let { cleanKuwoText(it) }?.takeIf { it.isNotBlank() }
+        val name = field("SONGNAME") ?: field("NAME") ?: return@mapNotNull null
+        val artist = field("ARTIST")
+        val albumPic = field("web_albumpic_short")
+        val artistPic = field("web_artistpic_short")
+        PlatformSong(
+            id = match.groupValues[1],
+            name = name,
+            artists = listOfNotNull(artist),
+            album = field("ALBUM"),
+            // 实测 ALBUMID 常为 0、ARTISTID 有值；0 表示没有，如实留空
+            albumId = field("ALBUMID")?.takeIf { it != "0" },
+            artistId = field("ARTISTID")?.takeIf { it != "0" },
+            cover = when {
+                !albumPic.isNullOrBlank() ->
+                    // 首段尺寸升到 300 取大图（实测 300 可用、500 是 404）
+                    "https://img1.kuwo.cn/star/albumcover/" +
+                        albumPic.replace(Regex("^120/"), "300/")
+                !artistPic.isNullOrBlank() -> "https://img1.kuwo.cn/star/starheads/$artistPic"
+                else -> null
+            },
+            durationMs = (field("DURATION")?.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1000L,
+        )
+    }.distinctBy { it.id }
+    return PlatformSearchPage(songs, maxOf(total, songs.size))
+}
+
+internal fun cleanKuwoText(raw: String): String = raw
+    .replace("&nbsp;", " ")
+    .replace("\\u0026", "&")
+    .replace("&amp;", "&")
+    .replace("&quot;", "\"")
+    .replace("&#39;", "'")
+    .trim()
+
+/** lrclist（[{time:"29.26", lineLyric:"..."}]）→ LRC 文本 */
+internal fun parseKuwoLyric(root: JsonObject): String? {
+    val data = root["data"] as? JsonObject ?: return null
+    val list = data["lrclist"] as? JsonArray ?: return null
+    val lines = list.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val seconds = item.str("time")?.toDoubleOrNull() ?: return@mapNotNull null
+        val text = item.str("lineLyric")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val totalMs = (seconds * 1000).toLong().coerceAtLeast(0L)
+        val mm = totalMs / 60_000
+        val ss = (totalMs % 60_000) / 1000
+        val cs = (totalMs % 1000) / 10
+        "[%02d:%02d.%02d]%s".format(mm, ss, cs, text.trim())
+    }
+    return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}

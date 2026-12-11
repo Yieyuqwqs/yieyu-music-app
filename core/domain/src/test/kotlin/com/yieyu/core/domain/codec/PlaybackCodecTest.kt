@@ -103,6 +103,36 @@ class PlaybackCodecTest {
         assertEquals(MusicPlatform.NETEASE, decoded[0].source)
     }
 
+    /** 专辑/歌手 id 必须过磁盘还在，否则冷启动恢复的队列点不进详情页 */
+    @Test
+    fun roundTrip_keepsAlbumAndArtistIds() {
+        val songs = listOf(
+            Song(
+                id = "1", title = "夜航星", artist = "乐队", album = "专辑",
+                source = MusicPlatform.KUWO, albumId = "101", artistId = "336",
+            ),
+            Song(id = "2", title = "海", artist = "乐队", source = MusicPlatform.KUGOU),
+        )
+
+        val decoded = PlaybackCodec.decodeQueue(PlaybackCodec.encodeQueue(songs))
+
+        assertEquals(songs, decoded)
+    }
+
+    /** 老版本 7 字段记录（带平台、无 id）：照常解，id 留空靠名字降级 */
+    @Test
+    fun decode_legacySevenFieldRecord_idsNull() {
+        val legacy = listOf("1", "夜航星", "乐队", "专辑", "https://x/y.jpg", "212000", "kuwo")
+            .joinToString("\u001F")
+
+        val decoded = PlaybackCodec.decodeQueue(legacy)
+
+        assertEquals(1, decoded.size)
+        assertEquals(MusicPlatform.KUWO, decoded[0].source)
+        assertNull(decoded[0].albumId)
+        assertNull(decoded[0].artistId)
+    }
+
     private fun song(
         id: String,
         title: String,

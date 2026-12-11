@@ -75,9 +75,41 @@ internal fun TuningDialog(
                         FilterChip(
                             selected = state.quality == quality,
                             onClick = { onIntent(PlayerIntent.QualityChanged(quality)) },
+                            // 切换中禁用连点，避免解析竞态
+                            enabled = !state.isQualitySwitching,
                             label = { Text(quality.label) },
                         )
                     }
+                }
+                if (state.isQualitySwitching) {
+                    Row(
+                        modifier = Modifier.padding(top = 8.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        BufferingSpinner(
+                            color = MaterialTheme.colorScheme.primary,
+                            size = 16.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "正在切换到${state.quality.label}…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                // 实际音质以解析服务回报为准，可能低于请求档，如实显示
+                state.actualQuality?.let { actual ->
+                    Text(
+                        text = if (actual == state.quality) {
+                            "当前实际音质：${actual.label}"
+                        } else {
+                            "当前实际音质：${actual.label}（请求 ${state.quality.label}，服务端降档）"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
 
                 Text(
@@ -296,10 +328,10 @@ internal fun TuningDialog(
                     )
                 }
                 Text(
-                    text = if (state.hrtfAvailable) {
-                        "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
-                    } else {
-                        "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
+                    text = when (state.hrtfAvailable) {
+                        true -> "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
+                        false -> "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
+                        null -> "打开开关后探测是否可用（需戴耳机才听得出来）。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -397,8 +429,8 @@ internal fun TuningDialog(
         EqSaveDialog(
             initialName = suggestCurveName(state),
             onConfirm = { name ->
+                // reducer 已关对话框，不能再 Toggle 一次把它翻回来
                 onIntent(PlayerIntent.EqCustomSaveRequested(name))
-                onIntent(PlayerIntent.ToggleEqSaveDialog)
             },
             onDismiss = { onIntent(PlayerIntent.ToggleEqSaveDialog) },
         )

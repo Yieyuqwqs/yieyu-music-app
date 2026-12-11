@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -46,18 +47,34 @@ class YieyuMediaNotificationProvider(
         onNotificationChangedCallback: MediaNotification.Provider.Callback,
     ): MediaNotification {
         val player = mediaSession.player
+        val metadata = player.currentMediaItem?.mediaMetadata
         val key = NotificationThrottle.Key(
             songId = player.currentMediaItem?.mediaId,
             isPlaying = player.isPlaying,
             isFavorite = false,
             hasPrevious = player.hasPreviousMediaItem(),
             hasNext = player.hasNextMediaItem(),
+            title = metadata?.title?.toString(),
+            artist = metadata?.artist?.toString(),
+            album = metadata?.albumTitle?.toString(),
+            artworkHash = metadata?.artworkData?.contentHashCode() ?: 0,
+            durationMs = player.duration.takeIf { it > 0L } ?: 0L,
+            playWhenReady = player.playWhenReady,
         )
-        val notification = if (throttle.shouldRender(key)) {
-            safeBuild(mediaSession, actionFactory).also { cached = it }
+        val notification = if (throttle.needsRender(key) || cached == null) {
+            val built = safeBuild(mediaSession, actionFactory)
+            if (built != null) {
+                // 构建成功才提交指纹并缓存；失败走 fallback 时不提交，
+                // 下次同语义状态还会重试，不会永久停留在降级通知。
+                throttle.commit(key)
+                cached = built
+                built
+            } else {
+                fallback(mediaSession)
+            }
         } else {
             // 语义没变：直接复用上一次构建好的对象，避免重复构建开销
-            cached ?: safeBuild(mediaSession, actionFactory).also { cached = it }
+            cached ?: fallback(mediaSession)
         }
         return MediaNotification(NOTIFICATION_ID, notification)
     }
@@ -71,22 +88,22 @@ class YieyuMediaNotificationProvider(
      * media3 那次通知更新静默失败——表现正是"歌在放，通知栏里什么都没有"。
      * 现在降级成最小可用通知，并把异常记进 NotificationProbe，自检行能直接读出来。
      */
+    /** @return null 表示构建失败（调用方走 fallback 且不提交节流指纹） */
     private fun safeBuild(
         mediaSession: MediaSession,
         actionFactory: MediaNotification.ActionFactory,
-    ): Notification = runCatching {
+    ): Notification? = runCatching {
         build(mediaSession, actionFactory)
     }.onSuccess {
         NotificationProbe.noteBuilt()
-    }.getOrElse { error ->
+    }.onFailure { error ->
         NotificationProbe.noteError(error)
-        fallback(mediaSession)
-    }
+    }.getOrNull()
 
     /** 兜底通知：只有标题和播放器动作，不碰 RemoteViews、不读封面 */
-    private fun fallback(mediaSession: MediaSession): Notification {
+    private fun fallback(mediaSession: MediaSession): Notification = runCatching {
         val metadata = mediaSession.player.currentMediaItem?.mediaMetadata
-        return NotificationCompat.Builder(context, CHANNEL_ID)
+        NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(metadata?.title?.toString() ?: "正在播放")
             .setContentText(metadata?.artist?.toString() ?: "")
@@ -94,6 +111,13 @@ class YieyuMediaNotificationProvider(
             .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setStyle(MediaStyleNotificationHelper.MediaStyle(mediaSession))
+            .build()
+    }.getOrElse {
+        // fallback 再失败也不能把异常冒泡给 media3：最小可用通知兜底
+        NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("正在播放")
+            .setOnlyAlertOnce(true)
             .build()
     }
 
@@ -109,7 +133,9 @@ class YieyuMediaNotificationProvider(
 
         val toggleCommand = Player.COMMAND_PLAY_PAUSE
 
-        val toggleIcon = if (player.isPlaying) {
+        // 缓冲中 isPlaying=false 但意图是播：图标按意图显示暂停
+        val showPause = player.isPlaying || player.playWhenReady
+        val toggleIcon = if (showPause) {
             android.R.drawable.ic_media_pause
         } else {
             android.R.drawable.ic_media_play
@@ -124,7 +150,7 @@ class YieyuMediaNotificationProvider(
         val toggle = actionFactory.createMediaAction(
             mediaSession,
             IconCompat.createWithResource(context, toggleIcon),
-            if (player.isPlaying) "暂停" else "播放",
+            if (showPause) "暂停" else "播放",
             toggleCommand,
         )
         val next = actionFactory.createMediaAction(
@@ -134,9 +160,15 @@ class YieyuMediaNotificationProvider(
             Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
         )
 
+        // sessionActivity 已带 open_player extra（PlaybackService 塞的）；
+        // 兜底自建时同样带上，通知点击契约只有一个版本
         val contentIntent: PendingIntent? = mediaSession.sessionActivity ?: context.packageManager
             .getLaunchIntentForPackage(context.packageName)
             ?.let { intent ->
+                intent.putExtra(PlaybackService.EXTRA_OPEN_PLAYER, true)
+                intent.addFlags(
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
                 PendingIntent.getActivity(
                     context,
                     0,
@@ -152,9 +184,21 @@ class YieyuMediaNotificationProvider(
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)                 // 换歌不要每次响铃
             .setShowWhen(false)
-            .addAction(previous)
-            .addAction(toggle)
-            .addAction(next)
+            // 自绘版式是白字，必须配深色底，否则浅色主题下不可见
+            .setColor(0xFF1B2233.toInt())
+            .setColorized(true)
+        // 不可用动作不画死按钮；compact 索引按实际动作数算
+        val actionIndices = mutableListOf<Int>()
+        if (player.hasPreviousMediaItem()) {
+            actionIndices += builder.mActions.size
+            builder.addAction(previous)
+        }
+        actionIndices += builder.mActions.size
+        builder.addAction(toggle)
+        if (player.hasNextMediaItem()) {
+            actionIndices += builder.mActions.size
+            builder.addAction(next)
+        }
         contentIntent?.let { builder.setContentIntent(it) }
 
 
@@ -177,7 +221,7 @@ class YieyuMediaNotificationProvider(
         if (!styled) {
             builder.setStyle(
                 MediaStyleNotificationHelper.MediaStyle(mediaSession)
-                    .setShowActionsInCompactView(0, 1, 2),
+                    .setShowActionsInCompactView(*actionIndices.toIntArray()),
             )
         }
         return builder.build()
@@ -197,7 +241,8 @@ class YieyuMediaNotificationProvider(
     }
 
     companion object {
-        const val CHANNEL_ID = "yieyu_playback"
+        // v2：旧渠道若被用户关成 NONE，同 ID 重建恢复原设置救不回来，只能迁新 ID 一次
+        const val CHANNEL_ID = "yieyu_playback_v2"
         const val NOTIFICATION_ID = 1001
     }
 }

@@ -16,10 +16,11 @@ class SearchMusicUseCase @Inject constructor(
         keyword: String,
         page: Int = 1,
         pageSize: Int = 30,
+        platform: MusicPlatform? = null,
     ): Result<List<Song>> {
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return Result.success(emptyList())
-        return safeResult { repository.search(trimmed, page, pageSize) }
+        return safeResult { repository.search(trimmed, page, pageSize, platform) }
     }
 }
 
@@ -50,6 +51,11 @@ class GetPlayUrlUseCase @Inject constructor(
 class GetLyricUseCase @Inject constructor(
     private val repository: MusicRepository,
 ) {
+    /** 收整个 [Song]：歌词按歌自己的平台查，不再只拿 id 猜平台 */
+    suspend operator fun invoke(song: Song): Result<Lyric> =
+        safeResult { repository.getLyric(song) }
+
+    /** 兼容旧调用点（播放页还没切过来）：只给 id 时按网易云查 */
     suspend operator fun invoke(songId: String): Result<Lyric> =
         safeResult { repository.getLyric(songId) }
 }
@@ -57,9 +63,18 @@ class GetLyricUseCase @Inject constructor(
 class GetSuggestionsUseCase @Inject constructor(
     private val repository: MusicRepository,
 ) {
-    suspend operator fun invoke(keyword: String): List<String> {
+    suspend operator fun invoke(
+        keyword: String,
+        platform: MusicPlatform? = null,
+    ): List<String> {
         val trimmed = keyword.trim()
         if (trimmed.length < 2) return emptyList()
-        return runCatching { repository.suggestions(trimmed) }.getOrDefault(emptyList())
+        return try {
+            repository.suggestions(trimmed, platform)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 }

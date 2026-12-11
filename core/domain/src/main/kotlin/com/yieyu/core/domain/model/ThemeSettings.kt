@@ -1,0 +1,100 @@
+package com.yieyu.core.domain.model
+
+/**
+ * 唯一一套主题配置，全部由用户自己调。
+ *
+ * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
+ * 不是供选择的「预设」。用户改的每一项（背景图 / 模糊 / 暗化 / 玻璃透明度 /
+ * 强调色 / 深浅文字）都落在这一个模型里持久化。
+ */
+data class ThemeSettings(
+    /** 偏好 schema 版本，迁移时靠它判断旧数据怎么读 */
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    /** 背景图在 App 私有目录里的绝对路径；null = 不用图片，用强调色渐变底 */
+    val backgroundImagePath: String? = null,
+    /** 背景图模糊半径（dp），0 = 不模糊 */
+    val blurRadiusDp: Float = DEFAULT_BLUR_DP,
+    /**
+     * 背景遮罩不透明度。渲染时有下限 [MIN_SCRIM_ALPHA]：
+     * 图再花哨，文字对比度也不能被用户滑杆滑没。
+     */
+    val scrimAlpha: Float = DEFAULT_SCRIM_ALPHA,
+    /** 玻璃卡片底色不透明度 */
+    val glassAlpha: Float = DEFAULT_GLASS_ALPHA,
+    /** 强调色 ARGB */
+    val accentArgb: Int = DEFAULT_ACCENT_ARGB,
+    /** true = 深色文字（配浅色遮罩），false = 浅色文字（配深色遮罩） */
+    val darkText: Boolean = false,
+    /** 歌词动效开关（逐字平滑上色 / 行缩放 / 呼吸点等）；关掉只保留静态高亮与滚动 */
+    val lyricAnimationEnabled: Boolean = true,
+    /** 歌词动效强度 0..1：缩放幅度、呼吸幅度、过渡时长都按它缩放 */
+    val lyricAnimationIntensity: Float = DEFAULT_LYRIC_INTENSITY,
+    /**
+     * 歌词景深模糊开关：当前行清晰，非当前行按行距逐级模糊（相机对焦感）。
+     * 受 [lyricAnimationEnabled] 总开关管辖——总开关关掉时模糊也关。
+     * 真模糊需要 API 31+，低版本渲染层用透明度+缩放补偿。
+     */
+    val lyricDepthBlurEnabled: Boolean = true,
+    /** 景深模糊最大半径（dp），远行封顶值；0 = 等同关闭 */
+    val lyricDepthBlurMaxDp: Float = DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP,
+    /**
+     * 景深模糊随行距的衰减强度 0.1..1：
+     * 半径 = 最大半径 × (1 − (1−强度)^行距)，越大邻行糊得越快、越早到顶。
+     */
+    val lyricDepthBlurFalloff: Float = DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF,
+) {
+    /** 把所有数值钳进合法范围；读旧数据 / 外部输入后必过一遍 */
+    fun normalized(): ThemeSettings = copy(
+        schemaVersion = CURRENT_SCHEMA_VERSION,
+        backgroundImagePath = backgroundImagePath?.takeIf { it.isNotBlank() },
+        blurRadiusDp = blurRadiusDp.finiteOr(DEFAULT_BLUR_DP).coerceIn(0f, MAX_BLUR_DP),
+        scrimAlpha = scrimAlpha.finiteOr(DEFAULT_SCRIM_ALPHA)
+            .coerceIn(MIN_SCRIM_ALPHA, MAX_SCRIM_ALPHA),
+        glassAlpha = glassAlpha.finiteOr(DEFAULT_GLASS_ALPHA)
+            .coerceIn(MIN_GLASS_ALPHA, MAX_GLASS_ALPHA),
+        // 强调色强制不透明，半透明强调色在各种底上都不可控
+        accentArgb = accentArgb or ALPHA_OPAQUE,
+        lyricAnimationIntensity = lyricAnimationIntensity
+            .finiteOr(DEFAULT_LYRIC_INTENSITY).coerceIn(0f, 1f),
+        lyricDepthBlurMaxDp = lyricDepthBlurMaxDp
+            .finiteOr(DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP)
+            .coerceIn(0f, MAX_LYRIC_DEPTH_BLUR_DP),
+        lyricDepthBlurFalloff = lyricDepthBlurFalloff
+            .finiteOr(DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF)
+            .coerceIn(MIN_LYRIC_DEPTH_BLUR_FALLOFF, 1f),
+    )
+
+    companion object {
+        // v2：新增歌词景深模糊三字段（旧数据缺字段时回退起始参数）
+        const val CURRENT_SCHEMA_VERSION = 2
+
+        const val DEFAULT_BLUR_DP = 18f
+        const val MAX_BLUR_DP = 40f
+
+        const val DEFAULT_SCRIM_ALPHA = 0.45f
+
+        /** 遮罩下限：低于这个值，任意背景图上文字对比度都兜不住 */
+        const val MIN_SCRIM_ALPHA = 0.30f
+        const val MAX_SCRIM_ALPHA = 0.85f
+
+        const val DEFAULT_GLASS_ALPHA = 0.22f
+        const val MIN_GLASS_ALPHA = 0.05f
+        const val MAX_GLASS_ALPHA = 0.65f
+
+        const val DEFAULT_LYRIC_INTENSITY = 1f
+
+        /** 景深模糊起始最大半径：邻行轻糊、远行重糊，对齐参考效果的量级 */
+        const val DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP = 12f
+        const val MAX_LYRIC_DEPTH_BLUR_DP = 24f
+
+        const val DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF = 0.45f
+        const val MIN_LYRIC_DEPTH_BLUR_FALLOFF = 0.1f
+
+        /** 起始强调色（墨蓝），只是初始值，用户可改 */
+        const val DEFAULT_ACCENT_ARGB: Int = 0xFF3D5A80.toInt()
+
+        private const val ALPHA_OPAQUE: Int = 0xFF000000.toInt()
+    }
+}
+
+private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback

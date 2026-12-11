@@ -23,14 +23,23 @@ class MusicRepositoryImpl @Inject constructor(
     private val sourceSettings: MusicSourceSettings,
 ) : MusicRepository {
 
-    override suspend fun search(keyword: String, page: Int, pageSize: Int): List<Song> {
+    override suspend fun search(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+        platform: MusicPlatform?,
+    ): List<Song> {
         // 搜索走哪个平台，就在这一刻把它**刻到每首歌上**；之后切平台不影响已搜到的歌
-        val source = sourceSettings.platform()
-        val response = api.search(keyword, page, pageSize)
+        val kw = keyword.trim()
+        if (kw.isEmpty()) throw ApiException(400, "搜索关键词是空的")
+        val source = platform ?: sourceSettings.platform()
+        val response = api.search(kw, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), source)
         if (!isSuccess(response.code)) {
             throw ApiException(response.code, response.message ?: "搜索失败")
         }
         return response.songs.map { it.toDomain(source) }
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.source to it.id }
     }
 
     override suspend fun getPlayUrl(
@@ -45,11 +54,19 @@ class MusicRepositoryImpl @Inject constructor(
         return response.toDomain(quality)
     }
 
-    override suspend fun suggestions(keyword: String): List<String> =
-        runCatching { api.suggestions(keyword) }.getOrDefault(emptyList())
+    override suspend fun suggestions(keyword: String, platform: MusicPlatform?): List<String> {
+        if (keyword.isBlank()) return emptyList()
+        return try {
+            api.suggestions(keyword.trim(), platform ?: sourceSettings.platform())
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
 
-    override suspend fun getLyric(songId: String): Lyric {
-        val response = api.getLyric(songId)
+    override suspend fun getLyric(song: Song): Lyric {
+        val response = api.getLyric(song)
         if (!isSuccess(response.code)) {
             throw ApiException(response.code, response.message ?: "获取歌词失败")
         }

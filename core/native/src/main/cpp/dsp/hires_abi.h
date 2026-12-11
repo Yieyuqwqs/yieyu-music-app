@@ -18,6 +18,9 @@ yieyu_hires *yieyu_hires_create(int in_rate, int channels, int out_rate);
 void yieyu_hires_destroy(yieyu_hires *h);
 void yieyu_hires_reset(yieyu_hires *h);
 
+/** 创建时的声道数（JNI 校验 DirectByteBuffer 容量用）；NULL 返回 0 */
+int yieyu_hires_channels(yieyu_hires *h);
+
 /** 给定输入帧数最多产生多少输出帧（调用方据此分配输出缓冲） */
 int yieyu_hires_max_frames(yieyu_hires *h, int in_frames);
 

@@ -2,6 +2,9 @@ package com.yieyu.core.nativebridge
 
 import java.io.Closeable
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 音频抽头的抽象。
@@ -9,6 +12,10 @@ import java.nio.ByteBuffer
  * 为什么要抽接口：处理器的行为必须能在**纯 JVM 单测**里验证
  * （"不碰样本时逐字节一致"这条硬保证），而真正的实现要 JNI + .so。
  * 有了接口，测试可以注入一个假实现，把 Android/JNI 全部挡在外面。
+ *
+ * setter 统一返回 Boolean：true = 真的下发了，false = 这个抽头不支持/
+ * 没就绪/参数被拒。默认实现返回 false 并计数，**不再静默丢设置**
+ * （调用方据此记录，见 AudioRuntimeStats.setterFailures）。
  */
 interface SoundTap : Closeable {
 
@@ -34,41 +41,44 @@ interface SoundTap : Closeable {
     fun analyze(bins: FloatArray): Int
 
     /**
+     * 清空内部状态（ring/效果尾巴/鉴别统计），seek/切歌时调，
+     * 防止上一段的残响与频谱串到下一段。
+     * @return true = 已清空；false = 不支持/不可用（调用方应记录）
+     */
+    fun flush(): Boolean = unsupported()
+
+    /**
      * UI 线程调用：取一次假无损统计（内部会补做 FFT，别在音频线程调）。
      * 默认 null = 这个抽头没有鉴别器；调用方必须如实处理，不能当成"真无损"。
      */
     fun pollLossless(): LosslessReport? = null
 
-    /** 切歌时清空鉴别统计。默认空实现 */
-    fun resetLossless() {
-    }
+    /** 切歌时清空鉴别统计 */
+    fun resetLossless(): Boolean = unsupported()
 
     /**
      * 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。
-     * 默认空实现：假实现（单测）可以不关心 EQ。
+     * 空 gainsDb = 全 0dB 清零。
      */
-    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
-        // 默认空实现：假抽头（纯 JVM 测试）不需要它
-    }
+    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean = unsupported()
 
-    /**
-     * 挂上/摘掉"味精"（黑胶、胆机）。enabled=false 时必须完全旁路。
-     * 默认空实现，假抽头忽略即可。
-     */
-    fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
-    }
+    /** 挂上/摘掉"味精"（黑胶、胆机）。enabled=false 时必须完全旁路 */
+    fun setVinyl(
+        enabled: Boolean,
+        amount: Float,
+        tube: Boolean,
+        noise: Boolean,
+        wow: Boolean,
+    ): Boolean = unsupported()
 
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
-    fun setSurround(mode: Int, amount: Float, speedHz: Float) {
-    }
+    fun setSurround(mode: Int, amount: Float, speedHz: Float): Boolean = unsupported()
 
-    /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间 */
-    fun setReverb(preset: Int, wet: Float) {
-    }
+    /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间（上限 13） */
+    fun setReverb(preset: Int, wet: Float): Boolean = unsupported()
 
-    /** 干/湿双音量（原声 / 效果）。默认什么都不做，只有真会话实现它 */
-    fun setReverbMix(dry: Float, wetGain: Float) {
-    }
+    /** 干/湿双音量（原声 / 效果） */
+    fun setReverbMix(dry: Float, wetGain: Float): Boolean = unsupported()
 
     /** 装载脉冲响应；返回 false 表示这轮没有真 IR（混响会回退算法内核） */
     fun loadIr(wav: ByteArray): Boolean = false
@@ -80,19 +90,29 @@ interface SoundTap : Closeable {
      */
     fun setHrtf(enabled: Boolean): Boolean = false
 
-    /** 头部朝向：右(3)+上(3)+前(3)；不可用时是空操作 */
-    fun setHrtfListener(values: FloatArray) {
-    }
-
-
-
+    /** 头部朝向：右(3)+上(3)+前(3)，少于 9 个值拒绝；不可用时返回 false */
+    fun setHrtfListener(values: FloatArray): Boolean = unsupported()
 
     /**
      * 取处理耗时统计；假抽头（纯 JVM 测试）返回 null。
      * 自检报告靠它回答"真实播放时会不会 underrun"。
+     * 诊断路径会分配，音频线程请用 [timingInto]。
      */
     fun timing(): NativeAudioSession.Timing? = null
 
+    /**
+     * 零分配版耗时统计，写进复用的 [out]（>=6 槽位）。
+     * @return true = 已写入
+     */
+    fun timingInto(out: FloatArray): Boolean = false
+
+    companion object {
+        /** 默认实现统一走这里：计数 + 返回 false，设置被丢弃这件事有据可查 */
+        internal fun unsupported(): Boolean {
+            AudioRuntimeStats.setterFailures.incrementAndGet()
+            return false
+        }
+    }
 }
 
 /**
@@ -100,20 +120,56 @@ interface SoundTap : Closeable {
  *
  * 关键点：音频线程上只做 memcpy + 环形缓冲入队（见 yieyu_process_block），
  * **FFT 不在音频线程上跑** —— 这一点是照抄老项目 VisualizerTap 的做法。
+ *
+ * 并发：会话引用原子交换，所有入口先取本地副本；close/flush 与在途 feed
+ * 的互斥由会话内部的句柄守卫保证（destroy 等在途 JNI 退出）。
+ *
+ * flush：native 暂无 session reset/flush 符号，这里用"重建会话 + 重放
+ * 缓存设置"实现真清空（ring/EQ/混响尾巴/鉴别统计全清）。自创建后
+ * 没喂过数据时 flush 是空操作，避免 Media3 configure 后紧跟的 flush
+ * 白白重建一次。若 native 后续提供 flush 符号，可在此切换实现。
  */
 class NativeSoundTap(
-    sampleRate: Int,
-    channels: Int,
+    private val sampleRate: Int,
+    private val channels: Int,
 ) : SoundTap {
 
-    private val session = NativeAudioSession(
-        sampleRate = sampleRate,
-        channels = channels,
-        fftSize = NativeAudioBridge.FFT_SIZE,
-        binCount = NativeAudioBridge.BIN_COUNT,
+    private val sessionRef = AtomicReference<NativeAudioSession?>(
+        NativeAudioSession(
+            sampleRate = sampleRate,
+            channels = channels,
+            fftSize = NativeAudioBridge.FFT_SIZE,
+            binCount = NativeAudioBridge.BIN_COUNT,
+        ),
     )
 
-    override val isReady: Boolean get() = session.isReady
+    private val closed = AtomicBoolean(false)
+
+    /** 自创建/上次 flush 后成功喂入的块数；0 时 flush 无需重建 */
+    private val fedBlocks = AtomicLong(0L)
+
+    // ---- 缓存的设置（flush 重建后重放）；settingsLock 串行化 setter 与 flush ----
+    private val settingsLock = Any()
+    private var eqEnabled = false
+    private var eqBands = 31
+    private var eqGains: FloatArray = FloatArray(31)
+    private var vinylEnabled = false
+    private var vinylAmount = NativeValidate.DEFAULT_VINYL_AMOUNT
+    private var vinylTube = true
+    private var vinylNoise = true
+    private var vinylWow = true
+    private var surroundMode = 0
+    private var surroundAmount = NativeValidate.DEFAULT_SURROUND_AMOUNT
+    private var surroundSpeed = NativeValidate.DEFAULT_SURROUND_SPEED_HZ
+    private var reverbPreset = 0
+    private var reverbWet = NativeValidate.DEFAULT_REVERB_WET
+    private var reverbDry = NativeValidate.DEFAULT_REVERB_DRY
+    private var reverbWetGain = NativeValidate.DEFAULT_REVERB_WET_GAIN
+    private var irWav: ByteArray? = null
+    private var hrtfRequested = false
+    private var hrtfListener: FloatArray? = null
+
+    override val isReady: Boolean get() = sessionRef.get()?.isReady == true
 
     override fun feed(
         input: ByteBuffer,
@@ -123,57 +179,159 @@ class NativeSoundTap(
         outputOffset: Int,
         gain: Float,
         applyGain: Boolean,
-    ): Boolean = session.feed(
-        input = input,
-        inputOffset = inputOffset,
-        lengthBytes = lengthBytes,
-        output = output,
-        outputOffset = outputOffset,
-        gain = gain,
-        applyGain = applyGain,
-    ) != null
-
-    override fun analyze(bins: FloatArray): Int = session.analyze(bins)
-
-    override fun pollLossless(): LosslessReport? = session.pollLossless()
-
-    override fun resetLossless() {
-        session.resetLossless()
+    ): Boolean {
+        val session = sessionRef.get() ?: return false
+        val ok = session.feedBlock(
+            input = input,
+            inputOffset = inputOffset,
+            lengthBytes = lengthBytes,
+            output = output,
+            outputOffset = outputOffset,
+            gain = gain,
+            applyGain = applyGain,
+        )
+        if (ok) fedBlocks.incrementAndGet()
+        return ok
     }
 
-    override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray) {
-        session.setEq(enabled = enabled, bands = bands, gainsDb = gainsDb)
+    override fun analyze(bins: FloatArray): Int =
+        sessionRef.get()?.analyze(bins) ?: 0
+
+    override fun flush(): Boolean {
+        if (closed.get()) return false
+        if (fedBlocks.get() == 0L) return isReady
+        synchronized(settingsLock) {
+            if (closed.get()) return false
+            if (fedBlocks.get() == 0L) return isReady
+            val fresh = NativeAudioSession(
+                sampleRate = sampleRate,
+                channels = channels,
+                fftSize = NativeAudioBridge.FFT_SIZE,
+                binCount = NativeAudioBridge.BIN_COUNT,
+            )
+            if (!fresh.isReady) {
+                // 新会话建不起来就保留旧会话（状态虽旧但能出声），如实返回失败
+                fresh.close()
+                return false
+            }
+            replaySettings(fresh)
+            val old = sessionRef.getAndSet(fresh)
+            fedBlocks.set(0L)
+            // 旧会话 close 会等在途 feed 退出，不会撞悬空指针
+            old?.close()
+            return true
+        }
     }
 
-    override fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
-        session.setVinyl(enabled = enabled, amount = amount, tube = tube, noise = noise, wow = wow)
+    /** 把缓存设置重放到新会话；逐项隔离，一项失败不挡其它项 */
+    private fun replaySettings(session: NativeAudioSession) {
+        runCatching { session.setEq(eqEnabled, eqBands, eqGains) }
+        runCatching { session.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow) }
+        runCatching { session.setSurround(surroundMode, surroundAmount, surroundSpeed) }
+        irWav?.let { wav -> runCatching { session.loadIr(wav) } }
+        runCatching { session.setReverb(reverbPreset, reverbWet) }
+        runCatching { session.setReverbMix(reverbDry, reverbWetGain) }
+        if (hrtfRequested) {
+            val ok = runCatching { session.setHrtf(true) }.getOrDefault(false)
+            if (ok) hrtfListener?.let { runCatching { session.setHrtfListener(it) } }
+        }
     }
 
-    override fun timing(): NativeAudioSession.Timing? = session.timing()
+    override fun pollLossless(): LosslessReport? =
+        sessionRef.get()?.pollLossless()
 
-    override fun setSurround(mode: Int, amount: Float, speedHz: Float) {
-        session.setSurround(mode, amount, speedHz)
+    override fun resetLossless(): Boolean =
+        sessionRef.get()?.resetLossless() ?: false
+
+    override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean =
+        synchronized(settingsLock) {
+            eqEnabled = enabled
+            eqBands = bands
+            eqGains = NativeValidate.sanitizeGains31(gainsDb)
+            sessionRef.get()?.setEq(enabled, bands, eqGains) ?: false
+        }
+
+    override fun setVinyl(
+        enabled: Boolean,
+        amount: Float,
+        tube: Boolean,
+        noise: Boolean,
+        wow: Boolean,
+    ): Boolean = synchronized(settingsLock) {
+        vinylEnabled = enabled
+        vinylAmount = NativeValidate.clampFinite(
+            amount, 0f, 1f, NativeValidate.DEFAULT_VINYL_AMOUNT,
+        )
+        vinylTube = tube
+        vinylNoise = noise
+        vinylWow = wow
+        sessionRef.get()?.setVinyl(enabled, vinylAmount, tube, noise, wow) ?: false
     }
 
-    override fun setReverb(preset: Int, wet: Float) {
-        session.setReverb(preset, wet)
+    override fun timing(): NativeAudioSession.Timing? =
+        sessionRef.get()?.timing()
+
+    override fun timingInto(out: FloatArray): Boolean =
+        sessionRef.get()?.timingInto(out) ?: false
+
+    override fun setSurround(mode: Int, amount: Float, speedHz: Float): Boolean =
+        synchronized(settingsLock) {
+            surroundMode = mode.coerceIn(0, 3)
+            surroundAmount = NativeValidate.clampFinite(
+                amount, 0f, 1f, NativeValidate.DEFAULT_SURROUND_AMOUNT,
+            )
+            surroundSpeed = NativeValidate.clampFinite(
+                speedHz, 0.02f, 0.6f, NativeValidate.DEFAULT_SURROUND_SPEED_HZ,
+            )
+            sessionRef.get()?.setSurround(surroundMode, surroundAmount, surroundSpeed) ?: false
+        }
+
+    override fun setReverb(preset: Int, wet: Float): Boolean =
+        synchronized(settingsLock) {
+            reverbPreset = preset.coerceIn(0, NativeValidate.MAX_REVERB_PRESET)
+            reverbWet = NativeValidate.clampFinite(
+                wet, 0f, 1f, NativeValidate.DEFAULT_REVERB_WET,
+            )
+            sessionRef.get()?.setReverb(reverbPreset, reverbWet) ?: false
+        }
+
+    override fun setReverbMix(dry: Float, wetGain: Float): Boolean =
+        synchronized(settingsLock) {
+            reverbDry = NativeValidate.clampFinite(
+                dry, 0f, 2f, NativeValidate.DEFAULT_REVERB_DRY,
+            )
+            reverbWetGain = NativeValidate.clampFinite(
+                wetGain, 0f, NativeValidate.MAX_REVERB_WET_GAIN,
+                NativeValidate.DEFAULT_REVERB_WET_GAIN,
+            )
+            sessionRef.get()?.setReverbMix(reverbDry, reverbWetGain) ?: false
+        }
+
+    override fun loadIr(wav: ByteArray): Boolean {
+        if (wav.isEmpty()) return false
+        return synchronized(settingsLock) {
+            irWav = wav
+            sessionRef.get()?.loadIr(wav) ?: false
+        }
     }
 
-    override fun setReverbMix(dry: Float, wetGain: Float) {
-        session.setReverbMix(dry, wetGain)
+    override fun setHrtf(enabled: Boolean): Boolean =
+        synchronized(settingsLock) {
+            hrtfRequested = enabled
+            sessionRef.get()?.setHrtf(enabled) ?: false
+        }
+
+    override fun setHrtfListener(values: FloatArray): Boolean {
+        if (!NativeValidate.isValidListener(values)) return false
+        return synchronized(settingsLock) {
+            val copy = values.copyOf(9)
+            hrtfListener = copy
+            sessionRef.get()?.setHrtfListener(copy) ?: false
+        }
     }
-
-    override fun loadIr(wav: ByteArray): Boolean = session.loadIr(wav)
-
-    override fun setHrtf(enabled: Boolean): Boolean = session.setHrtf(enabled)
-
-    override fun setHrtfListener(values: FloatArray) = session.setHrtfListener(values)
-
-
-
-
 
     override fun close() {
-        session.close()
+        if (!closed.compareAndSet(false, true)) return
+        sessionRef.getAndSet(null)?.close()
     }
 }

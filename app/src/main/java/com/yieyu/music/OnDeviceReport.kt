@@ -102,43 +102,44 @@ internal object OnDeviceReport {
         }
 
         append("\n==== 四、音频会话（抽头） ====\n")
-        var session: NativeAudioSession? = null
         if (NativeAudioBridge.isAvailable) {
-            session = NativeAudioSession(SAMPLE_RATE, CHANNELS)
-            line("会话是否就绪", session.isReady)
-            if (session.isReady) {
-                val block = tone(1024)
-                val input = direct(block)
-                val output = ByteBuffer.allocateDirect(block.size).order(ByteOrder.LITTLE_ENDIAN)
-                val stats = session.feed(input, 0, block.size, output, 0, 1f, false)
-                line("feed 结果", if (stats == null) "null（回退）" else "OK")
-                line("峰值(0~1)", stats?.peak)
-                line("RMS(0~1)", stats?.rms)
-                line("是否静音", stats?.silent)
-                val bins = FloatArray(NativeAudioBridge.BIN_COUNT)
-                line("analyze 写入 bin", session.analyze(bins))
+            // use{} 保证跑完就关：以前这个会话从不 close，每跑一次自检漏一个原生会话
+            NativeAudioSession(SAMPLE_RATE, CHANNELS).use { session ->
+                line("会话是否就绪", session.isReady)
+                if (session.isReady) {
+                    val block = tone(1024)
+                    val input = direct(block)
+                    val output = ByteBuffer.allocateDirect(block.size).order(ByteOrder.LITTLE_ENDIAN)
+                    val stats = session.feed(input, 0, block.size, output, 0, 1f, false)
+                    line("feed 结果", if (stats == null) "null（回退）" else "OK")
+                    line("峰值(0~1)", stats?.peak)
+                    line("RMS(0~1)", stats?.rms)
+                    line("是否静音", stats?.silent)
+                    val bins = FloatArray(NativeAudioBridge.BIN_COUNT)
+                    line("analyze 写入 bin", session.analyze(bins))
 
-                // 连喂 20 块，看处理耗时是否远小于块时长（这是会不会爆音的关键）
-                repeat(20) {
-                    session.feed(direct(block), 0, block.size, null, 0, 1f, false)
-                }
-                session.timing()?.let { timing ->
-                    val blockMs = 1024.0 * 1000.0 / SAMPLE_RATE
-                    line("块播放时长(ms)", String.format(Locale.US, "%.2f", blockMs))
-                    line("处理块数", timing.blocks)
-                    line("平均耗时(us)", String.format(Locale.US, "%.1f", timing.avgNs / 1000.0))
-                    line("最大耗时(us)", String.format(Locale.US, "%.1f", timing.maxNs / 1000.0))
-                    line("预算(us)", String.format(Locale.US, "%.1f", timing.budgetNs / 1000.0))
-                    line(
-                        "判定",
-                        if (timing.overBudget == 0 && timing.maxNs < timing.budgetNs * 2) {
-                            "PASS（余量充足）"
-                        } else {
-                            "注意：overBudget=" + timing.overBudget + "，真机上可能 underrun"
-                        },
-                    )
-                }
+                    // 连喂 20 块，看处理耗时是否远小于块时长（这是会不会爆音的关键）
+                    repeat(20) {
+                        session.feed(direct(block), 0, block.size, null, 0, 1f, false)
+                    }
+                    session.timing()?.let { timing ->
+                        val blockMs = 1024.0 * 1000.0 / SAMPLE_RATE
+                        line("块播放时长(ms)", String.format(Locale.US, "%.2f", blockMs))
+                        line("处理块数", timing.blocks)
+                        line("平均耗时(us)", String.format(Locale.US, "%.1f", timing.avgNs / 1000.0))
+                        line("最大耗时(us)", String.format(Locale.US, "%.1f", timing.maxNs / 1000.0))
+                        line("预算(us)", String.format(Locale.US, "%.1f", timing.budgetNs / 1000.0))
+                        line(
+                            "判定",
+                            if (timing.overBudget == 0 && timing.maxNs < timing.budgetNs * 2) {
+                                "PASS（余量充足）"
+                            } else {
+                                "注意：overBudget=" + timing.overBudget + "，真机上可能 underrun"
+                            },
+                        )
+                    }
 
+                }
             }
         } else {
             append("  跳过：原生库未加载\n")
@@ -299,8 +300,15 @@ internal object OnDeviceReport {
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("无法在下载目录创建文件")
-        resolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
-            ?: throw IllegalStateException("无法写入下载目录")
+        try {
+            val stream = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("无法写入下载目录")
+            stream.use { it.write(content.toByteArray()) }
+        } catch (e: Exception) {
+            // 写失败把刚建的空文件删掉，不在下载目录留垃圾
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
         return "Download/" + name
     }
 }

@@ -13,7 +13,7 @@ extern "C" {
  */
 typedef struct yieyu_surround yieyu_surround;
 
-/** 采样率 8k..768k，声道 1..8；失败返回 NULL */
+/** 采样率 8k..192k，声道 1..8；失败返回 NULL */
 yieyu_surround *yieyu_surround_create(int sample_rate, int channels);
 void yieyu_surround_destroy(yieyu_surround *s);
 

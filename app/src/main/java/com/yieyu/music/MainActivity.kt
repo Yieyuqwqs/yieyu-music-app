@@ -1,13 +1,20 @@
 package com.yieyu.music
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,6 +32,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,19 +40,24 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.navArgument
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.ui.AppBackground
+import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuTheme
 import com.yieyu.feature.player.MiniPlayerRoute
 import com.yieyu.feature.player.PlayerRoute
 import com.yieyu.feature.player.QueueRoute
 import com.yieyu.feature.search.SearchRoute
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
+import javax.inject.Inject
 
 /** 路由表 */
 sealed class AppRoute(val route: String) {
@@ -68,27 +81,41 @@ sealed class AppRoute(val route: String) {
     data object OnlinePlaylist : AppRoute("online/{onlinePlaylistId}") {
         const val ARG_ID = "onlinePlaylistId"
 
-        fun route(id: String): String = "online/$id"
+        // id 可能含 / ? # % 空格，不编码会跳错页或直接抛异常
+        fun route(id: String): String = "online/${Uri.encode(id)}"
     }
 
-    /** 专辑详情 */
-    data object Album : AppRoute("album/{albumId}") {
+    /**
+     * 专辑详情。带平台和专辑名：非网易云没有目录接口，详情页靠平台+名字降级搜索；
+     * 平台不给 albumId（或老数据没有）时 id 传 "-"，只靠名字也能进。
+     */
+    data object Album : AppRoute("album/{platform}/{albumId}?name={name}") {
+        const val ARG_PLATFORM = "platform"
         const val ARG_ID = "albumId"
+        const val ARG_NAME = "name"
 
-        fun route(id: String): String = "album/$id"
+        // id/名字可能含 / ? # % 空格，不编码会跳错页或直接抛异常
+        fun route(platform: String, id: String?, name: String?): String =
+            "album/${Uri.encode(platform)}/${Uri.encode(id?.takeIf { it.isNotBlank() } ?: "-")}" +
+                "?name=${Uri.encode(name.orEmpty())}"
     }
 
-    /** 歌手详情 */
-    data object Artist : AppRoute("artist/{artistId}") {
+    /** 歌手详情，参数约定同 [Album] */
+    data object Artist : AppRoute("artist/{platform}/{artistId}?name={name}") {
+        const val ARG_PLATFORM = "platform"
         const val ARG_ID = "artistId"
+        const val ARG_NAME = "name"
 
-        fun route(id: String): String = "artist/$id"
+        fun route(platform: String, id: String?, name: String?): String =
+            "artist/${Uri.encode(platform)}/${Uri.encode(id?.takeIf { it.isNotBlank() } ?: "-")}" +
+                "?name=${Uri.encode(name.orEmpty())}"
     }
 
     data object Playlist : AppRoute("playlist/{playlistId}") {
         const val ARG_ID = "playlistId"
 
-        fun route(id: String): String = "playlist/$id"
+        // id 可能含 / ? # % 空格，不编码会跳错页或直接抛异常
+        fun route(id: String): String = "playlist/${Uri.encode(id)}"
     }
 }
 
@@ -104,22 +131,50 @@ private val tabs = listOf(
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @Inject
+    lateinit var themeSettingsRepository: ThemeSettingsRepository
+
+    /**
+     * 通知点击带 extra "open_player"=true（PlaybackService 侧约定）。
+     * 冷启动在 onCreate 读、热启动在 onNewIntent 读，统一汇到这个流，
+     * 界面消费后清掉，避免旋转/重组时重复跳播放页。
+     */
+    private val openPlayerRequests = MutableStateFlow(false)
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) {
+            openPlayerRequests.value = true
+        }
         enableEdgeToEdge()
         StartupTracer.mark("Activity: onCreate begin")
         requestNotificationPermissionIfNeeded()
         StartupTracer.mark("Activity: before setContent")
         setContent {
-            YieYuTheme {
-                AppBackground {
-                    MusicAppRoot()
+            // 主题配置唯一真相源：设置页改任何一项，这里立刻重组全 App
+            val themeSettings by themeSettingsRepository.settings
+                .collectAsStateWithLifecycle()
+            YieYuTheme(settings = themeSettings) {
+                AppBackground(settings = themeSettings) {
+                    MusicAppRoot(
+                        openPlayerRequests = openPlayerRequests,
+                        onOpenPlayerConsumed = { openPlayerRequests.value = false },
+                    )
                 }
             }
+        }
+    }
+
+    // launchMode=singleTop：通知点击热启动走这里而不是新建 Activity
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
+            openPlayerRequests.value = true
         }
     }
 
@@ -135,36 +190,121 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val EXTRA_OPEN_PLAYER = "open_player"
+
 @Composable
-private fun MusicAppRoot() {
+private fun MusicAppRoot(
+    openPlayerRequests: MutableStateFlow<Boolean>,
+    onOpenPlayerConsumed: () -> Unit,
+) {
     // 只为了启动它：这个 ViewModel 没有界面，负责在歌变化时写一条播放记录。
     // 挂在根布局是为了让"最近播放"覆盖整个 App，而不是只有歌单页打开时才记。
     hiltViewModel<PlaybackRecorderViewModel>()
 
     val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
-    val isPlayerRoute = currentRoute == AppRoute.Player.route
+    val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
+    val currentRoute = backStack.lastOrNull()?.destination?.route
+    // 二级页（发现/歌单/专辑/歌手/在线歌单）底栏高亮它的父 Tab：
+    // 父 Tab 就是返回栈里离它最近的那个 Tab 路由（从哪个 Tab 进来就亮哪个）
+    val tabRoutes = tabs.map { it.route }.toSet()
+    val selectedTabRoute = backStack
+        .mapNotNull { it.destination.route }
+        .lastOrNull { it in tabRoutes }
+        ?: currentRoute
+
+    // 通知点击 -> 播放页（冷/热启动统一走这里）
+    val openPlayer by openPlayerRequests.collectAsStateWithLifecycle()
+    LaunchedEffect(openPlayer) {
+        if (openPlayer) {
+            if (navController.currentDestination?.route != AppRoute.Player.route) {
+                navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
+            }
+            onOpenPlayerConsumed()
+        }
+    }
+    // Player 和 Queue 都隐藏底栏：Queue 上还显示 MiniPlayer 的话，
+    // Player -> Queue -> MiniPlayer -> Player 交替入栈，返回栈无限增长
+    val hideBottomBar = currentRoute == AppRoute.Player.route ||
+        currentRoute == AppRoute.Queue.route
+
+    // 返回连点守卫：只有当前目的地还是这一页才退，防止第二下把上一页也退掉
+    fun popIf(route: String) {
+        if (navController.currentDestination?.route == route) {
+            navController.popBackStack()
+        }
+    }
+
+    /**
+     * 专辑/歌手详情导航防叠栈：栈里已有同类详情页时先把它（含它上面的页）弹掉再进新的，
+     * 专辑↔歌手交替点不会无限涨栈；已经在目标页（同平台同 id）则什么都不做。
+     * 代价是交替链的历史不保留，返回直接回父页面——这正是想要的。
+     */
+    fun navigateDetail(route: String, pattern: String, alreadyThere: Boolean) {
+        if (alreadyThere) return
+        navController.navigate(route) {
+            launchSingleTop = true
+            popUpTo(pattern) { inclusive = true }
+        }
+    }
+
+    fun isOnDetail(pattern: String, platform: String, id: String?, idArg: String): Boolean {
+        val entry = navController.currentBackStackEntry ?: return false
+        if (entry.destination.route != pattern) return false
+        val currentPlatform = entry.arguments?.getString(AppRoute.Album.ARG_PLATFORM)
+        val currentId = entry.arguments?.getString(idArg)
+        val targetId = id?.takeIf { it.isNotBlank() } ?: "-"
+        return currentPlatform == platform && currentId == targetId
+    }
+
+    // 专辑/歌手入口统一从这里走：有 id 用 id，没有 id 靠名字降级搜，
+    // 名字也没有才不跳（调用方已按这个规则决定可不可点，不会点了没反应）
+    fun openAlbum(song: Song) {
+        if (song.albumId.isNullOrBlank() && song.album.isNullOrBlank()) return
+        navigateDetail(
+            route = AppRoute.Album.route(song.source.apiValue, song.albumId, song.album),
+            pattern = AppRoute.Album.route,
+            alreadyThere = isOnDetail(AppRoute.Album.route, song.source.apiValue, song.albumId, AppRoute.Album.ARG_ID),
+        )
+    }
+
+    fun openArtist(song: Song) {
+        // 合唱串「甲/乙」取第一位：artistId 本来就是第一位歌手的
+        val name = song.artist.split("/", "、", "&").firstOrNull()?.trim()
+        if (song.artistId.isNullOrBlank() && name.isNullOrBlank()) return
+        navigateDetail(
+            route = AppRoute.Artist.route(song.source.apiValue, song.artistId, name),
+            pattern = AppRoute.Artist.route,
+            alreadyThere = isOnDetail(AppRoute.Artist.route, song.source.apiValue, song.artistId, AppRoute.Artist.ARG_ID),
+        )
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
         bottomBar = {
             Column(Modifier.navigationBarsPadding()) {
-                if (!isPlayerRoute) {
+                if (!hideBottomBar) {
                     MiniPlayerRoute(
                         onOpenPlayer = {
                             navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
                         },
                     )
+                    val tokens = LocalYieYuTokens.current
                     NavigationBar(
-                        containerColor = Color.White.copy(alpha = 0.78f),
+                        containerColor = tokens.glassTint
+                            .copy(alpha = maxOf(tokens.glassAlpha, 0.55f)),
                         tonalElevation = 0.dp,
                     ) {
                         tabs.forEach { tab ->
                             NavigationBarItem(
-                                selected = currentRoute == tab.route,
+                                selected = selectedTabRoute == tab.route,
                                 onClick = {
-                                    if (currentRoute != tab.route) {
+                                    if (selectedTabRoute == tab.route) {
+                                        // 重按当前 Tab：弹回该 Tab 的根页面
+                                        // （已经在根页面时 popBackStack 返回 false，什么都不发生）
+                                        if (currentRoute != tab.route) {
+                                            navController.popBackStack(tab.route, false)
+                                        }
+                                    } else {
                                         navController.navigate(tab.route) {
                                             popUpTo(AppRoute.Search.route) { saveState = true }
                                             launchSingleTop = true
@@ -188,12 +328,30 @@ private fun MusicAppRoot() {
             navController = navController,
             startDestination = AppRoute.Search.route,
             modifier = Modifier.fillMaxSize().padding(padding),
+            enterTransition = {
+                if (targetState.destination.route == AppRoute.Player.route) {
+                    slideInVertically(tween(320)) { height -> height }
+                } else {
+                    fadeIn(tween(200))
+                }
+            },
+            exitTransition = { fadeOut(tween(200)) },
+            popEnterTransition = { fadeIn(tween(200)) },
+            popExitTransition = {
+                if (initialState.destination.route == AppRoute.Player.route) {
+                    slideOutVertically(tween(300)) { height -> height }
+                } else {
+                    fadeOut(tween(200))
+                }
+            },
         ) {
             composable(AppRoute.Search.route) {
                 SearchRoute(
                     onOpenDiscover = {
                         navController.navigate(AppRoute.Discover.route) { launchSingleTop = true }
                     },
+                    onOpenArtist = ::openArtist,
+                    onOpenAlbum = ::openAlbum,
                 )
             }
             composable(AppRoute.Library.route) {
@@ -201,31 +359,41 @@ private fun MusicAppRoot() {
                     onOpenPlaylist = { id ->
                         navController.navigate(AppRoute.Playlist.route(id)) { launchSingleTop = true }
                     },
+                    onOpenArtist = ::openArtist,
+                    onOpenAlbum = ::openAlbum,
                 )
             }
             composable(
                 route = AppRoute.Playlist.route,
                 arguments = listOf(navArgument(AppRoute.Playlist.ARG_ID) { type = NavType.StringType }),
             ) {
-                PlaylistRoute(onBack = { navController.popBackStack() })
+                PlaylistRoute(
+                    onBack = { popIf(AppRoute.Playlist.route) },
+                    onOpenArtist = ::openArtist,
+                    onOpenAlbum = ::openAlbum,
+                )
             }
-            composable(AppRoute.Download.route) { DownloadRoute() }
+            composable(AppRoute.Download.route) {
+                DownloadRoute(onOpenArtist = ::openArtist, onOpenAlbum = ::openAlbum)
+            }
             composable(AppRoute.Settings.route) { SettingsRoute() }
             composable(AppRoute.Player.route) {
                 PlayerRoute(
-                    onBack = { navController.popBackStack() },
+                    onBack = { popIf(AppRoute.Player.route) },
                     onOpenQueue = {
                         navController.navigate(AppRoute.Queue.route) { launchSingleTop = true }
                     },
+                    onOpenArtist = ::openArtist,
+                    onOpenAlbum = ::openAlbum,
                 )
             }
             composable(AppRoute.Queue.route) {
-                QueueRoute(onBack = { navController.popBackStack() })
+                QueueRoute(onBack = { popIf(AppRoute.Queue.route) })
             }
 
             composable(AppRoute.Discover.route) {
                 DiscoverRoute(
-                    onBack = { navController.popBackStack() },
+                    onBack = { popIf(AppRoute.Discover.route) },
                     onOpenPlaylist = { id ->
                         navController.navigate(AppRoute.OnlinePlaylist.route(id)) { launchSingleTop = true }
                     },
@@ -235,23 +403,63 @@ private fun MusicAppRoot() {
                 route = AppRoute.OnlinePlaylist.route,
                 arguments = listOf(navArgument(AppRoute.OnlinePlaylist.ARG_ID) { type = NavType.StringType }),
             ) {
-                OnlinePlaylistRoute(onBack = { navController.popBackStack() })
+                OnlinePlaylistRoute(
+                    onBack = { popIf(AppRoute.OnlinePlaylist.route) },
+                    onOpenArtist = ::openArtist,
+                    onOpenAlbum = ::openAlbum,
+                )
             }
             composable(
                 route = AppRoute.Album.route,
-                arguments = listOf(navArgument(AppRoute.Album.ARG_ID) { type = NavType.StringType }),
+                arguments = listOf(
+                    navArgument(AppRoute.Album.ARG_PLATFORM) { type = NavType.StringType },
+                    navArgument(AppRoute.Album.ARG_ID) { type = NavType.StringType },
+                    navArgument(AppRoute.Album.ARG_NAME) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
             ) {
-                AlbumRoute(onBack = { navController.popBackStack() })
+                AlbumRoute(
+                    onBack = { popIf(AppRoute.Album.route) },
+                    onOpenArtist = { platform, id, name ->
+                        navigateDetail(
+                            route = AppRoute.Artist.route(platform, id, name),
+                            pattern = AppRoute.Artist.route,
+                            alreadyThere = isOnDetail(AppRoute.Artist.route, platform, id, AppRoute.Artist.ARG_ID),
+                        )
+                    },
+                    onOpenAlbum = ::openAlbum,
+                    onOpenArtistSong = ::openArtist,
+                )
             }
             composable(
                 route = AppRoute.Artist.route,
-                arguments = listOf(navArgument(AppRoute.Artist.ARG_ID) { type = NavType.StringType }),
+                arguments = listOf(
+                    navArgument(AppRoute.Artist.ARG_PLATFORM) { type = NavType.StringType },
+                    navArgument(AppRoute.Artist.ARG_ID) { type = NavType.StringType },
+                    navArgument(AppRoute.Artist.ARG_NAME) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
             ) {
                 ArtistRoute(
-                    onBack = { navController.popBackStack() },
-                    onOpenAlbum = { id ->
-                        navController.navigate(AppRoute.Album.route(id)) { launchSingleTop = true }
+                    onBack = { popIf(AppRoute.Artist.route) },
+                    onOpenAlbum = { album ->
+                        navigateDetail(
+                            route = AppRoute.Album.route(album.source.apiValue, album.id, album.name),
+                            pattern = AppRoute.Album.route,
+                            alreadyThere = isOnDetail(
+                                AppRoute.Album.route,
+                                album.source.apiValue,
+                                album.id,
+                                AppRoute.Album.ARG_ID,
+                            ),
+                        )
                     },
+                    onOpenArtistSong = ::openArtist,
+                    onOpenAlbumSong = ::openAlbum,
                 )
             }
         }

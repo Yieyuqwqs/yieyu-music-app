@@ -7,6 +7,8 @@ import com.yieyu.core.domain.model.OnlinePlaylist
 import com.yieyu.core.domain.repository.CatalogRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,15 +36,21 @@ class DiscoverViewModel @Inject constructor(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private var refreshJob: Job? = null
+
     init {
         refresh()
     }
 
     fun refresh() {
-        viewModelScope.launch {
+        // 连点重试：取消上一次，旧请求回来也不能覆盖新状态
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
-            val playlists = runCatching { catalog.personalizedPlaylists(12) }.getOrDefault(emptyList())
-            val charts = runCatching { catalog.toplists() }.getOrDefault(emptyList())
+            val playlists = catching { catalog.personalizedPlaylists(12) }
+                .getOrDefault(emptyList())
+            val charts = catching { catalog.toplists() }.getOrDefault(emptyList())
+            ensureActive()
             _state.update {
                 it.copy(
                     loading = false,

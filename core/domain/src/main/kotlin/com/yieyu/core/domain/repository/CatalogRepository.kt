@@ -32,7 +32,21 @@ interface CatalogRepository {
      */
     suspend fun playlistSongs(id: String, offset: Int = 0, limit: Int = 50): SongPage
 
-    suspend fun album(id: String): AlbumDetail?
+    /**
+     * 专辑详情。[platform] 决定走哪条路：网易云有真目录接口；
+     * 其他平台没有专辑目录接口，用该平台搜索按专辑名降级凑曲目。
+     * [id] 可为空（老数据/平台不给 id），此时靠 [name] 搜；两者都空返回 null。
+     */
+    suspend fun album(
+        platform: MusicPlatform = MusicPlatform.NETEASE,
+        id: String? = null,
+        name: String? = null,
+    ): AlbumDetail?
 
-    suspend fun artist(id: String): ArtistDetail?
+    /** 歌手详情，降级规则同 [album]：非网易云按歌手名搜热门曲、按专辑名分组。 */
+    suspend fun artist(
+        platform: MusicPlatform = MusicPlatform.NETEASE,
+        id: String? = null,
+        name: String? = null,
+    ): ArtistDetail?
 }

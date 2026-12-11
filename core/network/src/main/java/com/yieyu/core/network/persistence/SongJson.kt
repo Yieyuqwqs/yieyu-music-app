@@ -12,10 +12,14 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 internal data class SongDto(
-    val id: String,
-    val title: String,
-    val artist: String,
+    // 字段都给默认值：一首歌的脏数据不能让整份用户库/下载列表解码失败全丢
+    val id: String = "",
+    val title: String = "",
+    val artist: String = "",
     val album: String? = null,
+    // 老数据没有这两个字段：默认值 null，解码不失败，入口降级按名字搜
+    val albumId: String? = null,
+    val artistId: String? = null,
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
     val source: String = "netease",
@@ -26,6 +30,8 @@ internal fun Song.toDto(): SongDto = SongDto(
     title = title,
     artist = artist,
     album = album,
+    albumId = albumId,
+    artistId = artistId,
     coverUrl = coverUrl,
     durationMs = durationMs,
     source = source.apiValue,
@@ -35,16 +41,21 @@ internal fun Song.toDto(): SongDto = SongDto(
 internal fun SongDto.toDomainOrNull(): Song? {
     if (id.isBlank()) return null
     return Song(
-        id = id,
-        title = title,
-        artist = artist,
-        album = album?.ifBlank { null },
-        coverUrl = coverUrl?.ifBlank { null },
-        durationMs = durationMs.coerceAtLeast(0L),
+        id = id.trim(),
+        title = title.trim().ifBlank { "未命名" },
+        artist = artist.trim(),
+        album = album?.trim()?.ifBlank { null },
+        albumId = albumId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+        artistId = artistId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+        coverUrl = coverUrl?.trim()?.ifBlank { null },
+        durationMs = durationMs.coerceIn(0L, MAX_DURATION_MS),
         source = platformOf(source),
     )
 }
 
+private const val MAX_DURATION_MS = 24L * 60 * 60 * 1000
+
 /** 认不出来的平台代号按网易云兜底：老数据的默认来源，也是最不容易出错的假设 */
 internal fun platformOf(apiValue: String): MusicPlatform =
-    MusicPlatform.entries.firstOrNull { it.apiValue == apiValue } ?: MusicPlatform.NETEASE
+    MusicPlatform.entries.firstOrNull { it.apiValue.equals(apiValue.trim(), ignoreCase = true) }
+        ?: MusicPlatform.NETEASE

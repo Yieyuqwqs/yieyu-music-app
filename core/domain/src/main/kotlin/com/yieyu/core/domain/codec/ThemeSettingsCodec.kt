@@ -1,0 +1,74 @@
+package com.yieyu.core.domain.codec
+
+import com.yieyu.core.domain.model.ThemeSettings
+
+/**
+ * 主题偏好的序列化：一行一个 `key=value`。
+ *
+ * 不引 JSON 库进 domain；格式刻意简单且容错——
+ * 读到不认识的 key 跳过（新版本加字段旧版本能读），
+ * 值坏掉的字段回退起始参数，整份不因为一行坏数据全丢。
+ * 路径可能含 `=`，所以按第一个 `=` 切分。
+ */
+object ThemeSettingsCodec {
+
+    fun encode(settings: ThemeSettings): String {
+        val s = settings.normalized()
+        return buildString {
+            appendLine("schemaVersion=${s.schemaVersion}")
+            s.backgroundImagePath?.let { appendLine("backgroundImagePath=$it") }
+            appendLine("blurRadiusDp=${s.blurRadiusDp}")
+            appendLine("scrimAlpha=${s.scrimAlpha}")
+            appendLine("glassAlpha=${s.glassAlpha}")
+            appendLine("accentArgb=${s.accentArgb}")
+            appendLine("darkText=${s.darkText}")
+            appendLine("lyricAnimationEnabled=${s.lyricAnimationEnabled}")
+            appendLine("lyricAnimationIntensity=${s.lyricAnimationIntensity}")
+            appendLine("lyricDepthBlurEnabled=${s.lyricDepthBlurEnabled}")
+            appendLine("lyricDepthBlurMaxDp=${s.lyricDepthBlurMaxDp}")
+            appendLine("lyricDepthBlurFalloff=${s.lyricDepthBlurFalloff}")
+        }.trimEnd()
+    }
+
+    fun decode(raw: String?): ThemeSettings {
+        if (raw.isNullOrBlank()) return ThemeSettings()
+        var result = ThemeSettings()
+        for (line in raw.lineSequence()) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val key = line.substring(0, eq).trim()
+            val value = line.substring(eq + 1).trim()
+            result = when (key) {
+                "schemaVersion" -> result.copy(
+                    schemaVersion = value.toIntOrNull() ?: result.schemaVersion,
+                )
+                "backgroundImagePath" -> result.copy(
+                    backgroundImagePath = value.takeIf { it.isNotEmpty() },
+                )
+                "blurRadiusDp" -> value.toFloatOrNull()
+                    ?.let { result.copy(blurRadiusDp = it) } ?: result
+                "scrimAlpha" -> value.toFloatOrNull()
+                    ?.let { result.copy(scrimAlpha = it) } ?: result
+                "glassAlpha" -> value.toFloatOrNull()
+                    ?.let { result.copy(glassAlpha = it) } ?: result
+                "accentArgb" -> value.toIntOrNull()
+                    ?.let { result.copy(accentArgb = it) } ?: result
+                "darkText" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(darkText = it) } ?: result
+                "lyricAnimationEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricAnimationEnabled = it) } ?: result
+                "lyricAnimationIntensity" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricAnimationIntensity = it) } ?: result
+                "lyricDepthBlurEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricDepthBlurEnabled = it) } ?: result
+                "lyricDepthBlurMaxDp" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricDepthBlurMaxDp = it) } ?: result
+                "lyricDepthBlurFalloff" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricDepthBlurFalloff = it) } ?: result
+                else -> result
+            }
+        }
+        // normalized() 同时把 schemaVersion 升到当前版本并钳制数值
+        return result.normalized()
+    }
+}

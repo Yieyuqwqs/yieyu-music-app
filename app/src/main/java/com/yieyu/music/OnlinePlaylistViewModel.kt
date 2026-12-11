@@ -7,13 +7,19 @@ import com.yieyu.core.domain.model.OnlinePlaylist
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CatalogRepository
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.PlaybackState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -22,6 +28,9 @@ import kotlinx.coroutines.launch
  *
  * 分页：一个 200 首的歌单要翻 4 页，每页 50 首（实测批量详情接口的上限）。
  * 「整单存进我的歌单」会先把剩余页拉完再存，否则用户以为存了 200 首，其实只存了 50。
+ *
+ * 并发约定：load / loadMore / save 互斥，标志位在 launch 之前同步置位——
+ * 以前守卫在协程里才置位，双击会同 offset 拉同页重复追加、建两个同名歌单。
  */
 @HiltViewModel
 class OnlinePlaylistViewModel @Inject constructor(
@@ -29,10 +38,13 @@ class OnlinePlaylistViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val player: MusicPlayer,
     private val downloads: DownloadRepository,
+    private val favorites: FavoriteRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    val playlistId: String = savedStateHandle.get<String>(ARG_ID).orEmpty()
+    // 监听导航 id 流而不是捕获一次 val：singleTop 复用 ViewModel 换 id 时也要重新加载
+    private val playlistIdFlow: StateFlow<String> = savedStateHandle.getStateFlow(ARG_ID, "")
+    val playlistId: String get() = playlistIdFlow.value
 
     data class State(
         val loading: Boolean = true,
@@ -43,48 +55,97 @@ class OnlinePlaylistViewModel @Inject constructor(
         val saving: Boolean = false,
         val error: String? = null,
         val message: String? = null,
+        /** 消息序号：同文案连发两次也能重置消失计时 */
+        val messageSeq: Long = 0L,
+        /** 已收藏歌曲的「平台:id」集合，菜单里收藏/取消收藏的文案靠它 */
+        val favoriteKeys: Set<String> = emptySet(),
     )
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** 列表高亮用；界面 map+distinct 后再收集，position 跳动不重组整页 */
+    val playbackState: StateFlow<PlaybackState> = player.state
+
+    private var loadJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private var saveJob: Job? = null
+
+    /** 已从接口拉到的原始条数（分页 offset 用它，去重后的列表长度会让 offset 错位） */
+    private var fetchedCount: Int = 0
+
     init {
-        load()
+        viewModelScope.launch {
+            playlistIdFlow.distinctUntilChanged().collect { load() }
+        }
     }
 
     fun load() {
-        viewModelScope.launch {
-            _state.update { it.copy(loading = true, error = null) }
-            val header = runCatching { catalog.playlist(playlistId) }.getOrNull()
-            val page = runCatching { catalog.playlistSongs(playlistId, 0, PAGE_SIZE) }.getOrNull()
-            if (header == null && page == null) {
-                _state.update { it.copy(loading = false, error = "歌单加载失败") }
+        if (_state.value.saving) return
+        val id = playlistId
+        loadJob?.cancel()
+        loadMoreJob?.cancel()
+        fetchedCount = 0
+        _state.update {
+            it.copy(loading = true, loadingMore = false, error = null, songs = emptyList())
+        }
+        loadJob = viewModelScope.launch {
+            val header = catching { catalog.playlist(id) }.getOrNull()
+            val page = catching { catalog.playlistSongs(id, 0, PAGE_SIZE) }.getOrNull()
+            ensureActive()
+            if (page == null) {
+                // 歌曲页失败不能伪装成空歌单：给错误态和重试入口（header 保留展示）
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        header = header ?: it.header,
+                        error = "歌单加载失败，检查网络后重试",
+                    )
+                }
                 return@launch
             }
+            fetchedCount = page.songs.size
             _state.update {
                 it.copy(
                     loading = false,
                     header = header,
-                    songs = page?.songs.orEmpty(),
-                    hasMore = page?.hasMore == true,
+                    songs = page.songs.distinctBy { song -> song.identityKey() },
+                    hasMore = page.hasMore,
+                    favoriteKeys = favoriteKeysOf(page.songs),
                 )
             }
         }
     }
 
     fun loadMore() {
-        val current = _state.value
-        if (!current.hasMore || current.loading || current.loadingMore) return
-        viewModelScope.launch {
-            _state.update { it.copy(loadingMore = true) }
-            val page = runCatching {
-                catalog.playlistSongs(playlistId, current.songs.size, PAGE_SIZE)
-            }.getOrNull()
+        var accepted = false
+        _state.update {
+            if (it.hasMore && !it.loading && !it.loadingMore && !it.saving) {
+                accepted = true
+                it.copy(loadingMore = true)
+            } else {
+                it
+            }
+        }
+        if (!accepted) return
+        val id = playlistId
+        val offset = fetchedCount
+        loadMoreJob = viewModelScope.launch {
+            val page = catching { catalog.playlistSongs(id, offset, PAGE_SIZE) }.getOrNull()
+            ensureActive()
+            if (page == null) {
+                // 失败保留 hasMore，按钮还在，用户手动重试；不静默当成「没有更多了」
+                _state.update { it.copy(loadingMore = false) }
+                showMessage("加载更多失败，点此重试")
+                return@launch
+            }
+            fetchedCount += page.songs.size
             _state.update {
                 it.copy(
                     loadingMore = false,
-                    songs = it.songs + page?.songs.orEmpty(),
-                    hasMore = page?.hasMore == true,
+                    songs = (it.songs + page.songs).distinctBy { song -> song.identityKey() },
+                    hasMore = page.hasMore,
+                    favoriteKeys = favoriteKeysOf(it.songs + page.songs),
                 )
             }
         }
@@ -101,43 +162,111 @@ class OnlinePlaylistViewModel @Inject constructor(
         songs.firstOrNull()?.let { player.play(it, songs) }
     }
 
+    fun playNext(song: Song) = player.playNext(song)
+
+    fun enqueue(song: Song) = player.enqueue(song)
+
+    fun toggleFavorite(song: Song) {
+        favorites.toggle(song)
+        _state.update { state ->
+            val key = song.identityKey()
+            state.copy(
+                favoriteKeys = if (favorites.isFavorite(song)) {
+                    state.favoriteKeys + key
+                } else {
+                    state.favoriteKeys - key
+                },
+            )
+        }
+    }
+
+    /** 单曲下载（菜单里点）：结果走 message 提示，不静默 */
+    fun download(song: Song) {
+        val added = catching { downloads.enqueue(listOf(song)) }.getOrElse { error ->
+            showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
+            return
+        }
+        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列")
+    }
+
+    private fun favoriteKeysOf(songs: List<Song>): Set<String> =
+        songs.filter { favorites.isFavorite(it) }.map { it.identityKey() }.toSet()
+
     /**
      * 整单存进自己的歌单：先补齐剩余页，再一次性批量写入。
      * 名称沿用在线歌单名；已存在同名歌单时不合并，直接再建一个（合并会让"我刚存的"变成两份混在一起）。
+     * 补页失败直接中止不存——静默存一半比不存更坑；歌单长到超过自动补页上限时存已拉到的并明说。
      */
     fun saveToLibrary() {
-        val current = _state.value
-        if (current.saving) return
-        if (current.songs.isEmpty()) {
-            _state.update { it.copy(message = "这个歌单还没有歌曲") }
-            return
-        }
-        viewModelScope.launch {
-            _state.update { it.copy(saving = true) }
-            val all = current.songs.toMutableList()
-            var hasMore = current.hasMore
-            var guard = 0
-            while (hasMore && guard < MAX_AUTO_PAGES) {
-                guard++
-                val page = runCatching { catalog.playlistSongs(playlistId, all.size, PAGE_SIZE) }.getOrNull()
-                if (page == null || page.songs.isEmpty()) {
-                    hasMore = false
-                    break
+        var accepted = false
+        _state.update {
+            when {
+                it.saving || it.loading || it.loadingMore -> it
+                it.songs.isEmpty() -> it.copy(
+                    message = "这个歌单还没有歌曲",
+                    messageSeq = it.messageSeq + 1,
+                )
+                else -> {
+                    accepted = true
+                    it.copy(saving = true)
                 }
-                all += page.songs
-                hasMore = page.hasMore
-                _state.update { it.copy(songs = all.toList(), hasMore = hasMore) }
             }
+        }
+        if (!accepted) return
+        val id = playlistId
+        val snapshot = _state.value
+        saveJob = viewModelScope.launch {
+            try {
+                val all = snapshot.songs.toMutableList()
+                var hasMore = snapshot.hasMore
+                var guard = 0
+                var fetchFailed = false
+                while (hasMore && guard < MAX_AUTO_PAGES) {
+                    guard++
+                    val page = catching {
+                        catalog.playlistSongs(id, fetchedCount, PAGE_SIZE)
+                    }.getOrNull()
+                    if (page == null) {
+                        fetchFailed = true
+                        break
+                    }
+                    if (page.songs.isEmpty()) {
+                        hasMore = false
+                        break
+                    }
+                    fetchedCount += page.songs.size
+                    all += page.songs
+                    hasMore = page.hasMore
+                    val merged = all.distinctBy { song -> song.identityKey() }
+                    _state.update { it.copy(songs = merged, hasMore = hasMore) }
+                }
+                ensureActive()
+                if (fetchFailed) {
+                    showMessage("补齐歌曲失败，未保存，检查网络后重试")
+                    return@launch
+                }
 
-            val name = current.header?.name?.takeIf { it.isNotBlank() } ?: "在线歌单"
-            val created = library.createPlaylist(name)
-            if (created == null) {
-                _state.update { it.copy(saving = false, message = "创建歌单失败") }
-                return@launch
-            }
-            val added = library.addAllToPlaylist(created.id, all)
-            _state.update {
-                it.copy(saving = false, message = "已存为「${created.name}」$added 首")
+                val name = snapshot.header?.name?.takeIf { it.isNotBlank() } ?: "在线歌单"
+                val created = library.createPlaylist(name)
+                if (created == null) {
+                    showMessage("创建歌单失败")
+                    return@launch
+                }
+                val distinct = all.distinctBy { song -> song.identityKey() }
+                val added = library.addAllToPlaylist(created.id, distinct)
+                showMessage(
+                    if (hasMore) {
+                        "歌单太长，只存了已拉到的 $added 首（共 ${snapshot.header?.trackCount ?: "?"} 首）"
+                    } else {
+                        "已存为「${created.name}」$added 首"
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showMessage("保存失败：${e.message ?: "未知错误"}")
+            } finally {
+                _state.update { it.copy(saving = false) }
             }
         }
     }
@@ -146,18 +275,27 @@ class OnlinePlaylistViewModel @Inject constructor(
     fun downloadAll() {
         val songs = _state.value.songs
         if (songs.isEmpty()) {
-            _state.update { it.copy(message = "这个歌单还没有歌曲") }
+            showMessage("这个歌单还没有歌曲")
             return
         }
-        val added = downloads.enqueue(songs)
-        _state.update {
-            it.copy(message = if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首")
+        val added = catching { downloads.enqueue(songs) }.getOrElse { error ->
+            showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
+            return
         }
+        showMessage(
+            if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首",
+        )
     }
 
-    fun consumeMessage() {
-        _state.update { it.copy(message = null) }
+    private fun showMessage(text: String) {
+        _state.update { it.copy(message = text, messageSeq = it.messageSeq + 1) }
     }
+
+    /** 只清掉序号对应的那条消息，旧计时器不会把新消息提前清掉 */
+    fun consumeMessage(seq: Long) {
+        _state.update { if (it.messageSeq == seq) it.copy(message = null) else it }
+    }
+
 
     companion object {
         const val ARG_ID = "onlinePlaylistId"

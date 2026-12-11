@@ -9,15 +9,20 @@ import com.yieyu.core.player.PlaybackState
 data class MiniPlayerUiState(
     val song: Song? = null,
     val isPlaying: Boolean = false,
+    val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     val hasNext: Boolean = false,
-    val progress: Float = 0f,
+    val hasPrevious: Boolean = false,
+    /** 进度线分母；逐 tick 进度走 MusicPlayer.positionMs 叶子收集，不进 UiState */
+    val durationMs: Long = 0L,
+    val error: String? = null,
 ) : UiState
 
 sealed interface MiniPlayerIntent : MviIntent {
     data object TogglePlay : MiniPlayerIntent
     data object Next : MiniPlayerIntent
     data object Previous : MiniPlayerIntent
+    data object Retry : MiniPlayerIntent
     data class PlaybackUpdated(val playback: PlaybackState) : MiniPlayerIntent
 }
 

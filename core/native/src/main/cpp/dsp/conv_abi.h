@@ -13,11 +13,14 @@ extern "C" {
  */
 typedef struct yieyu_conv yieyu_conv;
 
+/** sample_rate 8000..192000，channels 1..2（立体声卷积）；不支持返回 NULL */
 yieyu_conv *yieyu_conv_create(int sample_rate, int channels);
 void yieyu_conv_destroy(yieyu_conv *c);
 
 /**
- * 从 wav 字节装载脉冲响应。
+ * 从 wav 字节装载脉冲响应。新 IR 在发布前完整建好并原子替换，
+ * 失败时旧 IR 原样保留；时长 >4s / 文件 >64MB 在分配前拒绝。
+ * 启用状态跟随当前 enabled 目标，装载本身不擅自 enable。
  * @return 1 = 成功；0 = 失败（格式不支持/数据损坏）——调用方必须回退到算法混响
  */
 int yieyu_conv_load_wav(yieyu_conv *c, const uint8_t *bytes, int size);

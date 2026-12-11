@@ -9,6 +9,26 @@
 #include <cstdint>
 #include <cstring>
 
+/*
+ * DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
+ * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。
+ * offset/length 单位为字节；要求 0<=offset、length>=0、
+ * offset+length<=capacity（int64 防溢出）、地址 2 字节对齐（int16）。
+ */
+static bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
+                            int64_t length, const uint8_t **out_addr) {
+    if (buffer == nullptr || offset < 0 || length < 0) return false;
+    const jlong capacity = env->GetDirectBufferCapacity(buffer);
+    if (capacity < 0) return false; /* 非 direct */
+    if (offset + length > (int64_t) capacity) return false;
+    const uint8_t *base = (const uint8_t *) env->GetDirectBufferAddress(buffer);
+    if (base == nullptr) return false;
+    if (((uintptr_t) (base + offset) & 1u) != 0) return false;
+    *out_addr = base + offset;
+    return true;
+}
+
+
 #include "eq31_abi.h"
 
 #include "eq31_presets.h"
@@ -29,10 +49,12 @@ Java_com_yieyu_core_nativebridge_NativeAudioBridge_nativeEqPresetGains(
         JNIEnv *env, jobject /*thiz*/, jint preset, jfloatArray out) {
     if (out == nullptr) return 0;
     if (env->GetArrayLength(out) < yieyu::EQ31_PRESET_BANDS) return 0;
+    if (env->ExceptionCheck()) return 0;
     float table[yieyu::EQ31_PRESET_BANDS];
     const int written = yieyu_eq31_preset_gains((int) preset, table, yieyu::EQ31_PRESET_BANDS);
     if (written <= 0) return 0;
     env->SetFloatArrayRegion(out, 0, written, table);
+    if (env->ExceptionCheck()) return 0;
     return (jint) written;
 }
 
@@ -55,10 +77,13 @@ Java_com_yieyu_core_nativebridge_NativeEq31_nativeSetGains31(
     yieyu_eq31 *eq = eq31_of(handle);
     if (eq == nullptr || gains == nullptr) return;
     jsize length = env->GetArrayLength(gains);
+    if (env->ExceptionCheck()) return;
     if (length <= 0) return;
-    float stack[31];
+    float stack[31] = {0.0f};
     jsize copy = length < 31 ? length : 31;
     env->GetFloatArrayRegion(gains, 0, copy, stack);
+    if (env->ExceptionCheck()) return;
+    /* 长度 10 = 十段增益（abi 层分发并切 bands=10），无需新 JNI 签名 */
     yieyu_eq31_set_gains31(eq, stack, (int) copy);
 }
 
@@ -91,15 +116,18 @@ Java_com_yieyu_core_nativebridge_NativeEq31_nativeProcess(
         JNIEnv *env, jobject /*thiz*/, jlong handle, jobject input, jobject output,
         jint lengthBytes) {
     yieyu_eq31 *eq = eq31_of(handle);
-    if (eq == nullptr || input == nullptr || output == nullptr || lengthBytes <= 0) return 0;
-
-    auto *inBytes = (const uint8_t *) env->GetDirectBufferAddress(input);
-    auto *outBytes = (uint8_t *) env->GetDirectBufferAddress(output);
-    if (inBytes == nullptr || outBytes == nullptr) return 0;  /* 非 direct：让 Kotlin 侧回退 */
-
-    return (jint) yieyu_eq31_process_i16(
-            eq,
-            (const int16_t *) inBytes,
-            (int16_t *) outBytes,
-            (int) (lengthBytes / 2));
+    if (eq == nullptr || lengthBytes <= 0 || (lengthBytes & 1) != 0) return 0;
+    const uint8_t *inBytes = nullptr;
+    const uint8_t *outBytes = nullptr;
+    if (!direct_range_ok(env, input, 0, lengthBytes, &inBytes)) return 0;
+    if (!direct_range_ok(env, output, 0, lengthBytes, &outBytes)) return 0;
+    try {
+        return (jint) yieyu_eq31_process_i16(
+                eq,
+                (const int16_t *) inBytes,
+                (int16_t *) outBytes,
+                (int) (lengthBytes / 2));
+    } catch (...) {
+        return 0;
+    }
 }

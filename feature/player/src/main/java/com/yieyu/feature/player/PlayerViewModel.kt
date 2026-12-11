@@ -13,7 +13,10 @@ import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.ReverbIr
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -37,20 +40,57 @@ class PlayerViewModel @Inject constructor(
      */
     val spectrum: kotlinx.coroutines.flow.StateFlow<FloatArray> = player.spectrum
 
-    /** 已经拉过歌词的歌曲 id，避免每 500ms tick 重复请求 */
-    private var lyricSongId: String? = null
+    /**
+     * 逐 tick 进度独立流：只有进度条/歌词叶子收集。
+     * 以前 positionMs 塞在 PlaybackState 里，整页跟着 tick 重组。
+     */
+    val positionMs: kotlinx.coroutines.flow.StateFlow<Long> = player.positionMs
 
-    /** 已查询过收藏状态的歌曲 id */
-    private var favoriteSongId: String? = null
+    /** 已经拉过歌词的歌曲键（source|id），失败也保留——同曲不循环重试 */
+    private var lyricSongKey: String? = null
+    private var lyricJob: Job? = null
+
+    /** 已查询过收藏状态的歌曲键 */
+    private var favoriteSongKey: String? = null
+
+    /** 混响上一个房间：reducer 已把新 preset 写进状态，process 里比状态恒为"没换" */
+    private var lastReverbPreset: Int = TuningStateStore.restoreInto(PlayerUiState()).reverbPreset
+
+    /** EQ 上一份确定生效的状态，预设表拿不到时回滚到这里 */
+    private var lastGoodEq: Triple<EqPreset, FloatArray, Boolean>? = null
+
+    /** 自定义曲线加载代次：init 的慢加载不能覆盖保存/删除后的新列表 */
+    private var eqLoadGen = 0L
+
+    /** 推子合并下发：每类一个 Job，拖动时只发最后一个值 */
+    private val sliderJobs = mutableMapOf<String, Job>()
+
+    private fun songKey(song: Song?): String? = song?.let { "${it.source.name}|${it.id}" }
+
+    private fun dispatchSlider(key: String, action: () -> Unit) {
+        sliderJobs[key]?.cancel()
+        sliderJobs[key] = viewModelScope.launch {
+            delay(50)
+            action()
+        }
+    }
 
     init {
+        // 恢复调音状态：native 效果还在响，UI 不能回默认装作没开
+        reduce { TuningStateStore.restoreInto(it) }
         viewModelScope.launch {
             player.state.collect { dispatch(PlayerIntent.PlaybackUpdated(it)) }
         }
         // 用户自存曲线：SharedPreferences 读取是同步的，但放到 IO 线程避免首帧卡顿
+        val gen = eqLoadGen
         viewModelScope.launch {
-            val curves = withContext(Dispatchers.IO) { runCatching { eqPresetStore.all() }.getOrDefault(emptyList()) }
-            dispatch(PlayerIntent.EqCustomLoaded(curves))
+            val curves = withContext(Dispatchers.IO) {
+                runCatching { eqPresetStore.all() }.getOrNull()
+            }
+            // 读取失败不 dispatch 空列表（会把已有曲线全清掉）；期间有保存/删除也不覆盖
+            if (curves != null && gen == eqLoadGen) {
+                dispatch(PlayerIntent.EqCustomLoaded(curves))
+            }
         }
     }
 
@@ -64,10 +104,12 @@ class PlayerViewModel @Inject constructor(
                 syncLyric(intent.playback.currentSong)
                 syncFavorite(intent.playback.currentSong)
             }
-            PlayerIntent.ToggleFavorite -> syncFavoriteToggle()
-            PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode.next())
+            is PlayerIntent.ToggleFavorite -> syncFavoriteToggle(intent.song)
+            PlayerIntent.Retry -> player.retryCurrent()
+            PlayerIntent.RetryLyric -> syncLyric(currentState().song, force = true)
+            PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode)
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
-            is PlayerIntent.GainChanged -> player.setGain(intent.gain)
+            is PlayerIntent.GainChanged -> dispatchSlider("gain") { player.setGain(intent.gain) }
             is PlayerIntent.ReverbChanged -> {
                 /*
                  * 换房间 vs 拖推子要分开处理：
@@ -75,7 +117,8 @@ class PlayerViewModel @Inject constructor(
                  * - 拖推子：用用户给的值
                  * 两者都下发到播放器，区别只在"用谁的值"。
                  */
-                val roomChanged = intent.preset != currentState().reverbPreset
+                val roomChanged = intent.preset != lastReverbPreset
+                lastReverbPreset = intent.preset
                 val room = if (roomChanged) ReverbIr.room(intent.preset) else null
                 val wetGain = room?.wet ?: (intent.wet * 2.4f)
                 val dry = room?.dry ?: currentState().reverbDry
@@ -92,12 +135,29 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             is PlayerIntent.ReverbDryChanged -> {
-                player.setReverbMix(intent.dry, currentState().reverbWet * 2.4f)
+                val wet = currentState().reverbWet * 2.4f
+                dispatchSlider("reverbDry") { player.setReverbMix(intent.dry, wet) }
             }
             is PlayerIntent.SurroundChanged ->
-                player.setSurround(intent.mode, intent.amount, intent.speedHz)
+                dispatchSlider("surround") {
+                    player.setSurround(intent.mode, intent.amount, intent.speedHz)
+                }
 
-            is PlayerIntent.EqPresetChanged -> player.setEq(intent.preset.enabled, intent.preset.gains())
+            is PlayerIntent.EqPresetChanged -> {
+                val gains = intent.preset.gainsOrNull()
+                if (gains == null) {
+                    // so 表拿不到：如实提示并回滚选中态，不假装平坦曲线生效
+                    sendEffect(PlayerEffect.ShowMessage("EQ 曲线表不可用，预设未生效"))
+                    lastGoodEq?.let { (preset, oldGains, enabled) ->
+                        reduce {
+                            it.copy(eqPreset = preset, eqGains = oldGains.copyOf(), eqEnabled = enabled)
+                        }
+                    } ?: reduce { it.copy(eqPreset = EqPreset.OFF, eqEnabled = false) }
+                } else {
+                    player.setEq(intent.preset.enabled, gains)
+                    lastGoodEq = Triple(intent.preset, gains.copyOf(), intent.preset.enabled)
+                }
+            }
 
             is PlayerIntent.EqCustomSaveRequested -> {
                 // 存的是"当前这条曲线"，不是某个内置预设
@@ -106,10 +166,11 @@ class PlayerViewModel @Inject constructor(
                     runCatching { eqPresetStore.save(curve) }.getOrDefault(false)
                 }
                 if (ok) {
+                    eqLoadGen++
                     val curves = withContext(Dispatchers.IO) {
-                        runCatching { eqPresetStore.all() }.getOrDefault(emptyList())
+                        runCatching { eqPresetStore.all() }.getOrNull()
                     }
-                    dispatch(PlayerIntent.EqCustomLoaded(curves))
+                    if (curves != null) dispatch(PlayerIntent.EqCustomLoaded(curves))
                     sendEffect(PlayerEffect.ShowMessage("已存为「${com.yieyu.core.domain.model.EqCurves.sanitizeName(intent.name)}」"))
                 } else {
                     sendEffect(PlayerEffect.ShowMessage("存不下这条曲线：名字不能为空，且必须正好 31 段"))
@@ -129,12 +190,13 @@ class PlayerViewModel @Inject constructor(
                 val removed = withContext(Dispatchers.IO) {
                     runCatching { eqPresetStore.delete(intent.name) }.getOrDefault(false)
                 }
-                if (removed) {
-                    val curves = withContext(Dispatchers.IO) {
-                        runCatching { eqPresetStore.all() }.getOrDefault(emptyList())
-                    }
-                    dispatch(PlayerIntent.EqCustomLoaded(curves))
-                } else {
+                eqLoadGen++
+                // 无论成功失败都以存储为准重载：reducer 已乐观移除，失败时要恢复列表
+                val curves = withContext(Dispatchers.IO) {
+                    runCatching { eqPresetStore.all() }.getOrNull()
+                }
+                if (curves != null) dispatch(PlayerIntent.EqCustomLoaded(curves))
+                if (!removed) {
                     sendEffect(PlayerEffect.ShowMessage("没找到这条曲线"))
                 }
             }
@@ -142,8 +204,7 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.EqEnabledChanged -> player.setEq(intent.enabled, currentState().eqGains)
             is PlayerIntent.EqGainChanged -> {
                 val next = currentState().eqGains.copyOf()
-                if (intent.index in next.indices) next[intent.index] = intent.db
-                player.setEq(true, next)
+                dispatchSlider("eqGain") { player.setEq(true, next) }
             }
             PlayerIntent.ResetEqGains -> player.setEq(false, FloatArray(31))
             is PlayerIntent.HiresChanged -> {
@@ -155,7 +216,13 @@ class PlayerViewModel @Inject constructor(
                 // setHrtf 的返回值就是"这轮到底能不能用"。不可用时保持关闭并如实标记，
                 // 界面据此显示"不可用（没链上 Steam Audio）"，绝不假装打开了。
                 val ok = player.setHrtf(intent.enabled)
-                reduce { it.copy(hrtfEnabled = intent.enabled && ok, hrtfAvailable = ok) }
+                reduce {
+                    it.copy(
+                        hrtfEnabled = intent.enabled && ok,
+                        // 关闭时 setHrtf(false) 的返回值不代表不可用
+                        hrtfAvailable = if (intent.enabled) ok else it.hrtfAvailable,
+                    )
+                }
             }
             is PlayerIntent.VinylToggled -> player.setVinyl(
 
@@ -165,39 +232,73 @@ class PlayerViewModel @Inject constructor(
                 noise = true,
                 wow = true,
             )
-            is PlayerIntent.VinylAmountChanged -> player.setVinyl(
-                enabled = true,
-                amount = intent.amount,
-                tube = true,
-                noise = true,
-                wow = true,
-            )
+            is PlayerIntent.VinylAmountChanged -> {
+                val enabled = currentState().vinylEnabled
+                dispatchSlider("vinyl") {
+                    player.setVinyl(
+                        enabled = enabled,
+                        amount = intent.amount,
+                        tube = true,
+                        noise = true,
+                        wow = true,
+                    )
+                }
+            }
             else -> Unit
+        }
+        // 只在调音类 intent 后存快照，播放 tick 不做无谓拷贝
+        if (intent !is PlayerIntent.PlaybackUpdated && intent !is PlayerIntent.LyricLoaded &&
+            intent !is PlayerIntent.LyricFailed
+        ) {
+            TuningStateStore.save(currentState())
         }
     }
 
-    private fun syncFavoriteToggle() {
-        val song = currentState().song ?: return
+    private fun syncFavoriteToggle(clickedSong: Song?) {
+        // 按点击时快照收藏：连点/切歌竞态下不收藏错歌
+        val song = clickedSong ?: return
+        // 复合键版：跨平台同 id 不串收藏
         favorites.toggle(song)
-        dispatch(PlayerIntent.FavoriteLoaded(favorites.isFavorite(song.id)))
+        dispatch(PlayerIntent.FavoriteLoaded(songKey(song), favorites.isFavorite(song)))
     }
 
     private fun syncFavorite(song: Song?) {
-        if (song?.id == favoriteSongId) return
-        favoriteSongId = song?.id
-        dispatch(PlayerIntent.FavoriteLoaded(song != null && favorites.isFavorite(song.id)))
+        val key = songKey(song)
+        if (key == favoriteSongKey) return
+        favoriteSongKey = key
+        dispatch(
+            PlayerIntent.FavoriteLoaded(
+                key,
+                song != null && favorites.isFavorite(song),
+            ),
+        )
     }
 
-    private suspend fun syncLyric(song: Song?) {
-        if (song?.id == lyricSongId) return
-        lyricSongId = song?.id
-
+    private fun syncLyric(song: Song?, force: Boolean = false) {
+        val key = songKey(song)
+        if (!force && key == lyricSongKey) return
+        lyricSongKey = key
+        lyricJob?.cancel()
         // 切歌先清空，避免旧歌词串台
-        dispatch(PlayerIntent.LyricLoaded(Lyric.EMPTY))
+        dispatch(PlayerIntent.LyricLoaded(key, Lyric.EMPTY))
         if (song == null) return
-
-        getLyric(song.id)
-            .onSuccess { dispatch(PlayerIntent.LyricLoaded(it)) }
-            .onFailure { sendEffect(PlayerEffect.ShowMessage("歌词加载失败")) }
+        lyricJob = viewModelScope.launch {
+            try {
+                getLyric(song)
+                    .onSuccess {
+                        if (lyricSongKey == key) dispatch(PlayerIntent.LyricLoaded(key, it))
+                    }
+                    .onFailure {
+                        if (lyricSongKey == key) {
+                            // 失败**保留 key**：同曲不再每 tick 循环重试打网络，
+                            // Toast 只报这一次；切歌或手动 RetryLyric 才再请求。
+                            dispatch(PlayerIntent.LyricFailed(key))
+                            sendEffect(PlayerEffect.ShowMessage("歌词加载失败"))
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
     }
 }

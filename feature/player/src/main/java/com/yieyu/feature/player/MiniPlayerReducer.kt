@@ -9,13 +9,17 @@ internal object MiniPlayerReducer : Reducer<MiniPlayerUiState, MiniPlayerIntent>
             is MiniPlayerIntent.PlaybackUpdated -> current.copy(
                 song = intent.playback.currentSong,
                 isPlaying = intent.playback.isPlaying,
+                playWhenReady = intent.playback.playWhenReady,
                 isBuffering = intent.playback.isBuffering,
                 hasNext = intent.playback.hasNext,
-                progress = intent.playback.progress,
+                hasPrevious = intent.playback.hasPrevious,
+                durationMs = intent.playback.durationMs,
+                error = intent.playback.error,
             )
 
             MiniPlayerIntent.TogglePlay -> current
             MiniPlayerIntent.Next -> current
             MiniPlayerIntent.Previous -> current
+            MiniPlayerIntent.Retry -> current.copy(error = null, isBuffering = true)
         }
 }

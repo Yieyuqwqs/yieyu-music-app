@@ -59,16 +59,20 @@ class CatalogParsingTest {
         val body = json(
             """
             {"songs":[
-              {"id":1,"name":"老接口","artists":[{"name":"甲"},{"name":"乙"}],
-               "album":{"name":"专A","picUrl":"https://a.jpg"},"duration":300000},
-              {"id":2,"name":"新接口","ar":[{"name":"丙"}],
-               "al":{"name":"专B","picUrl":""},"dt":240000}
+              {"id":1,"name":"老接口","artists":[{"id":11,"name":"甲"},{"id":12,"name":"乙"}],
+               "album":{"id":101,"name":"专A","picUrl":"https://a.jpg"},"duration":300000},
+              {"id":2,"name":"新接口","ar":[{"id":13,"name":"丙"}],
+               "al":{"id":102,"name":"专B","picUrl":""},"dt":240000}
             ]}
             """.trimIndent(),
         )
         val songs = parseSongsByIds(body)
         assertEquals(2, songs.size)
         assertEquals("甲/乙", songs[0].artist)
+        assertEquals("11", songs[0].artistId)
+        assertEquals("101", songs[0].albumId)
+        assertEquals("13", songs[1].artistId)
+        assertEquals("102", songs[1].albumId)
         assertEquals("专A", songs[0].album)
         assertEquals("https://a.jpg", songs[0].cover)
         assertEquals(300000L, songs[0].durationMs)
@@ -128,8 +132,8 @@ class CatalogParsingTest {
             json(
                 """
                 {"code":200,"album":{"id":383030939,"name":"夜曲","picUrl":"https://c.jpg",
-                 "artist":{"name":"周杰伦"},"publishTime":1561939200000,
-                 "songs":[{"id":1,"name":"夜曲","ar":[{"name":"周杰伦"}],"dt":226000}]}}
+                 "artist":{"id":6452,"name":"周杰伦"},"publishTime":1561939200000,
+                 "songs":[{"id":1,"name":"夜曲","ar":[{"id":6452,"name":"周杰伦"}],"dt":226000}]}}
                 """.trimIndent(),
             ),
         )!!
@@ -139,6 +143,29 @@ class CatalogParsingTest {
         assertEquals("2019", album.publishYear)
         assertEquals(1, album.songs.size)
         assertEquals("周杰伦", album.songs[0].artist)
+        assertEquals("6452", album.artistId)
+        assertEquals("383030939", album.songs[0].albumId)
+        assertEquals("6452", album.songs[0].artistId)
+    }
+
+    @Test
+    fun albumDetail_readsV1TopLevelSongs() {
+        // /api/v1/album 实测形态：曲目在顶层 songs、字段 ar/al
+        val album = parseAlbumDetail(
+            json(
+                """
+                {"code":200,"resourceState":true,
+                 "album":{"id":21349,"name":"看我72变","picUrl":"https://c.jpg",
+                  "artist":{"id":7219,"name":"蔡依林"},"publishTime":1046812800000},
+                 "songs":[{"id":9,"name":"看我72变","ar":[{"id":7219,"name":"蔡依林"}],
+                  "al":{"id":21349,"name":"看我72变","picUrl":"https://c.jpg"},"dt":213000}]}
+                """.trimIndent(),
+            ),
+        )!!
+        assertEquals("看我72变", album.name)
+        assertEquals("7219", album.artistId)
+        assertEquals(1, album.songs.size)
+        assertEquals("21349", album.songs[0].albumId)
     }
 
     @Test

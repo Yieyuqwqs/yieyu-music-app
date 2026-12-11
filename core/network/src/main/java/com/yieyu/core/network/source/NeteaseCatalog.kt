@@ -52,6 +52,7 @@ data class NeteaseAlbumDetail(
     val artist: String?,
     val publishYear: String?,
     val songs: List<NeteaseSong>,
+    val artistId: String? = null,
 )
 
 /** 歌手详情（热门歌曲 + 专辑） */
@@ -71,13 +72,15 @@ internal fun parsePlaylistDetail(body: JsonObject): NeteasePlaylistDetail? {
     val trackIds = (p["trackIds"] as? JsonArray)
         ?.mapNotNull { (it as? JsonObject)?.str("id") }
         .orEmpty()
+        // 同一首歌在歌单里出现两次时去重：重复 id 会让列表 key 撞车、分页也错位
+        .distinct()
     return NeteasePlaylistDetail(
         id = id,
         name = p.str("name").orEmpty(),
-        cover = p.str("coverImgUrl")?.takeIf { it.isNotBlank() },
+        cover = p.str("coverImgUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
         description = p.str("description")?.takeIf { it.isNotBlank() },
-        trackCount = p.int("trackCount") ?: trackIds.size,
-        playCount = p.long("playCount") ?: 0L,
+        trackCount = (p.int("trackCount") ?: trackIds.size).coerceAtLeast(0),
+        playCount = (p.long("playCount") ?: 0L).coerceAtLeast(0L),
         creator = ((p["creator"] as? JsonObject)?.str("nickname"))?.takeIf { it.isNotBlank() },
         trackIds = trackIds,
     )
@@ -104,19 +107,21 @@ internal fun parseSongsByIds(body: JsonObject): List<NeteaseSong> {
 private fun parseSongArray(array: JsonArray): List<NeteaseSong> = array.mapNotNull { element ->
     val item = element as? JsonObject ?: return@mapNotNull null
     val id = item.str("id") ?: return@mapNotNull null
-    val name = item.str("name") ?: return@mapNotNull null
-    val artists = (item["artists"] as? JsonArray ?: item["ar"] as? JsonArray)
-        ?.mapNotNull { a -> (a as? JsonObject)?.str("name") }
-        ?.filter { it.isNotBlank() }
-        .orEmpty()
+    val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    val artistItems = (item["artists"] as? JsonArray ?: item["ar"] as? JsonArray)
+        ?.mapNotNull { it as? JsonObject }.orEmpty()
+    val artists = artistItems.mapNotNull { it.str("name") }.filter { it.isNotBlank() }
     val album = item["album"] as? JsonObject ?: item["al"] as? JsonObject
     NeteaseSong(
         id = id,
         name = name,
         artist = artists.joinToString("/"),
+        artists = artists,
         album = album?.str("name")?.takeIf { it.isNotBlank() },
-        cover = album?.str("picUrl")?.takeIf { it.isNotBlank() },
-        durationMs = item.long("dt") ?: item.long("duration") ?: 0L,
+        albumId = album?.str("id")?.takeIf { it != "0" },
+        artistId = artistItems.firstOrNull()?.str("id")?.takeIf { it != "0" },
+        cover = album?.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+        durationMs = (item.long("dt") ?: item.long("duration") ?: 0L).coerceAtLeast(0L),
     )
 }
 
@@ -129,7 +134,7 @@ internal fun parseToplists(body: JsonObject): List<NeteaseChart> {
         NeteaseChart(
             id = id,
             name = name,
-            cover = item.str("coverImgUrl")?.takeIf { it.isNotBlank() },
+            cover = item.str("coverImgUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             updateFrequency = item.str("updateFrequency")?.takeIf { it.isNotBlank() },
         )
     }
@@ -145,10 +150,10 @@ internal fun parsePersonalizedPlaylists(body: JsonObject): List<NeteasePlaylistD
         NeteasePlaylistDetail(
             id = id,
             name = name,
-            cover = item.str("picUrl")?.takeIf { it.isNotBlank() },
+            cover = item.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             description = item.str("copywriter")?.takeIf { it.isNotBlank() },
-            trackCount = item.int("trackCount") ?: 0,
-            playCount = item.long("playCount") ?: 0L,
+            trackCount = (item.int("trackCount") ?: 0).coerceAtLeast(0),
+            playCount = (item.long("playCount") ?: 0L).coerceAtLeast(0L),
             creator = null,
             trackIds = emptyList(),
         )
@@ -158,32 +163,40 @@ internal fun parsePersonalizedPlaylists(body: JsonObject): List<NeteasePlaylistD
 internal fun parseAlbumDetail(body: JsonObject): NeteaseAlbumDetail? {
     val a = body["album"] as? JsonObject ?: return null
     val id = a.str("id") ?: return null
-    val songs = (a["songs"] as? JsonArray)
+    // 老接口曲目在 album.songs，新接口 /api/v1/album 曲目在顶层 songs，两种都认
+    val songs = ((a["songs"] as? JsonArray) ?: (body["songs"] as? JsonArray))
         ?.mapNotNull { element ->
             val item = element as? JsonObject ?: return@mapNotNull null
             val songId = item.str("id") ?: return@mapNotNull null
             val name = item.str("name") ?: return@mapNotNull null
-            val artists = (item["ar"] as? JsonArray ?: item["artists"] as? JsonArray)
-                ?.mapNotNull { x -> (x as? JsonObject)?.str("name") }
-                ?.filter { it.isNotBlank() }
-                .orEmpty()
+            val artistItems = (item["ar"] as? JsonArray ?: item["artists"] as? JsonArray)
+                ?.mapNotNull { it as? JsonObject }.orEmpty()
+            val artists = artistItems.mapNotNull { it.str("name") }.filter { it.isNotBlank() }
+            // 曲目自带 al 时以它为准，没有就用专辑本身的 id/名
+            val trackAlbum = item["al"] as? JsonObject ?: item["album"] as? JsonObject
             NeteaseSong(
                 id = songId,
                 name = name,
                 artist = artists.joinToString("/"),
-                album = a.str("name"),
-                cover = a.str("picUrl")?.takeIf { it.isNotBlank() },
-                durationMs = item.long("dt") ?: item.long("duration") ?: 0L,
+                artists = artists,
+                album = trackAlbum?.str("name") ?: a.str("name"),
+                albumId = trackAlbum?.str("id")?.takeIf { it != "0" } ?: id,
+                artistId = artistItems.firstOrNull()?.str("id")?.takeIf { it != "0" },
+                cover = a.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+                durationMs = (item.long("dt") ?: item.long("duration") ?: 0L).coerceAtLeast(0L),
             )
         }
         .orEmpty()
+        .distinctBy { it.id }
     return NeteaseAlbumDetail(
         id = id,
         name = a.str("name").orEmpty(),
-        cover = a.str("picUrl")?.takeIf { it.isNotBlank() },
+        cover = a.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
         artist = ((a["artist"] as? JsonObject)?.str("name"))?.takeIf { it.isNotBlank() },
         publishYear = a.long("publishTime")?.let { formatYear(it) },
         songs = songs,
+        artistId = ((a["artist"] as? JsonObject)?.str("id"))?.takeIf { it != "0" }
+            ?: songs.firstOrNull()?.artistId,
     )
 }
 
@@ -196,8 +209,8 @@ internal fun parseArtistDetail(body: JsonObject): NeteaseArtistDetail? {
     return NeteaseArtistDetail(
         id = id,
         name = artist.str("name").orEmpty(),
-        avatar = artist.str("picUrl")?.takeIf { it.isNotBlank() },
-        albumCount = artist.int("albumSize") ?: 0,
+        avatar = artist.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+        albumCount = (artist.int("albumSize") ?: 0).coerceAtLeast(0),
         hotSongs = hotSongs,
     )
 }
@@ -211,7 +224,7 @@ internal fun parseArtistAlbums(body: JsonObject): List<NeteaseAlbumMeta> {
         NeteaseAlbumMeta(
             id = id,
             name = name,
-            cover = item.str("picUrl")?.takeIf { it.isNotBlank() },
+            cover = item.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             publishYear = item.long("publishTime")?.let { formatYear(it) },
         )
     }
@@ -228,7 +241,9 @@ private fun formatYear(epochMs: Long): String? {
     if (epochMs <= 0L) return null
     val calendar = java.util.GregorianCalendar()
     calendar.timeInMillis = epochMs
-    return calendar.get(java.util.Calendar.YEAR).toString()
+    val year = calendar.get(java.util.Calendar.YEAR)
+    // 服务端偶尔给秒级时间戳或 0 附近的值，算出 1970/五位数年份不如不显示
+    return if (year in 1900..2100) year.toString() else null
 }
 
 // JSON 取值扩展（str/int/long）复用 ResolveClient.kt 里已有的 internal 版本：

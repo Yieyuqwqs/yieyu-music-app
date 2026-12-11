@@ -30,6 +30,32 @@ internal object HeadPoseMath {
 
     fun conjugate(q: FloatArray): FloatArray = floatArrayOf(-q[0], -q[1], -q[2], q[3])
 
+    /**
+     * Android rotation vector 是 ENU 帧（X 东、Y 北、Z 上），水平转动绕 Z；
+     * 本文件其余数学是 Y-up（绕 Y 偏航）。相对四元数进 poseFromRelative 前
+     * 必须重映射 (x,y,z,w) -> (x,z,-y,w)，否则真实 yaw 被当 tilt 衰减成 roll。
+     * 同时统一到 w>=0 半球，传感器符号翻转时不跳变。
+     */
+    fun remapEnuToYUp(q: FloatArray): FloatArray {
+        val sign = if (q[3] < 0f) -1f else 1f
+        return normalize(floatArrayOf(sign * q[0], sign * q[2], -sign * q[1], sign * q[3]))
+    }
+
+    /** ENU 原始姿态 -> Y-up 相对姿态（raw · ref⁻¹ 后重映射） */
+    fun relativeFromEnu(raw: FloatArray, reference: FloatArray): FloatArray =
+        remapEnuToYUp(multiply(raw, conjugate(reference)))
+
+    /** ENU 两帧之间的偏航角速度（绕 ENU Z = 重映射后的 Y） */
+    fun angularVelocityYawEnu(previous: FloatArray?, current: FloatArray, seconds: Float): Float {
+        if (previous == null) return 0f
+        if (seconds <= 0.0005f || seconds >= 0.5f) return 0f
+        val delta = remapEnuToYUp(multiply(current, conjugate(previous)))
+        val sinHalf = kotlin.math.sqrt(kotlin.math.max(0f, 1f - delta[3] * delta[3]))
+        if (sinHalf <= 1e-4f) return 0f
+        val angle = 2f * kotlin.math.acos(delta[3].coerceIn(-1f, 1f))
+        return (delta[1] / sinHalf) * angle / seconds
+    }
+
     fun normalize(q: FloatArray): FloatArray {
         val length = kotlin.math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
         if (length < 1e-6f) return floatArrayOf(0f, 0f, 0f, 1f)

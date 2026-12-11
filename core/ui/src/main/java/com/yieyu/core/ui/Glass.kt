@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -15,30 +14,41 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 
 /**
- * 流体玻璃卡片：半透明 + 细描边 + 顶部高光。
- * API 31+ 的模糊由调用方通过 Modifier.blur 传入背景做，避免 24~30 无效果。
+ * 玻璃卡片：半透明底 + 细描边 + 顶部高光。
+ *
+ * 默认值全部走主题令牌——底色与文字反相、透明度是用户在设置里调的那个值，
+ * 所以换背景图后所有卡片自动跟随，不用逐页改。
+ * 调用方仍可传 tint/alpha 覆盖（如 MiniPlayer 用封面色时自己保证对比度）。
  */
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(22.dp),
-    tint: Color = Color.White,
-    alpha: Float = 0.22f,
-    borderAlpha: Float = 0.35f,
+    shape: Shape = YieYuShapes.large,
+    tint: Color? = null,
+    alpha: Float? = null,
+    borderAlpha: Float? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val tokens = LocalYieYuTokens.current
+    val resolvedTint = tint ?: tokens.glassTint
+    val resolvedAlpha = alpha ?: tokens.glassAlpha
+    val resolvedBorder = tokens.glassBorder.copy(
+        alpha = borderAlpha ?: tokens.glassBorder.alpha,
+    )
     Box(
         modifier = modifier
             .clip(shape)
-            .background(tint.copy(alpha = alpha))
-            .border(1.dp, Color.White.copy(alpha = borderAlpha), shape)
+            .background(resolvedTint.copy(alpha = resolvedAlpha))
+            .border(1.dp, resolvedBorder, shape)
             .background(
                 brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
+                    listOf(
+                        tokens.onBackground.copy(alpha = 0.10f),
+                        Color.Transparent,
+                    ),
                 ),
                 shape = RectangleShape,
             ),
         content = content,
     )
 }
-

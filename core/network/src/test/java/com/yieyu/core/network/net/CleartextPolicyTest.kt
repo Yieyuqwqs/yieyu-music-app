@@ -29,6 +29,33 @@ class CleartextPolicyTest {
     }
 
     @Test
+    fun kugouSearchHost_isWhitelistedForCleartext() {
+        // 酷狗搜索 https 实测不通、只有 http；只精确放行这一个域名
+        assertFalse(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "mobilecdn.kugou.com",
+            ),
+        )
+        // 子域名/仿冒域名不在白名单
+        assertTrue(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "mobilecdn.kugou.com.evil.com",
+            ),
+        )
+        assertTrue(
+            CleartextPolicy.shouldBlock(
+                isHttps = false,
+                allowCleartext = false,
+                host = "www.kugou.com",
+            ),
+        )
+    }
+
+    @Test
     fun explain_tellsUserHowToAllow() {
         val text = CleartextPolicy.explain("http://example.com/song.mp3")
         assertTrue("错误文案必须包含地址，否则用户不知道拦的是哪条", text.contains("http://example.com/song.mp3"))

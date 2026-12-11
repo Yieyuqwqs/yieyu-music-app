@@ -54,6 +54,7 @@ internal fun EqEditor(
     gains: FloatArray,
     enabled: Boolean,
     preset: EqPreset,
+    customName: String? = null,
     onGain: (index: Int, db: Float) -> Unit,
     onEnabled: (Boolean) -> Unit,
     onPreset: (EqPreset) -> Unit,
@@ -91,7 +92,8 @@ internal fun EqEditor(
                 ) {
                     EqPreset.entries.filter { it != EqPreset.OFF }.forEach { item ->
                         FilterChip(
-                            selected = preset == item,
+                            // 自定义曲线生效时内置预设不高亮，两边互斥
+                            selected = preset == item && customName == null,
                             onClick = { onPreset(item) },
                             label = { Text(item.label) },
                         )
@@ -200,7 +202,13 @@ private fun BandColumn(hz: Int, db: Float, onChange: (Float) -> Unit) {
             },
         )
         Text(
-            text = if (db > 0.05f) "+${db.toInt()}" else if (db < -0.05f) "${db.toInt()}" else "0",
+            text = if (db > 0.05f) {
+                "+${kotlin.math.round(db).toInt()}"
+            } else if (db < -0.05f) {
+                "${kotlin.math.round(db).toInt()}"
+            } else {
+                "0"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -209,7 +217,6 @@ private fun BandColumn(hz: Int, db: Float, onChange: (Float) -> Unit) {
 
 /** 20 → "20"，1000 → "1k"，16000 → "16k" */
 internal fun formatBandHz(hz: Int): String = when {
-    hz >= 10000 -> (hz / 1000).toString() + "k"
     hz >= 1000 -> (hz / 1000f).toString().removeSuffix(".0") + "k"
     else -> hz.toString()
 }

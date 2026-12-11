@@ -7,7 +7,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
  * 音源的公共协议常量。
  *
  * 分工（这就是本项目的核心约定）：
- * - **搜索 / 联想 / 歌词 / 封面：客户端自己做**（网易云公开接口，见 [NeteaseApi]）
+ * - **搜索 / 联想 / 歌词 / 封面：客户端自己做**（各平台公开接口，见 PlatformSearchProvider）
  * - **id → 直链：交给解析服务**（IKUN 系 `POST /app/getUrl`，或自建 LX-Source 网关）
  *
  * 解析服务有两种后端，[ResolveClient] 会自动识别：
@@ -15,7 +15,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
  * ```
  * IKUN 系（c.wwwweb.top 这种）：
  *   POST {base}/app/getUrl
- *   body {platform: wyy|qq|kugou|kuwo, musicId, quality, authst}
+ *   body {platform: wyy|qq|kugou|kuwo, musicId, quality}
  *   →    {code:200, url, ekey, quality, _cacheTTL, message}
  *
  * LX-Source 网关（127.0.0.1:1101 这种）：
@@ -27,9 +27,6 @@ object SourceProtocol {
 
     const val LX_PREFIX = "/api/v0"
     const val IKUN_PATH = "/app/getUrl"
-
-    /** IKUN 系校验卡密：`POST {base}/app/checkAuth {authst}` → `{valid, message}` */
-    const val IKUN_CHECK_AUTH_PATH = "/app/checkAuth"
 
     /** 成功码：IKUN 用 200，LX-Source 混用 0 与 200；缺失一律不算成功 */
     fun isSuccess(code: Int?): Boolean = code == 0 || code == 200
@@ -58,21 +55,77 @@ object SourceProtocol {
      */
     fun normalizeBase(raw: String): String {
         var base = raw.trim()
-        if (base.isEmpty()) return ""
+        if (base.isEmpty() || base.any { it.isWhitespace() || it.isISOControl() }) return ""
+        // query/fragment 不是服务地址的一部分，留着会让路径拼到 ? 后面；userinfo 更是钓鱼式写法
+        base = base.substringBefore('#').substringBefore('?')
         if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) {
-            // 没有协议：带端口的当本机/内网（http），否则走 https
-            base = if (Regex(""":\d{2,5}""").containsMatchIn(base) || base.startsWith("192.168.") ||
-                base.startsWith("10.") || base.startsWith("127.")
-            ) "http://$base" else "https://$base"
+            // 没有协议：本机/内网（或带端口的内网地址）走 http，其余走 https。
+            // 注意不能用 startsWith("192.168.") 判断内网——192.168.evil.com 是公网域名。
+            val host = base.substringBefore('/').substringBefore(':')
+            base = if (isPrivateHost(host)) "http://$base" else "https://$base"
         }
+        val authority = base.substringAfter("://").substringBefore('/')
+        if (authority.isBlank() || '@' in authority) return ""
+        val host = authority.substringBefore(':')
+        val port = authority.substringAfter(':', "")
+        if (host.isBlank() || (port.isNotEmpty() && ((port.toIntOrNull() ?: 0) !in 1..65535))) return ""
         base = base.trimEnd('/')
         base = base.replace(Regex("/api/v0/*$", RegexOption.IGNORE_CASE), "")
         return base.trimEnd('/')
     }
 
+    /** 本机/局域网主机（自建网关常见形态）；公网域名哪怕长得像 IP 前缀也不算 */
+    fun isPrivateHost(host: String): Boolean {
+        val h = host.trim().trim('[', ']').lowercase()
+        if (h == "localhost" || h == "::1") return true
+        val parts = h.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        return octets[0] == 127 || octets[0] == 10 ||
+            (octets[0] == 192 && octets[1] == 168) ||
+            (octets[0] == 172 && octets[1] in 16..31)
+    }
+
+    /** 直链必须是带 host 的 http(s)；file:/content:/javascript: 之类一律拒绝 */
+    fun isValidHttpUrl(url: String?): Boolean {
+        if (url.isNullOrBlank() || url.any { it.isWhitespace() || it.isISOControl() }) return false
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()
+        return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank() && uri.userInfo == null
+    }
+
+    /**
+     * TTL 秒数 → 过期时刻。服务端给多少信多少会被一个天文数字骗到缓存永不过期
+     * （甚至乘 1000 溢出成负数），所以钳到 [MAX_TTL_MS]。
+     */
+    fun expiresAtFromTtlSeconds(ttlSeconds: Long?, nowMs: Long): Long? {
+        if (ttlSeconds == null || ttlSeconds <= 0L) return null
+        return nowMs + minOf(ttlSeconds, MAX_TTL_MS / 1000L) * 1000L
+    }
+
+    /**
+     * LX 网关的 expi 语义不统一：可能是「还能活多少秒」，也可能是 epoch 秒/毫秒。
+     * 按量级归一并钳制：已过期的当没有过期信息（让上层按默认 TTL 处理），
+     * 远未来的钳到上限，避免一条坏数据让直链缓存永不过期。
+     */
+    fun expiresAtFromExpi(expi: Long?, nowMs: Long): Long? {
+        if (expi == null || expi <= 0L) return null
+        val candidate = when {
+            expi >= EPOCH_MS_FLOOR -> expi // epoch 毫秒
+            expi >= EPOCH_SEC_FLOOR -> expi * 1000L // epoch 秒
+            else -> nowMs + minOf(expi, MAX_TTL_MS / 1000L) * 1000L // 剩余秒数
+        }
+        if (candidate <= nowMs) return null
+        return minOf(candidate, nowMs + MAX_TTL_MS)
+    }
+
+    private const val MAX_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val EPOCH_SEC_FLOOR = 1_000_000_000L
+    private const val EPOCH_MS_FLOOR = 1_000_000_000_000L
+
     fun lxUrl(base: String, path: String): String = normalizeBase(base) + LX_PREFIX + path
     fun ikunUrl(base: String): String = normalizeBase(base) + IKUN_PATH
-    fun ikunCheckAuthUrl(base: String): String = normalizeBase(base) + IKUN_CHECK_AUTH_PATH
 
     /**
      * 占位音频判定。
@@ -93,13 +146,34 @@ object SourceProtocol {
     /** 解析服务回报的**实际**音质 → 客户端档位 */
     fun qualityOf(word: String?, fallback: AudioQuality): AudioQuality =
         when (word?.trim()?.lowercase()) {
-            "master", "zhenpin" -> AudioQuality.MASTER
+            "master", "zhenpin", "jymaster" -> AudioQuality.MASTER
             "flac24bit", "hires", "fl24", "hi_res", "lossless_24bit" -> AudioQuality.FLAC_24BIT
             "flac", "lossless", "sq" -> AudioQuality.FLAC
-            "320k", "192k", "hq" -> AudioQuality.HIGH
+            "320k", "192k", "hq", "exhigh" -> AudioQuality.HIGH
             "128k", "standard" -> AudioQuality.STANDARD
             else -> fallback
         }
+
+    /** 远程配置的 minQuality 词 → 档位；不认识/空白 = 不限制 */
+    fun minQualityOf(word: String?): AudioQuality? = when (word?.trim()?.lowercase()) {
+        "128k", "standard" -> AudioQuality.STANDARD
+        "320k", "exhigh" -> AudioQuality.HIGH
+        "flac", "lossless" -> AudioQuality.FLAC
+        "flac24bit", "hires" -> AudioQuality.FLAC_24BIT
+        "master", "jymaster" -> AudioQuality.MASTER
+        else -> null
+    }
+
+    /**
+     * 降档梯子（档位版）：从请求档位往下，但**不许降到 minQuality 以下**；
+     * 请求本身低于下限时从下限开始。以前 minQuality 只在远程配置里校验、
+     * 从没真正参与解析，等于这个开关是摆设。
+     */
+    fun ladder(requested: AudioQuality, minQuality: AudioQuality?): List<AudioQuality> {
+        val floor = minQuality?.ordinal ?: 0
+        val start = maxOf(requested.ordinal, floor)
+        return (start downTo floor).map { AudioQuality.entries[it] }
+    }
 
     // ------------------------------------------------------------ 平台映射
 
@@ -109,10 +183,12 @@ object SourceProtocol {
         MusicPlatform.QQ -> "qq"
         MusicPlatform.KUGOU -> "kugou"
         MusicPlatform.KUWO -> "kuwo"
+        // 实测（2026-12-11）：platform=qishui + 歌单详情 track id 回 code 200 有 url
+        MusicPlatform.QISHUI -> "qishui"
         else -> null
     }
 
-    /** 客户端平台 → LX-Source 的二字码 */
+    /** 客户端平台 → LX-Source 的二字码（汽水二字码未实测，不编造） */
     fun lxPlatformOf(platform: MusicPlatform): String? = when (platform) {
         MusicPlatform.NETEASE -> "wy"
         MusicPlatform.QQ -> "tx"
@@ -121,11 +197,12 @@ object SourceProtocol {
         else -> null
     }
 
-    /** 客户端目前只实现了网易云的搜索（其余平台没有可用的公开搜索接口） */
+    /** 客户端搜索是否接通（完整或降级都算） */
     fun supportsClientSearch(platform: MusicPlatform): Boolean = platform.searchable
 
     fun noSearchMessage(platform: MusicPlatform): String =
-        "${platform.label} 没有可用的公开搜索接口：搜索在客户端完成，目前只接了网易云（解析仍支持 wyy/qq/kugou/kuwo）"
+        "${platform.label}未接入：没有可用的匿名公开搜索接口（实测确认），" +
+            "解析服务也没有这个平台的映射"
 }
 
 

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  明文策略：
+  - base 保持允许：自建解析网关常见无证书、音频直链 http 回退都依赖它；
+    真正的默认拦截在代码层 CleartextGuard（用户不开「允许明文 http」就拦）。
+    这里若把 base 关死，局域网网关（任意内网 IP）将无法用 NSC 动态白名单放行。
+  - 酷狗搜索域名精确放行：实测 mobilecdn.kugou.com 的 https 连接被关、只有 http 通，
+    搜索只传关键词元数据、不带凭据。守卫层有同一份域名白名单。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">mobilecdn.kugou.com</domain>
+    </domain-config>
+</network-security-config>

@@ -1,6 +1,7 @@
 package com.yieyu.core.network.config
 
 import android.content.Context
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.source.SourceProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -39,6 +41,11 @@ data class RemoteConfig(
     val apiKey: String? = null,
     /** 客户端搜索总开关（紧急关闭用） */
     val searchEnabled: Boolean = true,
+    /**
+     * 按平台关搜索：填平台 apiValue（netease/qq/kugou/kuwo/bilibili…）。
+     * 某个平台接口整体挂了时只关它，不用把所有平台的搜索一起关掉。
+     */
+    val disabledSearchPlatforms: List<String>? = null,
     /** 公告，显示在设置页 */
     val note: String? = null,
     /** 最低允许音质（例如 "128k"），空 = 不限制 */
@@ -76,37 +83,95 @@ class RemoteConfigRepository @Inject constructor(
 
     fun searchEnabled(): Boolean = _config.value.searchEnabled
 
-    /** 启动时后台拉一次，失败静默（不影响使用） */
+    /** 某个平台的客户端搜索是否开着：总开关关则全关，否则看平台黑名单 */
+    fun searchEnabled(platform: com.yieyu.core.domain.repository.MusicPlatform): Boolean {
+        val config = _config.value
+        if (!config.searchEnabled) return false
+        val disabled = config.disabledSearchPlatforms.orEmpty()
+        return disabled.none { it.equals(platform.apiValue, ignoreCase = true) }
+    }
+
+    /** 最低允许音质（远程配置）；null = 不限制。解析降档不许降到它以下 */
+    fun minQuality(): AudioQuality? = SourceProtocol.minQualityOf(_config.value.minQuality)
+
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var refreshJob: kotlinx.coroutines.Job? = null
+
+    /** 启动时后台拉一次，失败静默（不影响使用）；重复调用不叠加请求 */
     fun refreshAsync() {
-        scope.launch { runCatching { refresh() } }
+        if (refreshJob?.isActive == true) return
+        refreshJob = scope.launch {
+            try {
+                refresh()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 后台刷新失败静默：继续用上次成功的配置
+            }
+        }
     }
 
     /** 手动刷新：设置页「检查更新」 */
-    suspend fun refresh(): Result<RemoteConfig> = withContext(Dispatchers.IO) {
-        runCatching {
-            val text = fetch()
-            val parsed = json.decodeFromString(RemoteConfig.serializer(), text)
-            validate(parsed)
-            prefs.edit()
-                .putString(KEY_CONFIG, text)
-                .putLong(KEY_CHECKED_AT, System.currentTimeMillis())
-                .apply()
-            _config.value = parsed
-            parsed
+    suspend fun refresh(): Result<RemoteConfig> = refreshMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val result = runCatching {
+                val text = fetch()
+                val parsed = sanitize(json.decodeFromString(RemoteConfig.serializer(), text))
+                validate(parsed)
+                // 版本只进不退：旧配置被重放（CDN 缓存/中间人）不能把新地址盖回去
+                val current = _config.value
+                require(current.version <= 0 || parsed.version >= current.version) {
+                    "远程配置版本回退：${parsed.version} < ${current.version}，拒绝"
+                }
+                prefs.edit()
+                    // 落盘的是清洗后的版本，不是原文：原文里多余的空白/超长公告不进存储
+                    .putString(KEY_CONFIG, json.encodeToString(RemoteConfig.serializer(), parsed))
+                    .putLong(KEY_CHECKED_AT, System.currentTimeMillis())
+                    .apply()
+                _config.value = parsed
+                parsed
+            }
+            // runCatching 会把取消也包成 failure，必须原样抛出
+            result.exceptionOrNull()?.let {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+            }
+            result
         }
     }
 
     private fun read(): RemoteConfig {
         val raw = prefs.getString(KEY_CONFIG, null) ?: return RemoteConfig.EMPTY
-        return runCatching { json.decodeFromString(RemoteConfig.serializer(), raw) }
-            .getOrDefault(RemoteConfig.EMPTY)
+        // 落盘的配置读回来也要过同一套校验：旧版本/手改过的 prefs 不能绕过 validate
+        return runCatching {
+            sanitize(json.decodeFromString(RemoteConfig.serializer(), raw)).also { validate(it) }
+        }.getOrDefault(RemoteConfig.EMPTY)
     }
 
+    /** 字段级清洗：trim、空白归 null、公告限长、minQuality 归一小写 */
+    private fun sanitize(config: RemoteConfig): RemoteConfig = config.copy(
+        baseUrl = config.baseUrl?.trim()?.takeIf { it.isNotEmpty() },
+        apiKey = config.apiKey?.trim()?.takeIf { it.isNotEmpty() },
+        note = config.note?.trim()?.take(MAX_NOTE_LENGTH)?.takeIf { it.isNotEmpty() },
+        minQuality = config.minQuality?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+        disabledSearchPlatforms = config.disabledSearchPlatforms
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?.takeIf { it.isNotEmpty() },
+    )
+
     private fun fetch(): String {
-        val target = SourceProtocol.normalizeBase(url)
-        require(target.startsWith("https://", true) || target.startsWith("http://", true)) {
-            "远程配置地址必须是 http(s)：$url"
-        }
+        // 配置地址本身带路径（.../remote/config.json），不能走 normalizeBase 削路径，
+        // 只做 scheme 检查：远程配置能改解析地址和密钥，明文 http 拉取等于把这两样交给中间人，
+        // 所以只允许 https（本机/内网调试地址除外）。
+        val target = url.trim()
+        val uri = runCatching { java.net.URI(target) }.getOrNull()
+        val host = uri?.host.orEmpty()
+        require(
+            uri != null && host.isNotBlank() &&
+                (uri.scheme.equals("https", true) ||
+                    (uri.scheme.equals("http", true) && SourceProtocol.isPrivateHost(host))),
+        ) { "远程配置地址必须是 https（内网调试可用 http）：$url" }
         val request = Request.Builder()
             .url(target)
             .header("Accept", "application/json")
@@ -116,9 +181,17 @@ class RemoteConfigRepository @Inject constructor(
         try {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                val body = response.body?.string().orEmpty()
-                // 防御：远程配置不该是个大文件
-                if (body.length > MAX_BYTES) throw IOException("配置过大：${body.length} 字节")
+                // 边读边限长：先 string() 全读进来再查长度，防御就晚了
+                val source = response.body?.source() ?: throw IOException("配置为空")
+                val buffer = okio.Buffer()
+                var total = 0L
+                while (true) {
+                    val read = source.read(buffer, READ_CHUNK)
+                    if (read == -1L) break
+                    total += read
+                    if (total > MAX_BYTES) throw IOException("配置过大（超过 ${MAX_BYTES / 1024}KB）")
+                }
+                val body = buffer.readUtf8()
                 if (body.isBlank()) throw IOException("配置为空")
                 return body
             }
@@ -129,16 +202,30 @@ class RemoteConfigRepository @Inject constructor(
 
     /** 只接受已知字段的合法取值；不合法就整份拒绝（宁可不用，也不能用错的地址播不出歌） */
     private fun validate(config: RemoteConfig) {
+        require(config.version >= 0) { "version 非法：${config.version}" }
         config.baseUrl?.let { raw ->
-            if (raw.isNotBlank()) {
-                val normalized = SourceProtocol.normalizeBase(raw)
-                require(normalized.startsWith("http://", true) || normalized.startsWith("https://", true)) {
-                    "baseUrl 非法：$raw"
-                }
+            val normalized = SourceProtocol.normalizeBase(raw)
+            require(normalized.isNotBlank()) { "baseUrl 非法：$raw" }
+            // 远程配置指定的解析地址默认必须 https：它能决定密钥发到哪台主机，
+            // 明文地址等于让中间人收走凭据。内网自建网关（私有地址）放行。
+            val host = normalized.substringAfter("://").substringBefore('/').substringBefore(':')
+            require(normalized.startsWith("https://", true) || SourceProtocol.isPrivateHost(host)) {
+                "baseUrl 必须是 https（内网地址除外）：$raw"
+            }
+        }
+        config.apiKey?.let { key ->
+            require(key.length <= MAX_KEY_LENGTH && key.none { it.isWhitespace() || it.isISOControl() }) {
+                "apiKey 非法（过长或含空白/控制字符）"
             }
         }
         config.minQuality?.let { q ->
             require(q in QUALITY_WORDS) { "minQuality 不认识：$q" }
+        }
+        config.disabledSearchPlatforms?.forEach { value ->
+            require(
+                com.yieyu.core.domain.repository.MusicPlatform.entries
+                    .any { it.apiValue == value },
+            ) { "disabledSearchPlatforms 里有不认识的平台：$value" }
         }
     }
 
@@ -147,6 +234,9 @@ class RemoteConfigRepository @Inject constructor(
         const val KEY_CONFIG = "config_json"
         const val KEY_CHECKED_AT = "checked_at"
         const val MAX_BYTES = 64 * 1024
+        const val READ_CHUNK = 8L * 1024
+        const val MAX_NOTE_LENGTH = 500
+        const val MAX_KEY_LENGTH = 512
         val QUALITY_WORDS = setOf("128k", "320k", "flac", "flac24bit", "master")
     }
 }

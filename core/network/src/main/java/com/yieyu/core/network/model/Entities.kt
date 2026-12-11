@@ -43,6 +43,7 @@ data class PlayUrlResponseEntity(
     val headers: Map<String, String> = emptyMap(),
     /** 解析服务回报了非空 ekey（这条直链可能加密）；只作提示，不再据此拒绝播放 */
     val encrypted: Boolean = false,
+    val fallbackUrl: String? = null,
 )
 
 @Serializable

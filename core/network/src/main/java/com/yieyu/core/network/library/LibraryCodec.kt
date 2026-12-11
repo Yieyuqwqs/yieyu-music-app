@@ -24,6 +24,9 @@ import kotlinx.serialization.json.Json
  */
 internal object LibraryCodec {
 
+    /** 歌曲复合键：不同平台同 id 是两首歌，所有去重/查找都必须带平台 */
+    fun keyOf(song: Song): Pair<String, String> = song.source.apiValue to song.id
+
     /** 当前存储格式版本。加字段不升版本；改语义/删字段才升。 */
     const val VERSION = 1
 
@@ -50,10 +53,17 @@ internal object LibraryCodec {
         ),
     )
 
-    fun decode(raw: String?): LibrarySnapshot {
+    fun decode(raw: String?): LibrarySnapshot = decodeOrNull(raw) ?: LibrarySnapshot()
+
+    /**
+     * 解码失败/版本太新返回 null，让存储层知道「盘上那份没读懂」，
+     * 落盘前先备份原文，而不是直接拿空库覆盖掉（覆盖了就再也恢复不了）。
+     */
+    fun decodeOrNull(raw: String?): LibrarySnapshot? {
         if (raw.isNullOrBlank()) return LibrarySnapshot()
         val dto = runCatching { json.decodeFromString<LibraryDto>(raw) }.getOrNull()
-            ?: return LibrarySnapshot()
+            ?: return null
+        if (dto.version > VERSION) return null
         return sanitize(
             LibrarySnapshot(
                 favorites = dto.favorites.mapNotNull { it.toDomainOrNull() },
@@ -82,21 +92,31 @@ internal object LibraryCodec {
     fun sanitize(snapshot: LibrarySnapshot): LibrarySnapshot = LibrarySnapshot(
         favorites = snapshot.favorites
             .filter { it.id.isNotBlank() }
-            .distinctBy { it.id }
+            .distinctBy { keyOf(it) }
             .take(LibrarySnapshot.MAX_FAVORITES),
         recents = snapshot.recents
             .filter { it.song.id.isNotBlank() }
+            .map { it.copy(playedAt = it.playedAt.coerceAtLeast(0L)) }
             // 先按时间倒序再按歌去重：顺序不能只靠写入端保证，
             // 磁盘上的历史数据可能被降级、手改或旧版本写成别的顺序。
             .sortedByDescending { it.playedAt }
-            .distinctBy { it.song.id }
+            .distinctBy { keyOf(it.song) }
             .take(LibrarySnapshot.MAX_RECENTS),
         playlists = snapshot.playlists
             .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+            .map { it.copy(name = it.name.trim().take(MAX_PLAYLIST_NAME)) }
             .distinctBy { it.id }
             .take(LibrarySnapshot.MAX_PLAYLISTS)
-            .map { p -> p.copy(songs = p.songs.distinctBy { it.id }.take(LibrarySnapshot.MAX_PLAYLIST_SONGS)) },
+            .map { p ->
+                p.copy(
+                    songs = p.songs.filter { it.id.isNotBlank() }
+                        .distinctBy { keyOf(it) }
+                        .take(LibrarySnapshot.MAX_PLAYLIST_SONGS),
+                )
+            },
     )
+
+    private const val MAX_PLAYLIST_NAME = 100
 
     /** 收藏开关：已收藏则移除，未收藏则置顶（用户刚点的歌应该一眼看到） */
     /**
@@ -109,12 +129,12 @@ internal object LibraryCodec {
      * - 最近播放：两边合并后按时间倒序，保留上限条数
      */
     fun merge(disk: LibrarySnapshot, memory: LibrarySnapshot): LibrarySnapshot {
-        val favoriteIds = memory.favorites.map { it.id }.toSet()
+        val favoriteKeys = memory.favorites.map { keyOf(it) }.toSet()
         val playlistsIds = memory.playlists.map { it.id }.toSet()
-        val favorites = memory.favorites + disk.favorites.filterNot { it.id in favoriteIds }
+        val favorites = memory.favorites + disk.favorites.filterNot { keyOf(it) in favoriteKeys }
         val playlists = memory.playlists + disk.playlists.filterNot { it.id in playlistsIds }
         val recents = (memory.recents + disk.recents)
-            .distinctBy { it.song.id to it.playedAt }
+            .distinctBy { keyOf(it.song) to it.playedAt }
             .sortedByDescending { it.playedAt }
             .take(LibrarySnapshot.MAX_RECENTS)
         return sanitize(LibrarySnapshot(favorites = favorites, recents = recents, playlists = playlists))
@@ -123,7 +143,7 @@ internal object LibraryCodec {
     fun toggleFavorite(current: List<Song>, song: Song): List<Song> {
 
         if (song.id.isBlank()) return current
-        val rest = current.filterNot { it.id == song.id }
+        val rest = current.filterNot { keyOf(it) == keyOf(song) }
         return if (rest.size == current.size) listOf(song) + rest else rest
     }
 
@@ -135,12 +155,12 @@ internal object LibraryCodec {
         limit: Int = LibrarySnapshot.MAX_RECENTS,
     ): List<PlayRecord> {
         if (song.id.isBlank()) return current
-        val rest = current.filterNot { it.song.id == song.id }
+        val rest = current.filterNot { keyOf(it.song) == keyOf(song) }
         return (listOf(PlayRecord(song, nowMs)) + rest).take(limit)
     }
 
     fun newPlaylist(id: String, name: String, nowMs: Long): UserPlaylist =
-        UserPlaylist(id = id, name = name, createdAt = nowMs, updatedAt = nowMs)
+        UserPlaylist(id = id, name = name.trim().take(MAX_PLAYLIST_NAME), createdAt = nowMs, updatedAt = nowMs)
 
     fun renamePlaylist(current: List<UserPlaylist>, id: String, name: String, nowMs: Long): List<UserPlaylist> {
         val trimmed = name.trim()
@@ -160,7 +180,9 @@ internal object LibraryCodec {
     ): List<UserPlaylist>? {
         if (song.id.isBlank()) return null
         val target = current.firstOrNull { it.id == playlistId } ?: return null
-        if (target.songs.any { it.id == song.id }) return null
+        if (target.songs.any { keyOf(it) == keyOf(song) }) return null
+        // 歌单满了就如实返回 null：以前加进去再被 sanitize 截掉，UI 却报「已添加」
+        if (target.songs.size >= LibrarySnapshot.MAX_PLAYLIST_SONGS) return null
         val updated = target.copy(
             songs = target.songs + song,
             updatedAt = nowMs,
@@ -183,8 +205,8 @@ internal object LibraryCodec {
         nowMs: Long,
     ): List<UserPlaylist>? {
         val target = current.firstOrNull { it.id == playlistId } ?: return null
-        val existing = target.songs.mapTo(HashSet()) { it.id }
-        val added = songs.filter { it.id.isNotBlank() && existing.add(it.id) }
+        val existing = target.songs.mapTo(HashSet()) { keyOf(it) }
+        val added = songs.filter { it.id.isNotBlank() && existing.add(keyOf(it)) }
         if (added.isEmpty()) return current
         val updated = target.copy(
             songs = (target.songs + added).take(LibrarySnapshot.MAX_PLAYLIST_SONGS),
@@ -198,12 +220,23 @@ internal object LibraryCodec {
         playlistId: String,
         songId: String,
         nowMs: Long,
+    ): List<UserPlaylist> = removeFromPlaylist(current, playlistId, songId, null, nowMs)
+
+    /** [source] 非 null 时按复合键删，只删该平台那首 */
+    fun removeFromPlaylist(
+        current: List<UserPlaylist>,
+        playlistId: String,
+        songId: String,
+        source: com.yieyu.core.domain.repository.MusicPlatform?,
+        nowMs: Long,
     ): List<UserPlaylist> = current.map { p ->
         if (p.id != playlistId) {
             p
         } else {
             p.copy(
-                songs = p.songs.filterNot { it.id == songId },
+                songs = p.songs.filterNot {
+                    it.id == songId && (source == null || it.source == source)
+                },
                 updatedAt = nowMs,
             )
         }

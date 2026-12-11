@@ -50,17 +50,40 @@ class LibraryStore @Inject constructor(
     // 现在先给空库让首帧立刻画出来，读盘在 IO 线程补上。
     private val _snapshot = MutableStateFlow(LibrarySnapshot())
 
-    /** 读盘完成信号：写盘前要等它，否则可能拿空库覆盖磁盘上的老数据 */
-    private val loadGate = kotlinx.coroutines.CompletableDeferred<LibrarySnapshot>()
+    /** 读盘结果：区分「盘上确实是空的」和「没读懂/超时」——后者绝不能拿空库覆盖 */
+    private sealed interface LoadResult {
+        data class Ok(val snapshot: LibrarySnapshot) : LoadResult
+        /** 原文没读懂（损坏/版本太新）：落盘前先把原文备份到 KEY_BACKUP */
+        data class Corrupt(val raw: String?) : LoadResult
+        /** 超时/读失败：盘上可能有数据，写盘前要重试读，读不到就不覆盖 */
+        data object Unavailable : LoadResult
+    }
+
+    private val loadGate = kotlinx.coroutines.CompletableDeferred<LoadResult>()
+
+    /** 磁盘数据是否已并入内存。只并一次：每次落盘都 merge 会把用户刚删掉的收藏复活 */
+    @Volatile private var diskMerged = false
+    @Volatile private var backupDone = false
 
     init {
         scope.launch {
-            val disk = runCatching { readFromDiskSuspend() }.getOrDefault(LibrarySnapshot())
-            // 读盘期间用户可能已经操作过（收藏/播放记录）：两边取并集，谁都不丢
-            val merged = LibraryCodec.merge(disk, _snapshot.value)
-            _snapshot.value = merged
-            loadGate.complete(disk)
-            if (merged != disk) persist(merged)
+            val result = try {
+                readFromDiskSuspend()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LoadResult.Unavailable
+            }
+            if (result is LoadResult.Ok) {
+                // 原子合并：读盘期间用户可能已经操作过，两边取并集，谁都不丢。
+                // 不能先读 _snapshot.value 再赋值——中间的并发更新会被盖掉。
+                val merged = _snapshot.updateAndGet { LibraryCodec.merge(result.snapshot, it) }
+                diskMerged = true
+                loadGate.complete(result)
+                if (merged != result.snapshot) persist(merged)
+            } else {
+                loadGate.complete(result)
+            }
         }
     }
 
@@ -80,21 +103,63 @@ class LibraryStore @Inject constructor(
         writeMutex.withLock {
             // 先确保盘上的老数据已经并进来，再落盘；否则冷启动瞬间的第一次点击
             // 会用"只有一条收藏"的空库覆盖掉整个用户库（真丢数据，不只是显示问题）
-            if (!loadGate.isCompleted) {
-                val disk = loadGate.await()
-                _snapshot.value = LibraryCodec.merge(disk, _snapshot.value)
+            when (val result = loadGate.await()) {
+                // init 在 complete 之前已经合并过，这里不能再 merge（会复活已删除项）
+                is LoadResult.Ok -> Unit
+                is LoadResult.Corrupt -> {
+                    // 盘上原文没读懂：先备份原文再写新库，至少还有机会人工恢复
+                    if (!backupDone) {
+                        backupDone = true
+                        try {
+                            context.libraryDataStore.edit { prefs ->
+                                if (result.raw != null && prefs[KEY_BACKUP] == null) {
+                                    prefs[KEY_BACKUP] = result.raw
+                                }
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            backupDone = false
+                        }
+                    }
+                }
+                LoadResult.Unavailable -> {
+                    if (diskMerged) {
+                        // 已经成功读过并合并，后续落盘直接写最新内存态
+                    } else {
+                    // 读盘超时≠盘上是空的。重试读一次；还是读不到就放弃这次落盘，
+                    // 宁可丢最后一次点击，也不能把整个用户库覆盖成空库。
+                    val retry = try {
+                        readFromDiskSuspend()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        LoadResult.Unavailable
+                    }
+                    when (retry) {
+                        is LoadResult.Ok -> {
+                            _snapshot.updateAndGet { LibraryCodec.merge(retry.snapshot, it) }
+                            diskMerged = true
+                        }
+                        // 重试发现原文损坏：这次不写，避免无备份覆盖
+                        is LoadResult.Corrupt -> return@withLock
+                        LoadResult.Unavailable -> return@withLock
+                    }
+                    }
+                }
             }
             // 只写"最新"就行：UI 已经看到的内存态才是真相，落后的中间态没必要写盘
             val latest = _snapshot.value
-
-            runCatching {
+            try {
                 context.libraryDataStore.edit { prefs ->
                     prefs[KEY_LIBRARY] = LibraryCodec.encode(latest)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 落盘失败不抛给调用方：本地库坏了不能连累首页，下次写入自愈
             }
         }
-        // 落盘失败不抛给调用方：本地库坏了不能连累首页
-        Unit
     }
 
     /**
@@ -105,18 +170,23 @@ class LibraryStore @Inject constructor(
      * 现在改成异步：首帧先画空库，数据到了自动刷新（StateFlow 会推给 UI）。
      * 超时兜底保留：磁盘被锁住时先用空库继续跑，不卡任何东西。
      */
-    private suspend fun readFromDiskSuspend(): LibrarySnapshot {
-        val raw = runCatching {
-            withTimeoutOrNull(BOOT_TIMEOUT_MS) {
-                context.libraryDataStore.data.first()[KEY_LIBRARY]
-            }
-        }.getOrNull()
-        return LibraryCodec.decode(raw)
+    private suspend fun readFromDiskSuspend(): LoadResult {
+        val prefs = try {
+            withTimeoutOrNull(BOOT_TIMEOUT_MS) { context.libraryDataStore.data.first() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return LoadResult.Unavailable
+        val raw = prefs[KEY_LIBRARY]
+        val decoded = LibraryCodec.decodeOrNull(raw)
+        return if (decoded != null) LoadResult.Ok(decoded) else LoadResult.Corrupt(raw)
     }
 
 
     private companion object {
         const val BOOT_TIMEOUT_MS = 2_000L
         val KEY_LIBRARY = stringPreferencesKey("library_json_v1")
+        val KEY_BACKUP = stringPreferencesKey("library_json_backup_v1")
     }
 }

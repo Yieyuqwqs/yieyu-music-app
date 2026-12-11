@@ -23,7 +23,8 @@ object AudioRuntimeStats {
     val queueCalls = AtomicLong(0L)
 
     /**
-     * 音频会话被重建的次数（换歌/seek/切采样率都会重建）。
+     * 音频会话被成功重建的次数（换歌/seek/切采样率都会重建；
+     * tap 创建失败不计数，避免误报链路健康）。
      * 稳定性长跑时这个数和"切歌次数"应当同量级；远大于它说明有东西在反复重建管道
      * （那是卡顿与电量的常见来源），远小于它说明会话没跟着重建（音效会失效）。
      */
@@ -37,7 +38,7 @@ object AudioRuntimeStats {
     /** 通过链路送出的总字节数 */
     val bytesTotal = AtomicLong(0L)
 
-    /** 抽头是否已配置（采样率/声道） */
+    /** 抽头是否已配置且就绪（tap 创建失败/不支持格式时为 false） */
     @Volatile
     var configured: Boolean = false
 
@@ -66,6 +67,20 @@ object AudioRuntimeStats {
     /** 最近一次异常信息 */
     @Volatile
     var lastError: String = ""
+
+    /** setter 被抽头拒绝/抛异常的累计次数（设置没下发下去的证据） */
+    val setterFailures = AtomicLong(0L)
+
+    /** 熔断并记录原因（自检报告靠 [broken] 判断，不能只改处理器内部状态） */
+    fun markBroken(error: String) {
+        lastError = error
+        broken = true
+    }
+
+    /** 新抽头就绪 / reset / 不支持格式时清除熔断标记 */
+    fun clearBroken() {
+        broken = false
+    }
 
     // ---- 最近一次采样到的处理耗时（每 64 块采一次，避免热路径开销）----
     @Volatile

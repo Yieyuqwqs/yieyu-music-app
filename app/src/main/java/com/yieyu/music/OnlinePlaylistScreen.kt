@@ -1,6 +1,7 @@
 package com.yieyu.music
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,23 +20,26 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
-import kotlinx.coroutines.delay
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.ui.CoverImage
 
 /**
  * 在线歌单详情。
@@ -47,18 +51,31 @@ import kotlinx.coroutines.delay
 @Composable
 fun OnlinePlaylistRoute(
     onBack: () -> Unit,
+    onOpenArtist: (com.yieyu.core.domain.model.Song) -> Unit = {},
+    onOpenAlbum: (com.yieyu.core.domain.model.Song) -> Unit = {},
     viewModel: OnlinePlaylistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var actionSong by remember { mutableStateOf<Song?>(null) }
 
-    // 提示 2.5 秒自动消失
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
-            delay(2_500)
-            viewModel.consumeMessage()
+    // 提示走 Snackbar（以前是页内一行小字，很容易没看见）；序号为键，同文案连发也能再弹
+    SnackbarMessageEffect(state.message, state.messageSeq, snackbarHostState, viewModel::consumeMessage)
+
+    // 取消收藏给撤销机会
+    fun toggleFavoriteWithUndo(song: Song) {
+        val wasFavorite = song.identityKey() in state.favoriteKeys
+        viewModel.toggleFavorite(song)
+        if (wasFavorite) {
+            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
+                viewModel.toggleFavorite(song)
+            }
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         SimpleTopBar(
             title = state.header?.name ?: "歌单",
@@ -92,15 +109,6 @@ fun OnlinePlaylistRoute(
             onSave = viewModel::saveToLibrary,
         )
 
-        if (state.message != null) {
-            Text(
-                text = state.message.orEmpty(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.padding(start = 20.dp, top = 4.dp),
-            )
-        }
-
         if (state.songs.isEmpty()) {
             CenterHint(text = "这个歌单还没有可播放的歌曲")
             return@Column
@@ -112,7 +120,18 @@ fun OnlinePlaylistRoute(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(state.songs, key = { index, song -> "${song.id}#$index" }) { _, song ->
-                SongLine(song = song, onClick = { viewModel.play(song) })
+                SongLine(
+                    song = song,
+                    onClick = { viewModel.play(song) },
+                    onClickMore = { actionSong = song },
+                    highlighted = nowPlaying.highlighted(song),
+                    buffering = nowPlaying.buffering(song),
+                    modifier = Modifier.animateItem(),
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    isFavorite = song.identityKey() in state.favoriteKeys,
+                    onToggleFavorite = ::toggleFavoriteWithUndo,
+                )
             }
             if (state.hasMore) {
                 item(key = "__more__") {
@@ -133,6 +152,23 @@ fun OnlinePlaylistRoute(
             }
         }
     }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    }
+
+    SongActionsHost(
+        song = actionSong,
+        isFavorite = actionSong?.identityKey()?.let { it in state.favoriteKeys } ?: false,
+        onDismiss = { actionSong = null },
+        onPlayNext = viewModel::playNext,
+        onEnqueue = viewModel::enqueue,
+        onToggleFavorite = ::toggleFavoriteWithUndo,
+        onDownload = viewModel::download,
+        onOpenArtist = onOpenArtist,
+        onOpenAlbum = onOpenAlbum,
+    )
 }
 
 @Composable
@@ -147,11 +183,11 @@ private fun PlaylistHeader(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AsyncImage(
+        CoverImage(
             model = coverUrl,
             contentDescription = null,
-            modifier = Modifier.size(84.dp).clip(RoundedCornerShape(14.dp)),
-            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(84.dp),
+            shape = RoundedCornerShape(14.dp),
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

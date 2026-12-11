@@ -1,5 +1,8 @@
 package com.yieyu.music
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -16,7 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
@@ -25,6 +31,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,22 +41,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.UserPlaylist
-import kotlinx.coroutines.delay
+import com.yieyu.core.ui.CoverImage
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
 
 /**
  * 歌单页：我喜欢的 / 我的歌单 / 最近播放。
@@ -59,23 +75,53 @@ import kotlinx.coroutines.delay
 @Composable
 fun LibraryRoute(
     onOpenPlaylist: (String) -> Unit,
+    onOpenArtist: (Song) -> Unit = {},
+    onOpenAlbum: (Song) -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
-    val playback by viewModel.state.collectAsStateWithLifecycle()
+    // 只收集当前曲/播放/缓冲（map+distinct），position 跳动不再整页重组
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val library by viewModel.snapshot.collectAsStateWithLifecycle()
 
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var songForPlaylist by remember { mutableStateOf<Song?>(null) }
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    // 只存歌曲身份（平台:id），进程回收后从快照里找回；存整个 Song 对象没法 saveable
+    var songForPlaylistKey by rememberSaveable { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var messageSeq by remember { mutableLongStateOf(0L) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var actionSong by remember { mutableStateOf<Song?>(null) }
 
-    // 提示 2.5 秒自动消失，不打断操作
-    LaunchedEffect(message) {
-        if (message != null) {
-            delay(2_500)
-            message = null
+    fun showMessage(text: String) {
+        message = text
+        messageSeq++
+    }
+
+    // 提示走 Snackbar（以前是页内一行小字）；序号为键，同文案连发也能再弹
+    SnackbarMessageEffect(message, messageSeq, snackbarHostState) { message = null }
+
+    // 取消收藏给撤销机会
+    fun toggleFavoriteWithUndo(song: Song) {
+        val wasFavorite = library.favorites.any { it.identityKey() == song.identityKey() }
+        viewModel.toggleFavorite(song)
+        if (wasFavorite) {
+            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
+                viewModel.toggleFavorite(song)
+            }
         }
     }
 
+    fun downloadWithMessage(song: Song) {
+        showMessage(
+            when (viewModel.download(song)) {
+                -1 -> "加入下载队列失败"
+                0 -> "这首已经在下载队列里了"
+                else -> "已加入下载队列"
+            },
+        )
+    }
+
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp),
@@ -87,15 +133,6 @@ fun LibraryRoute(
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
-            )
-        }
-
-        if (message != null) {
-            Text(
-                text = message.orEmpty(),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.padding(start = 20.dp, top = 2.dp),
             )
         }
 
@@ -116,11 +153,16 @@ fun LibraryRoute(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(library.favorites, key = { it.id }) { song ->
+                        items(library.favorites, key = { it.identityKey() }) { song ->
                             FavoriteChip(
                                 song = song,
+                                highlighted = nowPlaying.highlighted(song),
                                 onClick = { viewModel.playFrom(library.favorites, song) },
-                                onUnfavorite = { viewModel.toggleFavorite(song) },
+                                onLongClick = { actionSong = song },
+                                onUnfavorite = { toggleFavoriteWithUndo(song) },
+                                onOpenArtist = onOpenArtist,
+                                onOpenAlbum = onOpenAlbum,
+                                modifier = Modifier.animateItem(),
                             )
                         }
                     }
@@ -140,8 +182,13 @@ fun LibraryRoute(
                     item(key = "__create__") {
                         CreatePlaylistCard { showCreateDialog = true }
                     }
-                    items(library.playlists, key = { it.id }) { playlist ->
-                        PlaylistCard(playlist) { onOpenPlaylist(playlist.id) }
+                    itemsIndexed(
+                        library.playlists,
+                        key = { index, playlist -> "${playlist.id}#$index" },
+                    ) { _, playlist ->
+                        Box(Modifier.animateItem()) {
+                            PlaylistCard(playlist) { onOpenPlaylist(playlist.id) }
+                        }
                     }
                 }
             }
@@ -156,15 +203,19 @@ fun LibraryRoute(
                 val recentSongs = library.recents.map { it.song }
                 itemsIndexed(library.recents, key = { index, record -> "${record.song.id}#$index" }) { _, record ->
                     val song = record.song
-                    val isCurrent = playback.currentSong?.id == song.id
-                    SongRow(
+                    SongLine(
                         song = song,
-                        highlighted = isCurrent,
+                        highlighted = nowPlaying.highlighted(song),
+                        buffering = nowPlaying.buffering(song),
                         onClick = { viewModel.playFrom(recentSongs, song) },
+                        onClickMore = { actionSong = song },
+                        modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
+                        onOpenArtist = onOpenArtist,
+                        onOpenAlbum = onOpenAlbum,
                         trailing = {
                             IconButton(
-                                onClick = { songForPlaylist = song },
-                                modifier = Modifier.size(36.dp),
+                                onClick = { songForPlaylistKey = song.identityKey() },
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.PlaylistAdd,
@@ -179,6 +230,25 @@ fun LibraryRoute(
             }
         }
     }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    }
+
+    SongActionsHost(
+        song = actionSong,
+        isFavorite = actionSong?.let { song ->
+            library.favorites.any { it.identityKey() == song.identityKey() }
+        } ?: false,
+        onDismiss = { actionSong = null },
+        onPlayNext = viewModel::playNext,
+        onEnqueue = viewModel::enqueue,
+        onToggleFavorite = ::toggleFavoriteWithUndo,
+        onDownload = ::downloadWithMessage,
+        onOpenArtist = onOpenArtist,
+        onOpenAlbum = onOpenAlbum,
+    )
 
     if (showCreateDialog) {
         NameInputDialog(
@@ -188,26 +258,47 @@ fun LibraryRoute(
             onDismiss = { showCreateDialog = false },
             onConfirm = { name ->
                 showCreateDialog = false
-                message = if (viewModel.createPlaylist(name)) "已创建「${name.trim()}」" else "名字不能为空"
+                showMessage(
+                    if (viewModel.createPlaylist(name)) {
+                        "已创建「${name.trim()}」"
+                    } else {
+                        "创建失败：名字不能为空或歌单数量已达上限"
+                    },
+                )
             },
         )
     }
 
-    val target = songForPlaylist
+    val target = songForPlaylistKey?.let { key ->
+        library.recents.firstOrNull { "${it.song.source.name}:${it.song.id}" == key }?.song
+            ?: library.favorites.firstOrNull { "${it.source.name}:${it.id}" == key }
+            ?: library.playlists.firstNotNullOfOrNull { playlist ->
+                playlist.songs.firstOrNull { "${it.source.name}:${it.id}" == key }
+            }
+    }
     if (target != null) {
         AddToPlaylistDialog(
             song = target,
             playlists = library.playlists,
-            onDismiss = { songForPlaylist = null },
+            onDismiss = { songForPlaylistKey = null },
             onPick = { playlist ->
-                songForPlaylist = null
+                songForPlaylistKey = null
                 val ok = viewModel.addToPlaylist(playlist.id, target)
-                message = if (ok) "已加入「${playlist.name}」" else "这首已经在「${playlist.name}」里了"
+                showMessage(
+                    if (ok) "已加入「${playlist.name}」" else "这首已经在「${playlist.name}」里了",
+                )
             },
             onCreate = { name ->
-                val created = viewModel.createPlaylist(name)
-                songForPlaylist = null
-                message = if (created) "已新建并加入「${name.trim()}」" else "名字不能为空"
+                // 真的建了并加入才提示成功（以前只建不加，歌静默丢失）
+                val ok = viewModel.createPlaylistAndAdd(name, target)
+                songForPlaylistKey = null
+                showMessage(
+                    if (ok) {
+                        "已新建并加入「${name.trim()}」"
+                    } else {
+                        "创建失败：名字不能为空或歌单数量已达上限"
+                    },
+                )
             },
         )
     }
@@ -233,32 +324,71 @@ private fun EmptyHint(text: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FavoriteChip(song: Song, onClick: () -> Unit, onUnfavorite: () -> Unit) {
+private fun FavoriteChip(
+    song: Song,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onUnfavorite: () -> Unit,
+    onOpenArtist: (Song) -> Unit = {},
+    onOpenAlbum: (Song) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalHapticFeedback.current
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = Color.White.copy(alpha = 0.72f),
+        color = Color.White.copy(alpha = if (highlighted) 0.92f else 0.72f),
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick?.let { longClick ->
+                {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    longClick()
+                }
+            },
+        ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AsyncImage(
+            CoverImage(
                 model = song.coverUrl,
                 contentDescription = null,
-                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(34.dp),
+                shape = RoundedCornerShape(8.dp),
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(110.dp),
-            )
-            IconButton(onClick = onUnfavorite, modifier = Modifier.size(28.dp)) {
+            Column(Modifier.width(110.dp)) {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (highlighted) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (highlighted) Modifier.basicMarquee() else Modifier,
+                )
+                com.yieyu.core.ui.ArtistAlbumText(
+                    song = song,
+                    style = MaterialTheme.typography.labelSmall,
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
+                )
+            }
+            // 视觉图标 16dp 不变，触控区恢复 48dp（以前 28dp 很容易点到整卡播放）
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUnfavorite()
+                },
+                modifier = Modifier.size(48.dp),
+            ) {
                 Icon(
                     imageVector = Icons.Filled.Favorite,
                     contentDescription = "取消收藏",
@@ -302,11 +432,11 @@ private fun PlaylistCard(playlist: UserPlaylist, onClick: () -> Unit) {
         color = Color.White.copy(alpha = 0.72f),
     ) {
         Column(Modifier.size(width = 104.dp, height = 116.dp)) {
-            AsyncImage(
+            CoverImage(
                 model = playlist.coverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxWidth().height(80.dp),
-                contentScale = ContentScale.Crop,
+                shape = RoundedCornerShape(0.dp),
             )
             Text(
                 text = playlist.name,
@@ -326,55 +456,6 @@ private fun PlaylistCard(playlist: UserPlaylist, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SongRow(
-    song: Song,
-    highlighted: Boolean,
-    onClick: () -> Unit,
-    trailing: @Composable () -> Unit = {},
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = if (highlighted) 0.92f else 0.6f),
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AsyncImage(
-                model = song.coverUrl,
-                contentDescription = null,
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
-                contentScale = ContentScale.Crop,
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (highlighted) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            trailing()
-        }
-    }
-}
-
-@Composable
 internal fun NameInputDialog(
     title: String,
     initial: String,
@@ -382,20 +463,31 @@ internal fun NameInputDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf(initial) }
+    var text by rememberSaveable(initial) { mutableStateOf(initial) }
+    val focusRequester = remember { FocusRequester() }
+    // 打开就聚焦弹键盘，不用再点一下输入框
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = { text = it.take(MAX_PLAYLIST_NAME_LENGTH) },
                 singleLine = true,
                 label = { Text("歌单名") },
+                modifier = Modifier.focusRequester(focusRequester),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (text.isNotBlank()) onConfirm(text) },
+                ),
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(text) }) { Text(confirmLabel) }
+            TextButton(
+                onClick = { onConfirm(text) },
+                enabled = text.isNotBlank(),
+            ) { Text(confirmLabel) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
@@ -411,14 +503,18 @@ private fun AddToPlaylistDialog(
     onPick: (UserPlaylist) -> Unit,
     onCreate: (String) -> Unit,
 ) {
-    var creating by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var newName by rememberSaveable { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("加入歌单") },
         text = {
-            Column {
+            Column(
+                Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -433,24 +529,35 @@ private fun AddToPlaylistDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                playlists.take(8).forEach { playlist ->
+                // 全部歌单都可选（以前只显示前 8 个，第 9 个起永远选不了），列表可滚动
+                playlists.forEach { playlist ->
                     TextButton(onClick = { onPick(playlist) }) {
                         Text("${playlist.name} · ${playlist.songs.size} 首")
                     }
                 }
                 if (creating) {
+                    val focusRequester = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { focusRequester.requestFocus() }
                     OutlinedTextField(
                         value = newName,
-                        onValueChange = { newName = it },
+                        onValueChange = { newName = it.take(MAX_PLAYLIST_NAME_LENGTH) },
                         singleLine = true,
                         label = { Text("新歌单名") },
+                        modifier = Modifier.focusRequester(focusRequester),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (newName.isNotBlank()) onCreate(newName) },
+                        ),
                     )
                 }
             }
         },
         confirmButton = {
             if (creating) {
-                TextButton(onClick = { onCreate(newName) }) { Text("创建并加入") }
+                TextButton(
+                    onClick = { onCreate(newName) },
+                    enabled = newName.isNotBlank(),
+                ) { Text("创建并加入") }
             } else {
                 TextButton(onClick = { creating = true }) { Text("新建歌单") }
             }
@@ -460,3 +567,5 @@ private fun AddToPlaylistDialog(
         },
     )
 }
+
+private const val MAX_PLAYLIST_NAME_LENGTH = 50

@@ -1,5 +1,6 @@
 package com.yieyu.core.network
 
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.network.model.LyricResponseEntity
 import com.yieyu.core.network.model.PlayUrlResponseEntity
@@ -8,7 +9,13 @@ import com.yieyu.core.network.model.SearchResponseEntity
 /** 平台无关的数据源契约：各平台适配成这套实体，上层不感知来源 */
 interface MusicApiService {
 
-    suspend fun search(keyword: String, page: Int, pageSize: Int): SearchResponseEntity
+    /** [platform] 是这次搜索要搜的平台（结果歌曲的 source 刻它） */
+    suspend fun search(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+        platform: MusicPlatform,
+    ): SearchResponseEntity
 
     /**
      * 取直链。
@@ -22,8 +29,13 @@ interface MusicApiService {
         source: MusicPlatform = MusicPlatform.NETEASE,
     ): PlayUrlResponseEntity
 
-    suspend fun getLyric(songId: String): LyricResponseEntity
+    /** 按整首歌取歌词（平台 + id），不再只拿 id 猜平台 */
+    suspend fun getLyric(song: Song): LyricResponseEntity
 
-    /** 搜索联想；默认无（只有支持联想的平台覆盖） */
-    suspend fun suggestions(keyword: String): List<String> = emptyList()
+    /** 兼容旧调用点：只给 id 时按网易云查 */
+    suspend fun getLyric(songId: String): LyricResponseEntity =
+        getLyric(Song(id = songId, title = "", artist = "", source = MusicPlatform.NETEASE))
+
+    /** 搜索联想；平台不支持时返回空列表 */
+    suspend fun suggestions(keyword: String, platform: MusicPlatform): List<String> = emptyList()
 }

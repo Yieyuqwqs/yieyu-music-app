@@ -9,10 +9,10 @@ extern "C" {
 #endif
 
 /**
- * 计算频谱。
+ * 计算频谱。out_bins 全部先清零，部分 bin 时尾部为 0 不残留旧值。
  * @param pcm         交错 PCM16 样本
  * @param sample_count 样本总数（= 帧数 * 声道数）
- * @param channels     声道数（1 或 2）
+ * @param channels     声道数（1..8）
  * @param fft_size     FFT 点数（建议 1024，不足补零）
  * @param out_bins     输出，归一化到 0..1 的频谱能量
  * @param bin_count    out_bins 长度
@@ -52,7 +52,10 @@ typedef struct {
     int   samples; /**< 本块样本数（含所有声道） */
 } yieyu_block_stats;
 
-/** 创建会话；失败返回 NULL。fft_size 会被收成 2 的幂。 */
+/** 创建会话；失败返回 NULL。sample_rate 只接受 8000..192000、
+ *  channels 1..8、bin_count 1..8192，不支持返回 NULL（不假开）。
+ *  fft_size 收成 [64,8192] 内的 2 的幂。destroy 后指针失效，
+ *  但与 process 并发销毁安全（内部引用计数延迟回收），重复 destroy 安全。 */
 yieyu_session *yieyu_session_create(int sample_rate, int channels, int fft_size, int bin_count);
 void yieyu_session_destroy(yieyu_session *session);
 
@@ -62,7 +65,7 @@ void yieyu_session_destroy(yieyu_session *session);
  * @param in        输入样本（交错）
  * @param sample_count 样本总数（= 帧数 * 声道数）
  * @param out       输出缓冲；**可为 NULL（只分析不输出）**
- * @param gain      增益系数
+ * @param gain      增益系数；NaN/Inf/0/负数回退 1.0（不整块静音）
  * @param apply_gain 0 = 不碰样本。此时 out 与 in 逐字节一致（走 memcpy），
  *                   这是"抽头绝不吃声音"的硬保证
  * @param stats     可为 NULL
@@ -74,10 +77,11 @@ void yieyu_process_block(yieyu_session *session,
                          yieyu_block_stats *stats);
 
 /**
- * 把 31 段均衡器挂到这个会话上（P2-①）。
+ * 把均衡器挂到这个会话上（P2-①）。
  *
  * enabled = 0 时**逐字节透传**（只做 memcpy），这样"EQ 关掉就一定不改变声音"。
- * 增益表单位是 dB，count 上限 31；不足按 0dB 补齐。
+ * 增益表单位是 dB：bands=10 或 count=10 走十段链路，其余按 31 段处理，
+ * 不足按 0dB 补齐。
  * 首次启用时按会话的采样率/声道数创建 EQ 内核（热路径不分配）。
  */
 void yieyu_session_set_eq(yieyu_session *session, int enabled, int bands,
@@ -107,7 +111,8 @@ int yieyu_session_reverb_preset(yieyu_session *session);
 
 /**
  * 装载脉冲响应（wav 字节）。返回 1 成功；0 失败（上层据此回退算法混响）。
- * 成功后再开混响就会走真实的卷积，而不是算法内核。
+ * 失败保留旧 IR；preset=0 时装载不擅自启用卷积；channels>2 返回 0
+ * （立体声卷积不支持多声道）。成功后再开混响走真实卷积。
  */
 int yieyu_session_load_ir(yieyu_session *session, const unsigned char *bytes, int size);
 

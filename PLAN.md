@@ -173,4 +173,4 @@ mid/side 相减去掉中置人声，C++ 二十行。放在 EQ 面板旁边当开
 - JS 引擎（WebView/QuickJS/Rhino）
 - MediaStore 本地扫描（本地音乐走 SAF）
 - Temari / QQ 加密格式解密
-- 卡密、平台登录、云同步
+- 授权激活、平台登录、云同步

@@ -9,26 +9,37 @@ import com.yieyu.core.domain.repository.MusicPlatform
 
 /** [source] 必须由调用方传入「这次搜索用的平台」，否则歌曲会丢掉自己的平台基因 */
 fun SongEntity.toDomain(source: MusicPlatform = MusicPlatform.NETEASE): Song = Song(
-    id = id,
-    title = name.orEmpty(),
-    artist = artists.mapNotNull { it.name }
+    id = id.trim(),
+    title = name?.trim().orEmpty(),
+    artist = artists.mapNotNull { it.name?.trim() }
         .filter { it.isNotBlank() }
         .joinToString("/"),
-    album = album?.name,
-    coverUrl = album?.coverUrl,
-    durationMs = durationMs,
+    album = album?.name?.trim()?.takeIf { it.isNotBlank() },
+    albumId = album?.id?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+    artistId = artists.firstOrNull()?.id?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+    coverUrl = album?.coverUrl?.trim()?.takeIf { it.isNotBlank() }
+        ?.let { com.yieyu.core.network.source.SourceProtocol.toHttps(it) },
+    durationMs = durationMs.coerceAtLeast(0L),
     source = source,
 )
 
 fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {
-    val link = url?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("播放地址为空")
+    val link = url?.trim()?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("播放地址为空")
+    require(com.yieyu.core.network.source.SourceProtocol.isValidHttpUrl(link)) {
+        "播放地址不是 http/https 直链"
+    }
     return PlayUrl(
         url = link,
-        quality = quality,
-        sizeBytes = size,
-        expiresAt = expiresAt,
-        headers = headers,
+        // 实际音质以解析服务回报为准（entity.quality 是 apiValue 或音质词，
+        // qualityOf 两种都认），以前这里直接用请求档位，降档拿到 128k 也显示 FLAC。
+        quality = com.yieyu.core.network.source.SourceProtocol.qualityOf(this.quality, quality),
+        sizeBytes = size?.takeIf { it > 0L },
+        expiresAt = expiresAt?.takeIf { it > 0L },
+        // 请求头里混进空白/CRLF 会让 OkHttp 在建请求时抛错，先在这里滤掉
+        headers = headers.filterKeys { it.isNotBlank() && it.none { c -> c.isWhitespace() || c.isISOControl() } }
+            .filterValues { v -> v.none { it == '\r' || it == '\n' } },
         encrypted = encrypted,
+        fallbackUrl = fallbackUrl?.trim()?.takeIf { it.isNotBlank() },
     )
 }
 

@@ -1,10 +1,16 @@
 package com.yieyu.core.ui
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,20 +23,24 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yieyu.core.domain.util.LyricTiming
+import kotlinx.coroutines.delay
 
 /** 一个字块的时间轴（逐字歌词）；为空表示这行只有行级时间 */
 data class LyricWordUi(val text: String, val startMs: Long, val durationMs: Long = 0L)
@@ -44,140 +54,266 @@ data class LyricLineUi(
     val words: List<LyricWordUi> = emptyList(),
 )
 
-/** 全屏沉浸歌词：当前行呼吸高亮，自动滚动居中 */
+/**
+ * 全屏沉浸歌词。
+ *
+ * 动效（强度/开关在设置里，见 ThemeSettings.lyricAnimation*）：
+ * 逐字平滑上色、当前行弹簧缩放、非当前行景深模糊（行距越远越糊，
+ * 换行对焦过渡，手动滚动时临时取消）、按距离衰减透明度、译文/音译淡入、
+ * 间奏呼吸点、切歌入场、点行 seek、手动滚动暂停跟随并顺滑恢复。
+ * 动画只走 graphicsLayer / Animatable，逐字上色只重组当前行叶子节点。
+ *
+ * 颜色默认走主题令牌（自定义背景图上也可读）；调用方传 [highlight] 可覆盖高亮色，
+ * 非高亮色仍按令牌的 onBackground 派生，不写死白色。
+ */
 @Composable
 fun ImmersiveLyrics(
     lines: List<LyricLineUi>,
     positionMs: Long,
     modifier: Modifier = Modifier,
-    highlight: Color = Color.White,
+    highlight: Color? = null,
+    isPlaying: Boolean = true,
+    onLineClick: ((Long) -> Unit)? = null,
 ) {
-    if (lines.isEmpty()) {
+    val tokens = LocalYieYuTokens.current
+    val settings = tokens.settings
+    val activeColor = highlight ?: tokens.accent
+    val baseColor = tokens.onBackground
+
+    val sortedLines = remember(lines) { lines.sortedBy { it.timeMs } }
+    val linesKey = remember(sortedLines) { sortedLines.hashCode() }
+    val activeIndex = sortedLines.indexOfLast { it.timeMs <= positionMs }
+    val listState = rememberLazyListState()
+
+    // 手动滑动后暂停自动跟随，**停手后**才起 3 秒计时再顺滑滑回当前行。
+    // 旧实现滚动一开始就计时：手指按住看歌词超过 3 秒，跟随会跟手指抢滚动。
+    var followPausedUntil by remember(linesKey) { mutableLongStateOf(0L) }
+    var programmaticScroll by remember { mutableStateOf(false) }
+    var fingerDown by remember { mutableStateOf(false) }
+    var scrollInProgress by remember { mutableStateOf(false) }
+    // 手动滚动中（手指按住或惯性滑动）临时取消景深模糊，停稳后恢复
+    val manualScrolling by remember {
+        derivedStateOf { fingerDown || (scrollInProgress && !programmaticScroll) }
+    }
+    LaunchedEffect(listState, linesKey) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrollInProgress = it }
+    }
+    LaunchedEffect(listState, linesKey) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> fingerDown = true
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    fingerDown = false
+                    // 停手这一刻才起跟随计时
+                    followPausedUntil = System.currentTimeMillis() + MANUAL_SCROLL_PAUSE_MS
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(linesKey, activeIndex, followPausedUntil, fingerDown) {
+        if (sortedLines.isEmpty() || fingerDown) return@LaunchedEffect
+        val waitMs = followPausedUntil - System.currentTimeMillis()
+        if (waitMs > 0) delay(waitMs)
+        // 等待期间手指又按上了：本 effect 会因 fingerDown 变化重启，
+        // 这里再兜一层，避免 delay 刚结束与重启之间的竞态抢滚动
+        if (fingerDown) return@LaunchedEffect
+        programmaticScroll = true
+        try {
+            val target = activeIndex.coerceAtLeast(0)
+            if (settings.lyricAnimationEnabled) {
+                // scrollOffset 为负把当前行往视口中部推，行间滚动是连续滑动不是跳页
+                val viewport = listState.layoutInfo.viewportSize.height
+                listState.animateScrollToItem(target, scrollOffset = -viewport / 3)
+            } else {
+                listState.scrollToItem(target)
+            }
+        } finally {
+            programmaticScroll = false
+        }
+    }
+
+    if (sortedLines.isEmpty()) {
         Box(modifier.fillMaxSize(), Alignment.Center) {
-            Text("暂无歌词", color = Color.White.copy(alpha = 0.6f))
+            Text("暂无歌词", color = baseColor.copy(alpha = 0.65f))
         }
         return
     }
 
-    val activeIndex = lines.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
-    val listState = rememberLazyListState()
-
-    LaunchedEffect(activeIndex) {
-        listState.animateScrollToItem((activeIndex - 3).coerceAtLeast(0))
+    val nextLine = sortedLines.getOrNull(activeIndex + 1)
+    val currentLine = sortedLines.getOrNull(activeIndex)
+    val currentEndMs = currentLine?.let { line ->
+        line.words.lastOrNull()?.let { last ->
+            LyricTiming.wordEndMs(last.startMs, last.durationMs, null)
+        } ?: nextLine?.timeMs
     }
-
-    val transition = rememberInfiniteTransition(label = "breath")
-    val breath by transition.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
-        label = "breath-alpha",
+    val showInterlude = LyricTiming.isInterlude(
+        positionMs = positionMs,
+        currentLineEndMs = currentEndMs,
+        nextLineStartMs = nextLine?.timeMs,
     )
 
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().lyricEntrance(linesKey),
         contentPadding = PaddingValues(vertical = 180.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        itemsIndexed(lines) { index, line ->
+        if (showInterlude && activeIndex < 0) {
+            // 前奏：呼吸点在第一行上方
+            item(key = "interlude-prelude") {
+                Box(
+                    Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    InterludeDots(color = activeColor)
+                }
+            }
+        }
+        itemsIndexed(sortedLines, key = { index, line -> "${line.timeMs}#$index" }) { index, line ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val isActive = index == activeIndex
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp)
-                    .alpha(if (isActive) breath else 1f),
-            ) {
-                if (isActive && line.words.isNotEmpty()) {
-                    // 逐字：当前行按"唱到第几个字"上色，跟的是播放位置而不是动画时钟
-                    Text(
-                        text = wordedText(line.words, positionMs, highlight),
-                        fontSize = 22.sp,
-                        lineHeight = 30.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                    )
-                } else {
-                    Text(
-                        text = line.text,
-                        fontSize = if (isActive) 22.sp else 16.sp,
-                        lineHeight = 30.sp,
-                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isActive) highlight else Color.White.copy(alpha = 0.45f),
-                        textAlign = TextAlign.Center,
-                    )
+            val distance = kotlin.math.abs(index - activeIndex)
+            LyricLineItem(
+                line = line,
+                isActive = isActive,
+                distance = distance,
+                positionMs = positionMs,
+                isPlaying = isPlaying,
+                activeColor = activeColor,
+                baseColor = baseColor,
+                animationEnabled = settings.lyricAnimationEnabled,
+                intensity = settings.lyricAnimationIntensity,
+                blurSuppressed = manualScrolling,
+                onClick = onLineClick?.let { { it(line.timeMs) } },
+            )
+            if (showInterlude && index == activeIndex) {
+                // 间奏：呼吸点跟在刚唱完的当前行之后、下一行之前
+                Box(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    InterludeDots(color = activeColor)
                 }
-                // 译文（C 解析器解析 + 领域层按时间对齐合并）
-                line.translation?.let { text ->
-                    Text(
-                        text = text,
-                        fontSize = if (isActive) 15.sp else 13.sp,
-                        lineHeight = 20.sp,
-                        color = if (isActive) {
-                            highlight.copy(alpha = 0.78f)
-                        } else {
-                            Color.White.copy(alpha = 0.32f)
-                        },
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-                // 音译（同上合并逻辑；日韩曲才有，中文曲不占位）
-                line.roma?.let { text ->
-                    Text(
-                        text = text,
-                        fontSize = if (isActive) 13.sp else 11.sp,
-                        lineHeight = 16.sp,
-                        color = if (isActive) {
-                            highlight.copy(alpha = 0.62f)
-                        } else {
-                            Color.White.copy(alpha = 0.24f)
-                        },
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 1.dp),
-                    )
-                }
+            }
             }
         }
     }
 }
 
-/**
- * 把一行歌词按"已唱 / 未唱"上色。
- *
- * 两个细节：
- * 1. `durationMs` 为 0 的字块（部分歌词只给起始时间）用它下一个字的开始时间当结束，
- *    最后一个字用 600ms 兜底——否则那一个字会瞬间跳完，看起来像卡了一下；
- * 2. 上色粒度是真的按字：当前字按已过去的比例点亮前 N 个字符，
- *    所以长句里也能看到"一个字一个字出来"。
- */
-private fun wordedText(
-    words: List<LyricWordUi>,
+@Composable
+private fun LyricLineItem(
+    line: LyricLineUi,
+    isActive: Boolean,
+    distance: Int,
     positionMs: Long,
-    active: Color,
-): AnnotatedString {
-    val dim = Color.White.copy(alpha = 0.45f)
-    return buildAnnotatedString {
-        words.forEachIndexed { index, word ->
-            val start = word.startMs
-            val end = when {
-                word.durationMs > 0L -> word.startMs + word.durationMs
-                else -> words.getOrNull(index + 1)?.startMs ?: (word.startMs + 600L)
-            }
-            val progress = when {
-                positionMs <= start -> 0f
-                end <= start -> 1f
-                else -> ((positionMs - start).toFloat() / (end - start)).coerceIn(0f, 1f)
-            }
-            val lit = (word.text.length * progress).toInt().coerceIn(0, word.text.length)
-            if (lit > 0) {
-                withStyle(SpanStyle(color = active)) { append(word.text.substring(0, lit)) }
-            }
-            if (lit < word.text.length) {
-                withStyle(SpanStyle(color = dim)) { append(word.text.substring(lit)) }
+    isPlaying: Boolean,
+    activeColor: Color,
+    baseColor: Color,
+    animationEnabled: Boolean,
+    intensity: Float,
+    blurSuppressed: Boolean,
+    onClick: (() -> Unit)?,
+) {
+    // 当前行缩放 + 透明度弹簧过渡；字号不变、只走 graphicsLayer，不触发重排
+    val targetScale = if (isActive) 1f + 0.14f * intensity else 1f
+    val scale by animateFloatAsState(
+        targetValue = if (animationEnabled) targetScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "lyric-scale",
+    )
+    val targetAlpha = when {
+        isActive -> 1f
+        distance == 1 -> 0.78f
+        distance == 2 -> 0.62f
+        else -> 0.48f
+    }
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = if (animationEnabled) 350 else 0),
+        label = "lyric-alpha",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            // 景深模糊放在 padding 外层，模糊溢出有空间、不被行边界切掉
+            .lyricDepthBlur(distance = distance, suppressed = blurSuppressed)
+            .padding(horizontal = 28.dp, vertical = 4.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            },
+    ) {
+        if (isActive && line.words.isNotEmpty()) {
+            WordByWordText(
+                words = line.words,
+                positionMs = positionMs,
+                isPlaying = isPlaying,
+                activeColor = activeColor,
+                dimColor = baseColor.copy(alpha = 0.45f),
+            )
+        } else {
+            Text(
+                text = line.text,
+                fontSize = 19.sp,
+                lineHeight = 28.sp,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isActive) activeColor else baseColor,
+                textAlign = TextAlign.Center,
+            )
+        }
+        // 译文 / 音译只在当前行展开，淡入 + 纵向展开，不挤跳版式
+        AnimatedVisibility(
+            visible = isActive && line.translation != null,
+            enter = fadeIn(tween(300)) + expandVertically(tween(300)),
+            exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
+        ) {
+            Text(
+                text = line.translation.orEmpty(),
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                color = activeColor.copy(alpha = 0.82f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        AnimatedVisibility(
+            visible = isActive && line.roma != null,
+            enter = fadeIn(tween(300)) + expandVertically(tween(300)),
+            exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
+        ) {
+            Text(
+                text = line.roma.orEmpty(),
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                color = baseColor.copy(alpha = 0.68f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 1.dp),
+            )
+        }
+        // 非当前行也保留译文的弱提示，避免滚动时信息忽有忽无
+        if (!isActive) {
+            line.translation?.let { text ->
+                Text(
+                    text = text,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = baseColor.copy(alpha = 0.55f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
     }
 }
+
+private const val MANUAL_SCROLL_PAUSE_MS = 3_000L

@@ -24,9 +24,13 @@
 #define YIEYU_LOSSLESS_PROBE_H
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace yieyu {
@@ -62,14 +66,17 @@ struct LosslessReport {
 class LosslessProbe {
 public:
     LosslessProbe(int sample_rate, int channels, int fft_size = 4096)
-        : rate_(sample_rate > 0 ? sample_rate : 48000),
-          channels_(channels > 0 ? channels : 2),
+        : rate_(sample_rate < 8000 ? 8000 : (sample_rate > 768000 ? 768000 : sample_rate)),
+          channels_(channels < 1 ? 1 : (channels > 8 ? 8 : channels)),
           fft_size_(normalize_fft(fft_size)),
           bins_(fft_size_ / 2 + 1),
-          ring_(static_cast<size_t>(rate_) * 2), /* 2 秒缓冲：够分析线程一次一口气追上 */
+          ring_capacity_(ring_capacity_for(rate_)),
+          ring_mask_(ring_capacity_ - 1),
+          ring_(new std::atomic<float>[ring_capacity_]),
           power_(static_cast<size_t>(bins_), 0.0),
           re_(static_cast<size_t>(fft_size_), 0.0f),
           im_(static_cast<size_t>(fft_size_), 0.0f) {
+        for (size_t i = 0; i < ring_capacity_; ++i) ring_[i].store(0.0f, std::memory_order_relaxed);
         for (int i = 0; i < kChunks; ++i) {
             chunk_power_[i].assign(static_cast<size_t>(bins_), 0.0);
             chunk_frames_[i] = 0;
@@ -82,25 +89,34 @@ public:
         }
     }
 
+    /**
+     * 安全重置协议：置 resetting_ 后新的 feed/drain 直接放弃，
+     * 等在飞的操作排空再清状态。任意线程可调（切歌时 UI 线程调），
+     * 不得在 feed/drain 内部调用。
+     */
     void reset() {
+        resetting_.store(true, std::memory_order_seq_cst);
+        while (active_ops_.load(std::memory_order_seq_cst) != 0) std::this_thread::yield();
         std::fill(power_.begin(), power_.end(), 0.0);
         for (int i = 0; i < kChunks; ++i) {
             std::fill(chunk_power_[i].begin(), chunk_power_[i].end(), 0.0);
             chunk_frames_[i] = 0;
         }
         frames_ = 0;
-        samples_seen_ = 0;
-        write_ = 0;
-        read_ = 0;
-        filled_ = 0;
+        last_segment_ = -1;
+        write_seq_.store(0, std::memory_order_relaxed);
+        read_seq_.store(0, std::memory_order_relaxed);
+        samples_seen_.store(0, std::memory_order_relaxed);
+        dropped_.store(0, std::memory_order_relaxed);
+        resetting_.store(false, std::memory_order_seq_cst);
     }
 
-    /** 音频线程：下混成单声道并写入环形缓冲（不做 FFT、不分配） */
+    /** 音频线程：下混成单声道并写入环形缓冲（不做 FFT、不分配）。单生产者。 */
     void feed(const int16_t *pcm, int sample_count, int channels) {
         if (pcm == nullptr || sample_count <= 0) return;
-        const int ch = channels > 0 ? channels : channels_;
+        if (!enter_op()) return;
+        const int ch = channels > 0 ? (channels > 64 ? 64 : channels) : channels_;
         const int frames = sample_count / ch;
-        if (frames <= 0) return;
         for (int frame = 0; frame < frames; ++frame) {
             float sum = 0.0f;
             for (int c = 0; c < ch; ++c) {
@@ -108,18 +124,43 @@ public:
             }
             push_mono(sum / (float) ch);
         }
+        leave_op();
     }
 
-    /** 分析线程：从环形缓冲取帧、做 FFT、累加功率谱。返回本次吃掉的帧数 */
+    /**
+     * 分析线程：从环形缓冲取帧、做 FFT、累加功率谱。返回本次吃掉的帧数。单消费者。
+     * 拷贝后用 CAS 认领读序号：若期间生产者因溢出推进了 read（丢弃最旧），
+     * CAS 失败，本帧拷贝可能混入覆盖样本，整帧丢弃重试，绝不累加脏谱。
+     */
     int drain(int max_frames = 64) {
+        if (max_frames <= 0) return 0;
+        if (!enter_op()) return 0;
         int done = 0;
-        while (done < max_frames && available() >= fft_size_) {
+        while (done < max_frames) {
+            const uint64_t read = read_seq_.load(std::memory_order_acquire);
+            const uint64_t write = write_seq_.load(std::memory_order_acquire);
+            if (write - read < (uint64_t) fft_size_) break;
             for (int i = 0; i < fft_size_; ++i) {
-                re_[static_cast<size_t>(i)] = pop_mono() * window_[static_cast<size_t>(i)];
+                re_[static_cast<size_t>(i)] =
+                    ring_[(size_t) ((read + (uint64_t) i) & ring_mask_)].load(std::memory_order_relaxed) *
+                    window_[static_cast<size_t>(i)];
                 im_[static_cast<size_t>(i)] = 0.0f;
             }
+            uint64_t expected = read;
+            if (!read_seq_.compare_exchange_strong(expected, read + (uint64_t) fft_size_,
+                                                   std::memory_order_acq_rel)) {
+                continue;  // 被溢出推进抢先：丢弃本帧拷贝
+            }
             fft(re_, im_);
-            const int chunk = frames_ % kChunks;
+            // 按时间分段（每段约 3 秒），不是按帧号交织：一致性才反映时间稳定性。
+            // 段号轮转复用 chunk 时先清掉旧段的累计。
+            const long long segment = frames_ / frames_per_chunk();
+            const int chunk = (int) (segment % kChunks);
+            if (segment != last_segment_) {
+                std::fill(chunk_power_[chunk].begin(), chunk_power_[chunk].end(), 0.0);
+                chunk_frames_[chunk] = 0;
+                last_segment_ = segment;
+            }
             for (int bin = 0; bin < bins_; ++bin) {
                 const double re = re_[static_cast<size_t>(bin)];
                 const double im = im_[static_cast<size_t>(bin)];
@@ -131,7 +172,13 @@ public:
             frames_ += 1;
             done += 1;
         }
+        leave_op();
         return done;
+    }
+
+    /** 溢出丢弃的样本数（分析线程追不上时丢最旧，不覆盖未读造假谱） */
+    unsigned long long dropped_samples() const {
+        return (unsigned long long) dropped_.load(std::memory_order_relaxed);
     }
 
     /**
@@ -164,7 +211,10 @@ public:
 
     /** 已经累计的秒数 */
     double seconds() const {
-        return (double) samples_seen_ / (double) rate_;
+        const uint64_t seen = samples_seen_.load(std::memory_order_relaxed);
+        const uint64_t dropped = dropped_.load(std::memory_order_relaxed);
+        const uint64_t kept = seen > dropped ? seen - dropped : 0;
+        return (double) kept / (double) rate_;
     }
 
     /**
@@ -199,11 +249,25 @@ public:
      *   否则 → 自然衰减（不下结论，别把老母带冤枉成转码）
      */
     LosslessReport report() const {
+        if (!enter_op()) {
+            LosslessReport out{};
+            out.verdict = kLosslessUnknown;
+            return out;
+        }
+        const LosslessReport value = report_locked();
+        leave_op();
+        return value;
+    }
+
+private:
+    LosslessReport report_locked() const {
         LosslessReport out{};
         out.frames = (int) frames_;
         out.seconds = seconds();
         out.verdict = kLosslessUnknown;
         if (frames_ < 4) return out; /* 少于 4 帧（约 0.4 秒）不下结论 */
+        /* rate<=32k 奈奎斯特<=16k，顶带必然"截止"，无法区分转码与采样率本身 */
+        if (rate_ <= 32000) return out;
 
         const Profile profile = profile_of(power_.data());
         if (!profile.valid) return out;
@@ -314,6 +378,8 @@ private:
         }
         std::sort(top.begin(), top.end());
         const double floor_db = top.empty() ? -200.0 : top[top.size() / 2];
+        /* 最高频带仍达标（edge 保持 0）：内容铺到顶，是真无损信号而非判不出来 */
+        if (edge == 0) edge = (int) top_hz;
         out.edge_hz = edge;
         out.drop_db = plateau - floor_db;
         out.valid = edge > 0;
@@ -353,21 +419,44 @@ private:
         return bin;
     }
 
+    static size_t ring_capacity_for(int rate) {
+        size_t cap = 16384;
+        while (cap < (size_t) rate * 2) cap <<= 1;  // 约 2 秒，2 的幂用 mask
+        return cap;
+    }
+
+    long long frames_per_chunk() const {
+        const long long v = (long long) rate_ * 3 / (long long) fft_size_;
+        return v < 1 ? 1 : v;
+    }
+
+    bool enter_op() const {
+        active_ops_.fetch_add(1, std::memory_order_seq_cst);
+        if (resetting_.load(std::memory_order_seq_cst)) {
+            active_ops_.fetch_sub(1, std::memory_order_seq_cst);
+            return false;
+        }
+        return true;
+    }
+    void leave_op() const { active_ops_.fetch_sub(1, std::memory_order_seq_cst); }
+
+    /** 单生产者：满时 CAS 推进 read 丢最旧并计 dropped，绝不静默覆盖未读 */
     void push_mono(float value) {
-        ring_[write_] = value;
-        write_ = (write_ + 1) % ring_.size();
-        if (filled_ < ring_.size()) filled_ += 1;
-        samples_seen_ += 1;
+        const uint64_t write = write_seq_.load(std::memory_order_relaxed);
+        for (;;) {
+            const uint64_t read = read_seq_.load(std::memory_order_acquire);
+            if (write - read < (uint64_t) ring_capacity_) break;
+            uint64_t expected = read;
+            if (read_seq_.compare_exchange_weak(expected, read + 1, std::memory_order_acq_rel)) {
+                dropped_.fetch_add(1, std::memory_order_relaxed);
+                break;
+            }
+            // CAS 失败说明消费者刚认领了一帧，重新检查容量
+        }
+        ring_[(size_t) (write & ring_mask_)].store(value, std::memory_order_relaxed);
+        write_seq_.store(write + 1, std::memory_order_release);
+        samples_seen_.fetch_add(1, std::memory_order_relaxed);
     }
-
-    float pop_mono() {
-        const float value = ring_[read_];
-        read_ = (read_ + 1) % ring_.size();
-        if (filled_ > 0) filled_ -= 1;
-        return value;
-    }
-
-    size_t available() const { return filled_; }
 
     /** 迭代式 radix-2 FFT（原地，长度须为 2 的幂） */
     static void fft(std::vector<float> &re, std::vector<float> &im) {
@@ -411,16 +500,23 @@ private:
     int channels_;
     int fft_size_;
     int bins_;
-    std::vector<float> ring_;
-    size_t write_ = 0;
-    size_t read_ = 0;
-    size_t filled_ = 0;
+    size_t ring_capacity_;
+    size_t ring_mask_;
+    std::unique_ptr<std::atomic<float>[]> ring_;
+    // SPSC 单调序号：生产者写 write_seq_，消费者 CAS 认领 read_seq_，
+    // 生产者溢出时也可 CAS 推进 read_seq_（丢最旧）。
+    std::atomic<uint64_t> write_seq_{0};
+    std::atomic<uint64_t> read_seq_{0};
+    std::atomic<uint64_t> samples_seen_{0};
+    std::atomic<uint64_t> dropped_{0};
+    mutable std::atomic<bool> resetting_{false};
+    mutable std::atomic<int> active_ops_{0};
     std::vector<double> power_;
     std::vector<float> window_;
     std::vector<float> re_;
     std::vector<float> im_;
-    long long frames_ = 0;
-    long long samples_seen_ = 0;
+    long long frames_ = 0;        // 分析线程独占（report 须与 drain 同线程或停喂后调用）
+    long long last_segment_ = -1;
 
     /* 分段累计：切 4 段各自算边缘，"边缘稳不稳"进置信分 */
     static constexpr int kChunks = 4;

@@ -32,9 +32,8 @@ object NotificationProbe {
     @Volatile
     private var lastBuiltAt: Long = 0L
 
-    /** 渠道被关死、我们把它删掉重建的次数（>0 说明用户关过通知，已自愈一次） */
-    @Volatile
-    private var channelResets: Int = 0
+    /** 渠道迁移/自愈次数 */
+    private val channelResets = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** 通知构建成功一次 */
     fun noteBuilt() {
@@ -49,7 +48,7 @@ object NotificationProbe {
 
     /** 渠道被关成"无"，自愈重建了一次 */
     fun noteChannelReset() {
-        channelResets += 1
+        channelResets.incrementAndGet()
     }
 
     /** PlaybackService 是否活着（服务不活 = 通知永远不会出现） */
@@ -69,10 +68,17 @@ object NotificationProbe {
         controllerCount = count
     }
 
-    /** 服务生命周期回报 */
+    /** 服务生命周期回报；起来了就清掉旧的启动失败，别长期报假故障 */
     fun noteServiceRunning(running: Boolean) {
         serviceRunning = running
+        if (running) {
+            startFailure = null
+        } else {
+            controllerCount = 0
+        }
     }
+
+    fun isServiceRunning(): Boolean = serviceRunning
 
     /** 拉起服务失败（比如被系统限制后台启动） */
     fun noteServiceStartFailure(error: Throwable) {
@@ -87,7 +93,7 @@ object NotificationProbe {
     }
 
     /** 自愈次数（0 表示渠道一直正常） */
-    fun channelResetCount(): Int = channelResets
+    fun channelResetCount(): Int = channelResets.get()
 
     /** 异常文本（没有就返回 "-"） */
     fun lastErrorText(): String = lastError ?: "-"
@@ -118,6 +124,6 @@ object NotificationProbe {
             " perm=" + permitted +
             " nerr=" + lastErrorText().take(60) +
             " nago=" + (if (ago < 0) "-" else ago.toString() + "ms") +
-            " rch=" + channelResets
+            " rch=" + channelResets.get()
     }
 }

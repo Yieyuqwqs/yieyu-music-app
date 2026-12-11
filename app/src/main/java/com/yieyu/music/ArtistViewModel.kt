@@ -6,12 +6,19 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.ArtistDetail
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CatalogRepository
+import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.PlaybackState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -19,35 +26,83 @@ import kotlinx.coroutines.launch
 class ArtistViewModel @Inject constructor(
     private val catalog: CatalogRepository,
     private val player: MusicPlayer,
+    private val favorites: FavoriteRepository,
+    private val downloads: DownloadRepository,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
-    val artistId: String = savedStateHandle.get<String>(ARG_ID).orEmpty()
+    // 监听导航 id 流而不是捕获一次 val：singleTop 复用 ViewModel 换 id 时也要重新加载
+    private val artistIdFlow: StateFlow<String> = savedStateHandle.getStateFlow(ARG_ID, "")
+    private val platformFlow: StateFlow<String> = savedStateHandle.getStateFlow(ARG_PLATFORM, "")
+    private val nameFlow: StateFlow<String> = savedStateHandle.getStateFlow(ARG_NAME, "")
+    val artistId: String get() = artistIdFlow.value
 
     data class State(
         val loading: Boolean = true,
         val artist: ArtistDetail? = null,
         val error: String? = null,
+        val favoriteKeys: Set<String> = emptySet(),
+        /** 一次性提示（下载结果等），界面用 Snackbar 展示后 consumeMessage 清掉 */
+        val message: String? = null,
+        val messageSeq: Long = 0L,
     )
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    /** 列表高亮用；界面 map+distinct 后再收集，position 跳动不重组整页 */
+    val playbackState: StateFlow<PlaybackState> = player.state
+
+    private var loadJob: Job? = null
+
     init {
-        load()
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(artistIdFlow, platformFlow, nameFlow) { a, b, c ->
+                Triple(a, b, c)
+            }.distinctUntilChanged().collect { load() }
+        }
     }
 
     fun load() {
-        viewModelScope.launch {
+        val id = artistId
+        val platform = MusicPlatform.entries
+            .firstOrNull { it.apiValue == platformFlow.value } ?: MusicPlatform.NETEASE
+        val name = nameFlow.value
+        // 连点重试/换 id：取消上一次，旧请求回来也不能覆盖新状态
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
-            val artist = runCatching { catalog.artist(artistId) }.getOrNull()
+            val artist = catching { catalog.artist(platform, id, name) }.getOrNull()
+            ensureActive()
             _state.update {
                 it.copy(
                     loading = false,
                     artist = artist,
                     error = if (artist == null) "歌手加载失败" else null,
+                    favoriteKeys = artist?.hotSongs.orEmpty()
+                        .filter { favorites.isFavorite(it) }
+                        .map { "${it.source.name}:${it.id}" }.toSet(),
                 )
             }
+        }
+    }
+
+    fun playAll() {
+        val songs = _state.value.artist?.hotSongs.orEmpty()
+        songs.firstOrNull()?.let { player.play(it, songs) }
+    }
+
+    fun toggleFavorite(song: Song) {
+        favorites.toggle(song)
+        _state.update { state ->
+            val key = "${song.source.name}:${song.id}"
+            state.copy(
+                favoriteKeys = if (favorites.isFavorite(song)) {
+                    state.favoriteKeys + key
+                } else {
+                    state.favoriteKeys - key
+                },
+            )
         }
     }
 
@@ -57,7 +112,32 @@ class ArtistViewModel @Inject constructor(
         player.play(song, songs)
     }
 
+    fun playNext(song: Song) = player.playNext(song)
+
+    fun enqueue(song: Song) = player.enqueue(song)
+
+    /** 单曲下载（菜单里点）：结果走 message 提示，不静默 */
+    fun download(song: Song) {
+        val added = catching { downloads.enqueue(listOf(song)) }.getOrElse { error ->
+            showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
+            return
+        }
+        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列")
+    }
+
+    private fun showMessage(text: String) {
+        _state.update { it.copy(message = text, messageSeq = it.messageSeq + 1) }
+    }
+
+    /** 只清掉序号对应的那条消息，旧计时器不会把新消息提前清掉 */
+    fun consumeMessage(seq: Long) {
+        _state.update { if (it.messageSeq == seq) it.copy(message = null) else it }
+    }
+
+
     companion object {
+        const val ARG_PLATFORM = "platform"
         const val ARG_ID = "artistId"
+        const val ARG_NAME = "name"
     }
 }

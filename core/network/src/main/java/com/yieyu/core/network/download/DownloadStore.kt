@@ -11,7 +11,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -31,14 +30,22 @@ class DownloadStore @Inject constructor(
 
     fun loadTasks(): List<DownloadTask> {
         val raw = prefs.getString(KEY_TASKS, null) ?: return emptyList()
-        val dto = runCatching { json.decodeFromString<List<DownloadTaskDto>>(raw) }.getOrNull()
-            ?: return emptyList()
-        return dto.mapNotNull { it.toDomainOrNull() }
+        // 逐条解码：一条坏任务不能让整份下载列表消失
+        val array = runCatching {
+            json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonArray
+        }.getOrNull() ?: return emptyList()
+        return array.mapNotNull { element ->
+            runCatching {
+                json.decodeFromJsonElement(DownloadTaskDto.serializer(), element)
+            }.getOrNull()?.toDomainOrNull()
+        }.distinctBy { it.id }.take(MAX_TASKS)
     }
 
     fun saveTasks(tasks: List<DownloadTask>) {
         runCatching {
-            prefs.edit().putString(KEY_TASKS, json.encodeToString(tasks.map { it.toDto() })).apply()
+            prefs.edit()
+                .putString(KEY_TASKS, json.encodeToString(tasks.take(MAX_TASKS).map { it.toDto() }))
+                .apply()
         }
     }
 
@@ -63,20 +70,26 @@ class DownloadStore @Inject constructor(
         error = error,
         createdAt = createdAt,
         fileName = fileName,
+        actualQuality = actualQuality?.apiValue,
     )
 
     private fun DownloadTaskDto.toDomainOrNull(): DownloadTask? {
+        if (id.isBlank()) return null
         val domainSong = song.toDomainOrNull() ?: return null
+        val total = totalBytes.coerceAtLeast(0L)
         return DownloadTask(
             id = id,
             song = domainSong,
             quality = AudioQuality.entries.firstOrNull { it.apiValue == quality } ?: AudioQuality.HIGH,
             state = DownloadState.entries.firstOrNull { it.name == state } ?: DownloadState.PAUSED,
-            bytesDownloaded = bytesDownloaded.coerceAtLeast(0L),
-            totalBytes = totalBytes.coerceAtLeast(0L),
-            error = error,
-            createdAt = createdAt,
-            fileName = fileName,
+            bytesDownloaded = bytesDownloaded.coerceIn(0L, if (total > 0L) total else Long.MAX_VALUE),
+            totalBytes = total,
+            error = error?.take(500),
+            createdAt = createdAt.coerceAtLeast(0L),
+            // 文件名只取 basename：存进来的路径分隔符不能让它指向目录外
+            fileName = fileName?.substringAfterLast('/')?.substringAfterLast('\\')
+                ?.takeIf { it.isNotBlank() },
+            actualQuality = AudioQuality.entries.firstOrNull { it.apiValue == actualQuality },
         )
     }
 
@@ -85,13 +98,14 @@ class DownloadStore @Inject constructor(
         const val KEY_TASKS = "tasks_json_v1"
         const val KEY_DIR_URI = "target_dir_uri"
         const val KEY_DIR_LABEL = "target_dir_label"
+        const val MAX_TASKS = 500
     }
 }
 
 @Serializable
 internal data class DownloadTaskDto(
-    val id: String,
-    val song: SongDto,
+    val id: String = "",
+    val song: SongDto = SongDto(),
     val quality: String = "exhigh",
     val state: String = "QUEUED",
     val bytesDownloaded: Long = 0L,
@@ -99,4 +113,5 @@ internal data class DownloadTaskDto(
     val error: String? = null,
     val createdAt: Long = 0L,
     val fileName: String? = null,
+    val actualQuality: String? = null,
 )

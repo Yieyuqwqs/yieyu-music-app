@@ -4,6 +4,7 @@ import java.io.IOException
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** 播放模式 */
@@ -32,12 +33,23 @@ data class PlaybackState(
     val queue: List<Song> = emptyList(),
     val index: Int = -1,
     val isPlaying: Boolean = false,
+    /** 用户意图：想不想播。缓冲/焦点暂停时 isPlaying=false 但这里仍为 true，toggle/图标以它为准 */
+    val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     val isCompleted: Boolean = false,
+    /**
+     * 事件级进度快照（seek/切歌/暂停等事件时更新），**逐 tick 不再写这里**——
+     * 否则整页 UI 跟着进度重组。逐 tick 进度走 [MusicPlayer.positionMs] 独立流，
+     * 需要平滑进度的叶子节点（进度条/歌词/MiniPlayer 进度线）单独收集它。
+     */
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     val quality: AudioQuality = AudioQuality.HIGH,
+    /** 解析服务回报的实际音质（可能低于请求档）；null = 还没解析出当前曲 */
+    val actualQuality: AudioQuality? = null,
+    /** 音质切换中（新档位解析/重建未落地）；界面据此显示切换指示、禁用连点 */
+    val isQualitySwitching: Boolean = false,
     val gain: Float = 1f,
     val error: String? = null,
     /**
@@ -54,8 +66,13 @@ data class PlaybackState(
      */
     val losslessLabel: String? = null,
 ) {
-    val hasNext: Boolean get() = index in 0 until queue.lastIndex
-    val hasPrevious: Boolean get() = index > 0
+    // 列表循环/随机是 REPEAT_MODE_ALL，末尾能绕回第一首，按钮不能在末尾禁用
+    val hasNext: Boolean
+        get() = queue.size > 1 && index in queue.indices &&
+            (index < queue.lastIndex || playMode != PlayMode.SINGLE_LOOP)
+    val hasPrevious: Boolean
+        get() = queue.size > 1 && index in queue.indices &&
+            (index > 0 || playMode != PlayMode.SINGLE_LOOP)
     val progress: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 }
@@ -73,6 +90,10 @@ data class ResolvedSource(
      * 先照常试着播，只有在真失败时才把"可能需要解密"作为失败原因告诉用户。
      */
     val encrypted: Boolean = false,
+    /** toHttps 前的 http 地址：https 失败且用户允许明文时回退 */
+    val fallbackUrl: String? = null,
+    /** 解析服务回报的实际音质 */
+    val actualQuality: AudioQuality? = null,
 )
 
 /**
@@ -92,15 +113,51 @@ fun interface PlayUrlProvider {
 interface MusicPlayer {
     val state: StateFlow<PlaybackState>
 
+    /**
+     * 独立进度流（逐 tick 更新，约 250ms 一帧）。
+     *
+     * 与 [state] 分开的原因：进度是最热的数据，塞进 PlaybackState 会让所有
+     * 收集 state 的页面整页重组。只有进度条/歌词/MiniPlayer 进度线这类叶子
+     * 节点收集它；[PlaybackState.positionMs] 只保留事件级快照。
+     *
+     * 默认给共享的恒 0 流，保证旧 fake/替身实现不补这个成员也能编译。
+     */
+    val positionMs: StateFlow<Long>
+        get() = EMPTY_POSITION_MS
+
     /** 频谱（0..1 归一化），由 JNI/C++ 抽头实时产出 */
     val spectrum: StateFlow<FloatArray>
 
     fun setQueue(songs: List<Song>, startIndex: Int = 0)
 
+    /**
+     * 播放 [song]（队列为 [queue]）。
+     *
+     * 若 [song] 与当前曲同复合键（source+id），语义是 toggle 暂停/继续，
+     * 不是从头重播——列表里再点一次正在播的歌就是暂停（主流播放器行为）。
+     */
     fun play(song: Song, queue: List<Song> = listOf(song))
 
-    /** 队列里直接跳到某一首（队列页点击） */
+    /** 队列里直接跳到某一首（队列页点击）；点当前 index 同样是 toggle */
     fun playAt(index: Int)
+
+    /** 「下一首播放」：插到当前曲之后；无队列/无当前曲时等同 [play] */
+    fun playNext(song: Song) = Unit
+
+    /** 加到队尾；无队列/无当前曲时等同 [play]（开始播），否则不打断当前播放 */
+    fun enqueue(song: Song) = Unit
+
+    /** 从队列删一首；删的是当前曲则播下一首（队尾则按模式绕回/上一首），删空则停 */
+    fun removeFromQueue(index: Int) = Unit
+
+    /** 队列内移动一首（拖拽排序）；当前曲身份不变，只变下标 */
+    fun moveInQueue(from: Int, to: Int) = Unit
+
+    /** 清空队列但保留当前曲继续播 */
+    fun clearQueue() = Unit
+
+    /** 错误后重试当前曲：清缓存重新解析并播放 */
+    fun retryCurrent() = Unit
 
     fun setPlayMode(mode: PlayMode)
     /** 音质档位，改变后当前曲目会按新档位重新取地址 */
@@ -182,4 +239,8 @@ interface MusicPlayer {
         wow: Boolean,
     ) = Unit
 
+    companion object {
+        /** [positionMs] 的默认替身：共享恒 0 流，不给每个 fake 各造一个 */
+        val EMPTY_POSITION_MS: StateFlow<Long> = MutableStateFlow(0L)
+    }
 }

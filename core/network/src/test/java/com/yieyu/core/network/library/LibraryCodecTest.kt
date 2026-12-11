@@ -54,6 +54,36 @@ class LibraryCodecTest {
         assertEquals(listOf("5"), decoded.playlists[0].songs.map { it.id })
     }
 
+    /** 专辑/歌手 id 进收藏后必须还在，否则收藏页点不进详情 */
+    @Test
+    fun encodeDecode_keepsAlbumAndArtistIds() {
+        val original = LibrarySnapshot(
+            favorites = listOf(
+                song("1").copy(albumId = "101", artistId = "11"),
+            ),
+        )
+        val decoded = LibraryCodec.decode(LibraryCodec.encode(original))
+
+        assertEquals("101", decoded.favorites[0].albumId)
+        assertEquals("11", decoded.favorites[0].artistId)
+    }
+
+    /** 老版本 JSON 没有 albumId/artistId：照常解，id 留空靠名字降级 */
+    @Test
+    fun decode_legacyJsonWithoutIds_stillLoads() {
+        val legacy = """
+            {"version":1,"favorites":[{"id":"1","title":"夜航星","artist":"乐队",
+             "album":"专辑","coverUrl":"https://x/y.jpg","durationMs":212000,
+             "source":"netease"}],"recents":[],"playlists":[]}
+        """.trimIndent()
+        val decoded = LibraryCodec.decode(legacy)
+
+        assertEquals(1, decoded.favorites.size)
+        assertEquals("夜航星", decoded.favorites[0].title)
+        assertNull(decoded.favorites[0].albumId)
+        assertNull(decoded.favorites[0].artistId)
+    }
+
     @Test
     fun decode_badInputFallsBackToEmpty() {
         assertEquals(LibrarySnapshot(), LibraryCodec.decode(null))

@@ -7,9 +7,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -21,10 +31,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -37,17 +54,22 @@ import com.yieyu.core.ui.GlassSurface
 fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    // 消息显示 4 秒后自动消失（以前是立刻 consume，等于闪一下就没了）
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
+    // 进页面刷新只读字段（平台/收藏数/远程配置），不抹未保存的输入
+    LaunchedEffect(viewModel) { viewModel.refresh() }
+
+    // 消息显示 4 秒后自动消失；以序号为键，同文案连发也能重置计时；
+    // 进行中的提示（自检/拉取）不自动消失，等结果消息替换
+    LaunchedEffect(state.messageSeq) {
+        if (state.message != null && state.messageAutoDismiss) {
             delay(4_000)
-            viewModel.consumeMessage()
+            viewModel.consumeMessage(state.messageSeq)
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp),
     ) {
@@ -66,7 +88,8 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             modifier = Modifier.padding(bottom = 12.dp),
         )
 
-        state.message?.let { msg ->
+        // 有锚点的消息就近显示在对应卡片里；页顶只留通用消息
+        state.message?.takeIf { state.messageAnchor == null }?.let { msg ->
             GlassSurface(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = "» $msg",
@@ -79,6 +102,10 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             Spacer(Modifier.height(10.dp))
         }
 
+        AppearanceSettingsSection()
+
+        Spacer(Modifier.height(12.dp))
+
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TechField(
@@ -86,7 +113,22 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     value = state.baseUrl,
                     placeholder = "c.wwwweb.top（不用填结尾斜杠）",
                     onChange = viewModel::onBaseUrl,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
                 )
+                if (state.remoteOverrideBaseUrl != null) {
+                    Text(
+                        text = "» 已被远程配置覆盖：实际使用 ${state.remoteOverrideBaseUrl}，" +
+                            "这里填的地址当前不生效",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "ALLOW_HTTP（允许明文 http）",
@@ -109,36 +151,44 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     )
                 }
                 TechField(
-                    label = "API_KEY（网关密钥，仅 LX-Source 类服务用）",
+                    label = "API_KEY（解析服务密钥）",
                     value = state.apiKey,
-                    placeholder = "IKM-xxxx-xxxx（没网关可留空）",
+                    placeholder = "没配密钥可留空",
                     onChange = viewModel::onApiKey,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
+                    isPassword = true,
                 )
-                TechField(
-                    label = "AUTHST（卡密：QQ / 酷狗 / 酷我需要，网易云不需要）",
-                    value = state.authst,
-                    placeholder = "没卡密就留空，网易云照样能放",
-                    onChange = viewModel::onAuthst,
-                )
+                if (state.remoteOverrideApiKey) {
+                    Text(
+                        text = "» 已被远程配置覆盖：实际使用远程下发的 API_KEY，" +
+                            "这里填的密钥当前不生效",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
                 Text(
-                    text = if (state.platformNeedsAuthst) {
-                        "» 当前平台「${state.platform}」取链要卡密，没填会直接告诉你，不会静默失败"
-                    } else {
-                        "» 当前平台「${state.platform}」不需要卡密"
-                    },
+                    text = "» 当前平台「${state.platform}」：${state.platformNote}",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (state.platformNeedsAuthst) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 TechField(
                     label = "KEY_HEADER（仅 LX-Source 网关用）",
                     value = state.keyHeader,
                     placeholder = "X-Request-Key",
                     onChange = viewModel::onKeyHeader,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Done,
+                    ),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -152,11 +202,31 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = viewModel::save) { Text("应用") }
-                    TextButton(onClick = viewModel::testConnection) { Text("三层自检") }
-                    TextButton(onClick = viewModel::testAuthst) { Text("验证卡密") }
-                    TextButton(onClick = viewModel::resetApi) { Text("恢复默认") }
+                    Button(
+                        onClick = viewModel::save,
+                        enabled = !state.testingConnection,
+                    ) { Text("应用") }
+                    TextButton(
+                        onClick = viewModel::testConnection,
+                        enabled = !state.testingConnection,
+                    ) {
+                        if (state.testingConnection) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("自检中…")
+                        } else {
+                            Text("三层自检")
+                        }
+                    }
+                    TextButton(
+                        onClick = viewModel::resetApi,
+                        enabled = !state.testingConnection,
+                    ) { Text("恢复默认") }
                 }
+                InlineMessage(state, SettingsMessageAnchor.API)
             }
         }
 
@@ -170,9 +240,22 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 InfoRow("C/C++ 引擎", state.native)
 
                 val context = androidx.compose.ui.platform.LocalContext.current
-                TextButton(onClick = { viewModel.runDeviceReport(context) }) {
-                    Text("真机自检 → 导出报告到下载目录")
+                TextButton(
+                    onClick = { viewModel.runDeviceReport(context) },
+                    enabled = !state.runningReport,
+                ) {
+                    if (state.runningReport) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("自检中…")
+                    } else {
+                        Text("真机自检 → 导出报告到下载目录")
+                    }
                 }
+                InlineMessage(state, SettingsMessageAnchor.REPORT)
                 Text(
                     text = "会检查 so 加载 / FFT / 抽头 / 味精 / EQ / 系统采样率，" +
                         "结果写到 Download/yieyu-report-*.txt。没有 adb 时这就是体检单。",
@@ -213,6 +296,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     checked = state.autoPlayOnStart,
                     onChange = viewModel::onAutoPlayOnStart,
                 )
+                InlineMessage(state, SettingsMessageAnchor.PLAYBACK)
             }
         }
 
@@ -233,6 +317,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     }
                     TextButton(onClick = viewModel::clearUrlCache) { Text("清空") }
                 }
+                InlineMessage(state, SettingsMessageAnchor.URL_CACHE)
             }
         }
 
@@ -250,7 +335,21 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Button(onClick = viewModel::refreshRemoteConfig) { Text("检查更新") }
+                    Button(
+                        onClick = viewModel::refreshRemoteConfig,
+                        enabled = !state.refreshingRemote,
+                    ) {
+                        if (state.refreshingRemote) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("检查中…")
+                        } else {
+                            Text("检查更新")
+                        }
+                    }
                 }
                 InfoRow("配置版本", "v${state.remoteVersion}")
                 InfoRow("上次检查", state.remoteChecked)
@@ -260,6 +359,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 )
+                InlineMessage(state, SettingsMessageAnchor.REMOTE)
                 state.remoteNote?.takeIf { it.isNotBlank() }?.let { note ->
                     Text(
                         text = "» $note",
@@ -273,25 +373,40 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
         Spacer(Modifier.height(12.dp))
 
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("清理缓存", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        text = "图片缓存 + 搜索历史",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("清理缓存", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "图片缓存 + 搜索历史",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(
+                        onClick = viewModel::clearCache,
+                        enabled = !state.clearingCache,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiary,
+                        ),
+                    ) {
+                        if (state.clearingCache) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("清理中…")
+                        } else {
+                            Text("清空")
+                        }
+                    }
                 }
-                Button(
-                    onClick = viewModel::clearCache,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                    ),
-                ) { Text("清空") }
+                InlineMessage(state, SettingsMessageAnchor.CACHE)
             }
         }
 
@@ -305,7 +420,14 @@ private fun TechField(
     value: String,
     placeholder: String,
     onChange: (String) -> Unit,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None,
+        autoCorrectEnabled = false,
+    ),
+    /** 密码字段：默认遮蔽，尾部眼睛切换可见 */
+    isPassword: Boolean = false,
 ) {
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
     Column {
         Text(
             text = label,
@@ -321,13 +443,47 @@ private fun TechField(
                 Text(placeholder, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            keyboardOptions = keyboardOptions,
+            visualTransformation = if (isPassword && !passwordVisible) {
+                PasswordVisualTransformation()
+            } else {
+                VisualTransformation.None
+            },
+            trailingIcon = if (isPassword) {
+                {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) {
+                                Icons.Default.VisibilityOff
+                            } else {
+                                Icons.Default.Visibility
+                            },
+                            contentDescription = if (passwordVisible) "隐藏密钥" else "显示密钥",
+                        )
+                    }
+                }
+            } else {
+                null
+            },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = Color.White.copy(alpha = 0.42f),
-                unfocusedContainerColor = Color.White.copy(alpha = 0.28f),
+                focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
             ),
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+/** 就近反馈：只在锚点对应的卡片里显示当前消息 */
+@Composable
+private fun InlineMessage(state: SettingsUiState, anchor: SettingsMessageAnchor) {
+    val message = state.message?.takeIf { state.messageAnchor == anchor } ?: return
+    Text(
+        text = "» $message",
+        fontFamily = FontFamily.Monospace,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 @Composable

@@ -32,6 +32,13 @@ class PlaybackService : MediaSessionService() {
 
             .getLaunchIntentForPackage(packageName)
             ?.let { intent ->
+                // 通知点击直达播放页：extra 契约（app 组 MainActivity 接，
+                // onCreate/onNewIntent 读 EXTRA_OPEN_PLAYER=true 后导航到播放页并消费掉）。
+                // SINGLE_TOP 保证已在前台时走 onNewIntent 而不是叠一个新实例。
+                intent.putExtra(EXTRA_OPEN_PLAYER, true)
+                intent.addFlags(
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
                 PendingIntent.getActivity(
                     this,
                     0,
@@ -88,12 +95,19 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         NotificationProbe.noteServiceRunning(false)
+        NotificationProbe.noteControllers(0)
         mediaSession?.run {
-            // 播放器是全局单例，这里只释放会话，不 release ExoPlayer
-            player.pause()
+            // 播放器是全局单例：只释放会话，不 pause、不 release ExoPlayer。
+            // 服务被系统回收时无条件 pause 会清掉 playWhenReady，
+            // 服务重建后无法续播；暂停决策归用户动作/onTaskRemoved。
             release()
         }
         mediaSession = null
         super.onDestroy()
+    }
+
+    companion object {
+        /** 通知点击带此 extra（true）= 打开播放页；MainActivity 消费后应 removeExtra */
+        const val EXTRA_OPEN_PLAYER = "open_player"
     }
 }

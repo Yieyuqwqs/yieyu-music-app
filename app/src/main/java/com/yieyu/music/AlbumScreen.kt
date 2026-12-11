@@ -1,6 +1,8 @@
 package com.yieyu.music
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,28 +21,54 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.ui.CoverImage
 
 @Composable
 fun AlbumRoute(
     onBack: () -> Unit,
+    onOpenArtist: (platform: String, id: String?, name: String?) -> Unit = { _, _, _ -> },
+    onOpenAlbum: (com.yieyu.core.domain.model.Song) -> Unit = {},
+    onOpenArtistSong: (com.yieyu.core.domain.model.Song) -> Unit = {},
     viewModel: AlbumViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val album = state.album
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var actionSong by remember { mutableStateOf<Song?>(null) }
 
+    SnackbarMessageEffect(state.message, state.messageSeq, snackbarHostState, viewModel::consumeMessage)
+
+    // 取消收藏给撤销机会（收藏是顺手点的，误删了要能找回来）
+    fun toggleFavoriteWithUndo(song: Song) {
+        val wasFavorite = song.identityKey() in state.favoriteKeys
+        viewModel.toggleFavorite(song)
+        if (wasFavorite) {
+            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
+                viewModel.toggleFavorite(song)
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         SimpleTopBar(
             title = album?.name ?: "专辑",
@@ -70,11 +98,11 @@ fun AlbumRoute(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AsyncImage(
+            CoverImage(
                 model = album.coverUrl,
                 contentDescription = null,
-                modifier = Modifier.size(84.dp).clip(RoundedCornerShape(14.dp)),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(84.dp),
+                shape = RoundedCornerShape(14.dp),
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -82,8 +110,20 @@ fun AlbumRoute(
                     text = album.artist.orEmpty().ifBlank { "未知歌手" },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
+                    color = if (album.artist.isNullOrBlank()) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = if (album.artist.isNullOrBlank()) {
+                        Modifier
+                    } else {
+                        Modifier.clickable {
+                            onOpenArtist(album.source.apiValue, album.artistId, album.artist)
+                        }
+                    },
                 )
                 Text(
                     text = listOfNotNull(album.publishYear, "${album.songs.size} 首").joinToString(" · "),
@@ -104,8 +144,36 @@ fun AlbumRoute(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(album.songs, key = { index, song -> "${song.id}#$index" }) { _, song ->
-                SongLine(song = song, onClick = { viewModel.play(song) })
+                SongLine(
+                    song = song,
+                    onClick = { viewModel.play(song) },
+                    onClickMore = { actionSong = song },
+                    highlighted = nowPlaying.highlighted(song),
+                    buffering = nowPlaying.buffering(song),
+                    modifier = Modifier.animateItem(),
+                    onOpenArtist = onOpenArtistSong,
+                    onOpenAlbum = onOpenAlbum,
+                    isFavorite = song.identityKey() in state.favoriteKeys,
+                    onToggleFavorite = ::toggleFavoriteWithUndo,
+                )
             }
         }
     }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    }
+
+    SongActionsHost(
+        song = actionSong,
+        isFavorite = actionSong?.identityKey()?.let { it in state.favoriteKeys } ?: false,
+        onDismiss = { actionSong = null },
+        onPlayNext = viewModel::playNext,
+        onEnqueue = viewModel::enqueue,
+        onToggleFavorite = ::toggleFavoriteWithUndo,
+        onDownload = viewModel::download,
+        onOpenArtist = onOpenArtistSong,
+        onOpenAlbum = onOpenAlbum,
+    )
 }

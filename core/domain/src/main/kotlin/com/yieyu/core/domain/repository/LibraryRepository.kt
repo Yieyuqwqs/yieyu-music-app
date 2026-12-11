@@ -25,6 +25,9 @@ interface LibraryRepository {
 
     fun isFavorite(songId: String): Boolean
 
+    /** 按「平台 + id」复合键判断（同 id 不同平台是两首歌） */
+    fun isFavorite(song: Song): Boolean = isFavorite(song.id)
+
     fun toggleFavorite(song: Song)
 
     /** 最近播放，新的在前，上限 [LibrarySnapshot.MAX_RECENTS] */
@@ -46,7 +49,7 @@ interface LibraryRepository {
 
     fun deletePlaylist(id: String)
 
-    /** 加入歌单；已存在（同 id）返回 false，不重复插入 */
+    /** 加入歌单；已存在（同平台同 id）返回 false，不重复插入 */
     fun addToPlaylist(
         playlistId: String,
         song: Song,
@@ -69,4 +72,11 @@ interface LibraryRepository {
         songId: String,
         nowMs: Long = System.currentTimeMillis(),
     )
+
+    /** 按复合键移除：只删这个平台的那首，不误伤同 id 的其它平台歌曲 */
+    fun removeFromPlaylist(
+        playlistId: String,
+        song: Song,
+        nowMs: Long = System.currentTimeMillis(),
+    ) = removeFromPlaylist(playlistId, song.id, nowMs)
 }

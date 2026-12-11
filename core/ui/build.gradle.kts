@@ -26,6 +26,7 @@ dependencies {
     // animateColorAsState / rememberInfiniteTransition（animation）
     api(libs.androidx.compose.foundation)
     api(libs.androidx.compose.animation)
+    implementation(project(":core:domain"))
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette)
     implementation(libs.hilt.android)

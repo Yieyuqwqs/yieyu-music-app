@@ -34,6 +34,8 @@ data class DownloadTask(
     val createdAt: Long = 0L,
     /** 保存后的文件名；DONE 之后用来在目标目录里找回它 */
     val fileName: String? = null,
+    /** 解析服务实际给的音质（可能低于请求的 [quality]）；还没解析过为 null */
+    val actualQuality: AudioQuality? = null,
 ) {
     /** 0f～1f；总长度未知（服务器没给 Content-Length）时返回 0 */
     val progress: Float

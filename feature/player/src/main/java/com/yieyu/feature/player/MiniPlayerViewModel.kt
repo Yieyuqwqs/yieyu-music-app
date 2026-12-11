@@ -16,6 +16,9 @@ class MiniPlayerViewModel @Inject constructor(
 
     override val reducer: Reducer<MiniPlayerUiState, MiniPlayerIntent> = MiniPlayerReducer
 
+    /** 逐 tick 进度独立流：只有 MiniPlayer 进度线叶子收集，整条不跟着重组 */
+    val positionMs: kotlinx.coroutines.flow.StateFlow<Long> = player.positionMs
+
     init {
         viewModelScope.launch {
             player.state.collect { dispatch(MiniPlayerIntent.PlaybackUpdated(it)) }
@@ -27,6 +30,7 @@ class MiniPlayerViewModel @Inject constructor(
             MiniPlayerIntent.TogglePlay -> player.toggle()
             MiniPlayerIntent.Next -> player.next()
             MiniPlayerIntent.Previous -> player.previous()
+            MiniPlayerIntent.Retry -> player.retryCurrent()
             else -> Unit
         }
     }

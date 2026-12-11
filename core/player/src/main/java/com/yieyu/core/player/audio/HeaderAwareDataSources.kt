@@ -19,19 +19,28 @@ class HeaderInjectingDataSource(
     private val listeners = mutableListOf<TransferListener>()
 
     override fun addTransferListener(transferListener: TransferListener) {
-        listeners += transferListener
+        if (transferListener !in listeners) listeners += transferListener
         delegate?.addTransferListener(transferListener)
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        // 二次 open 先关旧 delegate，否则连接泄漏
+        runCatching { delegate?.close() }
+        delegate = null
         val created = factoryFor(headersFor(dataSpec.uri))
         listeners.forEach { created.addTransferListener(it) }
         delegate = created
-        return created.open(dataSpec)
+        return try {
+            created.open(dataSpec)
+        } catch (e: Exception) {
+            runCatching { created.close() }
+            if (delegate === created) delegate = null
+            throw e
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        requireNotNull(delegate) { "DataSource 未 open" }.read(buffer, offset, length)
+        (delegate ?: throw java.io.IOException("DataSource 未 open")).read(buffer, offset, length)
 
     override fun close() {
         runCatching { delegate?.close() }
@@ -57,7 +66,9 @@ object HeaderAwareDataSources {
                 DefaultHttpDataSource.Factory()
                     .setUserAgent(userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT)
                     .setDefaultRequestProperties(headers)
-                    .setAllowCrossProtocolRedirects(true)
+                    // 跨协议重定向会把 Cookie/Referer 等请求头带到 http 明文或第三方主机，关掉。
+                    // 直链本身是 http 时首请求不受影响（用户允许明文的回退路径仍可用）。
+                    .setAllowCrossProtocolRedirects(false)
                     .setConnectTimeoutMs(20_000)
                     .setReadTimeoutMs(25_000)
                     .createDataSource()

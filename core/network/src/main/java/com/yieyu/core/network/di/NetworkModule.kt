@@ -10,7 +10,6 @@ import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.network.RemoteApiSettingsImpl
 import com.yieyu.core.domain.repository.SearchHistoryRepository
-import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.FavoriteRepositoryImpl
 import com.yieyu.core.network.library.LibraryRepositoryImpl
 import com.yieyu.core.network.download.DownloadRepositoryImpl
@@ -31,7 +30,6 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -48,21 +46,17 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideOkHttpClient(settings: RemoteApiSettings): OkHttpClient = OkHttpClient.Builder()
-        // 明文 http 默认拦下：自建网关确实常见没有证书，但"能连"不等于"该默认允许"
-        .addInterceptor(CleartextGuardInterceptor { settings.allowCleartext() })
+        // 明文 http 默认拦下：自建网关确实常见没有证书，但"能连"不等于"该默认允许"。
+        // 同一个守卫挂两遍：network 层每一跳都跑，https→http 降级重定向和
+        // 跨 host 带密钥重定向都绕不过去（见 CleartextGuardInterceptor）。
+        .addInterceptor(CleartextGuardInterceptor({ settings.allowCleartext() }, { settings.keyHeader() }))
+        .addNetworkInterceptor(CleartextGuardInterceptor({ settings.allowCleartext() }, { settings.keyHeader() }))
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
-        .apply {
-            if (BuildConfig.DEBUG) {
-                addInterceptor(
-                    HttpLoggingInterceptor().apply {
-                        level = HttpLoggingInterceptor.Level.BASIC
-                    },
-                )
-            }
-        }
+        // 不挂 HttpLoggingInterceptor：BASIC 级别会把完整 URL 打进 logcat，
+        // 而 LX 网关的密钥可能就在 ?key= 里——调试日志不该成为密钥泄露面。
         .build()
 
     // 说明：解析客户端（:core:network/source）每次请求都会读一遍设置，

@@ -8,6 +8,10 @@ data class Song(
     val title: String,
     val artist: String,
     val album: String? = null,
+    /** 专辑在来源平台的 id；平台不给/老数据没有时为 null，入口降级按专辑名搜 */
+    val albumId: String? = null,
+    /** 第一位歌手在来源平台的 id；同上，缺失时降级按歌手名搜 */
+    val artistId: String? = null,
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
     /**
@@ -44,6 +48,8 @@ data class PlayUrl(
      * 不再像以前那样在解析层直接拒绝播放。
      */
     val encrypted: Boolean = false,
+    /** toHttps 升级前的原始 http 地址；https 拉不动且用户允许明文时可回退 */
+    val fallbackUrl: String? = null,
 )
 
 /**

@@ -44,13 +44,20 @@ data class ResolvedPlay(
     val expiresAtMs: Long?,
     /** 直链是否需要 ekey 解密（IKUN 部分平台会返回非空 ekey） */
     val encrypted: Boolean,
+    /**
+     * toHttps 升级前的原始 http 地址（没升级过则为 null）。
+     * https 那条拉不动时，调用方可在用户已允许明文的前提下回退它——
+     * 是否允许由 CleartextGuard 决定，这里不擅自降级。
+     */
+    val fallbackUrl: String? = null,
 )
 
 /**
  * 「id → 直链」的客户端。**只做解析，不做搜索**。
  *
  * 自动识别两种后端（结果按 base+key 缓存 5 分钟）：
- * 1. IKUN 系：`POST {base}/app/getUrl {platform,musicId,quality,authst}`
+ * 1. IKUN 系：`POST {base}/app/getUrl {platform,musicId,quality,authst}`，
+ *    其中 authst 是协议字段、值就是用户配置的 API_KEY（没有单独的凭据概念）
  * 2. LX-Source：`GET {base}/api/v0/url/{pt}/{id}/{quality}`（`X-Request-Key` 或 `?key=`）
  */
 @Singleton
@@ -61,8 +68,12 @@ class ResolveClient @Inject constructor(
     private val remoteConfig: RemoteConfigRepository,
 ) {
 
+    // 探测缓存：签名只存哈希（不把密钥明文留在内存里），5 分钟过期。
+    // 以前只有签名没有时间戳，服务端换了类型也要等改设置才重新探测。
+    private val detectLock = Any()
     private var cachedKind: ResolveKind? = null
-    private var cachedSig: String? = null
+    private var cachedSigHash: Int = 0
+    private var cachedAtMs: Long = 0L
 
     // ---------------------------------------------------------------- 探测
 
@@ -74,7 +85,7 @@ class ResolveClient @Inject constructor(
      * 把这一步单独做出来，用户在设置页点一次就知道断在哪一层。
      */
     suspend fun probeStream(url: String): String {
-        if (url.isBlank()) return "✗ 没有直链可测"
+        if (!SourceProtocol.isValidHttpUrl(url)) return "✗ 没有可测的直链（地址为空或不是 http/https）"
         val request = try {
             Request.Builder()
                 .url(url)
@@ -89,7 +100,10 @@ class ResolveClient @Inject constructor(
             try {
                 client.newCall(request).execute().use { response ->
                     val type = response.header("Content-Type").orEmpty()
-                    val bytes = response.body?.bytes()?.size ?: 0
+                    // 只读前 1KB：服务端不认 Range 时回的是整首歌，bytes() 会把几十 MB 全吞进内存
+                    val buffer = okio.Buffer()
+                    val read = response.body?.source()?.read(buffer, PROBE_BYTES) ?: -1L
+                    val bytes = if (read < 0L) 0 else read.toInt()
                     if ((response.code == 200 || response.code == 206) && bytes > 0) {
                         "✓ 直链可播（${response.code} · $type · ${bytes}B）"
                     } else {
@@ -115,6 +129,8 @@ class ResolveClient @Inject constructor(
                 detail = "${kind.label} · 实测 ${resolved.quality.name.lowercase()}",
                 message = "✓ 解析服务可用（${kind.label}）",
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: SourceError) {
             ResolveProbe(null, base, "✗ 解析服务不可用：${e.message}")
         } catch (e: Exception) {
@@ -149,24 +165,13 @@ class ResolveClient @Inject constructor(
         val musicId = platform.normalizeMusicId(songId)
         if (musicId.isEmpty()) throw SourceError(400, "这首歌没有可用的 ${platform.label} id")
 
-        // 注意：局部变量不要叫 authst，否则会和同名的 authst() 成员函数撞名，读的人容易看走眼
-        val cardKey = authst()
-        if (platform.requiresAuthst && cardKey.isBlank()) {
-            // 早点失败，并且告诉他去哪儿填 —— 而不是等一圈降档后回一句 403
-            throw SourceError(
-                SourceProtocol.CODE_UNAUTHORIZED,
-                "${platform.label}取链需要卡密：到「设置」→「解析服务」填卡密并点「验证卡密」。" +
-                    "云端实测：QQ / 酷狗 / 酷我需要卡密，网易云不需要。",
-            )
-        }
-
         var lastError: SourceError? = null
         // 先记下「能出链但是加密的」那一档：等所有档位都试完还没明文，再拿它兜底
         var encryptedFallback: ResolvedPlay? = null
 
-        for (word in quality.downgradeLadder) {
+        for (tier in SourceProtocol.ladder(quality, remoteConfig.minQuality())) {
             try {
-                val resolved = requestIkun(platformCode, musicId, word, quality, cardKey)
+                val resolved = requestIkun(platformCode, musicId, tier.qualityWord, tier)
                 if (resolved.encrypted) {
                     if (encryptedFallback == null) encryptedFallback = resolved
                     // 这一档是加密直链，继续往低档找**明文**那一档（很多平台只有顶档带 ekey）
@@ -189,13 +194,14 @@ class ResolveClient @Inject constructor(
         musicId: String,
         qualityWord: String,
         requested: AudioQuality,
-        cardKey: String,
     ): ResolvedPlay {
         val payload = buildJsonObject {
             put("platform", platformCode)
             put("musicId", musicId)
             put("quality", qualityWord)
-            put("authst", cardKey)
+            // 协议兼容字段：IKUN 系服务靠它认 API_KEY，删掉会让配了密钥的用户被拒。
+            // 值就是 API_KEY 本身（远程下发优先），没配就是空串——实测默认服务空串/缺失都放行。
+            put("authst", apiKey())
         }
         val body = postJson(SourceProtocol.ikunUrl(baseUrlOrThrow()), payload.toString())
         val code = body.int("code")
@@ -205,16 +211,22 @@ class ResolveClient @Inject constructor(
             throw SourceError(if (code == null) 502 else normalizeCode(code), short)
         }
         val url = body.str("url")
-        if (SourceProtocol.isErrorPlaceholder(url)) {
+        if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
             throw SourceError(502, "解析服务返回的是错误占位音频（这首/这档没有可用直链）")
         }
         val ekey = body.str("ekey")
-        val ttlSeconds = body.long("_cacheTTL")
+        val https = SourceProtocol.toHttps(url!!)
         return ResolvedPlay(
-            url = SourceProtocol.toHttps(url!!),
+            url = https,
+            // 服务端没回报音质时以**这一档**为准，不是最初请求的那档——
+            // 降档成功却报请求音质，就是把 128k 说成 FLAC。
             quality = SourceProtocol.qualityOf(body.str("quality") ?: qualityWord, requested),
-            expiresAtMs = ttlSeconds?.takeIf { it > 0 }?.times(1000L)?.plus(System.currentTimeMillis()),
+            expiresAtMs = SourceProtocol.expiresAtFromTtlSeconds(
+                body.long("_cacheTTL"),
+                System.currentTimeMillis(),
+            ),
             encrypted = SourceProtocol.hasEkey(ekey),
+            fallbackUrl = url.takeIf { it != https },
         )
     }
 
@@ -227,10 +239,11 @@ class ResolveClient @Inject constructor(
             ?: throw SourceError(400, "${platform.label} 不在网关支持的平台里")
         // 网关同样按平台认 id 形态
         val id = platform.normalizeMusicId(songId)
+        if (id.isEmpty()) throw SourceError(400, "这首歌没有可用的 ${platform.label} id")
         val base = baseUrlOrThrow()
-        val key = apiKey()
         var lastError: SourceError? = null
-        for (word in quality.downgradeLadder) {
+        for (tier in SourceProtocol.ladder(quality, remoteConfig.minQuality())) {
+            val word = tier.qualityWord
             try {
                 val body = getJson(SourceProtocol.lxUrl(base, "/url/$code/${encode(id)}/$word"))
                 val code2 = body.int("code")
@@ -243,18 +256,20 @@ class ResolveClient @Inject constructor(
                     is JsonObject -> (data["url"] as? JsonPrimitive)?.contentOrNull
                     else -> null
                 }
-                if (SourceProtocol.isErrorPlaceholder(url)) {
-                    throw SourceError(2, "网关返回的是错误占位音频")
+                if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
+                    throw SourceError(502, "网关返回的是错误占位音频")
                 }
                 val ext = body["ext"] as? JsonObject
                 val qual = (ext?.get("qual") as? JsonPrimitive)?.contentOrNull
                 val expi = (ext?.get("expi") as? JsonPrimitive)?.longOrNull
+                val https = SourceProtocol.toHttps(url!!)
                 return ResolvedPlay(
-                    url = SourceProtocol.toHttps(url!!),
-                    quality = SourceProtocol.qualityOf(qual, quality),
-                    // 网关给的是秒
-                    expiresAtMs = expi?.takeIf { it > 0 }?.times(1000L),
+                    url = https,
+                    // 没回报实际音质时以这一档为准（同 IKUN 的理由）
+                    quality = SourceProtocol.qualityOf(qual ?: word, tier),
+                    expiresAtMs = SourceProtocol.expiresAtFromExpi(expi, System.currentTimeMillis()),
                     encrypted = false,
+                    fallbackUrl = url.takeIf { it != https },
                 )
             } catch (e: SourceError) {
                 if (e.isUnauthorized) throw e
@@ -268,35 +283,63 @@ class ResolveClient @Inject constructor(
 
     private suspend fun detect(): ResolveKind {
         val base = baseUrlOrThrow()
-        val signature = base + "|" + apiKey()
-        cachedSig?.let { if (it == signature) cachedKind?.let { kind -> return kind } }
+        val sigHash = (base + "|" + apiKey()).hashCode()
+        synchronized(detectLock) {
+            val kind = cachedKind
+            if (kind != null && cachedSigHash == sigHash &&
+                System.currentTimeMillis() - cachedAtMs < DETECT_TTL_MS
+            ) {
+                return kind
+            }
+        }
 
-        // 1) 先试 IKUN：给它一个必然解析不出来的 id，看它是不是返回自家的 JSON 信封
-        val ikunBody = runCatching {
+        // 1) 先试 IKUN：给它一个必然解析不出来的 id，看它是不是返回自家的 JSON 信封。
+        // 判定要严：LX 网关对未知路径也回带 code 的 JSON，只看 code 会把网关误判成 IKUN。
+        // IKUN 信封的特征是 message/url/ekey 字段（LX 用 msg/data/ext）。
+        val ikunBody = try {
             postJson(
                 SourceProtocol.ikunUrl(base),
                 buildJsonObject {
                     put("platform", "wyy")
                     put("musicId", "0")
                     put("quality", "128k")
-                    put("authst", authst())
+                    // 与正式请求同一形态，避免探测被鉴权挡下误判服务类型
+                    put("authst", apiKey())
                 }.toString(),
             )
-        }.getOrNull()
-        if (ikunBody != null && (ikunBody["code"] != null || ikunBody["message"] != null)) {
-            cachedKind = ResolveKind.IKUN
-            cachedSig = signature
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        if (ikunBody != null && ikunBody["source"] !is JsonObject &&
+            (ikunBody["message"] != null || ikunBody["url"] != null || ikunBody["ekey"] != null)
+        ) {
+            rememberKind(ResolveKind.IKUN, sigHash)
             return ResolveKind.IKUN
         }
 
         // 2) 再试 LX-Source 的源清单
-        val lxBody = runCatching { getJson(SourceProtocol.lxUrl(base, "/")) }.getOrNull()
+        val lxBody = try {
+            getJson(SourceProtocol.lxUrl(base, "/"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         if (lxBody != null && lxBody["source"] is JsonObject) {
-            cachedKind = ResolveKind.LX_SOURCE
-            cachedSig = signature
+            rememberKind(ResolveKind.LX_SOURCE, sigHash)
             return ResolveKind.LX_SOURCE
         }
         throw SourceError(400, "这个地址既不是 IKUN 解析服务，也不是 LX-Source 网关")
+    }
+
+    private fun rememberKind(kind: ResolveKind, sigHash: Int) {
+        synchronized(detectLock) {
+            cachedKind = kind
+            cachedSigHash = sigHash
+            cachedAtMs = System.currentTimeMillis()
+        }
     }
 
     // ---------------------------------------------------------------- HTTP
@@ -314,7 +357,8 @@ class ResolveClient @Inject constructor(
     private suspend fun postJson(url: String, body: String): JsonObject {
         val request = try {
             Request.Builder()
-                .url(withKey(url))
+                // POST 是 IKUN：凭据在 body 里，绝不把网关密钥再塞进 query（会进日志/历史）
+                .url(url)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
                 .post(body.toRequestBody("application/json".toMediaType()))
@@ -349,7 +393,22 @@ class ResolveClient @Inject constructor(
         val text = withContext(Dispatchers.IO) {
             try {
                 client.newCall(request).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
+                    // 限长读：解析响应就是一小段 JSON，超限的一律当坏响应，
+                    // 不能让一台坏服务用几百 MB 把内存顶爆。
+                    val source = response.body?.source()
+                    val buffer = okio.Buffer()
+                    var total = 0L
+                    if (source != null) {
+                        while (true) {
+                            val read = source.read(buffer, READ_CHUNK)
+                            if (read == -1L) break
+                            total += read
+                            if (total > MAX_RESPONSE_BYTES) {
+                                throw SourceError(502, "解析服务响应过大（超过 ${MAX_RESPONSE_BYTES / 1024}KB）")
+                            }
+                        }
+                    }
+                    val body = buffer.readUtf8()
                     if (body.isBlank()) {
                         throw SourceError(response.code, "解析服务 HTTP ${response.code}（响应为空）")
                     }
@@ -362,51 +421,19 @@ class ResolveClient @Inject constructor(
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: throw SourceError(502, "解析服务返回的不是 JSON（地址填错或被反代改写）")
         val msg = root.str("message") ?: root.str("msg")
-        if (root.int("code") == SourceProtocol.CODE_UNAUTHORIZED || msg?.contains("密钥") == true ||
-            msg?.contains("卡密") == true
-        ) {
-            throw SourceError(SourceProtocol.CODE_UNAUTHORIZED, msg ?: "密钥/卡密无效")
+        val code = root.int("code")
+        // 只在「确实失败」时才按鉴权错误处理，避免成功响应里带鉴权字样被误杀。
+        val failed = code != null && !SourceProtocol.isSuccess(code)
+        val authFailed = code == SourceProtocol.CODE_UNAUTHORIZED || code == 401 ||
+            (failed && root.bool("valid") != true &&
+                msg?.contains("密钥") == true)
+        if (authFailed) {
+            throw SourceError(SourceProtocol.CODE_UNAUTHORIZED, msg ?: "解析服务拒绝了请求（鉴权失败）")
         }
         return root
     }
 
     private fun apiKey(): String = (remoteConfig.apiKeyOverride() ?: settings.apiKey()).trim()
-
-    /**
-     * 卡密。
-     *
-     * 兼容旧版本：以前把「网关密钥」当卡密发，所以设置页里填了密钥、没填卡密的老用户，
-     * 这里回落成密钥，行为与升级前一致（网易云照样能放）。
-     */
-    private fun authst(): String = settings.authst().trim().ifBlank { apiKey() }
-
-    /**
-     * 校验卡密：`POST {base}/app/checkAuth {authst}` → `{valid, message}`。
-     *
-     * 只做一件事：让用户在设置页就能确认卡密到底有没有用，不必等到播放时才撞 403。
-     */
-    suspend fun checkAuthst(authst: String): ResolveProbe {
-        val value = authst.trim()
-        if (value.isEmpty()) return ResolveProbe(null, "", "✗ 卡密是空的")
-        val base = runCatching { baseUrlOrThrow() }.getOrElse {
-            return ResolveProbe(null, "", "✗ 先填解析服务地址")
-        }
-        return try {
-            val body = postJson(
-                SourceProtocol.ikunCheckAuthUrl(base),
-                buildJsonObject { put("authst", value) }.toString(),
-            )
-            val valid = body.bool("valid") ?: false
-            val message = body.str("message") ?: if (valid) "卡密有效" else "卡密无效"
-            if (valid) {
-                ResolveProbe(ResolveKind.IKUN, "卡密有效", "✓ $message")
-            } else {
-                ResolveProbe(null, "卡密无效", "✗ $message")
-            }
-        } catch (e: Exception) {
-            ResolveProbe(null, "", "✗ 校验失败：${e.message ?: "未知错误"}")
-        }
-    }
 
     private fun withKey(url: String): String {
         val key = apiKey()
@@ -423,6 +450,10 @@ class ResolveClient @Inject constructor(
     private companion object {
         const val PROBE_SONG_ID = "1431292823"
         const val DEFAULT_KEY_HEADER = "X-Request-Key"
+        const val DETECT_TTL_MS = 5 * 60 * 1000L
+        const val PROBE_BYTES = 1024L
+        const val READ_CHUNK = 16L * 1024
+        const val MAX_RESPONSE_BYTES = 256L * 1024
         val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
     }
 }
@@ -431,11 +462,15 @@ internal fun JsonObject.str(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 internal fun JsonObject.int(key: String): Int? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+    (this[key] as? JsonPrimitive)?.contentOrNull?.let { it.toIntOrNull() ?: it.toDoubleOrNull()?.toInt() }
 
 internal fun JsonObject.long(key: String): Long? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+    (this[key] as? JsonPrimitive)?.contentOrNull?.let { it.toLongOrNull() ?: it.toDoubleOrNull()?.toLong() }
 
 /** JSON 里 `valid` 既可能是 true 也可能是 "true"，两种都认 */
 internal fun JsonObject.bool(key: String): Boolean? =
-    (this[key] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull()
+    when ((this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()) {
+        "true", "1" -> true
+        "false", "0" -> false
+        else -> null
+    }

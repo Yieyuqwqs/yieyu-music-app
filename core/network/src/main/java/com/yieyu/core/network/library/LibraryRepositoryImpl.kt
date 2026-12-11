@@ -31,6 +31,9 @@ class LibraryRepositoryImpl @Inject constructor(
 
     override fun isFavorite(songId: String): Boolean = favorites.any { it.id == songId }
 
+    override fun isFavorite(song: Song): Boolean =
+        favorites.any { LibraryCodec.keyOf(it) == LibraryCodec.keyOf(song) }
+
     override fun toggleFavorite(song: Song) {
         store.update { current ->
             current.copy(favorites = LibraryCodec.toggleFavorite(current.favorites, song))
@@ -48,15 +51,22 @@ class LibraryRepositoryImpl @Inject constructor(
     override fun createPlaylist(name: String, nowMs: Long): UserPlaylist? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
-        if (playlists.size >= LibrarySnapshot.MAX_PLAYLISTS) return null
-        // id 只是本地主键，不上传不联网，UUID 足够且不会撞
-        val playlist = LibraryCodec.newPlaylist(
-            id = UUID.randomUUID().toString(),
-            name = trimmed,
-            nowMs = nowMs,
-        )
-        store.update { it.copy(playlists = it.playlists + playlist) }
-        return playlist
+        // 上限检查和插入必须在同一次 update 里：先读快照再写，并发时能超上限/丢更新
+        var created: UserPlaylist? = null
+        store.update { current ->
+            if (current.playlists.size >= LibrarySnapshot.MAX_PLAYLISTS) {
+                current
+            } else {
+                val playlist = LibraryCodec.newPlaylist(
+                    id = UUID.randomUUID().toString(),
+                    name = trimmed,
+                    nowMs = nowMs,
+                )
+                created = playlist
+                current.copy(playlists = current.playlists + playlist)
+            }
+        }
+        return created
     }
 
     override fun renamePlaylist(id: String, name: String, nowMs: Long) {
@@ -72,27 +82,53 @@ class LibraryRepositoryImpl @Inject constructor(
     }
 
     override fun addToPlaylist(playlistId: String, song: Song, nowMs: Long): Boolean {
-        val current = playlists
-        val updated = LibraryCodec.addToPlaylist(current, playlistId, song, nowMs) ?: return false
-        store.update { it.copy(playlists = updated) }
-        return true
+        // 在 update 内部基于最新快照计算：先读后写会把并发的另一次修改整份盖掉
+        var added = false
+        store.update { current ->
+            val updated = LibraryCodec.addToPlaylist(current.playlists, playlistId, song, nowMs)
+            if (updated == null) {
+                current
+            } else {
+                added = true
+                current.copy(playlists = updated)
+            }
+        }
+        return added
     }
 
     override fun addAllToPlaylist(playlistId: String, songs: List<Song>, nowMs: Long): Int {
-        val current = playlists
-        val target = current.firstOrNull { it.id == playlistId } ?: return 0
-        val before = target.songs.size
-        val updated = LibraryCodec.addAllToPlaylist(current, playlistId, songs, nowMs) ?: return 0
-        if (updated === current) return 0
-        store.update { it.copy(playlists = updated) }
-        val after = updated.firstOrNull { it.id == playlistId }?.songs?.size ?: before
-        return (after - before).coerceAtLeast(0)
+        var addedCount = 0
+        store.update { current ->
+            val before = current.playlists.firstOrNull { it.id == playlistId }?.songs?.size
+                ?: return@update current
+            val updated = LibraryCodec.addAllToPlaylist(current.playlists, playlistId, songs, nowMs)
+                ?: return@update current
+            val after = updated.firstOrNull { it.id == playlistId }?.songs?.size ?: before
+            // 以截断后的实际条数差为准：歌单满时多出来的歌没进去，不能虚报
+            addedCount = (after - before).coerceAtLeast(0)
+            current.copy(playlists = updated)
+        }
+        return addedCount
     }
 
     override fun removeFromPlaylist(playlistId: String, songId: String, nowMs: Long) {
         store.update { current ->
             current.copy(
                 playlists = LibraryCodec.removeFromPlaylist(current.playlists, playlistId, songId, nowMs),
+            )
+        }
+    }
+
+    override fun removeFromPlaylist(playlistId: String, song: Song, nowMs: Long) {
+        store.update { current ->
+            current.copy(
+                playlists = LibraryCodec.removeFromPlaylist(
+                    current.playlists,
+                    playlistId,
+                    song.id,
+                    song.source,
+                    nowMs,
+                ),
             )
         }
     }

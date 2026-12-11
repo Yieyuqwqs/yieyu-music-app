@@ -1,10 +1,10 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
-import com.yieyu.core.domain.repository.MusicSourceSettings
-import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.MusicApiService
+import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.core.network.model.AlbumEntity
 import com.yieyu.core.network.model.ArtistEntity
 import com.yieyu.core.network.model.LyricResponseEntity
@@ -15,9 +15,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 网络层装配：
+ * 网络层装配与分发：
  *
- * - **搜索 / 联想 / 歌词**：[NeteaseApi]（客户端自己做，不需要密钥）
+ * - **搜索 / 联想 / 歌词 / 封面**：各平台 [PlatformSearchProvider]
+ *   （客户端直连公开接口，不需要密钥；接通程度见 [MusicPlatform.searchLevel]）
  * - **id → 直链**：[ResolveClient]（解析服务，需要 BASE_URL + API Key）
  *
  * 这也是「API 和 key 只负责解析音乐」这句需求的落点：除了解析直链，
@@ -25,32 +26,46 @@ import javax.inject.Singleton
  */
 @Singleton
 class MusicApiServiceImpl @Inject constructor(
-    private val netease: NeteaseApi,
+    netease: NeteaseSearchProvider,
+    kuwo: KuwoSearchProvider,
+    kugou: KugouSearchProvider,
+    qq: QqSearchProvider,
+    bilibili: BilibiliSearchProvider,
+    qishui: QishuiSearchProvider,
     private val resolver: ResolveClient,
-    private val settings: MusicSourceSettings,
     private val remoteConfig: RemoteConfigRepository,
 ) : MusicApiService {
+
+    private val providers: Map<MusicPlatform, PlatformSearchProvider> =
+        listOf(netease, kuwo, kugou, qq, bilibili, qishui).associateBy { it.platform }
 
     override suspend fun search(
         keyword: String,
         page: Int,
         pageSize: Int,
+        platform: MusicPlatform,
     ): SearchResponseEntity {
-        // 热更新：远程配置可以一键关掉客户端搜索（比如上游接口整体挂了）
-        if (!remoteConfig.searchEnabled()) {
-            return SearchResponseEntity(code = 503, message = "搜索已被远程配置临时关闭，稍后再试")
+        if (keyword.isBlank()) {
+            return SearchResponseEntity(code = 400, message = "搜索关键词是空的")
         }
-        val platform = settings.platform()
-        if (!SourceProtocol.supportsClientSearch(platform)) {
-            return SearchResponseEntity(code = 400, message = SourceProtocol.noSearchMessage(platform))
+        // 热更新：远程配置可以按平台关掉客户端搜索（比如某平台接口整体挂了）
+        if (!remoteConfig.searchEnabled(platform)) {
+            return SearchResponseEntity(
+                code = 503,
+                message = "${platform.label}搜索已被远程配置临时关闭，稍后再试",
+            )
         }
+        val provider = providers[platform]
+            ?: return SearchResponseEntity(code = 400, message = SourceProtocol.noSearchMessage(platform))
         return try {
-            val result = netease.search(keyword, page, pageSize)
+            val result = provider.search(keyword, page, pageSize)
             SearchResponseEntity(
                 code = 0,
                 songs = result.songs.map { it.toEntity() },
                 total = result.total,
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: SourceError) {
             SearchResponseEntity(code = e.code, message = e.message)
         } catch (e: Exception) {
@@ -58,9 +73,16 @@ class MusicApiServiceImpl @Inject constructor(
         }
     }
 
-    override suspend fun suggestions(keyword: String): List<String> {
-        if (!SourceProtocol.supportsClientSearch(settings.platform())) return emptyList()
-        return runCatching { netease.suggest(keyword) }.getOrDefault(emptyList())
+    override suspend fun suggestions(keyword: String, platform: MusicPlatform): List<String> {
+        if (keyword.isBlank() || !remoteConfig.searchEnabled(platform)) return emptyList()
+        val provider = providers[platform] ?: return emptyList()
+        return try {
+            provider.suggest(keyword)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     override suspend fun getPlayUrl(
@@ -82,7 +104,10 @@ class MusicApiServiceImpl @Inject constructor(
                 // 加密只作提示：交给播放器先试播，失败了再由播放器给出可解释的文案。
                 // 以前这里直接 return 422 拒绝，等于把「可能能放」的歌一次性判死。
                 encrypted = resolved.encrypted,
+                fallbackUrl = resolved.fallbackUrl,
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: SourceError) {
             PlayUrlResponseEntity(code = e.code, message = e.message, quality = quality)
         } catch (e: Exception) {
@@ -90,10 +115,20 @@ class MusicApiServiceImpl @Inject constructor(
         }
     }
 
-    override suspend fun getLyric(songId: String): LyricResponseEntity = try {
-        val lyric = netease.lyric(songId)
-        if (lyric.lrc.isNullOrBlank()) {
-            LyricResponseEntity(code = 404, message = "暂无歌词")
+    override suspend fun getLyric(song: Song): LyricResponseEntity = try {
+        val provider = providers[song.source]
+        val lyric = provider?.lyric(song)
+        // 只要有任何一种歌词形态就算有歌词：只有逐字/音译、没有行级 lrc 的歌
+        // 以前被判 404，整份歌词被丢掉。
+        if (lyric == null || lyric.isEmpty) {
+            LyricResponseEntity(
+                code = 404,
+                message = if (provider == null) {
+                    "${song.source.label}未接入歌词"
+                } else {
+                    "暂无歌词"
+                },
+            )
         } else {
             LyricResponseEntity(
                 code = 0,
@@ -103,21 +138,27 @@ class MusicApiServiceImpl @Inject constructor(
                 romaRaw = lyric.roma,
             )
         }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: SourceError) {
         LyricResponseEntity(code = e.code, message = e.message)
     } catch (e: Exception) {
         LyricResponseEntity(code = 502, message = e.message ?: "歌词获取失败")
     }
 
-    private fun NeteaseSong.toEntity(): SongEntity = SongEntity(
+    private fun PlatformSong.toEntity(): SongEntity = SongEntity(
         id = id,
         name = name,
-        artists = artist.split('/')
-            .map { it.trim() }
+        artists = artists.map { it.trim() }
             .filter { it.isNotEmpty() }
-            .map { ArtistEntity(name = it) },
-        album = album?.takeIf { it.isNotBlank() }?.let { AlbumEntity(name = it, coverUrl = cover) }
-            ?: cover?.takeIf { it.isNotBlank() }?.let { AlbumEntity(name = null, coverUrl = it) },
+            .mapIndexed { index, name ->
+                ArtistEntity(id = if (index == 0) artistId else null, name = name)
+            },
+        album = if (album.isNullOrBlank() && albumId.isNullOrBlank() && cover.isNullOrBlank()) {
+            null
+        } else {
+            AlbumEntity(id = albumId, name = album?.takeIf { it.isNotBlank() }, coverUrl = cover)
+        },
         durationMs = durationMs,
     )
 }

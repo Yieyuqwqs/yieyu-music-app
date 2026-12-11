@@ -1,5 +1,8 @@
 package com.yieyu.music
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,24 +17,42 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.player.PlaybackState
+import com.yieyu.core.ui.ArtistAlbumText
+import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.SongActionsSheet
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * 目录类页面（发现 / 歌单 / 专辑 / 歌手）共用的几个小部件。
@@ -39,6 +60,70 @@ import com.yieyu.core.domain.model.Song
  * 抽出来的理由很实际：四个页面的行样式必须完全一致，各写一遍迟早会飘
  * （右一个小圆角、左一个字号），而这类不一致用户一眼就能看出来。
  */
+
+/** 歌曲身份键：同 id 不同平台是两首歌，收藏/高亮/去重都按这个比 */
+internal fun Song.identityKey(): String = "${source.name}:$id"
+
+/**
+ * 列表高亮只需要「当前是哪首 + 在不在播 + 在不在缓冲」三件事。
+ * 从 [PlaybackState] 里 map 出来再 distinctUntilChanged，position 每秒跳动
+ * 不会让整个列表跟着重组（以前 Library 整页收集 state 就是这个毛病）。
+ */
+internal data class NowPlaying(
+    val key: String? = null,
+    /** isPlaying || playWhenReady：缓冲/焦点暂停时也算「正在播这首」 */
+    val active: Boolean = false,
+    val buffering: Boolean = false,
+) {
+    fun isCurrent(song: Song): Boolean = key != null && key == song.identityKey()
+    fun highlighted(song: Song): Boolean = isCurrent(song) && active
+    fun buffering(song: Song): Boolean = isCurrent(song) && buffering
+}
+
+@Composable
+internal fun rememberNowPlaying(playbackState: StateFlow<PlaybackState>): NowPlaying {
+    val flow = remember(playbackState) {
+        playbackState.map { state ->
+            NowPlaying(
+                key = state.currentSong?.identityKey(),
+                active = state.isPlaying || state.playWhenReady,
+                buffering = state.isBuffering,
+            )
+        }.distinctUntilChanged()
+    }
+    val nowPlaying by flow.collectAsStateWithLifecycle(NowPlaying())
+    return nowPlaying
+}
+
+/**
+ * [SongActionsSheet] 的接线助手：各列表只管「哪首歌的菜单开着」，
+ * 回调统一是 (Song) -> Unit，这里适配成 sheet 的无参回调；传 null 的项不显示。
+ */
+@Composable
+internal fun SongActionsHost(
+    song: Song?,
+    isFavorite: Boolean,
+    onDismiss: () -> Unit,
+    onPlayNext: ((Song) -> Unit)? = null,
+    onEnqueue: ((Song) -> Unit)? = null,
+    onToggleFavorite: ((Song) -> Unit)? = null,
+    onDownload: ((Song) -> Unit)? = null,
+    onOpenArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((Song) -> Unit)? = null,
+) {
+    if (song == null) return
+    SongActionsSheet(
+        song = song,
+        isFavorite = isFavorite,
+        onDismiss = onDismiss,
+        onPlayNext = onPlayNext?.let { action -> { action(song) } },
+        onEnqueue = onEnqueue?.let { action -> { action(song) } },
+        onToggleFavorite = onToggleFavorite?.let { action -> { action(song) } },
+        onDownload = onDownload?.let { action -> { action(song) } },
+        onOpenArtist = onOpenArtist?.let { action -> { action(song) } },
+        onOpenAlbum = onOpenAlbum?.let { action -> { action(song) } },
+    )
+}
 
 @Composable
 internal fun SimpleTopBar(
@@ -66,7 +151,15 @@ internal fun SimpleTopBar(
     }
 }
 
-/** 一行的歌曲条目（目录页统一用这个） */
+/**
+ * 一行的歌曲条目（目录页统一用这个）。
+ *
+ * - [onClickMore] 非 null 时行尾出现 ⋯，长按整行也打开同一个菜单；
+ * - [highlighted] 是正在播这首（标题变色 + 长标题跑马灯），
+ *   [buffering] 时封面右下角转一个小 spinner；
+ * - 行尾图标视觉 18dp、触控区 48dp（以前 36dp 很容易误触到整行播放）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SongLine(
     song: Song,
@@ -74,23 +167,50 @@ internal fun SongLine(
     onClickMore: (() -> Unit)? = null,
     highlighted: Boolean = false,
     modifier: Modifier = Modifier,
+    /** 点歌手名进歌手页；null 表示不可点（不给假入口） */
+    onOpenArtist: ((Song) -> Unit)? = null,
+    /** 点专辑名进专辑页；null 表示不可点 */
+    onOpenAlbum: ((Song) -> Unit)? = null,
+    isFavorite: Boolean = false,
+    onToggleFavorite: ((Song) -> Unit)? = null,
+    buffering: Boolean = false,
+    /** 行尾额外按钮（如歌单页的删除、最近播放的加入歌单），排在 ⋯ 之后 */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
+    val haptics = LocalHapticFeedback.current
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = Color.White.copy(alpha = if (highlighted) 0.92f else 0.62f),
-        modifier = modifier,
+        modifier = modifier.clip(RoundedCornerShape(16.dp)).combinedClickable(
+            onClick = onClick,
+            onLongClick = onClickMore?.let { more ->
+                {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    more()
+                }
+            },
+        ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AsyncImage(
-                model = song.coverUrl,
-                contentDescription = null,
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
-                contentScale = ContentScale.Crop,
-            )
+            Box {
+                CoverImage(
+                    model = song.coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier.size(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                )
+                if (buffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -99,25 +219,56 @@ internal fun SongLine(
                     color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    // 只让正在播的那行跑马灯：全列表一起滚既吵又费电
+                    modifier = if (highlighted) Modifier.basicMarquee() else Modifier,
                 )
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                ArtistAlbumText(
+                    song = song,
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
                 )
             }
-            if (onClickMore != null) {
-                IconButton(onClick = onClickMore, modifier = Modifier.size(36.dp)) {
+            if (onToggleFavorite != null) {
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleFavorite(song)
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
                     Icon(
-                        imageVector = Icons.Filled.PlaylistAdd,
-                        contentDescription = "加入歌单",
+                        imageVector = if (isFavorite) {
+                            Icons.Filled.Favorite
+                        } else {
+                            Icons.Filled.FavoriteBorder
+                        },
+                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                        tint = if (isFavorite) {
+                            Color(0xFFFF6B8A)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (onClickMore != null) {
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClickMore()
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "更多操作",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
+            trailing?.invoke()
         }
     }
 }
@@ -173,11 +324,11 @@ internal fun CoverTile(
         modifier = Modifier.width(width.dp),
     ) {
         Column {
-            AsyncImage(
+            CoverImage(
                 model = coverUrl,
                 contentDescription = null,
                 modifier = Modifier.fillMaxWidth().height(width.dp),
-                contentScale = ContentScale.Crop,
+                shape = RoundedCornerShape(0.dp),
             )
             Text(
                 text = title,
@@ -197,5 +348,40 @@ internal fun CoverTile(
                 )
             }
         }
+    }
+}
+
+/**
+ * VM 的 message/messageSeq -> Snackbar：展示完才 consume，
+ * 序号作 key 保证同文案连发两次也能再弹一次。
+ */
+@Composable
+internal fun SnackbarMessageEffect(
+    message: String?,
+    seq: Long,
+    hostState: SnackbarHostState,
+    onConsume: (Long) -> Unit,
+) {
+    LaunchedEffect(seq) {
+        if (message != null) {
+            hostState.showSnackbar(message)
+            onConsume(seq)
+        }
+    }
+}
+
+/** 破坏性操作后的撤销条：点了「撤销」才执行 [onUndo]，超时自动消失 */
+internal fun CoroutineScope.showUndoSnackbar(
+    hostState: SnackbarHostState,
+    text: String,
+    onUndo: () -> Unit,
+) {
+    launch {
+        val result = hostState.showSnackbar(
+            message = text,
+            actionLabel = "撤销",
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) onUndo()
     }
 }

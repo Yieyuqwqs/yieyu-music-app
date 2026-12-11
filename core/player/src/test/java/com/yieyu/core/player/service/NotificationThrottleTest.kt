@@ -55,6 +55,35 @@ class NotificationThrottleTest {
     }
 
     @Test
+    fun metadataChange_rerenders() {
+        val throttle = NotificationThrottle()
+        assertTrue(throttle.shouldRender(key()))
+        assertTrue(
+            throttle.shouldRender(
+                NotificationThrottle.Key(
+                    songId = "a",
+                    isPlaying = true,
+                    isFavorite = false,
+                    hasPrevious = true,
+                    hasNext = true,
+                    title = "新标题",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun needsRender_doesNotCommitUntilSuccess() {
+        val throttle = NotificationThrottle()
+        assertTrue(throttle.needsRender(key()))
+        // 构建失败不 commit：下次同 key 仍需要渲染
+        assertTrue(throttle.needsRender(key()))
+        throttle.commit(key())
+        assertFalse(throttle.needsRender(key()))
+        assertEquals(1, throttle.rendered)
+    }
+
+    @Test
     fun reset_clearsState() {
         val throttle = NotificationThrottle()
         throttle.shouldRender(key())

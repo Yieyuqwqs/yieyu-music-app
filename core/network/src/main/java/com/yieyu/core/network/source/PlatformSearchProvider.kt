@@ -1,0 +1,156 @@
+package com.yieyu.core.network.source
+
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/** 各平台搜索结果归一后的歌曲（字段缺失用 null/0，不编造） */
+data class PlatformSong(
+    val id: String,
+    val name: String,
+    val artists: List<String> = emptyList(),
+    val album: String? = null,
+    /** 专辑 id（平台自己的形态）；接口不给/给 0 时为 null，不编造 */
+    val albumId: String? = null,
+    /** 第一位歌手 id；同上 */
+    val artistId: String? = null,
+    val cover: String? = null,
+    val durationMs: Long = 0L,
+) {
+    val artist: String get() = artists.joinToString("/")
+}
+
+data class PlatformSearchPage(val songs: List<PlatformSong>, val total: Int)
+
+/** 歌词原文（三条时间轴各自独立，交给上层用解析器对齐） */
+data class PlatformLyric(
+    val lrc: String? = null,
+    val translation: String? = null,
+    val yrc: String? = null,
+    val roma: String? = null,
+) {
+    val isEmpty: Boolean
+        get() = lrc.isNullOrBlank() && translation.isNullOrBlank() &&
+            yrc.isNullOrBlank() && roma.isNullOrBlank()
+}
+
+/**
+ * 一个平台的客户端搜索能力。
+ *
+ * 分工不变：搜索 / 联想 / 歌词 / 封面在客户端直连公开接口（不带密钥），
+ * id → 直链交给解析服务。每个平台一个实现，[MusicApiServiceImpl] 只做分发。
+ *
+ * 约定：
+ * - [search] 失败抛 [SourceError]（带可给 UI 的 code/message），不返回假空列表；
+ * - [suggest] / [lyric] 拿不到返回空/null，不抛业务异常（取消除外）；
+ * - 歌曲 id 是**该平台自己的 id 形态**（QQ songmid、酷狗 hash、酷我数字 id…），
+ *   平台隔离靠 [Song.source] 全链路携带，不往 id 里拼前缀污染解析。
+ */
+interface PlatformSearchProvider {
+    val platform: MusicPlatform
+
+    suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage
+
+    suspend fun suggest(keyword: String): List<String> = emptyList()
+
+    /** 按整首歌查歌词（平台 + id）；该平台无歌词接口/无此歌歌词时返回 null */
+    suspend fun lyric(song: Song): PlatformLyric? = null
+}
+
+/**
+ * 平台公开接口的共享 HTTP 层：限长读、统一 UA、错误转 [SourceError]。
+ *
+ * 各平台接口形态五花八门（JSON / 伪 JSON / JSONP），所以这里只回原文，
+ * 解析留给各 provider 的纯函数（可单测喂样本）。
+ */
+class PlatformHttp(
+    private val client: OkHttpClient,
+    private val json: Json,
+) {
+    suspend fun getText(
+        url: String,
+        platformLabel: String,
+        headers: Map<String, String> = emptyMap(),
+    ): String {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json, text/plain, */*")
+            .get()
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        val request = try {
+            builder.build()
+        } catch (e: IllegalArgumentException) {
+            throw SourceError(400, "$platformLabel 请求地址非法")
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw SourceError(
+                            response.code,
+                            "$platformLabel 接口 HTTP ${response.code}",
+                        )
+                    }
+                    val source = response.body?.source()
+                    val buffer = okio.Buffer()
+                    var total = 0L
+                    if (source != null) {
+                        while (true) {
+                            val read = source.read(buffer, READ_CHUNK)
+                            if (read == -1L) break
+                            total += read
+                            if (total > MAX_RESPONSE_BYTES) {
+                                throw SourceError(502, "$platformLabel 接口响应过大")
+                            }
+                        }
+                    }
+                    buffer.readUtf8()
+                }
+            } catch (e: IOException) {
+                // 明文守卫的拦截文案本身可操作，原样带出去
+                throw SourceError(503, e.message ?: "连不上$platformLabel")
+            }
+        }
+    }
+
+    /** 取 JSON 对象；不是 JSON 对象时返回 null（调用方决定算失败还是空） */
+    suspend fun getJsonObject(
+        url: String,
+        platformLabel: String,
+        headers: Map<String, String> = emptyMap(),
+    ): JsonObject? {
+        val text = getText(url, platformLabel, headers)
+        return parseJsonObject(text, json)
+    }
+
+    companion object {
+        private const val READ_CHUNK = 32L * 1024
+        private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
+        val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
+
+        /** 容忍 JSONP 包裹（callback({...})）与首尾空白 */
+        fun parseJsonObject(text: String, json: Json): JsonObject? {
+            var body = text.trim()
+            if (body.startsWith("callback(") && body.endsWith(")")) {
+                body = body.removePrefix("callback(").removeSuffix(")")
+            } else if (!body.startsWith("{")) {
+                val start = body.indexOf('{')
+                val end = body.lastIndexOf('}')
+                if (start < 0 || end <= start) return null
+                body = body.substring(start, end + 1)
+            }
+            return runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+        }
+
+        fun encode(value: String): String =
+            java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
+}

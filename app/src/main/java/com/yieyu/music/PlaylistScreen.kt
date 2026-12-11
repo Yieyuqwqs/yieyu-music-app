@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -26,25 +25,25 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import com.yieyu.core.domain.model.Song
 
 /**
  * 自建歌单详情页。
@@ -55,14 +54,42 @@ import coil.compose.AsyncImage
 @Composable
 fun PlaylistRoute(
     onBack: () -> Unit,
+    onOpenArtist: (com.yieyu.core.domain.model.Song) -> Unit = {},
+    onOpenAlbum: (com.yieyu.core.domain.model.Song) -> Unit = {},
     viewModel: PlaylistViewModel = hiltViewModel(),
 ) {
     val library by viewModel.snapshot.collectAsStateWithLifecycle()
-    val playlist = library.playlists.firstOrNull { it.id == viewModel.playlistId }
+    val playlistId by viewModel.playlistIdFlow.collectAsStateWithLifecycle()
+    val playlist = library.playlists.firstOrNull { it.id == playlistId }
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var actionSong by remember { mutableStateOf<Song?>(null) }
 
-    var showRename by remember { mutableStateOf(false) }
-    var showMenu by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    SnackbarMessageEffect(message.text, message.seq, snackbarHostState, viewModel::consumeMessage)
+
+    // 删歌/取消收藏都给撤销：顺手点错了能找回来（删歌撤销后位置变到末尾）
+    fun removeWithUndo(song: Song) {
+        viewModel.remove(song)
+        scope.showUndoSnackbar(snackbarHostState, "已从歌单移除「${song.title}」") {
+            viewModel.restore(song)
+        }
+    }
+
+    fun toggleFavoriteWithUndo(song: Song) {
+        val wasFavorite = library.favorites.any { it.identityKey() == song.identityKey() }
+        viewModel.toggleFavorite(song)
+        if (wasFavorite) {
+            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
+                viewModel.toggleFavorite(song)
+            }
+        }
+    }
+
+    var showRename by rememberSaveable { mutableStateOf(false) }
+    var showMenu by rememberSaveable { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     if (playlist == null) {
         Column(Modifier.fillMaxSize()) {
@@ -78,6 +105,7 @@ fun PlaylistRoute(
         return
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp),
@@ -129,40 +157,20 @@ fun PlaylistRoute(
                     playlist.songs,
                     key = { index, song -> "${song.id}#$index" },
                 ) { _, song ->
-                    Surface(
+                    SongLine(
+                        song = song,
                         onClick = { viewModel.play(playlist.songs, song) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color.White.copy(alpha = 0.62f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AsyncImage(
-                                model = song.coverUrl,
-                                contentDescription = null,
-                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = song.title,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = song.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                        onClickMore = { actionSong = song },
+                        highlighted = nowPlaying.highlighted(song),
+                        buffering = nowPlaying.buffering(song),
+                        modifier = Modifier.animateItem(),
+                        onOpenArtist = onOpenArtist,
+                        onOpenAlbum = onOpenAlbum,
+                        // 行尾已有删除+⋯，不再加红心挤标题；收藏走菜单
+                        trailing = {
                             IconButton(
-                                onClick = { viewModel.remove(song) },
-                                modifier = Modifier.size(36.dp),
+                                onClick = { removeWithUndo(song) },
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Delete,
@@ -171,12 +179,31 @@ fun PlaylistRoute(
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
-                        }
-                    }
+                        },
+                    )
                 }
             }
         }
     }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    }
+
+    SongActionsHost(
+        song = actionSong,
+        isFavorite = actionSong?.let { song ->
+            library.favorites.any { it.identityKey() == song.identityKey() }
+        } ?: false,
+        onDismiss = { actionSong = null },
+        onPlayNext = viewModel::playNext,
+        onEnqueue = viewModel::enqueue,
+        onToggleFavorite = ::toggleFavoriteWithUndo,
+        onDownload = viewModel::download,
+        onOpenArtist = onOpenArtist,
+        onOpenAlbum = onOpenAlbum,
+    )
 
     if (showMenu) {
         AlertDialog(

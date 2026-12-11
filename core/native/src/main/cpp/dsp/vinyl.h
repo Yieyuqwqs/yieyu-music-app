@@ -47,8 +47,12 @@ constexpr int kMaxCh = 8;          // 声道上限（实际按 configure 的声�
 constexpr int kChunk = 32;         // 参数平滑/过采样处理的粒度（帧）
 constexpr int kOsMax = 4;          // 高保真 4 倍过采样
 constexpr int kBufOs = kChunk * kOsMax;   // 128
-constexpr int kDelayLen = 256;     // 肉摇环形缓冲
-constexpr int kBaseDelay = 64;     // 基线延迟（采样，约 1.33ms@48k）
+constexpr int kDelayLen = 4096;    // 肉摇环形缓冲（2 的幂，用 mask 取模）
+constexpr int kDelayMask = kDelayLen - 1;
+// 基线延迟按采样率缩放：48k 时 64 采样（约 1.33ms）。wow 偏移幅度同样 ∝ rate
+// （A1+A2+A3 ≈ 0.000743*rate，768k 时约 570），固定 64/256 在 96k 以上会让
+// dl 为负或超环长读到未来/已覆盖样本。4096 环 + 缩放基线在 8k..768k 全程满足
+// 4 <= dl <= kDelayLen-8（processChunk 里逐样本再钳一次兜底）。
 constexpr int kHalfTaps = 16;      // 半带滤波器每相抽头数（共 32 抽头）
 constexpr double kPi = 3.14159265358979323846;
 
@@ -253,9 +257,14 @@ public:
             res.peak = static_cast<float>(pk > 1e-6 ? pk : 1.0);
         }
         // 16kHz 陡峭低通：44.1/48k 用 12 阶，96k 用 20 阶，192k 用 32 阶（保持同样的陡度）
+        // 低采样率（奈奎斯特 < 16k）时截止必须钳到 rate*0.45 以下，否则 w0>pi、
+        // alpha<0，极点跑到单位圆外 IIR 发散出 Inf/NaN 并永久污染状态；
+        // rate<32k 干脆旁路（内容本来就到不了 16k，低通无事可做）。
         const int order = rate <= 48000 ? 12 : (rate <= 96000 ? 20 : 32);
-        lpfSections_ = std::min(order / 2, kLpfMaxSections);
-        const double lpfW0 = 2.0 * kPi * kLpfCutoff / static_cast<double>(rate);
+        lpfBypass_ = rate < 32000;
+        lpfSections_ = lpfBypass_ ? 0 : std::min(order / 2, kLpfMaxSections);
+        const double lpfCutoff = std::min(kLpfCutoff, static_cast<double>(rate) * 0.45);
+        const double lpfW0 = 2.0 * kPi * lpfCutoff / static_cast<double>(rate);
         const double lpfCw = std::cos(lpfW0);
         const double lpfSw = std::sin(lpfW0);
         for (int sec = 0; sec < lpfSections_; ++sec) {
@@ -274,8 +283,12 @@ public:
         dcCoef_ = std::max(0.9, 1.0 - 2.0 * kPi * kDcCutoff / rate);
         kAmount_ = static_cast<float>(1.0 - std::exp(-static_cast<double>(kChunk) / (rate * kSmoothAmountTau)));
         kWet_ = static_cast<float>(1.0 - std::exp(-static_cast<double>(kChunk) / (rate * kWetTau)));
-        seeds_[0] = 0x9E3779B9u;
-        seeds_[1] = 0x85EBCA6Bu;
+        // 每声道独立种子（kMaxCh 个，互不相同且非零；xorshift 种子为 0 会锁死）
+        for (int ch = 0; ch < kMaxCh; ++ch) {
+            seeds_[ch] = 0x9E3779B9u + 0x85EBCA6Bu * static_cast<std::uint32_t>(ch + 1);
+            if (seeds_[ch] == 0) seeds_[ch] = 0x2545F491u;
+        }
+        baseDelay_ = std::max(8.0, 64.0 * static_cast<double>(rate) / 48000.0);
         updateDerived();
         reset();
         return true;
@@ -322,6 +335,14 @@ public:
         const float amount = amount_.load(std::memory_order_relaxed);
         const bool wantOn = enabled_.load(std::memory_order_relaxed) != 0 && amount > 0.f;
         const float target = wantOn ? 1.f : 0.f;
+        // 关闭且已淡出：逐字节直通，整链不空转（原先 amount=0/关也跑满全链）。
+        // 平滑量一并归零，重新开启时从 0 淡入（与长时间关闭后的状态一致）。
+        if (!wantOn && wet_ <= 0.f) {
+            wetNext_ = 0.f;
+            smoothAmount_ = 0.f;
+            lpfMix_ = 0.f;
+            return;
+        }
 
         for (int pos = 0; pos < frames; pos += kChunk) {
             const int n = std::min(kChunk, frames - pos);
@@ -330,7 +351,7 @@ public:
             if (target == 0.f && wetNext_ < 5e-4f) wetNext_ = 0.f;
             smoothAmount_ += ((wantOn ? amount : 0.f) - smoothAmount_) * kAmount_;
             // 低通常驻运行（状态永远热身），开关只改干湿比例 —— 切换绝不爆音
-            const float lpfTarget = (wantOn && lpfOn_.load(std::memory_order_relaxed) != 0) ? 1.f : 0.f;
+            const float lpfTarget = (wantOn && !lpfBypass_ && lpfOn_.load(std::memory_order_relaxed) != 0) ? 1.f : 0.f;
             lpfMix_ += (lpfTarget - lpfMix_) * kWet_;
             if (lpfTarget == 1.f && lpfMix_ > 0.9995f) lpfMix_ = 1.f;
             if (lpfTarget == 0.f && lpfMix_ < 5e-4f) lpfMix_ = 0.f;
@@ -405,7 +426,10 @@ private:
 
     // xorshift32：白噪/颗粒/漂移共用（每声道独立流）
     float rnd(int ch) {
+        if (ch < 0) ch = 0;
+        if (ch >= kMaxCh) ch = kMaxCh - 1;
         std::uint32_t x = seeds_[ch];
+        if (x == 0) x = 0x2545F491u + static_cast<std::uint32_t>(ch);
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
@@ -423,9 +447,7 @@ private:
                                a0 * a1 * a2 * a4 * a5, a0 * a1 * a2 * a3 * a5, a0 * a1 * a2 * a3 * a4};
         double y = 0.0;
         for (int j = 0; j < 6; ++j) {
-            int idx = base + j;
-            while (idx < 0) idx += len;
-            while (idx >= len) idx -= len;
+            const int idx = (base + j) & (len - 1);  // len 恒为 2 的幂（kDelayLen）
             y += static_cast<double>(buf[idx]) * (num[j] / kLagDen[j]);
         }
         return static_cast<float>(y);
@@ -451,12 +473,15 @@ private:
                 p3 += w3; if (p3 > 2.0 * kPi) p3 -= 2.0 * kPi;
                 dr += (static_cast<double>(rnd(ch)) - 0.5) * 1e-4;
                 dr *= 0.9995;
-                const double dl = kBaseDelay + A1 * std::sin(p1) + A3 * std::sin(p3 + 0.7)
-                                  + A2 * std::sin(p2) + dr * A1;
+                double dl = baseDelay_ + A1 * std::sin(p1) + A3 * std::sin(p3 + 0.7)
+                            + A2 * std::sin(p2) + dr * A1;
+                // Lagrange 读 [pos-2, pos+3]：dl 须 >=4 不读未来、<=len-8 不读已覆盖
+                if (!(dl >= 4.0)) dl = 4.0;
+                if (dl > static_cast<double>(kDelayLen - 8)) dl = static_cast<double>(kDelayLen - 8);
                 buf[w] = d[i];
                 const float y = lagrange6(buf, kDelayLen, static_cast<double>(w) - dl);
                 d[i] = y * static_cast<float>(1.0 + 0.023 * a * std::sin(p1 + 1.3));
-                w = (w + 1) % kDelayLen;
+                w = (w + 1) & kDelayMask;
             }
             delayW_[ch] = w; wowPhase_[ch] = p1; flutPhase_[ch] = p2;
             wow2Phase_[ch] = p3; drift_[ch] = dr;
@@ -502,8 +527,8 @@ private:
                 d[i] += hiss + y;
             }
         }
-        // ---- 3.5) 16kHz 陡峭低通 ----
-        if (a > 1e-4f) {
+        // ---- 3.5) 16kHz 陡峭低通（旁路/完全关闭时不空转；开启时状态常热）----
+        if (a > 1e-4f && lpfSections_ > 0 && (lpfMix_ > 1e-4f || lpfOn_.load(std::memory_order_relaxed) != 0)) {
             LpfState* st = lpfState_[ch];
             for (int i = 0; i < frames; ++i) lpfTmp_[i] = d[i];
             for (int sec = 0; sec < lpfSections_; ++sec) {
@@ -511,8 +536,12 @@ private:
                 LpfState& z = st[sec];
                 for (int i = 0; i < frames; ++i) {
                     const double x = static_cast<double>(lpfTmp_[i]);
-                    const double y = c.b0 * x + c.b1 * z.x1 + c.b2 * z.x2 - c.a1 * z.y1 - c.a2 * z.y2;
-                    z.x2 = z.x1; z.x1 = x;
+                    double y = c.b0 * x + c.b1 * z.x1 + c.b2 * z.x2 - c.a1 * z.y1 - c.a2 * z.y2;
+                    if (!std::isfinite(y) || !std::isfinite(x)) {
+                        z = LpfState{};  // 状态自恢复：脏样本只丢这一节这一拍，不永久污染
+                        y = 0.0;
+                    }
+                    z.x2 = z.x1; z.x1 = std::isfinite(x) ? x : 0.0;
                     z.y2 = z.y1; z.y1 = y;
                     lpfTmp_[i] = static_cast<float>(y);
                 }
@@ -566,7 +595,10 @@ private:
     float dcIn_[kMaxCh] = {0.f};
     float dcOut_[kMaxCh] = {0.f};
 
-    std::uint32_t seeds_[2] = {0x9E3779B9u, 0x85EBCA6Bu};
+    std::uint32_t seeds_[kMaxCh] = {0x9E3779B9u, 0x85EBCA6Bu, 0x27D4EB2Fu, 0x165667B1u,
+                                     0xD3A2646Cu, 0xFD7046C5u, 0xB55A4F09u, 0x9FB21C65u};
+    double baseDelay_ = 64.0;
+    bool lpfBypass_ = false;
 
     float buf64_[kChunk * 2] = {0.f};
     float bufOs_[kBufOs] = {0.f};
