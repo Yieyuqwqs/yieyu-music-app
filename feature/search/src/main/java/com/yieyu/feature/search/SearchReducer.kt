@@ -249,6 +249,7 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         is SearchIntent.ToggleFavorite -> current
         is SearchIntent.DownloadSong -> current
         is SearchIntent.PlayPart -> current
+        is SearchIntent.PlayCrossSource -> current
         is SearchIntent.RefreshFavorites -> current
         is SearchIntent.FavoritesLoaded -> current.copy(favoriteKeys = intent.keys)
     }

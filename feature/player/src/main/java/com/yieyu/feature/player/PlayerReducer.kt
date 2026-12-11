@@ -328,6 +328,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         is PlayerIntent.AddToPlaylist -> current
         is PlayerIntent.CreatePlaylistAndAdd -> current
         is PlayerIntent.DownloadCurrent -> current
+        // 换源播放是副作用，结果由 PlaybackUpdated 回流
+        is PlayerIntent.PlayCrossSource -> current
     }
 }
 
