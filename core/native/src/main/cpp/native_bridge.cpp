@@ -740,6 +740,17 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetHeadphoneEq(
             (yieyu_session *) (intptr_t) handle, enabled != JNI_FALSE ? 1 : 0,
             (int) profile, (float) strength);
 }
+// ---- 会话上的修复（去削波 + 降噪，第三波）----
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetRestore(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean declipEnabled,
+        jfloat declipStrength, jboolean denoiseEnabled, jfloat denoiseStrength) {
+    return (jint) yieyu_session_set_restore(
+            (yieyu_session *) (intptr_t) handle,
+            declipEnabled == JNI_TRUE ? 1 : 0, (float) declipStrength,
+            denoiseEnabled == JNI_TRUE ? 1 : 0, (float) denoiseStrength);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetCrossfeed(
         JNIEnv *, jobject /*thiz*/, jlong handle, jfloat strength) {

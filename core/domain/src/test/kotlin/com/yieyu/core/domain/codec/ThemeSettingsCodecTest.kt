@@ -38,6 +38,7 @@ class ThemeSettingsCodecTest {
             lyricLineSpacing = 1.7f,
             coverStyle = CoverStyle.VINYL,
             spectrumStyle = SpectrumStyle.PARTICLES,
+            beatPulseEnabled = false,
             backgroundFocusX = 0.25f,
             backgroundFocusY = 0.8f,
             backgroundZoom = 1.6f,

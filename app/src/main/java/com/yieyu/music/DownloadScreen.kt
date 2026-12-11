@@ -23,10 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +60,7 @@ import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -83,6 +88,24 @@ fun DownloadRoute(
     val scope = rememberCoroutineScope()
     var actionSong by remember { mutableStateOf<Song?>(null) }
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+    // 文件管理：真实文件状态（大小/缺失/未知）+ 多选批量删除
+    val fileInfos by viewModel.fileInfos.collectAsStateWithLifecycle()
+    var managing by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
+    var showBatchDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    // 任务集合/状态/文件名变了才重查目录，下载进度跳动不反复扫 SAF
+    val fileProbeKey = tasks.joinToString("|") { "${it.id}:${it.state}:${it.fileName}" }
+    LaunchedEffect(fileProbeKey, dirLabel) { viewModel.refreshFileInfos() }
+    val deletableIds = tasks
+        .filter { it.state == DownloadState.DONE || it.state == DownloadState.FAILED }
+        .map { it.id }
+        .toSet()
+    val presentFiles = fileInfos.values.filter { it.exists }
+    val missingCount = tasks.count { task ->
+        task.state == DownloadState.DONE &&
+            fileInfos[task.id]?.let { !it.exists && it.sizeBytes != null } == true
+    }
 
     // 移除给撤销：重新入队（已下载的文件不删，撤销后可能重新下载一遍）
     fun removeWithUndo(task: DownloadTask) {
@@ -167,13 +190,47 @@ fun DownloadRoute(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "共 ${tasks.size} 项",
+                text = buildString {
+                    append("共 ${tasks.size} 项")
+                    if (presentFiles.isNotEmpty()) {
+                        append(" · 文件 ${presentFiles.size} 个")
+                        append(" · ${formatMb(presentFiles.sumOf { it.sizeBytes ?: 0L })}")
+                    }
+                    if (missingCount > 0) append(" · $missingCount 个文件已不在目录中")
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            if (tasks.any { it.state == DownloadState.DONE }) {
-                TextButton(onClick = { showClearConfirm = true }) { Text("清空已完成") }
+            if (!managing && tasks.any { it.state == DownloadState.DONE }) {
+                TextButton(onClick = { showClearConfirm = true }) { Text("清空记录") }
+            }
+            if (deletableIds.isNotEmpty()) {
+                TextButton(onClick = {
+                    managing = !managing
+                    if (!managing) selectedIds = emptySet()
+                }) { Text(if (managing) "完成" else "管理文件") }
+            }
+        }
+
+        if (managing) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "已选 ${selectedIds.size} 个（进行中/暂停的受保护，不可选）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { selectedIds = deletableIds }) { Text("全选可删") }
+                TextButton(
+                    onClick = { showBatchDeleteConfirm = true },
+                    enabled = selectedIds.isNotEmpty(),
+                ) {
+                    Text("删除所选", color = MaterialTheme.colorScheme.error)
+                }
             }
         }
 
@@ -189,6 +246,28 @@ fun DownloadRoute(
             itemsIndexed(tasks, key = { index, task -> "${task.id}#$index" }) { _, task ->
                 DownloadRow(
                     task = task,
+                    fileInfo = fileInfos[task.id],
+                    managing = managing,
+                    checked = task.id in selectedIds,
+                    onCheckedChange = { checked ->
+                        selectedIds = if (checked) {
+                            selectedIds + task.id
+                        } else {
+                            selectedIds - task.id
+                        }
+                    },
+                    onOpenFile = { uri ->
+                        val opened = runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(android.net.Uri.parse(uri), "audio/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                },
+                            )
+                        }.isSuccess
+                        if (!opened) notice = "打不开这个文件（没有可用的播放器或授权失效）"
+                    },
+                    onDeleteFile = { pendingDelete = task },
                     highlighted = nowPlaying.highlighted(task.song),
                     buffering = nowPlaying.buffering(task.song),
                     onOpenArtist = onOpenArtist,
@@ -212,7 +291,7 @@ fun DownloadRoute(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("清空已完成的下载？") },
-            text = { Text("只清列表记录，不会删除已下载的文件。") },
+            text = { Text("只清列表记录，不会删除已下载的文件；删文件用「管理文件」。") },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
@@ -221,6 +300,57 @@ fun DownloadRoute(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    pendingDelete?.let { task ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("删除这个下载文件？") },
+            text = {
+                Text(
+                    "将删除「${task.song.title}」的文件并移除任务，无法撤销。" +
+                        "文件在下载目录里：${dirLabel ?: "未选择"}",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    viewModel.deleteFiles(listOf(task.id)) { deleted ->
+                        notice = if (deleted > 0) {
+                            "已删除文件"
+                        } else {
+                            "没能删除（目录授权可能失效），任务已保留"
+                        }
+                    }
+                }) { Text("删除文件", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("删除所选 ${selectedIds.size} 个文件？") },
+            text = { Text("只删已完成/失败任务的文件并移除任务，无法撤销；进行中和暂停的不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showBatchDeleteConfirm = false
+                    val ids = selectedIds
+                    selectedIds = emptySet()
+                    managing = false
+                    viewModel.deleteFiles(ids) { deleted ->
+                        notice = "已删除 $deleted 个文件" +
+                            if (deleted < ids.size) "，${ids.size - deleted} 个没删掉已保留" else ""
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消") }
             },
         )
     }
@@ -243,6 +373,12 @@ fun DownloadRoute(
 @Composable
 private fun DownloadRow(
     task: DownloadTask,
+    fileInfo: DownloadedFileInfo? = null,
+    managing: Boolean = false,
+    checked: Boolean = false,
+    onCheckedChange: (Boolean) -> Unit = {},
+    onOpenFile: (String) -> Unit = {},
+    onDeleteFile: () -> Unit = {},
     highlighted: Boolean = false,
     buffering: Boolean = false,
     onOpenArtist: (Song) -> Unit = {},
@@ -271,6 +407,15 @@ private fun DownloadRow(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (managing) {
+                val deletable = task.state == DownloadState.DONE ||
+                    task.state == DownloadState.FAILED
+                Checkbox(
+                    checked = checked && deletable,
+                    onCheckedChange = if (deletable) onCheckedChange else null,
+                    enabled = deletable,
+                )
+            }
             Box {
                 CoverImage(
                     model = task.song.coverUrl,
@@ -311,6 +456,22 @@ private fun DownloadRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                fileInfoText(task, fileInfo)?.let { info ->
+                    Text(
+                        text = info,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (fileInfo?.exists == false &&
+                            fileInfo.sizeBytes != null &&
+                            task.state == DownloadState.DONE
+                        ) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (task.state == DownloadState.RUNNING || task.state == DownloadState.PAUSED) {
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
@@ -338,6 +499,30 @@ private fun DownloadRow(
                     Icon(Icons.Filled.PlayArrow, contentDescription = "继续", modifier = Modifier.size(18.dp))
                 }
                 else -> Unit
+            }
+            if (!managing &&
+                (task.state == DownloadState.DONE || task.state == DownloadState.FAILED)
+            ) {
+                fileInfo?.documentUri?.let { uri ->
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = { onOpenFile(uri) }, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.OpenInNew,
+                            contentDescription = "打开文件定位",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = onDeleteFile, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "删除文件",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(4.dp))
             IconButton(onClick = onRemove, modifier = Modifier.size(48.dp)) {
@@ -401,5 +586,19 @@ private fun qualityText(task: DownloadTask): String {
         actual == null -> "请求 ${task.quality.label}"
         actual == task.quality -> actual.label
         else -> "请求 ${task.quality.label} → 实际 ${actual.label}"
+    }
+}
+
+/**
+ * 真实文件状态一行：文件名 + 磁盘大小；文件被手动删了如实说缺失，
+ * 目录查不到说未知，不拿任务记录的字节数冒充磁盘现状。
+ */
+private fun fileInfoText(task: DownloadTask, info: DownloadedFileInfo?): String? {
+    if (task.state != DownloadState.DONE && task.state != DownloadState.FAILED) return null
+    val name = info?.fileName ?: task.fileName ?: return null
+    return when {
+        info == null || info.sizeBytes == null -> "$name · 大小未知（目录未授权或查不到）"
+        !info.exists -> "$name · 文件已不在下载目录中"
+        else -> "$name · ${formatMb(info.sizeBytes)}"
     }
 }

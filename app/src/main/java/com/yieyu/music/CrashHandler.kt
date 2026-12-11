@@ -3,6 +3,7 @@ package com.yieyu.music
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.yieyu.core.domain.util.LogRedactor
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -34,11 +35,13 @@ object CrashHandler {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
 
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            val trace = buildString {
+            // 落盘/展示/分享前先脱敏：异常 message 可能把 cookie、直链签名
+            // 原样带出来，日志文件不该成为凭据的第二份副本
+            val trace = LogRedactor.redact(buildString {
                 appendLine("tid=${thread.name}")
                 appendLine("time=${System.currentTimeMillis()}")
                 appendLine(Log.getStackTraceString(throwable))
-            }
+            })
 
             Log.e(TAG, trace)
             runCatching { persist(appContext, trace) }

@@ -4,6 +4,8 @@ import java.io.IOException
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.SongAudioFeatures
+import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +95,11 @@ data class PlaybackState(
     val headphoneStrength: Float = 1f,
     /** Crossfeed 串音强度 0..1（0 = 关） */
     val crossfeedStrength: Float = 0f,
+    /** 修复：去削波开关+强度、降噪开关+强度（链首，延迟约 46ms） */
+    val declipEnabled: Boolean = false,
+    val declipStrength: Float = 0.7f,
+    val denoiseEnabled: Boolean = false,
+    val denoiseStrength: Float = 0.5f,
     /** 当前曲实测响度 LUFS（Integrated，前 3s 为 Short-term；null = 还没测出） */
     val loudnessMeasuredLufs: Float? = null,
     /** 当前曲真峰值 dBTP（null = 还没测出） */
@@ -100,6 +107,13 @@ data class PlaybackState(
     /** 假无损判定摘要（如「大概率真无损 · 截止 20.2kHz · 置信 100」；
      *  未知时含已分析秒数；null = 还没开始分析） */
     val losslessSummary: String? = null,
+    /** 当前曲 BPM/调性/能量（本地分析或缓存；null = 还没开始分析，
+     *  字段内未知为 null 如实显示。给配速/情绪歌单打底） */
+    val audioFeatures: SongAudioFeatures? = null,
+    /** BPM 摘要（如「128 BPM · 置信 82%」/「分析中 · 已分析 6s」） */
+    val tempoSummary: String? = null,
+    /** 调性摘要（如「C 大调 · 置信 76%」） */
+    val keySummary: String? = null,
     /** 首尾静音裁剪开关 */
     val silenceTrimEnabled: Boolean = false,
     /** 定时关闭剩余 ms；null = 没设定时 */
@@ -212,6 +226,10 @@ interface MusicPlayer {
 
     /** 频谱（0..1 归一化），由 JNI/C++ 抽头实时产出 */
     val spectrum: StateFlow<FloatArray>
+
+    /** 节拍脉冲 0..1（onset 驱动、随频谱 20fps 节拍更新）；默认恒 0 给 fake 用 */
+    val beatPulse: StateFlow<Float>
+        get() = EMPTY_BEAT_PULSE
 
     fun setQueue(songs: List<Song>, startIndex: Int = 0)
 
@@ -388,6 +406,14 @@ interface MusicPlayer {
     /** Crossfeed 串音强度 0..1（0 = 关）；持久化 */
     fun setCrossfeed(strength: Float) = Unit
 
+    /** 修复（去削波+降噪）两项开关+强度 0..1；持久化 */
+    fun setRestore(
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ) = Unit
+
     /** 首尾静音裁剪开关；持久化 */
     fun setSilenceTrim(enabled: Boolean) = Unit
 
@@ -436,6 +462,7 @@ interface MusicPlayer {
         val EMPTY_POSITION_MS: StateFlow<Long> = MutableStateFlow(0L)
 
         /** [waveform] 的默认替身：共享恒空流 */
+        val EMPTY_BEAT_PULSE: StateFlow<Float> = MutableStateFlow(0f)
         val EMPTY_WAVEFORM: StateFlow<WaveformState> =
             MutableStateFlow(WaveformState.EMPTY)
     }

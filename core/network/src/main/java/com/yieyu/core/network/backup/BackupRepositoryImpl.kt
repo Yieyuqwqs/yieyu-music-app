@@ -5,7 +5,9 @@ import com.yieyu.core.domain.repository.BackupException
 import com.yieyu.core.domain.repository.BackupImportStrategy
 import com.yieyu.core.domain.repository.BackupPreview
 import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.EqPresetStore
+import com.yieyu.core.domain.repository.ExtraAppSettingsStore
 import com.yieyu.core.domain.repository.HomeGreetingSettings
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
@@ -31,6 +33,8 @@ class BackupRepositoryImpl @Inject constructor(
     private val themeSettings: ThemeSettingsRepository,
     private val eqPresetStore: EqPresetStore,
     private val greetingSettings: HomeGreetingSettings,
+    private val extraSettings: ExtraAppSettingsStore,
+    private val downloads: DownloadRepository,
 ) : BackupRepository {
 
     /** 预览过、待确认的备份；apply 用的就是这份，不重新解析文件 */
@@ -49,6 +53,11 @@ class BackupRepositoryImpl @Inject constructor(
         greetingEnabled = greetingSettings.prefs.value.enabled,
         nickname = greetingSettings.prefs.value.nickname,
         signatureAnimation = greetingSettings.prefs.value.signatureAnimation,
+        extra = extraSettings.snapshot(),
+        downloadQuality = downloads.downloadQuality.value,
+        // 视频壁纸只记标记：文件几十上百 MB 不进备份，恢复保留本机壁纸
+        hasVideoWallpaper =
+            themeSettings.settings.value.backgroundVideoPath != null,
     )
 
     override fun previewImport(text: String): BackupPreview {
@@ -65,6 +74,9 @@ class BackupRepositoryImpl @Inject constructor(
             searchHistoryCount = data.searchHistory.size,
             hasTheme = data.theme != null,
             hasPlaybackSettings = data.playback != null,
+            hasExtraSettings = data.extra != null,
+            downloadedFontCount = data.extra?.downloadedFonts?.size ?: 0,
+            hasVideoWallpaper = data.hasVideoWallpaper == true,
         )
     }
 
@@ -112,6 +124,9 @@ class BackupRepositoryImpl @Inject constructor(
                         )
                     }
                 }
+                // app 层杂项设置/下载音质：旧备份没有（null）就不动本机
+                data.extra?.let { extraSettings.apply(it) }
+                data.downloadQuality?.let { downloads.setDownloadQuality(it) }
                 // 搜索历史整体替换（history() 是新→旧，add 是置顶，所以倒序加）
                 searchHistory.clear()
                 data.searchHistory.asReversed().forEach { searchHistory.add(it) }

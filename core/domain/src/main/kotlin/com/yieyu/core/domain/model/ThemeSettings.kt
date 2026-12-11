@@ -252,6 +252,12 @@ data class ThemeSettings(
     /** 播放页频谱样式（柱状/环形/波形/粒子） */
     val spectrumStyle: SpectrumStyle = SpectrumStyle.BARS,
     /**
+     * 节拍同步可视化：onset 脉冲驱动频谱缩放/呼吸（四种样式共用）。
+     * 默认开；关掉后频谱只随 FFT bins 动，脉冲流不再影响画面
+     * （BPM/调性分析不受影响）。
+     */
+    val beatPulseEnabled: Boolean = true,
+    /**
      * 背景图焦点（0..1，相对图片）：裁切时尽量把焦点留在画面内。
      * 0.5/0.5 = 居中裁切（旧行为）；换新图时重置回中心。
      */

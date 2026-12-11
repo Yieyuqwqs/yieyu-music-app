@@ -26,6 +26,20 @@ data class DownloadFilesUsage(
     val finishedCount: Int = 0,
 )
 
+/**
+ * 一个下载任务对应的真实文件状态（下载页文件管理用）。
+ * [sizeBytes] 为 null = 查不到（没选目录/授权失效），与「文件不存在」
+ * （[exists]=false）严格区分，不把未知显示成 0 或已删除。
+ */
+data class DownloadedFileInfo(
+    val taskId: String,
+    val fileName: String?,
+    val exists: Boolean,
+    val sizeBytes: Long?,
+    /** 可打开定位的 SAF 文档 Uri（字符串形态，domain 不碰 android.net.Uri） */
+    val documentUri: String?,
+)
+
 interface DownloadRepository {
 
     val tasks: StateFlow<List<DownloadTask>>
@@ -92,6 +106,20 @@ interface DownloadRepository {
      * 不能被「清理」误删。同步 IO，调用方放 IO 线程。
      */
     fun deleteFinishedFiles(): Int
+
+    /**
+     * 每个任务的真实文件状态（一次查 SAF 目录）。同步 IO，调用方放 IO 线程。
+     * 没选目录时全部 sizeBytes=null（未知），不编造。
+     */
+    fun downloadedFiles(): List<DownloadedFileInfo>
+
+    /**
+     * 删除指定任务的文件并移除任务，返回实际删除数。
+     * 只删已完成/失败的：排队/下载中/暂停的受保护（正在写/等续传），
+     * 混在 [ids] 里也会被跳过。文件本就不存在时只移除任务。
+     * 同步 IO，调用方放 IO 线程。
+     */
+    fun deleteDownloadFiles(ids: Collection<String>): Int
 
 
     companion object {

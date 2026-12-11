@@ -81,36 +81,50 @@ class SafStorage @Inject constructor(
     }
 
 
+    /** 目录根下一层的一个文件：名字 + 可打开的 Uri + 真实大小 */
+    data class ChildFile(val name: String, val uri: Uri, val sizeBytes: Long)
+
     /**
-     * 目录根下一层的文件清单：文件名 → 字节数（一次查询，不逐个 findChild）。
-     * 查不到返回空 map，调用方按「未知」处理，不把 0 当真实占用。
+     * 目录根下一层的文件清单。查不到（没授权/提供方挂了）返回 null，
+     * 与「目录是空的」严格区分——把未知报成 0 占用是假数。
      * 只看根下一层：下载文件都写在根下，子目录是用户自己的东西，不统计也不碰。
      */
-    fun listChildren(treeUri: Uri): Map<String, Long> = runCatching {
+    fun listChildFiles(treeUri: Uri): List<ChildFile>? = runCatching {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri,
             DocumentsContract.getTreeDocumentId(treeUri),
         )
         val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
         )
-        val result = mutableMapOf<String, Long>()
-        context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
-            while (cursor.moveToNext()) {
-                val name = cursor.getString(0) ?: continue
-                if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                val size = if (cursor.isNull(1)) 0L else cursor.getLong(1).coerceAtLeast(0L)
-                // 重名时保留较大的一份（提供方自动改名后理论上不该重名）
-                result[name] = maxOf(result[name] ?: 0L, size)
+        val result = mutableListOf<ChildFile>()
+        val cursor = context.contentResolver.query(children, projection, null, null, null)
+            ?: return null
+        cursor.use {
+            while (it.moveToNext()) {
+                val documentId = it.getString(0) ?: continue
+                val name = it.getString(1) ?: continue
+                if (it.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val size = if (it.isNull(2)) 0L else it.getLong(2).coerceAtLeast(0L)
+                result += ChildFile(
+                    name = name,
+                    uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId),
+                    sizeBytes = size,
+                )
             }
         }
         result
-    }.getOrDefault(emptyMap())
+    }.getOrNull()
 
-    fun delete(treeUri: Uri, name: String) {
-        findChild(treeUri, name)?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
+    /** 删一个文件，返回是否真的删掉了（文件本就不存在也算达成目的） */
+    fun delete(treeUri: Uri, name: String): Boolean {
+        val uri = findChild(treeUri, name) ?: return true
+        return runCatching {
+            DocumentsContract.deleteDocument(context.contentResolver, uri)
+        }.getOrDefault(false)
     }
 
     private companion object {

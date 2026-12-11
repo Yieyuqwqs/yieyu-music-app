@@ -27,6 +27,12 @@ data class BackupPreview(
     val searchHistoryCount: Int,
     val hasTheme: Boolean,
     val hasPlaybackSettings: Boolean,
+    /** 含 app 层杂项设置（语言/界面/桌面歌词等）；旧备份为 false */
+    val hasExtraSettings: Boolean = false,
+    /** 备份里记录的已下载字体数（文件不随备份走，恢复后需重新下载） */
+    val downloadedFontCount: Int = 0,
+    /** 备份时用了视频壁纸（视频文件不随备份走，恢复保留本机壁纸） */
+    val hasVideoWallpaper: Boolean = false,
 )
 
 /** 备份文件不合法/损坏，[message] 是可直接给用户看的人话 */
@@ -43,11 +49,15 @@ class BackupException(message: String) : Exception(message)
  * - 当前搜索平台、搜索历史关键词；
  * - 主题参数（模糊/遮罩/玻璃/强调色/深浅文字/歌词动效与字体参数）；
  * - 用户自存均衡预设（名称 + 31 段增益）；
- * - 首页问候开关与昵称（旧备份无此字段，导入时保留本机现值）。
+ * - 首页问候开关、昵称与签名入场动画开关；
+ * - 动态取色模式与手动强调色、全局/歌词字体选择、已下载字体清单；
+ * - app 层杂项设置（语言/底栏/手势/歌词推送/缓存上限/解析顺序/本地过滤/
+ *   桌面歌词样式）与下载音质偏好（旧备份无此节，导入保留本机现值）；
+ * - 是否使用视频壁纸（仅标记，视频文件不进备份）。
  *
  * **明确排除**：解析服务地址与 API 密钥（RemoteApiSettings 全部）、
- * 任何 cookie/登录态（本 App 本来也不存）、主题背景图文件与其本机路径、
- * 下载任务与下载目录授权、播放队列与进度、听歌统计。
+ * 任何 cookie/登录态、主题背景图/视频壁纸/字体文件与其本机路径、
+ * 下载任务与下载目录授权、播放队列与进度、听歌统计、桌面歌词窗口位置。
  */
 interface BackupRepository {
 

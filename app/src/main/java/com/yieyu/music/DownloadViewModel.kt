@@ -1,15 +1,22 @@
 package com.yieyu.music
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.PlaybackState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @HiltViewModel
 class DownloadViewModel @Inject constructor(
@@ -52,5 +59,30 @@ class DownloadViewModel @Inject constructor(
      */
     fun restore(song: Song, quality: com.yieyu.core.domain.model.AudioQuality) {
         downloads.enqueue(listOf(song), quality)
+    }
+
+    /** 真实文件状态（taskId → 信息）；查 SAF 目录是 IO，异步刷新不卡列表 */
+    private val _fileInfos = MutableStateFlow<Map<String, DownloadedFileInfo>>(emptyMap())
+    val fileInfos: StateFlow<Map<String, DownloadedFileInfo>> = _fileInfos.asStateFlow()
+
+    fun refreshFileInfos() {
+        viewModelScope.launch {
+            _fileInfos.value = withContext(Dispatchers.IO) {
+                runCatching { downloads.downloadedFiles() }
+                    .getOrDefault(emptyList())
+                    .associateBy { it.taskId }
+            }
+        }
+    }
+
+    /** 批量删文件（只删已完成/失败，见仓库层保护）；结果数回调给界面提示 */
+    fun deleteFiles(ids: Collection<String>, onResult: (Int) -> Unit) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                runCatching { downloads.deleteDownloadFiles(ids) }.getOrDefault(0)
+            }
+            refreshFileInfos()
+            onResult(deleted)
+        }
     }
 }

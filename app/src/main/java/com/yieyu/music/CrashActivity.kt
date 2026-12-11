@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,7 +41,7 @@ class CrashActivity : ComponentActivity() {
                         ) {
                             Text("应用崩溃了", style = MaterialTheme.typography.headlineSmall)
                             Text(
-                                text = "截图发我，或去 Android/data/com.yieyu.musicplayer/files/crash/ 取 txt",
+                                text = "点「分享日志」发给我（已自动脱敏，不含 cookie/token），或去设置 → 关于 → 崩溃日志查看",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             Text(
@@ -48,7 +50,12 @@ class CrashActivity : ComponentActivity() {
                                 fontSize = 10.sp,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Button(onClick = { finish() }) { Text("关闭") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { shareTrace(trace) }) {
+                                    Text("分享日志（已脱敏）")
+                                }
+                                OutlinedButton(onClick = { finish() }) { Text("关闭") }
+                            }
                         }
                     }
                 }
@@ -57,6 +64,24 @@ class CrashActivity : ComponentActivity() {
 
         if (rendered.isFailure) {
             showFallback(trace, rendered.exceptionOrNull())
+        }
+    }
+
+    /** 一键分享：再脱敏一遍（旧版本传进来的堆栈没脱过敏） */
+    private fun shareTrace(trace: String) {
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(
+                android.content.Intent.EXTRA_SUBJECT,
+                "YieYu Music 崩溃日志（已脱敏）",
+            )
+            putExtra(
+                android.content.Intent.EXTRA_TEXT,
+                com.yieyu.core.domain.util.LogRedactor.redact(trace),
+            )
+        }
+        runCatching {
+            startActivity(android.content.Intent.createChooser(intent, "分享崩溃日志"))
         }
     }
 

@@ -34,6 +34,7 @@
 #include "lossless_abi.h"
 #include "multiband_abi.h"
 #include "loudness_abi.h"
+#include "restore_abi.h"
 #include "reverb_abi.h"
 #include "surround_abi.h"
 #include "vinyl_abi.h"
@@ -74,6 +75,7 @@ using LosslessHolder = Holder<yieyu_lossless, yieyu_lossless_destroy>;
 using MultibandHolder = Holder<yieyu_multiband, yieyu_multiband_destroy>;
 using HeadphoneEqHolder = Holder<yieyu_headphone_eq, yieyu_headphone_eq_destroy>;
 using CrossfeedHolder = Holder<yieyu_crossfeed, yieyu_crossfeed_destroy>;
+using RestoreHolder = Holder<yieyu_restore, yieyu_restore_destroy>;
 
 template <typename T>
 std::shared_ptr<T> load_snapshot(const std::shared_ptr<T> &slot) {
@@ -130,6 +132,8 @@ struct yieyu_session {
     /* 第二波：耳机校正/Crossfeed 首次启用才建，建后常驻（淡出后逐字节直通） */
     std::shared_ptr<HeadphoneEqHolder> headphone_eq;
     std::shared_ptr<CrossfeedHolder> crossfeed;
+    /* 第三波：修复（去削波+降噪）首次启用才建，建后常驻（同人声 latch） */
+    std::shared_ptr<RestoreHolder> restore;
 
     /* 控制状态（原子） */
     std::atomic<int> dead{0};
@@ -144,6 +148,7 @@ struct yieyu_session {
     std::atomic<int> multiband_enabled{0};
     std::atomic<int> headphone_latched{0};
     std::atomic<int> crossfeed_latched{0};
+    std::atomic<int> restore_latched{0};
     std::atomic<float> reverb_wet{0.35f};
     std::atomic<float> reverb_dry{1.0f};
     std::atomic<float> reverb_wet_gain{0.0f};
@@ -258,6 +263,7 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     session->multiband_enabled.store(0);
     session->headphone_latched.store(0);
     session->crossfeed_latched.store(0);
+    session->restore_latched.store(0);
     store_snapshot(session->eq, std::shared_ptr<EqHolder>());
     store_snapshot(session->vinyl, std::shared_ptr<VinylHolder>());
     store_snapshot(session->surround, std::shared_ptr<SurroundHolder>());
@@ -270,6 +276,7 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     store_snapshot(session->multiband, std::shared_ptr<MultibandHolder>());
     store_snapshot(session->headphone_eq, std::shared_ptr<HeadphoneEqHolder>());
     store_snapshot(session->crossfeed, std::shared_ptr<CrossfeedHolder>());
+    store_snapshot(session->restore, std::shared_ptr<RestoreHolder>());
 }
 
 extern "C" void yieyu_process_block(yieyu_session *raw,
@@ -320,6 +327,13 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
             }
         }
 
+        /* 修复在增益后、人声前：源信号先修好再分离/染色。未启用过
+         * 不调用（零延迟）；启用过常驻调用保状态（取舍见 audio_engine.h）。 */
+        if (session->restore_latched.load() != 0) {
+            if (auto restore = load_snapshot(session->restore)) {
+                yieyu_restore_process_i16(restore->p, out, out, sample_count);
+            }
+        }
         /* 人声在增益后、味精/EQ 前：先分离再染色。未启用过不调用
          * （零延迟）；启用过常驻调用保状态（取舍见 audio_engine.h）。 */
         if (session->vocal_latched.load() != 0) {
@@ -1141,4 +1155,48 @@ extern "C" int yieyu_session_set_multiband(yieyu_session *raw, int enabled,
 extern "C" int yieyu_session_multiband_enabled(yieyu_session *raw) {
     auto session = acquire(raw);
     return (session && session->multiband_enabled.load() != 0) ? 1 : 0;
+}
+
+extern "C" int yieyu_session_set_restore(yieyu_session *raw,
+                                         int declip_enabled,
+                                         float declip_strength,
+                                         int denoise_enabled,
+                                         float denoise_strength) {
+    if (!std::isfinite(declip_strength) || !std::isfinite(denoise_strength)) {
+        return 0;
+    }
+    const float safe_declip = clamp_finite(declip_strength, 0.0f, 1.0f, 0.0f);
+    const float safe_denoise = clamp_finite(denoise_strength, 0.0f, 1.0f, 0.0f);
+    const bool active = (declip_enabled != 0 && safe_declip > 0.0f) ||
+                        (denoise_enabled != 0 && safe_denoise > 0.0f);
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto restore = load_snapshot(session->restore);
+    if (!restore) {
+        if (!active) return 1; /* 从未启用就关：不建内核，零成本 */
+        yieyu_restore *created =
+            yieyu_restore_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0; /* 建不起来如实失败，不假开 */
+        try {
+            restore = std::make_shared<RestoreHolder>(created);
+        } catch (...) {
+            yieyu_restore_destroy(created);
+            return 0;
+        }
+        /* 先配置再发布：音频线程看到的内核参数已就位 */
+        yieyu_restore_set_params(restore->p, declip_enabled, safe_declip,
+                                 denoise_enabled, safe_denoise);
+        store_snapshot(session->restore, restore);
+        session->restore_latched.store(1);
+        return 1;
+    }
+    /* 已常驻：参数是内核原子量，开关只有干湿平滑无跳变。
+     * 两项都关不摘 latch——延迟线保状态，flush 重建才回到零延迟。 */
+    yieyu_restore_set_params(restore->p, declip_enabled, safe_declip,
+                             denoise_enabled, safe_denoise);
+    if (active) session->restore_latched.store(1);
+    return 1;
 }

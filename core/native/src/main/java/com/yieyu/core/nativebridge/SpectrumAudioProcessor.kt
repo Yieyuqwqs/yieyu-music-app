@@ -70,6 +70,70 @@ class SpectrumAudioProcessor(
         tapRef.get()?.let { tap -> runIsolated { tap.resetAnalysis() } }
     }
 
+    // ---- BPM + 调性（本处理器持有，不进 C 会话；与波形同理由）----
+    // 喂处理前原始输入（本处理器在 Sonic 之前，倍速/变调不污染估计）。
+    // 缓存命中时播放器关累积：只跑 onset 脉冲，不重复算 BPM/调性。
+
+    private val tempoKeyRef = AtomicReference<NativeTempoKey?>(null)
+
+    /** 存储的累积开关（settingsLock 内）：configure 建内核时据此下发 */
+    private var tempoKeyAccumulation = true
+
+    /** BPM/调性快照（非音频线程低频调，如 1Hz）；不可用返回 UNKNOWN */
+    fun tempoKeySnapshot(): NativeTempoKey.Snapshot =
+        tempoKeyRef.get()?.let { core ->
+            runIsolated { core.snapshot() }
+        } ?: NativeTempoKey.Snapshot.UNKNOWN
+
+    /** 节拍脉冲当前值 0..1（频谱节拍里取，20fps 有界）；无 onset 恒 0 */
+    fun beatPulse(): Float =
+        tempoKeyRef.get()?.let { core -> runIsolated { core.beatPulse() } } ?: 0f
+
+    /** 清空 BPM/调性累积（切歌时播放器调；seek 不清，数据越多越准） */
+    fun resetTempoKey() {
+        tempoKeyRef.get()?.let { core -> runIsolated { core.reset() } }
+    }
+
+    /** 缓存命中关累积（只留脉冲）；未命中打开并配合 resetTempoKey */
+    fun setTempoKeyAccumulation(enabled: Boolean) {
+        synchronized(settingsLock) {
+            tempoKeyAccumulation = enabled
+            tempoKeyRef.get()?.let { core ->
+                runIsolated { core.setAccumulationEnabled(enabled) }
+            }
+        }
+    }
+
+    /** 音频线程：原始样本喂 BPM/调性内核；失败只丢分析，不连累播放 */
+    private fun feedTempoKey(input: ByteBuffer, offsetBytes: Int, lengthBytes: Int) {
+        val core = tempoKeyRef.get() ?: return
+        try {
+            core.feed(input, offsetBytes, lengthBytes)
+        } catch (e: LinkageError) {
+            // 缺符号只丢 BPM/调性，不熔断播放链
+        } catch (e: RuntimeException) {
+            // 同上
+        }
+    }
+
+    /** configure 后保证内核格式匹配；同格式不重建（保已累积数据） */
+    private fun ensureTempoKey(sampleRate: Int, channels: Int) {
+        val current = tempoKeyRef.get()
+        if (current != null && current.isReady &&
+            current.sampleRate == sampleRate && current.channels == channels
+        ) {
+            return
+        }
+        val fresh = NativeTempoKey(sampleRate, channels)
+        if (!fresh.isReady) {
+            fresh.close()
+            tempoKeyRef.getAndSet(null)?.let { runIsolated { it.close() } }
+            return
+        }
+        runIsolated { fresh.setAccumulationEnabled(tempoKeyAccumulation) }
+        tempoKeyRef.getAndSet(fresh)?.let { runIsolated { it.close() } }
+    }
+
     /**
      * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。
      * 存值+下发与 configure 重放同锁，换歌重建会话不丢；
@@ -112,12 +176,44 @@ class SpectrumAudioProcessor(
         }
     }
 
+    /** 修复（去削波+降噪）两项开关+强度；存值+下发同锁，重建不丢 */
+    fun setRestore(
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ) {
+        synchronized(settingsLock) {
+            this.declipEnabled = declipEnabled
+            this.declipStrength = NativeValidate.clampFinite(
+                declipStrength, 0f, 1f, NativeRestore.DEFAULT_DECLIP_STRENGTH,
+            )
+            this.denoiseEnabled = denoiseEnabled
+            this.denoiseStrength = NativeValidate.clampFinite(
+                denoiseStrength, 0f, 1f, NativeRestore.DEFAULT_DENOISE_STRENGTH,
+            )
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) {
+                    it.setRestore(
+                        this.declipEnabled, this.declipStrength,
+                        this.denoiseEnabled, this.denoiseStrength,
+                    )
+                }
+            }
+        }
+    }
+
     /** Crossfeed 串音强度 0..1（0 = 关）；存值+下发同锁，重建不丢 */
     fun setCrossfeed(strength: Float) {
         synchronized(settingsLock) {
             crossfeedStrength = NativeValidate.clampFinite(strength, 0f, 1f, 0f)
             tapRef.get()?.let { tap ->
                 applyToTap(tap) { it.setCrossfeed(crossfeedStrength) }
+        applyToTap(tap) {
+            it.setRestore(
+                declipEnabled, declipStrength, denoiseEnabled, denoiseStrength,
+            )
+        }
             }
         }
     }
@@ -294,6 +390,10 @@ class SpectrumAudioProcessor(
     private var headphoneProfile: Int = 0
     private var headphoneStrength: Float = 1f
     private var crossfeedStrength: Float = 0f
+    private var declipEnabled: Boolean = false
+    private var declipStrength: Float = NativeRestore.DEFAULT_DECLIP_STRENGTH
+    private var denoiseEnabled: Boolean = false
+    private var denoiseStrength: Float = NativeRestore.DEFAULT_DENOISE_STRENGTH
 
     // ---- 存储的设置（换歌重建会话后重放）；读写都在 settingsLock 内 ----
     private var vinylEnabled: Boolean = false
@@ -352,6 +452,7 @@ class SpectrumAudioProcessor(
             // 不支持格式：关掉旧 tap 并清状态，不能留着被 setter 误用/泄漏
             val old = synchronized(settingsLock) {
                 waveformRef.getAndSet(null)?.let { closeWaveformPair(it) }
+                tempoKeyRef.getAndSet(null)?.let { runIsolated { it.close() } }
                 tapRef.getAndSet(null)
             }
             closeQuietly(old)
@@ -398,6 +499,8 @@ class SpectrumAudioProcessor(
                 )
                 waveformAnchorPending.set(true)
             }
+            // BPM/调性内核同理：格式变了才重建（旧累积作废，如实重测）
+            ensureTempoKey(configuredSampleRate, configuredChannels)
         }
         closeQuietly(old)
 
@@ -533,6 +636,7 @@ class SpectrumAudioProcessor(
     private fun processPcm16(inputBuffer: ByteBuffer, output: ByteBuffer) {
         val byteCount = inputBuffer.remaining()
         feedWaveform(inputBuffer, inputBuffer.position(), byteCount)
+        feedTempoKey(inputBuffer, inputBuffer.position(), byteCount)
 
         // 熔断冷却：走完约 2 秒音频自动重试，不等下次 configure
         if (broken.get()) {
@@ -778,6 +882,7 @@ class SpectrumAudioProcessor(
     override fun onReset() {
         val old = synchronized(settingsLock) {
             waveformRef.getAndSet(null)?.let { closeWaveformPair(it) }
+            tempoKeyRef.getAndSet(null)?.let { runIsolated { it.close() } }
             waveformDurationMs = 0L
             waveformAnchorMs = 0L
             tapRef.getAndSet(null)

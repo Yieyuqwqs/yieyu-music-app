@@ -52,6 +52,10 @@ class AudioEffectSettingsImpl @Inject constructor(
         headphoneProfile = prefs.getInt(KEY_HEADPHONE_PROFILE, 0),
         headphoneStrength = prefs.getFloat(KEY_HEADPHONE_STRENGTH, 1f),
         crossfeedStrength = prefs.getFloat(KEY_CROSSFEED_STRENGTH, 0f),
+        declipEnabled = prefs.getBoolean(KEY_DECLIP_ENABLED, false),
+        declipStrength = prefs.getFloat(KEY_DECLIP_STRENGTH, 0.7f),
+        denoiseEnabled = prefs.getBoolean(KEY_DENOISE_ENABLED, false),
+        denoiseStrength = prefs.getFloat(KEY_DENOISE_STRENGTH, 0.5f),
         hiresTarget = prefs.getInt(KEY_HIRES_TARGET, 0),
         hrtfWanted = prefs.getBoolean(KEY_HRTF_WANTED, false),
         // 没存过就保持 null：播放器据此从旧播放快照迁移主增益
@@ -95,6 +99,10 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putInt(KEY_HEADPHONE_PROFILE, safe.headphoneProfile)
             .putFloat(KEY_HEADPHONE_STRENGTH, safe.headphoneStrength)
             .putFloat(KEY_CROSSFEED_STRENGTH, safe.crossfeedStrength)
+            .putBoolean(KEY_DECLIP_ENABLED, safe.declipEnabled)
+            .putFloat(KEY_DECLIP_STRENGTH, safe.declipStrength)
+            .putBoolean(KEY_DENOISE_ENABLED, safe.denoiseEnabled)
+            .putFloat(KEY_DENOISE_STRENGTH, safe.denoiseStrength)
             .putInt(KEY_HIRES_TARGET, safe.hiresTarget)
             .putBoolean(KEY_HRTF_WANTED, safe.hrtfWanted)
             .apply {
@@ -150,6 +158,10 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_HEADPHONE_PROFILE = "headphone_profile"
         const val KEY_HEADPHONE_STRENGTH = "headphone_strength"
         const val KEY_CROSSFEED_STRENGTH = "crossfeed_strength"
+        const val KEY_DECLIP_ENABLED = "declip_enabled"
+        const val KEY_DECLIP_STRENGTH = "declip_strength"
+        const val KEY_DENOISE_ENABLED = "denoise_enabled"
+        const val KEY_DENOISE_STRENGTH = "denoise_strength"
         const val KEY_HIRES_TARGET = "hires_target"
         const val KEY_HRTF_WANTED = "hrtf_wanted"
         const val KEY_MASTER_GAIN = "master_gain"

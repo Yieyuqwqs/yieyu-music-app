@@ -1,0 +1,119 @@
+package com.yieyu.music
+
+import android.content.Context
+import com.yieyu.core.domain.model.AppFont
+import com.yieyu.core.domain.repository.ExtraAppSettings
+import com.yieyu.core.domain.repository.ExtraAppSettingsStore
+import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.ui.AppLanguage
+import com.yieyu.core.ui.FontStore
+import dagger.hilt.android.qualifiers.ApplicationContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * [ExtraAppSettingsStore] 的 app 层实现：AppPrefs / 桌面歌词 / 已下载字体
+ * 清单进备份。字体文件本身不进备份（几十 MB），只记清单，恢复后在
+ * 字体设置里按需重新下载——不自动下，不偷跑流量。
+ */
+@Singleton
+class ExtraAppSettingsStoreImpl @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : ExtraAppSettingsStore {
+
+    override fun snapshot(): ExtraAppSettings {
+        AppPrefs.init(context)
+        DesktopLyricStore.init(context)
+        val prefs = AppPrefs.state.value
+        val desktop = DesktopLyricStore.settings.value
+        val haptics = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            .getBoolean("haptics_enabled", true)
+        return ExtraAppSettings(
+            language = prefs.language.name,
+            bottomBarStyle = prefs.bottomBarStyle.name,
+            bottomBarLabels = prefs.bottomBarLabels,
+            miniPlayerEnabled = prefs.miniPlayerEnabled,
+            settingsBackToList = prefs.settingsBackToList,
+            retapTabToRoot = prefs.retapTabToRoot,
+            lyriconEnabled = prefs.lyriconEnabled,
+            islandLyricEnabled = prefs.islandLyricEnabled,
+            hapticsEnabled = haptics,
+            cacheLimitMb = prefs.cacheLimitMb,
+            resolveOrder = prefs.resolveOrder.map { it.name },
+            resolveDisabled = prefs.resolveDisabled.map { it.name },
+            localMinDurationSec = prefs.localMinDurationSec,
+            localLosslessOnly = prefs.localLosslessOnly,
+            desktopLyricEnabled = desktop.enabled,
+            desktopLyricFontSizeSp = desktop.fontSizeSp,
+            desktopLyricHighlightArgb = desktop.highlightArgb,
+            desktopLyricTextArgb = desktop.textArgb,
+            desktopLyricBackgroundAlpha = desktop.backgroundAlpha,
+            desktopLyricLocked = desktop.locked,
+            downloadedFonts = AppFont.entries
+                .filter { it.downloadable && FontStore.isAvailable(context, it) }
+                .map { it.name },
+        )
+    }
+
+    override fun apply(settings: ExtraAppSettings) {
+        AppPrefs.init(context)
+        AppPrefs.update { current ->
+            current.copy(
+                language = settings.language
+                    ?.let { name -> AppLanguage.entries.firstOrNull { it.name == name } }
+                    ?: current.language,
+                bottomBarStyle = settings.bottomBarStyle
+                    ?.let { name -> BottomBarStyle.entries.firstOrNull { it.name == name } }
+                    ?: current.bottomBarStyle,
+                bottomBarLabels = settings.bottomBarLabels ?: current.bottomBarLabels,
+                miniPlayerEnabled = settings.miniPlayerEnabled
+                    ?: current.miniPlayerEnabled,
+                settingsBackToList = settings.settingsBackToList
+                    ?: current.settingsBackToList,
+                retapTabToRoot = settings.retapTabToRoot ?: current.retapTabToRoot,
+                lyriconEnabled = settings.lyriconEnabled ?: current.lyriconEnabled,
+                islandLyricEnabled = settings.islandLyricEnabled
+                    ?: current.islandLyricEnabled,
+                cacheLimitMb = settings.cacheLimitMb?.coerceAtLeast(0)
+                    ?: current.cacheLimitMb,
+                resolveOrder = settings.resolveOrder
+                    ?.let { ResolveChannel.parseOrder(it.joinToString(",")) }
+                    ?: current.resolveOrder,
+                resolveDisabled = settings.resolveDisabled
+                    ?.mapNotNull { ResolveChannel.fromName(it) }
+                    ?.toSet()
+                    ?: current.resolveDisabled,
+                localMinDurationSec = settings.localMinDurationSec?.coerceAtLeast(0)
+                    ?: current.localMinDurationSec,
+                localLosslessOnly = settings.localLosslessOnly
+                    ?: current.localLosslessOnly,
+            )
+        }
+        settings.hapticsEnabled?.let { enabled ->
+            context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+                .edit().putBoolean("haptics_enabled", enabled).apply()
+        }
+        DesktopLyricStore.init(context)
+        DesktopLyricStore.update(context) { current ->
+            current.copy(
+                fontSizeSp = settings.desktopLyricFontSizeSp ?: current.fontSizeSp,
+                highlightArgb = settings.desktopLyricHighlightArgb
+                    ?: current.highlightArgb,
+                textArgb = settings.desktopLyricTextArgb ?: current.textArgb,
+                backgroundAlpha = settings.desktopLyricBackgroundAlpha
+                    ?: current.backgroundAlpha,
+                locked = settings.desktopLyricLocked ?: current.locked,
+            )
+        }
+        // 桌面歌词开关走控制器：没悬浮窗权限就不假装开启（设置页会引导授权）
+        runCatching {
+            when (settings.desktopLyricEnabled) {
+                true -> DesktopLyricController.start(context)
+                false -> DesktopLyricController.stop(context)
+                null -> Unit
+            }
+        }
+        // downloadedFonts 只作清单记录：字体选择已随主题恢复，
+        // 文件缺失时字体设置页显示「需下载」，不在这里自动下载
+    }
+}

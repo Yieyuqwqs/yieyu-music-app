@@ -7,6 +7,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.player.service.PlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -118,6 +119,8 @@ class SessionMusicPlayer @Inject constructor(
 
     override val spectrum: StateFlow<FloatArray> get() = engine.spectrum
 
+    override val beatPulse: StateFlow<Float> get() = engine.beatPulse
+
     // ---------- 传输：统一走引擎（controller 只保连接） ----------
 
     override fun pause() = transport { engine.pause() }
@@ -223,6 +226,15 @@ class SessionMusicPlayer @Inject constructor(
     override fun setCrossfeed(strength: Float) =
         engine.setCrossfeed(strength)
 
+    override fun setRestore(
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ) = engine.setRestore(
+        declipEnabled, declipStrength, denoiseEnabled, denoiseStrength,
+    )
+
     override fun setMultiband(
         enabled: Boolean,
         preset: Int,
@@ -245,6 +257,9 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun setIslandLyric(json: String?, songKey: String?) =
         engine.setIslandLyric(json, songKey)
+
+    override fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) =
+        engine.setAudioFocusBehavior(behavior, pauseOnNoisy)
 
     override fun setDataSaver(enabled: Boolean, quality: AudioQuality) =
         engine.setDataSaver(enabled, quality)

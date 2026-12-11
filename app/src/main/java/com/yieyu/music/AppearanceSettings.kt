@@ -460,6 +460,11 @@ class AppearanceViewModel @Inject constructor(
         repository.update { it.copy(spectrumStyle = style) }
     }
 
+    fun setBeatPulseEnabled(value: Boolean) {
+        commitPreview()
+        repository.update { it.copy(beatPulseEnabled = value) }
+    }
+
     fun setBackgroundDriftEnabled(value: Boolean) {
         commitPreview()
         repository.update { it.copy(backgroundDriftEnabled = value) }
@@ -918,6 +923,12 @@ fun AppearanceSettingsSection(
                 options = SpectrumStyle.entries.map { it.label },
                 selectedIndex = settings.spectrumStyle.ordinal,
                 onSelect = { viewModel.setSpectrumStyle(SpectrumStyle.entries[it]) },
+            )
+            AppearanceSwitch(
+                title = "节拍同步",
+                hint = "鼓点落下时频谱跟着脉冲呼吸；关掉只随频谱本身动",
+                checked = settings.beatPulseEnabled,
+                onChange = viewModel::setBeatPulseEnabled,
             )
 
         }

@@ -60,6 +60,10 @@ internal object TuningStateStore {
                 headphoneProfile = saved.headphoneProfile,
                 headphoneStrength = saved.headphoneStrength,
                 crossfeedStrength = saved.crossfeedStrength,
+                declipEnabled = saved.declipEnabled,
+                declipStrength = saved.declipStrength,
+                denoiseEnabled = saved.denoiseEnabled,
+                denoiseStrength = saved.denoiseStrength,
             )
         }
         val options = persisted ?: return state
@@ -92,6 +96,10 @@ internal object TuningStateStore {
             headphoneProfile = options.headphoneProfile,
             headphoneStrength = options.headphoneStrength,
             crossfeedStrength = options.crossfeedStrength,
+            declipEnabled = options.declipEnabled,
+            declipStrength = options.declipStrength,
+            denoiseEnabled = options.denoiseEnabled,
+            denoiseStrength = options.denoiseStrength,
         )
     }
 }

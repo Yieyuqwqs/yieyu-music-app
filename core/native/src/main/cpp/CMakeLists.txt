@@ -29,6 +29,8 @@ add_library(yieyu_native SHARED
         dsp/vocoder_abi.cpp
         dsp/headphone_eq_abi.cpp
         dsp/crossfeed_abi.cpp
+        dsp/restore_abi.cpp
+        dsp/tempo_key_abi.cpp
 
 
         dsp/vinyl_jni.cpp
@@ -40,6 +42,8 @@ add_library(yieyu_native SHARED
         dsp/vocoder_jni.cpp
         dsp/headphone_eq_jni.cpp
         dsp/crossfeed_jni.cpp
+        dsp/restore_jni.cpp
+        dsp/tempo_key_jni.cpp
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp

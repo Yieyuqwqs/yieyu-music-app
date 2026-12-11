@@ -26,6 +26,11 @@ import kotlin.math.sin
  * 四种样式共用同一份 bins，不新增采样/动画循环——帧预算与旧柱状一致：
  * 单 Canvas、绘制元素封顶（环形 48 辐条 / 粒子 72 颗），暂停时 bins 衰减到 0
  * 画面自然静止，不空转重绘。
+ *
+ * 节拍同步：[beatPulse] 是 C++ onset 检测的衰减脉冲（0..1，与 bins 同
+ * 20fps 节拍到达），四种样式统一乘一个有界增益因子（柱高/辐条/波幅/
+ * 粒子升力），鼓点落下整幅画面一起呼吸。开关关时上层传 0，画面与
+ * 旧行为逐像素一致；脉冲不新增重绘——bins 不变时它也不变。
  */
 @Composable
 fun SpectrumView(
@@ -33,12 +38,17 @@ fun SpectrumView(
     style: SpectrumStyle,
     modifier: Modifier = Modifier,
     barHeight: Dp = 48.dp,
+    beatPulse: Float = 0f,
 ) {
+    // 脉冲增益封顶 +28%：呼吸感够了，再大就抢歌词/封面的戏
+    val pulseGain = 1f + beatPulse.coerceIn(0f, 1f) * 0.28f
     when (style) {
-        SpectrumStyle.BARS -> SpectrumBars(bins, modifier, barHeight = barHeight)
-        SpectrumStyle.RING -> SpectrumRing(bins, modifier, barHeight)
-        SpectrumStyle.WAVE -> SpectrumWave(bins, modifier, barHeight)
-        SpectrumStyle.PARTICLES -> SpectrumParticles(bins, modifier, barHeight)
+        SpectrumStyle.BARS ->
+            SpectrumBars(bins, modifier, barHeight = barHeight, pulseGain = pulseGain)
+        SpectrumStyle.RING -> SpectrumRing(bins, modifier, barHeight, pulseGain)
+        SpectrumStyle.WAVE -> SpectrumWave(bins, modifier, barHeight, pulseGain)
+        SpectrumStyle.PARTICLES ->
+            SpectrumParticles(bins, modifier, barHeight, pulseGain)
     }
 }
 
@@ -49,6 +59,7 @@ fun SpectrumBars(
     modifier: Modifier = Modifier,
     barCount: Int = 32,
     barHeight: Dp = 64.dp,
+    pulseGain: Float = 1f,
 ) {
     val colors = spectrumColors()
 
@@ -62,7 +73,8 @@ fun SpectrumBars(
 
         for (i in 0 until barCount) {
             val value = bins.sampleAt(i, barCount)
-            val height = (value * size.height).coerceAtLeast(minBar)
+            val height = (value * pulseGain * size.height)
+                .coerceIn(minBar, size.height)
             drawRoundRect(
                 color = colors.forValue(value),
                 topLeft = Offset(i * (barWidth + gap), size.height - height),
@@ -75,7 +87,12 @@ fun SpectrumBars(
 
 /** 环形：辐条绕中心一圈，低频在正上方顺时针排开；内圈留空给呼吸感 */
 @Composable
-private fun SpectrumRing(bins: FloatArray, modifier: Modifier, height: Dp) {
+private fun SpectrumRing(
+    bins: FloatArray,
+    modifier: Modifier,
+    height: Dp,
+    pulseGain: Float = 1f,
+) {
     val colors = spectrumColors()
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
         if (bins.isEmpty()) return@Canvas
@@ -89,7 +106,7 @@ private fun SpectrumRing(bins: FloatArray, modifier: Modifier, height: Dp) {
             // 镜像排布：左右对称，低频在顶部、高频在底部汇合，不显断口
             val mirrored = if (i <= spokes / 2) i else spokes - i
             val v = bins.sampleAt(mirrored, spokes / 2 + 1)
-            val len = (v * maxLen).coerceAtLeast(2.dp.toPx())
+            val len = (v * pulseGain * maxLen).coerceIn(2.dp.toPx(), maxLen)
             val angle = -PI.toFloat() / 2f + i * 2f * PI.toFloat() / spokes
             val dir = Offset(cos(angle), sin(angle))
             drawLine(
@@ -103,8 +120,10 @@ private fun SpectrumRing(bins: FloatArray, modifier: Modifier, height: Dp) {
         // 中心呼吸点：整体能量驱动半径，静音时只剩小点
         val energy = bins.average().toFloat().coerceIn(0f, 1f)
         drawCircle(
-            color = colors.active.copy(alpha = 0.25f + energy * 0.55f),
-            radius = inner * (0.22f + energy * 0.5f),
+            color = colors.active.copy(
+                alpha = (0.25f + energy * 0.55f) * pulseGain.coerceAtMost(1.15f),
+            ),
+            radius = inner * (0.22f + energy * 0.5f) * pulseGain,
             center = center,
         )
     }
@@ -112,13 +131,18 @@ private fun SpectrumRing(bins: FloatArray, modifier: Modifier, height: Dp) {
 
 /** 波形：bins 平滑成连续曲线 + 下方镜像填充，像一条声波带 */
 @Composable
-private fun SpectrumWave(bins: FloatArray, modifier: Modifier, height: Dp) {
+private fun SpectrumWave(
+    bins: FloatArray,
+    modifier: Modifier,
+    height: Dp,
+    pulseGain: Float = 1f,
+) {
     val colors = spectrumColors()
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
         if (bins.isEmpty()) return@Canvas
         val points = 48
         val midY = size.height / 2f
-        val amp = size.height / 2f * 0.92f
+        val amp = size.height / 2f * 0.92f * pulseGain
         val stepX = size.width / (points - 1)
         val top = Path()
         val fill = Path()
@@ -170,7 +194,12 @@ private fun SpectrumWave(bins: FloatArray, modifier: Modifier, height: Dp) {
  * 不跑独立动画时钟——bins 20fps 更新就是它的帧率，暂停即静止。
  */
 @Composable
-private fun SpectrumParticles(bins: FloatArray, modifier: Modifier, height: Dp) {
+private fun SpectrumParticles(
+    bins: FloatArray,
+    modifier: Modifier,
+    height: Dp,
+    pulseGain: Float = 1f,
+) {
     val colors = spectrumColors()
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
         if (bins.isEmpty()) return@Canvas
@@ -186,11 +215,13 @@ private fun SpectrumParticles(bins: FloatArray, modifier: Modifier, height: Dp) 
             val jitter = nextFrac()
             val value = bins[band].coerceIn(0f, 1f)
             // 静置时贴底微光，能量越大升得越高；jitter 让同频段粒子错开高度
-            val lift = value * (0.55f + jitter * 0.45f)
+            val lift = (value * pulseGain * (0.55f + jitter * 0.45f))
+                .coerceAtMost(1f)
             val x = xFrac * size.width +
                 sin((i * 1.7f) + value * 6f) * 3.dp.toPx() * value
             val y = size.height - (0.06f + lift * 0.88f) * size.height
-            val radius = (1.2f + value * 3.2f + jitter * 1.2f).dp.toPx() / 2f
+            val radius = (1.2f + value * pulseGain * 3.2f + jitter * 1.2f)
+                .dp.toPx() / 2f
             drawCircle(
                 color = colors.forValue(value)
                     .copy(alpha = 0.25f + value * 0.75f),

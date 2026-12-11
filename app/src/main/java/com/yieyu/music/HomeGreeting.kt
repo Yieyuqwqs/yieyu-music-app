@@ -423,7 +423,8 @@ fun HomeGreetingHeader(
  * 只重绘签名这一层，不驱动问候区/整页重组，不掉帧。
  * 颜色走令牌：墨色 onBackground 随深浅文字翻面，连笔/下划线/字标用
  * 强调色随自定义主题走；印章固定朱砂红（印泥本色，不随主题漂移）。
- * 应用图标不在此列：桌面图标是静态资源，跟不了字体，维持现有声波图标。
+ * 应用图标/启动屏是静态资源，跟不了字体：用同一母题（声波+下划线+朱砂印）
+ * 的固定矢量图与签名协调，不冒充跟随字体。
  */
 @Composable
 private fun YieYuSignature(animationEnabled: Boolean) {

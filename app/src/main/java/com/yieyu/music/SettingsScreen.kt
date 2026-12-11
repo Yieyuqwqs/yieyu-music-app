@@ -215,8 +215,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.CACHE,
-                "缓存上限、缓存清理与网页数据",
-                "缓存 清理 占用 封面缓存 链接缓存 搜索历史 网页数据",
+                "缓存上限、字体/壁纸占用清理与网页数据",
+                "缓存 清理 占用 字体 视频壁纸 背景图 崩溃日志 封面缓存 搜索历史",
                 Icons.Filled.Storage,
             ),
             SettingsEntry(
@@ -238,8 +238,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.ABOUT,
-                "版本更新、公告与应用信息",
-                "关于 版本 更新 公告 收藏",
+                "版本更新、隐私政策、开源许可与崩溃日志",
+                "关于 版本 更新 公告 隐私 许可 开源 崩溃 日志 分享",
                 Icons.Filled.Info,
             ),
         ),

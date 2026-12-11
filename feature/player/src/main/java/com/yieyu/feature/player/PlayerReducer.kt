@@ -58,9 +58,16 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 headphoneProfile = intent.playback.headphoneProfile,
                 headphoneStrength = intent.playback.headphoneStrength,
                 crossfeedStrength = intent.playback.crossfeedStrength,
+                declipEnabled = intent.playback.declipEnabled,
+                declipStrength = intent.playback.declipStrength,
+                denoiseEnabled = intent.playback.denoiseEnabled,
+                denoiseStrength = intent.playback.denoiseStrength,
                 loudnessMeasuredLufs = intent.playback.loudnessMeasuredLufs,
                 truePeakDbtp = intent.playback.truePeakDbtp,
                 losslessSummary = intent.playback.losslessSummary,
+                audioFeatures = intent.playback.audioFeatures,
+                tempoSummary = intent.playback.tempoSummary,
+                keySummary = intent.playback.keySummary,
                 silenceTrimEnabled = intent.playback.silenceTrimEnabled,
                 sleepRemainingMs = intent.playback.sleepRemainingMs,
                 sleepAfterCurrent = intent.playback.sleepAfterCurrent,
@@ -307,6 +314,20 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 intent.strength.coerceIn(0f, 1f)
             } else {
                 current.crossfeedStrength
+            },
+        )
+        is PlayerIntent.RestoreChanged -> current.copy(
+            declipEnabled = intent.declipEnabled,
+            declipStrength = if (intent.declipStrength.isFinite()) {
+                intent.declipStrength.coerceIn(0f, 1f)
+            } else {
+                current.declipStrength
+            },
+            denoiseEnabled = intent.denoiseEnabled,
+            denoiseStrength = if (intent.denoiseStrength.isFinite()) {
+                intent.denoiseStrength.coerceIn(0f, 1f)
+            } else {
+                current.denoiseStrength
             },
         )
         is PlayerIntent.SilenceTrimToggled ->

@@ -1,7 +1,7 @@
 package com.yieyu.core.domain.util
 
 import com.yieyu.core.domain.model.ListeningStatsSnapshot
-import SongPlayStat
+import com.yieyu.core.domain.model.SongPlayStat
 
 /**
  * 首页/发现页问候语：纯函数选文案，本地文案库，零联网、零轮询。

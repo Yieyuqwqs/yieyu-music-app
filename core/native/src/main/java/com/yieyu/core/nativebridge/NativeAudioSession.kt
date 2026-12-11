@@ -359,6 +359,30 @@ class NativeAudioSession(
      * 耳机校正之前；中置/单声道内容恒等。
      * @return true = 已下发；false = 参数非法/内核建不起来
      */
+    /**
+     * 修复（去削波 + 降噪）：两项各开关+强度 0..1。插在主增益后、
+     * 人声前；从未启用时两项都关不建内核（零延迟），启用过后常驻
+     * 约 46ms 延迟线，关掉逐字节直通。取舍全文见 audio_engine.h。
+     * @return true = 已下发；false = 参数非法/内核建不起来
+     */
+    fun setRestore(
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ): Boolean {
+        if (!declipStrength.isFinite() || !denoiseStrength.isFinite()) return false
+        return guard.withHandle {
+            nativeSetRestore(
+                it,
+                declipEnabled,
+                declipStrength.coerceIn(0f, 1f),
+                denoiseEnabled,
+                denoiseStrength.coerceIn(0f, 1f),
+            ) != 0
+        } ?: false
+    }
+
     fun setCrossfeed(strength: Float): Boolean {
         if (!strength.isFinite()) return false
         return guard.withHandle {
@@ -482,6 +506,14 @@ class NativeAudioSession(
     ): Int
 
     private external fun nativeSetCrossfeed(handle: Long, strength: Float): Int
+
+    private external fun nativeSetRestore(
+        handle: Long,
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ): Int
 
     private external fun nativeLoudnessSnapshot(
         handle: Long,

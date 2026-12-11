@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadFilesUsage
+import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.DownloadRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -43,5 +44,10 @@ class DownloadRepositoryImpl @Inject constructor(
     override fun downloadFilesUsage(): DownloadFilesUsage = manager.downloadFilesUsage()
 
     override fun deleteFinishedFiles(): Int = manager.deleteFinishedFiles()
+
+    override fun downloadedFiles(): List<DownloadedFileInfo> = manager.downloadedFiles()
+
+    override fun deleteDownloadFiles(ids: Collection<String>): Int =
+        manager.deleteDownloadFiles(ids)
 
 }

@@ -1,6 +1,7 @@
 package com.yieyu.music
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -57,7 +58,9 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.BackupImportStrategy
 import com.yieyu.core.domain.repository.BackupPreview
 import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
+import com.yieyu.core.domain.util.RomBackgroundGuide
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.ui.CapsuleSegmented
@@ -274,11 +277,34 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     )
 
     SettingsSectionTitle("声音打断")
+    Text("其他应用出声时", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
+    SettingsNote(
+        "暂停播放：来电/导航等临时打断先暂停、结束自动续播，别的播放器开播则暂停不抢回。" +
+            "压低音量：导航提示这类只把音量压低继续播，来电仍暂停。" +
+            "共同播放：不抢音频焦点，和别的 App 一起响。",
+    )
+    CapsuleSegmented(
+        options = listOf("暂停播放", "压低音量", "共同播放"),
+        selectedIndex = when (state.audioFocusBehavior) {
+            AudioFocusBehavior.PAUSE -> 0
+            AudioFocusBehavior.DUCK -> 1
+            AudioFocusBehavior.NONE -> 2
+        },
+        onSelect = {
+            viewModel.onAudioFocusBehavior(
+                when (it) {
+                    0 -> AudioFocusBehavior.PAUSE
+                    1 -> AudioFocusBehavior.DUCK
+                    else -> AudioFocusBehavior.NONE
+                },
+            )
+        },
+    )
     SettingsToggleRow(
-        title = "其他应用播放时暂停",
-        hint = "关掉 = 共同播放，不抢音频焦点（和别的 App 一起响）",
-        checked = state.shareAudioFocus,
-        onChange = viewModel::onShareAudioFocus,
+        title = "耳机拔出时暂停",
+        hint = "有线耳机拔出 / 蓝牙断开自动暂停，避免声音突然窜到外放；重新插上不自动出声",
+        checked = state.pauseOnNoisy,
+        onChange = viewModel::onPauseOnNoisy,
     )
 
     SettingsSectionTitle("音效（EQ / 混响 / 环绕）")
@@ -477,6 +503,16 @@ private fun NotificationHealthSection() {
         },
     )
     SettingsInfoRow(
+        "锁屏显示",
+        when (health.lockscreenVisibility) {
+            null -> "渠道尚未创建（播放一次后生成）"
+            Notification.VISIBILITY_PUBLIC -> "正常，锁屏可见播控"
+            Notification.VISIBILITY_PRIVATE -> "被设为隐藏敏感内容，锁屏可能只显示图标"
+            Notification.VISIBILITY_SECRET -> "被设为锁屏不显示，程序改不回来"
+            else -> "正常"
+        },
+    )
+    SettingsInfoRow(
         "后台运行（电池优化）",
         if (health.ignoringBatteryOptimizations) {
             "已放行，息屏不易被杀"
@@ -508,16 +544,30 @@ private fun NotificationHealthSection() {
             Text("允许后台运行（忽略电池优化）")
         }
     }
+    // 国产 ROM 的自启动/后台开关没有统一入口、程序读不到也改不了：
+    // 按厂商如实告诉用户去哪儿开什么，并给应用详情的直达入口
+    val romGuide = remember { RomBackgroundGuide.forManufacturer(Build.MANUFACTURER) }
     SettingsNote(
-        "国产系统（小米/OPPO/vivo 等）还可能需要在系统管家里单独允许本应用" +
-            "「自启动 / 后台运行 / 锁屏显示通知」，那部分没有统一入口，只能手动开。",
+        (romGuide.vendorLabel?.let { "本机是 $it 系统。" } ?: "") + romGuide.instruction,
     )
+    TextButton(onClick = { openAppDetailsSettings(context) }) {
+        Text("打开系统应用详情（手动开自启动 / 后台运行）")
+    }
+}
+
+private fun openAppDetailsSettings(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null),
+    )
+    runCatching { context.startActivity(intent) }
 }
 
 private data class NotificationHealth(
     val permissionGranted: Boolean,
     val notificationsEnabled: Boolean,
     val channelImportance: Int?,
+    val lockscreenVisibility: Int?,
     val ignoringBatteryOptimizations: Boolean,
 )
 
@@ -538,6 +588,13 @@ private fun readNotificationHealth(context: Context): NotificationHealth {
             context,
             YieyuMediaNotificationProvider.CHANNEL_ID,
         ),
+        lockscreenVisibility = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager?.getNotificationChannel(
+                YieyuMediaNotificationProvider.CHANNEL_ID,
+            )?.lockscreenVisibility
+        } else {
+            null
+        },
         ignoringBatteryOptimizations =
             power?.isIgnoringBatteryOptimizations(context.packageName) ?: false,
     )
@@ -942,6 +999,10 @@ private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
         "在文件管理器里点音频文件也可以用本 App 打开播放（只读那一个文件）。" +
             "移除/清空只动列表，不删文件本身。已下载的歌曲在下载页管理。",
     )
+    DuplicateSongsSection(
+        localSongs = state.songs,
+        onRemoveLocal = viewModel::remove,
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { onNavigate(SettingsPage.DOWNLOAD) }) { Text("下载设置") }
         TextButton(onClick = { onNavigate(SettingsPage.CACHE) }) { Text("缓存设置") }
@@ -1110,6 +1171,9 @@ private fun CachePage(
             "${formatSettingsBytes(usage.totalCacheBytes)} / ${appPrefs.cacheLimitMb}MB",
         )
     }
+    // 字体/视频壁纸/主题残留/崩溃日志的占用与清理（filesDir，与缓存分开管）
+    StorageCleanupSection()
+
     SettingsSectionTitle("网页数据")
     SettingsNote(
         "网页数据：平台登录的 Cookie 加密存在本机，清缓存不会清登录态；" +
@@ -1176,12 +1240,12 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
 
     SettingsSectionTitle("导出")
     SettingsNote(
-        "把收藏、歌单、最近播放、播放设置、主题参数和均衡预设导出为单个文件；" +
+        "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词设置导出为单个文件；" +
             "文件带格式版本与校验和，损坏会被拒绝。与资料库页的备份是同一份数据。",
     )
     SettingsNote(
-        "不会导出：解析服务地址与密钥、cookie/登录态、主题背景图文件、" +
-            "下载任务、播放队列、听歌统计。",
+        "不会导出：解析服务地址与密钥、cookie/登录态、背景图/视频壁纸/字体文件、" +
+            "下载任务与目录授权、播放队列、听歌统计。",
     )
     Button(
         onClick = {
@@ -1244,10 +1308,20 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                             appendLine("最近播放 ${currentPreview.recentCount} 条")
                             appendLine("均衡预设 ${currentPreview.eqPresetCount} 组")
                             appendLine("搜索历史 ${currentPreview.searchHistoryCount} 条")
-                            append(
+                            appendLine(
                                 "主题参数 ${if (currentPreview.hasTheme) "有" else "无"} · " +
-                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"}",
+                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"} · " +
+                                    "界面/桌面歌词设置 ${if (currentPreview.hasExtraSettings) "有" else "无"}",
                             )
+                            if (currentPreview.downloadedFontCount > 0) {
+                                appendLine(
+                                    "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +
+                                        "（文件不随备份走，恢复后需重新下载）",
+                                )
+                            }
+                            if (currentPreview.hasVideoWallpaper) {
+                                append("备份时用了视频壁纸（文件不随备份走，恢复保留本机壁纸）")
+                            }
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -1261,7 +1335,7 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                     BackupStrategyRow(
                         selected = strategy == BackupImportStrategy.OVERWRITE.name,
                         title = "覆盖",
-                        subtitle = "资料库整体替换为备份内容，设置/主题/预设也一并恢复（背景图保留本机的）",
+                        subtitle = "资料库整体替换为备份内容，设置/主题/预设/字体选择也一并恢复（背景图与视频壁纸保留本机的）",
                         onClick = { strategy = BackupImportStrategy.OVERWRITE.name },
                     )
                 }
@@ -1456,4 +1530,9 @@ private fun AboutPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Unit
             reason = "当前没有公告（远程配置下发公告时会显示在这里）。",
         )
     }
+
+    // 隐私/许可/崩溃日志（LegalSettings.kt）：与实现逐条对齐的真实内容
+    PrivacyPolicySection()
+    OpenSourceLicensesSection()
+    CrashLogSection()
 }

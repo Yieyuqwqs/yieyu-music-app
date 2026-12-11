@@ -29,6 +29,7 @@ class PlaybackSettingsImpl @Inject constructor(
         audioFocus = runCatching {
             AudioFocusBehavior.valueOf(prefs.getString(KEY_AUDIO_FOCUS, null) ?: AUDIO_FOCUS_DEFAULT)
         }.getOrDefault(AudioFocusBehavior.PAUSE),
+        pauseOnNoisy = prefs.getBoolean(KEY_PAUSE_ON_NOISY, true),
         autoPlayOnStart = prefs.getBoolean(KEY_AUTO_PLAY, false),
         speed = prefs.getFloat(KEY_SPEED, 1f),
         pitchSemitones = prefs.getInt(KEY_PITCH, 0),
@@ -54,6 +55,7 @@ class PlaybackSettingsImpl @Inject constructor(
         prefs.edit()
             .putBoolean(KEY_AUTO_SKIP, safe.autoSkipOnError)
             .putString(KEY_AUDIO_FOCUS, safe.audioFocus.name)
+            .putBoolean(KEY_PAUSE_ON_NOISY, safe.pauseOnNoisy)
             .putBoolean(KEY_AUTO_PLAY, safe.autoPlayOnStart)
             .putFloat(KEY_SPEED, safe.speed)
             .putInt(KEY_PITCH, safe.pitchSemitones)
@@ -73,6 +75,7 @@ class PlaybackSettingsImpl @Inject constructor(
         const val PREFS = "playback_options"
         const val KEY_AUTO_SKIP = "auto_skip_on_error"
         const val KEY_AUDIO_FOCUS = "audio_focus"
+        const val KEY_PAUSE_ON_NOISY = "pause_on_noisy"
         const val KEY_AUTO_PLAY = "auto_play_on_start"
         const val KEY_SPEED = "speed"
         const val KEY_PITCH = "pitch_semitones"

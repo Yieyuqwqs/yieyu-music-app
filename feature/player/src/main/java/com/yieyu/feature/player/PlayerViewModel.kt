@@ -93,6 +93,9 @@ class PlayerViewModel @Inject constructor(
      */
     val spectrum: kotlinx.coroutines.flow.StateFlow<FloatArray> = player.spectrum
 
+    /** 节拍脉冲 0..1（与频谱同节拍）：只有频谱叶子收集，驱动脉冲缩放 */
+    val beatPulse: kotlinx.coroutines.flow.StateFlow<Float> = player.beatPulse
+
     /**
      * 逐 tick 进度独立流：只有进度条/歌词叶子收集。
      * 以前 positionMs 塞在 PlaybackState 里，整页跟着 tick 重组。
@@ -420,6 +423,10 @@ class PlayerViewModel @Inject constructor(
             }
             is PlayerIntent.CrossfeedChanged ->
                 player.setCrossfeed(intent.strength)
+            is PlayerIntent.RestoreChanged -> player.setRestore(
+                intent.declipEnabled, intent.declipStrength,
+                intent.denoiseEnabled, intent.denoiseStrength,
+            )
             is PlayerIntent.SilenceTrimToggled ->
                 player.setSilenceTrim(intent.enabled)
             is PlayerIntent.SleepTimerSet -> {

@@ -176,6 +176,21 @@ int yieyu_session_surround_mode(yieyu_session *session);
 int yieyu_session_set_vocal(yieyu_session *session, int mode, float strength);
 
 /**
+ * 修复（去削波 + 降噪）：两项各开关+强度 0..1（非有限整组拒绝）。
+ * 插在主增益之后、人声之前：源信号先修好，后面的分离/均衡/压缩
+ * 才不会把削波谐波与底噪一起放大。延迟取舍同人声：从未启用过
+ * （两项都关）完全不调用内核，零延迟零 CPU；一旦启用过，本会话
+ * 余生常驻调用（两项都关也走内核 2048 帧延迟线逐字节干声，约
+ * 46ms@44.1/48k），开关切换只有干湿平滑、没有时间跳变；flush
+ * 重建会话后回到「未启用」状态。去削波开启时湿声整体留约 1.7dB
+ * 余量给修复峰值（强度 1 时），界面须如实标注。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来（旧设置保留）
+ */
+int yieyu_session_set_restore(yieyu_session *session, int declip_enabled,
+                              float declip_strength, int denoise_enabled,
+                              float denoise_strength);
+
+/**
  * 耳机校正 EQ：enabled + 型号 id（曲线表见 dsp/headphone_profiles.h，
  * AutoEq 数据）+ 强度 0..1（缩放全部增益）。
  * 插在效果链最末（Crossfeed 之后）：校正是耳机这一端的修正，

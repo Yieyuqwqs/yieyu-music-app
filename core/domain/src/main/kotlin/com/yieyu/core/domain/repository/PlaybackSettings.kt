@@ -3,14 +3,19 @@ package com.yieyu.core.domain.repository
 import com.yieyu.core.domain.model.AudioQuality
 
 /**
- * 其他应用出声时本机的行为。
+ * 其他应用出声时本机的行为（焦点策略纯逻辑见 core:player 的
+ * AudioInterruptionPolicy，Android 侧由 AudioInterruptionController 执行）。
  *
- * 只做两种，因为这两种**真的能测出来**：共同播放（不抢焦点）、暂停播放（抢焦点）。
- * 「压低音量」需要自己接管系统焦点的淡入淡出，做不好就是音量抽搐，先不假装支持。
+ * - [NONE] 共同播放：不请求音频焦点，和别的 App 一起响；
+ * - [PAUSE] 暂停播放：抢焦点；被临时打断（来电/导航）暂停、焦点回来自动续播，
+ *   被永久抢走（别的播放器开播）暂停且不自动续播；
+ * - [DUCK] 压低音量：可压低的临时打断（导航提示音这类）只把音量压到约 20%
+ *   继续播、提示结束恢复；不可压低的临时打断（来电）仍暂停并在结束后自动续播。
  */
 enum class AudioFocusBehavior(val label: String) {
     NONE("共同播放"),
     PAUSE("暂停播放"),
+    DUCK("压低音量"),
 }
 
 /**
@@ -38,8 +43,14 @@ enum class CarLyricMode(val label: String) {
 data class PlaybackOptions(
     /** 一首歌彻底取不到链时，自动跳下一首（队列只有一首 / 单曲循环时不跳） */
     val autoSkipOnError: Boolean = true,
-    /** 其他应用播放时：共同播放 / 暂停播放 */
+    /** 其他应用播放时：共同播放 / 暂停播放 / 压低音量 */
     val audioFocus: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
+    /**
+     * 耳机拔出 / 蓝牙断开（AUDIO_BECOMING_NOISY）时自动暂停。
+     * 默认开：不暂停的话声音会突然从外放窜出来。重新插上不自动出声，
+     * 避免耳机没戴好就响。与焦点策略独立（共同播放时也生效）。
+     */
+    val pauseOnNoisy: Boolean = true,
     /** 冷启动后，如果上次有队列，自动接着播 */
     val autoPlayOnStart: Boolean = false,
     /** 倍速（保调，Media3 Sonic）：0.5-2.0 */

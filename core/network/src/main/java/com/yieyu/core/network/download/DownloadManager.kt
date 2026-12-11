@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadFilesUsage
+import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.repository.RemoteApiSettings
@@ -170,15 +171,15 @@ class DownloadManager @Inject constructor(
     /**
      * 下载文件真实占用：以 SAF 目录里与任务 fileName 对得上的文件大小为准
      * （任务记录的 bytesDownloaded 可能与磁盘脱节，如文件被用户手动删了）。
-     * 目录没选/查不到文件时退回任务记录之和，不把未知报成 0。
+     * 目录查不到时退回任务记录之和，不把未知报成 0；目录查得到但文件
+     * 都不在了就如实报 0（旧实现把「空目录」也当查不到，删完还报旧占用）。
      */
     fun downloadFilesUsage(): DownloadFilesUsage {
         val tasks = _tasks.value
         val active = tasks.count { it.isActive }
         val finished = tasks.count { it.state == DownloadState.DONE }
-        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
-        val onDisk = treeUri?.let { storage.listChildren(it) }.orEmpty()
-        if (onDisk.isEmpty()) {
+        val onDisk = diskFilesByName()
+        if (onDisk == null) {
             return DownloadFilesUsage(
                 bytes = tasks.sumOf { it.bytesDownloaded.coerceAtLeast(0L) },
                 fileCount = tasks.count { it.fileName != null },
@@ -188,31 +189,74 @@ class DownloadManager @Inject constructor(
         }
         val matched = tasks.mapNotNull { task -> task.fileName?.let { onDisk[it] } }
         return DownloadFilesUsage(
-            bytes = matched.sum(),
+            bytes = matched.sumOf { it.sizeBytes },
             fileCount = matched.size,
             activeCount = active,
             finishedCount = finished,
         )
     }
 
+    /** 每个任务的真实文件状态：存在/缺失/未知三态分明（见 DownloadedFileInfo） */
+    fun downloadedFiles(): List<DownloadedFileInfo> {
+        val onDisk = diskFilesByName()
+        return _tasks.value.map { task ->
+            val child = task.fileName?.let { onDisk?.get(it) }
+            DownloadedFileInfo(
+                taskId = task.id,
+                fileName = task.fileName,
+                exists = child != null,
+                sizeBytes = when {
+                    onDisk == null -> null
+                    child != null -> child.sizeBytes
+                    else -> 0L
+                },
+                documentUri = child?.uri?.toString(),
+            )
+        }
+    }
+
+    /**
+     * 删除指定任务的文件并移除任务。只动已完成/失败：排队/下载中/暂停
+     * 的文件正在写或等续传，批量清理混进来也跳过。删文件失败的任务
+     * 保留（不假装删掉了），返回实际删除数。
+     */
+    fun deleteDownloadFiles(ids: Collection<String>): Int {
+        if (ids.isEmpty()) return 0
+        val wanted = ids.toSet()
+        val targets = _tasks.value.filter { task ->
+            task.id in wanted &&
+                (task.state == DownloadState.DONE || task.state == DownloadState.FAILED)
+        }
+        if (targets.isEmpty()) return 0
+        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
+        val deletedIds = targets.filter { task ->
+            val name = task.fileName
+            // 没选目录时文件在哪无从下手：保留任务，不假装删掉了
+            name == null || (treeUri != null && storage.delete(treeUri, name))
+        }.map { it.id }.toSet()
+        if (deletedIds.isEmpty()) return 0
+        _tasks.update { list -> list.filterNot { it.id in deletedIds } }
+        store.saveTasks(_tasks.value)
+        return deletedIds.size
+    }
+
+    /** SAF 目录清单按文件名索引；没选目录/查不到返回 null（未知 ≠ 空） */
+    private fun diskFilesByName(): Map<String, SafStorage.ChildFile>? {
+        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) } ?: return null
+        val children = storage.listChildFiles(treeUri) ?: return null
+        // 重名保留较大的一份（提供方自动改名后理论上不该重名）
+        return children.groupBy { it.name }
+            .mapValues { (_, same) -> same.maxBy { it.sizeBytes } }
+    }
+
     /**
      * 删除已完成下载的文件并移除任务。只动 DONE：排队/下载中/暂停/失败
      * 的文件（正在写的、等续传的）一律保留，避免「清理」把半首歌删掉。
      */
-    fun deleteFinishedFiles(): Int {
-        val finished = _tasks.value.filter { it.state == DownloadState.DONE }
-        if (finished.isEmpty()) return 0
-        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
-        if (treeUri != null) {
-            finished.forEach { task ->
-                task.fileName?.let { storage.delete(treeUri, it) }
-            }
-        }
-        val finishedIds = finished.map { it.id }.toSet()
-        _tasks.update { list -> list.filterNot { it.id in finishedIds } }
-        store.saveTasks(_tasks.value)
-        return finished.size
-    }
+    fun deleteFinishedFiles(): Int =
+        deleteDownloadFiles(
+            _tasks.value.filter { it.state == DownloadState.DONE }.map { it.id },
+        )
 
     // ------------------------------------------------------------ 内部
 

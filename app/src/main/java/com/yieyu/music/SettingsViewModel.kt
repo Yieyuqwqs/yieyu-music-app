@@ -59,7 +59,8 @@ data class SettingsUiState(
     val favorites: Int = 0,
     /** 播放设置：失败自动跳过 / 音频焦点 / 启动自动播放 */
     val autoSkipOnError: Boolean = true,
-    val shareAudioFocus: Boolean = true,
+    val audioFocusBehavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
+    val pauseOnNoisy: Boolean = true,
     val autoPlayOnStart: Boolean = false,
     val gaplessEnabled: Boolean = true,
     val loudnessEnabled: Boolean = false,
@@ -145,7 +146,8 @@ class SettingsViewModel @Inject constructor(
         remoteOverrideApiKey = remoteConfig.apiKeyOverride() != null,
         favorites = favorites.favorites().size,
         autoSkipOnError = playbackSettings.options().autoSkipOnError,
-        shareAudioFocus = playbackSettings.options().audioFocus == AudioFocusBehavior.PAUSE,
+        audioFocusBehavior = playbackSettings.options().audioFocus,
+        pauseOnNoisy = playbackSettings.options().pauseOnNoisy,
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
         gaplessEnabled = playbackSettings.options().gaplessEnabled,
         loudnessEnabled = playbackSettings.options().loudnessEnabled,
@@ -269,11 +271,28 @@ class SettingsViewModel @Inject constructor(
         savePlaybackOptions(playbackSettings.options().copy(autoSkipOnError = value))
     }
 
-    fun onShareAudioFocus(value: Boolean) {
-        savePlaybackOptions(
-            playbackSettings.options().copy(
-                audioFocus = if (value) AudioFocusBehavior.PAUSE else AudioFocusBehavior.NONE,
-            ),
+    /** 声音打断策略走播放器 setter：持久化 + 立即生效（正在播也当场切换） */
+    fun onAudioFocusBehavior(behavior: AudioFocusBehavior) {
+        player.setAudioFocusBehavior(behavior, playbackSettings.options().pauseOnNoisy)
+        refreshReadOnly(
+            message = when (behavior) {
+                AudioFocusBehavior.PAUSE -> "其他应用出声时暂停，临时打断结束后自动续播"
+                AudioFocusBehavior.DUCK -> "导航等提示音时压低音量继续播，来电仍暂停"
+                AudioFocusBehavior.NONE -> "共同播放：不抢音频焦点，和别的 App 一起响"
+            },
+            anchor = SettingsMessageAnchor.PLAYBACK,
+        )
+    }
+
+    fun onPauseOnNoisy(value: Boolean) {
+        player.setAudioFocusBehavior(playbackSettings.options().audioFocus, value)
+        refreshReadOnly(
+            message = if (value) {
+                "耳机拔出 / 蓝牙断开时自动暂停，重新插上不自动出声"
+            } else {
+                "耳机拔出不暂停，声音会切到外放继续播"
+            },
+            anchor = SettingsMessageAnchor.PLAYBACK,
         )
     }
 

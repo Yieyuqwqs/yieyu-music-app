@@ -133,6 +133,19 @@ class PlaybackCodecTest {
         assertNull(decoded[0].artistId)
     }
 
+    /** 脏记录（id 空/时长为负）不能让整队恢复失败：丢弃或钳制后其余照常 */
+    @Test
+    fun decode_blankIdDropped_negativeDurationClamped() {
+        val good = PlaybackCodec.encodeQueue(listOf(song("1", "ok", "a", null, null, 1L)))
+        val blankId = listOf("", "无id", "歌手", "", "", "1000").joinToString("\u001F")
+        val negative = listOf("2", "负时长", "歌手", "", "", "-500").joinToString("\u001F")
+        val decoded = PlaybackCodec.decodeQueue(
+            blankId + "\u001E" + good + "\u001E" + negative,
+        )
+        assertEquals(listOf("1", "2"), decoded.map { it.id })
+        assertEquals(0L, decoded[1].durationMs)
+    }
+
     private fun song(
         id: String,
         title: String,

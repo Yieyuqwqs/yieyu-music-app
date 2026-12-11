@@ -8,6 +8,7 @@ import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
+import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -43,6 +44,12 @@ abstract class AppModule {
      */
     @Multibinds
     abstract fun channelProviders(): Set<@JvmSuppressWildcards ChannelPlayUrlProvider>
+
+    /** app 层杂项设置（语言/界面/桌面歌词/字体清单）的备份端口 */
+    @Binds
+    abstract fun extraAppSettingsStore(
+        impl: ExtraAppSettingsStoreImpl,
+    ): com.yieyu.core.domain.repository.ExtraAppSettingsStore
 
     companion object {
 

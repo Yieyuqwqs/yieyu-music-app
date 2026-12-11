@@ -4,10 +4,14 @@ import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.AccentMode
+import com.yieyu.core.domain.model.AppFont
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.BackupException
+import com.yieyu.core.domain.repository.ExtraAppSettings
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaybackOptions
 import org.junit.Assert.assertEquals
@@ -46,6 +50,10 @@ class BackupCodecTest {
         ),
         greetingEnabled: Boolean? = null,
         nickname: String? = null,
+        signatureAnimation: Boolean? = null,
+        extra: ExtraAppSettings? = null,
+        downloadQuality: AudioQuality? = null,
+        hasVideoWallpaper: Boolean? = null,
     ): String = BackupCodec.encode(
         library = sampleLibrary(),
         playback = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
@@ -57,6 +65,10 @@ class BackupCodecTest {
         nowMs = 123_456L,
         greetingEnabled = greetingEnabled,
         nickname = nickname,
+        signatureAnimation = signatureAnimation,
+        extra = extra,
+        downloadQuality = downloadQuality,
+        hasVideoWallpaper = hasVideoWallpaper,
     )
 
     @Test
@@ -161,6 +173,68 @@ class BackupCodecTest {
         // 篡改昵称会被校验和拦下
         val tampered = exported.replace("夜雨", "别人")
         assertThrows(BackupException::class.java) { BackupCodec.decode(tampered) }
+    }
+
+    @Test
+    fun extraSettingsAndNewThemeFields_roundTrip() {
+        val exported = export(
+            theme = ThemeSettings(
+                accentArgb = 0xFF445566.toInt(),
+                accentMode = AccentMode.COVER,
+                manualAccentArgb = 0xFF112233.toInt(),
+                appFont = AppFont.LXGW_WENKAI,
+                backgroundVideoPath = "/data/user/0/x/files/theme/v.mp4",
+            ),
+            signatureAnimation = false,
+            extra = ExtraAppSettings(
+                language = "EN",
+                bottomBarLabels = false,
+                cacheLimitMb = 300,
+                resolveOrder = listOf("CUSTOM", "DIRECT", "GATEWAY"),
+                desktopLyricFontSizeSp = 22f,
+                downloadedFonts = listOf("LXGW_WENKAI", "NOT_A_FONT"),
+            ),
+            downloadQuality = AudioQuality.FLAC,
+            hasVideoWallpaper = true,
+        )
+        // 视频/字体文件路径绝不进备份
+        assertFalse(exported.contains("v.mp4"))
+        assertFalse(exported.contains("/data/user"))
+        val data = BackupCodec.decode(exported)
+        assertEquals(AccentMode.COVER, data.theme?.accentMode)
+        assertEquals(0xFF112233.toInt(), data.theme?.manualAccentArgb)
+        assertEquals(AppFont.LXGW_WENKAI, data.theme?.appFont)
+        assertEquals(false, data.signatureAnimation)
+        assertEquals("EN", data.extra?.language)
+        assertEquals(false, data.extra?.bottomBarLabels)
+        assertEquals(300, data.extra?.cacheLimitMb)
+        assertEquals(
+            listOf("CUSTOM", "DIRECT", "GATEWAY"),
+            data.extra?.resolveOrder,
+        )
+        // 未知字体名被清洗掉，只留真实可下载款
+        assertEquals(listOf("LXGW_WENKAI"), data.extra?.downloadedFonts)
+        assertEquals(AudioQuality.FLAC, data.downloadQuality)
+        assertEquals(true, data.hasVideoWallpaper)
+    }
+
+    @Test
+    fun oldBackup_newFieldsAbsent_checksumStillValid() {
+        // 旧备份形态：新字段全缺席 -> 解码为 null/默认，校验和照常通过，
+        // 导入层据此保留本机现值（可空末尾字段 + explicitNulls=false 的根基）
+        val oldStyle = export()
+        assertFalse(oldStyle.contains("\"extra\""))
+        assertFalse(oldStyle.contains("downloadQuality"))
+        assertFalse(oldStyle.contains("hasVideoWallpaper"))
+        assertFalse(oldStyle.contains("accentMode"))
+        val data = BackupCodec.decode(oldStyle)
+        assertEquals(null, data.extra)
+        assertEquals(null, data.downloadQuality)
+        assertEquals(null, data.hasVideoWallpaper)
+        assertEquals(null, data.signatureAnimation)
+        assertEquals(AccentMode.MANUAL, data.theme?.accentMode)
+        // 手动色回填为旧备份的生效强调色，切回手动不丢色
+        assertEquals(0xFF112233.toInt(), data.theme?.manualAccentArgb)
     }
 
     @Test

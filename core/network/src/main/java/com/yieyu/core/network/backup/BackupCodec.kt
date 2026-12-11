@@ -15,6 +15,7 @@ import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.BackupException
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.ExtraAppSettings
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.network.library.LibraryCodec
@@ -70,6 +71,12 @@ internal object BackupCodec {
         val greetingEnabled: Boolean? = null,
         val nickname: String? = null,
         val signatureAnimation: Boolean? = null,
+        /** app 层杂项设置；旧备份为 null，导入保留本机 */
+        val extra: ExtraAppSettings? = null,
+        /** 下载音质偏好；旧备份为 null */
+        val downloadQuality: AudioQuality? = null,
+        /** 备份时是否用了视频壁纸（仅标记，文件不随备份走） */
+        val hasVideoWallpaper: Boolean? = null,
     )
 
     fun encode(
@@ -84,6 +91,9 @@ internal object BackupCodec {
         greetingEnabled: Boolean? = null,
         nickname: String? = null,
         signatureAnimation: Boolean? = null,
+        extra: ExtraAppSettings? = null,
+        downloadQuality: AudioQuality? = null,
+        hasVideoWallpaper: Boolean? = null,
     ): String {
         val payload = PayloadDto(
             favorites = library.favorites.map { it.toDto() },
@@ -113,6 +123,7 @@ internal object BackupCodec {
                     carLyricMode = it.carLyricMode.name,
                     dataSaverEnabled = it.dataSaverEnabled,
                     dataSaverQuality = it.dataSaverQuality.name,
+                    pauseOnNoisy = it.pauseOnNoisy,
                 )
             },
             audioEffects = audioEffects.normalized().let {
@@ -145,6 +156,10 @@ internal object BackupCodec {
                     headphoneProfile = it.headphoneProfile,
                     headphoneStrength = it.headphoneStrength,
                     crossfeedStrength = it.crossfeedStrength,
+                    declipEnabled = it.declipEnabled,
+                    declipStrength = it.declipStrength,
+                    denoiseEnabled = it.denoiseEnabled,
+                    denoiseStrength = it.denoiseStrength,
                     hiresTarget = it.hiresTarget,
                     hrtfWanted = it.hrtfWanted,
                     masterGain = it.masterGain,
@@ -179,6 +194,9 @@ internal object BackupCodec {
                     backgroundZoom = it.backgroundZoom,
                     backgroundDriftEnabled = it.backgroundDriftEnabled,
                     miniPlayerLyricEnabled = it.miniPlayerLyricEnabled,
+                    accentMode = it.accentMode.name,
+                    manualAccentArgb = it.manualAccentArgb,
+                    beatPulseEnabled = it.beatPulseEnabled,
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -190,6 +208,9 @@ internal object BackupCodec {
                 com.yieyu.core.domain.util.HomeGreeting.sanitizeNickname(it)
             }?.takeIf { it.isNotEmpty() },
             signatureAnimation = signatureAnimation,
+            extra = extra?.let { ExtraDto.from(it) },
+            downloadQuality = downloadQuality?.name,
+            hasVideoWallpaper = hasVideoWallpaper,
         )
         val file = BackupFileDto(
             format = FORMAT,
@@ -271,6 +292,8 @@ internal object BackupCodec {
                     dataSaverEnabled = it.dataSaverEnabled,
                     dataSaverQuality = runCatching { AudioQuality.valueOf(it.dataSaverQuality) }
                         .getOrDefault(AudioQuality.STANDARD),
+                    // 旧备份没有此字段：按默认开（耳机拔出暂停）
+                    pauseOnNoisy = it.pauseOnNoisy ?: true,
                 ).normalized()
             },
             audioEffects = payload.audioEffects?.let {
@@ -303,6 +326,10 @@ internal object BackupCodec {
                     headphoneProfile = it.headphoneProfile,
                     headphoneStrength = it.headphoneStrength,
                     crossfeedStrength = it.crossfeedStrength,
+                    declipEnabled = it.declipEnabled,
+                    declipStrength = it.declipStrength,
+                    denoiseEnabled = it.denoiseEnabled,
+                    denoiseStrength = it.denoiseStrength,
                     hiresTarget = it.hiresTarget,
                     hrtfWanted = it.hrtfWanted,
                     masterGain = it.masterGain,
@@ -340,6 +367,12 @@ internal object BackupCodec {
                     backgroundDriftEnabled = it.backgroundDriftEnabled,
                     // 旧备份没有此字段（null）：回退默认开，与 ThemeSettings 起始值一致
                     miniPlayerLyricEnabled = it.miniPlayerLyricEnabled ?: true,
+                    // 动态取色：旧备份无此二字段 -> 手动模式 + 手动色回填生效色
+                    accentMode = com.yieyu.core.domain.model.AccentMode
+                        .fromName(it.accentMode),
+                    manualAccentArgb = it.manualAccentArgb ?: it.accentArgb,
+                    // 旧备份没有节拍同步开关：回退默认开
+                    beatPulseEnabled = it.beatPulseEnabled ?: true,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -350,6 +383,10 @@ internal object BackupCodec {
                 com.yieyu.core.domain.util.HomeGreeting.sanitizeNickname(it)
             }?.takeIf { it.isNotEmpty() },
             signatureAnimation = payload.signatureAnimation,
+            extra = payload.extra?.toDomain(),
+            downloadQuality = payload.downloadQuality
+                ?.let { name -> AudioQuality.entries.firstOrNull { it.name == name } },
+            hasVideoWallpaper = payload.hasVideoWallpaper,
         )
     }
 
@@ -440,6 +477,10 @@ internal data class PayloadDto(
     val nickname: String? = null,
     /** 签名入场动画开关，同上：可空、排末尾，旧备份校验和不受影响 */
     val signatureAnimation: Boolean? = null,
+    /** app 层杂项设置，同上 */
+    val extra: ExtraDto? = null,
+    val downloadQuality: String? = null,
+    val hasVideoWallpaper: Boolean? = null,
 )
 
 @Serializable
@@ -475,6 +516,12 @@ internal data class PlaybackDto(
     val carLyricMode: String = "OFF",
     val dataSaverEnabled: Boolean = false,
     val dataSaverQuality: String = "STANDARD",
+    /**
+     * 耳机拔出暂停。刻意可空且排末尾：旧备份没有这一行，
+     * explicitNulls=false 让规范编码里整行缺席，旧备份校验和仍对得上
+     * （与 PayloadDto 末尾字段同一套路）。
+     */
+    val pauseOnNoisy: Boolean? = null,
 )
 
 @Serializable
@@ -508,6 +555,11 @@ internal data class ThemeDto(
      * 非空默认值会让旧备份解码后重编码多一行、校验和必挂。
      */
     val miniPlayerLyricEnabled: Boolean? = null,
+    /** 动态取色模式/手动色，同上：可空排末尾，旧备份校验和不受影响 */
+    val accentMode: String? = null,
+    val manualAccentArgb: Int? = null,
+    /** 节拍同步开关，同上：可空排末尾，旧备份校验和不受影响 */
+    val beatPulseEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -547,7 +599,97 @@ internal data class AudioEffectsDto(
     val headphoneProfile: Int = 0,
     val headphoneStrength: Float = 1f,
     val crossfeedStrength: Float = 0f,
+    val declipEnabled: Boolean = false,
+    val declipStrength: Float = 0.7f,
+    val denoiseEnabled: Boolean = false,
+    val denoiseStrength: Float = 0.5f,
     val hiresTarget: Int = 0,
     val hrtfWanted: Boolean = false,
     val masterGain: Float? = null,
 )
+
+/**
+ * app 层杂项设置 DTO：字段与 [ExtraAppSettings] 一一对应、全可空。
+ * 解码时清洗（限长/钳范围/过滤未知枚举名），备份文件不可信。
+ */
+@Serializable
+internal data class ExtraDto(
+    val language: String? = null,
+    val bottomBarStyle: String? = null,
+    val bottomBarLabels: Boolean? = null,
+    val miniPlayerEnabled: Boolean? = null,
+    val settingsBackToList: Boolean? = null,
+    val retapTabToRoot: Boolean? = null,
+    val lyriconEnabled: Boolean? = null,
+    val islandLyricEnabled: Boolean? = null,
+    val hapticsEnabled: Boolean? = null,
+    val cacheLimitMb: Int? = null,
+    val resolveOrder: List<String>? = null,
+    val resolveDisabled: List<String>? = null,
+    val localMinDurationSec: Int? = null,
+    val localLosslessOnly: Boolean? = null,
+    val desktopLyricEnabled: Boolean? = null,
+    val desktopLyricFontSizeSp: Float? = null,
+    val desktopLyricHighlightArgb: Int? = null,
+    val desktopLyricTextArgb: Int? = null,
+    val desktopLyricBackgroundAlpha: Float? = null,
+    val desktopLyricLocked: Boolean? = null,
+    val downloadedFonts: List<String>? = null,
+) {
+    fun toDomain(): ExtraAppSettings = ExtraAppSettings(
+        language = language?.take(16),
+        bottomBarStyle = bottomBarStyle?.take(16),
+        bottomBarLabels = bottomBarLabels,
+        miniPlayerEnabled = miniPlayerEnabled,
+        settingsBackToList = settingsBackToList,
+        retapTabToRoot = retapTabToRoot,
+        lyriconEnabled = lyriconEnabled,
+        islandLyricEnabled = islandLyricEnabled,
+        hapticsEnabled = hapticsEnabled,
+        cacheLimitMb = cacheLimitMb?.coerceIn(0, 102_400),
+        resolveOrder = resolveOrder?.map { it.take(16) }?.take(8),
+        resolveDisabled = resolveDisabled?.map { it.take(16) }?.take(8),
+        localMinDurationSec = localMinDurationSec?.coerceIn(0, 3600),
+        localLosslessOnly = localLosslessOnly,
+        desktopLyricEnabled = desktopLyricEnabled,
+        desktopLyricFontSizeSp = desktopLyricFontSizeSp
+            ?.takeIf { it.isFinite() }?.coerceIn(10f, 40f),
+        desktopLyricHighlightArgb = desktopLyricHighlightArgb,
+        desktopLyricTextArgb = desktopLyricTextArgb,
+        desktopLyricBackgroundAlpha = desktopLyricBackgroundAlpha
+            ?.takeIf { it.isFinite() }?.coerceIn(0f, 0.9f),
+        desktopLyricLocked = desktopLyricLocked,
+        downloadedFonts = downloadedFonts
+            ?.filter { name ->
+                com.yieyu.core.domain.model.AppFont.entries
+                    .any { it.name == name && it.downloadable }
+            }
+            ?.distinct(),
+    )
+
+    companion object {
+        fun from(settings: ExtraAppSettings): ExtraDto = ExtraDto(
+            language = settings.language,
+            bottomBarStyle = settings.bottomBarStyle,
+            bottomBarLabels = settings.bottomBarLabels,
+            miniPlayerEnabled = settings.miniPlayerEnabled,
+            settingsBackToList = settings.settingsBackToList,
+            retapTabToRoot = settings.retapTabToRoot,
+            lyriconEnabled = settings.lyriconEnabled,
+            islandLyricEnabled = settings.islandLyricEnabled,
+            hapticsEnabled = settings.hapticsEnabled,
+            cacheLimitMb = settings.cacheLimitMb,
+            resolveOrder = settings.resolveOrder,
+            resolveDisabled = settings.resolveDisabled,
+            localMinDurationSec = settings.localMinDurationSec,
+            localLosslessOnly = settings.localLosslessOnly,
+            desktopLyricEnabled = settings.desktopLyricEnabled,
+            desktopLyricFontSizeSp = settings.desktopLyricFontSizeSp,
+            desktopLyricHighlightArgb = settings.desktopLyricHighlightArgb,
+            desktopLyricTextArgb = settings.desktopLyricTextArgb,
+            desktopLyricBackgroundAlpha = settings.desktopLyricBackgroundAlpha,
+            desktopLyricLocked = settings.desktopLyricLocked,
+            downloadedFonts = settings.downloadedFonts,
+        )
+    }
+}

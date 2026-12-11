@@ -170,6 +170,8 @@ fun PlayerRoute(
     PlayerScreen(
         state = state,
         spectrumFlow = viewModel.spectrum,
+        beatPulseFlow = viewModel.beatPulse,
+        beatPulseEnabled = themeSettings.beatPulseEnabled,
         positionFlow = viewModel.positionMs,
         waveformFlow = viewModel.waveform,
         onIntent = viewModel::dispatch,
@@ -213,6 +215,9 @@ fun PlayerScreen(
     modifier: Modifier = Modifier,
     coverStyle: CoverStyle = CoverStyle.LARGE,
     spectrumStyle: SpectrumStyle = SpectrumStyle.BARS,
+    beatPulseFlow: StateFlow<Float> =
+        kotlinx.coroutines.flow.MutableStateFlow(0f),
+    beatPulseEnabled: Boolean = true,
     onCoverStyleChange: (CoverStyle) -> Unit = {},
     onSpectrumStyleChange: (SpectrumStyle) -> Unit = {},
     lyricAnimationEnabled: Boolean = true,
@@ -438,7 +443,11 @@ fun PlayerScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (showSpectrum) {
-                                        SpectrumLeaf(spectrumFlow, spectrumStyle)
+                                        SpectrumLeaf(
+                                            spectrumFlow, spectrumStyle,
+                                            beatPulseFlow = beatPulseFlow,
+                                            beatPulseEnabled = beatPulseEnabled,
+                                        )
                                     }
                                 }
                             }
@@ -454,6 +463,8 @@ fun PlayerScreen(
                                 positionState = smoothPosition,
                                 spectrumFlow = spectrumFlow,
                                 spectrumStyle = spectrumStyle,
+                                beatPulseFlow = beatPulseFlow,
+                                beatPulseEnabled = beatPulseEnabled,
                                 showSpectrum = showSpectrum,
                                 coverColor = coverColor,
                                 vinylDecor = coverStyle == CoverStyle.VINYL,
@@ -853,6 +864,8 @@ private fun CoverModeContent(
     positionState: androidx.compose.runtime.State<Long>,
     spectrumFlow: StateFlow<FloatArray>,
     spectrumStyle: SpectrumStyle,
+    beatPulseFlow: StateFlow<Float>,
+    beatPulseEnabled: Boolean,
     showSpectrum: Boolean,
     coverColor: Color,
     vinylDecor: Boolean,
@@ -939,7 +952,11 @@ private fun CoverModeContent(
                 contentAlignment = Alignment.Center,
             ) {
                 if (showSpectrum) {
-                    SpectrumLeaf(spectrumFlow, spectrumStyle, barHeight = 36.dp)
+                    SpectrumLeaf(
+                        spectrumFlow, spectrumStyle, barHeight = 36.dp,
+                        beatPulseFlow = beatPulseFlow,
+                        beatPulseEnabled = beatPulseEnabled,
+                    )
                 }
             }
         }
@@ -1462,14 +1479,21 @@ private fun SpectrumLeaf(
     spectrumFlow: StateFlow<FloatArray>,
     style: SpectrumStyle = SpectrumStyle.BARS,
     barHeight: Dp? = null,
+    beatPulseFlow: StateFlow<Float> =
+        kotlinx.coroutines.flow.MutableStateFlow(0f),
+    beatPulseEnabled: Boolean = true,
 ) {
     val spectrum by spectrumFlow.collectAsStateWithLifecycle()
+    // 节拍脉冲只在这个叶子收集（与频谱同 20fps），整页不跟着重组；
+    // 开关关时传 0，画面与无脉冲时一致
+    val beatPulse by beatPulseFlow.collectAsStateWithLifecycle()
     // 环形需要纵向空间才成环，其余样式保持原 48dp 不挤版式
     SpectrumView(
         bins = spectrum,
         style = style,
         barHeight = barHeight
             ?: if (style == SpectrumStyle.RING) 104.dp else 48.dp,
+        beatPulse = if (beatPulseEnabled) beatPulse else 0f,
     )
 }
 
@@ -1883,6 +1907,7 @@ private fun MoreSheet(
                 )
                 LoudnessSection(state = state, onIntent = onIntent)
                 AudioSection(state = state, onIntent = onIntent)
+                RestoreSection(state = state, onIntent = onIntent)
                 MultibandSection(state = state, onIntent = onIntent)
                 HeadphoneSection(state = state, onIntent = onIntent)
             }
@@ -2131,6 +2156,14 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                     InfoRow(
                         "音质真伪",
                         state.losslessSummary ?: "未开始分析",
+                    )
+                    InfoRow(
+                        "节拍",
+                        state.tempoSummary ?: "未开始分析",
+                    )
+                    InfoRow(
+                        "调性",
+                        state.keySummary ?: "未开始分析",
                     )
                     InfoRow(
                         "时长",

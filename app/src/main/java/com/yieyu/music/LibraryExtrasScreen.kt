@@ -862,7 +862,7 @@ private fun BackupPage(
     ) {
         item {
             Text(
-                "把收藏、歌单、最近播放、播放设置、主题参数和均衡预设导出为单个文件；" +
+                "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词设置导出为单个文件；" +
                     "导入时先预览内容，再选合并或覆盖。文件带格式版本与校验和，损坏会被拒绝。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -924,10 +924,20 @@ private fun BackupPage(
                             appendLine("最近播放 ${currentPreview.recentCount} 条")
                             appendLine("均衡预设 ${currentPreview.eqPresetCount} 组")
                             appendLine("搜索历史 ${currentPreview.searchHistoryCount} 条")
-                            append(
+                            appendLine(
                                 "主题参数 ${if (currentPreview.hasTheme) "有" else "无"} · " +
-                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"}",
+                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"} · " +
+                                    "界面/桌面歌词设置 ${if (currentPreview.hasExtraSettings) "有" else "无"}",
                             )
+                            if (currentPreview.downloadedFontCount > 0) {
+                                appendLine(
+                                    "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +
+                                        "（文件不随备份走，恢复后需重新下载）",
+                                )
+                            }
+                            if (currentPreview.hasVideoWallpaper) {
+                                append("备份时用了视频壁纸（文件不随备份走，恢复保留本机壁纸）")
+                            }
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -941,7 +951,7 @@ private fun BackupPage(
                     StrategyRow(
                         selected = strategy == BackupImportStrategy.OVERWRITE.name,
                         title = "覆盖",
-                        subtitle = "资料库整体替换为备份内容，设置/主题/预设也一并恢复（背景图保留本机的）",
+                        subtitle = "资料库整体替换为备份内容，设置/主题/预设/字体选择也一并恢复（背景图与视频壁纸保留本机的）",
                         onClick = { strategy = BackupImportStrategy.OVERWRITE.name },
                     )
                 }

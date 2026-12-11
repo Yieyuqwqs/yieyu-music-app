@@ -1,0 +1,11 @@
+This product includes Steam Audio (https://github.com/ValveSoftware/steam-audio).
+
+  Copyright 2017-2023 Valve Corporation.
+  Licensed under the Apache License, Version 2.0.
+  http://www.apache.org/licenses/LICENSE-2.0
+
+版本固定为 4.8.1，构建前由 scripts/fetch-steamaudio.sh 下载并校验 SHA-256：
+  4a0aa5ec1176f38f0b0993a37c2259d9e86f27e22d5e24f83ec4c3cb9a1d5449
+
+二进制不进入版本库（单 ABI 约 18~21MB），只随构建产物分发。
+APK 内使用 libphonon.so 时，本 NOTICE 与本项目一起分发即可满足署名要求。

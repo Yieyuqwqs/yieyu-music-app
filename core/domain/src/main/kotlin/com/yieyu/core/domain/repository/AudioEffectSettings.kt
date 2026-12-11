@@ -72,6 +72,14 @@ data class AudioEffectOptions(
     val headphoneStrength: Float = 1f,
     /** Crossfeed 串音强度 0..1（0 = 关；弱/中/强 = 0.35/0.65/1.0） */
     val crossfeedStrength: Float = 0f,
+    /** 去削波开关（时域平台检测+Hermite 修复，链首；开启湿声留约 1.7dB 余量） */
+    val declipEnabled: Boolean = false,
+    /** 去削波强度 0..1（检测门限贴峰值程度 + 修复混合比） */
+    val declipStrength: Float = 0.7f,
+    /** 降噪开关（MCRA 噪声估计 + 谱减，链首；恒定底噪有效，非 AI 降噪） */
+    val denoiseEnabled: Boolean = false,
+    /** 降噪强度 0..1（谱减过减因子与最大压制深度） */
+    val denoiseStrength: Float = 0.5f,
     /** 升频目标率：0 = 关，96000 / 192000 */
     val hiresTarget: Int = 0,
     /** 上次 HRTF 开关意图；重启只提示手动开，不自动开启（理由见类注释） */
@@ -117,6 +125,8 @@ data class AudioEffectOptions(
         headphoneProfile = headphoneProfile.coerceIn(0, MAX_HEADPHONE_PROFILE),
         headphoneStrength = finiteOr(headphoneStrength, 1f).coerceIn(0f, 1f),
         crossfeedStrength = finiteOr(crossfeedStrength, 0f).coerceIn(0f, 1f),
+        declipStrength = finiteOr(declipStrength, 0.7f).coerceIn(0f, 1f),
+        denoiseStrength = finiteOr(denoiseStrength, 0.5f).coerceIn(0f, 1f),
         hiresTarget = when (hiresTarget) { 96_000, 192_000 -> hiresTarget else -> 0 },
         masterGain = masterGain?.let { gain ->
             if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f

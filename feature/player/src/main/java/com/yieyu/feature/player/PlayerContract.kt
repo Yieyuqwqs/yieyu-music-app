@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.mvi.MviEffect
 import com.yieyu.core.mvi.MviIntent
@@ -125,11 +126,21 @@ data class PlayerUiState(
     val headphoneStrength: Float = 1f,
     /** Crossfeed 串音强度 0..1（0 = 关） */
     val crossfeedStrength: Float = 0f,
+    /** 修复：去削波开关+强度、降噪开关+强度（链首，延迟约 46ms） */
+    val declipEnabled: Boolean = false,
+    val declipStrength: Float = 0.7f,
+    val denoiseEnabled: Boolean = false,
+    val denoiseStrength: Float = 0.5f,
     /** R128 实测 Integrated LUFS / 真峰值 dBTP；null = 未测出 */
     val loudnessMeasuredLufs: Float? = null,
     val truePeakDbtp: Float? = null,
     /** 假无损判定摘要；null = 还没开始分析 */
     val losslessSummary: String? = null,
+    /** 当前曲 BPM/调性/能量（本地分析或缓存；null = 还没开始分析） */
+    val audioFeatures: SongAudioFeatures? = null,
+    /** BPM / 调性摘要（歌曲信息展示；null = 还没开始分析） */
+    val tempoSummary: String? = null,
+    val keySummary: String? = null,
     val silenceTrimEnabled: Boolean = false,
     /** 定时关闭剩余 ms */
     val sleepRemainingMs: Long? = null,
@@ -245,6 +256,12 @@ sealed interface PlayerIntent : MviIntent {
         val strength: Float,
     ) : PlayerIntent
     data class CrossfeedChanged(val strength: Float) : PlayerIntent
+    data class RestoreChanged(
+        val declipEnabled: Boolean,
+        val declipStrength: Float,
+        val denoiseEnabled: Boolean,
+        val denoiseStrength: Float,
+    ) : PlayerIntent
     data class SilenceTrimToggled(val enabled: Boolean) : PlayerIntent
     /** 定时关闭：minutes 非空到时停；stopAfterCurrent 播完本曲停 */
     data class SleepTimerSet(val minutes: Int?, val stopAfterCurrent: Boolean) : PlayerIntent

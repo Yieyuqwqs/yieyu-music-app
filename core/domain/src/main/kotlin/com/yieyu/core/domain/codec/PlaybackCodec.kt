@@ -44,13 +44,16 @@ object PlaybackCodec {
                 val parts = record.split(FIELD)
                 if (parts.size < LEGACY_FIELDS) return@mapNotNull null
                 val f = parts.map { unescape(it) }
+                // id 空的记录取不到链、定位不了当前曲，留着只会让恢复
+                // 停在一首播不了的歌上报错；丢弃它，其余队列照常恢复
+                if (f[0].isBlank()) return@mapNotNull null
                 Song(
                     id = f[0],
                     title = f[1],
                     artist = f[2],
                     album = f[3].ifBlank { null },
                     coverUrl = f[4].ifBlank { null },
-                    durationMs = f[5].toLongOrNull() ?: 0L,
+                    durationMs = (f[5].toLongOrNull() ?: 0L).coerceAtLeast(0L),
                     source = if (f.size >= 7) platformOf(f[6]) else MusicPlatform.NETEASE,
                     albumId = f.getOrNull(7)?.ifBlank { null },
                     artistId = f.getOrNull(8)?.ifBlank { null },

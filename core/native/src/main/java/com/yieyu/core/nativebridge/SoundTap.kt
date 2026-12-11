@@ -63,6 +63,18 @@ interface SoundTap : Closeable {
     fun setCrossfeed(strength: Float): Boolean = false
 
     /**
+     * 修复（去削波 + 降噪）：两项各开关+强度 0..1，链首处理。
+     * 从未启用时两项都关零延迟旁路；启用过后常驻约 46ms 延迟线
+     * 保状态，关掉逐字节直通（取舍见 audio_engine.h）。
+     */
+    fun setRestore(
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ): Boolean = false
+
+    /**
      * R128 响度快照（增益前原始输入，非音频线程 2-4Hz 轮询）。
      * null = 不可用，调用方冻结增益/显示未知，不许当静音。
      */
@@ -179,6 +191,10 @@ class NativeSoundTap(
     private var headphoneProfile = 0
     private var headphoneStrength = 1f
     private var crossfeedStrength = 0f
+    private var declipEnabled = false
+    private var declipStrength = NativeRestore.DEFAULT_DECLIP_STRENGTH
+    private var denoiseEnabled = false
+    private var denoiseStrength = NativeRestore.DEFAULT_DENOISE_STRENGTH
     private var hrtfRequested = false
     private var hrtfListener: FloatArray? = null
 
@@ -245,6 +261,25 @@ class NativeSoundTap(
             sessionRef.get()?.setCrossfeed(crossfeedStrength) ?: false
         }
 
+    override fun setRestore(
+        declipEnabled: Boolean,
+        declipStrength: Float,
+        denoiseEnabled: Boolean,
+        denoiseStrength: Float,
+    ): Boolean = synchronized(settingsLock) {
+        if (!declipStrength.isFinite() || !denoiseStrength.isFinite()) {
+            return@synchronized false
+        }
+        this.declipEnabled = declipEnabled
+        this.declipStrength = declipStrength.coerceIn(0f, 1f)
+        this.denoiseEnabled = denoiseEnabled
+        this.denoiseStrength = denoiseStrength.coerceIn(0f, 1f)
+        sessionRef.get()?.setRestore(
+            this.declipEnabled, this.declipStrength,
+            this.denoiseEnabled, this.denoiseStrength,
+        ) ?: false
+    }
+
     override fun setMultiband(
         enabled: Boolean,
         params: NativeMultiband.Params,
@@ -299,6 +334,12 @@ class NativeSoundTap(
             session.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
         }
         runCatching { session.setCrossfeed(crossfeedStrength) }
+        // 修复重放：两项都关时新会话不建内核（回到零延迟）；任一开立即常驻
+        runCatching {
+            session.setRestore(
+                declipEnabled, declipStrength, denoiseEnabled, denoiseStrength,
+            )
+        }
         runCatching { session.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow) }
         runCatching { session.setSurround(surroundMode, surroundAmount, surroundSpeed) }
         irWav?.let { wav -> runCatching { session.loadIr(wav) } }

@@ -51,6 +51,7 @@ object ThemeSettingsCodec {
             appendLine("lyricLineSpacing=${s.lyricLineSpacing}")
             appendLine("coverStyle=${s.coverStyle.name}")
             appendLine("spectrumStyle=${s.spectrumStyle.name}")
+            appendLine("beatPulseEnabled=${s.beatPulseEnabled}")
             appendLine("backgroundFocusX=${s.backgroundFocusX}")
             appendLine("backgroundFocusY=${s.backgroundFocusY}")
             appendLine("backgroundZoom=${s.backgroundZoom}")
@@ -132,6 +133,8 @@ object ThemeSettingsCodec {
                 "spectrumStyle" -> result.copy(
                     spectrumStyle = SpectrumStyle.fromName(value),
                 )
+                "beatPulseEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(beatPulseEnabled = it) } ?: result
                 "backgroundFocusX" -> value.toFloatOrNull()
                     ?.let { result.copy(backgroundFocusX = it) } ?: result
                 "backgroundFocusY" -> value.toFloatOrNull()

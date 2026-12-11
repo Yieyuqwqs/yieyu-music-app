@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      应用主题：界面本体是 Compose 自绘（YieYuTheme），这里只管
+      启动窗与系统栏的底色。深色底与图标/签名风格一致，冷启动不白闪；
+      不跟随系统深浅、不跟自定义主题（启动窗绘制时主题还没读出来）。
+    -->
+    <style name="Theme.YieYu" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:statusBarColor">@color/splash_background</item>
+        <item name="android:navigationBarColor">@color/splash_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
