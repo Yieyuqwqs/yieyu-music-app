@@ -215,9 +215,9 @@ fun SongActionsSheet(
                                         MaterialTheme.colorScheme.onSurface
                                     },
                                 )
-                                if (option.note != null) {
+                                option.note?.let { note ->
                                     Text(
-                                        text = option.note,
+                                        text = note,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
