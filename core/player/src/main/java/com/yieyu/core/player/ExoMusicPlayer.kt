@@ -2566,8 +2566,11 @@ class ExoMusicPlayer @Inject constructor(
         // 播客：书签/章节按新歌刷新；队列内切到本地集时续播到上次位置
         // （单曲循环重播不续——那是明确要从头再听一遍）
         refreshPodcastStateForCurrent()
-        if (!repeat && featureOptions.podcastMode && song.isLocalFile()) {
-            val resumeMs = PodcastLogic.resumePositionMs(podcastStore.entry(song.id))
+        val currentSong = snapshot.currentSong
+        if (snapshot.playMode != PlayMode.SINGLE_LOOP && featureOptions.podcastMode &&
+            currentSong != null && currentSong.isLocalFile()
+        ) {
+            val resumeMs = PodcastLogic.resumePositionMs(podcastStore.entry(currentSong.id))
             if (resumeMs != null &&
                 exoPlayer.currentPosition < resumeMs - 1_000L
             ) {
