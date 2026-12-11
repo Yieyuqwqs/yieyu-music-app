@@ -1,6 +1,10 @@
 package com.yieyu.core.customsource
 
 import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.util.Base64
 import java.util.zip.GZIPInputStream
 
@@ -16,9 +20,48 @@ object ScriptHeader {
 
     private val FIELD = Regex("""@(\w+)\s+([^\r\n*]+)""")
 
+    /**
+     * 导入字节 → 文本（文件/链接两条路共用）：按 BOM 认 UTF-16LE/BE 与
+     * UTF-8，无 BOM 先严格 UTF-8、失败再 GB18030 兜底。社区脚本文件
+     * 有 Windows 记事本存的 UTF-16、也有 GBK 存的中文注释；以前一律
+     * 按 UTF-8 宽容解码，坏字节被替换成 � 后只剩一句莫名其妙的语法
+     * 错误，用户根本看不出是编码问题。两种都解不开才报错并点名编码。
+     */
+    fun decodeImportedBytes(bytes: ByteArray): String {
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) return String(bytes, Charsets.UTF_16LE)
+            if (b0 == 0xFE && b1 == 0xFF) return String(bytes, Charsets.UTF_16BE)
+        }
+        val utf8 = decodeStrict(bytes, Charsets.UTF_8)
+        if (utf8 != null) return utf8
+        // GB18030 是 GBK/GB2312 的超集，Android ICU 与桌面 JVM 都提供
+        val gb = runCatching { Charset.forName("GB18030") }.getOrNull()
+            ?.let { decodeStrict(bytes, it) }
+        if (gb != null) return gb
+        throw CustomSourceException(
+            "脚本文件编码解不开（不是 UTF-8 / UTF-16 / GBK 文本），请另存为 UTF-8 后再导入",
+        )
+    }
+
+    private fun decodeStrict(bytes: ByteArray, charset: Charset): String? = try {
+        charset.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (e: CharacterCodingException) {
+        null
+    }
+
     /** 导入文本 → 明文脚本；超限/解包失败抛 [CustomSourceException]（文案给用户看） */
     fun normalizeImported(raw: String): String {
-        val text = raw.trim().trimStart('﻿')
+        // BOM 可能在空白之后（UTF-16 解码、编辑器拼接都会），连同空白一起剥；
+        // shebang 行（#!…）不是 JS，个别 .js 文件带它，剥掉再进引擎
+        var text = raw.trim { it.isWhitespace() || it == '\uFEFF' }
+        if (text.startsWith("#!")) {
+            text = text.substringAfter('\n', "").trim { it.isWhitespace() || it == '\uFEFF' }
+        }
         if (text.isEmpty()) throw CustomSourceException("脚本内容是空的")
         val script = if (text.startsWith("gz_")) decodeGz(text.removePrefix("gz_")) else text
         val bytes = script.toByteArray(Charsets.UTF_8).size
@@ -62,9 +105,13 @@ object ScriptHeader {
 
     /** 读头注释元信息；没有 @name 时用调用方给的兜底名（文件名/链接尾巴） */
     fun parseMeta(script: String, fallbackName: String): ScriptMeta {
-        // 只看文件头第一段块注释，避免把正文里 @version 之类的字符串当元信息
-        val head = script.take(4096)
-        val comment = Regex("""/\*[\s\S]*?\*/""").find(head)?.value.orEmpty()
+        // 只看文件头块注释，避免把正文里 @version 之类的字符串当元信息；
+        // 头部可能先有一段许可证注释再跟 @name 头，取第一段带 @name 的，
+        // 没有就退回第一段（其余字段仍可能在里面）
+        val head = script.take(8192)
+        val comments = Regex("""/\*[\s\S]*?\*/""").findAll(head).map { it.value }.toList()
+        val comment = comments.firstOrNull { it.contains("@name") }
+            ?: comments.firstOrNull().orEmpty()
         val fields = FIELD.findAll(comment).associate { match ->
             match.groupValues[1].lowercase() to match.groupValues[2].trim().trimEnd('*').trim()
         }

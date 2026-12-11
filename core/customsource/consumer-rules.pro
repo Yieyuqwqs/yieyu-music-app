@@ -4,5 +4,7 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
--keep class io.github.dokar3.quickjs.** { *; }
--dontwarn io.github.dokar3.quickjs.**
+# 包名 com.dokar.quickjs ≠ Maven groupId io.github.dokar3，写错等于没 keep
+# （release 探活必挂、debug 全绿的根因，见 app/proguard-rules.pro 同段注释）
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**

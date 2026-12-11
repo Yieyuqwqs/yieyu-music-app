@@ -19,6 +19,10 @@ import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeout
 
 /**
  * 组装层：domain 的取地址能力 -> player 的 URL 解析入口。
@@ -70,6 +74,18 @@ abstract class AppModule {
             runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
         }
 
+        /** 整条解析链总预算：点歌后最迟此时给出结果或明确失败 */
+        private const val CHAIN_TIMEOUT_MS = 18_000L
+
+        /** 剩余预算不足此值不再新开通道（开了也只会超时，徒增等待） */
+        private const val MIN_CHANNEL_SLICE_MS = 3_000L
+
+        private fun channelBudgetMs(channel: ResolveChannel): Long = when (channel) {
+            ResolveChannel.DIRECT -> 8_000L
+            ResolveChannel.GATEWAY -> 12_000L
+            ResolveChannel.CUSTOM -> 10_000L
+        }
+
         @Provides
         @Singleton
         fun providePlayUrlProvider(
@@ -92,16 +108,35 @@ abstract class AppModule {
                     "disabled=${disabled.joinToString(",") { it.name }}",
             )
             val failures = mutableListOf<String>()
+            // 解析总预算（根因修复，2026-12-12 真机「缓冲中不解析」）：
+            // 以前三通道串行且各自无超时——直连慢、网关探测+逐档降档、
+            // 自定义源逐脚本逐档（单档最长约 55 秒）叠起来可达数分钟，
+            // 界面只有「缓冲中」。现在每通道有预算、整链有总预算，
+            // 超时即记明原因转下一通道，总预算耗尽如实汇总报错，
+            // 绝不无限缓冲。预算按实测留余量：网关单请求约 1.3 秒，
+            // 探测+五档梯子约 8 秒内；直连 1-2 请求；自定义源初始化
+            // +一两次脚本请求。底层 OkHttp 另有 callTimeout 真取消
+            // 阻塞读（协程取消停不下 socket 读，见 ResolveClient）。
+            val chainStartedAt = System.currentTimeMillis()
             for (channel in order) {
                 if (channel in disabled) continue
+                val remainingMs = CHAIN_TIMEOUT_MS -
+                    (System.currentTimeMillis() - chainStartedAt)
+                if (remainingMs < MIN_CHANNEL_SLICE_MS) {
+                    failures += "${channel.label}：解析总预算已耗尽，未尝试"
+                    continue
+                }
+                val budgetMs = minOf(channelBudgetMs(channel), remainingMs)
                 val channelStartedAt = System.currentTimeMillis()
                 try {
-                    val playUrl = when (channel) {
-                        // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
-                        ResolveChannel.GATEWAY -> getPlayUrl(song, quality).getOrThrow()
-                        ResolveChannel.DIRECT, ResolveChannel.CUSTOM ->
-                            channelProviders.firstOrNull { it.channel == channel }
-                                ?.resolve(song, quality)
+                    val playUrl = withTimeout(budgetMs) {
+                        when (channel) {
+                            // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
+                            ResolveChannel.GATEWAY -> getPlayUrl(song, quality).getOrThrow()
+                            ResolveChannel.DIRECT, ResolveChannel.CUSTOM ->
+                                channelProviders.firstOrNull { it.channel == channel }
+                                    ?.resolve(song, quality)
+                        }
                     }
                     if (playUrl != null) {
                         logInfo("resolve ok channel=${channel.name} " +
@@ -125,6 +160,15 @@ abstract class AppModule {
                             "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
                     )
                     failures += "${channel.label}：暂无可用解析"
+                } catch (e: TimeoutCancellationException) {
+                    // 父协程被取消（切歌/连点）与本通道超时长得一样：
+                    // 前者必须原样上抛，后者记为本通道失败继续下一条
+                    if (!currentCoroutineContext().isActive) throw e
+                    logWarn(
+                        "resolve timeout channel=${channel.name} " +
+                            "platform=${song.source.name} budgetMs=$budgetMs",
+                    )
+                    failures += "${channel.label}：超时（${budgetMs / 1000} 秒未返回）"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

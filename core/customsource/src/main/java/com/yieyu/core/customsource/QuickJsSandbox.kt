@@ -99,6 +99,10 @@ class QuickJsSandbox(
 
     private val logs = mutableListOf<String>()
     private var initedData: JsonObject? = null
+    // 探活诊断：脚本到底走到哪一步了（注册了 handler 没有、inited 形态
+    // 对不对），失败文案靠它们点名断点，而不是笼统「没有声明」
+    @Volatile private var handlerRegistered = false
+    @Volatile private var sendShapeError: String? = null
     private var updateAlert: ScriptUpdateAlert? = null
     private val resultDeferred = CompletableDeferred<JsonObject>()
     private var requestCount = 0
@@ -112,10 +116,22 @@ class QuickJsSandbox(
                 "自定义源沙箱多次执行超时，已暂停运行脚本以免占满 CPU，重启应用后恢复",
             )
         }
-        return QuickJs.create(Dispatchers.Default).also { created ->
-            created.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
-            created.maxStackSize = SandboxLimits.MAX_STACK_BYTES
-            bindHostFunctions(created)
+        val created = try {
+            QuickJs.create(Dispatchers.Default)
+        } catch (e: LinkageError) {
+            // release 专属高发：R8 keep 写错包名 / ABI 缺 .so / 16KB 页
+            // 对齐都会在这里以 UnsatisfiedLinkError 出现，点名阶段与类名
+            throw CustomSourceException(
+                "脚本引擎创建失败（native 库加载，${e.javaClass.simpleName}）：" +
+                    (e.message ?: "未能加载 QuickJS native 库"),
+            )
+        } catch (e: QuickJsException) {
+            throw CustomSourceException("脚本引擎创建失败：${e.message ?: "引擎初始化出错"}")
+        }
+        return created.also {
+            it.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
+            it.maxStackSize = SandboxLimits.MAX_STACK_BYTES
+            bindHostFunctions(it)
         }
     }
 
@@ -130,10 +146,7 @@ class QuickJsSandbox(
             awaitInited()
             val declared = LxProtocol.parseDeclaredSources(initedData)
             if (declared.none { it.supportsMusicUrl }) {
-                throw CustomSourceException(
-                    "脚本没有声明可用的 musicUrl 音源" +
-                        if (initedData == null) "（未调用 lx.send(inited)）" else "（inited 里没有 musicUrl 动作）",
-                )
+                throw CustomSourceException(initFailureMessage(declared))
             }
             return SandboxInitOutcome(declared, updateAlert, logs.toList())
         } catch (e: Throwable) {
@@ -142,6 +155,33 @@ class QuickJsSandbox(
             close()
             throw e
         }
+    }
+
+    /**
+     * 探活失败文案：点名断在哪一步。脚本顶层跑完了却没声明，常见原因
+     * 各不相同（没注册 handler / 注册了但没 send inited / inited 形态
+     * 不对 / 声明了平台但没 musicUrl 动作 / 脚本自己 console 报错后
+     * 放弃），笼统报「没有声明」用户无从下手；日志尾巴一并带上。
+     */
+    private fun initFailureMessage(declared: List<DeclaredSource>): String {
+        val reason = when {
+            sendShapeError != null -> "脚本 send 的数据形态不对：$sendShapeError"
+            initedData == null && !handlerRegistered ->
+                "脚本顶层跑完了，但既没注册 lx.on('request') 也没发送 inited" +
+                    "（可能不是落雪格式脚本，或顶层提前 return/被环境判断挡下）"
+            initedData == null ->
+                "脚本已注册 lx.on('request')，但一直没发送 lx.send(inited) 声明" +
+                    "（可能在等一个没回来的请求，或初始化逻辑中途放弃）"
+            declared.isEmpty() ->
+                "脚本发送了 inited，但 sources 里没有可识别的平台声明"
+            else -> "脚本声明了平台（" + declared.joinToString("、") { d ->
+                d.code + if (d.actions.isEmpty()) "（无 actions）"
+                else "（actions: ${d.actions.joinToString("/")}）"
+            } + "），但没有一个声明 musicUrl 动作"
+        }
+        val logTail = synchronized(logs) { logs.takeLast(3) }
+        return "导入探活失败：$reason" +
+            if (logTail.isEmpty()) "" else "。脚本日志：${logTail.joinToString("；")}"
     }
 
     /** 派发一次 musicUrl 并等脚本交回直链（未校验，校验在 LxProtocol） */
@@ -181,7 +221,16 @@ class QuickJsSandbox(
                 val closing = evalExecutor.submit {
                     // 已按中毒放弃的引擎绝不能再 close：迟到的
                     // releaseGlobals 会清掉下一个引擎的 JavaVM 缓存
-                    if (!poisoned) runCatching { current.close() }
+                    if (!poisoned) {
+                        try {
+                            current.close()
+                        } catch (e: Throwable) {
+                            // close 抛错 = native 状态未知，按中毒放弃计数，
+                            // 不能当作正常关闭让下一个引擎踩雷
+                            poisoned = true
+                            poisonedEngines.incrementAndGet()
+                        }
+                    }
                 }
                 try {
                     closing.get(CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -251,7 +300,19 @@ class QuickJsSandbox(
     private fun onScriptSend(payloadJson: String?) {
         val payload = parseObject(payloadJson) ?: return
         val event = (payload["event"] as? JsonPrimitive)?.contentOrNull ?: return
-        val data = payload["data"] as? JsonObject ?: return
+        if (event == "__handlerRegistered") {
+            handlerRegistered = true
+            return
+        }
+        val data = payload["data"] as? JsonObject
+        if (data == null) {
+            // inited 的 data 不是对象（传了字符串/数组/null）：记下形态，
+            // 探活失败时点名，而不是静默丢弃后报「未发送 inited」
+            if (event == "inited") {
+                sendShapeError = "inited 的 data 不是对象（应为 { sources: {...} }）"
+            }
+            return
+        }
         when (event) {
             "inited" -> if (initedData == null) initedData = data
             "updateAlert" -> updateAlert = ScriptUpdateAlert(
@@ -264,13 +325,15 @@ class QuickJsSandbox(
     private fun onScriptRequest(id: Long, payloadJson: String?) {
         val payload = parseObject(payloadJson)
         if (payload == null) {
-            deliver(id, errorPayload("请求参数不是合法 JSON"))
+            sessionScope.launch { deliver(id, errorPayload("请求参数不是合法 JSON")) }
             return
         }
         synchronized(this) {
             requestCount++
             if (requestCount > SandboxLimits.MAX_REQUESTS_PER_SESSION) {
-                deliver(id, errorPayload("脚本单次解析的请求数超过沙箱上限"))
+                sessionScope.launch {
+                    deliver(id, errorPayload("脚本单次解析的请求数超过沙箱上限"))
+                }
                 return
             }
             pendingWork++
@@ -280,6 +343,11 @@ class QuickJsSandbox(
                 val response = requestSemaphore.withPermit {
                     http.execute(parseRequest(payload))
                 }
+                // 必须等回调真正投递进脚本（回调里可能 send inited 或
+                // 再发下一个请求）才减 pendingWork：以前 deliver 只是
+                // launch 就立刻减，awaitInited 看到 pending=0 且宽限已过
+                // 就判定「未声明 inited」，把靠请求拿配置再声明的正常
+                // 脚本误杀——请求越慢（>800ms 宽限）越必挂。
                 deliver(id, buildJsonObject {
                     putJsonObject("response") {
                         put("statusCode", response.statusCode)
@@ -329,22 +397,25 @@ class QuickJsSandbox(
         }
     }
 
-    private fun deliver(id: Long, payloadJson: String) {
-        sessionScope.launch {
-            try {
-                evaluate("__lx_deliver($id, ${jsonStringLiteral(payloadJson)})", "deliver.js")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 回调里抛错：若还在等结果，把它变成解析失败而不是静默挂死
-                if (!resultDeferred.isCompleted) {
-                    resultDeferred.complete(
-                        buildJsonObject {
-                            put("ok", false)
-                            put("error", e.message ?: "脚本回调出错")
-                        },
-                    )
-                }
+    /** 把请求结果投递进脚本并等回调跑完（pendingWork 的计数靠这个顺序） */
+    private suspend fun deliver(id: Long, payloadJson: String) {
+        try {
+            evaluate("__lx_deliver($id, ${jsonStringLiteral(payloadJson)})", "deliver.js")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 回调里抛错：若还在等结果，把它变成解析失败而不是静默挂死；
+            // 若还在探活（等 inited），记下原因让导入文案点名
+            if (!resultDeferred.isCompleted) {
+                resultDeferred.complete(
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", e.message ?: "脚本回调出错")
+                    },
+                )
+            }
+            if (initedData == null && sendShapeError == null) {
+                sendShapeError = "请求回调里出错：${e.message ?: "未知错误"}"
             }
         }
     }
@@ -352,8 +423,11 @@ class QuickJsSandbox(
     // ---------------------------------------------------------------- 引擎执行
 
     private suspend fun evaluate(code: String, filename: String) {
-        if (poisoned || closed) {
+        if (poisoned) {
             throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
+        }
+        if (closed) {
+            throw CustomSourceException("脚本沙箱已关闭，回调不再投递")
         }
         val current = engine
             ?: throw CustomSourceException("脚本沙箱尚未初始化")
@@ -367,21 +441,34 @@ class QuickJsSandbox(
                     poisoned = true
                     poisonedEngines.incrementAndGet()
                     evalThread?.priority = Thread.MIN_PRIORITY
-                    throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
+                    throw CustomSourceException(
+                        "脚本执行超时被沙箱中断（${stageOf(filename)}超过 " +
+                            "${SandboxLimits.EVALUATE_TIMEOUT_MS / 1000} 秒，可能陷入死循环）",
+                    )
                 }
         } catch (e: QuickJsException) {
-            throw CustomSourceException(formatScriptError(e))
+            throw CustomSourceException(formatScriptError(e, filename))
         }
     }
 
-    private fun formatScriptError(e: QuickJsException): String {
+    /** evaluate 的阶段名：错误文案要说清断在顶层/回调/派发哪一步 */
+    private fun stageOf(filename: String): String = when (filename) {
+        "lx-shim.js" -> "沙箱兼容层初始化"
+        "custom-source.js" -> "脚本顶层执行"
+        "dispatch.js" -> "musicUrl 派发"
+        "deliver.js" -> "请求回调"
+        "timer.js" -> "定时器回调"
+        else -> "脚本执行"
+    }
+
+    private fun formatScriptError(e: QuickJsException, filename: String): String {
         // alpha13 的异常只有 message（可能带 JS 栈），行号从栈文本里取。
         val raw = e.message.orEmpty()
         val line = SCRIPT_LOCATION.find(raw)?.groupValues?.get(1)
-        val where = line?.let { "（第 $it 行）" }.orEmpty()
+        val where = line?.let { "，第 $it 行" }.orEmpty()
         val message = raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(300)
             ?: "脚本执行出错"
-        return "脚本错误$where：$message"
+        return "脚本错误（${stageOf(filename)}$where）：$message"
     }
 
     /**

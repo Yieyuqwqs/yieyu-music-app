@@ -99,6 +99,9 @@ class PlatformHttp(
     private val client: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        // 单跳硬超时：协程取消停不下阻塞 socket 读，慢平台接口
+        // 没有它会占满 readTimeout（20 秒）才放，拖死直连/搜索/换源
+        .callTimeout(CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         .build()
 
     suspend fun getText(
@@ -228,6 +231,7 @@ class PlatformHttp(
 
     companion object {
         private const val MAX_REDIRECTS = 5
+        private const val CALL_TIMEOUT_MS = 10_000L
         private const val READ_CHUNK = 32L * 1024
         private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
         val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT

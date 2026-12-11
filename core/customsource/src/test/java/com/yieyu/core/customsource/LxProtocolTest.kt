@@ -154,4 +154,46 @@ class ScriptHeaderTest {
         val encoded = "gz_" + java.util.Base64.getEncoder().encodeToString(compressed)
         assertEquals(plain, ScriptHeader.normalizeImported(encoded))
     }
+
+    @Test
+    fun decodeImportedBytes_utf16AndGbkAndBinary() {
+        val script = "/** @name 编码测试 */\nconsole.log('中文')"
+        // Windows 记事本 UTF-16LE（带 BOM）
+        val utf16 = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+            script.toByteArray(Charsets.UTF_16LE)
+        assertTrue(ScriptHeader.decodeImportedBytes(utf16).contains("编码测试"))
+        // GBK 存的中文注释：严格 UTF-8 失败后 GB18030 兜底
+        val gbk = script.toByteArray(java.nio.charset.Charset.forName("GBK"))
+        assertTrue(ScriptHeader.decodeImportedBytes(gbk).contains("编码测试"))
+        // 纯二进制两种都解不开：报错点名编码，不产出乱码脚本
+        try {
+            ScriptHeader.decodeImportedBytes(byteArrayOf(0x00, 0x9F.toByte(), 0xFF.toByte(), 0x01))
+            fail("二进制内容应被拒绝")
+        } catch (e: CustomSourceException) {
+            assertTrue(e.message!!.contains("编码"))
+        }
+    }
+
+    @Test
+    fun normalizeImported_stripsBomAndShebang() {
+        assertEquals(
+            "console.log(1)",
+            ScriptHeader.normalizeImported("\uFEFF  #!/usr/bin/env node\nconsole.log(1)"),
+        )
+    }
+
+    @Test
+    fun parseMeta_skipsLicenseCommentBeforeHeader() {
+        val script = """
+            /* Copyright someone, MIT license */
+            /**
+             * @name 真正的音源名
+             * @version 2.0.0
+             */
+            console.log(1)
+        """.trimIndent()
+        val meta = ScriptHeader.parseMeta(script, "兜底名")
+        assertEquals("真正的音源名", meta.name)
+        assertEquals("2.0.0", meta.version)
+    }
 }

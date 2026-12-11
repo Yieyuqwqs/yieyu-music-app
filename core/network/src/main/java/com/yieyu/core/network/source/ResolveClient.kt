@@ -94,7 +94,9 @@ class ResolveClient @Inject constructor(
         }
         return withContext(Dispatchers.IO) {
             try {
-                client.newCall(request).execute().use { response ->
+                client.newBuilder()
+                    .callTimeout(CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build().newCall(request).execute().use { response ->
                     val type = response.header("Content-Type").orEmpty()
                     // 只读前 1KB：服务端不认 Range 时回的是整首歌，bytes() 会把几十 MB 全吞进内存
                     val buffer = okio.Buffer()
@@ -368,7 +370,9 @@ class ResolveClient @Inject constructor(
     private suspend fun execute(request: Request, method: String): JsonObject {
         val text = withContext(Dispatchers.IO) {
             try {
-                client.newCall(request).execute().use { response ->
+                client.newBuilder()
+                    .callTimeout(CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build().newCall(request).execute().use { response ->
                     // 限长读：解析响应就是一小段 JSON，超限的一律当坏响应，
                     // 不能让一台坏服务用几百 MB 把内存顶爆。
                     val source = response.body?.source()
@@ -425,6 +429,8 @@ class ResolveClient @Inject constructor(
 
     private companion object {
         const val DETECT_TTL_MS = 5 * 60 * 1000L
+        /** 单请求硬超时（探测/逐档各算一次；整链预算在 AppModule） */
+        const val CALL_TIMEOUT_MS = 10_000L
         const val PROBE_BYTES = 1024L
         const val READ_CHUNK = 16L * 1024
         const val MAX_RESPONSE_BYTES = 256L * 1024

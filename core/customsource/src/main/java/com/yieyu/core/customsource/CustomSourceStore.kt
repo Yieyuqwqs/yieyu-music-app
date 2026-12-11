@@ -3,6 +3,7 @@ package com.yieyu.core.customsource
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,9 +69,17 @@ class CustomSourceStore(
             importedAtMs = System.currentTimeMillis(),
         )
         mutex.withLock {
-            withContext(Dispatchers.IO) {
-                directory.mkdirs()
-                scriptFile(source.id).writeText(script, Charsets.UTF_8)
+            try {
+                withContext(Dispatchers.IO) {
+                    directory.mkdirs()
+                    scriptFile(source.id).writeText(script, Charsets.UTF_8)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw CustomSourceException(
+                    "探活已通过，但保存脚本失败：${e.message ?: e.javaClass.simpleName}",
+                )
             }
             val current = _sources.value.filter { it.id != source.id }
             // 新导入的排最前：用户刚装的源通常就想先用它
@@ -83,14 +92,39 @@ class CustomSourceStore(
     /** 从链接导入：只拉脚本文件本身（限长、只认 http/https），拉完走同一探活 */
     suspend fun importFromUrl(url: String): CustomSource {
         val trimmed = url.trim()
-        val response = http.execute(
-            SandboxRequest(url = trimmed, method = "GET", timeoutMs = 20_000L),
-        )
-        if (response.statusCode !in 200..299) {
-            throw CustomSourceException("链接导入失败：HTTP ${response.statusCode}")
+        if (trimmed.isEmpty()) throw CustomSourceException("链接导入失败：链接是空的")
+        val response = try {
+            http.execute(
+                SandboxRequest(url = trimmed, method = "GET", timeoutMs = 20_000L),
+            )
+        } catch (e: CustomSourceException) {
+            throw CustomSourceException("链接导入失败（下载脚本）：${e.message}")
         }
-        val text = response.bodyText
-        if (text.isBlank()) throw CustomSourceException("链接里没有脚本内容")
+        if (response.statusCode !in 200..299) {
+            throw CustomSourceException(
+                "链接导入失败（下载脚本）：HTTP ${response.statusCode}" +
+                    if (response.statusMessage.isBlank()) "" else " ${response.statusMessage}",
+            )
+        }
+        // 非 UTF-8 响应走 bodyBase64 通道（UTF-16/GBK 脚本文件），
+        // 以前直接看 bodyText 会误报「链接里没有脚本内容」
+        val text = if (response.bodyBase64 != null) {
+            val bytes = runCatching {
+                java.util.Base64.getMimeDecoder().decode(response.bodyBase64)
+            }.getOrElse {
+                throw CustomSourceException("链接导入失败：下载到的内容解不开")
+            }
+            ScriptHeader.decodeImportedBytes(bytes)
+        } else {
+            response.bodyText
+        }
+        if (text.isBlank()) throw CustomSourceException("链接导入失败：链接里没有脚本内容")
+        if (text.trimStart().startsWith("<")) {
+            throw CustomSourceException(
+                "链接导入失败：链接返回的是网页不是脚本文件" +
+                    "（GitHub 等站点要用 raw 原始文件链接）",
+            )
+        }
         val fallback = trimmed.substringAfterLast('/').substringBefore('?')
             .removeSuffix(".js").ifBlank { "链接音源" }
         return importScript(text, fallbackName = fallback, originUrl = trimmed)
@@ -217,7 +251,13 @@ class CustomSourceStore(
             directory.mkdirs()
             val tmp = File(directory, "index.json.tmp")
             tmp.writeText(payload, Charsets.UTF_8)
-            tmp.renameTo(indexFile())
+            // rename 失败必须暴露：以前忽略返回值，界面报导入成功、
+            // 重启后源却消失，是最难查的那种假成功
+            if (!tmp.renameTo(indexFile())) {
+                // 目标已存在时部分文件系统不允许覆盖 rename，退回直写
+                indexFile().writeText(payload, Charsets.UTF_8)
+                tmp.delete()
+            }
         }
     }
 

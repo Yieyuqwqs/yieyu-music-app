@@ -9,6 +9,7 @@ import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -249,6 +250,27 @@ class UrlResolverTest {
                 peeked.cachedAtMs + UrlResolver.SAFE_TTL_MS + 1,
             ),
         )
+    }
+
+    @Test
+    fun resolve_totalTimeout_failsWithVisibleReason() = runBlocking {
+        // 通道卡死（慢网关/自定义源死等）必须在总预算内失败并给出
+        // 用户可见原因，绝不无限缓冲（2026-12-12 真机反馈）
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                delay(60_000)
+                ResolvedSource("https://x/never.mp3")
+            },
+        )
+        resolver.resolveTimeoutMs = 300
+        val startedAt = System.currentTimeMillis()
+        try {
+            resolver.resolve(song("slow"), AudioQuality.HIGH, allowCrossSource = false)
+            fail("应超时失败")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("解析超时"))
+        }
+        assertTrue(System.currentTimeMillis() - startedAt < 10_000)
     }
 
     @Test

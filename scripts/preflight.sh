@@ -182,6 +182,15 @@ if [ -n "$JS_OFFENDERS" ]; then
 else
   ok "红线：JS 引擎仅限 ALLOW_QUICKJS 沙箱文件（Rhino 禁，官方登录页 WebView 除外）"
 fi
+# QuickJS 的 R8 keep 必须写真实包名 com.dokar.quickjs（沙箱文件的 import），
+# 不是 Maven groupId io.github.dokar3：写错时 debug/单测全绿、release 真机
+# 导入探活必挂，且错误只在混淆包上出现，CI 不打 release 探活就查不出来。
+if grep -q '^-keep class com\.dokar\.quickjs\.\*\*' app/proguard-rules.pro \
+   && grep -q '^-keep class com\.dokar\.quickjs\.\*\*' core/customsource/consumer-rules.pro; then
+  ok "QuickJS keep 包名与 import 一致（com.dokar.quickjs）"
+else
+  fail "QuickJS keep 包名写错：app/proguard-rules.pro 与 core/customsource/consumer-rules.pro 都须 keep com.dokar.quickjs.**（不是 groupId io.github.dokar3）"
+fi
 if grep -rqE '^import androidx\.lifecycle\.(LiveData|MutableLiveData)|LiveData<|MutableLiveData' --include='*.kt' .; then
   fail "红线：出现 LiveData"
 else

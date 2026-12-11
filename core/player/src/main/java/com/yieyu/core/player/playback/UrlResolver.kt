@@ -13,6 +13,10 @@ import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -88,6 +92,9 @@ class UrlResolver @Inject constructor(
                 com.yieyu.core.domain.model.Lyric.EMPTY
         },
     )
+
+    /** 总超时（单测可调小验证超时路径，生产恒为 [RESOLVE_TIMEOUT_MS]） */
+    internal var resolveTimeoutMs: Long = RESOLVE_TIMEOUT_MS
 
     private val crossSourceFinder = CrossSourceFinder { platform, keyword ->
         musicRepository.search(keyword, page = 1, pageSize = 20, platform = platform)
@@ -239,7 +246,14 @@ class UrlResolver @Inject constructor(
             locks.getOrPut(key) { LockEntry() }.also { it.refs++ }
         }
         try {
-            return entry.mutex.withLock {
+            // 解析总超时（含等 single-flight 锁 + 通道链 + 跨平台换源）：
+            // 通道链自身有 18 秒预算（AppModule），这里再封顶换源段
+            // （并行搜五平台 + 最多 3 个候选逐个走链），点歌最迟
+            // RESOLVE_TIMEOUT_MS 给出结果或带通道明细的失败，
+            // 不让「缓冲中」无限持续。超时转成普通失败异常上抛，
+            // 播放器据此显示原因+重试；父协程取消仍原样上抛。
+            return withTimeout(resolveTimeoutMs) {
+            entry.mutex.withLock {
                 val hit = peek(key)
                 // force 时离线文件条目不算「刚刷新过」：peek 每次现造
                 // CachedUrl、cachedAtMs 恒为当前时刻，不排除 file: 会
@@ -289,6 +303,18 @@ class UrlResolver @Inject constructor(
                 }
                 cached
             }
+            }
+        } catch (e: TimeoutCancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            logWarn(
+                "resolve timeout platform=${song.source.name} " +
+                    "quality=${quality.name} budgetMs=$resolveTimeoutMs",
+            )
+            throw IllegalStateException(
+                "解析超时（${resolveTimeoutMs / 1000} 秒内通道链与换源均未返回），" +
+                    "检查网络后点重试",
+                e,
+            )
         } finally {
             synchronized(locks) {
                 entry.refs--
@@ -303,7 +329,15 @@ class UrlResolver @Inject constructor(
      * 成功则写入原曲缓存键并返回；无可换候选/候选也失败返回 null。
      */
     suspend fun resolveViaCrossSource(song: Song, quality: AudioQuality): CachedUrl? {
-        val cached = crossSourceResolve(song, quality, cause = null) ?: return null
+        // 同样封顶：流失败自愈的最后一步也不能无限缓冲
+        val cached = try {
+            withTimeout(resolveTimeoutMs) {
+                crossSourceResolve(song, quality, cause = null)
+            }
+        } catch (e: TimeoutCancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            null
+        } ?: return null
         put(keyOf("${song.source.name}|${song.id}", quality), cached)
         return cached
     }
@@ -468,6 +502,12 @@ class UrlResolver @Inject constructor(
         }
 
         const val CAPACITY = 64
+
+        /**
+         * 单次解析总超时（通道链 18 秒 + 换源余量）。
+         * 超过即失败可见、可重试，绝不无限缓冲。
+         */
+        const val RESOLVE_TIMEOUT_MS = 28_000L
 
         /**
          * 兜底 TTL：即使服务端说 30 分钟，也只信 5 分钟。

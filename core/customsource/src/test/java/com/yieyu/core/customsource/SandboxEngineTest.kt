@@ -209,7 +209,7 @@ class SandboxEngineTest {
                 store.importScript("console.log('no inited here')")
                 fail("未声明 inited 应导入失败")
             } catch (e: CustomSourceException) {
-                assertTrue(e.message!!.contains("musicUrl"))
+                assertTrue(e.message!!.contains("没注册"))
             }
             assertTrue("失败的导入不落盘", store.sources.value.isEmpty())
         } finally {
@@ -398,6 +398,117 @@ class SandboxEngineTest {
             assertEquals("https://cdn.example.com/utils-ok.mp3", raw)
         } finally {
             sandbox.close()
+        }
+    }
+
+    /**
+     * 回归（探活误杀）：脚本先发请求拿配置、回调里才 send inited，
+     * 且请求慢于探活宽限（800ms）。旧实现 deliver 只是 launch 就减
+     * pendingWork，awaitInited 抢在回调投递前判定「未声明 inited」。
+     */
+    @Test
+    fun import_asyncInitViaSlowRequestIsNotRejected() = runBlocking {
+        val dir = Files.createTempDirectory("custom-source-test").toFile()
+        try {
+            val slowHttp = MockHttp {
+                delay(1_200L)
+                SandboxResponse(200, "OK", emptyMap(), """{"ok":true}""")
+            }
+            val store = CustomSourceStore(dir, slowHttp)
+            val script = """
+                const { EVENT_NAMES, on, send, request } = globalThis.lx
+                on(EVENT_NAMES.request, () =>
+                  Promise.resolve('https://cdn.example.com/async-init.mp3'))
+                request('https://api.example.com/config', (err, resp) => {
+                  send(EVENT_NAMES.inited, { sources: { wy: {
+                    name: 'wy', type: 'music', actions: ['musicUrl'],
+                    qualitys: ['128k'] } } })
+                })
+            """.trimIndent()
+            val imported = store.importScript(script, fallbackName = "异步初始化源")
+            assertTrue(imported.enabled)
+            assertEquals(setOf("wy"), imported.musicUrlCodes)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * 最小落雪格式样例（按公开规范自写）：字面量事件名注册 handler、
+     * async 顶层 await send(inited)、musicUrl 同步返回字符串。
+     * send 返回 Promise、on 返回 lx，都是常见脚本会依赖的形态。
+     */
+    @Test
+    fun import_minimalLxSampleWithAwaitedSend() = runBlocking {
+        val script = """
+            /**
+             * @name 最小样例源
+             * @version 0.1.0
+             */
+            lx.on('request', ({ action, source, info }) => {
+              if (action === 'musicUrl') {
+                return 'https://cdn.example.com/' + source + '/' +
+                  info.musicInfo.songmid + '.mp3'
+              }
+              return Promise.reject(new Error('unsupported'))
+            })
+            ;(async () => {
+              await lx.send(lx.EVENT_NAMES.inited, {
+                sources: {
+                  wy: { name: '网易云', type: 'music',
+                        actions: ['musicUrl'], qualitys: ['128k', 'flac'] },
+                  tx: { name: 'QQ音乐', type: 'music',
+                        actions: ['musicUrl'], qualitys: ['128k'] },
+                },
+              })
+            })()
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, mockOk())
+        try {
+            val outcome = sandbox.initialize()
+            assertEquals(setOf("wy", "tx"), outcome.declaredSources.map { it.code }.toSet())
+            val raw = sandbox.dispatchMusicUrl(
+                LxProtocol.requestEnvelopeJson(song, "tx", "128k"),
+            )
+            assertEquals("https://cdn.example.com/tx/12345.mp3", raw)
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    /** 探活失败必须点名断点：没注册 / 注册没声明 / 声明无 musicUrl 三种文案不同 */
+    @Test
+    fun import_failureMessagesNameTheStep() = runBlocking {
+        val dir = Files.createTempDirectory("custom-source-test").toFile()
+        try {
+            val store = CustomSourceStore(dir, mockOk())
+            suspend fun expectImportFailure(script: String, needle: String) {
+                try {
+                    store.importScript(script)
+                    fail("应导入失败：$needle")
+                } catch (e: CustomSourceException) {
+                    assertTrue(
+                        "文案应包含「$needle」，实际：${e.message}",
+                        e.message!!.contains(needle),
+                    )
+                }
+            }
+            expectImportFailure("console.log('nothing')", "没注册")
+            expectImportFailure(
+                "lx.on('request', () => Promise.resolve('https://x.example.com/a.mp3'))",
+                "没发送",
+            )
+            expectImportFailure(
+                """
+                lx.on('request', () => Promise.resolve('https://x.example.com/a.mp3'))
+                lx.send('inited', { sources: { wy: {
+                  name: 'wy', type: 'music', actions: ['lyric'], qualitys: [] } } })
+                """.trimIndent(),
+                "没有一个声明 musicUrl",
+            )
+            assertTrue(store.sources.value.isEmpty())
+        } finally {
+            dir.deleteRecursively()
         }
     }
 }

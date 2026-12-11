@@ -1,6 +1,8 @@
 package com.yieyu.core.customsource.ui
 
+import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -36,8 +38,10 @@ import com.yieyu.core.customsource.CustomSource
 import com.yieyu.core.customsource.CustomSourceException
 import com.yieyu.core.customsource.CustomSourceStore
 import com.yieyu.core.customsource.SandboxLimits
+import com.yieyu.core.customsource.ScriptHeader
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,46 +77,156 @@ class CustomSourceViewModel @Inject constructor(
     private val _state = MutableStateFlow(CustomSourceUiState())
     val state: StateFlow<CustomSourceUiState> = _state.asStateFlow()
 
-    fun importText(text: String, fallbackName: String = "") = runTask("已导入并启用") {
-        store.importScript(text, fallbackName = fallbackName)
+    fun importText(text: String, fallbackName: String = "") = runTask {
+        importedMessage(store.importScript(text, fallbackName = fallbackName))
     }
 
-    fun importUrl(url: String) = runTask("已从链接导入并启用") {
-        store.importFromUrl(url)
+    fun importUrl(url: String) = runTask {
+        importedMessage(store.importFromUrl(url), from = "链接")
     }
 
-    fun update(id: String) = runTask("已更新到链接里的最新版") {
-        store.updateFromOrigin(id)
+    /**
+     * 文件导入：读 SAF Uri → 解码 → 与粘贴相同的探活。读文件这一步
+     * 必须在 runTask 里（busy 占位 + 错误原样显示）：以前它在 runTask
+     * 外面 runCatching.getOrNull()，权限失效/文件过大/读失败全被吞成
+     * 空文本，最后只显示「脚本内容是空的」，与真实原因毫不相干；
+     * 读完时若正好有别的导入在忙，importText 还会静默丢弃这次导入。
+     */
+    fun importFile(context: Context, uri: Uri) = runTask {
+        val (text, displayName) = withContext(Dispatchers.IO) {
+            readScriptFile(context, uri)
+        }
+        val fallback = displayName.substringBeforeLast('.').ifBlank { "文件音源" }
+        importedMessage(
+            store.importScript(text, fallbackName = fallback),
+            from = "文件「$displayName」",
+        )
     }
 
-    fun setEnabled(id: String, enabled: Boolean) = runTask(null) {
+    fun update(id: String) = runTask {
+        val updated = store.updateFromOrigin(id)
+        "已更新「${updated.meta.name}」到链接里的最新版"
+    }
+
+    fun setEnabled(id: String, enabled: Boolean) = runTask {
         store.setEnabled(id, enabled)
+        null
     }
 
-    fun moveUp(id: String) = runTask(null) { store.moveUp(id) }
+    fun moveUp(id: String) = runTask { store.moveUp(id); null }
 
-    fun delete(id: String) = runTask("已删除") { store.delete(id) }
+    fun delete(id: String) = runTask { store.delete(id); "已删除" }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
-    private fun runTask(successMessage: String?, block: suspend () -> Unit) {
-        if (_state.value.busy) return
+    /** 成功文案带脚本名与声明平台：用户能确认装上的是哪一份、能解析哪家 */
+    private fun importedMessage(source: CustomSource, from: String? = null): String {
+        val codes = source.musicUrlCodes.sorted().joinToString("/")
+        val head = if (from == null) "已导入并启用" else "已从$from导入并启用"
+        return "$head「${source.meta.name}」" +
+            if (codes.isBlank()) "" else "（支持 $codes）"
+    }
+
+    /**
+     * 限长读入 + 编码识别。原始字节上限给脚本上限的两倍：UTF-16 存的
+     * 脚本字节数翻倍，解码后的正文上限由 normalizeImported 再判一次。
+     * 每种失败都抛带阶段的 [CustomSourceException]，绝不吞成空文本。
+     */
+    private fun readScriptFile(context: Context, uri: Uri): Pair<String, String> {
+        val displayName = queryDisplayName(context, uri)
+        val input = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (e: SecurityException) {
+            throw CustomSourceException(
+                "文件导入失败（读取「$displayName」）：没有读取权限，文件可能已被移动或授权已失效，请重新选择",
+            )
+        } catch (e: Exception) {
+            throw CustomSourceException(
+                "文件导入失败（读取「$displayName」）：${e.message ?: e.javaClass.simpleName}",
+            )
+        } ?: throw CustomSourceException(
+            "文件导入失败（读取「$displayName」）：打不开这个文件，请重新选择",
+        )
+        val bytes = input.use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            val out = java.io.ByteArrayOutputStream()
+            while (true) {
+                val read = try {
+                    stream.read(buffer)
+                } catch (e: Exception) {
+                    throw CustomSourceException(
+                        "文件导入失败（读取「$displayName」）：${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > SandboxLimits.MAX_SCRIPT_BYTES * 2) {
+                    throw CustomSourceException(
+                        "文件导入失败：「$displayName」太大" +
+                            "（超过 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB 脚本上限）",
+                    )
+                }
+            }
+            out.toByteArray()
+        }
+        if (bytes.isEmpty()) {
+            throw CustomSourceException("文件导入失败：「$displayName」是空文件")
+        }
+        // 解码失败的文案已点名编码；补上文件名方便用户对号
+        val text = try {
+            ScriptHeader.decodeImportedBytes(bytes)
+        } catch (e: CustomSourceException) {
+            throw CustomSourceException("文件导入失败（「$displayName」）：${e.message}")
+        }
+        return text to displayName
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String {
+        val name = runCatching {
+            context.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return name?.takeIf { it.isNotBlank() } ?: "所选文件"
+    }
+
+    private fun runTask(block: suspend () -> String?) {
+        if (_state.value.busy) {
+            // 不静默丢弃：用户点了导入却毫无反应是最难查的那种失败
+            _state.update { it.copy(message = "正在处理上一个操作，稍等一下再导入") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busy = true, message = null) }
             try {
-                block()
+                val successMessage = block()
                 _state.update { it.copy(busy = false, message = successMessage) }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(busy = false) }
+                throw e
             } catch (e: CustomSourceException) {
                 _state.update { it.copy(busy = false, message = e.message) }
             } catch (e: LinkageError) {
                 // 脚本引擎 native 库加载失败（ABI/R8 keep 等）是 Error 不是 Exception，
-                // 不接住会直接崩；降级成提示，其余解析通道不受影响
+                // 不接住会直接崩；降级成提示，其余解析通道不受影响。
+                // 类名一起显示：UnsatisfiedLinkError 的 message 有时为空，
+                // 只写「未知错误」等于没说。
                 _state.update {
-                    it.copy(busy = false, message = "脚本引擎加载失败：${e.message ?: "未知错误"}")
+                    it.copy(
+                        busy = false,
+                        message = "脚本引擎加载失败（${e.javaClass.simpleName}）：" +
+                            (e.message ?: "native 库未能加载"),
+                    )
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 _state.update {
-                    it.copy(busy = false, message = "操作失败：${e.message ?: "未知错误"}")
+                    it.copy(
+                        busy = false,
+                        message = "操作失败（${e.javaClass.simpleName}）：" +
+                            (e.message ?: "未知错误"),
+                    )
                 }
             }
         }
@@ -256,34 +370,6 @@ fun CustomSourceSettingsPage(
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }
             },
         )
-    }
-}
-
-/** 文件导入：限长读入后走与粘贴相同的探活路径 */
-private fun CustomSourceViewModel.importFile(context: android.content.Context, uri: Uri) {
-    viewModelScope.launch {
-        val text = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    val out = java.io.ByteArrayOutputStream()
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        out.write(buffer, 0, read)
-                        if (out.size() > SandboxLimits.MAX_SCRIPT_BYTES) {
-                            throw CustomSourceException("脚本文件太大")
-                        }
-                    }
-                    out.toString(Charsets.UTF_8.name())
-                }
-            }.getOrNull()
-        }
-        if (text.isNullOrBlank()) {
-            importText("")
-        } else {
-            importText(text, fallbackName = "文件音源")
-        }
     }
 }
 

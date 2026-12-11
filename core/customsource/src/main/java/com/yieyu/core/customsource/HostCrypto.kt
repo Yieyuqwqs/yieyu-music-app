@@ -51,6 +51,19 @@ object HostCrypto {
                     ),
                 )
             }
+            "aesDecrypt" -> buildJsonObject {
+                put(
+                    "dataB64",
+                    b64(
+                        aesDecrypt(
+                            data = req.bytes("dataB64"),
+                            mode = req.str("mode").orEmpty(),
+                            key = req.bytes("keyB64"),
+                            iv = req.bytes("ivB64"),
+                        ),
+                    ),
+                )
+            }
             "rsaEncrypt" -> buildJsonObject {
                 put("dataB64", b64(rsaEncrypt(req.bytes("dataB64"), req.str("key").orEmpty())))
             }
@@ -82,7 +95,20 @@ object HostCrypto {
     }
 
     /** mode 形如 aes-128-cbc / aes-256-ecb（落雪约定）；填充 PKCS5 */
-    fun aesEncrypt(data: ByteArray, mode: String, key: ByteArray, iv: ByteArray): ByteArray {
+    fun aesEncrypt(data: ByteArray, mode: String, key: ByteArray, iv: ByteArray): ByteArray =
+        aes(data, mode, key, iv, encrypt = true)
+
+    /** 与 [aesEncrypt] 对称；官方工具面只有加密，个别脚本会调解密，一并给 */
+    fun aesDecrypt(data: ByteArray, mode: String, key: ByteArray, iv: ByteArray): ByteArray =
+        aes(data, mode, key, iv, encrypt = false)
+
+    private fun aes(
+        data: ByteArray,
+        mode: String,
+        key: ByteArray,
+        iv: ByteArray,
+        encrypt: Boolean,
+    ): ByteArray {
         checkSize(data.size)
         val parts = mode.trim().lowercase().split("-")
         if (parts.size != 3 || parts[0] != "aes") {
@@ -96,20 +122,22 @@ object HostCrypto {
         if (key.size !in setOf(16, 24, 32)) {
             throw CustomSourceException("AES 密钥长度不对（${key.size} 字节）")
         }
+        val opName = if (encrypt) "加密" else "解密"
         return try {
             val cipher = Cipher.getInstance("AES/$cipherMode/PKCS5Padding")
             val keySpec = SecretKeySpec(key, "AES")
+            val cipherOp = if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE
             if (cipherMode == "CBC") {
                 if (iv.size != 16) throw CustomSourceException("AES-CBC 的 IV 必须是 16 字节")
-                cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv))
+                cipher.init(cipherOp, keySpec, IvParameterSpec(iv))
             } else {
-                cipher.init(Cipher.ENCRYPT_MODE, keySpec)
+                cipher.init(cipherOp, keySpec)
             }
             cipher.doFinal(data)
         } catch (e: CustomSourceException) {
             throw e
         } catch (e: Exception) {
-            throw CustomSourceException("AES 加密失败：${e.message ?: "参数不对"}")
+            throw CustomSourceException("AES $opName 失败：${e.message ?: "参数不对"}")
         }
     }
 

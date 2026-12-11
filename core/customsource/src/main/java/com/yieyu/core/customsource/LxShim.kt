@@ -230,7 +230,7 @@ internal object LxShim {
       setTimeout(function () { callback(e); }, 0);
       return function () {};
     }
-    requestCallbacks[id] = callback;
+    requestCallbacks[id] = { callback: callback, binary: !!options.binary };
     hostRequest(id, JSON.stringify({
       url: String(url),
       method: String(options.method || 'GET'),
@@ -242,14 +242,29 @@ internal object LxShim {
     return function cancel() { delete requestCallbacks[id]; };
   }
   globalThis.__lx_deliver = function (id, payloadJson) {
-    var callback = requestCallbacks[id];
-    if (!callback) return;
+    var entry = requestCallbacks[id];
+    if (!entry) return;
     delete requestCallbacks[id];
+    var callback = entry.callback;
     var payload = JSON.parse(payloadJson);
     if (payload.error) { callback(new Error(payload.error)); return; }
     var resp = payload.response;
+    // 响应头名宿主统一小写；脚本可能按 Content-Type 这种写法查，
+    // 两种形态都给（JS 对象里大小写不同的键互不冲突）
+    if (resp.headers) {
+      var names = Object.keys(resp.headers);
+      for (var hi = 0; hi < names.length; hi++) {
+        var titled = names[hi].replace(/(^|-)([a-z])/g, function (m, dash, ch) {
+          return dash + ch.toUpperCase();
+        });
+        if (!(titled in resp.headers)) resp.headers[titled] = resp.headers[names[hi]];
+      }
+    }
     if (resp.bodyBase64) {
       resp.body = wrapBytes(b64ToBytes(resp.bodyBase64));
+    } else if (entry.binary) {
+      // 脚本显式要二进制（options.binary）：body 给字节而不是文本/JSON
+      resp.body = wrapBytes(toBytes(resp.bodyText || ''));
     } else {
       var text = resp.bodyText || '';
       var trimmed = text.trim();
@@ -363,10 +378,21 @@ internal object LxShim {
     currentScriptInfo: __LX_SCRIPT_INFO_JSON__,
     request: lxRequest,
     on: function (eventName, handler) {
-      if (eventName === 'request') requestHandler = handler;
+      if (eventName === 'request') {
+        requestHandler = handler;
+        // 通知宿主已注册：探活失败文案靠它区分「没注册」与「注册了
+        // 但没发 inited」；脚本伪造这个事件也只影响错误文案，无能力
+        try {
+          hostSend(JSON.stringify({ event: '__handlerRegistered', data: {} }));
+        } catch (e) {}
+      }
+      return lx;
     },
     send: function (eventName, data) {
       hostSend(JSON.stringify({ event: String(eventName), data: data || {} }));
+      // 落雪宿主的 send 返回 Promise，个别脚本会 await/.then 它；
+      // 返回 undefined 会让这类脚本在顶层直接 TypeError 被误杀
+      return Promise.resolve();
     },
     utils: {
       crypto: {
@@ -374,6 +400,15 @@ internal object LxShim {
         aesEncrypt: function (data, mode, key, iv) {
           return wrapBytes(b64ToBytes(cryptoCall({
             op: 'aesEncrypt',
+            dataB64: bytesToB64(toBytes(data)),
+            mode: String(mode),
+            keyB64: bytesToB64(toBytes(key)),
+            ivB64: iv ? bytesToB64(toBytes(iv)) : ''
+          }).dataB64));
+        },
+        aesDecrypt: function (data, mode, key, iv) {
+          return wrapBytes(b64ToBytes(cryptoCall({
+            op: 'aesDecrypt',
             dataB64: bytesToB64(toBytes(data)),
             mode: String(mode),
             keyB64: bytesToB64(toBytes(key)),

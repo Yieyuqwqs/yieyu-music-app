@@ -1780,7 +1780,10 @@ private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
 private fun StatusSlot(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
     val tokens = LocalYieYuTokens.current
     Box(
-        modifier = Modifier.fillMaxWidth().height(40.dp),
+        // 错误时允许长高到 3 行：通道明细（哪条超时/被拒）必须看得全，
+        // 2 行截断等于没报。平时仍是 40dp 固定槽不抖。
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = 40.dp, max = 64.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1792,7 +1795,7 @@ private fun StatusSlot(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
                     text = state.error,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFE5484D),
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )

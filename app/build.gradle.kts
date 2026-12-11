@@ -43,6 +43,18 @@ val appVersionName: String = releaseProp("VERSION_NAME") ?: "1.0.1"
 // TamperCheck 的预期签名指纹（SHA-256，逗号分隔可多值，轮换期并存）；
 // 未注入 = 不判签名（正式 keystore 就绪后由 CI secrets 注入，见 RELEASE.md）
 val expectedCertSha256: String = releaseProp("EXPECTED_CERT_SHA256") ?: ""
+// 指纹已注入却没有正式签名 = 出来的 release 包必然签名不符、
+// TamperCheck 判 compromised 摘凭据头（登录直连全灭）。这种
+// secrets 配置不一致必须构建期大声失败，绝不静默出自废包
+// （2026-12-12 release 真机「放不了歌」排查项）。
+if (expectedCertSha256.isNotBlank() && !hasReleaseSigning) {
+    throw GradleException(
+        "EXPECTED_CERT_SHA256 已注入但未配置正式签名（KEYSTORE_FILE 等）：" +
+            "此包签名必然与预期指纹不符、防篡改会摘凭据头。" +
+            "请同时配置 KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD，" +
+            "或清空 EXPECTED_CERT_SHA256 走未判定路径。",
+    )
+}
 
 android {
     namespace = "com.yieyu.music"

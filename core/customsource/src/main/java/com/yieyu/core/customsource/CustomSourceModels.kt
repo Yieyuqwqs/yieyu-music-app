@@ -12,14 +12,22 @@ object SandboxLimits {
     /** 脚本体大小上限（导入时拦，防把几十 MB 文本塞进引擎） */
     const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 
-    /** 引擎堆内存上限（每脚本独立上下文） */
-    const val MEMORY_LIMIT_BYTES = 32L * 1024 * 1024
+    /**
+     * 引擎堆内存上限（每脚本独立上下文，且全局只活一个引擎）。
+     * 社区脚本多为混淆打包，字符串表展开后 32MB 容易在探活解析期
+     * 就 OOM 被误杀；64MB 仍是硬上限，内存炸弹照样拦得住。
+     */
+    const val MEMORY_LIMIT_BYTES = 64L * 1024 * 1024
 
     /** 引擎栈上限：与引擎默认一致，避免 native 栈溢出变崩溃而不是 JS 错误 */
     const val MAX_STACK_BYTES = 256L * 1024
 
-    /** 单次 evaluate 的硬超时（顶层初始化 / 回调投递），死循环靠它中断 */
-    const val EVALUATE_TIMEOUT_MS = 5_000L
+    /**
+     * 单次 evaluate 的硬超时（顶层初始化 / 回调投递），死循环靠它中断。
+     * 大体积混淆脚本在中低端机上顶层解析+初始化可能超过 5 秒，
+     * 超时即中毒放弃属于误杀；10 秒仍远小于探活/解析总超时。
+     */
+    const val EVALUATE_TIMEOUT_MS = 10_000L
 
     /** 一次 musicUrl 解析的总超时（含脚本内多次请求） */
     const val RESOLVE_TIMEOUT_MS = 30_000L

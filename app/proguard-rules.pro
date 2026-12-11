@@ -88,8 +88,13 @@
 # --- QuickJS 沙箱（dokar3）：JNI 入口类与回调接口靠类名/方法名绑定，
 # 引擎的 native 层按签名回调 Kotlin。整包 keep 只损失这一小块混淆，
 # 换沙箱不因改名在真机上静默失效（自定义源是用户脚本入口，坏了难查）。
--keep class io.github.dokar3.quickjs.** { *; }
--dontwarn io.github.dokar3.quickjs.**
+# 注意包名是 com.dokar.quickjs（见 QuickJsSandbox 的 import），不是
+# Maven groupId io.github.dokar3——曾按 groupId 写 keep，等于没 keep，
+# release 包里绑定接口/回调类被 R8 改名后 native 按原名找不到类，
+# 脚本导入探活在真机 release 上必挂（debug/JVM 单测不混淆所以全绿）。
+# preflight 有一条守卫盯着这里与 import 包名一致，别再写错。
+-keep class com.dokar.quickjs.** { *; }
+-dontwarn com.dokar.quickjs.**
 
 # --- Hilt/Dagger：官方 AAR 自带 consumer rules 生成代码本可混淆；
 # 这里只钉住反射入口——HiltAndroidApp 生成的组件管理器按约定类名
@@ -138,3 +143,11 @@
 # 行号本身不泄露逻辑），去掉源文件名减小信息面。
 -keepattributes LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# --- 序列化 DTO 全域 keep（2026-12-12 release 排查补） -------------
+# 原规则只整包 keep network.model/config；download/backup/library/
+# persistence/stats 的 @Serializable DTO 靠 -if 规则保 Companion。
+# 生成的 serializer 本不靠字段名反射，但整包 keep 成本极小（DTO
+# 无逻辑），消除 release 专属「序列化器找不到/字段错位」整类风险。
+-keep @kotlinx.serialization.Serializable class com.yieyu.** { *; }
+-keep,includedescriptorclasses class com.yieyu.**$$serializer { *; }
