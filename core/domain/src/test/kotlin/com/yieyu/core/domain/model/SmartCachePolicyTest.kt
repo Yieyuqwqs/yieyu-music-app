@@ -21,10 +21,10 @@ class SmartCachePolicyTest {
     fun candidates_onlyFrequentNotCachedNotLocal() {
         val stats = ListeningStatsSnapshot(
             songs = listOf(
-                stat("hot", SmartCacheNetworkPolicy.MIN_PLAY_COUNT + 2),
-                stat("warm", SmartCacheNetworkPolicy.MIN_PLAY_COUNT),
-                stat("cold", SmartCacheNetworkPolicy.MIN_PLAY_COUNT - 1),
-                stat("cached", SmartCacheNetworkPolicy.MIN_PLAY_COUNT + 5),
+                stat("hot", SmartCachePolicy.MIN_PLAY_COUNT + 2),
+                stat("warm", SmartCachePolicy.MIN_PLAY_COUNT),
+                stat("cold", SmartCachePolicy.MIN_PLAY_COUNT - 1),
+                stat("cached", SmartCachePolicy.MIN_PLAY_COUNT + 5),
                 SongPlayStat(
                     song = Song(id = "local:content://x", title = "本地", artist = "甲"),
                     playCount = 99,
@@ -33,7 +33,7 @@ class SmartCachePolicyTest {
                 ),
             ),
         )
-        val result = SmartCacheNetworkPolicy.candidates(
+        val result = SmartCachePolicy.candidates(
             stats,
             cachedKeys = setOf("${MusicPlatform.NETEASE.name}|cached"),
         )
@@ -43,27 +43,27 @@ class SmartCachePolicyTest {
     @Test
     fun candidates_cappedPerRound() {
         val stats = ListeningStatsSnapshot(
-            songs = (1..30).map { stat("s$it", SmartCacheNetworkPolicy.MIN_PLAY_COUNT + it) },
+            songs = (1..30).map { stat("s$it", SmartCachePolicy.MIN_PLAY_COUNT + it) },
         )
-        val result = SmartCacheNetworkPolicy.candidates(stats, cachedKeys = emptySet())
-        assertEquals(SmartCacheNetworkPolicy.MAX_PER_ROUND, result.size)
+        val result = SmartCachePolicy.candidates(stats, cachedKeys = emptySet())
+        assertEquals(SmartCachePolicy.MAX_PER_ROUND, result.size)
         // 次数多的在前
         assertEquals("s30", result.first().id)
     }
 
     @Test
     fun networkPolicy_wifiOnlyBlocksMetered() {
-        assertTrue(SmartCacheNetworkPolicy.networkAllowed(SmartCacheNetworkPolicy.WIFI_ONLY, online = true, metered = false))
-        assertFalse(SmartCacheNetworkPolicy.networkAllowed(SmartCacheNetworkPolicy.WIFI_ONLY, online = true, metered = true))
-        assertTrue(SmartCacheNetworkPolicy.networkAllowed(SmartCacheNetworkPolicy.ANY, online = true, metered = true))
-        assertFalse(SmartCacheNetworkPolicy.networkAllowed(SmartCacheNetworkPolicy.ANY, online = false, metered = false))
-        assertNull(SmartCacheNetworkPolicy.networkBlockReason(SmartCacheNetworkPolicy.WIFI_ONLY, true, false))
+        assertTrue(SmartCachePolicy.networkAllowed(SmartCacheNetworkPolicy.WIFI_ONLY, online = true, metered = false))
+        assertFalse(SmartCachePolicy.networkAllowed(SmartCacheNetworkPolicy.WIFI_ONLY, online = true, metered = true))
+        assertTrue(SmartCachePolicy.networkAllowed(SmartCacheNetworkPolicy.ANY, online = true, metered = true))
+        assertFalse(SmartCachePolicy.networkAllowed(SmartCacheNetworkPolicy.ANY, online = false, metered = false))
+        assertNull(SmartCachePolicy.networkBlockReason(SmartCacheNetworkPolicy.WIFI_ONLY, true, false))
         assertTrue(
-            SmartCacheNetworkPolicy.networkBlockReason(SmartCacheNetworkPolicy.WIFI_ONLY, true, true)!!
+            SmartCachePolicy.networkBlockReason(SmartCacheNetworkPolicy.WIFI_ONLY, true, true)!!
                 .contains("移动数据"),
         )
         assertTrue(
-            SmartCacheNetworkPolicy.networkBlockReason(SmartCacheNetworkPolicy.ANY, false, false)!!
+            SmartCachePolicy.networkBlockReason(SmartCacheNetworkPolicy.ANY, false, false)!!
                 .contains("无网络"),
         )
     }
@@ -84,20 +84,20 @@ class SmartCachePolicyTest {
             entry("mid", 100, lastUsed = 200),
         )
         val limit = 150L * 1024L * 1024L
-        val plan = SmartCacheNetworkPolicy.evictionPlan(entries, limit)
+        val plan = SmartCachePolicy.evictionPlan(entries, limit)
         // 总 300MB → 淘汰最旧两首剩 100MB，不动最近听的
         assertEquals(listOf("old", "mid"), plan.map { it.song.id })
         // 没超限不淘汰；不限（0）不淘汰
-        assertTrue(SmartCacheNetworkPolicy.evictionPlan(entries, Long.MAX_VALUE).isEmpty())
-        assertTrue(SmartCacheNetworkPolicy.evictionPlan(entries, 0L).isEmpty())
+        assertTrue(SmartCachePolicy.evictionPlan(entries, Long.MAX_VALUE).isEmpty())
+        assertTrue(SmartCachePolicy.evictionPlan(entries, 0L).isEmpty())
     }
 
     @Test
     fun preferCached_onlyWhenQualityNotLower() {
-        assertTrue(SmartCacheNetworkPolicy.preferCached(AudioQuality.HIGH, AudioQuality.HIGH))
-        assertTrue(SmartCacheNetworkPolicy.preferCached(AudioQuality.HIGH, AudioQuality.STANDARD))
-        assertFalse(SmartCacheNetworkPolicy.preferCached(AudioQuality.HIGH, AudioQuality.FLAC))
-        assertFalse(SmartCacheNetworkPolicy.preferCached(AudioQuality.STANDARD, AudioQuality.HIGH))
+        assertTrue(SmartCachePolicy.preferCached(AudioQuality.HIGH, AudioQuality.HIGH))
+        assertTrue(SmartCachePolicy.preferCached(AudioQuality.HIGH, AudioQuality.STANDARD))
+        assertFalse(SmartCachePolicy.preferCached(AudioQuality.HIGH, AudioQuality.FLAC))
+        assertFalse(SmartCachePolicy.preferCached(AudioQuality.STANDARD, AudioQuality.HIGH))
     }
 
     @Test

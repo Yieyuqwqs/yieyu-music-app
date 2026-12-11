@@ -260,10 +260,16 @@ class UrlResolverTest {
             emptyRepository,
             offlineCacheWith(cachedSong, AudioQuality.HIGH),
         )
+        // resolve 前 peek 不给低档缓存（DataSource 拿不到会走 warmUp→resolve 联网取高档）
+        assertNull(online.peek(UrlResolver.keyOf("NETEASE|43", AudioQuality.FLAC)))
         val resolved = online.resolve(cachedSong, AudioQuality.FLAC)
         assertEquals("https://x/43.flac", resolved.url)
-        // peek 不给低档缓存（DataSource 会走 resolve 联网）
-        assertNull(online.peek(UrlResolver.keyOf("NETEASE|43", AudioQuality.FLAC)))
+        // resolve 后 peek 必须给刚解析的 FLAC 直链：warmUp 后重新 prepare，
+        // DataSource 正是靠 peek 拿到它，不能又回退到低档离线文件
+        assertEquals(
+            "https://x/43.flac",
+            online.peek(UrlResolver.keyOf("NETEASE|43", AudioQuality.FLAC))!!.url,
+        )
 
         // 联网失败（断网）：低档缓存兜底，实际音质如实标注
         val offline = UrlResolver(
