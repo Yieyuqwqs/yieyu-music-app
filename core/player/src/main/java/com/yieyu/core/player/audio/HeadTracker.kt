@@ -122,6 +122,13 @@ internal class HeadTracker(
 
     private var listenerGeneration = -1L
 
+    // 以下姿态状态只在传感器线程读写（stop() 不碰，靠代次变化在首帧重置）
+    private val reference = FloatArray(4)
+    private var hasReference = false
+    private var previousRaw: FloatArray? = null
+    private var previousNanos = 0L
+    private var lastSentBasis: FloatArray? = null
+
     private fun listenerFor(gen: Long): SensorEventListener {
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {

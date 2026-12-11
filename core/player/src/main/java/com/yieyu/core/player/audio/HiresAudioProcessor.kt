@@ -113,7 +113,8 @@ class HiresAudioProcessor : BaseAudioProcessor() {
         return out
     }
 
-    override fun queueEndOfStream() {
+    // BaseAudioProcessor.queueEndOfStream() 是 final，排空钩子是 onQueueEndOfStream
+    override fun onQueueEndOfStream() {
         val core = resampler
         if (active && core != null && !endOfStreamQueued) {
             endOfStreamQueued = true
@@ -142,7 +143,6 @@ class HiresAudioProcessor : BaseAudioProcessor() {
             chunks.forEach { out.put(it) }
             out.flip()
         }
-        super.queueEndOfStream()
     }
 
     override fun onFlush() {

@@ -308,13 +308,20 @@ extern "C" void yieyu_conv_reset(yieyu_conv *c) {
 
 extern "C" void yieyu_conv_debug(yieyu_conv *c, int *out, int count) {
     if (c == nullptr || out == nullptr || count <= 0) return;
-    auto active = std::atomic_load_explicit(&c->active_core,
+    /* 与 yieyu_conv_ready 一致：刚 load 的新房间还在 pending（等音频线程
+     * 块首取走交叉淡化），debug 应报这份已装载 IR 的分区/探针，
+     * 而不是尚在出声的旧核（首次装载时旧核是空核，分区恒为 0）。 */
+    auto holder = std::atomic_load_explicit(&c->pending_core,
                                             std::memory_order_acquire);
-    if (!active) {
+    if (!holder) {
+        holder = std::atomic_load_explicit(&c->active_core,
+                                           std::memory_order_acquire);
+    }
+    if (!holder) {
         for (int i = 0; i < count && i < 10; ++i) out[i] = 0;
         return;
     }
-    auto &core = active->core;
+    auto &core = holder->core;
     const unsigned long long blocks = core.blocks_done();
     const int values[10] = {
         yieyu_conv_ready(c),

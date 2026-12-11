@@ -71,7 +71,9 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putBoolean(KEY_HRTF_WANTED, safe.hrtfWanted)
             .apply {
                 // null 不写键：保留「从没存过」的迁移信号，别被一次无关调音抹掉
-                if (safe.masterGain != null) putFloat(KEY_MASTER_GAIN, safe.masterGain)
+                // 跨模块 public 属性不能 smart cast，先落本地变量
+                val masterGain = safe.masterGain
+                if (masterGain != null) putFloat(KEY_MASTER_GAIN, masterGain)
             }
             .apply()
     }

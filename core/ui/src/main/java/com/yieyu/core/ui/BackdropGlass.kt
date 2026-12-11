@@ -21,11 +21,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.drawLayer
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.IntSize
@@ -201,8 +203,9 @@ private fun blurPaint(radiusPx: Float): Paint {
     val saturation = AndroidRenderEffect.createColorFilterEffect(
         ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.15f) }),
     )
+    // Paint.setRenderEffect 返回 Paint 而非 Unit，Kotlin 不生成合成属性，必须显式调用
     return Paint().apply {
-        renderEffect = AndroidRenderEffect.createChainEffect(blur, saturation)
+        setRenderEffect(AndroidRenderEffect.createChainEffect(blur, saturation))
     }
 }
 
