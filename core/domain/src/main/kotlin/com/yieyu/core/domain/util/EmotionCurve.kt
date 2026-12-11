@@ -100,7 +100,7 @@ object EmotionCurve {
         return (sum / known * 0.85f).coerceIn(0f, 1f)
     }
 
-    private data class LineScore(val valence: Float, val arousal: Float, val hits: Int)
+    internal data class LineScore(val valence: Float, val arousal: Float, val hits: Int)
 
     private fun scoreLines(lines: List<LyricLine>, seconds: Float): LineScore {
         if (lines.isEmpty()) return LineScore(0f, BASE_AROUSAL * 0.7f, 0)
