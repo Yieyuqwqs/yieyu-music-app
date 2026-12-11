@@ -56,7 +56,18 @@ object SandboxHttpPolicy {
         "keep-alive", "te", "trailer", "upgrade", "proxy-authorization",
     )
 
-    private val BLOCKED_HOSTS = setOf("169.254.169.254", "metadata.google.internal")
+    /**
+     * 云元数据端点（规范化后的形态）：AWS/GCP/Azure 链路本地、阿里云、
+     * ECS 任务元数据、AWS IMDS IPv6。对手机毫无正当用途，整组封禁。
+     * IPv6 写展开形态，与 [canonicalHost] 的输出对齐。
+     */
+    private val BLOCKED_HOSTS = setOf(
+        "169.254.169.254",
+        "169.254.170.2",
+        "100.100.100.200",
+        "metadata.google.internal",
+        "fd00:ec2:0:0:0:0:0:254",
+    )
 
     /** 校验并归一请求；不合规抛 [CustomSourceException]，文案直接回给脚本与用户 */
     fun validate(request: SandboxRequest, allowCleartext: Boolean): SandboxRequest {
@@ -67,14 +78,23 @@ object SandboxHttpPolicy {
         if (scheme != "http" && scheme != "https") {
             throw CustomSourceException("脚本只能发 http/https 请求，已拒绝 ${scheme ?: "未知协议"} 地址")
         }
-        val host = uri.host?.lowercase()
-        if (host.isNullOrBlank()) throw CustomSourceException("脚本请求的地址没有主机名")
         if (uri.userInfo != null) throw CustomSourceException("脚本请求地址不许带 userinfo")
-        // 封禁判定必须看规范化后的主机：尾随点（metadata.google.internal.）
-        // 与 inet_aton 异形 IP（0xA9FEA9FE / 169.254.43518）都会被 OkHttp
-        // 规范化成被封地址，只比对原始字符串会被绕过
-        val canonicalHost = url.toHttpUrlOrNull()?.host?.removeSuffix(".") ?: host.removeSuffix(".")
-        if (canonicalHost in BLOCKED_HOSTS) {
+        // 以 OkHttp 实际要连的 URL 为准解析（它过不了的地址执行层也发不出去，
+        // 在这里给出人话而不是让 builder.url 抛裸 IllegalArgumentException）。
+        // 注意 java.net.URI 对 169.254.43518 这类异形 IP 的 host 为 null，
+        // 不能拿它当主机存在性的判据。
+        val httpUrl = url.toHttpUrlOrNull()
+            ?: throw CustomSourceException("脚本请求的地址不合法：${url.take(120)}")
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
+            throw CustomSourceException("脚本请求地址不许带 userinfo")
+        }
+        val host = httpUrl.host
+        if (host.isBlank()) throw CustomSourceException("脚本请求的地址没有主机名")
+        // 封禁判定必须看规范化后的主机。OkHttp 只规范化大小写/IDN/百分号
+        // 编码，inet_aton 异形 IP（0xA9FEA9FE / 169.254.43518 / 八进制）
+        // 它原样当主机名交给系统解析器，解析器再按 inet_aton 语义还原成
+        // 被封地址——只比对 OkHttp 的 host 字符串会被绕过，必须自己还原。
+        if (canonicalHost(host) in BLOCKED_HOSTS) {
             throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
         }
         if (scheme == "http" && !allowCleartext) {
@@ -101,6 +121,110 @@ object SandboxHttpPolicy {
             headers = headers,
             timeoutMs = request.timeoutMs.coerceIn(1_000L, SandboxLimits.MAX_REQUEST_TIMEOUT_MS),
         )
+    }
+
+    /**
+     * 主机规范化：小写、Unicode 点号归一、去尾随点，再把 inet_aton 异形
+     * IPv4 与 IPv4 映射/兼容 IPv6 还原成点分十进制，普通 IPv6 展开。
+     * 全数字段但超出 inet_aton 合法范围的直接拒绝——这类地址各解析器
+     * 语义不一致，留着就是绕过面。
+     */
+    private fun canonicalHost(rawHost: String): String {
+        var host = rawHost.lowercase()
+            .replace('。', '.').replace('．', '.').replace('｡', '.')
+            .trimEnd('.')
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length - 1)
+        }
+        if (':' in host) return canonicalIpv6(host)
+        return inetAton(host) ?: host
+    }
+
+    /** inet_aton 语义还原；非全数字段返回 null（普通主机名），非法数字形抛错 */
+    private fun inetAton(host: String): String? {
+        val parts = host.split('.')
+        val values = parts.map { parseAtonPart(it) ?: return null }
+        if (values.size > 4) {
+            throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
+        }
+        // 前 n-1 段各占一字节，末段占剩余字节（169.254.43518 的末段占两字节）
+        val lastMax = (1L shl (8 * (5 - values.size))) - 1
+        if (values.dropLast(1).any { it > 255 } || values.last() > lastMax) {
+            throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
+        }
+        var address = values.last()
+        values.dropLast(1).forEachIndexed { index, value ->
+            address = address or (value shl (8 * (3 - index)))
+        }
+        return (3 downTo 0).joinToString(".") { ((address shr (8 * it)) and 0xFF).toString() }
+    }
+
+    /** inet_aton 单段：0x 十六进制、前导 0 八进制、其余十进制；非数字段返回 null */
+    private fun parseAtonPart(part: String): Long? {
+        if (part.isEmpty()) return null
+        return when {
+            part.startsWith("0x") -> part.substring(2)
+                .takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() || c in 'a'..'f' } }
+                ?.toLongOrNull(16)
+            part.length > 1 && part[0] == '0' && part.all { it.isDigit() } ->
+                // 08/09 八进制读不出时部分解析器按十进制读，两种读法都不能漏
+                part.toLongOrNull(8) ?: part.toLongOrNull(10)
+            part.all { it.isDigit() } -> part.toLongOrNull(10)
+            else -> null
+        }
+    }
+
+    /** IPv6 展开规范化；映射/兼容形态还原成内嵌 IPv4 再比对封禁表 */
+    private fun canonicalIpv6(host: String): String {
+        val groups = expandIpv6(host)
+            ?: throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
+        val embeddedV4 = when {
+            groups.take(5).all { it == 0 } && groups[5] == 0xFFFF ->
+                (groups[6] shl 16) or groups[7]
+            groups.take(6).all { it == 0 } && (groups[6] != 0 || groups[7] > 1) ->
+                (groups[6] shl 16) or groups[7]
+            else -> null
+        }
+        if (embeddedV4 != null) {
+            return (3 downTo 0).joinToString(".") {
+                ((embeddedV4 shr (8 * it)) and 0xFF).toString()
+            }
+        }
+        return groups.joinToString(":") { it.toString(16) }
+    }
+
+    private fun expandIpv6(host: String): List<Int>? {
+        val halves = host.split("::")
+        if (halves.size > 2) return null
+        fun parseSide(side: String): List<Int>? {
+            if (side.isEmpty()) return emptyList()
+            val groups = mutableListOf<Int>()
+            val segments = side.split(':')
+            segments.forEachIndexed { index, segment ->
+                if ('.' in segment) {
+                    // 末段内嵌点分 IPv4，占两组；只允许出现在整个地址末尾
+                    if (index != segments.lastIndex) return null
+                    val v4 = inetAton(segment) ?: return null
+                    val bytes = v4.split('.').map { it.toInt() }
+                    groups += (bytes[0] shl 8) or bytes[1]
+                    groups += (bytes[2] shl 8) or bytes[3]
+                } else {
+                    if (segment.isEmpty() || segment.length > 4 ||
+                        !segment.all { it.isDigit() || it in 'a'..'f' }
+                    ) {
+                        return null
+                    }
+                    groups += segment.toInt(16)
+                }
+            }
+            return groups
+        }
+        val head = parseSide(halves[0]) ?: return null
+        if (halves.size == 1) return head.takeIf { it.size == 8 }
+        val tail = parseSide(halves[1]) ?: return null
+        val missing = 8 - head.size - tail.size
+        if (missing < 1) return null
+        return head + List(missing) { 0 } + tail
     }
 }
 
@@ -144,6 +268,15 @@ class OkHttpSandboxExecutor(
             builder.method(checked.method, bytes.toRequestBody(contentType))
         }
         val callClient = client.newBuilder()
+            // 重定向每一跳过同一套准入：只查首跳的话，公网地址 302 到
+            // 元数据端点就能绕过封禁。网络拦截器在每一跳（含首跳）都跑。
+            .addNetworkInterceptor { chain ->
+                SandboxHttpPolicy.validate(
+                    SandboxRequest(url = chain.request().url.toString()),
+                    allowCleartext(),
+                )
+                chain.proceed(chain.request())
+            }
             .callTimeout(checked.timeoutMs, TimeUnit.MILLISECONDS)
             .connectTimeout(minOf(checked.timeoutMs, 10_000L), TimeUnit.MILLISECONDS)
             .readTimeout(checked.timeoutMs, TimeUnit.MILLISECONDS)
@@ -176,7 +309,10 @@ class OkHttpSandboxExecutor(
                     SandboxResponse(
                         statusCode = response.code,
                         statusMessage = response.message,
-                        headers = response.headers.toMap(),
+                        // 响应头名统一小写回给脚本：HTTP 头名大小写不敏感，
+                        // 服务端回 X-From 还是 x-from 不该让脚本查不到
+                        headers = response.headers.toMap()
+                            .mapKeys { (name, _) -> name.lowercase() },
                         bodyText = text.orEmpty(),
                         bodyBase64 = if (text == null) {
                             java.util.Base64.getEncoder().encodeToString(bytes)

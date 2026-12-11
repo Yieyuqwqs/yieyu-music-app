@@ -6,6 +6,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -100,6 +101,9 @@ class MviViewModelTest {
         val vm = TestViewModel()
         val effects = mutableListOf<Effect>()
         backgroundScope.launch { vm.effect.collect { effects += it } }
+        // Effect 是 replay=0 的热流：收集者必须先真正订阅上，
+        // 否则按设计直接丢弃（见 effect_withoutCollectorIsDroppedNotReplayed）
+        runCurrent()
         vm.dispatch(Intent.Emit)
         advanceUntilIdle()
         assertEquals(listOf(Effect.Done), effects)
@@ -113,6 +117,7 @@ class MviViewModelTest {
         vm.emitDirectly()
         val effects = mutableListOf<Effect>()
         backgroundScope.launch { vm.effect.collect { effects += it } }
+        runCurrent()
         advanceUntilIdle()
         assertTrue(effects.isEmpty())
         // 开始收集之后发的能收到
@@ -128,6 +133,7 @@ class MviViewModelTest {
         val second = mutableListOf<Effect>()
         backgroundScope.launch { vm.effect.collect { first += it } }
         backgroundScope.launch { vm.effect.collect { second += it } }
+        runCurrent()
         vm.emitDirectly()
         advanceUntilIdle()
         assertEquals(listOf(Effect.Done), first)

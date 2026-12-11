@@ -20,8 +20,12 @@ object LogRedactor {
             "access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|" +
             "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token|qrsig|dfid)" +
             // 值可带 Bearer 前缀（Authorization: Bearer <jwt>）：必须连令牌
-            // 一起抹，只抹掉 Bearer 一词会把令牌留在日志里
-            "(\\s*[\"']?\\s*[:=]\\s*[\"']?)(?:Bearer\\s+)?([^\\s\"',;}\\]]+)",
+            // 一起抹，只抹掉 Bearer 一词会把令牌留在日志里。
+            // 值用 tempered 写法在「&下一个参数名=」前停住：dfid/qrsig 这类
+            // 登录参数出现在 URL 查询串里时，不能把 &quality=flac 等后续
+            // 非敏感参数一并吞掉（排查时还要看）；值内孤立的 & 不受影响。
+            "(\\s*[\"']?\\s*[:=]\\s*[\"']?)(?:Bearer\\s+)?" +
+            "((?:(?![&][A-Za-z0-9_-]+=)[^\\s\"',;}\\]])+)",
     )
 
     /** Cookie 头整行：值里有分号分隔的多段，上面只抹第一段，这里整行抹掉 */

@@ -71,6 +71,12 @@ class SandboxHttpPolicyTest {
             "https://169.254.169.254./latest/meta-data/",
             "https://0xA9FEA9FE/latest/meta-data/",
             "https://169.254.43518/latest/meta-data/",
+            // 八进制 / 单整数 / IPv4 映射 IPv6 / IMDS IPv6 同样要还原后比对
+            "https://0251.0376.0251.0376/latest/meta-data/",
+            "https://2852039166/latest/meta-data/",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:a9fe:a9fe]/latest/meta-data/",
+            "https://[fd00:ec2::254]/latest/meta-data/",
         )
         for (url in disguised) {
             try {

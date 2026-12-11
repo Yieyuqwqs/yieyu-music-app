@@ -255,7 +255,7 @@ fun SongActionsSheet(
                         androidx.compose.foundation.lazy.LazyColumn(
                             modifier = Modifier.heightIn(max = 420.dp),
                         ) {
-                            items(candidates.size, key = { "${candidates[it].source.name}:${candidates[it].id}#$it" }) { index ->
+                            items(candidates.size, key = { "${candidates[it].song.source.name}:${candidates[it].song.id}#$it" }) { index ->
                                 val candidate = candidates[index]
                                 Row(
                                     modifier = Modifier
