@@ -100,9 +100,11 @@ class MviViewModelTest {
     fun process_canReduceAndSendEffect() = runTest {
         val vm = TestViewModel()
         val effects = mutableListOf<Effect>()
-        backgroundScope.launch { vm.effect.collect { effects += it } }
-        // Effect 是 replay=0 的热流：收集者必须先真正订阅上，
-        // 否则按设计直接丢弃（见 effect_withoutCollectorIsDroppedNotReplayed）
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effect.collect { effects += it } }
+        // Effect 是 replay=0 的热流：收集者必须先真正订阅上，否则按设计
+        // 直接丢弃（见 effect_withoutCollectorIsDroppedNotReplayed）。
+        // backgroundScope.launch 在 Standard 调度器下只是排队，runCurrent
+        // 并不保证订阅已建立，故收集协程用 Unconfined 让订阅同步发生。
         runCurrent()
         vm.dispatch(Intent.Emit)
         advanceUntilIdle()
@@ -116,7 +118,7 @@ class MviViewModelTest {
         // 没人收集时发出的 Effect 直接丢弃，切回页面不会集中弹过期 Toast
         vm.emitDirectly()
         val effects = mutableListOf<Effect>()
-        backgroundScope.launch { vm.effect.collect { effects += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effect.collect { effects += it } }
         runCurrent()
         advanceUntilIdle()
         assertTrue(effects.isEmpty())
@@ -131,8 +133,8 @@ class MviViewModelTest {
         val vm = TestViewModel()
         val first = mutableListOf<Effect>()
         val second = mutableListOf<Effect>()
-        backgroundScope.launch { vm.effect.collect { first += it } }
-        backgroundScope.launch { vm.effect.collect { second += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effect.collect { first += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effect.collect { second += it } }
         runCurrent()
         vm.emitDirectly()
         advanceUntilIdle()

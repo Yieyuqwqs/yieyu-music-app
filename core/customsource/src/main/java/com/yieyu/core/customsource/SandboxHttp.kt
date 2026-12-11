@@ -79,6 +79,11 @@ object SandboxHttpPolicy {
             throw CustomSourceException("脚本只能发 http/https 请求，已拒绝 ${scheme ?: "未知协议"} 地址")
         }
         if (uri.userInfo != null) throw CustomSourceException("脚本请求地址不许带 userinfo")
+        // authority 为空（如 https:///path-only）必须拒绝：OkHttp 会宽容地
+        // 把 path-only 当主机名解析放行。异形 IP 的 authority 非空，不受影响。
+        if (uri.authority.isNullOrEmpty()) {
+            throw CustomSourceException("脚本请求的地址没有主机名")
+        }
         // 以 OkHttp 实际要连的 URL 为准解析（它过不了的地址执行层也发不出去，
         // 在这里给出人话而不是让 builder.url 抛裸 IllegalArgumentException）。
         // 注意 java.net.URI 对 169.254.43518 这类异形 IP 的 host 为 null，
