@@ -54,6 +54,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.yieyu.core.customsource.di.CustomSourceEntryPoint
+import com.yieyu.core.customsource.ui.CustomSourceSettingsPage
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.BackupImportStrategy
 import com.yieyu.core.domain.repository.BackupPreview
@@ -75,11 +77,11 @@ import kotlinx.coroutines.withContext
 import com.yieyu.core.ui.highlightClickable
 import androidx.compose.foundation.clickable
 import androidx.hilt.navigation.compose.hiltViewModel
+import dagger.hilt.android.EntryPointAccessors
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.tr
-import com.yieyu.core.customsource.ui.CustomSourceSettingsPage
 
 /**
  * 设置子页内容：每个子页只放该主题的项，项多时子页内再按小节分组
@@ -825,27 +827,37 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
 // ---------------------------------------------------------------- 音乐库与存储
 
 /**
- * 自定义源小节的入口兜底：注入/组合期异常（坏索引、引擎类加载失败等）
- * 只降级这一小节并给重试，不拖垮整个解析页。注意布局期异常（如嵌套
- * 可滚动组件的无限高度测量）不在组合期抛出、try-catch 接不住，
+ * 自定义源小节的入口兜底：注入/类加载异常只降级这一小节并给重试，
+ * 不拖垮整个解析页。Compose 不支持 try-catch 包裹 composable 调用，
+ * 所以兜底放在非 composable 层：remember 计算里先经 EntryPoint 把
+ * 单例 Store 构造出来预检（失败不进组合、单例未缓存，重试会重新构造），
+ * 预检通过后 ViewModel 注入的是同一已构造单例。布局期异常（如嵌套
+ * 可滚动组件的无限高度测量）不在组合期抛出、任何 try-catch 都接不住，
  * 那类问题靠小节自身不做滚动容器根治，见 CustomSourceSettingsPage。
  */
 @Composable
 private fun CustomSourceSectionGuard() {
-    var error by remember { mutableStateOf<String?>(null) }
-    val currentError = error
-    if (currentError != null) {
-        SettingsNote("自定义音源暂时打不开：$currentError。上面的解析服务与优先级不受影响。")
-        TextButton(onClick = { error = null }) { Text("重试") }
+    var attempt by remember { mutableStateOf(0) }
+    val context = LocalContext.current
+    val error = remember(attempt) {
+        try {
+            EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                CustomSourceEntryPoint::class.java,
+            ).customSourceStore()
+            null
+        } catch (e: Exception) {
+            e.message ?: e.javaClass.simpleName
+        } catch (e: LinkageError) {
+            e.message ?: e.javaClass.simpleName
+        }
+    }
+    if (error != null) {
+        SettingsNote("自定义音源暂时打不开：$error。上面的解析服务与优先级不受影响。")
+        TextButton(onClick = { attempt++ }) { Text("重试") }
         return
     }
-    try {
-        CustomSourceSettingsPage()
-    } catch (e: Exception) {
-        error = e.message ?: e.javaClass.simpleName
-    } catch (e: LinkageError) {
-        error = e.message ?: e.javaClass.simpleName
-    }
+    CustomSourceSettingsPage()
 }
 
 /**

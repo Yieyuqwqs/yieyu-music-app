@@ -10,6 +10,7 @@ import com.yieyu.core.domain.repository.RemoteApiSettings
 import dagger.Module
 import dagger.Provides
 import dagger.multibindings.IntoSet
+import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
@@ -54,4 +55,16 @@ object CustomSourceModule {
     @Provides
     @IntoSet
     fun provideCustomChannel(resolver: CustomSourceResolver): ChannelPlayUrlProvider = resolver
+}
+
+/**
+ * 设置页入口预检用：非 composable 层先把单例 [CustomSourceStore] 构造出来，
+ * 注入/类加载失败在进组合前就暴露，入口只降级这一小节。
+ * Compose 不支持 try-catch 包裹 composable 调用，兜底只能放在这一层；
+ * 预检通过后 ViewModel 拿到的是同一个已构造单例，组合期不再有注入风险。
+ */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface CustomSourceEntryPoint {
+    fun customSourceStore(): CustomSourceStore
 }
