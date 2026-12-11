@@ -190,7 +190,8 @@ class DsdFormatTest {
         }
         val body = dffChunk("FVER", ByteBuffer.allocate(4).putInt(0x01050000).array()) +
             prop + data + diin
-        val header = ByteBuffer.allocate(12)
+        // FRM8 头 16 字节：id(4)+u64 size(8)+formType(4)
+        val header = ByteBuffer.allocate(16)
         header.put("FRM8".toByteArray(Charsets.US_ASCII))
         header.putLong((4 + body.size).toLong())
         header.put("DSD ".toByteArray(Charsets.US_ASCII))
