@@ -596,9 +596,14 @@ private fun qualityText(task: DownloadTask): String {
 private fun fileInfoText(task: DownloadTask, info: DownloadedFileInfo?): String? {
     if (task.state != DownloadState.DONE && task.state != DownloadState.FAILED) return null
     val name = info?.fileName ?: task.fileName ?: return null
-    return when {
-        info == null || info.sizeBytes == null -> "$name · 大小未知（目录未授权或查不到）"
-        !info.exists -> "$name · 文件已不在下载目录中"
-        else -> "$name · ${formatMb(info.sizeBytes)}"
-    }
+    // sizeBytes 是跨模块 public 属性，when 条件里判空后不能智能转换，用 let 绑定
+    return info?.let { current ->
+        current.sizeBytes?.let { size ->
+            if (!current.exists) {
+                "$name · 文件已不在下载目录中"
+            } else {
+                "$name · ${formatMb(size)}"
+            }
+        } ?: "$name · 大小未知（目录未授权或查不到）"
+    } ?: "$name · 大小未知（目录未授权或查不到）"
 }

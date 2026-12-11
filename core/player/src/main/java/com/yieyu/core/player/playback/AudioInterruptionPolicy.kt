@@ -143,12 +143,21 @@ class AudioInterruptionPolicy(
      */
     fun onFocusChange(event: FocusEvent, intendsPlay: Boolean): Decision = when (event) {
         FocusEvent.GAIN -> {
-            focusHeld = true
-            val wasDucked = isDucked
-            isDucked = false
-            val resume = resumeOnGain && !wasDucked
-            resumeOnGain = false
-            decision(resume = resume)
+            // 只有「预期中的 GAIN」才算持有焦点：临时打断/延迟授予在等它回来
+            // （resumeOnGain）、压低中在等恢复（isDucked）、或本来就持有。
+            // 永久丢失/用户暂停/耳机拔出/请求被拒之后再收到 GAIN 是迟到或
+            // 无关的回调——若把它当成持有，下次用户点播放就不会重新请求焦点，
+            // 会和已经接管的播放器一起出声。
+            if (!focusHeld && !resumeOnGain && !isDucked) {
+                decision()
+            } else {
+                focusHeld = true
+                val wasDucked = isDucked
+                isDucked = false
+                val resume = resumeOnGain && !wasDucked
+                resumeOnGain = false
+                decision(resume = resume)
+            }
         }
         FocusEvent.LOSS -> {
             // 永久丢失：别的播放器接管。暂停、不续播、不再占焦点

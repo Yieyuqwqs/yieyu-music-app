@@ -649,7 +649,8 @@ private fun buildSignatureGeometry(
     // 签名下划线：左起、尾端上挑的一划
     val underline = AndroidPath().apply {
         moveTo(dp(3f), dp(43f))
-        quadraticTo(dp(40f), dp(38.5f), dp(81f), dp(35f))
+        // android.graphics.Path 的二次贝塞尔叫 quadTo（quadraticTo 是 Compose Path 的）
+        quadTo(dp(40f), dp(38.5f), dp(81f), dp(35f))
     }
     // 个别书法字体字形偏宽：超出画布就整体等比收进来，版式不裁切
     val rightEdge = maxOf(

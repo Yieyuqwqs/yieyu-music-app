@@ -1,6 +1,7 @@
 package com.yieyu.music
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -350,7 +351,7 @@ class DuplicateSongsViewModel @Inject constructor(
                 .getOrDefault(0)
             var channels = runCatching { format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }
                 .getOrDefault(1).coerceAtLeast(1)
-            var pcmEncoding = MediaFormat.ENCODING_PCM_16BIT
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
             val collected = ArrayList<Float>(AudioFingerprint.WINDOW_SECONDS * 48_000)
             val info = MediaCodec.BufferInfo()
             var inputDone = false
@@ -392,7 +393,7 @@ class DuplicateSongsViewModel @Inject constructor(
                         }.getOrDefault(channels).coerceAtLeast(1)
                         pcmEncoding = runCatching {
                             outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
-                        }.getOrDefault(MediaFormat.ENCODING_PCM_16BIT)
+                        }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
                     }
                     outputIndex >= 0 -> {
                         val buffer = decoder.getOutputBuffer(outputIndex)
@@ -437,7 +438,7 @@ class DuplicateSongsViewModel @Inject constructor(
         buffer.limit(info.offset + info.size)
         buffer.order(ByteOrder.LITTLE_ENDIAN)
         when (pcmEncoding) {
-            MediaFormat.ENCODING_PCM_FLOAT -> {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
                 val floats = buffer.asFloatBuffer()
                 val frames = floats.remaining() / channels
                 for (frame in 0 until frames) {
@@ -446,7 +447,7 @@ class DuplicateSongsViewModel @Inject constructor(
                     collected += sum / channels
                 }
             }
-            MediaFormat.ENCODING_PCM_16BIT -> {
+            AudioFormat.ENCODING_PCM_16BIT -> {
                 val shorts = buffer.asShortBuffer()
                 val frames = shorts.remaining() / channels
                 for (frame in 0 until frames) {
