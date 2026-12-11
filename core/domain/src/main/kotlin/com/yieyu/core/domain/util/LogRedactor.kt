@@ -19,7 +19,9 @@ object LogRedactor {
         "(?i)(cookie|set-cookie|authorization|x-request-key|api[_-]?key|" +
             "access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|" +
             "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token)" +
-            "(\\s*[\"']?\\s*[:=]\\s*[\"']?)([^\\s\"',;}\\]]+)",
+            // 值可带 Bearer 前缀（Authorization: Bearer <jwt>）：必须连令牌
+            // 一起抹，只抹掉 Bearer 一词会把令牌留在日志里
+            "(\\s*[\"']?\\s*[:=]\\s*[\"']?)(?:Bearer\\s+)?([^\\s\"',;}\\]]+)",
     )
 
     /** Cookie 头整行：值里有分号分隔的多段，上面只抹第一段，这里整行抹掉 */

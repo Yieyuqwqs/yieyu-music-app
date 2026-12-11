@@ -436,6 +436,12 @@ interface MusicPlayer {
     fun setIslandLyric(json: String?, songKey: String?) = Unit
 
     /**
+     * 声音打断策略三档（暂停续播 / 压低音量 / 共同播放）+ 耳机拔出暂停。
+     * 持久化且立即生效；默认空实现给 fake/替身。
+     */
+    fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) = Unit
+
+    /**
      * 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，
      * 回到 WiFi 自动恢复用户档位；不打断当前播放。持久化。
      */

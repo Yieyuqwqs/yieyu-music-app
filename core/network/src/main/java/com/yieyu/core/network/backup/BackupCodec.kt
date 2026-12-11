@@ -28,6 +28,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
 
 /**
  * 备份文件编解码。格式：
@@ -193,10 +195,17 @@ internal object BackupCodec {
                     backgroundFocusY = it.backgroundFocusY,
                     backgroundZoom = it.backgroundZoom,
                     backgroundDriftEnabled = it.backgroundDriftEnabled,
-                    miniPlayerLyricEnabled = it.miniPlayerLyricEnabled,
-                    accentMode = it.accentMode.name,
-                    manualAccentArgb = it.manualAccentArgb,
-                    beatPulseEnabled = it.beatPulseEnabled,
+                    // 新字段取默认值时写 null（字段缺席）：与旧备份同形，
+                    // 解码回填默认值即可；无条件写出会让「旧形态」导出
+                    // 多出新字段，手动模式下 manual 色还会盖掉回填逻辑
+                    miniPlayerLyricEnabled = it.miniPlayerLyricEnabled.takeIf { v -> !v },
+                    accentMode = it.accentMode.name
+                        .takeIf { it != com.yieyu.core.domain.model.AccentMode.MANUAL.name },
+                    manualAccentArgb = it.manualAccentArgb
+                        .takeIf { _ ->
+                            it.accentMode != com.yieyu.core.domain.model.AccentMode.MANUAL
+                        },
+                    beatPulseEnabled = it.beatPulseEnabled.takeIf { v -> !v },
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -243,7 +252,19 @@ internal object BackupCodec {
         if (file.version < 1) {
             throw BackupException("备份格式版本不合法")
         }
-        if (!checksumOf(file.payload).equals(file.checksum, ignoreCase = true)) {
+        // 双路校验：DTO 规范编码（当前导出形态）或文件里 payload 原文的
+        // 紧凑编码（旧备份形态）。旧备份缺席的新字段在 DTO 解码时会被
+        // 默认值填上、重编码多行，只认 DTO 路会把真旧备份误判篡改；
+        // 原文路按文件实际内容算，旧字段缺席就按缺席算。任一路对上即
+        // 通过——篡改内容两路都对不上，注入未知字段仍走 DTO 路忽略。
+        val rawPayload = runCatching {
+            json.parseToJsonElement(text).jsonObject["payload"]
+        }.getOrNull()
+        val checksumOk = checksumOf(file.payload)
+            .equals(file.checksum, ignoreCase = true) ||
+            (rawPayload != null &&
+                checksumOfRaw(rawPayload).equals(file.checksum, ignoreCase = true))
+        if (!checksumOk) {
             throw BackupException("校验和对不上：文件可能损坏或被改过，已拒绝导入")
         }
 
@@ -438,8 +459,16 @@ internal object BackupCodec {
             encodeDefaults = true
             explicitNulls = false
         }.encodeToString(payload)
+        return sha256Hex(canonical)
+    }
+
+    /** 旧备份兜底：对文件里 payload 原文紧凑编码算校验和（字段序/数值原文保留） */
+    private fun checksumOfRaw(payload: JsonElement): String =
+        sha256Hex(Json.encodeToString(JsonElement.serializer(), payload))
+
+    private fun sha256Hex(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .digest(text.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 }
