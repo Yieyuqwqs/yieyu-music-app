@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 桌面歌词悬浮窗：运行时还要用户在系统设置里手动授权（设置页引导） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- 无任何读取本地媒体的权限：禁用 MediaStore 扫描 -->
+    <!-- Lyricon Provider SDK 声明 minSdk 27；本 App minSdk 24，运行时按
+         API 27+ 门控推送（低版本开关打开也不推送），故允许合并 -->
+    <uses-sdk tools:overrideLibrary="io.github.proify.lyricon.provider" />
+
+    <!-- 本地音乐只读用户 SAF 授权的目录，不申请存储/媒体权限、不扫媒体库 -->
     <application
         android:name=".MusicApp"
         android:allowBackup="false"
@@ -73,6 +78,14 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- 文件管理器点音频文件用本 App 打开播放（只读该文件，不扫目录） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
             </intent-filter>
         </activity>
     </application>

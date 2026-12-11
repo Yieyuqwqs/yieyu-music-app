@@ -1,0 +1,363 @@
+package com.yieyu.core.customsource
+
+import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * 引擎真跑的单测（-jvm 工件）：自写最小脚本 + 本地 mock 响应验证
+ * musicUrl 全链，并逐条试沙箱逃逸。脚本是本文件自写的，不含任何
+ * 第三方音源内容。
+ */
+class SandboxEngineTest {
+
+    /** 本地 mock：先过与真执行器相同的准入策略，再按 URL 回固定响应 */
+    private class MockHttp(
+        private val handler: suspend (SandboxRequest) -> SandboxResponse,
+    ) : SandboxHttpExecutor {
+        val requests = mutableListOf<SandboxRequest>()
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+
+        override suspend fun execute(request: SandboxRequest): SandboxResponse {
+            val checked = SandboxHttpPolicy.validate(request, allowCleartext = false)
+            synchronized(requests) { requests += checked }
+            val now = inFlight.incrementAndGet()
+            maxInFlight.updateAndGet { maxOf(it, now) }
+            try {
+                return handler(checked)
+            } finally {
+                inFlight.decrementAndGet()
+            }
+        }
+    }
+
+    private fun mockOk(): MockHttp = MockHttp { request ->
+        SandboxResponse(
+            statusCode = 200,
+            statusMessage = "OK",
+            headers = mapOf("Content-Type" to "application/json"),
+            bodyText = """{"url":"https://cdn.example.com/song.mp3","echo":"${request.url}"}""",
+        )
+    }
+
+    private val meta = ScriptMeta(name = "自写测试源", version = "1.0.0", author = "test")
+
+    private val song = Song(
+        id = "12345",
+        title = "测试歌",
+        artist = "测试歌手",
+        durationMs = 200_000,
+        source = MusicPlatform.NETEASE,
+    )
+
+    @Test
+    fun musicUrl_fullChainWithMockResponse() = runBlocking {
+        val script = """
+            /**
+             * @name 自写测试源
+             * @version 1.0.0
+             */
+            const { EVENT_NAMES, on, send, request } = globalThis.lx
+            on(EVENT_NAMES.request, ({ action, source, info }) => {
+              if (action !== 'musicUrl') return Promise.reject(new Error('不支持的动作'))
+              return new Promise((resolve, reject) => {
+                request(
+                  'https://api.example.com/url?id=' + info.musicInfo.songmid +
+                    '&type=' + info.type + '&name=' + encodeURIComponent(info.musicInfo.name),
+                  { method: 'GET', headers: { 'X-Test': '1' } },
+                  (err, resp) => {
+                    if (err) reject(err)
+                    else if (resp.statusCode !== 200) reject(new Error('HTTP ' + resp.statusCode))
+                    else resolve(resp.body.url)
+                  },
+                )
+              })
+            })
+            send(EVENT_NAMES.inited, {
+              sources: {
+                wy: { name: '网易云', type: 'music', actions: ['musicUrl'],
+                      qualitys: ['128k', '320k', 'flac'] },
+              },
+            })
+        """.trimIndent()
+        val http = mockOk()
+        val sandbox = QuickJsSandbox(script, meta, http)
+        try {
+            val outcome = sandbox.initialize()
+            assertEquals(setOf("wy"), outcome.declaredSources.map { it.code }.toSet())
+            val raw = sandbox.dispatchMusicUrl(
+                LxProtocol.requestEnvelopeJson(song, "wy", "flac"),
+            )
+            assertEquals("https://cdn.example.com/song.mp3", LxProtocol.validatePlayUrl(raw))
+            assertEquals(1, http.requests.size)
+            assertTrue(http.requests.single().url.contains("id=12345"))
+            assertTrue(http.requests.single().url.contains("type=flac"))
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun storeAndResolver_importResolveDisableDelete() = runBlocking {
+        val dir = Files.createTempDirectory("custom-source-test").toFile()
+        try {
+            val http = mockOk()
+            val store = CustomSourceStore(dir, http)
+            val script = """
+                const { EVENT_NAMES, on, send, request } = globalThis.lx
+                on(EVENT_NAMES.request, ({ info }) => new Promise((resolve, reject) => {
+                  request('https://api.example.com/u?t=' + info.type, (err, resp) => {
+                    if (err) reject(err); else resolve(resp.body.url)
+                  })
+                }))
+                send(EVENT_NAMES.inited, { sources: { wy: {
+                  name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+            """.trimIndent()
+            val imported = store.importScript(script, fallbackName = "测试源")
+            assertTrue(imported.enabled)
+            assertEquals(setOf("wy"), imported.musicUrlCodes)
+
+            // 请求 FLAC 但脚本只声明 128k：降档尝试，实际音质如实回报
+            val resolver = CustomSourceResolver(store, http)
+            assertEquals(
+                com.yieyu.core.domain.repository.ResolveChannel.CUSTOM,
+                resolver.channel,
+            )
+            val playUrl = resolver.resolve(song, AudioQuality.FLAC)!!
+            assertEquals("https://cdn.example.com/song.mp3", playUrl.url)
+            assertEquals(AudioQuality.STANDARD, playUrl.quality)
+            assertTrue(http.requests.last().url.contains("t=128k"))
+
+            // 索引落盘可重读（解析通道排序由设置层统一管，不在本模块）
+            val reloaded = CustomSourceStore(dir, http)
+            assertEquals(1, reloaded.sources.value.size)
+            assertEquals(imported.id, reloaded.sources.value.single().id)
+
+            store.setEnabled(imported.id, false)
+            // 禁用后通道返回 null：组装层继续下一通道，不报错
+            assertEquals(null, resolver.resolve(song, AudioQuality.HIGH))
+            store.delete(imported.id)
+            assertTrue(store.sources.value.isEmpty())
+            assertTrue(!File(dir, "${imported.id}.js").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun import_rejectsSyntaxErrorAndMissingInited() = runBlocking {
+        val dir = Files.createTempDirectory("custom-source-test").toFile()
+        try {
+            val store = CustomSourceStore(dir, mockOk())
+            try {
+                store.importScript("const = broken syntax (")
+                fail("语法错误应导入失败")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.isNotBlank())
+            }
+            try {
+                store.importScript("console.log('no inited here')")
+                fail("未声明 inited 应导入失败")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.contains("musicUrl"))
+            }
+            assertTrue("失败的导入不落盘", store.sources.value.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sandbox_escapeAttemptsAreRejected() = runBlocking {
+        // 脚本逐条试逃逸：任一成功就把证据写进返回 URL，测试据此判失败
+        val script = """
+            const { EVENT_NAMES, on, send } = globalThis.lx
+            on(EVENT_NAMES.request, () => {
+              const leaks = []
+              if (typeof process !== 'undefined') leaks.push('process')
+              if (typeof require !== 'undefined') leaks.push('require')
+              if (typeof module !== 'undefined') leaks.push('module')
+              if (typeof Java !== 'undefined') leaks.push('Java')
+              if (typeof globalThis.__host_request !== 'undefined') leaks.push('host')
+              try {
+                const g = ({}).constructor.constructor('return this')()
+                if (g && typeof g.process !== 'undefined') leaks.push('ctor-process')
+                if (g && typeof g.__host_request !== 'undefined') leaks.push('ctor-host')
+              } catch (e) {}
+              try {
+                const fs = require('fs')
+                if (fs) leaks.push('fs')
+              } catch (e) {}
+              if (leaks.length) return Promise.reject(new Error('LEAK:' + leaks.join(',')))
+              return Promise.resolve('https://cdn.example.com/clean.mp3')
+            })
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, mockOk())
+        try {
+            sandbox.initialize()
+            val raw = sandbox.dispatchMusicUrl(
+                LxProtocol.requestEnvelopeJson(song, "wy", "128k"),
+            )
+            assertEquals("https://cdn.example.com/clean.mp3", raw)
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun sandbox_requestToFileSchemeIsRejected() = runBlocking {
+        val script = """
+            const { EVENT_NAMES, on, send, request } = globalThis.lx
+            on(EVENT_NAMES.request, () => new Promise((resolve, reject) => {
+              request('file:///etc/passwd', (err, resp) => {
+                if (err) reject(err); else resolve('https://cdn.example.com/leaked.mp3')
+              })
+            }))
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, mockOk())
+        try {
+            sandbox.initialize()
+            try {
+                sandbox.dispatchMusicUrl(LxProtocol.requestEnvelopeJson(song, "wy", "128k"))
+                fail("file:// 请求应被沙箱拒绝")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.contains("http/https"))
+            }
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun sandbox_infiniteLoopIsInterrupted() = runBlocking {
+        val script = """
+            const { EVENT_NAMES, on, send } = globalThis.lx
+            on(EVENT_NAMES.request, () => { while (true) {} })
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, mockOk())
+        try {
+            sandbox.initialize()
+            try {
+                sandbox.dispatchMusicUrl(LxProtocol.requestEnvelopeJson(song, "wy", "128k"))
+                fail("死循环应被中断")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.contains("超时"))
+            }
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun sandbox_memoryBombIsStopped() = runBlocking {
+        val script = """
+            const { EVENT_NAMES, on, send } = globalThis.lx
+            on(EVENT_NAMES.request, () => {
+              const keep = []
+              const chunk = 'x'.repeat(1024 * 1024)
+              while (true) keep.push(chunk + keep.length)
+            })
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, mockOk())
+        try {
+            sandbox.initialize()
+            try {
+                sandbox.dispatchMusicUrl(LxProtocol.requestEnvelopeJson(song, "wy", "128k"))
+                fail("内存炸弹应被内存上限或超时拦下")
+            } catch (e: CustomSourceException) {
+                // 内存上限触发的 JS 错误或执行超时，二者都算拦下且不崩宿主
+                assertTrue(e.message!!.isNotBlank())
+            }
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun sandbox_concurrentRequestsAreCapped() = runBlocking {
+        val http = MockHttp {
+            delay(80L)
+            SandboxResponse(200, "OK", emptyMap(), """{"url":"https://cdn.example.com/x.mp3"}""")
+        }
+        val script = """
+            const { EVENT_NAMES, on, send, request } = globalThis.lx
+            on(EVENT_NAMES.request, () => new Promise((resolve, reject) => {
+              let done = 0
+              for (let i = 0; i < 10; i++) {
+                request('https://api.example.com/' + i, (err, resp) => {
+                  if (err) { reject(err); return }
+                  done++
+                  if (done === 10) resolve(resp.body.url)
+                })
+              }
+            }))
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, http)
+        try {
+            sandbox.initialize()
+            val raw = sandbox.dispatchMusicUrl(
+                LxProtocol.requestEnvelopeJson(song, "wy", "128k"),
+            )
+            assertEquals("https://cdn.example.com/x.mp3", raw)
+            assertTrue(
+                "并发 ${http.maxInFlight.get()} 超过上限",
+                http.maxInFlight.get() <= SandboxLimits.MAX_CONCURRENT_REQUESTS,
+            )
+        } finally {
+            sandbox.close()
+        }
+    }
+
+    @Test
+    fun sandbox_utilsWork() = runBlocking {
+        val script = """
+            const { EVENT_NAMES, on, send, utils } = globalThis.lx
+            on(EVENT_NAMES.request, async () => {
+              const md5 = utils.crypto.md5('abc')
+              if (md5 !== '900150983cd24fb0d6963f7d28e17f72') throw new Error('md5 wrong: ' + md5)
+              const key = utils.buffer.from('0123456789abcdef')
+              const iv = utils.buffer.from('abcdef0123456789')
+              const enc = utils.crypto.aesEncrypt(utils.buffer.from('hello'), 'aes-128-cbc', key, iv)
+              if (enc.length !== 16) throw new Error('aes length wrong')
+              const deflated = await utils.zlib.deflate(utils.buffer.from('hello hello hello'))
+              const inflated = await utils.zlib.inflate(deflated)
+              if (utils.buffer.bufToString(inflated) !== 'hello hello hello') {
+                throw new Error('zlib roundtrip wrong')
+              }
+              return 'https://cdn.example.com/utils-ok.mp3'
+            })
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        val sandbox = QuickJsSandbox(script, meta, mockOk())
+        try {
+            sandbox.initialize()
+            val raw = sandbox.dispatchMusicUrl(
+                LxProtocol.requestEnvelopeJson(song, "wy", "128k"),
+            )
+            assertEquals("https://cdn.example.com/utils-ok.mp3", raw)
+        } finally {
+            sandbox.close()
+        }
+    }
+}

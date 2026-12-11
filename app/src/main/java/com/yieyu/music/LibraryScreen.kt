@@ -60,6 +60,7 @@ import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.tr
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.FocusRequester
@@ -156,7 +157,7 @@ fun LibraryRoute(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "歌单",
+                text = tr("歌单", "Library"),
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onBackground,

@@ -1,5 +1,6 @@
 package com.yieyu.core.player
 
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -37,6 +38,10 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
     /** 歌词行所属歌曲键（source|id）；与当前曲对不上就当没有，防切歌瞬间串台 */
     private var lyricSongKey: String? = null
 
+    /** 音乐上岛 lyricInfo JSON（整首 LRC）；null = 未开启/无歌词 */
+    private var islandLyricJson: String? = null
+    private var islandSongKey: String? = null
+
     private var lastNotifyAtMs: Long = 0L
     private var pendingNotify: Runnable? = null
 
@@ -54,15 +59,38 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
     }
 
     override fun getMediaMetadata(): MediaMetadata {
-        val base = super.getMediaMetadata()
-        val line = lyricLine?.takeIf { it.isNotBlank() } ?: return base
-        if (mode == CarLyricMode.OFF) return base
+        var result = super.getMediaMetadata()
+        val mediaId = currentMediaItem?.mediaId
+        // 音乐上岛：lyricInfo extras（ColorOS 流体云/锁屏歌词读这个键；
+        // 是否上岛取决于系统版本与白名单，本机只保证按协议写进去）
+        val island = islandLyricJson
+        if (island != null && mediaId != null && islandSongKey != null &&
+            mediaId.endsWith("|$islandSongKey")
+        ) {
+            val extras = Bundle(result.extras ?: Bundle()).apply {
+                putString(KEY_LYRIC_INFO, island)
+            }
+            result = result.buildUpon().setExtras(extras).build()
+        }
+        val line = lyricLine?.takeIf { it.isNotBlank() } ?: return result
+        if (mode == CarLyricMode.OFF) return result
         // 切歌后旧歌词行还没被推送方清掉时，靠歌曲键挡住串台：
         // mediaId 形如 "index|source|id"，歌曲键是后两段。
-        val mediaId = currentMediaItem?.mediaId ?: return base
-        val key = lyricSongKey ?: return base
-        if (!mediaId.endsWith("|$key")) return base
-        return applyCarLyric(base, mode, line)
+        if (mediaId == null) return result
+        val key = lyricSongKey ?: return result
+        if (!mediaId.endsWith("|$key")) return result
+        return applyCarLyric(result, mode, line)
+    }
+
+    /** 音乐上岛歌词推送（整首 lyricInfo JSON）；变化立即通知会话 */
+    fun setIslandLyric(json: String?, songKey: String?) {
+        val clean = json?.takeIf { it.isNotBlank() }
+        if (clean == islandLyricJson && songKey == islandSongKey) return
+        islandLyricJson = clean
+        islandSongKey = songKey
+        // 上岛歌词是整首一份、切歌才变，不走车载歌词的节流
+        lastNotified = null
+        notifyMetadataChanged(force = true)
     }
 
     /** 策略切换：立即生效并通知（用户刚点完开关，车机上要立刻有反应） */
@@ -112,6 +140,9 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
     }
 
     companion object {
+        /** ColorOS 等系统读整首歌词的 metadata extras 键 */
+        const val KEY_LYRIC_INFO = "lyricInfo"
+
         /** metadata 通知最小间隔：歌词行再密也最多约 1.1 次/秒，不刷爆蓝牙 */
         const val MIN_NOTIFY_INTERVAL_MS = 900L
 

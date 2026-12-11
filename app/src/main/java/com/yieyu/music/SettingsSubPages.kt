@@ -57,6 +57,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.yieyu.core.ui.highlightClickable
+import androidx.compose.foundation.clickable
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.ui.AppLanguage
+import com.yieyu.core.ui.tr
+import com.yieyu.core.customsource.ui.CustomSourceSettingsPage
 
 /**
  * 设置子页内容：每个子页只放该主题的项，项多时子页内再按小节分组
@@ -106,10 +113,23 @@ private fun GeneralPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Un
         mutableStateOf(prefs.getBoolean("haptics_enabled", true))
     }
 
-    SettingsSectionTitle("语言")
-    SettingsUnavailableRow(
-        title = "界面语言",
-        reason = "当前只有简体中文，未接入多语言切换。",
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    SettingsSectionTitle(tr("语言", "Language"))
+    CapsuleSegmented(
+        options = AppLanguage.entries.map { it.label },
+        selectedIndex = appPrefs.language.ordinal,
+        onSelect = { index ->
+            AppPrefs.update { it.copy(language = AppLanguage.entries[index]) }
+        },
+    )
+    SettingsNote(
+        tr(
+            "切换即时生效，不用重启。已翻译：底栏、设置列表与主要子页、" +
+                "搜索与歌单主流程；未翻译处回退中文，不会空白。",
+            "Applies instantly, no restart needed. Translated: bottom bar, " +
+                "settings list and main subpages, search and library flows; " +
+                "untranslated text falls back to Chinese.",
+        ),
     )
 
     SettingsSectionTitle("反馈")
@@ -135,40 +155,64 @@ private fun ThemePage() {
     SettingsSectionTitle("背景图与自定义颜色")
     AppearanceSettingsSection(part = AppearancePart.THEME)
 
-    SettingsSectionTitle("主题模式与动态取色")
-    SettingsUnavailableRow(
-        title = "跟随系统 / 预设主题",
-        reason = "按你的要求不做：只有一套完全自定义的主题，深浅靠上面的「深色文字」" +
-            "与遮罩调节，不跟随系统、没有预设主题可选。",
-    )
-    SettingsUnavailableRow(
-        title = "动态取色（系统壁纸取色）",
-        reason = "未接入系统动态取色；强调色可从背景图主色自动生成（见上方），也可手动选色。",
+    SettingsSectionTitle("主题模式")
+    SettingsNote(
+        "只有一套完全自定义的主题（按你的要求）：不跟随系统、没有预设主题。" +
+            "深浅靠上面的文字深浅与遮罩调节；动态取色在上方强调色处选来源" +
+            "（手动 / 随背景图 / 随当前封面）。",
     )
 }
 
 @Composable
 private fun InterfacePage(onNavigate: (SettingsPage) -> Unit) {
-    SettingsSectionTitle("字体")
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+
+    SettingsSectionTitle(tr("字体", "Font"))
     FontSettingsSection()
 
-    SettingsSectionTitle("布局")
-    SettingsUnavailableRow(
-        title = "UI 风格 / 屏幕布局",
-        reason = "未接入多套 UI 风格与布局切换，当前为固定布局；" +
-            "外观差异靠主题与背景（背景图、玻璃、强调色、深浅文字）调节。",
+    SettingsSectionTitle(tr("底栏样式", "Bottom bar"))
+    CapsuleSegmented(
+        options = BottomBarStyle.entries.map { it.label },
+        selectedIndex = appPrefs.bottomBarStyle.ordinal,
+        onSelect = { index ->
+            AppPrefs.update { it.copy(bottomBarStyle = BottomBarStyle.entries[index]) }
+        },
     )
-    TextButton(onClick = { onNavigate(SettingsPage.THEME) }) { Text("去主题与背景调节") }
+    SettingsToggleRow(
+        title = tr("底栏文字标签", "Bottom bar labels"),
+        hint = tr("关掉只剩图标，底栏更矮", "Icons only when off"),
+        checked = appPrefs.bottomBarLabels,
+        onChange = { value -> AppPrefs.update { it.copy(bottomBarLabels = value) } },
+    )
+    SettingsToggleRow(
+        title = tr("迷你播放器", "Mini player"),
+        hint = "有播放队列时悬浮在底栏上方，点按进播放页；关掉后从通知栏进播放页",
+        checked = appPrefs.miniPlayerEnabled,
+        onChange = { value -> AppPrefs.update { it.copy(miniPlayerEnabled = value) } },
+    )
 
-    SettingsSectionTitle("顶栏、底栏与返回手势")
-    SettingsUnavailableRow(
-        title = "顶栏 / 底栏样式",
-        reason = "未接入顶栏底栏样式切换；底栏与迷你播放器为悬浮半透明样式，随主题玻璃参数变化。",
+    SettingsSectionTitle(tr("返回与手势", "Back & gestures"))
+    SettingsToggleRow(
+        title = "设置子页返回先回列表",
+        hint = "开：在设置子页按返回先回设置列表；关：直接退出设置页。" +
+            "系统返回手势/按键本身由系统决定，这里只管 App 内的返回层级",
+        checked = appPrefs.settingsBackToList,
+        onChange = { value -> AppPrefs.update { it.copy(settingsBackToList = value) } },
     )
-    SettingsUnavailableRow(
-        title = "返回手势",
-        reason = "未接入自定义返回手势，跟随系统返回（手势/按键）；设置子页内返回先回设置列表。",
+    SettingsToggleRow(
+        title = "重按当前 Tab 回根页面",
+        hint = "在二级页重按底部当前 Tab，弹回该 Tab 的根页面",
+        checked = appPrefs.retapTabToRoot,
+        onChange = { value -> AppPrefs.update { it.copy(retapTabToRoot = value) } },
     )
+    SettingsNote(
+        "播放页横滑切歌已按你的要求移除（与左右浏览歌词冲突），" +
+            "不提供开关；迷你播放器横滑切歌、队列左滑删除保持原样。",
+    )
+
+    SettingsSectionTitle(tr("外观", "Appearance"))
+    SettingsNote("布局固定一套；外观差异靠主题与背景（背景图、玻璃、强调色、深浅文字）调节。")
+    TextButton(onClick = { onNavigate(SettingsPage.THEME) }) { Text("去主题与背景调节") }
 }
 
 // ---------------------------------------------------------------- 播放与歌词
@@ -298,13 +342,13 @@ private fun PlayerPage() {
     AppearanceSettingsSection(part = AppearancePart.PLAYER)
 
     SettingsSectionTitle("歌曲信息、进度与迷你播放器")
-    SettingsUnavailableRow(
-        title = "歌曲信息 / 进度条样式",
-        reason = "未接入独立样式设置，播放页固定展示歌名、歌手、进度与歌词窗。",
-    )
-    SettingsUnavailableRow(
+    SettingsNote("播放页固定展示歌名、歌手、进度与歌词窗；封面形态与频谱样式在上方调。")
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    SettingsToggleRow(
         title = "迷你播放器",
-        reason = "未接入迷你播放器样式/开关设置；有播放队列时悬浮显示，点按进播放页。",
+        hint = "有播放队列时悬浮在底栏上方，点按进播放页（与界面设置里同一开关）",
+        checked = appPrefs.miniPlayerEnabled,
+        onChange = { value -> AppPrefs.update { it.copy(miniPlayerEnabled = value) } },
     )
 }
 
@@ -346,14 +390,23 @@ private fun NotificationPage(
         onSelect = { viewModel.onCarLyricMode(CarLyricMode.entries[it]) },
     )
 
-    SettingsSectionTitle("系统联动")
-    SettingsUnavailableRow(
-        title = "Lyricon",
-        reason = "未接入 Lyricon 歌词推送接口。",
+    SettingsSectionTitle("系统联动（歌词推送）")
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    SettingsToggleRow(
+        title = "Lyricon（词幕）歌词推送",
+        hint = "按官方 Provider 协议推送整首歌词（行/逐字/翻译）+ 进度。" +
+            "显示需要你装 Lyricon 并在 LSPosed 启用其模块（作用域：系统界面）；" +
+            "没装时推送无副作用。需要 Android 8.1+",
+        checked = appPrefs.lyriconEnabled,
+        onChange = { value -> AppPrefs.update { it.copy(lyriconEnabled = value) } },
     )
-    SettingsUnavailableRow(
-        title = "音乐上岛",
-        reason = "未接入灵动岛/音乐上岛接口（依赖特定系统与模块）。",
+    SettingsToggleRow(
+        title = "音乐上岛（流体云 / 锁屏歌词）",
+        hint = "把整首 LRC 按 lyricInfo 协议写进媒体会话，供 ColorOS 等系统" +
+            "流体云/锁屏歌词读取。是否真的上岛取决于系统版本与白名单，" +
+            "本机只能保证按协议写进去",
+        checked = appPrefs.islandLyricEnabled,
+        onChange = { value -> AppPrefs.update { it.copy(islandLyricEnabled = value) } },
     )
     TextButton(onClick = { onNavigate(SettingsPage.DESKTOP_LYRIC) }) {
         Text("桌面悬浮歌词去「桌面歌词设置」")
@@ -465,16 +518,11 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     }
     SettingsInlineMessage(state, SettingsMessageAnchor.API)
 
-    SettingsSectionTitle("优先级与自定义音源")
-    SettingsUnavailableRow(
-        title = "多解析服务优先级",
-        reason = "未接入多服务队列：当前只有一个解析服务地址，失败时靠播放设置里的自动跳过兜底。",
-    )
-    SettingsUnavailableRow(
-        title = "自定义音源 / JS 音源脚本",
-        reason = "未接入，且项目红线禁止引入 JS 引擎执行第三方音源脚本；" +
-            "自建网关请填上面的 BASE_URL。",
-    )
+    SettingsSectionTitle("解析优先级")
+    ResolvePrioritySection()
+
+    SettingsSectionTitle("JS 自定义音源")
+    CustomSourceSettingsPage()
 
     SettingsSectionTitle("热更新（远程配置）")
     SettingsNote("只热更配置，不热更代码")
@@ -498,16 +546,230 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
 
 // ---------------------------------------------------------------- 音乐库与存储
 
+/**
+ * 解析优先级：三通道排序 + 各自开关，持久化后下一首解析立即按新顺序走
+ * （组装层 AppModule 逐通道尝试，任一成功即用）。
+ * 直连/自定义源由各自模块注册后自动入链；未注册时链上跳过该通道，
+ * 这里如实标注，不假装已接通。
+ */
+@Composable
+private fun ResolvePrioritySection() {
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    SettingsNote(
+        "播放取直链时从上到下逐个尝试，任一成功就用它，全部失败才报错。" +
+            "直连、网关、自定义源三通道均已接通；关闭的通道会被跳过。下载走直连优先、网关兜底。",
+    )
+    appPrefs.resolveOrder.forEachIndexed { index, channel ->
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${index + 1}. ${channel.label}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LocalYieYuTokens.current.onBackground,
+                )
+                SettingsNote(
+                    when (channel) {
+                        ResolveChannel.DIRECT ->
+                            "客户端直连平台官方接口解析（登录只作增强，匿名优先）"
+                        ResolveChannel.GATEWAY ->
+                            "上面的 BASE_URL 解析服务"
+                        ResolveChannel.CUSTOM ->
+                            "LX 格式 JS 自定义音源脚本（沙箱运行，只许联网）"
+                    },
+                )
+            }
+            TextButton(
+                onClick = {
+                    AppPrefs.update { prefs ->
+                        val order = prefs.resolveOrder.toMutableList()
+                        val tmp = order[index - 1]
+                        order[index - 1] = order[index]
+                        order[index] = tmp
+                        prefs.copy(resolveOrder = order)
+                    }
+                },
+                enabled = index > 0,
+            ) { Text("上移") }
+            TextButton(
+                onClick = {
+                    AppPrefs.update { prefs ->
+                        val order = prefs.resolveOrder.toMutableList()
+                        val tmp = order[index + 1]
+                        order[index + 1] = order[index]
+                        order[index] = tmp
+                        prefs.copy(resolveOrder = order)
+                    }
+                },
+                enabled = index < appPrefs.resolveOrder.lastIndex,
+            ) { Text("下移") }
+            CapsuleSwitch(
+                checked = channel !in appPrefs.resolveDisabled,
+                onCheckedChange = { enabled ->
+                    AppPrefs.update { prefs ->
+                        prefs.copy(
+                            resolveDisabled = if (enabled) {
+                                prefs.resolveDisabled - channel
+                            } else {
+                                prefs.resolveDisabled + channel
+                            },
+                        )
+                    }
+                },
+            )
+        }
+    }
+    if (appPrefs.resolveDisabled.size >= ResolveChannel.entries.size) {
+        SettingsNote("三个通道都关了：在线歌曲将无法解析播放，打开至少一个。")
+    }
+}
+
 @Composable
 private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
-    SettingsSectionTitle("扫描与过滤")
-    SettingsUnavailableRow(
-        title = "本地音乐扫描（扫描目录 / 歌曲过滤）",
-        reason = "未接入，且项目红线禁止 MediaStore 本地媒体扫描；本 App 只播在线音源与已下载文件。",
+    val context = LocalContext.current
+    val viewModel: LocalMusicViewModel = hiltViewModel()
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    val visible = viewModel.visibleSongs(appPrefs)
+
+    val dirPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) viewModel.scanDirectory(uri)
+    }
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.openFile(uri)
+    }
+
+    SettingsSectionTitle(tr("扫描目录", "Scan folder"))
+    SettingsNote(
+        "只扫你亲手授权的这一个目录（系统目录选择器，持久授权），" +
+            "不申请存储权限、不扫全盘媒体库、不碰授权目录之外的文件。" +
+            "扫描读标题/歌手/专辑/时长/内嵌封面，结果缓存，重启不用重扫。",
+    )
+    SettingsInfoRow("当前目录", state.dirLabel ?: "还没有选择")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = {
+                try {
+                    dirPicker.launch(null)
+                } catch (e: ActivityNotFoundException) {
+                    Toast.makeText(context, "这台设备没有可用的目录选择器", Toast.LENGTH_LONG)
+                        .show()
+                }
+            },
+            enabled = !state.scanning,
+        ) {
+            Text(
+                when {
+                    state.scanning -> "扫描中…"
+                    state.dirLabel == null -> "选择目录并扫描"
+                    else -> "更换目录"
+                },
+            )
+        }
+        if (state.dirLabel != null) {
+            TextButton(onClick = viewModel::rescan, enabled = !state.scanning) {
+                Text("重新扫描")
+            }
+            TextButton(onClick = viewModel::clearDirectory) { Text("取消授权") }
+        }
+    }
+    if (state.scanning) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(6.dp))
+            Text("正在扫描音频文件…", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    SettingsSectionTitle(tr("过滤", "Filters"))
+    Text("最短时长", style = MaterialTheme.typography.bodyMedium)
+    CapsuleSegmented(
+        options = listOf("不限", "30 秒", "60 秒"),
+        selectedIndex = listOf(0, 30, 60).indexOf(appPrefs.localMinDurationSec)
+            .coerceAtLeast(0),
+        onSelect = { index ->
+            AppPrefs.update {
+                it.copy(localMinDurationSec = listOf(0, 30, 60)[index])
+            }
+        },
+    )
+    SettingsToggleRow(
+        title = "仅无损格式",
+        hint = "只显示 flac/wav/ape/alac/dsd/aiff；过滤即时生效，不用重扫",
+        checked = appPrefs.localLosslessOnly,
+        onChange = { value -> AppPrefs.update { it.copy(localLosslessOnly = value) } },
     )
 
-    SettingsSectionTitle("本地文件")
-    SettingsNote("已下载的歌曲文件在下载页管理，占用与删除在缓存设置里。")
+    SettingsSectionTitle(
+        tr("本地歌曲（${visible.size} 首）", "Local songs (${visible.size})"),
+    )
+    state.message?.let { message ->
+        Text(
+            message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = LocalYieYuTokens.current.accent,
+            modifier = Modifier.clickable { viewModel.consumeMessage() },
+        )
+    }
+    if (visible.isEmpty()) {
+        SettingsNote(
+            if (state.songs.isEmpty()) {
+                "还没有本地歌曲：选目录扫描，或打开单个音频文件。"
+            } else {
+                "过滤后没有歌曲（共 ${state.songs.size} 首），放宽上面的过滤试试。"
+            },
+        )
+    }
+    visible.forEachIndexed { index, song ->
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clickable { viewModel.playAt(visible, index) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    song.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LocalYieYuTokens.current.onBackground,
+                )
+                SettingsNote(
+                    buildString {
+                        append(song.artist)
+                        song.album?.let { append(" · $it") }
+                        if (song.durationMs > 0) {
+                            val sec = song.durationMs / 1000
+                            append(" · %d:%02d".format(sec / 60, sec % 60))
+                        }
+                    },
+                )
+            }
+            TextButton(onClick = { viewModel.remove(song) }) { Text("移除") }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = {
+            try {
+                filePicker.launch(arrayOf("audio/*"))
+            } catch (e: ActivityNotFoundException) {
+                Toast.makeText(context, "这台设备没有可用的文件选择器", Toast.LENGTH_LONG)
+                    .show()
+            }
+        }) { Text("打开单个音频文件") }
+        if (state.songs.isNotEmpty()) {
+            TextButton(onClick = viewModel::clearList) { Text("清空列表") }
+        }
+    }
+    SettingsNote(
+        "在文件管理器里点音频文件也可以用本 App 打开播放（只读那一个文件）。" +
+            "移除/清空只动列表，不删文件本身。已下载的歌曲在下载页管理。",
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { onNavigate(SettingsPage.DOWNLOAD) }) { Text("下载设置") }
         TextButton(onClick = { onNavigate(SettingsPage.CACHE) }) { Text("缓存设置") }
@@ -656,12 +918,27 @@ private fun CachePage(
     )
     SettingsInlineMessage(state, SettingsMessageAnchor.CACHE)
 
-    SettingsSectionTitle("缓存上限与网页数据")
-    SettingsUnavailableRow(
-        title = "缓存上限",
-        reason = "未接入上限设置：播放是流式无磁盘缓存，封面/图片缓存由图片库与系统管理，" +
-            "占用大了用上面的清理即可。",
+    SettingsSectionTitle("缓存上限")
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    val limitOptions = listOf(0, 100, 300, 500, 1024)
+    CapsuleSegmented(
+        options = listOf("不限", "100MB", "300MB", "500MB", "1GB"),
+        selectedIndex = limitOptions.indexOf(appPrefs.cacheLimitMb).coerceAtLeast(0),
+        onSelect = { index -> viewModel.onCacheLimitMb(limitOptions[index]) },
     )
+    SettingsNote(
+        "上限只管可清理缓存（封面/图片/其他），不含下载文件。" +
+            "改完立即执行淘汰，之后每次启动也会自动执行一次：" +
+            "先删最旧的其他缓存，还超就整清图片/封面缓存（保留当前曲封面）。" +
+            "播放是流式无磁盘缓存，不占这份上限。",
+    )
+    if (appPrefs.cacheLimitMb > 0 && usage != null) {
+        SettingsInfoRow(
+            "当前 / 上限",
+            "${formatSettingsBytes(usage.totalCacheBytes)} / ${appPrefs.cacheLimitMb}MB",
+        )
+    }
+    SettingsSectionTitle("网页数据")
     SettingsNote(
         "网页数据：平台登录的 Cookie 加密存在本机，清缓存不会清登录态；" +
             "要清某个平台的登录数据，在「平台账号登录」里退出登录即彻底删除。",
@@ -903,6 +1180,77 @@ private fun AdvancedPage(
     )
 }
 
+/**
+ * 版本更新检查：查 GitHub Releases 最新版。
+ * 有新版只提示 + 跳转发布页，绝不自动下载安装；无新版/失败如实文案。
+ */
+@Composable
+private fun UpdateCheckSection(currentVersionName: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<UpdateCheckResult?>(null) }
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Button(
+            onClick = {
+                checking = true
+                result = null
+                scope.launch {
+                    result = UpdateChecker.check(currentVersionName)
+                    checking = false
+                }
+            },
+            enabled = !checking,
+        ) {
+            if (checking) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("检查中…")
+            } else {
+                Text(tr("检查更新", "Check for updates"))
+            }
+        }
+        TextButton(onClick = {
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.RELEASES_PAGE)),
+                )
+            }
+        }) { Text("发布页") }
+    }
+    when (val r = result) {
+        is UpdateCheckResult.NewVersion -> {
+            Text(
+                "有新版本 ${r.tag}（当前 $currentVersionName）",
+                style = MaterialTheme.typography.bodyMedium,
+                color = LocalYieYuTokens.current.accent,
+            )
+            if (r.notes.isNotBlank()) {
+                SettingsNote(r.notes.take(500))
+            }
+            Button(onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(r.pageUrl)),
+                    )
+                }.onFailure {
+                    Toast.makeText(context, "打不开浏览器", Toast.LENGTH_LONG).show()
+                }
+            }) { Text("去发布页下载") }
+            SettingsNote("只跳转发布页，不自动下载安装；装哪个包由你自己决定。")
+        }
+        is UpdateCheckResult.UpToDate -> SettingsNote(
+            "已是最新版本（GitHub 最新 ${r.latestTag}，当前 $currentVersionName）。",
+        )
+        is UpdateCheckResult.Failed -> SettingsNote(r.reason)
+        null -> Unit
+    }
+}
+
 @Composable
 private fun AboutPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Unit) {
     val context = LocalContext.current
@@ -925,10 +1273,7 @@ private fun AboutPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Unit
     SettingsInfoRow("已收藏", "${state.favorites} 首")
 
     SettingsSectionTitle("版本更新与公告")
-    SettingsUnavailableRow(
-        title = "应用内版本更新检查",
-        reason = "未接入 APK 更新检查；远程配置只热更配置不热更代码，检查入口在第三方解析服务。",
-    )
+    UpdateCheckSection(currentVersionName = version.substringBefore("（"))
     TextButton(onClick = { onNavigate(SettingsPage.RESOLVER) }) { Text("去检查远程配置") }
     val note = state.remoteNote?.takeIf { it.isNotBlank() }
     if (note != null) {

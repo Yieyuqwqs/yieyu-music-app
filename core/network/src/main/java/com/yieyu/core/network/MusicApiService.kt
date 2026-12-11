@@ -29,6 +29,10 @@ interface MusicApiService {
         source: MusicPlatform = MusicPlatform.NETEASE,
     ): PlayUrlResponseEntity
 
+    /** 按整首歌取直链（自定义源需要完整 musicInfo）；默认退回 id 版 */
+    suspend fun getPlayUrl(song: Song, quality: String): PlayUrlResponseEntity =
+        getPlayUrl(song.id, quality, song.source)
+
     /** 按整首歌取歌词（平台 + id），不再只拿 id 猜平台 */
     suspend fun getLyric(song: Song): LyricResponseEntity
 

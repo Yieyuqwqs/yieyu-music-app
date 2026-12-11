@@ -143,6 +143,26 @@ enum class TextMode(val label: String) {
 }
 
 /**
+ * 强调色来源（动态取色）：手动选色 / 随背景图主色 / 随当前封面主色。
+ * 背景图主色在导入时一次性提取并缓存（[ThemeSettings.backgroundAccentArgb]），
+ * 封面主色每首歌提取一次并缓存，运行时不做逐帧采样。
+ * 手动色单独记在 [ThemeSettings.manualAccentArgb]：切到动态再切回手动，
+ * 恢复的是用户自己选的那一色，不会被动态色覆盖丢失。
+ * 注意这不是跟随系统/预设主题——用户明确不要那两样，这里只有自定义主题内的取色来源。
+ */
+enum class AccentMode(val label: String) {
+    MANUAL("手动选色"),
+    BACKGROUND("随背景图"),
+    COVER("随当前封面"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): AccentMode =
+            entries.firstOrNull { it.name == name } ?: MANUAL
+    }
+}
+
+/**
  * 唯一一套主题配置，全部由用户自己调。
  *
  * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
@@ -176,8 +196,14 @@ data class ThemeSettings(
      * 真模糊需 API 31+；24~30 渲染层加重玻璃底色补偿，不假装有模糊。
      */
     val glassBlurRadiusDp: Float = DEFAULT_GLASS_BLUR_DP,
-    /** 强调色 ARGB */
+    /** 当前生效的强调色 ARGB（动态模式下由取色结果写入，手动模式下等于 [manualAccentArgb]） */
     val accentArgb: Int = DEFAULT_ACCENT_ARGB,
+    /** 强调色来源：手动 / 随背景图 / 随当前封面 */
+    val accentMode: AccentMode = AccentMode.MANUAL,
+    /** 用户手动选的强调色：动态模式不覆盖它，切回手动即恢复 */
+    val manualAccentArgb: Int = DEFAULT_ACCENT_ARGB,
+    /** 背景图主色（导入时一次性提取缓存）；null = 无背景图或提取不到 */
+    val backgroundAccentArgb: Int? = null,
     /** 文字深浅模式：默认随背景图亮度自动决定，用户可手动覆盖 */
     val textMode: TextMode = TextMode.AUTO_BACKGROUND,
     /**
@@ -286,6 +312,8 @@ data class ThemeSettings(
             .coerceIn(0f, MAX_GLASS_BLUR_DP),
         // 强调色强制不透明，半透明强调色在各种底上都不可控
         accentArgb = accentArgb or ALPHA_OPAQUE,
+        manualAccentArgb = manualAccentArgb or ALPHA_OPAQUE,
+        backgroundAccentArgb = backgroundAccentArgb?.let { it or ALPHA_OPAQUE },
         lyricAnimationIntensity = lyricAnimationIntensity
             .finiteOr(DEFAULT_LYRIC_INTENSITY).coerceIn(0f, 1f),
         lyricDepthBlurMaxDp = lyricDepthBlurMaxDp
@@ -319,7 +347,9 @@ data class ThemeSettings(
         // v5：新增封面形态 / 频谱样式 / 背景焦点+缩放+漂移（同上）
         // v6：新增文字模式（随背景图/手动深/手动浅）+ 背景图亮度采样三字段；
         //     旧数据无 textMode 时默认随背景图，亮度由启动回填采样补齐
-        const val CURRENT_SCHEMA_VERSION = 6
+        // v7：新增动态取色三字段（accentMode/manualAccentArgb/backgroundAccentArgb）；
+        //     旧数据默认手动模式，manualAccentArgb 回填为当时的 accentArgb
+        const val CURRENT_SCHEMA_VERSION = 7
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f

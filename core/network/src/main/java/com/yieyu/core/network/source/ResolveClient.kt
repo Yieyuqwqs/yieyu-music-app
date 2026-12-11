@@ -44,6 +44,8 @@ data class ResolvedPlay(
      * 是否允许由 CleartextGuard 决定，这里不擅自降级。
      */
     val fallbackUrl: String? = null,
+    /** 直链需要的请求头（如哔哩 dash 音频流的 Referer，缺了 CDN 回 403） */
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /**

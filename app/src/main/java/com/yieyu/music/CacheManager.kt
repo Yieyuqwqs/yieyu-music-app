@@ -90,6 +90,54 @@ class CacheManager @Inject constructor(
         clearDirContents(context.externalCacheDir, keepTopLevel = emptySet())
     }
 
+    /**
+     * 执行缓存上限：可清理缓存（封面+图片+其他，不含下载文件）超过
+     * [limitMb] 时淘汰到上限以内，返回淘汰后占用字节。
+     * 淘汰顺序：先删 cacheDir/externalCacheDir 里最旧的其他缓存文件，
+     * 还超就整清 Coil 图片缓存与封面缓存（保留当前曲封面）。
+     * Coil 的磁盘缓存是 DiskLruCache 管理的，逐文件外删会弄坏它的索引，
+     * 所以图片缓存只整清、不逐个删。1 分钟内动过的文件不碰（可能在写）。
+     * 同步 IO，调用方放 IO 线程。limitMb<=0 = 不限，直接返回当前占用。
+     */
+    fun enforceLimit(limitMb: Int): Long {
+        if (limitMb <= 0) return usage().totalCacheBytes
+        val limitBytes = limitMb.toLong() * 1024L * 1024L
+        var total = usage().totalCacheBytes
+        if (total <= limitBytes) return total
+        // 1) 其他缓存最旧优先逐个删（跳过封面/Coil 目录与新鲜文件）
+        val now = System.currentTimeMillis()
+        val candidates = mutableListOf<File>()
+        collectFiles(context.cacheDir, setOf(ArtworkCache.DIR_NAME, COIL_DIR), candidates)
+        collectFiles(context.externalCacheDir, emptySet(), candidates)
+        candidates.sortBy { it.lastModified() }
+        for (file in candidates) {
+            if (total <= limitBytes) break
+            if (now - file.lastModified() < FRESH_FILE_MS) continue
+            val size = file.length()
+            if (catching { file.delete() }.getOrDefault(false)) total -= size
+        }
+        // 2) 还超：整清图片/封面缓存（保留当前曲封面）
+        if (total > limitBytes) {
+            catching { imageLoaderHolder.clear() }
+            artworkCache.clearExcept(player.state.value.currentSong?.coverUrl)
+        }
+        return usage().totalCacheBytes
+    }
+
+    private fun collectFiles(dir: File?, keepTopLevel: Set<String>, out: MutableList<File>) {
+        if (dir == null || !dir.isDirectory) return
+        catching {
+            dir.listFiles()?.forEach { child ->
+                if (child.name in keepTopLevel) return@forEach
+                if (child.isDirectory) {
+                    child.walkTopDown().filter { it.isFile }.forEach { out += it }
+                } else if (child.isFile) {
+                    out += child
+                }
+            }
+        }
+    }
+
     /** 删除已完成下载文件（单独确认后才调用）；进行中的任务文件不受影响 */
     fun deleteFinishedDownloads(): Int = downloads.deleteFinishedFiles()
 

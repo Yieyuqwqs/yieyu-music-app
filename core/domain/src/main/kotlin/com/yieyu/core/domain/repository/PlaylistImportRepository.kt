@@ -21,12 +21,15 @@ data class ImportedPlaylist(
 class PlaylistImportException(message: String) : Exception(message)
 
 /**
- * 歌单导入：按平台 + id 拉歌单详情（只读元数据，匿名接口）。
+ * 歌单导入：按平台 + id 拉歌单详情（只读元数据）。
  *
- * 能力边界（2026-12-11 匿名实测，详见实现注释）：
+ * 能力边界（2026-12-11 实测，详见实现注释）：
  * - 网易云：歌单详情匿名可达，trackIds 全量 + 分批补详情；
  * - QQ：经典 cdinfo 接口匿名可达，分页拉全量；
- * - 私密歌单 / 需要登录的歌单拿不到，失败原因如实返回，不假装成功。
+ * - 酷狗：公开歌单 mobilecdn 匿名可达；个人歌单登录后走云歌单；
+ * - 酷我：nplserver 匿名可达；哔哩：收藏夹 resource/list；
+ * - 私密歌单靠登录 cookie（白名单只发平台域名），拿不到时失败原因
+ *   如实返回，不假装成功。
  */
 interface PlaylistImportRepository {
 

@@ -1,0 +1,105 @@
+package com.yieyu.core.customsource
+
+/**
+ * 落雪式 JS 自定义源的数据模型与沙箱限额。
+ *
+ * 安全模型一句话：脚本是**不可信代码**，宿主只给它一条能力——
+ * 经 [SandboxHttp] 发受限的 http/https 请求。文件、账号 cookie、
+ * SharedPreferences、反射、Java 类一律不暴露（引擎里根本没有这些绑定，
+ * 不是靠黑名单拦名字）。限额全部收在这里，改限额只改这一处。
+ */
+object SandboxLimits {
+    /** 脚本体大小上限（导入时拦，防把几十 MB 文本塞进引擎） */
+    const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
+
+    /** 引擎堆内存上限（每脚本独立上下文） */
+    const val MEMORY_LIMIT_BYTES = 32L * 1024 * 1024
+
+    /** 引擎栈上限：与引擎默认一致，避免 native 栈溢出变崩溃而不是 JS 错误 */
+    const val MAX_STACK_BYTES = 256L * 1024
+
+    /** 单次 evaluate 的硬超时（顶层初始化 / 回调投递），死循环靠它中断 */
+    const val EVALUATE_TIMEOUT_MS = 5_000L
+
+    /** 一次 musicUrl 解析的总超时（含脚本内多次请求） */
+    const val RESOLVE_TIMEOUT_MS = 30_000L
+
+    /** 导入探活（跑顶层 + 等 inited）的总超时 */
+    const val INIT_TIMEOUT_MS = 15_000L
+
+    /** 脚本单次 HTTP 请求：响应体上限 */
+    const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
+
+    /** 脚本单次 HTTP 请求：请求体上限 */
+    const val MAX_REQUEST_BODY_BYTES = 512 * 1024
+
+    /** 脚本单次 HTTP 请求超时上限（脚本给更大也钳到这里） */
+    const val MAX_REQUEST_TIMEOUT_MS = 20_000L
+    const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+
+    /** 一次解析里脚本最多发多少个请求（防请求风暴） */
+    const val MAX_REQUESTS_PER_SESSION = 32
+
+    /** 一次解析里脚本请求的并发上限 */
+    const val MAX_CONCURRENT_REQUESTS = 4
+
+    /** setTimeout 最多挂多少个、单次最长多久 */
+    const val MAX_TIMERS = 32
+    const val MAX_TIMER_DELAY_MS = 30_000L
+
+    /** crypto/zlib/buffer 工具的输入输出上限 */
+    const val MAX_UTIL_BYTES = 1024 * 1024
+
+    /** 脚本 console 输出每行截断长度（只进内存日志，不落盘） */
+    const val MAX_LOG_CHARS = 500
+    const val MAX_LOG_LINES = 50
+}
+
+/** 脚本头注释里的元信息（落雪公开格式：@name/@description/@version/@author/@homepage） */
+data class ScriptMeta(
+    val name: String,
+    val description: String = "",
+    val version: String = "",
+    val author: String = "",
+    val homepage: String = "",
+)
+
+/** 脚本在 inited 里声明的一个平台能力 */
+data class DeclaredSource(
+    /** 落雪平台码：wy/tx/kg/kw/mg/local */
+    val code: String,
+    val name: String = "",
+    val actions: List<String> = emptyList(),
+    /** 落雪音质词：128k/320k/flac/flac24bit（脚本也可能写 qualities，解析时已归一） */
+    val qualitys: List<String> = emptyList(),
+) {
+    val supportsMusicUrl: Boolean get() = "musicUrl" in actions
+}
+
+/** 脚本通过 updateAlert 报告的更新（只展示，绝不自动下载执行新代码） */
+data class ScriptUpdateAlert(
+    val log: String = "",
+    val updateUrl: String = "",
+)
+
+/** 一份已导入的自定义源（脚本正文单独存文件，这里只带索引信息） */
+data class CustomSource(
+    val id: String,
+    val meta: ScriptMeta,
+    val enabled: Boolean = true,
+    /** 导入来源：粘贴/文件为空，链接导入记 URL（手动更新时重拉） */
+    val originUrl: String = "",
+    val declaredSources: List<DeclaredSource> = emptyList(),
+    val updateAlert: ScriptUpdateAlert? = null,
+    /** 最近一次失败原因（导入探活或解析），给用户看的原文，不吞 */
+    val lastError: String? = null,
+    val importedAtMs: Long = 0L,
+) {
+    /** 声明里能出 musicUrl 的平台码集合 */
+    val musicUrlCodes: Set<String>
+        get() = declaredSources.filter { it.supportsMusicUrl }.map { it.code }.toSet()
+}
+
+/** 自定义源层异常：message 直接给用户看，必须说清断在哪一层 */
+open class CustomSourceException(message: String) : Exception(message)
+

@@ -118,6 +118,7 @@ class ExoMusicPlayer @Inject constructor(
     private val resolver = ResolvingDataSource.Resolver { dataSpec -> resolveFromCache(dataSpec) }
 
     private val httpFactory = HeaderAwareDataSources.create(
+        context = appContext,
         headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
     )
 
@@ -1496,6 +1497,11 @@ class ExoMusicPlayer @Inject constructor(
     override fun setCarLyricLine(line: String?, songKey: String?) {
         if (isReleased) return
         sessionPlayer.setLyricLine(line, songKey)
+    }
+
+    override fun setIslandLyric(json: String?, songKey: String?) {
+        if (isReleased) return
+        sessionPlayer.setIslandLyric(json, songKey)
     }
 
     override fun setDataSaver(enabled: Boolean, quality: AudioQuality) {

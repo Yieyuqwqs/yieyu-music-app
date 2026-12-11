@@ -54,6 +54,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.yieyu.core.domain.model.AccentMode
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.TextMode
@@ -158,8 +159,16 @@ class AppearanceViewModel @Inject constructor(
                                 backgroundFocusX = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
                                 backgroundFocusY = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
                                 backgroundZoom = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
-                                // 换图自动按新图主色生成强调色；提取不到就保留用户原来的
-                                accentArgb = imported.accentArgb ?: current.accentArgb,
+                                // 主色导入时一次性提取缓存；只有「随背景图」模式才
+                                // 让它成为强调色，手动/随封面模式不被换图偷改颜色
+                                backgroundAccentArgb = imported.accentArgb,
+                                accentArgb = if (
+                                    current.accentMode == AccentMode.BACKGROUND
+                                ) {
+                                    imported.accentArgb ?: current.accentArgb
+                                } else {
+                                    current.accentArgb
+                                },
                                 // 亮度导入时一次性采样缓存：文字深浅/遮罩厚度靠它，
                                 // 运行时零采样开销
                                 backgroundLuminance = imported.luminance?.mean,
@@ -172,7 +181,10 @@ class AppearanceViewModel @Inject constructor(
                         backgroundVideoStore.deleteIfOurs(oldPoster)
                         onResult(true)
                         showMessage(
-                            if (imported.accentArgb != null) {
+                            if (imported.accentArgb != null &&
+                                repository.settings.value.accentMode ==
+                                AccentMode.BACKGROUND
+                            ) {
                                 "背景图已更新，强调色已按图片主色生成"
                             } else {
                                 "背景图已更新"
@@ -206,6 +218,18 @@ class AppearanceViewModel @Inject constructor(
                     backgroundLuminance = null,
                     backgroundLuminanceLow = null,
                     backgroundLuminanceHigh = null,
+                    backgroundAccentArgb = null,
+                    // 没了背景图，「随背景图」无色可随：回手动色并切回手动模式
+                    accentMode = if (it.accentMode == AccentMode.BACKGROUND) {
+                        AccentMode.MANUAL
+                    } else {
+                        it.accentMode
+                    },
+                    accentArgb = if (it.accentMode == AccentMode.BACKGROUND) {
+                        it.manualAccentArgb
+                    } else {
+                        it.accentArgb
+                    },
                 )
             }
             backgroundStore.deleteIfOurs(old.backgroundImagePath)
@@ -269,8 +293,14 @@ class AppearanceViewModel @Inject constructor(
             try {
                 val accent = backgroundStore.extractAccentFromFile(path)
                 if (accent != null) {
-                    repository.update { it.copy(accentArgb = accent) }
-                    showMessage("已按背景图主色生成强调色")
+                    repository.update {
+                        it.copy(
+                            accentArgb = accent,
+                            backgroundAccentArgb = accent,
+                            accentMode = AccentMode.BACKGROUND,
+                        )
+                    }
+                    showMessage("已按背景图主色生成强调色（动态取色：随背景图）")
                 } else {
                     showMessage("没能从这张图提取主色")
                 }
@@ -354,9 +384,45 @@ class AppearanceViewModel @Inject constructor(
     }
 
     // ---- 非滑杆项：立刻生效；先提交未落盘的预览，避免预览盖掉它们 ----
+    /** 手动选色：切回手动模式并记住这一色（动态色不再覆盖） */
     fun setAccent(argb: Int) {
         commitPreview()
-        repository.update { it.copy(accentArgb = argb) }
+        repository.update {
+            it.copy(
+                accentArgb = argb,
+                manualAccentArgb = argb,
+                accentMode = AccentMode.MANUAL,
+            )
+        }
+    }
+
+    /**
+     * 切换强调色来源。随背景图：用导入时缓存的主色（没有就现提取一次并缓存）；
+     * 随当前封面：只切模式，根布局按当前曲封面提取并应用（每首歌缓存一次）；
+     * 手动：恢复用户自己选的那一色。
+     */
+    fun setAccentMode(mode: AccentMode) {
+        commitPreview()
+        when (mode) {
+            AccentMode.MANUAL -> repository.update {
+                it.copy(accentMode = mode, accentArgb = it.manualAccentArgb)
+            }
+            AccentMode.COVER -> {
+                repository.update { it.copy(accentMode = mode) }
+                showMessage("动态取色：随当前封面（切歌自动换色，提取结果会缓存）")
+            }
+            AccentMode.BACKGROUND -> {
+                val current = repository.settings.value
+                val cached = current.backgroundAccentArgb
+                when {
+                    cached != null -> repository.update {
+                        it.copy(accentMode = mode, accentArgb = cached)
+                    }
+                    current.backgroundImagePath != null -> extractAccentFromBackground()
+                    else -> showMessage("还没有背景图：先导入背景图，或改用随当前封面")
+                }
+            }
+        }
     }
 
     fun setTextMode(mode: TextMode) {
@@ -773,13 +839,27 @@ fun AppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
 
-            Text("强调色", style = MaterialTheme.typography.bodyMedium)
+            Text("强调色（动态取色）", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = "手动选色 / 随背景图主色 / 随当前封面主色三选一。" +
+                    "背景图主色在导入时提取并缓存，封面主色每首歌提取一次并缓存，" +
+                    "都不吃运行时。点下面色板 = 切回手动并记住那一色；" +
+                    "切回手动时恢复你自己选的颜色。",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onBackgroundVariant,
+            )
+            CapsuleSegmented(
+                options = AccentMode.entries.map { it.label },
+                selectedIndex = settings.accentMode.ordinal,
+                onSelect = { viewModel.setAccentMode(AccentMode.entries[it]) },
+            )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AccentSwatches.forEach { argb ->
-                    val selected = settings.accentArgb == argb
+                    val selected = settings.accentMode == AccentMode.MANUAL &&
+                        settings.manualAccentArgb == argb
                     Box(
                         modifier = Modifier
                             .size(48.dp)

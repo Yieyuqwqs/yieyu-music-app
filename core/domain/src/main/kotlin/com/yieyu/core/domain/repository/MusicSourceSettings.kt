@@ -21,11 +21,16 @@ enum class PlatformSearchLevel {
  *
  * 接入程度以 2026-12-11 匿名实测为准（只探元数据与直链可达性）：
  * - 网易云 / 酷我：搜索与解析均实测可用
- * - 酷狗：搜索/联想/歌词/封面可用，但默认解析服务对 kugou 回 403 → 暂不可播
- * - QQ：正式搜索要求登录，只有 smartbox 降级搜索；解析同样回 403 → 暂不可播
- * - 汽水：单曲直搜为空，经「搜歌单 → 歌单详情」降级搜索；解析实测出链
- * - 哔哩：搜索元数据可用，解析服务无对应 platform 映射 → 可搜不可播
- * - JOOX / 番茄：匿名搜索被登录/人机验证拦住 → 未接入
+ * - 酷狗：默认解析服务回 403，但 m.kugou.com playInfo 匿名直连可播免费曲目
+ *   （Range 206 实测）；付费曲目回「需要付费」，需 VIP 登录直连
+ * - QQ：正式搜索要求登录，只有 smartbox 降级搜索；musicu vkey 匿名回
+ *   retcode=104009（invalidq），登录（musickey）后可直连播放免费曲目
+ * - 汽水：search/all 单曲直搜实测可用；h5 track_v2 直连出明文 m4a，
+ *   但版权曲目匿名只有 30–60 秒试听（时长校验拦截，不拿试听冒充全曲），
+ *   登录后直连完整版；解析网关给的直链是 CENC 加密（enca/senc 盒实测），不可播
+ * - 哔哩：pagelist + playurl dash 音频流匿名直连可播（需 Referer 头）
+ * - JOOX：搜索接口回 code=-2、结果恒空（地区/登录限制）→ 未接入
+ * - 番茄：搜索 API 空响应 + 滑块验证，无匿名路径 → 未接入
  */
 enum class MusicPlatform(
     val label: String,
@@ -33,8 +38,10 @@ enum class MusicPlatform(
     val searchLevel: PlatformSearchLevel = PlatformSearchLevel.NONE,
     /** 解析服务（IKUN / LX-Source）是否有这个平台的 platform code 映射 */
     val resolvable: Boolean = false,
-    /** 解析映射存在，但默认解析服务实测拒绝（403）：能搜、暂不可播，文案要如实 */
+    /** 解析映射存在，但默认解析服务实测拒绝（403），文案要如实 */
     val resolveBlocked: Boolean = false,
+    /** 客户端直连官方接口可取播放直链（DIRECT 解析通道，见 DirectPlayResolver） */
+    val directPlay: Boolean = false,
     /**
      * 解析服务要的 musicId 取自歌曲 id 的哪种形态。
      *
@@ -49,11 +56,13 @@ enum class MusicPlatform(
     QQ(
         "QQ音乐", "qq",
         searchLevel = PlatformSearchLevel.DEGRADED, resolvable = true, resolveBlocked = true,
+        directPlay = true,
         musicIdKind = MusicIdKind.QQ_SONGMID,
     ),
     KUGOU(
         "酷狗音乐", "kugou",
         searchLevel = PlatformSearchLevel.FULL, resolvable = true, resolveBlocked = true,
+        directPlay = true,
         musicIdKind = MusicIdKind.KUGOU_HASH,
     ),
     KUWO(
@@ -64,35 +73,32 @@ enum class MusicPlatform(
     FANQIE("番茄听书", "fanqie"),
     QISHUI(
         "汽水音乐", "qishui",
-        searchLevel = PlatformSearchLevel.DEGRADED, resolvable = true,
+        searchLevel = PlatformSearchLevel.FULL, resolvable = true, directPlay = true,
     ),
     BILIBILI(
         "哔哩哔哩", "bilibili",
-        searchLevel = PlatformSearchLevel.FULL, resolvable = false,
+        searchLevel = PlatformSearchLevel.FULL, resolvable = false, directPlay = true,
     ),
     ;
 
     /** 客户端能不能搜（完整或降级都算能搜，降级要在 UI 明示字段不全） */
     val searchable: Boolean get() = searchLevel != PlatformSearchLevel.NONE
 
-    /** 平台选择器里的能力说明，与真实能力对齐 */
+    /**
+     * 平台选择器里的能力说明，与真实能力对齐。
+     * 逐平台写死而不是用标志位拼：每个平台的限制形态都不一样，
+     * 拼出来的文案迟早和实测对不上（拼过一版「暂不可播放」，直连通了就全错）。
+     */
     val capabilityNote: String
-        get() = when {
-            resolveBlocked && searchLevel == PlatformSearchLevel.DEGRADED ->
-                "降级搜索（信息不全）· 暂不可播放"
-            resolveBlocked -> SEARCHABLE_NOT_PLAYABLE
-            searchLevel == PlatformSearchLevel.FULL && resolvable -> "可搜索 · 可播放"
-            searchLevel == PlatformSearchLevel.DEGRADED && resolvable ->
-                "降级搜索（经歌单）· 可播放"
-            searchLevel != PlatformSearchLevel.NONE && !resolvable -> SEARCHABLE_NOT_PLAYABLE
-            searchLevel == PlatformSearchLevel.NONE && resolvable -> "搜索未接入（仅解析）"
-            else -> "未接入"
+        get() = when (this) {
+            NETEASE, KUWO -> "可搜索 · 可播放"
+            QQ -> "降级搜索（信息不全）· 登录后可直连播放"
+            KUGOU -> "可搜索 · 免费曲目可直连播放（付费需 VIP 登录）"
+            QISHUI -> "可搜索 · 部分曲目匿名仅试听，登录后直连完整版"
+            BILIBILI -> "可搜索 · 可播放（视频音频流）"
+            JOOX -> "未接入（地区/登录限制）"
+            FANQIE -> "未接入（滑块验证，无匿名路径）"
         }
-
-    companion object {
-        /** 能搜但播不了的能力文案（解析被拒 / 无解析映射两种情况共用一句） */
-        const val SEARCHABLE_NOT_PLAYABLE = "可搜索 · 暂不可播放"
-    }
 }
 
 /** 解析服务要求的 id 形态 */

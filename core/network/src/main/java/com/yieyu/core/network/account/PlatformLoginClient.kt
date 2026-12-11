@@ -510,7 +510,159 @@ class PlatformLoginClient @Inject constructor(
         store.clear(platform)
     }
 
-    override suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
+    override suspend fun myPlaylists(platform: MusicPlatform): List<OnlinePlaylist> =
+        when (platform) {
+            MusicPlatform.NETEASE -> neteaseMyPlaylists()
+            MusicPlatform.QQ -> qqMyPlaylists()
+            MusicPlatform.KUGOU -> kugouMyPlaylists()
+            MusicPlatform.KUWO -> kuwoMyPlaylists()
+            MusicPlatform.BILIBILI -> bilibiliMyPlaylists()
+            else -> throw PlatformLoginException("${platform.label}暂不支持同步个人歌单")
+        }
+
+    private fun loggedInCookie(platform: MusicPlatform): String {
+        if (!store.account(platform).isLoggedIn) {
+            throw PlatformLoginException("还没登录${platform.label}")
+        }
+        return store.cookie(platform)
+            ?: throw PlatformLoginException("还没登录${platform.label}")
+    }
+
+    /**
+     * QQ 个人歌单：fcg_user_created_diss（自建，含「我喜欢」）+
+     * profile homepage 的 mydiss（收藏）。匿名实测 uin=0 回 code=2000/1000，
+     * 需登录 cookie；结构按公开协议解析，待真机验证。
+     * 只收带 dissid 的条目——cdinfo 导入认 dissid，dirid 冒充会导入失败。
+     */
+    private suspend fun qqMyPlaylists(): List<OnlinePlaylist> {
+        val cookie = loggedInCookie(MusicPlatform.QQ)
+        val uin = store.extra(MusicPlatform.QQ, "uin")
+            ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
+            ?: throw PlatformLoginException("没拿到 QQ 账号 id，登录可能已过期，请重新登录")
+        val headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie)
+        val created = getJson(
+            "https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss" +
+                "?hostuin=$uin&sin=0&size=100&format=json&inCharset=utf8&outCharset=utf-8" +
+                "&notice=0&platform=yqq.json&needNewCode=0&cid=205360838&ct=20&reqfrom=1",
+            MusicPlatform.QQ,
+            headers = headers,
+        )
+        val playlists = parseQqMyPlaylists(created).toMutableList()
+        // 收藏歌单在 profile 页；拉不到不拖垮自建列表
+        runCatching {
+            val profile = getJson(
+                "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg" +
+                    "?format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json" +
+                    "&needNewCode=0&cid=205360838&ct=20&userid=$uin&reqfrom=1&reqtype=0",
+                MusicPlatform.QQ,
+                headers = headers,
+            )
+            playlists += parseQqProfilePlaylists(profile)
+        }
+        val distinct = playlists.distinctBy { it.id }
+        if (distinct.isEmpty()) {
+            throw PlatformLoginException(
+                "QQ 个人歌单没拉到（code=${created?.int("code")}），登录可能已过期，请重新登录",
+            )
+        }
+        return distinct
+    }
+
+    /**
+     * 酷狗个人歌单：gateway 云歌单 get_all_list（签名协议）。
+     * 匿名实测 error_code=20010；带 userid+token 待真机验证，
+     * 服务端拒绝时把 error_code 如实给用户。
+     */
+    private suspend fun kugouMyPlaylists(): List<OnlinePlaylist> {
+        val cookie = loggedInCookie(MusicPlatform.KUGOU)
+        val userid = store.extra(MusicPlatform.KUGOU, "userid")
+            ?: CookieHeaders.value(cookie, "userid")
+        val token = CookieHeaders.value(cookie, "token")
+        if (userid.isNullOrBlank() || token.isNullOrBlank()) {
+            throw PlatformLoginException(
+                "酷狗登录信息不完整（缺 userid/token），请重新登录（扫码登录信息最全）",
+            )
+        }
+        val root = getJson(
+            com.yieyu.core.network.source.KugouGateway.signedUrl(
+                "/v7/get_all_list", userid, token,
+            ),
+            MusicPlatform.KUGOU,
+            headers = com.yieyu.core.network.source.KugouGateway.HEADERS,
+        )
+        return parseKugouMyPlaylists(root)
+            ?: throw PlatformLoginException(
+                "酷狗个人歌单被服务端拒绝（error_code=${root?.int("error_code")}），" +
+                    "登录可能已过期或触发风控",
+            )
+    }
+
+    /**
+     * 酷我个人歌单：www.kuwo.cn api 需要 csrf 头（值=kw_token cookie）。
+     * 匿名实测回 success=false「The request is illegal!」；
+     * 登录 cookie 里若带 kw_token 则可过，待真机验证。
+     */
+    private suspend fun kuwoMyPlaylists(): List<OnlinePlaylist> {
+        val cookie = loggedInCookie(MusicPlatform.KUWO)
+        val csrf = CookieHeaders.value(cookie, "kw_token")
+        val root = getJson(
+            "https://www.kuwo.cn/api/www/playlist/myPlayList?pn=1&rn=100&httpsStatus=1",
+            MusicPlatform.KUWO,
+            headers = buildMap {
+                put("Referer", "https://www.kuwo.cn/")
+                put("Cookie", cookie)
+                if (!csrf.isNullOrBlank()) put("csrf", csrf)
+            },
+        )
+        return parseKuwoMyPlaylists(root)
+            ?: throw PlatformLoginException(
+                "酷我个人歌单没拉到（${root?.str("message") ?: "接口返回异常"}），" +
+                    "登录可能已过期，请重新登录",
+            )
+    }
+
+    /**
+     * 哔哩收藏夹：nav 拿 mid → created/list-all（自建收藏夹，含默认收藏夹）。
+     * nav 匿名实测 code=-101/isLogin=false；登录 cookie 后待真机验证。
+     */
+    private suspend fun bilibiliMyPlaylists(): List<OnlinePlaylist> {
+        val cookie = loggedInCookie(MusicPlatform.BILIBILI)
+        val headers = mapOf("Referer" to "https://space.bilibili.com/", "Cookie" to cookie)
+        var mid = store.extra(MusicPlatform.BILIBILI, "mid")
+        if (mid.isNullOrBlank()) {
+            val nav = getJson(
+                "https://api.bilibili.com/x/web-interface/nav",
+                MusicPlatform.BILIBILI,
+                headers = headers,
+            )
+            val data = nav?.get("data") as? JsonObject
+            mid = data?.long("mid")?.toString()
+            if (!mid.isNullOrBlank()) {
+                store.updateProfile(
+                    MusicPlatform.BILIBILI,
+                    nickname = data?.str("uname"),
+                    extras = mapOf("mid" to mid),
+                )
+            }
+        }
+        if (mid.isNullOrBlank()) {
+            throw PlatformLoginException("没拿到哔哩账号 id，登录可能已过期，请重新登录")
+        }
+        val root = getJson(
+            "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=$mid",
+            MusicPlatform.BILIBILI,
+            headers = headers,
+        )
+        val code = root?.int("code")
+        if (code != null && code != 0) {
+            throw PlatformLoginException(
+                "哔哩收藏夹拉取被拒绝（code=$code），登录可能已过期",
+            )
+        }
+        return parseBilibiliFavFolders(root)
+    }
+
+    private suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
         val cookie = store.cookie(MusicPlatform.NETEASE)
             ?: throw PlatformLoginException("还没登录网易云")
         var uid = store.extra(MusicPlatform.NETEASE, "uid")
@@ -690,6 +842,121 @@ internal fun parseNeteaseMyPlaylists(root: JsonObject): List<OnlinePlaylist> {
             trackCount = item.int("trackCount") ?: 0,
             playCount = item.long("playCount") ?: 0L,
             creator = (item["creator"] as? JsonObject)?.str("nickname"),
+        )
+    }
+}
+
+/** QQ 自建歌单（fcg_user_created_diss）：data.disslist[]，dissid 才是导入认的 id */
+internal fun parseQqMyPlaylists(root: JsonObject?): List<OnlinePlaylist> {
+    if (root == null || (root.int("code") ?: 0) != 0) return emptyList()
+    val list = ((root["data"] as? JsonObject)?.get("disslist") as? JsonArray).orEmpty()
+    return list.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("dissid")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("dissname")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = (item.str("picurl") ?: item.str("logo"))
+                ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+            trackCount = item.int("songnum") ?: item.int("song_cnt") ?: 0,
+        )
+    }
+}
+
+/** QQ 收藏歌单（profile homepage）：data.mydiss.list[]，只收带 dissid 的 */
+internal fun parseQqProfilePlaylists(root: JsonObject?): List<OnlinePlaylist> {
+    if (root == null || (root.int("code") ?: 0) != 0) return emptyList()
+    val mydiss = ((root["data"] as? JsonObject)?.get("mydiss") as? JsonObject)
+    val list = (mydiss?.get("list") as? JsonArray).orEmpty()
+    return list.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("dissid")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("dissname")?.takeIf { it.isNotBlank() }
+            ?: item.str("title")?.takeIf { it.isNotBlank() }
+            ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = (item.str("picurl") ?: item.str("logo"))
+                ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+            trackCount = item.int("songnum") ?: item.int("song_cnt") ?: 0,
+            creator = item.str("nickname")?.takeIf { it.isNotBlank() },
+        )
+    }
+}
+
+/**
+ * 酷狗个人歌单（gateway get_all_list，待真机验证）：
+ * data.info[]，listid/name/count；is_def 标记默认歌单（我喜欢）。
+ * status!=1 返回 null，调用方把 error_code 如实给用户。
+ */
+internal fun parseKugouMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
+    if (root == null || root.int("status") != 1) return null
+    val data = root["data"] as? JsonObject ?: return null
+    val info = ((data["info"] as? JsonArray) ?: (data["list"] as? JsonArray)).orEmpty()
+    return info.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("listid")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = item.str("pic")?.takeIf { it.isNotBlank() }
+                ?.replace("{size}", "240")?.let { SourceProtocol.toHttps(it) },
+            trackCount = item.int("count") ?: item.int("songcount") ?: 0,
+        )
+    }
+}
+
+/**
+ * 酷我个人歌单（www api myPlayList，待真机验证）：
+ * success=true 时 data 为数组或 data.list[]，id/name/musicNum。
+ * success!=true 返回 null。
+ */
+internal fun parseKuwoMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
+    if (root == null) return null
+    val success = (root["success"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+    if (success != "true") return null
+    val data = root["data"]
+    val list = when (data) {
+        is JsonArray -> data
+        is JsonObject -> (data["list"] as? JsonArray).orEmpty()
+        else -> return null
+    }
+    return list.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("id")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = (item.str("img") ?: item.str("pic"))
+                ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
+            trackCount = item.int("musicNum") ?: item.int("total") ?: 0,
+        )
+    }
+}
+
+/** 哔哩自建收藏夹（created/list-all）：data.list[]，id=media_id */
+internal fun parseBilibiliFavFolders(root: JsonObject?): List<OnlinePlaylist> {
+    val list = (((root?.get("data") as? JsonObject)?.get("list")) as? JsonArray).orEmpty()
+    return list.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("id")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = item.str("cover")?.takeIf { it.isNotBlank() }
+                ?.let { SourceProtocol.toHttps(it) },
+            description = item.str("intro")?.takeIf { it.isNotBlank() },
+            trackCount = item.int("media_count") ?: 0,
         )
     }
 }

@@ -1,0 +1,157 @@
+package com.yieyu.core.customsource
+
+import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.MusicPlatform
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+class LxProtocolTest {
+
+    @Test
+    fun codeOf_mapsKnownPlatformsOnly() {
+        assertEquals("wy", LxProtocol.codeOf(MusicPlatform.NETEASE))
+        assertEquals("tx", LxProtocol.codeOf(MusicPlatform.QQ))
+        assertEquals("kg", LxProtocol.codeOf(MusicPlatform.KUGOU))
+        assertEquals("kw", LxProtocol.codeOf(MusicPlatform.KUWO))
+        assertEquals(null, LxProtocol.codeOf(MusicPlatform.BILIBILI))
+        assertEquals(null, LxProtocol.codeOf(MusicPlatform.QISHUI))
+    }
+
+    @Test
+    fun qualityLadder_downgradesWithinDeclared() {
+        assertEquals(
+            listOf("flac", "320k", "128k"),
+            LxProtocol.qualityLadder(AudioQuality.FLAC, listOf("128k", "320k", "flac", "flac24bit")),
+        )
+        assertEquals(
+            listOf("128k"),
+            LxProtocol.qualityLadder(AudioQuality.FLAC, listOf("128k")),
+        )
+        // 没声明 qualitys 的老脚本：按请求档试一次
+        assertEquals(
+            listOf("320k"),
+            LxProtocol.qualityLadder(AudioQuality.HIGH, emptyList()),
+        )
+        // 声明全比请求高：用最低声明档试，不直接放弃
+        assertEquals(
+            listOf("flac24bit"),
+            LxProtocol.qualityLadder(AudioQuality.STANDARD, listOf("flac24bit")),
+        )
+    }
+
+    @Test
+    fun musicInfo_carriesIdFormsAndMetadata() {
+        val song = Song(
+            id = "ABC123",
+            title = "歌",
+            artist = "歌手",
+            album = "专辑",
+            coverUrl = "https://img.example.com/a.jpg",
+            durationMs = 185_000,
+            source = MusicPlatform.KUGOU,
+        )
+        val info = LxProtocol.musicInfoJson(song, "kg")
+        assertEquals("abc123", info["hash"]?.toString()?.trim('"'))
+        assertEquals("03:05", info["interval"]?.toString()?.trim('"'))
+        assertEquals("歌", info["name"]?.toString()?.trim('"'))
+    }
+
+    @Test
+    fun parseDeclaredSources_readsQualitysAndQualities() {
+        val inited = Json.parseToJsonElement(
+            """
+            {"sources":{
+              "wy":{"name":"网易","type":"music","actions":["musicUrl"],"qualitys":["128k","flac"]},
+              "tx":{"name":"QQ","type":"music","actions":["musicUrl","lyric"],"qualities":["320k"]}
+            }}
+            """.trimIndent(),
+        ).jsonObject
+        val declared = LxProtocol.parseDeclaredSources(inited)
+        assertEquals(2, declared.size)
+        assertEquals(listOf("128k", "flac"), declared.first { it.code == "wy" }.qualitys)
+        assertEquals(listOf("320k"), declared.first { it.code == "tx" }.qualitys)
+        assertTrue(declared.all { it.supportsMusicUrl })
+    }
+
+    @Test
+    fun validatePlayUrl_rejectsNonHttpAndPlaceholders() {
+        assertEquals(
+            "https://cdn.example.com/a.mp3",
+            LxProtocol.validatePlayUrl(" https://cdn.example.com/a.mp3 "),
+        )
+        for (bad in listOf(
+            "",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@cdn.example.com/a.mp3",
+            "https://cdn.example.com/er/error.mp3",
+            "not a url",
+        )) {
+            try {
+                LxProtocol.validatePlayUrl(bad)
+                fail("应拒绝：$bad")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+    }
+
+}
+
+class ScriptHeaderTest {
+
+    @Test
+    fun parseMeta_readsHeaderComment() {
+        val script = """
+            /**
+             * @name 测试音源
+             * @description 一个自写测试脚本
+             * @version 1.2.3
+             * @author tester
+             * @homepage https://example.com
+             */
+            const x = '@version 9.9.9'
+        """.trimIndent()
+        val meta = ScriptHeader.parseMeta(script, "兜底名")
+        assertEquals("测试音源", meta.name)
+        assertEquals("1.2.3", meta.version)
+        assertEquals("tester", meta.author)
+    }
+
+    @Test
+    fun parseMeta_fallsBackWhenNoHeader() {
+        val meta = ScriptHeader.parseMeta("console.log(1)", "文件名")
+        assertEquals("文件名", meta.name)
+    }
+
+    @Test
+    fun normalizeImported_rejectsEmptyAndOversize() {
+        try {
+            ScriptHeader.normalizeImported("  ")
+            fail("空脚本应被拒绝")
+        } catch (e: CustomSourceException) {
+            // 预期
+        }
+        try {
+            ScriptHeader.normalizeImported("x".repeat(SandboxLimits.MAX_SCRIPT_BYTES + 1))
+            fail("超大脚本应被拒绝")
+        } catch (e: CustomSourceException) {
+            // 预期
+        }
+    }
+
+    @Test
+    fun normalizeImported_decodesGz() {
+        val plain = "console.log('hi')"
+        val compressed = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(plain.toByteArray()) }
+        }.toByteArray()
+        val encoded = "gz_" + java.util.Base64.getEncoder().encodeToString(compressed)
+        assertEquals(plain, ScriptHeader.normalizeImported(encoded))
+    }
+}

@@ -111,8 +111,10 @@ interface PlatformAccountRepository {
     suspend fun logout(platform: MusicPlatform)
 
     /**
-     * 网易云「我创建/收藏的歌单」入口。未登录抛 [PlatformLoginException]；
-     * 拿到的是歌单元数据，点开走既有歌单导入链路拉曲目。
+     * 登录后「我的歌单」（我喜欢/自建/收藏夹）入口：
+     * 网易云/QQ/酷狗/酷我/哔哩。未登录/不支持的平台抛
+     * [PlatformLoginException]（人话原因）；拿到的是歌单元数据，
+     * 点开走既有歌单导入链路拉曲目（导入本机后可直接播）。
      */
-    suspend fun neteaseMyPlaylists(): List<OnlinePlaylist>
+    suspend fun myPlaylists(platform: MusicPlatform): List<OnlinePlaylist>
 }

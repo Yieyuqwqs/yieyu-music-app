@@ -19,7 +19,8 @@ import javax.inject.Singleton
  *
  * - **搜索 / 联想 / 歌词 / 封面**：各平台 [PlatformSearchProvider]
  *   （客户端直连公开接口，不需要密钥；接通程度见 [MusicPlatform.searchLevel]）
- * - **id → 直链**：[ResolveClient]（解析服务，需要 BASE_URL + API Key）
+ * - **id → 直链**：[ResolveClient]（解析服务，需要 BASE_URL + API Key）；
+ *   这只是解析优先级里的「解析网关」一条通道，通道组装在 app 层
  *
  * 这也是「API 和 key 只负责解析音乐」这句需求的落点：除了解析直链，
  * 其它一切都不经过那台服务。
@@ -94,15 +95,24 @@ class MusicApiServiceImpl @Inject constructor(
         return try {
             // 用「歌自己的平台」，不是全局设置里的当前平台
             val resolved = resolver.resolve(source, songId, requested)
+            if (source == MusicPlatform.QISHUI && resolved.encrypted) {
+                // 汽水网关直链实测是 CENC 加密（enca/senc 盒），不是「可能加密」：
+                // 交给播放器只会解码失败。直连通道已先试过（匿名试听/登录完整版），
+                // 这里如实拒绝，让通道链汇总出可操作的失败原因。
+                return PlayUrlResponseEntity(
+                    code = 422,
+                    message = "汽水网关直链是加密的，本机无法播放；登录汽水账号后可直连完整版",
+                    quality = quality,
+                )
+            }
             PlayUrlResponseEntity(
                 code = 0,
                 url = resolved.url,
                 quality = resolved.quality.apiValue,
                 size = null,
                 expiresAt = resolved.expiresAtMs,
-                headers = emptyMap(),
-                // 加密只作提示：交给播放器先试播，失败了再由播放器给出可解释的文案。
-                // 以前这里直接 return 422 拒绝，等于把「可能能放」的歌一次性判死。
+                headers = resolved.headers,
+                // 其余平台加密只作提示：交给播放器先试播，失败了再由播放器给出可解释的文案。
                 encrypted = resolved.encrypted,
                 fallbackUrl = resolved.fallbackUrl,
             )

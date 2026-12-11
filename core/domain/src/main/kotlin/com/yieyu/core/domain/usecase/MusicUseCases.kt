@@ -36,7 +36,7 @@ class GetPlayUrlUseCase @Inject constructor(
     suspend operator fun invoke(
         song: Song,
         quality: AudioQuality = AudioQuality.HIGH,
-    ): Result<PlayUrl> = safeResult { repository.getPlayUrl(song.id, quality, song.source) }
+    ): Result<PlayUrl> = safeResult { repository.getPlayUrl(song, quality) }
 
     /** 只为兼容还没改过来的旧调用点：默认按网易云解析 */
     suspend operator fun invoke(

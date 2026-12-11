@@ -163,19 +163,24 @@ else
 fi
 
 # 平台账号跳转登录必须内嵌官方登录页（Custom Tab 拿不到 cookie）：
-# 文件里写 ALLOW_LOGIN_WEBVIEW 才放行 WebView，且仅限该文件；
-# QuickJS/Rhino 等真正的 JS 引擎仍然无条件禁止。
+# 文件里写 ALLOW_LOGIN_WEBVIEW 才放行 WebView，且仅限该文件。
+# JS 引擎（2026-12-11 用户批准落雪式自定义源）：只放行 QuickJS，
+# 且仅限写了 ALLOW_QUICKJS 的沙箱宿主文件（core/customsource 的引擎层，
+# 脚本只能发受限网络请求）；Rhino 等其它引擎仍然无条件禁止，
+# WebView 也不因自定义源而放宽。
 JS_OFFENDERS=$(grep -rlE '^import android\.webkit|WebView|QuickJS|Rhino' --include='*.kt' . 2>/dev/null \
   | grep -v '^\./\.verify/' \
   | while read -r f; do
-      if grep -qE 'QuickJS|Rhino' "$f"; then echo "$f";
-      elif grep -q 'ALLOW_LOGIN_WEBVIEW' "$f"; then :;
-      else echo "$f"; fi
+      # 三条独立判定：一个标记不能替另一个放行（沙箱文件里混进 WebView 照样报）
+      if grep -qE 'Rhino' "$f"; then echo "$f";
+      elif grep -q 'QuickJS' "$f" && ! grep -q 'ALLOW_QUICKJS' "$f"; then echo "$f";
+      elif grep -qE '^import android\.webkit|WebView' "$f" && ! grep -q 'ALLOW_LOGIN_WEBVIEW' "$f"; then echo "$f";
+      fi
     done)
 if [ -n "$JS_OFFENDERS" ]; then
-  fail "红线：出现 JS 引擎痕迹（$(echo "$JS_OFFENDERS" | tr '\n' ' ')）"
+  fail "红线：出现未放行的 JS 引擎痕迹（$(echo "$JS_OFFENDERS" | tr '\n' ' ')）"
 else
-  ok "红线：无 JS 引擎（官方登录页 WebView 除外）"
+  ok "红线：JS 引擎仅限 ALLOW_QUICKJS 沙箱文件（Rhino 禁，官方登录页 WebView 除外）"
 fi
 if grep -rqE '^import androidx\.lifecycle\.(LiveData|MutableLiveData)|LiveData<|MutableLiveData' --include='*.kt' .; then
   fail "红线：出现 LiveData"

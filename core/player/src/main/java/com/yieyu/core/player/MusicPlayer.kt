@@ -388,6 +388,14 @@ interface MusicPlayer {
     fun setCarLyricLine(line: String?, songKey: String?) = Unit
 
     /**
+     * 音乐上岛歌词：整首 LRC 的 lyricInfo JSON（ColorOS 流体云/锁屏歌词
+     * 读取的会话 metadata extras 键），由 app 层 LyricPushController
+     * 在开关打开时推送；[json] 为 null 表示清除。[songKey] 防切歌串台。
+     * 写进去不等于系统一定上岛——是否显示取决于系统版本与白名单。
+     */
+    fun setIslandLyric(json: String?, songKey: String?) = Unit
+
+    /**
      * 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，
      * 回到 WiFi 自动恢复用户档位；不打断当前播放。持久化。
      */

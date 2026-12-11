@@ -24,7 +24,7 @@ MVI 单向数据流 + Clean Architecture 多模块。
 | 红线 | 落地方式 |
 | --- | --- |
 | 不扫描本地（禁 MediaStore） | 无 MediaStore、无本地媒体权限，全部网络 |
-| 无 JS 引擎 | 无 QuickJS/Rhino；WebView 只用于内嵌平台官方登录页（拿 cookie，`ALLOW_LOGIN_WEBVIEW` 标注文件）；歌词由 **C 代码**解析，频谱由 **C++ FFT** 计算 |
+| JS 引擎只进沙箱 | QuickJS 仅限 `ALLOW_QUICKJS` 标注的沙箱宿主文件（落雪式自定义源，脚本只能发受限网络请求，不碰文件/账号 cookie/反射）；Rhino 禁；WebView 只用于内嵌平台官方登录页（拿 cookie，`ALLOW_LOGIN_WEBVIEW` 标注文件）；歌词由 **C 代码**解析，频谱由 **C++ FFT** 计算 |
 | 不参考落雪音乐 | 结构、命名、接口契约原创 |
 | 不用老旧 MVVM | 无 LiveData；单一 UiState + Intent + 纯函数 Reducer |
 | UI 不碰 ExoPlayer | ExoPlayer 仅存在于 `:core:player`，`internal` 只给 MediaSessionService |

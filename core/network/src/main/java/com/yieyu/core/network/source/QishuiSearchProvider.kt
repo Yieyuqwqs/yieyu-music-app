@@ -8,15 +8,16 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 /**
- * 汽水音乐：单曲直搜匿名为空（实测 2026-12-11，track/track_v2 均空 body），
- * 但「搜歌单 → 歌单详情」可匿名拿到歌曲元数据，且解析服务 `qishui`
- * 实测出链。所以这是**降级搜索**：结果来自相关歌单，未必是原版单曲，
- * UI 明示「降级搜索（经歌单）」。
+ * 汽水音乐：`luna/pc/search/all` 单曲直搜匿名实测可用（2026-12-11，
+ * result_groups 里 tracks 组字段齐全；search/track 空 body、
+ * search/track_v2 回 ERR_INVALID_PARAM，都不走）。
+ * search/all 无有效分页游标（next_cursor 实测为空），第 2 页起退回
+ * 「搜歌单 → 歌单详情」展开，避免重复第一页冒充下一页。
  *
- * 接口：`api.qishui.com/luna/pc/search/playlist` + `/playlist/detail`，
- * 公共参数 aid/device_platform/channel。封面需拼装：
- * `urls[0] + uri + "~" + template_prefix + "-crop-center:400:400.jpg"`（实测 200）。
- * 歌词/联想接口匿名不可用（404/参数错误），联想用歌单标题降级。
+ * 封面需拼装：`urls[0] + uri + "~" + template_prefix +
+ * "-crop-center:400:400.jpg"`（实测 200）。
+ * 歌词匿名不可用（h5 track_v2 的 lyric 无 content），联想用歌单标题降级。
+ * 播放直连见 [DirectPlayResolver]（版权曲目匿名只有试听，如实拦截）。
  */
 @Singleton
 class QishuiSearchProvider @Inject constructor(
@@ -30,6 +31,20 @@ class QishuiSearchProvider @Inject constructor(
     override val platform: MusicPlatform = MusicPlatform.QISHUI
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
+        if (page.coerceAtLeast(1) == 1) {
+            val root = http.getJsonObject(
+                "$BASE/search/all?q=${PlatformHttp.encode(keyword.trim())}" +
+                    "&cursor=0&search_method=input&$COMMON",
+                platform.label,
+            ) ?: throw SourceError(502, "汽水音乐搜索返回的不是 JSON")
+            val songs = parseQishuiSearchAllTracks(root)
+            if (songs.isNotEmpty()) {
+                val distinct = songs.distinctBy { it.id }.take(pageSize.coerceIn(1, 100))
+                // search/all 不给总数/游标；多报一页让上层能继续翻（第 2 页走歌单展开）
+                return PlatformSearchPage(distinct, distinct.size + pageSize.coerceIn(1, 100))
+            }
+            // 直搜无结果时落到歌单展开兜底，不直接判空
+        }
         val playlists = searchPlaylists(keyword)
         if (playlists.isEmpty()) return PlatformSearchPage(emptyList(), 0)
         // 每页取 3 个歌单展开；页码映射到歌单批次，避免重复同一批歌
@@ -117,23 +132,41 @@ internal fun parseQishuiPlaylistDetail(root: JsonObject): List<PlatformSong> {
         val track = (((element as? JsonObject)?.get("entity") as? JsonObject)
             ?.get("track_wrapper") as? JsonObject)?.get("track") as? JsonObject
             ?: return@mapNotNull null
-        val id = track.str("id") ?: return@mapNotNull null
-        val name = track.str("name") ?: return@mapNotNull null
-        val artistItems = (track["artists"] as? JsonArray)
-            ?.mapNotNull { it as? JsonObject }.orEmpty()
-        val artists = artistItems.mapNotNull { it.str("name") }
-        val album = track["album"] as? JsonObject
-        PlatformSong(
-            id = id,
-            name = name,
-            artists = artists,
-            album = album?.str("name"),
-            albumId = album?.str("id")?.takeIf { it != "0" },
-            artistId = artistItems.firstOrNull()?.str("id")?.takeIf { it != "0" },
-            cover = qishuiCoverUrl(album?.get("url_cover") as? JsonObject),
-            durationMs = (track.long("duration") ?: 0L).coerceAtLeast(0L),
-        )
+        parseQishuiTrack(track)
     }.distinctBy { it.id }
+}
+
+/** search/all 的 tracks 组：entity.track 与歌单详情的 track 同形态 */
+internal fun parseQishuiSearchAllTracks(root: JsonObject): List<PlatformSong> {
+    val groups = root["result_groups"] as? JsonArray ?: return emptyList()
+    return groups.flatMap { group ->
+        val groupObj = group as? JsonObject ?: return@flatMap emptyList()
+        if (groupObj.str("id") != "tracks") return@flatMap emptyList()
+        val data = groupObj["data"] as? JsonArray ?: return@flatMap emptyList()
+        data.mapNotNull { item ->
+            val track = ((item as? JsonObject)?.get("entity") as? JsonObject)
+                ?.get("track") as? JsonObject ?: return@mapNotNull null
+            parseQishuiTrack(track)
+        }
+    }.distinctBy { it.id }
+}
+
+private fun parseQishuiTrack(track: JsonObject): PlatformSong? {
+    val id = track.str("id") ?: return null
+    val name = track.str("name") ?: return null
+    val artistItems = (track["artists"] as? JsonArray)
+        ?.mapNotNull { it as? JsonObject }.orEmpty()
+    val album = track["album"] as? JsonObject
+    return PlatformSong(
+        id = id,
+        name = name,
+        artists = artistItems.mapNotNull { it.str("name") },
+        album = album?.str("name"),
+        albumId = album?.str("id")?.takeIf { it != "0" },
+        artistId = artistItems.firstOrNull()?.str("id")?.takeIf { it != "0" },
+        cover = qishuiCoverUrl(album?.get("url_cover") as? JsonObject),
+        durationMs = (track.long("duration") ?: 0L).coerceAtLeast(0L),
+    )
 }
 
 /** urls[0] + uri + "~" + template_prefix + "-crop-center:400:400.jpg"（不拼模板实测 400） */

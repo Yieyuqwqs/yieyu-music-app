@@ -1,5 +1,6 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.AccentMode
 import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.LyricFontFamily
@@ -31,6 +32,9 @@ object ThemeSettingsCodec {
             appendLine("glassAlpha=${s.glassAlpha}")
             appendLine("glassBlurRadiusDp=${s.glassBlurRadiusDp}")
             appendLine("accentArgb=${s.accentArgb}")
+            appendLine("accentMode=${s.accentMode.name}")
+            appendLine("manualAccentArgb=${s.manualAccentArgb}")
+            s.backgroundAccentArgb?.let { appendLine("backgroundAccentArgb=$it") }
             appendLine("darkText=${s.darkText}")
             appendLine("textMode=${s.textMode.name}")
             appendLine("appFont=${s.appFont.name}")
@@ -57,6 +61,7 @@ object ThemeSettingsCodec {
     fun decode(raw: String?): ThemeSettings {
         if (raw.isNullOrBlank()) return ThemeSettings()
         var result = ThemeSettings()
+        var sawManualAccent = false
         for (line in raw.lineSequence()) {
             val eq = line.indexOf('=')
             if (eq <= 0) continue
@@ -86,6 +91,12 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(glassBlurRadiusDp = it) } ?: result
                 "accentArgb" -> value.toIntOrNull()
                     ?.let { result.copy(accentArgb = it) } ?: result
+                "accentMode" -> result.copy(accentMode = AccentMode.fromName(value))
+                "manualAccentArgb" -> value.toIntOrNull()
+                    ?.let { sawManualAccent = true; result.copy(manualAccentArgb = it) }
+                    ?: result
+                "backgroundAccentArgb" -> value.toIntOrNull()
+                    ?.let { result.copy(backgroundAccentArgb = it) } ?: result
                 "darkText" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(darkText = it) } ?: result
                 // 旧数据没有 textMode：保持默认「随背景图」，darkText 只作无采样回退
@@ -130,6 +141,10 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(backgroundDriftEnabled = it) } ?: result
                 else -> result
             }
+        }
+        // 旧数据没有手动色记录：当时的 accentArgb 就是用户选的色，回填之
+        if (!sawManualAccent) {
+            result = result.copy(manualAccentArgb = result.accentArgb)
         }
         // normalized() 同时把 schemaVersion 升到当前版本并钳制数值
         return result.normalized()

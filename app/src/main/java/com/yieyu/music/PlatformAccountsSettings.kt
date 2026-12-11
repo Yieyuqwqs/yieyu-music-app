@@ -75,6 +75,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/** 支持登录后同步个人歌单的平台（其余平台不给假入口） */
+private val MY_PLAYLIST_PLATFORMS = setOf(
+    MusicPlatform.NETEASE,
+    MusicPlatform.QQ,
+    MusicPlatform.KUGOU,
+    MusicPlatform.KUWO,
+    MusicPlatform.BILIBILI,
+)
+
 data class PlatformAccountsUiState(
     val message: String? = null,
     val busyPlatform: MusicPlatform? = null,
@@ -82,7 +91,9 @@ data class PlatformAccountsUiState(
     val qrBitmap: Bitmap? = null,
     val qrStatus: String = "",
     val webPlatform: MusicPlatform? = null,
-    val neteasePlaylists: List<OnlinePlaylist>? = null,
+    /** 已拉到的个人歌单及其平台（一次只展示一个平台的） */
+    val myPlaylists: List<OnlinePlaylist>? = null,
+    val myPlaylistsPlatform: MusicPlatform? = null,
     val loadingPlaylists: Boolean = false,
     val importingPlaylistId: String? = null,
 )
@@ -222,30 +233,36 @@ class PlatformAccountsViewModel @Inject constructor(
             _state.update {
                 it.copy(
                     message = "已退出${platform.label}，本机登录状态已删除",
-                    neteasePlaylists = if (platform == MusicPlatform.NETEASE) {
+                    myPlaylists = if (platform == it.myPlaylistsPlatform) {
                         null
                     } else {
-                        it.neteasePlaylists
+                        it.myPlaylists
+                    },
+                    myPlaylistsPlatform = if (platform == it.myPlaylistsPlatform) {
+                        null
+                    } else {
+                        it.myPlaylistsPlatform
                     },
                 )
             }
         }
     }
 
-    fun loadNeteasePlaylists() {
+    fun loadMyPlaylists(platform: MusicPlatform) {
         if (_state.value.loadingPlaylists) return
         _state.update { it.copy(loadingPlaylists = true, message = null) }
         viewModelScope.launch {
             try {
-                val playlists = accountsRepo.neteaseMyPlaylists()
+                val playlists = accountsRepo.myPlaylists(platform)
                 _state.update {
                     it.copy(
                         loadingPlaylists = false,
-                        neteasePlaylists = playlists,
+                        myPlaylists = playlists,
+                        myPlaylistsPlatform = platform,
                         message = if (playlists.isEmpty()) {
-                            "网易云账号下没有歌单"
+                            "${platform.label}账号下没有歌单"
                         } else {
-                            "拉到 ${playlists.size} 个网易云歌单，点一个导入到本机"
+                            "拉到 ${playlists.size} 个${platform.label}歌单，点一个导入到本机"
                         },
                     )
                 }
@@ -253,19 +270,19 @@ class PlatformAccountsViewModel @Inject constructor(
                 _state.update { it.copy(loadingPlaylists = false, message = e.message) }
             } catch (e: Exception) {
                 _state.update {
-                    it.copy(loadingPlaylists = false, message = "网易云歌单拉取失败，请稍后重试")
+                    it.copy(loadingPlaylists = false, message = "${platform.label}歌单拉取失败，请稍后重试")
                 }
             }
         }
     }
 
     /** 点歌单 = 导入到本机资料库（走既有歌单导入链路拉曲目） */
-    fun importNeteasePlaylist(playlist: OnlinePlaylist) {
+    fun importMyPlaylist(platform: MusicPlatform, playlist: OnlinePlaylist) {
         if (_state.value.importingPlaylistId != null) return
         _state.update { it.copy(importingPlaylistId = playlist.id) }
         viewModelScope.launch {
             try {
-                val imported = playlistImport.fetch(MusicPlatform.NETEASE, playlist.id)
+                val imported = playlistImport.fetch(platform, playlist.id)
                 val existingNames = library.playlists.map { it.name }.toSet()
                 var name = imported.name
                 var suffix = 2
@@ -316,7 +333,7 @@ class PlatformAccountsViewModel @Inject constructor(
 
 /**
  * 设置页「平台账号」分组：每平台一行，状态 + 跳转/扫码登录 + 退出。
- * 登录收益：QQ 全量搜索解锁、网易云个人歌单；不改变解析 403（如实标注）。
+ * 登录收益：QQ 全量搜索与直连播放、汽水完整版、五平台个人歌单同步。
  */
 @Composable
 fun PlatformAccountsSection(
@@ -335,8 +352,9 @@ fun PlatformAccountsSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
             Text(
-                text = "登录解锁：QQ 全量搜索、网易云个人歌单、各平台搜索完整度。" +
-                    "登录不改变解析服务的限制（QQ/酷狗暂不可播放与登录无关）",
+                text = "登录解锁：QQ 全量搜索与直连播放、汽水完整版、" +
+                    "网易云/QQ/酷狗/酷我/哔哩个人歌单同步。未登录也能搜、" +
+                    "酷狗免费曲目与哔哩可匿名直连播放",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.onBackgroundVariant,
@@ -357,18 +375,18 @@ fun PlatformAccountsSection(
                     onWebLogin = { viewModel.startWebLogin(platform) },
                     onQrLogin = { viewModel.startQrLogin(platform) },
                     onLogout = { viewModel.logout(platform) },
-                    onMyPlaylists = if (platform == MusicPlatform.NETEASE) {
-                        { viewModel.loadNeteasePlaylists() }
+                    onMyPlaylists = if (platform in MY_PLAYLIST_PLATFORMS) {
+                        { viewModel.loadMyPlaylists(platform) }
                     } else {
                         null
                     },
                     loadingPlaylists = state.loadingPlaylists,
                 )
             }
-            state.neteasePlaylists?.let { playlists ->
+            state.myPlaylists?.let { playlists ->
                 if (playlists.isNotEmpty()) {
                     Text(
-                        text = "网易云我的歌单（点按导入到本机）",
+                        text = "${state.myPlaylistsPlatform?.label.orEmpty()}我的歌单（点按导入到本机）",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     playlists.forEach { playlist ->
@@ -393,7 +411,11 @@ fun PlatformAccountsSection(
                                 )
                             } else {
                                 TextButton(
-                                    onClick = { viewModel.importNeteasePlaylist(playlist) },
+                                    onClick = {
+                                        state.myPlaylistsPlatform?.let { platform ->
+                                            viewModel.importMyPlaylist(platform, playlist)
+                                        }
+                                    },
                                 ) { Text("导入") }
                             }
                         }

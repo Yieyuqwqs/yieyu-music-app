@@ -60,23 +60,33 @@ data class DownloadQualityOption(
 )
 
 /**
- * 各平台下载能选的音质档位，以解析服务实际支持为准（2026-12-11 实测口径）：
+ * 各平台下载能选的音质档位，以直连/解析实际支持为准（2026-12-11 实测口径）。
+ * 下载与播放同一条链：先平台直连、再解析网关（见 DownloadManager）。
  *
  * - 网易云：128k/320k/flac/flac24bit/master 五档全部实测 200，给全档；
- * - 酷我/汽水/QQ/酷狗：解析服务有平台映射、五档词都能发，但只有网易云
- *   逐档实测过，其余平台 320k 以上未逐档实测，如实标注。请求是真的，
- *   解析不到所选档位时解析层自动降档，下载列表会显示实际档位；
- * - 哔哩/JOOX/番茄：解析服务没有平台映射，根本取不到直链，返回空列表，
- *   UI 据此明说无法下载，而不是给一个点了必失败的假入口。
+ * - 酷我：网关五档词都能发，320k 以上未逐档实测，如实标注；
+ * - QQ：登录后直连 vkey 有 128k/320k/FLAC 三档（付费曲目仍拿不到）；
+ * - 酷狗/汽水/哔哩：直连只有约 128k–256k 两档，给 STANDARD/HIGH，
+ *   不给点了也下不到的无损假档位；
+ * - JOOX/番茄：未接入，返回空列表，UI 据此明说无法下载。
  */
-fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> {
-    if (!resolvable) return emptyList()
-    val untestedAboveHigh = this != MusicPlatform.NETEASE
-    return AudioQuality.entries.map { quality ->
+fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> = when (this) {
+    MusicPlatform.JOOX, MusicPlatform.FANQIE -> emptyList()
+    MusicPlatform.KUGOU, MusicPlatform.QISHUI, MusicPlatform.BILIBILI -> listOf(
+        DownloadQualityOption(AudioQuality.STANDARD),
+        DownloadQualityOption(AudioQuality.HIGH, "直连最高档，实际码率以平台为准"),
+    )
+    MusicPlatform.QQ -> listOf(
+        DownloadQualityOption(AudioQuality.STANDARD),
+        DownloadQualityOption(AudioQuality.HIGH),
+        DownloadQualityOption(AudioQuality.FLAC, "无损（需登录且曲目有无损源）"),
+    )
+    MusicPlatform.NETEASE, MusicPlatform.KUWO -> AudioQuality.entries.map { quality ->
         DownloadQualityOption(
             quality = quality,
             note = when {
-                untestedAboveHigh && quality.ordinal > AudioQuality.HIGH.ordinal ->
+                this != MusicPlatform.NETEASE &&
+                    quality.ordinal > AudioQuality.HIGH.ordinal ->
                     "未逐档实测，解析不到自动降档"
                 quality == AudioQuality.FLAC -> "无损"
                 quality == AudioQuality.FLAC_24BIT -> "Hi-Res"
@@ -91,11 +101,12 @@ fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> {
  * 选音质时要先说清的平台级情况（与 [downloadQualityOptions] 配套展示）。
  * null 表示没什么特别要交代的。
  */
-fun MusicPlatform.downloadQualityNote(): String? = when {
-    !resolvable -> "解析服务没有${label}的映射，无法下载"
-    resolveBlocked ->
-        "解析服务当前对${label}回 403（自建网关除外），下载大概率失败"
-    this == MusicPlatform.QISHUI ->
-        "汽水直链可能带加密（ekey），加密时下载会如实失败，不会下到播不了的文件"
+fun MusicPlatform.downloadQualityNote(): String? = when (this) {
+    MusicPlatform.JOOX, MusicPlatform.FANQIE -> "${label}未接入，无法下载"
+    MusicPlatform.QQ -> "QQ 需登录后直连下载；未登录时解析网关回 403"
+    MusicPlatform.KUGOU -> "酷狗免费曲目可直连下载；付费曲目需 VIP 登录"
+    MusicPlatform.QISHUI ->
+        "汽水版权曲目匿名只有试听、网关直链是加密的，下不到完整版时会如实失败"
+    MusicPlatform.BILIBILI -> "下载的是视频的音频流（约 192k AAC）"
     else -> null
 }

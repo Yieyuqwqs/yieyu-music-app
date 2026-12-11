@@ -104,7 +104,7 @@
 - **关键文档要能被核对**：`node tools/verify-docs.mjs` 比对本地与远端 HEAD 的 blob sha。
   跑出 `DOCS DRIFT` 就先看 diff 再干活——文档是我的事实来源，被悄悄改过比被删更危险
 
-- 不引入 JS 引擎（WebView/QuickJS/Rhino）
+- JS 引擎只放行 QuickJS 且仅限 `ALLOW_QUICKJS` 标注的沙箱宿主文件（2026-12-11 用户批准落雪式自定义源：脚本只能发受限网络请求，不碰文件/账号 cookie/反射）；Rhino 仍禁，WebView 仍只限 `ALLOW_LOGIN_WEBVIEW` 官方登录页
 - 不用 MediaStore 扫描本地音乐（走 SAF）
 - 不做 Temari / QQ 加密格式解密
 - 不碰授权激活、平台登录、云同步

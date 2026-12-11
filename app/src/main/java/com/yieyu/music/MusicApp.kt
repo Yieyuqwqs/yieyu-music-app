@@ -25,6 +25,13 @@ class MusicApp : Application() {
     @Inject
     lateinit var widgetUpdater: NowPlayingWidgetUpdater
 
+    /** Lyricon/音乐上岛推送：开关都关时 start() 只挂观察，不创建 Provider */
+    @Inject
+    lateinit var lyricPushController: LyricPushController
+
+    @Inject
+    lateinit var cacheManager: CacheManager
+
     override fun onCreate() {
         super.onCreate()
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
@@ -33,8 +40,17 @@ class MusicApp : Application() {
             CrashHandler.install(this)
             return
         }
+        AppPrefs.init(this)
         runCatching { remoteConfig.refreshAsync() }
         runCatching { widgetUpdater.start() }
+        runCatching { lyricPushController.start() }
+        // 缓存上限：启动时后台执行一次淘汰（设置里改上限时也会立即执行）
+        val cacheLimitMb = AppPrefs.cacheLimitMb(this)
+        if (cacheLimitMb > 0) {
+            Thread {
+                runCatching { cacheManager.enforceLimit(cacheLimitMb) }
+            }.start()
+        }
         // 桌面歌词冷启动恢复：期望开着且悬浮窗权限还在就拉起悬浮窗；
         // 后台进程启动等场景拉不起来也静默（进设置页会再恢复），不拖垮启动
         runCatching {

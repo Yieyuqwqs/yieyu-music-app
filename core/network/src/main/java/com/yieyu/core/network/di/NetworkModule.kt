@@ -142,4 +142,12 @@ abstract class RepositoryModule {
     abstract fun bindPlatformAccountRepository(
         impl: com.yieyu.core.network.account.PlatformLoginClient,
     ): com.yieyu.core.domain.repository.PlatformAccountRepository
+
+    /** 平台直连解析通道：注册进解析优先级链（DIRECT），组装在 app 层 */
+    @Binds
+    @Singleton
+    @dagger.multibindings.IntoSet
+    abstract fun bindDirectChannel(
+        impl: com.yieyu.core.network.source.DirectPlayResolver,
+    ): com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 }

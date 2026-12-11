@@ -1,8 +1,10 @@
 package com.yieyu.core.player.audio
 
+import android.content.Context
 import android.net.Uri
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 
@@ -16,6 +18,9 @@ class HeaderInjectingDataSource(
 ) : DataSource {
 
     private var delegate: DataSource? = null
+
+    /** 本地文件（content/file 等非 http scheme）的委托工厂；null 时只支持 http */
+    var localFactory: DataSource.Factory? = null
     private val listeners = mutableListOf<TransferListener>()
 
     override fun addTransferListener(transferListener: TransferListener) {
@@ -27,7 +32,13 @@ class HeaderInjectingDataSource(
         // 二次 open 先关旧 delegate，否则连接泄漏
         runCatching { delegate?.close() }
         delegate = null
-        val created = factoryFor(headersFor(dataSpec.uri))
+        val scheme = dataSpec.uri.scheme?.lowercase()
+        val created = if (scheme == "http" || scheme == "https" || localFactory == null) {
+            factoryFor(headersFor(dataSpec.uri))
+        } else {
+            // 本地音乐 SAF content Uri / file 路径：走系统数据源，不注入请求头
+            localFactory!!.createDataSource()
+        }
         listeners.forEach { created.addTransferListener(it) }
         delegate = created
         return try {
@@ -58,6 +69,7 @@ object HeaderAwareDataSources {
     private val DEFAULT_USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
 
     fun create(
+        context: Context? = null,
         headersFor: (Uri) -> Map<String, String>,
         userAgent: String? = null,
     ): DataSource.Factory = DataSource.Factory {
@@ -74,6 +86,10 @@ object HeaderAwareDataSources {
                     .createDataSource()
             },
             headersFor = headersFor,
-        )
+        ).apply {
+            if (context != null) {
+                localFactory = DefaultDataSource.Factory(context)
+            }
+        }
     }
 }

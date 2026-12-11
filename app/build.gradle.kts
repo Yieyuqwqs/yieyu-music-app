@@ -40,6 +40,8 @@ android {
 dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:network"))
+    // 自定义源设置子页（CustomSourceSettingsPage）由设置线挂载
+    implementation(project(":core:customsource"))
     implementation(project(":core:player"))
     implementation(project(":core:ui"))
     implementation(project(":feature:search"))
@@ -57,6 +59,8 @@ dependencies {
     implementation(libs.coil.compose)
     // 扫码登录：二维码内容本地编码成图（QQ 除外，平台直接给 PNG）
     implementation(libs.zxing.core)
+    // Lyricon 歌词推送（官方 Provider SDK，运行时 API 27+ 才启用）
+    implementation(libs.lyricon.provider)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)

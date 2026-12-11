@@ -241,6 +241,9 @@ class SessionMusicPlayer @Inject constructor(
     override fun setCarLyricLine(line: String?, songKey: String?) =
         engine.setCarLyricLine(line, songKey)
 
+    override fun setIslandLyric(json: String?, songKey: String?) =
+        engine.setIslandLyric(json, songKey)
+
     override fun setDataSaver(enabled: Boolean, quality: AudioQuality) =
         engine.setDataSaver(enabled, quality)
 

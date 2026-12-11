@@ -543,6 +543,24 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** 设置缓存上限并立即执行淘汰；之后每次启动也会自动执行一次 */
+    fun onCacheLimitMb(limitMb: Int) {
+        AppPrefs.update { it.copy(cacheLimitMb = limitMb) }
+        viewModelScope.launch {
+            val after = withContext(Dispatchers.IO) {
+                catching { cacheManager.enforceLimit(limitMb) }.getOrNull()
+            }
+            refreshCacheUsage()
+            if (limitMb > 0 && after != null) {
+                showMessage(
+                    "缓存上限 ${limitMb}MB 已生效，当前可清理缓存 " +
+                        formatSettingsBytes(after),
+                    anchor = SettingsMessageAnchor.CACHE,
+                )
+            }
+        }
+    }
+
     /** 删除已完成下载文件（界面已单独确认）；进行中/暂停的任务文件不动 */
     fun deleteFinishedDownloads() {
         if (_state.value.deletingDownloads) return

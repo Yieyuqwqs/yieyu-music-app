@@ -54,6 +54,14 @@ class MusicRepositoryImpl @Inject constructor(
         return response.toDomain(quality)
     }
 
+    override suspend fun getPlayUrl(song: Song, quality: AudioQuality): PlayUrl {
+        val response = api.getPlayUrl(song, quality.apiValue)
+        if (!isSuccess(response.code)) {
+            throw ApiException(response.code, response.message ?: "获取播放地址失败")
+        }
+        return response.toDomain(quality)
+    }
+
     override suspend fun suggestions(keyword: String, platform: MusicPlatform?): List<String> {
         if (keyword.isBlank()) return emptyList()
         return try {

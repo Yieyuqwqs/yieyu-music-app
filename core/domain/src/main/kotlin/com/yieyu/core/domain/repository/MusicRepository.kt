@@ -31,6 +31,13 @@ interface MusicRepository {
     ): PlayUrl
 
     /**
+     * 按整首歌取直链：自定义源脚本需要歌名/歌手/专辑做按名兜底，
+     * 只给 id 会让这类脚本无从下手。默认实现退回 id 版，老实现不受影响。
+     */
+    suspend fun getPlayUrl(song: Song, quality: AudioQuality = AudioQuality.HIGH): PlayUrl =
+        getPlayUrl(song.id, quality, song.source)
+
+    /**
      * 取歌词。收整个 [Song]：歌词必须按「歌自己的平台」去查，
      * 只拿 id 会把酷我/QQ 的 id 拿去查网易云，轻则没歌词、重则串词。
      */

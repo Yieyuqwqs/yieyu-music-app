@@ -95,8 +95,12 @@ class NowPlayingLyricStore @Inject constructor(
         lyricSongKey = key
         lyricJob?.cancel()
         // 切歌先清空，避免旧歌词串台
-        _snapshot.value = NowPlayingLyric(song = song, loading = song != null)
-        if (song == null) return
+        // 本地文件没有在线歌词接口：直接给空歌词，不拿 local: id 去平台查
+        val isLocal = song?.id?.startsWith(
+            com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX,
+        ) == true
+        _snapshot.value = NowPlayingLyric(song = song, loading = song != null && !isLocal)
+        if (song == null || isLocal) return
         lyricJob = scope.launch {
             try {
                 getLyric(song)

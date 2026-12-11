@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CapsuleSwitch
+import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.delay
@@ -79,23 +80,32 @@ import com.yieyu.core.ui.HighlightContainer
  * （rememberSaveable 当前子页 + BackHandler 返回列表），不改 NavHost。
  * 没有的功能在子页里如实标注「未接入」+ 原因，不做假开关。
  */
-enum class SettingsPage(val title: String) {
-    GENERAL("通用设置"),
-    THEME("主题与背景"),
-    INTERFACE("界面与交互"),
-    PLAYBACK("播放设置"),
-    PLAYER("播放器"),
-    LYRIC_APP("APP内歌词"),
-    DESKTOP_LYRIC("桌面歌词设置"),
-    NOTIFICATION("通知与系统联动"),
-    ACCOUNTS("平台账号登录"),
-    RESOLVER("第三方解析服务"),
-    LOCAL_MUSIC("本地音乐"),
-    DOWNLOAD("下载设置"),
-    CACHE("缓存设置"),
-    BACKUP("备份与恢复"),
-    ADVANCED("高级设置"),
-    ABOUT("关于"),
+enum class SettingsPage(val title: String, val titleEn: String) {
+    GENERAL("通用设置", "General"),
+    THEME("主题与背景", "Theme & background"),
+    INTERFACE("界面与交互", "Interface & gestures"),
+    PLAYBACK("播放设置", "Playback"),
+    PLAYER("播放器", "Player"),
+    LYRIC_APP("APP内歌词", "In-app lyrics"),
+    DESKTOP_LYRIC("桌面歌词设置", "Desktop lyrics"),
+    NOTIFICATION("通知与系统联动", "Notifications & system"),
+    ACCOUNTS("平台账号登录", "Platform accounts"),
+    RESOLVER("第三方解析服务", "Resolver service"),
+    LOCAL_MUSIC("本地音乐", "Local music"),
+    DOWNLOAD("下载设置", "Downloads"),
+    CACHE("缓存设置", "Cache"),
+    BACKUP("备份与恢复", "Backup & restore"),
+    ADVANCED("高级设置", "Advanced"),
+    ABOUT("关于", "About"),
+}
+
+private fun groupTitleEn(zh: String): String = when (zh) {
+    "通用与个性化" -> "General & personalization"
+    "播放与歌词" -> "Playback & lyrics"
+    "账号与音源" -> "Accounts & sources"
+    "音乐库与存储" -> "Library & storage"
+    "工具与应用" -> "Tools & app"
+    else -> zh
 }
 
 private data class SettingsEntry(
@@ -103,6 +113,8 @@ private data class SettingsEntry(
     val subtitle: String,
     val keywords: String,
     val icon: ImageVector,
+    /** 英文副标题；未译条目回退中文副标题 */
+    val subtitleEn: String = subtitle,
 )
 
 private data class SettingsGroup(
@@ -256,7 +268,11 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
     var showDeleteDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
 
-    BackHandler(enabled = page != null) { pageName = null }
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    // 返回层级由设置决定：先回列表（默认）或直接退出设置页（系统返回接管）
+    BackHandler(enabled = page != null && appPrefs.settingsBackToList) {
+        pageName = null
+    }
 
     if (page == null) {
         SettingsList(
@@ -266,7 +282,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             onOpen = { pageName = it.name },
         )
     } else {
-        SettingsSubPageScaffold(title = page.title, onBack = { pageName = null }) {
+        SettingsSubPageScaffold(title = tr(page.title, page.titleEn), onBack = { pageName = null }) {
             SettingsPageContent(
                 page = page,
                 state = state,
@@ -358,7 +374,7 @@ private fun SettingsList(
     ) {
         item {
             Text(
-                text = "设置",
+                text = tr("设置", "Settings"),
                 style = MaterialTheme.typography.displayMedium,
                 fontWeight = FontWeight.Medium,
                 color = tokens.onBackground,
@@ -428,7 +444,7 @@ private fun SettingsList(
         filteredGroups.forEach { group ->
             item(key = "group-${group.title}") {
                 Text(
-                    text = group.title,
+                    text = tr(group.title, groupTitleEn(group.title)),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     color = tokens.accent,
@@ -457,13 +473,13 @@ private fun SettingsList(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = entry.page.title,
+                            text = tr(entry.page.title, entry.page.titleEn),
                             style = MaterialTheme.typography.titleMedium,
 
                             color = tokens.onBackground,
                         )
                         Text(
-                            text = entry.subtitle,
+                            text = tr(entry.subtitle, entry.subtitleEn),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (active) {
                                 tokens.onBackground

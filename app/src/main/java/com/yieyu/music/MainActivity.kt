@@ -60,11 +60,14 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.navArgument
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.yieyu.core.domain.model.AccentMode
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.ui.AppBackground
+import com.yieyu.core.ui.LocalAppLanguage
+import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.BackgroundImageStore
 import com.yieyu.core.ui.glassBarBackground
 import com.yieyu.core.ui.YieYuTheme
@@ -138,13 +141,18 @@ sealed class AppRoute(val route: String) {
     }
 }
 
-private data class TabItem(val route: String, val label: String, val icon: ImageVector)
+private data class TabItem(
+    val route: String,
+    val labelZh: String,
+    val labelEn: String,
+    val icon: ImageVector,
+)
 
 private val tabs = listOf(
-    TabItem(AppRoute.Search.route, "搜索", Icons.Filled.Search),
-    TabItem(AppRoute.Library.route, "歌单", Icons.Filled.LibraryMusic),
-    TabItem(AppRoute.Download.route, "下载", Icons.Filled.Download),
-    TabItem(AppRoute.Settings.route, "设置", Icons.Filled.Settings),
+    TabItem(AppRoute.Search.route, "搜索", "Search", Icons.Filled.Search),
+    TabItem(AppRoute.Library.route, "歌单", "Library", Icons.Filled.LibraryMusic),
+    TabItem(AppRoute.Download.route, "下载", "Downloads", Icons.Filled.Download),
+    TabItem(AppRoute.Settings.route, "设置", "Settings", Icons.Filled.Settings),
 )
 
 @AndroidEntryPoint
@@ -173,9 +181,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppPrefs.init(this)
         if (intent?.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false) == true) {
             openPlayerRequests.value = true
         }
+        handleOpenAudioIntent(intent)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         setContent {
@@ -208,6 +218,31 @@ class MainActivity : ComponentActivity() {
                 .map { it.playWhenReady }
                 .distinctUntilChanged()
                 .collectAsStateWithLifecycle(initialValue = false)
+            // 语言/界面偏好：设置页改完这里即时重组（切换语言不需重启）
+            val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+            // 动态取色·随当前封面：切歌时提取一次（结果缓存），应用为强调色；
+            // 手动色单独保存，切回手动恢复用户选色，不被封面色覆盖
+            val currentCoverUrl by musicPlayer.state
+                .map { it.currentSong?.coverUrl }
+                .distinctUntilChanged()
+                .collectAsStateWithLifecycle(initialValue = null)
+            LaunchedEffect(themeSettings.accentMode, currentCoverUrl) {
+                if (themeSettings.accentMode != AccentMode.COVER) {
+                    return@LaunchedEffect
+                }
+                val cover = currentCoverUrl?.takeIf { it.isNotBlank() }
+                    ?: return@LaunchedEffect
+                val accent = CoverAccentCache.accentFor(this@MainActivity, cover)
+                    ?: return@LaunchedEffect
+                themeSettingsRepository.update { current ->
+                    if (current.accentMode == AccentMode.COVER) {
+                        current.copy(accentArgb = accent)
+                    } else {
+                        current
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalAppLanguage provides appPrefs.language) {
             YieYuTheme(settings = themeSettings) {
                 AppBackground(settings = themeSettings, driftActive = driftActive) {
                     HapticsGate {
@@ -217,6 +252,7 @@ class MainActivity : ComponentActivity() {
                     )
                     }
                 }
+            }
             }
         }
     }
@@ -228,6 +264,26 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false)) {
             openPlayerRequests.value = true
         }
+        handleOpenAudioIntent(intent)
+    }
+
+    /**
+     * 文件管理器点音频文件打开：只读这一个文件（Intent 授权），
+     * 读元数据后直接播放并跳播放页；不扫描它所在的目录。
+     */
+    private fun handleOpenAudioIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        openPlayerRequests.value = true
+        Thread {
+            val song = LocalSongReader.read(
+                this,
+                uri,
+                LocalSongReader.displayName(this, uri),
+                -1L,
+            ) ?: return@Thread
+            runOnUiThread { musicPlayer.play(song.toSong()) }
+        }.start()
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -250,6 +306,7 @@ private fun MusicAppRoot(
     // 只为了启动它：这个 ViewModel 没有界面，负责在歌变化时写一条播放记录。
     // 挂在根布局是为了让"最近播放"覆盖整个 App，而不是只有歌单页打开时才记。
     hiltViewModel<PlaybackRecorderViewModel>()
+    val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
     val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
@@ -507,15 +564,29 @@ private fun MusicAppRoot(
                         if (height > 0.dp) bottomBarHeight = height
                     },
             ) {
-                MiniPlayerRoute(
-                    onOpenPlayer = {
-                        navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
-                    },
-                )
+                if (appPrefs.miniPlayerEnabled) {
+                    MiniPlayerRoute(
+                        onOpenPlayer = {
+                            navController.navigate(AppRoute.Player.route) {
+                                launchSingleTop = true
+                            }
+                        },
+                    )
+                }
                 NavigationBar(
-                    // 真毛玻璃：采样全 App 背景层模糊（低版本自动加重底色）
-                    modifier = Modifier.glassBarBackground(),
-                    containerColor = Color.Transparent,
+                    // 玻璃悬浮：真毛玻璃采样背景模糊；实色贴底：不透明底色
+                    modifier = if (appPrefs.bottomBarStyle == BottomBarStyle.GLASS) {
+                        Modifier.glassBarBackground()
+                    } else {
+                        Modifier
+                    },
+                    containerColor = if (
+                        appPrefs.bottomBarStyle == BottomBarStyle.GLASS
+                    ) {
+                        Color.Transparent
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                    },
                     tonalElevation = 0.dp,
                 ) {
                     tabs.forEach { tab ->
@@ -523,9 +594,10 @@ private fun MusicAppRoot(
                             selected = selectedTabRoute == tab.route,
                             onClick = {
                                 if (selectedTabRoute == tab.route) {
-                                    // 重按当前 Tab：弹回该 Tab 的根页面
-                                    // （已经在根页面时 popBackStack 返回 false，什么都不发生）
-                                    if (currentRoute != tab.route) {
+                                    // 重按当前 Tab：弹回该 Tab 的根页面（设置可关）
+                                    if (appPrefs.retapTabToRoot &&
+                                        currentRoute != tab.route
+                                    ) {
                                         navController.popBackStack(tab.route, false)
                                     }
                                 } else {
@@ -536,8 +608,22 @@ private fun MusicAppRoot(
                                     }
                                 }
                             },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                            icon = {
+                                Icon(
+                                    tab.icon,
+                                    contentDescription = tr(tab.labelZh, tab.labelEn),
+                                )
+                            },
+                            label = if (appPrefs.bottomBarLabels) {
+                                {
+                                    Text(
+                                        tr(tab.labelZh, tab.labelEn),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             colors = NavigationBarItemDefaults.colors(
                                 indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                             ),

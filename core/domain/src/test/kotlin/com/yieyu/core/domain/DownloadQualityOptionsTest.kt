@@ -25,45 +25,46 @@ class DownloadQualityOptionsTest {
     }
 
     @Test
-    fun unresolvablePlatforms_noOptionsAndExplained() {
-        for (platform in listOf(MusicPlatform.BILIBILI, MusicPlatform.JOOX, MusicPlatform.FANQIE)) {
+    fun unconnectedPlatforms_noOptionsAndExplained() {
+        for (platform in listOf(MusicPlatform.JOOX, MusicPlatform.FANQIE)) {
             assertTrue(platform.downloadQualityOptions().isEmpty())
             assertNotNull(platform.downloadQualityNote())
         }
     }
 
+    /** 直连平台只给直连真有的档位，不给下不到的无损假档位 */
     @Test
-    fun otherResolvablePlatforms_highTiersMarkedUntested() {
+    fun directPlatforms_onlyRealTiers() {
         for (platform in listOf(
-            MusicPlatform.KUWO,
-            MusicPlatform.QISHUI,
-            MusicPlatform.QQ,
             MusicPlatform.KUGOU,
+            MusicPlatform.QISHUI,
+            MusicPlatform.BILIBILI,
         )) {
-            val options = platform.downloadQualityOptions()
-            assertEquals(AudioQuality.entries, options.map { it.quality })
-            val highTiers = options.filter {
-                it.quality.ordinal > AudioQuality.HIGH.ordinal
-            }
-            assertTrue(highTiers.all { it.note?.contains("未逐档实测") == true })
-            val lowTiers = options.filter {
-                it.quality.ordinal <= AudioQuality.HIGH.ordinal
-            }
-            assertTrue(lowTiers.all { it.note == null })
+            assertEquals(
+                listOf(AudioQuality.STANDARD, AudioQuality.HIGH),
+                platform.downloadQualityOptions().map { it.quality },
+            )
+            assertNotNull(platform.downloadQualityNote())
         }
+        assertEquals(
+            listOf(AudioQuality.STANDARD, AudioQuality.HIGH, AudioQuality.FLAC),
+            MusicPlatform.QQ.downloadQualityOptions().map { it.quality },
+        )
     }
 
     @Test
-    fun blockedAndEncryptedPlatforms_carryPlatformNote() {
-        assertTrue(
-            MusicPlatform.QQ.downloadQualityNote()?.contains("403") == true,
-        )
-        assertTrue(
-            MusicPlatform.KUGOU.downloadQualityNote()?.contains("403") == true,
-        )
-        assertTrue(
-            MusicPlatform.QISHUI.downloadQualityNote()?.contains("加密") == true,
-        )
+    fun kuwo_highTiersMarkedUntested() {
+        val options = MusicPlatform.KUWO.downloadQualityOptions()
+        assertEquals(AudioQuality.entries, options.map { it.quality })
+        val highTiers = options.filter { it.quality.ordinal > AudioQuality.HIGH.ordinal }
+        assertTrue(highTiers.all { it.note?.contains("未逐档实测") == true })
         assertNull(MusicPlatform.KUWO.downloadQualityNote())
+    }
+
+    @Test
+    fun directPlatforms_carryPlatformNote() {
+        assertTrue(MusicPlatform.QQ.downloadQualityNote()?.contains("登录") == true)
+        assertTrue(MusicPlatform.KUGOU.downloadQualityNote()?.contains("VIP") == true)
+        assertTrue(MusicPlatform.QISHUI.downloadQualityNote()?.contains("加密") == true)
     }
 }

@@ -1,0 +1,144 @@
+package com.yieyu.music
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.ui.AppLanguage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** 底栏样式：玻璃悬浮（默认）/ 实色贴底 */
+enum class BottomBarStyle(val label: String) {
+    GLASS("玻璃悬浮"),
+    SOLID("实色贴底"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): BottomBarStyle =
+            entries.firstOrNull { it.name == name } ?: GLASS
+    }
+}
+
+/**
+ * 应用级杂项设置（语言 / 界面与手势 / 歌词推送 / 缓存上限 / 解析优先级 /
+ * 本地音乐过滤）。与主题（ThemeSettingsRepository）、播放设置分开：
+ * 这些都是 app 层自己的开关，统一存 app_prefs 一份、一个 StateFlow，
+ * 设置页改、根布局/控制器读，改完即时生效不重启。
+ */
+data class AppPrefsState(
+    val language: AppLanguage = AppLanguage.ZH,
+    val bottomBarStyle: BottomBarStyle = BottomBarStyle.GLASS,
+    /** 底栏是否显示文字标签（关 = 只剩图标） */
+    val bottomBarLabels: Boolean = true,
+    /** 迷你播放器是否悬浮显示（关掉后进播放页走通知/队列等其它入口） */
+    val miniPlayerEnabled: Boolean = true,
+    /** 设置子页按返回：true 先回设置列表，false 直接退出设置页 */
+    val settingsBackToList: Boolean = true,
+    /** 重按当前 Tab 是否弹回该 Tab 根页面 */
+    val retapTabToRoot: Boolean = true,
+    /** Lyricon（词幕）歌词推送：需对方 App + LSPosed 模块，本机只负责推送 */
+    val lyriconEnabled: Boolean = false,
+    /** 音乐上岛：把整首 LRC 写进会话 metadata 的 lyricInfo，供 ColorOS 等系统读取 */
+    val islandLyricEnabled: Boolean = false,
+    /** 缓存上限 MB；0 = 不限。超限时按最旧优先淘汰（见 CacheManager.enforceLimit） */
+    val cacheLimitMb: Int = 0,
+    /** 解析通道顺序（全部通道都在列，顺序即尝试顺序） */
+    val resolveOrder: List<ResolveChannel> = ResolveChannel.entries.toList(),
+    /** 被用户关掉的通道（不在集合里 = 启用） */
+    val resolveDisabled: Set<ResolveChannel> = emptySet(),
+    /** 本地扫描过滤：最短时长（秒），短于它的音频（铃声/提示音等）不进列表 */
+    val localMinDurationSec: Int = 0,
+    /** 本地扫描过滤：只保留无损格式（flac/wav/ape/alac/dsd） */
+    val localLosslessOnly: Boolean = false,
+)
+
+object AppPrefs {
+
+    private var prefs: SharedPreferences? = null
+
+    private val _state = MutableStateFlow(AppPrefsState())
+    val state: StateFlow<AppPrefsState> = _state.asStateFlow()
+
+    /** 幂等初始化：MusicApp 启动时调，界面层也可兜底调 */
+    @Synchronized
+    fun init(context: Context) {
+        if (prefs != null) return
+        val p = context.applicationContext
+            .getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        prefs = p
+        _state.value = AppPrefsState(
+            language = AppLanguage.fromName(p.getString(KEY_LANGUAGE, null)),
+            bottomBarStyle = BottomBarStyle.fromName(p.getString(KEY_BOTTOM_BAR_STYLE, null)),
+            bottomBarLabels = p.getBoolean(KEY_BOTTOM_BAR_LABELS, true),
+            miniPlayerEnabled = p.getBoolean(KEY_MINI_PLAYER, true),
+            settingsBackToList = p.getBoolean(KEY_SETTINGS_BACK_TO_LIST, true),
+            retapTabToRoot = p.getBoolean(KEY_RETAP_TAB, true),
+            lyriconEnabled = p.getBoolean(KEY_LYRICON, false),
+            islandLyricEnabled = p.getBoolean(KEY_ISLAND, false),
+            cacheLimitMb = p.getInt(KEY_CACHE_LIMIT_MB, 0).coerceAtLeast(0),
+            resolveOrder = ResolveChannel.parseOrder(p.getString(KEY_RESOLVE_ORDER, null)),
+            resolveDisabled = p.getString(KEY_RESOLVE_DISABLED, null)
+                .orEmpty().split(',')
+                .mapNotNull { ResolveChannel.fromName(it.trim()) }
+                .toSet(),
+            localMinDurationSec = p.getInt(KEY_LOCAL_MIN_SEC, 0).coerceAtLeast(0),
+            localLosslessOnly = p.getBoolean(KEY_LOCAL_LOSSLESS_ONLY, false),
+        )
+    }
+
+    fun update(transform: (AppPrefsState) -> AppPrefsState) {
+        val next = transform(_state.value)
+        _state.value = next
+        prefs?.edit()?.apply {
+            putString(KEY_LANGUAGE, next.language.name)
+            putString(KEY_BOTTOM_BAR_STYLE, next.bottomBarStyle.name)
+            putBoolean(KEY_BOTTOM_BAR_LABELS, next.bottomBarLabels)
+            putBoolean(KEY_MINI_PLAYER, next.miniPlayerEnabled)
+            putBoolean(KEY_SETTINGS_BACK_TO_LIST, next.settingsBackToList)
+            putBoolean(KEY_RETAP_TAB, next.retapTabToRoot)
+            putBoolean(KEY_LYRICON, next.lyriconEnabled)
+            putBoolean(KEY_ISLAND, next.islandLyricEnabled)
+            putInt(KEY_CACHE_LIMIT_MB, next.cacheLimitMb)
+            putString(KEY_RESOLVE_ORDER, next.resolveOrder.joinToString(",") { it.name })
+            putString(KEY_RESOLVE_DISABLED, next.resolveDisabled.joinToString(",") { it.name })
+            putInt(KEY_LOCAL_MIN_SEC, next.localMinDurationSec)
+            putBoolean(KEY_LOCAL_LOSSLESS_ONLY, next.localLosslessOnly)
+            apply()
+        }
+    }
+
+    /**
+     * 解析链在非界面线程读顺序：直接读 prefs 原始值（不依赖 init 时机），
+     * 保证设置页刚改完、下一首解析立刻按新顺序走。
+     */
+    fun resolveChain(context: Context): Pair<List<ResolveChannel>, Set<ResolveChannel>> {
+        val p = context.applicationContext
+            .getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+        val order = ResolveChannel.parseOrder(p.getString(KEY_RESOLVE_ORDER, null))
+        val disabled = p.getString(KEY_RESOLVE_DISABLED, null)
+            .orEmpty().split(',')
+            .mapNotNull { ResolveChannel.fromName(it.trim()) }
+            .toSet()
+        return order to disabled
+    }
+
+    fun cacheLimitMb(context: Context): Int =
+        context.applicationContext
+            .getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
+            .getInt(KEY_CACHE_LIMIT_MB, 0).coerceAtLeast(0)
+
+    private const val KEY_LANGUAGE = "app_language"
+    private const val KEY_BOTTOM_BAR_STYLE = "bottom_bar_style"
+    private const val KEY_BOTTOM_BAR_LABELS = "bottom_bar_labels"
+    private const val KEY_MINI_PLAYER = "mini_player_enabled"
+    private const val KEY_SETTINGS_BACK_TO_LIST = "settings_back_to_list"
+    private const val KEY_RETAP_TAB = "retap_tab_to_root"
+    private const val KEY_LYRICON = "lyricon_enabled"
+    private const val KEY_ISLAND = "island_lyric_enabled"
+    private const val KEY_CACHE_LIMIT_MB = "cache_limit_mb"
+    private const val KEY_RESOLVE_ORDER = "resolve_order"
+    private const val KEY_RESOLVE_DISABLED = "resolve_disabled"
+    private const val KEY_LOCAL_MIN_SEC = "local_min_duration_sec"
+    private const val KEY_LOCAL_LOSSLESS_ONLY = "local_lossless_only"
+}

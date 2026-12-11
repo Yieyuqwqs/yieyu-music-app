@@ -10,6 +10,7 @@ import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.network.BuildConfig
+import com.yieyu.core.network.source.DirectPlayResolver
 import com.yieyu.core.network.source.ResolveClient
 import com.yieyu.core.network.source.ResolvedPlay
 import java.io.IOException
@@ -44,6 +45,7 @@ import okhttp3.Request
 class DownloadManager @Inject constructor(
     private val client: OkHttpClient,
     private val resolver: ResolveClient,
+    private val directResolver: DirectPlayResolver,
     private val store: DownloadStore,
     private val storage: SafStorage,
     private val settings: RemoteApiSettings,
@@ -253,12 +255,29 @@ class DownloadManager @Inject constructor(
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
             ?: return fail(taskId, generation, DownloadRepository.MSG_NO_DOWNLOAD_DIR)
 
+        // 与播放同一条链：先平台直连（酷狗/哔哩/汽水/QQ 登录态），失败再走解析网关。
+        // 直连对这首歌无能为力（返回 null）或失败时不直接判死，网关还有机会；
+        // 两条都失败时把两个原因都留给用户。
+        var directError: String? = null
         val resolved = try {
-            resolver.resolve(task.song.source, task.song.id, task.quality)
+            val direct = try {
+                directResolver.resolveDirect(task.song, task.quality)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                directError = e.message
+                null
+            }
+            direct ?: resolver.resolve(task.song.source, task.song.id, task.quality)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return fail(taskId, generation, e.message ?: "获取下载地址失败")
+            val gatewayError = e.message ?: "获取下载地址失败"
+            return fail(
+                taskId,
+                generation,
+                directError?.let { "直连：$it；网关：$gatewayError" } ?: gatewayError,
+            )
         }
         if (!isCurrent(taskId, generation)) return
         if (resolved.encrypted) {
@@ -318,6 +337,8 @@ class DownloadManager @Inject constructor(
             .url(url)
             .get()
             .header("User-Agent", BuildConfig.STREAM_USER_AGENT)
+        // 直连直链可能认 Referer（哔哩 dash 音频流缺了回 403）
+        resolved.headers.forEach { (name, value) -> builder.header(name, value) }
         if (existing > 0L) builder.header("Range", "bytes=$existing-")
 
         val response = try {

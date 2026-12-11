@@ -11,9 +11,9 @@ import kotlinx.serialization.json.JsonObject
  * 哔哩哔哩：搜索元数据匿名可用（实测 2026-12-11），但有 UA 讲究——
  * 移动端 UA 回错误页，桌面 UA + Referer 才回 JSON，无需 Cookie。
  *
- * 这是视频平台：结果是视频（bvid/标题/UP主/时长/封面），
- * 解析服务没有哔哩的 platform 映射，所以**可搜不可播**，
- * UI 必须明示（[MusicPlatform.capabilityNote]），点了播放会如实报错。
+ * 这是视频平台：结果是视频（bvid/标题/UP主/时长/封面）。
+ * 解析服务没有哔哩映射，但 dash 音频流匿名直连可播
+ * （见 [DirectPlayResolver]，多P只播第一P）。
  * 没有歌词接口（字幕不是歌词），lyric 走默认 null。
  */
 @Singleton

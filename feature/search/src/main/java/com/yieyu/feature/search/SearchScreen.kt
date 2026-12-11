@@ -71,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CapsuleChip
+import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.SongActionsSheet
 import com.yieyu.core.ui.rememberRetainedLazyListState
@@ -263,7 +264,7 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 singleLine = true,
-                placeholder = { Text("搜索歌曲、歌手、专辑", style = MaterialTheme.typography.bodyLarge) },
+                placeholder = { Text(tr("搜索歌曲、歌手、专辑", "Search songs, artists, albums"), style = MaterialTheme.typography.bodyLarge) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = if (state.keyword.isNotEmpty()) {
                     {
@@ -338,7 +339,7 @@ fun SearchScreen(
                     )
                     // 加载更多失败走页脚的手动重试，这里再给一个会变成整页重搜
                     if (!state.loadMoreFailed) {
-                        TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text("重试") }
+                        TextButton(onClick = { onIntent(SearchIntent.Retry) }) { Text(tr("重试", "Retry")) }
                     }
                 }
             }
@@ -354,7 +355,7 @@ fun SearchScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text("清空") }
+                    TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text(tr("清空", "Clear")) }
                 }
                 LazyRow(
                     state = rememberRetainedLazyListState(
