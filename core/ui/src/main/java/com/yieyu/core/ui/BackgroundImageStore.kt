@@ -17,10 +17,22 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 导入结果：私有目录里的新图路径 + 从图里提取的主色（提取不到为 null） */
+/**
+ * 背景图亮度采样：平均相对亮度 + p10/p90 分区亮度。
+ * 文字深浅与遮罩厚度都由它决定（见 ThemeSettings.effectiveDarkText /
+ * requiredScrimAlpha），导入时算一次存进主题，不在渲染时反复采样。
+ */
+data class BackgroundLuminance(
+    val mean: Float,
+    val low: Float,
+    val high: Float,
+)
+
+/** 导入结果：私有目录里的新图路径 + 主色（提取不到为 null）+ 亮度采样 */
 data class ImportedBackground(
     val path: String,
     val accentArgb: Int?,
+    val luminance: BackgroundLuminance? = null,
 )
 
 /** 导入失败分类：给用户看人话，也给排查留证据，不再把所有异常吞成一个 null */
@@ -79,6 +91,7 @@ class BackgroundImageStore @Inject constructor(
                     )
                 rotated = applyExifRotation(uri, bitmap)
                 val accent = extractAccent(rotated)
+                val luminance = analyzeLuminance(rotated)
                 // 文件名带随机后缀：同毫秒连选两张不互相覆盖，
                 // 也保证 Coil 按路径的缓存不会串到上一张图
                 val file = File(
@@ -103,7 +116,11 @@ class BackgroundImageStore @Inject constructor(
                     )
                 }
                 BackgroundImportResult.Success(
-                    ImportedBackground(path = file.absolutePath, accentArgb = accent),
+                    ImportedBackground(
+                        path = file.absolutePath,
+                        accentArgb = accent,
+                        luminance = luminance,
+                    ),
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -146,6 +163,87 @@ class BackgroundImageStore @Inject constructor(
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * 给已存在的背景图补采样亮度（旧版本导入的图没有采样数据，
+     * 启动时回填一次，之后「随背景图」文字模式才有依据）。
+     */
+    suspend fun analyzeFile(path: String): BackgroundLuminance? =
+        withContext(Dispatchers.IO) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@withContext null
+                }
+                var sample = 1
+                while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) {
+                    sample *= 2
+                }
+                val bitmap = BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return@withContext null
+                try {
+                    analyzeLuminance(bitmap)
+                } finally {
+                    bitmap.recycle()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                null
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+    /**
+     * 网格采样算相对亮度分布：mean 判深/浅字，p10/p90 判遮罩厚度。
+     * 只取约 64×64 个点，导入时一次性的成本可以忽略；
+     * 亮度公式与 domain 的 Contrast.relativeLuminance 同口径（sRGB 线性化）。
+     */
+    private fun analyzeLuminance(bitmap: Bitmap): BackgroundLuminance? = try {
+        val stepX = (bitmap.width / 64).coerceAtLeast(1)
+        val stepY = (bitmap.height / 64).coerceAtLeast(1)
+        val samples = ArrayList<Float>(4096)
+        var y = stepY / 2
+        while (y < bitmap.height) {
+            var x = stepX / 2
+            while (x < bitmap.width) {
+                samples.add(relativeLuminance(bitmap.getPixel(x, y)))
+                x += stepX
+            }
+            y += stepY
+        }
+        if (samples.isEmpty()) {
+            null
+        } else {
+            samples.sort()
+            BackgroundLuminance(
+                mean = samples.average().toFloat(),
+                low = samples[(samples.size * 0.10f).toInt()
+                    .coerceIn(0, samples.lastIndex)],
+                high = samples[(samples.size * 0.90f).toInt()
+                    .coerceIn(0, samples.lastIndex)],
+            )
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun relativeLuminance(argb: Int): Float {
+        fun channel(shift: Int): Double {
+            val srgb = ((argb shr shift) and 0xFF) / 255.0
+            return if (srgb <= 0.04045) {
+                srgb / 12.92
+            } else {
+                Math.pow((srgb + 0.055) / 1.055, 2.4)
+            }
+        }
+        return (0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0))
+            .toFloat()
     }
 
     private fun decodeDownsampled(uri: Uri): Bitmap? {

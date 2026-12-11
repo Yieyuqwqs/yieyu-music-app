@@ -39,7 +39,8 @@ data class YieYuTokens(
     val blurRadius: Dp,
     val hasBackgroundImage: Boolean,
 ) {
-    val darkText: Boolean get() = settings.darkText
+    /** 实际生效的文字深浅（随背景图模式已按采样亮度判定），页面只读它 */
+    val darkText: Boolean get() = settings.effectiveDarkText
 }
 
 object YieYuSpacing {
@@ -75,10 +76,26 @@ val AccentSwatches: List<Int> = listOf(
 
 fun ThemeSettings.toTokens(): YieYuTokens {
     val s = normalized()
-    val accentArgb = Contrast.ensureContrast(s.accentArgb, s.darkText)
+    val darkText = s.effectiveDarkText
+    // 强调色也当文字用（分组标题/链接/当前歌词行），按正文门槛 4.5:1 修正，
+    // 不能只够大字门槛——截图里蓝紫分组标题在浅图上就是这么糊的
+    val accentArgb = Contrast.ensureContrast(s.accentArgb, darkText, Contrast.AA_NORMAL_TEXT)
     val accent = Color(accentArgb)
-    val onBackground = if (s.darkText) Color(0xFF20303F) else Color(0xFFF2F5F9)
-    val backgroundBase = if (s.darkText) {
+    val onBackground = if (darkText) Color(0xFF16232F) else Color(0xFFF7FAFD)
+    // 副文字不用 alpha 稀释（叠在未知背景上对比度不可控），
+    // 用实色并同样修正到 4.5:1，层级靠明度差不靠透明
+    val onBackgroundVariant = Color(
+        Contrast.ensureContrast(
+            Contrast.mix(
+                if (darkText) 0xFF16232F.toInt() else 0xFFF7FAFD.toInt(),
+                if (darkText) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(),
+                0.28f,
+            ),
+            darkText,
+            Contrast.AA_NORMAL_TEXT,
+        ),
+    )
+    val backgroundBase = if (darkText) {
         Color(Contrast.mix(0xFFF4F8FC.toInt(), s.accentArgb, 0.08f))
     } else {
         Color(Contrast.mix(0xFF0B0E14.toInt(), s.accentArgb, 0.14f))
@@ -89,15 +106,17 @@ fun ThemeSettings.toTokens(): YieYuTokens {
         onAccent = Color(Contrast.bestOnColor(accentArgb)),
         backgroundBase = backgroundBase,
         onBackground = onBackground,
-        onBackgroundVariant = onBackground.copy(alpha = 0.72f),
+        onBackgroundVariant = onBackgroundVariant,
         // 玻璃与文字反相：浅色文字压深色玻璃，深色文字压白色玻璃，
         // 这样任意背景图上卡片里的字都有稳定的底
-        glassTint = if (s.darkText) Color.White else Color(0xFF10131A),
+        glassTint = if (darkText) Color.White else Color(0xFF10131A),
         glassBorder = onBackground.copy(alpha = 0.28f),
         onGlass = onBackground,
-        onGlassVariant = onBackground.copy(alpha = 0.72f),
-        scrimColor = if (s.darkText) Color.White else Color.Black,
-        scrimAlpha = s.scrimAlpha,
+        onGlassVariant = onBackgroundVariant,
+        scrimColor = if (darkText) Color.White else Color.Black,
+        // 遮罩厚度取用户滑杆与「盖住图里最不利分区所需」的大者：
+        // 浅图里的深色亭子/山体、深图里的亮区，都靠这层兜底
+        scrimAlpha = maxOf(s.scrimAlpha, s.requiredScrimAlpha()),
         glassAlpha = s.glassAlpha,
         glassBlurRadius = s.glassBlurRadiusDp.dp,
         blurRadius = s.blurRadiusDp.dp,

@@ -68,6 +68,7 @@ import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.ui.AppBackground
+import com.yieyu.core.ui.BackgroundImageStore
 import com.yieyu.core.ui.glassBarBackground
 import com.yieyu.core.ui.YieYuTheme
 import com.yieyu.feature.player.MiniPlayerRoute
@@ -159,6 +160,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var musicPlayer: MusicPlayer
 
+    @Inject
+    lateinit var backgroundImageStore: BackgroundImageStore
+
     /**
      * 通知点击带 extra [PlaybackIntents.EXTRA_OPEN_PLAYER]=true（PlaybackService 侧约定）。
      * 冷启动在 onCreate 读、热启动在 onNewIntent 读，统一汇到这个流，
@@ -183,6 +187,27 @@ class MainActivity : ComponentActivity() {
             // 主题配置唯一真相源：设置页改任何一项，这里立刻重组全 App
             val themeSettings by themeSettingsRepository.settings
                 .collectAsStateWithLifecycle()
+            // 旧版本导入的背景图没有亮度采样：启动后后台补算一次并缓存，
+            // 之后「随背景图」文字模式与遮罩兜底才有依据；只跑一次，零常驻开销
+            LaunchedEffect(themeSettings.backgroundImagePath) {
+                val path = themeSettings.backgroundImagePath ?: return@LaunchedEffect
+                if (themeSettings.backgroundLuminance != null) return@LaunchedEffect
+                val luminance = backgroundImageStore.analyzeFile(path)
+                    ?: return@LaunchedEffect
+                themeSettingsRepository.update { current ->
+                    if (current.backgroundImagePath == path &&
+                        current.backgroundLuminance == null
+                    ) {
+                        current.copy(
+                            backgroundLuminance = luminance.mean,
+                            backgroundLuminanceLow = luminance.low,
+                            backgroundLuminanceHigh = luminance.high,
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
             // 背景漂移许可：只在播放意图翻转时重组根布局，不跟播放状态事件走
             val driftActive by musicPlayer.state
                 .map { it.playWhenReady }

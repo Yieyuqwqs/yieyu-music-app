@@ -1,36 +1,11 @@
 package com.yieyu.core.ui
 
-import android.graphics.Typeface
-import androidx.compose.ui.text.font.FontFamily
-import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.ThemeSettings
 
 /**
- * 歌词字体档位 -> 具体字体对象的唯一映射处。
+ * 歌词字体解析在 AppFonts.kt（rememberLyricFontFamily / lyricTypeface），
+ * 本文件只管字号层级派生。
  *
- * 只用系统自带字体族（不下载字体文件）：沉浸歌词 / 歌词窗走 Compose [FontFamily]，
- * 桌面歌词悬浮窗与歌词海报走平台 [Typeface]，两边共用同一份用户选择，
- * 不会出现「设置里选了衬线、桌面歌词还是默认」。
- */
-fun LyricFontFamily.toComposeFontFamily(): FontFamily = when (this) {
-    LyricFontFamily.DEFAULT -> FontFamily.Default
-    LyricFontFamily.SERIF -> FontFamily.Serif
-    LyricFontFamily.MONOSPACE -> FontFamily.Monospace
-    LyricFontFamily.CURSIVE -> FontFamily.Cursive
-}
-
-fun LyricFontFamily.toTypeface(bold: Boolean = false): Typeface {
-    val style = if (bold) Typeface.BOLD else Typeface.NORMAL
-    return when (this) {
-        LyricFontFamily.DEFAULT -> Typeface.create(Typeface.DEFAULT, style)
-        LyricFontFamily.SERIF -> Typeface.create(Typeface.SERIF, style)
-        LyricFontFamily.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, style)
-        // 系统没有名为 cursive 的字体族时 create 回退默认字体，不崩、不空白
-        LyricFontFamily.CURSIVE -> Typeface.create("cursive", style)
-    }
-}
-
-/**
  * 由基准字号派生各层级字号（sp 数值，调用方 .sp）。
  *
  * 基准 = 沉浸歌词当前行；歌词窗空间小一号（-2），非当前行再小一号，

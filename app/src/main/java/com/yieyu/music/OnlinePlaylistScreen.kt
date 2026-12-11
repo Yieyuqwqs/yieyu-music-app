@@ -32,7 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -138,7 +137,7 @@ fun OnlinePlaylistRoute(
                     Surface(
                         onClick = viewModel::loadMore,
                         shape = RoundedCornerShape(14.dp),
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -209,7 +208,7 @@ private fun PlaylistHeader(
             Surface(
                 onClick = onSave,
                 shape = RoundedCornerShape(12.dp),
-                color = Color.White.copy(alpha = 0.8f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
             ) {
                 Text(
                     text = if (saving) "保存中…" else "存进我的歌单",

@@ -55,6 +55,7 @@ import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.SpectrumStyle
+import com.yieyu.core.domain.model.TextMode
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.ui.AccentSwatches
@@ -147,6 +148,11 @@ class AppearanceViewModel @Inject constructor(
                                 backgroundZoom = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
                                 // 换图自动按新图主色生成强调色；提取不到就保留用户原来的
                                 accentArgb = imported.accentArgb ?: current.accentArgb,
+                                // 亮度导入时一次性采样缓存：文字深浅/遮罩厚度靠它，
+                                // 运行时零采样开销
+                                backgroundLuminance = imported.luminance?.mean,
+                                backgroundLuminanceLow = imported.luminance?.low,
+                                backgroundLuminanceHigh = imported.luminance?.high,
                             )
                         }
                         if (oldPath != imported.path) backgroundStore.deleteIfOurs(oldPath)
@@ -176,7 +182,14 @@ class AppearanceViewModel @Inject constructor(
         commitPreview()
         try {
             val oldPath = repository.settings.value.backgroundImagePath
-            repository.update { it.copy(backgroundImagePath = null) }
+            repository.update {
+                it.copy(
+                    backgroundImagePath = null,
+                    backgroundLuminance = null,
+                    backgroundLuminanceLow = null,
+                    backgroundLuminanceHigh = null,
+                )
+            }
             backgroundStore.deleteIfOurs(oldPath)
             showMessage("已清除背景图")
         } catch (e: Throwable) {
@@ -283,9 +296,19 @@ class AppearanceViewModel @Inject constructor(
         repository.update { it.copy(accentArgb = argb) }
     }
 
-    fun setDarkText(value: Boolean) {
+    fun setTextMode(mode: TextMode) {
         commitPreview()
-        repository.update { it.copy(darkText = value) }
+        repository.update {
+            it.copy(
+                textMode = mode,
+                // 手动档同步记录偏好，AUTO 无采样时回退到它
+                darkText = when (mode) {
+                    TextMode.DARK -> true
+                    TextMode.LIGHT -> false
+                    TextMode.AUTO_BACKGROUND -> it.darkText
+                },
+            )
+        }
     }
 
     fun setLyricAnimationEnabled(value: Boolean) {
@@ -603,7 +626,7 @@ fun AppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
             AppearanceSlider(
-                label = if (settings.darkText) "背景压亮（遮罩）" else "背景暗化（遮罩）",
+                label = if (settings.effectiveDarkText) "背景压亮（遮罩）" else "背景暗化（遮罩）",
                 valueText = "${(settings.scrimAlpha * 100).toInt()}%",
                 value = settings.scrimAlpha,
                 range = ThemeSettings.MIN_SCRIM_ALPHA..ThemeSettings.MAX_SCRIM_ALPHA,
@@ -670,11 +693,17 @@ fun AppearanceSettingsSection(
                 }
             }
 
-            AppearanceSwitch(
-                title = "深色文字",
-                hint = "关 = 浅色文字配深色遮罩；开 = 深色文字配浅色遮罩",
-                checked = settings.darkText,
-                onChange = viewModel::setDarkText,
+            Text("文字深浅", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = "随背景图 = 按导入时采样的图片亮度自动决定（不是跟随系统）；" +
+                    "也可手动锁定深色或浅色文字",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onBackgroundVariant,
+            )
+            CapsuleSegmented(
+                options = TextMode.entries.map { it.label },
+                selectedIndex = settings.textMode.ordinal,
+                onSelect = { viewModel.setTextMode(TextMode.entries[it]) },
             )
 
         }

@@ -1,7 +1,6 @@
 package com.yieyu.music
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -70,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.delay
+import com.yieyu.core.ui.HighlightContainer
 
 /**
  * 设置页：大标题 + 搜索 + 分组条目列表，点条目进内部子页。
@@ -439,11 +439,14 @@ private fun SettingsList(
                 )
             }
             items(group.entries, key = { it.page.name }) { entry ->
+                HighlightContainer(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onOpen(entry.page) },
+                ) { active ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpen(entry.page) }
-                        .padding(vertical = 14.dp),
+                        .padding(horizontal = 10.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -459,19 +462,25 @@ private fun SettingsList(
                         Text(
                             text = entry.page.title,
                             style = MaterialTheme.typography.titleMedium,
+
                             color = tokens.onBackground,
                         )
                         Text(
                             text = entry.subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = tokens.onBackgroundVariant,
+                            color = if (active) {
+                                tokens.onBackground
+                            } else {
+                                tokens.onBackgroundVariant
+                            },
                         )
                     }
                     Icon(
                         imageVector = Icons.Filled.ChevronRight,
                         contentDescription = null,
-                        tint = tokens.onBackgroundVariant,
+                        tint = if (active) tokens.accent else tokens.onBackgroundVariant,
                     )
+                }
                 }
             }
         }

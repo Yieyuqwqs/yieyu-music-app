@@ -323,7 +323,8 @@ class YieyuMediaNotificationProvider(
             artworkEntry = key to artwork
             val request = lastRequest ?: return@launch
             val current = request.session.player.currentMediaItem
-            val stillCurrent = current?.mediaId == mediaId &&
+            // current 为空 = 队列已清空/会话重置，补到的封面无处可贴，直接丢弃
+            val stillCurrent = current != null && current.mediaId == mediaId &&
                 current.mediaMetadata.artworkUri?.toString() == url
             if (!stillCurrent) return@launch
             throttle.invalidate()

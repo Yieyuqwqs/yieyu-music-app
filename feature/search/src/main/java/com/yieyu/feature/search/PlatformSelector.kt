@@ -106,7 +106,7 @@ internal fun PlatformMenu(
     Surface(
         modifier = modifier.widthIn(min = 176.dp),
         shape = RoundedCornerShape(20.dp),
-        color = Color.White.copy(alpha = 0.97f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 0.dp,
         shadowElevation = 14.dp,

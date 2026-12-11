@@ -1,15 +1,82 @@
 package com.yieyu.core.domain.model
 
 /**
- * 歌词字体档位：只用系统自带字体族，不下载字体文件。
- * 持久化存枚举名；读到不认识的名字（新版本加的档位被旧版本读）回退 [DEFAULT]。
+ * 全 App 字体。全部完整字库、绝不子集化（缺字混排系统字体体验太差）：
+ * 霞鹜文楷完整版内置包内（开箱可用），其余首次选中时从官方源下载
+ * 完整文件到本机缓存（SHA-256 校验，离线可用、可删除）。
+ * 均为 SIL OFL 1.1 开源可商用，许可证随包附带。
+ * 书法三款（马善政/志莽行书/龙藏）官方字库本身覆盖 GB2312 6763 汉字，
+ * 文楷/思源宋体覆盖 20992 汉字——生僻字以字体本身覆盖为准。
+ */
+enum class AppFont(
+    val label: String,
+    /** 下载文件名；null = 系统字体或内置 */
+    val fileName: String?,
+    val downloadUrl: String?,
+    val sha256: String?,
+    val sizeBytes: Long,
+    val builtin: Boolean = false,
+) {
+    SYSTEM("系统默认", null, null, null, 0L),
+    LXGW_WENKAI("霞鹜文楷", null, null, null, 25_928_940L, builtin = true),
+    NOTO_SERIF(
+        "思源宋体",
+        "NotoSerifCJKsc-Regular.otf",
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/main/" +
+            "Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
+        "2a2eae2628df83556c54018c41e20fa532c1b862c5256ae8b3f23feb918d12ca",
+        24_543_080L,
+    ),
+    MA_SHAN_ZHENG(
+        "马善政毛笔",
+        "MaShanZheng-Regular.ttf",
+        "https://raw.githubusercontent.com/google/fonts/main/" +
+            "ofl/mashanzheng/MaShanZheng-Regular.ttf",
+        "6d2546bb189c732a8ca29af9e22457b152387d158aa459e4ac2ce1e51788b7fb",
+        5_857_936L,
+    ),
+    ZHI_MANG_XING(
+        "志莽行书",
+        "ZhiMangXing-Regular.ttf",
+        "https://raw.githubusercontent.com/google/fonts/main/" +
+            "ofl/zhimangxing/ZhiMangXing-Regular.ttf",
+        "644e0cae9b40f0b10ab729a01bd32032e3973bac22be3dccae01bf6ae7fde969",
+        4_063_532L,
+    ),
+    LONG_CANG(
+        "龙藏体",
+        "LongCang-Regular.ttf",
+        "https://raw.githubusercontent.com/google/fonts/main/" +
+            "ofl/longcang/LongCang-Regular.ttf",
+        "e5bf2c3f24ef2327c6f136d8f73e2f9dfdf44896fdbeb35a9515f44777bb91bc",
+        5_162_508L,
+    ),
+    ;
+
+    /** 是否需要下载（系统/内置不需要） */
+    val downloadable: Boolean get() = downloadUrl != null
+
+    companion object {
+        fun fromName(name: String?): AppFont =
+            entries.firstOrNull { it.name == name } ?: SYSTEM
+    }
+}
+
+/**
+ * 歌词字体档位：默认跟随全局字体，也可单独选系统字体族或任一 [AppFont]。
+ * 持久化存枚举名；读到不认识的名字回退 [DEFAULT]。
  * Compose / Typeface 的映射在 core/ui（domain 不碰 Android 类型）。
  */
-enum class LyricFontFamily(val label: String) {
-    DEFAULT("默认"),
-    SERIF("衬线"),
-    MONOSPACE("等宽"),
-    CURSIVE("手写"),
+enum class LyricFontFamily(val label: String, val appFont: AppFont? = null) {
+    DEFAULT("跟随全局"),
+    SERIF("系统衬线"),
+    MONOSPACE("系统等宽"),
+    CURSIVE("系统手写"),
+    LXGW_WENKAI("霞鹜文楷", AppFont.LXGW_WENKAI),
+    NOTO_SERIF("思源宋体", AppFont.NOTO_SERIF),
+    MA_SHAN_ZHENG("马善政毛笔", AppFont.MA_SHAN_ZHENG),
+    ZHI_MANG_XING("志莽行书", AppFont.ZHI_MANG_XING),
+    LONG_CANG("龙藏体", AppFont.LONG_CANG),
     ;
 
     companion object {
@@ -52,6 +119,24 @@ enum class SpectrumStyle(val label: String) {
 }
 
 /**
+ * 文字深浅模式。AUTO 是跟随**背景图实际亮度**（导入时采样），
+ * 不是跟随系统深浅——用户明确不要跟随系统主题。
+ * DARK/LIGHT 是手动覆盖；无背景图或亮度未知时 AUTO 回退到
+ * [ThemeSettings.darkText] 记录的偏好。
+ */
+enum class TextMode(val label: String) {
+    AUTO_BACKGROUND("随背景图"),
+    DARK("深色文字"),
+    LIGHT("浅色文字"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): TextMode =
+            entries.firstOrNull { it.name == name } ?: AUTO_BACKGROUND
+    }
+}
+
+/**
  * 唯一一套主题配置，全部由用户自己调。
  *
  * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
@@ -79,8 +164,23 @@ data class ThemeSettings(
     val glassBlurRadiusDp: Float = DEFAULT_GLASS_BLUR_DP,
     /** 强调色 ARGB */
     val accentArgb: Int = DEFAULT_ACCENT_ARGB,
-    /** true = 深色文字（配浅色遮罩），false = 浅色文字（配深色遮罩） */
+    /** 文字深浅模式：默认随背景图亮度自动决定，用户可手动覆盖 */
+    val textMode: TextMode = TextMode.AUTO_BACKGROUND,
+    /**
+     * 手动偏好/无图回退：true = 深色文字（配浅色遮罩），false = 浅色文字。
+     * [textMode] 为手动档时与之同步；AUTO 且无背景图亮度数据时用它。
+     */
     val darkText: Boolean = false,
+    /** 全 App 字体（默认系统，用户在设置里选；文楷内置开箱可用） */
+    val appFont: AppFont = AppFont.SYSTEM,
+    /**
+     * 背景图亮度采样（导入/回填时计算，相对亮度 0..1）：
+     * mean 决定 AUTO 用深字还是浅字，low/high（p10/p90）决定遮罩
+     * 至少要压多厚才能盖住图里最暗/最亮的区域。null = 未采样。
+     */
+    val backgroundLuminance: Float? = null,
+    val backgroundLuminanceLow: Float? = null,
+    val backgroundLuminanceHigh: Float? = null,
     /** 歌词动效开关（逐字平滑上色 / 行缩放 / 呼吸点等）；关掉只保留静态高亮与滚动 */
     val lyricAnimationEnabled: Boolean = true,
     /** 歌词动效强度 0..1：缩放幅度、呼吸幅度、过渡时长都按它缩放 */
@@ -125,6 +225,38 @@ data class ThemeSettings(
      */
     val backgroundDriftEnabled: Boolean = false,
 ) {
+    /**
+     * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
+     * AUTO 时按背景图平均亮度与深/浅文字的对比度分界
+     * （黑白字对比度相等处 L≈0.179）决定；无采样回退手动偏好。
+     */
+    val effectiveDarkText: Boolean
+        get() = when (textMode) {
+            TextMode.DARK -> true
+            TextMode.LIGHT -> false
+            TextMode.AUTO_BACKGROUND ->
+                backgroundLuminance?.let { it > LUMINANCE_TEXT_THRESHOLD } ?: darkText
+        }
+
+    /**
+     * 为保证文字可读，遮罩至少需要的 alpha（0 = 不需要额外遮罩）。
+     * 拿图里对文字最不利的分区亮度算：深字怕暗区（p10）、浅字怕亮区（p90），
+     * 解出把该分区压到目标亮度所需的遮罩厚度。渲染层取
+     * max(用户滑杆, 本值)，用户把滑杆拉到最低也滑不没对比度。
+     */
+    fun requiredScrimAlpha(): Float {
+        val worst = (if (effectiveDarkText) backgroundLuminanceLow else backgroundLuminanceHigh)
+            ?: return 0f
+        return if (effectiveDarkText) {
+            // 白色遮罩把暗区抬到 TARGET_LIGHT_LUMINANCE 以上
+            ((TARGET_LIGHT_LUMINANCE - worst) / (1f - worst)).coerceIn(0f, MAX_SCRIM_ALPHA)
+        } else {
+            // 黑色遮罩把亮区压到 TARGET_DARK_LUMINANCE 以下
+            ((worst - TARGET_DARK_LUMINANCE) / worst.coerceAtLeast(0.001f))
+                .coerceIn(0f, MAX_SCRIM_ALPHA)
+        }
+    }
+
     /** 把所有数值钳进合法范围；读旧数据 / 外部输入后必过一遍 */
     fun normalized(): ThemeSettings = copy(
         schemaVersion = CURRENT_SCHEMA_VERSION,
@@ -159,6 +291,9 @@ data class ThemeSettings(
         backgroundZoom = backgroundZoom
             .finiteOr(DEFAULT_BACKGROUND_ZOOM)
             .coerceIn(MIN_BACKGROUND_ZOOM, MAX_BACKGROUND_ZOOM),
+        backgroundLuminance = backgroundLuminance?.finiteOrNull()?.coerceIn(0f, 1f),
+        backgroundLuminanceLow = backgroundLuminanceLow?.finiteOrNull()?.coerceIn(0f, 1f),
+        backgroundLuminanceHigh = backgroundLuminanceHigh?.finiteOrNull()?.coerceIn(0f, 1f),
     )
 
     companion object {
@@ -166,7 +301,9 @@ data class ThemeSettings(
         // v3：新增歌词字体 / 字号 / 行距三字段（同上，缺字段回退起始参数）
         // v4：新增玻璃面背景模糊半径（真毛玻璃，缺字段回退起始参数）
         // v5：新增封面形态 / 频谱样式 / 背景焦点+缩放+漂移（同上）
-        const val CURRENT_SCHEMA_VERSION = 5
+        // v6：新增文字模式（随背景图/手动深/手动浅）+ 背景图亮度采样三字段；
+        //     旧数据无 textMode 时默认随背景图，亮度由启动回填采样补齐
+        const val CURRENT_SCHEMA_VERSION = 6
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f
@@ -177,8 +314,17 @@ data class ThemeSettings(
         const val MIN_SCRIM_ALPHA = 0.30f
         const val MAX_SCRIM_ALPHA = 0.85f
 
-        const val DEFAULT_GLASS_ALPHA = 0.22f
-        const val MIN_GLASS_ALPHA = 0.05f
+        /** 深/浅文字分界亮度：黑字与白字对该亮度底的对比度相等处 */
+        const val LUMINANCE_TEXT_THRESHOLD = 0.179f
+
+        /** 深字模式下暗区被白色遮罩抬到的目标亮度（对深字对比度 ≈5:1） */
+        const val TARGET_LIGHT_LUMINANCE = 0.35f
+
+        /** 浅字模式下亮区被黑色遮罩压到的目标亮度（对浅字对比度 ≈6:1） */
+        const val TARGET_DARK_LUMINANCE = 0.10f
+
+        const val DEFAULT_GLASS_ALPHA = 0.38f
+        const val MIN_GLASS_ALPHA = 0.30f
         const val MAX_GLASS_ALPHA = 0.65f
 
         /** 玻璃模糊起始半径：卡片后背景糊成景深、又不至于看不出图 */
@@ -221,3 +367,5 @@ data class ThemeSettings(
 }
 
 private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
+
+private fun Float.finiteOrNull(): Float? = if (isFinite()) this else null

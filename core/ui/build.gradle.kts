@@ -28,6 +28,7 @@ dependencies {
     api(libs.androidx.compose.animation)
     implementation(project(":core:domain"))
     implementation(libs.coil.compose)
+    implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.palette)
     // AppBackground 漂移的前台判断（LocalLifecycleOwner）
     implementation(libs.androidx.lifecycle.runtime.compose)

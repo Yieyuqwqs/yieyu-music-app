@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -189,13 +191,17 @@ fun CapsuleSwitch(
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
         label = "capsuleSwitchKnob",
     )
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(width = 68.dp, height = 48.dp)
             .alpha(if (enabled) 1f else 0.4f)
+            .pressHighlight(interactionSource, YieYuShapes.pill)
             .toggleable(
                 value = checked,
                 enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             ),
@@ -245,13 +251,17 @@ fun CapsuleChip(
     label: @Composable () -> Unit,
 ) {
     val tokens = LocalYieYuTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .height(48.dp)
             .alpha(if (enabled) 1f else 0.4f)
+            .pressHighlight(interactionSource, YieYuShapes.pill)
             .selectable(
                 selected = selected,
                 enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
                 role = Role.RadioButton,
                 onClick = onClick,
             )
@@ -333,14 +343,17 @@ fun CapsuleSegmented(
         }
         Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
             options.forEachIndexed { index, option ->
+                val interactionSource = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
                         .width(segmentWidth)
                         .fillMaxHeight()
-                        .clip(YieYuShapes.pill)
+                        .pressHighlight(interactionSource, YieYuShapes.pill)
                         .selectable(
                             selected = index == selectedIndex,
                             enabled = enabled,
+                            interactionSource = interactionSource,
+                            indication = null,
                             role = Role.RadioButton,
                             onClick = { onSelect(index) },
                         ),

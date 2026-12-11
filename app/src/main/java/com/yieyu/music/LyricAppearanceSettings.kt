@@ -31,6 +31,8 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.lyricTypeScale
+import com.yieyu.core.ui.FontStore
+import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.toComposeFontFamily
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -116,7 +118,7 @@ fun LyricAppearanceSettingsSection(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val tokens = LocalYieYuTokens.current
     val typeScale = settings.lyricTypeScale()
-    val fontFamily = settings.lyricFontFamily.toComposeFontFamily()
+    val fontFamily = rememberLyricFontFamily(settings)
 
     // 透明底直接叠自定义背景
     Column(
@@ -134,15 +136,26 @@ fun LyricAppearanceSettingsSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val context = androidx.compose.ui.platform.LocalContext.current
                 LyricFontFamily.entries.forEach { family ->
+                    // 下载款字体没下载时禁用并标注，先去「界面与交互 → 字体」下载
+                    val appFont = family.appFont
+                    val available = appFont == null ||
+                        FontStore.isAvailable(context, appFont)
                     CapsuleChip(
                         selected = settings.lyricFontFamily == family,
+                        enabled = available,
                         onClick = { viewModel.setFontFamily(family) },
                     ) {
                         // 选项本身用该字体渲染，所见即所得
                         Text(
-                            text = "${family.label} Aa歌",
-                            fontFamily = family.toComposeFontFamily(),
+                            text = if (available) {
+                                "${family.label} Aa歌"
+                            } else {
+                                "${family.label}（需下载）"
+                            },
+                            fontFamily = appFont?.toComposeFontFamily(context)
+                                ?: androidx.compose.ui.text.font.FontFamily.Default,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

@@ -5,8 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +40,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +76,7 @@ import com.yieyu.core.ui.SongActionsSheet
 import com.yieyu.core.ui.formatDuration
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
+import com.yieyu.core.ui.highlightCombinedClickable
 
 @Composable
 fun SearchRoute(
@@ -221,7 +219,7 @@ fun SearchScreen(
                 Surface(
                     onClick = onOpenDiscover,
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                 ) {
                     Text(
                         text = "网易云推荐歌单 · 排行榜 ›",
@@ -275,8 +273,8 @@ fun SearchScreen(
                     null
                 },
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.White.copy(alpha = 0.55f),
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.4f),
+                    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.68f),
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
@@ -537,18 +535,15 @@ private fun SongCard(
     onOpenAlbum: (Song) -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(16.dp)
     Surface(
         shape = shape,
-        color = Color.White.copy(alpha = if (isActive) 0.92f else 0.66f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (isActive) 0.92f else 0.82f),
         tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .combinedClickable(
-                interactionSource = interaction,
-                indication = ripple(),
+            .highlightCombinedClickable(
+                shape = shape,
                 onClick = onClick,
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)

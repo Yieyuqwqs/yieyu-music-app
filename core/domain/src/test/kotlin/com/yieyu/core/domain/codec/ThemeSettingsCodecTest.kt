@@ -1,8 +1,10 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.SpectrumStyle
+import com.yieyu.core.domain.model.TextMode
 import com.yieyu.core.domain.model.ThemeSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -21,6 +23,11 @@ class ThemeSettingsCodecTest {
             glassBlurRadiusDp = 26f,
             accentArgb = 0xFFC0492F.toInt(),
             darkText = true,
+            textMode = TextMode.DARK,
+            appFont = AppFont.LXGW_WENKAI,
+            backgroundLuminance = 0.72f,
+            backgroundLuminanceLow = 0.08f,
+            backgroundLuminanceHigh = 0.91f,
             lyricAnimationEnabled = false,
             lyricAnimationIntensity = 0.6f,
             lyricDepthBlurEnabled = false,
@@ -170,5 +177,54 @@ class ThemeSettingsCodecTest {
         assertNull(normalized.backgroundImagePath)
         assertEquals(0xFF3D5A80.toInt(), normalized.accentArgb)
         assertTrue(normalized.schemaVersion == ThemeSettings.CURRENT_SCHEMA_VERSION)
+    }
+
+    @Test
+    fun decode_legacyWithoutTextMode_defaultsToAutoBackground() {
+        val decoded = ThemeSettingsCodec.decode("schemaVersion=5\ndarkText=true")
+        assertEquals(TextMode.AUTO_BACKGROUND, decoded.textMode)
+        assertEquals(AppFont.SYSTEM, decoded.appFont)
+        assertNull(decoded.backgroundLuminance)
+    }
+
+    @Test
+    fun effectiveDarkText_autoFollowsBackgroundLuminance() {
+        // 浅色雪景图（平均亮度高）-> 深色文字；深色图 -> 浅色文字
+        assertTrue(ThemeSettings(backgroundLuminance = 0.72f).effectiveDarkText)
+        assertTrue(!ThemeSettings(backgroundLuminance = 0.05f).effectiveDarkText)
+        // 无采样回退手动偏好；手动档无视亮度
+        assertTrue(ThemeSettings(darkText = true).effectiveDarkText)
+        assertTrue(
+            ThemeSettings(textMode = TextMode.DARK, backgroundLuminance = 0.05f)
+                .effectiveDarkText,
+        )
+        assertTrue(
+            !ThemeSettings(textMode = TextMode.LIGHT, backgroundLuminance = 0.9f)
+                .effectiveDarkText,
+        )
+    }
+
+    @Test
+    fun requiredScrim_coversWorstRegion() {
+        // 浅图但有深色亭子（p10=0.08）：白色遮罩至少把暗区抬到目标亮度
+        val light = ThemeSettings(
+            backgroundLuminance = 0.72f,
+            backgroundLuminanceLow = 0.08f,
+            backgroundLuminanceHigh = 0.91f,
+        )
+        val required = light.requiredScrimAlpha()
+        assertTrue(required > 0.25f)
+        val blended = (1 - required) * 0.08f + required * 1f
+        assertTrue(blended >= ThemeSettings.TARGET_LIGHT_LUMINANCE - 0.001f)
+        // 深图有亮区（p90=0.85）：黑色遮罩把亮区压到目标以下
+        val dark = ThemeSettings(
+            backgroundLuminance = 0.05f,
+            backgroundLuminanceLow = 0.01f,
+            backgroundLuminanceHigh = 0.85f,
+        )
+        val requiredDark = dark.requiredScrimAlpha()
+        assertTrue((1 - requiredDark) * 0.85f <= ThemeSettings.TARGET_DARK_LUMINANCE + 0.001f)
+        // 无采样不强加遮罩
+        assertEquals(0f, ThemeSettings().requiredScrimAlpha(), 0.0001f)
     }
 }

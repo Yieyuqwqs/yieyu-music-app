@@ -2,7 +2,6 @@ package com.yieyu.music
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,8 +47,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +62,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
+import com.yieyu.core.ui.highlightCombinedClickable
 
 /**
  * 歌单页：我喜欢的 / 我的歌单 / 最近播放。
@@ -359,8 +357,8 @@ private fun FavoriteChip(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color.White.copy(alpha = if (highlighted) 0.92f else 0.72f),
-        modifier = modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.84f),
+        modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(14.dp),
             onClick = onClick,
             onLongClick = onLongClick?.let { longClick ->
                 {
@@ -425,7 +423,7 @@ private fun CreatePlaylistCard(onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
     ) {
         Column(
             modifier = Modifier.size(width = 104.dp, height = 116.dp),
@@ -449,7 +447,7 @@ private fun PlaylistCard(playlist: UserPlaylist, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.72f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
     ) {
         Column(Modifier.size(width = 104.dp, height = 116.dp)) {
             CoverImage(

@@ -7,7 +7,6 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,6 +56,7 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.yieyu.core.ui.highlightClickable
 
 /**
  * 设置子页内容：每个子页只放该主题的项，项多时子页内再按小节分组
@@ -150,6 +150,9 @@ private fun ThemePage() {
 
 @Composable
 private fun InterfacePage(onNavigate: (SettingsPage) -> Unit) {
+    SettingsSectionTitle("字体")
+    FontSettingsSection()
+
     SettingsSectionTitle("布局")
     SettingsUnavailableRow(
         title = "UI 风格 / 屏幕布局",
@@ -826,7 +829,7 @@ private fun BackupStrategyRow(
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().highlightClickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected, onClick = onClick)

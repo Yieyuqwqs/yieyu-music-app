@@ -138,7 +138,7 @@ private fun ToolCard(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.72f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
     ) {
         Column(
             modifier = Modifier.size(width = 104.dp, height = 116.dp).padding(10.dp),
@@ -211,7 +211,7 @@ private fun StatsPage(
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.72f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             ) {
                 Column(Modifier.padding(16.dp)) {
@@ -530,7 +530,7 @@ private fun SmartCard(
     Surface(
         onClick = onOpen,
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.72f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Row(
@@ -646,7 +646,7 @@ private fun ImportPage(
                 Spacer(Modifier.height(16.dp))
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(16.dp)) {

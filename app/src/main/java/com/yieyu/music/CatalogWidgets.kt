@@ -2,7 +2,6 @@ package com.yieyu.music
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -53,6 +51,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import com.yieyu.core.ui.highlightCombinedClickable
 
 /**
  * 目录类页面（发现 / 歌单 / 专辑 / 歌手）共用的几个小部件。
@@ -180,8 +179,8 @@ internal fun SongLine(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = if (highlighted) 0.92f else 0.62f),
-        modifier = modifier.clip(RoundedCornerShape(16.dp)).combinedClickable(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.82f),
+        modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(16.dp),
             onClick = onClick,
             onLongClick = onClickMore?.let { more ->
                 {
@@ -294,7 +293,7 @@ internal fun CenterHint(text: String, loading: Boolean = false, onRetry: (() -> 
                     Surface(
                         onClick = onRetry,
                         shape = RoundedCornerShape(12.dp),
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                     ) {
                         Text(
                             text = "重试",
@@ -320,7 +319,7 @@ internal fun CoverTile(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = 0.72f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
         modifier = Modifier.width(width.dp),
     ) {
         Column {

@@ -9,7 +9,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -218,7 +217,7 @@ fun ImmersiveLyrics(
                 animationEnabled = settings.lyricAnimationEnabled,
                 intensity = settings.lyricAnimationIntensity,
                 typeScale = settings.lyricTypeScale(),
-                fontFamily = settings.lyricFontFamily.toComposeFontFamily(),
+                fontFamily = rememberLyricFontFamily(settings),
                 holdRadius = manualScrolling,
                 instantRadius = programmaticScrolling,
                 onClick = if (onLineClick != null) {
@@ -278,7 +277,13 @@ private fun LyricLineItem(
         horizontalAlignment = Alignment.Start,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.highlightClickable(shape = YieYuShapes.medium, clip = false, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             // 焦点层（模糊+alpha+缩放一个 graphicsLayer）放在 padding 外层，
             // 模糊溢出有空间、不被行边界切掉
             .lyricFocusLayer(
@@ -288,7 +293,7 @@ private fun LyricLineItem(
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
             )
-            .padding(start = 24.dp, end = 28.dp, vertical = 4.dp),
+            .padding(start = 24.dp, top = 4.dp, end = 28.dp, bottom = 4.dp),
     ) {
         if (isActive && line.words.isNotEmpty()) {
             WordByWordText(

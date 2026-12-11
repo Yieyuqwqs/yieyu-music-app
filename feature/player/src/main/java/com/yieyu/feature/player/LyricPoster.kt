@@ -72,7 +72,7 @@ import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.ui.LocalYieYuTokens
-import com.yieyu.core.ui.toTypeface
+import com.yieyu.core.ui.lyricTypeface
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -333,7 +333,7 @@ private suspend fun renderLyricPoster(
     val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
         textSize = 66f
-        typeface = settings.lyricFontFamily.toTypeface(bold = true)
+        typeface = settings.lyricTypeface(context, bold = true)
         setShadowLayer(10f, 0f, 3f, AndroidColor.argb(160, 0, 0, 0))
     }
     val lyricLayout = StaticLayout.Builder
@@ -346,7 +346,7 @@ private suspend fun renderLyricPoster(
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = AndroidColor.argb(205, 255, 255, 255)
             textSize = 40f
-            typeface = settings.lyricFontFamily.toTypeface(bold = false)
+            typeface = settings.lyricTypeface(context, bold = false)
         }
         StaticLayout.Builder
             .obtain(text, 0, text.length, paint, textWidth)
@@ -381,13 +381,13 @@ private suspend fun renderLyricPoster(
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
         textSize = 46f
-        typeface = settings.lyricFontFamily.toTypeface(bold = true)
+        typeface = settings.lyricTypeface(context, bold = true)
         textAlign = Paint.Align.CENTER
     }
     val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.argb(200, 255, 255, 255)
         textSize = 38f
-        typeface = settings.lyricFontFamily.toTypeface(bold = false)
+        typeface = settings.lyricTypeface(context, bold = false)
         textAlign = Paint.Align.CENTER
     }
     val watermarkPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {

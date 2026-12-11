@@ -45,7 +45,7 @@ import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricEntrance
 import com.yieyu.core.ui.lyricTypeScale
-import com.yieyu.core.ui.toComposeFontFamily
+import com.yieyu.core.ui.rememberLyricFontFamily
 import kotlinx.coroutines.delay
 
 /**
@@ -67,7 +67,7 @@ fun LyricWindow(
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
     val typeScale = settings.lyricTypeScale()
-    val lyricFontFamily = settings.lyricFontFamily.toComposeFontFamily()
+    val lyricFontFamily = rememberLyricFontFamily(settings)
     val lines = lyric.lines
 
     if (lines.isEmpty()) {

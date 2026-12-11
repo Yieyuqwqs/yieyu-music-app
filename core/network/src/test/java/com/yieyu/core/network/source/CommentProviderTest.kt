@@ -197,7 +197,7 @@ class CommentProviderTest {
                 """{"code":0,"req_0":{"code":0,"data":{"meta":{"sum":1},""" +
                     """"body":{"song":{"list":[{"id":97773,"mid":"0039MnYb0qxYhV",""" +
                     """"name":"晴天","interval":269,"singer":[{"mid":"s1","name":"周杰伦"}],""" +
-                    """"album":{"mid":"a1","name":"叶惠美"}}]}}}}""",
+                    """"album":{"mid":"a1","name":"叶惠美"}}]}}}}}""",
             ),
         )
         val songs = page!!.songs

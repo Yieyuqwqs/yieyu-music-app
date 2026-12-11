@@ -32,7 +32,7 @@ import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.NowPlayingLyric
 import com.yieyu.core.player.NowPlayingLyricStore
 import com.yieyu.core.player.PlaybackState
-import com.yieyu.core.ui.toTypeface
+import com.yieyu.core.ui.lyricTypeface
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -304,11 +304,11 @@ class DesktopLyricService : Service() {
         }
         currentLineView?.apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, style.fontSizeSp)
-            typeface = theme.lyricFontFamily.toTypeface(bold = true)
+            typeface = theme.lyricTypeface(this@DesktopLyricService, bold = true)
         }
         nextLineView?.apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, style.fontSizeSp * 0.82f)
-            typeface = theme.lyricFontFamily.toTypeface(bold = false)
+            typeface = theme.lyricTypeface(this@DesktopLyricService, bold = false)
         }
         toolbarView?.visibility = if (style.locked) View.GONE else View.VISIBLE
         layoutParams?.let { params ->
@@ -395,7 +395,7 @@ class DesktopLyricService : Service() {
         attachOverlay()
         val currentView = currentLineView ?: return
         val nextView = nextLineView ?: return
-        val dimAlpha = if (playback.isPlaying) 1f else 0.72f
+        val dimAlpha = if (playback.isPlaying) 1f else 0.84f
         currentView.alpha = dimAlpha
         nextView.alpha = dimAlpha
 

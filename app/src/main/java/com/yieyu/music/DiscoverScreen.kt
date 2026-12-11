@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,7 +94,7 @@ fun DiscoverRoute(
                     Surface(
                         onClick = { onOpenPlaylist(chart.id) },
                         shape = RoundedCornerShape(16.dp),
-                        color = Color.White.copy(alpha = 0.62f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
                         modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
                         Row(

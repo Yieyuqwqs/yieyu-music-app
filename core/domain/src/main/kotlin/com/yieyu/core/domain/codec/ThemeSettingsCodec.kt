@@ -1,8 +1,10 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.SpectrumStyle
+import com.yieyu.core.domain.model.TextMode
 import com.yieyu.core.domain.model.ThemeSettings
 
 /**
@@ -26,6 +28,11 @@ object ThemeSettingsCodec {
             appendLine("glassBlurRadiusDp=${s.glassBlurRadiusDp}")
             appendLine("accentArgb=${s.accentArgb}")
             appendLine("darkText=${s.darkText}")
+            appendLine("textMode=${s.textMode.name}")
+            appendLine("appFont=${s.appFont.name}")
+            s.backgroundLuminance?.let { appendLine("backgroundLuminance=$it") }
+            s.backgroundLuminanceLow?.let { appendLine("backgroundLuminanceLow=$it") }
+            s.backgroundLuminanceHigh?.let { appendLine("backgroundLuminanceHigh=$it") }
             appendLine("lyricAnimationEnabled=${s.lyricAnimationEnabled}")
             appendLine("lyricAnimationIntensity=${s.lyricAnimationIntensity}")
             appendLine("lyricDepthBlurEnabled=${s.lyricDepthBlurEnabled}")
@@ -70,6 +77,15 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(accentArgb = it) } ?: result
                 "darkText" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(darkText = it) } ?: result
+                // 旧数据没有 textMode：保持默认「随背景图」，darkText 只作无采样回退
+                "textMode" -> result.copy(textMode = TextMode.fromName(value))
+                "appFont" -> result.copy(appFont = AppFont.fromName(value))
+                "backgroundLuminance" -> value.toFloatOrNull()
+                    ?.let { result.copy(backgroundLuminance = it) } ?: result
+                "backgroundLuminanceLow" -> value.toFloatOrNull()
+                    ?.let { result.copy(backgroundLuminanceLow = it) } ?: result
+                "backgroundLuminanceHigh" -> value.toFloatOrNull()
+                    ?.let { result.copy(backgroundLuminanceHigh = it) } ?: result
                 "lyricAnimationEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(lyricAnimationEnabled = it) } ?: result
                 "lyricAnimationIntensity" -> value.toFloatOrNull()

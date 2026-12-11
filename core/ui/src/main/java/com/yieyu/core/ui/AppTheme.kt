@@ -1,13 +1,22 @@
 package com.yieyu.core.ui
 
+import android.app.Activity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.core.view.WindowCompat
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.util.Contrast
 
@@ -24,6 +33,21 @@ fun YieYuTheme(
     content: @Composable () -> Unit,
 ) {
     val tokens = remember(settings) { settings.toTokens() }
+    val fontFamily = rememberAppFontFamily(settings)
+    val typography = remember(fontFamily, tokens.darkText) {
+        Typography().withFontFamily(fontFamily, tokens.darkText)
+    }
+    // 状态栏/导航栏图标随实际文字深浅翻面：浅背景图上白图标看不见就是这么来的。
+    // 亮度是导入时采样缓存的，这里只是读结果，零运行时采样开销。
+    val view = LocalView.current
+    val darkText = tokens.darkText
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = darkText
+            isAppearanceLightNavigationBars = darkText
+        }
+    }
     val colorScheme = remember(tokens) {
         val base = if (tokens.darkText) lightColorScheme() else darkColorScheme()
         // 对话框 / 菜单等 Material 表面要近乎不透明，不能直接用玻璃 alpha
@@ -68,6 +92,36 @@ fun YieYuTheme(
         )
     }
     CompositionLocalProvider(LocalYieYuTokens provides tokens) {
-        MaterialTheme(colorScheme = colorScheme, content = content)
+        MaterialTheme(colorScheme = colorScheme, typography = typography, content = content)
     }
+}
+
+/** 全字阶统一换字体：全局字体一处生效，不逐页传 fontFamily */
+private fun Typography.withFontFamily(family: FontFamily, darkText: Boolean): Typography {
+    // 静态保底：极轻的反相文字阴影，背景图局部明暗交界处字不糊；
+    // 零运行时计算，高亮态另有衬底保证被点中的项绝对清晰
+    val shadow = Shadow(
+        color = if (darkText) Color.White.copy(alpha = 0.35f)
+        else Color.Black.copy(alpha = 0.45f),
+        offset = Offset(0f, 1f),
+        blurRadius = 2f,
+    )
+    fun TextStyle.withFamily() = copy(fontFamily = family, shadow = shadow)
+    return Typography(
+        displayLarge = displayLarge.withFamily(),
+        displayMedium = displayMedium.withFamily(),
+        displaySmall = displaySmall.withFamily(),
+        headlineLarge = headlineLarge.withFamily(),
+        headlineMedium = headlineMedium.withFamily(),
+        headlineSmall = headlineSmall.withFamily(),
+        titleLarge = titleLarge.withFamily(),
+        titleMedium = titleMedium.withFamily(),
+        titleSmall = titleSmall.withFamily(),
+        bodyLarge = bodyLarge.withFamily(),
+        bodyMedium = bodyMedium.withFamily(),
+        bodySmall = bodySmall.withFamily(),
+        labelLarge = labelLarge.withFamily(),
+        labelMedium = labelMedium.withFamily(),
+        labelSmall = labelSmall.withFamily(),
+    )
 }

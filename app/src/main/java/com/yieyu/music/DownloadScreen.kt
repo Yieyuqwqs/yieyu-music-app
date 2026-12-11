@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,8 +46,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +59,7 @@ import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.ui.CoverImage
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.yieyu.core.ui.highlightCombinedClickable
 
 /**
  * 下载页。
@@ -253,8 +251,8 @@ private fun DownloadRow(
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = Color.White.copy(alpha = if (highlighted) 0.92f else 0.62f),
-        modifier = modifier.clip(RoundedCornerShape(16.dp)).combinedClickable(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = if (highlighted) 0.92f else 0.82f),
+        modifier = modifier.highlightCombinedClickable(shape = RoundedCornerShape(16.dp),
             onClick = { onClickMore?.invoke() },
             onLongClick = onClickMore?.let { more ->
                 {
