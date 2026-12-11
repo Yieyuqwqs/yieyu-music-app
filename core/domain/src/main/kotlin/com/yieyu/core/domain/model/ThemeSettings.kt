@@ -1,6 +1,24 @@
 package com.yieyu.core.domain.model
 
 /**
+ * 歌词字体档位：只用系统自带字体族，不下载字体文件。
+ * 持久化存枚举名；读到不认识的名字（新版本加的档位被旧版本读）回退 [DEFAULT]。
+ * Compose / Typeface 的映射在 core/ui（domain 不碰 Android 类型）。
+ */
+enum class LyricFontFamily(val label: String) {
+    DEFAULT("默认"),
+    SERIF("衬线"),
+    MONOSPACE("等宽"),
+    CURSIVE("手写"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): LyricFontFamily =
+            entries.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
+
+/**
  * 唯一一套主题配置，全部由用户自己调。
  *
  * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
@@ -21,6 +39,11 @@ data class ThemeSettings(
     val scrimAlpha: Float = DEFAULT_SCRIM_ALPHA,
     /** 玻璃卡片底色不透明度 */
     val glassAlpha: Float = DEFAULT_GLASS_ALPHA,
+    /**
+     * 玻璃面背景模糊半径（dp），0 = 关真毛玻璃（只剩半透明底）。
+     * 真模糊需 API 31+；24~30 渲染层加重玻璃底色补偿，不假装有模糊。
+     */
+    val glassBlurRadiusDp: Float = DEFAULT_GLASS_BLUR_DP,
     /** 强调色 ARGB */
     val accentArgb: Int = DEFAULT_ACCENT_ARGB,
     /** true = 深色文字（配浅色遮罩），false = 浅色文字（配深色遮罩） */
@@ -42,6 +65,15 @@ data class ThemeSettings(
      * 半径 = 最大半径 × (1 − (1−强度)^行距)，越大邻行糊得越快、越早到顶。
      */
     val lyricDepthBlurFalloff: Float = DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF,
+    /** 歌词字体档位（系统字体族）；沉浸歌词 / 歌词窗 / 桌面歌词 / 歌词海报共用 */
+    val lyricFontFamily: LyricFontFamily = LyricFontFamily.DEFAULT,
+    /**
+     * 歌词基准字号（sp）：沉浸歌词当前行用它，歌词窗当前行用它减 2sp，
+     * 其余行（非当前 / 译文 / 音译）按比例派生，保持层级不乱。
+     */
+    val lyricFontSizeSp: Float = DEFAULT_LYRIC_FONT_SIZE_SP,
+    /** 歌词行距倍率：行高 = 字号 × 倍率，行间间距也按它缩放 */
+    val lyricLineSpacing: Float = DEFAULT_LYRIC_LINE_SPACING,
 ) {
     /** 把所有数值钳进合法范围；读旧数据 / 外部输入后必过一遍 */
     fun normalized(): ThemeSettings = copy(
@@ -52,6 +84,8 @@ data class ThemeSettings(
             .coerceIn(MIN_SCRIM_ALPHA, MAX_SCRIM_ALPHA),
         glassAlpha = glassAlpha.finiteOr(DEFAULT_GLASS_ALPHA)
             .coerceIn(MIN_GLASS_ALPHA, MAX_GLASS_ALPHA),
+        glassBlurRadiusDp = glassBlurRadiusDp.finiteOr(DEFAULT_GLASS_BLUR_DP)
+            .coerceIn(0f, MAX_GLASS_BLUR_DP),
         // 强调色强制不透明，半透明强调色在各种底上都不可控
         accentArgb = accentArgb or ALPHA_OPAQUE,
         lyricAnimationIntensity = lyricAnimationIntensity
@@ -62,11 +96,19 @@ data class ThemeSettings(
         lyricDepthBlurFalloff = lyricDepthBlurFalloff
             .finiteOr(DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF)
             .coerceIn(MIN_LYRIC_DEPTH_BLUR_FALLOFF, 1f),
+        lyricFontSizeSp = lyricFontSizeSp
+            .finiteOr(DEFAULT_LYRIC_FONT_SIZE_SP)
+            .coerceIn(MIN_LYRIC_FONT_SIZE_SP, MAX_LYRIC_FONT_SIZE_SP),
+        lyricLineSpacing = lyricLineSpacing
+            .finiteOr(DEFAULT_LYRIC_LINE_SPACING)
+            .coerceIn(MIN_LYRIC_LINE_SPACING, MAX_LYRIC_LINE_SPACING),
     )
 
     companion object {
         // v2：新增歌词景深模糊三字段（旧数据缺字段时回退起始参数）
-        const val CURRENT_SCHEMA_VERSION = 2
+        // v3：新增歌词字体 / 字号 / 行距三字段（同上，缺字段回退起始参数）
+        // v4：新增玻璃面背景模糊半径（真毛玻璃，缺字段回退起始参数）
+        const val CURRENT_SCHEMA_VERSION = 4
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f
@@ -81,6 +123,10 @@ data class ThemeSettings(
         const val MIN_GLASS_ALPHA = 0.05f
         const val MAX_GLASS_ALPHA = 0.65f
 
+        /** 玻璃模糊起始半径：卡片后背景糊成景深、又不至于看不出图 */
+        const val DEFAULT_GLASS_BLUR_DP = 20f
+        const val MAX_GLASS_BLUR_DP = 40f
+
         const val DEFAULT_LYRIC_INTENSITY = 1f
 
         /** 景深模糊起始最大半径：邻行轻糊、远行重糊，对齐参考效果的量级 */
@@ -89,6 +135,16 @@ data class ThemeSettings(
 
         const val DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF = 0.45f
         const val MIN_LYRIC_DEPTH_BLUR_FALLOFF = 0.1f
+
+        /** 歌词基准字号起始值：与此前沉浸歌词写死的 19sp 一致，升级不跳版式 */
+        const val DEFAULT_LYRIC_FONT_SIZE_SP = 19f
+        const val MIN_LYRIC_FONT_SIZE_SP = 14f
+        const val MAX_LYRIC_FONT_SIZE_SP = 30f
+
+        /** 行距倍率起始值 ≈ 此前 28sp 行高 / 19sp 字号 */
+        const val DEFAULT_LYRIC_LINE_SPACING = 1.45f
+        const val MIN_LYRIC_LINE_SPACING = 1.0f
+        const val MAX_LYRIC_LINE_SPACING = 2.0f
 
         /** 起始强调色（墨蓝），只是初始值，用户可改 */
         const val DEFAULT_ACCENT_ARGB: Int = 0xFF3D5A80.toInt()

@@ -35,12 +35,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.util.LyricTiming
+import com.yieyu.core.ui.INTERLUDE_PRELUDE_KEY
 import com.yieyu.core.ui.InterludeDots
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.WordByWordText
 import com.yieyu.core.ui.lyricDepthBlur
 import com.yieyu.core.ui.lyricEntrance
+import com.yieyu.core.ui.lyricTypeScale
+import com.yieyu.core.ui.toComposeFontFamily
 import kotlinx.coroutines.delay
 
 /**
@@ -62,6 +65,8 @@ fun LyricWindow(
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
+    val typeScale = settings.lyricTypeScale()
+    val lyricFontFamily = settings.lyricFontFamily.toComposeFontFamily()
     val lines = lyric.lines
 
     if (lines.isEmpty()) {
@@ -140,7 +145,7 @@ fun LyricWindow(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (showInterlude && activeIndex < 0) {
-            item(key = "interlude-prelude") {
+            item(key = INTERLUDE_PRELUDE_KEY) {
                 InterludeDots(color = tokens.accent)
             }
         }
@@ -183,7 +188,7 @@ fun LyricWindow(
                     )
                     // 景深模糊放在 padding 外层，模糊溢出有空间、不被行边界切掉
                     .lyricDepthBlur(distance = distance, suppressed = manualScrolling)
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .padding(horizontal = 8.dp, vertical = (3.5f * typeScale.lineSpacing).dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -199,14 +204,20 @@ fun LyricWindow(
                         isPlaying = isPlaying,
                         activeColor = tokens.accent,
                         dimColor = tokens.onBackground.copy(alpha = 0.5f),
-                        fontSize = 17.sp,
-                        lineHeight = 24.sp,
+                        fontSize = typeScale.windowActiveSp.sp,
+                        lineHeight = typeScale.lineHeightSp(typeScale.windowActiveSp).sp,
+                        fontFamily = lyricFontFamily,
                     )
                 } else {
                     Text(
                         text = line.text,
-                        fontSize = if (isActive) 17.sp else 15.sp,
-                        lineHeight = 24.sp,
+                        fontSize = (if (isActive) {
+                            typeScale.windowActiveSp
+                        } else {
+                            typeScale.windowInactiveSp
+                        }).sp,
+                        lineHeight = typeScale.lineHeightSp(typeScale.windowActiveSp).sp,
+                        fontFamily = lyricFontFamily,
                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (isActive) tokens.accent else tokens.onBackground,
                         textAlign = TextAlign.Center,
@@ -217,7 +228,8 @@ fun LyricWindow(
                 line.translation?.let { text ->
                     Text(
                         text = text,
-                        fontSize = 12.sp,
+                        fontSize = (typeScale.translationSp - 3f).coerceAtLeast(10f).sp,
+                        fontFamily = lyricFontFamily,
                         color = tokens.onBackground.copy(alpha = if (isActive) 0.85f else 0.62f),
                         textAlign = TextAlign.Center,
                         maxLines = 1,
@@ -227,7 +239,8 @@ fun LyricWindow(
                 line.roma?.let { text ->
                     Text(
                         text = text,
-                        fontSize = 11.sp,
+                        fontSize = (typeScale.romaSp - 2f).coerceAtLeast(9f).sp,
+                        fontFamily = lyricFontFamily,
                         color = tokens.onBackground.copy(alpha = if (isActive) 0.7f else 0.55f),
                         textAlign = TextAlign.Center,
                         maxLines = 1,

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.player.ExoMusicPlayer
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -108,6 +109,6 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         /** 通知点击带此 extra（true）= 打开播放页；MainActivity 消费后应 removeExtra */
-        const val EXTRA_OPEN_PLAYER = "open_player"
+        const val EXTRA_OPEN_PLAYER = PlaybackIntents.EXTRA_OPEN_PLAYER
     }
 }

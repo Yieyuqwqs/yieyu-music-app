@@ -5,6 +5,8 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Build
 import android.provider.MediaStore
+import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.nativebridge.AudioRuntimeStats
 import com.yieyu.core.nativebridge.NativeAudioBridge
 
@@ -295,14 +297,14 @@ internal object OnDeviceReport {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+            put(MediaStore.MediaColumns.MIME_TYPE, HttpDefaults.MIME_TEXT_PLAIN)
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IllegalStateException("无法在下载目录创建文件")
         try {
             val stream = resolver.openOutputStream(uri)
-                ?: throw IllegalStateException("无法写入下载目录")
+                ?: throw IllegalStateException(DownloadRepository.MSG_CANNOT_WRITE_DOWNLOAD_DIR)
             stream.use { it.write(content.toByteArray()) }
         } catch (e: Exception) {
             // 写失败把刚建的空文件删掉，不在下载目录留垃圾

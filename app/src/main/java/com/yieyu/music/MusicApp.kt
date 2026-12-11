@@ -25,6 +25,14 @@ class MusicApp : Application() {
             return
         }
         runCatching { remoteConfig.refreshAsync() }
+        // 桌面歌词冷启动恢复：期望开着且悬浮窗权限还在就拉起悬浮窗；
+        // 后台进程启动等场景拉不起来也静默（进设置页会再恢复），不拖垮启动
+        runCatching {
+            DesktopLyricStore.init(this)
+            if (DesktopLyricStore.settings.value.enabled) {
+                DesktopLyricController.start(this)
+            }
+        }
         CrashHandler.install(this)
         StartupTracer.init(this)
         StartupTracer.mark("App: before NativeSelfCheck")

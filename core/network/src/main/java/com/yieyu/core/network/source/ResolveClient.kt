@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.normalizeMusicId
+import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.network.config.RemoteConfigRepository
 import java.io.IOException
 import javax.inject.Inject
@@ -360,8 +361,8 @@ class ResolveClient @Inject constructor(
                 // POST 是 IKUN：凭据在 body 里，绝不把网关密钥再塞进 query（会进日志/历史）
                 .url(url)
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .post(body.toRequestBody("application/json".toMediaType()))
+                .header("Accept", HttpDefaults.MIME_APPLICATION_JSON)
+                .post(body.toRequestBody(HttpDefaults.MIME_APPLICATION_JSON.toMediaType()))
                 .build()
         } catch (e: IllegalArgumentException) {
             throw SourceError(400, "解析服务地址不合法")
@@ -374,11 +375,11 @@ class ResolveClient @Inject constructor(
             Request.Builder()
                 .url(withKey(url))
                 .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
+                .header("Accept", HttpDefaults.MIME_APPLICATION_JSON)
                 .apply {
                     val key = apiKey()
                     if (key.isNotEmpty() && !settings.keyInQuery()) {
-                        header(settings.keyHeader().ifBlank { DEFAULT_KEY_HEADER }, key)
+                        header(settings.keyHeader().ifBlank { RemoteApiSettings.DEFAULT_KEY_HEADER }, key)
                     }
                 }
                 .get()
@@ -449,7 +450,6 @@ class ResolveClient @Inject constructor(
 
     private companion object {
         const val PROBE_SONG_ID = "1431292823"
-        const val DEFAULT_KEY_HEADER = "X-Request-Key"
         const val DETECT_TTL_MS = 5 * 60 * 1000L
         const val PROBE_BYTES = 1024L
         const val READ_CHUNK = 16L * 1024

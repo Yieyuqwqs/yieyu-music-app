@@ -1,0 +1,432 @@
+package com.yieyu.core.network.backup
+
+import com.yieyu.core.domain.model.EqCurve
+import com.yieyu.core.domain.model.EqCurves
+import com.yieyu.core.domain.model.LibrarySnapshot
+import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.PlayRecord
+import com.yieyu.core.domain.model.ThemeSettings
+import com.yieyu.core.domain.model.UserPlaylist
+import com.yieyu.core.domain.repository.AudioEffectOptions
+import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.BackupException
+import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.PlaybackOptions
+import com.yieyu.core.network.library.LibraryCodec
+import com.yieyu.core.network.persistence.SongDto
+import com.yieyu.core.network.persistence.platformOf
+import com.yieyu.core.network.persistence.toDomainOrNull
+import com.yieyu.core.network.persistence.toDto
+import java.security.MessageDigest
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/**
+ * 备份文件编解码。格式：
+ *
+ * ```json
+ * { "format": "yieyu-music-backup", "version": 1, "exportedAt": ...,
+ *   "checksum": "<payload 的 SHA-256>", "payload": { ...白名单内容... } }
+ * ```
+ *
+ * 白名单原则：DTO 字段就是白名单本身——没有的字段不可能被导出。
+ * 解析服务地址/密钥、cookie、登录态、背景图路径在这里**没有对应字段**，
+ * 不是「导出时记得删」，是结构上进不来。导入时未知字段一律忽略，
+ * 哪怕有人往备份里塞了 apiKey 也不会被读进来。
+ */
+internal object BackupCodec {
+
+    const val FORMAT = "yieyu-music-backup"
+    const val VERSION = 1
+
+    /** 备份文件大小上限：正常几千首歌也就几百 KB，超过说明不是我们的文件 */
+    const val MAX_BYTES = BackupRepository.MAX_BACKUP_BYTES
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+        prettyPrint = true
+    }
+
+    /** 校验通过的备份内容（领域模型形态） */
+    data class BackupData(
+        val exportedAtMs: Long,
+        val library: LibrarySnapshot,
+        val playback: PlaybackOptions?,
+        val audioEffects: AudioEffectOptions?,
+        val platform: MusicPlatform?,
+        val searchHistory: List<String>,
+        val theme: ThemeSettings?,
+        val eqPresets: List<EqCurve>,
+    )
+
+    fun encode(
+        library: LibrarySnapshot,
+        playback: PlaybackOptions,
+        audioEffects: AudioEffectOptions,
+        platform: MusicPlatform,
+        searchHistory: List<String>,
+        theme: ThemeSettings,
+        eqPresets: List<EqCurve>,
+        nowMs: Long,
+    ): String {
+        val payload = PayloadDto(
+            favorites = library.favorites.map { it.toDto() },
+            recents = library.recents.map { RecentDto(it.song.toDto(), it.playedAt) },
+            playlists = library.playlists.map { playlist ->
+                PlaylistDto(
+                    id = playlist.id,
+                    name = playlist.name,
+                    createdAt = playlist.createdAt,
+                    updatedAt = playlist.updatedAt,
+                    songs = playlist.songs.map { it.toDto() },
+                )
+            },
+            playback = playback.normalized().let {
+                PlaybackDto(
+                    autoSkipOnError = it.autoSkipOnError,
+                    audioFocus = it.audioFocus.name,
+                    autoPlayOnStart = it.autoPlayOnStart,
+                    speed = it.speed,
+                    pitchSemitones = it.pitchSemitones,
+                    crossfadeMs = it.crossfadeMs,
+                    gaplessEnabled = it.gaplessEnabled,
+                    loudnessEnabled = it.loudnessEnabled,
+                    loudnessTargetDb = it.loudnessTargetDb,
+                )
+            },
+            audioEffects = audioEffects.normalized().let {
+                AudioEffectsDto(
+                    eqEnabled = it.eqEnabled,
+                    eqPresetName = it.eqPresetName,
+                    eqCustomName = it.eqCustomName,
+                    eqGainsDb = it.eqGainsDb,
+                    reverbPreset = it.reverbPreset,
+                    reverbWet = it.reverbWet,
+                    reverbDry = it.reverbDry,
+                    reverbWetGain = it.reverbWetGain,
+                    surroundMode = it.surroundMode,
+                    surroundAmount = it.surroundAmount,
+                    surroundSpeedHz = it.surroundSpeedHz,
+                    vinylEnabled = it.vinylEnabled,
+                    vinylAmount = it.vinylAmount,
+                    vinylTube = it.vinylTube,
+                    vinylNoise = it.vinylNoise,
+                    vinylWow = it.vinylWow,
+                    hiresTarget = it.hiresTarget,
+                    hrtfWanted = it.hrtfWanted,
+                    masterGain = it.masterGain,
+                )
+            },
+            platform = platform.apiValue,
+            searchHistory = searchHistory.map { it.trim() }.filter { it.isNotEmpty() }.take(50),
+            // 主题只导出参数：backgroundImagePath 是本机绝对路径，
+            // 换台设备毫无意义还泄露目录结构，DTO 里根本没有这个字段
+            theme = theme.normalized().let {
+                ThemeDto(
+                    blurRadiusDp = it.blurRadiusDp,
+                    scrimAlpha = it.scrimAlpha,
+                    glassAlpha = it.glassAlpha,
+                    glassBlurRadiusDp = it.glassBlurRadiusDp,
+                    accentArgb = it.accentArgb,
+                    darkText = it.darkText,
+                    lyricAnimationEnabled = it.lyricAnimationEnabled,
+                    lyricAnimationIntensity = it.lyricAnimationIntensity,
+                    lyricDepthBlurEnabled = it.lyricDepthBlurEnabled,
+                    lyricDepthBlurMaxDp = it.lyricDepthBlurMaxDp,
+                    lyricDepthBlurFalloff = it.lyricDepthBlurFalloff,
+                    lyricFontFamily = it.lyricFontFamily.name,
+                    lyricFontSizeSp = it.lyricFontSizeSp,
+                    lyricLineSpacing = it.lyricLineSpacing,
+                )
+            },
+            eqPresets = EqCurves.normalizeAll(eqPresets).map {
+                EqPresetDto(name = it.name, gainsDb = it.gainsDb)
+            },
+        )
+        val file = BackupFileDto(
+            format = FORMAT,
+            version = VERSION,
+            exportedAt = nowMs,
+            checksum = checksumOf(payload),
+            payload = payload,
+        )
+        return json.encodeToString(file)
+    }
+
+    /**
+     * 解析 + 校验。任何一步不过都抛 [BackupException] 并说明原因，
+     * 绝不返回半份数据让上层猜。
+     */
+    fun decode(text: String): BackupData {
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
+            throw BackupException(BackupRepository.MSG_FILE_TOO_LARGE)
+        }
+        val file = runCatching { json.decodeFromString<BackupFileDto>(text) }.getOrNull()
+            ?: throw BackupException("读不懂这个文件：不是本 App 导出的备份（JSON 损坏或格式不对）")
+        if (file.format != FORMAT) {
+            throw BackupException("这不是本 App 的备份文件（格式标记对不上）")
+        }
+        if (file.version > VERSION) {
+            throw BackupException(
+                "备份格式版本 ${file.version} 比当前 App 支持的 $VERSION 新，先升级 App 再导入",
+            )
+        }
+        if (file.version < 1) {
+            throw BackupException("备份格式版本不合法")
+        }
+        if (!checksumOf(file.payload).equals(file.checksum, ignoreCase = true)) {
+            throw BackupException("校验和对不上：文件可能损坏或被改过，已拒绝导入")
+        }
+
+        val payload = file.payload
+        val library = LibraryCodec.sanitize(
+            LibrarySnapshot(
+                favorites = payload.favorites.mapNotNull { it.toDomainOrNull() },
+                recents = payload.recents.mapNotNull { recent ->
+                    recent.song.toDomainOrNull()?.let { PlayRecord(it, recent.playedAt) }
+                },
+                playlists = payload.playlists.mapNotNull { playlist ->
+                    val name = playlist.name.trim()
+                    if (playlist.id.isBlank() || name.isEmpty()) {
+                        null
+                    } else {
+                        UserPlaylist(
+                            id = playlist.id,
+                            name = name,
+                            createdAt = playlist.createdAt.coerceAtLeast(0L),
+                            updatedAt = playlist.updatedAt.coerceAtLeast(0L),
+                            songs = playlist.songs.mapNotNull { it.toDomainOrNull() },
+                        )
+                    }
+                },
+            ),
+        )
+        return BackupData(
+            exportedAtMs = file.exportedAt,
+            library = library,
+            playback = payload.playback?.let {
+                PlaybackOptions(
+                    autoSkipOnError = it.autoSkipOnError,
+                    audioFocus = runCatching { AudioFocusBehavior.valueOf(it.audioFocus) }
+                        .getOrDefault(AudioFocusBehavior.PAUSE),
+                    autoPlayOnStart = it.autoPlayOnStart,
+                    speed = it.speed,
+                    pitchSemitones = it.pitchSemitones,
+                    crossfadeMs = it.crossfadeMs,
+                    gaplessEnabled = it.gaplessEnabled,
+                    loudnessEnabled = it.loudnessEnabled,
+                    loudnessTargetDb = it.loudnessTargetDb,
+                ).normalized()
+            },
+            audioEffects = payload.audioEffects?.let {
+                AudioEffectOptions(
+                    eqEnabled = it.eqEnabled,
+                    eqPresetName = it.eqPresetName,
+                    eqCustomName = it.eqCustomName,
+                    eqGainsDb = it.eqGainsDb,
+                    reverbPreset = it.reverbPreset,
+                    reverbWet = it.reverbWet,
+                    reverbDry = it.reverbDry,
+                    reverbWetGain = it.reverbWetGain,
+                    surroundMode = it.surroundMode,
+                    surroundAmount = it.surroundAmount,
+                    surroundSpeedHz = it.surroundSpeedHz,
+                    vinylEnabled = it.vinylEnabled,
+                    vinylAmount = it.vinylAmount,
+                    vinylTube = it.vinylTube,
+                    vinylNoise = it.vinylNoise,
+                    vinylWow = it.vinylWow,
+                    hiresTarget = it.hiresTarget,
+                    hrtfWanted = it.hrtfWanted,
+                    masterGain = it.masterGain,
+                ).normalized()
+            },
+            platform = payload.platform?.takeIf { it.isNotBlank() }?.let { platformOf(it) },
+            searchHistory = payload.searchHistory
+                .map { it.trim().take(100) }.filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }.take(50),
+            theme = payload.theme?.let {
+                ThemeSettings(
+                    // 背景图路径不随备份走，恢复时由调用方保留本机现值
+                    backgroundImagePath = null,
+                    blurRadiusDp = it.blurRadiusDp,
+                    scrimAlpha = it.scrimAlpha,
+                    glassAlpha = it.glassAlpha,
+                    glassBlurRadiusDp = it.glassBlurRadiusDp,
+                    accentArgb = it.accentArgb,
+                    darkText = it.darkText,
+                    lyricAnimationEnabled = it.lyricAnimationEnabled,
+                    lyricAnimationIntensity = it.lyricAnimationIntensity,
+                    lyricDepthBlurEnabled = it.lyricDepthBlurEnabled,
+                    lyricDepthBlurMaxDp = it.lyricDepthBlurMaxDp,
+                    lyricDepthBlurFalloff = it.lyricDepthBlurFalloff,
+                    lyricFontFamily = LyricFontFamily.fromName(it.lyricFontFamily),
+                    lyricFontSizeSp = it.lyricFontSizeSp,
+                    lyricLineSpacing = it.lyricLineSpacing,
+                ).normalized()
+            },
+            eqPresets = EqCurves.normalizeAll(
+                payload.eqPresets.map { EqCurve(name = it.name, gainsDb = it.gainsDb) },
+            ),
+        )
+    }
+
+    /**
+     * 合并策略的库合并：收藏取并集（本机顺序优先）、同 id 歌单合并曲目
+     * （保留本机歌单名）、新歌单整份加入、最近播放按歌取最新时间。
+     */
+    fun mergeLibrary(current: LibrarySnapshot, imported: LibrarySnapshot): LibrarySnapshot {
+        val favoriteKeys = current.favorites.map { LibraryCodec.keyOf(it) }.toSet()
+        val favorites = current.favorites +
+            imported.favorites.filterNot { LibraryCodec.keyOf(it) in favoriteKeys }
+
+        val importedById = imported.playlists.associateBy { it.id }
+        val mergedPlaylists = current.playlists.map { playlist ->
+            val incoming = importedById[playlist.id] ?: return@map playlist
+            val keys = playlist.songs.map { LibraryCodec.keyOf(it) }.toSet()
+            playlist.copy(
+                songs = playlist.songs +
+                    incoming.songs.filterNot { LibraryCodec.keyOf(it) in keys },
+                updatedAt = maxOf(playlist.updatedAt, incoming.updatedAt),
+            )
+        }
+        val currentIds = current.playlists.map { it.id }.toSet()
+        val playlists = mergedPlaylists +
+            imported.playlists.filterNot { it.id in currentIds }
+
+        val recentsByKey = LinkedHashMap<Pair<String, String>, PlayRecord>()
+        for (record in current.recents + imported.recents) {
+            val key = LibraryCodec.keyOf(record.song)
+            val old = recentsByKey[key]
+            if (old == null || record.playedAt > old.playedAt) recentsByKey[key] = record
+        }
+
+        return LibraryCodec.sanitize(
+            LibrarySnapshot(
+                favorites = favorites,
+                recents = recentsByKey.values.toList(),
+                playlists = playlists,
+            ),
+        )
+    }
+
+    /**
+     * 校验和：对 payload 的规范编码（字段序固定、默认值全写）做 SHA-256。
+     * 解码后再编码必须得到同一串——序列化器对同一 DTO 是确定性的。
+     */
+    private fun checksumOf(payload: PayloadDto): String {
+        val canonical = Json {
+            encodeDefaults = true
+            explicitNulls = false
+        }.encodeToString(payload)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DTO 即白名单：这里没有的字段，导出时不可能出现，导入时也不会被读
+// ---------------------------------------------------------------------------
+
+@Serializable
+internal data class BackupFileDto(
+    val format: String = "",
+    val version: Int = 0,
+    val exportedAt: Long = 0L,
+    val checksum: String = "",
+    val payload: PayloadDto = PayloadDto(),
+)
+
+@Serializable
+internal data class PayloadDto(
+    val favorites: List<SongDto> = emptyList(),
+    val recents: List<RecentDto> = emptyList(),
+    val playlists: List<PlaylistDto> = emptyList(),
+    val playback: PlaybackDto? = null,
+    val audioEffects: AudioEffectsDto? = null,
+    val platform: String? = null,
+    val searchHistory: List<String> = emptyList(),
+    val theme: ThemeDto? = null,
+    val eqPresets: List<EqPresetDto> = emptyList(),
+)
+
+@Serializable
+internal data class RecentDto(
+    val song: SongDto = SongDto(),
+    val playedAt: Long = 0L,
+)
+
+@Serializable
+internal data class PlaylistDto(
+    val id: String = "",
+    val name: String = "",
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val songs: List<SongDto> = emptyList(),
+)
+
+@Serializable
+internal data class PlaybackDto(
+    val autoSkipOnError: Boolean = true,
+    val audioFocus: String = "PAUSE",
+    val autoPlayOnStart: Boolean = false,
+    val speed: Float = 1f,
+    val pitchSemitones: Int = 0,
+    val crossfadeMs: Int = 0,
+    val gaplessEnabled: Boolean = true,
+    val loudnessEnabled: Boolean = false,
+    val loudnessTargetDb: Float = -16f,
+)
+
+@Serializable
+internal data class ThemeDto(
+    val blurRadiusDp: Float = ThemeSettings.DEFAULT_BLUR_DP,
+    val scrimAlpha: Float = ThemeSettings.DEFAULT_SCRIM_ALPHA,
+    val glassAlpha: Float = ThemeSettings.DEFAULT_GLASS_ALPHA,
+    val glassBlurRadiusDp: Float = ThemeSettings.DEFAULT_GLASS_BLUR_DP,
+    val accentArgb: Int = ThemeSettings.DEFAULT_ACCENT_ARGB,
+    val darkText: Boolean = false,
+    val lyricAnimationEnabled: Boolean = true,
+    val lyricAnimationIntensity: Float = ThemeSettings.DEFAULT_LYRIC_INTENSITY,
+    val lyricDepthBlurEnabled: Boolean = true,
+    val lyricDepthBlurMaxDp: Float = ThemeSettings.DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP,
+    val lyricDepthBlurFalloff: Float = ThemeSettings.DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF,
+    val lyricFontFamily: String = LyricFontFamily.DEFAULT.name,
+    val lyricFontSizeSp: Float = ThemeSettings.DEFAULT_LYRIC_FONT_SIZE_SP,
+    val lyricLineSpacing: Float = ThemeSettings.DEFAULT_LYRIC_LINE_SPACING,
+)
+
+@Serializable
+internal data class EqPresetDto(
+    val name: String = "",
+    val gainsDb: List<Float> = emptyList(),
+)
+
+@Serializable
+internal data class AudioEffectsDto(
+    val eqEnabled: Boolean = false,
+    val eqPresetName: String? = null,
+    val eqCustomName: String? = null,
+    val eqGainsDb: List<Float> = emptyList(),
+    val reverbPreset: Int = 0,
+    val reverbWet: Float = 0.35f,
+    val reverbDry: Float = 1f,
+    val reverbWetGain: Float = 0.84f,
+    val surroundMode: Int = 0,
+    val surroundAmount: Float = 0.35f,
+    val surroundSpeedHz: Float = 0.12f,
+    val vinylEnabled: Boolean = false,
+    val vinylAmount: Float = 0.35f,
+    val vinylTube: Boolean = true,
+    val vinylNoise: Boolean = true,
+    val vinylWow: Boolean = true,
+    val hiresTarget: Int = 0,
+    val hrtfWanted: Boolean = false,
+    val masterGain: Float? = null,
+)

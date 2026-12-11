@@ -119,6 +119,11 @@ class LibraryRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun replaceSnapshot(snapshot: LibrarySnapshot) {
+        // LibraryStore.update 内部会 sanitize，这里直接交整份
+        store.update { snapshot }
+    }
+
     override fun removeFromPlaylist(playlistId: String, song: Song, nowMs: Long) {
         store.update { current ->
             current.copy(

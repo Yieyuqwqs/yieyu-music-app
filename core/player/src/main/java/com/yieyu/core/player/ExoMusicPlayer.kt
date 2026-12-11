@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
@@ -16,7 +17,10 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ArtworkSource
+import com.yieyu.core.domain.repository.AudioEffectOptions
+import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.nativebridge.NativeAudioBridge
@@ -30,6 +34,7 @@ import com.yieyu.core.player.audio.HeaderAwareDataSources
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
 import com.yieyu.core.player.data.PlaybackSnapshot
 import com.yieyu.core.player.data.PlaybackStore
+import com.yieyu.core.player.playback.PlaybackFeatureMath
 import com.yieyu.core.player.playback.UrlResolver
 import com.yieyu.core.player.service.NotificationProbe
 import com.yieyu.core.player.service.PlaybackServiceStarter
@@ -72,6 +77,7 @@ class ExoMusicPlayer @Inject constructor(
     private val urlResolver: UrlResolver,
     private val store: PlaybackStore,
     private val playbackSettings: PlaybackSettings,
+    private val audioEffectSettings: AudioEffectSettings,
     private val artworkCache: ArtworkCache,
     private val artworkSource: ArtworkSource,
     private val serviceStarter: PlaybackServiceStarter,
@@ -79,6 +85,14 @@ class ExoMusicPlayer @Inject constructor(
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** 播放类功能设置（倍速/变调/淡化/无缝/响度）：统一偏好，重启恢复 */
+    @Volatile
+    private var featureOptions: PlaybackOptions = playbackSettings.options()
+
+    /** 音效调音参数（EQ/混响/环绕/Vinyl/Hi-Res/主增益/HRTF 意图）：setter 写、init 恢复 */
+    @Volatile
+    private var effectOptions: AudioEffectOptions = audioEffectSettings.options()
 
     /** 媒体音频用途；焦点是否要抢由「播放设置」决定，所以单独抽出来 */
     private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -164,7 +178,19 @@ class ExoMusicPlayer @Inject constructor(
     /** 只给 MediaSessionService 用，UI 层永远拿不到 ExoPlayer */
     internal val player: ExoPlayer get() = exoPlayer
 
-    private val _state = MutableStateFlow(PlaybackState())
+    private val _state = MutableStateFlow(
+        PlaybackState(
+            gain = effectOptions.masterGain ?: 1f,
+            speed = featureOptions.speed,
+            pitchSemitones = featureOptions.pitchSemitones,
+            crossfadeMs = featureOptions.crossfadeMs,
+            gaplessEnabled = featureOptions.gaplessEnabled,
+            loudnessEnabled = featureOptions.loudnessEnabled,
+            loudnessTargetDb = featureOptions.loudnessTargetDb,
+            // HRTF 不自动恢复：只标记「上次开着」，界面提示手动打开
+            hrtfPendingRestore = effectOptions.hrtfWanted,
+        ),
+    )
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     /** 逐 tick 进度独立流：只有进度叶子节点收集，不驱动整页重组 */
@@ -229,6 +255,36 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
 
+    // ---- 播放类功能运行时状态 ----
+    /**
+     * 用户主增益（state.gain）；响度增益叠在它上面一起下发 C 层。
+     * 初值来自音效偏好；偏好里没存过（老版本升级）时先 1.0，
+     * restore() 拿到旧播放快照后迁移过来（见 restore）。
+     */
+    @Volatile
+    private var masterGain: Float = effectOptions.masterGain ?: 1f
+
+    /** 响度均衡当前施加的增益 dB（慢速逼近目标，不是压缩器） */
+    @Volatile
+    private var loudnessGainDbCurrent: Float = 0f
+
+    /** 当前曲输入 RMS 的慢速平均 dB；切歌清零重新测 */
+    private var loudnessMeasuredDbAvg: Float? = null
+
+    private var sleepJob: Job? = null
+
+    /** 「播完本曲停」绑定的歌曲键：手动切走 = 用户改主意，定时作废 */
+    private var sleepTargetKey: String? = null
+
+    /** A-B 循环绑定的歌曲键 */
+    private var abLoopKey: String? = null
+
+    private var fadeInJob: Job? = null
+
+    /** 无缝：上次为哪首下一曲做过直链确保（防 ticker 每 250ms 重复打解析） */
+    private var gaplessEnsuredKey: String? = null
+    private var gaplessEnsuredAtMs: Long = 0L
+
     private val listener = object : Player.Listener {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -254,6 +310,7 @@ class ExoMusicPlayer @Inject constructor(
                         ?.actualQuality,
                 )
             }
+            onTrackTransition(songs[index], reason)
             prefetchAhead()
             warmArtwork()
         }
@@ -281,13 +338,18 @@ class ExoMusicPlayer @Inject constructor(
                         it.copy(isBuffering = false, durationMs = duration)
                     }
                 }
-                Player.STATE_ENDED -> updateState {
-                    it.copy(
-                        isBuffering = false,
-                        isPlaying = false,
-                        playWhenReady = false,
-                        isCompleted = true,
-                    )
+                Player.STATE_ENDED -> {
+                    // 淡出包络不能残留到下一轮播放
+                    fadeInJob?.cancel()
+                    exoPlayer.volume = 1f
+                    updateState {
+                        it.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            playWhenReady = false,
+                            isCompleted = true,
+                        )
+                    }
                 }
                 Player.STATE_IDLE -> updateState { it.copy(isBuffering = false) }
                 else -> Unit
@@ -323,6 +385,12 @@ class ExoMusicPlayer @Inject constructor(
     init {
         exoPlayer.addListener(listener)
         applyAudioFocusBehavior()
+        // 重启恢复倍速/变调/响度开关（增益链在 restore 拿到主增益后再叠一遍）
+        applyPlaybackParameters()
+        applyGainChain()
+        // 重启恢复音效：必须在第一次 prepare 之前下发完，
+        // 否则第一首歌会先以默认音效出声、再跳变成调好的样子
+        restoreAudioEffects()
         scope.launch { progressTicker() }
         // 频谱拉取：FFT 发生在 UI 线程，音频线程只往环形缓冲里拷样本
         scope.launch {
@@ -395,6 +463,10 @@ class ExoMusicPlayer @Inject constructor(
         desiredPlayWhenReady = true
         queuePending = true
         pendingSeekMs = null
+        // 新队列：A-B 点属于旧歌，清掉；淡化包络复位（新歌淡入走 transition）
+        clearAbLoopInternal()
+        fadeInJob?.cancel()
+        exoPlayer.volume = 1f
 
         val index = startIndex.coerceIn(0, songs.lastIndex)
         songs.forEach { songRegistry[keyOf(it)] = it }
@@ -717,6 +789,9 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased) return
         userTouched = true
         desiredPlayWhenReady = false
+        // 暂停不留淡化残量：恢复播放时音量从满开始（曲尾淡出由 ticker 重新算）
+        fadeInJob?.cancel()
+        exoPlayer.volume = 1f
         exoPlayer.pause()
         updateState { it.copy(playWhenReady = false, isPlaying = false, isBuffering = false) }
         persist()
@@ -872,6 +947,14 @@ class ExoMusicPlayer @Inject constructor(
             positionMs.coerceAtLeast(0L)
         }
         exoPlayer.seekTo(target)
+        // seek 后包络按新位置重算：跳出淡出区立刻满音量，跳进淡出区按剩余给
+        fadeInJob?.cancel()
+        val fadeMs = featureOptions.crossfadeMs
+        exoPlayer.volume = if (fadeMs > 0 && duration != null) {
+            PlaybackFeatureMath.fadeOutVolume(duration - target, fadeMs)
+        } else {
+            1f
+        }
         updateState { it.copy(positionMs = target, isCompleted = false) }
         // 暂停态拖动也要落盘，杀进程不丢进度
         persist()
@@ -924,19 +1007,42 @@ class ExoMusicPlayer @Inject constructor(
         persist()
     }
 
-    override fun setEq(enabled: Boolean, gainsDb: FloatArray) {
+    override fun setEq(
+        enabled: Boolean,
+        gainsDb: FloatArray,
+        presetName: String?,
+        customName: String?,
+        persist: Boolean,
+    ) {
         if (isReleased) return
         // EQ 挂在音频抽头的 C 会话上，所以这里只是把参数下发
-        spectrumProcessor.setEq(enabled, gainsDb.map { if (it.isFinite()) it else 0f }.toFloatArray())
+        val safeGains = gainsDb.map { if (it.isFinite()) it else 0f }.toFloatArray()
+        spectrumProcessor.setEq(enabled, safeGains)
+        // 拖动绘制时每秒几十次下发：只进引擎，落盘等松手 commit，避免写盘抖动
+        if (!persist) return
+        persistEffectOptions {
+            it.copy(
+                eqEnabled = enabled,
+                eqGainsDb = safeGains.toList(),
+                eqPresetName = presetName,
+                eqCustomName = customName,
+            )
+        }
     }
 
     override fun setSurround(mode: Int, amount: Float, speedHz: Float) {
         if (isReleased) return
-        spectrumProcessor.setSurround(
-            mode,
-            if (amount.isFinite()) amount.coerceIn(0f, 1f) else 0f,
-            if (speedHz.isFinite()) speedHz.coerceAtLeast(0f) else 0f,
-        )
+        val safeMode = mode.coerceIn(0, 3)
+        val safeAmount = if (amount.isFinite()) amount.coerceIn(0f, 1f) else 0f
+        val safeSpeed = if (speedHz.isFinite()) speedHz.coerceAtLeast(0f) else 0f
+        spectrumProcessor.setSurround(safeMode, safeAmount, safeSpeed)
+        persistEffectOptions {
+            it.copy(
+                surroundMode = safeMode,
+                surroundAmount = safeAmount,
+                surroundSpeedHz = safeSpeed,
+            )
+        }
     }
 
     override val reverbIrReady: Boolean
@@ -944,10 +1050,10 @@ class ExoMusicPlayer @Inject constructor(
 
     override fun setReverbMix(dry: Float, wetGain: Float) {
         if (isReleased) return
-        spectrumProcessor.setReverbMix(
-            if (dry.isFinite()) dry.coerceIn(0f, 2f) else 1f,
-            if (wetGain.isFinite()) wetGain.coerceIn(0f, 2.4f) else 0f,
-        )
+        val safeDry = if (dry.isFinite()) dry.coerceIn(0f, 2f) else 1f
+        val safeWetGain = if (wetGain.isFinite()) wetGain.coerceIn(0f, 2.4f) else 0f
+        spectrumProcessor.setReverbMix(safeDry, safeWetGain)
+        persistEffectOptions { it.copy(reverbDry = safeDry, reverbWetGain = safeWetGain) }
     }
 
 
@@ -967,14 +1073,24 @@ class ExoMusicPlayer @Inject constructor(
             lastIrPreset = preset
         }
         spectrumProcessor.setReverb(preset, wet, wav)
+        persistEffectOptions {
+            it.copy(
+                reverbPreset = preset.coerceIn(0, AudioEffectOptions.MAX_REVERB_PRESET),
+                reverbWet = if (wet.isFinite()) wet.coerceIn(0f, 1f) else it.reverbWet,
+            )
+        }
         /*
          * 换房间时把「这间房校准好的干湿量」一起套上（老项目的 mainGain / sendGain）。
          * 顺序必须在 setReverb 之后：setReverb 会按推子值重算 wetGain，会覆盖掉。
          * 拖推子时（needIr == false）不碰，用户的调整优先。
+         * 房间校准值也落盘：只调 setReverb 没跟 setReverbMix 的调用方，
+         * 重启恢复时也要拿到同一组干/湿，而不是上一间房的残留。
+         * （恢复路径随后会再下发用户存的干/湿覆盖这里，顺序见 restoreAudioEffects。）
          */
         if (needIr) {
             ReverbIr.room(preset)?.let { room ->
                 spectrumProcessor.setReverbMix(room.dry, room.wet)
+                persistEffectOptions { it.copy(reverbDry = room.dry, reverbWetGain = room.wet) }
             }
         }
     }
@@ -992,6 +1108,7 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased) return
         // 只认约定的两档，任意正值（如 500k）会让 sink 打开失败
         val next = when (targetRate) { 96_000, 192_000 -> targetRate else -> 0 }
+        persistEffectOptions { it.copy(hiresTarget = next) }
         if (hiresProcessor.targetRate == next) return
         hiresProcessor.targetRate = next
         if (!isReleased) {
@@ -1008,6 +1125,14 @@ class ExoMusicPlayer @Inject constructor(
             headTracker.start()
         } else {
             headTracker.stop()
+        }
+        // 只持久化意图：重启不自动开（传感器/耳机状态每次不同），
+        // 界面靠 hrtfPendingRestore 提示手动打开；开成功/主动关掉后提示消失。
+        // 开失败（不可用）不记意图——记了也只会每次启动都提示一个开不了的开关。
+        val actuallyOn = enabled && ok
+        persistEffectOptions { it.copy(hrtfWanted = actuallyOn) }
+        updateState {
+            it.copy(hrtfEnabled = actuallyOn, hrtfPendingRestore = false)
         }
         return ok
     }
@@ -1029,11 +1154,17 @@ class ExoMusicPlayer @Inject constructor(
         wow: Boolean,
     ) {
         if (isReleased) return
-        spectrumProcessor.setVinyl(
-            enabled,
-            if (amount.isFinite()) amount.coerceIn(0f, 1f) else 0f,
-            tube, noise, wow,
-        )
+        val safeAmount = if (amount.isFinite()) amount.coerceIn(0f, 1f) else 0f
+        spectrumProcessor.setVinyl(enabled, safeAmount, tube, noise, wow)
+        persistEffectOptions {
+            it.copy(
+                vinylEnabled = enabled,
+                vinylAmount = safeAmount,
+                vinylTube = tube,
+                vinylNoise = noise,
+                vinylWow = wow,
+            )
+        }
     }
 
     override fun setGain(gain: Float) {
@@ -1041,10 +1172,206 @@ class ExoMusicPlayer @Inject constructor(
         // NaN 过 coerceIn 还是 NaN，乘到每个样本上就是整首静音/爆音
         val safe = if (gain.isFinite()) gain else 1f
         val clamped = safe.coerceIn(SpectrumAudioProcessor.MIN_GAIN, SpectrumAudioProcessor.MAX_GAIN)
-        spectrumProcessor.gain = clamped
+        masterGain = clamped
+        applyGainChain()
         updateState { it.copy(gain = clamped) }
+        // 主增益以音效偏好为准落盘：播放快照只在有队列时写，
+        // 空队列时改增益以前存不下、重启就回 100%
+        persistEffectOptions { it.copy(masterGain = clamped) }
         persist()
     }
+
+    /**
+     * 主增益 + 响度增益的唯一下发点。
+     *
+     * 以前 allowSampleModification 从未置 true，主增益是死设置；
+     * 现在主增益偏离 1 或响度均衡开着时才允许改样本，两者都关时逐字节直通。
+     * 合成增益恒 >0（dB 换算），满足 C 层增益契约，绝不用 gain=0 静音。
+     */
+    private fun applyGainChain() {
+        val loudnessDb = if (featureOptions.loudnessEnabled) loudnessGainDbCurrent else 0f
+        spectrumProcessor.gain = masterGain * PlaybackFeatureMath.dbToGain(loudnessDb)
+        spectrumProcessor.allowSampleModification =
+            masterGain != 1f || featureOptions.loudnessEnabled
+    }
+
+    /** 音效参数改动统一落盘：setter 下发 native 的同时写偏好，重启按此恢复 */
+    private fun persistEffectOptions(transform: (AudioEffectOptions) -> AudioEffectOptions) {
+        effectOptions = transform(effectOptions).normalized()
+        audioEffectSettings.update(effectOptions)
+    }
+
+    /**
+     * 冷启动恢复音效（init 里、第一次 prepare 之前调用）。
+     *
+     * 顺序：主增益（init 已 applyGainChain）→ EQ → 混响房间 → 干/湿双音量
+     * → 环绕 → Vinyl → Hi-Res。干/湿必须在换房间之后：setReverb 换房间时
+     * 会套房间校准值，之后再下发用户存的干/湿才不会被覆盖。
+     * Hi-Res 直接写处理器目标率、不走 setHiresTarget 的 seek 重建——
+     * 管道还没建，第一次 configure 自然按目标率开。
+     * HRTF 不恢复开启（传感器/耳机状态每次不同），只留 hrtfPendingRestore 提示。
+     */
+    private fun restoreAudioEffects() {
+        val options = effectOptions
+        setEq(
+            options.eqEnabled,
+            options.eqGainsDb.toFloatArray(),
+            options.eqPresetName,
+            options.eqCustomName,
+        )
+        if (options.reverbPreset != 0) {
+            setReverb(options.reverbPreset, options.reverbWet)
+            setReverbMix(options.reverbDry, options.reverbWetGain)
+        }
+        setSurround(options.surroundMode, options.surroundAmount, options.surroundSpeedHz)
+        setVinyl(
+            options.vinylEnabled,
+            options.vinylAmount,
+            options.vinylTube,
+            options.vinylNoise,
+            options.vinylWow,
+        )
+        hiresProcessor.targetRate = options.hiresTarget
+    }
+
+    private fun persistFeatureOptions(transform: (PlaybackOptions) -> PlaybackOptions) {
+        featureOptions = transform(featureOptions).normalized()
+        playbackSettings.update(featureOptions)
+    }
+
+    /** 倍速（保调）+ 变调一起下发：Media3 Sonic 做时间拉伸/音高搬移 */
+    private fun applyPlaybackParameters() {
+        runCatching {
+            exoPlayer.playbackParameters = PlaybackParameters(
+                featureOptions.speed,
+                PlaybackFeatureMath.pitchRatio(featureOptions.pitchSemitones),
+            )
+        }
+    }
+
+    override fun setSpeed(speed: Float) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(speed = speed) }
+        applyPlaybackParameters()
+        updateState { it.copy(speed = featureOptions.speed) }
+    }
+
+    override fun setPitchSemitones(semitones: Int) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(pitchSemitones = semitones) }
+        applyPlaybackParameters()
+        updateState { it.copy(pitchSemitones = featureOptions.pitchSemitones) }
+    }
+
+    override fun setCrossfadeMs(ms: Int) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(crossfadeMs = ms) }
+        if (featureOptions.crossfadeMs <= 0) {
+            fadeInJob?.cancel()
+            exoPlayer.volume = 1f
+        }
+        updateState { it.copy(crossfadeMs = featureOptions.crossfadeMs) }
+    }
+
+    override fun setGaplessEnabled(enabled: Boolean) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(gaplessEnabled = enabled) }
+        updateState { it.copy(gaplessEnabled = enabled) }
+        if (enabled) prefetchAhead()
+    }
+
+    override fun setLoudness(enabled: Boolean, targetDb: Float) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(loudnessEnabled = enabled, loudnessTargetDb = targetDb) }
+        // 重新测：旧平均是上一首/旧目标的，不能直接套
+        loudnessMeasuredDbAvg = null
+        if (!enabled) loudnessGainDbCurrent = 0f
+        applyGainChain()
+        updateState {
+            it.copy(
+                loudnessEnabled = featureOptions.loudnessEnabled,
+                loudnessTargetDb = featureOptions.loudnessTargetDb,
+                loudnessGainDb = if (enabled) loudnessGainDbCurrent else null,
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- 定时关闭
+
+    override fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) {
+        if (isReleased) return
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepTargetKey = null
+        when {
+            stopAfterCurrent -> {
+                sleepTargetKey = _state.value.currentSong?.let { keyOf(it) }
+                updateState { it.copy(sleepAfterCurrent = true, sleepRemainingMs = null) }
+            }
+            minutes != null && minutes > 0 -> {
+                val deadline = SystemClock.elapsedRealtime() + minutes * 60_000L
+                updateState {
+                    it.copy(sleepAfterCurrent = false, sleepRemainingMs = minutes * 60_000L)
+                }
+                sleepJob = scope.launch {
+                    while (isActive) {
+                        val remaining = deadline - SystemClock.elapsedRealtime()
+                        if (remaining <= 0L) break
+                        updateState { it.copy(sleepRemainingMs = remaining) }
+                        delay(minOf(1_000L, remaining))
+                    }
+                    if (!isActive || isReleased) return@launch
+                    // 到时：暂停（不是 stop，清队列太狠，睡前听的歌醒来还在）
+                    updateState { it.copy(sleepRemainingMs = null, sleepAfterCurrent = false) }
+                    pause()
+                }
+            }
+            else -> updateState { it.copy(sleepAfterCurrent = false, sleepRemainingMs = null) }
+        }
+    }
+
+    override fun cancelSleepTimer() {
+        sleepJob?.cancel()
+        sleepJob = null
+        sleepTargetKey = null
+        updateState { it.copy(sleepAfterCurrent = false, sleepRemainingMs = null) }
+    }
+
+    // ---------------------------------------------------------------- A-B 循环
+
+    override fun setAbLoopA() {
+        if (isReleased) return
+        val song = _state.value.currentSong ?: return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        abLoopKey = keyOf(song)
+        updateState {
+            it.copy(
+                abLoopA = pos,
+                // 旧 B 不晚于新 A 就作废，避免设出 B<=A 的死循环区间
+                abLoopB = it.abLoopB?.takeIf { b -> b > pos + AB_MIN_SPAN_MS },
+            )
+        }
+    }
+
+    override fun setAbLoopB() {
+        if (isReleased) return
+        val song = _state.value.currentSong ?: return
+        val a = _state.value.abLoopA ?: return
+        if (abLoopKey != keyOf(song)) return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (pos <= a + AB_MIN_SPAN_MS) return
+        updateState { it.copy(abLoopB = pos) }
+    }
+
+    override fun clearAbLoop() = clearAbLoopInternal()
+
+    private fun clearAbLoopInternal() {
+        abLoopKey = null
+        if (_state.value.abLoopA != null || _state.value.abLoopB != null) {
+            updateState { it.copy(abLoopA = null, abLoopB = null) }
+        }
+    }
+
 
     override fun stop() {
         userTouched = true
@@ -1063,9 +1390,25 @@ class ExoMusicPlayer @Inject constructor(
             exoPlayer.clearMediaItems()
         }
         effectiveQuality.clear()
-        // 保留用户的模式/音质/增益：重置成默认会让下次 setQueue 静默改掉循环模式
+        cancelSleepTimer()
+        clearAbLoopInternal()
+        fadeInJob?.cancel()
+        if (!isReleased) exoPlayer.volume = 1f
+        // 保留用户的模式/音质/增益/播放功能设置：重置成默认会静默改掉用户选择
         _state.update {
-            PlaybackState(playMode = it.playMode, quality = it.quality, gain = it.gain)
+            PlaybackState(
+                playMode = it.playMode,
+                quality = it.quality,
+                gain = it.gain,
+                speed = featureOptions.speed,
+                pitchSemitones = featureOptions.pitchSemitones,
+                crossfadeMs = featureOptions.crossfadeMs,
+                gaplessEnabled = featureOptions.gaplessEnabled,
+                loudnessEnabled = featureOptions.loudnessEnabled,
+                loudnessTargetDb = featureOptions.loudnessTargetDb,
+                hrtfEnabled = it.hrtfEnabled,
+                hrtfPendingRestore = it.hrtfPendingRestore,
+            )
         }
         _positionMs.value = 0L
         // 必须清盘：persist 因队列空直接 return，旧快照留着会在冷启动复活已停的队列
@@ -1090,6 +1433,8 @@ class ExoMusicPlayer @Inject constructor(
         recoveryJob?.cancel()
         warmUpJob?.cancel()
         setQueueJob?.cancel()
+        sleepJob?.cancel()
+        fadeInJob?.cancel()
         // 先停传感器线程，再放播放器：否则传感器可能往已释放的会话下发姿态
         headTracker.stop()
         exoPlayer.removeListener(listener)
@@ -1305,6 +1650,179 @@ class ExoMusicPlayer @Inject constructor(
             val song = snapshot.queue[i]
             urlResolver.prefetch(scope, listOf(song), qualityFor(song))
         }
+        if (featureOptions.gaplessEnabled) ensureGaplessNext()
+    }
+
+    // ---------------------------------------------------------------- 播放功能运行时
+
+    /**
+     * 切歌钩子：A-B/响度测量/定时/淡入都在这里收口。
+     * [reason] 是 Media3 的 transition reason（AUTO=自然播完推进，SEEK=手动切）。
+     */
+    private fun onTrackTransition(song: Song, reason: Int) {
+        val key = keyOf(song)
+        // A-B 属于上一首：自然推进/手动切都清；单曲循环 REPEAT 是同一首，保留
+        if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && abLoopKey != key) {
+            clearAbLoopInternal()
+        }
+        // 响度重新测这一首（增益保留作起点，歌间平滑过渡）
+        loudnessMeasuredDbAvg = null
+        // 「播完本曲停」：自然推进到下一首说明时长未知没能在曲尾拦住，立刻停；
+        // 手动切走说明用户改主意，定时作废不打扰。
+        if (_state.value.sleepAfterCurrent && sleepTargetKey != null && sleepTargetKey != key) {
+            val wasAuto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+            cancelSleepTimer()
+            if (wasAuto) pause()
+        }
+        // 淡入：自然切歌用完整淡化时长；手动切歌封顶 1.2s，手感不拖
+        val fadeMs = featureOptions.crossfadeMs
+        if (fadeMs > 0 && exoPlayer.playWhenReady) {
+            val duration = if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            ) {
+                fadeMs
+            } else {
+                minOf(fadeMs, MANUAL_FADE_IN_CAP_MS)
+            }
+            startFadeIn(duration)
+        } else if (fadeMs <= 0) {
+            exoPlayer.volume = 1f
+        }
+        if (featureOptions.gaplessEnabled) ensureGaplessNext()
+    }
+
+    /**
+     * 单播放器淡入：音量包络 0->1。做不到真双播放器重叠混音
+     * （两首歌同时响），这是曲尾淡出 + 曲首淡入的串行包络，界面文案如实说明。
+     */
+    private fun startFadeIn(durationMs: Int) {
+        fadeInJob?.cancel()
+        if (durationMs <= 0) {
+            exoPlayer.volume = 1f
+            return
+        }
+        fadeInJob = scope.launch {
+            val startedAt = SystemClock.elapsedRealtime()
+            while (isActive) {
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                exoPlayer.volume = PlaybackFeatureMath.fadeInVolume(elapsed, durationMs)
+                if (elapsed >= durationMs) break
+                delay(FADE_TICK_MS)
+            }
+            if (isActive) exoPlayer.volume = 1f
+        }
+    }
+
+    /**
+     * 无缝确保：下一首的 MediaItem 换成**真实直链**。
+     *
+     * 原先下一首是 yieyu:// 懒解析地址，ExoPlayer 预备下一源时要等
+     * DataSource 查缓存；缓存命中其实也能无缝，但直链过期/预取失败时
+     * 就会在切歌瞬间抛 UrlNotReady 走自愈，听感就是一顿。
+     * 这里提前解析并 replaceMediaItem，ExoPlayer 能真正预缓冲下一源。
+     * 解析延迟本身消不掉：预取窗口内没解析完，切歌仍可能顿——如实说明。
+     */
+    private fun ensureGaplessNext() {
+        if (isReleased || queuePending) return
+        val snapshot = _state.value
+        val nextIndex = exoPlayer.nextMediaItemIndex
+        if (nextIndex !in snapshot.queue.indices) return
+        if (nextIndex >= exoPlayer.mediaItemCount) return
+        val song = snapshot.queue[nextIndex]
+        val key = keyOf(song)
+        val item = exoPlayer.getMediaItemAt(nextIndex)
+        val scheme = item.localConfiguration?.uri?.scheme
+        if (scheme == "http" || scheme == "https") return
+        val now = SystemClock.elapsedRealtime()
+        if (gaplessEnsuredKey == key && now - gaplessEnsuredAtMs < GAPLESS_RETRY_MS) return
+        gaplessEnsuredKey = key
+        gaplessEnsuredAtMs = now
+        val gen = queueGen
+        scope.launch {
+            val resolved = resolveCatching(song, qualityFor(song)) ?: return@launch
+            if (isReleased || gen != queueGen || queuePending) return@launch
+            // 解析期间队列可能已变：下标/身份都对上才换，绝不换错歌
+            val live = _state.value
+            if (nextIndex !in live.queue.indices || keyOf(live.queue[nextIndex]) != key) {
+                return@launch
+            }
+            if (nextIndex >= exoPlayer.mediaItemCount) return@launch
+            if (nextIndex == exoPlayer.currentMediaItemIndex) return@launch
+            val liveItem = exoPlayer.getMediaItemAt(nextIndex)
+            val liveScheme = liveItem.localConfiguration?.uri?.scheme
+            if (liveScheme == "http" || liveScheme == "https") return@launch
+            exoPlayer.replaceMediaItem(
+                nextIndex,
+                toMediaItem(nextIndex, song, resolvedUrl = resolved.url),
+            )
+        }
+    }
+
+    /** progressTicker 每 250ms 调：A-B/定时曲尾/淡出/响度/无缝临近确保 */
+    private fun featureTicker(positionMs: Long, durationMs: Long) {
+        val snapshot = _state.value
+        val playing = exoPlayer.isPlaying
+        // A-B 循环：自然越过 B 点才跳回（手动 seek 到 B 之后不拽回来）
+        val abA = snapshot.abLoopA
+        val abB = snapshot.abLoopB
+        if (playing && abA != null && abB != null &&
+            abLoopKey == snapshot.currentSong?.let { keyOf(it) } &&
+            positionMs >= abB && positionMs <= abB + AB_TRIGGER_WINDOW_MS
+        ) {
+            exoPlayer.seekTo(abA)
+            _positionMs.value = abA
+            return
+        }
+        val remaining = if (durationMs > 0L) durationMs - positionMs else -1L
+        // 定时「播完本曲停」：曲尾 400ms 内暂停，不等它推进到下一首
+        if (playing && snapshot.sleepAfterCurrent && remaining in 0..SLEEP_END_WINDOW_MS &&
+            sleepTargetKey == snapshot.currentSong?.let { keyOf(it) }
+        ) {
+            cancelSleepTimer()
+            pause()
+            return
+        }
+        // 淡出包络（淡入 job 在跑时不抢音量）
+        val fadeMs = featureOptions.crossfadeMs
+        if (fadeMs > 0 && playing && remaining >= 0L && fadeInJob?.isActive != true) {
+            exoPlayer.volume = PlaybackFeatureMath.fadeOutVolume(remaining, fadeMs)
+        }
+        // 无缝：曲尾 45s 内再确保一次下一首直链（防预取时直链已过期）
+        if (featureOptions.gaplessEnabled && playing && remaining in 0..GAPLESS_NEAR_END_MS) {
+            ensureGaplessNext()
+        }
+        // 响度均衡：慢速测量 + 慢速逼近（1dB/s 上限，听不出泵动）
+        if (featureOptions.loudnessEnabled && playing) {
+            val db = PlaybackFeatureMath.rmsToDb(spectrumProcessor.lastInputRms())
+            if (db != null && db > PlaybackFeatureMath.LOUDNESS_GATE_DB) {
+                val avg = loudnessMeasuredDbAvg
+                loudnessMeasuredDbAvg = if (avg == null) {
+                    db
+                } else {
+                    avg * (1f - LOUDNESS_AVG_ALPHA) + db * LOUDNESS_AVG_ALPHA
+                }
+                val target = PlaybackFeatureMath.loudnessGainDb(
+                    loudnessMeasuredDbAvg ?: db,
+                    featureOptions.loudnessTargetDb,
+                )
+                if (target != null) {
+                    val next = PlaybackFeatureMath.approachDb(
+                        loudnessGainDbCurrent,
+                        target,
+                        LOUDNESS_MAX_STEP_DB,
+                    )
+                    if (kotlin.math.abs(next - loudnessGainDbCurrent) > 0.01f) {
+                        loudnessGainDbCurrent = next
+                        applyGainChain()
+                        // 界面显示量化到 0.1dB，避免 state 每 tick 变
+                        val shown = kotlin.math.round(next * 10f) / 10f
+                        if (_state.value.loudnessGainDb != shown) {
+                            updateState { it.copy(loudnessGainDb = shown) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 持久化
@@ -1366,14 +1884,23 @@ class ExoMusicPlayer @Inject constructor(
         if (_state.value.queue.isNotEmpty()) return
 
         quality = snapshot.quality
+        // 主增益以音效偏好为准；偏好里没存过（老版本升级）才从快照迁移。
         // 必须 clamp：持久化里若残留 0（历史上允许过，或被别处写脏），
         // 增益器会把每个样本乘成 0 → 完全静音但进度照走。NaN 同理。
-        val safeGain = (if (snapshot.gain.isFinite()) snapshot.gain else 1f).coerceIn(
-            SpectrumAudioProcessor.MIN_GAIN,
-            SpectrumAudioProcessor.MAX_GAIN,
-        )
-        spectrumProcessor.gain = safeGain
+        val safeGain = if (effectOptions.masterGain != null) {
+            masterGain
+        } else {
+            (if (snapshot.gain.isFinite()) snapshot.gain else 1f).coerceIn(
+                SpectrumAudioProcessor.MIN_GAIN,
+                SpectrumAudioProcessor.MAX_GAIN,
+            ).also { migrated ->
+                persistEffectOptions { it.copy(masterGain = migrated) }
+            }
+        }
+        masterGain = safeGain
+        applyGainChain()
         applyPlayMode(snapshot.playMode)
+        applyPlaybackParameters()
         snapshot.queue.forEach { songRegistry[keyOf(it)] = it }
         val index = snapshot.index.coerceIn(0, snapshot.queue.lastIndex)
         val current = snapshot.queue[index]
@@ -1392,6 +1919,14 @@ class ExoMusicPlayer @Inject constructor(
             playMode = snapshot.playMode,
             quality = snapshot.quality,
             gain = safeGain,
+            speed = featureOptions.speed,
+            pitchSemitones = featureOptions.pitchSemitones,
+            crossfadeMs = featureOptions.crossfadeMs,
+            gaplessEnabled = featureOptions.gaplessEnabled,
+            loudnessEnabled = featureOptions.loudnessEnabled,
+            loudnessTargetDb = featureOptions.loudnessTargetDb,
+            hrtfEnabled = _state.value.hrtfEnabled,
+            hrtfPendingRestore = _state.value.hrtfPendingRestore,
         )
         _positionMs.value = position
 
@@ -1521,6 +2056,7 @@ class ExoMusicPlayer @Inject constructor(
                 if (_state.value.durationMs != duration) {
                     updateState { it.copy(positionMs = position, durationMs = duration) }
                 }
+                featureTicker(position, duration)
                 if (exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING) {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastPersistMs >= PERSIST_INTERVAL_MS) {
@@ -1633,5 +2169,23 @@ class ExoMusicPlayer @Inject constructor(
         /** 封面预取窗口：当前曲往后 2 首（与音频预取同宽，别为一首歌拉一队请求） */
         const val ARTWORK_AHEAD = 2
         const val REGISTRY_CAPACITY = 200
+
+        /** A-B 最小区间：太短就是噪音循环 */
+        const val AB_MIN_SPAN_MS = 1_000L
+
+        /** A-B 触发窗：tick 250ms x 倍速 2 = 500ms，留 2s 余量；seek 跳过不触发 */
+        const val AB_TRIGGER_WINDOW_MS = 2_000L
+
+        const val SLEEP_END_WINDOW_MS = 400L
+        const val MANUAL_FADE_IN_CAP_MS = 1_200
+        const val FADE_TICK_MS = 50L
+        const val GAPLESS_NEAR_END_MS = 45_000L
+        const val GAPLESS_RETRY_MS = 10_000L
+
+        /** 响度测量平均系数（250ms tick，约 5s 时间常数） */
+        const val LOUDNESS_AVG_ALPHA = 0.05f
+
+        /** 响度增益每 tick 最大步进（= 1dB/s） */
+        const val LOUDNESS_MAX_STEP_DB = 0.25f
     }
 }

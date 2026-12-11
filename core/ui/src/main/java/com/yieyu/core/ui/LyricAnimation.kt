@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -55,6 +56,7 @@ fun WordByWordText(
     dimColor: Color,
     fontSize: TextUnit = 22.sp,
     lineHeight: TextUnit = 30.sp,
+    fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
 ) {
     val settings = LocalYieYuTokens.current.settings
@@ -90,6 +92,7 @@ fun WordByWordText(
         fontSize = fontSize,
         lineHeight = lineHeight,
         fontWeight = FontWeight.SemiBold,
+        fontFamily = fontFamily,
         textAlign = TextAlign.Center,
         modifier = modifier,
     )

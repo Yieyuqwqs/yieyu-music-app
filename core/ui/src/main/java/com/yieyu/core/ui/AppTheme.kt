@@ -55,6 +55,13 @@ fun YieYuTheme(
             surface = surface,
             onSurface = tokens.onBackground,
             surfaceVariant = tokens.glassTint.copy(alpha = 0.35f),
+            // 弹窗/菜单是独立窗口采不到背景模糊，表面半透明透出压暗背景，
+            // alpha 够高保对比度；真毛玻璃只在主窗口的玻璃面上
+            surfaceContainerLowest = surface.copy(alpha = 0.94f),
+            surfaceContainerLow = surface.copy(alpha = 0.92f),
+            surfaceContainer = surface.copy(alpha = 0.90f),
+            surfaceContainerHigh = surface.copy(alpha = 0.88f),
+            surfaceContainerHighest = surface.copy(alpha = 0.86f),
             onSurfaceVariant = tokens.onBackgroundVariant,
             outline = tokens.glassBorder,
             outlineVariant = tokens.glassBorder.copy(alpha = 0.5f),

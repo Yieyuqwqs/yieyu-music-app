@@ -3,7 +3,9 @@ package com.yieyu.music
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
@@ -27,7 +29,7 @@ import kotlinx.coroutines.withContext
 
 /** 反馈消息的就近锚点：消息显示在触发它的那张卡片里，不只堆在页顶 */
 enum class SettingsMessageAnchor {
-    API, REPORT, PLAYBACK, URL_CACHE, REMOTE, CACHE,
+    API, REPORT, PLAYBACK, EFFECTS, DOWNLOAD, URL_CACHE, REMOTE, CACHE,
 }
 
 data class SettingsUiState(
@@ -57,13 +59,26 @@ data class SettingsUiState(
     val autoSkipOnError: Boolean = true,
     val shareAudioFocus: Boolean = true,
     val autoPlayOnStart: Boolean = false,
+    val gaplessEnabled: Boolean = true,
+    val loudnessEnabled: Boolean = false,
     /** 播放链接缓存条数 */
     val cachedUrls: Int = 0,
+    /** 下载音质偏好（与播放音质解耦，默认 320k） */
+    val downloadQuality: AudioQuality = AudioQuality.HIGH,
+    /** 缓存占用分类统计；null = 还没统计完 */
+    val cacheUsage: CacheUsage? = null,
+    /** 音效当前状态摘要（重启恢复的那一份，调音在播放页） */
+    val effectSummary: String = "",
+    /** 主增益百分比（100 = 原样） */
+    val masterGainPercent: Int = 100,
+    /** HRTF 上次开着、重启未自动恢复，需要手动打开 */
+    val hrtfPendingRestore: Boolean = false,
     /** 异步动作进行中：对应按钮禁用防连点 */
     val testingConnection: Boolean = false,
     val runningReport: Boolean = false,
     val refreshingRemote: Boolean = false,
     val clearingCache: Boolean = false,
+    val deletingDownloads: Boolean = false,
     val message: String? = null,
     /** 消息就近显示在哪张卡片；null = 页顶（通用消息） */
     val messageAnchor: SettingsMessageAnchor? = null,
@@ -79,10 +94,13 @@ class SettingsViewModel @Inject constructor(
     private val sourceSettings: MusicSourceSettings,
     private val favorites: FavoriteRepository,
     private val history: SearchHistoryRepository,
-    private val imageLoaderHolder: com.yieyu.core.ui.ImageLoaderHolder,
     private val resolver: ResolveClient,
     private val urlResolver: com.yieyu.core.player.playback.UrlResolver,
     private val playbackSettings: PlaybackSettings,
+    private val audioEffectSettings: AudioEffectSettings,
+    private val downloads: DownloadRepository,
+    private val cacheManager: CacheManager,
+    private val player: com.yieyu.core.player.MusicPlayer,
     private val netease: NeteaseApi,
     private val remoteConfig: RemoteConfigRepository,
 ) : ViewModel() {
@@ -110,8 +128,36 @@ class SettingsViewModel @Inject constructor(
         autoSkipOnError = playbackSettings.options().autoSkipOnError,
         shareAudioFocus = playbackSettings.options().audioFocus == AudioFocusBehavior.PAUSE,
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
+        gaplessEnabled = playbackSettings.options().gaplessEnabled,
+        loudnessEnabled = playbackSettings.options().loudnessEnabled,
         cachedUrls = catching { urlResolver.size() }.getOrDefault(0),
+        downloadQuality = downloads.downloadQuality.value,
+        effectSummary = effectSummary(),
+        masterGainPercent = ((audioEffectSettings.options().masterGain ?: 1f) * 100).toInt(),
+        hrtfPendingRestore = player.state.value.hrtfPendingRestore,
     )
+
+    /** 音效摘要一行话：只报开着的，没开的明说全关，不让用户猜恢复了什么 */
+    private fun effectSummary(): String {
+        val options = audioEffectSettings.options()
+        val parts = mutableListOf<String>()
+        if (options.eqEnabled) {
+            parts += "EQ " + (options.eqCustomName ?: options.eqPresetName ?: "自定义曲线")
+        }
+        if (options.reverbPreset != 0) {
+            val room = com.yieyu.core.player.ReverbIr.room(options.reverbPreset)?.label
+                ?: "房间 ${options.reverbPreset}"
+            parts += "混响·$room"
+        }
+        if (options.surroundMode != 0) {
+            parts += "环绕·" + listOf("关", "声场", "沉浸", "旋转")
+                .getOrElse(options.surroundMode) { "模式 ${options.surroundMode}" }
+        }
+        if (options.vinylEnabled) parts += "Vinyl ${(options.vinylAmount * 100).toInt()}%"
+        if (options.hiresTarget != 0) parts += "Hi-Res ${options.hiresTarget / 1000}k"
+        if (player.state.value.hrtfEnabled) parts += "HRTF"
+        return if (parts.isEmpty()) "全部关闭" else parts.joinToString(" · ")
+    }
 
     /**
      * 只刷新只读字段，保留用户正在编辑、还没保存的输入。
@@ -135,6 +181,9 @@ class SettingsViewModel @Inject constructor(
                 runningReport = current.runningReport,
                 refreshingRemote = current.refreshingRemote,
                 clearingCache = current.clearingCache,
+                deletingDownloads = current.deletingDownloads,
+                // 缓存占用是异步统计的，load() 里没有，别被只读刷新抹回 null
+                cacheUsage = current.cacheUsage,
                 message = message ?: current.message,
                 messageAnchor = if (message != null) anchor else current.messageAnchor,
                 messageSeq = if (message != null) current.messageSeq + 1 else current.messageSeq,
@@ -159,7 +208,31 @@ class SettingsViewModel @Inject constructor(
     }
 
     /** 进页面时调用：平台/收藏数/远程配置等只读字段跟上最新值，不动未保存输入 */
-    fun refresh() = refreshReadOnly()
+    fun refresh() {
+        refreshReadOnly()
+        refreshCacheUsage()
+    }
+
+    /** 缓存占用异步统计（遍历目录 + SAF 查询），不堵进页面首帧 */
+    fun refreshCacheUsage() {
+        viewModelScope.launch {
+            val usage = withContext(Dispatchers.IO) {
+                catching { cacheManager.usage() }.getOrNull()
+            }
+            if (usage != null) {
+                _state.update { it.copy(cacheUsage = usage, cachedUrls = usage.cachedUrlCount) }
+            }
+        }
+    }
+
+    /** 下载音质：点了立刻落盘，只影响之后入队的下载，不动播放音质 */
+    fun onDownloadQuality(quality: AudioQuality) {
+        downloads.setDownloadQuality(quality)
+        refreshReadOnly(
+            message = "下载音质已设为 ${quality.label}（之后入队的下载按此档）",
+            anchor = SettingsMessageAnchor.DOWNLOAD,
+        )
+    }
 
     // ------------------------------------------------------------ 播放设置
 
@@ -180,6 +253,17 @@ class SettingsViewModel @Inject constructor(
         savePlaybackOptions(playbackSettings.options().copy(autoPlayOnStart = value))
     }
 
+    /** 无缝/响度走播放器 setter：立即生效 + 同一份统一偏好持久化 */
+    fun onGaplessEnabled(value: Boolean) {
+        player.setGaplessEnabled(value)
+        refreshReadOnly(message = "播放设置已更新", anchor = SettingsMessageAnchor.PLAYBACK)
+    }
+
+    fun onLoudnessEnabled(value: Boolean) {
+        player.setLoudness(value, playbackSettings.options().loudnessTargetDb)
+        refreshReadOnly(message = "音效设置已更新", anchor = SettingsMessageAnchor.EFFECTS)
+    }
+
     private fun savePlaybackOptions(options: PlaybackOptions) {
         playbackSettings.update(options)
         refreshReadOnly(message = "播放设置已更新", anchor = SettingsMessageAnchor.PLAYBACK)
@@ -190,6 +274,7 @@ class SettingsViewModel @Inject constructor(
         catching { urlResolver.clearAll() }
             .onSuccess {
                 refreshReadOnly(message = "已清空播放链接缓存", anchor = SettingsMessageAnchor.URL_CACHE)
+                refreshCacheUsage()
             }
             .onFailure {
                 showMessage("清空失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.URL_CACHE)
@@ -231,6 +316,8 @@ class SettingsViewModel @Inject constructor(
                 runningReport = snapshot.runningReport,
                 refreshingRemote = snapshot.refreshingRemote,
                 clearingCache = snapshot.clearingCache,
+                deletingDownloads = snapshot.deletingDownloads,
+                cacheUsage = snapshot.cacheUsage,
             )
         }.onFailure {
             showMessage("保存失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.API)
@@ -277,6 +364,8 @@ class SettingsViewModel @Inject constructor(
                     runningReport = _state.value.runningReport,
                     refreshingRemote = _state.value.refreshingRemote,
                     clearingCache = _state.value.clearingCache,
+                    deletingDownloads = _state.value.deletingDownloads,
+                    cacheUsage = _state.value.cacheUsage,
                 )
             }
             .onFailure {
@@ -381,24 +470,55 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 统一清缓存：播放链接缓存 + 封面/图片缓存 + 其他缓存 + 搜索历史。
+     * **不删下载文件**（那是单独确认的 [deleteFinishedDownloads]），
+     * 正在播放的封面与正在写的文件由 CacheManager 跳过。
+     */
     fun clearCache() {
         if (_state.value.clearingCache) return
         _state.update { it.copy(clearingCache = true) }
         viewModelScope.launch {
             try {
                 val result = catching {
-                    withContext(Dispatchers.IO) { imageLoaderHolder.clear() }
+                    withContext(Dispatchers.IO) { cacheManager.clearCache() }
                     history.clear()
                 }
                 showMessage(
                     result.fold(
-                        onSuccess = { "已清理图片缓存与搜索历史" },
+                        onSuccess = { "已清理缓存与搜索历史（下载文件未动）" },
                         onFailure = { "清理失败：${it.message ?: "未知错误"}" },
                     ),
                     anchor = SettingsMessageAnchor.CACHE,
                 )
+                refreshCacheUsage()
             } finally {
                 _state.update { it.copy(clearingCache = false) }
+            }
+        }
+    }
+
+    /** 删除已完成下载文件（界面已单独确认）；进行中/暂停的任务文件不动 */
+    fun deleteFinishedDownloads() {
+        if (_state.value.deletingDownloads) return
+        _state.update { it.copy(deletingDownloads = true) }
+        viewModelScope.launch {
+            try {
+                val result = catching {
+                    withContext(Dispatchers.IO) { cacheManager.deleteFinishedDownloads() }
+                }
+                showMessage(
+                    result.fold(
+                        onSuccess = { count ->
+                            if (count > 0) "已删除 $count 个已完成下载文件" else "没有已完成的下载可删"
+                        },
+                        onFailure = { "删除失败：${it.message ?: "未知错误"}" },
+                    ),
+                    anchor = SettingsMessageAnchor.CACHE,
+                )
+                refreshCacheUsage()
+            } finally {
+                _state.update { it.copy(deletingDownloads = false) }
             }
         }
     }

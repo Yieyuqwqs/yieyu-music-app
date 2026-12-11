@@ -48,8 +48,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
+import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.ui.AppBackground
-import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.glassBarBackground
 import com.yieyu.core.ui.YieYuTheme
 import com.yieyu.feature.player.MiniPlayerRoute
 import com.yieyu.feature.player.PlayerRoute
@@ -135,7 +136,7 @@ class MainActivity : ComponentActivity() {
     lateinit var themeSettingsRepository: ThemeSettingsRepository
 
     /**
-     * 通知点击带 extra "open_player"=true（PlaybackService 侧约定）。
+     * 通知点击带 extra [PlaybackIntents.EXTRA_OPEN_PLAYER]=true（PlaybackService 侧约定）。
      * 冷启动在 onCreate 读、热启动在 onNewIntent 读，统一汇到这个流，
      * 界面消费后清掉，避免旋转/重组时重复跳播放页。
      */
@@ -147,7 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) {
+        if (intent?.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false) == true) {
             openPlayerRequests.value = true
         }
         enableEdgeToEdge()
@@ -173,7 +174,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
+        if (intent.getBooleanExtra(PlaybackIntents.EXTRA_OPEN_PLAYER, false)) {
             openPlayerRequests.value = true
         }
     }
@@ -189,8 +190,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private const val EXTRA_OPEN_PLAYER = "open_player"
 
 @Composable
 private fun MusicAppRoot(
@@ -288,10 +287,10 @@ private fun MusicAppRoot(
                             navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
                         },
                     )
-                    val tokens = LocalYieYuTokens.current
                     NavigationBar(
-                        containerColor = tokens.glassTint
-                            .copy(alpha = maxOf(tokens.glassAlpha, 0.55f)),
+                        // 真毛玻璃：采样全 App 背景层模糊（低版本自动加重底色）
+                        modifier = Modifier.glassBarBackground(),
+                        containerColor = Color.Transparent,
                         tonalElevation = 0.dp,
                     ) {
                         tabs.forEach { tab ->

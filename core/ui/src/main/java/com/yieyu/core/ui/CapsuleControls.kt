@@ -1,0 +1,402 @@
+package com.yieyu.core.ui
+
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+
+/**
+ * 胶囊块调节控件：全 App 调节类控件的唯一长相。
+ *
+ * 粗胶囊轨道（全圆角）+ 强调色胶囊填充 + 胶囊滑块头，轨道是半透明玻璃底，
+ * 颜色全部走 [LocalYieYuTokens]，换自定义背景图后自动协调，不逐页写色值。
+ * 触控区统一 ≥48dp；滑杆按下即跟手（不等 touch slop），拖到哪值到哪。
+ */
+
+private val CapsuleTrackHeight = 30.dp
+private val CapsuleThumbWidth = 38.dp
+private val CapsuleThumbHeight = 22.dp
+
+/**
+ * 胶囊滑杆。签名与 Material3 Slider 对齐，逐页替换时只换名字。
+ *
+ * [activeColor]/[trackColor]/[thumbColor] 默认走主题令牌；
+ * 播放页进度条压在深色封面上时可传白色系覆盖。
+ */
+@Composable
+fun CapsuleSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+    activeColor: Color? = null,
+    trackColor: Color? = null,
+    thumbColor: Color? = null,
+) {
+    val tokens = LocalYieYuTokens.current
+    val start = valueRange.start
+    val end = valueRange.endInclusive
+    val span = (end - start).takeIf { it > 0f } ?: 1f
+    val fraction = ((value.coerceIn(start, end) - start) / span).coerceIn(0f, 1f)
+
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+
+    fun snap(raw: Float): Float {
+        val clamped = raw.coerceIn(start, end)
+        if (steps <= 0) return clamped
+        val stepSize = span / (steps + 1)
+        return (start + ((clamped - start) / stepSize).roundToInt() * stepSize)
+            .coerceIn(start, end)
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = value.coerceIn(start, end),
+                    range = valueRange,
+                    steps = steps,
+                )
+                if (enabled) {
+                    setProgress { target ->
+                        currentOnValueChange(snap(target))
+                        currentOnFinished?.invoke()
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled, start, end, steps) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun update(x: Float) {
+                        val f = (x / size.width.toFloat()).coerceIn(0f, 1f)
+                        currentOnValueChange(snap(start + f * span))
+                    }
+                    update(down.position.x)
+                    down.consume()
+                    var pointer = down
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointer.id }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        if (change.positionChange() != androidx.compose.ui.geometry.Offset.Zero) {
+                            update(change.position.x)
+                        }
+                        change.consume()
+                        pointer = change
+                    }
+                    currentOnFinished?.invoke()
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val trackWidth = maxWidth
+        // 轨道：半透明玻璃胶囊
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(CapsuleTrackHeight)
+                .clip(YieYuShapes.pill)
+                .background(
+                    trackColor ?: tokens.glassTint.copy(
+                        alpha = maxOf(tokens.glassAlpha, 0.38f),
+                    ),
+                )
+                .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
+        )
+        // 填充段：强调色胶囊，右端到滑块头中心
+        val fillWidth = (trackWidth * fraction).coerceAtLeast(CapsuleTrackHeight)
+        Box(
+            modifier = Modifier
+                .width(fillWidth)
+                .height(CapsuleTrackHeight)
+                .clip(YieYuShapes.pill)
+                .background(activeColor ?: tokens.accent),
+        )
+        // 滑块头：胶囊形，嵌在轨道内跟手走
+        val thumbTravel = (trackWidth - CapsuleThumbWidth - 8.dp).coerceAtLeast(0.dp)
+        Box(
+            modifier = Modifier
+                .offset(x = 4.dp + thumbTravel * fraction)
+                .size(width = CapsuleThumbWidth, height = CapsuleThumbHeight)
+                .clip(YieYuShapes.pill)
+                .background(thumbColor ?: tokens.onAccent)
+                .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
+        )
+    }
+}
+
+/** 胶囊开关：胶囊轨道 + 圆钮，开=强调色填充，关=玻璃底。 */
+@Composable
+fun CapsuleSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val tokens = LocalYieYuTokens.current
+    val knobOffset by animateDpAsState(
+        targetValue = if (checked) 30.dp else 4.dp,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+        label = "capsuleSwitchKnob",
+    )
+    Box(
+        modifier = modifier
+            .size(width = 68.dp, height = 48.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 60.dp, height = 34.dp)
+                .clip(YieYuShapes.pill)
+                .background(
+                    if (checked) {
+                        tokens.accent
+                    } else {
+                        tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f))
+                    },
+                )
+                .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset(x = knobOffset)
+                    .align(Alignment.CenterStart)
+                    .size(26.dp)
+                    .clip(YieYuShapes.pill)
+                    .background(
+                        if (checked) {
+                            tokens.onAccent
+                        } else {
+                            tokens.onBackground.copy(alpha = 0.85f)
+                        },
+                    ),
+            )
+        }
+    }
+}
+
+/**
+ * 胶囊芯片：分段/档位/预设等单选与动作项统一长相。
+ * 选中=强调色实心胶囊，未选=玻璃胶囊。触控高 48dp，视觉高 40dp。
+ */
+@Composable
+fun CapsuleChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    label: @Composable () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .selectable(
+                selected = selected,
+                enabled = enabled,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .clip(YieYuShapes.pill)
+                .background(
+                    if (selected) {
+                        tokens.accent
+                    } else {
+                        tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f))
+                    },
+                )
+                .border(
+                    width = if (selected) 0.dp else 1.dp,
+                    color = tokens.glassBorder,
+                    shape = YieYuShapes.pill,
+                )
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides if (selected) {
+                    tokens.onAccent
+                } else {
+                    tokens.onBackground
+                },
+            ) {
+                label()
+            }
+        }
+    }
+}
+
+/**
+ * 胶囊分段选择：玻璃胶囊容器 + 滑动的强调色胶囊指示。
+ * 选项数固定且一行放得下时用（音质档位、平台二选一等）；
+ * 会换行的多选项组用 [CapsuleChip]。
+ */
+@Composable
+fun CapsuleSegmented(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    if (options.isEmpty()) return
+    val tokens = LocalYieYuTokens.current
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clip(YieYuShapes.pill)
+            .background(tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f)))
+            .border(1.dp, tokens.glassBorder, YieYuShapes.pill)
+            .padding(4.dp),
+    ) {
+        val segmentWidth = maxWidth / options.size
+        if (selectedIndex in options.indices) {
+            val indicatorOffset by animateDpAsState(
+                targetValue = segmentWidth * selectedIndex,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 450f),
+                label = "capsuleSegmentedIndicator",
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .clip(YieYuShapes.pill)
+                    .background(tokens.accent),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+            options.forEachIndexed { index, option ->
+                Box(
+                    modifier = Modifier
+                        .width(segmentWidth)
+                        .fillMaxHeight()
+                        .clip(YieYuShapes.pill)
+                        .selectable(
+                            selected = index == selectedIndex,
+                            enabled = enabled,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(index) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (index == selectedIndex) {
+                            tokens.onAccent
+                        } else {
+                            tokens.onBackground
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 胶囊单选钮：小胶囊轨道 + 圆点，替代 RadioButton（整行点击由调用方负责）。 */
+@Composable
+fun CapsuleRadio(
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalYieYuTokens.current
+    Box(
+        modifier = modifier.size(width = 52.dp, height = 48.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 44.dp, height = 26.dp)
+                .clip(YieYuShapes.pill)
+                .background(
+                    if (selected) {
+                        tokens.accent
+                    } else {
+                        tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f))
+                    },
+                )
+                .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(YieYuShapes.pill)
+                        .background(tokens.onAccent),
+                )
+            }
+        }
+    }
+}

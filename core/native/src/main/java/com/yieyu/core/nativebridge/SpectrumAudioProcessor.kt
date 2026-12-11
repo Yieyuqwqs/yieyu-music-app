@@ -59,6 +59,12 @@ class SpectrumAudioProcessor(
     @Volatile
     var allowSampleModification: Boolean = false
 
+    /**
+     * 最近一块输入 RMS（0..1，增益前）。响度均衡在 UI/主线程慢速读它，
+     * 音频线程不参与。抽头不可用/没数据返回 0。
+     */
+    fun lastInputRms(): Float = tapRef.get()?.lastInputRms() ?: 0f
+
     private val tapRef = AtomicReference<SoundTap?>(null)
 
     /** 串行化 setter 存值+下发 与 configure 重放+发布；音频线程不参与 */
@@ -684,7 +690,9 @@ private object AsyncDebugLog {
  */
 private class DebugRing {
 
-    private const val CAPACITY = 64
+    private companion object {
+        const val CAPACITY = 64
+    }
     private val slots = LongArray(CAPACITY)
     private val writeIndex = AtomicLong(0L)
     private var readIndex = 0L

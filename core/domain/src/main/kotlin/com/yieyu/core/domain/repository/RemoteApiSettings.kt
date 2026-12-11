@@ -3,7 +3,7 @@ package com.yieyu.core.domain.repository
 /**
  * 解析服务的运行时配置（优先于 BuildConfig 默认值）。
  *
- * 只有一套凭据：[apiKey] 网关密钥（自建 LX-Source 用 `X-Request-Key`；
+ * 只有一套凭据：[apiKey] 网关密钥（自建 LX-Source 用 [DEFAULT_KEY_HEADER] 头；
  * IKUN 系不需要）。本 App 没有授权/激活系统。
  */
 interface RemoteApiSettings {
@@ -26,4 +26,9 @@ interface RemoteApiSettings {
 
     /** 保存明文开关 */
     fun updateAllowCleartext(value: Boolean) = Unit
+
+    companion object {
+        /** LX-Source 网关认的密钥请求头名（IKUN 系不需要）；设置页占位符与网络层回落共用 */
+        const val DEFAULT_KEY_HEADER = "X-Request-Key"
+    }
 }

@@ -58,6 +58,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.ui.CoverImage
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -88,7 +89,7 @@ fun DownloadRoute(
     fun removeWithUndo(task: DownloadTask) {
         viewModel.remove(task.id)
         scope.showUndoSnackbar(snackbarHostState, "已移除「${task.song.title}」") {
-            viewModel.restore(task.song)
+            viewModel.restore(task.song, task.quality)
         }
     }
 
@@ -136,7 +137,7 @@ fun DownloadRoute(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = dirLabel ?: "还没有选择下载目录",
+                text = dirLabel ?: DownloadRepository.MSG_NO_DOWNLOAD_DIR,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -387,11 +388,15 @@ private val DownloadTask.safeProgress: Float
  * 音质展示：解析服务实际给的音质与请求不一致时明说，
  * 否则用户选了 FLAC、下到 320k 还以为是无损。
  */
+/**
+ * 请求档 vs 实际档：还没解析过只显示请求档（入队时定的下载音质），
+ * 解析后如实显示服务端实际给的档位，降档不藏着。
+ */
 private fun qualityText(task: DownloadTask): String {
     val actual = task.actualQuality
     return when {
-        actual == null -> task.quality.label
+        actual == null -> "请求 ${task.quality.label}"
         actual == task.quality -> actual.label
-        else -> "${task.quality.label}→实际${actual.label}"
+        else -> "请求 ${task.quality.label} → 实际 ${actual.label}"
     }
 }

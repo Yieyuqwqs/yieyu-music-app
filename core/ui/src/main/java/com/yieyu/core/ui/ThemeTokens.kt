@@ -34,6 +34,8 @@ data class YieYuTokens(
     val scrimColor: Color,
     val scrimAlpha: Float,
     val glassAlpha: Float,
+    /** 玻璃面背景模糊半径（真毛玻璃）；0 = 关 */
+    val glassBlurRadius: Dp,
     val blurRadius: Dp,
     val hasBackgroundImage: Boolean,
 ) {
@@ -97,6 +99,7 @@ fun ThemeSettings.toTokens(): YieYuTokens {
         scrimColor = if (s.darkText) Color.White else Color.Black,
         scrimAlpha = s.scrimAlpha,
         glassAlpha = s.glassAlpha,
+        glassBlurRadius = s.glassBlurRadiusDp.dp,
         blurRadius = s.blurRadiusDp.dp,
         hasBackgroundImage = s.backgroundImagePath != null,
     )

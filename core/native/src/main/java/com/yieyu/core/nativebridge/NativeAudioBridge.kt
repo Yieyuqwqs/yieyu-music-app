@@ -23,6 +23,9 @@ object NativeAudioBridge {
     /** 31 段均衡的段数（三分之一倍频程 20Hz~20kHz） */
     const val EQ_PRESET_BANDS = 31
 
+    /** so 不可用时 [version] 的占位值：自检页靠它与真实版本号区分 */
+    const val UNAVAILABLE = "native-unavailable"
+
     private const val LIBRARY_NAME = "yieyu_native"
 
     /** so 是否加载成功（只代表库在，不代表每个符号都在） */
@@ -89,8 +92,8 @@ object NativeAudioBridge {
     }
 
     val version: String
-        get() = if (isUsable) guarded("native-unavailable") { nativeVersion() }
-        else "native-unavailable"
+        get() = if (isUsable) guarded(UNAVAILABLE) { nativeVersion() }
+        else UNAVAILABLE
 
     /**
      * 是否在编译期真的链接了 Steam Audio。

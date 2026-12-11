@@ -2,6 +2,7 @@ package com.yieyu.music
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,7 +27,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,14 +48,22 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.ui.CapsuleSegmented
+import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.GlassSurface
 
-/** 极客风设置页：等宽字体 + 玻璃卡片 */
+/**
+ * 设置页：按 账号 / 外观 / 播放 / 音效 / 下载 / 解析服务 / 关于 分组。
+ * 极客风：等宽字体 + 玻璃卡片。所有原有设置项都保留，只是归组。
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    // 进页面刷新只读字段（平台/收藏数/远程配置），不抹未保存的输入
+    // 进页面刷新只读字段（平台/收藏数/远程配置/缓存占用），不抹未保存的输入
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
     // 消息显示 4 秒后自动消失；以序号为键，同文案连发也能重置计时；
@@ -65,6 +74,9 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             viewModel.consumeMessage(state.messageSeq)
         }
     }
+
+    var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
+    var showDeleteDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -81,7 +93,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
         )
         Text(
-            text = "# 解析服务 · 运行时配置（只管取直链）",
+            text = "# 账号 · 外观 · 播放 · 音效 · 下载 · 解析服务 · 关于",
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary,
@@ -102,10 +114,233 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             Spacer(Modifier.height(10.dp))
         }
 
+        // ------------------------------------------------------------ 账号
+        SettingsGroupTitle("账号")
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                InfoRow("当前音源平台", state.platform)
+                Text(
+                    text = "当前为匿名模式：搜索与播放不登录平台账号。" +
+                        "平台账号登录尚未接入，接入后入口会放在这里（歌单同步、" +
+                        "高音质权益等需要登录的能力届时再开）。",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "» 当前平台「${state.platform}」：${state.platformNote}",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        // ------------------------------------------------------------ 外观
+        SettingsGroupTitle("外观")
         AppearanceSettingsSection()
 
         Spacer(Modifier.height(12.dp))
 
+        // 歌词字体与桌面歌词（独立 composable，归外观/歌词分组）
+        LyricAppearanceSettingsSection()
+
+        Spacer(Modifier.height(12.dp))
+
+        DesktopLyricSettingsSection()
+
+        // ------------------------------------------------------------ 播放
+        SettingsGroupTitle("播放")
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("播放设置", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "改完立刻生效，不用点应用",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ToggleRow(
+                    title = "播放失败自动跳过",
+                    hint = "彻底取不到链的歌自动跳下一首（单曲循环 / 队列只有一首时不跳）",
+                    checked = state.autoSkipOnError,
+                    onChange = viewModel::onAutoSkipOnError,
+                )
+                ToggleRow(
+                    title = "其他应用播放时暂停",
+                    hint = "关掉 = 共同播放，不抢音频焦点（和别的 App 一起响）",
+                    checked = state.shareAudioFocus,
+                    onChange = viewModel::onShareAudioFocus,
+                )
+                ToggleRow(
+                    title = "启动后自动播放",
+                    hint = "冷启动接着播上次那首（默认只恢复队列，不自动出声）",
+                    checked = state.autoPlayOnStart,
+                    onChange = viewModel::onAutoPlayOnStart,
+                )
+                ToggleRow(
+                    title = "无缝播放",
+                    hint = "提前解析下一首直链并预缓冲，切歌不停顿（倍速/变调/淡化在播放页调音面板）",
+                    checked = state.gaplessEnabled,
+                    onChange = viewModel::onGaplessEnabled,
+                )
+                InlineMessage(state, SettingsMessageAnchor.PLAYBACK)
+            }
+        }
+
+        // ------------------------------------------------------------ 音效
+        SettingsGroupTitle("音效")
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("音效状态", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "EQ / 混响 / 环绕 / Vinyl / Hi-Res 在播放页调音面板调，" +
+                        "参数已持久化，重启 App 自动恢复（HRTF 除外，见下）",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                InfoRow("当前音效", state.effectSummary)
+                InfoRow("主增益", "${state.masterGainPercent}%")
+                if (state.hrtfPendingRestore) {
+                    Text(
+                        text = "» HRTF 上次关 App 时开着，重启后没有自动恢复" +
+                            "（传感器与耳机状态每次不同），需要的话在播放页调音面板手动打开",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+                ToggleRow(
+                    title = "响度均衡",
+                    hint = "按每首歌实际电平慢速拉平音量，目标响度在播放页调音面板调",
+                    checked = state.loudnessEnabled,
+                    onChange = viewModel::onLoudnessEnabled,
+                )
+                InlineMessage(state, SettingsMessageAnchor.EFFECTS)
+            }
+        }
+
+        // ------------------------------------------------------------ 下载
+        SettingsGroupTitle("下载")
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("下载音质", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "与播放音质完全独立：播放切档不影响下载，下载设高档也不费播放流量。" +
+                        "只影响之后入队的下载；服务端实际给的档位会在下载列表如实显示",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CapsuleSegmented(
+                    options = AudioQuality.entries.map { it.label },
+                    selectedIndex = AudioQuality.entries.indexOf(state.downloadQuality),
+                    onSelect = { viewModel.onDownloadQuality(AudioQuality.entries[it]) },
+                )
+                InlineMessage(state, SettingsMessageAnchor.DOWNLOAD)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        GlassSurface(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("缓存占用", style = MaterialTheme.typography.titleSmall)
+                val usage = state.cacheUsage
+                if (usage == null) {
+                    Text(
+                        text = "正在统计…",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    InfoRow(
+                        "播放缓存",
+                        "${formatBytes(usage.playbackBytes)}（流式播放无磁盘缓存）",
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("播放链接缓存", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "内存中现有 ${state.cachedUrls} 条（直链寿命按分钟算，超时自动重新解析）",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = viewModel::clearUrlCache) { Text("清空") }
+                    }
+                    InlineMessage(state, SettingsMessageAnchor.URL_CACHE)
+                    InfoRow("封面缓存", formatBytes(usage.coverBytes))
+                    InfoRow(
+                        "下载文件",
+                        "${formatBytes(usage.downloadBytes)} · ${usage.downloadFileCount} 个文件",
+                    )
+                    InfoRow("其他缓存", formatBytes(usage.otherBytes))
+                    InfoRow("可清理缓存合计", formatBytes(usage.totalCacheBytes))
+                    if (usage.activeDownloadCount > 0) {
+                        Text(
+                            text = "» ${usage.activeDownloadCount} 个下载排队/进行中/暂停中，" +
+                                "清理不会碰它们的文件",
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { showClearCacheConfirm = true },
+                        enabled = !state.clearingCache,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiary,
+                        ),
+                    ) {
+                        if (state.clearingCache) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("清理中…")
+                        } else {
+                            Text("清理缓存")
+                        }
+                    }
+                    TextButton(
+                        onClick = { showDeleteDownloadsConfirm = true },
+                        enabled = !state.deletingDownloads &&
+                            (state.cacheUsage?.finishedDownloadCount ?: 0) > 0,
+                    ) {
+                        if (state.deletingDownloads) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("删除中…")
+                        } else {
+                            Text("删除已完成下载")
+                        }
+                    }
+                }
+                Text(
+                    text = "清理缓存 = 链接缓存 + 封面/图片缓存 + 其他缓存 + 搜索历史，" +
+                        "不删下载文件；删下载文件单独确认，只删已完成的",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                InlineMessage(state, SettingsMessageAnchor.CACHE)
+            }
+        }
+
+
+        // ------------------------------------------------------------ 解析服务
+        SettingsGroupTitle("解析服务")
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TechField(
@@ -137,7 +372,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(
+                    CapsuleSwitch(
                         checked = state.allowCleartext,
                         onCheckedChange = viewModel::onAllowCleartext,
                     )
@@ -181,7 +416,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                 TechField(
                     label = "KEY_HEADER（仅 LX-Source 网关用）",
                     value = state.keyHeader,
-                    placeholder = "X-Request-Key",
+                    placeholder = RemoteApiSettings.DEFAULT_KEY_HEADER,
                     onChange = viewModel::onKeyHeader,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
@@ -198,7 +433,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(checked = state.keyInQuery, onCheckedChange = viewModel::onKeyInQuery)
+                    CapsuleSwitch(checked = state.keyInQuery, onCheckedChange = viewModel::onKeyInQuery)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -227,97 +462,6 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     ) { Text("恢复默认") }
                 }
                 InlineMessage(state, SettingsMessageAnchor.API)
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        GlassSurface(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoRow("当前音源平台", state.platform)
-                InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
-                InfoRow("已收藏", "${state.favorites} 首")
-                InfoRow("C/C++ 引擎", state.native)
-
-                val context = androidx.compose.ui.platform.LocalContext.current
-                TextButton(
-                    onClick = { viewModel.runDeviceReport(context) },
-                    enabled = !state.runningReport,
-                ) {
-                    if (state.runningReport) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("自检中…")
-                    } else {
-                        Text("真机自检 → 导出报告到下载目录")
-                    }
-                }
-                InlineMessage(state, SettingsMessageAnchor.REPORT)
-                Text(
-                    text = "会检查 so 加载 / FFT / 抽头 / 味精 / EQ / 系统采样率，" +
-                        "结果写到 Download/yieyu-report-*.txt。没有 adb 时这就是体检单。",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-
-        Spacer(Modifier.height(12.dp))
-
-        GlassSurface(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("播放设置", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = "改完立刻生效，不用点应用",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ToggleRow(
-                    title = "播放失败自动跳过",
-                    hint = "彻底取不到链的歌自动跳下一首（单曲循环 / 队列只有一首时不跳）",
-                    checked = state.autoSkipOnError,
-                    onChange = viewModel::onAutoSkipOnError,
-                )
-                ToggleRow(
-                    title = "其他应用播放时暂停",
-                    hint = "关掉 = 共同播放，不抢音频焦点（和别的 App 一起响）",
-                    checked = state.shareAudioFocus,
-                    onChange = viewModel::onShareAudioFocus,
-                )
-                ToggleRow(
-                    title = "启动后自动播放",
-                    hint = "冷启动接着播上次那首（默认只恢复队列，不自动出声）",
-                    checked = state.autoPlayOnStart,
-                    onChange = viewModel::onAutoPlayOnStart,
-                )
-                InlineMessage(state, SettingsMessageAnchor.PLAYBACK)
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        GlassSurface(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("缓存", style = MaterialTheme.typography.titleSmall)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("播放链接缓存", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "现有 ${state.cachedUrls} 条（直链寿命按分钟算，超时自动重新解析）",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = viewModel::clearUrlCache) { Text("清空") }
-                }
-                InlineMessage(state, SettingsMessageAnchor.URL_CACHE)
             }
         }
 
@@ -370,47 +514,89 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-
+        // ------------------------------------------------------------ 关于
+        SettingsGroupTitle("关于")
         GlassSurface(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                InfoRow("当前音源平台", state.platform)
+                InfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
+                InfoRow("已收藏", "${state.favorites} 首")
+                InfoRow("C/C++ 引擎", state.native)
+
+                val context = androidx.compose.ui.platform.LocalContext.current
+                TextButton(
+                    onClick = { viewModel.runDeviceReport(context) },
+                    enabled = !state.runningReport,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("清理缓存", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "图片缓存 + 搜索历史",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (state.runningReport) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
                         )
-                    }
-                    Button(
-                        onClick = viewModel::clearCache,
-                        enabled = !state.clearingCache,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary,
-                        ),
-                    ) {
-                        if (state.clearingCache) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("清理中…")
-                        } else {
-                            Text("清空")
-                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("自检中…")
+                    } else {
+                        Text("真机自检 → 导出报告到下载目录")
                     }
                 }
-                InlineMessage(state, SettingsMessageAnchor.CACHE)
+                InlineMessage(state, SettingsMessageAnchor.REPORT)
+                Text(
+                    text = "会检查 so 加载 / FFT / 抽头 / 味精 / EQ / 系统采样率，" +
+                        "结果写到 Download/yieyu-report-*.txt。没有 adb 时这就是体检单。",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
+
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (showClearCacheConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCacheConfirm = false },
+            title = { Text("清理缓存？") },
+            text = {
+                Text(
+                    "将清理播放链接缓存、封面/图片缓存、其他缓存与搜索历史。" +
+                        "下载文件不会被删除，正在播放的封面会保留。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearCacheConfirm = false
+                    viewModel.clearCache()
+                }) { Text("清理") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCacheConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showDeleteDownloadsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDownloadsConfirm = false },
+            title = { Text("删除已完成下载？") },
+            text = {
+                Text(
+                    "将删除 ${state.cacheUsage?.finishedDownloadCount ?: 0} 个已完成下载的文件" +
+                        "并移除对应任务，删了找不回来。" +
+                        "排队、下载中、暂停与失败的任务文件不会动。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteDownloadsConfirm = false
+                    viewModel.deleteFinishedDownloads()
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDownloadsConfirm = false }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -506,7 +692,7 @@ private fun ToggleRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        CapsuleSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -527,4 +713,30 @@ private fun InfoRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+/** 设置分组标题：账号 / 外观 / 播放 / 音效 / 下载 / 解析服务 / 关于 */
+@Composable
+private fun SettingsGroupTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
+    )
+}
+
+/** 字节数人话格式：B / KB / MB / GB，保留一位小数 */
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val units = listOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = "B"
+    for (next in units) {
+        if (value < 1024.0) break
+        value /= 1024.0
+        unit = next
+    }
+    return String.format(java.util.Locale.US, "%.1f %s", value, unit)
 }

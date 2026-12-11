@@ -1,5 +1,6 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.ThemeSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -15,6 +16,7 @@ class ThemeSettingsCodecTest {
             blurRadiusDp = 24f,
             scrimAlpha = 0.6f,
             glassAlpha = 0.4f,
+            glassBlurRadiusDp = 26f,
             accentArgb = 0xFFC0492F.toInt(),
             darkText = true,
             lyricAnimationEnabled = false,
@@ -22,6 +24,9 @@ class ThemeSettingsCodecTest {
             lyricDepthBlurEnabled = false,
             lyricDepthBlurMaxDp = 16f,
             lyricDepthBlurFalloff = 0.7f,
+            lyricFontFamily = LyricFontFamily.SERIF,
+            lyricFontSizeSp = 23f,
+            lyricLineSpacing = 1.7f,
         )
         assertEquals(settings, ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)))
     }
@@ -96,6 +101,26 @@ class ThemeSettingsCodecTest {
             ThemeSettings.DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF,
             decoded.lyricDepthBlurFalloff,
         )
+    }
+
+    @Test
+    fun decode_oldDataWithoutLyricFontFields_usesStartingValues() {
+        // v2 数据没有歌词字体字段：回退起始参数并升到当前 schema
+        val decoded = ThemeSettingsCodec.decode("schemaVersion=2\nblurRadiusDp=10")
+        assertEquals(LyricFontFamily.DEFAULT, decoded.lyricFontFamily)
+        assertEquals(ThemeSettings.DEFAULT_LYRIC_FONT_SIZE_SP, decoded.lyricFontSizeSp)
+        assertEquals(ThemeSettings.DEFAULT_LYRIC_LINE_SPACING, decoded.lyricLineSpacing)
+        assertEquals(ThemeSettings.CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
+    }
+
+    @Test
+    fun decode_unknownLyricFontFamily_fallsBackToDefault() {
+        val decoded = ThemeSettingsCodec.decode(
+            "lyricFontFamily=FUTURE_FONT\nlyricFontSizeSp=999\nlyricLineSpacing=0.1",
+        )
+        assertEquals(LyricFontFamily.DEFAULT, decoded.lyricFontFamily)
+        assertEquals(ThemeSettings.MAX_LYRIC_FONT_SIZE_SP, decoded.lyricFontSizeSp)
+        assertEquals(ThemeSettings.MIN_LYRIC_LINE_SPACING, decoded.lyricLineSpacing)
     }
 
     @Test

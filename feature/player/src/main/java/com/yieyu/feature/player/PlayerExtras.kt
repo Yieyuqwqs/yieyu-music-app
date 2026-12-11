@@ -20,10 +20,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +36,9 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.ui.CapsuleChip
+import com.yieyu.core.ui.CapsuleSlider
+import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.player.ReverbIr
 
@@ -72,7 +72,7 @@ internal fun TuningDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AudioQuality.entries.forEach { quality ->
-                        FilterChip(
+                        CapsuleChip(
                             selected = state.quality == quality,
                             onClick = { onIntent(PlayerIntent.QualityChanged(quality)) },
                             // 切换中禁用连点，避免解析竞态
@@ -135,11 +135,13 @@ internal fun TuningDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 16.dp),
                 )
-                Slider(
+                CapsuleSlider(
                     value = state.gain,
                     onValueChange = { onIntent(PlayerIntent.GainChanged(it)) },
                     valueRange = 0.5f..2.0f,
                 )
+
+                PlaybackToolsSection(state, onIntent)
 
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
@@ -151,12 +153,12 @@ internal fun TuningDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Switch(
+                    CapsuleSwitch(
                         checked = state.vinylEnabled,
                         onCheckedChange = { onIntent(PlayerIntent.VinylToggled(it)) },
                     )
                 }
-                Slider(
+                CapsuleSlider(
                     value = state.vinylAmount,
                     onValueChange = { onIntent(PlayerIntent.VinylAmountChanged(it)) },
                     valueRange = 0f..1f,
@@ -178,7 +180,7 @@ internal fun TuningDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     EqPreset.entries.forEach { preset ->
-                        FilterChip(
+                        CapsuleChip(
                             // 选了自定义曲线时，内置芯片不高亮，避免两处同时选中
                             selected = state.eqCustomName == null && state.eqPreset == preset,
                             onClick = { onIntent(PlayerIntent.EqPresetChanged(preset)) },
@@ -204,22 +206,24 @@ internal fun TuningDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     state.customEqPresets.forEach { curve ->
-                        FilterChip(
+                        CapsuleChip(
                             selected = state.eqCustomName == curve.name,
                             onClick = { onIntent(PlayerIntent.EqCustomApplied(curve.name)) },
-                            label = { Text(curve.name) },
-                            trailingIcon = {
+                        ) {
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text(curve.name)
                                 Text(
                                     text = "×",
                                     style = MaterialTheme.typography.titleMedium,
                                     modifier = Modifier
-                                        .padding(start = 2.dp, end = 4.dp)
-                                        .clickable { onIntent(PlayerIntent.EqCustomRequestDelete(curve.name)) },
+                                        .padding(start = 6.dp)
+                                        .clickable { onIntent(PlayerIntent.EqCustomRequestDelete(curve.name)) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
-                            },
-                        )
+                            }
+                        }
                     }
-                    FilterChip(
+                    CapsuleChip(
                         selected = false,
                         onClick = { onIntent(PlayerIntent.ToggleEqSaveDialog) },
                         label = { Text("存当前曲线") },
@@ -242,7 +246,7 @@ internal fun TuningDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     REVERB_PRESETS.forEachIndexed { index, label ->
-                        FilterChip(
+                        CapsuleChip(
                             selected = state.reverbPreset == index,
                             onClick = {
                                 onIntent(PlayerIntent.ReverbChanged(index, state.reverbWet))
@@ -258,7 +262,7 @@ internal fun TuningDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
-                    Slider(
+                    CapsuleSlider(
                         value = state.reverbWet,
                         onValueChange = {
                             onIntent(PlayerIntent.ReverbChanged(state.reverbPreset, it))
@@ -271,7 +275,7 @@ internal fun TuningDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
-                    Slider(
+                    CapsuleSlider(
                         value = state.reverbDry.coerceIn(0f, 2f),
                         onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
                         valueRange = 0f..2f,
@@ -297,7 +301,7 @@ internal fun TuningDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HIRES_TARGETS.forEach { (rate, label) ->
-                        FilterChip(
+                        CapsuleChip(
                             selected = state.hiresTarget == rate,
                             onClick = { onIntent(PlayerIntent.HiresChanged(rate)) },
                             label = { Text(label) },
@@ -322,16 +326,21 @@ internal fun TuningDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.width(8.dp))
-                    Switch(
+                    CapsuleSwitch(
                         checked = state.hrtfEnabled,
                         onCheckedChange = { onIntent(PlayerIntent.HrtfToggled(it)) },
                     )
                 }
                 Text(
-                    text = when (state.hrtfAvailable) {
-                        true -> "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
-                        false -> "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
-                        null -> "打开开关后探测是否可用（需戴耳机才听得出来）。"
+                    text = when {
+                        state.hrtfPendingRestore && !state.hrtfEnabled ->
+                            "上次关 App 时开着，重启后没有自动恢复（传感器与耳机状态每次不同），" +
+                                "需要的话手动打开。"
+                        state.hrtfAvailable == true ->
+                            "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
+                        state.hrtfAvailable == false ->
+                            "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
+                        else -> "打开开关后探测是否可用（需戴耳机才听得出来）。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -350,7 +359,7 @@ internal fun TuningDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SURROUND_MODES.forEachIndexed { index, label ->
-                        FilterChip(
+                        CapsuleChip(
                             selected = state.surroundMode == index,
                             onClick = {
                                 onIntent(
@@ -372,7 +381,7 @@ internal fun TuningDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
-                    Slider(
+                    CapsuleSlider(
                         value = state.surroundAmount,
                         onValueChange = {
                             onIntent(
@@ -391,7 +400,7 @@ internal fun TuningDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Slider(
+                        CapsuleSlider(
                             value = state.surroundSpeed,
                             onValueChange = {
                                 onIntent(
@@ -448,6 +457,220 @@ internal fun TuningDialog(
             },
         )
     }
+}
+
+/**
+ * 播放工具：倍速/变调/淡入淡出/无缝/响度/定时/A-B。
+ * 设置都进统一偏好（重启恢复），定时与 A-B 是运行时状态不持久化。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackToolsSection(
+    state: PlayerUiState,
+    onIntent: (PlayerIntent) -> Unit,
+) {
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val hintStyle = MaterialTheme.typography.bodySmall
+
+    Text(
+        text = "倍速（保调）：" + String.format(Locale.US, "%.2fx", state.speed),
+        style = labelStyle, color = labelColor,
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
+            CapsuleChip(
+                selected = kotlin.math.abs(state.speed - speed) < 0.01f,
+                onClick = { onIntent(PlayerIntent.SpeedChanged(speed)) },
+                label = { Text(String.format(Locale.US, "%.2fx", speed)) },
+            )
+        }
+    }
+    CapsuleSlider(
+        value = state.speed,
+        onValueChange = { onIntent(PlayerIntent.SpeedChanged(it)) },
+        valueRange = 0.5f..2f,
+    )
+
+    Text(
+        text = "变调（升降 key）：" + when {
+            state.pitchSemitones > 0 -> "+" + state.pitchSemitones + " 半音"
+            state.pitchSemitones < 0 -> state.pitchSemitones.toString() + " 半音"
+            else -> "原调"
+        },
+        style = labelStyle, color = labelColor,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        (-6..6).forEach { semi ->
+            CapsuleChip(
+                selected = state.pitchSemitones == semi,
+                onClick = { onIntent(PlayerIntent.PitchChanged(semi)) },
+                label = { Text(if (semi > 0) "+$semi" else semi.toString()) },
+            )
+        }
+    }
+    Text(
+        text = "倍速与变调走 Media3 Sonic 时间拉伸；幅度越大音质损失越明显。",
+        style = hintStyle, color = labelColor,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+
+    Text(
+        text = "切歌淡入淡出：" + if (state.crossfadeMs <= 0) {
+            "关"
+        } else {
+            String.format(Locale.US, "%.1f 秒", state.crossfadeMs / 1000f)
+        },
+        style = labelStyle, color = labelColor,
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    CapsuleSlider(
+        value = state.crossfadeMs.toFloat(),
+        onValueChange = { onIntent(PlayerIntent.CrossfadeChanged(it.toInt())) },
+        valueRange = 0f..12_000f,
+        steps = 23,
+    )
+    Text(
+        text = "单播放器音量包络：曲尾淡出 + 下一首淡入（不是两首歌重叠混音）。" +
+            "手动切歌淡入封顶 1.2 秒，不拖手感。",
+        style = hintStyle, color = labelColor,
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text("无缝播放", style = labelStyle, color = labelColor)
+        Spacer(Modifier.width(8.dp))
+        CapsuleSwitch(
+            checked = state.gaplessEnabled,
+            onCheckedChange = { onIntent(PlayerIntent.GaplessToggled(it)) },
+        )
+    }
+    Text(
+        text = "提前解析下一首直链并预缓冲，切歌不停顿。解析服务慢时预取窗口内没拿到链，" +
+            "切歌仍可能顿一下——延迟消不掉，只能提前。",
+        style = hintStyle, color = labelColor,
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text("响度均衡", style = labelStyle, color = labelColor)
+        Spacer(Modifier.width(8.dp))
+        CapsuleSwitch(
+            checked = state.loudnessEnabled,
+            onCheckedChange = {
+                onIntent(PlayerIntent.LoudnessChanged(it, state.loudnessTargetDb))
+            },
+        )
+    }
+    if (state.loudnessEnabled) {
+        Text(
+            text = "目标响度 " + state.loudnessTargetDb.toInt() + " dB" +
+                (state.loudnessGainDb?.let {
+                    " · 当前补偿 " + String.format(Locale.US, "%+.1f dB", it)
+                } ?: " · 测量中…"),
+            style = hintStyle, color = labelColor,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        CapsuleSlider(
+            value = state.loudnessTargetDb,
+            onValueChange = { onIntent(PlayerIntent.LoudnessChanged(true, it)) },
+            valueRange = -24f..-8f,
+        )
+    }
+    Text(
+        text = "按每首歌的实际电平慢速拉平音量（最多 ±12dB），歌内动态不动，不是压缩器。",
+        style = hintStyle, color = labelColor,
+    )
+
+    Text(
+        text = "定时关闭" + when {
+            state.sleepAfterCurrent -> "：播完这首停"
+            state.sleepRemainingMs != null ->
+                "：剩 " + ((state.sleepRemainingMs + 59_999) / 60_000) + " 分钟"
+            else -> ""
+        },
+        style = labelStyle, color = labelColor,
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(10, 20, 30, 45, 60, 90).forEach { minutes ->
+            CapsuleChip(
+                selected = state.sleepRemainingMs != null &&
+                    !state.sleepAfterCurrent &&
+                    kotlin.math.abs(state.sleepRemainingMs - minutes * 60_000L) < 60_000L,
+                onClick = { onIntent(PlayerIntent.SleepTimerSet(minutes, false)) },
+                label = { Text(minutes.toString() + " 分钟") },
+            )
+        }
+        CapsuleChip(
+            selected = state.sleepAfterCurrent,
+            onClick = { onIntent(PlayerIntent.SleepTimerSet(null, true)) },
+            label = { Text("播完本曲") },
+        )
+        if (state.sleepRemainingMs != null || state.sleepAfterCurrent) {
+            CapsuleChip(
+                selected = false,
+                onClick = { onIntent(PlayerIntent.SleepTimerCancelled) },
+                label = { Text("取消定时") },
+            )
+        }
+    }
+
+    Text(
+        text = "A-B 循环" + when {
+            state.abLoopA != null && state.abLoopB != null ->
+                "：" + com.yieyu.core.ui.formatDuration(state.abLoopA) +
+                    " - " + com.yieyu.core.ui.formatDuration(state.abLoopB)
+            state.abLoopA != null ->
+                "：A=" + com.yieyu.core.ui.formatDuration(state.abLoopA) + "，待设 B"
+            else -> ""
+        },
+        style = labelStyle, color = labelColor,
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CapsuleChip(
+            selected = state.abLoopA != null,
+            onClick = { onIntent(PlayerIntent.AbLoopSetA) },
+            label = { Text("设 A 点") },
+        )
+        CapsuleChip(
+            selected = state.abLoopB != null,
+            onClick = { onIntent(PlayerIntent.AbLoopSetB) },
+            enabled = state.abLoopA != null,
+            label = { Text("设 B 点") },
+        )
+        if (state.abLoopA != null) {
+            CapsuleChip(
+                selected = false,
+                onClick = { onIntent(PlayerIntent.AbLoopCleared) },
+                label = { Text("清除 A-B") },
+            )
+        }
+    }
+    Text(
+        text = "在当前进度设点，B 必须晚于 A 至少 1 秒；切歌自动清除。",
+        style = hintStyle, color = labelColor,
+        modifier = Modifier.padding(top = 4.dp),
+    )
 }
 
 /** 保存对话框默认名：按当前预设给个能改的名字，省得每次都手打 */

@@ -79,4 +79,10 @@ interface LibraryRepository {
         song: Song,
         nowMs: Long = System.currentTimeMillis(),
     ) = removeFromPlaylist(playlistId, song.id, nowMs)
+
+    /**
+     * 整体替换用户库（备份恢复用）。调用方负责先算好合并/覆盖的结果；
+     * 实现仍会过一遍清洗（去重/截断），脏数据进不了内存态。
+     */
+    fun replaceSnapshot(snapshot: LibrarySnapshot)
 }

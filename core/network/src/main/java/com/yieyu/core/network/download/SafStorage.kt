@@ -3,6 +3,7 @@ package com.yieyu.core.network.download
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.yieyu.core.domain.util.HttpDefaults
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.OutputStream
 import javax.inject.Inject
@@ -95,7 +96,7 @@ class SafStorage @Inject constructor(
             val created = DocumentsContract.createDocument(
                 context.contentResolver,
                 parent,
-                "text/plain",
+                HttpDefaults.MIME_TEXT_PLAIN,
                 name,
             ) ?: return false
             context.contentResolver.openOutputStream(created)
@@ -106,6 +107,34 @@ class SafStorage @Inject constructor(
         }
         true
     }.getOrDefault(false)
+
+    /**
+     * 目录根下一层的文件清单：文件名 → 字节数（一次查询，不逐个 findChild）。
+     * 查不到返回空 map，调用方按「未知」处理，不把 0 当真实占用。
+     * 只看根下一层：下载文件都写在根下，子目录是用户自己的东西，不统计也不碰。
+     */
+    fun listChildren(treeUri: Uri): Map<String, Long> = runCatching {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri),
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        val result = mutableMapOf<String, Long>()
+        context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(0) ?: continue
+                if (cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val size = if (cursor.isNull(1)) 0L else cursor.getLong(1).coerceAtLeast(0L)
+                // 重名时保留较大的一份（提供方自动改名后理论上不该重名）
+                result[name] = maxOf(result[name] ?: 0L, size)
+            }
+        }
+        result
+    }.getOrDefault(emptyMap())
 
     fun delete(treeUri: Uri, name: String) {
         findChild(treeUri, name)?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }

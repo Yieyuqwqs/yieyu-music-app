@@ -36,6 +36,18 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                     intent.playback.positionMs
                 },
                 isFavorite = if (songChanged) false else current.isFavorite,
+                speed = intent.playback.speed,
+                pitchSemitones = intent.playback.pitchSemitones,
+                crossfadeMs = intent.playback.crossfadeMs,
+                gaplessEnabled = intent.playback.gaplessEnabled,
+                loudnessEnabled = intent.playback.loudnessEnabled,
+                loudnessTargetDb = intent.playback.loudnessTargetDb,
+                loudnessGainDb = intent.playback.loudnessGainDb,
+                sleepRemainingMs = intent.playback.sleepRemainingMs,
+                sleepAfterCurrent = intent.playback.sleepAfterCurrent,
+                abLoopA = intent.playback.abLoopA,
+                abLoopB = intent.playback.abLoopB,
+                hrtfPendingRestore = intent.playback.hrtfPendingRestore,
             )
         }
 
@@ -156,6 +168,23 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
             )
         }
 
+        is PlayerIntent.EqGainsChanged -> {
+            // 整条曲线替换：段数不对就整条拒绝（少一段后面全错位，不能猜）
+            if (intent.gains.size != EQ_BAND_HZ.size) {
+                current
+            } else {
+                current.copy(
+                    eqGains = FloatArray(EQ_BAND_HZ.size) { i ->
+                        val db = intent.gains[i]
+                        if (db.isFinite()) db.coerceIn(-12f, 12f) else 0f
+                    },
+                    eqEnabled = true,
+                    eqPreset = EqPreset.OFF,
+                    eqCustomName = null,
+                )
+            }
+        }
+
         PlayerIntent.ResetEqGains -> current.copy(
             eqGains = FloatArray(EQ_BAND_HZ.size),
             eqEnabled = false,
@@ -199,5 +228,38 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         PlayerIntent.TogglePlay -> current
         PlayerIntent.Next -> current
         PlayerIntent.Previous -> current
+
+        // 播放功能：乐观更新，播放器状态回流再对齐
+        is PlayerIntent.SpeedChanged -> current.copy(
+            speed = if (intent.speed.isFinite()) intent.speed.coerceIn(0.5f, 2f) else 1f,
+        )
+        is PlayerIntent.PitchChanged -> current.copy(
+            pitchSemitones = intent.semitones.coerceIn(-6, 6),
+        )
+        is PlayerIntent.CrossfadeChanged -> current.copy(
+            crossfadeMs = intent.ms.coerceIn(0, 12_000),
+        )
+        is PlayerIntent.GaplessToggled -> current.copy(gaplessEnabled = intent.enabled)
+        is PlayerIntent.LoudnessChanged -> current.copy(
+            loudnessEnabled = intent.enabled,
+            loudnessTargetDb = if (intent.targetDb.isFinite()) {
+                intent.targetDb.coerceIn(-24f, -8f)
+            } else {
+                current.loudnessTargetDb
+            },
+            loudnessGainDb = if (intent.enabled) current.loudnessGainDb else null,
+        )
+        is PlayerIntent.SleepTimerSet -> current.copy(
+            sleepAfterCurrent = intent.stopAfterCurrent,
+            sleepRemainingMs = intent.minutes?.takeIf { it > 0 }?.times(60_000L),
+        )
+        PlayerIntent.SleepTimerCancelled -> current.copy(
+            sleepAfterCurrent = false,
+            sleepRemainingMs = null,
+        )
+        // A/B 点以播放器回流为准（reducer 不知道当前进度）
+        PlayerIntent.AbLoopSetA -> current
+        PlayerIntent.AbLoopSetB -> current
+        PlayerIntent.AbLoopCleared -> current.copy(abLoopA = null, abLoopB = null)
     }
 }

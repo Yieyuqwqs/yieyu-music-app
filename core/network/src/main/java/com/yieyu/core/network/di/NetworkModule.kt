@@ -9,6 +9,9 @@ import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.network.RemoteApiSettingsImpl
+import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.ListeningStatsRepository
+import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.repository.SearchHistoryRepository
 import com.yieyu.core.network.FavoriteRepositoryImpl
 import com.yieyu.core.network.library.LibraryRepositoryImpl
@@ -20,7 +23,10 @@ import com.yieyu.core.network.MusicSourceConfig
 import com.yieyu.core.network.net.CleartextGuardInterceptor
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.source.MusicApiServiceImpl
+import com.yieyu.core.network.backup.BackupRepositoryImpl
 import com.yieyu.core.network.source.NetworkArtworkSource
+import com.yieyu.core.network.source.PlaylistImportRepositoryImpl
+import com.yieyu.core.network.stats.ListeningStatsStore
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -108,4 +114,20 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindDownloadRepository(impl: DownloadRepositoryImpl): DownloadRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindListeningStatsRepository(
+        impl: ListeningStatsStore,
+    ): ListeningStatsRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindBackupRepository(impl: BackupRepositoryImpl): BackupRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindPlaylistImportRepository(
+        impl: PlaylistImportRepositoryImpl,
+    ): PlaylistImportRepository
 }

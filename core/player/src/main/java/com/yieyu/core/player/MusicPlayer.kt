@@ -65,6 +65,33 @@ data class PlaybackState(
      * 还没攒够样本时这里给的是"还判不了（已统计 x 秒）"，绝不假装有结论。
      */
     val losslessLabel: String? = null,
+    /** 倍速（保调）：0.5-2.0 */
+    val speed: Float = 1f,
+    /** 变调（半音）：-6..+6 */
+    val pitchSemitones: Int = 0,
+    /** 切歌淡入淡出时长 ms：0 = 关 */
+    val crossfadeMs: Int = 0,
+    /** 无缝播放开关 */
+    val gaplessEnabled: Boolean = true,
+    /** 响度均衡开关与目标（输入 RMS dBFS） */
+    val loudnessEnabled: Boolean = false,
+    val loudnessTargetDb: Float = -16f,
+    /** 响度均衡当前实际施加的增益 dB（关/还没测出来 = null，界面如实显示） */
+    val loudnessGainDb: Float? = null,
+    /** 定时关闭剩余 ms；null = 没设定时 */
+    val sleepRemainingMs: Long? = null,
+    /** 定时模式：播完当前曲停（与 sleepRemainingMs 互斥） */
+    val sleepAfterCurrent: Boolean = false,
+    /** A-B 循环点（当前曲内 ms）；切歌自动清 */
+    val abLoopA: Long? = null,
+    val abLoopB: Long? = null,
+    /** HRTF 当前真的开着（传感器已启动） */
+    val hrtfEnabled: Boolean = false,
+    /**
+     * 上次关 App 时 HRTF 是开着的，但重启**不自动恢复**（传感器耗电 +
+     * 没戴耳机时双耳渲染反而怪），界面据此提示用户手动打开。
+     */
+    val hrtfPendingRestore: Boolean = false,
 ) {
     // 列表循环/随机是 REPEAT_MODE_ALL，末尾能绕回第一首，按钮不能在末尾禁用
     val hasNext: Boolean
@@ -189,8 +216,19 @@ interface MusicPlayer {
      * 不依赖调用方谨慎。
      *
      * 默认空实现：不是所有播放器实现都支持 EQ，接口层不强制。
+     *
+     * [presetName] / [customName] 是这条曲线的身份（内置预设枚举名 / 用户
+     * 自存曲线名，手改曲线时都传 null），只用于持久化后重启恢复界面高亮，
+     * 不影响声音；声音只由 [enabled] + [gainsDb] 决定。
      */
-    fun setEq(enabled: Boolean, gainsDb: FloatArray) = Unit
+    fun setEq(
+        enabled: Boolean,
+        gainsDb: FloatArray,
+        presetName: String? = null,
+        customName: String? = null,
+        /** false = 拖动中的实时预览，只下发引擎不落盘；松手时再以 true 提交一次 */
+        persist: Boolean = true,
+    ) = Unit
 
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
     fun setSurround(mode: Int, amount: Float, speedHz: Float) = Unit
@@ -238,6 +276,40 @@ interface MusicPlayer {
         noise: Boolean,
         wow: Boolean,
     ) = Unit
+
+    // ---------- 播放类功能（倍速/变调/淡化/无缝/响度/定时/A-B） ----------
+    // 全部默认空实现：旧 fake/替身不用补成员也能编译。
+
+    /** 倍速 0.5-2.0（保调）；持久化，重启恢复 */
+    fun setSpeed(speed: Float) = Unit
+
+    /** 变调（半音 -6..+6，0 = 原调）；持久化 */
+    fun setPitchSemitones(semitones: Int) = Unit
+
+    /** 切歌淡入淡出时长 ms（0 = 关，上限 12000）；持久化 */
+    fun setCrossfadeMs(ms: Int) = Unit
+
+    /** 无缝播放开关；持久化 */
+    fun setGaplessEnabled(enabled: Boolean) = Unit
+
+    /** 响度均衡开关 + 目标 RMS dBFS（-24..-8）；持久化 */
+    fun setLoudness(enabled: Boolean, targetDb: Float) = Unit
+
+    /**
+     * 定时关闭：[minutes] 非空 = 到时暂停；[stopAfterCurrent] = 播完当前曲停。
+     * 两者都空/false 等同取消。不持久化（重启不该还挂着昨晚的定时）。
+     */
+    fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) = Unit
+
+    fun cancelSleepTimer() = Unit
+
+    /** 设 A 点（当前进度）；设 A 时若已有 B 且 B<=A，清 B */
+    fun setAbLoopA() = Unit
+
+    /** 设 B 点（当前进度）；必须晚于 A 至少 1 秒，否则忽略 */
+    fun setAbLoopB() = Unit
+
+    fun clearAbLoop() = Unit
 
     companion object {
         /** [positionMs] 的默认替身：共享恒 0 流，不给每个 fake 各造一个 */

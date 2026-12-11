@@ -7,6 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
@@ -27,6 +32,10 @@ import kotlin.math.abs
  *
  * 模糊走 Modifier.blur（API 31+ 真模糊）；24~30 无此能力，
  * 自动加重遮罩补偿，不假装有模糊。
+ *
+ * 同时把背景层登记为真毛玻璃的采样源（[captureGlassBackdrop]）：
+ * 卡片/底栏/MiniPlayer 在自己区域内采样这层并模糊，见 BackdropGlass.kt。
+ * 只录背景本身，前景内容是兄弟节点不进采样层。
  */
 @Composable
 fun AppBackground(
@@ -36,40 +45,55 @@ fun AppBackground(
 ) {
     val tokens = LocalYieYuTokens.current
     val imagePath = settings.backgroundImagePath?.takeIf { File(it).isFile }
+    val backdropState = rememberGlassBackdropState()
+    // 背景图异步加载完成要重录采样层，否则玻璃一直采到加载前的底色
+    var imageVersion by remember { mutableIntStateOf(0) }
 
     Box(modifier = modifier.fillMaxSize().background(tokens.backgroundBase)) {
-        if (imagePath != null) {
-            val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            AsyncImage(
-                model = File(imagePath),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (blurSupported && tokens.blurRadius > 0.dp) {
-                            Modifier.blur(tokens.blurRadius)
-                        } else {
-                            Modifier
-                        },
-                    ),
-            )
-            // 遮罩：下限已在 ThemeSettings.normalized 里钳住；
-            // 低版本没模糊时再多压一层，文字才不跟图片细节打架
-            val scrim = if (blurSupported) {
-                tokens.scrimAlpha
+        Box(
+            Modifier
+                .fillMaxSize()
+                .captureGlassBackdrop(
+                    state = backdropState,
+                    key = settings to imageVersion,
+                ),
+        ) {
+            if (imagePath != null) {
+                val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                AsyncImage(
+                    model = File(imagePath),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    onSuccess = { imageVersion++ },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (blurSupported && tokens.blurRadius > 0.dp) {
+                                Modifier.blur(tokens.blurRadius)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
+                // 遮罩：下限已在 ThemeSettings.normalized 里钳住；
+                // 低版本没模糊时再多压一层，文字才不跟图片细节打架
+                val scrim = if (blurSupported) {
+                    tokens.scrimAlpha
+                } else {
+                    (tokens.scrimAlpha + 0.15f).coerceAtMost(ThemeSettings.MAX_SCRIM_ALPHA)
+                }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(tokens.scrimColor.copy(alpha = scrim)),
+                )
             } else {
-                (tokens.scrimAlpha + 0.15f).coerceAtMost(ThemeSettings.MAX_SCRIM_ALPHA)
+                InkScene(tokens)
             }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(tokens.scrimColor.copy(alpha = scrim)),
-            )
-        } else {
-            InkScene(tokens)
         }
-        content()
+        CompositionLocalProvider(LocalGlassBackdrop provides backdropState) {
+            content()
+        }
     }
 }
 

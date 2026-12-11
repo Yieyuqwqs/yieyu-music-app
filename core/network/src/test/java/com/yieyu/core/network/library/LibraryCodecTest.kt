@@ -96,7 +96,7 @@ class LibraryCodecTest {
     @Test
     fun decode_ignoresUnknownFieldsAndDefaultsMissing() {
         val raw = """
-            {"version":99,"favorites":[{"id":"9","title":"t","artist":"a","未来字段":"x"}],"unknownTop":1}
+            {"version":1,"favorites":[{"id":"9","title":"t","artist":"a","未来字段":"x"}],"unknownTop":1}
         """.trimIndent()
         val decoded = LibraryCodec.decode(raw)
         assertEquals(1, decoded.favorites.size)
@@ -104,6 +104,15 @@ class LibraryCodecTest {
         // 没写 source 的老数据按网易云兜底
         assertEquals(MusicPlatform.NETEASE, decoded.favorites[0].source)
         assertEquals(0L, decoded.favorites[0].durationMs)
+    }
+
+    @Test
+    fun decode_newerVersionRefusedSoCallerBacksUpInsteadOfOverwriting() {
+        // 版本比当前新 = 没读懂：decodeOrNull 必须回 null，存储层据此先备份原文，
+        // 不能拿空库覆盖掉新版本写的数据（上面那条用例曾误用 99 当"未知字段"）
+        val raw = """{"version":99,"favorites":[{"id":"9","title":"t","artist":"a"}]}"""
+        assertNull(LibraryCodec.decodeOrNull(raw))
+        assertEquals(LibrarySnapshot(), LibraryCodec.decode(raw))
     }
 
     @Test

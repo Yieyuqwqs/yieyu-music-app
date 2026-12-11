@@ -21,5 +21,5 @@ object ArtworkModule {
     @Provides
     @Singleton
     fun provideArtworkCache(@ApplicationContext context: Context): ArtworkCache =
-        ArtworkCache(File(context.cacheDir, "artwork"))
+        ArtworkCache(File(context.cacheDir, ArtworkCache.DIR_NAME))
 }

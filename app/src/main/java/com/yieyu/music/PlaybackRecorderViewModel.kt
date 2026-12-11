@@ -5,8 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.domain.repository.LibraryRepository
+import com.yieyu.core.domain.repository.ListeningStatsRepository
+import com.yieyu.core.domain.util.StatsSessionTracker
 import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.Calendar
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +31,11 @@ class PlaybackRecorderViewModel @Inject constructor(
     player: MusicPlayer,
     private val library: LibraryRepository,
     private val downloads: DownloadRepository,
+    private val listeningStats: ListeningStatsRepository,
 ) : ViewModel() {
+
+    /** 听歌统计的会话折算（纯状态机，结算时机见 StatsSessionTracker） */
+    private val statsTracker = StatsSessionTracker()
 
     /** 本次播放会话已记录的键；歌曲完成/停止后清掉，重播能再记 */
     private var lastRecordedKey: String? = null
@@ -42,6 +49,8 @@ class PlaybackRecorderViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        // 把未结算的收听尾巴落盘，别让最后一段白听
+        runCatching { flushStats(statsTracker.finish()) }
         // 只清自己装的钩子：新旧实例重叠时旧实例不能清掉新实例的 sink
         if (SpectrumAudioProcessor.debugSink === debugSink) {
             SpectrumAudioProcessor.debugSink = null
@@ -95,6 +104,28 @@ class PlaybackRecorderViewModel @Inject constructor(
             }
         }
 
+        // ---- 听歌统计 ----
+        // 1 秒采样一次播放状态喂给折算器；落盘只发生在跨过有效门槛 /
+        // 每累计 30 秒 / 切歌暂停时（见 StatsSessionTracker），不每 tick 写。
+        viewModelScope.launch {
+            while (true) {
+                val state = player.state.value
+                val flushes = statsTracker.onSample(
+                    nowMs = System.currentTimeMillis(),
+                    currentSong = state.currentSong,
+                    isPlaying = state.isPlaying,
+                    isCompleted = state.isCompleted,
+                    // 逐 tick 进度在独立流里（状态里的 positionMs 是事件级快照，
+                    // 会掩盖重播时的进度回跳，不能取 max）
+                    positionMs = player.positionMs.value,
+                    durationMs = maxOf(state.durationMs, state.currentSong?.durationMs ?: 0L),
+                    speed = state.speed,
+                )
+                flushStats(flushes)
+                kotlinx.coroutines.delay(STATS_TICK_MS)
+            }
+        }
+
         // ---- 播放诊断 ----
         // 设备上没有 adb / Shizuku / logcat，唯一能拿到的证据是文件。
         // 用户选定的下载目录（SAF）是唯一"我们有写权限、用户能看、我也能读"的位置，
@@ -129,4 +160,38 @@ class PlaybackRecorderViewModel @Inject constructor(
             }
         }
     }
+
+    private fun flushStats(flushes: List<StatsSessionTracker.Flush>) {
+        if (flushes.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val dayStart = localDayStartMs(now)
+        for (flush in flushes) {
+            try {
+                listeningStats.recordListening(
+                    song = flush.song,
+                    listenedDeltaMs = flush.listenedDeltaMs,
+                    effectivePlay = flush.effectivePlay,
+                    dayStartMs = dayStart,
+                    nowMs = now,
+                )
+            } catch (_: Exception) {
+                // 统计落盘失败不影响播放
+            }
+        }
+    }
+
+    private companion object {
+        const val STATS_TICK_MS = 1_000L
+    }
+}
+
+/** 本地时区当天 00:00（统计按天分桶用） */
+private fun localDayStartMs(nowMs: Long): Long {
+    val calendar = Calendar.getInstance()
+    calendar.timeInMillis = nowMs
+    calendar.set(Calendar.HOUR_OF_DAY, 0)
+    calendar.set(Calendar.MINUTE, 0)
+    calendar.set(Calendar.SECOND, 0)
+    calendar.set(Calendar.MILLISECOND, 0)
+    return calendar.timeInMillis
 }

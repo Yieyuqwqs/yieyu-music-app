@@ -127,6 +127,31 @@ class ArtworkCache(
     /** 当前缓存了多少个文件 */
     fun count(): Int = runCatching { cachedFiles().size }.getOrDefault(0)
 
+    /** 缓存总占用字节（设置页统计用；含未清掉的 tmp，它们也是真占用） */
+    fun sizeBytes(): Long = runCatching {
+        dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+    }.getOrDefault(0L)
+
+    /**
+     * 清空封面缓存，但保留 [keepUrl] 对应的那张（正在播放的封面：
+     * 删了通知栏/锁屏下一次重绘就没图，还要重新下载）。
+     * 正在写入的 tmp（1 分钟内动过）也不碰，避免和 ensure 的原子写打架。
+     */
+    fun clearExcept(keepUrl: String?) {
+        val keepName = keepUrl?.takeIf { it.isNotBlank() }?.let { fileFor(it).name }
+        val now = System.currentTimeMillis()
+        runCatching {
+            dir.listFiles()?.forEach { file ->
+                if (!file.isFile || file.name == keepName) return@forEach
+                if (file.name.endsWith(".tmp") && now - file.lastModified() < 60_000L) {
+                    return@forEach
+                }
+                runCatching { file.delete() }
+            }
+        }
+        negativeCache.clear()
+    }
+
     // ---------------------------------------------------------------- 内部
 
     private fun writeAtomically(url: String, bytes: ByteArray) {
@@ -202,6 +227,9 @@ class ArtworkCache(
     }
 
     companion object {
+        /** cacheDir 下的封面缓存目录名：缓存统计/清理（app）靠它认领这份占用 */
+        const val DIR_NAME = "artwork"
+
         /** 单张上限：2MB 足够 1024×1024 的封面，再大就只会上传不上去还占内存 */
         const val MAX_FILE_BYTES = 2 * 1024 * 1024
 

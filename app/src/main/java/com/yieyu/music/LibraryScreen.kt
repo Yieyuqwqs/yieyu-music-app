@@ -78,6 +78,7 @@ fun LibraryRoute(
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
+    extrasViewModel: LibraryExtrasViewModel = hiltViewModel(),
 ) {
     // 只收集当前曲/播放/缓冲（map+distinct），position 跳动不再整页重组
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
@@ -91,6 +92,8 @@ fun LibraryRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var actionSong by remember { mutableStateOf<Song?>(null) }
+    // 资料库工具子页（统计/智能歌单/导入/备份）：在 Tab 内切换，不占底部导航
+    var extraPage by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun showMessage(text: String) {
         message = text
@@ -122,6 +125,17 @@ fun LibraryRoute(
     }
 
     Box(Modifier.fillMaxSize()) {
+    val currentExtraPage = LibraryExtraPage.entries.firstOrNull { it.name == extraPage }
+    if (currentExtraPage != null) {
+        LibraryExtraHost(
+            page = currentExtraPage,
+            viewModel = extrasViewModel,
+            onClose = { extraPage = null },
+            onMessage = { showMessage(it) },
+            onOpenArtist = onOpenArtist,
+            onOpenAlbum = onOpenAlbum,
+        )
+    } else {
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp),
@@ -193,6 +207,11 @@ fun LibraryRoute(
                 }
             }
 
+            // ---------- 资料库工具（统计/智能歌单/导入/备份） ----------
+            item {
+                LibraryToolsSection { page -> extraPage = page.name }
+            }
+
             // ---------- 最近播放 ----------
             item {
                 SectionTitle("最近播放 · ${library.recents.size} 首")
@@ -229,6 +248,7 @@ fun LibraryRoute(
                 }
             }
         }
+    }
     }
     SnackbarHost(
         hostState = snackbarHostState,

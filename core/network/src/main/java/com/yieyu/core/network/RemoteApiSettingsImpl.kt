@@ -71,7 +71,7 @@ class RemoteApiSettingsImpl @Inject constructor(
     /** 请求头名必须是合法 token，否则回落默认头名 */
     private fun cleanHeaderName(raw: String): String {
         val name = raw.trim()
-        return if (name.isNotEmpty() && name.all { it in HEADER_TOKEN_CHARS }) name else DEFAULT_KEY_HEADER
+        return if (name.isNotEmpty() && name.all { it in HEADER_TOKEN_CHARS }) name else RemoteApiSettings.DEFAULT_KEY_HEADER
     }
 
     /** 空白/非法一律回落默认；返回的地址**不带**结尾斜杠（拼接由协议层统一负责） */
@@ -90,9 +90,6 @@ class RemoteApiSettingsImpl @Inject constructor(
 
         /** 明文 http 开关：默认关，用户显式打开才放行（见 CleartextGuard） */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
-
-        /** LX-Source 网关认这个头；IKUN 系不需要它 */
-        const val DEFAULT_KEY_HEADER = "X-Request-Key"
 
         /**
          * 默认解析服务。

@@ -1,5 +1,6 @@
 package com.yieyu.core.network.net
 
+import com.yieyu.core.domain.repository.RemoteApiSettings
 import java.io.IOException
 import okhttp3.Interceptor
 import okhttp3.Response
@@ -82,7 +83,7 @@ class CleartextGuardInterceptor(
                 throw IOException("已拦截跨主机重定向：${original.host} → ${url.host}（请求体不能转发到另一台主机）")
             }
             val builder = request.newBuilder()
-            builder.removeHeader(DEFAULT_KEY_HEADER)
+            builder.removeHeader(RemoteApiSettings.DEFAULT_KEY_HEADER)
             val configured = keyHeader().trim()
             if (configured.isNotEmpty()) builder.removeHeader(configured)
             if (url.queryParameter("key") != null) {
@@ -91,9 +92,5 @@ class CleartextGuardInterceptor(
             request = builder.build()
         }
         return chain.proceed(request)
-    }
-
-    private companion object {
-        const val DEFAULT_KEY_HEADER = "X-Request-Key"
     }
 }

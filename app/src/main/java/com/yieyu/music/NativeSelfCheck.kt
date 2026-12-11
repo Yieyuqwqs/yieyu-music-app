@@ -41,7 +41,7 @@ internal object NativeSelfCheck {
         if (!NativeAudioBridge.isAvailable) {
             val error = NativeAudioBridge.loadError() ?: "未知"
             Log.e(TAG, "JNI 加载失败：$error")
-            lastStatus = Status(false, "native-unavailable", 0, 0, 0f, 0, error)
+            lastStatus = Status(false, NativeAudioBridge.UNAVAILABLE, 0, 0, 0f, 0, error)
             return
         }
 

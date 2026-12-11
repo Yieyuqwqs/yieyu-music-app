@@ -1,0 +1,130 @@
+package com.yieyu.music
+
+import android.content.Context
+import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.artwork.ArtworkCache
+import com.yieyu.core.player.playback.UrlResolver
+import com.yieyu.core.ui.ImageLoaderHolder
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * 设置页的缓存占用分类。口径写在明处，不凑数：
+ * - [playbackBytes]：本 App 是流式播放，**没有磁盘媒体缓存**，恒为 0；
+ *   播放链接缓存只在内存里（[cachedUrlCount] 条），不占磁盘。
+ * - [coverBytes]：通知栏封面缓存（cacheDir/artwork）+ Coil 图片磁盘缓存。
+ * - [downloadBytes]：用户 SAF 下载目录里与任务对得上的文件真实大小。
+ *   它不是缓存——清理缓存绝不碰它，删除走单独确认的入口。
+ * - [otherBytes]：cacheDir + externalCacheDir 里除封面外的其余占用。
+ */
+data class CacheUsage(
+    val playbackBytes: Long = 0L,
+    val coverBytes: Long = 0L,
+    val downloadBytes: Long = 0L,
+    val otherBytes: Long = 0L,
+    /** 内存里的播放链接缓存条数 */
+    val cachedUrlCount: Int = 0,
+    val downloadFileCount: Int = 0,
+    /** 排队/下载中/暂停的任务数（清理受保护） */
+    val activeDownloadCount: Int = 0,
+    val finishedDownloadCount: Int = 0,
+) {
+    /** 可清理缓存总量（不含下载文件） */
+    val totalCacheBytes: Long get() = playbackBytes + coverBytes + otherBytes
+}
+
+/**
+ * 缓存统计与统一清理。
+ *
+ * 清理的红线：
+ * 1. **清缓存不清下载文件**——下载删除是单独入口、单独确认；
+ * 2. 正在播放的封面保留（删了通知栏立刻没图）；
+ * 3. 1 分钟内动过的文件跳过（可能正在写，删了会写出半截文件）；
+ * 4. 只删 cacheDir / externalCacheDir 里的东西，filesDir（主题背景、
+ *    崩溃日志、用户数据）一概不碰。
+ */
+@Singleton
+class CacheManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val downloads: DownloadRepository,
+    private val imageLoaderHolder: ImageLoaderHolder,
+    private val urlResolver: UrlResolver,
+    private val artworkCache: ArtworkCache,
+    private val player: MusicPlayer,
+) {
+
+    /** 同步统计（文件遍历 + SAF 查询），调用方放 IO 线程 */
+    fun usage(): CacheUsage {
+        val downloadUsage = catching { downloads.downloadFilesUsage() }.getOrNull()
+        val artworkBytes = artworkCache.sizeBytes()
+        val coilBytes = imageLoaderHolder.diskCacheSizeBytes()
+        val cacheTotal = dirSize(context.cacheDir) + dirSize(context.externalCacheDir)
+        // Coil 默认磁盘缓存在 cacheDir/image_cache，已含在 cacheTotal 里；
+        // other = 总量减去封面两部分，减出负数说明口径对不上，钳到 0 不报假数
+        val other = (cacheTotal - artworkBytes - coilBytes).coerceAtLeast(0L)
+        return CacheUsage(
+            playbackBytes = 0L,
+            coverBytes = artworkBytes + coilBytes,
+            downloadBytes = downloadUsage?.bytes ?: 0L,
+            otherBytes = other,
+            cachedUrlCount = catching { urlResolver.size() }.getOrDefault(0),
+            downloadFileCount = downloadUsage?.fileCount ?: 0,
+            activeDownloadCount = downloadUsage?.activeCount ?: 0,
+            finishedDownloadCount = downloadUsage?.finishedCount ?: 0,
+        )
+    }
+
+    /**
+     * 统一清缓存：播放链接缓存（内存）+ Coil 图片缓存 + 封面缓存
+     * （保留当前曲封面）+ 其他 cacheDir 占用。**不删下载文件。**
+     * 同步 IO，调用方放 IO 线程。
+     */
+    fun clearCache() {
+        catching { urlResolver.clearAll() }
+        catching { imageLoaderHolder.clear() }
+        artworkCache.clearExcept(player.state.value.currentSong?.coverUrl)
+        clearDirContents(context.cacheDir, keepTopLevel = setOf(ArtworkCache.DIR_NAME, COIL_DIR))
+        clearDirContents(context.externalCacheDir, keepTopLevel = emptySet())
+    }
+
+    /** 删除已完成下载文件（单独确认后才调用）；进行中的任务文件不受影响 */
+    fun deleteFinishedDownloads(): Int = downloads.deleteFinishedFiles()
+
+    private fun dirSize(dir: File?): Long {
+        if (dir == null || !dir.isDirectory) return 0L
+        return catching {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
+    private fun clearDirContents(dir: File?, keepTopLevel: Set<String>) {
+        if (dir == null || !dir.isDirectory) return
+        val now = System.currentTimeMillis()
+        catching {
+            dir.listFiles()?.forEach { child ->
+                if (child.name in keepTopLevel) return@forEach
+                deleteRecursivelySkippingFresh(child, now)
+            }
+        }
+    }
+
+    /** 递归删除，但跳过 1 分钟内动过的文件（可能正在写）；目录删空了才删目录本身 */
+    private fun deleteRecursivelySkippingFresh(file: File, now: Long) {
+        if (file.isDirectory) {
+            file.listFiles()?.forEach { deleteRecursivelySkippingFresh(it, now) }
+            catching { file.delete() }
+            return
+        }
+        if (now - file.lastModified() < FRESH_FILE_MS) return
+        catching { file.delete() }
+    }
+
+    private companion object {
+        /** Coil 2.x 默认磁盘缓存目录名（cacheDir/image_cache） */
+        const val COIL_DIR = "image_cache"
+        const val FRESH_FILE_MS = 60_000L
+    }
+}

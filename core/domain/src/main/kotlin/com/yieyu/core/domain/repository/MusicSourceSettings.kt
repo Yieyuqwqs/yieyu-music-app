@@ -80,14 +80,19 @@ enum class MusicPlatform(
         get() = when {
             resolveBlocked && searchLevel == PlatformSearchLevel.DEGRADED ->
                 "降级搜索（信息不全）· 暂不可播放"
-            resolveBlocked -> "可搜索 · 暂不可播放"
+            resolveBlocked -> SEARCHABLE_NOT_PLAYABLE
             searchLevel == PlatformSearchLevel.FULL && resolvable -> "可搜索 · 可播放"
             searchLevel == PlatformSearchLevel.DEGRADED && resolvable ->
                 "降级搜索（经歌单）· 可播放"
-            searchLevel != PlatformSearchLevel.NONE && !resolvable -> "可搜索 · 暂不可播放"
+            searchLevel != PlatformSearchLevel.NONE && !resolvable -> SEARCHABLE_NOT_PLAYABLE
             searchLevel == PlatformSearchLevel.NONE && resolvable -> "搜索未接入（仅解析）"
             else -> "未接入"
         }
+
+    companion object {
+        /** 能搜但播不了的能力文案（解析被拒 / 无解析映射两种情况共用一句） */
+        const val SEARCHABLE_NOT_PLAYABLE = "可搜索 · 暂不可播放"
+    }
 }
 
 /** 解析服务要求的 id 形态 */

@@ -1,5 +1,6 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.ThemeSettings
 
 /**
@@ -20,6 +21,7 @@ object ThemeSettingsCodec {
             appendLine("blurRadiusDp=${s.blurRadiusDp}")
             appendLine("scrimAlpha=${s.scrimAlpha}")
             appendLine("glassAlpha=${s.glassAlpha}")
+            appendLine("glassBlurRadiusDp=${s.glassBlurRadiusDp}")
             appendLine("accentArgb=${s.accentArgb}")
             appendLine("darkText=${s.darkText}")
             appendLine("lyricAnimationEnabled=${s.lyricAnimationEnabled}")
@@ -27,6 +29,9 @@ object ThemeSettingsCodec {
             appendLine("lyricDepthBlurEnabled=${s.lyricDepthBlurEnabled}")
             appendLine("lyricDepthBlurMaxDp=${s.lyricDepthBlurMaxDp}")
             appendLine("lyricDepthBlurFalloff=${s.lyricDepthBlurFalloff}")
+            appendLine("lyricFontFamily=${s.lyricFontFamily.name}")
+            appendLine("lyricFontSizeSp=${s.lyricFontSizeSp}")
+            appendLine("lyricLineSpacing=${s.lyricLineSpacing}")
         }.trimEnd()
     }
 
@@ -51,6 +56,8 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(scrimAlpha = it) } ?: result
                 "glassAlpha" -> value.toFloatOrNull()
                     ?.let { result.copy(glassAlpha = it) } ?: result
+                "glassBlurRadiusDp" -> value.toFloatOrNull()
+                    ?.let { result.copy(glassBlurRadiusDp = it) } ?: result
                 "accentArgb" -> value.toIntOrNull()
                     ?.let { result.copy(accentArgb = it) } ?: result
                 "darkText" -> value.toBooleanStrictOrNull()
@@ -65,6 +72,14 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(lyricDepthBlurMaxDp = it) } ?: result
                 "lyricDepthBlurFalloff" -> value.toFloatOrNull()
                     ?.let { result.copy(lyricDepthBlurFalloff = it) } ?: result
+                // 不认识的字体档位名回退默认，不整份丢弃
+                "lyricFontFamily" -> result.copy(
+                    lyricFontFamily = LyricFontFamily.fromName(value),
+                )
+                "lyricFontSizeSp" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricFontSizeSp = it) } ?: result
+                "lyricLineSpacing" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricLineSpacing = it) } ?: result
                 else -> result
             }
         }

@@ -3,6 +3,7 @@ package com.yieyu.core.network.download
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.DownloadFilesUsage
 import com.yieyu.core.domain.repository.DownloadRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -20,9 +21,14 @@ class DownloadRepositoryImpl @Inject constructor(
 
     override val hasTargetDir: Boolean get() = manager.hasTargetDir
 
+    override val downloadQuality: StateFlow<AudioQuality> = manager.downloadQuality
+
+    override fun setDownloadQuality(quality: AudioQuality) = manager.setDownloadQuality(quality)
+
     override fun setTargetDir(treeUri: String?, label: String?) = manager.setTargetDir(treeUri, label)
 
-    override fun enqueue(songs: List<Song>, quality: AudioQuality): Int = manager.enqueue(songs, quality)
+    override fun enqueue(songs: List<Song>, quality: AudioQuality?): Int =
+        manager.enqueue(songs, quality)
 
     override fun pause(id: String) = manager.pause(id)
 
@@ -33,6 +39,10 @@ class DownloadRepositoryImpl @Inject constructor(
     override fun remove(id: String) = manager.remove(id)
 
     override fun clearFinished() = manager.clearFinished()
+
+    override fun downloadFilesUsage(): DownloadFilesUsage = manager.downloadFilesUsage()
+
+    override fun deleteFinishedFiles(): Int = manager.deleteFinishedFiles()
 
     override fun writeDiagnostic(entry: String): Boolean = manager.writeDiagnostic(entry)
 }

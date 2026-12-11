@@ -5,6 +5,9 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.DownloadFilesUsage
+import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.source.ResolveClient
@@ -56,6 +59,15 @@ class DownloadManager @Inject constructor(
 
     val hasTargetDir: Boolean get() = store.loadTargetUri() != null
 
+    /** 下载音质偏好（与播放音质解耦，默认 320k）；入队未指定档位时消费它 */
+    private val _downloadQuality = MutableStateFlow(store.loadDownloadQuality())
+    val downloadQuality: StateFlow<AudioQuality> = _downloadQuality.asStateFlow()
+
+    fun setDownloadQuality(quality: AudioQuality) {
+        _downloadQuality.value = quality
+        store.saveDownloadQuality(quality)
+    }
+
     private val workerLock = Any()
     private var worker: Job? = null
 
@@ -87,8 +99,10 @@ class DownloadManager @Inject constructor(
         _dirLabel.value = cleanLabel
     }
 
-    fun enqueue(songs: List<Song>, quality: AudioQuality): Int {
+    fun enqueue(songs: List<Song>, quality: AudioQuality?): Int {
         if (songs.isEmpty()) return 0
+        // 未指定档位 = 用下载音质偏好（与播放音质无关，播放切档不影响下载）
+        val effectiveQuality = quality ?: _downloadQuality.value
         val now = System.currentTimeMillis()
         var added = 0
         // 去重判断和插入必须在同一次 update 里：先读快照再插入，
@@ -96,13 +110,13 @@ class DownloadManager @Inject constructor(
         _tasks.update { list ->
             val toAdd = songs
                 .distinctBy { it.source to it.id }
-                .filter { DownloadRules.shouldEnqueue(list, it, quality) }
+                .filter { DownloadRules.shouldEnqueue(list, it, effectiveQuality) }
             added = toAdd.size
             list + toAdd.map { song ->
                 DownloadTask(
-                    id = DownloadRules.taskId(song, quality),
+                    id = DownloadRules.taskId(song, effectiveQuality),
                     song = song,
-                    quality = quality,
+                    quality = effectiveQuality,
                     state = DownloadState.QUEUED,
                     createdAt = now,
                 )
@@ -163,6 +177,53 @@ class DownloadManager @Inject constructor(
         store.saveTasks(_tasks.value)
     }
 
+    /**
+     * 下载文件真实占用：以 SAF 目录里与任务 fileName 对得上的文件大小为准
+     * （任务记录的 bytesDownloaded 可能与磁盘脱节，如文件被用户手动删了）。
+     * 目录没选/查不到文件时退回任务记录之和，不把未知报成 0。
+     */
+    fun downloadFilesUsage(): DownloadFilesUsage {
+        val tasks = _tasks.value
+        val active = tasks.count { it.isActive }
+        val finished = tasks.count { it.state == DownloadState.DONE }
+        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
+        val onDisk = treeUri?.let { storage.listChildren(it) }.orEmpty()
+        if (onDisk.isEmpty()) {
+            return DownloadFilesUsage(
+                bytes = tasks.sumOf { it.bytesDownloaded.coerceAtLeast(0L) },
+                fileCount = tasks.count { it.fileName != null },
+                activeCount = active,
+                finishedCount = finished,
+            )
+        }
+        val matched = tasks.mapNotNull { task -> task.fileName?.let { onDisk[it] } }
+        return DownloadFilesUsage(
+            bytes = matched.sum(),
+            fileCount = matched.size,
+            activeCount = active,
+            finishedCount = finished,
+        )
+    }
+
+    /**
+     * 删除已完成下载的文件并移除任务。只动 DONE：排队/下载中/暂停/失败
+     * 的文件（正在写的、等续传的）一律保留，避免「清理」把半首歌删掉。
+     */
+    fun deleteFinishedFiles(): Int {
+        val finished = _tasks.value.filter { it.state == DownloadState.DONE }
+        if (finished.isEmpty()) return 0
+        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
+        if (treeUri != null) {
+            finished.forEach { task ->
+                task.fileName?.let { storage.delete(treeUri, it) }
+            }
+        }
+        val finishedIds = finished.map { it.id }.toSet()
+        _tasks.update { list -> list.filterNot { it.id in finishedIds } }
+        store.saveTasks(_tasks.value)
+        return finished.size
+    }
+
     // ------------------------------------------------------------ 内部
 
     private fun ensureWorker() {
@@ -202,7 +263,7 @@ class DownloadManager @Inject constructor(
         val generation = bumpGeneration(taskId)
 
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
-            ?: return fail(taskId, generation, "还没有选择下载目录")
+            ?: return fail(taskId, generation, DownloadRepository.MSG_NO_DOWNLOAD_DIR)
 
         val resolved = try {
             resolver.resolve(task.song.source, task.song.id, task.quality)
@@ -321,7 +382,7 @@ class DownloadManager @Inject constructor(
                     // 必须不带 Range 重新请求全量。
                     return Outcome.RESTART_FROM_ZERO
                 }
-                fail(taskId, generation, "无法写入下载目录")
+                fail(taskId, generation, DownloadRepository.MSG_CANNOT_WRITE_DOWNLOAD_DIR)
                 return Outcome.FAILED
             }
             if (sink.startOffset != startOffset) {
@@ -458,7 +519,10 @@ class DownloadManager @Inject constructor(
         const val UI_STEP = 128 * 1024L
         const val SAVE_STEP = 2L * 1024 * 1024
         val FALLBACK_HTTP_CODES = setOf(403, 404, 410, 451)
-        val NON_AUDIO_TYPES = setOf("text/html", "application/json", "text/plain", "application/xml", "text/xml")
+        val NON_AUDIO_TYPES = setOf(
+            "text/html", HttpDefaults.MIME_APPLICATION_JSON,
+            HttpDefaults.MIME_TEXT_PLAIN, "application/xml", "text/xml",
+        )
         val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
     }
 }

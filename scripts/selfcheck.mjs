@@ -187,6 +187,9 @@ export function checkTemplateIdentifier(path, original) {
     const line = raw.replace(/\\\$/g, ' ');
     for (const match of line.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
       const name = match[1];
+      // 全大写蛇形是常量名（$MAX_RAW_CHARS / $BASE / $QQ_PAGE_SIZE），
+      // 不是"$count 后面吞了个单位字母 B"；要抓的是 camelCase 以大写结尾。
+      if (/^[A-Z][A-Z0-9_]*$/.test(name)) continue;
       if (/[A-Z]$/.test(name) && name.length > 3) {
         problems.push({
           rule: 'template-identifier',
@@ -384,32 +387,124 @@ export function checkMissingSuspend(files) {
   return problems;
 }
 
-/** 规则 6：public 声明暴露 internal 类型（Kotlin 编译期报 "public exposes internal type"） */
+/**
+ * 规则 6：public 声明暴露 internal 类型（Kotlin 编译期报 "public exposes internal type"）
+ *
+ * 只抓真 public 暴露，所以必须认可见性与作用域（以前逐行扫，误报了三类）：
+ *  - private object 里的 public 成员（NativeGuard 的 NativeReaper.register）——
+ *    有效可见性是 private；
+ *  - private fun 本身的参数（BackupCodec.checksumOf）；
+ *  - internal data class 的多行构造参数（BackupFileDto.payload）——
+ *    参数行本身没有 internal 字样，可见性在声明头那一行。
+ * 因此扫描时维护花括号作用域栈与括号（声明头）栈，每层记它的可见性；
+ * 任一层是 private/internal，里面的类型使用就不算暴露。
+ * 注意 public 构造器的 private val 参数仍算暴露（构造器本身是 public，
+ * 调用方得先拿到 internal 类型才能构造），不能因为参数带 private 就放行。
+ */
 export function checkInternalExposure(files) {
   const problems = [];
   const internalTypes = new Set();
   for (const file of files) {
-    for (const m of file.masked.matchAll(/internal\s+(?:data\s+|abstract\s+|sealed\s+)?(?:class|object|interface)\s+([A-Za-z_]\w*)/g)) {
+    for (const m of file.masked.matchAll(
+      /internal\s+(?:data\s+|abstract\s+|sealed\s+|enum\s+|value\s+|annotation\s+)*(?:class|object|interface)\s+([A-Za-z_]\w*)/g,
+    )) {
       internalTypes.add(m[1]);
     }
   }
   if (internalTypes.size === 0) return problems;
+
+  // 行首声明的可见性：跳过注解后看修饰符串里有没有 private/internal
+  const headVisibility = (line) => {
+    const head = line.replace(/^\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*/, '');
+    const mods = head.match(
+      /^(?:(?:public|private|internal|protected|abstract|sealed|data|enum|open|final|override|suspend|inline|operator|infix|tailrec|const|lateinit|companion|value|annotation|expect|actual)\s+)+/,
+    );
+    if (!mods) return null;
+    if (/\bprivate\b/.test(mods[0])) return 'private';
+    if (/\binternal\b/.test(mods[0])) return 'internal';
+    return null;
+  };
+  // 行中间的 private/internal 声明（private constructor、单行类体里的 private fun）。
+  // 不含 val/var：构造参数的 private val 不能放行（见上）。
+  const midVisibility = (textBefore) => {
+    const m = textBefore.match(
+      /\b(private|internal)\s+(?:suspend\s+|inline\s+|data\s+|abstract\s+|sealed\s+|enum\s+|value\s+)*(?:fun|class|object|interface|constructor)\b/,
+    );
+    return m ? m[1] : null;
+  };
+
   for (const file of files) {
     if (!file.path.endsWith('.kt')) continue;
+    const braceStack = []; // 每层 { 的可见性（null = public/普通块）
+    const parenStack = []; // 每层 ( 的可见性（声明头参数表继承声明的可见性）
+    let pendingVis = null; // class/object/interface 声明头已出现、类体 { 还没到
+    let pendingAge = 0;
     linesOf(file.masked).forEach((line, index) => {
-      // constructor 参数里的 internal 类型
-      for (const m of line.matchAll(/:\s*([A-Z]\w*)\s*[,)]/g)) {
-        const type = m[1];
-        if (!internalTypes.has(type)) continue;
-        const isInternalDeclaration = /internal\s+class|internal\s+object/.test(line);
-        if (isInternalDeclaration) continue;
-        if (/:/.test(line) && /\)/.test(line)) {
-          problems.push({
-            rule: 'internal-exposure',
-            file: file.path,
-            line: index + 1,
-            message: `public 声明里用了 internal 类型 ${type}（编译期会报 public exposes internal type）`,
-          });
+      // 新声明开始（且不在上一声明的参数表里）→ 上一声明的 pending 作废，
+      // 否则 internal class Foo（无类体）会把下一行 public 声明也罩住。
+      if (
+        pendingVis &&
+        parenStack.length === 0 &&
+        /^\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*(?:(?:public|private|internal|protected|abstract|sealed|data|enum|open|final|override|suspend|inline|const|lateinit|companion)\s+)*(?:class|object|interface|fun|val|var)\b/.test(
+          line,
+        )
+      ) {
+        pendingVis = null;
+        pendingAge = 0;
+      }
+      const headVis = headVisibility(line);
+      const matches = [...line.matchAll(/:\s*([A-Z]\w*)\s*[,)]/g)].filter((m) =>
+        internalTypes.has(m[1]),
+      );
+      let mi = 0;
+      const checkMatch = (m) => {
+        const vis =
+          headVis ||
+          midVisibility(line.slice(0, m.index)) ||
+          pendingVis ||
+          braceStack.find((v) => v) ||
+          parenStack.find((v) => v);
+        if (vis) return; // private/internal 声明或作用域内，不是 public 暴露
+        problems.push({
+          rule: 'internal-exposure',
+          file: file.path,
+          line: index + 1,
+          message: `public 声明里用了 internal 类型 ${m[1]}（编译期会报 public exposes internal type）`,
+        });
+      };
+      for (let i = 0; i < line.length; i++) {
+        while (mi < matches.length && matches[mi].index === i) checkMatch(matches[mi++]);
+        const ch = line[i];
+        if (ch === '(') {
+          parenStack.push(
+            headVis || midVisibility(line.slice(0, i)) || pendingVis || parenStack[parenStack.length - 1] || null,
+          );
+        } else if (ch === ')') {
+          parenStack.pop();
+        } else if (ch === '{') {
+          braceStack.push(headVis || midVisibility(line.slice(0, i)) || pendingVis || null);
+          // 类体 { 消费掉 pending；参数表里的 lambda { 不算（parenStack 非空）
+          if (parenStack.length === 0) {
+            pendingVis = null;
+            pendingAge = 0;
+          }
+        } else if (ch === '}') {
+          braceStack.pop();
+        }
+      }
+      while (mi < matches.length) checkMatch(matches[mi++]);
+
+      // 声明头跨行：class/object/interface 的可见性先记下，等类体 { 或参数表结束
+      if (headVis && /\b(?:class|object|interface)\b/.test(line) && !line.includes('{')) {
+        pendingVis = headVis;
+        pendingAge = 0;
+      } else if (pendingVis && parenStack.length === 0) {
+        // 参数表已闭合且本行没有类体 {（上面已消费的话 pendingVis 为 null）：
+        // 说明没有类体，别让 pending 泄漏到下一个声明的作用域上。
+        // 无参数表的声明头（internal class Foo : Bar 续行）多宽限一行。
+        if (line.includes(')') || ++pendingAge > 1) {
+          pendingVis = null;
+          pendingAge = 0;
         }
       }
     });
@@ -2728,9 +2823,11 @@ function selftest() {
   ]), 0);
 
   // 规则 51 的生产路径必须自己读盘（loadRepo 不含 .md，挂在 sources 上是死规则）
+  // 主流程写法是 ['PROJECT.md'].filter(...).map((path) => readFileSync(path))，
+  // 正则要认这个形状（以前只认 readFileSync('PROJECT.md' 字面量，自测恒红）。
   expect(
     '规则51 主流程直接读 PROJECT.md',
-    /checkChecklistDanger\([\s\S]{0,200}readFileSync\('PROJECT\.md'/.test(
+    /checkChecklistDanger\([\s\S]{0,300}'PROJECT\.md'[\s\S]{0,200}readFileSync\(/.test(
       fs.readFileSync(new URL(import.meta.url), 'utf8'),
     )
       ? []
@@ -2789,6 +2886,12 @@ function selftest() {
   expect('规则1 字符串模板吞标识符', checkTemplateIdentifier('A.kt', 'val s = "in=$countB"'));
   expect('规则1 注释里的不算', checkTemplateIdentifier('B.kt', '// 示例 "$countB"\nval s = "in=${count}B"'), 0);
   expect(
+    '规则1 全大写蛇形常量不算吞标识符',
+    checkTemplateIdentifier('C.kt', 'val s = "$MAX_RAW_CHARS $BASE $COMMON $VERSION $QQ_PAGE_SIZE"'),
+    0,
+  );
+  expect('规则1 camelCase 以大写结尾仍要抓', checkTemplateIdentifier('D.kt', 'val s = "size=$pageSizeB"'));
+  expect(
     '规则2 重复扩展',
     checkDuplicateExtensions([
       fixture('X.kt', 'package p\nfun JsonObject.str(k: String): String? = null'),
@@ -2817,6 +2920,45 @@ function selftest() {
       fixture('I.kt', 'package p\ninternal class Hidden'),
       fixture('J.kt', 'package p\nclass Pub @Inject constructor(private val h: Hidden)'),
     ]),
+  );
+  expect(
+    '规则6 private object 里的成员不算外泄',
+    checkInternalExposure([
+      fixture('I.kt', 'package p\ninternal class Hidden'),
+      fixture('J.kt', 'package p\nprivate object Reaper {\n    fun register(guard: Hidden) {\n    }\n}'),
+    ]),
+    0,
+  );
+  expect(
+    '规则6 private fun 参数不算外泄（单行与多行）',
+    checkInternalExposure([
+      fixture('I.kt', 'package p\ninternal class Hidden'),
+      fixture('J.kt', 'package p\nclass C {\n    private fun checksumOf(payload: Hidden): String = ""\n    private fun other(\n        payload: Hidden,\n    ): String = ""\n}'),
+    ]),
+    0,
+  );
+  expect(
+    '规则6 internal data class 多行构造参数不算外泄',
+    checkInternalExposure([
+      fixture('I.kt', 'package p\ninternal class Hidden'),
+      fixture('J.kt', 'package p\ninternal data class Dto(\n    val payload: Hidden,\n    val version: Int = 0,\n)'),
+    ]),
+    0,
+  );
+  expect(
+    '规则6 internal 类体成员不算外泄，public 类体成员仍抓',
+    checkInternalExposure([
+      fixture('I.kt', 'package p\ninternal class Hidden'),
+      fixture('J.kt', 'package p\ninternal class Inner {\n    fun use(h: Hidden) {\n    }\n}\nclass Pub {\n    fun use(h: Hidden) {\n    }\n}'),
+    ]),
+  );
+  expect(
+    '规则6 private constructor 不算外泄',
+    checkInternalExposure([
+      fixture('I.kt', 'package p\ninternal class Hidden'),
+      fixture('J.kt', 'package p\nclass Pub private constructor(val h: Hidden)'),
+    ]),
+    0,
   );
   expect(
     '规则7 import 不存在',

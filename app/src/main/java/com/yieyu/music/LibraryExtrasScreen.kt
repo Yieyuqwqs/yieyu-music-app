@@ -1,0 +1,982 @@
+package com.yieyu.music
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.DayPlayStat
+import com.yieyu.core.domain.model.ListeningStatsLogic
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.BackupImportStrategy
+import com.yieyu.core.domain.repository.BackupPreview
+import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.ui.CapsuleRadio
+import com.yieyu.core.ui.CapsuleSegmented
+import com.yieyu.core.ui.CoverImage
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 资料库扩展页：听歌统计 / 智能歌单 / 歌单导入 / 备份恢复。
+ *
+ * 入口在资料库页（[LibraryToolsSection]），子页在资料库 Tab 内切换，
+ * 不占底部导航、也不进设置页。
+ */
+
+internal enum class LibraryExtraPage(val title: String) {
+    STATS("听歌统计"),
+    SMART("智能歌单"),
+    IMPORT("导入歌单"),
+    BACKUP("备份与恢复"),
+}
+
+@Composable
+internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
+    Column {
+        Text(
+            text = "资料库工具",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+        )
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                ToolCard(Icons.Filled.BarChart, "听歌统计", "时长 / 次数 / 周视图") {
+                    onOpen(LibraryExtraPage.STATS)
+                }
+            }
+            item {
+                ToolCard(Icons.Filled.Shuffle, "智能歌单", "常听 / 漫游 / 平台") {
+                    onOpen(LibraryExtraPage.SMART)
+                }
+            }
+            item {
+                ToolCard(Icons.Filled.PlaylistAdd, "导入歌单", "网易云 / QQ 链接") {
+                    onOpen(LibraryExtraPage.IMPORT)
+                }
+            }
+            item {
+                ToolCard(Icons.Filled.Backup, "备份恢复", "导出 / 导入文件") {
+                    onOpen(LibraryExtraPage.BACKUP)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.72f),
+    ) {
+        Column(
+            modifier = Modifier.size(width = 104.dp, height = 116.dp).padding(10.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(title, style = MaterialTheme.typography.labelMedium)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun LibraryExtraHost(
+    page: LibraryExtraPage,
+    viewModel: LibraryExtrasViewModel,
+    onClose: () -> Unit,
+    onMessage: (String) -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+) {
+    BackHandler(onBack = onClose)
+    Column(Modifier.fillMaxSize()) {
+        SimpleTopBar(title = page.title, onBack = onClose)
+        when (page) {
+            LibraryExtraPage.STATS -> StatsPage(viewModel, onOpenArtist, onOpenAlbum)
+            LibraryExtraPage.SMART -> SmartPage(viewModel, onOpenArtist, onOpenAlbum)
+            LibraryExtraPage.IMPORT -> ImportPage(viewModel, onMessage)
+            LibraryExtraPage.BACKUP -> BackupPage(viewModel, onMessage)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 听歌统计
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun StatsPage(
+    viewModel: LibraryExtrasViewModel,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+) {
+    val stats by viewModel.statsSnapshot.collectAsStateWithLifecycle()
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    var showClearDialog by rememberSaveable { mutableStateOf(false) }
+
+    val dayStarts = remember { lastSevenDayStarts() }
+    val week = remember(stats, dayStarts) {
+        ListeningStatsLogic.weekSeries(stats, dayStarts)
+    }
+    val topSongs = remember(stats) { ListeningStatsLogic.topSongs(stats) }
+    val topArtists = remember(stats) { ListeningStatsLogic.topArtists(stats) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "累计听了 ${formatListened(stats.totalListenedMs)} · " +
+                            "有效播放 ${stats.totalPlayCount} 次",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "有效播放 = 一首歌连续听满 30 秒，或听满整曲一半（至少 10 秒）。" +
+                            "统计只存在本机，不上传。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    WeekBars(week)
+                }
+            }
+        }
+
+        if (stats.songs.isEmpty()) {
+            item {
+                Text(
+                    "还没有统计数据，听满一首歌（或 30 秒）后这里就有记录了。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        if (topArtists.isNotEmpty()) {
+            item { StatsSectionTitle("最常听的歌手") }
+            itemsIndexed(topArtists, key = { index, artist -> "${artist.artist}#$index" }) { index, artist ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${index + 1}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(28.dp),
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            artist.artist,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${artist.songCount} 首歌 · ${formatListened(artist.listenedMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "${artist.playCount} 次",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        if (topSongs.isNotEmpty()) {
+            item { StatsSectionTitle("最常听的歌") }
+            val songs = topSongs.map { it.song }
+            itemsIndexed(
+                topSongs,
+                key = { index, stat -> "${stat.song.identityKey()}#$index" },
+            ) { _, stat ->
+                SongLine(
+                    song = stat.song,
+                    highlighted = nowPlaying.highlighted(stat.song),
+                    buffering = nowPlaying.buffering(stat.song),
+                    onClick = { viewModel.playFrom(songs, stat.song) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    trailing = {
+                        Text(
+                            "${stat.playCount} 次",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+        }
+
+        if (stats.songs.isNotEmpty()) {
+            item {
+                OutlinedButton(
+                    onClick = { showClearDialog = true },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("清空统计")
+                }
+            }
+        }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("清空听歌统计？") },
+            text = { Text("累计时长、次数和周视图都会清零，收藏和歌单不受影响。此操作不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearDialog = false
+                    viewModel.clearStats()
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WeekBars(week: List<DayPlayStat>) {
+    val maxMs = week.maxOfOrNull { it.listenedMs }?.coerceAtLeast(1L) ?: 1L
+    val weekday = SimpleDateFormat("E", Locale.CHINA)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        week.forEach { day ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (day.listenedMs > 0) formatMinutes(day.listenedMs) else "0",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(22.dp)
+                        .height((8 + 72 * day.listenedMs / maxMs).dp)
+                        .background(
+                            color = if (day.listenedMs > 0) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                        ),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    weekday.format(Date(day.dayStartMs)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    Text(
+        "近 7 天收听时长（分钟）",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 6.dp),
+    )
+}
+
+@Composable
+private fun StatsSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 智能歌单
+// ---------------------------------------------------------------------------
+
+private data class SmartList(val title: String, val songs: List<Song>)
+
+@Composable
+private fun SmartPage(
+    viewModel: LibraryExtrasViewModel,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+) {
+    val library by viewModel.librarySnapshot.collectAsStateWithLifecycle()
+    val stats by viewModel.statsSnapshot.collectAsStateWithLifecycle()
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    var openList by remember { mutableStateOf<SmartList?>(null) }
+    var roamSeed by rememberSaveable { mutableStateOf(0) }
+
+    // 资料库/统计变化时重算；随机漫游只在点「换一批」时重抽
+    val recentMost = remember(library, stats) { viewModel.recentlyMostPlayed() }
+    val roam = remember(library, roamSeed) { viewModel.randomRoam() }
+    val platformCounts = remember(library) { viewModel.platformCounts() }
+
+    val current = openList
+    if (current != null) {
+        BackHandler { openList = null }
+        Column(Modifier.fillMaxSize()) {
+            SimpleTopBar(title = current.title, onBack = { openList = null }) {
+                if (current.songs.isNotEmpty()) {
+                    TextButton(onClick = { viewModel.playAll(current.songs) }) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Text("播放全部")
+                    }
+                }
+            }
+            if (current.songs.isEmpty()) {
+                Text(
+                    "这里还没有歌。先收藏几首或建个歌单，再回来看看。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    itemsIndexed(
+                        current.songs,
+                        key = { index, song -> "${song.identityKey()}#$index" },
+                    ) { _, song ->
+                        SongLine(
+                            song = song,
+                            highlighted = nowPlaying.highlighted(song),
+                            buffering = nowPlaying.buffering(song),
+                            onClick = { viewModel.playFrom(current.songs, song) },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            onOpenArtist = onOpenArtist,
+                            onOpenAlbum = onOpenAlbum,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item {
+            SmartCard(
+                title = "最近常听",
+                subtitle = if (stats.songs.any { it.playCount > 0 }) {
+                    "按近 30 天有效播放次数排 · ${recentMost.size} 首"
+                } else {
+                    "还没有统计，先按最近播放排 · ${recentMost.size} 首"
+                },
+                songs = recentMost,
+                onOpen = { openList = SmartList("最近常听", recentMost) },
+                onPlayAll = { viewModel.playAll(recentMost) },
+            )
+        }
+        item {
+            SmartCard(
+                title = "随机漫游",
+                subtitle = "从收藏 + 歌单 + 最近里随机抽 · ${roam.size} 首",
+                songs = roam,
+                onOpen = { openList = SmartList("随机漫游", roam) },
+                onPlayAll = { viewModel.playAll(roam) },
+                trailing = {
+                    IconButton(onClick = { roamSeed++ }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "换一批")
+                    }
+                },
+            )
+        }
+        item { StatsSectionTitle("按平台筛选（收藏 + 歌单）") }
+        if (platformCounts.isEmpty()) {
+            item {
+                Text(
+                    "收藏和歌单里还没有歌，没有可筛选的平台。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+            }
+        }
+        items(platformCounts.entries.toList(), key = { it.key.name }) { (platform, count) ->
+            val songs = remember(library, platform) { viewModel.byPlatform(platform) }
+            SmartCard(
+                title = platform.label,
+                subtitle = "$count 首 · ${platform.capabilityNote}",
+                songs = songs,
+                onOpen = { openList = SmartList(platform.label, songs) },
+                onPlayAll = { viewModel.playAll(songs) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmartCard(
+    title: String,
+    subtitle: String,
+    songs: List<Song>,
+    onOpen: () -> Unit,
+    onPlayAll: () -> Unit,
+    trailing: @Composable (() -> Unit)? = null,
+) {
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverImage(
+                model = songs.firstOrNull()?.coverUrl,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(10.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                )
+            }
+            trailing?.invoke()
+            IconButton(onClick = onPlayAll, enabled = songs.isNotEmpty()) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = "播放全部")
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 歌单导入
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ImportPage(
+    viewModel: LibraryExtrasViewModel,
+    onMessage: (String) -> Unit,
+) {
+    val state by viewModel.importState.collectAsStateWithLifecycle()
+    var text by rememberSaveable { mutableStateOf("") }
+    var barePlatformName by rememberSaveable { mutableStateOf(MusicPlatform.NETEASE.name) }
+    val barePlatform = MusicPlatform.entries.firstOrNull { it.name == barePlatformName }
+        ?: MusicPlatform.NETEASE
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        item {
+            Text(
+                "粘贴网易云或 QQ 的歌单分享链接（或纯数字歌单 ID），" +
+                    "拉取后预览确认，再存成本地歌单。匿名接口，不需要登录；" +
+                    "私密歌单拿不到。QQ 歌曲当前解析被拒，导入后暂时播不了。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("歌单链接或 ID") },
+                placeholder = { Text("https://music.163.com/#/playlist?id=…") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                maxLines = 4,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "纯数字 ID 属于哪个平台：",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            CapsuleSegmented(
+                options = listOf("网易云", "QQ音乐"),
+                selectedIndex = if (barePlatform == MusicPlatform.QQ) 1 else 0,
+                onSelect = {
+                    barePlatformName = if (it == 1) {
+                        MusicPlatform.QQ.name
+                    } else {
+                        MusicPlatform.NETEASE.name
+                    }
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { viewModel.fetchImport(text, barePlatform) },
+                enabled = text.isNotBlank() && state != PlaylistImportUiState.Loading,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                if (state == PlaylistImportUiState.Loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("拉取中…")
+                } else {
+                    Text("拉取歌单预览")
+                }
+            }
+        }
+
+        when (val current = state) {
+            is PlaylistImportUiState.Failed -> item {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    current.reason,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            is PlaylistImportUiState.Preview -> item {
+                val imported = current.imported
+                Spacer(Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CoverImage(
+                                model = imported.coverUrl
+                                    ?: imported.songs.firstOrNull()?.coverUrl,
+                                contentDescription = null,
+                                modifier = Modifier.size(56.dp),
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    imported.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    buildString {
+                                        append(imported.platform.label)
+                                        imported.creator?.let { append(" · $it") }
+                                        append(" · ${imported.songs.size} 首")
+                                        if (imported.declaredTrackCount > imported.songs.size) {
+                                            append(" / 平台报 ${imported.declaredTrackCount} 首")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (imported.missingCount > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "有 ${imported.missingCount} 首没拿到（可能已下架或超过导入上限），" +
+                                    "导入的是其余 ${imported.songs.size} 首。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (imported.platform == MusicPlatform.QQ) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "QQ 歌曲当前解析服务拒绝取链，导入后暂时播不了，先存着。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        imported.songs.take(5).forEach { song ->
+                            Text(
+                                "· ${song.title} — ${song.artist}",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (imported.songs.size > 5) {
+                            Text(
+                                "… 等 ${imported.songs.size} 首",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = {
+                                    viewModel.confirmImport()?.let(onMessage)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("导入为本地歌单") }
+                            OutlinedButton(onClick = { viewModel.resetImport() }) {
+                                Text("取消")
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> Unit
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 备份与恢复
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun BackupPage(
+    viewModel: LibraryExtrasViewModel,
+    onMessage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<BackupPreview?>(null) }
+    var strategy by rememberSaveable { mutableStateOf(BackupImportStrategy.MERGE.name) }
+    var busy by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(HttpDefaults.MIME_APPLICATION_JSON),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = viewModel.exportBackupText()
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                        output.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: error("打不开这个文件")
+                }
+            }
+            busy = false
+            onMessage(
+                if (result.isSuccess) "备份已导出" else "导出失败：${result.exceptionOrNull()?.message}",
+            )
+        }
+    }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytesCapped(BackupRepository.MAX_BACKUP_BYTES)
+                    } ?: error("打不开这个文件")
+                    viewModel.previewBackup(bytes.toString(Charsets.UTF_8)).getOrThrow()
+                }
+            }
+            busy = false
+            result.onSuccess { preview = it }
+                .onFailure { onMessage(it.message ?: "导入失败") }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        item {
+            Text(
+                "把收藏、歌单、最近播放、播放设置、主题参数和均衡预设导出为单个文件；" +
+                    "导入时先预览内容，再选合并或覆盖。文件带格式版本与校验和，损坏会被拒绝。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "不会导出：解析服务地址与密钥、cookie/登录态、主题背景图文件、" +
+                    "下载任务、播放队列、听歌统计。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date())
+                    exportLauncher.launch("yieyu-backup-$stamp.json")
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("导出备份文件") }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("从备份文件导入") }
+            if (busy) {
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("处理中…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+
+    val currentPreview = preview
+    if (currentPreview != null) {
+        AlertDialog(
+            onDismissRequest = {
+                preview = null
+                viewModel.discardBackup()
+            },
+            title = { Text("导入备份？") },
+            text = {
+                Column {
+                    Text(
+                        buildString {
+                            appendLine(
+                                "导出于 " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                                    .format(Date(currentPreview.exportedAtMs)),
+                            )
+                            appendLine("收藏 ${currentPreview.favoriteCount} 首")
+                            appendLine(
+                                "歌单 ${currentPreview.playlistCount} 个" +
+                                    "（共 ${currentPreview.playlistSongCount} 首）",
+                            )
+                            appendLine("最近播放 ${currentPreview.recentCount} 条")
+                            appendLine("均衡预设 ${currentPreview.eqPresetCount} 组")
+                            appendLine("搜索历史 ${currentPreview.searchHistoryCount} 条")
+                            append(
+                                "主题参数 ${if (currentPreview.hasTheme) "有" else "无"} · " +
+                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"}",
+                            )
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    StrategyRow(
+                        selected = strategy == BackupImportStrategy.MERGE.name,
+                        title = "合并（推荐）",
+                        subtitle = "收藏/歌单/最近取并集，同名歌单合并曲目；本机设置与主题不变",
+                        onClick = { strategy = BackupImportStrategy.MERGE.name },
+                    )
+                    StrategyRow(
+                        selected = strategy == BackupImportStrategy.OVERWRITE.name,
+                        title = "覆盖",
+                        subtitle = "资料库整体替换为备份内容，设置/主题/预设也一并恢复（背景图保留本机的）",
+                        onClick = { strategy = BackupImportStrategy.OVERWRITE.name },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val chosen = BackupImportStrategy.entries
+                        .firstOrNull { it.name == strategy } ?: BackupImportStrategy.MERGE
+                    preview = null
+                    viewModel.applyBackup(chosen)
+                        .onSuccess {
+                            onMessage(
+                                if (chosen == BackupImportStrategy.MERGE) {
+                                    "已合并导入备份"
+                                } else {
+                                    "已覆盖恢复备份"
+                                },
+                            )
+                        }
+                        .onFailure { onMessage(it.message ?: "导入失败") }
+                }) { Text("确认导入") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    preview = null
+                    viewModel.discardBackup()
+                }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StrategyRow(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Surface(onClick = onClick, color = Color.Transparent) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CapsuleRadio(selected = selected)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 小工具
+// ---------------------------------------------------------------------------
+
+/** 限长读：超过上限直接报错，不把任意大文件整份读进内存 */
+private fun java.io.InputStream.readBytesCapped(maxBytes: Int): ByteArray {
+    val buffer = java.io.ByteArrayOutputStream()
+    val chunk = ByteArray(64 * 1024)
+    var total = 0
+    while (true) {
+        val read = read(chunk)
+        if (read == -1) break
+        total += read
+        if (total > maxBytes) error(BackupRepository.MSG_FILE_TOO_LARGE)
+        buffer.write(chunk, 0, read)
+    }
+    return buffer.toByteArray()
+}
+
+/** 近 7 天的本地 00:00（从旧到新），按日历推算避开夏令时 23/25 小时日 */
+private fun lastSevenDayStarts(nowMs: Long = System.currentTimeMillis()): List<Long> {
+    val calendar = Calendar.getInstance()
+    calendar.timeInMillis = nowMs
+    calendar.set(Calendar.HOUR_OF_DAY, 0)
+    calendar.set(Calendar.MINUTE, 0)
+    calendar.set(Calendar.SECOND, 0)
+    calendar.set(Calendar.MILLISECOND, 0)
+    return (6 downTo 0).map { daysAgo ->
+        val copy = calendar.clone() as Calendar
+        copy.add(Calendar.DAY_OF_YEAR, -daysAgo)
+        copy.timeInMillis
+    }
+}
+
+private fun formatListened(ms: Long): String {
+    val minutes = ms / 60_000L
+    return when {
+        minutes < 1 -> "不到 1 分钟"
+        minutes < 60 -> "$minutes 分钟"
+        else -> "${minutes / 60} 小时 ${minutes % 60} 分"
+    }
+}
+
+private fun formatMinutes(ms: Long): String {
+    val minutes = ms / 60_000L
+    return if (minutes < 1 && ms > 0) "<1" else minutes.toString()
+}

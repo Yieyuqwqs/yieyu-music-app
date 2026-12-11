@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -111,11 +112,22 @@ fun FluidBackground(
         }
     }
 
+    // 登记为真毛玻璃采样源：播放页玻璃卡采样流体层模糊；
+    // 自定义背景图时流体半透明，录制时把全 App 背景层垫在下面不丢底。
+    // key 跟漂移档位/颜色走，只在画面真变时重录（约 8fps），不逐帧录。
+    val parentBackdrop = LocalGlassBackdrop.current
+    val backdropState = rememberGlassBackdropState()
+
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { canvasSize = it },
+                .onSizeChanged { canvasSize = it }
+                .captureGlassBackdrop(
+                    state = backdropState,
+                    key = listOf(driftStep, animated, baseAlpha, parentBackdrop?.recordedKey),
+                    underlay = parentBackdrop,
+                ),
         ) {
             val current = brushes ?: return@Canvas
             val w = size.width
@@ -132,7 +144,9 @@ fun FluidBackground(
                 center = Offset(w * (0.8f - driftStep * 0.25f), h * 0.72f),
             )
         }
-        content()
+        CompositionLocalProvider(LocalGlassBackdrop provides backdropState) {
+            content()
+        }
     }
 }
 

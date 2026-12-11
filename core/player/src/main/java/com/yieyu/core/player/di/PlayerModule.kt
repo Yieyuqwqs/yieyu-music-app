@@ -1,9 +1,11 @@
 package com.yieyu.core.player.di
 
+import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.EqPresetStore
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.player.SessionMusicPlayer
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.settings.AudioEffectSettingsImpl
 import com.yieyu.core.player.settings.EqPresetStoreImpl
 import com.yieyu.core.player.settings.PlaybackSettingsImpl
 import dagger.Binds
@@ -27,4 +29,8 @@ abstract class PlayerModule {
     @Binds
     @Singleton
     abstract fun bindEqPresetStore(impl: EqPresetStoreImpl): EqPresetStore
+
+    @Binds
+    @Singleton
+    abstract fun bindAudioEffectSettings(impl: AudioEffectSettingsImpl): AudioEffectSettings
 }

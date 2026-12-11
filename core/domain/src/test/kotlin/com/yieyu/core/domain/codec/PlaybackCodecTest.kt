@@ -140,5 +140,12 @@ class PlaybackCodecTest {
         album: String?,
         coverUrl: String?,
         durationMs: Long,
-    ) = Song(id, title, artist, album, coverUrl, durationMs)
+    ) = Song(
+        id = id,
+        title = title,
+        artist = artist,
+        album = album,
+        coverUrl = coverUrl,
+        durationMs = durationMs,
+    )
 }

@@ -51,7 +51,19 @@ fun SongActionsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // 容器透明，玻璃面自己成形；底部菜单是独立窗口，
+        // 背景采样坐标对不齐，GlassSurface 传 backdrop=false 加重底色
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        dragHandle = null,
     ) {
+        GlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(
+                topStart = 28.dp,
+                topEnd = 28.dp,
+            ),
+            backdrop = false,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -129,6 +141,7 @@ fun SongActionsSheet(
                     !song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()
                 },
             )
+        }
         }
     }
 }

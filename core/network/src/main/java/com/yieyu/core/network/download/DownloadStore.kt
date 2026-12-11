@@ -53,6 +53,15 @@ class DownloadStore @Inject constructor(
 
     fun loadDirLabel(): String? = prefs.getString(KEY_DIR_LABEL, null)?.takeIf { it.isNotBlank() }
 
+    /** 下载音质偏好（与播放音质解耦）；没存过/存坏了回默认 320k 档 */
+    fun loadDownloadQuality(): AudioQuality =
+        AudioQuality.entries.firstOrNull { it.apiValue == prefs.getString(KEY_QUALITY, null) }
+            ?: AudioQuality.HIGH
+
+    fun saveDownloadQuality(quality: AudioQuality) {
+        prefs.edit().putString(KEY_QUALITY, quality.apiValue).apply()
+    }
+
     fun saveTargetDir(uri: String?, label: String?) {
         prefs.edit().apply {
             if (uri.isNullOrBlank()) remove(KEY_DIR_URI) else putString(KEY_DIR_URI, uri)
@@ -98,6 +107,7 @@ class DownloadStore @Inject constructor(
         const val KEY_TASKS = "tasks_json_v1"
         const val KEY_DIR_URI = "target_dir_uri"
         const val KEY_DIR_LABEL = "target_dir_label"
+        const val KEY_QUALITY = "download_quality"
         const val MAX_TASKS = 500
     }
 }
@@ -106,7 +116,7 @@ class DownloadStore @Inject constructor(
 internal data class DownloadTaskDto(
     val id: String = "",
     val song: SongDto = SongDto(),
-    val quality: String = "exhigh",
+    val quality: String = AudioQuality.HIGH.apiValue,
     val state: String = "QUEUED",
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = 0L,

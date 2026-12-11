@@ -74,6 +74,8 @@ data class PlayerUiState(
     val hrtfEnabled: Boolean = false,
     /** null = 还没探测过，不能宣称不可用 */
     val hrtfAvailable: Boolean? = null,
+    /** 上次关 App 时 HRTF 开着、重启未自动恢复：提示手动打开 */
+    val hrtfPendingRestore: Boolean = false,
     /** 31 段编辑面板是否展开 */
     val showEqEditor: Boolean = false,
     /** 用户自存的曲线（保存顺序；同名后者在前者之后覆盖） */
@@ -87,6 +89,22 @@ data class PlayerUiState(
 ,
     /** 是否已收藏 */
     val isFavorite: Boolean = false,
+    /** 倍速（保调）0.5-2.0 */
+    val speed: Float = 1f,
+    /** 变调（半音）-6..+6 */
+    val pitchSemitones: Int = 0,
+    /** 切歌淡入淡出 ms，0 = 关 */
+    val crossfadeMs: Int = 0,
+    val gaplessEnabled: Boolean = true,
+    val loudnessEnabled: Boolean = false,
+    val loudnessTargetDb: Float = -16f,
+    /** 响度均衡当前施加增益 dB（null = 关/未测出） */
+    val loudnessGainDb: Float? = null,
+    /** 定时关闭剩余 ms */
+    val sleepRemainingMs: Long? = null,
+    val sleepAfterCurrent: Boolean = false,
+    val abLoopA: Long? = null,
+    val abLoopB: Long? = null,
 ) : UiState {
 
     /** 拖拽中以手指位置为准，避免被播放器进度回弹 */
@@ -129,6 +147,12 @@ sealed interface PlayerIntent : MviIntent {
     data class EqPresetChanged(val preset: EqPreset) : PlayerIntent
     data class EqEnabledChanged(val enabled: Boolean) : PlayerIntent
     data class EqGainChanged(val index: Int, val db: Float) : PlayerIntent
+
+    /**
+     * 整条曲线一次下发（EQ 页横滑绘制：一划扫过很多段，逐段发 intent 会排队滞后）。
+     * [commit] = false 是拖动中的实时预览（只下发引擎、不落盘），松手时以 true 提交落盘。
+     */
+    data class EqGainsChanged(val gains: FloatArray, val commit: Boolean) : PlayerIntent
     data object ResetEqGains : PlayerIntent
 
     /** 把当前 31 段曲线存成用户预设（存盘失败会提示，不会装作成功） */
@@ -165,6 +189,18 @@ sealed interface PlayerIntent : MviIntent {
         val amount: Float,
         val speedHz: Float,
     ) : PlayerIntent
+
+    data class SpeedChanged(val speed: Float) : PlayerIntent
+    data class PitchChanged(val semitones: Int) : PlayerIntent
+    data class CrossfadeChanged(val ms: Int) : PlayerIntent
+    data class GaplessToggled(val enabled: Boolean) : PlayerIntent
+    data class LoudnessChanged(val enabled: Boolean, val targetDb: Float) : PlayerIntent
+    /** 定时关闭：minutes 非空到时停；stopAfterCurrent 播完本曲停 */
+    data class SleepTimerSet(val minutes: Int?, val stopAfterCurrent: Boolean) : PlayerIntent
+    data object SleepTimerCancelled : PlayerIntent
+    data object AbLoopSetA : PlayerIntent
+    data object AbLoopSetB : PlayerIntent
+    data object AbLoopCleared : PlayerIntent
 
 }
 

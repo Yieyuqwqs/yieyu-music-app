@@ -168,7 +168,13 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun setGain(gain: Float) = engine.setGain(gain)
 
-    override fun setEq(enabled: Boolean, gainsDb: FloatArray) = engine.setEq(enabled, gainsDb)
+    override fun setEq(
+        enabled: Boolean,
+        gainsDb: FloatArray,
+        presetName: String?,
+        customName: String?,
+        persist: Boolean,
+    ) = engine.setEq(enabled, gainsDb, presetName, customName, persist)
 
     override fun setSurround(mode: Int, amount: Float, speedHz: Float) =
         engine.setSurround(mode, amount, speedHz)
@@ -192,6 +198,30 @@ class SessionMusicPlayer @Inject constructor(
         noise: Boolean,
         wow: Boolean,
     ) = engine.setVinyl(enabled, amount, tube, noise, wow)
+
+    // ---------- 播放类功能：引擎侧参数（与音效同理，不是 media3 状态） ----------
+
+    override fun setSpeed(speed: Float) = engine.setSpeed(speed)
+
+    override fun setPitchSemitones(semitones: Int) = engine.setPitchSemitones(semitones)
+
+    override fun setCrossfadeMs(ms: Int) = engine.setCrossfadeMs(ms)
+
+    override fun setGaplessEnabled(enabled: Boolean) = engine.setGaplessEnabled(enabled)
+
+    override fun setLoudness(enabled: Boolean, targetDb: Float) =
+        engine.setLoudness(enabled, targetDb)
+
+    override fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) =
+        engine.setSleepTimer(minutes, stopAfterCurrent)
+
+    override fun cancelSleepTimer() = engine.cancelSleepTimer()
+
+    override fun setAbLoopA() = engine.setAbLoopA()
+
+    override fun setAbLoopB() = engine.setAbLoopB()
+
+    override fun clearAbLoop() = engine.clearAbLoop()
 
     /** 只释放控制器的连接，播放器归服务所有（服务活着歌就能继续播） */
     override fun release() {

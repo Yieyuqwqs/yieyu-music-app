@@ -1,0 +1,101 @@
+package com.yieyu.core.network.backup
+
+import com.yieyu.core.domain.repository.AudioEffectSettings
+import com.yieyu.core.domain.repository.BackupException
+import com.yieyu.core.domain.repository.BackupImportStrategy
+import com.yieyu.core.domain.repository.BackupPreview
+import com.yieyu.core.domain.repository.BackupRepository
+import com.yieyu.core.domain.repository.EqPresetStore
+import com.yieyu.core.domain.repository.LibraryRepository
+import com.yieyu.core.domain.repository.MusicSourceSettings
+import com.yieyu.core.domain.repository.PlaybackSettings
+import com.yieyu.core.domain.repository.SearchHistoryRepository
+import com.yieyu.core.domain.repository.ThemeSettingsRepository
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * [BackupRepository] 实现：组装/拆解各存储。
+ *
+ * 注意注入清单里**没有** RemoteApiSettings——备份代码连读密钥的机会都没有，
+ * 白名单不只是文档承诺。主题背景图路径同理不进文件（见 [BackupCodec]）。
+ */
+@Singleton
+class BackupRepositoryImpl @Inject constructor(
+    private val library: LibraryRepository,
+    private val playbackSettings: PlaybackSettings,
+    private val audioEffectSettings: AudioEffectSettings,
+    private val musicSourceSettings: MusicSourceSettings,
+    private val searchHistory: SearchHistoryRepository,
+    private val themeSettings: ThemeSettingsRepository,
+    private val eqPresetStore: EqPresetStore,
+) : BackupRepository {
+
+    /** 预览过、待确认的备份；apply 用的就是这份，不重新解析文件 */
+    @Volatile
+    private var pending: BackupCodec.BackupData? = null
+
+    override fun exportText(nowMs: Long): String = BackupCodec.encode(
+        library = library.snapshot.value,
+        playback = playbackSettings.options(),
+        audioEffects = audioEffectSettings.options(),
+        platform = musicSourceSettings.platform(),
+        searchHistory = searchHistory.history(),
+        theme = themeSettings.settings.value,
+        eqPresets = eqPresetStore.all(),
+        nowMs = nowMs,
+    )
+
+    override fun previewImport(text: String): BackupPreview {
+        val data = BackupCodec.decode(text)
+        pending = data
+        return BackupPreview(
+            formatVersion = BackupCodec.VERSION,
+            exportedAtMs = data.exportedAtMs,
+            favoriteCount = data.library.favorites.size,
+            playlistCount = data.library.playlists.size,
+            playlistSongCount = data.library.playlists.sumOf { it.songs.size },
+            recentCount = data.library.recents.size,
+            eqPresetCount = data.eqPresets.size,
+            searchHistoryCount = data.searchHistory.size,
+            hasTheme = data.theme != null,
+            hasPlaybackSettings = data.playback != null,
+        )
+    }
+
+    override fun applyImport(strategy: BackupImportStrategy) {
+        val data = pending ?: throw BackupException("没有待导入的备份，先选择文件预览")
+        pending = null
+        when (strategy) {
+            BackupImportStrategy.MERGE -> {
+                // 只合并资料库；设置/主题保留本机现值（策略在 UI 已明示）
+                library.replaceSnapshot(
+                    BackupCodec.mergeLibrary(library.snapshot.value, data.library),
+                )
+            }
+
+            BackupImportStrategy.OVERWRITE -> {
+                library.replaceSnapshot(data.library)
+                data.playback?.let { playbackSettings.update(it) }
+                data.audioEffects?.let { audioEffectSettings.update(it) }
+                data.platform?.let { musicSourceSettings.update(it) }
+                data.theme?.let { imported ->
+                    // 背景图文件不随备份走：保留本机现有背景图，只恢复参数
+                    themeSettings.update { current ->
+                        imported.copy(backgroundImagePath = current.backgroundImagePath)
+                    }
+                }
+                // 均衡预设整体替换
+                eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
+                data.eqPresets.forEach { eqPresetStore.save(it) }
+                // 搜索历史整体替换（history() 是新→旧，add 是置顶，所以倒序加）
+                searchHistory.clear()
+                data.searchHistory.asReversed().forEach { searchHistory.add(it) }
+            }
+        }
+    }
+
+    override fun discardImport() {
+        pending = null
+    }
+}

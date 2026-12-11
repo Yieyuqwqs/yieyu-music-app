@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -36,8 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.FluidBackground
 import com.yieyu.core.ui.GlassSurface
@@ -129,6 +129,7 @@ fun PlayerScreen(
     onOpenAlbum: (Song) -> Unit = {},
 ) {
     var showLyrics by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showLyricPoster by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -425,6 +426,7 @@ fun PlayerScreen(
                         positionFlow = positionFlow,
                         onIntent = onIntent,
                     )
+                    PlaybackFeatureStatus(state)
                     ControlSection(state = state, onIntent = onIntent)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -443,6 +445,25 @@ fun PlayerScreen(
                                 imageVector = Icons.Filled.Subtitles,
                                 contentDescription = "歌词",
                                 tint = Color.White.copy(alpha = 0.85f),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showLyricPoster = true },
+                            enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Image,
+                                contentDescription = "歌词海报",
+                                tint = Color.White.copy(
+                                    alpha = if (
+                                        state.hasMedia &&
+                                        state.lyric.lines.isNotEmpty()
+                                    ) {
+                                        0.85f
+                                    } else {
+                                        0.35f
+                                    },
+                                ),
                             )
                         }
                         IconButton(onClick = { onIntent(PlayerIntent.ToggleTuning) }) {
@@ -467,15 +488,30 @@ fun PlayerScreen(
                 TuningDialog(state = state, onIntent = onIntent)
             }
 
+            if (showLyricPoster) {
+                LyricPosterDialog(
+                    state = state,
+                    positionFlow = positionFlow,
+                    coverColor = coverColor,
+                    onDismiss = { showLyricPoster = false },
+                )
+            }
+
             if (state.showEqEditor) {
                 EqEditor(
                     gains = state.eqGains,
                     enabled = state.eqEnabled,
                     preset = state.eqPreset,
                     customName = state.eqCustomName,
-                    onGain = { index, db -> onIntent(PlayerIntent.EqGainChanged(index, db)) },
+                    customPresets = state.customEqPresets,
+                    onGainsChanged = { gains, commit ->
+                        onIntent(PlayerIntent.EqGainsChanged(gains, commit))
+                    },
                     onEnabled = { onIntent(PlayerIntent.EqEnabledChanged(it)) },
                     onPreset = { onIntent(PlayerIntent.EqPresetChanged(it)) },
+                    onCustomApplied = { onIntent(PlayerIntent.EqCustomApplied(it)) },
+                    onSaveCustom = { onIntent(PlayerIntent.EqCustomSaveRequested(it)) },
+                    onDeleteCustom = { onIntent(PlayerIntent.EqCustomDeleted(it)) },
                     onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
                     onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
                 )
@@ -656,7 +692,7 @@ private fun ProgressSection(
     var dragMs by remember(songKey) { mutableStateOf<Long?>(null) }
     val displayMs = (dragMs ?: smoothPositionMs).coerceIn(0L, duration)
 
-    Slider(
+    CapsuleSlider(
         value = displayMs.toFloat(),
         onValueChange = { dragMs = it.toLong() },
         onValueChangeFinished = {
@@ -665,11 +701,9 @@ private fun ProgressSection(
         },
         valueRange = 0f..duration.toFloat(),
         enabled = state.hasMedia && state.durationMs > 0L,
-        colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = Color.White,
-            inactiveTrackColor = Color.White.copy(alpha = 0.28f),
-        ),
+        activeColor = Color.White,
+        trackColor = Color.White.copy(alpha = 0.28f),
+        thumbColor = Color.White,
         modifier = Modifier.fillMaxWidth(),
     )
 
@@ -758,4 +792,46 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
 private fun SpectrumLeaf(spectrumFlow: StateFlow<FloatArray>) {
     val spectrum by spectrumFlow.collectAsStateWithLifecycle()
     SpectrumBars(bins = spectrum, barHeight = 48.dp)
+}
+
+
+/** 倍速/变调/定时/A-B 状态行：有任一生效才显示，不占地方 */
+@Composable
+private fun PlaybackFeatureStatus(state: PlayerUiState) {
+    val parts = buildList {
+        if (kotlin.math.abs(state.speed - 1f) > 0.01f) {
+            add(String.format(java.util.Locale.US, "%.2fx", state.speed))
+        }
+        if (state.pitchSemitones != 0) {
+            add(
+                if (state.pitchSemitones > 0) {
+                    "+" + state.pitchSemitones + " 半音"
+                } else {
+                    state.pitchSemitones.toString() + " 半音"
+                },
+            )
+        }
+        when {
+            state.sleepAfterCurrent -> add("播完本曲停")
+            state.sleepRemainingMs != null -> add(
+                "定时 " + formatDuration(state.sleepRemainingMs),
+            )
+        }
+        if (state.abLoopA != null && state.abLoopB != null) {
+            add(
+                "A-B " + formatDuration(state.abLoopA) +
+                    "-" + formatDuration(state.abLoopB),
+            )
+        } else if (state.abLoopA != null) {
+            add("A=" + formatDuration(state.abLoopA))
+        }
+    }
+    if (parts.isEmpty()) return
+    Text(
+        text = parts.joinToString(" · "),
+        style = MaterialTheme.typography.labelSmall,
+        color = Color.White.copy(alpha = 0.75f),
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    )
 }

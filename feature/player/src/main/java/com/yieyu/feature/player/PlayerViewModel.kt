@@ -1,19 +1,19 @@
 package com.yieyu.feature.player
 
 import androidx.lifecycle.viewModelScope
-import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
-import com.yieyu.core.domain.usecase.GetLyricUseCase
 import com.yieyu.core.domain.model.EqCurve
+import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.EqPresetStore
 import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.domain.util.LyricMessages
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.NowPlayingLyricStore
 import com.yieyu.core.player.ReverbIr
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -24,13 +24,37 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val player: MusicPlayer,
-    private val getLyric: GetLyricUseCase,
+    private val lyricStore: NowPlayingLyricStore,
     private val favorites: FavoriteRepository,
     private val eqPresetStore: EqPresetStore,
+    private val audioEffectSettings: AudioEffectSettings,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
 
 
     override val reducer: Reducer<PlayerUiState, PlayerIntent> = PlayerReducer
+
+    /**
+     * EQ 绘制的整条曲线同步下发引擎（reduce 之后、process 之前）：
+     * 走 process 协程排队的话，手指划过去声音慢半拍；这里同帧生效才跟手。
+     * 拖动中 commit=false 只进引擎，松手 commit=true 才落盘。
+     */
+    override fun onDispatch(intent: PlayerIntent, before: PlayerUiState, after: PlayerUiState) {
+        if (intent is PlayerIntent.EqGainsChanged && intent.gains.size == EQ_BAND_HZ.size) {
+            player.setEq(
+                true,
+                after.eqGains,
+                presetName = null,
+                customName = null,
+                persist = intent.commit,
+            )
+        }
+    }
+
+    override fun shouldProcess(
+        intent: PlayerIntent,
+        before: PlayerUiState,
+        after: PlayerUiState,
+    ): Boolean = intent !is PlayerIntent.EqGainsChanged
 
     /**
      * 频谱单独走一条 flow（约 20fps）。
@@ -46,15 +70,15 @@ class PlayerViewModel @Inject constructor(
      */
     val positionMs: kotlinx.coroutines.flow.StateFlow<Long> = player.positionMs
 
-    /** 已经拉过歌词的歌曲键（source|id），失败也保留——同曲不循环重试 */
-    private var lyricSongKey: String? = null
-    private var lyricJob: Job? = null
+    /** 已提示过歌词失败的歌曲键：同一首失败只 Toast 一次 */
+    private var lyricFailedToastKey: String? = null
 
     /** 已查询过收藏状态的歌曲键 */
     private var favoriteSongKey: String? = null
 
     /** 混响上一个房间：reducer 已把新 preset 写进状态，process 里比状态恒为"没换" */
-    private var lastReverbPreset: Int = TuningStateStore.restoreInto(PlayerUiState()).reverbPreset
+    private var lastReverbPreset: Int =
+        TuningStateStore.restoreInto(PlayerUiState(), audioEffectSettings.options()).reverbPreset
 
     /** EQ 上一份确定生效的状态，预设表拿不到时回滚到这里 */
     private var lastGoodEq: Triple<EqPreset, FloatArray, Boolean>? = null
@@ -76,10 +100,28 @@ class PlayerViewModel @Inject constructor(
     }
 
     init {
-        // 恢复调音状态：native 效果还在响，UI 不能回默认装作没开
-        reduce { TuningStateStore.restoreInto(it) }
+        // 恢复调音状态：native 效果还在响（或冷启动已按偏好恢复），UI 不能回默认装作没开
+        reduce { TuningStateStore.restoreInto(it, audioEffectSettings.options()) }
         viewModelScope.launch {
             player.state.collect { dispatch(PlayerIntent.PlaybackUpdated(it)) }
+        }
+        // 歌词由共享的 NowPlayingLyricStore 统一拉取（桌面歌词读同一份，
+        // 不重复请求接口）；这里只把快照转成 intent 进状态
+        viewModelScope.launch {
+            lyricStore.snapshot.collect { snapshot ->
+                if (snapshot.failed) {
+                    dispatch(PlayerIntent.LyricFailed(snapshot.songKey))
+                    if (lyricFailedToastKey != snapshot.songKey) {
+                        lyricFailedToastKey = snapshot.songKey
+                        sendEffect(PlayerEffect.ShowMessage(LyricMessages.LOAD_FAILED))
+                    }
+                } else {
+                    if (snapshot.songKey != lyricFailedToastKey) {
+                        lyricFailedToastKey = null
+                    }
+                    dispatch(PlayerIntent.LyricLoaded(snapshot.songKey, snapshot.lyric))
+                }
+            }
         }
         // 用户自存曲线：SharedPreferences 读取是同步的，但放到 IO 线程避免首帧卡顿
         val gen = eqLoadGen
@@ -101,12 +143,11 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.Previous -> player.previous()
             is PlayerIntent.SeekCommit -> player.seekTo(intent.positionMs)
             is PlayerIntent.PlaybackUpdated -> {
-                syncLyric(intent.playback.currentSong)
                 syncFavorite(intent.playback.currentSong)
             }
             is PlayerIntent.ToggleFavorite -> syncFavoriteToggle(intent.song)
             PlayerIntent.Retry -> player.retryCurrent()
-            PlayerIntent.RetryLyric -> syncLyric(currentState().song, force = true)
+            PlayerIntent.RetryLyric -> lyricStore.retry()
             PlayerIntent.CyclePlayMode -> player.setPlayMode(currentState().playMode)
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> dispatchSlider("gain") { player.setGain(intent.gain) }
@@ -154,7 +195,12 @@ class PlayerViewModel @Inject constructor(
                         }
                     } ?: reduce { it.copy(eqPreset = EqPreset.OFF, eqEnabled = false) }
                 } else {
-                    player.setEq(intent.preset.enabled, gains)
+                    player.setEq(
+                        intent.preset.enabled,
+                        gains,
+                        presetName = intent.preset.name,
+                        customName = null,
+                    )
                     lastGoodEq = Triple(intent.preset, gains.copyOf(), intent.preset.enabled)
                 }
             }
@@ -182,7 +228,12 @@ class PlayerViewModel @Inject constructor(
                 if (curve == null) {
                     sendEffect(PlayerEffect.ShowMessage("这条曲线已经不存在了"))
                 } else {
-                    player.setEq(true, curve.gainsDb.toFloatArray())
+                    player.setEq(
+                        true,
+                        curve.gainsDb.toFloatArray(),
+                        presetName = null,
+                        customName = curve.name,
+                    )
                 }
             }
 
@@ -201,12 +252,21 @@ class PlayerViewModel @Inject constructor(
                 }
             }
 
-            is PlayerIntent.EqEnabledChanged -> player.setEq(intent.enabled, currentState().eqGains)
-            is PlayerIntent.EqGainChanged -> {
-                val next = currentState().eqGains.copyOf()
-                dispatchSlider("eqGain") { player.setEq(true, next) }
+            is PlayerIntent.EqEnabledChanged -> {
+                val current = currentState()
+                player.setEq(
+                    intent.enabled,
+                    current.eqGains,
+                    presetName = current.eqPreset.name,
+                    customName = current.eqCustomName,
+                )
             }
-            PlayerIntent.ResetEqGains -> player.setEq(false, FloatArray(31))
+            is PlayerIntent.EqGainChanged -> {
+                // reducer 已把新值写进状态；立即下发，不走 50ms 合并（跟手优先）
+                player.setEq(true, currentState().eqGains, presetName = null, customName = null)
+            }
+            PlayerIntent.ResetEqGains ->
+                player.setEq(false, FloatArray(31), presetName = EqPreset.OFF.name, customName = null)
             is PlayerIntent.HiresChanged -> {
                 player.setHiresTarget(intent.targetRate)
                 reduce { it.copy(hiresTarget = intent.targetRate) }
@@ -244,6 +304,31 @@ class PlayerViewModel @Inject constructor(
                     )
                 }
             }
+            is PlayerIntent.SpeedChanged ->
+                dispatchSlider("speed") { player.setSpeed(intent.speed) }
+            is PlayerIntent.PitchChanged -> player.setPitchSemitones(intent.semitones)
+            is PlayerIntent.CrossfadeChanged -> player.setCrossfadeMs(intent.ms)
+            is PlayerIntent.GaplessToggled -> player.setGaplessEnabled(intent.enabled)
+            is PlayerIntent.LoudnessChanged ->
+                dispatchSlider("loudness") {
+                    player.setLoudness(intent.enabled, intent.targetDb)
+                }
+            is PlayerIntent.SleepTimerSet -> {
+                player.setSleepTimer(intent.minutes, intent.stopAfterCurrent)
+                sendEffect(
+                    PlayerEffect.ShowMessage(
+                        when {
+                            intent.stopAfterCurrent -> "播完这首就停"
+                            intent.minutes != null -> "定时关闭：${intent.minutes} 分钟后暂停"
+                            else -> "定时已取消"
+                        },
+                    ),
+                )
+            }
+            PlayerIntent.SleepTimerCancelled -> player.cancelSleepTimer()
+            PlayerIntent.AbLoopSetA -> player.setAbLoopA()
+            PlayerIntent.AbLoopSetB -> player.setAbLoopB()
+            PlayerIntent.AbLoopCleared -> player.clearAbLoop()
             else -> Unit
         }
         // 只在调音类 intent 后存快照，播放 tick 不做无谓拷贝
@@ -272,33 +357,5 @@ class PlayerViewModel @Inject constructor(
                 song != null && favorites.isFavorite(song),
             ),
         )
-    }
-
-    private fun syncLyric(song: Song?, force: Boolean = false) {
-        val key = songKey(song)
-        if (!force && key == lyricSongKey) return
-        lyricSongKey = key
-        lyricJob?.cancel()
-        // 切歌先清空，避免旧歌词串台
-        dispatch(PlayerIntent.LyricLoaded(key, Lyric.EMPTY))
-        if (song == null) return
-        lyricJob = viewModelScope.launch {
-            try {
-                getLyric(song)
-                    .onSuccess {
-                        if (lyricSongKey == key) dispatch(PlayerIntent.LyricLoaded(key, it))
-                    }
-                    .onFailure {
-                        if (lyricSongKey == key) {
-                            // 失败**保留 key**：同曲不再每 tick 循环重试打网络，
-                            // Toast 只报这一次；切歌或手动 RetryLyric 才再请求。
-                            dispatch(PlayerIntent.LyricFailed(key))
-                            sendEffect(PlayerEffect.ShowMessage("歌词加载失败"))
-                        }
-                    }
-            } catch (e: CancellationException) {
-                throw e
-            }
-        }
     }
 }

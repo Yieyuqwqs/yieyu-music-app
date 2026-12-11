@@ -1,0 +1,188 @@
+package com.yieyu.music
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/**
+ * 桌面歌词的样式与开关（持久化）。
+ *
+ * 与 ThemeSettings 分开存：悬浮窗样式（字号/颜色/底透明度/位置/锁定）
+ * 只服务桌面歌词，不进主题 schema；字体族则复用主题的歌词字体设置，
+ * 两边一致。位置存像素坐标（-1 = 未拖过，用默认位置）。
+ */
+data class DesktopLyricSettings(
+    /** 用户期望状态：开 = 应有悬浮窗（权限被收回/进程被杀时与实际运行状态可能不一致） */
+    val enabled: Boolean = false,
+    val fontSizeSp: Float = DEFAULT_FONT_SIZE_SP,
+    /** 当前行已唱部分颜色 ARGB */
+    val highlightArgb: Int = DEFAULT_HIGHLIGHT_ARGB,
+    /** 未唱部分 / 下一行颜色 ARGB */
+    val textArgb: Int = DEFAULT_TEXT_ARGB,
+    /** 悬浮窗底色（黑）不透明度 0..0.9 */
+    val backgroundAlpha: Float = DEFAULT_BG_ALPHA,
+    /** 锁定 = 触摸穿透 + 隐藏窗内按钮，只能从通知栏/设置解锁 */
+    val locked: Boolean = false,
+    val windowX: Int = -1,
+    val windowY: Int = -1,
+) {
+    fun normalized(): DesktopLyricSettings = copy(
+        fontSizeSp = fontSizeSp.finiteOr(DEFAULT_FONT_SIZE_SP)
+            .coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP),
+        highlightArgb = highlightArgb or ALPHA_OPAQUE,
+        textArgb = textArgb or ALPHA_OPAQUE,
+        backgroundAlpha = backgroundAlpha.finiteOr(DEFAULT_BG_ALPHA)
+            .coerceIn(0f, MAX_BG_ALPHA),
+    )
+
+    companion object {
+        const val DEFAULT_FONT_SIZE_SP = 18f
+        const val MIN_FONT_SIZE_SP = 13f
+        const val MAX_FONT_SIZE_SP = 30f
+        const val DEFAULT_BG_ALPHA = 0.45f
+        const val MAX_BG_ALPHA = 0.9f
+        const val DEFAULT_HIGHLIGHT_ARGB: Int = 0xFFFFD54F.toInt()
+        const val DEFAULT_TEXT_ARGB: Int = 0xFFFFFFFF.toInt()
+        private const val ALPHA_OPAQUE: Int = 0xFF000000.toInt()
+
+        /** 桌面歌词文字色快捷色板（只是取色快捷方式） */
+        val COLOR_SWATCHES: List<Int> = listOf(
+            0xFFFFFFFF.toInt(),
+            0xFFFFD54F.toInt(),
+            0xFF8ECAE6.toInt(),
+            0xFFA7F3D0.toInt(),
+            0xFFFFB4A2.toInt(),
+            0xFFD8B4FE.toInt(),
+            0xFF212121.toInt(),
+        )
+    }
+}
+
+private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
+
+/**
+ * 桌面歌词设置的单例存储：设置页改、悬浮窗 Service 读同一条 [StateFlow]，
+ * 改样式即时生效不用重启 Service。首次使用时 [init] 读盘（小文件同步读）。
+ */
+object DesktopLyricStore {
+
+    private const val PREFS_NAME = "yieyu_desktop_lyric"
+
+    private val _settings = MutableStateFlow(DesktopLyricSettings())
+    val settings: StateFlow<DesktopLyricSettings> = _settings.asStateFlow()
+
+    /** Service 实际运行状态（与 settings.enabled 的期望状态分开，界面据此如实提示） */
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    @Volatile
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun init(context: Context) {
+        if (prefs != null) return
+        synchronized(this) {
+            if (prefs != null) return
+            val p = context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs = p
+            _settings.value = DesktopLyricSettings(
+                enabled = p.getBoolean("enabled", false),
+                fontSizeSp = p.getFloat(
+                    "fontSizeSp",
+                    DesktopLyricSettings.DEFAULT_FONT_SIZE_SP,
+                ),
+                highlightArgb = p.getInt(
+                    "highlightArgb",
+                    DesktopLyricSettings.DEFAULT_HIGHLIGHT_ARGB,
+                ),
+                textArgb = p.getInt("textArgb", DesktopLyricSettings.DEFAULT_TEXT_ARGB),
+                backgroundAlpha = p.getFloat(
+                    "backgroundAlpha",
+                    DesktopLyricSettings.DEFAULT_BG_ALPHA,
+                ),
+                locked = p.getBoolean("locked", false),
+                windowX = p.getInt("windowX", -1),
+                windowY = p.getInt("windowY", -1),
+            ).normalized()
+        }
+    }
+
+    fun update(context: Context, transform: (DesktopLyricSettings) -> DesktopLyricSettings) {
+        init(context)
+        _settings.update { transform(it).normalized() }
+        val s = _settings.value
+        prefs?.edit()
+            ?.putBoolean("enabled", s.enabled)
+            ?.putFloat("fontSizeSp", s.fontSizeSp)
+            ?.putInt("highlightArgb", s.highlightArgb)
+            ?.putInt("textArgb", s.textArgb)
+            ?.putFloat("backgroundAlpha", s.backgroundAlpha)
+            ?.putBoolean("locked", s.locked)
+            ?.putInt("windowX", s.windowX)
+            ?.putInt("windowY", s.windowY)
+            ?.apply()
+    }
+
+    internal fun setRunning(running: Boolean) {
+        _running.value = running
+    }
+}
+
+/** 悬浮窗权限（SYSTEM_ALERT_WINDOW）检查与系统设置引导 */
+object DesktopLyricPermission {
+
+    fun canDrawOverlays(context: Context): Boolean =
+        Settings.canDrawOverlays(context)
+
+    /**
+     * 跳系统「显示在其他应用上层」设置页（带包名直达本应用那一页）。
+     * 个别 ROM 不认包名 Uri 会抛异常，兜底跳不带包名的列表页。
+     */
+    fun openOverlaySettings(context: Context) {
+        val withPackage = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(withPackage)
+        } catch (e: Exception) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+}
+
+/** 桌面歌词 Service 的启停入口（设置页 / 通知栏共用） */
+object DesktopLyricController {
+
+    /**
+     * 打开桌面歌词。没悬浮窗权限时不启动、返回 false，由调用方引导授权——
+     * 强行 start 只会让 Service 挂着却加不上窗口，界面还以为开了。
+     */
+    fun start(context: Context): Boolean {
+        DesktopLyricStore.init(context)
+        if (!DesktopLyricPermission.canDrawOverlays(context)) return false
+        DesktopLyricStore.update(context) { it.copy(enabled = true) }
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, DesktopLyricService::class.java),
+        )
+        return true
+    }
+
+    fun stop(context: Context) {
+        DesktopLyricStore.init(context)
+        DesktopLyricStore.update(context) { it.copy(enabled = false) }
+        context.stopService(Intent(context, DesktopLyricService::class.java))
+    }
+}

@@ -6,6 +6,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlin.math.roundToLong
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -125,7 +126,8 @@ internal fun parseKuwoLyric(root: JsonObject): String? {
         val item = element as? JsonObject ?: return@mapNotNull null
         val seconds = item.str("time")?.toDoubleOrNull() ?: return@mapNotNull null
         val text = item.str("lineLyric")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val totalMs = (seconds * 1000).toLong().coerceAtLeast(0L)
+        // 29.26 * 1000 在浮点下是 29259.999…，截断会把厘秒写成 .25，必须四舍五入
+        val totalMs = (seconds * 1000).roundToLong().coerceAtLeast(0L)
         val mm = totalMs / 60_000
         val ss = (totalMs % 60_000) / 1000
         val cs = (totalMs % 1000) / 10

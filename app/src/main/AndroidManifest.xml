@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 桌面歌词悬浮窗：运行时还要用户在系统设置里手动授权（设置页引导） -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- 无任何读取本地媒体的权限：禁用 MediaStore 扫描 -->
     <application
@@ -23,6 +25,24 @@
             android:process=":crash"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- 桌面歌词悬浮窗：独立前台服务（mediaPlayback 类型），
+             与 PlaybackService 分开启停，不影响后台播放 -->
+        <service
+            android:name=".DesktopLyricService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 歌词海报分享：只暴露 cache/posters 目录（见 res/xml/file_paths.xml） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <activity
             android:name=".MainActivity"

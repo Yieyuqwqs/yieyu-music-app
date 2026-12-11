@@ -41,6 +41,12 @@ interface SoundTap : Closeable {
     fun analyze(bins: FloatArray): Int
 
     /**
+     * 最近一块的**输入** RMS（0..1，增益/效果之前）。
+     * 响度均衡靠它估歌的电平；不支持/没数据返回 0，调用方按"测不出来"处理。
+     */
+    fun lastInputRms(): Float = 0f
+
+    /**
      * 清空内部状态（ring/效果尾巴/鉴别统计），seek/切歌时调，
      * 防止上一段的残响与频谱串到下一段。
      * @return true = 已清空；false = 不支持/不可用（调用方应记录）
@@ -196,6 +202,9 @@ class NativeSoundTap(
 
     override fun analyze(bins: FloatArray): Int =
         sessionRef.get()?.analyze(bins) ?: 0
+
+    override fun lastInputRms(): Float =
+        sessionRef.get()?.lastRms?.takeIf { it.isFinite() && it > 0f } ?: 0f
 
     override fun flush(): Boolean {
         if (closed.get()) return false

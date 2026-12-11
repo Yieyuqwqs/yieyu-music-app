@@ -11,8 +11,26 @@ ok()   { printf 'ok    %s\n' "$*"; }
 # ---- 1. MusicPlayer 接口 ----
 IFACE=core/player/src/main/java/com/yieyu/core/player/MusicPlayer.kt
 IMPL=core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt
+# 成员名要含下划线/数字，且 companion object 段不是接口成员：
+# 以前 grep 只取 [a-zA-Z]+，companion 里的 EMPTY_POSITION_MS 被截成
+# EMPTY 并误判为"接口成员未实现"。先按花括号深度剔掉 companion 段再提取。
 sed -n '/^interface MusicPlayer/,/^}/p' "$IFACE" \
-  | grep -oE '(fun|val) [a-zA-Z]+' | awk '{print $2}' | sort -u > $TMP/iface.txt
+  | awk '
+      skipping {
+        depth += gsub(/\{/, "{"); depth -= gsub(/\}/, "}")
+        if (depth <= 0) skipping = 0
+        next
+      }
+      /companion +object/ {
+        skipping = 1
+        depth = gsub(/\{/, "{") - gsub(/\}/, "}")
+        if (depth <= 0) skipping = 0
+        next
+      }
+      { print }
+    ' \
+  | grep -oE '(^|[^A-Za-z_])(fun|val) [A-Za-z_][A-Za-z0-9_]*' \
+  | awk '{print $NF}' | sort -u > $TMP/iface.txt
 
 BAD=0
 while read -r m; do

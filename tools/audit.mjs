@@ -21,6 +21,44 @@ const BUILD_FILES = /(^|\/)(build\.gradle\.kts|settings\.gradle\.kts)$|(^|\/)gra
 /* 这些字符串是代码片段，不是"同一个概念被写了两遍" */
 const CODE_WORDS = /^(else|null|true|false|break|continue|return|when|if|fun|val|var|int|long|float|double|void|class|object)$/;
 
+/*
+ * 白名单机制（只放行"纯巧合"，不放行真共享概念）：
+ *
+ * ① 通用词 / 标准名：JSON 字段名、HTTP 头名、MIME 类型这类词在任何代码库
+ *    都会反复出现，各处指的不是同一个业务概念——app 的导航参数
+ *    ARG_PLATFORM="platform"、解析请求的 put("platform", ...)、配置键
+ *    KEY="platform" 互不相干，抽成共享常量反而把无关模块绑死。
+ *    新增条目必须能说清"为什么各处互不相干"，说不清就别加：
+ *    那多半是真共享概念（音质词 standard/exhigh、平台 id netease、
+ *    提示语原文……），应该抽常量，而不是白名单糊弄过去。
+ *
+ * ② 代码片段：下面的提取正则会把同一行相邻两个字符串之间的代码
+ *    误认成一个字符串字面量，如 "http" || scheme == "https" 提取出
+ *    「 || scheme == 」、Song(id = "", artist = "") 提取出「, artist = 」、
+ *    song("9", ...) 一类调用提取出「), song(」。这类片段有明确形状，
+ *    按形状识别而不是逐条枚举，换个变量名也不会再冒出来。
+ */
+const GENERIC_WORDS = new Set([
+  // JSON 字段名 / 请求参数名 / 导航参数名（各接口各自的字段，不是本 App 的概念）
+  'platform',
+  'artist',
+  'quality',
+  'artwork',
+  // HTTP 标准头名
+  'Referer',
+  // MIME 标准名
+  'text/plain',
+  'application/json',
+]);
+
+function isCodeFragment(literal) {
+  return (
+    /^\s*[,)]/.test(literal) || // 以逗号/右括号开头：从表达式中间截出来的残片
+    /(==|!=|&&|\|\|)/.test(literal) || // 含比较/逻辑运算符：真字符串内容不会长这样
+    /^\s*[A-Za-z_]\w*\s*=\s*$/.test(literal) // 命名参数残片，如「artist = 」
+  );
+}
+
 function listFiles() {
   try {
     const out = execSync(
@@ -68,6 +106,8 @@ for (const file of code) {
     const literal = m[1];
     if (/^https?:|^androidx\.|^com\.|^kotlin\.|^java\.|%[sd]|^\s*$/.test(literal)) continue;
     if (CODE_WORDS.test(literal.trim())) continue;
+    if (GENERIC_WORDS.has(literal)) continue; // 纯巧合通用词，理由见 GENERIC_WORDS 注释
+    if (isCodeFragment(literal)) continue; // 正则跨字符串拼接出的代码残片，见 isCodeFragment
     if (/^:/.test(literal)) continue;
     if (/[${}]/.test(literal)) continue;
     if (!/[\u4e00-\u9fa5A-Za-z]/.test(literal)) continue;

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,6 +73,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.SongActionsSheet
 import com.yieyu.core.ui.formatDuration
@@ -307,7 +307,8 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(state.suggestions, key = { it }) { suggestion ->
-                        AssistChip(
+                        CapsuleChip(
+                            selected = false,
                             onClick = {
                                 dismissKeyboard()
                                 onIntent(SearchIntent.HistoryClicked(suggestion))
@@ -358,7 +359,8 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(state.history, key = { it }) { keyword ->
-                        AssistChip(
+                        CapsuleChip(
+                            selected = false,
                             onClick = {
                                 dismissKeyboard()
                                 onIntent(SearchIntent.HistoryClicked(keyword))

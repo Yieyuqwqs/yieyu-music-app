@@ -2,6 +2,7 @@ package com.yieyu.core.network.config
 
 import android.content.Context
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.source.SourceProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -174,7 +175,7 @@ class RemoteConfigRepository @Inject constructor(
         ) { "远程配置地址必须是 https（内网调试可用 http）：$url" }
         val request = Request.Builder()
             .url(target)
-            .header("Accept", "application/json")
+            .header("Accept", HttpDefaults.MIME_APPLICATION_JSON)
             .header("Cache-Control", "no-cache")
             .get()
             .build()

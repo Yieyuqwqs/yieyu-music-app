@@ -146,21 +146,23 @@ object SourceProtocol {
     /** 解析服务回报的**实际**音质 → 客户端档位 */
     fun qualityOf(word: String?, fallback: AudioQuality): AudioQuality =
         when (word?.trim()?.lowercase()) {
-            "master", "zhenpin", "jymaster" -> AudioQuality.MASTER
-            "flac24bit", "hires", "fl24", "hi_res", "lossless_24bit" -> AudioQuality.FLAC_24BIT
-            "flac", "lossless", "sq" -> AudioQuality.FLAC
-            "320k", "192k", "hq", "exhigh" -> AudioQuality.HIGH
-            "128k", "standard" -> AudioQuality.STANDARD
+            // 与档位 apiValue 同名的词直接引用 apiValue，不再各写一份
+            "master", "zhenpin", AudioQuality.MASTER.apiValue -> AudioQuality.MASTER
+            "flac24bit", AudioQuality.FLAC_24BIT.apiValue, "fl24", "hi_res", "lossless_24bit" ->
+                AudioQuality.FLAC_24BIT
+            "flac", AudioQuality.FLAC.apiValue, "sq" -> AudioQuality.FLAC
+            "320k", "192k", "hq", AudioQuality.HIGH.apiValue -> AudioQuality.HIGH
+            "128k", AudioQuality.STANDARD.apiValue -> AudioQuality.STANDARD
             else -> fallback
         }
 
     /** 远程配置的 minQuality 词 → 档位；不认识/空白 = 不限制 */
     fun minQualityOf(word: String?): AudioQuality? = when (word?.trim()?.lowercase()) {
-        "128k", "standard" -> AudioQuality.STANDARD
-        "320k", "exhigh" -> AudioQuality.HIGH
-        "flac", "lossless" -> AudioQuality.FLAC
-        "flac24bit", "hires" -> AudioQuality.FLAC_24BIT
-        "master", "jymaster" -> AudioQuality.MASTER
+        "128k", AudioQuality.STANDARD.apiValue -> AudioQuality.STANDARD
+        "320k", AudioQuality.HIGH.apiValue -> AudioQuality.HIGH
+        "flac", AudioQuality.FLAC.apiValue -> AudioQuality.FLAC
+        "flac24bit", AudioQuality.FLAC_24BIT.apiValue -> AudioQuality.FLAC_24BIT
+        "master", AudioQuality.MASTER.apiValue -> AudioQuality.MASTER
         else -> null
     }
 
@@ -184,7 +186,7 @@ object SourceProtocol {
         MusicPlatform.KUGOU -> "kugou"
         MusicPlatform.KUWO -> "kuwo"
         // 实测（2026-12-11）：platform=qishui + 歌单详情 track id 回 code 200 有 url
-        MusicPlatform.QISHUI -> "qishui"
+        MusicPlatform.QISHUI -> MusicPlatform.QISHUI.apiValue
         else -> null
     }
 

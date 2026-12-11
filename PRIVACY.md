@@ -45,6 +45,7 @@
 | `android.permission.FOREGROUND_SERVICE` | 后台播放的前台服务 | 退化为仅前台播放，切出去就停 |
 | `android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK` | 声明服务类型为媒体播放（Android 14+ 必需） | 系统直接拒绝启动服务，只能前台播放 |
 | `android.permission.POST_NOTIFICATIONS` | 媒体通知与通知栏控制 | 拒绝后**播放照常**，但没有通知栏控件；锁屏控制可能缺失 |
+| `android.permission.SYSTEM_ALERT_WINDOW` | 桌面歌词悬浮窗（在其他应用上方显示歌词）；只有用户在设置里主动开启桌面歌词时才申请，不开启不申请 | 拒绝后桌面歌词不可用，**其余功能不受影响**（播放、通知栏控制、应用内歌词照常） |
 
 **没有申请的权限**（这是设计决定，不是遗漏）：`READ_MEDIA_AUDIO`、`READ_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`、位置、通讯录、相机、麦克风。
 

@@ -15,4 +15,8 @@ class ImageLoaderHolder @Inject constructor(
         context.imageLoader.memoryCache?.clear()
         context.imageLoader.diskCache?.clear()
     }
+
+    /** Coil 磁盘缓存占用字节（设置页统计用；拿不到就 0，不编造） */
+    fun diskCacheSizeBytes(): Long =
+        runCatching { context.imageLoader.diskCache?.size ?: 0L }.getOrDefault(0L)
 }

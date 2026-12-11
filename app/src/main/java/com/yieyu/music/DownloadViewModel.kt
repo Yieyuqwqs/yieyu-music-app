@@ -46,10 +46,11 @@ class DownloadViewModel @Inject constructor(
     fun toggleFavorite(song: Song) = favorites.toggle(song)
 
     /**
-     * 撤销移除：重新入队。已完成的文件还在目录里时 enqueue 会跳过已存在的，
+     * 撤销移除：按原任务档位重新入队（不是当前下载音质偏好，撤销应该
+     * 回到移除前的样子）。已完成的文件还在目录里时 enqueue 会跳过已存在的，
      * 所以撤销对已完成项可能只是把任务找不回来——界面文案按这个事实写。
      */
-    fun restore(song: Song) {
-        downloads.enqueue(listOf(song))
+    fun restore(song: Song, quality: com.yieyu.core.domain.model.AudioQuality) {
+        downloads.enqueue(listOf(song), quality)
     }
 }

@@ -1,0 +1,100 @@
+package com.yieyu.core.domain.repository
+
+/**
+ * 音效调音参数（EQ / 混响 / 环绕 / Vinyl / Hi-Res / 主增益 / HRTF 意图）。
+ *
+ * 以前这些只活在播放页 UiState + 进程内快照里，进程一死全部回默认，
+ * 而 native 侧重启后也是默认——用户调好的音效每次冷启动都要重调。
+ * 现在统一落这一份偏好：播放器 setter 每次改动都写，播放器初始化时按
+ * 「主增益 → EQ → 混响(+干湿) → 环绕 → Vinyl → Hi-Res」的顺序下发恢复，
+ * 第一次 prepare 之前就已就位，不会先以默认音效出声再跳变。
+ *
+ * HRTF 例外：只持久化「上次开着」的意图 [hrtfWanted]，**不自动恢复开启**。
+ * 取舍：HRTF 依赖传感器姿态与耳机佩戴状态，冷启动自动开会启动传感器
+ * 持续耗电，且没戴耳机时双耳渲染只会把声场弄怪；手动开一次的成本低，
+ * 界面会明确提示「上次开着，需手动打开」，不假装已恢复。
+ */
+data class AudioEffectOptions(
+    /** EQ 开关（与预设独立，允许自定义曲线时开着但预设为 OFF） */
+    val eqEnabled: Boolean = false,
+    /** 内置 EQ 预设名（EqPreset 枚举名，如 "BASS"）；null/OFF = 没选内置预设 */
+    val eqPresetName: String? = null,
+    /** 当前曲线是用户自存曲线时记名字（仅界面高亮）；选内置/手改后清空 */
+    val eqCustomName: String? = null,
+    /** 31 段增益 dB，恒 31 个（不足补 0、超出截断，见 [normalized]） */
+    val eqGainsDb: List<Float> = List(EQ_BAND_COUNT) { 0f },
+    /** 混响房间：0 = 关，1..13 对应 ReverbIr.ROOMS */
+    val reverbPreset: Int = 0,
+    /** 效果量推子 0..1（界面值；下发 C 层时换算成 [reverbWetGain]） */
+    val reverbWet: Float = 0.35f,
+    /** 原声音量 0..2（老项目的「原声音量」推子） */
+    val reverbDry: Float = 1f,
+    /** 效果音量 0..2.4（240%）；与 [reverbWet] 分开存，避免换算浮点漂移 */
+    val reverbWetGain: Float = 0.84f,
+    /** 环绕：0 = 关 1 = 声场 2 = 沉浸 3 = 旋转 */
+    val surroundMode: Int = 0,
+    val surroundAmount: Float = 0.35f,
+    val surroundSpeedHz: Float = 0.12f,
+    /** Vinyl（黑胶/胆机）开关与含量；三个子项界面暂无独立开关，恒开但仍存，免得以后加开关时丢状态 */
+    val vinylEnabled: Boolean = false,
+    val vinylAmount: Float = 0.35f,
+    val vinylTube: Boolean = true,
+    val vinylNoise: Boolean = true,
+    val vinylWow: Boolean = true,
+    /** 升频目标率：0 = 关，96000 / 192000 */
+    val hiresTarget: Int = 0,
+    /** 上次 HRTF 开关意图；重启只提示手动开，不自动开启（理由见类注释） */
+    val hrtfWanted: Boolean = false,
+    /**
+     * 主增益（1.0 = 原样）。
+     *
+     * null = 这份偏好里从没存过：老版本主增益只存在播放快照里，
+     * 首次升级时播放器会从快照迁移过来再落盘，之后以这里为准
+     * （快照只在有队列时才写，空队列改增益以前根本存不下）。
+     */
+    val masterGain: Float? = null,
+) {
+    /** 钳制全部数值：持久化被写脏 / NaN 时回退安全值，绝不把非法值喂给 native */
+    fun normalized(): AudioEffectOptions = copy(
+        eqPresetName = eqPresetName?.takeIf { it.isNotBlank() }?.take(MAX_NAME_LENGTH),
+        eqCustomName = eqCustomName?.takeIf { it.isNotBlank() }?.take(MAX_NAME_LENGTH),
+        eqGainsDb = List(EQ_BAND_COUNT) { index ->
+            val db = eqGainsDb.getOrNull(index) ?: 0f
+            if (db.isFinite()) db.coerceIn(-EQ_MAX_DB, EQ_MAX_DB) else 0f
+        },
+        reverbPreset = reverbPreset.coerceIn(0, MAX_REVERB_PRESET),
+        reverbWet = finiteOr(reverbWet, 0.35f).coerceIn(0f, 1f),
+        reverbDry = finiteOr(reverbDry, 1f).coerceIn(0f, 2f),
+        reverbWetGain = finiteOr(reverbWetGain, 0.84f).coerceIn(0f, 2.4f),
+        surroundMode = surroundMode.coerceIn(0, 3),
+        surroundAmount = finiteOr(surroundAmount, 0.35f).coerceIn(0f, 1f),
+        surroundSpeedHz = finiteOr(surroundSpeedHz, 0.12f).coerceIn(0f, 2f),
+        vinylAmount = finiteOr(vinylAmount, 0.35f).coerceIn(0f, 1f),
+        hiresTarget = when (hiresTarget) { 96_000, 192_000 -> hiresTarget else -> 0 },
+        masterGain = masterGain?.let { gain ->
+            if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f
+        },
+    )
+
+    companion object {
+        const val EQ_BAND_COUNT = 31
+        /**
+         * 持久化钳制 ±16dB：比调音面板推子（±12dB）宽一档，
+         * 因为 C 层内置预设最高到 12.5dB，钳到 12 会让恢复的曲线和选预设时不一样。
+         * native 侧另有 ±48 的硬钳。
+         */
+        const val EQ_MAX_DB = 16f
+        const val MAX_REVERB_PRESET = 13
+        const val MIN_MASTER_GAIN = 0.1f
+        const val MAX_MASTER_GAIN = 4f
+        private const val MAX_NAME_LENGTH = 64
+
+        private fun finiteOr(value: Float, fallback: Float): Float =
+            if (value.isFinite()) value else fallback
+    }
+}
+
+interface AudioEffectSettings {
+    fun options(): AudioEffectOptions
+    fun update(options: AudioEffectOptions)
+}

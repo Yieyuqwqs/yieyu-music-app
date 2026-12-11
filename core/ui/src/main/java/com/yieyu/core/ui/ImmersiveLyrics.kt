@@ -35,12 +35,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.util.LyricTiming
 import kotlinx.coroutines.delay
+
+/** 间奏呼吸点在歌词 LazyColumn 里的 item key（播放页歌词窗共用同一 key） */
+const val INTERLUDE_PRELUDE_KEY = "interlude-prelude"
 
 /** 一个字块的时间轴（逐字歌词）；为空表示这行只有行级时间 */
 data class LyricWordUi(val text: String, val startMs: Long, val durationMs: Long = 0L)
@@ -159,11 +163,14 @@ fun ImmersiveLyrics(
         modifier = modifier.fillMaxSize().lyricEntrance(linesKey),
         contentPadding = PaddingValues(vertical = 180.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        // 行间间距随行距设置缩放（基准行距 1.45 时 ≈ 原 18dp）
+        verticalArrangement = Arrangement.spacedBy(
+            (12.5f * settings.lyricLineSpacing).dp,
+        ),
     ) {
         if (showInterlude && activeIndex < 0) {
             // 前奏：呼吸点在第一行上方
-            item(key = "interlude-prelude") {
+            item(key = INTERLUDE_PRELUDE_KEY) {
                 Box(
                     Modifier.fillMaxWidth().padding(bottom = 4.dp),
                     contentAlignment = Alignment.Center,
@@ -186,6 +193,8 @@ fun ImmersiveLyrics(
                 baseColor = baseColor,
                 animationEnabled = settings.lyricAnimationEnabled,
                 intensity = settings.lyricAnimationIntensity,
+                typeScale = settings.lyricTypeScale(),
+                fontFamily = settings.lyricFontFamily.toComposeFontFamily(),
                 blurSuppressed = manualScrolling,
                 onClick = onLineClick?.let { { it(line.timeMs) } },
             )
@@ -214,6 +223,8 @@ private fun LyricLineItem(
     baseColor: Color,
     animationEnabled: Boolean,
     intensity: Float,
+    typeScale: LyricTypeScale,
+    fontFamily: FontFamily,
     blurSuppressed: Boolean,
     onClick: (() -> Unit)?,
 ) {
@@ -260,12 +271,16 @@ private fun LyricLineItem(
                 isPlaying = isPlaying,
                 activeColor = activeColor,
                 dimColor = baseColor.copy(alpha = 0.45f),
+                fontSize = typeScale.immersiveSp.sp,
+                lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
+                fontFamily = fontFamily,
             )
         } else {
             Text(
                 text = line.text,
-                fontSize = 19.sp,
-                lineHeight = 28.sp,
+                fontSize = typeScale.immersiveSp.sp,
+                lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
+                fontFamily = fontFamily,
                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (isActive) activeColor else baseColor,
                 textAlign = TextAlign.Center,
@@ -279,8 +294,9 @@ private fun LyricLineItem(
         ) {
             Text(
                 text = line.translation.orEmpty(),
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
+                fontSize = typeScale.translationSp.sp,
+                lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,
+                fontFamily = fontFamily,
                 color = activeColor.copy(alpha = 0.82f),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 2.dp),
@@ -293,8 +309,9 @@ private fun LyricLineItem(
         ) {
             Text(
                 text = line.roma.orEmpty(),
-                fontSize = 13.sp,
-                lineHeight = 16.sp,
+                fontSize = typeScale.romaSp.sp,
+                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                fontFamily = fontFamily,
                 color = baseColor.copy(alpha = 0.68f),
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 1.dp),
@@ -305,8 +322,9 @@ private fun LyricLineItem(
             line.translation?.let { text ->
                 Text(
                     text = text,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    fontSize = typeScale.romaSp.sp,
+                    lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                    fontFamily = fontFamily,
                     color = baseColor.copy(alpha = 0.55f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 2.dp),

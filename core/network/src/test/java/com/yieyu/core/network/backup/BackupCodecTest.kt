@@ -1,0 +1,143 @@
+package com.yieyu.core.network.backup
+
+import com.yieyu.core.domain.model.EqCurve
+import com.yieyu.core.domain.model.LibrarySnapshot
+import com.yieyu.core.domain.model.PlayRecord
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.ThemeSettings
+import com.yieyu.core.domain.model.UserPlaylist
+import com.yieyu.core.domain.repository.AudioEffectOptions
+import com.yieyu.core.domain.repository.BackupException
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.PlaybackOptions
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BackupCodecTest {
+
+    private fun song(id: String, source: MusicPlatform = MusicPlatform.NETEASE) = Song(
+        id = id,
+        title = "歌$id",
+        artist = "歌手$id",
+        album = "专辑$id",
+        coverUrl = "https://example.com/$id.jpg",
+        durationMs = 123_000L,
+        source = source,
+    )
+
+    private fun sampleLibrary() = LibrarySnapshot(
+        favorites = listOf(song("1"), song("2", MusicPlatform.QQ)),
+        recents = listOf(PlayRecord(song("3"), 9_000L)),
+        playlists = listOf(
+            UserPlaylist(
+                id = "p1", name = "我的单", createdAt = 1_000L, updatedAt = 2_000L,
+                songs = listOf(song("4")),
+            ),
+        ),
+    )
+
+    private fun export(
+        theme: ThemeSettings = ThemeSettings(
+            backgroundImagePath = "/data/user/0/com.yieyu.musicplayer/files/bg.jpg",
+            accentArgb = 0xFF112233.toInt(),
+        ),
+    ): String = BackupCodec.encode(
+        library = sampleLibrary(),
+        playback = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
+        audioEffects = AudioEffectOptions(eqEnabled = true, reverbPreset = 3, masterGain = 1.2f),
+        platform = MusicPlatform.KUWO,
+        searchHistory = listOf("周杰伦", "林俊杰"),
+        theme = theme,
+        eqPresets = listOf(EqCurve("我的曲线", List(31) { 1f })),
+        nowMs = 123_456L,
+    )
+
+    @Test
+    fun roundTrip_preservesWhitelistedData() {
+        val data = BackupCodec.decode(export())
+        assertEquals(123_456L, data.exportedAtMs)
+        assertEquals(2, data.library.favorites.size)
+        assertEquals(MusicPlatform.QQ, data.library.favorites[1].source)
+        assertEquals(1, data.library.playlists.size)
+        assertEquals("我的单", data.library.playlists[0].name)
+        assertEquals(1, data.library.recents.size)
+        assertEquals(1.5f, data.playback?.speed)
+        assertEquals(3_000, data.playback?.crossfadeMs)
+        assertEquals(MusicPlatform.KUWO, data.platform)
+        assertEquals(true, data.audioEffects?.eqEnabled)
+        assertEquals(3, data.audioEffects?.reverbPreset)
+        assertEquals(listOf("周杰伦", "林俊杰"), data.searchHistory)
+        assertEquals(0xFF112233.toInt(), data.theme?.accentArgb)
+        assertEquals(1, data.eqPresets.size)
+        assertEquals(31, data.eqPresets[0].gainsDb.size)
+    }
+
+    @Test
+    fun export_neverContainsSecretsOrLocalPaths() {
+        val text = export().lowercase()
+        // 白名单之外：密钥/登录态/背景图路径在结构上就不该出现
+        for (forbidden in listOf(
+            "apikey", "api_key", "x-request-key", "cookie", "token",
+            "backgroundimagepath", "/data/user", "baseurl", "allowcleartext",
+        )) {
+            assertFalse("备份不应包含 $forbidden", text.contains(forbidden))
+        }
+        // 背景图路径恢复时为 null（由调用方保留本机现值）
+        assertEquals(null, BackupCodec.decode(export()).theme?.backgroundImagePath)
+    }
+
+    @Test
+    fun decode_rejectsTamperedChecksum() {
+        val tampered = export().replace("我的单", "被改过的单")
+        val error = assertThrows(BackupException::class.java) { BackupCodec.decode(tampered) }
+        assertTrue(error.message!!.contains("校验"))
+    }
+
+    @Test
+    fun decode_rejectsWrongFormatAndNewerVersion() {
+        assertThrows(BackupException::class.java) { BackupCodec.decode("{}") }
+        assertThrows(BackupException::class.java) { BackupCodec.decode("不是 json") }
+        val newer = export().replace("\"version\": 1", "\"version\": 99")
+        val error = assertThrows(BackupException::class.java) { BackupCodec.decode(newer) }
+        assertTrue(error.message!!.contains("版本"))
+    }
+
+    @Test
+    fun decode_ignoresInjectedUnknownFields() {
+        // 有人往备份里塞 apiKey：未知字段被忽略，绝不读进来（校验和也不覆盖它，
+        // 因为校验和只算白名单 payload——塞的东西根本不参与恢复）
+        val injected = export().replace(
+            "\"payload\": {",
+            "\"payload\": { \"apiKey\": \"should-not-be-read\",",
+        )
+        val data = BackupCodec.decode(injected)
+        assertEquals(2, data.library.favorites.size)
+    }
+
+    @Test
+    fun mergeLibrary_unionsFavoritesAndPlaylistSongs() {
+        val current = LibrarySnapshot(
+            favorites = listOf(song("1")),
+            playlists = listOf(
+                UserPlaylist(
+                    id = "p1", name = "本机名", createdAt = 0L,
+                    songs = listOf(song("4")),
+                ),
+            ),
+            recents = listOf(PlayRecord(song("3"), 5_000L)),
+        )
+        val imported = sampleLibrary()
+        val merged = BackupCodec.mergeLibrary(current, imported)
+        // 收藏并集：1（本机）+ 2（备份），不重复
+        assertEquals(listOf("1", "2"), merged.favorites.map { it.id })
+        // 同 id 歌单：保留本机名，曲目并集（4 已有，不重复）
+        assertEquals(1, merged.playlists.size)
+        assertEquals("本机名", merged.playlists[0].name)
+        assertEquals(listOf("4"), merged.playlists[0].songs.map { it.id })
+        // 最近播放同歌取最新时间
+        assertEquals(9_000L, merged.recents.first { it.song.id == "3" }.playedAt)
+    }
+}

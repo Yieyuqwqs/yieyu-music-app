@@ -24,8 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +43,8 @@ import coil.compose.AsyncImage
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.ui.AccentSwatches
+import com.yieyu.core.ui.CapsuleSlider
+import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.BackgroundImageStore
 import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -157,6 +157,7 @@ class AppearanceViewModel @Inject constructor(
     fun setBlur(value: Float) = preview { it.copy(blurRadiusDp = value) }
     fun setScrim(value: Float) = preview { it.copy(scrimAlpha = value) }
     fun setGlass(value: Float) = preview { it.copy(glassAlpha = value) }
+    fun setGlassBlur(value: Float) = preview { it.copy(glassBlurRadiusDp = value) }
     fun setLyricAnimationIntensity(value: Float) =
         preview { it.copy(lyricAnimationIntensity = value) }
 
@@ -189,6 +190,7 @@ class AppearanceViewModel @Inject constructor(
                 blurRadiusDp = pending.blurRadiusDp,
                 scrimAlpha = pending.scrimAlpha,
                 glassAlpha = pending.glassAlpha,
+                glassBlurRadiusDp = pending.glassBlurRadiusDp,
                 lyricAnimationIntensity = pending.lyricAnimationIntensity,
                 lyricDepthBlurMaxDp = pending.lyricDepthBlurMaxDp,
                 lyricDepthBlurFalloff = pending.lyricDepthBlurFalloff,
@@ -364,6 +366,22 @@ fun AppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
             AppearanceSlider(
+                label = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    "玻璃模糊（毛玻璃）"
+                } else {
+                    "玻璃模糊（本机低于 Android 12，无真模糊，靠加重玻璃底色）"
+                },
+                valueText = if (settings.glassBlurRadiusDp <= 0f) {
+                    "关"
+                } else {
+                    "${settings.glassBlurRadiusDp.toInt()} dp"
+                },
+                value = settings.glassBlurRadiusDp,
+                range = 0f..ThemeSettings.MAX_GLASS_BLUR_DP,
+                onChange = viewModel::setGlassBlur,
+                onFinished = viewModel::commitPreview,
+            )
+            AppearanceSlider(
                 label = "玻璃卡透明度",
                 valueText = "${(settings.glassAlpha * 100).toInt()}%",
                 value = settings.glassAlpha,
@@ -505,7 +523,7 @@ private fun AppearanceSlider(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Slider(
+        CapsuleSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             onValueChangeFinished = onFinished,
@@ -531,6 +549,6 @@ private fun AppearanceSwitch(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onChange)
+        CapsuleSwitch(checked = checked, onCheckedChange = onChange)
     }
 }

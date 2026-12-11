@@ -22,7 +22,7 @@ internal data class SongDto(
     val artistId: String? = null,
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
-    val source: String = "netease",
+    val source: String = MusicPlatform.NETEASE.apiValue,
 )
 
 internal fun Song.toDto(): SongDto = SongDto(

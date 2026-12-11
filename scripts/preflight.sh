@@ -42,9 +42,75 @@ done
 [ $BAD -eq 0 ] && ok "包名/路径一致（$(find . -name '*.kt' -o -name '*.java' | wc -l) 个文件）"
 
 # ---------- 3. 大括号平衡 ----------
+# 不能用 tr 直接数：字符串/注释里的 { 不是代码（Kuwo 的 "{'AARTIST':"、
+# PlatformSearchProvider 注释里的 callback({...}) 都误报过）。
+# awk 词法扫描：跳过行注释、块注释（Kotlin 可嵌套，C/C++ 不嵌套）、
+# 普通字符串与字符字面量（含转义）、Kotlin 三引号 raw 字符串、
+# C++ raw 字符串 R"delim(...)delim"。Kotlin 模板 ${} 里的括号本身平衡，
+# 整串跳过不影响计数。只依赖 awk，没有 node 也能跑。
+brace_counts() {
+  case "$1" in *.kt) _k=1 ;; *) _k=0 ;; esac
+  awk -v kotlin="$_k" '
+    BEGIN { state = 0; depth = 0; nopen = 0; nclose = 0; delim = "" }
+    # state: 0 代码 1 行注释 2 块注释 3 字符串 4 三引号 raw 5 字符字面量 6 C++ raw
+    {
+      line = $0; n = length(line); i = 1
+      while (i <= n) {
+        c = substr(line, i, 1); d = substr(line, i + 1, 1); e = substr(line, i + 2, 1)
+        if (state == 0) {
+          if (c == "/" && d == "/") { state = 1; i = n + 1 }
+          else if (c == "/" && d == "*") { state = 2; depth = 1; i += 2 }
+          else if (kotlin && c == "\"" && d == "\"" && e == "\"") { state = 4; i += 3 }
+          else if (!kotlin && c == "R" && d == "\"") {
+            # 试解析 C++ raw 字符串定界符 R"delim( ；解析不出就当普通代码
+            j = i + 2; delim = ""
+            while (j <= n && substr(line, j, 1) != "(" && length(delim) <= 16) {
+              delim = delim substr(line, j, 1); j++
+            }
+            if (j <= n && substr(line, j, 1) == "(" && delim ~ /^[A-Za-z0-9_]*$/) {
+              state = 6; i = j + 1
+            } else { delim = ""; i++ }
+          }
+          else if (c == "\"") { state = 3; i++ }
+          else if (c == "\047") {
+            # C++ 数字分隔符 1\047000 不是字符字面量开头
+            if (!kotlin && substr(line, i - 1, 1) ~ /[0-9]/ && d ~ /[0-9]/) i++
+            else { state = 5; i++ }
+          }
+          else {
+            if (c == "{") nopen++
+            else if (c == "}") nclose++
+            i++
+          }
+        } else if (state == 2) {
+          if (kotlin && c == "/" && d == "*") { depth++; i += 2 }
+          else if (c == "*" && d == "/") { depth--; i += 2; if (depth == 0) state = 0 }
+          else i++
+        } else if (state == 3 || state == 5) {
+          q = (state == 3 ? "\"" : "\047")
+          if (c == "\\") i += 2
+          else if (c == q) { state = 0; i++ }
+          else i++
+        } else if (state == 4) {
+          if (c == "\"" && d == "\"" && e == "\"") { state = 0; i += 3 }
+          else i++
+        } else if (state == 6) {
+          term = ")" delim "\""
+          if (substr(line, i, length(term)) == term) { state = 0; i += length(term) }
+          else i++
+        } else i++
+      }
+      # 行尾：未闭合的字符串/字符字面量就此结束，别把整份文件吞掉；
+      # 行注释结束（C/C++ 行尾反斜杠续行除外，注释延续到下一行）
+      if (state == 3 || state == 5) state = 0
+      else if (state == 1 && (kotlin || substr(line, n, 1) != "\\")) state = 0
+    }
+    END { print nopen, nclose }
+  ' "$1"
+}
 BAD=0
 for f in $(find . -name '*.kt' -o -name '*.c' -o -name '*.cpp' -o -name '*.h'); do
-  o=$(tr -cd '{' < "$f" | wc -c); c=$(tr -cd '}' < "$f" | wc -c)
+  set -- $(brace_counts "$f"); o=$1; c=$2
   if [ "$o" != "$c" ]; then fail "括号不平衡 $f ($o/$c)"; BAD=1; fi
 done
 [ $BAD -eq 0 ] && ok "括号平衡"
