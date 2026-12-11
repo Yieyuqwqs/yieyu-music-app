@@ -120,8 +120,12 @@ fun HomeGreetingHeader(
         boundaryTick++
     }
 
-    // 习惯只以「有没有」为缓存键：数据到位后算一次，之后播放结算再变也不跳文案
-    val text = remember(boundaryTick, prefs, english, habits.isEmpty) {
+    // 习惯只以「有没有/情绪/常听歌」为缓存键：数据到位后算一次，
+    // 播放结算让次数微变也不跳文案（情绪或常听歌真变了才换）
+    val text = remember(
+        boundaryTick, prefs, english,
+        habits.isEmpty, habits.recentMood, habits.recentTopSongTitle,
+    ) {
         val now = Calendar.getInstance()
         val midnight = (now.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -206,9 +210,9 @@ fun HomeGreetingSettingsSection(
     SettingsToggleRow(
         title = tr("首页问候语", "Home greeting"),
         hint = tr(
-            "按时段、星期和饭点换一句问候，偶尔提一句你的听歌习惯（只用本地统计）；关掉只显示简洁标题",
-            "A greeting that follows the time of day, weekday and mealtimes, " +
-                "now and then mentioning your listening habits (local stats only). " +
+            "按时段、星期、饭点和你最近常听的歌换一句问候（只用本地统计，不联网）；关掉只显示简洁标题",
+            "A greeting that follows the time of day, weekday, mealtimes and " +
+                "what you've been playing lately (local stats only, no network). " +
                 "Off shows a plain title.",
         ),
         checked = prefs.enabled,

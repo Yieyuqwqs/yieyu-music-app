@@ -205,8 +205,12 @@ class HomeGreetingTest {
                 .subtitle.orEmpty()
         }
         assertTrue(subs.any { it.contains("连续听歌 6 天") })
-        assertTrue(subs.any { it.contains("周杰伦") })
         assertTrue(subs.any { it.contains("这么晚还在听") })
+        // 常听歌手走标题路（五路轮换之一），不再占副标题
+        val titles = (0L until 120L).map {
+            pick(hour = 20, minute = 30, weekday = 3, epochDay = 20_000L + it, habits = habits).title
+        }
+        assertTrue(titles.any { it.contains("周杰伦") })
         // 白天不念「这么晚还在听」
         val daySubs = (0L until 60L).map {
             pick(hour = 15, minute = 0, weekday = 3, epochDay = 20_000L + it, habits = habits)
@@ -272,5 +276,122 @@ class HomeGreetingTest {
         val thinHabits = GreetingHabits.derive(thin, recentDayStarts, now - 3 * 3_600_000L, now)
         assertNull(thinHabits.recentTopArtist)
         assertFalse(thinHabits.listenedRecently)
+    }
+
+    // ---------- 情绪边界（文案库规范） ----------
+
+    @Test
+    fun emotionBoundary_lateNightUpliftingNoGloomyLines() {
+        // 熬夜听嗨歌：扫 120 天，深夜不出现 emo/伤感/想哭/睡不着等丧文案
+        val habits = GreetingHabits(recentMood = GreetingMood.UPLIFTING, listenedRecently = true)
+        val texts = (0L until 120L).map {
+            val g = pick(hour = 2, minute = 0, weekday = 3, epochDay = 20_000L + it,
+                nickname = "夜雨", habits = habits)
+            g.title + " " + g.subtitle.orEmpty()
+        }
+        val gloomy = listOf("Emo", "emo 的歌", "伤感", "想哭", "睡不着", "情绪总是放大", "小珍珠", "想起谁")
+        assertTrue(texts.none { text -> gloomy.any { it in text } })
+        // 嗨歌常听文案会出现（搞怪路），且带昵称
+        assertTrue(texts.any { it.contains("歌单很带劲") && it.contains("夜雨") })
+    }
+
+    @Test
+    fun emotionBoundary_sadListeningNoTeasingLines() {
+        // 常听悲伤歌：任何时段都不调侃（小珍珠/想起谁），深夜只递纸巾
+        val habits = GreetingHabits(
+            recentMood = GreetingMood.SAD,
+            recentTopSongTitle = "分手快乐",
+            recentTopSongPlays = 12,
+        )
+        for (hour in listOf(2, 9, 15, 20)) {
+            val texts = (0L until 120L).map {
+                val g = pick(hour = hour, minute = 0, weekday = 3, epochDay = 20_000L + it,
+                    nickname = "夜雨", habits = habits)
+                g.title + " " + g.subtitle.orEmpty()
+            }
+            assertTrue("hour=$hour", texts.none { it.contains("小珍珠") || it.contains("想起谁") })
+        }
+        val late = (0L until 120L).map {
+            val g = pick(hour = 2, minute = 0, weekday = 3, epochDay = 20_000L + it,
+                nickname = "夜雨", habits = habits)
+            g.title + " " + g.subtitle.orEmpty()
+        }
+        // 递纸巾路：emo 常听文案 + 温柔副标题会出现，不追问不嘲笑
+        assertTrue(late.any { it.contains("又是 emo 的歌") && it.contains("陪你") })
+        assertTrue(late.any { it.contains("不用解释") })
+    }
+
+    @Test
+    fun habitLines_topSongWithRealCountAndNickname() {
+        val habits = GreetingHabits(recentTopSongTitle = "晴天", recentTopSongPlays = 20)
+        val texts = (0L until 120L).map {
+            val g = pick(hour = 20, minute = 30, weekday = 3, epochDay = 20_000L + it,
+                nickname = "夜雨", habits = habits)
+            g.title + " " + g.subtitle.orEmpty()
+        }
+        assertTrue(texts.any { it.contains("《晴天》") && it.contains("20 遍") && it.contains("夜雨") })
+        assertTrue(texts.none { it.contains("{name}") })
+        // 情绪判不准时只问故事，不声称心情不好
+        assertTrue(texts.none { it.contains("心情不太好") })
+        // 无数据：常听/情绪文案一条都不编造
+        val empty = (0L until 120L).map {
+            pick(hour = 20, minute = 30, weekday = 3, epochDay = 20_000L + it).title
+        }
+        assertTrue(empty.none {
+            it.contains("听了好多遍") || it.contains("emo 的歌") || it.contains("歌单很带劲") ||
+                it.contains("最近总听")
+        })
+    }
+
+    @Test
+    fun derive_moodAndTopSongConservative() {
+        val dayMs = 86_400_000L
+        val todayStart = 20_000L * dayMs
+        val recentDayStarts = (0L until 10L).map { todayStart - it * dayMs }
+        val now = todayStart + 2 * 3_600_000L
+        fun stat(id: String, title: String, plays: Int) = SongPlayStat(
+            Song(id = id, title = title, artist = "某歌手"),
+            playCount = plays, listenedMs = plays * 180_000L, lastPlayedAt = now - 3_600_000L,
+        )
+
+        // 悲伤占绝对多数 -> SAD，常听歌取次数最高
+        val sad = GreetingHabits.derive(
+            ListeningStatsSnapshot(songs = listOf(
+                stat("1", "伤感的眼泪", 8), stat("2", "分手之后", 5), stat("3", "晴天", 4),
+            )),
+            recentDayStarts, now - 60_000L, now,
+        )
+        assertEquals(GreetingMood.SAD, sad.recentMood)
+        assertEquals("伤感的眼泪", sad.recentTopSongTitle)
+        assertEquals(8, sad.recentTopSongPlays)
+
+        // 嗨歌占绝对多数 -> UPLIFTING
+        val up = GreetingHabits.derive(
+            ListeningStatsSnapshot(songs = listOf(
+                stat("1", "快乐派对", 9), stat("2", "阳光舞曲", 6), stat("3", "晴天", 3),
+            )),
+            recentDayStarts, now - 60_000L, now,
+        )
+        assertEquals(GreetingMood.UPLIFTING, up.recentMood)
+
+        // 两边接近 / 关键词自相矛盾 / 数据太薄 -> UNKNOWN，不猜
+        val mixed = GreetingHabits.derive(
+            ListeningStatsSnapshot(songs = listOf(
+                stat("1", "伤感的眼泪", 5), stat("2", "快乐派对", 5),
+            )),
+            recentDayStarts, 0L, now,
+        )
+        assertEquals(GreetingMood.UNKNOWN, mixed.recentMood)
+        val contradictory = GreetingHabits.derive(
+            ListeningStatsSnapshot(songs = listOf(stat("1", "快乐分手", 10))),
+            recentDayStarts, 0L, now,
+        )
+        assertEquals(GreetingMood.UNKNOWN, contradictory.recentMood)
+        val thin = GreetingHabits.derive(
+            ListeningStatsSnapshot(songs = listOf(stat("1", "伤感的眼泪", 2))),
+            recentDayStarts, 0L, now,
+        )
+        assertEquals(GreetingMood.UNKNOWN, thin.recentMood)
+        assertNull(thin.recentTopSongTitle) // 只听 2 遍不算常听歌
     }
 }
