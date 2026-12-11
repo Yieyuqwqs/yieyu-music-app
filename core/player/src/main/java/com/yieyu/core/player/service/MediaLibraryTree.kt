@@ -3,6 +3,7 @@ package com.yieyu.core.player.service
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import com.google.common.collect.ImmutableList
@@ -97,7 +98,7 @@ class YieyuLibraryCallback(
         session: MediaLibraryService.MediaLibrarySession,
         browser: MediaSession.ControllerInfo,
         params: MediaLibraryService.LibraryParams?,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<MediaItem>> {
+    ): ListenableFuture<LibraryResult<MediaItem>> {
         // 车机「最近播放」入口（recent root hint）：直接把最近播放当根，
         // 否则车机首页的最近播放卡片会是空的。
         val root = if (params?.isRecent == true) {
@@ -116,7 +117,7 @@ class YieyuLibraryCallback(
                 .build()
         }
         return Futures.immediateFuture(
-            MediaLibraryService.LibraryResult.ofItem(root, params),
+            LibraryResult.ofItem(root, params),
         )
     }
 
@@ -127,15 +128,15 @@ class YieyuLibraryCallback(
         page: Int,
         pageSize: Int,
         params: MediaLibraryService.LibraryParams?,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<ImmutableList<MediaItem>>> {
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
         val children = childrenOf(parentId)
             ?: return Futures.immediateFuture(
-                MediaLibraryService.LibraryResult.ofError(
-                    MediaLibraryService.LibraryResult.RESULT_ERROR_BAD_VALUE,
+                LibraryResult.ofError(
+                    LibraryResult.RESULT_ERROR_BAD_VALUE,
                 ),
             )
         return Futures.immediateFuture(
-            MediaLibraryService.LibraryResult.ofItemList(pageOf(children, page, pageSize), params),
+            LibraryResult.ofItemList(pageOf(children, page, pageSize), params),
         )
     }
 
@@ -143,15 +144,15 @@ class YieyuLibraryCallback(
         session: MediaLibraryService.MediaLibrarySession,
         browser: MediaSession.ControllerInfo,
         mediaId: String,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<MediaItem>> {
+    ): ListenableFuture<LibraryResult<MediaItem>> {
         val item = itemOf(mediaId)
             ?: return Futures.immediateFuture(
-                MediaLibraryService.LibraryResult.ofError(
-                    MediaLibraryService.LibraryResult.RESULT_ERROR_BAD_VALUE,
+                LibraryResult.ofError(
+                    LibraryResult.RESULT_ERROR_BAD_VALUE,
                 ),
             )
         return Futures.immediateFuture(
-            MediaLibraryService.LibraryResult.ofItem(item, null),
+            LibraryResult.ofItem(item, null),
         )
     }
 
@@ -160,22 +161,22 @@ class YieyuLibraryCallback(
         browser: MediaSession.ControllerInfo,
         parentId: String,
         params: MediaLibraryService.LibraryParams?,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<Void>> {
+    ): ListenableFuture<LibraryResult<Void>> {
         synchronized(subscribers) {
             subscribers.getOrPut(parentId) { mutableMapOf() }[browser] = fingerprintOf(parentId)
         }
-        return Futures.immediateFuture(MediaLibraryService.LibraryResult.ofVoid())
+        return Futures.immediateFuture(LibraryResult.ofVoid())
     }
 
     override fun onUnsubscribe(
         session: MediaLibraryService.MediaLibrarySession,
         browser: MediaSession.ControllerInfo,
         parentId: String,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<Void>> {
+    ): ListenableFuture<LibraryResult<Void>> {
         synchronized(subscribers) {
             subscribers[parentId]?.remove(browser)
         }
-        return Futures.immediateFuture(MediaLibraryService.LibraryResult.ofVoid())
+        return Futures.immediateFuture(LibraryResult.ofVoid())
     }
 
     /**
@@ -208,15 +209,15 @@ class YieyuLibraryCallback(
         browser: MediaSession.ControllerInfo,
         query: String,
         params: MediaLibraryService.LibraryParams?,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<Void>> {
-        val future = SettableFuture.create<MediaLibraryService.LibraryResult<Void>>()
+    ): ListenableFuture<LibraryResult<Void>> {
+        val future = SettableFuture.create<LibraryResult<Void>>()
         scope.launch {
             val results = search(query)
             // 协议要求：先 notify 结果条数，浏览器再来 onGetSearchResult 取明细
             runCatching {
                 session.notifySearchResultChanged(browser, query, results.size, params)
             }
-            future.set(MediaLibraryService.LibraryResult.ofVoid())
+            future.set(LibraryResult.ofVoid())
         }
         return future
     }
@@ -228,11 +229,11 @@ class YieyuLibraryCallback(
         page: Int,
         pageSize: Int,
         params: MediaLibraryService.LibraryParams?,
-    ): ListenableFuture<MediaLibraryService.LibraryResult<ImmutableList<MediaItem>>> {
+    ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
         val cached = searchCache?.takeIf { it.first == query }?.second
         if (cached != null) {
             return Futures.immediateFuture(
-                MediaLibraryService.LibraryResult.ofItemList(
+                LibraryResult.ofItemList(
                     pageOf(searchItems(query, cached), page, pageSize),
                     params,
                 ),
@@ -240,11 +241,11 @@ class YieyuLibraryCallback(
         }
         // 没走 onSearch 直接取结果（或进程重启丢了缓存）：现搜一次再回
         val future =
-            SettableFuture.create<MediaLibraryService.LibraryResult<ImmutableList<MediaItem>>>()
+            SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
         scope.launch {
             val results = search(query)
             future.set(
-                MediaLibraryService.LibraryResult.ofItemList(
+                LibraryResult.ofItemList(
                     pageOf(searchItems(query, results), page, pageSize),
                     params,
                 ),

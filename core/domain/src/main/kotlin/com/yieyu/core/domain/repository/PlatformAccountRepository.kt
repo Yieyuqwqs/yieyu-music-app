@@ -49,14 +49,15 @@ class PlatformLoginException(message: String) : Exception(message)
 /**
  * 一次扫码登录会话。[qrContent] 是要编码成二维码的文本（本地生成图片），
  * [qrPng] 是平台直接返回的二维码图片（QQ）；两者至少一个非空。
- * [token] 是轮询凭据，只活在内存里，不落盘、不进日志。
+ * [token]/[extra] 是轮询凭据，只活在内存里，不落盘、不进日志、不进 UI；
+ * 因实现位于 core:network（跨模块），属性必须 public，调用方不得展示/记录。
  */
 class QrLoginSession(
     val platform: MusicPlatform,
     val qrContent: String?,
     val qrPng: ByteArray?,
-    internal val token: String,
-    internal val extra: Map<String, String> = emptyMap(),
+    val token: String,
+    val extra: Map<String, String> = emptyMap(),
 )
 
 sealed interface QrPollResult {
