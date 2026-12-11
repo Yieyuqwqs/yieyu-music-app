@@ -1,6 +1,5 @@
 package com.yieyu.music
 
-import android.app.Activity
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -19,6 +18,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.ComponentActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.yieyu.core.domain.util.MusicAlarmMath
@@ -438,7 +438,7 @@ object MusicAlarmNotifications {
  * 纯原生 View：冷启动唤醒路径不值得为它拉 Compose。
  */
 @AndroidEntryPoint
-class MusicAlarmActivity : Activity() {
+class MusicAlarmActivity : ComponentActivity() {
 
     @Inject
     lateinit var player: MusicPlayer

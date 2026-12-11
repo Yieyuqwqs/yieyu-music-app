@@ -356,9 +356,9 @@ object AudioFileNames {
      * [baseName] 全被清掉时用 [fallback]，保证永远有可用名字。
      */
     fun sanitize(baseName: String, extension: String, fallback: String = "audio"): String {
+        // 入参是歌名一类的显示名、不是路径：分隔符替换为空格保留全部信息
+        // （AC/DC 不能被截成 DC），替换后也不存在路径穿越面。
         val cleaned = baseName
-            .substringAfterLast('/')
-            .substringAfterLast('\\')
             .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()

@@ -128,6 +128,40 @@ class MoodRadioTest {
         fun track(id: String, artist: String) = MoodTrack(
             song(id, artist), features(), 0.5f, "",
         )
+        // A 占 3/5 恰好可零连排（A B A C A）；旧测试数据 A×3+B×1
+        // 占比过半，数学上不可能不连排，故补一首 C 构成可排情形，
+        // 断言强度不变。
+        val spread = MoodRadio.spreadArtists(
+            listOf(
+                track("1", "A"), track("2", "A"),
+                track("3", "B"), track("4", "A"),
+                track("5", "C"),
+            ),
+        )
+        assertEquals(5, spread.size)
+        for (i in 1 until spread.size) {
+            assertTrue(spread[i].song.artist != spread[i - 1].song.artist)
+        }
+        // 贪心陷阱：B A A A C 用「挑最靠前的不同歌手」会排成
+        // B A C A A 连排，必须零连排
+        val trap = MoodRadio.spreadArtists(
+            listOf(
+                track("1", "B"), track("2", "A"), track("3", "A"),
+                track("4", "A"), track("5", "C"),
+            ),
+        )
+        assertEquals(5, trap.size)
+        for (i in 1 until trap.size) {
+            assertTrue(trap[i].song.artist != trap[i - 1].song.artist)
+        }
+    }
+
+    @Test
+    fun spreadArtists_majorityArtist_minimalAdjacencyNoLoss() {
+        fun track(id: String, artist: String) = MoodTrack(
+            song(id, artist), features(), 0.5f, "",
+        )
+        // A×3+B×1 占比过半，连排不可避免：不丢歌且连排压到最少（一处）
         val spread = MoodRadio.spreadArtists(
             listOf(
                 track("1", "A"), track("2", "A"),
@@ -135,8 +169,10 @@ class MoodRadioTest {
             ),
         )
         assertEquals(4, spread.size)
-        for (i in 1 until spread.size) {
-            assertTrue(spread[i].song.artist != spread[i - 1].song.artist)
+        assertEquals(setOf("1", "2", "3", "4"), spread.map { it.song.id }.toSet())
+        val adjacencies = (1 until spread.size).count {
+            spread[it].song.artist == spread[it - 1].song.artist
         }
+        assertEquals(1, adjacencies)
     }
 }

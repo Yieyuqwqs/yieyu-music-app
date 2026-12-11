@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import java.util.ArrayDeque
+import java.util.PriorityQueue
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -158,21 +160,46 @@ object MoodRadio {
         (1f - abs(value.coerceIn(0f, 1f) - target)).coerceIn(0f, 1f)
 
     /**
-     * 同歌手不连排：贪心从剩余里挑「与上一首不同歌手」的最靠前一首；
-     * 全是同一歌手时只能连排（不丢歌）。O(n²) 但 n≤资料库量级且只在
-     * 打开电台页时算一次，不在逐帧路径上。
+     * 同歌手不连排：每步优先取「剩余曲目最多」的歌手（同量时取原排名
+     * 最靠前者），上一首的歌手暂避一位。这是重排字符串的经典解法：
+     * 只要最大歌手占比不超过一半就保证零连排；占比过半时连排不可避免，
+     * 也能压到最少且不丢歌。旧实现「挑最靠前的不同歌手」会被自己
+     * 逼进死角（如 B A A A C 会排成 B A C A A，明明可以零连排）。
+     * O(n log 歌手数)，只在打开电台页时算一次，不在逐帧路径上。
      */
     internal fun spreadArtists(tracks: List<MoodTrack>): List<MoodTrack> {
-        if (tracks.size <= 2) return tracks
-        val remaining = tracks.toMutableList()
+        if (tracks.size <= 1) return tracks
+        // 按歌手分组，组内保持原排名顺序；下标用于同量时按排名取舍
+        val queues = LinkedHashMap<String, ArrayDeque<Pair<Int, MoodTrack>>>()
+        tracks.forEachIndexed { index, track ->
+            queues.getOrPut(track.song.artist) { ArrayDeque() }.addLast(index to track)
+        }
+        // 堆元素：歌手 to (剩余数, 组内最早下标)；剩余数大者优先，同量下标小者优先
+        val heap = PriorityQueue<Pair<String, Pair<Int, Int>>>(
+            compareByDescending<Pair<String, Pair<Int, Int>>> { it.second.first }
+                .thenBy { it.second.second },
+        )
+        queues.forEach { (artist, queue) ->
+            heap.add(artist to (queue.size to queue.first().first))
+        }
         val out = ArrayList<MoodTrack>(tracks.size)
         var lastArtist: String? = null
-        while (remaining.isNotEmpty()) {
-            val index = remaining.indexOfFirst { it.song.artist != lastArtist }
-                .takeIf { it >= 0 } ?: 0
-            val next = remaining.removeAt(index)
-            out += next
-            lastArtist = next.song.artist
+        while (heap.isNotEmpty()) {
+            val top = heap.poll()
+            val chosen = if (top.first != lastArtist || heap.isEmpty()) {
+                top
+            } else {
+                // 剩余最多的是上一首歌手：先取次多的，把它放回堆里等下一位
+                val second = heap.poll()
+                heap.add(top)
+                second
+            }
+            val queue = queues.getValue(chosen.first)
+            out += queue.removeFirst().second
+            lastArtist = chosen.first
+            if (queue.isNotEmpty()) {
+                heap.add(chosen.first to (queue.size to queue.first().first))
+            }
         }
         return out
     }
