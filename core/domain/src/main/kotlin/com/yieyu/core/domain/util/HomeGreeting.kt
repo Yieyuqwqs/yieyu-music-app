@@ -52,10 +52,12 @@ data class HomeGreetingText(
     val mealMoment: MealMoment = MealMoment.NONE,
 )
 
-/** 首页问候设置：开关 + 昵称（空 = 不带昵称）。备份里以可空字段存，见 BackupCodec。 */
+/** 首页问候设置：开关 + 昵称（空 = 不带昵称）+ 签名入场动画。备份里以可空字段存，见 BackupCodec。 */
 data class GreetingPrefs(
     val enabled: Boolean = true,
     val nickname: String = "",
+    /** 「夜雨」签名首次入场的手写笔迹动画；关掉直接显示落定签名 */
+    val signatureAnimation: Boolean = true,
 ) {
     fun normalized(): GreetingPrefs = copy(nickname = HomeGreeting.sanitizeNickname(nickname))
 }

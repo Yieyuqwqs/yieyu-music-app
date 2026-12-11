@@ -22,6 +22,7 @@ class HomeGreetingSettingsImpl @Inject constructor(
         GreetingPrefs(
             enabled = store.getBoolean(KEY_ENABLED, true),
             nickname = store.getString(KEY_NICKNAME, "").orEmpty(),
+            signatureAnimation = store.getBoolean(KEY_SIGNATURE_ANIMATION, true),
         ).normalized(),
     )
     override val prefs: StateFlow<GreetingPrefs> = _prefs.asStateFlow()
@@ -34,6 +35,7 @@ class HomeGreetingSettingsImpl @Inject constructor(
         store.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
             .putString(KEY_NICKNAME, next.nickname)
+            .putBoolean(KEY_SIGNATURE_ANIMATION, next.signatureAnimation)
             .apply()
     }
 
@@ -41,5 +43,6 @@ class HomeGreetingSettingsImpl @Inject constructor(
         const val PREFS = "home_greeting"
         const val KEY_ENABLED = "greeting_enabled"
         const val KEY_NICKNAME = "nickname"
+        const val KEY_SIGNATURE_ANIMATION = "signature_animation"
     }
 }

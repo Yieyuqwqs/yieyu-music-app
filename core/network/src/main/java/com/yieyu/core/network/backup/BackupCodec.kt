@@ -69,6 +69,7 @@ internal object BackupCodec {
         /** 首页问候开关/昵称；旧备份没有此字段为 null，导入时不覆盖本机 */
         val greetingEnabled: Boolean? = null,
         val nickname: String? = null,
+        val signatureAnimation: Boolean? = null,
     )
 
     fun encode(
@@ -82,6 +83,7 @@ internal object BackupCodec {
         nowMs: Long,
         greetingEnabled: Boolean? = null,
         nickname: String? = null,
+        signatureAnimation: Boolean? = null,
     ): String {
         val payload = PayloadDto(
             favorites = library.favorites.map { it.toDto() },
@@ -187,6 +189,7 @@ internal object BackupCodec {
             nickname = nickname?.let {
                 com.yieyu.core.domain.util.HomeGreeting.sanitizeNickname(it)
             }?.takeIf { it.isNotEmpty() },
+            signatureAnimation = signatureAnimation,
         )
         val file = BackupFileDto(
             format = FORMAT,
@@ -346,6 +349,7 @@ internal object BackupCodec {
             nickname = payload.nickname?.let {
                 com.yieyu.core.domain.util.HomeGreeting.sanitizeNickname(it)
             }?.takeIf { it.isNotEmpty() },
+            signatureAnimation = payload.signatureAnimation,
         )
     }
 
@@ -434,6 +438,8 @@ internal data class PayloadDto(
      */
     val greetingEnabled: Boolean? = null,
     val nickname: String? = null,
+    /** 签名入场动画开关，同上：可空、排末尾，旧备份校验和不受影响 */
+    val signatureAnimation: Boolean? = null,
 )
 
 @Serializable

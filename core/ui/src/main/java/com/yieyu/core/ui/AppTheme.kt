@@ -37,6 +37,7 @@ fun YieYuTheme(
 ) {
     val tokens = remember(settings) { settings.toTokens() }
     val fontFamily = rememberAppFontFamily(settings)
+    val typeface = rememberAppTypeface(settings)
     val typography = remember(fontFamily, tokens.darkText) {
         Typography().withFontFamily(fontFamily, tokens.darkText)
     }
@@ -94,7 +95,10 @@ fun YieYuTheme(
             outlineVariant = tokens.glassBorder.copy(alpha = 0.5f),
         )
     }
-    CompositionLocalProvider(LocalYieYuTokens provides tokens) {
+    CompositionLocalProvider(
+        LocalYieYuTokens provides tokens,
+        LocalAppTypeface provides typeface,
+    ) {
         MaterialTheme(colorScheme = colorScheme, typography = typography, content = content)
     }
 }

@@ -48,6 +48,7 @@ class BackupRepositoryImpl @Inject constructor(
         nowMs = nowMs,
         greetingEnabled = greetingSettings.prefs.value.enabled,
         nickname = greetingSettings.prefs.value.nickname,
+        signatureAnimation = greetingSettings.prefs.value.signatureAnimation,
     )
 
     override fun previewImport(text: String): BackupPreview {
@@ -99,11 +100,15 @@ class BackupRepositoryImpl @Inject constructor(
                 eqPresetStore.all().forEach { eqPresetStore.delete(it.name) }
                 data.eqPresets.forEach { eqPresetStore.save(it) }
                 // 首页问候开关/昵称：旧备份没有此字段（null）就不动本机现值
-                if (data.greetingEnabled != null || data.nickname != null) {
+                if (data.greetingEnabled != null || data.nickname != null ||
+                    data.signatureAnimation != null
+                ) {
                     greetingSettings.update { current ->
                         current.copy(
                             enabled = data.greetingEnabled ?: current.enabled,
                             nickname = data.nickname ?: current.nickname,
+                            signatureAnimation = data.signatureAnimation
+                                ?: current.signatureAnimation,
                         )
                     }
                 }

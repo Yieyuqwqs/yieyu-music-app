@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -159,6 +160,14 @@ fun AppFont.toTypeface(context: Context, bold: Boolean = false): Typeface {
     return Typeface.create(base, style)
 }
 
+/**
+ * 当前全局字体的平台 [Typeface]（YieYuTheme 注入）。
+ * 给需要字形轮廓路径的绘制用（如首页「夜雨」签名 Logo 的矢量描边动画）：
+ * Compose FontFamily 拿不到轮廓，Typeface + Paint.getTextPath 才行。
+ * 与字阶同源同回退规则，用户换字体这里同步变。
+ */
+val LocalAppTypeface = staticCompositionLocalOf<Typeface> { Typeface.DEFAULT }
+
 /** 全局字体（组合内读，切换即时生效） */
 @Composable
 fun rememberAppFontFamily(settings: ThemeSettings): FontFamily {
@@ -167,6 +176,15 @@ fun rememberAppFontFamily(settings: ThemeSettings): FontFamily {
     // 文件可用性也进 key：下载完成/删除后字体立刻切换，不用重启
     val available = FontStore.isAvailable(context, font)
     return remember(font, available) { font.toComposeFontFamily(context) }
+}
+
+/** 全局字体的平台 Typeface，与 [rememberAppFontFamily] 同 key 同回退 */
+@Composable
+fun rememberAppTypeface(settings: ThemeSettings): Typeface {
+    val context = LocalContext.current
+    val font = settings.appFont
+    val available = FontStore.isAvailable(context, font)
+    return remember(font, available) { font.toTypeface(context) }
 }
 
 /**
