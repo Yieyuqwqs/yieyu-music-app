@@ -25,6 +25,10 @@ add_library(yieyu_native SHARED
         dsp/loudness_abi.cpp
         dsp/lossless_abi.cpp
         dsp/waveform_abi.cpp
+        dsp/multiband_abi.cpp
+        dsp/vocoder_abi.cpp
+        dsp/headphone_eq_abi.cpp
+        dsp/crossfeed_abi.cpp
 
 
         dsp/vinyl_jni.cpp
@@ -32,6 +36,10 @@ add_library(yieyu_native SHARED
         dsp/vocal_jni.cpp
         dsp/loudness_jni.cpp
         dsp/lossless_jni.cpp
+        dsp/multiband_jni.cpp
+        dsp/vocoder_jni.cpp
+        dsp/headphone_eq_jni.cpp
+        dsp/crossfeed_jni.cpp
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp

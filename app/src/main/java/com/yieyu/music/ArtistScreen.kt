@@ -34,6 +34,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import androidx.compose.material.icons.filled.PlayArrow
 
 @Composable
@@ -45,6 +46,7 @@ fun ArtistRoute(
     viewModel: ArtistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val artist = state.artist
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -126,6 +128,10 @@ fun ArtistRoute(
         }
 
         LazyColumn(
+            state = rememberRetainedLazyListState(
+                "artist:${artist.source.apiValue}:${artist.id}:${artist.name}",
+                itemCount = artist.hotSongs.size + artist.albums.size + 3,
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
@@ -133,6 +139,10 @@ fun ArtistRoute(
                 item { SectionLabel("专辑") }
                 item {
                     LazyRow(
+                        state = rememberRetainedLazyListState(
+                            "artist:${artist.source.apiValue}:${artist.id}:albums",
+                            itemCount = artist.albums.size,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -189,6 +199,7 @@ fun ArtistRoute(
         onEnqueue = viewModel::enqueue,
         onToggleFavorite = ::toggleFavoriteWithUndo,
         onDownload = viewModel::download,
+        downloadQuality = downloadQuality,
         onOpenArtist = onOpenArtistSong,
         onOpenAlbum = onOpenAlbumSong,
     )

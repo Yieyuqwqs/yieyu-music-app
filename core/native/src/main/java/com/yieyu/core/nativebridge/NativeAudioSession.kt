@@ -341,6 +341,32 @@ class NativeAudioSession(
     }
 
     /**
+     * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1
+     * 缩放全部增益。插在效果链最末。从未启用时关闭不建内核；
+     * 启用过后常驻，关闭淡出后逐字节直通。
+     * @return true = 已下发；false = 参数非法/内核建不起来（旧设置保留）
+     */
+    fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float): Boolean {
+        if (profile !in NativeHeadphoneEq.PROFILES.indices) return false
+        if (!strength.isFinite()) return false
+        return guard.withHandle {
+            nativeSetHeadphoneEq(it, enabled, profile, strength.coerceIn(0f, 1f)) != 0
+        } ?: false
+    }
+
+    /**
+     * Crossfeed 串音：强度 0..1，0 = 关。插在环绕/HRTF 之后、
+     * 耳机校正之前；中置/单声道内容恒等。
+     * @return true = 已下发；false = 参数非法/内核建不起来
+     */
+    fun setCrossfeed(strength: Float): Boolean {
+        if (!strength.isFinite()) return false
+        return guard.withHandle {
+            nativeSetCrossfeed(it, strength.coerceIn(0f, 1f)) != 0
+        } ?: false
+    }
+
+    /**
      * R128 响度快照（非音频线程，2-4Hz 轮询）。测的是增益前原始输入。
      * @return null = 会话/内核不可用，调用方冻结增益、显示未知，
      *         绝不能把 null 当静音；可用但没数据时各响度为 -inf。
@@ -376,6 +402,25 @@ class NativeAudioSession(
             verdict = NativeLossless.Verdict.fromCode(values[3].toInt()),
             analyzedSeconds = values[4],
         )
+    }
+
+    /**
+     * 四段压缩 + 激励器：挂在 EQ 后、混响前。enabled=false 时会话完全
+     * 不调用内核（逐字节直通）；首次启用才建内核，建不起来如实返回 false。
+     * 参数先 normalized（非有限回退平坦），段序 低/中低/中高/高。
+     */
+    fun setMultiband(enabled: Boolean, params: NativeMultiband.Params): Boolean {
+        val safe = params.normalized()
+        return guard.withHandle {
+            nativeSetMultiband(
+                it,
+                enabled,
+                safe.gainDb.toFloatArray(),
+                safe.thresholdDb.toFloatArray(),
+                safe.ratio.toFloatArray(),
+                safe.exciter,
+            ) != 0
+        } ?: false
     }
 
     /** 清空响度/假无损累积（切歌/seek）；不动效果状态 */
@@ -419,6 +464,24 @@ class NativeAudioSession(
     private external fun nativeAnalyze(handle: Long, binsOut: FloatArray, maxBins: Int): Int
 
     private external fun nativeSetVocal(handle: Long, mode: Int, strength: Float): Int
+
+    private external fun nativeSetMultiband(
+        handle: Long,
+        enabled: Boolean,
+        gainDb: FloatArray,
+        thresholdDb: FloatArray,
+        ratio: FloatArray,
+        exciter: Float,
+    ): Int
+
+    private external fun nativeSetHeadphoneEq(
+        handle: Long,
+        enabled: Boolean,
+        profile: Int,
+        strength: Float,
+    ): Int
+
+    private external fun nativeSetCrossfeed(handle: Long, strength: Float): Int
 
     private external fun nativeLoudnessSnapshot(
         handle: Long,

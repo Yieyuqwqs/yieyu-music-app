@@ -46,6 +46,18 @@ class LibraryRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun removeRecent(song: Song) {
+        store.update { current ->
+            current.copy(recents = LibraryCodec.removeRecent(current.recents, song))
+        }
+    }
+
+    override fun clearRecents() {
+        store.update { current ->
+            current.copy(recents = LibraryCodec.clearRecents())
+        }
+    }
+
     override fun playlist(id: String): UserPlaylist? = playlists.firstOrNull { it.id == id }
 
     override fun createPlaylist(name: String, nowMs: Long): UserPlaylist? {

@@ -27,9 +27,12 @@
  */
 #include "audio_engine.h"
 #include "conv_abi.h"
+#include "crossfeed_abi.h"
+#include "headphone_eq_abi.h"
 #include "eq31_abi.h"
 #include "hrtf_abi.h"
 #include "lossless_abi.h"
+#include "multiband_abi.h"
 #include "loudness_abi.h"
 #include "reverb_abi.h"
 #include "surround_abi.h"
@@ -68,6 +71,9 @@ using HrtfHolder = Holder<yieyu_hrtf, yieyu_hrtf_destroy>;
 using VocalHolder = Holder<yieyu_vocal, yieyu_vocal_destroy>;
 using LoudnessHolder = Holder<yieyu_loudness, yieyu_loudness_destroy>;
 using LosslessHolder = Holder<yieyu_lossless, yieyu_lossless_destroy>;
+using MultibandHolder = Holder<yieyu_multiband, yieyu_multiband_destroy>;
+using HeadphoneEqHolder = Holder<yieyu_headphone_eq, yieyu_headphone_eq_destroy>;
+using CrossfeedHolder = Holder<yieyu_crossfeed, yieyu_crossfeed_destroy>;
 
 template <typename T>
 std::shared_ptr<T> load_snapshot(const std::shared_ptr<T> &slot) {
@@ -119,6 +125,11 @@ struct yieyu_session {
     std::shared_ptr<VocalHolder> vocal;
     std::shared_ptr<LoudnessHolder> loudness;
     std::shared_ptr<LosslessHolder> lossless;
+    /* 第二波：多段压缩首次启用才建（同人声的按需建内核纪律） */
+    std::shared_ptr<MultibandHolder> multiband;
+    /* 第二波：耳机校正/Crossfeed 首次启用才建，建后常驻（淡出后逐字节直通） */
+    std::shared_ptr<HeadphoneEqHolder> headphone_eq;
+    std::shared_ptr<CrossfeedHolder> crossfeed;
 
     /* 控制状态（原子） */
     std::atomic<int> dead{0};
@@ -130,6 +141,9 @@ struct yieyu_session {
     std::atomic<int> hrtf_enabled{0};
     /* 人声在本会话启用过即常驻（切回原唱仍走延迟线，模式切换无跳变） */
     std::atomic<int> vocal_latched{0};
+    std::atomic<int> multiband_enabled{0};
+    std::atomic<int> headphone_latched{0};
+    std::atomic<int> crossfeed_latched{0};
     std::atomic<float> reverb_wet{0.35f};
     std::atomic<float> reverb_dry{1.0f};
     std::atomic<float> reverb_wet_gain{0.0f};
@@ -241,6 +255,9 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     session->conv_fade.store(0);
     session->hrtf_enabled.store(0);
     session->vocal_latched.store(0);
+    session->multiband_enabled.store(0);
+    session->headphone_latched.store(0);
+    session->crossfeed_latched.store(0);
     store_snapshot(session->eq, std::shared_ptr<EqHolder>());
     store_snapshot(session->vinyl, std::shared_ptr<VinylHolder>());
     store_snapshot(session->surround, std::shared_ptr<SurroundHolder>());
@@ -250,6 +267,9 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     store_snapshot(session->vocal, std::shared_ptr<VocalHolder>());
     store_snapshot(session->loudness, std::shared_ptr<LoudnessHolder>());
     store_snapshot(session->lossless, std::shared_ptr<LosslessHolder>());
+    store_snapshot(session->multiband, std::shared_ptr<MultibandHolder>());
+    store_snapshot(session->headphone_eq, std::shared_ptr<HeadphoneEqHolder>());
+    store_snapshot(session->crossfeed, std::shared_ptr<CrossfeedHolder>());
 }
 
 extern "C" void yieyu_process_block(yieyu_session *raw,
@@ -317,6 +337,14 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
                 yieyu_eq31_process_i16(eq->p, out, out, sample_count);
             }
         }
+        /* 多段压缩+激励在 EQ 后、混响前：动态整形完再喂空间效果，
+         * 混响尾巴不被压缩器泵动。关闭时完全不调用（逐字节直通）。 */
+        if (session->multiband_enabled.load() != 0) {
+            if (auto multiband = load_snapshot(session->multiband)) {
+                yieyu_multiband_process_i16(multiband->p, out, out,
+                                            sample_count);
+            }
+        }
 
         /* 混响：fade 与 preset 解耦（条目 33）。preset 已置 0 时只要
          * conv_fade 还在，就继续喂卷积直到湿声淡完，状态机不会卡死。 */
@@ -348,6 +376,20 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
         if (session->hrtf_enabled.load() != 0) {
             if (auto hrtf = load_snapshot(session->hrtf)) {
                 yieyu_hrtf_process_i16(hrtf->p, out, out, sample_count);
+            }
+        }
+        /* 耳机端修正放链尾：Crossfeed 收窄低频声像，耳机校正最后
+         * 校正频响。启用过即常驻调用，关掉后内核淡出到逐字节直通，
+         * 开关切换只有平滑过渡、没有硬切咔哒。 */
+        if (session->crossfeed_latched.load() != 0) {
+            if (auto crossfeed = load_snapshot(session->crossfeed)) {
+                yieyu_crossfeed_process_i16(crossfeed->p, out, out, sample_count);
+            }
+        }
+        if (session->headphone_latched.load() != 0) {
+            if (auto headphone_eq = load_snapshot(session->headphone_eq)) {
+                yieyu_headphone_eq_process_i16(headphone_eq->p, out, out,
+                                               sample_count);
             }
         }
     } else if (session->conv_fade.load() != 0) {
@@ -978,4 +1020,125 @@ extern "C" void yieyu_session_reset_analysis(yieyu_session *raw) {
     if (auto lossless = load_snapshot(session->lossless)) {
         yieyu_lossless_reset(lossless->p);
     }
+}
+
+extern "C" int yieyu_session_set_headphone_eq(yieyu_session *raw, int enabled,
+                                              int profile, float strength) {
+    if (profile < 0 || profile >= yieyu_headphone_eq_profile_count() ||
+        !std::isfinite(strength)) {
+        return 0;
+    }
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto headphone_eq = load_snapshot(session->headphone_eq);
+    if (!headphone_eq) {
+        if (enabled == 0) return 1; /* 从未启用就关：不建内核，零成本 */
+        yieyu_headphone_eq *created =
+            yieyu_headphone_eq_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0; /* 建不起来如实失败，不假开 */
+        try {
+            headphone_eq = std::make_shared<HeadphoneEqHolder>(created);
+        } catch (...) {
+            yieyu_headphone_eq_destroy(created);
+            return 0;
+        }
+        /* 先配置再发布：音频线程看到的内核参数已就位 */
+        yieyu_headphone_eq_set_profile(headphone_eq->p, profile);
+        yieyu_headphone_eq_set_strength(
+            headphone_eq->p, clamp_finite(strength, 0.0f, 1.0f, 1.0f));
+        yieyu_headphone_eq_set_enabled(headphone_eq->p, 1);
+        store_snapshot(session->headphone_eq, headphone_eq);
+        session->headphone_latched.store(1);
+        return 1;
+    }
+    /* 已常驻：参数是内核原子量，换型号交叉淡变、开关干湿淡变。
+     * 关掉不摘 latch——淡出完成后逐字节直通，flush 重建才摘。 */
+    yieyu_headphone_eq_set_profile(headphone_eq->p, profile);
+    yieyu_headphone_eq_set_strength(
+        headphone_eq->p, clamp_finite(strength, 0.0f, 1.0f, 1.0f));
+    yieyu_headphone_eq_set_enabled(headphone_eq->p, enabled);
+    if (enabled != 0) session->headphone_latched.store(1);
+    return 1;
+}
+
+extern "C" int yieyu_session_set_crossfeed(yieyu_session *raw, float strength) {
+    if (!std::isfinite(strength)) return 0;
+    const float safe_strength = clamp_finite(strength, 0.0f, 1.0f, 0.0f);
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto crossfeed = load_snapshot(session->crossfeed);
+    if (!crossfeed) {
+        if (safe_strength <= 0.0f) return 1; /* 从未启用就关：不建内核 */
+        yieyu_crossfeed *created =
+            yieyu_crossfeed_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0;
+        try {
+            crossfeed = std::make_shared<CrossfeedHolder>(created);
+        } catch (...) {
+            yieyu_crossfeed_destroy(created);
+            return 0;
+        }
+        yieyu_crossfeed_set_strength(crossfeed->p, safe_strength);
+        store_snapshot(session->crossfeed, crossfeed);
+        session->crossfeed_latched.store(1);
+        return 1;
+    }
+    yieyu_crossfeed_set_strength(crossfeed->p, safe_strength);
+    if (safe_strength > 0.0f) session->crossfeed_latched.store(1);
+    return 1;
+}
+
+extern "C" int yieyu_session_set_multiband(yieyu_session *raw, int enabled,
+                                           const float *gain_db,
+                                           const float *threshold_db,
+                                           const float *ratio, float exciter) {
+    if (gain_db == nullptr || threshold_db == nullptr || ratio == nullptr) {
+        return 0;
+    }
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto multiband = load_snapshot(session->multiband);
+    if (!multiband) {
+        if (enabled == 0) return 1; /* 从未启用就关：不建内核，零成本 */
+        yieyu_multiband *created =
+            yieyu_multiband_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0; /* 建不起来如实失败，不假开 */
+        try {
+            multiband = std::make_shared<MultibandHolder>(created);
+        } catch (...) {
+            yieyu_multiband_destroy(created);
+            return 0;
+        }
+        /* 先配置再发布：参数被拒时不发布半成品，旧状态（无内核）保留 */
+        if (yieyu_multiband_set_params(multiband->p, gain_db, threshold_db,
+                                       ratio, exciter) == 0) {
+            return 0;
+        }
+        yieyu_multiband_set_enabled(multiband->p, 1);
+        store_snapshot(session->multiband, multiband);
+        session->multiband_enabled.store(1);
+        return 1;
+    }
+    /* 已有内核：参数整组校验通过才动开关（内核原子量，音频线程无锁读） */
+    if (yieyu_multiband_set_params(multiband->p, gain_db, threshold_db, ratio,
+                                   exciter) == 0) {
+        return 0;
+    }
+    yieyu_multiband_set_enabled(multiband->p, enabled != 0 ? 1 : 0);
+    session->multiband_enabled.store(enabled != 0 ? 1 : 0);
+    return 1;
+}
+
+extern "C" int yieyu_session_multiband_enabled(yieyu_session *raw) {
+    auto session = acquire(raw);
+    return (session && session->multiband_enabled.load() != 0) ? 1 : 0;
 }

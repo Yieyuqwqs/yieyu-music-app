@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -32,7 +33,10 @@ import com.yieyu.core.player.audio.HiresAudioProcessor
 
 import com.yieyu.core.player.audio.HeaderAwareDataSources
 
+import com.yieyu.core.nativebridge.NativeMultiband
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
+import com.yieyu.core.player.audio.VocoderAudioProcessor
+import com.yieyu.core.player.audio.YieyuAudioProcessorChain
 import com.yieyu.core.player.data.PlaybackSnapshot
 import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.player.playback.PlaybackFeatureMath
@@ -147,6 +151,22 @@ class ExoMusicPlayer @Inject constructor(
      */
     private val spectrumProcessor = SpectrumAudioProcessor()
 
+    /** 高质量变速/变调（相位声码器）：与 Sonic 在链内二选一，入口仍是倍速/变调 */
+    private val vocoderProcessor = VocoderAudioProcessor()
+
+    /**
+     * 处理器链：抽头效果链 → 升频 → 静音跳过 → Sonic → 声码器。
+     * 倍速/变调路由与进度换算都归链管（见 YieyuAudioProcessorChain），
+     * 高质量关时与 Media3 默认链逐项一致。
+     */
+    private val processorChain = YieyuAudioProcessorChain(
+        customProcessors = buildList<AudioProcessor> {
+            if (AUDIO_TAP_ENABLED) add(spectrumProcessor)
+            add(hiresProcessor)
+        }.toTypedArray(),
+        vocoder = vocoderProcessor,
+    ).apply { setHqEnabled(featureOptions.hqStretch) }
+
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
         .setRenderersFactory(
             SpectrumRenderersFactory(
@@ -154,6 +174,7 @@ class ExoMusicPlayer @Inject constructor(
                 spectrumProcessor,
                 enableAudioTap = AUDIO_TAP_ENABLED,
                 hires = hiresProcessor,
+                chain = processorChain,
             ),
         )
 
@@ -179,12 +200,23 @@ class ExoMusicPlayer @Inject constructor(
             gain = effectOptions.masterGain ?: 1f,
             speed = featureOptions.speed,
             pitchSemitones = featureOptions.pitchSemitones,
+            hqStretch = featureOptions.hqStretch,
             crossfadeMs = featureOptions.crossfadeMs,
             gaplessEnabled = featureOptions.gaplessEnabled,
             loudnessEnabled = featureOptions.loudnessEnabled,
             loudnessTargetDb = featureOptions.loudnessTargetDb,
             vocalMode = effectOptions.vocalMode,
             vocalStrength = effectOptions.vocalStrength,
+            multibandEnabled = effectOptions.multibandEnabled,
+            multibandPreset = effectOptions.multibandPreset,
+            multibandGainDb = effectOptions.multibandGainDb,
+            multibandThresholdDb = effectOptions.multibandThresholdDb,
+            multibandRatio = effectOptions.multibandRatio,
+            multibandExciter = effectOptions.multibandExciter,
+            headphoneEqEnabled = effectOptions.headphoneEqEnabled,
+            headphoneProfile = effectOptions.headphoneProfile,
+            headphoneStrength = effectOptions.headphoneStrength,
+            crossfeedStrength = effectOptions.crossfeedStrength,
             silenceTrimEnabled = featureOptions.silenceTrimEnabled,
             // HRTF 不自动恢复：只标记「上次开着」，界面提示手动打开
             hrtfPendingRestore = effectOptions.hrtfWanted,
@@ -1253,6 +1285,20 @@ class ExoMusicPlayer @Inject constructor(
         }
         setSurround(options.surroundMode, options.surroundAmount, options.surroundSpeedHz)
         setVocal(options.vocalMode, options.vocalStrength)
+        setMultiband(
+            options.multibandEnabled,
+            options.multibandPreset,
+            options.multibandGainDb,
+            options.multibandThresholdDb,
+            options.multibandRatio,
+            options.multibandExciter,
+        )
+        setHeadphoneEq(
+            options.headphoneEqEnabled,
+            options.headphoneProfile,
+            options.headphoneStrength,
+        )
+        setCrossfeed(options.crossfeedStrength)
         setVinyl(
             options.vinylEnabled,
             options.vinylAmount,
@@ -1337,6 +1383,98 @@ class ExoMusicPlayer @Inject constructor(
         spectrumProcessor.setVocal(safeMode, safeStrength)
         persistEffectOptions { it.copy(vocalMode = safeMode, vocalStrength = safeStrength) }
         updateState { it.copy(vocalMode = safeMode, vocalStrength = safeStrength) }
+    }
+
+    /**
+     * 耳机校正 EQ：下发处理器 + 持久化音效偏好。
+     * 型号 id 越界时钳到目录范围（native 另有拒绝兜底，不会假开错型号）。
+     */
+    override fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float) {
+        if (isReleased) return
+        val safeProfile = profile.coerceIn(
+            0,
+            com.yieyu.core.nativebridge.NativeHeadphoneEq.PROFILES.lastIndex,
+        )
+        val safeStrength = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 1f
+        spectrumProcessor.setHeadphoneEq(enabled, safeProfile, safeStrength)
+        persistEffectOptions {
+            it.copy(
+                headphoneEqEnabled = enabled,
+                headphoneProfile = safeProfile,
+                headphoneStrength = safeStrength,
+            )
+        }
+        updateState {
+            it.copy(
+                headphoneEqEnabled = enabled,
+                headphoneProfile = safeProfile,
+                headphoneStrength = safeStrength,
+            )
+        }
+    }
+
+    /**
+     * 四段压缩 + 激励器：下发处理器 + 持久化音效偏好。
+     * 参数先经 NativeMultiband.Params.normalized 钳制（非有限回退平坦），
+     * preset 只做高亮标记，声音由显式参数决定。
+     */
+    override fun setMultiband(
+        enabled: Boolean,
+        preset: Int,
+        gainDb: List<Float>,
+        thresholdDb: List<Float>,
+        ratio: List<Float>,
+        exciter: Float,
+    ) {
+        if (isReleased) return
+        val safePreset = preset.coerceIn(0, AudioEffectOptions.MULTIBAND_PRESET_CUSTOM)
+        val params = NativeMultiband.Params(
+            gainDb = gainDb,
+            thresholdDb = thresholdDb,
+            ratio = ratio,
+            exciter = exciter,
+        ).normalized()
+        spectrumProcessor.setMultiband(enabled, params)
+        persistEffectOptions {
+            it.copy(
+                multibandEnabled = enabled,
+                multibandPreset = safePreset,
+                multibandGainDb = params.gainDb,
+                multibandThresholdDb = params.thresholdDb,
+                multibandRatio = params.ratio,
+                multibandExciter = params.exciter,
+            )
+        }
+        updateState {
+            it.copy(
+                multibandEnabled = enabled,
+                multibandPreset = safePreset,
+                multibandGainDb = params.gainDb,
+                multibandThresholdDb = params.thresholdDb,
+                multibandRatio = params.ratio,
+                multibandExciter = params.exciter,
+            )
+        }
+    }
+
+    /**
+     * 高质量变速/变调开关：链内路由 Sonic ↔ 相位声码器，立即生效。
+     * 进度公式两条路一致，切换不跳进度；听感延迟差约 93ms（44.1k）。
+     */
+    override fun setHqStretch(enabled: Boolean) {
+        if (isReleased) return
+        processorChain.setHqEnabled(enabled)
+        persistFeatureOptions { it.copy(hqStretch = enabled) }
+        updateState { it.copy(hqStretch = enabled) }
+    }
+
+    /** Crossfeed 串音：下发处理器 + 持久化音效偏好 */
+    override fun setCrossfeed(strength: Float) {
+        if (isReleased) return
+        val safeStrength = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0f
+        spectrumProcessor.setCrossfeed(safeStrength)
+        persistEffectOptions { it.copy(crossfeedStrength = safeStrength) }
+        updateState { it.copy(crossfeedStrength = safeStrength) }
     }
 
     /** 首尾静音裁剪开关：持久化；裁剪动作在 featureTicker 里按检测结果执行 */
@@ -1511,12 +1649,23 @@ class ExoMusicPlayer @Inject constructor(
                 gain = it.gain,
                 speed = featureOptions.speed,
                 pitchSemitones = featureOptions.pitchSemitones,
+                hqStretch = featureOptions.hqStretch,
                 crossfadeMs = featureOptions.crossfadeMs,
                 gaplessEnabled = featureOptions.gaplessEnabled,
                 loudnessEnabled = featureOptions.loudnessEnabled,
                 loudnessTargetDb = featureOptions.loudnessTargetDb,
                 vocalMode = effectOptions.vocalMode,
                 vocalStrength = effectOptions.vocalStrength,
+                multibandEnabled = effectOptions.multibandEnabled,
+                multibandPreset = effectOptions.multibandPreset,
+                multibandGainDb = effectOptions.multibandGainDb,
+                multibandThresholdDb = effectOptions.multibandThresholdDb,
+                multibandRatio = effectOptions.multibandRatio,
+                multibandExciter = effectOptions.multibandExciter,
+                headphoneEqEnabled = effectOptions.headphoneEqEnabled,
+                headphoneProfile = effectOptions.headphoneProfile,
+                headphoneStrength = effectOptions.headphoneStrength,
+                crossfeedStrength = effectOptions.crossfeedStrength,
                 silenceTrimEnabled = featureOptions.silenceTrimEnabled,
                 hrtfEnabled = it.hrtfEnabled,
                 hrtfPendingRestore = it.hrtfPendingRestore,
@@ -2167,12 +2316,23 @@ class ExoMusicPlayer @Inject constructor(
             gain = safeGain,
             speed = featureOptions.speed,
             pitchSemitones = featureOptions.pitchSemitones,
+            hqStretch = featureOptions.hqStretch,
             crossfadeMs = featureOptions.crossfadeMs,
             gaplessEnabled = featureOptions.gaplessEnabled,
             loudnessEnabled = featureOptions.loudnessEnabled,
             loudnessTargetDb = featureOptions.loudnessTargetDb,
             vocalMode = effectOptions.vocalMode,
             vocalStrength = effectOptions.vocalStrength,
+            multibandEnabled = effectOptions.multibandEnabled,
+            multibandPreset = effectOptions.multibandPreset,
+            multibandGainDb = effectOptions.multibandGainDb,
+            multibandThresholdDb = effectOptions.multibandThresholdDb,
+            multibandRatio = effectOptions.multibandRatio,
+            multibandExciter = effectOptions.multibandExciter,
+            headphoneEqEnabled = effectOptions.headphoneEqEnabled,
+            headphoneProfile = effectOptions.headphoneProfile,
+            headphoneStrength = effectOptions.headphoneStrength,
+            crossfeedStrength = effectOptions.crossfeedStrength,
             silenceTrimEnabled = featureOptions.silenceTrimEnabled,
             hrtfEnabled = _state.value.hrtfEnabled,
             hrtfPendingRestore = _state.value.hrtfPendingRestore,

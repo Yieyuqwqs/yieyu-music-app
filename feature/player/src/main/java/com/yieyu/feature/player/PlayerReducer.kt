@@ -38,6 +38,7 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 isFavorite = if (songChanged) false else current.isFavorite,
                 speed = intent.playback.speed,
                 pitchSemitones = intent.playback.pitchSemitones,
+                hqStretch = intent.playback.hqStretch,
                 crossfadeMs = intent.playback.crossfadeMs,
                 gaplessEnabled = intent.playback.gaplessEnabled,
                 loudnessEnabled = intent.playback.loudnessEnabled,
@@ -45,6 +46,16 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 loudnessGainDb = intent.playback.loudnessGainDb,
                 vocalMode = intent.playback.vocalMode,
                 vocalStrength = intent.playback.vocalStrength,
+                multibandEnabled = intent.playback.multibandEnabled,
+                multibandPreset = intent.playback.multibandPreset,
+                multibandGainDb = intent.playback.multibandGainDb,
+                multibandThresholdDb = intent.playback.multibandThresholdDb,
+                multibandRatio = intent.playback.multibandRatio,
+                multibandExciter = intent.playback.multibandExciter,
+                headphoneEqEnabled = intent.playback.headphoneEqEnabled,
+                headphoneProfile = intent.playback.headphoneProfile,
+                headphoneStrength = intent.playback.headphoneStrength,
+                crossfeedStrength = intent.playback.crossfeedStrength,
                 loudnessMeasuredLufs = intent.playback.loudnessMeasuredLufs,
                 truePeakDbtp = intent.playback.truePeakDbtp,
                 losslessSummary = intent.playback.losslessSummary,
@@ -242,6 +253,23 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         is PlayerIntent.PitchChanged -> current.copy(
             pitchSemitones = intent.semitones.coerceIn(-6, 6),
         )
+        is PlayerIntent.HqStretchToggled -> current.copy(
+            hqStretch = intent.enabled,
+        )
+        is PlayerIntent.MultibandChanged -> current.copy(
+            multibandEnabled = intent.enabled,
+            multibandPreset = intent.preset.coerceIn(0, 4),
+            multibandGainDb = sanitizeBandList(intent.gainDb, 0f, -12f, 12f),
+            multibandThresholdDb = sanitizeBandList(
+                intent.thresholdDb, 0f, -48f, 0f,
+            ),
+            multibandRatio = sanitizeBandList(intent.ratio, 1f, 1f, 20f),
+            multibandExciter = if (intent.exciter.isFinite()) {
+                intent.exciter.coerceIn(0f, 1f)
+            } else {
+                current.multibandExciter
+            },
+        )
         is PlayerIntent.CrossfadeChanged -> current.copy(
             crossfadeMs = intent.ms.coerceIn(0, 12_000),
         )
@@ -261,6 +289,22 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 intent.strength.coerceIn(0f, 1f)
             } else {
                 current.vocalStrength
+            },
+        )
+        is PlayerIntent.HeadphoneEqChanged -> current.copy(
+            headphoneEqEnabled = intent.enabled,
+            headphoneProfile = intent.profile.coerceAtLeast(0),
+            headphoneStrength = if (intent.strength.isFinite()) {
+                intent.strength.coerceIn(0f, 1f)
+            } else {
+                current.headphoneStrength
+            },
+        )
+        is PlayerIntent.CrossfeedChanged -> current.copy(
+            crossfeedStrength = if (intent.strength.isFinite()) {
+                intent.strength.coerceIn(0f, 1f)
+            } else {
+                current.crossfeedStrength
             },
         )
         is PlayerIntent.SilenceTrimToggled ->
@@ -283,4 +327,15 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         is PlayerIntent.CreatePlaylistAndAdd -> current
         is PlayerIntent.DownloadCurrent -> current
     }
+}
+
+/** 四段参数表钳制：恒 4 个，非有限回退 [fallback]，有限钳到 [min, max] */
+private fun sanitizeBandList(
+    values: List<Float>,
+    fallback: Float,
+    min: Float,
+    max: Float,
+): List<Float> = List(4) { i ->
+    val value = values.getOrNull(i) ?: fallback
+    if (value.isFinite()) value.coerceIn(min, max) else fallback
 }

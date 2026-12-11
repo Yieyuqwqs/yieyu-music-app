@@ -50,6 +50,16 @@ internal object TuningStateStore {
                 hrtfAvailable = saved.hrtfAvailable,
                 vocalMode = saved.vocalMode,
                 vocalStrength = saved.vocalStrength,
+                multibandEnabled = saved.multibandEnabled,
+                multibandPreset = saved.multibandPreset,
+                multibandGainDb = saved.multibandGainDb,
+                multibandThresholdDb = saved.multibandThresholdDb,
+                multibandRatio = saved.multibandRatio,
+                multibandExciter = saved.multibandExciter,
+                headphoneEqEnabled = saved.headphoneEqEnabled,
+                headphoneProfile = saved.headphoneProfile,
+                headphoneStrength = saved.headphoneStrength,
+                crossfeedStrength = saved.crossfeedStrength,
             )
         }
         val options = persisted ?: return state
@@ -72,6 +82,16 @@ internal object TuningStateStore {
             hrtfEnabled = false,
             vocalMode = options.vocalMode,
             vocalStrength = options.vocalStrength,
+            multibandEnabled = options.multibandEnabled,
+            multibandPreset = options.multibandPreset,
+            multibandGainDb = options.multibandGainDb,
+            multibandThresholdDb = options.multibandThresholdDb,
+            multibandRatio = options.multibandRatio,
+            multibandExciter = options.multibandExciter,
+            headphoneEqEnabled = options.headphoneEqEnabled,
+            headphoneProfile = options.headphoneProfile,
+            headphoneStrength = options.headphoneStrength,
+            crossfeedStrength = options.crossfeedStrength,
         )
     }
 }

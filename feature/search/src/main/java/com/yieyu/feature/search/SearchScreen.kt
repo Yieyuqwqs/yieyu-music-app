@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,10 +68,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.SongActionsSheet
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.formatDuration
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -86,6 +87,7 @@ fun SearchRoute(
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     LaunchedEffect(viewModel) {
@@ -103,6 +105,7 @@ fun SearchRoute(
         onOpenDiscover = onOpenDiscover,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
+        downloadQuality = downloadQuality,
     )
 }
 
@@ -114,6 +117,7 @@ fun SearchScreen(
     onOpenDiscover: () -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
+    downloadQuality: AudioQuality? = null,
 ) {
     // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
     // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
@@ -144,7 +148,8 @@ fun SearchScreen(
         sheetSong = song
     }
 
-    val listState = rememberLazyListState()
+    // 滚动位置按语义键保留：进详情/切 Tab 返回不回顶部（见 rememberRetainedLazyListState）
+    val listState = rememberRetainedLazyListState("search:results", itemCount = state.songs.size + 1)
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
 
@@ -352,6 +357,10 @@ fun SearchScreen(
                     TextButton(onClick = { onIntent(SearchIntent.ClearHistory) }) { Text("清空") }
                 }
                 LazyRow(
+                    state = rememberRetainedLazyListState(
+                        "search:history",
+                        itemCount = state.history.size,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -498,10 +507,11 @@ fun SearchScreen(
                     sheetSong = null
                     onIntent(SearchIntent.ToggleFavorite(song))
                 },
-                onDownload = {
+                onDownload = { quality ->
                     sheetSong = null
-                    onIntent(SearchIntent.DownloadSong(song))
+                    onIntent(SearchIntent.DownloadSong(song, quality))
                 },
+                downloadQuality = downloadQuality,
                 onOpenArtist = if (song.artistId.isNullOrBlank() && song.artist.isBlank()) {
                     null
                 } else {

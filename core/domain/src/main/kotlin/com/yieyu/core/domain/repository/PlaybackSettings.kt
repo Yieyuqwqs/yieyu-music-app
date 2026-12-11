@@ -46,6 +46,12 @@ data class PlaybackOptions(
     val speed: Float = 1f,
     /** 变调（半音）：-6..+6，0 = 原调 */
     val pitchSemitones: Int = 0,
+    /**
+     * 高质量变速/变调：true 走 C++ 相位声码器（音色保持好、固定延迟约
+     * 93ms@44.1k），false 走 Media3 Sonic（低延迟、易颤音）。
+     * 入口只有一套倍速/变调，这只是实现选择；进度语义两条路一致。
+     */
+    val hqStretch: Boolean = false,
     /** 切歌淡入淡出时长 ms：0 = 关，上限 12000 */
     val crossfadeMs: Int = 0,
     /** 无缝播放：提前解析下一首直链并换成真实地址让 ExoPlayer 预备下一源 */

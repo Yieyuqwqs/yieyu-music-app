@@ -57,6 +57,8 @@ data class PlaybackState(
     val speed: Float = 1f,
     /** 变调（半音）：-6..+6 */
     val pitchSemitones: Int = 0,
+    /** 高质量变速/变调（相位声码器；关 = Media3 Sonic） */
+    val hqStretch: Boolean = false,
     /** 切歌淡入淡出时长 ms：0 = 关 */
     val crossfadeMs: Int = 0,
     /** 无缝播放开关 */
@@ -69,6 +71,20 @@ data class PlaybackState(
     /** 人声：0=原唱 1=伴奏 2=人声增强；强度 0..1 */
     val vocalMode: Int = 0,
     val vocalStrength: Float = 0.8f,
+    /** 四段压缩：开关 / 预设（0 平坦 1 低音 2 人声 3 空气 4 自定义） */
+    val multibandEnabled: Boolean = false,
+    val multibandPreset: Int = 0,
+    /** 每段增益/阈值/压缩比（低/中低/中高/高，恒 4 个）与激励量 0..1 */
+    val multibandGainDb: List<Float> = List(4) { 0f },
+    val multibandThresholdDb: List<Float> = List(4) { 0f },
+    val multibandRatio: List<Float> = List(4) { 1f },
+    val multibandExciter: Float = 0f,
+    /** 耳机校正 EQ：开关 / 型号 id / 强度 0..1 */
+    val headphoneEqEnabled: Boolean = false,
+    val headphoneProfile: Int = 0,
+    val headphoneStrength: Float = 1f,
+    /** Crossfeed 串音强度 0..1（0 = 关） */
+    val crossfeedStrength: Float = 0f,
     /** 当前曲实测响度 LUFS（Integrated，前 3s 为 Short-term；null = 还没测出） */
     val loudnessMeasuredLufs: Float? = null,
     /** 当前曲真峰值 dBTP（null = 还没测出） */
@@ -331,6 +347,32 @@ interface MusicPlayer {
 
     /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1；持久化 */
     fun setVocal(mode: Int, strength: Float) = Unit
+
+    /**
+     * 四段压缩 + 激励器：preset 0..3 为内核预设、4 自定义（仅高亮标记，
+     * 声音由显式参数决定）；gain/threshold/ratio 各 4 段，exciter 0..1。
+     * 持久化，重启恢复。关闭时逐字节直通。
+     */
+    fun setMultiband(
+        enabled: Boolean,
+        preset: Int,
+        gainDb: List<Float>,
+        thresholdDb: List<Float>,
+        ratio: List<Float>,
+        exciter: Float,
+    ) = Unit
+
+    /**
+     * 高质量变速/变调开关：开走相位声码器（延迟约 93ms@44.1k、音色好），
+     * 关走 Media3 Sonic（低延迟）。倍速/变调入口不变；持久化。
+     */
+    fun setHqStretch(enabled: Boolean) = Unit
+
+    /** 耳机校正 EQ：开关 / 型号 id / 强度 0..1；持久化 */
+    fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float) = Unit
+
+    /** Crossfeed 串音强度 0..1（0 = 关）；持久化 */
+    fun setCrossfeed(strength: Float) = Unit
 
     /** 首尾静音裁剪开关；持久化 */
     fun setSilenceTrim(enabled: Boolean) = Unit

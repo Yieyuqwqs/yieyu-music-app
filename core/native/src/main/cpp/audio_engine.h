@@ -175,6 +175,27 @@ int yieyu_session_surround_mode(yieyu_session *session);
  */
 int yieyu_session_set_vocal(yieyu_session *session, int mode, float strength);
 
+/**
+ * 耳机校正 EQ：enabled + 型号 id（曲线表见 dsp/headphone_profiles.h，
+ * AutoEq 数据）+ 强度 0..1（缩放全部增益）。
+ * 插在效果链最末（Crossfeed 之后）：校正是耳机这一端的修正，
+ * 前面所有效果的产物都该被校正。从未启用时不建内核、零成本；
+ * 启用过后常驻调用，关闭/强度 0 时内核淡出后逐字节直通。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来（旧设置保留）
+ */
+int yieyu_session_set_headphone_eq(yieyu_session *session, int enabled,
+                                   int profile, float strength);
+
+/**
+ * Crossfeed（BS2B 式串音）：strength 0..1，0 = 关。
+ * 插在环绕/HRTF 之后、耳机校正之前（耳机端声像修正，与 HRTF
+ * 双耳渲染是两种空间化手段，建议二选一，叠加会互相打架）。
+ * 中置/单声道内容恒等。从未启用时不建内核；启用过后常驻，
+ * 强度归零后逐字节直通。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来（旧设置保留）
+ */
+int yieyu_session_set_crossfeed(yieyu_session *session, float strength);
+
 /** R128 响度快照（会话侧镜像 dsp/loudness_abi.h 的同名字段） */
 typedef struct yieyu_session_loudness {
     double momentary_lufs;   /**< 400ms 滑窗；无信号为 -inf */
@@ -221,6 +242,23 @@ int yieyu_session_lossless_report(yieyu_session *session,
  * 不动人声/EQ 等效果状态（那是 flush 重建会话的事）。
  */
 void yieyu_session_reset_analysis(yieyu_session *session);
+
+/**
+ * 四段压缩 + 激励器：LR4 分频（200Hz/1kHz/4kHz）软拐点压缩 +
+ * 谐波激励 + 末端软限幅。插在 EQ 之后、混响之前（先把动态与音色
+ * 整形好，再喂空间效果；反过来混响尾巴会被压缩器泵动）。
+ * gain_db/threshold_db/ratio 各 4 个（段序 低/中低/中高/高），
+ * exciter 0..1。enabled=0 时会话完全不调用内核（逐字节直通）；
+ * 首次启用才建内核。任一参数非有限整组拒绝、旧设置保留。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来
+ */
+int yieyu_session_set_multiband(yieyu_session *session, int enabled,
+                                const float *gain_db,
+                                const float *threshold_db,
+                                const float *ratio, float exciter);
+
+/** 当前是否启用多段压缩（1 = 启用）。给自检用。 */
+int yieyu_session_multiband_enabled(yieyu_session *session);
 
 /** 当前是否启用味精（1 = 启用）。给自检用。 */
 int yieyu_session_vinyl_enabled(yieyu_session *session);

@@ -95,6 +95,8 @@ data class PlayerUiState(
     val speed: Float = 1f,
     /** 变调（半音）-6..+6 */
     val pitchSemitones: Int = 0,
+    /** 高质量变速/变调（相位声码器；关 = Sonic） */
+    val hqStretch: Boolean = false,
     /** 切歌淡入淡出 ms，0 = 关 */
     val crossfadeMs: Int = 0,
     val gaplessEnabled: Boolean = true,
@@ -105,6 +107,20 @@ data class PlayerUiState(
     /** 人声：0=原唱 1=伴奏 2=人声增强；强度 0..1 */
     val vocalMode: Int = 0,
     val vocalStrength: Float = 0.8f,
+    /** 四段压缩：开关 / 预设（0 平坦 1 低音 2 人声 3 空气 4 自定义） */
+    val multibandEnabled: Boolean = false,
+    val multibandPreset: Int = 0,
+    /** 每段增益/阈值/压缩比（低/中低/中高/高，恒 4 个）与激励量 0..1 */
+    val multibandGainDb: List<Float> = List(4) { 0f },
+    val multibandThresholdDb: List<Float> = List(4) { 0f },
+    val multibandRatio: List<Float> = List(4) { 1f },
+    val multibandExciter: Float = 0f,
+    /** 耳机校正 EQ：开关 / 型号 id / 强度 0..1 */
+    val headphoneEqEnabled: Boolean = false,
+    val headphoneProfile: Int = 0,
+    val headphoneStrength: Float = 1f,
+    /** Crossfeed 串音强度 0..1（0 = 关） */
+    val crossfeedStrength: Float = 0f,
     /** R128 实测 Integrated LUFS / 真峰值 dBTP；null = 未测出 */
     val loudnessMeasuredLufs: Float? = null,
     val truePeakDbtp: Float? = null,
@@ -203,10 +219,28 @@ sealed interface PlayerIntent : MviIntent {
 
     data class SpeedChanged(val speed: Float) : PlayerIntent
     data class PitchChanged(val semitones: Int) : PlayerIntent
+    /** 高质量变速/变调开关（声码器 ↔ Sonic，入口仍是倍速/变调） */
+    data class HqStretchToggled(val enabled: Boolean) : PlayerIntent
     data class CrossfadeChanged(val ms: Int) : PlayerIntent
     data class GaplessToggled(val enabled: Boolean) : PlayerIntent
     data class LoudnessChanged(val enabled: Boolean, val targetDb: Float) : PlayerIntent
     data class VocalChanged(val mode: Int, val strength: Float) : PlayerIntent
+    /** 四段压缩：开关/预设/四段参数/激励一起改，避免拆开各发一次 */
+    data class MultibandChanged(
+        val enabled: Boolean,
+        val preset: Int,
+        val gainDb: List<Float>,
+        val thresholdDb: List<Float>,
+        val ratio: List<Float>,
+        val exciter: Float,
+    ) : PlayerIntent
+    /** 耳机校正：开关/型号/强度一起改，避免拆开各发一次 */
+    data class HeadphoneEqChanged(
+        val enabled: Boolean,
+        val profile: Int,
+        val strength: Float,
+    ) : PlayerIntent
+    data class CrossfeedChanged(val strength: Float) : PlayerIntent
     data class SilenceTrimToggled(val enabled: Boolean) : PlayerIntent
     /** 定时关闭：minutes 非空到时停；stopAfterCurrent 播完本曲停 */
     data class SleepTimerSet(val minutes: Int?, val stopAfterCurrent: Boolean) : PlayerIntent

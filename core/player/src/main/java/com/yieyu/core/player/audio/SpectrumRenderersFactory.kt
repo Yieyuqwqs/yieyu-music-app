@@ -24,6 +24,13 @@ class SpectrumRenderersFactory(
     private val enableAudioTap: Boolean = false,
     /** 升频处理器（可为 null）。放在抽头**之后**：先按源采样率做音效，再升频输出 */
     private val hires: HiresAudioProcessor? = null,
+    /**
+     * 自研处理器链（抽头/升频已在链内，尾部是静音跳过→Sonic→相位声码器）。
+     * 非空时整链替换默认链：倍速/变调的高质量路由只能在链层做
+     * （applyPlaybackParameters/getMediaDuration 都归链管）。
+     * 高质量关时链行为与默认链逐项一致，排查无声仍可关抽头对比。
+     */
+    private val chain: YieyuAudioProcessorChain? = null,
 ) : DefaultRenderersFactory(context) {
 
 
@@ -32,6 +39,13 @@ class SpectrumRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink? {
+        if (chain != null) {
+            return DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(false)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessorChain(chain)
+                .build()
+        }
         if (!enableAudioTap && hires == null) {
             // 系统默认管线：不加任何 AudioProcessor。关抽头排查无声时升频仍应生效，
             // 不能被抽头开关绑死（排查变量要单一）。

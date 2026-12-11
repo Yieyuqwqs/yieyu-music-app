@@ -106,9 +106,15 @@ internal fun SongActionsHost(
     onPlayNext: ((Song) -> Unit)? = null,
     onEnqueue: ((Song) -> Unit)? = null,
     onToggleFavorite: ((Song) -> Unit)? = null,
-    onDownload: ((Song) -> Unit)? = null,
+    /** 菜单里选完音质才回调（歌曲 + 所选档位）；null 不显示下载 */
+    onDownload: ((Song, com.yieyu.core.domain.model.AudioQuality) -> Unit)? = null,
+    /** 上次选择的下载音质，菜单音质板块默认高亮它 */
+    downloadQuality: com.yieyu.core.domain.model.AudioQuality? = null,
     onOpenArtist: ((Song) -> Unit)? = null,
     onOpenAlbum: ((Song) -> Unit)? = null,
+    /** 列表专属移除（如最近播放）；null 不显示 */
+    onRemove: ((Song) -> Unit)? = null,
+    removeLabel: String = "移除",
 ) {
     if (song == null) return
     SongActionsSheet(
@@ -118,9 +124,12 @@ internal fun SongActionsHost(
         onPlayNext = onPlayNext?.let { action -> { action(song) } },
         onEnqueue = onEnqueue?.let { action -> { action(song) } },
         onToggleFavorite = onToggleFavorite?.let { action -> { action(song) } },
-        onDownload = onDownload?.let { action -> { action(song) } },
+        onDownload = onDownload?.let { action -> { quality -> action(song, quality) } },
+        downloadQuality = downloadQuality,
         onOpenArtist = onOpenArtist?.let { action -> { action(song) } },
         onOpenAlbum = onOpenAlbum?.let { action -> { action(song) } },
+        onRemove = onRemove?.let { action -> { action(song) } },
+        removeLabel = removeLabel,
     )
 }
 

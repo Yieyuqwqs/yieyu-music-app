@@ -558,6 +558,8 @@ private fun DownloadPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsSectionTitle("下载音质")
     SettingsNote(
         "与播放音质完全独立：播放切档不影响下载，下载设高档也不费播放流量。" +
+            "这里是默认音质，也是歌曲三点菜单里「上次选择」的那一份——" +
+            "在菜单里选了哪档，这里就变成哪档；「下载全部」按这里的档位入队。" +
             "只影响之后入队的下载；服务端实际给的档位会在下载列表如实显示",
     )
     CapsuleSegmented(

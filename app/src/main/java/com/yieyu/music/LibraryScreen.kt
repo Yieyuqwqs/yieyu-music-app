@@ -35,7 +35,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.ui.CoverImage
@@ -63,6 +68,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
 import com.yieyu.core.ui.highlightCombinedClickable
+import com.yieyu.core.ui.rememberRetainedLazyListState
 
 /**
  * 歌单页：我喜欢的 / 我的歌单 / 最近播放。
@@ -81,8 +87,10 @@ fun LibraryRoute(
     // 只收集当前曲/播放/缓冲（map+distinct），position 跳动不再整页重组
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val library by viewModel.snapshot.collectAsStateWithLifecycle()
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
 
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var showClearRecentsConfirm by rememberSaveable { mutableStateOf(false) }
     // 只存歌曲身份（平台:id），进程回收后从快照里找回；存整个 Song 对象没法 saveable
     var songForPlaylistKey by rememberSaveable { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -112,14 +120,22 @@ fun LibraryRoute(
         }
     }
 
-    fun downloadWithMessage(song: Song) {
+    fun downloadWithMessage(song: Song, quality: AudioQuality) {
         showMessage(
-            when (viewModel.download(song)) {
+            when (viewModel.download(song, quality)) {
                 -1 -> "加入下载队列失败"
                 0 -> "这首已经在下载队列里了"
-                else -> "已加入下载队列"
+                else -> "已加入下载队列（${quality.label}）"
             },
         )
+    }
+
+    // 最近播放单删：真删落盘（不回弹），给撤销且回到原位置
+    fun removeRecentWithUndo(record: PlayRecord) {
+        viewModel.removeRecent(record.song)
+        scope.showUndoSnackbar(snackbarHostState, "已从最近播放移除「${record.song.title}」") {
+            viewModel.restoreRecent(record)
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -149,6 +165,11 @@ fun LibraryRoute(
         }
 
         LazyColumn(
+            // 滚动位置按语义键保留：进歌单/歌手/专辑详情再返回不回顶部
+            state = rememberRetainedLazyListState(
+                "library",
+                itemCount = library.recents.size + 6,
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 12.dp),
         ) {
@@ -161,6 +182,10 @@ fun LibraryRoute(
                     EmptyHint("还没有收藏，播放页点红心即可")
                 } else {
                     LazyRow(
+                        state = rememberRetainedLazyListState(
+                            "library:favorites",
+                            itemCount = library.favorites.size,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -187,6 +212,10 @@ fun LibraryRoute(
             }
             item {
                 LazyRow(
+                    state = rememberRetainedLazyListState(
+                        "library:playlists",
+                        itemCount = library.playlists.size + 1,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -212,37 +241,94 @@ fun LibraryRoute(
 
             // ---------- 最近播放 ----------
             item {
-                SectionTitle("最近播放 · ${library.recents.size} 首")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionTitle(
+                        "最近播放 · ${library.recents.size} 首",
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (library.recents.isNotEmpty()) {
+                        TextButton(onClick = { showClearRecentsConfirm = true }) {
+                            Text("清空")
+                        }
+                    }
+                }
             }
             if (library.recents.isEmpty()) {
-                item { EmptyHint("还没有播放记录，去搜索页点一首") }
+                item {
+                    EmptyHint("还没有播放记录，去搜索页点一首；听过的歌会出现在这里，左滑或长按可以移除")
+                }
             } else {
                 val recentSongs = library.recents.map { it.song }
-                itemsIndexed(library.recents, key = { index, record -> "${record.song.id}#$index" }) { _, record ->
+                // key 用复合身份键（平台+id）：左滑删除的状态绑在行上，
+                // 用下标作 key 时删掉一行，下一行会继承已滑走的状态跟着消失
+                items(
+                    library.recents,
+                    key = { record -> record.song.identityKey() },
+                ) { record ->
                     val song = record.song
-                    SongLine(
-                        song = song,
-                        highlighted = nowPlaying.highlighted(song),
-                        buffering = nowPlaying.buffering(song),
-                        onClick = { viewModel.playFrom(recentSongs, song) },
-                        onClickMore = { actionSong = song },
-                        modifier = Modifier.animateItem().padding(horizontal = 16.dp, vertical = 4.dp),
-                        onOpenArtist = onOpenArtist,
-                        onOpenAlbum = onOpenAlbum,
-                        trailing = {
-                            IconButton(
-                                onClick = { songForPlaylistKey = song.identityKey() },
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PlaylistAdd,
-                                    contentDescription = "加入歌单",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            if (value == SwipeToDismissBoxValue.EndToStart) {
+                                removeRecentWithUndo(record)
+                                true
+                            } else {
+                                false
                             }
                         },
                     )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        enableDismissFromStartToEnd = false,
+                        backgroundContent = {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.88f),
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = Alignment.CenterEnd,
+                                ) {
+                                    Text(
+                                        text = "移除",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onError,
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .animateItem()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        SongLine(
+                            song = song,
+                            highlighted = nowPlaying.highlighted(song),
+                            buffering = nowPlaying.buffering(song),
+                            onClick = { viewModel.playFrom(recentSongs, song) },
+                            onClickMore = { actionSong = song },
+                            onOpenArtist = onOpenArtist,
+                            onOpenAlbum = onOpenAlbum,
+                            trailing = {
+                                IconButton(
+                                    onClick = { songForPlaylistKey = song.identityKey() },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlaylistAdd,
+                                        contentDescription = "加入歌单",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -254,6 +340,10 @@ fun LibraryRoute(
     )
     }
 
+    // 长按/⋯ 菜单里也能移除最近播放；不在最近里的歌不给这个入口（点了没效果是假入口）
+    val actionRecent = actionSong?.let { song ->
+        library.recents.firstOrNull { it.song.identityKey() == song.identityKey() }
+    }
     SongActionsHost(
         song = actionSong,
         isFavorite = actionSong?.let { song ->
@@ -264,9 +354,32 @@ fun LibraryRoute(
         onEnqueue = viewModel::enqueue,
         onToggleFavorite = ::toggleFavoriteWithUndo,
         onDownload = ::downloadWithMessage,
+        downloadQuality = downloadQuality,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
+        onRemove = actionRecent?.let { record -> { _: Song -> removeRecentWithUndo(record) } },
+        removeLabel = "从最近播放移除",
     )
+
+    if (showClearRecentsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearRecentsConfirm = false },
+            title = { Text("清空最近播放？") },
+            text = {
+                Text("将移除全部 ${library.recents.size} 条播放记录，收藏和歌单不受影响。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearRecentsConfirm = false
+                    viewModel.clearRecents()
+                    showMessage("最近播放已清空")
+                }) { Text("清空", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRecentsConfirm = false }) { Text("取消") }
+            },
+        )
+    }
 
     if (showCreateDialog) {
         NameInputDialog(
@@ -323,12 +436,12 @@ fun LibraryRoute(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+        modifier = modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
     )
 }
 

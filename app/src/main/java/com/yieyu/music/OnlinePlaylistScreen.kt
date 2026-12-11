@@ -39,6 +39,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.rememberRetainedLazyListState
 
 /**
  * 在线歌单详情。
@@ -55,6 +56,7 @@ fun OnlinePlaylistRoute(
     viewModel: OnlinePlaylistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -114,6 +116,10 @@ fun OnlinePlaylistRoute(
         }
 
         LazyColumn(
+            state = rememberRetainedLazyListState(
+                "online:${viewModel.playlistId}",
+                itemCount = state.songs.size + if (state.hasMore) 1 else 0,
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -165,6 +171,7 @@ fun OnlinePlaylistRoute(
         onEnqueue = viewModel::enqueue,
         onToggleFavorite = ::toggleFavoriteWithUndo,
         onDownload = viewModel::download,
+        downloadQuality = downloadQuality,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
     )

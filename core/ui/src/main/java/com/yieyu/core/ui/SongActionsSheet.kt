@@ -17,6 +17,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -24,7 +28,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.downloadQualityNote
+import com.yieyu.core.domain.model.downloadQualityOptions
 
 /**
  * 歌曲操作菜单（长按 / ⋯ 打开）：全 App 共用一份，各列表只传自己能做的动作。
@@ -32,6 +39,10 @@ import com.yieyu.core.domain.model.Song
  * 约定：
  * - 回调为 null 的项不显示（不给假入口，点了没反应比没有更糟）；
  * - 点任意一项先关菜单再执行动作（查看歌手/专辑要导航，菜单不能留在新页面上）；
+ * - 「下载」是两级：先在本菜单内展开音质小板块，选完音质才真正下载。
+ *   可选档位与平台标注来自 domain 的 downloadQualityOptions（以解析服务
+ *   实际支持为准）；取不到直链的平台明说无法下载，不给假档位。
+ *   [downloadQuality] 是上次选择（与设置页下载音质同一份记忆），默认高亮它；
  * - core/ui 不引图标库（见 [CoverImage]），所以是纯文字行，行高 ≥52dp 好点。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,11 +54,19 @@ fun SongActionsSheet(
     onPlayNext: (() -> Unit)?,
     onEnqueue: (() -> Unit)?,
     onToggleFavorite: (() -> Unit)?,
-    onDownload: (() -> Unit)?,
+    /** 选完音质才回调；null 表示这个列表不提供下载 */
+    onDownload: ((AudioQuality) -> Unit)?,
+    /** 上次选择的下载音质（= 设置页下载音质），音质板块默认高亮它 */
+    downloadQuality: AudioQuality? = null,
     onOpenArtist: (() -> Unit)?,
     onOpenAlbum: (() -> Unit)?,
+    /** 列表专属的移除动作（如最近播放的「从最近播放移除」）；null 不显示 */
+    onRemove: (() -> Unit)? = null,
+    removeLabel: String = "移除",
 ) {
     val haptics = LocalHapticFeedback.current
+    // 换一首歌打开菜单时回到第一级，不停留在上一首的音质板块
+    var showQuality by remember(song.source, song.id) { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -106,7 +125,12 @@ fun SongActionsSheet(
             Spacer(Modifier.height(8.dp))
 
             @Composable
-            fun actionRow(label: String, action: (() -> Unit)?) {
+            fun actionRow(
+                label: String,
+                action: (() -> Unit)?,
+                trailing: String? = null,
+                destructive: Boolean = false,
+            ) {
                 if (action == null) return
                 Row(
                     modifier = Modifier
@@ -114,33 +138,144 @@ fun SongActionsSheet(
                         .heightIn(min = 52.dp)
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onDismiss()
                             action()
                         }
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (destructive) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (trailing != null) {
+                        Text(
+                            text = trailing,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
-            actionRow("下一首播放", onPlayNext)
-            actionRow("加入播放队列", onEnqueue)
-            actionRow(if (isFavorite) "取消收藏" else "收藏", onToggleFavorite)
-            actionRow("下载", onDownload)
-            // 没名字也没 id 时入口是假的，不显示（与 ArtistAlbumText 的可点规则一致）
-            actionRow(
-                "查看歌手",
-                onOpenArtist?.takeIf {
-                    !song.artistId.isNullOrBlank() || song.artist.isNotBlank()
-                },
-            )
-            actionRow(
-                "查看专辑",
-                onOpenAlbum?.takeIf {
-                    !song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()
-                },
-            )
+            if (showQuality && onDownload != null) {
+                // ---- 第二级：选择下载音质 ----
+                actionRow("‹ 选择下载音质", { showQuality = false }, trailing = song.source.label)
+                val platformNote = song.source.downloadQualityNote()
+                if (platformNote != null) {
+                    Text(
+                        text = platformNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
+                val options = song.source.downloadQualityOptions()
+                if (options.isEmpty()) {
+                    Text(
+                        text = "这首歌无法下载（见上方说明），收藏和加入歌单不受影响。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                } else {
+                    options.forEach { option ->
+                        val selected = option.quality == downloadQuality
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable {
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.TextHandleMove,
+                                    )
+                                    onDismiss()
+                                    onDownload(option.quality)
+                                }
+                                .padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = option.quality.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                if (option.note != null) {
+                                    Text(
+                                        text = option.note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (selected) {
+                                Text(
+                                    text = "上次选择 ✓",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "解析不到所选档位时自动降档，下载列表会显示实际档位；" +
+                            "本次选择会记为之后的默认下载音质（与设置页同一份）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                }
+            } else {
+                // ---- 第一级：歌曲动作 ----
+                // 除下载（先展开音质板块）外，点任意一项先关菜单再执行
+                fun dismissThen(action: (() -> Unit)?): (() -> Unit)? =
+                    action?.let { { onDismiss(); it() } }
+
+                actionRow("下一首播放", dismissThen(onPlayNext))
+                actionRow("加入播放队列", dismissThen(onEnqueue))
+                actionRow(
+                    if (isFavorite) "取消收藏" else "收藏",
+                    dismissThen(onToggleFavorite),
+                )
+                actionRow(
+                    label = "下载",
+                    action = onDownload?.let { { showQuality = true } },
+                    trailing = downloadQuality?.let { "上次 ${it.label} ›" } ?: "›",
+                )
+                // 没名字也没 id 时入口是假的，不显示（与 ArtistAlbumText 的可点规则一致）
+                actionRow(
+                    "查看歌手",
+                    dismissThen(
+                        onOpenArtist?.takeIf {
+                            !song.artistId.isNullOrBlank() || song.artist.isNotBlank()
+                        },
+                    ),
+                )
+                actionRow(
+                    "查看专辑",
+                    dismissThen(
+                        onOpenAlbum?.takeIf {
+                            !song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()
+                        },
+                    ),
+                )
+                actionRow(removeLabel, dismissThen(onRemove), destructive = true)
+            }
         }
         }
     }

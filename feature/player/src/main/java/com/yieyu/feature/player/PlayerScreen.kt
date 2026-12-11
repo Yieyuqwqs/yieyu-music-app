@@ -1695,7 +1695,7 @@ private fun MoreSheet(
                 MenuRow(
                     icon = Icons.Filled.GraphicEq,
                     label = "音效",
-                    sublabel = "EQ / 混响 / 环绕 / 响度 / 音质",
+                    sublabel = "EQ / 混响 / 环绕 / 响度 / 耳机校正 / 音质",
                     chevron = true,
                     onClick = { onSectionChange(MoreSection.AUDIO) },
                 )
@@ -1760,6 +1760,8 @@ private fun MoreSheet(
                 )
                 LoudnessSection(state = state, onIntent = onIntent)
                 AudioSection(state = state, onIntent = onIntent)
+                MultibandSection(state = state, onIntent = onIntent)
+                HeadphoneSection(state = state, onIntent = onIntent)
             }
             MoreSection.SONG -> {
                 val song = state.song

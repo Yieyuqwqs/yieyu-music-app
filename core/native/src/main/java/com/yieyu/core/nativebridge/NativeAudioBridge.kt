@@ -182,7 +182,16 @@ object NativeAudioBridge {
 
     private external fun nativePeakLevel(pcm: ShortArray, length: Int, channels: Int): Float
 
+    /** 内置耳机校正型号数；so 未加载返回 0（目录校验据此判不可用） */
+    val headphoneProfileCount: Int
+        get() = if (isUsable) {
+            guarded(0) { nativeHeadphoneProfileCount() }.coerceAtLeast(0)
+        } else {
+            0
+        }
+
     private external fun nativeEqPresetCount(): Int
+    private external fun nativeHeadphoneProfileCount(): Int
     private external fun nativeEqPresetGains(preset: Int, gainsDb: FloatArray): Int
 
     private external fun nativeVersion(): String

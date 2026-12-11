@@ -36,6 +36,17 @@ interface LibraryRepository {
     /** 同一首歌重复播放只保留一条（时间刷新、位置提到最前） */
     fun recordPlayed(song: Song, nowMs: Long = System.currentTimeMillis())
 
+    /**
+     * 从最近播放移除一条（按平台+id 复合键，只删这个平台的那首）。
+     * 真删并落盘，重启不会回弹；正在播的这首被删后不会立刻被记录器补回来
+     * （记录器按播放会话去重），下次重新播放才会再进最近。
+     * 撤销移除用 [recordPlayed] 传回原 playedAt 即可回到原位置。
+     */
+    fun removeRecent(song: Song)
+
+    /** 清空最近播放（收藏/歌单不动）；真删并落盘 */
+    fun clearRecents()
+
     val playlists: List<UserPlaylist>
 
     fun playlist(id: String): UserPlaylist?

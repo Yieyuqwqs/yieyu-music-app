@@ -548,8 +548,26 @@ internal fun PlaybackToolsSection(
             )
         }
     }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text("高质量变速/变调", style = labelStyle, color = labelColor)
+        Spacer(Modifier.width(8.dp))
+        CapsuleSwitch(
+            checked = state.hqStretch,
+            onCheckedChange = { onIntent(PlayerIntent.HqStretchToggled(it)) },
+        )
+    }
     Text(
-        text = "倍速与变调走 Media3 Sonic 时间拉伸；幅度越大音质损失越明显。",
+        text = if (state.hqStretch) {
+            "相位声码器（C 层）：音色与谐波保持明显更好，代价是声音比进度/" +
+                "歌词晚约 93ms（44.1k），鼓点瞬态略涂抹。进度语义不变；" +
+                "native 不可用或个别格式时自动回退 Sonic，倍速/变调照常生效。"
+        } else {
+            "Media3 Sonic 时间拉伸：延迟低，幅度越大颤音与音质损失越明显。" +
+                "开高质量换相位声码器，音色更好但多约 93ms 延迟。"
+        },
         style = hintStyle, color = labelColor,
         modifier = Modifier.padding(top = 4.dp),
     )

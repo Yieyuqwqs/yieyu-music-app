@@ -45,6 +45,33 @@ data class AudioEffectOptions(
     val vocalMode: Int = 0,
     /** 人声强度 0..1 */
     val vocalStrength: Float = 0.8f,
+    /** 四段压缩开关（LR4 分频 + 激励 + 软限幅，EQ 后混响前） */
+    val multibandEnabled: Boolean = false,
+    /**
+     * 多段压缩预设：0 平坦 1 低音增强 2 人声清晰 3 高频空气感 4 自定义。
+     * 预设只是参数的来源标记（高亮用），声音由下面四组显式参数决定，
+     * 手改任一推子后变自定义，重启恢复的曲线与选预设时逐值一致。
+     */
+    val multibandPreset: Int = 0,
+    /** 每段 makeup 增益 dB（低/中低/中高/高，恒 4 个，±12） */
+    val multibandGainDb: List<Float> = List(MULTIBAND_BANDS) { 0f },
+    /** 每段压缩阈值 dB（恒 4 个，-48..0） */
+    val multibandThresholdDb: List<Float> = List(MULTIBAND_BANDS) { 0f },
+    /** 每段压缩比（恒 4 个，1..20；由预设给出，手动界面不单独调） */
+    val multibandRatio: List<Float> = List(MULTIBAND_BANDS) { 1f },
+    /** 激励器谐波量 0..1 */
+    val multibandExciter: Float = 0f,
+    /** 耳机校正 EQ 开关（AutoEq 参数曲线，型号见 [headphoneProfile]） */
+    val headphoneEqEnabled: Boolean = false,
+    /**
+     * 耳机型号 id（native 曲线表下标，目录见 NativeHeadphoneEq.PROFILES）。
+     * 表只许往后追加，id 含义永不变；越界值由 native 拒绝、界面不选。
+     */
+    val headphoneProfile: Int = 0,
+    /** 耳机校正强度 0..1（缩放全部增益，1 = 原样曲线） */
+    val headphoneStrength: Float = 1f,
+    /** Crossfeed 串音强度 0..1（0 = 关；弱/中/强 = 0.35/0.65/1.0） */
+    val crossfeedStrength: Float = 0f,
     /** 升频目标率：0 = 关，96000 / 192000 */
     val hiresTarget: Int = 0,
     /** 上次 HRTF 开关意图；重启只提示手动开，不自动开启（理由见类注释） */
@@ -76,6 +103,20 @@ data class AudioEffectOptions(
         vinylAmount = finiteOr(vinylAmount, 0.35f).coerceIn(0f, 1f),
         vocalMode = vocalMode.coerceIn(0, 2),
         vocalStrength = finiteOr(vocalStrength, 0.8f).coerceIn(0f, 1f),
+        multibandPreset = multibandPreset.coerceIn(0, MULTIBAND_PRESET_CUSTOM),
+        multibandGainDb = List(MULTIBAND_BANDS) { i ->
+            finiteOr(multibandGainDb.getOrNull(i) ?: 0f, 0f).coerceIn(-12f, 12f)
+        },
+        multibandThresholdDb = List(MULTIBAND_BANDS) { i ->
+            finiteOr(multibandThresholdDb.getOrNull(i) ?: 0f, 0f).coerceIn(-48f, 0f)
+        },
+        multibandRatio = List(MULTIBAND_BANDS) { i ->
+            finiteOr(multibandRatio.getOrNull(i) ?: 1f, 1f).coerceIn(1f, 20f)
+        },
+        multibandExciter = finiteOr(multibandExciter, 0f).coerceIn(0f, 1f),
+        headphoneProfile = headphoneProfile.coerceIn(0, MAX_HEADPHONE_PROFILE),
+        headphoneStrength = finiteOr(headphoneStrength, 1f).coerceIn(0f, 1f),
+        crossfeedStrength = finiteOr(crossfeedStrength, 0f).coerceIn(0f, 1f),
         hiresTarget = when (hiresTarget) { 96_000, 192_000 -> hiresTarget else -> 0 },
         masterGain = masterGain?.let { gain ->
             if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f
@@ -84,6 +125,9 @@ data class AudioEffectOptions(
 
     companion object {
         const val EQ_BAND_COUNT = 31
+        const val MULTIBAND_BANDS = 4
+        /** 多段压缩预设上限：4 = 自定义（0..3 为内核预设表） */
+        const val MULTIBAND_PRESET_CUSTOM = 4
         /**
          * 持久化钳制 ±16dB：比调音面板推子（±12dB）宽一档，
          * 因为 C 层内置预设最高到 12.5dB，钳到 12 会让恢复的曲线和选预设时不一样。
@@ -91,6 +135,8 @@ data class AudioEffectOptions(
          */
         const val EQ_MAX_DB = 16f
         const val MAX_REVERB_PRESET = 13
+        /** 型号 id 的持久化上限（防脏值；真实表长以 native 目录为准） */
+        const val MAX_HEADPHONE_PROFILE = 63
         const val MIN_MASTER_GAIN = 0.1f
         const val MAX_MASTER_GAIN = 4f
         private const val MAX_NAME_LENGTH = 64

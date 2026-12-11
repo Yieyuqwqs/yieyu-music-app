@@ -2,6 +2,7 @@ package com.yieyu.music
 
 import androidx.lifecycle.ViewModel
 import com.yieyu.core.domain.model.LibrarySnapshot
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.LibraryRepository
@@ -28,6 +29,9 @@ class LibraryViewModel @Inject constructor(
      */
     val playbackState: StateFlow<PlaybackState> = player.state
 
+    /** 上次选择的下载音质（与设置页默认音质同一份），菜单音质板块高亮它 */
+    val downloadQuality: StateFlow<AudioQuality> = downloads.downloadQuality
+
     val snapshot: StateFlow<LibrarySnapshot> = library.snapshot
 
     fun playAt(index: Int) {
@@ -43,13 +47,28 @@ class LibraryViewModel @Inject constructor(
         library.toggleFavorite(song)
     }
 
+    /** 从最近播放移除一条（真删落盘，不回弹） */
+    fun removeRecent(song: Song) {
+        library.removeRecent(song)
+    }
+
+    /** 撤销移除：按原播放时间记回去，回到原来的位置而不是置顶 */
+    fun restoreRecent(record: com.yieyu.core.domain.model.PlayRecord) {
+        library.recordPlayed(record.song, record.playedAt)
+    }
+
+    /** 清空最近播放（收藏/歌单不动） */
+    fun clearRecents() {
+        library.clearRecents()
+    }
+
     fun playNext(song: Song) = player.playNext(song)
 
     fun enqueue(song: Song) = player.enqueue(song)
 
     /** 单曲下载（菜单里点）：返回实际新增数，界面据此提示；异常返回 -1 */
-    fun download(song: Song): Int =
-        catching { downloads.enqueue(listOf(song)) }.getOrElse { -1 }
+    fun download(song: Song, quality: AudioQuality): Int =
+        catching { downloads.enqueueRememberingQuality(listOf(song), quality) }.getOrElse { -1 }
 
     /** 返回 false 表示名字空白或超出上限，界面据此提示 */
     fun createPlaylist(name: String): Boolean = library.createPlaylist(name) != null

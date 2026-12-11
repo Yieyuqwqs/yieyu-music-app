@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CatalogRepository
 import com.yieyu.core.domain.repository.DownloadRepository
@@ -65,6 +66,9 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     /** 列表高亮用；界面 map+distinct 后再收集，position 跳动不重组整页 */
     val playbackState: StateFlow<PlaybackState> = player.state
+
+    /** 上次选择的下载音质（与设置页默认音质同一份），菜单音质板块高亮它 */
+    val downloadQuality: StateFlow<AudioQuality> = downloads.downloadQuality
 
     private var loadJob: Job? = null
     private var loadMoreJob: Job? = null
@@ -180,12 +184,12 @@ class OnlinePlaylistViewModel @Inject constructor(
     }
 
     /** 单曲下载（菜单里点）：结果走 message 提示，不静默 */
-    fun download(song: Song) {
-        val added = catching { downloads.enqueue(listOf(song)) }.getOrElse { error ->
+    fun download(song: Song, quality: AudioQuality) {
+        val added = catching { downloads.enqueueRememberingQuality(listOf(song), quality) }.getOrElse { error ->
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
         }
-        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列")
+        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列（${quality.label}）")
     }
 
     private fun favoriteKeysOf(songs: List<Song>): Set<String> =

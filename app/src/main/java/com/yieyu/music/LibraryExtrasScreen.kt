@@ -66,6 +66,7 @@ import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.ui.CapsuleRadio
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CoverImage
 import java.text.SimpleDateFormat
@@ -100,6 +101,7 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
             modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
         )
         LazyRow(
+            state = rememberRetainedLazyListState("library:tools", itemCount = 4),
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -205,6 +207,7 @@ private fun StatsPage(
     val topArtists = remember(stats) { ListeningStatsLogic.topArtists(stats) }
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:stats"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp),
     ) {
@@ -440,6 +443,10 @@ private fun SmartPage(
                 )
             } else {
                 LazyColumn(
+                    state = rememberRetainedLazyListState(
+                        "library:smart:${current.title}",
+                        itemCount = current.songs.size,
+                    ),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
@@ -464,6 +471,7 @@ private fun SmartPage(
     }
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:smart"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp),
     ) {
@@ -577,6 +585,7 @@ private fun ImportPage(
         ?: MusicPlatform.NETEASE
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:import"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {
@@ -791,6 +800,7 @@ private fun BackupPage(
     }
 
     LazyColumn(
+        state = rememberRetainedLazyListState("library:backup"),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {

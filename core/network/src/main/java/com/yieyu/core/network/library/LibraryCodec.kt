@@ -159,6 +159,17 @@ internal object LibraryCodec {
         return (listOf(PlayRecord(song, nowMs)) + rest).take(limit)
     }
 
+    /**
+     * 从最近播放移除一条：按复合键删，只删这个平台的那首，
+     * 不误伤同 id 的其它平台歌曲。删的是持久化数据本身（经 store 落盘），
+     * 不是界面上先藏起来——藏起来的删法重启/刷新就会回弹。
+     */
+    fun removeRecent(current: List<PlayRecord>, song: Song): List<PlayRecord> =
+        current.filterNot { keyOf(it.song) == keyOf(song) }
+
+    /** 清空最近播放：收藏与歌单不受影响 */
+    fun clearRecents(): List<PlayRecord> = emptyList()
+
     fun newPlaylist(id: String, name: String, nowMs: Long): UserPlaylist =
         UserPlaylist(id = id, name = name.trim().take(MAX_PLAYLIST_NAME), createdAt = nowMs, updatedAt = nowMs)
 

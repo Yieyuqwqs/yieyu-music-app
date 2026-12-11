@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.rememberRetainedLazyListState
 
 /**
  * 发现页：推荐歌单 + 排行榜。**目录是网易云专属**（其它平台没有接目录接口），
@@ -57,6 +58,10 @@ fun DiscoverRoute(
         }
 
         LazyColumn(
+            state = rememberRetainedLazyListState(
+                "discover",
+                itemCount = state.charts.size + 3,
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
@@ -64,6 +69,10 @@ fun DiscoverRoute(
                 item { SectionTitle("推荐歌单") }
                 item {
                     LazyRow(
+                        state = rememberRetainedLazyListState(
+                            "discover:playlists",
+                            itemCount = state.playlists.size,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

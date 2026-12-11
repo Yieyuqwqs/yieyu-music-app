@@ -32,6 +32,7 @@ class PlaybackSettingsImpl @Inject constructor(
         autoPlayOnStart = prefs.getBoolean(KEY_AUTO_PLAY, false),
         speed = prefs.getFloat(KEY_SPEED, 1f),
         pitchSemitones = prefs.getInt(KEY_PITCH, 0),
+        hqStretch = prefs.getBoolean(KEY_HQ_STRETCH, false),
         crossfadeMs = prefs.getInt(KEY_CROSSFADE, 0),
         gaplessEnabled = prefs.getBoolean(KEY_GAPLESS, true),
         loudnessEnabled = prefs.getBoolean(KEY_LOUDNESS, false),
@@ -56,6 +57,7 @@ class PlaybackSettingsImpl @Inject constructor(
             .putBoolean(KEY_AUTO_PLAY, safe.autoPlayOnStart)
             .putFloat(KEY_SPEED, safe.speed)
             .putInt(KEY_PITCH, safe.pitchSemitones)
+            .putBoolean(KEY_HQ_STRETCH, safe.hqStretch)
             .putInt(KEY_CROSSFADE, safe.crossfadeMs)
             .putBoolean(KEY_GAPLESS, safe.gaplessEnabled)
             .putBoolean(KEY_LOUDNESS, safe.loudnessEnabled)
@@ -74,6 +76,7 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_AUTO_PLAY = "auto_play_on_start"
         const val KEY_SPEED = "speed"
         const val KEY_PITCH = "pitch_semitones"
+        const val KEY_HQ_STRETCH = "hq_stretch"
         const val KEY_CROSSFADE = "crossfade_ms"
         const val KEY_GAPLESS = "gapless_enabled"
         const val KEY_LOUDNESS = "loudness_enabled"

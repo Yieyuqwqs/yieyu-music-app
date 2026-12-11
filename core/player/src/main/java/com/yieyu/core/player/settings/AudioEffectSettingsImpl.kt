@@ -40,6 +40,18 @@ class AudioEffectSettingsImpl @Inject constructor(
         vinylWow = prefs.getBoolean(KEY_VINYL_WOW, true),
         vocalMode = prefs.getInt(KEY_VOCAL_MODE, 0),
         vocalStrength = prefs.getFloat(KEY_VOCAL_STRENGTH, 0.8f),
+        multibandEnabled = prefs.getBoolean(KEY_MULTIBAND_ENABLED, false),
+        multibandPreset = prefs.getInt(KEY_MULTIBAND_PRESET, 0),
+        multibandGainDb = decodeFloatList(prefs.getString(KEY_MULTIBAND_GAINS, null), 0f),
+        multibandThresholdDb = decodeFloatList(
+            prefs.getString(KEY_MULTIBAND_THRESHOLDS, null), 0f,
+        ),
+        multibandRatio = decodeFloatList(prefs.getString(KEY_MULTIBAND_RATIOS, null), 1f),
+        multibandExciter = prefs.getFloat(KEY_MULTIBAND_EXCITER, 0f),
+        headphoneEqEnabled = prefs.getBoolean(KEY_HEADPHONE_ENABLED, false),
+        headphoneProfile = prefs.getInt(KEY_HEADPHONE_PROFILE, 0),
+        headphoneStrength = prefs.getFloat(KEY_HEADPHONE_STRENGTH, 1f),
+        crossfeedStrength = prefs.getFloat(KEY_CROSSFEED_STRENGTH, 0f),
         hiresTarget = prefs.getInt(KEY_HIRES_TARGET, 0),
         hrtfWanted = prefs.getBoolean(KEY_HRTF_WANTED, false),
         // 没存过就保持 null：播放器据此从旧播放快照迁移主增益
@@ -71,6 +83,18 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putBoolean(KEY_VINYL_WOW, safe.vinylWow)
             .putInt(KEY_VOCAL_MODE, safe.vocalMode)
             .putFloat(KEY_VOCAL_STRENGTH, safe.vocalStrength)
+            .putBoolean(KEY_MULTIBAND_ENABLED, safe.multibandEnabled)
+            .putInt(KEY_MULTIBAND_PRESET, safe.multibandPreset)
+            .putString(KEY_MULTIBAND_GAINS, safe.multibandGainDb.joinToString(","))
+            .putString(
+                KEY_MULTIBAND_THRESHOLDS, safe.multibandThresholdDb.joinToString(","),
+            )
+            .putString(KEY_MULTIBAND_RATIOS, safe.multibandRatio.joinToString(","))
+            .putFloat(KEY_MULTIBAND_EXCITER, safe.multibandExciter)
+            .putBoolean(KEY_HEADPHONE_ENABLED, safe.headphoneEqEnabled)
+            .putInt(KEY_HEADPHONE_PROFILE, safe.headphoneProfile)
+            .putFloat(KEY_HEADPHONE_STRENGTH, safe.headphoneStrength)
+            .putFloat(KEY_CROSSFEED_STRENGTH, safe.crossfeedStrength)
             .putInt(KEY_HIRES_TARGET, safe.hiresTarget)
             .putBoolean(KEY_HRTF_WANTED, safe.hrtfWanted)
             .apply {
@@ -83,9 +107,17 @@ class AudioEffectSettingsImpl @Inject constructor(
     }
 
     /** 31 段增益的逗号串解码：坏段回 0dB，段数不对由 normalized() 补齐/截断 */
-    private fun decodeGains(raw: String?): List<Float> {
-        if (raw.isNullOrBlank()) return List(AudioEffectOptions.EQ_BAND_COUNT) { 0f }
-        return raw.split(',').map { it.trim().toFloatOrNull() ?: 0f }
+    private fun decodeGains(raw: String?): List<Float> =
+        decodeFloatList(raw, 0f, AudioEffectOptions.EQ_BAND_COUNT)
+
+    /** 逗号串 float 表解码：坏段回 [fallback]，段数由 normalized() 补齐/截断 */
+    private fun decodeFloatList(
+        raw: String?,
+        fallback: Float,
+        count: Int = AudioEffectOptions.MULTIBAND_BANDS,
+    ): List<Float> {
+        if (raw.isNullOrBlank()) return List(count) { fallback }
+        return raw.split(',').map { it.trim().toFloatOrNull() ?: fallback }
     }
 
     private companion object {
@@ -108,6 +140,16 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_VINYL_WOW = "vinyl_wow"
         const val KEY_VOCAL_MODE = "vocal_mode"
         const val KEY_VOCAL_STRENGTH = "vocal_strength"
+        const val KEY_MULTIBAND_ENABLED = "multiband_enabled"
+        const val KEY_MULTIBAND_PRESET = "multiband_preset"
+        const val KEY_MULTIBAND_GAINS = "multiband_gain_db"
+        const val KEY_MULTIBAND_THRESHOLDS = "multiband_threshold_db"
+        const val KEY_MULTIBAND_RATIOS = "multiband_ratio"
+        const val KEY_MULTIBAND_EXCITER = "multiband_exciter"
+        const val KEY_HEADPHONE_ENABLED = "headphone_eq_enabled"
+        const val KEY_HEADPHONE_PROFILE = "headphone_profile"
+        const val KEY_HEADPHONE_STRENGTH = "headphone_strength"
+        const val KEY_CROSSFEED_STRENGTH = "crossfeed_strength"
         const val KEY_HIRES_TARGET = "hires_target"
         const val KEY_HRTF_WANTED = "hrtf_wanted"
         const val KEY_MASTER_GAIN = "master_gain"

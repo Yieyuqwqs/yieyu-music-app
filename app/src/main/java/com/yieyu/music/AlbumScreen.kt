@@ -39,6 +39,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.rememberRetainedLazyListState
 
 @Composable
 fun AlbumRoute(
@@ -49,6 +50,7 @@ fun AlbumRoute(
     viewModel: AlbumViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val album = state.album
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -139,6 +141,10 @@ fun AlbumRoute(
         }
 
         LazyColumn(
+            state = rememberRetainedLazyListState(
+                "album:${album.source.apiValue}:${album.id}:${album.name}",
+                itemCount = album.songs.size,
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -173,6 +179,7 @@ fun AlbumRoute(
         onEnqueue = viewModel::enqueue,
         onToggleFavorite = ::toggleFavoriteWithUndo,
         onDownload = viewModel::download,
+        downloadQuality = downloadQuality,
         onOpenArtist = onOpenArtistSong,
         onOpenAlbum = onOpenAlbum,
     )

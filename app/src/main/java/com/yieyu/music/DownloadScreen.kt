@@ -57,6 +57,7 @@ import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.yieyu.core.ui.highlightCombinedClickable
@@ -177,6 +178,10 @@ fun DownloadRoute(
         }
 
         LazyColumn(
+            state = rememberRetainedLazyListState(
+                "download:tasks",
+                itemCount = tasks.size,
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

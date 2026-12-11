@@ -247,6 +247,55 @@ class LibraryCodecTest {
         assertEquals(listOf("b"), LibraryCodec.deletePlaylist(listOf(a, b), "a").map { it.id })
     }
 
+    // ---------- 最近播放删除/清空 ----------
+
+    @Test
+    fun removeRecent_onlyRemovesSamePlatformSameId() {
+        val recents = listOf(
+            PlayRecord(song("1", MusicPlatform.NETEASE), 300L),
+            PlayRecord(song("1", MusicPlatform.QQ), 200L),
+            PlayRecord(song("2", MusicPlatform.NETEASE), 100L),
+        )
+        val result = LibraryCodec.removeRecent(recents, song("1", MusicPlatform.NETEASE))
+        // 同 id 的 QQ 那条不能被误伤
+        assertEquals(
+            listOf(MusicPlatform.QQ to "1", MusicPlatform.NETEASE to "2"),
+            result.map { it.song.source to it.song.id },
+        )
+    }
+
+    @Test
+    fun removeRecent_missingSong_keepsList() {
+        val recents = listOf(PlayRecord(song("1"), 100L))
+        assertEquals(recents, LibraryCodec.removeRecent(recents, song("9")))
+    }
+
+    @Test
+    fun clearRecents_emptiesOnlyRecents() {
+        val snapshot = LibrarySnapshot(
+            favorites = listOf(song("1")),
+            recents = listOf(PlayRecord(song("2"), 100L)),
+        )
+        val cleared = snapshot.copy(recents = LibraryCodec.clearRecents())
+        assertTrue(cleared.recents.isEmpty())
+        assertEquals(1, cleared.favorites.size)
+        // 清空后编解码往返仍为空（落盘真删，不是界面藏起来）
+        assertTrue(LibraryCodec.decode(LibraryCodec.encode(cleared)).recents.isEmpty())
+    }
+
+    @Test
+    fun removeRecent_survivesEncodeDecode_noResurrection() {
+        val recents = listOf(
+            PlayRecord(song("1"), 200L),
+            PlayRecord(song("2"), 100L),
+        )
+        val afterRemove = LibrarySnapshot(
+            recents = LibraryCodec.removeRecent(recents, song("1")),
+        )
+        val decoded = LibraryCodec.decode(LibraryCodec.encode(afterRemove))
+        assertEquals(listOf("2"), decoded.recents.map { it.song.id })
+    }
+
     @Test
     fun playlist_coverFallsBackToFirstSong() {
         val p = LibraryCodec.newPlaylist("p1", "封面", 1L).copy(songs = listOf(song("7")))

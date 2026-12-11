@@ -116,6 +116,10 @@ class PlayerViewModel @Inject constructor(
     private var lastGoodEq: Triple<EqPreset, FloatArray, Boolean>? = null
     private var lastVocalMode: Int = -1
 
+    /** 耳机校正上一次开关+型号：reducer 已写新状态，比状态恒为"没换"，故单独记 */
+    private var lastHeadphoneKey: Pair<Boolean, Int>? = null
+    private var lastMultibandKey: Pair<Boolean, Int>? = null
+
     /** 自定义曲线加载代次：init 的慢加载不能覆盖保存/删除后的新列表 */
     private var eqLoadGen = 0L
 
@@ -344,6 +348,25 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.SpeedChanged ->
                 dispatchSlider("speed") { player.setSpeed(intent.speed) }
             is PlayerIntent.PitchChanged -> player.setPitchSemitones(intent.semitones)
+            is PlayerIntent.HqStretchToggled -> player.setHqStretch(intent.enabled)
+            is PlayerIntent.MultibandChanged -> {
+                // 开关/换预设立刻下发（听感即时）；推子拖动合并 50ms
+                val key = intent.enabled to intent.preset
+                if (key != lastMultibandKey) {
+                    lastMultibandKey = key
+                    player.setMultiband(
+                        intent.enabled, intent.preset, intent.gainDb,
+                        intent.thresholdDb, intent.ratio, intent.exciter,
+                    )
+                } else {
+                    dispatchSlider("multiband") {
+                        player.setMultiband(
+                            intent.enabled, intent.preset, intent.gainDb,
+                            intent.thresholdDb, intent.ratio, intent.exciter,
+                        )
+                    }
+                }
+            }
             is PlayerIntent.CrossfadeChanged -> player.setCrossfadeMs(intent.ms)
             is PlayerIntent.GaplessToggled -> player.setGaplessEnabled(intent.enabled)
             is PlayerIntent.LoudnessChanged ->
@@ -361,6 +384,22 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
             }
+            is PlayerIntent.HeadphoneEqChanged -> {
+                // 开关/换型号立刻下发（听感即时）；强度拖动合并 50ms
+                val key = intent.enabled to intent.profile
+                if (key != lastHeadphoneKey) {
+                    lastHeadphoneKey = key
+                    player.setHeadphoneEq(intent.enabled, intent.profile, intent.strength)
+                } else {
+                    dispatchSlider("headphone") {
+                        player.setHeadphoneEq(
+                            intent.enabled, intent.profile, intent.strength,
+                        )
+                    }
+                }
+            }
+            is PlayerIntent.CrossfeedChanged ->
+                player.setCrossfeed(intent.strength)
             is PlayerIntent.SilenceTrimToggled ->
                 player.setSilenceTrim(intent.enabled)
             is PlayerIntent.SleepTimerSet -> {

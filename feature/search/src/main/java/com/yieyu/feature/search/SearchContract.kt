@@ -1,5 +1,6 @@
 package com.yieyu.feature.search
 
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.mvi.MviEffect
@@ -94,7 +95,7 @@ sealed interface SearchIntent : MviIntent {
     data class PlayNext(val song: Song) : SearchIntent
     data class Enqueue(val song: Song) : SearchIntent
     data class ToggleFavorite(val song: Song) : SearchIntent
-    data class DownloadSong(val song: Song) : SearchIntent
+    data class DownloadSong(val song: Song, val quality: AudioQuality) : SearchIntent
 
     /** 打开操作菜单前刷新收藏态（别处改过收藏，这里不能拿旧的） */
     data object RefreshFavorites : SearchIntent

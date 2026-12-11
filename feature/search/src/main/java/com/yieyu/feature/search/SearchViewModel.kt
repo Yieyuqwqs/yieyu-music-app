@@ -1,6 +1,7 @@
 package com.yieyu.feature.search
 
 import androidx.lifecycle.viewModelScope
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
@@ -32,6 +33,10 @@ class SearchViewModel @Inject constructor(
 ) : MviViewModel<SearchUiState, SearchIntent, SearchEffect>(SearchUiState()) {
 
     override val reducer: Reducer<SearchUiState, SearchIntent> = SearchReducer
+
+    /** 上次选择的下载音质（与设置页默认音质同一份），菜单音质板块高亮它 */
+    val downloadQuality: kotlinx.coroutines.flow.StateFlow<AudioQuality> =
+        downloads.downloadQuality
 
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
@@ -141,7 +146,7 @@ class SearchViewModel @Inject constructor(
 
                 is SearchIntent.ToggleFavorite -> toggleFavorite(intent.song)
 
-                is SearchIntent.DownloadSong -> downloadSong(intent.song)
+                is SearchIntent.DownloadSong -> downloadSong(intent.song, intent.quality)
 
                 is SearchIntent.RefreshFavorites -> dispatch(
                     SearchIntent.FavoritesLoaded(
@@ -177,15 +182,15 @@ class SearchViewModel @Inject constructor(
         )
     }
 
-    fun downloadSong(song: Song) {
+    fun downloadSong(song: Song, quality: AudioQuality) {
         if (!downloads.hasTargetDir) {
             sendEffect(SearchEffect.ShowMessage("还没有选择下载目录，先去下载页选一个"))
             return
         }
-        val added = downloads.enqueue(listOf(song))
+        val added = downloads.enqueueRememberingQuality(listOf(song), quality)
         sendEffect(
             SearchEffect.ShowMessage(
-                if (added > 0) "已加入下载队列：${song.title}" else "已在下载队列或已下载：${song.title}",
+                if (added > 0) "已加入下载队列（${quality.label}）：${song.title}" else "已在下载队列或已下载：${song.title}",
             ),
         )
     }

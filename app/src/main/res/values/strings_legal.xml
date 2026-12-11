@@ -7,9 +7,11 @@
   与文件对应关系：
     legal_notice_steamaudio → NOTICE-steamaudio.txt（Apache-2.0）
     legal_notice_ir          → NOTICE-ir.txt（CC BY 3.0，OpenAIR）
+    legal_notice_autoeq      → NOTICE-autoeq.txt（MIT，AutoEq）
 -->
 <resources>
     <string name="legal_notice_steamaudio">本应用使用 Steam Audio（Valve Corporation，Apache License 2.0）提供空间音频与头相关传输函数。</string>
     <string name="legal_notice_ir">混响素材来自 OpenAIR 脉冲响应数据集（CC BY 3.0），仅用于混响卷积，未修改音频内容。</string>
+    <string name="legal_notice_autoeq">耳机校正曲线来自 AutoEq 公开数据（Jaakko Pasanen，MIT License），测量者署名见 NOTICE-autoeq.txt。</string>
     <string name="legal_notice_opensource">完整第三方许可与署名见应用内「关于」页；源码仓库内的 NOTICE-*.txt 为权威副本。</string>
 </resources>

@@ -1,0 +1,44 @@
+本产品内置的耳机校正曲线（参数 EQ 数据）来自 AutoEq 公开仓库：
+
+  https://github.com/jaakkopasanen/AutoEq
+  作者：Jaakko Pasanen
+  许可证：MIT License（全文见下）
+  取数日期：2026-12-11，master 分支提交 7ae0f56d53074872b028649617a22bbb4232feb7
+
+取用方式：results/<测量者>/<类型>/<型号>/<型号> ParametricEQ.txt 中的
+Preamp 与 10 个滤波器参数（类型 / Fc / Gain / Q）逐项原样抄录进
+core/native/src/main/cpp/dsp/headphone_profiles.h，未做数值改动；
+目标曲线为 AutoEq 对该类型耳机的默认 Harman 目标。
+
+各型号的原始测量者（测量数据由 AutoEq 仓库汇集，署名如下）：
+  crinacle（711 耦合器）：Apple AirPods Pro、Apple AirPods Pro 2 (ANC mode)、KZ ZSN Pro
+  Super Review：Apple EarPods
+  oratory1990：Sony WF-1000XM4、Samsung Galaxy Buds2 Pro、Moondrop Aria、
+    Moondrop Chu、Truthear x Crinacle Zero、Sony WH-1000XM4、Sony WH-1000XM5、
+    Bose QuietComfort 45、Sennheiser HD 600、Sennheiser HD 650、
+    Sennheiser HD 560S、Beyerdynamic DT 770 Pro、Beyerdynamic DT 990 Pro、
+    Audio-Technica ATH-M50x、AKG K371、Sony MDR-7506、
+    HIFIMAN Sundara (post-2020 earpads)
+
+----------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2018-2022 Jaakko Pasanen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

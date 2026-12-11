@@ -730,3 +730,42 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeResetAnalysis(
         JNIEnv *, jobject /*thiz*/, jlong handle) {
     yieyu_session_reset_analysis((yieyu_session *) (intptr_t) handle);
 }
+
+// ---- 会话上的耳机校正 / Crossfeed（第二波接线）----
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetHeadphoneEq(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean enabled, jint profile,
+        jfloat strength) {
+    return (jint) yieyu_session_set_headphone_eq(
+            (yieyu_session *) (intptr_t) handle, enabled != JNI_FALSE ? 1 : 0,
+            (int) profile, (float) strength);
+}
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetCrossfeed(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jfloat strength) {
+    return (jint) yieyu_session_set_crossfeed(
+            (yieyu_session *) (intptr_t) handle, (float) strength);
+}
+
+// ---- 会话上的四段压缩 + 激励器（第二波）----
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetMultiband(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jboolean enabled,
+        jfloatArray gainDb, jfloatArray thresholdDb, jfloatArray ratio,
+        jfloat exciter) {
+    float gain[4], threshold[4], ratios[4];
+    jfloatArray arrays[3] = {gainDb, thresholdDb, ratio};
+    float *outs[3] = {gain, threshold, ratios};
+    for (int i = 0; i < 3; ++i) {
+        if (arrays[i] == nullptr || env->GetArrayLength(arrays[i]) < 4 ||
+            env->ExceptionCheck()) {
+            return 0;
+        }
+        env->GetFloatArrayRegion(arrays[i], 0, 4, outs[i]);
+        if (env->ExceptionCheck()) return 0;
+    }
+    return (jint) yieyu_session_set_multiband(
+            (yieyu_session *) (intptr_t) handle,
+            enabled == JNI_TRUE ? 1 : 0, gain, threshold, ratios,
+            (float) exciter);
+}

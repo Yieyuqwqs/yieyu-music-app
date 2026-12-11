@@ -215,6 +215,24 @@ class SessionMusicPlayer @Inject constructor(
     override fun setVocal(mode: Int, strength: Float) =
         engine.setVocal(mode, strength)
 
+    override fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float) =
+        engine.setHeadphoneEq(enabled, profile, strength)
+
+    override fun setCrossfeed(strength: Float) =
+        engine.setCrossfeed(strength)
+
+    override fun setMultiband(
+        enabled: Boolean,
+        preset: Int,
+        gainDb: List<Float>,
+        thresholdDb: List<Float>,
+        ratio: List<Float>,
+        exciter: Float,
+    ) = engine.setMultiband(enabled, preset, gainDb, thresholdDb, ratio, exciter)
+
+    override fun setHqStretch(enabled: Boolean) =
+        engine.setHqStretch(enabled)
+
     override fun setSilenceTrim(enabled: Boolean) =
         engine.setSilenceTrim(enabled)
 

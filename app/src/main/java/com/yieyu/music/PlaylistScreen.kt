@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.ui.rememberRetainedLazyListState
 
 /**
  * 自建歌单详情页。
@@ -60,6 +61,7 @@ fun PlaylistRoute(
 ) {
     val library by viewModel.snapshot.collectAsStateWithLifecycle()
     val playlistId by viewModel.playlistIdFlow.collectAsStateWithLifecycle()
+    val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val playlist = library.playlists.firstOrNull { it.id == playlistId }
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -149,6 +151,10 @@ fun PlaylistRoute(
             }
         } else {
             LazyColumn(
+                state = rememberRetainedLazyListState(
+                    "playlist:${playlist.id}",
+                    itemCount = playlist.songs.size,
+                ),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -201,6 +207,7 @@ fun PlaylistRoute(
         onEnqueue = viewModel::enqueue,
         onToggleFavorite = ::toggleFavoriteWithUndo,
         onDownload = viewModel::download,
+        downloadQuality = downloadQuality,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
     )

@@ -39,6 +39,11 @@ interface DownloadRepository {
      * 下载音质偏好：与播放音质完全解耦，单独持久化。
      * 播放时切 FLAC 不会让下载也跟着下 FLAC（费流量），反之亦然。
      * 默认 HIGH（320k）。
+     *
+     * 它同时是「上次选择」的记忆：设置页的默认音质和三点菜单里选的音质
+     * 是同一份存储、同一个值，不维护第二份记忆免得两边对不上。
+     * 菜单里选了哪档，[downloadQuality] 就变成哪档，下次菜单默认高亮它，
+     * 设置页看到的也是它；反过来在设置页改了，菜单高亮跟着变。
      */
     val downloadQuality: StateFlow<AudioQuality>
 
@@ -49,10 +54,20 @@ interface DownloadRepository {
 
     /**
      * 批量入队；返回实际新增的数量（已在队列/已完成的不重复加）。
-     * [quality] 为 null 时用 [downloadQuality] 偏好（绝大多数入口走这条）；
-     * 显式传档位只用于「撤销移除时按原任务档位恢复」这类场景。
+     * [quality] 为 null 时用 [downloadQuality] 偏好（下载全部等批量入口走这条）；
+     * 显式传档位只用于「撤销移除时按原任务档位恢复」这类场景，
+     * 不更新偏好记忆——撤销不该顺手改掉用户的默认音质。
      */
     fun enqueue(songs: List<Song>, quality: AudioQuality? = null): Int
+
+    /**
+     * 用户在三点菜单里亲手选了音质时走这条：菜单选择优先，
+     * 本次按所选档位入队，并把选择记进 [downloadQuality]（与设置页默认音质同一份）。
+     */
+    fun enqueueRememberingQuality(songs: List<Song>, quality: AudioQuality): Int {
+        setDownloadQuality(quality)
+        return enqueue(songs, quality)
+    }
 
     fun pause(id: String)
 

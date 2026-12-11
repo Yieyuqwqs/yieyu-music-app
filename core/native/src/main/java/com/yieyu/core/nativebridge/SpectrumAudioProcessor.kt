@@ -86,6 +86,52 @@ class SpectrumAudioProcessor(
             )
             tapRef.get()?.let { tap ->
                 applyToTap(tap) { it.setVocal(vocalMode, vocalStrength) }
+        applyToTap(tap) { it.setMultiband(multibandEnabled, multibandParams) }
+            }
+        }
+    }
+
+    /**
+     * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1。
+     * 存值+下发与 configure 重放同锁，换歌重建会话不丢。
+     */
+    fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float) {
+        synchronized(settingsLock) {
+            headphoneEnabled = enabled
+            headphoneProfile = profile.coerceIn(
+                0, NativeHeadphoneEq.PROFILES.lastIndex,
+            )
+            headphoneStrength = NativeValidate.clampFinite(strength, 0f, 1f, 1f)
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) {
+                    it.setHeadphoneEq(
+                        headphoneEnabled, headphoneProfile, headphoneStrength,
+                    )
+                }
+            }
+        }
+    }
+
+    /** Crossfeed 串音强度 0..1（0 = 关）；存值+下发同锁，重建不丢 */
+    fun setCrossfeed(strength: Float) {
+        synchronized(settingsLock) {
+            crossfeedStrength = NativeValidate.clampFinite(strength, 0f, 1f, 0f)
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) { it.setCrossfeed(crossfeedStrength) }
+            }
+        }
+    }
+
+    /**
+     * 四段压缩 + 激励器。存值+下发与 configure 重放同锁，换歌重建不丢；
+     * 关闭时会话完全不调用内核（逐字节直通、零延迟）。
+     */
+    fun setMultiband(enabled: Boolean, params: NativeMultiband.Params) {
+        synchronized(settingsLock) {
+            multibandEnabled = enabled
+            multibandParams = params.normalized()
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) { it.setMultiband(multibandEnabled, multibandParams) }
             }
         }
     }
@@ -242,6 +288,12 @@ class SpectrumAudioProcessor(
 
     private var vocalMode: Int = NativeVocal.MODE_ORIGINAL
     private var vocalStrength: Float = NativeSoundTap.DEFAULT_VOCAL_STRENGTH
+    private var multibandEnabled: Boolean = false
+    private var multibandParams: NativeMultiband.Params = NativeMultiband.Params()
+    private var headphoneEnabled: Boolean = false
+    private var headphoneProfile: Int = 0
+    private var headphoneStrength: Float = 1f
+    private var crossfeedStrength: Float = 0f
 
     // ---- 存储的设置（换歌重建会话后重放）；读写都在 settingsLock 内 ----
     private var vinylEnabled: Boolean = false
@@ -357,6 +409,11 @@ class SpectrumAudioProcessor(
     private fun replaySettings(tap: SoundTap) {
         applyToTap(tap) { it.setEq(eqEnabled, 31, eqGains) }
         applyToTap(tap) { it.setVocal(vocalMode, vocalStrength) }
+        applyToTap(tap) { it.setMultiband(multibandEnabled, multibandParams) }
+        applyToTap(tap) {
+            it.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
+        }
+        applyToTap(tap) { it.setCrossfeed(crossfeedStrength) }
         applyToTap(tap) {
             it.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
         }

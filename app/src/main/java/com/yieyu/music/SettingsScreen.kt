@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CapsuleSwitch
+import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.delay
 import com.yieyu.core.ui.HighlightContainer
@@ -347,6 +348,10 @@ private fun SettingsList(
     }
 
     LazyColumn(
+        state = rememberRetainedLazyListState(
+            "settings:list",
+            itemCount = filteredGroups.sumOf { it.entries.size + 1 } + 2,
+        ),
         modifier = Modifier.fillMaxSize().imePadding(),
         // 底部留白避让悬浮底栏 + 迷你播放器，最后一项不被遮住
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 160.dp),
@@ -506,6 +511,7 @@ private fun SettingsSubPageScaffold(
             )
         }
         LazyColumn(
+            state = rememberRetainedLazyListState("settings:sub:$title", itemCount = 1),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 20.dp,

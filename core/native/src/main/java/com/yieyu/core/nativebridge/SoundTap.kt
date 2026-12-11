@@ -48,6 +48,21 @@ interface SoundTap : Closeable {
     fun setVocal(mode: Int, strength: Float): Boolean = false
 
     /**
+     * 四段压缩 + 激励器（EQ 后、混响前）。enabled=false 完全旁路；
+     * 参数语义见 [NativeMultiband.Params]。
+     */
+    fun setMultiband(enabled: Boolean, params: NativeMultiband.Params): Boolean = false
+
+    /**
+     * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1。
+     * 链尾处理；关闭/强度 0 且过渡完成时逐字节直通。
+     */
+    fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float): Boolean = false
+
+    /** Crossfeed 串音：强度 0..1，0 = 关；中置/单声道内容恒等 */
+    fun setCrossfeed(strength: Float): Boolean = false
+
+    /**
      * R128 响度快照（增益前原始输入，非音频线程 2-4Hz 轮询）。
      * null = 不可用，调用方冻结增益/显示未知，不许当静音。
      */
@@ -158,6 +173,12 @@ class NativeSoundTap(
     private var irWav: ByteArray? = null
     private var vocalMode = NativeVocal.MODE_ORIGINAL
     private var vocalStrength = DEFAULT_VOCAL_STRENGTH
+    private var multibandEnabled = false
+    private var multibandParams = NativeMultiband.Params()
+    private var headphoneEnabled = false
+    private var headphoneProfile = 0
+    private var headphoneStrength = 1f
+    private var crossfeedStrength = 0f
     private var hrtfRequested = false
     private var hrtfListener: FloatArray? = null
 
@@ -201,6 +222,38 @@ class NativeSoundTap(
             sessionRef.get()?.setVocal(vocalMode, vocalStrength) ?: false
         }
 
+    override fun setHeadphoneEq(
+        enabled: Boolean,
+        profile: Int,
+        strength: Float,
+    ): Boolean = synchronized(settingsLock) {
+        if (profile !in NativeHeadphoneEq.PROFILES.indices || !strength.isFinite()) {
+            return@synchronized false
+        }
+        headphoneEnabled = enabled
+        headphoneProfile = profile
+        headphoneStrength = strength.coerceIn(0f, 1f)
+        sessionRef.get()?.setHeadphoneEq(
+            headphoneEnabled, headphoneProfile, headphoneStrength,
+        ) ?: false
+    }
+
+    override fun setCrossfeed(strength: Float): Boolean =
+        synchronized(settingsLock) {
+            if (!strength.isFinite()) return@synchronized false
+            crossfeedStrength = strength.coerceIn(0f, 1f)
+            sessionRef.get()?.setCrossfeed(crossfeedStrength) ?: false
+        }
+
+    override fun setMultiband(
+        enabled: Boolean,
+        params: NativeMultiband.Params,
+    ): Boolean = synchronized(settingsLock) {
+        multibandEnabled = enabled
+        multibandParams = params.normalized()
+        sessionRef.get()?.setMultiband(multibandEnabled, multibandParams) ?: false
+    }
+
     override fun loudnessSnapshot(): NativeLoudness.Snapshot? =
         sessionRef.get()?.loudnessSnapshot()
 
@@ -241,6 +294,11 @@ class NativeSoundTap(
         runCatching { session.setEq(eqEnabled, eqBands, eqGains) }
         // 人声重放：mode=0 时新会话不建内核（回到零延迟）；非 0 立即常驻
         runCatching { session.setVocal(vocalMode, vocalStrength) }
+        runCatching { session.setMultiband(multibandEnabled, multibandParams) }
+        runCatching {
+            session.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
+        }
+        runCatching { session.setCrossfeed(crossfeedStrength) }
         runCatching { session.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow) }
         runCatching { session.setSurround(surroundMode, surroundAmount, surroundSpeed) }
         irWav?.let { wav -> runCatching { session.loadIr(wav) } }
