@@ -101,7 +101,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -301,7 +300,7 @@ fun PlayerScreen(
                                 ) {
                                     moved = true
                                 }
-                                if (change.changedToUpOrCanceled()) {
+                                if (!change.pressed) {
                                     if (!moved &&
                                         change.uptimeMillis - startTime < 500L
                                     ) {

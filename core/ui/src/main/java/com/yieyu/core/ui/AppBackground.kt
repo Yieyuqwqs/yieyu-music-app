@@ -160,8 +160,9 @@ fun AppBackground(
                     val scrim = if (blurSupported) {
                         tokens.scrimAlpha
                     } else {
-                        (tokens.scrimAlpha + 0.15f)
-                            .coerceAtMost(ThemeSettings.MAX_SCRIM_ALPHA)
+                        // 上限取 1 而非滑杆上限：兜底遮罩可达
+                        // MAX_REQUIRED_SCRIM_ALPHA，不能被这层钳回去
+                        (tokens.scrimAlpha + 0.15f).coerceAtMost(1f)
                     }
                     Box(
                         Modifier

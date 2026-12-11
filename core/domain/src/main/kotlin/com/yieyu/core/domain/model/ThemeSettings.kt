@@ -249,11 +249,11 @@ data class ThemeSettings(
             ?: return 0f
         return if (effectiveDarkText) {
             // 白色遮罩把暗区抬到 TARGET_LIGHT_LUMINANCE 以上
-            ((TARGET_LIGHT_LUMINANCE - worst) / (1f - worst)).coerceIn(0f, MAX_SCRIM_ALPHA)
+            ((TARGET_LIGHT_LUMINANCE - worst) / (1f - worst)).coerceIn(0f, MAX_REQUIRED_SCRIM_ALPHA)
         } else {
             // 黑色遮罩把亮区压到 TARGET_DARK_LUMINANCE 以下
             ((worst - TARGET_DARK_LUMINANCE) / worst.coerceAtLeast(0.001f))
-                .coerceIn(0f, MAX_SCRIM_ALPHA)
+                .coerceIn(0f, MAX_REQUIRED_SCRIM_ALPHA)
         }
     }
 
@@ -313,6 +313,14 @@ data class ThemeSettings(
         /** 遮罩下限：低于这个值，任意背景图上文字对比度都兜不住 */
         const val MIN_SCRIM_ALPHA = 0.30f
         const val MAX_SCRIM_ALPHA = 0.85f
+
+        /**
+         * 可读性兜底遮罩的上限，与用户滑杆上限 [MAX_SCRIM_ALPHA] 分开：
+         * 滑杆上限是「别把图盖没」的审美约束，兜底是对比度保证，
+         * 两者混用会让极端分区（p90=0.85 需 0.882）盖不住。
+         * 取 0.90 恰好覆盖最坏情况 p90=1.0 -> (1-0.10)/1=0.90。
+         */
+        const val MAX_REQUIRED_SCRIM_ALPHA = 0.90f
 
         /** 深/浅文字分界亮度：黑字与白字对该亮度底的对比度相等处 */
         const val LUMINANCE_TEXT_THRESHOLD = 0.179f
