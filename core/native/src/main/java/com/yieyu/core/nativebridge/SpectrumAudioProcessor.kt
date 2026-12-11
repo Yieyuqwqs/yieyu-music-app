@@ -6,10 +6,8 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -32,13 +30,10 @@ import java.util.concurrent.atomic.AtomicReference
  *   用同一把锁串行化，换歌重建时设置不会丢；音频线程不拿这把锁。
  * - feed 抛异常 = 致命，立即熔断；feed 返回 false = 瞬时（格式/缓冲问题），
  *   连续 [MAX_TRANSIENT_FEED_FAILURES] 次才熔断，成功即清零。
- * - analyze/poll 异常单独熔断分析路径，不连累播放；configure 新 tap 全部重置。
- * - 熔断状态同步写 [AudioRuntimeStats.broken]，自检不再假绿。
- * - 调试日志异步派发：音频线程只往无锁环里写原始值，拼字符串与
- *   debugSink（可能写 SAF）都在后台线程，绝不堵音频回调。
+ * - analyze 异常单独熔断分析路径，不连累播放；configure 新 tap 全部重置。
+ * - 熔断状态只留在本处理器内部（[broken]/[analysisBroken]），不做运行时统计外写。
  */
 class SpectrumAudioProcessor(
-    private val onDebug: (String) -> Unit = { message -> debugSink?.invoke(message) },
     /**
      * 抽头工厂。默认 null 表示"按需创建 C 侧会话"。
      * 单测里注入假实现，就能在纯 JVM 上验证"不碰样本"这条硬保证。
@@ -69,8 +64,6 @@ class SpectrumAudioProcessor(
 
     /** 串行化 setter 存值+下发 与 configure 重放+发布；音频线程不参与 */
     private val settingsLock = Any()
-
-    private val calls = AtomicInteger(0)
 
     @Volatile
     private var configuredChannels: Int = 0
@@ -117,15 +110,9 @@ class SpectrumAudioProcessor(
     private val broken = AtomicBoolean(false)
     private val consecutiveFeedFailures = AtomicInteger(0)
 
-    /** 分析路径（analyze/poll）单独熔断，不连累播放 */
+    /** 分析路径（analyze）单独熔断，不连累播放 */
     private val analysisBroken = AtomicBoolean(false)
     private val consecutiveAnalysisFailures = AtomicInteger(0)
-
-    /** 复用的耗时槽位，音频线程每 64 块采样时零分配 */
-    private val timingBuffer = FloatArray(6)
-
-    /** 本处理器的 queueInput 调试环（实例级，避免多处理器串日志） */
-    private val debugRing = DebugRing()
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
@@ -138,26 +125,14 @@ class SpectrumAudioProcessor(
             configuredChannels = 0
             hrtfAvailable = false
             clearBrokenState()
-            AudioRuntimeStats.configured = false
-            AudioRuntimeStats.tapReady = false
-            AudioRuntimeStats.sampleRate = 0
-            AudioRuntimeStats.channels = 0
-            AudioRuntimeStats.lastConfigureLine =
-                "enc=${inputAudioFormat.encoding} ch=${inputAudioFormat.channelCount} unsupported"
-            debug(
-                "configure enc=${inputAudioFormat.encoding} " +
-                    "ch=${inputAudioFormat.channelCount} → 旁路",
-            )
             return AudioProcessor.AudioFormat.NOT_SET
         }
 
         val newTap = try {
             tapFactory(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
         } catch (e: LinkageError) {
-            recordError("tap 创建失败: ${e.message}")
             null
         } catch (e: RuntimeException) {
-            recordError("tap 创建失败: ${e.message}")
             null
         }
 
@@ -171,42 +146,28 @@ class SpectrumAudioProcessor(
         }
         closeQuietly(old)
 
-        val ready = newTap?.isReady == true
-        // 只有 tap 真就绪才记成功：创建失败不许 sessionsCreated++/configured=true 误报
-        if (ready) AudioRuntimeStats.sessionsCreated.incrementAndGet()
         clearBrokenState()
-        calls.set(0)
-        AudioRuntimeStats.configured = ready
-        AudioRuntimeStats.sampleRate = inputAudioFormat.sampleRate
-        AudioRuntimeStats.channels = inputAudioFormat.channelCount
-        AudioRuntimeStats.tapReady = ready
-        AudioRuntimeStats.lastConfigureLine =
-            "rate=${inputAudioFormat.sampleRate} ch=${inputAudioFormat.channelCount} tap=$ready"
-        debug(
-            "configure rate=${inputAudioFormat.sampleRate} " +
-                "ch=${inputAudioFormat.channelCount} tap=$ready eq=$eqEnabled",
-        )
         return inputAudioFormat
     }
 
     /** 把存储的全部设置重放到新 tap，逐项隔离：一项抛异常不挡其它项、不穿出 configure */
     private fun replaySettings(tap: SoundTap) {
-        applyToTap(tap, "setEq") { it.setEq(eqEnabled, 31, eqGains) }
-        applyToTap(tap, "setVinyl") {
+        applyToTap(tap) { it.setEq(eqEnabled, 31, eqGains) }
+        applyToTap(tap) {
             it.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
         }
-        applyToTap(tap, "setSurround") { it.setSurround(surroundMode, surroundAmount, surroundSpeed) }
+        applyToTap(tap) { it.setSurround(surroundMode, surroundAmount, surroundSpeed) }
         // 换歌重建会话后，IR 要重新装一次（否则混响默默退回算法内核）；失败是正常回退，不计数
-        irWav?.let { wav -> runIsolated("loadIr") { tap.loadIr(wav) } }
-        applyToTap(tap, "setReverb") { it.setReverb(reverbPreset, reverbWet) }
-        applyToTap(tap, "setReverbMix") { it.setReverbMix(reverbDry, reverbWetGain) }
+        irWav?.let { wav -> runIsolated { tap.loadIr(wav) } }
+        applyToTap(tap) { it.setReverb(reverbPreset, reverbWet) }
+        applyToTap(tap) { it.setReverbMix(reverbDry, reverbWetGain) }
         // HRTF 同样要重放：旧实现漏了这步，换歌后假开着（available=true 实际已关）
         if (hrtfRequested) {
-            val ok = runIsolated("setHrtf") { tap.setHrtf(true) } ?: false
+            val ok = runIsolated { tap.setHrtf(true) } ?: false
             hrtfAvailable = ok
             if (ok) {
                 hrtfListener?.let { listener ->
-                    applyToTap(tap, "setHrtfListener") { it.setHrtfListener(listener) }
+                    applyToTap(tap) { it.setHrtfListener(listener) }
                 }
             }
         } else {
@@ -223,31 +184,7 @@ class SpectrumAudioProcessor(
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
         val byteCount = inputBuffer.remaining()
 
-        // 计数：只要 queueInput 被调到，就证明抽头真的接进了播放链路。
-        val queueCalls = AudioRuntimeStats.queueCalls.incrementAndGet()
-        AudioRuntimeStats.bytesTotal.addAndGet(byteCount.toLong())
-        AudioRuntimeStats.lastBlockBytes = byteCount
-
         val current = tapRef.get()
-        if (queueCalls % 64L == 0L && current != null && !broken.get()) {
-            // 零分配采样：复用 timingBuffer，不再每 64 块 new Timing
-            val sampled = try {
-                current.timingInto(timingBuffer)
-            } catch (e: LinkageError) {
-                false
-            } catch (e: RuntimeException) {
-                false
-            }
-            if (sampled) {
-                AudioRuntimeStats.blocksSampled = timingBuffer[0].toLong()
-                AudioRuntimeStats.lastNs = timingBuffer[1].toLong()
-                AudioRuntimeStats.avgNs = timingBuffer[2].toLong()
-                AudioRuntimeStats.maxNs = timingBuffer[3].toLong()
-                AudioRuntimeStats.overBudget = timingBuffer[4].toInt()
-                AudioRuntimeStats.budgetNs = timingBuffer[5].toLong()
-            }
-        }
-
         val output = replaceOutputBuffer(byteCount).order(ByteOrder.LITTLE_ENDIAN)
         val frameBytes = configuredChannels * 2
         val canUseTap = !broken.get() && current != null && current.isReady &&
@@ -269,11 +206,11 @@ class SpectrumAudioProcessor(
                 )
             } catch (e: LinkageError) {
                 threw = true
-                fuseBroken("tap.feed 链接错误: ${e.message}")
+                fuseBroken()
                 false
             } catch (e: RuntimeException) {
                 threw = true
-                fuseBroken("tap.feed 异常: ${e.message}")
+                fuseBroken()
                 false
             }
             if (ok) {
@@ -283,7 +220,6 @@ class SpectrumAudioProcessor(
                 // 少了下面这行，flip() 之后 limit 还是 0 → 输出空缓冲 → 播放器收到空数据 → 没声音。
                 output.position(outputOffset + byteCount)
                 output.flip()
-                recordQueueDebug(byteCount, viaTap = true)
                 return
             }
             if (!threw) {
@@ -291,7 +227,7 @@ class SpectrumAudioProcessor(
                 // 一次失败不许把 EQ/混响/频谱永久打死
                 val failures = consecutiveFeedFailures.incrementAndGet()
                 if (failures >= MAX_TRANSIENT_FEED_FAILURES) {
-                    fuseBroken("tap.feed 连续失败 $failures 次")
+                    fuseBroken()
                 }
             }
             // 输出可能被写了一半：把 position 拉回起点，下面字节直传整体覆盖
@@ -301,19 +237,6 @@ class SpectrumAudioProcessor(
         // 回退路径：纯 Kotlin 字节直传，不依赖任何 native 代码
         output.put(inputBuffer)
         output.flip()
-        recordQueueDebug(byteCount, viaTap = false)
-    }
-
-    /** 音频线程只写原始值进环，不拼字符串、不调 sink */
-    private fun recordQueueDebug(byteCount: Int, viaTap: Boolean) {
-        if (calls.incrementAndGet() <= DEBUG_CALLS) {
-            debugRing.record(byteCount, viaTap)
-        }
-    }
-
-    /** 非音频线程把环里事件拼成日志异步发出 */
-    private fun drainDebugRing() {
-        debugRing.drain { message -> debug(message) }
     }
 
     /**
@@ -330,7 +253,7 @@ class SpectrumAudioProcessor(
             vinylNoise = noise
             vinylWow = wow
             tapRef.get()?.let { tap ->
-                applyToTap(tap, "setVinyl") {
+                applyToTap(tap) {
                     it.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)
                 }
             }
@@ -349,18 +272,18 @@ class SpectrumAudioProcessor(
         val tap = tapRef.get()
         if (!enabled) {
             hrtfAvailable = false
-            if (tap != null) runIsolated("setHrtf") { tap.setHrtf(false) }
+            if (tap != null) runIsolated { tap.setHrtf(false) }
             return false
         }
         if (tap == null) {
             hrtfAvailable = false
             return false
         }
-        val ok = runIsolated("setHrtf") { tap.setHrtf(true) } ?: false
+        val ok = runIsolated { tap.setHrtf(true) } ?: false
         hrtfAvailable = ok
         if (ok) {
             hrtfListener?.let { listener ->
-                applyToTap(tap, "setHrtfListener") { it.setHrtfListener(listener) }
+                applyToTap(tap) { it.setHrtfListener(listener) }
             }
         }
             ok
@@ -379,7 +302,7 @@ class SpectrumAudioProcessor(
             hrtfListener = copy
             if (hrtfAvailable) {
                 tapRef.get()?.let { tap ->
-                    applyToTap(tap, "setHrtfListener") { it.setHrtfListener(copy) }
+                    applyToTap(tap) { it.setHrtfListener(copy) }
                 }
             }
         }
@@ -394,7 +317,7 @@ class SpectrumAudioProcessor(
             eqEnabled = enabled
             eqGains = NativeValidate.sanitizeGains31(gainsDb)
             tapRef.get()?.let { tap ->
-                applyToTap(tap, "setEq") { it.setEq(enabled, 31, eqGains) }
+                applyToTap(tap) { it.setEq(enabled, 31, eqGains) }
             }
         }
     }
@@ -412,15 +335,15 @@ class SpectrumAudioProcessor(
             val tap = tapRef.get()
             if (wav != null) {
                 irWav = wav
-                if (tap != null) runIsolated("loadIr") { tap.loadIr(wav) }
+                if (tap != null) runIsolated { tap.loadIr(wav) }
             }
             if (tap != null) {
-                applyToTap(tap, "setReverb") { it.setReverb(reverbPreset, reverbWet) }
+                applyToTap(tap) { it.setReverb(reverbPreset, reverbWet) }
             }
             // 混响量推子就是「效果音量」：0~100% 映射到 0~240%，原声音量单独保留
             reverbWetGain = reverbWet * 2.4f
             if (tap != null) {
-                applyToTap(tap, "setReverbMix") { it.setReverbMix(reverbDry, reverbWetGain) }
+                applyToTap(tap) { it.setReverbMix(reverbDry, reverbWetGain) }
             }
         }
     }
@@ -440,7 +363,7 @@ class SpectrumAudioProcessor(
                 NativeValidate.DEFAULT_REVERB_WET_GAIN,
             )
             tapRef.get()?.let { tap ->
-                applyToTap(tap, "setReverbMix") { it.setReverbMix(reverbDry, reverbWetGain) }
+                applyToTap(tap) { it.setReverbMix(reverbDry, reverbWetGain) }
             }
         }
     }
@@ -456,40 +379,11 @@ class SpectrumAudioProcessor(
                 speedHz, 0.02f, 0.6f, NativeValidate.DEFAULT_SURROUND_SPEED_HZ,
             )
             tapRef.get()?.let { tap ->
-                applyToTap(tap, "setSurround") {
+                applyToTap(tap) {
                     it.setSurround(surroundMode, surroundAmount, surroundSpeed)
                 }
             }
         }
-    }
-
-    /**
-     * UI 线程调用：取一次假无损统计。
-     *
-     * 内部会补做最多 16 帧 FFT（约 1.5 秒音频），所以别在音频线程调。
-     * 返回 null = 这条路不可用（抽头没建起来 / so 没加载），界面必须如实显示"不可用"。
-     * 连续抛异常会熔断分析路径，不再每帧重复抛。
-     */
-    fun pollLossless(): LosslessReport? {
-        val current = tapRef.get() ?: return null
-        if (!current.isReady || analysisBroken.get()) return null
-        return try {
-            val report = current.pollLossless()
-            consecutiveAnalysisFailures.set(0)
-            report
-        } catch (e: LinkageError) {
-            onAnalysisFailure("pollLossless 链接错误: ${e.message}")
-            null
-        } catch (e: RuntimeException) {
-            onAnalysisFailure("pollLossless 异常: ${e.message}")
-            null
-        }
-    }
-
-    /** 切歌时清空统计；抽头没建好就什么都不用做 */
-    fun resetLossless() {
-        val current = tapRef.get() ?: return
-        runIsolated("resetLossless") { current.resetLossless() }
     }
 
     /**
@@ -498,7 +392,6 @@ class SpectrumAudioProcessor(
      * 部分写入清零尾部；不可用/失败清零整帧，不留旧值冒充。
      */
     fun analyze(bins: FloatArray): Int {
-        drainDebugRing()
         val current = tapRef.get()
         if (current == null || !current.isReady || analysisBroken.get()) {
             bins.fill(0f)
@@ -510,21 +403,18 @@ class SpectrumAudioProcessor(
             NativeAudioBridge.sanitizeBinCount(written, bins)
         } catch (e: LinkageError) {
             bins.fill(0f)
-            onAnalysisFailure("analyze 链接错误: ${e.message}")
+            onAnalysisFailure()
             0
         } catch (e: RuntimeException) {
             bins.fill(0f)
-            onAnalysisFailure("analyze 异常: ${e.message}")
+            onAnalysisFailure()
             0
         }
     }
 
-    private fun onAnalysisFailure(message: String) {
-        val failures = consecutiveAnalysisFailures.incrementAndGet()
-        recordError(message)
-        if (failures >= MAX_TRANSIENT_FEED_FAILURES) {
+    private fun onAnalysisFailure() {
+        if (consecutiveAnalysisFailures.incrementAndGet() >= MAX_TRANSIENT_FEED_FAILURES) {
             analysisBroken.set(true)
-            debug("分析路径熔断（连续失败 $failures 次）: $message")
         }
     }
 
@@ -532,14 +422,8 @@ class SpectrumAudioProcessor(
         val old = synchronized(settingsLock) { tapRef.getAndSet(null) }
         closeQuietly(old)
         configuredChannels = 0
-        calls.set(0)
         hrtfAvailable = false
         clearBrokenState()
-        AudioRuntimeStats.configured = false
-        AudioRuntimeStats.tapReady = false
-        AudioRuntimeStats.sampleRate = 0
-        AudioRuntimeStats.channels = 0
-        drainDebugRing()
     }
 
     override fun onFlush() {
@@ -547,46 +431,27 @@ class SpectrumAudioProcessor(
         // 这个处理器有纯 JVM 单测（SpectrumAudioProcessorTest），
         // 在单元测试里 android.* 的实现是 "not mocked"，一调就抛。
         // seek/切歌：清 ring 与效果尾巴，防止上一段串到下一段
-        val current = tapRef.get()
-        if (current != null) {
-            val flushed = runIsolated("flush") { current.flush() }
-            if (flushed == false) recordError("tap.flush 不支持/失败，状态可能残留")
-            runIsolated("resetLossless") { current.resetLossless() }
-        }
+        tapRef.get()?.let { current -> runIsolated { current.flush() } }
         consecutiveFeedFailures.set(0)
-        drainDebugRing()
-        debug("flush")
     }
 
-    /** setter 下发并隔离异常；tap 就绪却返回 false 时计数记录（设置没下去要有据） */
-    private fun applyToTap(tap: SoundTap, name: String, block: (SoundTap) -> Boolean): Boolean {
-        val ok = runIsolated(name) { block(tap) } ?: return false
-        if (!ok && tap.isReady) {
-            AudioRuntimeStats.setterFailures.incrementAndGet()
-            recordError("$name 被抽头拒绝")
-        }
-        return ok
-    }
+    /** setter 下发并隔离异常；返回值透传（false = 设置没下去，调用方据此判断） */
+    private fun applyToTap(tap: SoundTap, block: (SoundTap) -> Boolean): Boolean =
+        runIsolated { block(tap) } ?: false
 
     /** 隔离 LinkageError/RuntimeException；OOM 等 Error 不吞 */
-    private inline fun <T> runIsolated(name: String, block: () -> T): T? =
+    private inline fun <T> runIsolated(block: () -> T): T? =
         try {
             block()
         } catch (e: LinkageError) {
-            fuseBroken("$name 链接错误: ${e.message}")
+            fuseBroken()
             null
         } catch (e: RuntimeException) {
-            recordError("$name 异常: ${e.message}")
             null
         }
 
-    private fun fuseBroken(reason: String) {
-        if (broken.compareAndSet(false, true)) {
-            AudioRuntimeStats.markBroken(reason)
-            debug("抽头熔断，回退字节直传: $reason")
-        } else {
-            AudioRuntimeStats.lastError = reason
-        }
+    private fun fuseBroken() {
+        broken.set(true)
     }
 
     private fun clearBrokenState() {
@@ -594,12 +459,6 @@ class SpectrumAudioProcessor(
         consecutiveFeedFailures.set(0)
         analysisBroken.set(false)
         consecutiveAnalysisFailures.set(0)
-        AudioRuntimeStats.clearBroken()
-    }
-
-    private fun recordError(message: String) {
-        AudioRuntimeStats.lastError = message
-        debug(message)
     }
 
     private fun closeQuietly(tap: SoundTap?) {
@@ -607,15 +466,10 @@ class SpectrumAudioProcessor(
         try {
             tap.close()
         } catch (e: LinkageError) {
-            recordError("tap.close 链接错误: ${e.message}")
+            // 关闭失败不连累播放：句柄守卫有兜底回收
         } catch (e: RuntimeException) {
-            recordError("tap.close 异常: ${e.message}")
+            // 同上
         }
-    }
-
-    /** 异步派发：调用方线程（含音频线程）永不直接执行 onDebug/debugSink */
-    private fun debug(message: String) {
-        AsyncDebugLog.offer(onDebug, message)
     }
 
     companion object {
@@ -626,93 +480,9 @@ class SpectrumAudioProcessor(
         /** feed 返回 false 的连续熔断阈值（抛异常则立即熔断） */
         internal const val MAX_TRANSIENT_FEED_FAILURES = 3
 
-        private const val DEBUG_CALLS = 6
-
         /** 非有限回退 1.0（不静音），有限钳到 [MIN_GAIN, MAX_GAIN] */
         internal fun sanitizeGain(value: Float): Float =
             NativeValidate.clampFinite(value, MIN_GAIN, MAX_GAIN, 1f)
-
-        /**
-         * 诊断出口（App 启动时挂上，写到用户选定的 SAF 目录）。
-         * 静态入口而不是构造参数：播放线程会频繁创建处理器，
-         * 让它直接依赖"写文件"会把层次搞乱。
-         * 回调在后台日志线程执行，写文件不会堵音频回调。
-         */
-        @Volatile
-        var debugSink: ((String) -> Unit)? = null
     }
 }
 
-/**
- * 调试日志异步派发：有界队列 + 单守护线程，offer 永不阻塞，
- * 队列满直接丢弃（调试日志不值得堵播放）。onDebug/debugSink 只在这里执行。
- */
-private object AsyncDebugLog {
-
-    private val queue = ArrayBlockingQueue<Pair<(String) -> Unit, String>>(128)
-
-    @Volatile
-    private var started = false
-
-    fun offer(callback: (String) -> Unit, message: String) {
-        ensureStarted()
-        queue.offer(callback to message)
-    }
-
-    private fun ensureStarted() {
-        if (started) return
-        synchronized(this) {
-            if (started) return
-            started = true
-            Thread({
-                while (true) {
-                    val (callback, message) = try {
-                        queue.take()
-                    } catch (e: InterruptedException) {
-                        continue
-                    }
-                    try {
-                        callback(message)
-                    } catch (e: Exception) {
-                        // 日志回调抛异常不能杀死派发线程
-                    } catch (e: LinkageError) {
-                        // 同上
-                    }
-                }
-            }, "yieyu-debug-log").apply { isDaemon = true }.start()
-        }
-    }
-}
-
-/**
- * queueInput 调试事件的无锁环：音频线程只写一个 Long（byteCount<<1 | viaTap），
- * 非音频线程 drain 时才拼字符串。环满覆盖最旧事件（调试信息可丢）。
- */
-private class DebugRing {
-
-    private companion object {
-        const val CAPACITY = 64
-    }
-    private val slots = LongArray(CAPACITY)
-    private val writeIndex = AtomicLong(0L)
-    private var readIndex = 0L
-    private val drainLock = Any()
-
-    fun record(byteCount: Int, viaTap: Boolean) {
-        val index = writeIndex.getAndIncrement()
-        slots[(index % CAPACITY).toInt()] =
-            (byteCount.toLong() shl 1) or (if (viaTap) 1L else 0L)
-    }
-
-    fun drain(emit: (String) -> Unit) {
-        synchronized(drainLock) {
-            val write = writeIndex.get()
-            if (readIndex < write - CAPACITY) readIndex = write - CAPACITY
-            while (readIndex < write) {
-                val value = slots[(readIndex % CAPACITY).toInt()]
-                readIndex++
-                emit("queue in=${value shr 1}B viaTap=${value and 1L == 1L}")
-            }
-        }
-    }
-}

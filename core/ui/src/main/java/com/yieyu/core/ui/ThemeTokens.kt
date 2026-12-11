@@ -43,15 +43,6 @@ data class YieYuTokens(
     val darkText: Boolean get() = settings.effectiveDarkText
 }
 
-object YieYuSpacing {
-    val xs: Dp = 4.dp
-    val sm: Dp = 8.dp
-    val md: Dp = 12.dp
-    val lg: Dp = 16.dp
-    val xl: Dp = 24.dp
-    val pageHorizontal: Dp = 16.dp
-}
-
 object YieYuShapes {
     val small: Shape = RoundedCornerShape(12.dp)
     val medium: Shape = RoundedCornerShape(18.dp)

@@ -3,7 +3,7 @@
 > **接手只需三行**：`cat HANDOFF.md AGENT.md` → `node tools/verify.mjs local` → 看 `.verify/report.md`。
 > 工作方式看 `AGENT.md`；阶段看 `PLAN.md`；**要做的事看 `PROJECT.md`**；外部参考看 `REFERENCES.md`。
 
-> 最后更新：2026-11-29
+> 最后更新：2026-12-11
 
 ## 文档地图（读什么、别读什么）
 
@@ -27,9 +27,16 @@
 
 ## 一、一句话现状
 
-Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
-搜索/在线目录/下载/逐字歌词已完成并通过 CI；
-**当前卡在"播放链路真的出声"**（P1），之后才做 DSP 接入（P2）与观感（P4）。
+Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
+8 平台客户端搜索已落地：网易云/酷我可播，QQ/酷狗解析服务回 403 暂不可播，
+汽水降级可播，哔哩哔哩只搜不可播，JOOX/番茄未接入（详见 README 平台表）。
+平台登录（跳转/扫码按平台而定，cookie 只存本机）、完全自定义主题（背景图/字体/
+对比度兜底，无预设、不跟随系统）、歌曲评论（只读）、系统 MediaStyle 媒体通知、
+2026-12-11 选定的 23 项新功能均已落地。
+**当前在清理批**：应用内自检/假无损鉴别/运行时统计/debug 派发链删除中
+（构建门禁 `scripts/selfcheck.mjs` + `scripts/preflight.sh` 保留）；
+其后是已批准的 C++ 十二项新 DSP（待做）与真机验证（转场抖动、歌词时钟、
+登录链、Android Auto/小部件）。
 
 ## 二、技术栈与模块
 
@@ -38,23 +45,25 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | `:app` | 导航、各页面（搜索/歌单/下载/设置/播放/队列/发现/在线歌单/专辑/歌手） |
 | `:core:domain` | 纯 Kotlin：模型、端口接口、纯函数（零 Android 依赖） |
 | `:core:mvi` | UiState / Intent / Effect / Reducer 基类 |
-| `:core:network` | 网易云公开接口、解析服务客户端、用户库与下载落盘 |
-| `:core:native` | C/C++：FFT 频谱、增益、LRC/yrc 解析、EQ31、音频会话、Steam Audio 自检 |
+| `:core:network` | 8 平台搜索/登录/评论、解析服务客户端、用户库、下载与备份落盘 |
+| `:core:native` | C/C++：FFT 频谱、增益、LRC/yrc 解析、EQ31/黑胶/环绕/卷积混响/升频/HRTF 音频会话（无自检/假无损/运行时统计） |
 | `:core:player` | ExoPlayer 封装、MediaSession、直链缓存（LRU+TTL+single-flight） |
-| `:core:ui` | 主题、水墨背景、玻璃卡、歌词视图、格式化函数 |
+| `:core:ui` | 完全自定义主题、流体背景、玻璃卡、歌词视图、格式化函数 |
 | `:feature:search` / `:feature:player` | 搜索页 / 播放页（MVI） |
 
 ## 三、阶段状态（详见 PLAN.md）
 
 | 阶段 | 状态 |
 | --- | --- |
-| P0 用户库 / 在线目录 / 下载 / 逐字歌词 | ✅ CI #339 #342 #345 #347 #348 |
-| P1 播放链路出声 | 🔄 进行中 |
-| P2 DSP 接入（EQ → 味精 → 环绕 → 卷积混响 → 升频 → HRTF） | ⏳ |
-| P3 真机稳定性 | ⏳ |
-| P4 观感（主题系统 / 歌词动效） | ⏳ |
+| P0 用户库 / 在线目录 / 下载 / 逐字歌词 | ✅ |
+| P1 播放链路出声 | ✅（通知链 2026-12-11 重做为系统 MediaStyle） |
+| P2 DSP 接入（EQ31 → 味精 → 环绕 → 卷积混响 → 升频 → HRTF） | ✅ 代码落地，HRTF/Android Auto/小部件待真机验 |
+| 平台面（8 平台 + 登录 + 评论） | 🟡 网易云/酷我可播，QQ/酷狗解析 403，JOOX/番茄未接入 |
+| 观感（完全自定义主题 / 字体对比度 / 歌词景深模糊） | ✅ 代码落地，真机反馈修复中 |
+| 23 项新功能（2026-12-11 选定） | ✅ 代码落地（淡入淡出为单播放器音量包络、非双混音；无缝为预解析预缓冲） |
 | P5 根因审计工具 | 工具已落地（`tools/audit.mjs`），持续使用 |
-| P6 收尾清理与优化（清单在 PLAN.md） | ⏳ |
+| P6 收尾清理（删自检/假无损/统计/debug 链 + 冗余） | 🔄 2026-12-11 进行中 |
+| C++ 十二项新 DSP | ⏳ 已批准，清理批与真机修复批之后做 |
 
 ## 四、关键决策与理由（别重复讨论）
 
@@ -70,6 +79,10 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 
 ## 五、踩过的坑（症状 → 根因 → 已加的防线）
 
+> 注：下表中涉及应用内自检行、假无损鉴别与已删探针的行是
+> 历史记录——相关代码已于 2026-12-11 清理批删除（selfcheck 规则 37 随之删除）；
+> 通用防线（规则 35/39/44/47/49 等）保留，不要照历史行把探针加回来。
+
 | 症状 | 根因 | 防线 |
 | --- | --- | --- |
 | 编译报 `Unresolved reference 'byteCountB'` | 字符串模板 `"$byteCountB"` 吞了标识符 | selfcheck 规则 1 |
@@ -78,8 +91,8 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | preflight 报括号不平衡（假警） | 测试字符串里有落单的 `{` | 规则 4（词法脱敏后才统计） |
 | `detailCached` 少写 `suspend` | 非 suspend 函数里调 suspend | 规则 5（提示级：缺类型信息） |
 | 17k/12k 带限样本被判"真无损"（CI #451） | 判墙基准取"1~4kHz 中位数"，稀疏谱上分母塌到 1e-30，泄漏被当成满电平 | 判墙改"相对峰值 -55dB" + 规则 37（C++/模拟器阈值必须一致） |
-| 合成带限信号频谱被涂满、判不出墙 | 41 根 1800 的正弦叠加超过 Int16 上限，**自己削顶**成宽带失真 | 测试信号按 `min(1800, 12000/根数)` 分摊；`tools/probe-sim.mjs` 本地 3 秒复现 |
-| 17k 样本仍判"真无损"（CI #452） | 逐根 `.toInt()` 相加 = 每根一个 ≤1LSB 截断误差，41 根叠出谐波，7k 的三次谐波落在 21k | 生成器改 Double 累加+统一四舍五入；probe-sim 增加"信号纯度 < -60dB"检查 |
+| 合成带限信号频谱被涂满、判不出墙 | 41 根 1800 的正弦叠加超过 Int16 上限，**自己削顶**成宽带失真 | 测试信号按 `min(1800, 12000/根数)` 分摊；probe-sim（已删） 本地 3 秒复现 |
+| 17k 样本仍判"真无损"（CI #452） | 逐根 `.toInt()` 相加 = 每根一个 ≤1LSB 截断误差，41 根叠出谐波，7k 的三次谐波落在 21k | 生成器改 Double 累加+统一四舍五入；probe-sim（已删）曾增加"信号纯度 < -60dB"检查 |
 | public 类暴露 internal 类型 | `DownloadManager` 构造参数是 internal 类 | 规则 6 |
 | `import` 指向不存在的声明 | 包名/类名写错 | 规则 7（提示级） |
 | 给 domain 加字段却忘了 UI 状态 | 忘了同步 `PlayerUiState` | 规则 13（`*Reducer.kt` 赋值式判定） |
@@ -176,30 +189,14 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 
 **规矩**：每修一个 bug，往 `selfcheck.mjs` 加一条规则或用例；能扩现有规则就不新增。
 
-## 六之二、出事怎么取证（黑匣子，别再靠截图猜）
+## 六之二、出事怎么取证
 
-**背景**：以前每出一次"没声音/跳歌/卡住"，唯一证据是一张截图，现场早没了，只能让你复现第二遍。
-现在播放器自己记着现场。
+应用内黑匣子/自检报告（`PlaybackProbe`、`NotificationProbe`、`OnDeviceReport`、
+播放页自检行）已于 2026-12-11 清理批删除，不再靠界面自检行取证。
+出事顺序：CI 报告（`tools/ci.mjs`）→ 静态门禁（`scripts/selfcheck.mjs`、
+`scripts/preflight.sh`）→ 真机复现描述（哪一步、什么症状）→ 代码级定位。
+`core` 下新增 `*Probe.kt` 仍受规则 44 约束：记了必须有人读。
 
-**怎么拿到**：设置 → 自检/报告 导出（`OnDeviceReport`），文件落在 `Download/yieyu-report-*.txt`，
-里面「七之二、播放黑匣子」就是它。
-
-**记什么**（`core/player/src/main/java/com/yieyu/core/player/PlaybackProbe.kt`）：
-
-- 每 500ms 一帧：`st / want / playing / items / pos / dur / err`，保留最近 24 帧（约 12 秒）
-- 只在**变化**时记事件：状态切换、播放器错误（重复事件自动去重，不会被刷屏挤掉）
-
-**判读口诀**：
-
-| 现象 | 说明 | 该查哪 |
-|---|---|---|
-| `want=true playing=false st=READY` | 想播没播 | 音频输出/焦点，不是取链 |
-| `items=0` | 播放列表空 | 还没喂歌，跟解码无关 |
-| `dur` 是负数 | 时长未知 | 边下边播，源还没给总长 |
-| `err=ERROR_CODE_*` | 解码/源错 | 看 message 原文，别只看错误码 |
-
-**规矩（规则 44 钉住）**：`core` 下任何 `*Probe.kt` 必须被本文件之外的地方读取，
-否则自检直接失败——探针写了没人看，等于没写。
 ## 七、怎么验证（没有本地编译器）
 
 | 目的 | 手段 |
@@ -207,39 +204,42 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI），
 | 编译是否通过 | 推 GitHub，CI 的 `apk` job |
 | 单测是否通过 | CI 的 `test` job（合计 ~150 项） |
 | C/C++ 是否真的能跑 | CI 的 `native` job（x86_64 模拟器跑仪器测试） |
-| 真机行为 | 播放页底部「音频自检」一行：`tap=… | st=… want=… playing=… pos=… err=…` |
+| 真机行为 | 用户真机复现 + 截图/描述（应用内自检行已删）；本地无 Profiler，性能结论以真机为准 |
 
-设备上没有 adb/Shizuku/logcat、也没有 JDK/NDK/rustc/python3——**只有 node 与 rg**。
-所以任何"需要本地编译/需要日志"的思路都不成立，全部依赖 CI + 界面自检行。
+本地验证以静态门禁 + CI 为准；真机行为（抖动、歌词对齐、通知、登录链）
+只能由用户在真机上确认，代码级优化不要冒充真机结论。
 
 ## 八、当前未解决
 
-1. **P1 播放不出声**：`err=ERROR_CODE_FAILED_RUNTIME_CHECK` 根因（音频线程访问 ExoPlayer）已修，
-   待真机验证是否已恢复；验证标准：自检行出现 `tap=queue in=…` 且 `st=READY`、`err=-`。
-2. 31 段 EQ 已移植（`dsp/eq31.h` + C ABI + 6 项仪器测试），**但还没接进音频链**。
-3. 逐字歌词只做了逐字上色，没有动效（P4 再说）。
+1. QQ/酷狗解析服务回 403（登录也修不了，cookie 不发给网关）；JOOX/番茄未接入；
+   汽水扫码登录实验性（服务端实测拒绝）；哔哩哔哩不可播。
+2. 真机待验：转场垂直抖动、歌词滚动延迟/对齐与焦点梯度、设置/播放页对齐、
+   图片导入、评论与通知重做、平台登录链（QQ ptlogin/酷狗扫码签名/WebView cookie 提取）、
+   Android Auto/桌面小部件；真模糊需 API 31+。
+3. HRTF/Steam Audio：仓库缺其头文件/.so 时编 stub 并如实报不可用，链真实 SDK 时核对符号。
+4. 清理批收尾后做 C++ 十二项新 DSP（已批准待做：人声分离/伴奏+人声增强、
+   EBU R128 响度、假无损检测、波形 seekbar+静音裁剪、耳机校正 EQ、交叉馈送、
+   多段压缩/激励器、高质量变调变速、BPM/调性检测、节拍同步视觉、
+   去削波/降噪、音频指纹去重；其中假无损检测与本次删除的旧鉴别链关系待确认）。
 
 ## 九、下一步（按顺序）
 
-1. 真机确认发声；若仍无声，看自检行的 `st=`/`err=` 定位
-2. P2-①：把 EQ 挂进 C 侧会话（`yieyu_process_block` 输出后做 EQ），设置开关默认关，
-   仪器测试断言"关=逐字节一致、开=1kHz 增益生效"
-3. P2-②③④：味精（`vinyl.h` 已在参考项目，未迁入）→ 环绕 → 卷积混响（需自研 C++ 分区卷积，复用现有 radix-2 FFT）
-4. P4 观感：主题系统（背景图/取色/深浅/字体/导入导出）+ 歌词动效
-5. P6 清理：按 PLAN.md 的清单逐条删诊断代码、做性能优化
+1. 清理批合流 + 构建验证（删自检/假无损/统计/debug 链，文档对齐，冗余清单处理）
+2. 真机反馈批验证（抖动/歌词/设置对齐/图片导入/评论/通知）
+3. C++ 十二项新 DSP，逐项带仪器测试；已有功能保留、不好用的优化后再发新版
 
 ## 十、文件地图（改东西先看这里）
 
 | 想改什么 | 去哪 |
 | --- | --- |
-| 搜索/平台/歌词接口 | `core/network/.../source/NeteaseApi.kt`、`NeteaseCatalog.kt` |
+| 搜索/平台/歌词/评论接口 | `core/network/.../source/`（各平台 Provider、`CommentProvider.kt`、登录相关） |
 | 直链解析（网关） | `core/network/.../source/ResolveClient.kt` |
 | 用户库（收藏/歌单/最近播放） | `core/network/.../library/` |
 | 下载 | `core/network/.../download/` |
 | 播放器与音频链 | `core/player/.../ExoMusicPlayer.kt`、`audio/SpectrumRenderersFactory.kt` |
 | 抽头与 DSP（C 侧） | `core/native/src/main/cpp/audio_session.cpp`、`dsp/` |
 | 歌词解析（C） | `core/native/src/main/cpp/lrc_parser.c` |
-| 界面骨架/主题 | `core/ui/` |
+| 界面骨架/主题 | `core/ui/`（自定义主题/对比度）、`app/.../AppearanceSettings.kt`、`FontSettings.kt` |
 
 ## 十一、操作手册（这台机器上怎么干活）
 

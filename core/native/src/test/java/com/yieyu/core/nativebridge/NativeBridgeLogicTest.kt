@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 纯 JVM 逻辑测试：参数校验、歌词解码/分组、统计钳制、无 so 时的优雅降级。
+ * 纯 JVM 逻辑测试：参数校验、歌词解码/分组、无 so 时的优雅降级。
  * 这些路径以前要么不校验（越界进 JNI），要么吞异常无法区分。
  */
 class NativeBridgeLogicTest {
@@ -137,12 +137,6 @@ class NativeBridgeLogicTest {
         NativeVinyl(44_100, 2).use { vinyl ->
             assertFalse(vinyl.isReady)
             assertEquals(0, vinyl.process(buffer, buffer, 32))
-        }
-        NativeLosslessProbe(44_100, 2).use { probe ->
-            assertFalse(probe.isReady)
-            assertFalse(probe.feed(buffer, 64))
-            assertEquals(0, probe.drain(0))
-            assertEquals(0, probe.drain(-5))
         }
         NativeAudioSession(44_100, 2).use { session ->
             assertFalse(session.isReady)
@@ -274,38 +268,4 @@ class NativeBridgeLogicTest {
         assertEquals("b2", lyric.lines[2].words.single().text)
     }
 
-    // ---- LosslessReport ----
-
-    @Test
-    fun losslessFromSlots_clampsOverflowAndNaN() {
-        val report = LosslessReport.fromSlots(
-            doubleArrayOf(
-                Double.NaN, Double.POSITIVE_INFINITY, 2.0, 99.0,
-                1e20, -5.0, 250.0, 7.0,
-            ),
-        )!!
-        assertEquals(0.0, report.cutoffHz, 0.001)
-        assertEquals(1.0, report.confidence, 0.001)
-        assertEquals(LosslessReport.VERDICT_SOFT, report.verdict)
-        assertEquals(Int.MAX_VALUE, report.frames)
-        assertEquals(0.0, report.seconds, 0.001)
-        assertEquals(100, report.score)
-        assertEquals(1, report.hardEdge)
-    }
-
-    @Test
-    fun losslessFormatting_usesDotDecimal() {
-        val report = LosslessReport(
-            cutoffHz = 19_500.0,
-            dropDb = 70.0,
-            confidence = 0.9,
-            verdict = LosslessReport.VERDICT_TRUE,
-            score = 90,
-            hardEdge = 1,
-            frames = 100,
-            seconds = 12.5,
-        )
-        assertTrue(report.short.contains("19.5k"))
-        assertTrue(report.label.contains("19.5k"))
-    }
 }

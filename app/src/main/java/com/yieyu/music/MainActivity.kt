@@ -180,9 +180,7 @@ class MainActivity : ComponentActivity() {
             openPlayerRequests.value = true
         }
         enableEdgeToEdge()
-        StartupTracer.mark("Activity: onCreate begin")
         requestNotificationPermissionIfNeeded()
-        StartupTracer.mark("Activity: before setContent")
         setContent {
             // 主题配置唯一真相源：设置页改任何一项，这里立刻重组全 App
             val themeSettings by themeSettingsRepository.settings

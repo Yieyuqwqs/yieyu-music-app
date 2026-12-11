@@ -14,8 +14,8 @@ import java.util.concurrent.atomic.AtomicReference
  * 有了接口，测试可以注入一个假实现，把 Android/JNI 全部挡在外面。
  *
  * setter 统一返回 Boolean：true = 真的下发了，false = 这个抽头不支持/
- * 没就绪/参数被拒。默认实现返回 false 并计数，**不再静默丢设置**
- * （调用方据此记录，见 AudioRuntimeStats.setterFailures）。
+ * 没就绪/参数被拒。默认实现返回 false，**不再静默丢设置**
+ * （调用方据此判断）。
  */
 interface SoundTap : Closeable {
 
@@ -47,26 +47,17 @@ interface SoundTap : Closeable {
     fun lastInputRms(): Float = 0f
 
     /**
-     * 清空内部状态（ring/效果尾巴/鉴别统计），seek/切歌时调，
+     * 清空内部状态（ring/效果尾巴），seek/切歌时调，
      * 防止上一段的残响与频谱串到下一段。
-     * @return true = 已清空；false = 不支持/不可用（调用方应记录）
+     * @return true = 已清空；false = 不支持/不可用
      */
-    fun flush(): Boolean = unsupported()
-
-    /**
-     * UI 线程调用：取一次假无损统计（内部会补做 FFT，别在音频线程调）。
-     * 默认 null = 这个抽头没有鉴别器；调用方必须如实处理，不能当成"真无损"。
-     */
-    fun pollLossless(): LosslessReport? = null
-
-    /** 切歌时清空鉴别统计 */
-    fun resetLossless(): Boolean = unsupported()
+    fun flush(): Boolean = false
 
     /**
      * 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。
      * 空 gainsDb = 全 0dB 清零。
      */
-    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean = unsupported()
+    fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean = false
 
     /** 挂上/摘掉"味精"（黑胶、胆机）。enabled=false 时必须完全旁路 */
     fun setVinyl(
@@ -75,16 +66,16 @@ interface SoundTap : Closeable {
         tube: Boolean,
         noise: Boolean,
         wow: Boolean,
-    ): Boolean = unsupported()
+    ): Boolean = false
 
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
-    fun setSurround(mode: Int, amount: Float, speedHz: Float): Boolean = unsupported()
+    fun setSurround(mode: Int, amount: Float, speedHz: Float): Boolean = false
 
     /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间（上限 13） */
-    fun setReverb(preset: Int, wet: Float): Boolean = unsupported()
+    fun setReverb(preset: Int, wet: Float): Boolean = false
 
     /** 干/湿双音量（原声 / 效果） */
-    fun setReverbMix(dry: Float, wetGain: Float): Boolean = unsupported()
+    fun setReverbMix(dry: Float, wetGain: Float): Boolean = false
 
     /** 装载脉冲响应；返回 false 表示这轮没有真 IR（混响会回退算法内核） */
     fun loadIr(wav: ByteArray): Boolean = false
@@ -97,28 +88,8 @@ interface SoundTap : Closeable {
     fun setHrtf(enabled: Boolean): Boolean = false
 
     /** 头部朝向：右(3)+上(3)+前(3)，少于 9 个值拒绝；不可用时返回 false */
-    fun setHrtfListener(values: FloatArray): Boolean = unsupported()
+    fun setHrtfListener(values: FloatArray): Boolean = false
 
-    /**
-     * 取处理耗时统计；假抽头（纯 JVM 测试）返回 null。
-     * 自检报告靠它回答"真实播放时会不会 underrun"。
-     * 诊断路径会分配，音频线程请用 [timingInto]。
-     */
-    fun timing(): NativeAudioSession.Timing? = null
-
-    /**
-     * 零分配版耗时统计，写进复用的 [out]（>=6 槽位）。
-     * @return true = 已写入
-     */
-    fun timingInto(out: FloatArray): Boolean = false
-
-    companion object {
-        /** 默认实现统一走这里：计数 + 返回 false，设置被丢弃这件事有据可查 */
-        internal fun unsupported(): Boolean {
-            AudioRuntimeStats.setterFailures.incrementAndGet()
-            return false
-        }
-    }
 }
 
 /**
@@ -131,7 +102,7 @@ interface SoundTap : Closeable {
  * 的互斥由会话内部的句柄守卫保证（destroy 等在途 JNI 退出）。
  *
  * flush：native 暂无 session reset/flush 符号，这里用"重建会话 + 重放
- * 缓存设置"实现真清空（ring/EQ/混响尾巴/鉴别统计全清）。自创建后
+ * 缓存设置"实现真清空（ring/EQ/混响尾巴全清）。自创建后
  * 没喂过数据时 flush 是空操作，避免 Media3 configure 后紧跟的 flush
  * 白白重建一次。若 native 后续提供 flush 符号，可在此切换实现。
  */
@@ -246,12 +217,6 @@ class NativeSoundTap(
         }
     }
 
-    override fun pollLossless(): LosslessReport? =
-        sessionRef.get()?.pollLossless()
-
-    override fun resetLossless(): Boolean =
-        sessionRef.get()?.resetLossless() ?: false
-
     override fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean =
         synchronized(settingsLock) {
             eqEnabled = enabled
@@ -276,12 +241,6 @@ class NativeSoundTap(
         vinylWow = wow
         sessionRef.get()?.setVinyl(enabled, vinylAmount, tube, noise, wow) ?: false
     }
-
-    override fun timing(): NativeAudioSession.Timing? =
-        sessionRef.get()?.timing()
-
-    override fun timingInto(out: FloatArray): Boolean =
-        sessionRef.get()?.timingInto(out) ?: false
 
     override fun setSurround(mode: Int, amount: Float, speedHz: Float): Boolean =
         synchronized(settingsLock) {

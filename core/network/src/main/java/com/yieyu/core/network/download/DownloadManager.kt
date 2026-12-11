@@ -160,18 +160,6 @@ class DownloadManager @Inject constructor(
         store.saveTasks(_tasks.value)
     }
 
-    /**
-     * 写一行诊断日志到下载目录（`playback-log.txt`）。
-     * 没有选目录时静默返回 false —— 诊断失败绝不能影响播放本身。
-     */
-    fun writeDiagnostic(entry: String): Boolean {
-        val treeUri = store.loadTargetUri()?.let { Uri.parse(it) } ?: return false
-        val stamp = System.currentTimeMillis()
-        // 一行就是一行：entry 里的换行不能伪造出多条日志，长度也封顶
-        val clean = entry.replace('\n', ' ').replace('\r', ' ').take(500)
-        return storage.appendText(treeUri, DIAG_FILE, "$stamp $clean\n")
-    }
-
     fun clearFinished() {
         _tasks.update { list -> list.filter { it.state != DownloadState.DONE } }
         store.saveTasks(_tasks.value)
@@ -514,7 +502,6 @@ class DownloadManager @Inject constructor(
 
     private companion object {
         /** 诊断日志文件名：写在用户选定的下载目录根下 */
-        const val DIAG_FILE = "playback-log.txt"
         const val BUFFER_SIZE = 64 * 1024
         const val UI_STEP = 128 * 1024L
         const val SAVE_STEP = 2L * 1024 * 1024

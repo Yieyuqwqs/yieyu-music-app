@@ -8,7 +8,6 @@ import androidx.media3.session.SessionToken
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CarLyricMode
-import com.yieyu.core.player.service.NotificationProbe
 import com.yieyu.core.player.service.PlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -38,7 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
  * - **队列构建、地址解析、音质档位、音效参数（EQ/混响/味精/升频/头追）** → 仍在
  *   [ExoMusicPlayer] 进程内直连。这些不是 media3 的状态，而是本地音频引擎的参数；
  *   会话与引擎在同一进程、同一个播放器实例上，因此界面看到的队列/进度与控制器一致。
- * - 会话连不上时**不静默**：[NotificationProbe] 会记下错误，自检行的 `ctl=` 直接暴露。
+ * - 会话连不上时不抛异常：断开回调主动重连自愈，传输动作走引擎不受影响。
  */
 @Singleton
 class SessionMusicPlayer @Inject constructor(
@@ -60,7 +59,7 @@ class SessionMusicPlayer @Inject constructor(
         connect()
     }
 
-    /** 往会话上连一个控制器；失败不抛，交给自检行显示。断开后可重连自愈。 */
+    /** 往会话上连一个控制器；失败不抛，断开后可重连自愈。 */
     private fun connect() {
         val gen: Long
         synchronized(connectLock) {
@@ -79,7 +78,6 @@ class SessionMusicPlayer @Inject constructor(
                             this@SessionMusicPlayer.controller = null
                         }
                     }
-                    NotificationProbe.noteControllers(0)
                     // 服务被杀/会话断开后主动重连，通知链自愈
                     connect()
                 }
@@ -97,7 +95,6 @@ class SessionMusicPlayer @Inject constructor(
                     }
                     controller = connected
                 }
-                NotificationProbe.noteControllers(if (connected == null) 0 else 1)
             },
             ContextCompat.getMainExecutor(appContext),
         )
@@ -242,6 +239,5 @@ class SessionMusicPlayer @Inject constructor(
             controller = null
         }
         toRelease?.release()
-        NotificationProbe.noteControllers(0)
     }
 }

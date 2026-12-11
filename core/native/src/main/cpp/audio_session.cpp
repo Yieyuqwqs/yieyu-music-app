@@ -19,7 +19,7 @@
  *    发布 written 计数；消费者（analyze）acquire 读计数、拷贝窗口、
  *    复查是否被生产者套圈，套圈就丢弃这一帧。timing 全部原子。
  *
- * 线程约定：process 单生产者（一条音频线程）；analyze/poll 可在
+ * 线程约定：process 单生产者（一条音频线程）；analyze 可在
  * UI/分析线程；set_* /load_ir/destroy 可在任意控制线程并发调用。
  *
  * ## 抽头不吃声音的硬保证
@@ -62,7 +62,6 @@ using SurroundHolder = Holder<yieyu_surround, yieyu_surround_destroy>;
 using ReverbHolder = Holder<yieyu_reverb, yieyu_reverb_destroy>;
 using ConvHolder = Holder<yieyu_conv, yieyu_conv_destroy>;
 using HrtfHolder = Holder<yieyu_hrtf, yieyu_hrtf_destroy>;
-using LosslessHolder = Holder<yieyu_lossless, yieyu_lossless_destroy>;
 
 template <typename T>
 std::shared_ptr<T> load_snapshot(const std::shared_ptr<T> &slot) {
@@ -103,7 +102,6 @@ struct yieyu_session {
     std::vector<int16_t> fft_block;
 
     /* 效果内核快照（原子发布，引用计数延迟回收） */
-    std::shared_ptr<LosslessHolder> lossless;
     std::shared_ptr<VinylHolder> vinyl;
     std::shared_ptr<SurroundHolder> surround;
     std::shared_ptr<ReverbHolder> reverb;
@@ -178,13 +176,6 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels,
         session->fft_block.assign((size_t) session->fft_size, 0);
         session->silence.assign(8192, 0);
 
-        /* 假无损鉴别器常驻；建不起来就当没有这个功能，绝不拖垮播放。
-         * rate 已封顶 192k，环形缓冲 rate*2 不会失控分配。 */
-        yieyu_lossless *probe = yieyu_lossless_create(sample_rate, channels, 4096);
-        if (probe != nullptr) {
-            store_snapshot(session->lossless,
-                           std::make_shared<LosslessHolder>(probe));
-        }
     } catch (...) {
         return nullptr;
     }
@@ -224,7 +215,6 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     store_snapshot(session->reverb, std::shared_ptr<ReverbHolder>());
     store_snapshot(session->conv, std::shared_ptr<ConvHolder>());
     store_snapshot(session->hrtf, std::shared_ptr<HrtfHolder>());
-    store_snapshot(session->lossless, std::shared_ptr<LosslessHolder>());
 }
 
 extern "C" void yieyu_process_block(yieyu_session *raw,
@@ -330,10 +320,6 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
         } else {
             session->conv_fade.store(0);
         }
-    }
-
-    if (auto lossless = load_snapshot(session->lossless)) {
-        yieyu_lossless_feed(lossless->p, in, sample_count, channels);
     }
 
     /* 统计 + SPSC 环形缓冲（原始输入） */
@@ -842,21 +828,3 @@ extern "C" int yieyu_session_eq_enabled(yieyu_session *raw) {
     return (session && session->eq_enabled.load() != 0) ? 1 : 0;
 }
 
-extern "C" int yieyu_session_lossless_poll(yieyu_session *raw, double *out,
-                                           int capacity) {
-    if (out == nullptr || capacity < YIEYU_LOSSLESS_SLOTS) return 0;
-    auto session = acquire(raw);
-    if (!session) return 0;
-    auto lossless = load_snapshot(session->lossless);
-    if (!lossless) return 0;
-    yieyu_lossless_drain(lossless->p, 16);
-    return yieyu_lossless_report(lossless->p, out, capacity);
-}
-
-extern "C" void yieyu_session_lossless_reset(yieyu_session *raw) {
-    auto session = acquire(raw);
-    if (!session) return;
-    if (auto lossless = load_snapshot(session->lossless)) {
-        yieyu_lossless_reset(lossless->p);
-    }
-}

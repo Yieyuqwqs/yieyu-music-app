@@ -72,21 +72,7 @@ class YieyuLibraryCallback(
 
     // ---------------------------------------------------------------- 连接
 
-    override fun onConnect(
-        session: MediaSession,
-        controller: MediaSession.ControllerInfo,
-    ): MediaSession.ConnectionResult {
-        // 回调发生时新 controller 还没计入 connectedControllers，+1 是本次连接
-        NotificationProbe.noteControllers(session.connectedControllers.size + 1)
-        return super.onConnect(session, controller)
-    }
-
-    override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
-        NotificationProbe.noteControllers(session.connectedControllers.size)
-    }
-
     override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
-        NotificationProbe.noteControllers((session.connectedControllers.size - 1).coerceAtLeast(0))
         synchronized(subscribers) {
             subscribers.values.forEach { it.remove(controller) }
         }

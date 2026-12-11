@@ -44,5 +44,4 @@ class DownloadRepositoryImpl @Inject constructor(
 
     override fun deleteFinishedFiles(): Int = manager.deleteFinishedFiles()
 
-    override fun writeDiagnostic(entry: String): Boolean = manager.writeDiagnostic(entry)
 }

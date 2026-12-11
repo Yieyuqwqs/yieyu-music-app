@@ -24,8 +24,8 @@ import kotlin.coroutines.coroutineContext
 /**
  * 字体文件管理：完整字库，绝不子集化（缺字混排系统字体太影响体验）。
  *
- * - 霞鹜文楷完整版内置在包里（res/font），开箱可用；
- * - 其余四款首次选中时从官方源（GitHub/Google Fonts）下载完整文件
+ * - 包内不带任何 CJK 字体文件（体积），默认系统字体；
+ * - 五款首次选中时从官方源（GitHub/Google Fonts）下载完整文件
  *   到 filesDir/fonts，SHA-256 与代码里钉住的哈希校验一致才落盘，
  *   之后离线可用，可在设置里删除释放空间；
  * - 选中但文件不在（被删/换机恢复备份）时回退系统字体，
@@ -39,9 +39,9 @@ object FontStore {
     fun fileFor(context: Context, font: AppFont): File? =
         font.fileName?.let { File(dir(context), it) }
 
-    /** 系统/内置恒可用；下载款看文件在不在且大小对得上 */
+    /** 系统字体恒可用；下载款看文件在不在且大小对得上 */
     fun isAvailable(context: Context, font: AppFont): Boolean = when {
-        font == AppFont.SYSTEM || font.builtin -> true
+        font == AppFont.SYSTEM -> true
         else -> fileFor(context, font)?.let { it.isFile && it.length() == font.sizeBytes }
             ?: false
     }
@@ -140,7 +140,6 @@ object FontStore {
 /** AppFont -> Compose FontFamily；下载款文件不在时回退系统（设置页会提示需下载） */
 fun AppFont.toComposeFontFamily(context: Context): FontFamily = when {
     this == AppFont.SYSTEM -> FontFamily.Default
-    builtin -> FontFamily(Font(R.font.lxgw_wenkai, FontWeight.Normal))
     else -> FontStore.fileFor(context, this)
         ?.takeIf { it.isFile && it.length() == sizeBytes }
         ?.let { FontFamily(Font(it, FontWeight.Normal)) }
@@ -152,13 +151,6 @@ fun AppFont.toTypeface(context: Context, bold: Boolean = false): Typeface {
     val style = if (bold) Typeface.BOLD else Typeface.NORMAL
     val base = when {
         this == AppFont.SYSTEM -> Typeface.DEFAULT
-        // ResourcesCompat 兼容 minSdk 24（resources.getFont 要 API 26）
-        builtin -> runCatching {
-            androidx.core.content.res.ResourcesCompat.getFont(
-                context,
-                R.font.lxgw_wenkai,
-            )
-        }.getOrNull() ?: Typeface.DEFAULT
         else -> FontStore.fileFor(context, this)
             ?.takeIf { it.isFile && it.length() == sizeBytes }
             ?.let { runCatching { Typeface.createFromFile(it) }.getOrNull() }

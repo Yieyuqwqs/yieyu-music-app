@@ -127,7 +127,7 @@ class NativeAudioSession(
     }
 
     /**
-     * 带统计的版本（自检/诊断用，会分配 [BlockStats]，别放音频热路径）。
+     * 带统计的版本（诊断用，会分配 [BlockStats]，别放音频热路径）。
      * 返回 null 表示这条路不可用，调用方必须回退。
      */
     fun feed(
@@ -205,7 +205,7 @@ class NativeAudioSession(
         } != null
     }
 
-    /** 当前环绕模式（0 = 关），给自检报告用 */
+    /** 当前环绕模式（0 = 关），给诊断用 */
     val surroundMode: Int
         get() = guard.withHandle { nativeSurroundMode(it) } ?: 0
 
@@ -349,27 +349,6 @@ class NativeAudioSession(
         return NativeAudioBridge.sanitizeBinCount(written, bins)
     }
 
-    /** 复用槽位缓冲，避免每次 poll 分配（poll 可能多线程，串行化保护） */
-    private val losslessSlots = DoubleArray(LosslessReport.SLOTS)
-    private val losslessLock = Any()
-
-    /**
-     * 假无损：取一次统计。
-     *
-     * 内部会先补做最多 16 帧 FFT（约 1.5 秒音频），所以**只在 UI 线程调**。
-     * 返回 null = 这条会话没有鉴别器（so 未加载 / 创建失败），界面要如实说"不可用"。
-     */
-    fun pollLossless(): LosslessReport? = synchronized(losslessLock) {
-        val written = guard.withHandle { nativeLosslessPoll(it, losslessSlots) }
-            ?: return null
-        if (written != LosslessReport.SLOTS) return null
-        LosslessReport.fromSlots(losslessSlots)
-    }
-
-    /** 清空鉴别统计（切歌时调） */
-    fun resetLossless(): Boolean =
-        guard.withHandle { nativeLosslessReset(it) } != null
-
     override fun close() {
         hrtfEnabled.set(false)
         guard.close()
@@ -395,8 +374,6 @@ class NativeAudioSession(
     ): Boolean
 
     private external fun nativeAnalyze(handle: Long, binsOut: FloatArray, maxBins: Int): Int
-    private external fun nativeLosslessPoll(handle: Long, out: DoubleArray): Int
-    private external fun nativeLosslessReset(handle: Long)
 
     private external fun nativeSetEq(
         handle: Long,

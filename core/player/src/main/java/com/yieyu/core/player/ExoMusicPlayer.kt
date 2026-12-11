@@ -37,7 +37,6 @@ import com.yieyu.core.player.data.PlaybackSnapshot
 import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.player.playback.PlaybackFeatureMath
 import com.yieyu.core.player.playback.UrlResolver
-import com.yieyu.core.player.service.NotificationProbe
 import com.yieyu.core.player.service.PlaybackServiceStarter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
@@ -50,7 +49,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -133,10 +131,6 @@ class ExoMusicPlayer @Inject constructor(
         spectrumProcessor.setHrtfListener(pose)
     }
 
-    /** 抽头最后一条事件（音频线程写，UI 线程读） */
-
-    private val tapDebug = java.util.concurrent.atomic.AtomicReference("(还没跑过)")
-
     /** 最近一次换房间到底有没有装到 IR（界面显示"真实 IR / 算法内核"用） */
     @Volatile
     private var irLoaded = false
@@ -151,17 +145,7 @@ class ExoMusicPlayer @Inject constructor(
      *
      * 抽头不可用时处理器自己回退到"Kotlin 字节直传"，所以它不可能吃掉声音。
      */
-    private val spectrumProcessor = SpectrumAudioProcessor(
-        onDebug = { line ->
-            // ⚠️ 这个回调跑在【音频线程】上：
-            // - 绝不能碰 ExoPlayer（Media3 有线程亲和性，跨线程访问会抛
-            //   IllegalStateException，被包成 ERROR_CODE_FAILED_RUNTIME_CHECK，
-            //   直接把播放打断）
-            // - 也不该做文件 IO（会把音频回调拖慢）
-            // 所以这里只写一个原子变量，显示与落盘都在主线程的循环里做。
-            tapDebug.set(line)
-        },
-    )
+    private val spectrumProcessor = SpectrumAudioProcessor()
 
     private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
         .setRenderersFactory(
@@ -263,11 +247,6 @@ class ExoMusicPlayer @Inject constructor(
     /** 已试过 http 回退的歌（key 带代次语义：换队列时清空），防止失败后无限回退 */
     private val fallbackTried = mutableSetOf<String>()
 
-    /** 黑匣子去重：只有状态/错误**变化**才记事件，否则 500ms 一条会把现场冲光 */
-    private var lastProbeState = ""
-    private var lastProbeError = ""
-
-
     /** 用户选的音质档位；省流量封顶只影响解析时用的档位，不改这个值 */
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
@@ -310,7 +289,6 @@ class ExoMusicPlayer @Inject constructor(
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (mediaItem == null) return
             // 换了歌：假无损的统计必须清零，否则会把上一首的频谱算到这一首头上
-            spectrumProcessor.resetLossless()
             val songs = _state.value.queue
             // 按 Exo 的当前下标定位，不按 song id 反查：队列里同一首歌出现两次时
             // indexOfFirst 永远拉回第一份，hasNext/预取/持久化全错位。
@@ -439,24 +417,6 @@ class ExoMusicPlayer @Inject constructor(
                 }
             }
         }
-        // 诊断刷新与播放无关：暂停时也要能看见当前状态。
-        // 这里在主线程（玩家创建线程）读 ExoPlayer 是安全的；
-        // SAF 日志写入放到 IO 线程，并且只在抽头事件变化时才写。
-        scope.launch {
-            var lastReportedTap = ""
-            while (true) {
-                refreshAudioDebug()
-                val tap = tapDebug.get()
-                if (tap != lastReportedTap) {
-                    lastReportedTap = tap
-                    val line = tap
-                    withContext(Dispatchers.IO) {
-                        SpectrumAudioProcessor.debugSink?.invoke(line)
-                    }
-                }
-                delay(500)
-            }
-        }
         scope.launch { restore() }
     }
 
@@ -583,8 +543,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Exception) {
-        PlaybackProbe.mark("解析失败 ${song.id}: ${e.message}")
+    } catch (_: Exception) {
         null
     }
 
@@ -869,8 +828,7 @@ class ExoMusicPlayer @Inject constructor(
     /**
      * 开始播的唯一入口：先保证播放服务活着，再推播放状态。
      *
-     * 顺序不能反：服务不活时，自检行会记下 `svc=STOPPED`，
-     * 而通知栏会是空的（MediaSession 只存在于服务里）。
+     * 顺序不能反：服务不活时通知栏会是空的（MediaSession 只存在于服务里）。
      */
     private fun startPlayback() {
         desiredPlayWhenReady = true
@@ -1513,8 +1471,8 @@ class ExoMusicPlayer @Inject constructor(
                 store.clear()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                PlaybackProbe.mark("清盘失败: ${e.message}")
+            } catch (_: Exception) {
+                // 清盘失败不影响停播；下次落盘会覆盖旧快照
             }
         }
         resetSpectrum()
@@ -1613,7 +1571,6 @@ class ExoMusicPlayer @Inject constructor(
                 UrlResolver.keyOf(songKey, qualityFor(song)),
                 failedEntry.copy(url = fallbackUrl, fallbackUrl = null),
             )
-            PlaybackProbe.mark("https 直链失败，回退 http 地址：${song.id}")
             rebuildCurrent()
             return
         }
@@ -1959,9 +1916,8 @@ class ExoMusicPlayer @Inject constructor(
                     store.save(next)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    // 落盘失败不能静默：至少进黑匣子，排查时能看见
-                    PlaybackProbe.mark("落盘失败: ${e.message}")
+                } catch (_: Exception) {
+                    // 落盘失败不影响播放；下一次状态变化会再试
                 }
             }
         }
@@ -1973,8 +1929,7 @@ class ExoMusicPlayer @Inject constructor(
             store.load()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            PlaybackProbe.mark("恢复读盘失败: ${e.message}")
+        } catch (_: Exception) {
             null
         } ?: return
         // 冷启动后用户已先行点歌/暂停：恢复让路，绝不覆盖用户队列或掐掉正在播的歌
@@ -2151,7 +2106,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private fun startPlaybackService() {
-        // 统一走 PlaybackServiceStarter（起不来会记进自检行的 svc=STOPPED(原因)）
+        // 统一走 PlaybackServiceStarter（幂等，服务已活时直接返回）
         serviceStarter.ensureStarted()
     }
 
@@ -2191,73 +2146,6 @@ class ExoMusicPlayer @Inject constructor(
                 nextTickAt = SystemClock.elapsedRealtime()
             }
         }
-    }
-
-    /**
-     * 把"抽头事件 + 播放器真实状态"合成一行诊断。
-     *
-     * 为什么要合成：只显示抽头那行时，看到 "flush" 无法区分
-     * 「抽头没被调用」和「播放器根本没开始播」。把 playbackState / playWhenReady /
-     * position 一起摆出来，一张截图就能判断断在哪一层。
-     *
-     * 2026-11-29 追加：把 playerError 的 message 也打出来。
-     * 只给 errorCodeName（例如 ERROR_CODE_FAILED_RUNTIME_CHECK）等于没给，
-     * 真正有用的是那句断言原文。
-     */
-    private fun refreshAudioDebug() {
-        if (isReleased) return
-        val state = when (exoPlayer.playbackState) {
-            Player.STATE_IDLE -> "IDLE"
-            Player.STATE_BUFFERING -> "BUFFERING"
-            Player.STATE_READY -> "READY"
-            Player.STATE_ENDED -> "ENDED"
-            else -> "?"
-        }
-        val error = exoPlayer.playerError
-        val errorText = when {
-            error == null -> "-"
-            else -> error.errorCodeName + ":" + (error.message ?: "-")
-        }.take(160)
-        val losslessReport = spectrumProcessor.pollLossless()
-        val lossless = losslessReport?.short ?: "-"
-        val items = exoPlayer.mediaItemCount
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val duration = exoPlayer.duration
-        val line = "tap=" + tapDebug.get() +
-            " | " + NotificationProbe.summary(appContext) +
-            " | st=" + state +
-            " want=" + exoPlayer.playWhenReady +
-            " playing=" + exoPlayer.isPlaying +
-            " items=" + items +
-            // pos 量化到 5 秒桶：原样写会让 audioDebug 每 500ms 变一次，
-            // 整页跟着自检行重组——诊断精度让位于帧预算，5 秒足够定位卡死
-            " pos=" + (position / 5_000L * 5L) + "s" +
-            " ll=" + lossless +
-            " err=" + errorText
-        if (_state.value.audioDebug != line || _state.value.losslessLabel != losslessReport?.label) {
-            _state.update { it.copy(audioDebug = line, losslessLabel = losslessReport?.label) }
-        }
-
-        // 黑匣子：把"这一秒的真实状态"存进内存（500ms 一帧，24 帧约 12 秒）
-        PlaybackProbe.record(
-            state = state,
-            want = exoPlayer.playWhenReady,
-            playing = exoPlayer.isPlaying,
-            items = items,
-            posMs = position,
-            durMs = duration,
-            err = errorText,
-            extra = "tap=" + tapDebug.get() + " ll=" + lossless,
-        )
-        if (state != lastProbeState) {
-            PlaybackProbe.mark("状态 -> " + state + "（want=" + exoPlayer.playWhenReady + " items=" + items + "）")
-            lastProbeState = state
-        }
-        if (error != null && errorText != lastProbeError) {
-            PlaybackProbe.mark("播放器错误 -> " + errorText)
-            lastProbeError = errorText
-        }
-
     }
 
     private fun updateState(block: (PlaybackState) -> PlaybackState) {

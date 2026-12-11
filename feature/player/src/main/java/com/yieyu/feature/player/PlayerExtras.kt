@@ -40,7 +40,7 @@ import com.yieyu.core.player.PlayMode
 import com.yieyu.core.player.ReverbIr
 
 /**
- * 音质小节：档位 + 实际音质/省流量说明 + 无损鉴别。
+ * 音质小节：档位 + 实际音质/省流量说明。
  * 原整页 TuningDialog 已拆板块：音质由次控制行 HQ 直达，
  * 播放工具进「更多 > 播放」，其余音效进「更多 > 音效」。
  */
@@ -112,24 +112,6 @@ internal fun QualitySection(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-
-        Text(
-            text = "无损鉴别（C++ 实时统计）",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-        Text(
-            text = state.losslessLabel ?: "还没开始统计（播放几秒后出现）",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-        Text(
-            text = "只看高频截止，永远说\"大概率\"：老录音本身高频就少，别当判决书。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 2.dp),
-        )
     }
 }
 

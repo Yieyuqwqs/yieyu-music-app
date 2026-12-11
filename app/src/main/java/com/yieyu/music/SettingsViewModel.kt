@@ -23,7 +23,6 @@ import com.yieyu.core.network.source.NeteaseApi
 import com.yieyu.core.network.source.ResolveClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +33,7 @@ import kotlinx.coroutines.withContext
 
 /** 反馈消息的就近锚点：消息显示在触发它的那张卡片里，不只堆在页顶 */
 enum class SettingsMessageAnchor {
-    API, REPORT, PLAYBACK, EFFECTS, DOWNLOAD, URL_CACHE, REMOTE, CACHE,
+    API, PLAYBACK, EFFECTS, DOWNLOAD, URL_CACHE, REMOTE, CACHE,
 }
 
 data class SettingsUiState(
@@ -48,8 +47,6 @@ data class SettingsUiState(
     val platform: String = "",
     /** 当前平台能力说明（可搜索/可播放等，与真实接入程度对齐） */
     val platformNote: String = "",
-    /** C/C++ 引擎自检结果（启动时跑一次） */
-    val native: String = "",
     /** 热更新（远程配置）状态 */
     val remoteVersion: Int = 0,
     val remoteNote: String? = null,
@@ -93,7 +90,6 @@ data class SettingsUiState(
     val hrtfPendingRestore: Boolean = false,
     /** 异步动作进行中：对应按钮禁用防连点 */
     val testingConnection: Boolean = false,
-    val runningReport: Boolean = false,
     val refreshingRemote: Boolean = false,
     val clearingCache: Boolean = false,
     val deletingDownloads: Boolean = false,
@@ -102,7 +98,7 @@ data class SettingsUiState(
     val messageAnchor: SettingsMessageAnchor? = null,
     /** 消息序号：同文案连发两次也能重置消失计时 */
     val messageSeq: Long = 0L,
-    /** 进行中的提示（自检/拉取）不自动消失，等结果消息来替换 */
+    /** 进行中的提示（连接测试/拉取）不自动消失，等结果消息来替换 */
     val messageAutoDismiss: Boolean = true,
 )
 
@@ -139,7 +135,6 @@ class SettingsViewModel @Inject constructor(
         customized = remoteApi.isCustomized(),
         platform = sourceSettings.platform().label,
         platformNote = sourceSettings.platform().capabilityNote,
-        native = NativeSelfCheck.lastStatus?.summary ?: "尚未自检",
         remoteVersion = remoteConfig.config.value.version,
         remoteNote = remoteConfig.config.value.note,
         remoteChecked = formatCheckedAt(remoteConfig.lastCheckedAt),
@@ -208,7 +203,6 @@ class SettingsViewModel @Inject constructor(
                 keyInQuery = current.keyInQuery,
                 // busy 态不被只读刷新抹掉，否则按钮会提前解禁
                 testingConnection = current.testingConnection,
-                runningReport = current.runningReport,
                 refreshingRemote = current.refreshingRemote,
                 clearingCache = current.clearingCache,
                 deletingDownloads = current.deletingDownloads,
@@ -377,7 +371,6 @@ class SettingsViewModel @Inject constructor(
                 messageAnchor = SettingsMessageAnchor.API,
                 messageSeq = snapshot.messageSeq + 1,
                 testingConnection = snapshot.testingConnection,
-                runningReport = snapshot.runningReport,
                 refreshingRemote = snapshot.refreshingRemote,
                 clearingCache = snapshot.clearingCache,
                 deletingDownloads = snapshot.deletingDownloads,
@@ -385,34 +378,6 @@ class SettingsViewModel @Inject constructor(
             )
         }.onFailure {
             showMessage("保存失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.API)
-        }
-    }
-
-    /**
-     * 真机自检：跑一遍原生链路并导出报告到下载目录。
-     *
-     * 这台设备没有 adb/logcat，屏幕又能显示的字数有限，
-     * 所以把完整证据落成文件，谁都能读（包括我自己）。
-     * 原生运算 + MediaStore 写入都在 IO 调度器上跑，不占主线程。
-     */
-    fun runDeviceReport(context: android.content.Context) {
-        if (_state.value.runningReport) return
-        _state.update { it.copy(runningReport = true) }
-        showMessage("正在跑真机自检…", autoDismiss = false, anchor = SettingsMessageAnchor.REPORT)
-        val appContext = context.applicationContext
-        viewModelScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) { catching { OnDeviceReport.run(appContext) } }
-                showMessage(
-                    result.fold(
-                        onSuccess = { "报告已存到 $it" },
-                        onFailure = { "自检失败：${it.message}" },
-                    ),
-                    anchor = SettingsMessageAnchor.REPORT,
-                )
-            } finally {
-                _state.update { it.copy(runningReport = false) }
-            }
         }
     }
 
@@ -425,7 +390,6 @@ class SettingsViewModel @Inject constructor(
                     messageAnchor = SettingsMessageAnchor.API,
                     messageSeq = seq + 1,
                     testingConnection = _state.value.testingConnection,
-                    runningReport = _state.value.runningReport,
                     refreshingRemote = _state.value.refreshingRemote,
                     clearingCache = _state.value.clearingCache,
                     deletingDownloads = _state.value.deletingDownloads,
@@ -438,7 +402,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
-     * 三层自检，逐层定位「放不了歌」断在哪：
+     * 三层连接测试，逐层定位「放不了歌」断在哪：
      * 1. **搜索**：客户端直接打网易云公开接口（跟解析服务无关）
      * 2. **取链**：解析服务按 id 给直链
      * 3. **直链可播**：真去拉 1KB，确认那台 CDN 对本机可达且没防盗链
@@ -457,7 +421,7 @@ class SettingsViewModel @Inject constructor(
         }
         _state.update { it.copy(testingConnection = true) }
         refreshReadOnly(
-            message = "正在三层自检…",
+            message = "正在测试连接（搜索 / 取链 / 直链）…",
             autoDismiss = false,
             anchor = SettingsMessageAnchor.API,
         )
@@ -632,9 +596,6 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun discardBackup() = backup.discardImport()
-
-    /** 播放诊断快照文本（分享/导出用，与真机自检报告里同一份 PlaybackProbe） */
-    fun diagnosticText(): String = com.yieyu.core.player.PlaybackProbe.render()
 
     fun consumeMessage(seq: Long) {
         _state.update {

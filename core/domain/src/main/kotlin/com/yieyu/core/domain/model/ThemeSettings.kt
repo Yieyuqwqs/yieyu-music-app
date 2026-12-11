@@ -2,23 +2,29 @@ package com.yieyu.core.domain.model
 
 /**
  * 全 App 字体。全部完整字库、绝不子集化（缺字混排系统字体体验太差）：
- * 霞鹜文楷完整版内置包内（开箱可用），其余首次选中时从官方源下载
- * 完整文件到本机缓存（SHA-256 校验，离线可用、可删除）。
+ * 包内不带任何 CJK 字体（体积），五款全部首次选中时从官方源下载
+ * 完整文件到本机缓存（SHA-256 校验，离线可用、可删除），默认系统字体。
  * 均为 SIL OFL 1.1 开源可商用，许可证随包附带。
  * 书法三款（马善政/志莽行书/龙藏）官方字库本身覆盖 GB2312 6763 汉字，
  * 文楷/思源宋体覆盖 20992 汉字——生僻字以字体本身覆盖为准。
  */
 enum class AppFont(
     val label: String,
-    /** 下载文件名；null = 系统字体或内置 */
+    /** 下载文件名；null = 系统字体 */
     val fileName: String?,
     val downloadUrl: String?,
     val sha256: String?,
     val sizeBytes: Long,
-    val builtin: Boolean = false,
 ) {
     SYSTEM("系统默认", null, null, null, 0L),
-    LXGW_WENKAI("霞鹜文楷", null, null, null, 25_928_940L, builtin = true),
+    LXGW_WENKAI(
+        "霞鹜文楷",
+        "LXGWWenKai-Regular.ttf",
+        "https://raw.githubusercontent.com/lxgw/LxgwWenKai/main/" +
+            "fonts/TTF/LXGWWenKai-Regular.ttf",
+        "2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b",
+        25_928_940L,
+    ),
     NOTO_SERIF(
         "思源宋体",
         "NotoSerifCJKsc-Regular.otf",
@@ -53,7 +59,7 @@ enum class AppFont(
     ),
     ;
 
-    /** 是否需要下载（系统/内置不需要） */
+    /** 是否需要下载（系统字体不需要） */
     val downloadable: Boolean get() = downloadUrl != null
 
     companion object {
@@ -171,7 +177,7 @@ data class ThemeSettings(
      * [textMode] 为手动档时与之同步；AUTO 且无背景图亮度数据时用它。
      */
     val darkText: Boolean = false,
-    /** 全 App 字体（默认系统，用户在设置里选；文楷内置开箱可用） */
+    /** 全 App 字体（默认系统，用户在设置里选下载款） */
     val appFont: AppFont = AppFont.SYSTEM,
     /**
      * 背景图亮度采样（导入/回填时计算，相对亮度 0..1）：

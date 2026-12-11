@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 /**
  * 字体选择：全 App 字体 + 歌词字体单独选（歌词在 APP 内歌词页选，默认跟随全局）。
  *
- * 全部完整字库不子集化：霞鹜文楷内置包内，其余首次选中时从官方源
+ * 全部完整字库不子集化：包内不带字体，五款首次选中时从官方源
  * 下载完整文件（带进度、SHA-256 校验、失败提示），下载后离线可用、
  * 可删除释放空间。预览用字体本身渲染（未下载的显示系统字体 + 大小标注）。
  * 均为 SIL OFL 1.1 开源可商用，许可证在 assets/licenses。
@@ -65,7 +65,7 @@ fun FontSettingsSection(
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = "完整字库，不子集化：文楷已内置，其余点选时下载完整字体" +
+            text = "完整字库，不子集化：包内不带字体，点选时下载完整字体" +
                 "（官方源、校验完整性），下载后离线可用。歌词字体可在" +
                 "「APP 内歌词」里单独选，默认跟随这里。",
             style = MaterialTheme.typography.bodySmall,
@@ -114,7 +114,6 @@ fun FontSettingsSection(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 text = font.label + when {
-                                    font.builtin -> "（内置）"
                                     font.downloadable && !available ->
                                         "（需下载 ${(font.sizeBytes / 1024 / 1024)} MB）"
                                     font.downloadable -> "（已下载）"

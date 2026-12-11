@@ -80,33 +80,6 @@ class SafStorage @Inject constructor(
         return Sink(created, output, 0L)
     }
 
-    /** 追加一行文本（不存在就创建）。用于把诊断日志写到用户选的目录里。 */
-    fun appendText(treeUri: Uri, name: String, text: String): Boolean = runCatching {
-        // 诊断日志封顶：无限追加会把用户目录里塞出一个越来越大的文件
-        val size = existingSize(treeUri, name) ?: 0L
-        if (size > MAX_LOG_BYTES) delete(treeUri, name)
-        val existing = findChild(treeUri, name)
-        val output = if (existing != null) {
-            context.contentResolver.openOutputStream(existing, "wa")
-        } else {
-            val parent = DocumentsContract.buildDocumentUriUsingTree(
-                treeUri,
-                DocumentsContract.getTreeDocumentId(treeUri),
-            )
-            val created = DocumentsContract.createDocument(
-                context.contentResolver,
-                parent,
-                HttpDefaults.MIME_TEXT_PLAIN,
-                name,
-            ) ?: return false
-            context.contentResolver.openOutputStream(created)
-        } ?: return false
-        output.use { stream ->
-            stream.write(text.toByteArray(Charsets.UTF_8))
-            stream.flush()
-        }
-        true
-    }.getOrDefault(false)
 
     /**
      * 目录根下一层的文件清单：文件名 → 字节数（一次查询，不逐个 findChild）。
@@ -141,7 +114,6 @@ class SafStorage @Inject constructor(
     }
 
     private companion object {
-        const val MAX_LOG_BYTES = 1024L * 1024
     }
 
     private fun findChild(treeUri: Uri, name: String): Uri? = runCatching {

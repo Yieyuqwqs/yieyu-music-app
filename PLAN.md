@@ -70,7 +70,7 @@
 前置条件（缺一不做 HRTF）：
 - **耳机检测**：外放时自动旁路。不检测就会变成"声音在脑袋里转"的怪声。
 - **Steam Audio 落地**：CI 里跑 `fetch-steamaudio.sh`，APK 会大 20MB+、构建慢 1~2 分钟。
-- **耗时预算重测**：每块多一次卷积，`AudioRuntimeStats` 的 overBudget 必须仍然是 0。
+- **耗时预算重测**：每块多一次卷积，真机长跑不得爆音（运行时统计已删，靠仪器测试耗时与真机听感）。
 
 ## P5 为什么要有"根因审计工具"
 
@@ -94,7 +94,7 @@
 
 ## P6 收尾清单（测试期欠的账，必须逐条划掉）
 
-### 必须删除的诊断代码
+### 必须删除的诊断代码（2026-12-11 清理批执行中）
 
 | 位置 | 内容 | 备注 |
 | --- | --- | --- |
@@ -102,7 +102,7 @@
 | `PlayerContract.PlayerUiState` + `PlayerReducer` | `audioDebug` 字段与映射 | 同上 |
 | `PlayerScreen` | 「音频自检」渲染块 | 同上 |
 | `ExoMusicPlayer` | `tapDebug`、`refreshAudioDebug()`、500ms 诊断循环、IO 转发 | 删除后顺带减少 500ms 重组 |
-| `SpectrumAudioProcessor` | `onDebug`、`debugSink`、`DEBUG_CALLS` 日志计数 | 保留熔断与回退逻辑（那是产品行为） |
+| `SpectrumAudioProcessor` | `onDebug`、`debugSink`、`DEBUG_CALLS` 日志计数 | ✅ 已删（2026-12-11）；熔断与回退逻辑保留（那是产品行为） |
 | `PlaybackRecorderViewModel` | SAF 诊断写入、`debugSink` 挂载与清理 | 采集播放记录的功能保留 |
 | `DownloadRepository` / `SafStorage` | `writeDiagnostic` / `appendText`（若无其他用途） | 下载功能自身保留 |
 
@@ -125,7 +125,10 @@
 
 ## 待做功能池（用户批准但排期靠后）
 
-### F1. 假无损鉴别器（用户拍板"做到行"，排在 P4 之后）
+### F1. 假无损鉴别器（旧链已删，待确认是否按 C++ 十二项重新立项）
+
+> 旧实现（内核+会话接线+面板结论文本）已于 2026-12-11 清理批整链删除；
+> C++ 十二项批准清单里仍有「假无损检测」，两者关系待确认，下文为历史设计记录。
 
 **做什么**：分析当前歌曲的频谱截止点，判断"标称无损"是否其实是转码货。
 

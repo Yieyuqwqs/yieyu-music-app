@@ -88,8 +88,7 @@ internal fun SettingsPageContent(
         SettingsPage.DOWNLOAD -> DownloadPage(state, viewModel)
         SettingsPage.CACHE -> CachePage(state, viewModel, onClearCacheRequest, onDeleteDownloadsRequest)
         SettingsPage.BACKUP -> BackupSettingsPage(viewModel)
-        SettingsPage.TOOLBOX -> ToolboxPage(state, viewModel, onNavigate)
-        SettingsPage.ADVANCED -> AdvancedPage(state, viewModel, onNavigate)
+        SettingsPage.ADVANCED -> AdvancedPage(state, onNavigate)
         SettingsPage.ABOUT -> AboutPage(state, onNavigate)
     }
 }
@@ -433,9 +432,9 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             if (state.testingConnection) {
                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(6.dp))
-                Text("自检中…")
+                Text("测试中…")
             } else {
-                Text("三层自检")
+                Text("连接测试")
             }
         }
         TextButton(onClick = viewModel::resetApi, enabled = !state.testingConnection) {
@@ -858,30 +857,8 @@ private fun readBytesCapped(input: java.io.InputStream, maxBytes: Int): ByteArra
 // ---------------------------------------------------------------- 工具与应用
 
 @Composable
-private fun ToolboxPage(
-    state: SettingsUiState,
-    viewModel: SettingsViewModel,
-    onNavigate: (SettingsPage) -> Unit,
-) {
-    SettingsSectionTitle("诊断工具")
-    DiagnosticActions(state, viewModel)
-
-    SettingsSectionTitle("常用工具入口")
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { onNavigate(SettingsPage.BACKUP) }) { Text("备份与恢复") }
-        TextButton(onClick = { onNavigate(SettingsPage.CACHE) }) { Text("缓存清理") }
-        TextButton(onClick = { onNavigate(SettingsPage.DOWNLOAD) }) { Text("下载设置") }
-    }
-    SettingsUnavailableRow(
-        title = "铃声制作 / 音频格式转换等媒体工具",
-        reason = "未接入媒体编辑类工具。",
-    )
-}
-
-@Composable
 private fun AdvancedPage(
     state: SettingsUiState,
-    viewModel: SettingsViewModel,
     onNavigate: (SettingsPage) -> Unit,
 ) {
     SettingsSectionTitle("网络")
@@ -900,47 +877,6 @@ private fun AdvancedPage(
         "背景图、下载目录、备份文件都走系统文件/相册选择器授权，" +
             "不需要存储权限；相册选图不可用的机型会自动降级为文件选图。",
     )
-
-    SettingsSectionTitle("日志与诊断")
-    SettingsInfoRow("C/C++ 引擎", state.native)
-    DiagnosticActions(state, viewModel)
-}
-
-@Composable
-private fun DiagnosticActions(state: SettingsUiState, viewModel: SettingsViewModel) {
-    val context = LocalContext.current
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-            onClick = { viewModel.runDeviceReport(context) },
-            enabled = !state.runningReport,
-        ) {
-            if (state.runningReport) {
-                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(6.dp))
-                Text("自检中…")
-            } else {
-                Text("真机自检 → 导出报告")
-            }
-        }
-        TextButton(onClick = {
-            val text = viewModel.diagnosticText()
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Yieyu 播放诊断")
-                putExtra(Intent.EXTRA_TEXT, text)
-            }
-            try {
-                context.startActivity(Intent.createChooser(intent, "分享播放诊断"))
-            } catch (e: ActivityNotFoundException) {
-                Toast.makeText(context, "没有可用的分享应用", Toast.LENGTH_LONG).show()
-            }
-        }) { Text("分享播放诊断") }
-    }
-    SettingsNote(
-        "自检会检查 so 加载 / FFT / 抽头 / 味精 / EQ / 系统采样率与播放探针，" +
-            "结果写到 Download/yieyu-report-*.txt。没有 adb 时这就是体检单。",
-    )
-    SettingsInlineMessage(state, SettingsMessageAnchor.REPORT)
 }
 
 @Composable
@@ -963,7 +899,6 @@ private fun AboutPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Unit
     SettingsInfoRow("当前音源平台", state.platform)
     SettingsInfoRow("API 来源", if (state.customized) "自定义（设置页）" else "打包默认")
     SettingsInfoRow("已收藏", "${state.favorites} 首")
-    SettingsInfoRow("C/C++ 引擎", state.native)
 
     SettingsSectionTitle("版本更新与公告")
     SettingsUnavailableRow(

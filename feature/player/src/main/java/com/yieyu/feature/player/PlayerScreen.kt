@@ -1943,7 +1943,7 @@ private fun VolumeDialog(onDismiss: () -> Unit) {
     )
 }
 
-/** 歌曲信息：元信息 + 无损鉴别 + 音频自检行 */
+/** 歌曲信息：元信息 */
 @Composable
 private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
     val song = state.song
@@ -1978,8 +1978,6 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                             },
                         ),
                     )
-                    state.losslessLabel?.let { InfoRow("无损鉴别", it) }
-                    state.audioDebug?.let { InfoRow("音频自检", it) }
                 }
             }
         },

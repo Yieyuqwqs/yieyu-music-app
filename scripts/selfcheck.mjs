@@ -1578,15 +1578,6 @@ function run(files) {
   problems.push(...checkAudioThreadSafety(files));
   problems.push(...checkJniSymbols(files));
   problems.push(...checkEqPresets(files));
-  try {
-    const probeHeader = 'core/native/src/main/cpp/dsp/lossless_probe.h';
-    const probeSim = 'tools/probe-sim.mjs';
-    if (existsSync(probeHeader) && existsSync(probeSim)) {
-      problems.push(...checkProbeSimParity(readFileSync(probeHeader, 'utf8'), readFileSync(probeSim, 'utf8')));
-    }
-  } catch (error) {
-    problems.push({ rule: 'probe-sim', path: 'scripts/selfcheck.mjs', line: 0, message: '阈值对比失败：' + error.message });
-  }
   problems.push(...checkDuplicateMacroDefines(files));
   try {
     const irNoticePath = 'NOTICE-ir.txt';
@@ -2327,17 +2318,6 @@ export function checkDuplicateMacroDefines(files) {
 }
 
 /**
- * 规则 37：假无损判墙阈值必须在 C++ 与本地模拟器里一致。
- *
- * 真实事故（CI #451）：判墙算法原本拿"1~4kHz 中位数"当 0dB，
- * 稀疏频谱上那个分母会塌到 1e-30，泄漏全被当成满电平内容 → 17k 的样本判成"真无损"。
- * 修法是换成"相对峰值 -55dB"，同时补了 tools/probe-sim.mjs 让本地两秒验证。
- *
- * 这条规则防的是下一轮漂移：以后有人只改 C++ 的阈值不跑模拟器，
- * 或者只改模拟器不改 C++，两边就会说不同的话，而仪器测试要 5 分钟才告诉你。
- * 六个常量必须两边都在：阈值 -55.0、下界 8000.0、上界 21000.0、三档分界。
- */
-/**
  * 规则 44：探针不许"孤儿"——记了就一定有人读。
  *
  * 真实教训：这项目里已经出现过两次"探针写了没人看"的情况，
@@ -2775,33 +2755,6 @@ export function checkProbeOrphans(files) {
         file: file.path,
         line: 0,
         message: name + ' 没有任何地方读取——记了也没人看，出问题时导出里不会有这一节',
-      });
-    }
-  }
-  return problems;
-}
-
-export function checkProbeSimParity(headerText, simText) {
-  const problems = [];
-  if (!headerText || !simText) return problems;
-  const constants = ['8000.0', '21000.0', '1000.0', '6000.0', '25.0', '60.0', '19500.0', '15800.0', '13000.0'];
-  for (const value of constants) {
-    const inHeader = headerText.includes(value);
-    const inSim = simText.includes(value);
-    if (!inHeader && !inSim) continue; /* 两边一起改名了：算同步改动 */
-    if (!inHeader) {
-      problems.push({
-        rule: 'probe-sim',
-        file: 'core/native/src/main/cpp/dsp/lossless_probe.h',
-        line: 0,
-        message: 'probe-sim 里有 ' + value + '，C++ 里没有（阈值漂移）',
-      });
-    } else if (!inSim) {
-      problems.push({
-        rule: 'probe-sim',
-        file: 'tools/probe-sim.mjs',
-        line: 0,
-        message: 'C++ 里有 ' + value + '，模拟器里没有（阈值漂移）',
       });
     }
   }
@@ -3343,9 +3296,6 @@ function selftest() {
     0,
   );
 
-  // 规则 37：假无损阈值两边必须一致
-  const probeHeaderOk = 'db > -25.0; 8000.0 21000.0 1000.0 6000.0 60.0 19500.0 15800.0 13000.0';
-  const probeSimOk = 'SCAN_LO_HZ = 8000.0; SCAN_HI_HZ = 21000.0; 1000.0 6000.0 25.0 60.0 19500.0 15800.0 13000.0';
   // 规则 39：同一个宏两个值（CI #454 原样）
   const guardOk =
     'fun allowCleartext(): Boolean = false\n' +
@@ -3533,17 +3483,6 @@ function selftest() {
   expect('规则44 没有探针文件不参与', checkProbeOrphans([
     { path: 'core/player/src/main/java/com/x/Player.kt', text: 'class Player' },
   ]), 0);
-
-  expect('规则37 两边一致放行', checkProbeSimParity(probeHeaderOk, probeSimOk), 0);
-  expect(
-    '规则37 只改 C++ 阈值要报',
-    checkProbeSimParity(probeHeaderOk.replace('15800.0', '15500.0'), probeSimOk),
-  );
-  expect(
-    '规则37 只改模拟器扫描上界要报',
-    checkProbeSimParity(probeHeaderOk, probeSimOk.replace('21000.0', '20000.0')),
-  );
-  expect('规则37 没有这个内核的仓库不参与', checkProbeSimParity(null, null), 0);
 
   // 规则 36：模拟器抖动不该判成代码错
   const workflow = (body) => [

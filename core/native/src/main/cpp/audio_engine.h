@@ -179,32 +179,6 @@ int yieyu_session_eq_enabled(yieyu_session *session);
  */
 int yieyu_analyze_bins(yieyu_session *session, float *out_bins, int max_bins);
 
-/* ------------------------------------------------------------------ */
-/* 假无损鉴别器（挂在这个会话上，跟播放同一条音频流）                    */
-/* ------------------------------------------------------------------ */
-
-/* 槽位数不在这里定义：只在 dsp/lossless_probe_abi.h 里有一份（规则 39 会查重复定义） */
-#include "dsp/lossless_probe_abi.h"
-
-#ifdef __cplusplus
-/* 这个头也被 pcm_utils.c（纯 C）包含，所以断言只能放在 C++ 分支里 */
-static_assert(YIEYU_LOSSLESS_SLOTS == 8,
-              "槽位数必须与 LosslessReport.SLOTS(Kotlin) 一致，改了要同步三处");
-#endif
-
-/**
- * 取一次统计。**内部会先抽干环形缓冲里的 FFT 帧**（最多 16 帧），
- * 所以这是"分析线程"接口：不要从音频回调里调。
- *
- * out 顺序：[0] cutoff_hz [1] drop_db [2] confidence [3] verdict [4] frames
- *          [5] seconds [6] score(0~100) [7] hard_edge（映射只在 LosslessProbe::fill_slots）
- * @return 写入槽数；没数据/参数非法返回 0（调用方不得当作"已判定"）
- */
-int yieyu_session_lossless_poll(yieyu_session *session, double *out, int capacity);
-
-/** 清空统计（切歌时调；换格式会重建会话，不用手动清） */
-void yieyu_session_lossless_reset(yieyu_session *session);
-
 /* ---- Steam Audio（可选依赖）---- */
 /** 编译期是否链接了 Steam Audio：1 = 链上了 */
 int yieyu_phonon_available(void);

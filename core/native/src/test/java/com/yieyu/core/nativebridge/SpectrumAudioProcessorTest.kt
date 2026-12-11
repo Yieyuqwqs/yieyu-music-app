@@ -290,12 +290,11 @@ class SpectrumAudioProcessorTest {
             processor.queueInput(inputBuffer(input))
             assertArrayEquals(input, drain(processor))
         }
-        assertEquals("瞬时失败后应继续尝试抽头", 3, tap.feedCalls)
-        assertFalse(AudioRuntimeStats.broken)
+        assertEquals("瞬时失败后应继续尝试抽头（未熔断）", 3, tap.feedCalls)
     }
 
     @Test
-    fun repeatedFeedFailures_fuseAndSyncStats_thenConfigureResets() {
+    fun repeatedFeedFailures_fuse_thenConfigureResets() {
         val badTap = FakeTap().apply { failFeedTimes = 100 }
         val goodTap = FakeTap()
         val taps = ArrayDeque(listOf<SoundTap>(badTap, goodTap))
@@ -306,7 +305,6 @@ class SpectrumAudioProcessorTest {
             processor.queueInput(inputBuffer(input))
             assertArrayEquals(input, drain(processor))
         }
-        assertTrue("连续失败应熔断并同步 stats", AudioRuntimeStats.broken)
         val input = pcmBytes(64)
         processor.queueInput(inputBuffer(input))
         assertEquals("熔断后不再调用抽头", 3, badTap.feedCalls)
@@ -314,7 +312,6 @@ class SpectrumAudioProcessorTest {
 
         // 换采样率重新 configure（新 tap）应清除熔断
         configureAndFlush(processor, AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
-        assertFalse(AudioRuntimeStats.broken)
         val next = pcmBytes(64)
         processor.queueInput(inputBuffer(next))
         assertEquals(1, goodTap.feedCalls)
@@ -322,19 +319,17 @@ class SpectrumAudioProcessorTest {
     }
 
     @Test
-    fun unsupportedFormat_closesOldTapAndClearsStats() {
+    fun unsupportedFormat_closesOldTapAndDetachesIt() {
         val tap = FakeTap()
         val processor = processor(tap)
         configureAndFlush(processor)
-        assertTrue(AudioRuntimeStats.configured)
 
         configureAndFlush(
             processor,
             AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT),
         )
         assertTrue("不支持格式必须关旧 tap", tap.closed)
-        assertFalse(AudioRuntimeStats.configured)
-        assertFalse(AudioRuntimeStats.tapReady)
+        assertFalse("不支持格式不能激活处理器", processor.isActive)
         val eqCallsBefore = tap.eqCalls
         processor.setEq(true, FloatArray(31))
         assertEquals("旧 tap 不应再被 setter 误用", eqCallsBefore, tap.eqCalls)

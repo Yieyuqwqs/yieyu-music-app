@@ -195,7 +195,7 @@ internal object NativeValidate {
     }
 
     /**
-     * 无 offset 参数的 JNI 入口（Eq31/Hires/LosslessProbe）用的窗口契约：
+     * 无 offset 参数的 JNI 入口（Eq31/Hires）用的窗口契约：
      * 从 position 起处理 [lengthBytes] 字节。position=0 时原样返回（零分配热路径）；
      * position>0 时返回 slice（direct，地址已偏移），调用方已校验 length<=remaining。
      * 注意 slice() 的 order 默认大端，必须显式设回小端。

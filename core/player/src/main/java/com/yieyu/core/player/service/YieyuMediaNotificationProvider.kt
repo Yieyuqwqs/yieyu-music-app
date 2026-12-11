@@ -194,18 +194,13 @@ class YieyuMediaNotificationProvider(
     }
 
     /**
-     * 构建包一层：**抛异常也不能没有通知**。失败降级为同模板的最小通知，
-     * 异常记进 NotificationProbe，自检行能直接读出来。
+     * 构建包一层：**抛异常也不能没有通知**。失败降级为同模板的最小通知。
      */
     private fun safeBuild(
         mediaSession: MediaSession,
         actionFactory: MediaNotification.ActionFactory,
     ): Notification? = runCatching {
         build(mediaSession, actionFactory)
-    }.onSuccess {
-        NotificationProbe.noteBuilt()
-    }.onFailure { error ->
-        NotificationProbe.noteError(error)
     }.getOrNull()
 
     /** 兜底：仍是 MediaStyle + 三动作，只是不碰封面解码；再失败才退到纯标题 */
@@ -368,14 +363,13 @@ class YieyuMediaNotificationProvider(
 
     private fun createChannel() {
         // 渠道被用户关成"无"时同 ID 救不回来（见 ChannelGuard），这里只保证存在
-        val healed = ChannelGuard.ensure(
+        ChannelGuard.ensure(
             context = context,
             channelId = CHANNEL_ID,
             name = "播放控制",
             importance = NotificationManager.IMPORTANCE_LOW, // 不响铃不震动，避免换歌一直叮
             description = "显示当前播放并控制播放/暂停",
         )
-        if (healed) NotificationProbe.noteChannelReset()
     }
 
     companion object {

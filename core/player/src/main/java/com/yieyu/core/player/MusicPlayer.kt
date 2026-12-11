@@ -53,19 +53,6 @@ data class PlaybackState(
     val isQualitySwitching: Boolean = false,
     val gain: Float = 1f,
     val error: String? = null,
-    /**
-     * 音频抽头自检（最近一条）。设备上没有 adb/logcat，把关键信号摆到界面上，
-     * 用户读一眼就能告诉我"抽头到底有没有在收到数据"。
-     */
-    val audioDebug: String? = null,
-    /**
-     * 假无损鉴别的**人话结论**（C++ 内核实时统计）。
-     *
-     * 自检行里已经有紧凑的 `ll=20.1k/0.92/1`，但那是给排查用的；
-     * 界面上要显示"大概率真无损 · 92 分（内容到 20.1k）"这种能读懂的话。
-     * 还没攒够样本时这里给的是"还判不了（已统计 x 秒）"，绝不假装有结论。
-     */
-    val losslessLabel: String? = null,
     /** 倍速（保调）：0.5-2.0 */
     val speed: Float = 1f,
     /** 变调（半音）：-6..+6 */

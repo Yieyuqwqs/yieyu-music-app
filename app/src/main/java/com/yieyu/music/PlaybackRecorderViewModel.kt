@@ -2,8 +2,6 @@ package com.yieyu.music
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.yieyu.core.domain.repository.DownloadRepository
-import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.ListeningStatsRepository
 import com.yieyu.core.domain.util.StatsSessionTracker
@@ -12,8 +10,6 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 
 /**
@@ -30,7 +26,6 @@ import kotlinx.coroutines.launch
 class PlaybackRecorderViewModel @Inject constructor(
     player: MusicPlayer,
     private val library: LibraryRepository,
-    private val downloads: DownloadRepository,
     private val listeningStats: ListeningStatsRepository,
 ) : ViewModel() {
 
@@ -41,42 +36,13 @@ class PlaybackRecorderViewModel @Inject constructor(
     private var lastRecordedKey: String? = null
     private var lastPositionMs: Long = 0L
 
-    /** 诊断日志串行写队列：单协程消费，行序不乱、队列有界 */
-    private val diagnosticChannel = Channel<String>(capacity = 256)
-
-    private val debugSink: (String) -> Unit = { message ->
-        diagnosticChannel.trySend("[tap] $message")
-    }
-
     override fun onCleared() {
         // 把未结算的收听尾巴落盘，别让最后一段白听
         runCatching { flushStats(statsTracker.finish()) }
-        // 只清自己装的钩子：新旧实例重叠时旧实例不能清掉新实例的 sink
-        if (SpectrumAudioProcessor.debugSink === debugSink) {
-            SpectrumAudioProcessor.debugSink = null
-        }
-        diagnosticChannel.close()
         super.onCleared()
     }
 
     init {
-        // 音频抽头的自检输出接到同一个 SAF 日志文件：
-        // 以后再有"加了抽头就没声音"的情况，日志里能直接看到
-        // configure 的格式、每块多少字节、增益是多少。
-        SpectrumAudioProcessor.debugSink = debugSink
-
-        viewModelScope.launch(Dispatchers.IO) {
-            for (line in diagnosticChannel) {
-                try {
-                    downloads.writeDiagnostic(line)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    // 写失败静默，不能影响播放，也不能让消费协程死亡
-                }
-            }
-        }
-
         viewModelScope.launch {
             player.state.collect { state ->
                 val song = state.currentSong
@@ -126,39 +92,6 @@ class PlaybackRecorderViewModel @Inject constructor(
             }
         }
 
-        // ---- 播放诊断 ----
-        // 设备上没有 adb / Shizuku / logcat，唯一能拿到的证据是文件。
-        // 用户选定的下载目录（SAF）是唯一"我们有写权限、用户能看、我也能读"的位置，
-        // 所以把播放状态机的变化追加到 playback-log.txt。写失败一律静默，不能影响播放。
-        diagnosticChannel.trySend("=== recorder start ===")
-        viewModelScope.launch {
-            var lastKey = ""
-            player.state.collect { state ->
-                // 位置每 500ms 变一次，不参与去重，否则日志会被刷爆
-                val key = listOf(
-                    state.currentSong?.let { "${it.source.name}|${it.id}" },
-                    state.index,
-                    state.isPlaying,
-                    state.playWhenReady,
-                    state.isBuffering,
-                    state.isCompleted,
-                    state.quality,
-                    state.actualQuality,
-                    state.playMode,
-                    state.error,
-                ).joinToString("|")
-                if (key == lastKey) return@collect
-                lastKey = key
-                val line = "song=${state.currentSong?.id ?: "-"} " +
-                    "idx=${state.index} " +
-                    "playing=${state.isPlaying} want=${state.playWhenReady} " +
-                    "buffering=${state.isBuffering} " +
-                    "completed=${state.isCompleted} pos=${state.positionMs} dur=${state.durationMs} " +
-                    "q=${state.quality.label} actual=${state.actualQuality?.label ?: "-"} " +
-                    "err=${state.error ?: "-"}"
-                diagnosticChannel.trySend(line)
-            }
-        }
     }
 
     private fun flushStats(flushes: List<StatsSessionTracker.Flush>) {

@@ -42,10 +42,6 @@ data class PlayerUiState(
     val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
     /** C 层主增益（1.0 = 原样） */
     val gain: Float = 1f,
-    /** 音频抽头自检（最近一条）。没有 adb/logcat 时，这就是唯一能看见的现场证据 */
-    val audioDebug: String? = null,
-    /** 无损鉴别的人话结论（C++ 实时统计）；null = 还没数据 */
-    val losslessLabel: String? = null,
     /** 音质小面板是否展开（原整页调音面板已拆成更多里的板块，音质单独成面板） */
     val showTuning: Boolean = false,
     /** 自建歌单（LibraryRepository 快照回流，加入歌单面板用） */

@@ -5,16 +5,26 @@ MVI 单向数据流 + Clean Architecture 多模块。
 
 > 个人学习项目：只解析公开网页接口，不内置平台密钥，不绕过付费/版权；勿上架分发。
 
-> **当前状态（2026-11-29）**
-> - 搜索在客户端（网易云公开接口）；API + key 只负责解析直链（IKUN 系或 LX-Source 网关，自动识别）
-> - CI 已绿：run #300，`assembleDebug` + 49 项单测全过，artifact `yieyu-apk` 21.7MB
+> **当前状态（2026-12-11）**
+> - 8 平台客户端搜索（网易云/酷我可播；QQ/酷狗解析服务回 403 暂不可播；汽水降级可播、
+>   哔哩哔哩只搜不可播；JOOX/番茄未接入，详见下方平台表）；API + key 只负责解析直链
+>   （IKUN 系或 LX-Source 网关，自动识别）
+> - 平台账号登录已接（设置→平台账号，跳转/扫码按平台而定，cookie 只存本机加密；
+>   登录解锁 QQ 全量搜索、网易云个人歌单，不改变 QQ/酷狗解析 403）
+> - 完全自定义主题（自选背景图/取色/字体字号行距，遮罩与强调色有对比度兜底；
+>   无预设主题、不跟随系统）、歌曲评论（只读）、系统 MediaStyle 媒体通知
+> - 2026-12-11 选定的 23 项新功能已落地（变调/定时关闭/淡入淡出/无缝预解析/响度均衡/
+>   A-B 循环等，见 `FEATURE-MATRIX.md`）；应用内自检/假无损鉴别/运行时统计链已删除，
+>   构建门禁 `scripts/selfcheck.mjs` + `scripts/preflight.sh` 保留
+> - C++ 十二项新 DSP（人声分离/EBU R128/波形 seekbar/耳机校正 EQ/交叉馈送/BPM 检测等）
+>   已批准待做，尚未实现，不要当成现有功能
 > - 设置页两个字段：BASE_URL（**不用填结尾斜杠**）+ API_KEY；旁边有「测试连接」
 
 ## 红线自查
 | 红线 | 落地方式 |
 | --- | --- |
 | 不扫描本地（禁 MediaStore） | 无 MediaStore、无本地媒体权限，全部网络 |
-| 无 JS 引擎 | 无 WebView/QuickJS/Rhino；歌词由 **C 代码**解析，频谱由 **C++ FFT** 计算 |
+| 无 JS 引擎 | 无 QuickJS/Rhino；WebView 只用于内嵌平台官方登录页（拿 cookie，`ALLOW_LOGIN_WEBVIEW` 标注文件）；歌词由 **C 代码**解析，频谱由 **C++ FFT** 计算 |
 | 不参考落雪音乐 | 结构、命名、接口契约原创 |
 | 不用老旧 MVVM | 无 LiveData；单一 UiState + Intent + 纯函数 Reducer |
 | UI 不碰 ExoPlayer | ExoPlayer 仅存在于 `:core:player`，`internal` 只给 MediaSessionService |
@@ -22,23 +32,24 @@ MVI 单向数据流 + Clean Architecture 多模块。
 ## 模块
 | 模块 | 职责 |
 | --- | --- |
-| `:app` | 路由（搜索/歌单/下载/播放/队列）、三 Tab、导航、通知权限 |
+| `:app` | 路由（发现/搜索/歌单/专辑/歌手/下载/播放/队列/设置/外观/平台账号/桌面歌词）、导航、通知权限、桌面小部件 |
 | `:core:domain` | 纯 Kotlin：Model、Repository/端口、UseCase、`PlaybackCodec` |
 | `:core:mvi` | `UiState` / `MviIntent` / `MviEffect` / `Reducer` / `MviViewModel` |
-| `:core:network` | **客户端搜索（`source/NeteaseApi`）+ 解析服务（`source/ResolveClient`）**、收藏/历史/来源配置 |
-| `:core:native` | **C**（增益、LRC 解析）+ **C++**（FFT 频谱、JNI）+ 音频抽头 |
+| `:core:network` | **8 平台客户端搜索 + 平台登录 + 评论 + 解析服务（`source/ResolveClient`）**、收藏/历史/歌单/下载/备份/来源配置 |
+| `:core:native` | **C**（增益、LRC/yrc 解析）+ **C++**（FFT 频谱、31 段 EQ、黑胶/环绕/卷积混响/升频/HRTF 会话、JNI）+ 音频抽头 |
 | `:core:player` | ExoPlayer 封装、MediaSessionService、懒解析 URL、DataStore 持久化 |
-| `:core:ui` | 主题（墨蓝+朱砂）与水墨雪景背景（纯 Canvas 绘制） |
-| `:feature:search` | 搜索页（历史、联想、分页、重试、平台切换） |
-| `:feature:player` | 播放页（滚动歌词、频谱、五档音质、增益）、MiniPlayer、队列页 |
+| `:core:ui` | 完全自定义主题（背景图/取色/字体/对比度兜底）、流体背景、玻璃卡、歌词视图 |
+| `:feature:search` | 搜索页（历史、联想、分页、重试、8 平台切换与能力标注） |
+| `:feature:player` | 播放页（景深模糊滚动歌词、频谱、31 段 EQ、评论、五档音质、增益）、MiniPlayer、队列页 |
 
 ## 关键设计
 1. **队列即 playlist**：每首歌一个 `MediaItem`，通知栏/锁屏/蓝牙的上一首下一首是原生能力。
 2. **播放地址懒解析**：`MediaItem` 用 `yieyu://song/{id}`，真正 open 时才经
    `ResolvingDataSource` → `PlayUrlProvider` 换取真实地址并缓存，播放器零网络依赖。
 3. **状态单向流**：`MusicPlayer.state: StateFlow<PlaybackState>` → ViewModel Intent → Reducer → Compose。
-4. **音频抽头**：`SpectrumAudioProcessor`（`BaseAudioProcessor`）在播放线程读 PCM16 → JNI → C/C++，
-   既算频谱也做增益，输出等长透传不破坏音质。
+4. **音频抽头**：`SpectrumAudioProcessor`（`BaseAudioProcessor`）在音频线程把 PCM16 交给
+   `SoundTap`/C++ 会话（EQ/混响/环绕/黑胶/HRTF/增益），FFT 频谱由 UI 线程取；
+   抽头异常自动熔断退化为字节直传，输出等长、不吃声音。
 
 ## 热更新（配置级）与 R8
 
@@ -70,7 +81,8 @@ CI 每次推送都会跑 `assembleRelease`——因为漏 keep 通常表现为**
 | 文件 | 语言 | 干什么 | 接在哪 |
 | --- | --- | --- | --- |
 | `fft_spectrum.cpp` | C++ | radix-2 FFT + Hann 窗 + dB 映射 | `SpectrumAudioProcessor` 每 50ms 抽一次 PCM → JNI → 32 根柱子 |
-| `pcm_utils.c` | C11 | 硬限幅 / **软限幅**（tanh 近似，gain>1 不削成方波）/ 峰值电平 | 播放链路每个音频回调；设置页自检 |
+| `pcm_utils.c` | C11 | 硬限幅 / **软限幅**（tanh 近似，gain>1 不削成方波）/ 峰值电平 | 播放链路每个音频回调 |
+| `audio_session.cpp` + `dsp/` | C++ | 会话式处理：31 段 EQ、黑胶、环绕、算法/卷积混响、升频、HRTF（Steam Audio 可选链接，缺 SDK 如实报不可用） | `NativeAudioSession` ← `NativeSoundTap` ← 抽头 |
 | `lrc_parser.c` | C11 | LRC 解析（多时间标签、`[offset:±ms]`、按时间排序） | `NativeLyricParser` → 歌词页；译文同样走它再按时间对齐 |
 
 **实时安全**（第 8 轮改的）：
@@ -80,9 +92,9 @@ CI 每次推送都会跑 `assembleRelease`——因为漏 keep 通常表现为**
 - `fft_size` 现在会被收成 2 的幂（radix-2 的硬要求，旧实现没校验）
 - 增益 > 1 时走软限幅：0.8 满量程内保持线性，超出按 `tanh` 压缩，音量抬起来但不会刺耳
 
-**怎么验证**：14 个 JNI 仪器测试（`core/native/src/androidTest`）跑在 **CI 的 x86_64 模拟器**上
-（`native` job）：so 加载、FFT 峰值落在 1kHz、静音无能量、限幅、软限幅不削顶、频谱确定性、
-双线程并发、LRC offset/多标签。启动时还会自检一次，结果显示在「设置 → C/C++ 引擎」。
+**怎么验证**：JNI 仪器测试（`core/native/src/androidTest`）跑在 **CI 的 x86_64 模拟器**上
+（`native` job）：so 加载、FFT 峰值、限幅/软限幅、EQ/混响/环绕/HRTF、并发销毁、LRC offset/多标签。
+应用内自检行与假无损鉴别已删除，不再有运行时统计外写；熔断只留在抽头内部。
 
 ## 音乐来源：搜索在客户端，解析在服务端
 
@@ -90,7 +102,8 @@ CI 每次推送都会跑 `assembleRelease`——因为漏 keep 通常表现为**
 
 ### 一、搜索 / 歌词 / 封面（客户端，不需要密钥）
 
-直接打网易云公开接口（`https://music.163.com`，带浏览器 UA + Referer）：
+8 个平台各有客户端 Provider（能力见下方平台表）；以网易云为例，
+直接打公开接口（`https://music.163.com`，带浏览器 UA + Referer）：
 
 | 用途 | 接口 | 实测 |
 | --- | --- | --- |
@@ -148,16 +161,22 @@ GET {base}/api/v0/url/{pt}/{id}/{quality}   + X-Request-Key 或 ?key=
 发现页目录（推荐歌单/排行榜）是网易云专属，入口与标题都已明示。
 远程配置可用 `disabledSearchPlatforms` 按平台关搜索。
 
+平台登录（设置→平台账号）：网易云/QQ/酷狗/哔哩哔哩支持跳转+扫码，酷我只跳转，
+汽水只扫码（实验性，服务端实测拒绝），JOOX 只跳转（地区限定），番茄无可用登录路径。
+cookie 加密存本机、只注入对应平台域名，绝不发给解析网关；所以登录能解锁
+QQ 全量搜索与网易云个人歌单导入，但修不了 QQ/酷狗的解析 403。
+歌曲评论只读：网易云/QQ/酷我可读、哔哩哔哩仅热门，酷狗匿名被拒、其余平台如实标暂无。
+
 ## 构建与验证
 ```bash
 gradle wrapper --gradle-version 8.11.1   # 仓库不含 wrapper jar
-./gradlew :app:assembleDebug             # release 目前 isMinifyEnabled = false（未开 R8）
-./gradlew test                           # 55 个单测
-./gradlew :core:native:connectedDebugAndroidTest   # 7 个 JNI 仪器测试
-sh scripts/preflight.sh                  # 14 项结构/红线不变量（纯文本检查，不能替代编译）
+./gradlew :app:assembleDebug             # release 已开 R8（minify + shrinkResources）
+./gradlew test                           # JVM 单测
+./gradlew :core:native:connectedDebugAndroidTest   # JNI 仪器测试（需模拟器/真机）
+sh scripts/preflight.sh                  # 结构/红线不变量 + 静态自检（纯文本检查，不能替代编译）
+node scripts/selfcheck.mjs --selftest    # 静态规则自测
 ```
-CI：`.github/workflows/android.yml` —— **两个并行 job**：
-`apk`（先跑 preflight，再 `assembleDebug --continue`，APK 始终上传）与
-`test`（`./gradlew test --continue`，报告始终上传）。两个 job 共用
-`.github/actions/setup`（JDK17 + Gradle 8.11.1 + SDK35/NDK/CMake + 生成 wrapper）。
+CI：`.github/workflows/android.yml` —— `compile` / `release` / `native`（仪器测试）/
+`test` 四个 job，共用 `.github/actions/setup`
+（JDK17 + Gradle 8.11.1 + SDK35/NDK/CMake + 生成 wrapper）。
 APK 里**不打包任何 API Key**，只在构建时注入默认 baseUrl。详见 `BUILD.md`、`HANDOFF.md`。

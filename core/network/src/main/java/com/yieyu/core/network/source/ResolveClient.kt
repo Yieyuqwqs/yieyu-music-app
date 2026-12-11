@@ -30,13 +30,6 @@ enum class ResolveKind(val label: String) {
     LX_SOURCE("LX-Source 网关"),
 }
 
-/** 探测结果（设置页「测试连接」用） */
-data class ResolveProbe(
-    val kind: ResolveKind?,
-    val detail: String,
-    val message: String,
-)
-
 /** 解析出的播放源 */
 data class ResolvedPlay(
     val url: String,
@@ -116,26 +109,6 @@ class ResolveClient @Inject constructor(
             } catch (e: Exception) {
                 "✗ 直链检测异常：${e.message ?: e.javaClass.simpleName}"
             }
-        }
-    }
-
-    suspend fun probe(): ResolveProbe {
-        val base = baseUrlOrThrow()
-        return try {
-            val kind = detect()
-            // 拿一首真实存在的网易云歌探一下，顺带验证「能出直链」
-            val resolved = resolve(MusicPlatform.NETEASE, PROBE_SONG_ID, AudioQuality.HIGH)
-            ResolveProbe(
-                kind = kind,
-                detail = "${kind.label} · 实测 ${resolved.quality.name.lowercase()}",
-                message = "✓ 解析服务可用（${kind.label}）",
-            )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: SourceError) {
-            ResolveProbe(null, base, "✗ 解析服务不可用：${e.message}")
-        } catch (e: Exception) {
-            ResolveProbe(null, base, "✗ 解析服务不可用：${e.message ?: "未知错误"}")
         }
     }
 
@@ -449,7 +422,6 @@ class ResolveClient @Inject constructor(
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private companion object {
-        const val PROBE_SONG_ID = "1431292823"
         const val DETECT_TTL_MS = 5 * 60 * 1000L
         const val PROBE_BYTES = 1024L
         const val READ_CHUNK = 16L * 1024

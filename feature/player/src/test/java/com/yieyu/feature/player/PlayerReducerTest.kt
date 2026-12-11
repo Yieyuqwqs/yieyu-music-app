@@ -35,19 +35,6 @@ class PlayerReducerTest {
     }
 
     @Test
-    fun playbackUpdated_carriesLosslessLabel_toPanel() {
-        // 这一栏是用户唯一能看见"标称无损到底真不真"的地方：
-        // 漏映射就等于"按钮做出来了但没接数据"，上一轮刚踩过这个坑。
-        val playback = PlaybackState(
-            currentSong = song("1"),
-            losslessLabel = "大概率真无损 · 92 分（内容到 20.1k）",
-        )
-
-        val next = PlayerReducer.reduce(initial, PlayerIntent.PlaybackUpdated(playback))
-
-        assertEquals("大概率真无损 · 92 分（内容到 20.1k）", next.losslessLabel)
-    }
-    @Test
     fun seekPreview_keepsDraggedPosition_againstPlaybackTicks() {
         val state = initial.copy(durationMs = 10_000L, positionMs = 9_000L)
 

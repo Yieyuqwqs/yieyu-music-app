@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.os.Build
-import android.util.Log
 import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.music.widget.NowPlayingWidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
@@ -29,7 +28,7 @@ class MusicApp : Application() {
     override fun onCreate() {
         super.onCreate()
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
-        // 不拉远程配置、不跑原生自检、不清空启动打点文件（那是主进程崩溃的证据）
+        // 不拉远程配置、不拉起桌面歌词/小组件等主进程的东西
         if (isCrashProcess()) {
             CrashHandler.install(this)
             return
@@ -45,11 +44,6 @@ class MusicApp : Application() {
             }
         }
         CrashHandler.install(this)
-        StartupTracer.init(this)
-        StartupTracer.mark("App: before NativeSelfCheck")
-        runCatching { NativeSelfCheck.run() }
-            .onFailure { Log.e("yieyu-native", "自检异常", it) }
-        StartupTracer.mark("App: after NativeSelfCheck")
     }
 
     private fun isCrashProcess(): Boolean {

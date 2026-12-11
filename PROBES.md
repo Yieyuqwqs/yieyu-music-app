@@ -36,7 +36,9 @@
 | --- | --- | --- | --- |
 | `probe_x` / `probe_h` / `probe_acc` / `probe_frames` / `probe_in_first` | ABI 结构里搬运上面那些峰值到输出数组 | **保留**（跟着上面开关走） | 开关化后仍在，但 release 下写入 0 |
 
-## 三、`core/native/src/main/cpp/dsp/lossless_probe_jni.cpp`
+## 三、`core/native/src/main/cpp/dsp/lossless_probe_jni.cpp`（文件已删）
+
+> 2026-12-11 清理批已删除假无损整链（含本文件），下表为历史决定记录。
 
 | 标识符 | 实干什么 | 决定 | P6 动作 |
 | --- | --- | --- | --- |

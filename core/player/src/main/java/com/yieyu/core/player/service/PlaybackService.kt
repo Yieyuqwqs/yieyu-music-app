@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
  *
  * 从 MediaSessionService 升级到 MediaLibraryService 对现有链路是透明的：
  * MediaLibrarySession 是 MediaSession 子类，SessionMusicPlayer 的
- * MediaController 连接、通知、自检行 ctl 计数都不变；
+ * MediaController 连接与通知都不变；
  * 只是多了 MediaBrowser（车机）能连进来读浏览树。
  * 资料库/搜索只依赖 domain 接口，绑定在 core:network，
  * core:player 编译期不反向依赖 network。
@@ -59,8 +59,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
-        // 自检行靠这个字段判断"服务到底活没活"（服务不活 → 通知永远不会有）
-        NotificationProbe.noteServiceRunning(true)
+        isRunning = true
         // 媒体通知：系统 MediaStyle + 封面大图/取色，封面管线与播放侧共用同一缓存
         setMediaNotificationProvider(YieyuMediaNotificationProvider(this, artworkCache, artworkSource))
         val sessionActivity: PendingIntent? = packageManager
@@ -118,8 +117,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
-        NotificationProbe.noteServiceRunning(false)
-        NotificationProbe.noteControllers(0)
+        isRunning = false
         serviceScope.cancel()
         mediaSession?.run {
             // 播放器是全局单例：只释放会话，不 pause、不 release ExoPlayer。
@@ -133,6 +131,14 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        /**
+         * 服务是否活着，由 onCreate/onDestroy 维护——进程内的唯一真相，
+         * [PlaybackServiceStarter] 靠它防重复启动（服务不活 → 通知永远不会有）。
+         */
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
         /** 通知点击带此 extra（true）= 打开播放页；MainActivity 消费后应 removeExtra */
         const val EXTRA_OPEN_PLAYER = PlaybackIntents.EXTRA_OPEN_PLAYER
     }

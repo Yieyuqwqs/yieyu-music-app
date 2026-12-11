@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Handyman
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lyrics
@@ -94,7 +93,6 @@ enum class SettingsPage(val title: String) {
     DOWNLOAD("下载设置"),
     CACHE("缓存设置"),
     BACKUP("备份与恢复"),
-    TOOLBOX("工具箱"),
     ADVANCED("高级设置"),
     ABOUT("关于"),
 }
@@ -220,21 +218,15 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
         "工具与应用",
         listOf(
             SettingsEntry(
-                SettingsPage.TOOLBOX,
-                "音乐与媒体实用工具",
-                "工具箱 诊断 自检 分享",
-                Icons.Filled.Handyman,
-            ),
-            SettingsEntry(
                 SettingsPage.ADVANCED,
-                "网络、文件选择器与日志诊断",
-                "高级 网络 文件选择器 日志 诊断 自检 报告 明文 http",
+                "网络与文件选择器",
+                "高级 网络 文件选择器 明文 http",
                 Icons.Filled.AdminPanelSettings,
             ),
             SettingsEntry(
                 SettingsPage.ABOUT,
                 "版本更新、公告与应用信息",
-                "关于 版本 更新 公告 收藏 引擎",
+                "关于 版本 更新 公告 收藏",
                 Icons.Filled.Info,
             ),
         ),
@@ -249,7 +241,7 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     LaunchedEffect(viewModel) { viewModel.refresh() }
 
     // 消息显示 4 秒后自动消失；以序号为键，同文案连发也能重置计时；
-    // 进行中的提示（自检/拉取）不自动消失，等结果消息替换
+    // 进行中的提示（连接测试/拉取）不自动消失，等结果消息替换
     LaunchedEffect(state.messageSeq) {
         if (state.message != null && state.messageAutoDismiss) {
             delay(4_000)

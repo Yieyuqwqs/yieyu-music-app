@@ -105,16 +105,6 @@ class NativeBridgeContractTest {
     }
 
     @Test
-    fun losslessProbe_drainNonPositiveDoesNothing() {
-        assumeTrue(NativeAudioBridge.isAvailable)
-        NativeLosslessProbe(sampleRate, channels).use { probe ->
-            assertTrue(probe.isReady)
-            assertEquals(0, probe.drain(0))
-            assertEquals(0, probe.drain(-3))
-        }
-    }
-
-    @Test
     fun hires_invalidParamsDegradeWithoutThrowing() {
         // 不查 so 就构造曾直接抛 UnsatisfiedLinkError；现在优雅降级
         NativeHires(0, 0, 0).use { assertFalse(it.isReady) }

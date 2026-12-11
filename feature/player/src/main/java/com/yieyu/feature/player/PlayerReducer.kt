@@ -28,8 +28,6 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 dataSaverQuality = intent.playback.dataSaverQuality,
                 lyricFailed = if (songChanged) false else current.lyricFailed,
                 gain = intent.playback.gain,
-                audioDebug = intent.playback.audioDebug,
-                losslessLabel = intent.playback.losslessLabel,
                 // 拖进度期间切歌：旧歌的 seek 状态作废，松手不能把新歌 seek 到旧位置
                 isSeeking = if (songChanged) false else current.isSeeking,
                 seekProgressMs = if (current.isSeeking && !songChanged) {
