@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Looper
 import android.os.MessageQueue
 import com.yieyu.core.network.config.RemoteConfigRepository
+import com.yieyu.core.network.net.ConnectionWarmer
 import com.yieyu.music.widget.NowPlayingWidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -23,6 +24,9 @@ class MusicApp : Application() {
     // 耳机冷拉起时没有首帧，主队列同样会空闲，照常启动。
     @Inject
     lateinit var remoteConfig: Provider<RemoteConfigRepository>
+
+    @Inject
+    lateinit var connectionWarmer: Provider<ConnectionWarmer>
 
     @Inject
     lateinit var widgetUpdater: Provider<NowPlayingWidgetUpdater>
@@ -89,6 +93,11 @@ class MusicApp : Application() {
      */
     private fun startDeferredControllers() {
         runCatching { remoteConfig.get().refreshAsync() }
+        // 秒播：首帧已上屏、主线程空闲时预热网关/平台连接（DNS+TCP+TLS
+        // 提前进连接池），用户搜完点歌时解析请求直接复用热连接。
+        // 搜索页是启动页，这一步同时覆盖「进入搜索页」时机；节流在
+        // ConnectionWarmer 内部，重复触发无害。
+        runCatching { connectionWarmer.get().warmUp() }
         runCatching { widgetUpdater.get().start() }
         runCatching { lyricPushController.get().start() }
         runCatching { tapSkipController.get().start() }

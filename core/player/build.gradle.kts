@@ -31,6 +31,9 @@ dependencies {
     api(libs.androidx.media3.exoplayer)
     api(libs.androidx.media3.common)
     implementation(libs.androidx.media3.datasource)
+    // 播放流走 OkHttp 与解析共用连接池（秒播：同 CDN 复用 TLS 连接）
+    implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.okhttp)
     implementation(libs.androidx.media3.session)
     // 自研前台通知要直接构造 NotificationCompat（Media3 的 MediaStyle 也依赖它）
     implementation(libs.androidx.core.ktx)

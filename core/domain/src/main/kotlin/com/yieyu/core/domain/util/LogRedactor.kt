@@ -20,6 +20,8 @@ object LogRedactor {
     /** 键名即凭据的键值对：`Cookie: a=b; c=d` / `apiKey=xxx` / `"token":"xxx"` */
     private val KEY_VALUE = Regex(
         "(?i)(cookie|set-cookie|authorization|x-request-key|api[_-]?key|" +
+            // 网关卡密的各种键名：IKUN 请求体的 authst、设置项 gatewayCardKey/cardKey、中文「卡密」
+            "authst|gateway[_-]?card[_-]?key|card[_-]?key|卡密|" +
             "access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|" +
             "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token|qrsig|dfid)" +
             // 值可带 Bearer 前缀（Authorization: Bearer <jwt>）：必须连令牌
@@ -27,7 +29,8 @@ object LogRedactor {
             // 值用 tempered 写法在「&下一个参数名=」前停住：dfid/qrsig 这类
             // 登录参数出现在 URL 查询串里时，不能把 &quality=flac 等后续
             // 非敏感参数一并吞掉（排查时还要看）；值内孤立的 & 不受影响。
-            "(\\s*[\"']?\\s*[:=]\\s*[\"']?)(?:Bearer\\s+)?" +
+            // 分隔符含全角冒号：「卡密：xxx」这类中文日志同样要抹。
+            "(\\s*[\"']?\\s*[:=：]\\s*[\"']?)(?:Bearer\\s+)?" +
             "((?:(?![&][A-Za-z0-9_-]+=)[^\\s\"',;}\\]])+)",
     )
 
@@ -41,7 +44,8 @@ object LogRedactor {
 
     /** URL 查询串里的签名/令牌参数（音频直链的 sign/authkey 等） */
     private val URL_PARAM = Regex(
-        "(?i)([?&](?:token|access_token|sign|signature|auth|authkey|key|api_key|" +
+        "(?i)([?&](?:token|access_token|sign|signature|auth|authkey|authst|" +
+            "gateway_card_key|card_key|cardkey|key|api_key|" +
             "cookie|session|expires|ossaccesskeyid|x-amz-signature|dfid|qrsig|uin)=)([^&\\s\"']+)",
     )
 

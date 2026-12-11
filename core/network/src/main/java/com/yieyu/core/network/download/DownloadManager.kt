@@ -340,6 +340,8 @@ class DownloadManager @Inject constructor(
 
         val urls = buildList {
             add(resolved.url)
+            // 同流备用 CDN 链（哔哩 backupUrl，https）：主链拉不动直接切，带同一套 headers
+            resolved.backupUrl?.takeIf { it != resolved.url }?.let { add(it) }
             // https 升级版拉不动时的回退：仅当用户已显式允许明文（CleartextGuard 同样会把关）
             resolved.fallbackUrl?.takeIf { settings.allowCleartext() }?.let { add(it) }
         }

@@ -13,6 +13,19 @@ object SandboxLimits {
     const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 
     /**
+     * 导入原文（粘贴文本 / 文件字节）的上限：gz_ 的 base64 膨胀约 4/3、
+     * UTF-16 存的脚本字节翻倍，给脚本上限两倍的余量；解码后的正文
+     * 上限仍由 [MAX_SCRIPT_BYTES] 判。先按原文长度拦，免得超大粘贴
+     * 在判大小之前就先把内存吃满。
+     */
+    const val MAX_IMPORTED_BYTES = MAX_SCRIPT_BYTES * 2
+    const val MAX_IMPORTED_CHARS = MAX_SCRIPT_BYTES * 2
+
+    /** 脚本自报信息（声明平台数 / updateAlert 文案）的落盘上限：脚本是不可信输入 */
+    const val MAX_DECLARED_SOURCES = 32
+    const val MAX_UPDATE_ALERT_CHARS = 1000
+
+    /**
      * 引擎堆内存上限（每脚本独立上下文，且全局只活一个引擎）。
      * 社区脚本多为混淆打包，字符串表展开后 32MB 容易在探活解析期
      * 就 OOM 被误杀；64MB 仍是硬上限，内存炸弹照样拦得住。
@@ -102,6 +115,12 @@ data class CustomSource(
     /** 最近一次失败原因（导入探活或解析），给用户看的原文，不吞 */
     val lastError: String? = null,
     val importedAtMs: Long = 0L,
+    /**
+     * 归一后脚本正文的 SHA-256（全长 hex）：重复导入同一份脚本靠它
+     * 认出来并原地刷新，而不是再叠一份一模一样的源。旧索引没有
+     * 这个字段时为空，导入去重时按脚本文件现算。
+     */
+    val scriptHash: String = "",
 ) {
     /** 声明里能出 musicUrl 的平台码集合 */
     val musicUrlCodes: Set<String>

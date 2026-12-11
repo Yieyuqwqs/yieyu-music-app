@@ -11,6 +11,8 @@ import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * 哔哩播放链的纯解析与分P仓库（取流在 [DirectPlayResolver]，搜索在
@@ -28,8 +30,10 @@ import kotlinx.serialization.json.JsonObject
  * - 匿名 qn 被服务端封顶 64（720P），accept_quality 仍列到 120；
  *   fnval 加 AV1(2048) 只多回视频变体，音频档位不变——纯音频播放
  *   不请求视频相关位，响应更小。
- * - 音频直链 Range 请求回 206；CDN 认 Referer（历史实测缺了 403），
- *   直链请求头始终带 Referer。
+ * - 音频直链 Range 请求回 206；CDN 认 UA + Referer（缺任一都可能
+ *   403），直链请求头始终带桌面 UA + Referer（与接口请求同一套）。
+ *   dash 每条流还带 backupUrl[] 备用 CDN 链，随直链一并保留为
+ *   fallback，主链拉不动时播放端换备用链而不是整首重解析。
  */
 
 /** 哔哩接口统一请求头：移动端 UA 实测回错误页，桌面 UA + Referer 才回 JSON */
@@ -91,6 +95,78 @@ internal fun parseBilibiliCid(root: JsonObject): Long? =
     parseBilibiliPagelist(root).firstOrNull()?.cid
 
 /**
+ * 哔哩接口 code!=0 → 如实报错（code==0/缺失返回 null）。
+ *
+ * pagelist/playurl 的拒绝原因差别很大：-404 是真下架、-403/-412 是
+ * 权限/风控、-400 是参数错、-101 是登录失效、-509/-799 是限流。
+ * 以前 pagelist 一律吞成「404 无分P」，风控时用户只会以为视频没了、
+ * 上层也按下架走错恢复路径；这里按真实 code 分文案与错误码，
+ * 服务端 message 一并带上（风控页的提示语对排查最有用）。
+ */
+internal fun bilibiliApiError(root: JsonObject, scene: String): SourceError? {
+    val code = root.int("code") ?: return null
+    if (code == 0) return null
+    val serverMessage = listOf("message", "msg")
+        .firstNotNullOfOrNull { root.str(it) }
+        ?.takeIf { it != "0" }
+    val (errorCode, reason) = when (code) {
+        -101 -> 401 to "未登录或登录已过期"
+        -400 -> 400 to "请求参数错误"
+        -403 -> 403 to "拒绝访问（权限或风控）"
+        -404 -> 404 to "视频不存在或已下架"
+        -412 -> 403 to "请求被风控拦截"
+        -509, -799 -> 429 to "请求过于频繁"
+        else -> 502 to "接口返回错误"
+    }
+    return SourceError(
+        errorCode,
+        "哔哩$scene$reason（code=$code" +
+            (serverMessage?.let { "，$it" } ?: "") + "）",
+    )
+}
+
+/**
+ * 分P列表进程内缓存（bvid → 分P，30 分钟、最多 32 个视频）。
+ *
+ * 秒播审计：playurl 无 cid 实测回 code=-400，pagelist 这一步省不掉
+ * （单步实测约 0.6–1.2 秒）；但「菜单选分P → 点播」「同一视频重复播/
+ * 切回」此前每次都把 pagelist 串行重拉一遍。cid 是视频的静态属性，
+ * 缓存它不改变任何判定：过期/未命中照常走网络，空列表不进缓存
+ * （下架判定不许被缓存放大成长期误报）。
+ */
+internal object BilibiliPagelistCache {
+
+    private const val MAX_ENTRIES = 32
+    private const val TTL_MS = 30 * 60 * 1000L
+
+    private data class Entry(val pages: List<BilibiliPage>, val atMs: Long)
+
+    // accessOrder=true 的 LinkedHashMap 当 LRU；所有访问 synchronized
+    private val entries = object : LinkedHashMap<String, Entry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    @Synchronized
+    fun get(bvid: String, nowMs: Long = System.currentTimeMillis()): List<BilibiliPage>? {
+        val entry = entries[bvid] ?: return null
+        if (nowMs - entry.atMs >= TTL_MS) {
+            entries.remove(bvid)
+            return null
+        }
+        return entry.pages
+    }
+
+    @Synchronized
+    fun put(bvid: String, pages: List<BilibiliPage>, nowMs: Long = System.currentTimeMillis()) {
+        if (pages.isNotEmpty()) entries[bvid] = Entry(pages, nowMs)
+    }
+
+    @Synchronized
+    fun clearForTest() = entries.clear()
+}
+
+/**
  * 把一P做成可播的歌曲变体：标题换分P名（空则「P页码」），
  * 原视频标题降为专辑位作上下文（与分P名相同则不重复），
  * 时长换这一P的（pagelist 没给时保留原时长）。
@@ -119,12 +195,17 @@ class BilibiliPartsRepository @Inject constructor(
         if (song.source != MusicPlatform.BILIBILI) return emptyList()
         val (bvid, _) = bilibiliIdParts(song.id)
             ?: throw SourceError(400, "这首歌没有哔哩 bvid")
-        val root = http.getJsonObject(
-            "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
-            MusicPlatform.BILIBILI.label,
-            headers = BILIBILI_DESKTOP_HEADERS,
-        ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")
-        val pages = parseBilibiliPagelist(root)
+        // 与播放链共用缓存：选完分P点播时 resolve 不再重拉 pagelist
+        val pages = BilibiliPagelistCache.get(bvid) ?: run {
+            val root = http.getJsonObject(
+                "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
+                MusicPlatform.BILIBILI.label,
+                headers = BILIBILI_DESKTOP_HEADERS,
+            ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")
+            // code!=0 按真实 code 报（风控/下架/参数错分开），不吞成 404
+            bilibiliApiError(root, "分P接口")?.let { throw it }
+            parseBilibiliPagelist(root).also { BilibiliPagelistCache.put(bvid, it) }
+        }
         if (pages.isEmpty()) {
             throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
         }
@@ -204,6 +285,8 @@ internal data class BilibiliStream(
     val bandwidth: Long,
     val codecs: String,
     val kind: BilibiliAudioKind,
+    /** dash 的 backupUrl[] 备用 CDN 链（已过滤合法/去重/与主链不同） */
+    val backupUrls: List<String> = emptyList(),
 )
 
 /**
@@ -224,11 +307,23 @@ internal fun parseBilibiliDashStreams(dash: JsonObject): List<BilibiliStream> {
             30250 -> BilibiliAudioKind.DOLBY
             else -> nodeKind
         }
+        // backupUrl/backup_url 备用链：数组形态为主，单字符串也认；
+        // 只留合法 http(s)、与主链不同的，顺序即服务端给的优先序
+        val backups = listOf("backupUrl", "backup_url").flatMap { key ->
+            when (val node = item[key]) {
+                is JsonArray -> node.mapNotNull {
+                    (it as? JsonPrimitive)?.contentOrNull
+                }
+                is JsonPrimitive -> listOfNotNull(node.contentOrNull)
+                else -> emptyList()
+            }
+        }.filter { it != url && SourceProtocol.isValidHttpUrl(it) }.distinct()
         return BilibiliStream(
             url = url,
             bandwidth = item.long("bandwidth") ?: 0L,
             codecs = item.str("codecs").orEmpty(),
             kind = kind,
+            backupUrls = backups,
         )
     }
 
@@ -256,7 +351,10 @@ internal fun parseBilibiliDashStreams(dash: JsonObject): List<BilibiliStream> {
  * - FLAC：Hi-Res FLAC 优先，没有则最高 AAC，杜比只作最后兜底
  *   （杜比是有损沉浸声，不拿它冒充无损请求）；
  * - FLAC_24BIT / MASTER：FLAC > 杜比全景声 > 最高 AAC。
- * 直链必须带 Referer（CDN 认它），随 ResolvedPlay.headers 走。
+ * 直链必须带桌面 UA + Referer（CDN 两样都认，播放器默认 UA 会被
+ * 403），随 ResolvedPlay.headers 走；backupUrl 首条进
+ * [ResolvedPlay.backupUrl]（同流备用链字段，单条承载），主链
+ * 拉不动时播放端直接换备用 CDN，不必整首重解析。
  */
 internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): ResolvedPlay? {
     val dash = ((root["data"] as? JsonObject)?.get("dash") as? JsonObject) ?: return null
@@ -291,6 +389,7 @@ internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): 
         },
         expiresAtMs = deadline?.times(1000L),
         encrypted = false,
-        headers = mapOf("Referer" to "https://www.bilibili.com/"),
+        backupUrl = chosen.backupUrls.firstOrNull(),
+        headers = BILIBILI_DESKTOP_HEADERS,
     )
 }

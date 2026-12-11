@@ -45,6 +45,9 @@ class SearchViewModel @Inject constructor(
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
 
+    /** 搜索结果投机预解析的防抖任务：新一轮结果到就取消上一轮 */
+    private var prefetchJob: Job? = null
+
     init {
         viewModelScope.launch {
             try {
@@ -84,6 +87,8 @@ class SearchViewModel @Inject constructor(
             is SearchIntent.KeywordChanged -> {
                 // 改词使在途搜索失效：取消任务，Reducer 已用代次兜底
                 if (after.requestId != before.requestId) searchJob?.cancel()
+                // 旧结果的预解析也作废：用户已经在改词了，别为旧列表打解析
+                prefetchJob?.cancel()
                 loadSuggestions(intent.value)
             }
 
@@ -303,6 +308,23 @@ class SearchViewModel @Inject constructor(
                             platform = platform,
                         ),
                     )
+                    // 秒播预解析：第一页结果被接受后，防抖一小段时间
+                    // 再预解析排在最前的候选（节流/计费口径在播放器内）。
+                    // 防抖是为了躲开「结果刚出用户立刻改词重搜」——
+                    // 那批结果根本不会被点，预解析纯属浪费解析通道。
+                    // 用户若在防抖内就点歌，点击解析与预解析同 key
+                    // single-flight，不会重复打网络，也不比现在慢。
+                    if (page == 1 && songs.isNotEmpty() &&
+                        currentState().requestId == requestId
+                    ) {
+                        prefetchJob?.cancel()
+                        prefetchJob = viewModelScope.launch {
+                            delay(PREFETCH_DEBOUNCE_MS)
+                            if (currentState().requestId == requestId) {
+                                runCatching { player.prefetchCandidates(songs) }
+                            }
+                        }
+                    }
                     // 只有结果被接受（代次仍是当前）才写历史/弹提示
                     if (page == 1 && currentState().requestId == requestId) {
                         if (songs.isEmpty()) {
@@ -359,5 +381,6 @@ class SearchViewModel @Inject constructor(
     private companion object {
         const val PAGE_SIZE = 24
         const val SUGGEST_DEBOUNCE_MS = 260L
+        const val PREFETCH_DEBOUNCE_MS = 400L
     }
 }

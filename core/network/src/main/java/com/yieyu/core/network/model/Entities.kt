@@ -46,6 +46,7 @@ data class PlayUrlResponseEntity(
     /** 解析服务回报了非空 ekey（这条直链可能加密）；只作提示，不再据此拒绝播放 */
     val encrypted: Boolean = false,
     val fallbackUrl: String? = null,
+    val backupUrl: String? = null,
 )
 
 @Serializable

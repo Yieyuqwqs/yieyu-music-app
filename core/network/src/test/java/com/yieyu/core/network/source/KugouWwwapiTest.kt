@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,6 +34,36 @@ class KugouWwwapiTest {
         assertTrue(url.contains("encode_album_audio_id=32100650"))
         // 盐 + 排序后 k=v 拼接 + 盐，MD5 大写（独立脚本算出的向量）
         assertTrue(url.contains("signature=9F89D6AC1263B17C862116CE08C956A3"))
+    }
+
+    @Test
+    fun encodeAlbumAudioId_altIdShapesAndMissingDegrades() {
+        // 搜索/歌单给的数字 album_audio_id 与 Web 编码形态都透传
+        assertEquals("32100650", KugouWwwapi.encodeAlbumAudioIdOrNull("32100650"))
+        assertEquals("32100650", KugouWwwapi.encodeAlbumAudioIdOrNull(" 32100650 "))
+        assertEquals("jv8xK2abc", KugouWwwapi.encodeAlbumAudioIdOrNull("jv8xK2abc"))
+        // 缺失/占位/脏形态一律不可用，调用方降级 playInfo 不发空值
+        assertNull(KugouWwwapi.encodeAlbumAudioIdOrNull(null))
+        assertNull(KugouWwwapi.encodeAlbumAudioIdOrNull(""))
+        assertNull(KugouWwwapi.encodeAlbumAudioIdOrNull("   "))
+        assertNull(KugouWwwapi.encodeAlbumAudioIdOrNull("0"))
+        assertNull(KugouWwwapi.encodeAlbumAudioIdOrNull("12 34"))
+        assertNull(KugouWwwapi.encodeAlbumAudioIdOrNull("a/b?c=d"))
+    }
+
+    @Test
+    fun signedUrl_blankEncodeId_refused() {
+        // 签名入口兜底：空/占位 id 直接拒绝，不拼注定被打回的请求
+        for (bad in listOf("", "0", "  ")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                KugouWwwapi.signedUrl(
+                    encodeAlbumAudioId = bad,
+                    dfid = "-",
+                    token = "",
+                    userid = "0",
+                )
+            }
+        }
     }
 
     @Test

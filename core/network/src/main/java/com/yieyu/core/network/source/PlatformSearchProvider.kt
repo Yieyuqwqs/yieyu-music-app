@@ -4,13 +4,23 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.network.account.PlatformAccountStore
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -152,13 +162,13 @@ class PlatformHttp(
             } catch (e: IllegalArgumentException) {
                 throw SourceError(400, "$platformLabel 请求地址非法")
             }
-            val outcome = withContext(Dispatchers.IO) {
-                try {
-                    client.newCall(request).execute().use { response ->
+            val outcome = try {
+                withContext(Dispatchers.IO) {
+                    client.executeCancellable(request) { response ->
                         if (response.isRedirect) {
                             val location = response.header("Location")
                             if (location != null && hop < MAX_REDIRECTS) {
-                                return@use Redirect(
+                                return@executeCancellable Redirect(
                                     request.url.resolve(location)?.toString()
                                         ?: throw SourceError(502, "$platformLabel 重定向地址非法"),
                                     response.code,
@@ -186,10 +196,13 @@ class PlatformHttp(
                         }
                         Body(buffer.readUtf8())
                     }
-                } catch (e: IOException) {
-                    // 明文守卫的拦截文案本身可操作，原样带出去
-                    throw SourceError(503, e.message ?: "连不上$platformLabel")
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                if (!currentCoroutineContext().isActive) throw CancellationException(e.message)
+                // 明文守卫的拦截文案本身可操作，原样带出去
+                throw SourceError(503, e.message ?: "连不上$platformLabel")
             }
             when (outcome) {
                 is Body -> return outcome.text
@@ -252,5 +265,48 @@ class PlatformHttp(
 
         fun encode(value: String): String =
             java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    }
+}
+
+/**
+ * 可取消的 OkHttp 执行：协程取消时真取消 socket（call.cancel），
+ * 而不是等阻塞 execute 跑完 callTimeout。
+ *
+ * 秒播的并行/对冲（QQ 三档、酷狗回退、网关梯子）靠它收尾：
+ * 高档命中后取消其余档位必须立刻放行，否则 coroutineScope 会
+ * 等被取消的阻塞请求自然结束，并行收益被吃掉；用户切歌同理。
+ * [block] 在调用方上下文里读响应体（调用方负责切 IO），
+ * 读期间取消也会关 socket 使读抛 IOException，调用方按协程
+ * 是否已取消区分「取消」与「网络错误」。
+ */
+internal suspend fun <T> OkHttpClient.executeCancellable(
+    request: Request,
+    block: (Response) -> T,
+): T {
+    val call = newCall(request)
+    val job = currentCoroutineContext()[Job]
+    val cancelOnJobEnd = job?.invokeOnCompletion { cause ->
+        if (cause is CancellationException) call.cancel()
+    }
+    try {
+        val response = suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (continuation.isActive) {
+                        continuation.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+        return response.use(block)
+    } finally {
+        cancelOnJobEnd?.dispose()
     }
 }

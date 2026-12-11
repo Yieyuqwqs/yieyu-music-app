@@ -42,6 +42,7 @@ import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 import java.net.URI
 import okhttp3.CertificatePinner
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 
 @Module
@@ -78,6 +79,16 @@ object NetworkModule {
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        // 秒播连接复用：搜索/解析/封面/播放流共用这一台 client 的连接池。
+        // 空闲连接上限从默认 5 提到 10——多平台并行搜索 + 解析 + 播放流
+        // 同时占连接时，默认池会把刚热好的网关/CDN 连接挤掉，下一次点歌
+        // 又要重走 TCP+TLS 握手（移动网络上 100~400ms）。保活 5 分钟
+        // 与直链缓存 TTL 同量级，池里连接过期前大概率被复用。
+        .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+        // HTTP/2 ping 保活：提前发现已被 NAT/服务端掐掉的半开连接，
+        // 免得点歌那一请求撞上死连接先等超时再重试。30s 一帧小 ping，
+        // 只对池中有 HTTP/2 连接时才发，流量可忽略。
+        .pingInterval(30, TimeUnit.SECONDS)
         // 不挂 HttpLoggingInterceptor：BASIC 级别会把完整 URL 打进 logcat，
         // 而 LX 网关的密钥可能就在 ?key= 里——调试日志不该成为密钥泄露面。
         .build()

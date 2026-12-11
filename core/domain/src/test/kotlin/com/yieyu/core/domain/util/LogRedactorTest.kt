@@ -31,6 +31,27 @@ class LogRedactorTest {
     }
 
     @Test
+    fun gatewayCardKey_allKeyNamesMasked() {
+        // 网关卡密的各种键名形态：请求体 authst / 设置项 / 中文键名 / URL 参数
+        val out = LogRedactor.redact(
+            """{"platform":"qq","authst":"test-card-123"}""" + "\n" +
+                "gatewayCardKey=test-card-456 cardKey: test-card-789\n" +
+                "卡密：test-card-000 卡密=test-card-111\n" +
+                "GET https://gateway.example.com/app/getUrl?authst=test-card-222&quality=flac",
+        )
+        for (leaked in listOf(
+            "test-card-123", "test-card-456", "test-card-789",
+            "test-card-000", "test-card-111", "test-card-222",
+        )) {
+            assertFalse("卡密不应出现在日志里: $leaked", out.contains(leaked))
+        }
+        // 键名与非敏感参数保留，排查时看得出带了卡密、请求的什么档位
+        assertTrue(out.contains("\"authst\":\"${LogRedactor.MASK}\""))
+        assertTrue(out.contains("quality=flac"))
+        assertTrue(out.contains("\"platform\":\"qq\""))
+    }
+
+    @Test
     fun bearerAndRequestKey_masked() {
         val out = LogRedactor.redact(
             "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig\n" +

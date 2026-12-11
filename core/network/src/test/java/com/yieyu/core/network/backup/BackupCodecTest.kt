@@ -100,6 +100,8 @@ class BackupCodecTest {
         // 白名单之外：密钥/登录态/背景图路径在结构上就不该出现
         for (forbidden in listOf(
             "apikey", "api_key", "x-request-key", "cookie", "token",
+            // 网关卡密同理：加密存本机，备份里连键名都不该出现
+            "gatewaycardkey", "gateway_card_key", "cardkey", "card_key", "authst", "卡密",
             "backgroundimagepath", "/data/user", "baseurl", "allowcleartext",
         )) {
             assertFalse("备份不应包含 $forbidden", text.contains(forbidden))
@@ -126,14 +128,19 @@ class BackupCodecTest {
 
     @Test
     fun decode_ignoresInjectedUnknownFields() {
-        // 有人往备份里塞 apiKey：未知字段被忽略，绝不读进来（校验和也不覆盖它，
-        // 因为校验和只算白名单 payload——塞的东西根本不参与恢复）
+        // 有人往备份里塞 apiKey/网关卡密：未知字段被忽略，绝不读进来
+        // （校验和也不覆盖它，因为校验和只算白名单 payload——塞的东西
+        // 根本不参与恢复，卡密更不会借备份导入被写回本机）
         val injected = export().replace(
             "\"payload\": {",
-            "\"payload\": { \"apiKey\": \"should-not-be-read\",",
+            "\"payload\": { \"apiKey\": \"should-not-be-read\"," +
+                " \"gatewayCardKey\": \"test-card-123\"," +
+                " \"authst\": \"test-card-123\", \"卡密\": \"test-card-123\",",
         )
         val data = BackupCodec.decode(injected)
         assertEquals(2, data.library.favorites.size)
+        assertFalse(data.toString().contains("test-card-123"))
+        assertFalse(data.toString().contains("should-not-be-read"))
     }
 
     @Test

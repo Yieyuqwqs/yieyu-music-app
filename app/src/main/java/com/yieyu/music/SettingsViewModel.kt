@@ -39,6 +39,8 @@ enum class SettingsMessageAnchor {
 data class SettingsUiState(
     val baseUrl: String = "",
     val apiKey: String = "",
+    /** 网关卡密（用户自填，加密存本机；只在本页密码框里回显，不进备份/日志） */
+    val gatewayCardKey: String = "",
     val keyHeader: String = "X-API-KEY",
     val keyInQuery: Boolean = false,
     /** 是否允许明文 http（默认关；打开才放行自建无证书网关） */
@@ -52,9 +54,12 @@ data class SettingsUiState(
     val remoteNote: String? = null,
     val remoteChecked: String = "从未",
     val remoteUrl: String = "",
-    /** 远程配置覆盖的解析地址（非空 = 设置页填的 BASE_URL 当前不生效） */
+    /**
+     * 远程配置下发的解析地址（原始值）。是否实际生效看 [customized]：
+     * 用户已保存自定义地址时用户优先、远程不覆盖（见 SourceProtocol.effectiveBaseUrl）。
+     */
     val remoteOverrideBaseUrl: String? = null,
-    /** 远程配置是否覆盖了 API_KEY（只报有无，不把密钥本身进 UI 状态） */
+    /** 远程配置是否下发了 API_KEY（只报有无，不把密钥本身进 UI 状态；生效规则同上） */
     val remoteOverrideApiKey: Boolean = false,
     val favorites: Int = 0,
     /** 播放设置：失败自动跳过 / 音频焦点 / 启动自动播放 */
@@ -132,6 +137,7 @@ class SettingsViewModel @Inject constructor(
     private fun load() = SettingsUiState(
         baseUrl = remoteApi.baseUrl(),
         apiKey = remoteApi.apiKey(),
+        gatewayCardKey = remoteApi.gatewayCardKey(),
         keyHeader = remoteApi.keyHeader(),
         keyInQuery = remoteApi.keyInQuery(),
         allowCleartext = remoteApi.allowCleartext(),
@@ -192,7 +198,7 @@ class SettingsViewModel @Inject constructor(
 
     /**
      * 只刷新只读字段，保留用户正在编辑、还没保存的输入。
-     * 以前任何操作都整表 load()，改了 BASE_URL/API_KEY 没点应用，
+     * 以前任何操作都整表 load()，改了 BASE_URL/API_KEY/网关卡密没点应用，
      * 拨一下播放开关或拉一次远程配置，输入就被持久层的值抹掉了。
      */
     private fun refreshReadOnly(
@@ -205,6 +211,7 @@ class SettingsViewModel @Inject constructor(
             fresh.copy(
                 baseUrl = current.baseUrl,
                 apiKey = current.apiKey,
+                gatewayCardKey = current.gatewayCardKey,
                 keyHeader = current.keyHeader,
                 keyInQuery = current.keyInQuery,
                 // busy 态不被只读刷新抹掉，否则按钮会提前解禁
@@ -384,6 +391,10 @@ class SettingsViewModel @Inject constructor(
         _state.update { it.copy(apiKey = value.take(MAX_FIELD_LENGTH)) }
     }
 
+    fun onGatewayCardKey(value: String) {
+        _state.update { it.copy(gatewayCardKey = value.take(MAX_FIELD_LENGTH)) }
+    }
+
     fun onKeyHeader(value: String) {
         _state.update { it.copy(keyHeader = value.take(MAX_HEADER_LENGTH)) }
     }
@@ -396,10 +407,20 @@ class SettingsViewModel @Inject constructor(
         _state.update { it.copy(allowCleartext = value) }
     }
 
+    /**
+     * 解析页输入统一落盘（保存/连接测试共用，免得两处漏字段）。
+     * 卡密先写：加密存储不可用时整单报错，不出现「其他都存了、
+     * 卡密没存上却报已保存」的半截状态。
+     */
+    private fun persistResolverInputs(snapshot: SettingsUiState) {
+        remoteApi.updateGatewayCardKey(snapshot.gatewayCardKey)
+        remoteApi.update(snapshot.baseUrl, snapshot.apiKey, snapshot.keyHeader, snapshot.keyInQuery)
+    }
+
     fun save() {
         val snapshot = _state.value
         catching {
-            remoteApi.update(snapshot.baseUrl, snapshot.apiKey, snapshot.keyHeader, snapshot.keyInQuery)
+            persistResolverInputs(snapshot)
         }.onSuccess {
             // 保存后整表重读是安全的：输入已落盘，显示规范化后的值
             _state.value = load().copy(
@@ -418,6 +439,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun resetApi() {
+        // reset() 同时清除网关卡密（见 RemoteApiSettingsImpl），重读后卡密框为空
         catching { remoteApi.reset() }
             .onSuccess {
                 val seq = _state.value.messageSeq
@@ -450,7 +472,7 @@ class SettingsViewModel @Inject constructor(
         // 先把输入框里的值落盘，这样「测试」测的就是屏幕上看到的东西
         val snapshot = _state.value
         catching {
-            remoteApi.update(snapshot.baseUrl, snapshot.apiKey, snapshot.keyHeader, snapshot.keyInQuery)
+            persistResolverInputs(snapshot)
         }.onFailure {
             showMessage("保存输入失败：${it.message ?: "未知错误"}", anchor = SettingsMessageAnchor.API)
             return

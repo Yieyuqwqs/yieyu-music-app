@@ -36,6 +36,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** 一次脚本初始化的结果：声明能力 + 更新提示 + 脚本日志（给用户看） */
@@ -50,9 +51,13 @@ data class SandboxInitOutcome(
  * （可选）派发一次 musicUrl → 关闭。每次解析都新建会话，脚本之间、
  * 同一脚本的两次解析之间没有任何共享状态可串扰；代价是顶层代码每次
  * 重跑，这正是落雪脚本的预期模型（它们本就按次请求设计）。
+ * 会话严格单次使用：initialize / dispatchMusicUrl 各至多一次，
+ * close 幂等且可并发调用。
  *
  * 线程模型：所有 evaluate 在本会话的专用单线程上串行；HTTP/定时器完成时
- * 在会话作用域里排队投递回调。
+ * 在会话作用域里排队投递回调。pendingWork 的增减只走 Job 的
+ * invokeOnCompletion——协程在启动前被取消时 finally 不执行，靠 finally
+ * 记账会漏减、让探活误判「还有待办」干等到超时。
  *
  * 死循环：钉死的 quickjs-kt 1.0.0-alpha13 没有中断处理器（新版有，但与
  * 项目 Kotlin 2.0 不兼容，见 libs.versions.toml），native evaluate 一旦
@@ -60,6 +65,12 @@ data class SandboxInitOutcome(
  * 调用方超时即放弃等待、把该线程降到最低优先级并标记会话中毒（不再
  * close 引擎——close 会等 native 锁，同样挂死）；中毒线程会空转到进程
  * 结束，这是降级引擎的已知代价，全局中毒数有上限防 CPU 被逐个吃光。
+ * 中毒只计数一次（CAS）：排队中的回调 evaluate 与 close 都会跟着超时，
+ * 以前每个都给全局计数 +1，一个死循环脚本就能把上限吃满、让所有
+ * 自定义源永久停摆。排队的 evaluate 在真正执行前复查中毒/关闭状态，
+ * 绝不在已放弃的引擎上再跑脚本代码（那时全局 JavaVM 缓存可能已
+ * 属于下一个引擎）。evaluate 的超时从真正开始执行起算，排队时间
+ * 不算——否则一个慢回调会把后面排队的正常回调连环误杀成中毒。
  * 会话正常结束直接 close 整个上下文，不试图「修复」一个跑坏的脚本。
  *
  * 引擎生命周期全局串行（[engineGate]）：alpha13 的 native 层只有一个
@@ -70,7 +81,9 @@ data class SandboxInitOutcome(
  * 永远投递不进去。所以同一时刻进程内只允许一个存活引擎：initialize
  * 拿门才建引擎，close 同步等 native 真关完才放门。自定义源解析本就
  * 低频，串行无感；这也顺带消除了旧 close 异步排队时「上个会话的
- * 关闭落到下个会话头上」的竞态（CI 单测即因此挂）。
+ * 关闭落到下个会话头上」的竞态（CI 单测即因此挂）。门的释放同样
+ * CAS 只放一次：重复 close / 失败后重进 initialize 都不能把下一个
+ * 会话的门误放或把门泄漏成全局死锁。
  */
 class QuickJsSandbox(
     private val script: String,
@@ -80,8 +93,8 @@ class QuickJsSandbox(
     private val json = Json { ignoreUnknownKeys = true }
 
     // 引擎延迟到 initialize() 拿到全局门后才建（见类文档）；close 前非空
-    private var engine: QuickJs? = null
-    private var gateHeld = false
+    @Volatile private var engine: QuickJs? = null
+    private val gateHeld = AtomicBoolean(false)
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     // evaluate 专用单线程：既串行化引擎访问，也把可能的死循环隔离在
@@ -94,21 +107,37 @@ class QuickJsSandbox(
         }
     }
     private val evalDispatcher = evalExecutor.asCoroutineDispatcher()
-    @Volatile private var poisoned = false
+    private val poisoned = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    private val initStarted = AtomicBoolean(false)
+    @Volatile private var initialized = false
+    private val dispatchStarted = AtomicBoolean(false)
     private val requestSemaphore = Semaphore(SandboxLimits.MAX_CONCURRENT_REQUESTS)
 
     private val logs = mutableListOf<String>()
-    private var initedData: JsonObject? = null
+    @Volatile private var initedData: JsonObject? = null
     // 探活诊断：脚本到底走到哪一步了（注册了 handler 没有、inited 形态
     // 对不对），失败文案靠它们点名断点，而不是笼统「没有声明」
     @Volatile private var handlerRegistered = false
     @Volatile private var sendShapeError: String? = null
-    private var updateAlert: ScriptUpdateAlert? = null
+    @Volatile private var updateAlert: ScriptUpdateAlert? = null
+    // 后台请求/定时器回调里未捕获的错误：只记录供超时文案点名，
+    // 绝不直接判 musicUrl 失败——handler 的 Promise 才是权威结果，
+    // 一个与本次解析无关的后台回调抛错不该把正常解析打死
+    @Volatile private var lastCallbackError: String? = null
     private val resultDeferred = CompletableDeferred<JsonObject>()
     private var requestCount = 0
     private var pendingWork = 0
     private val timerJobs = mutableMapOf<Long, Job>()
-    @Volatile private var closed = false
+    private val requestJobs = mutableMapOf<Long, Job>()
+
+    /** 中毒标记只生效一次：同一引擎的连环超时只占一个全局名额 */
+    private fun markPoisoned() {
+        if (poisoned.compareAndSet(false, true)) {
+            poisonedEngines.incrementAndGet()
+            evalThread?.priority = Thread.MIN_PRIORITY
+        }
+    }
 
     private fun createEngine(): QuickJs {
         if (poisonedEngines.get() >= MAX_POISONED_ENGINES) {
@@ -128,32 +157,63 @@ class QuickJsSandbox(
         } catch (e: QuickJsException) {
             throw CustomSourceException("脚本引擎创建失败：${e.message ?: "引擎初始化出错"}")
         }
-        return created.also {
-            it.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
-            it.maxStackSize = SandboxLimits.MAX_STACK_BYTES
-            bindHostFunctions(it)
+        return try {
+            created.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
+            created.maxStackSize = SandboxLimits.MAX_STACK_BYTES
+            bindHostFunctions(created)
+            created
+        } catch (e: Throwable) {
+            // 绑定中途失败也要关掉已建的引擎：泄漏一个没 close 的引擎
+            // 会让它的 releaseGlobals 永远不跑、native 上下文白占内存
+            runCatching { created.close() }
+            throw e
         }
     }
 
     /** 跑 shim + 脚本顶层，等 inited 声明；语法/运行时错误原样抛给调用方展示 */
     suspend fun initialize(): SandboxInitOutcome {
+        if (!initStarted.compareAndSet(false, true)) {
+            throw CustomSourceException("脚本沙箱会话只能初始化一次")
+        }
         engineGate.lock()
-        gateHeld = true
+        gateHeld.set(true)
+        // INIT_TIMEOUT 是探活总预算（顶层 + 等 inited），不是等 inited
+        // 一段的预算；以前两段各算各的，最坏能占门 35 秒堵住所有解析。
+        // 排队等门的时长不算脚本的账，拿到门才开始计时。
+        val deadlineMs = System.currentTimeMillis() + SandboxLimits.INIT_TIMEOUT_MS
         try {
+            if (closed.get()) {
+                // close 先于 initialize 完成：门是刚拿的、没人会替我们放，
+                // 这里必须自己放，否则全局引擎门泄漏成死锁
+                releaseGate()
+                throw CustomSourceException("脚本沙箱已关闭")
+            }
             engine = createEngine()
             evaluate(LxShim.script(scriptInfoJson()), "lx-shim.js")
             evaluate(script, "custom-source.js")
-            awaitInited()
+            awaitInited(deadlineMs)
+            if (closed.get()) throw CustomSourceException("脚本沙箱已关闭")
             val declared = LxProtocol.parseDeclaredSources(initedData)
             if (declared.none { it.supportsMusicUrl }) {
                 throw CustomSourceException(initFailureMessage(declared))
             }
-            return SandboxInitOutcome(declared, updateAlert, logs.toList())
+            initialized = true
+            return SandboxInitOutcome(
+                declared,
+                updateAlert,
+                synchronized(logs) { logs.toList() },
+            )
         } catch (e: Throwable) {
             // 初始化失败不占门：同步收尾引擎并放门，调用方 finally 的
             // close() 变成空操作。取消也走这里，门不能被取消泄漏。
             close()
             throw e
+        }
+    }
+
+    private fun releaseGate() {
+        if (gateHeld.compareAndSet(true, false)) {
+            engineGate.unlock()
         }
     }
 
@@ -186,32 +246,56 @@ class QuickJsSandbox(
 
     /** 派发一次 musicUrl 并等脚本交回直链（未校验，校验在 LxProtocol） */
     suspend fun dispatchMusicUrl(envelopeJson: String): String {
+        if (!initialized) {
+            throw CustomSourceException("脚本沙箱尚未初始化完成，不能派发 musicUrl")
+        }
+        if (!dispatchStarted.compareAndSet(false, true)) {
+            throw CustomSourceException("脚本沙箱会话只能派发一次 musicUrl")
+        }
+        // RESOLVE_TIMEOUT 是派发总预算（含派发 evaluate 本身的排队/执行）
+        val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         evaluate("__lx_dispatch(${jsonStringLiteral(envelopeJson)})", "dispatch.js")
+        val remainingMs = deadlineMs - System.currentTimeMillis()
         val result = try {
-            withTimeout(SandboxLimits.RESOLVE_TIMEOUT_MS) { resultDeferred.await() }
+            if (remainingMs <= 0) throw resolveTimeout()
+            withTimeout(remainingMs) { resultDeferred.await() }
         } catch (e: TimeoutCancellationException) {
-            throw CustomSourceException(
-                "自定义源解析超时（${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒未返回直链）",
-            )
+            throw resolveTimeout()
         }
         val ok = (result["ok"] as? JsonPrimitive)?.contentOrNull == "true"
         if (!ok) {
             val error = (result["error"] as? JsonPrimitive)?.contentOrNull
                 ?: "脚本解析失败（未给出原因）"
-            throw CustomSourceException("自定义源「${meta.name}」：$error")
+            throw CustomSourceException("自定义源「${meta.name}」：${error.take(500)}")
         }
         return (result["value"] as? JsonPrimitive)?.contentOrNull
             ?: throw CustomSourceException("自定义源没有返回播放地址")
     }
 
+    private fun resolveTimeout(): CustomSourceException {
+        val callbackHint = lastCallbackError?.let { "；脚本回调曾出错：$it" }.orEmpty()
+        return CustomSourceException(
+            "自定义源解析超时（${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒未返回直链）$callbackHint",
+        )
+    }
+
     fun close() {
-        if (closed) return
-        closed = true
+        if (!closed.compareAndSet(false, true)) return
         sessionScope.cancel()
+        // 并发 close 时让正在等结果的 dispatch 立刻失败，
+        // 而不是干等到解析总超时
+        if (dispatchStarted.get() && !resultDeferred.isCompleted) {
+            resultDeferred.complete(
+                buildJsonObject {
+                    put("ok", false)
+                    put("error", "脚本沙箱已关闭")
+                },
+            )
+        }
         try {
             val current = engine
             engine = null
-            if (current != null && !poisoned) {
+            if (current != null && !poisoned.get()) {
                 // 同步等 native 真关完才放门：alpha13 的 close 会清全局
                 // JavaVM 缓存，异步关闭一旦落到下一个引擎创建之后，
                 // 下一个引擎的宿主回调就全断（见类文档）。
@@ -221,33 +305,43 @@ class QuickJsSandbox(
                 val closing = evalExecutor.submit {
                     // 已按中毒放弃的引擎绝不能再 close：迟到的
                     // releaseGlobals 会清掉下一个引擎的 JavaVM 缓存
-                    if (!poisoned) {
+                    if (!poisoned.get()) {
                         try {
                             current.close()
                         } catch (e: Throwable) {
                             // close 抛错 = native 状态未知，按中毒放弃计数，
                             // 不能当作正常关闭让下一个引擎踩雷
-                            poisoned = true
-                            poisonedEngines.incrementAndGet()
+                            markPoisoned()
                         }
                     }
                 }
-                try {
-                    closing.get(CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                } catch (e: TimeoutException) {
-                    poisoned = true
-                    poisonedEngines.incrementAndGet()
-                    evalThread?.priority = Thread.MIN_PRIORITY
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
+                // 等待期间被中断也不能提前放门：close 任务可能正在
+                // native 里跑，放门后下一个引擎建好、这边迟到的
+                // releaseGlobals 就会清掉它的 JavaVM 缓存。忍到超时
+                // 为止，之后恢复中断标记。
+                var interrupted = false
+                val waitDeadline = System.currentTimeMillis() + CLOSE_TIMEOUT_MS
+                while (true) {
+                    val remaining = waitDeadline - System.currentTimeMillis()
+                    if (remaining <= 0) {
+                        markPoisoned()
+                        break
+                    }
+                    try {
+                        closing.get(remaining, TimeUnit.MILLISECONDS)
+                        break
+                    } catch (e: TimeoutException) {
+                        markPoisoned()
+                        break
+                    } catch (e: InterruptedException) {
+                        interrupted = true
+                    }
                 }
+                if (interrupted) Thread.currentThread().interrupt()
             }
             evalExecutor.shutdownNow()
         } finally {
-            if (gateHeld) {
-                gateHeld = false
-                engineGate.unlock()
-            }
+            releaseGate()
         }
     }
 
@@ -263,9 +357,19 @@ class QuickJsSandbox(
             onScriptRequest(id, args.getOrNull(1) as? String)
             Unit
         }
+        engine.function("__host_cancel_request") { args ->
+            val id = (args.getOrNull(0) as? Number)?.toLong() ?: -1L
+            synchronized(requestJobs) { requestJobs[id] }?.cancel()
+            Unit
+        }
         engine.function("__host_result") { args ->
-            val payload = parseObject(args.firstOrNull() as? String)
-            if (payload != null && !resultDeferred.isCompleted) resultDeferred.complete(payload)
+            val payloadText = args.firstOrNull() as? String
+            if (payloadText != null && payloadText.length <= MAX_RESULT_CHARS) {
+                val payload = parseObject(payloadText)
+                if (payload != null && !resultDeferred.isCompleted) {
+                    resultDeferred.complete(payload)
+                }
+            }
             Unit
         }
         engine.function("__host_crypto") { args ->
@@ -287,17 +391,23 @@ class QuickJsSandbox(
         engine.function("__host_timer") { args ->
             val id = (args.getOrNull(0) as? Number)?.toLong() ?: -1L
             val delayMs = (args.getOrNull(1) as? Number)?.toLong() ?: 0L
+            // 返回是否接受：超限时 shim 同步抛错给脚本，而不是静默丢弃
             onScriptTimer(id, delayMs)
-            Unit
         }
         engine.function("__host_cancel_timer") { args ->
             val id = (args.getOrNull(0) as? Number)?.toLong() ?: -1L
-            synchronized(timerJobs) { timerJobs.remove(id)?.cancel() }
+            synchronized(timerJobs) { timerJobs[id] }?.cancel()
             Unit
         }
     }
 
     private fun onScriptSend(payloadJson: String?) {
+        if (payloadJson == null || payloadJson.length > MAX_SEND_CHARS) {
+            if (payloadJson != null) {
+                sendShapeError = "send 数据过大，已拒绝"
+            }
+            return
+        }
         val payload = parseObject(payloadJson) ?: return
         val event = (payload["event"] as? JsonPrimitive)?.contentOrNull ?: return
         if (event == "__handlerRegistered") {
@@ -314,86 +424,131 @@ class QuickJsSandbox(
             return
         }
         when (event) {
-            "inited" -> if (initedData == null) initedData = data
+            "inited" -> {
+                if (data["sources"] !is JsonObject) {
+                    sendShapeError = "inited 里缺少 sources 对象（应为 { sources: { wy: {...} } }）"
+                } else {
+                    // 后发的 inited 是脚本对声明的修正，以最新一份为准；
+                    // 以前首份获胜，先发空声明再补发的脚本会被误杀
+                    initedData = data
+                    sendShapeError = null
+                }
+            }
             "updateAlert" -> updateAlert = ScriptUpdateAlert(
-                log = (data["log"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                updateUrl = (data["updateUrl"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                log = (data["log"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(2_000),
+                updateUrl = (data["updateUrl"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(2_048),
             )
         }
     }
 
-    private fun onScriptRequest(id: Long, payloadJson: String?) {
-        val payload = parseObject(payloadJson)
-        if (payload == null) {
-            sessionScope.launch { deliver(id, errorPayload("请求参数不是合法 JSON")) }
-            return
-        }
-        synchronized(this) {
-            requestCount++
-            if (requestCount > SandboxLimits.MAX_REQUESTS_PER_SESSION) {
-                sessionScope.launch {
-                    deliver(id, errorPayload("脚本单次解析的请求数超过沙箱上限"))
-                }
-                return
+    /**
+     * pendingWork 记账的唯一入口：启动前 +1，Job 完成（包括启动前被
+     * 取消）时经 invokeOnCompletion -1 并摘掉登记。finally 记账在
+     * 启动前取消时不执行，是探活干等/误判的根源，不能用。
+     */
+    private fun trackJob(
+        registry: MutableMap<Long, Job>,
+        id: Long,
+        job: Job,
+    ) {
+        synchronized(registry) { registry[id] = job }
+        job.invokeOnCompletion {
+            synchronized(registry) {
+                if (registry[id] === job) registry.remove(id)
             }
-            pendingWork++
-        }
-        sessionScope.launch {
-            try {
-                val response = requestSemaphore.withPermit {
-                    http.execute(parseRequest(payload))
-                }
-                // 必须等回调真正投递进脚本（回调里可能 send inited 或
-                // 再发下一个请求）才减 pendingWork：以前 deliver 只是
-                // launch 就立刻减，awaitInited 看到 pending=0 且宽限已过
-                // 就判定「未声明 inited」，把靠请求拿配置再声明的正常
-                // 脚本误杀——请求越慢（>800ms 宽限）越必挂。
-                deliver(id, buildJsonObject {
-                    putJsonObject("response") {
-                        put("statusCode", response.statusCode)
-                        put("statusMessage", response.statusMessage)
-                        putJsonObject("headers") {
-                            response.headers.forEach { (name, value) -> put(name, value) }
-                        }
-                        put("bodyText", response.bodyText)
-                        response.bodyBase64?.let { put("bodyBase64", it) }
-                    }
-                }.toString())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                deliver(id, errorPayload(e.message ?: "脚本请求失败"))
-            } finally {
-                synchronized(this@QuickJsSandbox) { pendingWork-- }
-            }
+            synchronized(this) { pendingWork-- }
         }
     }
 
-    private fun onScriptTimer(id: Long, delayMs: Long) {
-        synchronized(timerJobs) {
-            if (timerJobs.size >= SandboxLimits.MAX_TIMERS && id !in timerJobs) return
-            timerJobs.remove(id)?.cancel()
-            synchronized(this) { pendingWork++ }
-            timerJobs[id] = sessionScope.launch {
-                try {
-                    delay(delayMs.coerceIn(0L, SandboxLimits.MAX_TIMER_DELAY_MS))
-                    evaluate("__lx_timer($id)", "timer.js")
+    private fun onScriptRequest(id: Long, payloadJson: String?) {
+        if (closed.get() || poisoned.get()) return
+        val payload = if (payloadJson != null && payloadJson.length <= MAX_REQUEST_CHARS) {
+            parseObject(payloadJson)
+        } else {
+            null
+        }
+        val overLimit = synchronized(this) {
+            requestCount++
+            requestCount > SandboxLimits.MAX_REQUESTS_PER_SESSION
+        }
+        synchronized(this) { pendingWork++ }
+        val job = sessionScope.launch {
+            when {
+                payload == null -> deliver(
+                    id,
+                    errorPayload(
+                        if (payloadJson != null && payloadJson.length > MAX_REQUEST_CHARS) {
+                            "请求参数过大，已拒绝"
+                        } else {
+                            "请求参数不是合法 JSON"
+                        },
+                    ),
+                )
+                overLimit -> deliver(
+                    id,
+                    errorPayload("脚本单次解析的请求数超过沙箱上限"),
+                )
+                else -> try {
+                    val response = requestSemaphore.withPermit {
+                        http.execute(parseRequest(payload))
+                    }
+                    // 必须等回调真正投递进脚本（回调里可能 send inited 或
+                    // 再发下一个请求）才减 pendingWork（invokeOnCompletion
+                    // 在本 Job 结束时才减）：以前 deliver 只是 launch 就
+                    // 立刻减，awaitInited 看到 pending=0 且宽限已过就判定
+                    // 「未声明 inited」，把靠请求拿配置再声明的正常脚本
+                    // 误杀——请求越慢（>800ms 宽限）越必挂。
+                    deliver(id, buildJsonObject {
+                        putJsonObject("response") {
+                            put("statusCode", response.statusCode)
+                            put("statusMessage", response.statusMessage)
+                            putJsonObject("headers") {
+                                response.headers.forEach { (name, value) -> put(name, value) }
+                            }
+                            put("bodyText", response.bodyText)
+                            response.bodyBase64?.let { put("bodyBase64", it) }
+                        }
+                    }.toString())
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (!resultDeferred.isCompleted) {
-                        resultDeferred.complete(
-                            buildJsonObject {
-                                put("ok", false)
-                                put("error", e.message ?: "脚本定时器回调出错")
-                            },
-                        )
-                    }
-                } finally {
-                    synchronized(timerJobs) { timerJobs.remove(id) }
-                    synchronized(this@QuickJsSandbox) { pendingWork-- }
+                    deliver(id, errorPayload(e.message ?: "脚本请求失败"))
                 }
             }
+        }
+        trackJob(requestJobs, id, job)
+    }
+
+    /** 返回是否接受该定时器；超限返回 false，shim 同步抛错给脚本 */
+    private fun onScriptTimer(id: Long, delayMs: Long): Boolean {
+        if (closed.get() || poisoned.get()) return false
+        synchronized(timerJobs) {
+            if (timerJobs.size >= SandboxLimits.MAX_TIMERS && id !in timerJobs) return false
+        }
+        // interval 重装是同一个 id：旧 Job 就是当前正在投递回调的那个，
+        // 取消它会把正在跑的 evaluate 协程打断、且它的收尾还会把新
+        // Job 从登记表里摘掉——clearInterval 从此再也停不掉这个
+        // interval。正确做法：不取消旧 Job（它投递完自然结束），
+        // 登记表以新 Job 为准，摘除时按身份比对（trackJob）。
+        synchronized(this) { pendingWork++ }
+        val job = sessionScope.launch {
+            try {
+                delay(delayMs.coerceIn(0L, SandboxLimits.MAX_TIMER_DELAY_MS))
+                evaluate("__lx_timer($id)", "timer.js")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                noteCallbackError(e)
+            }
+        }
+        trackJob(timerJobs, id, job)
+        return true
+    }
+
+    private fun noteCallbackError(e: Exception) {
+        lastCallbackError = (e.message ?: "脚本回调出错").take(300)
+        if (initedData == null && sendShapeError == null) {
+            sendShapeError = "脚本回调里出错：${e.message ?: "未知错误"}"
         }
     }
 
@@ -404,43 +559,50 @@ class QuickJsSandbox(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 回调里抛错：若还在等结果，把它变成解析失败而不是静默挂死；
-            // 若还在探活（等 inited），记下原因让导入文案点名
-            if (!resultDeferred.isCompleted) {
-                resultDeferred.complete(
-                    buildJsonObject {
-                        put("ok", false)
-                        put("error", e.message ?: "脚本回调出错")
-                    },
-                )
-            }
-            if (initedData == null && sendShapeError == null) {
-                sendShapeError = "请求回调里出错：${e.message ?: "未知错误"}"
-            }
+            // 回调里抛错只记录：handler 的 Promise 才是解析结果的权威，
+            // 后台请求回调抛错不该直接判 musicUrl 失败（见 lastCallbackError）
+            noteCallbackError(e)
         }
     }
 
     // ---------------------------------------------------------------- 引擎执行
 
     private suspend fun evaluate(code: String, filename: String) {
-        if (poisoned) {
+        if (poisoned.get()) {
             throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
         }
-        if (closed) {
+        if (closed.get()) {
             throw CustomSourceException("脚本沙箱已关闭，回调不再投递")
         }
         val current = engine
             ?: throw CustomSourceException("脚本沙箱尚未初始化")
+        val started = CompletableDeferred<Unit>()
         val done = sessionScope.async(evalDispatcher) {
+            // 排队期间会话可能已中毒/关闭：绝不在已放弃的引擎上再跑
+            // 脚本代码（全局 JavaVM 缓存可能已属于下一个引擎）
+            if (poisoned.get() || closed.get()) {
+                throw CustomSourceException("脚本沙箱已关闭，回调不再投递")
+            }
+            started.complete(Unit)
             current.evaluate<Unit>(code, filename = filename)
         }
         try {
+            // 先等真正开始执行：超时从执行起算，排队不算。排队期间
+            // 中毒/关闭则直接放弃等待，不重复计中毒名额。
+            while (!started.isCompleted && !done.isCompleted) {
+                if (poisoned.get() || closed.get()) {
+                    throw CustomSourceException("脚本沙箱已关闭，回调不再投递")
+                }
+                withTimeoutOrNull(QUEUE_POLL_MS) { started.await() }
+            }
+            if (done.isCompleted) {
+                done.await()
+                return
+            }
             withTimeoutOrNull(SandboxLimits.EVALUATE_TIMEOUT_MS) { done.await() }
                 ?: run {
                     // native 层停不下来：标记中毒、降线程优先级、放弃等待。
-                    poisoned = true
-                    poisonedEngines.incrementAndGet()
-                    evalThread?.priority = Thread.MIN_PRIORITY
+                    markPoisoned()
                     throw CustomSourceException(
                         "脚本执行超时被沙箱中断（${stageOf(filename)}超过 " +
                             "${SandboxLimits.EVALUATE_TIMEOUT_MS / 1000} 秒，可能陷入死循环）",
@@ -472,16 +634,17 @@ class QuickJsSandbox(
     }
 
     /**
-     * 等 inited：脚本可能先发请求拿配置再声明。没有待办工作时短暂宽限后
-     * 就判定未声明，不让导入/解析干等满超时。
+     * 等 inited：脚本可能先发请求/挂定时器拿配置再声明。没有待办工作
+     * 时短暂宽限后就判定未声明，不让导入/解析干等满总预算。
      */
-    private suspend fun awaitInited() {
-        val startedAt = System.currentTimeMillis()
+    private suspend fun awaitInited(deadlineMs: Long) {
+        val graceDeadline = System.currentTimeMillis() + INIT_GRACE_MS
         while (initedData == null) {
-            val elapsed = System.currentTimeMillis() - startedAt
-            if (elapsed > SandboxLimits.INIT_TIMEOUT_MS) return
+            if (closed.get()) return
+            val now = System.currentTimeMillis()
+            if (now >= deadlineMs) return
             val pending = synchronized(this) { pendingWork }
-            if (pending == 0 && elapsed > INIT_GRACE_MS) return
+            if (pending == 0 && now >= graceDeadline) return
             delay(50L)
         }
     }
@@ -501,11 +664,16 @@ class QuickJsSandbox(
         text?.let { runCatching { json.parseToJsonElement(it) as JsonObject }.getOrNull() }
 
     private fun parseRequest(payload: JsonObject): SandboxRequest {
-        val headers = (payload["headers"] as? JsonObject)?.entries
-            ?.mapNotNull { (name, value) ->
-                (value as? JsonPrimitive)?.contentOrNull?.let { name to it }
-            }?.toMap()
-            ?: emptyMap()
+        val headerEntries = (payload["headers"] as? JsonObject)?.entries.orEmpty()
+        if (headerEntries.size > MAX_REQUEST_HEADERS) {
+            throw CustomSourceException("脚本请求头太多，已拒绝")
+        }
+        val headers = headerEntries
+            .mapNotNull { (name, value) ->
+                (value as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { name.length <= 256 && it.length <= 8_192 }
+                    ?.let { name to it }
+            }.toMap()
         return SandboxRequest(
             url = (payload["url"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
             method = (payload["method"] as? JsonPrimitive)?.contentOrNull ?: "GET",
@@ -530,6 +698,14 @@ class QuickJsSandbox(
 
         const val INIT_GRACE_MS = 800L
         const val CLOSE_TIMEOUT_MS = 2_000L
+        const val QUEUE_POLL_MS = 25L
+
+        // 宿主桥入参上限：声明/结果本就很小，请求体上限 512KB 的
+        // base64 约 700KB，2MB 之外必是脚本在灌数据
+        const val MAX_SEND_CHARS = 256 * 1024
+        const val MAX_RESULT_CHARS = 64 * 1024
+        const val MAX_REQUEST_CHARS = 2 * 1024 * 1024
+        const val MAX_REQUEST_HEADERS = 100
 
         /** 死循环放弃的引擎上限：再多就暂停沙箱，防空转线程吃光 CPU */
         const val MAX_POISONED_ENGINES = 4

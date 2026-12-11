@@ -45,35 +45,51 @@ object LxProtocol {
         AudioQuality.FLAC_24BIT, AudioQuality.MASTER -> "flac24bit"
     }
 
+    /**
+     * 音质词归一：脚本声明里大小写、别名写法五花八门（FLAC24 / hires /
+     * 320），不归一就会被梯子当未知词丢掉、明明声明了却一次都不试。
+     * 认不出的返回 null。
+     */
+    fun normalizeQualityWord(word: String): String? =
+        when (word.trim().lowercase().replace("-", "").replace("_", "").replace(" ", "")) {
+            "128k", "128" -> "128k"
+            "192k", "192" -> "192k"
+            "320k", "320" -> "320k"
+            "flac" -> "flac"
+            "flac24bit", "flac24", "24bit", "hires", "master" -> "flac24bit"
+            else -> null
+        }
+
     /** 落雪音质词 → 客户端档位（回报实际音质时用） */
-    fun qualityOf(word: String, fallback: AudioQuality): AudioQuality = when (word.trim().lowercase()) {
-        "128k" -> AudioQuality.STANDARD
-        "192k", "320k" -> AudioQuality.HIGH
-        "flac" -> AudioQuality.FLAC
-        "flac24bit" -> AudioQuality.FLAC_24BIT
-        else -> fallback
-    }
+    fun qualityOf(word: String, fallback: AudioQuality): AudioQuality =
+        when (normalizeQualityWord(word)) {
+            "128k" -> AudioQuality.STANDARD
+            "192k", "320k" -> AudioQuality.HIGH
+            "flac" -> AudioQuality.FLAC
+            "flac24bit" -> AudioQuality.FLAC_24BIT
+            else -> fallback
+        }
 
     private val QUALITY_RANK = mapOf("128k" to 0, "192k" to 1, "320k" to 2, "flac" to 3, "flac24bit" to 4)
 
     /**
      * 给某脚本的音质尝试梯子：从请求档往下，只试脚本声明过的档。
-     * 脚本没声明 qualitys 时按请求档试一次（老脚本常见，失败再由上层换脚本）。
+     * 脚本没声明 qualitys 时按请求档试一次（老脚本常见，失败再由上层换脚本）；
+     * 声明了但全是认不出的词时同样按请求档试一次——以前这种声明会得到
+     * 空梯子，解析层一次都不试就报笼统失败。
      */
     fun qualityLadder(requested: AudioQuality, declared: List<String>): List<String> {
         val want = qualityWord(requested)
-        if (declared.isEmpty()) return listOf(want)
+        val known = declared.mapNotNull { normalizeQualityWord(it) }.distinct()
+        if (known.isEmpty()) return listOf(want)
         val wantRank = QUALITY_RANK[want] ?: 2
-        val usable = declared.map { it.trim().lowercase() }
+        val usable = known
             .filter { (QUALITY_RANK[it] ?: -1) in 0..wantRank }
-            .distinct()
             .sortedByDescending { QUALITY_RANK[it] }
         // 声明的档全比请求高（比如只要 flac24bit）：也给它一次机会用最低声明档，
         // 总比直接放弃强；实际音质按尝试的词回报，不冒充请求档。
         return usable.ifEmpty {
-            listOfNotNull(declared.map { it.trim().lowercase() }
-                .filter { it in QUALITY_RANK }
-                .minByOrNull { QUALITY_RANK[it] ?: Int.MAX_VALUE })
+            listOf(known.minByOrNull { QUALITY_RANK[it] ?: Int.MAX_VALUE } ?: want)
         }
     }
 
@@ -81,6 +97,8 @@ object LxProtocol {
      * 组 musicInfo。字段名按落雪公开格式给全：各平台 id 形态不同，
      * songmid/hash/copyrightId 都填同一归一 id，脚本取它认的那个；
      * name/singer/albumName/img/interval 有就给，脚本的按名兜底线靠它们。
+     * 第二种 id 形态（platformAltId）按平台落到脚本认的字段名上：
+     * QQ 是数字 songid、酷狗是 album_audio_id，混填会让脚本拿错形态去请求。
      */
     fun musicInfoJson(song: Song, code: String): JsonObject {
         val id = song.source.normalizeMusicId(song.id)
@@ -89,14 +107,25 @@ object LxProtocol {
             put("singer", song.artist)
             put("albumName", song.album.orEmpty())
             put("albumId", song.albumId.orEmpty())
+            if (!song.albumId.isNullOrBlank()) put("album_id", song.albumId)
             put("source", code)
             put("interval", formatInterval(song.durationMs))
             put("img", song.coverUrl.orEmpty())
+            put("id", id)
             put("songmid", id)
             put("hash", id)
             put("copyrightId", id)
             put("songId", id)
-            song.platformAltId?.let { put("albumAudioId", it) }
+            song.platformAltId?.takeIf { it.isNotBlank() }?.let { alt ->
+                when (code) {
+                    "tx" -> put("songId", alt)
+                    "kg" -> {
+                        put("albumAudioId", alt)
+                        put("album_audio_id", alt)
+                    }
+                    else -> put("albumAudioId", alt)
+                }
+            }
         }
     }
 
@@ -118,46 +147,113 @@ object LxProtocol {
             }
         }.toString()
 
+    // inited 声明来自不可信脚本：条目数与字段长度都封顶，防一份声明把
+    // 索引文件撑爆；同一平台码大小写两种写法只保留一份（优先能出
+    // musicUrl 的那份），免得解析层 firstOrNull 挑中没动作的那份。
+    private const val MAX_DECLARED_SOURCES = 32
+    private const val MAX_DECLARED_LIST = 16
+
     /** 解析 inited 声明；结构不对返回空表（调用方据此判定脚本不合格） */
     fun parseDeclaredSources(inited: JsonObject?): List<DeclaredSource> {
         val sources = inited?.get("sources") as? JsonObject ?: return emptyList()
-        return sources.entries.mapNotNull { (code, value) ->
-            val obj = value as? JsonObject ?: return@mapNotNull null
-            DeclaredSource(
-                code = code.trim().lowercase(),
-                name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                actions = stringList(obj["actions"]),
+        val byCode = LinkedHashMap<String, DeclaredSource>()
+        for ((rawCode, value) in sources.entries.take(MAX_DECLARED_SOURCES)) {
+            val obj = value as? JsonObject ?: continue
+            val code = rawCode.trim().lowercase().take(16)
+            if (code.isBlank()) continue
+            val declared = DeclaredSource(
+                code = code,
+                name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),
+                actions = stringList(obj["actions"]).map { canonicalAction(it) }.distinct(),
                 // 落雪拼写是 qualitys；少数脚本写 qualities，两个都认，qualitys 优先
-                qualitys = stringList(obj["qualitys"]).ifEmpty { stringList(obj["qualities"]) },
+                qualitys = stringList(obj["qualitys"]).ifEmpty { stringList(obj["qualities"]) }
+                    .mapNotNull { normalizeQualityWord(it) ?: it.trim().lowercase() }
+                    .distinct(),
             )
-        }.filter { it.code.isNotBlank() }
+            val existing = byCode[code]
+            if (existing == null || (!existing.supportsMusicUrl && declared.supportsMusicUrl)) {
+                byCode[code] = declared
+            }
+        }
+        return byCode.values.toList()
     }
 
+    /** 动作名归一：'musicurl' / 'MusicUrl' 这类写法不该让脚本被判无能力 */
+    private fun canonicalAction(action: String): String =
+        when (action.trim().lowercase()) {
+            "musicurl" -> "musicUrl"
+            "lyric" -> "lyric"
+            "pic" -> "pic"
+            else -> action.trim()
+        }
+
     private fun stringList(value: kotlinx.serialization.json.JsonElement?): List<String> =
-        (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+        (value as? JsonArray)?.take(MAX_DECLARED_LIST)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.take(64) }
             ?.filter { it.isNotEmpty() }
             ?: emptyList()
+
+    private val PLAY_URL = Regex("""^(https?)://([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$""", RegexOption.IGNORE_CASE)
+    private const val MAX_PLAY_URL_CHARS = 16 * 1024
 
     /**
      * 校验脚本交回的直链：只认带 host 的 http/https、无 userinfo、
      * 不是解析服务常见的错误占位音频。脚本返回什么都不能直达播放器，
      * 这一关与网关直链同一标准（core:network 的 SourceProtocol）。
+     *
+     * 不用 java.net.URI 的 host 判据：它对下划线主机名（cdn_1.example.com，
+     * 播放器与 OkHttp 都能连）返回 null host，会把合法直链误杀；改按
+     * authority 形态自己判，端口也要合法。
      */
     fun validatePlayUrl(raw: String?): String {
         val url = raw?.trim().orEmpty()
         if (url.isEmpty()) throw CustomSourceException("自定义源没有返回播放地址")
+        if (url.length > MAX_PLAY_URL_CHARS) {
+            throw CustomSourceException("自定义源返回的播放地址过长，已拒绝")
+        }
         if (url.any { it.isWhitespace() || it.isISOControl() }) {
             throw CustomSourceException("自定义源返回的播放地址不合法")
         }
-        val uri = runCatching { java.net.URI(url) }.getOrNull()
-            ?: throw CustomSourceException("自定义源返回的播放地址不合法")
-        val scheme = uri.scheme?.lowercase()
-        if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank() || uri.userInfo != null) {
+        val match = PLAY_URL.matchEntire(url)
+            ?: throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
+        val authority = match.groupValues[2]
+        val path = match.groupValues[3]
+        if ('@' in authority) {
+            throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
+        }
+        // 反斜杠在 authority/path 里会被部分解析器当斜杠读，形态歧义直接拒
+        if ('\\' in authority || '\\' in path) {
+            throw CustomSourceException("自定义源返回的播放地址不合法")
+        }
+        val host = parseAuthorityHost(authority)
+            ?: throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
+        if (host.isBlank()) {
             throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
         }
         if (Regex("""/er{1,2}or\.mp3""", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
             throw CustomSourceException("自定义源返回的是错误占位音频")
         }
         return url
+    }
+
+    /** authority → host；端口存在时必须合法，IPv6 必须带方括号且闭合 */
+    private fun parseAuthorityHost(authority: String): String? {
+        if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return null
+            val rest = authority.substring(close + 1)
+            if (rest.isNotEmpty() && !isValidPortSuffix(rest)) return null
+            return authority.substring(1, close)
+        }
+        val colon = authority.lastIndexOf(':')
+        if (colon < 0) return authority
+        if (!isValidPortSuffix(authority.substring(colon))) return null
+        return authority.substring(0, colon)
+    }
+
+    private fun isValidPortSuffix(suffix: String): Boolean {
+        if (!suffix.startsWith(":") || suffix.length == 1) return false
+        val port = suffix.substring(1).toIntOrNull() ?: return false
+        return port in 1..65535
     }
 }

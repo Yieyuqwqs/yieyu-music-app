@@ -174,6 +174,53 @@ val standard = parseBilibiliDashAudio(root, AudioQuality.STANDARD)
 assertEquals("https://cdn.example/132.m4s?deadline=1797000000", standard?.url)
 }
 
+
+// ------------------------------------------------------------ 接口 code 报错
+
+@Test
+fun apiError_pagelistCodesDistinguishedNotAll404() {
+// 风控/权限/参数错/下架/限流/未登录按真实 code 分开报，不吞成 404
+val cases = listOf(
+Triple(-403, 403, "拒绝访问"),
+Triple(-412, 403, "风控拦截"),
+Triple(-404, 404, "不存在或已下架"),
+Triple(-400, 400, "参数错误"),
+Triple(-101, 401, "未登录"),
+Triple(-509, 429, "过于频繁"),
+Triple(-799, 429, "过于频繁"),
+Triple(-999, 502, "接口返回错误"),
+)
+for ((code, errorCode, word) in cases) {
+val error = bilibiliApiError(
+obj("""{"code":$code,"message":"服务端提示","data":null}"""),
+"分P接口",
+)
+assertEquals("code=$code", errorCode, error?.code)
+assertTrue("code=$code", error?.message?.contains("code=$code") == true)
+assertTrue("code=$code", error?.message?.contains(word) == true)
+assertTrue("code=$code", error?.message?.contains("服务端提示") == true)
+}
+// code=0/缺失不是错误；message=0 占位不进文案
+assertNull(bilibiliApiError(obj("""{"code":0,"message":"0","data":[]}"""), "分P接口"))
+assertNull(bilibiliApiError(obj("""{"data":[]}"""), "分P接口"))
+val noMessage = bilibiliApiError(obj("""{"code":-404,"message":"0"}"""), "分P接口")
+assertTrue(noMessage?.message?.contains("，0") == false)
+}
+
+@Test
+fun dash_backupUrlSnakeCaseAndHeaders() {
+// backup_url 蛇形字段也认；直链头带桌面 UA + Referer
+val root = obj(
+"""{"code":0,"data":{"dash":{"audio":[""" +
+"""{"id":30280,"bandwidth":184052,"codecs":"mp4a.40.2",""" +
+""""baseUrl":"https://cdn.example/192.m4s",""" +
+""""backup_url":["https://cdn2.example/192.m4s"]}]}}}""",
+)
+val resolved = parseBilibiliDashAudio(root, AudioQuality.HIGH)
+assertEquals("https://cdn2.example/192.m4s", resolved?.backupUrl)
+assertEquals(BILIBILI_DESKTOP_HEADERS, resolved?.headers)
+}
+
 // ------------------------------------------------------------ 收藏的收藏夹
 
 @Test

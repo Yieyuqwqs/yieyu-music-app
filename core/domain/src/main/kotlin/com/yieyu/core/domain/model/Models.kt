@@ -69,6 +69,8 @@ data class PlayUrl(
     val encrypted: Boolean = false,
     /** toHttps 升级前的原始 http 地址；https 拉不动且用户允许明文时可回退 */
     val fallbackUrl: String? = null,
+    /** 同流备用 CDN 直链（哔哩 dash backupUrl 首条）：主链 403/断流时 DataSource 层自动切，同请求头口径；与明文回退 fallbackUrl 严格区分 */
+    val backupUrl: String? = null,
 )
 
 /**

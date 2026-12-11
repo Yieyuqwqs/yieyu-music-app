@@ -40,6 +40,7 @@ import com.yieyu.core.customsource.CustomSourceStore
 import com.yieyu.core.customsource.SandboxLimits
 import com.yieyu.core.customsource.ScriptHeader
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +78,14 @@ class CustomSourceViewModel @Inject constructor(
     private val _state = MutableStateFlow(CustomSourceUiState())
     val state: StateFlow<CustomSourceUiState> = _state.asStateFlow()
 
+    /**
+     * 导入/更新的互斥门。必须在 launch 之前同步抢占：以前只看
+     * state.busy，而 busy 是在协程里才置上的——同一帧连点两次，
+     * 两次都看到 busy=false，两个导入并发跑、后完成的把先完成的
+     * 提示和顺序都冲掉。
+     */
+    private val taskGate = AtomicBoolean(false)
+
     fun importText(text: String, fallbackName: String = "") = runTask {
         importedMessage(store.importScript(text, fallbackName = fallbackName))
     }
@@ -93,8 +102,10 @@ class CustomSourceViewModel @Inject constructor(
      * 读完时若正好有别的导入在忙，importText 还会静默丢弃这次导入。
      */
     fun importFile(context: Context, uri: Uri) = runTask {
+        // 协程可能跑几秒探活，只持有 applicationContext，不拖住 Activity
+        val appContext = context.applicationContext
         val (text, displayName) = withContext(Dispatchers.IO) {
-            readScriptFile(context, uri)
+            readScriptFile(appContext, uri)
         }
         val fallback = displayName.substringBeforeLast('.').ifBlank { "文件音源" }
         importedMessage(
@@ -108,21 +119,25 @@ class CustomSourceViewModel @Inject constructor(
         "已更新「${updated.meta.name}」到链接里的最新版"
     }
 
-    fun setEnabled(id: String, enabled: Boolean) = runTask {
+    // 开关/排序/删除是轻量操作，不进导入的互斥门：探活要跑几秒，
+    // 这期间把开关也堵住只会让用户点什么都弹「稍等一下再导入」，
+    // 还顺手清掉没看完的导入错误。并发一致性由 store 的锁保证
+    // （更新提交时以当下状态为准，删掉的源不会被更新复活）。
+    fun setEnabled(id: String, enabled: Boolean) = runLightweight {
         store.setEnabled(id, enabled)
         null
     }
 
-    fun moveUp(id: String) = runTask { store.moveUp(id); null }
+    fun moveUp(id: String) = runLightweight { store.moveUp(id); null }
 
-    fun delete(id: String) = runTask { store.delete(id); "已删除" }
+    fun delete(id: String) = runLightweight { store.delete(id); "已删除" }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
     /** 成功文案带脚本名与声明平台：用户能确认装上的是哪一份、能解析哪家 */
     private fun importedMessage(source: CustomSource, from: String? = null): String {
         val codes = source.musicUrlCodes.sorted().joinToString("/")
-        val head = if (from == null) "已导入并启用" else "已从$from导入并启用"
+        val head = if (from == null) "已导入并启用" else "已从${from}导入并启用"
         return "$head「${source.meta.name}」" +
             if (codes.isBlank()) "" else "（支持 $codes）"
     }
@@ -160,7 +175,7 @@ class CustomSourceViewModel @Inject constructor(
                 }
                 if (read < 0) break
                 out.write(buffer, 0, read)
-                if (out.size() > SandboxLimits.MAX_SCRIPT_BYTES * 2) {
+                if (out.size() > SandboxLimits.MAX_IMPORTED_BYTES) {
                     throw CustomSourceException(
                         "文件导入失败：「$displayName」太大" +
                             "（超过 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB 脚本上限）",
@@ -192,42 +207,55 @@ class CustomSourceViewModel @Inject constructor(
         return name?.takeIf { it.isNotBlank() } ?: "所选文件"
     }
 
+    /** 导入/更新：互斥且占 busy，同一时间只跑一个 */
     private fun runTask(block: suspend () -> String?) {
-        if (_state.value.busy) {
+        if (!taskGate.compareAndSet(false, true)) {
             // 不静默丢弃：用户点了导入却毫无反应是最难查的那种失败
-            _state.update { it.copy(message = "正在处理上一个操作，稍等一下再导入") }
+            _state.update { it.copy(message = "正在处理上一个导入，稍等一下再试") }
             return
         }
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true, message = null) }
-            try {
-                val successMessage = block()
-                _state.update { it.copy(busy = false, message = successMessage) }
-            } catch (e: CancellationException) {
-                _state.update { it.copy(busy = false) }
-                throw e
-            } catch (e: CustomSourceException) {
-                _state.update { it.copy(busy = false, message = e.message) }
-            } catch (e: LinkageError) {
-                // 脚本引擎 native 库加载失败（ABI/R8 keep 等）是 Error 不是 Exception，
-                // 不接住会直接崩；降级成提示，其余解析通道不受影响。
-                // 类名一起显示：UnsatisfiedLinkError 的 message 有时为空，
-                // 只写「未知错误」等于没说。
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        message = "脚本引擎加载失败（${e.javaClass.simpleName}）：" +
-                            (e.message ?: "native 库未能加载"),
-                    )
-                }
-            } catch (e: Throwable) {
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        message = "操作失败（${e.javaClass.simpleName}）：" +
-                            (e.message ?: "未知错误"),
-                    )
-                }
+        _state.update { it.copy(busy = true, message = null) }
+        val job = viewModelScope.launch { execute(block) }
+        // 协程被取消在启动前时 execute 的 finally 不会跑，门与 busy
+        // 靠完成回调兜底释放，免得页面永久卡在「验证中」
+        job.invokeOnCompletion {
+            taskGate.set(false)
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
+    /** 开关/排序/删除：不占 busy，失败照样把原因显示出来 */
+    private fun runLightweight(block: suspend () -> String?) {
+        viewModelScope.launch { execute(block) }
+    }
+
+    private suspend fun execute(block: suspend () -> String?) {
+        try {
+            val successMessage = block()
+            if (successMessage != null) {
+                _state.update { it.copy(message = successMessage) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: CustomSourceException) {
+            _state.update { it.copy(message = e.message) }
+        } catch (e: LinkageError) {
+            // 脚本引擎 native 库加载失败（ABI/R8 keep 等）是 Error 不是 Exception，
+            // 不接住会直接崩；降级成提示，其余解析通道不受影响。
+            // 类名一起显示：UnsatisfiedLinkError 的 message 有时为空，
+            // 只写「未知错误」等于没说。
+            _state.update {
+                it.copy(
+                    message = "脚本引擎加载失败（${e.javaClass.simpleName}）：" +
+                        (e.message ?: "native 库未能加载"),
+                )
+            }
+        } catch (e: Throwable) {
+            _state.update {
+                it.copy(
+                    message = "操作失败（${e.javaClass.simpleName}）：" +
+                        (e.message ?: "未知错误"),
+                )
             }
         }
     }
@@ -317,11 +345,12 @@ fun CustomSourceSettingsPage(
                 )
             }
         }
-        sources.forEach { source ->
+        sources.forEachIndexed { index, source ->
             key(source.id) {
                 CustomSourceCard(
                     source = source,
                     busy = state.busy,
+                    canMoveUp = index > 0,
                     onEnabledChange = { viewModel.setEnabled(source.id, it) },
                     onMoveUp = { viewModel.moveUp(source.id) },
                     onUpdate = { viewModel.update(source.id) },
@@ -377,6 +406,7 @@ fun CustomSourceSettingsPage(
 private fun CustomSourceCard(
     source: CustomSource,
     busy: Boolean,
+    canMoveUp: Boolean,
     onEnabledChange: (Boolean) -> Unit,
     onMoveUp: () -> Unit,
     onUpdate: () -> Unit,
@@ -404,10 +434,11 @@ private fun CustomSourceCard(
                         )
                     }
                 }
+                // 开关/排序/删除不被导入探活堵住（store 锁保证一致性）；
+                // 只有「更新」与导入互斥
                 Switch(
                     checked = source.enabled,
                     onCheckedChange = onEnabledChange,
-                    enabled = !busy,
                 )
             }
             if (source.meta.description.isNotBlank()) {
@@ -428,8 +459,12 @@ private fun CustomSourceCard(
             }
             source.updateAlert?.let { alert ->
                 if (alert.log.isNotBlank() || alert.updateUrl.isNotBlank()) {
+                    // 只展示脚本自报的更新信息，绝不自动下载执行新代码；
+                    // log 与地址都给出来，用户自己决定要不要去更新
+                    val detail = listOf(alert.log, alert.updateUrl)
+                        .filter { it.isNotBlank() }.joinToString("\n")
                     Text(
-                        "脚本提示有更新：${alert.log.ifBlank { alert.updateUrl }}",
+                        "脚本提示有更新（未自动下载）：$detail",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -443,11 +478,11 @@ private fun CustomSourceCard(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onMoveUp, enabled = !busy) { Text("上移") }
+                TextButton(onClick = onMoveUp, enabled = canMoveUp) { Text("上移") }
                 if (source.originUrl.isNotBlank()) {
                     TextButton(onClick = onUpdate, enabled = !busy) { Text("更新") }
                 }
-                TextButton(onClick = onDelete, enabled = !busy) { Text("删除") }
+                TextButton(onClick = onDelete) { Text("删除") }
             }
         }
     }

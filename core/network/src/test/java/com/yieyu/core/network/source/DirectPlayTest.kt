@@ -31,8 +31,8 @@ class DirectPlayTest {
                 """"sip":["http://aqqmusic.tc.qq.com/"],""" +
                 """"midurlinfo":[{"songmid":"0039MnYb0qxYhV","purl":"","result":0}]}}}""",
         )
-        val result = parseQqVkey(root)
-        assertNull(result.url)
+        val result = parseQqVkey(root, qqTiers(AudioQuality.MASTER))
+        assertNull(result.best)
         assertEquals(104009, result.retcode)
     }
 
@@ -43,10 +43,12 @@ class DirectPlayTest {
                 """"sip":["https://aqqmusic.tc.qq.com/"],""" +
                 """"midurlinfo":[{"purl":"M8000039MnYb0qxYhV.mp3?vkey=ABC&uin=1"}]}}}""",
         )
+        val batch = parseQqVkey(root, qqTiers(AudioQuality.HIGH))
         assertEquals(
             "https://aqqmusic.tc.qq.com/M8000039MnYb0qxYhV.mp3?vkey=ABC&uin=1",
-            parseQqVkey(root).url,
+            batch.best?.url,
         )
+        assertEquals(AudioQuality.HIGH, batch.best?.tier?.quality)
     }
 
     @Test
@@ -57,6 +59,90 @@ class DirectPlayTest {
         )
         assertEquals(listOf("M800", "M500"), qqTiers(AudioQuality.HIGH).map { it.prefix })
         assertEquals(listOf("M500"), qqTiers(AudioQuality.STANDARD).map { it.prefix })
+    }
+
+    @Test
+    fun qqVkey_threeTiersOneResponse_picksHighestAvailable() {
+        // 一次请求三档：FLAC 无权益 purl 空、320/128 有链，取 320
+        val root = obj(
+            """{"code":0,"req_0":{"code":0,"data":{"retcode":0,""" +
+                """"sip":["https://aqqmusic.tc.qq.com/"],""" +
+                """"midurlinfo":[""" +
+                """{"songmid":"0039MnYb0qxYhV","filename":"F0000039MnYb0qxYhV.flac","purl":""},""" +
+                """{"songmid":"0039MnYb0qxYhV","filename":"M8000039MnYb0qxYhV.mp3","purl":"M8000039MnYb0qxYhV.mp3?vkey=A"},""" +
+                """{"songmid":"0039MnYb0qxYhV","filename":"M5000039MnYb0qxYhV.mp3","purl":"M5000039MnYb0qxYhV.mp3?vkey=B"}]}}}""",
+        )
+        val batch = parseQqVkey(root, qqTiers(AudioQuality.MASTER))
+        assertEquals(3, batch.entries.size)
+        assertNull(batch.entries[0].url)
+        assertEquals(AudioQuality.HIGH, batch.best?.tier?.quality)
+        assertEquals(
+            "https://aqqmusic.tc.qq.com/M8000039MnYb0qxYhV.mp3?vkey=A",
+            batch.best?.url,
+        )
+    }
+
+    @Test
+    fun qqVkey_reorderedEntries_matchedByFilenameNotIndex() {
+        // 服务端重排条目时按 filename 前缀对档，不把 128 链报成 FLAC
+        val root = obj(
+            """{"code":0,"req_0":{"code":0,"data":{"retcode":0,""" +
+                """"sip":["https://aqqmusic.tc.qq.com/"],""" +
+                """"midurlinfo":[""" +
+                """{"filename":"M5000039MnYb0qxYhV.mp3","purl":"M5000039MnYb0qxYhV.mp3?vkey=B"},""" +
+                """{"filename":"F0000039MnYb0qxYhV.flac","purl":"F0000039MnYb0qxYhV.flac?vkey=C"}]}}}""",
+        )
+        val batch = parseQqVkey(root, qqTiers(AudioQuality.MASTER))
+        assertEquals(AudioQuality.FLAC, batch.best?.tier?.quality)
+        assertEquals(
+            "https://aqqmusic.tc.qq.com/F0000039MnYb0qxYhV.flac?vkey=C",
+            batch.best?.url,
+        )
+        assertNull(batch.entries[1].url)
+    }
+
+    @Test
+    fun qqVkeyRequestBody_allTiersOneRequestAndGuid() {
+        val body = qqVkeyRequestBody(
+            mid = "0039MnYb0qxYhV",
+            uin = "12345",
+            musickey = "test-key",
+            tiers = qqTiers(AudioQuality.MASTER),
+            guid = "9876543210",
+        )
+        val param = ((obj(body)["req_0"] as kotlinx.serialization.json.JsonObject)
+            ["param"] as kotlinx.serialization.json.JsonObject)
+        assertEquals("9876543210", param.str("guid"))
+        val filenames = (param["filename"] as kotlinx.serialization.json.JsonArray)
+            .map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+        assertEquals(
+            listOf(
+                "F0000039MnYb0qxYhV.flac",
+                "M8000039MnYb0qxYhV.mp3",
+                "M5000039MnYb0qxYhV.mp3",
+            ),
+            filenames,
+        )
+        // songmid/songtype 与 filename 逐项对应（同歌重复）
+        val mids = (param["songmid"] as kotlinx.serialization.json.JsonArray)
+            .map { (it as kotlinx.serialization.json.JsonPrimitive).content }
+        assertEquals(List(3) { "0039MnYb0qxYhV" }, mids)
+        val types = (param["songtype"] as kotlinx.serialization.json.JsonArray).size
+        assertEquals(3, types)
+    }
+
+    @Test
+    fun qqGuid_randomTenDigitsNotHardcoded() {
+        val a = qqGuid(kotlin.random.Random(42))
+        val b = qqGuid(kotlin.random.Random(7))
+        for (guid in listOf(a, b)) {
+            assertEquals(10, guid.length)
+            assertTrue(guid.all { it.isDigit() })
+            assertTrue(guid.first() != '0')
+        }
+        assertTrue(a != b)
+        // 默认随机源同样是 10 位数字串（不再写死 1234567890）
+        assertTrue(qqGuid().matches(Regex("[1-9][0-9]{9}")))
     }
 
     // ------------------------------------------------------------ 酷狗直连
@@ -70,7 +156,7 @@ class DirectPlayTest {
         val resolved = parseKugouPlayInfo(root)
         assertEquals("https://fs.w.kugou.com/abc/song.mp3", resolved?.url)
         assertEquals(AudioQuality.STANDARD, resolved?.quality)
-        assertEquals("http://fs.w.kugou.com/abc/song.mp3", resolved?.fallbackUrl)
+        assertEquals("http://fs.w.kugou.com/abc/song.mp3", resolved?.backupUrl)
     }
 
     @Test
@@ -87,13 +173,19 @@ class DirectPlayTest {
         val root = obj(
             """{"code":0,"data":{"dash":{"audio":[""" +
                 """{"id":30232,"bandwidth":82687,"codecs":"mp4a.40.2","baseUrl":"https://cdn.example/a.m4s?deadline=1797000000"},""" +
-                """{"id":30280,"bandwidth":184052,"codecs":"mp4a.40.2","baseUrl":"https://cdn.example/b.m4s?deadline=1797000000"},""" +
+                """{"id":30280,"bandwidth":184052,"codecs":"mp4a.40.2","baseUrl":"https://cdn.example/b.m4s?deadline=1797000000",""" +
+                """"backupUrl":["https://cdn2.example/b.m4s?deadline=1797000000","https://cdn.example/b.m4s?deadline=1797000000","notaurl"]},""" +
                 """{"id":30216,"bandwidth":65698,"codecs":"mp4a.40.2","baseUrl":"https://cdn.example/c.m4s"}]}}}""",
         )
         val high = parseBilibiliDashAudio(root, AudioQuality.HIGH)
         assertEquals("https://cdn.example/b.m4s?deadline=1797000000", high?.url)
         assertEquals(AudioQuality.HIGH, high?.quality)
+        // CDN 认桌面 UA + Referer，两样都带；backupUrl 首条作 backupUrl
+        // （与主链相同/非法条目已过滤）
+        assertEquals(BILIBILI_DESKTOP_HEADERS, high?.headers)
+        assertTrue(high?.headers?.get("User-Agent")?.contains("Chrome") == true)
         assertEquals("https://www.bilibili.com/", high?.headers?.get("Referer"))
+        assertEquals("https://cdn2.example/b.m4s?deadline=1797000000", high?.backupUrl)
         assertEquals(1797000000000L, high?.expiresAtMs)
         val standard = parseBilibiliDashAudio(root, AudioQuality.STANDARD)
         assertEquals("https://cdn.example/a.m4s?deadline=1797000000", standard?.url)
@@ -249,5 +341,20 @@ class DirectPlayTest {
         val playlists = parseBilibiliFavFolders(root)
         assertEquals("777", playlists[0].id)
         assertEquals(9, playlists[0].trackCount)
+    }
+
+    /** 分P缓存：命中省一步 pagelist，过期/空列表不命中（下架不被缓存放大） */
+    @Test
+    fun bilibiliPagelistCache_hitExpiryAndEmpty() {
+        BilibiliPagelistCache.clearForTest()
+        val pages = listOf(BilibiliPage(page = 1, cid = 42L, part = "P1", durationMs = 1000L))
+        BilibiliPagelistCache.put("BV1test", pages, nowMs = 1_000L)
+        assertEquals(pages, BilibiliPagelistCache.get("BV1test", nowMs = 2_000L))
+        // 30 分钟后过期
+        assertNull(BilibiliPagelistCache.get("BV1test", nowMs = 1_000L + 31 * 60 * 1000L))
+        // 空列表不进缓存
+        BilibiliPagelistCache.put("BV1empty", emptyList(), nowMs = 1_000L)
+        assertNull(BilibiliPagelistCache.get("BV1empty", nowMs = 2_000L))
+        BilibiliPagelistCache.clearForTest()
     }
 }

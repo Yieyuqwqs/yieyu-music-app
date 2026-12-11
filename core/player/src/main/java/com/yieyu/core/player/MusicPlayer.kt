@@ -239,6 +239,15 @@ data class ResolvedSource(
     val fallbackUrl: String? = null,
     /** 解析服务回报的实际音质 */
     val actualQuality: AudioQuality? = null,
+    /**
+     * 同一音频流的备用 CDN 直链（如哔哩 dash 的 backup_url 列表首项）：
+     * 与 [url] 同内容、同请求头口径，主链 open/read 失败（403 等）时
+     * DataSource 层自动切它，不必整首重解析。与 [fallbackUrl] 不同：
+     * 那是明文降级（要用户允许），这是同协议备用节点（直接切）。
+     * 约定：network 侧 ResolvedPlay.backupUrl → app 组装层原样透传到这里；
+     * 没有备用链就 null，不要拿 fallbackUrl 充数。
+     */
+    val backupUrl: String? = null,
 )
 
 /**
@@ -327,6 +336,16 @@ interface MusicPlayer {
 
     /** 加到队尾；无队列/无当前曲时等同 [play]（开始播），否则不打断当前播放 */
     fun enqueue(song: Song) = Unit
+
+    /**
+     * 列表可见时的投机预解析：搜索结果/歌单刚展示时把排在最前的
+     * 候选直链提前解析进缓存，用户点下去时首曲解析直接命中，
+     * 省掉整段解析往返。实现方负责节流（只前 1~2 首、计费网络
+     * 收紧、省流量模式不发、已缓存跳过），调用方只管把可见列表
+     * 原样传进来；不改变播放状态、不打断当前播放，失败静默。
+     * 默认空实现：fake/替身不用补。
+     */
+    fun prefetchCandidates(songs: List<Song>) = Unit
 
     /** 从队列删一首；删的是当前曲则播下一首（队尾则按模式绕回/上一首），删空则停 */
     fun removeFromQueue(index: Int) = Unit

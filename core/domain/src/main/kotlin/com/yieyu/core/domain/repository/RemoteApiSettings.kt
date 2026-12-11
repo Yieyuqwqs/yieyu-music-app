@@ -3,8 +3,11 @@ package com.yieyu.core.domain.repository
 /**
  * 解析服务的运行时配置（优先于 BuildConfig 默认值）。
  *
- * 只有一套凭据：[apiKey] 网关密钥（自建 LX-Source 用 [DEFAULT_KEY_HEADER] 头；
- * IKUN 系不需要）。本 App 没有授权/激活系统。
+ * 两套凭据，互不替代：
+ * - [apiKey] 网关密钥（自建 LX-Source 用 [DEFAULT_KEY_HEADER] 头或 query；
+ *   IKUN 系在卡密为空时作 authst 回退）。
+ * - [gatewayCardKey] 网关卡密：IKUN 系 `authst` 字段的值，**只能由用户
+ *   自己在设置里填**，应用不内置、不下发任何卡密值。
  */
 interface RemoteApiSettings {
     fun baseUrl(): String
@@ -14,6 +17,19 @@ interface RemoteApiSettings {
     fun isCustomized(): Boolean
     fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean)
     fun reset()
+
+    /**
+     * 用户自填的网关卡密（IKUN 系请求体 `authst`）；未填返回空串，
+     * 调用方此时回退 [apiKey]（兼容此前把卡密填进 API_KEY 的用户）。
+     *
+     * 存储要求（实现必须满足）：加密落盘（Keystore 支撑）、独立于普通
+     * 偏好文件、不进备份、不进日志；只发往用户配置的解析网关请求体，
+     * 绝不发往任何平台域名。
+     */
+    fun gatewayCardKey(): String = ""
+
+    /** 保存网关卡密；空串 = 清除（回退 API_KEY） */
+    fun updateGatewayCardKey(value: String) = Unit
 
     /**
      * 是否允许明文 http（**默认 false**）。

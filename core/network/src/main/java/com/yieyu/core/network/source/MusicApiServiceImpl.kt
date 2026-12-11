@@ -163,6 +163,7 @@ class MusicApiServiceImpl @Inject constructor(
                 // 其余平台加密只作提示：交给播放器先试播，失败了再由播放器给出可解释的文案。
                 encrypted = resolved.encrypted,
                 fallbackUrl = resolved.fallbackUrl,
+                backupUrl = resolved.backupUrl,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

@@ -10,6 +10,7 @@ import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -307,4 +308,381 @@ class UrlResolverTest {
         assertTrue(fallback.url.startsWith("file:"))
         assertEquals(AudioQuality.HIGH, fallback.actualQuality)
     }
+
+    // ---------------------------------------------------------- 通道竞速
+
+    private fun lane(
+        label: String,
+        priority: Int,
+        task: suspend () -> ResolvedSource?,
+    ) = ResolveRace.Lane(label, priority, task = task)
+
+    private suspend fun awaitTrue(timeoutMs: Long = 2_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition() && System.currentTimeMillis() < deadline) delay(10)
+        assertTrue(condition())
+    }
+
+    @Test
+    fun race_perfectFirstSuccess_noGraceWait_loserCancelled() = runBlocking {
+        val loserCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val startedAt = System.currentTimeMillis()
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("平台直连", 0) {
+                    delay(30)
+                    ResolvedSource("https://x/direct.mp3", actualQuality = AudioQuality.HIGH)
+                },
+                lane("解析网关", 1) {
+                    try {
+                        delay(10_000)
+                        ResolvedSource("https://x/gateway.mp3", actualQuality = AudioQuality.HIGH)
+                    } finally {
+                        loserCancelled.set(true)
+                    }
+                },
+            ),
+            requestedQuality = AudioQuality.HIGH,
+            // 宽限故意给足：完美结果（达音质+最高优先级）必须零等待胜出
+            graceMs = 5_000,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/direct.mp3", winner.url)
+        assertTrue(System.currentTimeMillis() - startedAt < 2_000)
+        awaitTrue { loserCancelled.get() }
+    }
+
+    @Test
+    fun race_graceWindow_higherQualityLaterArrivalWins() = runBlocking {
+        // 低优先级通道先到但降了档：宽限内高优先级通道带着请求音质到达，必须翻盘
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("平台直连", 0) {
+                    delay(120)
+                    ResolvedSource("https://x/direct.flac", actualQuality = AudioQuality.FLAC)
+                },
+                lane("自定义音源", 1) {
+                    delay(10)
+                    ResolvedSource("https://x/custom.mp3", actualQuality = AudioQuality.STANDARD)
+                },
+            ),
+            requestedQuality = AudioQuality.FLAC,
+            graceMs = 500,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/direct.flac", winner.url)
+    }
+
+    @Test
+    fun race_graceWindow_sameQualityHigherPriorityWins() = runBlocking {
+        // 同音质时用户排前面的通道胜（登录态直连不被先到的网关抢走）
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("平台直连", 0) {
+                    delay(120)
+                    ResolvedSource("https://x/direct.mp3", actualQuality = AudioQuality.HIGH)
+                },
+                lane("解析网关", 1) {
+                    delay(10)
+                    ResolvedSource("https://x/gateway.mp3", actualQuality = AudioQuality.HIGH)
+                },
+            ),
+            requestedQuality = AudioQuality.HIGH,
+            graceMs = 500,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/direct.mp3", winner.url)
+    }
+
+    @Test
+    fun race_graceExpires_usesArrivedResultAndCancelsPending() = runBlocking {
+        val pendingCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val startedAt = System.currentTimeMillis()
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("平台直连", 0) {
+                    try {
+                        delay(10_000)
+                        ResolvedSource("https://x/direct.flac", actualQuality = AudioQuality.FLAC)
+                    } finally {
+                        pendingCancelled.set(true)
+                    }
+                },
+                lane("解析网关", 1) {
+                    delay(10)
+                    ResolvedSource("https://x/gateway.mp3", actualQuality = AudioQuality.STANDARD)
+                },
+            ),
+            requestedQuality = AudioQuality.FLAC,
+            graceMs = 150,
+            qualityOf = { it.actualQuality },
+        )
+        // 宽限一过就用已到的降档结果，绝不为「可能更好」等满慢通道
+        assertEquals("https://x/gateway.mp3", winner.url)
+        assertTrue(System.currentTimeMillis() - startedAt < 2_000)
+        awaitTrue { pendingCancelled.get() }
+    }
+
+    @Test
+    fun race_failureAndEmptyLanesDoNotBlock() = runBlocking {
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("平台直连", 0) { throw IllegalStateException("试听拦截") },
+                lane("自定义音源", 1) { null },
+                lane("解析网关", 2) {
+                    delay(50)
+                    ResolvedSource("https://x/gateway.mp3", actualQuality = AudioQuality.HIGH)
+                },
+            ),
+            requestedQuality = AudioQuality.HIGH,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/gateway.mp3", winner.url)
+    }
+
+    @Test
+    fun race_allFail_detailsInPriorityOrder() = runBlocking {
+        try {
+            ResolveRace.race(
+                lanes = listOf(
+                    // 到达顺序与优先级序故意相反：明细必须按优先级排，不按谁先挂
+                    lane("自定义音源", 2) {
+                        withTimeout(50) {
+                            delay(10_000)
+                            ResolvedSource("https://x/never.mp3")
+                        }
+                    },
+                    lane("平台直连", 0) {
+                        delay(80)
+                        throw IllegalStateException("地区受限")
+                    },
+                    lane("解析网关", 1) { null },
+                ),
+                requestedQuality = AudioQuality.HIGH,
+                qualityOf = { it.actualQuality },
+            )
+            fail("应全部失败")
+        } catch (e: ResolveRace.AllFailed) {
+            assertEquals(
+                listOf(
+                    "平台直连：地区受限",
+                    "解析网关：暂无可用解析",
+                    "自定义音源：超时未返回",
+                ),
+                e.failures,
+            )
+            assertTrue(e.message!!.contains("解析失败（平台直连：地区受限；"))
+        }
+    }
+    @Test
+    fun race_laneThrowsError_otherLaneStillWins() = runBlocking {
+        // 单 lane 抛 Error（脚本引擎 LinkageError 类）不能挂死竞速
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("自定义音源", 0) { throw AssertionError("脚本引擎炸了") },
+                lane("平台直连", 1) {
+                    delay(30)
+                    ResolvedSource("https://x/direct.mp3", actualQuality = AudioQuality.HIGH)
+                },
+            ),
+            requestedQuality = AudioQuality.HIGH,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/direct.mp3", winner.url)
+    }
+
+    @Test
+    fun race_allFailWithError_detailsRecorded() = runBlocking {
+        try {
+            ResolveRace.race(
+                lanes = listOf(
+                    lane("自定义音源", 0) { throw LinkageError("native 库缺失") },
+                    lane("平台直连", 1) { throw IllegalStateException("地区受限") },
+                ),
+                requestedQuality = AudioQuality.HIGH,
+                qualityOf = { it.actualQuality },
+            )
+            fail("应全部失败")
+        } catch (e: ResolveRace.AllFailed) {
+            assertEquals(
+                listOf("自定义音源：native 库缺失", "平台直连：地区受限"),
+                e.failures,
+            )
+        }
+    }
+
+    @Test
+    fun race_downgradedFirstArrival_extendedGracePreservesQuality() = runBlocking {
+        // 降档结果 10ms 先到、请求音质 500ms 才到：基础宽限 250ms
+        // 会把降档结果定为胜者，降档延长宽限后请求音质必须翻盘
+        val startedAt = System.currentTimeMillis()
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("平台直连", 0) {
+                    delay(500)
+                    ResolvedSource("https://x/direct.flac", actualQuality = AudioQuality.FLAC)
+                },
+                lane("解析网关", 1) {
+                    delay(10)
+                    ResolvedSource("https://x/gateway.mp3", actualQuality = AudioQuality.STANDARD)
+                },
+            ),
+            requestedQuality = AudioQuality.FLAC,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/direct.flac", winner.url)
+        assertTrue(System.currentTimeMillis() - startedAt >= 450)
+    }
+
+    @Test
+    fun graceMsFor_tiersAndCap() {
+        val flac = AudioQuality.FLAC.ordinal
+        // 达请求音质：基础宽限（保优先级），不延长
+        assertEquals(250L, ResolveRace.graceMsFor(flac, flac, 250L))
+        // 降一档/两档：每档多一个步长
+        assertEquals(600L, ResolveRace.graceMsFor(flac - 1, flac, 250L))
+        assertEquals(950L, ResolveRace.graceMsFor(flac - 2, flac, 250L))
+        // 封顶 MAX_GRACE_MS；调用方显式大宽限不被反向砍小
+        assertEquals(
+            ResolveRace.MAX_GRACE_MS,
+            ResolveRace.graceMsFor(0, AudioQuality.MASTER.ordinal, 250L),
+        )
+        assertEquals(5_000L, ResolveRace.graceMsFor(flac, flac, 5_000L))
+    }
+
+    @Test
+    fun alignedBudgetMs_neverBelowCallTimeoutPlusSlack() {
+        // 预算短于 callTimeout：抬到 callTimeout+余量，不先掐死通道
+        assertEquals(10_500L, ResolveRace.alignedBudgetMs(8_000L, 10_000L))
+        // 预算本就更长：原样
+        assertEquals(12_000L, ResolveRace.alignedBudgetMs(12_000L, 10_000L))
+        // 无底层单请求硬超时：原样
+        assertEquals(8_000L, ResolveRace.alignedBudgetMs(8_000L, null))
+        // 通道预算常数本身必须满足对齐不变量
+        assertTrue(
+            ResolveRace.DIRECT_LANE_BUDGET_MS >=
+                ResolveRace.UNDERLYING_CALL_TIMEOUT_MS + ResolveRace.LANE_BUDGET_SLACK_MS,
+        )
+        assertTrue(
+            ResolveRace.GATEWAY_LANE_BUDGET_MS >
+                ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
+        )
+        // 换源候选预算必须容得下最慢 lane + 宽限封顶
+        assertTrue(
+            UrlResolver.CROSS_CANDIDATE_BUDGET_MS >=
+                ResolveRace.GATEWAY_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS,
+        )
+    }
+
+    @Test
+    fun race_laneBudgetAlignedToCallTimeout_notKilledEarly() = runBlocking {
+        // 预算写 50ms 但底层 callTimeout 10 秒：对齐后 200ms 回来的
+        // 结果不能被 50ms 预算掐死
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                ResolveRace.Lane(
+                    label = "平台直连",
+                    priority = 0,
+                    budgetMs = 50L,
+                    callTimeoutMs = 10_000L,
+                ) {
+                    delay(200)
+                    ResolvedSource("https://x/direct.mp3", actualQuality = AudioQuality.HIGH)
+                },
+            ),
+            requestedQuality = AudioQuality.HIGH,
+            qualityOf = { it.actualQuality },
+        )
+        assertEquals("https://x/direct.mp3", winner.url)
+    }
+
+    @Test
+    fun definitiveFailure_songLevelNoLinkOnly() {
+        // 明确无链：快速失败，不跑降档梯子
+        assertTrue(DefinitiveResolveFailure.isDefinitive("QQ 试听拦截"))
+        assertTrue(DefinitiveResolveFailure.isDefinitive("汽水这首匿名只有 30 秒试听"))
+        assertTrue(DefinitiveResolveFailure.isDefinitive("QQ 这首取不到直链（付费/VIP 曲目或无版权）"))
+        assertTrue(DefinitiveResolveFailure.isDefinitive("哔哩视频不存在或已下架（pagelist 无分P）"))
+        assertTrue(DefinitiveResolveFailure.isDefinitive("解析失败（解析网关：解析服务返回 code=404）"))
+        assertTrue(DefinitiveResolveFailure.isDefinitive("地区受限"))
+        // 不是明确无链：重试/降档真有机会，绝不快速失败
+        assertFalse(DefinitiveResolveFailure.isDefinitive("解析超时（28 秒内未返回）"))
+        assertFalse(DefinitiveResolveFailure.isDefinitive("连不上解析服务：timeout"))
+        assertFalse(DefinitiveResolveFailure.isDefinitive("HTTP 403"))
+        assertFalse(DefinitiveResolveFailure.isDefinitive("拿到的是加密直链（ekey）"))
+        assertFalse(DefinitiveResolveFailure.isDefinitive("QQ 直连播放需先登录"))
+        assertFalse(DefinitiveResolveFailure.isDefinitive(null))
+        assertFalse(DefinitiveResolveFailure.isDefinitive(""))
+        // 裸 404 数字串（可能是 id）不误判
+        assertFalse(DefinitiveResolveFailure.isDefinitive("歌曲 123404567 解析失败"))
+    }
+
+    @Test
+    fun resolve_providerThrowsError_stillCrossSources() = runBlocking {
+        // provider 抛 Error 也不能跳过换源
+        val target = Song(
+            id = "mid1", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val resolver = UrlResolver(
+            PlayUrlProvider { song, _ ->
+                if (song.source == MusicPlatform.QQ) {
+                    throw LinkageError("脚本引擎 native 库缺失")
+                }
+                ResolvedSource("https://x/${song.source.name}.mp3")
+            },
+            searchStub(),
+        )
+        val cached = resolver.resolve(target, AudioQuality.HIGH)
+        assertTrue(cached.actualSource != MusicPlatform.QQ)
+        assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
+    }
+
+    @Test
+    fun resolve_backupUrlRegisteredForDataSourceSwitch() = runBlocking {
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                ResolvedSource(
+                    url = "https://cdn-a/x.m4a",
+                    headers = mapOf("Referer" to "https://www.bilibili.com/"),
+                    backupUrl = "https://cdn-b/x.m4a",
+                    actualQuality = AudioQuality.HIGH,
+                )
+            },
+        )
+        val cached = resolver.resolve(song("bv1", MusicPlatform.BILIBILI), AudioQuality.HIGH)
+        assertEquals("https://cdn-b/x.m4a", cached.backupUrl)
+        // DataSource 按主链查备用链；备用链请求头与主链同口径
+        assertEquals("https://cdn-b/x.m4a", resolver.backupUrlFor("https://cdn-a/x.m4a"))
+        assertEquals(
+            mapOf("Referer" to "https://www.bilibili.com/"),
+            resolver.headersFor("https://cdn-b/x.m4a"),
+        )
+        // 失效后备用登记一并清，不留过期备用链
+        resolver.invalidate("BILIBILI|bv1", AudioQuality.HIGH)
+        assertNull(resolver.backupUrlFor("https://cdn-a/x.m4a"))
+    }
+
+    @Test
+    fun resolve_perCallTimeoutBudgetEnforced() = runBlocking {
+        // 自愈链传剩余预算：单次解析不能顶穿总封顶
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                delay(60_000)
+                ResolvedSource("https://x/never.mp3")
+            },
+        )
+        val startedAt = System.currentTimeMillis()
+        try {
+            resolver.resolve(
+                song("slow2"), AudioQuality.HIGH,
+                allowCrossSource = false, timeoutMs = 200L,
+            )
+            fail("应超时失败")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("解析超时"))
+        }
+        assertTrue(System.currentTimeMillis() - startedAt < 10_000)
+    }
+
 }

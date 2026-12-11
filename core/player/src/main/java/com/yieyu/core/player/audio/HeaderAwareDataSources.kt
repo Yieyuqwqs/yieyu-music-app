@@ -7,10 +7,64 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.yieyu.core.player.UrlNotReadyException
+import java.io.IOException
+import okhttp3.OkHttpClient
+
+/**
+ * 请求头口径（纯逻辑，单测守）：直链自带的显式 User-Agent 优先，
+ * 默认 UA 只在直链没带时兜底。
+ *
+ * 为什么：部分 CDN 按解析时用的 UA 签名/放行（哔哩、酷狗等），
+ * 解析层把那个 UA 随 headers 带下来就是要原样发出去；此前
+ * setUserAgent(默认) 与 setDefaultRequestProperties(headers)
+ * 并存，谁覆盖谁取决于 Media3 内部拼头顺序，显式 UA 可能被
+ * 默认 UA 顶掉 → CDN 403。这里先把显式 UA 摘出来当唯一 UA，
+ * 其余头原样保留，拼头顺序不再影响结果。
+ */
+internal object RequestHeaderPolicy {
+
+    data class Resolved(val userAgent: String, val properties: Map<String, String>)
+
+    fun resolve(headers: Map<String, String>, fallbackUserAgent: String): Resolved {
+        // 头名大小写不敏感；多个 UA 时取第一个非空，其余一律摘掉防重复头
+        val explicit = headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) && it.value.isNotBlank() }
+            ?.value
+        val properties = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+        return Resolved(explicit ?: fallbackUserAgent, properties)
+    }
+}
+
+/**
+ * 主备直链切换口径（纯逻辑，单测守）：主链失败时什么情况
+ * 可以切备用链。只切一次、只切 http(s)、备用与主链不同才切；
+ * UrlNotReady 是懒解析未就绪（走 warmUp 重解析），切备用链
+ * 无意义且会掩盖它，必须原样上抛。
+ */
+internal object BackupUrlPolicy {
+
+    fun backupToTry(primaryUrl: String, backupUrl: String?, alreadyTried: Boolean): String? {
+        if (alreadyTried || backupUrl.isNullOrBlank() || backupUrl == primaryUrl) return null
+        val scheme = backupUrl.substringBefore("://", "").lowercase()
+        if (scheme != "http" && scheme != "https") return null
+        return backupUrl
+    }
+
+    fun isSwitchableFailure(error: Throwable): Boolean =
+        error is IOException && error !is UrlNotReadyException
+}
 
 /**
  * 按 URL 注入请求头（User-Agent / Referer / Cookie 等），用于防止直链 403。
  * ExoPlayer 每次 open 前都会走这里，所以解析出直链后再登记头也能生效。
+ *
+ * 主备切换：[backupUrlFor] 给出同流备用 CDN 直链时，主链 open
+ * 失败（403/连接失败等）或 read 中途断流，自动切备用链继续，
+ * 不必整首重解析、不打断播放。read 中途切换按已读字节数做
+ * Range 偏移续读（同流同内容，偏移语义成立）；只切一次，
+ * 备用链再失败原样上抛进播放器自愈链。
  */
 class HeaderInjectingDataSource(
     private val factoryFor: (Map<String, String>) -> DataSource,
@@ -20,6 +74,8 @@ class HeaderInjectingDataSource(
      * 本地文件不计。回调在 Loader 线程，必须轻量非阻塞。
      */
     private val onNetworkBytes: ((Long) -> Unit)? = null,
+    /** 主直链 → 同流备用直链；null/不传 = 无备用链，行为与旧版一致 */
+    private val backupUrlFor: ((Uri) -> String?)? = null,
 ) : DataSource {
 
     private var delegate: DataSource? = null
@@ -32,6 +88,11 @@ class HeaderInjectingDataSource(
     var localFactory: DataSource.Factory? = null
     private val listeners = mutableListOf<TransferListener>()
 
+    // 主备切换状态（Loader 线程单线程访问，无需同步）
+    private var openSpec: DataSpec? = null
+    private var backupTried: Boolean = false
+    private var bytesRead: Long = 0L
+
     override fun addTransferListener(transferListener: TransferListener) {
         if (transferListener !in listeners) listeners += transferListener
         delegate?.addTransferListener(transferListener)
@@ -41,8 +102,23 @@ class HeaderInjectingDataSource(
         // 二次 open 先关旧 delegate，否则连接泄漏
         runCatching { delegate?.close() }
         delegate = null
+        openSpec = dataSpec
+        backupTried = false
+        bytesRead = 0L
         val scheme = dataSpec.uri.scheme?.lowercase()
         delegateIsNetwork = scheme == "http" || scheme == "https"
+        return try {
+            openDelegate(dataSpec)
+        } catch (e: Exception) {
+            // 主链 open 失败（403/连不上）：有备用链就切过去再 open，
+            // 备用链的失败原样上抛，不叠加主链错误掩盖真实原因
+            val backup = switchableBackup(dataSpec, e) ?: throw e
+            backupTried = true
+            openDelegate(dataSpec.buildUpon().setUri(Uri.parse(backup)).build())
+        }
+    }
+
+    private fun openDelegate(dataSpec: DataSpec): Long {
         val created = if (delegateIsNetwork || localFactory == null) {
             factoryFor(headersFor(dataSpec.uri))
         } else {
@@ -60,12 +136,44 @@ class HeaderInjectingDataSource(
         }
     }
 
+    /** 当前失败可否切备用链；可切返回备用 URL，否则 null */
+    private fun switchableBackup(dataSpec: DataSpec, error: Throwable): String? {
+        if (!delegateIsNetwork || !BackupUrlPolicy.isSwitchableFailure(error)) return null
+        val backup = backupUrlFor?.invoke(dataSpec.uri) ?: return null
+        return BackupUrlPolicy.backupToTry(dataSpec.uri.toString(), backup, backupTried)
+    }
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val read = (delegate ?: throw java.io.IOException("DataSource 未 open"))
-            .read(buffer, offset, length)
-        if (read > 0 && delegateIsNetwork) {
-            // 计量失败绝不打断播放
-            runCatching { onNetworkBytes?.invoke(read.toLong()) }
+        val current = delegate ?: throw IOException("DataSource 未 open")
+        val read = try {
+            current.read(buffer, offset, length)
+        } catch (e: Exception) {
+            // 中途断流：切备用链按已读位置续读一次。位置 = 本次 open
+            // 的起始偏移 + 已读字节（同流同内容，Range 偏移成立）；
+            // length 上限随之扣减已读部分，不越过原请求范围。
+            val spec = openSpec ?: throw e
+            val backup = switchableBackup(spec, e) ?: throw e
+            backupTried = true
+            runCatching { current.close() }
+            delegate = null
+            val resumeSpec = spec.buildUpon()
+                .setUri(Uri.parse(backup))
+                .setPosition(spec.position + bytesRead)
+                .apply {
+                    if (spec.length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                        setLength((spec.length - bytesRead).coerceAtLeast(0L))
+                    }
+                }
+                .build()
+            openDelegate(resumeSpec)
+            return read(buffer, offset, length)
+        }
+        if (read > 0) {
+            bytesRead += read
+            if (delegateIsNetwork) {
+                // 计量失败绝不打断播放
+                runCatching { onNetworkBytes?.invoke(read.toLong()) }
+            }
         }
         return read
     }
@@ -73,6 +181,7 @@ class HeaderInjectingDataSource(
     override fun close() {
         runCatching { delegate?.close() }
         delegate = null
+        openSpec = null
     }
 
     override fun getUri(): Uri? = delegate?.uri
@@ -85,24 +194,53 @@ object HeaderAwareDataSources {
 
     private val DEFAULT_USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
 
+    /**
+     * [okHttpClient] 非空时播放流走 OkHttp（与解析/搜索共用同一连接池：
+     * 同一 CDN 的下一首歌复用已建好的 TLS 连接，省掉 TCP+TLS 握手；
+     * HTTP/2 多路复用也一并拿到）。调用方负责传**派生** client：
+     * 摘掉计量/守卫拦截器（播放字节已由 onNetworkBytes 计量，
+     * 再走 DataUsageInterceptor 会双计；守卫拦截器是给网关密钥的，
+     * 不该拦 CDN 直链），并关跨协议重定向与旧实现保持同一口径。
+     * 为空时回退 DefaultHttpDataSource（双耳/DJ 等次级播放器暂未注入）。
+     *
+     * [backupUrlFor] 非空时主链失败自动切同流备用链
+     * （见 [HeaderInjectingDataSource]）；备用链请求头按备用 URL
+     * 查 [headersFor]，解析层登记时已把主链头同口径登记到备用
+     * URL 上（UrlResolver.put），Referer/UA 不因切换丢失。
+     */
     fun create(
         context: Context? = null,
         headersFor: (Uri) -> Map<String, String>,
         userAgent: String? = null,
         onNetworkBytes: ((Long) -> Unit)? = null,
+        okHttpClient: OkHttpClient? = null,
+        backupUrlFor: ((Uri) -> String?)? = null,
     ): DataSource.Factory = DataSource.Factory {
         HeaderInjectingDataSource(
             onNetworkBytes = onNetworkBytes,
+            backupUrlFor = backupUrlFor,
             factoryFor = { headers ->
-                DefaultHttpDataSource.Factory()
-                    .setUserAgent(userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT)
-                    .setDefaultRequestProperties(headers)
-                    // 跨协议重定向会把 Cookie/Referer 等请求头带到 http 明文或第三方主机，关掉。
-                    // 直链本身是 http 时首请求不受影响（用户允许明文的回退路径仍可用）。
-                    .setAllowCrossProtocolRedirects(false)
-                    .setConnectTimeoutMs(20_000)
-                    .setReadTimeoutMs(25_000)
-                    .createDataSource()
+                // 显式 UA 优先：headers 里的 User-Agent 不被默认 UA 覆盖
+                val fallback = userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT
+                val resolved = RequestHeaderPolicy.resolve(headers, fallback)
+                if (okHttpClient != null) {
+                    // Factory 每次 open 新建、client 全局共享：请求头按 URL 现注入，
+                    // 连接池/DNS/TLS 会话都在 client 里复用，不随 Factory 重建丢失。
+                    OkHttpDataSource.Factory(okHttpClient)
+                        .setUserAgent(resolved.userAgent)
+                        .setDefaultRequestProperties(resolved.properties)
+                        .createDataSource()
+                } else {
+                    DefaultHttpDataSource.Factory()
+                        .setUserAgent(resolved.userAgent)
+                        .setDefaultRequestProperties(resolved.properties)
+                        // 跨协议重定向会把 Cookie/Referer 等请求头带到 http 明文或第三方主机，关掉。
+                        // 直链本身是 http 时首请求不受影响（用户允许明文的回退路径仍可用）。
+                        .setAllowCrossProtocolRedirects(false)
+                        .setConnectTimeoutMs(20_000)
+                        .setReadTimeoutMs(25_000)
+                        .createDataSource()
+                }
             },
             headersFor = headersFor,
         ).apply {

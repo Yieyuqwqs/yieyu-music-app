@@ -10,6 +10,7 @@ import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
 import com.yieyu.core.domain.util.LogRedactor
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
+import com.yieyu.core.player.playback.ResolveRace
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -18,10 +19,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 
 /**
@@ -77,13 +74,12 @@ abstract class AppModule {
         /** 整条解析链总预算：点歌后最迟此时给出结果或明确失败 */
         private const val CHAIN_TIMEOUT_MS = 18_000L
 
-        /** 剩余预算不足此值不再新开通道（开了也只会超时，徒增等待） */
-        private const val MIN_CHANNEL_SLICE_MS = 3_000L
-
+        // 通道预算与底层 callTimeout(10s) 对齐（ResolveRace 单一事实源）：
+        // 预算短于 callTimeout 会先掐死通道、socket 还占连接等自己超时
         private fun channelBudgetMs(channel: ResolveChannel): Long = when (channel) {
-            ResolveChannel.DIRECT -> 8_000L
-            ResolveChannel.GATEWAY -> 12_000L
-            ResolveChannel.CUSTOM -> 10_000L
+            ResolveChannel.DIRECT -> ResolveRace.DIRECT_LANE_BUDGET_MS
+            ResolveChannel.GATEWAY -> ResolveRace.GATEWAY_LANE_BUDGET_MS
+            ResolveChannel.CUSTOM -> ResolveRace.CUSTOM_LANE_BUDGET_MS
         }
 
         @Provides
@@ -107,92 +103,59 @@ abstract class AppModule {
                     "order=${order.joinToString(",") { it.name }} " +
                     "disabled=${disabled.joinToString(",") { it.name }}",
             )
-            val failures = mutableListOf<String>()
-            // 解析总预算（根因修复，2026-12-12 真机「缓冲中不解析」）：
-            // 以前三通道串行且各自无超时——直连慢、网关探测+逐档降档、
-            // 自定义源逐脚本逐档（单档最长约 55 秒）叠起来可达数分钟，
-            // 界面只有「缓冲中」。现在每通道有预算、整链有总预算，
-            // 超时即记明原因转下一通道，总预算耗尽如实汇总报错，
-            // 绝不无限缓冲。预算按实测留余量：网关单请求约 1.3 秒，
-            // 探测+五档梯子约 8 秒内；直连 1-2 请求；自定义源初始化
-            // +一两次脚本请求。底层 OkHttp 另有 callTimeout 真取消
-            // 阻塞读（协程取消停不下 socket 读，见 ResolveClient）。
-            val chainStartedAt = System.currentTimeMillis()
-            for (channel in order) {
-                if (channel in disabled) continue
-                val remainingMs = CHAIN_TIMEOUT_MS -
-                    (System.currentTimeMillis() - chainStartedAt)
-                if (remainingMs < MIN_CHANNEL_SLICE_MS) {
-                    failures += "${channel.label}：解析总预算已耗尽，未尝试"
-                    continue
-                }
-                val budgetMs = minOf(channelBudgetMs(channel), remainingMs)
-                val channelStartedAt = System.currentTimeMillis()
-                try {
-                    val playUrl = withTimeout(budgetMs) {
-                        when (channel) {
-                            // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
-                            ResolveChannel.GATEWAY -> getPlayUrl(song, quality).getOrThrow()
-                            ResolveChannel.DIRECT, ResolveChannel.CUSTOM ->
-                                channelProviders.firstOrNull { it.channel == channel }
-                                    ?.resolve(song, quality)
-                        }
+            // 秒播竞速（2026-12-12 用户明确：不要等，要秒播）：三通道
+            // 并行同时跑、先到先得、取消败者，成功延迟≈最快成功通道；
+            // 首到结果降档或更高优先级通道待定时开 250ms 宽限窗口保
+            // 音质/登录态（ResolveRace），完美结果零等待。全部失败仍受
+            // 整链总预算封顶并汇总通道明细，绝不无限缓冲。R8 全开
+            // 不动，音质与通道一个不砍。
+            val lanes = order.filter { it !in disabled }.mapIndexed { index, channel ->
+                ResolveRace.Lane(
+                    channel.label,
+                    index,
+                    budgetMs = channelBudgetMs(channel),
+                    callTimeoutMs = ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
+                ) {
+                    when (channel) {
+                        // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
+                        ResolveChannel.GATEWAY -> getPlayUrl(song, quality).getOrThrow()
+                        ResolveChannel.DIRECT, ResolveChannel.CUSTOM ->
+                            channelProviders.firstOrNull { it.channel == channel }
+                                ?.resolve(song, quality)
                     }
-                    if (playUrl != null) {
-                        logInfo("resolve ok channel=${channel.name} " +
-                                "platform=${song.source.name} " +
-                                "actualQuality=${playUrl.quality.name} " +
-                                "encrypted=${playUrl.encrypted} " +
-                                "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
-                        )
-                        return@PlayUrlProvider ResolvedSource(
-                            url = playUrl.url,
-                            headers = playUrl.headers,
-                            expiresAtMs = playUrl.expiresAt,
-                            encrypted = playUrl.encrypted,
-                            fallbackUrl = playUrl.fallbackUrl,
-                            actualQuality = playUrl.quality,
-                        )
-                    }
-                    // 通道未注册/对这首歌无结果：记一笔，继续下一通道
-                    logInfo("resolve empty channel=${channel.name} " +
-                            "platform=${song.source.name} " +
-                            "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
-                    )
-                    failures += "${channel.label}：暂无可用解析"
-                } catch (e: TimeoutCancellationException) {
-                    // 父协程被取消（切歌/连点）与本通道超时长得一样：
-                    // 前者必须原样上抛，后者记为本通道失败继续下一条
-                    if (!currentCoroutineContext().isActive) throw e
-                    logWarn(
-                        "resolve timeout channel=${channel.name} " +
-                            "platform=${song.source.name} budgetMs=$budgetMs",
-                    )
-                    failures += "${channel.label}：超时（${budgetMs / 1000} 秒未返回）"
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logWarn(LogRedactor.redact(
-                            "resolve fail channel=${channel.name} " +
-                                "platform=${song.source.name} " +
-                                "error=${e.javaClass.simpleName}: ${e.message} " +
-                                "elapsedMs=${System.currentTimeMillis() - channelStartedAt}",
-                        ),
-                    )
-                    failures += "${channel.label}：${e.message ?: e.javaClass.simpleName}"
                 }
             }
-            logWarn(LogRedactor.redact(
-                    "resolve all-failed platform=${song.source.name} " +
-                        "quality=${quality.name} failures=${failures.joinToString(";")}",
-                ),
+            if (lanes.isEmpty()) {
+                throw IllegalStateException(
+                    "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
+                )
+            }
+            val chainStartedAt = System.currentTimeMillis()
+            val playUrl = try {
+                withTimeout(CHAIN_TIMEOUT_MS) {
+                    ResolveRace.race(lanes, requestedQuality = quality, qualityOf = { it.quality })
+                }
+            } catch (e: ResolveRace.AllFailed) {
+                logWarn(LogRedactor.redact(
+                        "resolve all-failed platform=${song.source.name} " +
+                            "quality=${quality.name} failures=${e.failures.joinToString(";")}",
+                    ),
+                )
+                throw e
+            }
+            logInfo("resolve ok platform=${song.source.name} " +
+                    "actualQuality=${playUrl.quality.name} " +
+                    "encrypted=${playUrl.encrypted} " +
+                    "elapsedMs=${System.currentTimeMillis() - chainStartedAt}",
             )
-            throw IllegalStateException(
-                if (failures.isEmpty()) {
-                    "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个"
-                } else {
-                    "解析失败（${failures.joinToString("；")}）"
-                },
+            return@PlayUrlProvider ResolvedSource(
+                url = playUrl.url,
+                headers = playUrl.headers,
+                expiresAtMs = playUrl.expiresAt,
+                encrypted = playUrl.encrypted,
+                fallbackUrl = playUrl.fallbackUrl,
+                backupUrl = playUrl.backupUrl,
+                actualQuality = playUrl.quality,
             )
         }
     }

@@ -10,6 +10,11 @@ import com.yieyu.core.network.account.CookieHeaders
 import com.yieyu.core.network.account.PlatformAccountStore
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,20 +30,23 @@ import kotlinx.serialization.json.putJsonArray
  * 2026-12-11 匿名实测（只探元数据与直链 Range 可达性，不下完整音频）：
  * - 酷狗 `m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=`：
  *   免费曲目 status=1 给 128k mp3 直链（Range 206）；付费曲目 status=0
- *   「需要付费」、url 为空。已登录且要高音质时先走官方 Web 签名路径
+ *   「需要付费」、url 为空。已登录时官方 Web 签名路径
  *   `wwwapi.kugou.com/play/songinfo`（见 [KugouWwwapi]，带用户自己的
- *   cookie/token/dfid 按权益出链），失败自动回退 playInfo；匿名
+ *   cookie/token/dfid 按权益出链）：高音质先走它、失败回退
+ *   playInfo，标准档付费曲目 playInfo 无链后再走它；匿名
  *   songinfo 实测回 SSA 风控 30020，故匿名不走、只用 playInfo。
  *   tracker 回 errcode=20028，不走。
  * - 哔哩 `x/player/pagelist` + `x/player/playurl?fnval=16`：dash 音频流
- *   （30280 约 192k AAC）匿名可达，但 CDN 认 Referer，缺了回 403。
+ *   （30280 约 192k AAC）匿名可达，但 CDN 认桌面 UA + Referer，
+ *   缺任一回 403；backupUrl 备用链随直链保留为 fallback。
  * - 汽水 `luna/h5/track_v2`：video_model 给明文 m4a（无 enca/senc 盒）；
  *   版权曲目匿名只有 30–60 秒试听，靠 video_duration 与 track.duration
  *   比对拦截，绝不拿试听冒充全曲。网关给的汽水直链是 CENC 加密的
  *   （enca/sinf/schm/tenc/senc 盒实测），本机无解密，见 MusicApiServiceImpl。
  * - QQ `u.y.qq.com` musicu vkey：匿名回 retcode=104009（invalidq）、
  *   purl 为空，免费曲目也一样——直连必须登录（comm.authst=musickey）。
- *   未登录直接如实报错引导登录，不浪费一次注定失败的请求。
+ *   未登录直接如实报错引导登录，不浪费一次注定失败的请求。登录后
+ *   FLAC/320/128 三档文件名合并一次请求、guid 每请求随机。
  *
  * 网易云/酷我网关解析本就全通，不重复造直连（返回 null 跳过本通道）；
  * JOOX 走 web_get_songinfo 直连（见 JooxSearchProvider，地区受限
@@ -64,6 +72,7 @@ class DirectPlayResolver @Inject constructor(
                 headers = resolved.headers,
                 encrypted = resolved.encrypted,
                 fallbackUrl = resolved.fallbackUrl,
+                backupUrl = resolved.backupUrl,
             )
         }
 
@@ -94,62 +103,48 @@ class DirectPlayResolver @Inject constructor(
             // 实测匿名 vkey 恒回 104009；如实引导登录，网关通道随后兜底
             throw SourceError(401, "QQ 直连播放需先登录（设置→平台账号），匿名取流被服务端拒绝")
         }
-        var lastRetcode: Int? = null
-        for (tier in qqTiers(quality)) {
-            val body = buildJsonObject {
-                put("comm", buildJsonObject {
-                    put("ct", 24)
-                    put("cv", 0)
-                    put("uin", uin)
-                    // musickey 只发往 u.y.qq.com（本请求），不进网关/日志
-                    put("authst", musickey)
-                })
-                put("req_0", buildJsonObject {
-                    put("module", "vkey.GetVkeyServer")
-                    put("method", "CgiGetVkey")
-                    put("param", buildJsonObject {
-                        put("guid", "1234567890")
-                        putJsonArray("songmid") { add(kotlinx.serialization.json.JsonPrimitive(mid)) }
-                        putJsonArray("songtype") { add(kotlinx.serialization.json.JsonPrimitive(0)) }
-                        put("uin", uin)
-                        put("loginflag", 1)
-                        put("platform", "20")
-                        putJsonArray("filename") {
-                            add(kotlinx.serialization.json.JsonPrimitive(tier.filename(mid)))
-                        }
-                    })
-                })
-            }.toString()
-            val text = http.postText(
-                "https://u.y.qq.com/cgi-bin/musicu.fcg",
-                MusicPlatform.QQ.label,
-                body = body,
-                headers = mapOf("Referer" to "https://y.qq.com/"),
+        // 秒播：三档文件名合并进一次 vkey 请求（songmid/songtype/
+        // filename 三个数组逐项对应，midurlinfo 逐项回 purl），
+        // 不再每档一个请求并行对冲——一次往返就拿到全部档位判定，
+        // 请求数也从至多 3 个降到 1 个。结果仍按档位从高到低取
+        // 第一个有直链的，高档成功绝不拿低档冒充。
+        val tiers = qqTiers(quality)
+        val batch = qqVkey(mid, uin, musickey, tiers)
+        batch.best?.let { entry ->
+            val url = entry.url!!
+            return ResolvedPlay(
+                url = SourceProtocol.toHttps(url),
+                quality = entry.tier.quality,
+                expiresAtMs = null,
+                encrypted = false,
+                fallbackUrl = url.takeIf { it != SourceProtocol.toHttps(it) },
             )
-            val root = PlatformHttp.parseJsonObject(text, json)
-                ?: throw SourceError(502, "QQ 取流返回的不是 JSON")
-            val parsed = parseQqVkey(root)
-            if (parsed.url != null) {
-                return ResolvedPlay(
-                    url = SourceProtocol.toHttps(parsed.url),
-                    quality = tier.quality,
-                    expiresAtMs = null,
-                    encrypted = false,
-                    fallbackUrl = parsed.url.takeIf { it != SourceProtocol.toHttps(it) },
-                )
-            }
-            lastRetcode = parsed.retcode
-            // 104009 是登录态问题，降档也救不了
-            if (parsed.retcode == QQ_RETCODE_NEED_LOGIN) break
+        }
+        if (batch.retcode == QQ_RETCODE_NEED_LOGIN) {
+            throw SourceError(403, "QQ 登录可能已过期，请重新登录后再播")
         }
         throw SourceError(
             403,
-            if (lastRetcode == QQ_RETCODE_NEED_LOGIN) {
-                "QQ 登录可能已过期，请重新登录后再播"
-            } else {
-                "QQ 这首取不到直链（付费/VIP 曲目或无版权，retcode=$lastRetcode）"
-            },
+            "QQ 这首取不到直链（付费/VIP 曲目或无版权，retcode=${batch.retcode}）",
         )
+    }
+
+    /** 单次 vkey 请求要齐全部档位（musickey 只发 u.y.qq.com） */
+    private suspend fun qqVkey(
+        mid: String,
+        uin: String,
+        musickey: String,
+        tiers: List<QqTier>,
+    ): QqVkeyBatch {
+        val text = http.postText(
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            MusicPlatform.QQ.label,
+            body = qqVkeyRequestBody(mid, uin, musickey, tiers, qqGuid()),
+            headers = mapOf("Referer" to "https://y.qq.com/"),
+        )
+        val root = PlatformHttp.parseJsonObject(text, json)
+            ?: throw SourceError(502, "QQ 取流返回的不是 JSON")
+        return parseQqVkey(root, tiers)
     }
 
     // ---------------------------------------------------------------- 酷狗
@@ -158,59 +153,128 @@ class DirectPlayResolver @Inject constructor(
         val hash = song.id.trim().lowercase()
         if (hash.isEmpty()) throw SourceError(400, "这首歌没有酷狗 hash")
         val loggedIn = accountStore.account(MusicPlatform.KUGOU).isLoggedIn
-        // 高音质先走 wwwapi songinfo 签名路径（登录权益出链），
-        // 任何失败（SSA 风控/无权益/网络）都回退下面的 playInfo，
-        // 不让高音质通道的失败把本来能播的 128k 也拖死
-        var songInfoErr: Int? = null
-        val albumAudioId = song.platformAltId?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
-        if (loggedIn && albumAudioId != null &&
-            quality.ordinal > AudioQuality.STANDARD.ordinal
-        ) {
-            val cookie = accountStore.cookie(MusicPlatform.KUGOU)
+        // encode_album_audio_id 的来源是随歌保存的 alt id（搜索/
+        // 歌单的 album_audio_id）；缺失/占位/脏形态判不可用，
+        // 不发空值 wwwapi 请求，正确降级 playInfo（见 KugouWwwapi）
+        val encodeAlbumAudioId =
+            KugouWwwapi.encodeAlbumAudioIdOrNull(song.platformAltId)
+        if (!loggedIn || encodeAlbumAudioId == null) {
+            // 匿名 wwwapi 实测恒回 SSA 风控 30020，不浪费请求
+            return kugouPlayInfoOrThrow(hash, loggedIn, songInfoErr = null)
+        }
+        if (quality == AudioQuality.STANDARD) {
+            // 标准档先 playInfo：免费曲目单步 128k 出链，不平白
+            // 多发 wwwapi、也不拿更高码率冒充 128k 档；付费曲目
+            // playInfo 回「需要付费」无链时，再走 wwwapi 按登录
+            // 权益出链（此前标准档付费歌直接报错，VIP 也播不了）。
+            var playInfoFailure: Exception? = null
             try {
-                val root = http.getJsonObject(
-                    KugouWwwapi.signedUrl(
-                        encodeAlbumAudioId = albumAudioId,
-                        dfid = CookieHeaders.value(cookie, "dfid") ?: "-",
-                        token = CookieHeaders.value(cookie, "token") ?: "",
-                        userid = CookieHeaders.value(cookie, "userid")
-                            ?: accountStore.extra(MusicPlatform.KUGOU, "userid")
-                            ?: "0",
-                    ),
-                    MusicPlatform.KUGOU.label,
-                    headers = mapOf("Referer" to "https://www.kugou.com/"),
-                )
-                if (root != null) {
-                    val result = parseKugouSongInfo(root, song.durationMs)
-                    result.resolved?.let { return it }
-                    songInfoErr = result.errCode
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
+                parseKugouPlayInfo(kugouPlayInfoRoot(hash))?.let { return it }
+            } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // 回退 playInfo；最终错误由 playInfo 的结果如实报
+                playInfoFailure = e
             }
+            val result = kugouWwwapi(song, encodeAlbumAudioId)
+            result.resolved?.let { return it }
+            // playInfo 是网络/协议失败且 wwwapi 也没链：报 playInfo
+            // 的原始失败，不把网络问题误报成「需要付费」
+            playInfoFailure?.let { throw it }
+            throw kugouPaidError(loggedIn, result.errCode)
         }
-        // playInfo 经 PlatformHttp：登录 cookie 只在 https + kugou.com
-        // 后缀白名单时注入、重定向逐跳重判（见 PlatformAccountStore）
+        // 高音质先走 wwwapi songinfo 签名路径（登录权益出链），失败
+        // 回退 playInfo。秒播对冲：wwwapi 600ms 内没出结果（或已失败）
+        // 就把 playInfo 并行发出去——wwwapi 成功且够快时 playInfo
+        // 根本不发（不平白加请求）；wwwapi 慢/被 SSA 风控拒时，
+        // 回退链已经在路上，不再串行叠加一整个往返（单步约 1.1–1.6 秒）。
+        // 判定顺序不变：wwwapi 有链永远优先，不拿 128k 冒充高音质。
+        return coroutineScope {
+            val releasePlayInfo = CompletableDeferred<Unit>()
+            val playInfo = async {
+                withTimeoutOrNull(KUGOU_HEDGE_MS) { releasePlayInfo.await() }
+                try {
+                    Result.success(kugouPlayInfoRoot(hash))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure<JsonObject>(e)
+                }
+            }
+            val result = try {
+                kugouWwwapi(song, encodeAlbumAudioId)
+            } catch (e: CancellationException) {
+                playInfo.cancel()
+                throw e
+            }
+            result.resolved?.let {
+                playInfo.cancel()
+                return@coroutineScope it
+            }
+            releasePlayInfo.complete(Unit)
+            val root = playInfo.await().getOrThrow()
+            parseKugouPlayInfo(root)
+                ?: throw kugouPaidError(loggedIn, result.errCode)
+        }
+    }
+
+    /**
+     * wwwapi songinfo 一次尝试：拿到直链或拒绝 err_code；网络/
+     * 非 JSON 失败收敛为无链无码，由调用方回退/如实报错。
+     * cookie/token/dfid 只发 wwwapi.kugou.com（白名单逐跳重判）。
+     */
+    private suspend fun kugouWwwapi(
+        song: Song,
+        encodeAlbumAudioId: String,
+    ): KugouSongInfoResult = try {
+        val cookie = accountStore.cookie(MusicPlatform.KUGOU)
         val root = http.getJsonObject(
+            KugouWwwapi.signedUrl(
+                encodeAlbumAudioId = encodeAlbumAudioId,
+                dfid = CookieHeaders.value(cookie, "dfid") ?: "-",
+                token = CookieHeaders.value(cookie, "token") ?: "",
+                userid = CookieHeaders.value(cookie, "userid")
+                    ?: accountStore.extra(MusicPlatform.KUGOU, "userid")
+                    ?: "0",
+            ),
+            MusicPlatform.KUGOU.label,
+            headers = mapOf("Referer" to "https://www.kugou.com/"),
+        )
+        root?.let { parseKugouSongInfo(it, song.durationMs) }
+            ?: KugouSongInfoResult(null, null)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        KugouSongInfoResult(null, null)
+    }
+
+    /** playInfo 原始响应；cookie 只在 https + kugou.com 白名单时注入 */
+    private suspend fun kugouPlayInfoRoot(hash: String): JsonObject =
+        http.getJsonObject(
             "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo" +
                 "&hash=${PlatformHttp.encode(hash)}",
             MusicPlatform.KUGOU.label,
         ) ?: throw SourceError(502, "酷狗播放接口返回的不是 JSON")
-        return parseKugouPlayInfo(root)
-            ?: throw SourceError(
-                403,
-                (if (loggedIn) {
-                    "酷狗这首需要付费/VIP，当前账号也取不到直链"
-                } else {
-                    "酷狗这首需要付费/VIP，匿名直连拿不到（登录 VIP 账号后可直连）"
-                }) + (songInfoErr?.let {
-                    "（高音质通道回 err_code=$it" +
-                        if (it == 30020) "，服务端风控验证未通过）" else "）"
-                } ?: ""),
-            )
-    }
+
+    private suspend fun kugouPlayInfoOrThrow(
+        hash: String,
+        loggedIn: Boolean,
+        songInfoErr: Int?,
+    ): ResolvedPlay =
+        parseKugouPlayInfo(kugouPlayInfoRoot(hash))
+            ?: throw kugouPaidError(loggedIn, songInfoErr)
+
+    private fun kugouPaidError(loggedIn: Boolean, songInfoErr: Int?): SourceError =
+        SourceError(
+            403,
+            (if (loggedIn) {
+                "酷狗这首需要付费/VIP，当前账号也取不到直链"
+            } else {
+                "酷狗这首需要付费/VIP，匿名直连拿不到（登录 VIP 账号后可直连）"
+            }) + (songInfoErr?.let {
+                "（wwwapi 通道回 err_code=$it" +
+                    if (it == 30020) "，服务端风控验证未通过）" else "）"
+            } ?: ""),
+        )
 
     // ---------------------------------------------------------------- 哔哩
 
@@ -218,12 +282,19 @@ class DirectPlayResolver @Inject constructor(
         // id 形态 BVxxx（默认 P1）/ BVxxx#页码（菜单里选定的分P），见 BilibiliPlay
         val (bvid, page) = bilibiliIdParts(song.id)
             ?: throw SourceError(400, "这首歌没有哔哩 bvid")
-        val pageRoot = http.getJsonObject(
-            "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
-            MusicPlatform.BILIBILI.label,
-            headers = BILIBILI_DESKTOP_HEADERS,
-        ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")
-        val pages = parseBilibiliPagelist(pageRoot)
+        // pagelist 省不掉（playurl 无 cid 实测 -400），但 cid 是静态
+        // 属性：选分P/重复播放时走进程内缓存，串行步 2 → 1
+        val pages = BilibiliPagelistCache.get(bvid) ?: run {
+            val pageRoot = http.getJsonObject(
+                "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
+                MusicPlatform.BILIBILI.label,
+                headers = BILIBILI_DESKTOP_HEADERS,
+            ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")
+            // code!=0 按真实 code 报（-403/-412 风控、-404 下架、
+            // -400 参数错分开），不一律吞成 404 无分P
+            bilibiliApiError(pageRoot, "分P接口")?.let { throw it }
+            parseBilibiliPagelist(pageRoot).also { BilibiliPagelistCache.put(bvid, it) }
+        }
         if (pages.isEmpty()) {
             throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
         }
@@ -237,14 +308,7 @@ class DirectPlayResolver @Inject constructor(
             MusicPlatform.BILIBILI.label,
             headers = BILIBILI_DESKTOP_HEADERS,
         ) ?: throw SourceError(502, "哔哩播放接口返回的不是 JSON")
-        val code = playRoot.int("code")
-        if (code != null && code != 0) {
-            throw SourceError(
-                if (code in 100..599) code else 403,
-                "哔哩播放接口拒绝（code=$code）" +
-                    if (code == -403 || code == -404) "，可能需要登录或视频已下架" else "",
-            )
-        }
+        bilibiliApiError(playRoot, "播放接口")?.let { throw it }
         return parseBilibiliDashAudio(playRoot, quality)
             ?: throw SourceError(404, "哔哩这个视频没有可用的音频流")
     }
@@ -303,6 +367,9 @@ class DirectPlayResolver @Inject constructor(
 
     private companion object {
         const val QQ_RETCODE_NEED_LOGIN = 104009
+
+        /** 酷狗 wwwapi 对冲延迟：超过它还没出链就并行发 playInfo */
+        const val KUGOU_HEDGE_MS = 600L
     }
 }
 
@@ -326,18 +393,101 @@ internal fun qqTiers(requested: AudioQuality): List<QqTier> {
         .ifEmpty { all.takeLast(1) }
 }
 
-internal data class QqVkeyResult(val url: String?, val retcode: Int?)
+/**
+ * vkey 的 guid：每请求随机 10 位数字串（首位非 0）。写死同一个
+ * guid 会让所有用户/所有请求在服务端眼里是同一台设备，风控与
+ * 限流都按它聚合；随机化后与真实客户端的每会话 guid 同形。
+ */
+internal fun qqGuid(random: kotlin.random.Random = kotlin.random.Random.Default): String =
+    buildString(10) {
+        append('1' + random.nextInt(9))
+        repeat(9) { append('0' + random.nextInt(10)) }
+    }
 
-internal fun parseQqVkey(root: JsonObject): QqVkeyResult {
+/**
+ * 一次 vkey 请求要齐全部档位：songmid/songtype/filename 三个数组
+ * 逐项对应（同一首歌重复 mid、文件名按档位从高到低），服务端在
+ * midurlinfo 里逐项回 purl，无权益的档位 purl 为空。
+ */
+internal fun qqVkeyRequestBody(
+    mid: String,
+    uin: String,
+    musickey: String,
+    tiers: List<QqTier>,
+    guid: String,
+): String = buildJsonObject {
+    put("comm", buildJsonObject {
+        put("ct", 24)
+        put("cv", 0)
+        put("uin", uin)
+        // musickey 只发往 u.y.qq.com（本请求），不进网关/日志
+        put("authst", musickey)
+    })
+    put("req_0", buildJsonObject {
+        put("module", "vkey.GetVkeyServer")
+        put("method", "CgiGetVkey")
+        put("param", buildJsonObject {
+            put("guid", guid)
+            putJsonArray("songmid") {
+                tiers.forEach { add(kotlinx.serialization.json.JsonPrimitive(mid)) }
+            }
+            putJsonArray("songtype") {
+                tiers.forEach { add(kotlinx.serialization.json.JsonPrimitive(0)) }
+            }
+            put("uin", uin)
+            put("loginflag", 1)
+            put("platform", "20")
+            putJsonArray("filename") {
+                tiers.forEach {
+                    add(kotlinx.serialization.json.JsonPrimitive(it.filename(mid)))
+                }
+            }
+        })
+    })
+}.toString()
+
+/** 一档的 vkey 结果：url 为 sip+purl，无权益/无版权时为 null */
+internal data class QqVkeyEntry(val tier: QqTier, val url: String?)
+
+/** 一次 vkey 请求的全部档位结果（按请求档位从高到低） */
+internal data class QqVkeyBatch(val entries: List<QqVkeyEntry>, val retcode: Int?) {
+    /** 最高可用档；全无直链为 null */
+    val best: QqVkeyEntry? get() = entries.firstOrNull { it.url != null }
+}
+
+/**
+ * vkey 响应 → 逐档结果。条目与档位的对应先认条目自带的文件名
+ * （filename 字段或 purl 的档位前缀 F000/M800/M500），认不出才
+ * 按 midurlinfo 下标对应请求顺序——服务端重排/去重时也不会把
+ * 低档链报成高档。sip 取首个可用域名与 purl 拼接。
+ */
+internal fun parseQqVkey(root: JsonObject, tiers: List<QqTier>): QqVkeyBatch {
     val data = ((root["req_0"] as? JsonObject)?.get("data") as? JsonObject)
-        ?: return QqVkeyResult(null, root.int("code"))
+        ?: return QqVkeyBatch(
+            tiers.map { QqVkeyEntry(it, null) },
+            root.int("code"),
+        )
     val retcode = data.int("retcode")
-    val info = ((data["midurlinfo"] as? JsonArray)?.firstOrNull() as? JsonObject)
-    val purl = info?.str("purl")
     val sip = ((data["sip"] as? JsonArray)?.firstOrNull()
         as? kotlinx.serialization.json.JsonPrimitive)?.content
-    if (purl.isNullOrBlank() || sip.isNullOrBlank()) return QqVkeyResult(null, retcode)
-    return QqVkeyResult(sip + purl, retcode)
+        ?.takeIf { it.isNotBlank() }
+    val infos = ((data["midurlinfo"] as? JsonArray)?.mapNotNull { it as? JsonObject })
+        .orEmpty()
+    val urlByTier = HashMap<QqTier, String>()
+    infos.forEachIndexed { index, info ->
+        val purl = info.str("purl")?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+        if (sip == null) return@forEachIndexed
+        val named = info.str("filename") ?: purl
+        val tier = tiers.firstOrNull { named.startsWith(it.prefix) }
+            ?: tiers.getOrNull(index)
+            ?: return@forEachIndexed
+        // 同档多条只留第一条（服务端优先序）
+        if (tier !in urlByTier) urlByTier[tier] = sip + purl
+    }
+    return QqVkeyBatch(
+        entries = tiers.map { QqVkeyEntry(it, urlByTier[it]) },
+        retcode = retcode,
+    )
 }
 
 /** 酷狗 playInfo：status=1 且 url 非空才算拿到；付费曲目 status=0/url 空 */

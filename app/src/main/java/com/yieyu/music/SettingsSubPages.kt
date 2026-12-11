@@ -728,7 +728,14 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     )
     if (state.remoteOverrideBaseUrl != null) {
         SettingsNote(
-            "已被远程配置覆盖：实际使用 ${state.remoteOverrideBaseUrl}，这里填的地址当前不生效",
+            if (state.customized) {
+                // 用户自定义优先：远程下发不覆盖，别再报「不生效」吓人
+                "远程配置下发了地址 ${state.remoteOverrideBaseUrl}，但你已保存的自定义地址优先，" +
+                    "实际使用上面填的地址"
+            } else {
+                "已被远程配置覆盖：实际使用 ${state.remoteOverrideBaseUrl}，这里填的地址当前不生效；" +
+                    "填入自己的地址并点「应用」后，你的地址优先"
+            },
         )
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -757,8 +764,34 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         isPassword = true,
     )
     if (state.remoteOverrideApiKey) {
-        SettingsNote("已被远程配置覆盖：实际使用远程下发的 API_KEY，这里填的密钥当前不生效")
+        SettingsNote(
+            if (state.customized) {
+                // 自定义网关只用用户自己的密钥，远程密钥不会发过去
+                "远程配置下发了 API_KEY，但你用的是自定义解析地址，实际使用上面填的密钥，" +
+                    "远程密钥不会发给你的网关"
+            } else {
+                "已被远程配置覆盖：实际使用远程下发的 API_KEY，这里填的密钥当前不生效；" +
+                    "保存自定义解析地址后改用你填的密钥"
+            },
+        )
     }
+    SettingsTechField(
+        label = "网关卡密（QQ/酷狗等取链被要求卡密时填）",
+        value = state.gatewayCardKey,
+        placeholder = "自己填，应用不内置；没卡密可留空",
+        onChange = viewModel::onGatewayCardKey,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Next,
+        ),
+        isPassword = true,
+    )
+    SettingsNote(
+        "网关卡密加密保存在本机，不进备份、不进日志，只发给上面配置的解析网关。" +
+            "留空时继续用上面的 API_KEY；点「应用」保存，「恢复默认」会清除卡密。",
+    )
     SettingsNote("当前平台「${state.platform}」：${state.platformNote}")
     SettingsTechField(
         label = "KEY_HEADER（仅 LX-Source 网关用）",
@@ -1340,7 +1373,7 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
             "文件带格式版本与校验和，损坏会被拒绝。与资料库页的备份是同一份数据。",
     )
     SettingsNote(
-        "不会导出：解析服务地址与密钥、cookie/登录态、背景图/视频壁纸/字体文件、" +
+        "不会导出：解析服务地址与密钥、网关卡密、cookie/登录态、背景图/视频壁纸/字体文件、" +
             "下载任务与目录授权、播放队列、听歌统计、智能缓存与录音文件本体。",
     )
     Button(

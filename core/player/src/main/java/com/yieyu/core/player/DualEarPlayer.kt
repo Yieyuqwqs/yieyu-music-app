@@ -427,6 +427,8 @@ class DualEarPlayer @Inject constructor(
                     /* handleAudioFocus = */ false,
                 )
                 .setHandleAudioBecomingNoisy(true)
+                // 与主播放器同一组秒播缓冲参数（PlaybackBufferPolicy）
+                .setLoadControl(com.yieyu.core.player.playback.instantLoadControl())
                 .build()
             val ear = Ear(side, processor, player)
             player.addListener(object : Player.Listener {

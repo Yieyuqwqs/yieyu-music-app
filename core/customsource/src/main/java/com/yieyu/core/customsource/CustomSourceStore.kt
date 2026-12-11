@@ -1,10 +1,12 @@
 package com.yieyu.core.customsource
 
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +17,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -29,6 +32,11 @@ import kotlinx.serialization.json.putJsonObject
  *
  * 导入即探活：先在沙箱里跑一遍顶层拿到 inited 声明，跑不通就不落盘，
  * 错误原样返回给 UI——不存一份「装上了但用不了」的假状态。
+ *
+ * 一致性约定：探活在锁外（慢、可取消），落盘在锁内一次性提交且不可
+ * 取消——脚本文件先写临时文件再 rename 替换，索引同理并保留上一份
+ * 好索引作 .bak；任何一步失败都把内存列表与脚本文件回滚到提交前，
+ * 界面报失败时状态就真的没变，报成功时重启后也一定还在。
  */
 class CustomSourceStore(
     private val directory: File,
@@ -48,6 +56,11 @@ class CustomSourceStore(
     /**
      * 从文本导入（粘贴/文件内容都走这里）。[originUrl] 非空表示链接导入，
      * 之后可手动更新。探活失败抛 [CustomSourceException] 且不落盘。
+     *
+     * 重复导入不叠份：内容一模一样（指纹相同）或来自同一链接的，
+     * 原地刷新那一份并启用、排到最前——用户重装同一份脚本想要的是
+     * 「就是它」，不是列表里多一个双胞胎、解析时还试两遍。
+     * [replaceId] 是链接手动更新的原地替换：保留启用状态与位置。
      */
     suspend fun importScript(
         rawText: String,
@@ -58,76 +71,15 @@ class CustomSourceStore(
         val script = ScriptHeader.normalizeImported(rawText)
         val meta = ScriptHeader.parseMeta(script, fallbackName)
         val outcome = probe(script, meta)
-        val source = CustomSource(
-            id = replaceId ?: UUID.randomUUID().toString(),
-            meta = meta,
-            enabled = true,
-            originUrl = originUrl,
-            declaredSources = outcome.declaredSources,
-            updateAlert = outcome.updateAlert,
-            lastError = null,
-            importedAtMs = System.currentTimeMillis(),
-        )
-        mutex.withLock {
-            try {
-                withContext(Dispatchers.IO) {
-                    directory.mkdirs()
-                    scriptFile(source.id).writeText(script, Charsets.UTF_8)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                throw CustomSourceException(
-                    "探活已通过，但保存脚本失败：${e.message ?: e.javaClass.simpleName}",
-                )
-            }
-            val current = _sources.value.filter { it.id != source.id }
-            // 新导入的排最前：用户刚装的源通常就想先用它
-            _sources.value = listOf(source) + current
-            persistLocked()
-        }
-        return source
+        return commitImport(script, meta, outcome, originUrl, replaceId)
     }
 
     /** 从链接导入：只拉脚本文件本身（限长、只认 http/https），拉完走同一探活 */
     suspend fun importFromUrl(url: String): CustomSource {
-        val trimmed = url.trim()
-        if (trimmed.isEmpty()) throw CustomSourceException("链接导入失败：链接是空的")
-        val response = try {
-            http.execute(
-                SandboxRequest(url = trimmed, method = "GET", timeoutMs = 20_000L),
-            )
-        } catch (e: CustomSourceException) {
-            throw CustomSourceException("链接导入失败（下载脚本）：${e.message}")
-        }
-        if (response.statusCode !in 200..299) {
-            throw CustomSourceException(
-                "链接导入失败（下载脚本）：HTTP ${response.statusCode}" +
-                    if (response.statusMessage.isBlank()) "" else " ${response.statusMessage}",
-            )
-        }
-        // 非 UTF-8 响应走 bodyBase64 通道（UTF-16/GBK 脚本文件），
-        // 以前直接看 bodyText 会误报「链接里没有脚本内容」
-        val text = if (response.bodyBase64 != null) {
-            val bytes = runCatching {
-                java.util.Base64.getMimeDecoder().decode(response.bodyBase64)
-            }.getOrElse {
-                throw CustomSourceException("链接导入失败：下载到的内容解不开")
-            }
-            ScriptHeader.decodeImportedBytes(bytes)
-        } else {
-            response.bodyText
-        }
-        if (text.isBlank()) throw CustomSourceException("链接导入失败：链接里没有脚本内容")
-        if (text.trimStart().startsWith("<")) {
-            throw CustomSourceException(
-                "链接导入失败：链接返回的是网页不是脚本文件" +
-                    "（GitHub 等站点要用 raw 原始文件链接）",
-            )
-        }
-        val fallback = trimmed.substringAfterLast('/').substringBefore('?')
-            .removeSuffix(".js").ifBlank { "链接音源" }
-        return importScript(text, fallbackName = fallback, originUrl = trimmed)
+        val normalized = normalizeImportUrl(url)
+        val text = downloadScript(normalized, "链接导入")
+        val fallback = fallbackNameOf(normalized)
+        return importScript(text, fallbackName = fallback, originUrl = normalized)
     }
 
     /** 手动更新链接导入的源：重拉 + 探活，通过才替换，失败保留旧版并记错误 */
@@ -138,24 +90,119 @@ class CustomSourceStore(
             throw CustomSourceException("这个源不是链接导入的，没有可更新的地址")
         }
         return try {
-            val response = http.execute(
-                SandboxRequest(url = existing.originUrl, method = "GET", timeoutMs = 20_000L),
-            )
-            if (response.statusCode !in 200..299) {
-                throw CustomSourceException("更新失败：HTTP ${response.statusCode}")
-            }
+            val text = downloadScript(existing.originUrl, "更新")
             importScript(
-                response.bodyText,
+                text,
                 fallbackName = existing.meta.name,
                 originUrl = existing.originUrl,
                 replaceId = existing.id,
-            ).also { updated ->
-                if (!existing.enabled) setEnabled(updated.id, false)
-            }
+            )
         } catch (e: CustomSourceException) {
-            recordError(id, e.message)
+            // 记错误是诊断信息，不能反过来把真正的更新失败原因盖掉
+            runCatching { recordError(id, e.message) }
             throw e
         }
+    }
+
+    /**
+     * 链接导入与手动更新共用的下载：同一套状态码/编码/网页误报判定。
+     * 以前更新走自己的一份简版，只看 bodyText——GBK/UTF-16 的新版
+     * 脚本在更新时会被误报「内容是空的」，链接返回网页时报的也是
+     * 一句看不懂的语法错误。
+     */
+    private suspend fun downloadScript(url: String, action: String): String {
+        val response = try {
+            http.execute(
+                SandboxRequest(
+                    url = url,
+                    method = "GET",
+                    timeoutMs = 20_000L,
+                    maxResponseBytes = SandboxLimits.MAX_IMPORTED_BYTES.toLong(),
+                ),
+            )
+        } catch (e: CustomSourceException) {
+            throw CustomSourceException("${action}失败（下载脚本）：${e.message}")
+        }
+        if (response.statusCode !in 200..299) {
+            throw CustomSourceException(
+                "${action}失败（下载脚本）：HTTP ${response.statusCode}" +
+                    if (response.statusMessage.isBlank()) "" else " ${response.statusMessage}",
+            )
+        }
+        // 非 UTF-8 响应走 bodyBase64 通道（UTF-16/GBK 脚本文件），
+        // 以前直接看 bodyText 会误报「链接里没有脚本内容」
+        val text = if (response.bodyBase64 != null) {
+            val bytes = runCatching {
+                java.util.Base64.getMimeDecoder().decode(response.bodyBase64)
+            }.getOrElse {
+                throw CustomSourceException("${action}失败：下载到的内容解不开")
+            }
+            try {
+                ScriptHeader.decodeImportedBytes(bytes)
+            } catch (e: CustomSourceException) {
+                throw CustomSourceException("${action}失败：${e.message}")
+            }
+        } else {
+            response.bodyText
+        }
+        if (text.isBlank()) throw CustomSourceException("${action}失败：链接里没有脚本内容")
+        if (text.trimStart { it.isWhitespace() || it == '\uFEFF' }.startsWith("<")) {
+            throw CustomSourceException(
+                "${action}失败：链接返回的是网页不是脚本文件" +
+                    "（GitHub 等站点要用 raw 原始文件链接）",
+            )
+        }
+        return text
+    }
+
+    /**
+     * 导入链接归一：用户常粘不带协议的地址（example.com/x.js），
+     * 补 https 而不是让沙箱策略回一句「已拒绝未知协议」；带了别的
+     * 协议或混有空格则点名说清。归一后的地址才是落盘的 originUrl，
+     * 之后更新与去重都以它为准。
+     */
+    private fun normalizeImportUrl(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) throw CustomSourceException("链接导入失败：链接是空的")
+        if (trimmed.any { it.isWhitespace() }) {
+            throw CustomSourceException("链接导入失败：链接里混有空格，请检查是否复制完整")
+        }
+        return when {
+            trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+            "://" in trimmed -> throw CustomSourceException(
+                "链接导入失败：只支持 http/https 链接",
+            )
+            else -> "https://$trimmed"
+        }
+    }
+
+    /** 链接尾巴作兜底名：去 query/fragment 与 .js 后缀，百分号编码解回原文 */
+    private fun fallbackNameOf(url: String): String {
+        val segment = url.substringBefore('#').substringBefore('?')
+            .substringAfterLast('/')
+        return percentDecode(segment).removeSuffix(".js").ifBlank { "链接音源" }
+    }
+
+    private fun percentDecode(text: String): String {
+        if ('%' !in text) return text
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < text.length) {
+            val hex = if (text[i] == '%' && i + 2 < text.length) {
+                text.substring(i + 1, i + 3).toIntOrNull(16)
+            } else {
+                null
+            }
+            if (hex != null) {
+                bytes.write(hex)
+                i += 3
+            } else {
+                bytes.write(text[i].toString().toByteArray(Charsets.UTF_8))
+                i++
+            }
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
     }
 
     /** 探活：沙箱里跑顶层拿声明，不派发 musicUrl */
@@ -168,104 +215,338 @@ class CustomSourceStore(
         }
     }
 
-    // ---------------------------------------------------------------- 生命周期
-
-    suspend fun setEnabled(id: String, enabled: Boolean) = mutex.withLock {
-        _sources.value = _sources.value.map {
-            if (it.id == id) it.copy(enabled = enabled, lastError = if (enabled) null else it.lastError)
-            else it
+    /**
+     * 探活通过后的落盘提交（锁内、不可取消、失败全回滚）。
+     * 去重与「更新目标还在不在」都在这里以提交时刻的列表为准判：
+     * 探活要跑几秒，期间用户可能禁用/删除/重排了这个源，
+     * 拿探活前的快照做决定会把已删的源复活、把刚禁用的又启用。
+     */
+    private suspend fun commitImport(
+        script: String,
+        meta: ScriptMeta,
+        outcome: SandboxInitOutcome,
+        originUrl: String,
+        replaceId: String?,
+    ): CustomSource = mutex.withLock {
+        withContext(NonCancellable + Dispatchers.IO) {
+            val current = _sources.value
+            val hash = sha256Hex(script)
+            val target = when {
+                replaceId != null -> current.firstOrNull { it.id == replaceId }
+                    ?: throw CustomSourceException(
+                        "更新失败：这个自定义源已被删除，新版脚本未保存",
+                    )
+                else -> current.firstOrNull { existingHash(it) == hash }
+                    ?: originUrl.takeIf { it.isNotBlank() }
+                        ?.let { url -> current.firstOrNull { it.originUrl == url } }
+            }
+            val source = CustomSource(
+                id = target?.id ?: UUID.randomUUID().toString(),
+                meta = meta,
+                // 手动更新保留用户当下的启用状态；显式导入就是要用它
+                enabled = if (replaceId != null) target!!.enabled else true,
+                originUrl = originUrl.ifBlank { target?.originUrl.orEmpty() },
+                declaredSources = sanitizeDeclared(outcome.declaredSources),
+                // updateAlert 只落盘展示，绝不自动下载执行它指向的代码
+                updateAlert = sanitizeAlert(outcome.updateAlert),
+                lastError = null,
+                importedAtMs = target?.importedAtMs?.takeIf { it > 0 }
+                    ?: System.currentTimeMillis(),
+                scriptHash = hash,
+            )
+            val rest = current.filter { it.id != source.id }
+            val newList = if (replaceId != null) {
+                // 原地替换：位置不变，更新不该悄悄改解析优先级
+                val index = current.indexOfFirst { it.id == source.id }
+                rest.toMutableList().apply { add(index.coerceAtMost(size), source) }
+            } else {
+                // 新导入（含重复导入刷新）的排最前：用户刚装的源通常就想先用它
+                listOf(source) + rest
+            }
+            writeScriptAndIndex(source, script, newList)
+            source
         }
-        persistLocked()
     }
 
-    suspend fun delete(id: String) = mutex.withLock {
-        _sources.value = _sources.value.filter { it.id != id }
-        withContext(Dispatchers.IO) { scriptFile(id).delete() }
-        persistLocked()
+    /** 已存源的指纹：索引里没有（旧版本导入的）就按脚本文件现算，文件丢了返回空 */
+    private fun existingHash(source: CustomSource): String {
+        if (source.scriptHash.isNotBlank()) return source.scriptHash
+        val file = scriptFile(source.id)
+        if (!file.isFile || file.length() > SandboxLimits.MAX_SCRIPT_BYTES) return ""
+        return runCatching {
+            sha256Hex(ScriptHeader.decodeImportedBytes(file.readBytes()))
+        }.getOrDefault("")
+    }
+
+    /**
+     * 脚本文件 + 索引的原子提交：临时文件写满再 rename 替换，
+     * 任一步失败回滚内存列表与旧脚本文件。以前是先直写覆盖脚本、
+     * 再改内存、最后写索引——索引写失败时界面报失败、列表里却
+     * 躺着一个重启就消失的源；更新时覆盖到一半失败则旧版也毁了。
+     */
+    private fun writeScriptAndIndex(
+        source: CustomSource,
+        script: String,
+        newList: List<CustomSource>,
+    ) {
+        val previousList = _sources.value
+        val targetFile = scriptFile(source.id)
+        val tmpFile = File(directory, targetFile.name + ".tmp")
+        val previousBytes = if (
+            targetFile.isFile && targetFile.length() <= SandboxLimits.MAX_IMPORTED_BYTES
+        ) {
+            runCatching { targetFile.readBytes() }.getOrNull()
+        } else {
+            null
+        }
+        try {
+            directory.mkdirs()
+            writeTextSynced(tmpFile, script)
+            replaceFile(tmpFile, targetFile)
+            _sources.value = newList
+            persistLocked()
+        } catch (e: Exception) {
+            _sources.value = previousList
+            runCatching {
+                if (previousBytes != null) {
+                    targetFile.writeBytes(previousBytes)
+                } else {
+                    targetFile.delete()
+                }
+                tmpFile.delete()
+            }
+            throw CustomSourceException(
+                "探活已通过，但保存脚本失败：${e.message ?: e.javaClass.simpleName}",
+            )
+        }
+    }
+
+    // ---------------------------------------------------------------- 生命周期
+
+    suspend fun setEnabled(id: String, enabled: Boolean) = mutate { current ->
+        current.map {
+            if (it.id == id) {
+                it.copy(enabled = enabled, lastError = if (enabled) null else it.lastError)
+            } else {
+                it
+            }
+        }
+    }
+
+    suspend fun delete(id: String) {
+        var deleted = false
+        mutate { current ->
+            deleted = current.any { it.id == id }
+            current.filter { it.id != id }
+        }
+        // 索引先落盘再删文件：反过来索引写失败回滚后，源还在、
+        // 脚本却没了。文件删不掉只是留个孤儿，不影响一致性。
+        if (deleted) {
+            withContext(Dispatchers.IO) { runCatching { scriptFile(id).delete() } }
+        }
     }
 
     /** 脚本间优先级：列表顺序即尝试顺序，上移一位 */
-    suspend fun moveUp(id: String) = mutex.withLock {
-        val list = _sources.value.toMutableList()
+    suspend fun moveUp(id: String) = mutate { current ->
+        val list = current.toMutableList()
         val index = list.indexOfFirst { it.id == id }
         if (index > 0) {
             val item = list.removeAt(index)
             list.add(index - 1, item)
-            _sources.value = list
-            persistLocked()
+        }
+        list
+    }
+
+    /**
+     * 记录最近失败（解析层调用），成功时清掉。诊断信息尽力而为：
+     * 落盘失败只保留内存值，绝不抛错盖掉调用方正在处理的真失败
+     * （解析成功后清错误失败，更不能把成功变成失败）。
+     */
+    suspend fun recordError(id: String, message: String?) {
+        val capped = message?.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS)
+        mutate(bestEffort = true) { current ->
+            current.map { if (it.id == id) it.copy(lastError = capped) else it }
         }
     }
 
-    /** 记录最近失败（解析层调用），成功时清掉 */
-    suspend fun recordError(id: String, message: String?) = mutex.withLock {
-        _sources.value = _sources.value.map {
-            if (it.id == id) it.copy(lastError = message) else it
+    /**
+     * 列表变更的统一提交：锁内改内存 + 落索引，落盘失败回滚内存
+     * 并把原因抛给调用方；无实际变化（重复开关/已删/已在最前）
+     * 不写盘。提交段不可取消，免得取消落在改内存与写索引之间。
+     */
+    private suspend fun mutate(
+        bestEffort: Boolean = false,
+        transform: (List<CustomSource>) -> List<CustomSource>,
+    ) = mutex.withLock {
+        withContext(NonCancellable + Dispatchers.IO) {
+            val previous = _sources.value
+            val updated = transform(previous)
+            if (updated == previous) return@withContext
+            _sources.value = updated
+            try {
+                persistLocked()
+            } catch (e: Exception) {
+                if (!bestEffort) {
+                    _sources.value = previous
+                    throw CustomSourceException(
+                        "保存失败：${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+            }
         }
-        persistLocked()
     }
 
     /** 读脚本正文；文件丢了返回 null（索引与文件不一致时如实暴露） */
     suspend fun readScript(id: String): String? = withContext(Dispatchers.IO) {
         val file = scriptFile(id)
-        if (file.isFile) file.readText(Charsets.UTF_8) else null
+        if (!file.isFile) return@withContext null
+        if (file.length() > SandboxLimits.MAX_SCRIPT_BYTES) {
+            throw CustomSourceException(
+                "自定义源脚本文件异常过大（${file.length() / 1024}KB），" +
+                    "请删除后重新导入",
+            )
+        }
+        // 存的永远是 UTF-8 明文；用户在外部把文件改存成 GBK/UTF-16
+        // 时也按导入同一套编码识别读回来，而不是喂引擎一串 �
+        ScriptHeader.decodeImportedBytes(file.readBytes())
     }
 
     /** 内容指纹：给 UI 显示「这份脚本和上次导入的是不是同一份」 */
-    fun fingerprint(script: String): String =
+    fun fingerprint(script: String): String = sha256Hex(script).take(12)
+
+    private fun sha256Hex(script: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(script.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-            .take(12)
 
     // ---------------------------------------------------------------- 落盘
 
     private fun scriptFile(id: String): File {
         // id 只由本类生成（UUID），仍做一层清洗防路径穿越
-        val safe = id.filter { it.isLetterOrDigit() || it == '-' }
+        val safe = id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
         return File(directory, "$safe.js")
     }
 
     private fun indexFile(): File = File(directory, "index.json")
+    private fun backupIndexFile(): File = File(directory, "index.json.bak")
 
     private fun loadFromDisk() {
-        // 构造期调用（Hilt 注入即触发）：索引损坏/读失败只降级为空列表，
+        // 构造期调用（Hilt 注入即触发）：索引损坏/读失败只降级，
         // 绝不能让设置页入口因为一份坏索引崩掉
-        runCatching {
-            val file = indexFile()
-            if (!file.isFile) return
-            val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)) as JsonObject
-            _sources.value = (root["sources"] as? JsonArray)
-                ?.mapNotNull { element -> (element as? JsonObject)?.let { parseSource(it) } }
-                ?.filter { scriptFile(it.id).isFile }
-                ?: emptyList()
+        val loaded = readIndex(indexFile()) ?: readIndex(backupIndexFile())
+        if (loaded == null) {
+            // 索引与备份都读不开：把坏索引留一份副本再降级为空，
+            // 免得下一次导入落盘直接把唯一的数据痕迹覆盖掉
+            runCatching {
+                val index = indexFile()
+                val corrupt = File(directory, "index.json.corrupt")
+                if (index.isFile && !corrupt.exists()) index.copyTo(corrupt)
+            }
+            _sources.value = emptyList()
+            return
         }
+        _sources.value = loaded
+            // id 是脚本文件名的来源：空白/带路径字符的 id、重复 id
+            // 都是索引被改坏的形态，留着只会互相覆盖脚本文件
+            .filter { source ->
+                source.id.isNotBlank() &&
+                    source.id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+            }
+            .distinctBy { it.id }
+            .map { source ->
+                if (scriptFile(source.id).isFile) {
+                    source
+                } else {
+                    // 脚本文件丢了如实留着这条（禁用 + 点名原因），
+                    // 用户还能更新恢复或删除；以前静默过滤，源凭空
+                    // 消失且下次落盘把索引里的痕迹也抹掉
+                    source.copy(
+                        enabled = false,
+                        lastError = source.lastError
+                            ?: "脚本文件丢失，已禁用；链接导入的可点「更新」恢复，" +
+                            "或删除后重新导入",
+                    )
+                }
+            }
     }
 
-    private suspend fun persistLocked() {
+    /** 读一份索引；文件不存在/不是 JSON 对象/结构不对都返回 null 交给备份兜底 */
+    private fun readIndex(file: File): List<CustomSource>? = runCatching {
+        if (!file.isFile || file.length() > SandboxLimits.MAX_IMPORTED_BYTES * 2) {
+            return null
+        }
+        val root = json.parseToJsonElement(file.readText(Charsets.UTF_8)) as? JsonObject
+            ?: return null
+        val array = root["sources"] as? JsonArray ?: return null
+        array.mapNotNull { element -> (element as? JsonObject)?.let { parseSource(it) } }
+    }.getOrNull()
+
+    private fun persistLocked() {
         val payload = buildJsonObject {
             putJsonArray("sources") {
                 _sources.value.forEach { source -> add(sourceToJson(source)) }
             }
         }.toString()
-        withContext(Dispatchers.IO) {
-            directory.mkdirs()
-            val tmp = File(directory, "index.json.tmp")
-            tmp.writeText(payload, Charsets.UTF_8)
-            // rename 失败必须暴露：以前忽略返回值，界面报导入成功、
-            // 重启后源却消失，是最难查的那种假成功
-            if (!tmp.renameTo(indexFile())) {
-                // 目标已存在时部分文件系统不允许覆盖 rename，退回直写
-                indexFile().writeText(payload, Charsets.UTF_8)
-                tmp.delete()
-            }
+        directory.mkdirs()
+        val tmp = File(directory, "index.json.tmp")
+        writeTextSynced(tmp, payload)
+        // 替换前把当前这份好索引轮换成 .bak：新索引写坏/写一半
+        // 断电时，启动还能按上一份恢复，而不是全部源凭空消失。
+        // 当前索引本身已坏时不轮换，免得把好备份冲掉。
+        val index = indexFile()
+        if (index.isFile && readIndex(index) != null) {
+            runCatching { index.copyTo(backupIndexFile(), overwrite = true) }
+        }
+        replaceFile(tmp, index)
+    }
+
+    /**
+     * 临时文件替换目标：rename 在同目录内是原子的。个别文件系统
+     * 不允许覆盖 rename 时退回删后 rename——中间断电也还有 .bak
+     * 兜底；绝不直写截断目标文件，那正是索引写坏一半的来源。
+     */
+    private fun replaceFile(tmp: File, target: File) {
+        if (tmp.renameTo(target)) return
+        target.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            throw IOException("无法写入 ${target.name}")
         }
     }
+
+    /** 写满并刷盘：rename 之前数据真落盘，断电不留空文件 */
+    private fun writeTextSynced(file: File, text: String) {
+        FileOutputStream(file).use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+            out.flush()
+            runCatching { out.fd.sync() }
+        }
+    }
+
+    // 脚本自报数据的落盘上限：声明与 updateAlert 都来自不可信脚本，
+    // 不截断的话一份脚本能把 index.json 撑到几 MB、卡片刷满屏
+    private fun sanitizeDeclared(declared: List<DeclaredSource>): List<DeclaredSource> =
+        declared.take(SandboxLimits.MAX_DECLARED_SOURCES).map { item ->
+            item.copy(
+                code = item.code.take(32),
+                name = item.name.take(120),
+                actions = item.actions.take(16).map { it.take(64) },
+                qualitys = item.qualitys.take(16).map { it.take(64) },
+            )
+        }
+
+    private fun sanitizeAlert(alert: ScriptUpdateAlert?): ScriptUpdateAlert? =
+        alert?.copy(
+            log = alert.log.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS),
+            updateUrl = alert.updateUrl.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS),
+        )
 
     private fun sourceToJson(source: CustomSource): JsonObject = buildJsonObject {
         put("id", source.id)
         put("enabled", source.enabled)
         put("originUrl", source.originUrl)
         put("importedAtMs", source.importedAtMs)
+        put("scriptHash", source.scriptHash)
         source.lastError?.let { put("lastError", it) }
         putJsonObject("meta") {
             put("name", source.meta.name)
@@ -308,23 +589,27 @@ class CustomSourceStore(
         return CustomSource(
             id = id,
             meta = ScriptMeta(
-                name = metaObj?.str("name") ?: "未命名音源",
-                description = metaObj?.str("description").orEmpty(),
-                version = metaObj?.str("version").orEmpty(),
-                author = metaObj?.str("author").orEmpty(),
-                homepage = metaObj?.str("homepage").orEmpty(),
+                name = (metaObj?.str("name") ?: "未命名音源").take(120),
+                description = metaObj?.str("description").orEmpty().take(500),
+                version = metaObj?.str("version").orEmpty().take(64),
+                author = metaObj?.str("author").orEmpty().take(120),
+                homepage = metaObj?.str("homepage").orEmpty().take(500),
             ),
-            enabled = obj.str("enabled") == "true",
-            originUrl = obj.str("originUrl").orEmpty(),
-            declaredSources = declared,
-            updateAlert = alertObj?.let {
-                ScriptUpdateAlert(
-                    log = it.str("log").orEmpty(),
-                    updateUrl = it.str("updateUrl").orEmpty(),
-                )
-            },
-            lastError = obj.str("lastError"),
+            enabled = (obj["enabled"] as? JsonPrimitive)?.booleanOrNull
+                ?: (obj.str("enabled") == "true"),
+            originUrl = obj.str("originUrl").orEmpty().take(2048),
+            declaredSources = sanitizeDeclared(declared),
+            updateAlert = sanitizeAlert(
+                alertObj?.let {
+                    ScriptUpdateAlert(
+                        log = it.str("log").orEmpty(),
+                        updateUrl = it.str("updateUrl").orEmpty(),
+                    )
+                },
+            ),
+            lastError = obj.str("lastError")?.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS),
             importedAtMs = (obj["importedAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            scriptHash = obj.str("scriptHash").orEmpty().take(64),
         )
     }
 

@@ -2,6 +2,7 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
+import kotlinx.serialization.json.JsonObject
 
 /**
  * 音源的公共协议常量。
@@ -32,6 +33,109 @@ object SourceProtocol {
     fun isSuccess(code: Int?): Boolean = code == 0 || code == 200
 
     const val CODE_UNAUTHORIZED = 403
+
+    // ------------------------------------------------------------ 配置优先级
+
+    /**
+     * 实际生效的网关地址：**用户自建网关优先于远程配置**。
+     *
+     * 远程配置是给没改过地址的人热更默认服务的（默认服务挂了不用发版）；
+     * 用户在设置里明确填了自建网关，远程下发再把它盖掉，等于用户改的
+     * 地址永远不生效、还查不出为什么。用户没自定义时才用远程覆盖，
+     * 远程也没给就用设置里的默认。
+     */
+    fun effectiveBaseUrl(
+        userBaseUrl: String,
+        userCustomized: Boolean,
+        remoteOverride: String?,
+    ): String = if (userCustomized) {
+        userBaseUrl
+    } else {
+        remoteOverride?.takeIf { it.isNotBlank() } ?: userBaseUrl
+    }
+
+    /**
+     * 实际生效的网关密钥，与 [effectiveBaseUrl] 同一套优先级：
+     * 远程下发的密钥是配远程/默认网关的，用户用自建网关时把远程密钥
+     * 发过去既对不上、也把密钥送给了不相干的服务器。
+     */
+    fun effectiveApiKey(
+        userApiKey: String,
+        userCustomized: Boolean,
+        remoteOverride: String?,
+    ): String = if (userCustomized) {
+        userApiKey
+    } else {
+        remoteOverride?.takeIf { it.isNotBlank() } ?: userApiKey
+    }
+
+    /**
+     * IKUN 请求体 `authst` 的实际值：**用户自填的网关卡密优先**，
+     * 卡密为空时回退 [effectiveApiKey] 的结果（兼容此前把卡密填进
+     * API_KEY、或自建网关只认 API_KEY 的用户，两边都不用改配置）。
+     *
+     * 卡密只进解析网关的请求体，绝不发往平台域名（平台直连的 authst
+     * 是平台自己的 musickey，与这里无关、互不串用）。
+     */
+    fun authstValue(gatewayCardKey: String, apiKey: String): String =
+        gatewayCardKey.trim().ifBlank { apiKey.trim() }
+
+    // ------------------------------------------------------------ 探测瞬时失败
+
+    /**
+     * 探测失败是不是「瞬时 IO」：连接被重置、连不上、DNS 抖动、读超时。
+     *
+     * 这类失败说明不了网关是哪种类型——把一次重置判成「既不是 IKUN
+     * 也不是 LX」是误报，判成某种 kind 再缓存更是错上加错。调用方
+     * 应重试一次，仍失败就如实报连不上且不写探测缓存。
+     * 鉴权（403）/参数（400）/非 JSON（502）是确定性答复，不算瞬时；
+     * 证书类 SSL 错误重试也不会好，同样不算。
+     */
+    fun isTransientGatewayError(error: Throwable?): Boolean = when (error) {
+        // execute() 把 IOException 统一包成 503 并保留 cause；
+        // 无 cause 的 503 是服务端/反代回的 HTTP 503，同样值得重试
+        is SourceError -> error.code == 503 &&
+            (error.cause == null || isTransientIo(error.cause))
+        else -> isTransientIo(error)
+    }
+
+    private fun isTransientIo(error: Throwable?): Boolean = when (error) {
+        // SocketException 覆盖 connection reset / connect 失败；
+        // EOFException 是服务端中途关连接的常见形态
+        is java.net.SocketException,
+        is java.io.EOFException,
+        is java.net.UnknownHostException,
+        is java.net.SocketTimeoutException,
+        -> true
+        else -> false
+    }
+
+    // ------------------------------------------------------------ 网关 403 文案
+
+    /**
+     * 网关 403 的可操作文案。
+     *
+     * QQ/酷狗经默认解析网关取链实测回 403（服务端提示多为卡密相关）。
+     * 卡密由用户自己填（应用不内置）：先引导去设置填/核对卡密，
+     * 再给出三条不依赖卡密的路：登录直连 / 自定义源 / 换源。
+     * 其他平台的 403 多半是自建网关密钥不对，保留服务端原话不误导。
+     */
+    fun gatewayForbiddenMessage(platform: MusicPlatform, serverMessage: String?): String {
+        val server = serverMessage?.lineSequence()?.firstOrNull()?.trim()
+            ?.take(80)?.takeIf { it.isNotEmpty() }
+        if (!platform.resolveBlocked) {
+            return server ?: "解析服务拒绝了请求（鉴权失败）"
+        }
+        return buildString {
+            append("${platform.label}经解析网关取链被拒绝（403")
+            if (server != null) append("，服务端提示：$server")
+            append("）。有网关卡密的话，到 设置 → 解析服务 → 网关卡密 填写或核对后重试；")
+            append("没有卡密也可以改走三条路：")
+            append("① 设置 → 平台账号登录，登录${platform.label}后走登录直连；")
+            append("② 在设置里导入自定义源（落雪脚本）取链；")
+            append("③ 换源：搜同一首歌的其他平台版本播放。")
+        }
+    }
 
     /**
      * ekey 是否代表「这条直链真的加密了」。
@@ -177,6 +281,59 @@ object SourceProtocol {
         return (start downTo floor).map { AudioQuality.entries[it] }
     }
 
+    /**
+     * 秒播梯子首批：本平台上次真正出明文链的档位低于请求档时，把
+     * 「请求档 + 上次成功档」并行发——请求档成功照样拿高音质（不牺牲
+     * 音质选择），请求档这首没有时上次成功档多半已在路上，不再串行
+     * 等一次注定失败的往返（网关单步实测约 1.2–1.7 秒）。
+     * 没有历史/历史不低于请求档/历史不在本梯子内时只发请求档，
+     * 行为与纯串行一致，不平白给网关加倍请求。
+     */
+    fun ladderFirstBatch(
+        ladder: List<AudioQuality>,
+        lastPlainOrdinal: Int?,
+    ): List<AudioQuality> {
+        val top = ladder.firstOrNull() ?: return emptyList()
+        val remembered = lastPlainOrdinal
+            ?.let { AudioQuality.entries.getOrNull(it) }
+            ?.takeIf { it in ladder && it.ordinal < top.ordinal }
+            ?: return listOf(top)
+        return listOf(top, remembered)
+    }
+
+    // ------------------------------------------------------------ 信封形态
+
+    /**
+     * IKUN 信封特征：message/url/ekey 至少其一，且没有 LX 的 source 对象。
+     * LX 网关对未知路径也回带 code 的 JSON，只看 code 会误判。
+     */
+    fun looksLikeIkunEnvelope(root: JsonObject): Boolean =
+        root["source"] !is JsonObject &&
+            (root["message"] != null || root["url"] != null || root["ekey"] != null)
+
+    /**
+     * LX-Source 信封特征：源清单的 source 对象，或解析响应的
+     * data/ext/msg 组合且没有 IKUN 的 message/url/ekey。
+     * 用途：缓存的服务类型过期后乐观直发，响应形态对不上就立刻
+     * 重新探测，而不是把整条降档梯子串行试完才发现认错了后端。
+     */
+    fun looksLikeLxEnvelope(root: JsonObject): Boolean =
+        root["source"] is JsonObject ||
+            (!looksLikeIkunEnvelope(root) &&
+                (root["data"] != null || root["ext"] != null || root["msg"] != null))
+
+    /**
+     * 一轮探测的定型判定：IKUN 信封命中优先（与串行探测时一致），
+     * 其次 LX 源清单的 source 对象；两边都没命中返回 null——是地址
+     * 填错还是探针撞上瞬时 IO，由调用方结合失败形态决定重试/报错，
+     * 这里绝不凭一次失败猜类型。
+     */
+    fun detectKind(ikunBody: JsonObject?, lxBody: JsonObject?): ResolveKind? = when {
+        ikunBody != null && looksLikeIkunEnvelope(ikunBody) -> ResolveKind.IKUN
+        lxBody != null && lxBody["source"] is JsonObject -> ResolveKind.LX_SOURCE
+        else -> null
+    }
+
     // ------------------------------------------------------------ 平台映射
 
     /** 客户端平台 → IKUN 的 platform 字段 */
@@ -234,11 +391,16 @@ val AudioQuality.downgradeLadder: List<String>
         AudioQuality.MASTER -> listOf("master", "flac24bit", "flac", "320k", "128k")
     }
 
-/** 音源层异常：带上传给 UI 的 code/message */
+/**
+ * 音源层异常：带上传给 UI 的 code/message。
+ * [cause] 保留底层 IO 异常形态，供瞬时失败判定（见
+ * [SourceProtocol.isTransientGatewayError]），不进 UI 文案。
+ */
 class SourceError(
     val code: Int,
     override val message: String,
-) : Exception(message) {
+    cause: Throwable? = null,
+) : Exception(message, cause) {
     val isUnauthorized: Boolean get() = code == CODE_UNAUTHORIZED
     val isNotFound: Boolean get() = code == 404
 

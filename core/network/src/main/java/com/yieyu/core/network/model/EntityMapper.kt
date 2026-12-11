@@ -41,6 +41,7 @@ fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {
             .filterValues { v -> v.none { it == '\r' || it == '\n' } },
         encrypted = encrypted,
         fallbackUrl = fallbackUrl?.trim()?.takeIf { it.isNotBlank() },
+        backupUrl = backupUrl?.trim()?.takeIf { it.isNotBlank() },
     )
 }
 
