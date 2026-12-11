@@ -70,7 +70,8 @@ class DsdExtractor(
     private val sampleData = ParsableByteArray()
 
     override fun sniff(input: ExtractorInput): Boolean {
-        val header = ByteArray(12)
+        // DFF 的 formType 在偏移 12..16，嗅探至少要读满 16 字节
+        val header = ByteArray(16)
         val ok = try {
             input.peekFully(header, 0, header.size)
             DsdFormat.sniff(header) != null

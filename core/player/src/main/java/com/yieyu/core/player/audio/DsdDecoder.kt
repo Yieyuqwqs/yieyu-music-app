@@ -234,8 +234,10 @@ class DsdPcmDecoder(
             FloatArray(256) { byteValue ->
                 var sum = 0.0
                 for (bit in 0 until 8) {
-                    // bit 7(MSB) 最早，距最新最远
-                    val age = distance * 8 + bit
+                    // bit 循环 0 对应 MSB（该字节最早的 bit，距最新 8d+7），
+                    // 循环 7 对应 LSB（最新，距最新 8d）；写反会把字节内
+                    // 8 个 bit 的时间顺序倒置，过零附近抖出假过零
+                    val age = distance * 8 + (7 - bit)
                     if (age >= taps) continue
                     val isOne = (byteValue shr (7 - bit)) and 1 == 1
                     // 系数对称：coeffs[age] 与 coeffs[taps-1-age] 相等，

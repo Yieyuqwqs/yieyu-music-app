@@ -19,7 +19,8 @@ import java.nio.channels.SeekableByteChannel
  *   fmt.bitsPerSample=1 表示位序 LSB-first（要逐字节位反转），
  *   =8 表示 MSB-first；fmt.sampleCount 是每声道 1-bit 样本数；
  *   DSD 块头 metadataPointer 指向尾部 ID3v2（0 = 无）。
- * - DFF：大端 IFF。`FRM8`+size+`DSD `，子块 id+u64 大端长度
+ * - DFF：大端 IFF。`FRM8`+u64 size+`DSD `（formType 在偏移 12，
+ *   子块从偏移 16 起），子块 id+u64 大端长度
  *   （奇数长度补 1 字节对齐）；`PROP`→`SND ` 内含 `FS `/`CHNL`/`CMPR`；
  *   `DSD ` 块是原始数据，字节交织（每声道 1 字节轮流）、MSB-first；
  *   `CMPR`=`DST ` 是 DST 无损压缩（另一套编解码），如实报不支持；
@@ -105,8 +106,8 @@ object DsdFormat {
     /** 文件头嗅探：只看魔数，不读全文件 */
     fun sniff(header: ByteArray): DsdContainer? = when {
         header.size >= 4 && header.asciiAt(0, 4) == "DSD " -> DsdContainer.DSF
-        header.size >= 12 && header.asciiAt(0, 4) == "FRM8" &&
-            header.asciiAt(8, 4) == "DSD " -> DsdContainer.DFF
+        header.size >= 16 && header.asciiAt(0, 4) == "FRM8" &&
+            header.asciiAt(12, 4) == "DSD " -> DsdContainer.DFF
         else -> null
     }
 
@@ -201,7 +202,7 @@ object DsdFormat {
     ): Pair<DsdStreamInfo, DsdTags> {
         val head = readAt(0L, 16)
         if (head.size < 16 || head.asciiAt(0, 4) != "FRM8" ||
-            head.asciiAt(8, 4) != "DSD "
+            head.asciiAt(12, 4) != "DSD "
         ) {
             throw DsdFormatException("DFF 文件头不完整或已损坏")
         }
@@ -212,7 +213,8 @@ object DsdFormat {
         var dataLength = 0L
         var tags = DsdTags()
 
-        var pos = 12L
+        // FRM8 头 16 字节：id(4)+u64 size(8)+formType(4)，子块从 16 起
+        var pos = 16L
         var guard = 0
         val limit = if (fileLength > 0) fileLength else Long.MAX_VALUE
         while (pos + 12 <= limit && guard++ < MAX_CHUNKS) {
