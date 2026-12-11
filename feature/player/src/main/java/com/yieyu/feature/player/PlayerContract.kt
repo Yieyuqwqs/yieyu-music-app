@@ -141,6 +141,9 @@ data class PlayerUiState(
     /** BPM / 调性摘要（歌曲信息展示；null = 还没开始分析） */
     val tempoSummary: String? = null,
     val keySummary: String? = null,
+    /** 当前和弦（本地短时色度估计）；null = 未识别，如实显示 */
+    val chordLabel: String? = null,
+    val chordSummary: String? = null,
     val silenceTrimEnabled: Boolean = false,
     /** 定时关闭剩余 ms */
     val sleepRemainingMs: Long? = null,

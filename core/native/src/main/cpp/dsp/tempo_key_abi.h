@@ -56,6 +56,14 @@ int yieyu_tempo_key_get_snapshot(yieyu_tempo_key *h,
 int yieyu_tempo_key_get_pulse(yieyu_tempo_key *h,
                               yieyu_tempo_key_snapshot *out);
 
+/**
+ * 短时色度（和弦估计）：out_chroma 至少 12 个 float（0=C..11=B，
+ * 非负未归一），out_energy 为总能量。不受 accumulation 开关影响。
+ * @return 1 成功；参数为 NULL 返回 0。
+ */
+int yieyu_tempo_key_get_chroma(yieyu_tempo_key *h, float *out_chroma,
+                               float *out_energy);
+
 #ifdef __cplusplus
 }
 #endif

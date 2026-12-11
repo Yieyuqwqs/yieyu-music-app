@@ -19,6 +19,8 @@ import javax.inject.Singleton
 @Singleton
 class ExtraAppSettingsStoreImpl @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val diaryStore: ListeningDiaryStore,
+    private val sceneController: DeviceSceneController,
 ) : ExtraAppSettingsStore {
 
     override fun snapshot(): ExtraAppSettings {
@@ -52,6 +54,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             downloadedFonts = AppFont.entries
                 .filter { it.downloadable && FontStore.isAvailable(context, it) }
                 .map { it.name },
+            listeningDiaryText = diaryStore.exportText().takeIf { it.isNotEmpty() },
+            deviceSceneText = sceneController.exportText(),
         )
     }
 
@@ -113,6 +117,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                 null -> Unit
             }
         }
+        settings.listeningDiaryText?.let { diaryStore.importText(it) }
+        settings.deviceSceneText?.let { sceneController.importText(it) }
         // downloadedFonts 只作清单记录：字体选择已随主题恢复，
         // 文件缺失时字体设置页显示「需下载」，不在这里自动下载
     }

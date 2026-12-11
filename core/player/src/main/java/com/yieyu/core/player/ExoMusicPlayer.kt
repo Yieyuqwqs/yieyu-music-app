@@ -135,12 +135,22 @@ class ExoMusicPlayer @Inject constructor(
     private val _beatPulse = MutableStateFlow(0f)
     override val beatPulse: StateFlow<Float> = _beatPulse.asStateFlow()
 
+    override suspend fun audioFeaturesSnapshot(): Map<String, SongAudioFeatures> {
+        // 冷启动后用户直接进情绪电台时缓存可能还没 load 完：先确保读盘，
+        // 免得把「还没读完」误报成「没有分析数据」
+        if (!tempoKeyCache.loaded) tempoKeyCache.load()
+        return tempoKeyCache.snapshot()
+    }
+
     /** BPM/调性结果缓存（命中不重复分析，只留节拍脉冲） */
     private val tempoKeyCache = TempoKeyCache(appContext)
 
     /** 当前曲特征是否由缓存供数（是则不轮询内核、不覆盖显示） */
     @Volatile
     private var tempoKeyFromCacheKey: String? = null
+
+    /** 和弦显示平滑（2Hz 喂短时色度估计；切歌 reset，不串上一首和弦） */
+    private val chordTracker = com.yieyu.core.domain.util.ChordTracker()
 
     /** 升频（Hi-Res）：默认关。开了之后下一次管道重建（换歌/seek）才生效 */
     private val hiresProcessor = HiresAudioProcessor()
@@ -214,16 +224,25 @@ class ExoMusicPlayer @Inject constructor(
     internal val player: Player get() = sessionPlayer
 
     /**
-     * 两条独立增益线相乘下发 exoPlayer.volume：
-     * 淡入淡出包络 [envelopeVolume] 与焦点压低 [duckFactor]。
-     * 共用一条线时导航压低会被淡入的下一步覆盖、压低结束又会
-     * 把淡入中的音量顶满——分开相乘后谁都不踩谁。
+     * 三条独立增益线相乘下发 exoPlayer.volume：
+     * 淡入淡出包络 [envelopeVolume]、焦点压低 [duckFactor] 与
+     * 音乐闹钟渐强 [alarmFadeFactor]。共用一条线时导航压低会被
+     * 淡入的下一步覆盖、压低结束又会把淡入中的音量顶满——
+     * 分开相乘后谁都不踩谁。闹钟线不落盘，进程重启自动回 1。
      */
     private var envelopeVolume = 1f
     private var duckFactor = 1f
+    private var alarmFadeFactor = 1f
 
     private fun applyVolume() {
-        exoPlayer.volume = (envelopeVolume * duckFactor).coerceIn(0f, 1f)
+        exoPlayer.volume =
+            (envelopeVolume * duckFactor * alarmFadeFactor).coerceIn(0f, 1f)
+    }
+
+    override fun setAlarmFadeFactor(factor: Float) {
+        if (isReleased) return
+        alarmFadeFactor = if (factor.isFinite()) factor.coerceIn(0f, 1f) else 1f
+        applyVolume()
     }
 
     private fun setEnvelopeVolume(value: Float) {
@@ -309,6 +328,8 @@ class ExoMusicPlayer @Inject constructor(
             denoiseEnabled = effectOptions.denoiseEnabled,
             denoiseStrength = effectOptions.denoiseStrength,
             silenceTrimEnabled = featureOptions.silenceTrimEnabled,
+            hearingCapEnabled = featureOptions.hearingCapEnabled,
+            hearingCapDb = featureOptions.hearingCapDb,
             // HRTF 不自动恢复：只标记「上次开着」，界面提示手动打开
             hrtfPendingRestore = effectOptions.hrtfWanted,
             carLyricMode = featureOptions.carLyricMode,
@@ -1444,9 +1465,18 @@ class ExoMusicPlayer @Inject constructor(
      */
     private fun applyGainChain() {
         val loudnessDb = if (featureOptions.loudnessEnabled) loudnessGainDbCurrent else 0f
-        spectrumProcessor.gain = masterGain * PlaybackFeatureMath.dbToGain(loudnessDb)
+        val totalGain = masterGain * PlaybackFeatureMath.dbToGain(loudnessDb)
+        // 听力保护封顶在唯一下发点强制：主增益/响度怎么调都绕不过上限；
+        // 上限开着时必须允许改样本，否则封顶增益下发了也不生效（假封顶）
+        spectrumProcessor.gain = com.yieyu.core.domain.util.HearingCare
+            .cappedTotalGain(
+                totalGain,
+                featureOptions.hearingCapEnabled,
+                featureOptions.hearingCapDb,
+            )
         spectrumProcessor.allowSampleModification =
-            masterGain != 1f || featureOptions.loudnessEnabled
+            masterGain != 1f || featureOptions.loudnessEnabled ||
+                featureOptions.hearingCapEnabled
     }
 
     /** 音效参数改动统一落盘：setter 下发 native 的同时写偏好，重启按此恢复 */
@@ -1565,6 +1595,20 @@ class ExoMusicPlayer @Inject constructor(
                 loudnessEnabled = featureOptions.loudnessEnabled,
                 loudnessTargetDb = featureOptions.loudnessTargetDb,
                 loudnessGainDb = if (enabled) loudnessGainDbCurrent else null,
+            )
+        }
+    }
+
+    override fun setHearingCap(enabled: Boolean, capDb: Float) {
+        if (isReleased) return
+        persistFeatureOptions {
+            it.copy(hearingCapEnabled = enabled, hearingCapDb = capDb)
+        }
+        applyGainChain()
+        updateState {
+            it.copy(
+                hearingCapEnabled = featureOptions.hearingCapEnabled,
+                hearingCapDb = featureOptions.hearingCapDb,
             )
         }
     }
@@ -2220,11 +2264,14 @@ class ExoMusicPlayer @Inject constructor(
             val cached = tempoKeyCache.get(key)
             tempoKeyFromCacheKey = if (cached != null) key else null
             spectrumProcessor.setTempoKeyAccumulation(cached == null)
+            chordTracker.reset()
             updateState {
                 it.copy(
                     audioFeatures = cached,
                     tempoSummary = cached?.bpmSummary,
                     keySummary = cached?.keySummary,
+                    chordLabel = null,
+                    chordSummary = null,
                 )
             }
         }
@@ -2507,6 +2554,9 @@ class ExoMusicPlayer @Inject constructor(
                 }
             }
         }
+        if (playing && analysisTick % 2L == 0L) {
+            chordTicker()
+        }
         if (analysisTick % WAVEFORM_TICKS_PER_UPDATE == 0L) {
             tempoKeyTicker()
             val snap = spectrumProcessor.waveformSnapshot()
@@ -2514,6 +2564,31 @@ class ExoMusicPlayer @Inject constructor(
                 kotlin.math.abs(snap.coverage - _waveform.value.coverage) > 0.0005f
             ) {
                 _waveform.value = WaveformState(snap.peaks, snap.coverage)
+            }
+        }
+    }
+
+    /**
+     * 和弦轮询（2Hz）：短时色度 → 模板估计 → 平滑后进状态。
+     * 与 BPM/调性不同：缓存命中关累积时短时色度仍更新，和弦照常；
+     * 判不了就如实 null（未识别），摘要没变不发新状态。
+     */
+    private fun chordTicker() {
+        if (_state.value.currentSong == null) return
+        val chroma = spectrumProcessor.chromaSnapshot()
+        val estimate = chroma?.let {
+            com.yieyu.core.domain.util.ChordDetection.estimate(it)
+        }
+        val shown = chordTracker.update(estimate)
+        val current = _state.value
+        if (current.chordLabel != shown?.label ||
+            current.chordSummary != shown?.summary
+        ) {
+            updateState {
+                it.copy(
+                    chordLabel = shown?.label,
+                    chordSummary = shown?.summary,
+                )
             }
         }
     }

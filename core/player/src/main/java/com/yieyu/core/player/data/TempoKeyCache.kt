@@ -41,6 +41,11 @@ class TempoKeyCache(context: Context) {
         loaded = true
     }
 
+    /** 全部条目快照（情绪电台组单用；不刷新 LRU 顺序） */
+    fun snapshot(): Map<String, SongAudioFeatures> = synchronized(entries) {
+        LinkedHashMap(entries)
+    }
+
     /** 命中返回特征并刷新 LRU 顺序；未命中 null */
     fun get(songKey: String): SongAudioFeatures? = synchronized(entries) {
         val hit = entries.remove(songKey) ?: return null

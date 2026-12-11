@@ -51,7 +51,8 @@ class LyricPushController @Inject constructor(
     private var lyriconConnected = false
     private var started = false
 
-    /** 上次推送的歌曲键+歌词行数，避免同一首歌重复 setSong */
+    /** 上次推送的歌曲键+歌词内容哈希，避免同一首歌重复 setSong；
+     *  用内容哈希而非行数：歌词校准改了时间也要重推 */
     private var lastPushedKey: String? = null
     private var lastIslandKey: String? = null
     private var lastPositionPushMs = 0L
@@ -102,7 +103,7 @@ class LyricPushController @Inject constructor(
             lastPushedKey = null
             return
         }
-        val key = "${song.source.name}|${song.id}|${lyric.lines.size}"
+        val key = "${song.source.name}|${song.id}|${lyric.hashCode()}"
         if (key == lastPushedKey && lyriconConnected) return
         if (!lyriconConnected) return // 连上后由连接回调补推
         pushSong(provider, song, lyric)
@@ -182,7 +183,7 @@ class LyricPushController @Inject constructor(
             }
             return
         }
-        val key = "${song.source.name}|${song.id}|${lyric.lines.size}"
+        val key = "${song.source.name}|${song.id}|${lyric.hashCode()}"
         if (key == lastIslandKey) return
         lastIslandKey = key
         player.setIslandLyric(islandJson(song, lyric), "${song.source.name}|${song.id}")

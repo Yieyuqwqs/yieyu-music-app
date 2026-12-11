@@ -1,0 +1,294 @@
+package com.yieyu.core.domain.util
+
+/**
+ * DLNA / UPnP AV 投屏的纯协议层（可单测）：SSDP 发现报文、设备描述
+ * XML 解析、AVTransport SOAP 报文与 DIDL-Lite 元数据拼装、SOAP
+ * 错误提取。网络收发（UDP 组播 / HTTP）在 app 层 DlnaClient，
+ * 这里只做字符串进、字符串出，不碰 socket。
+ *
+ * 如实边界：渲染器是自己去拉播放直链的，带自定义请求头（防盗链）
+ * 的直链它带不上，可能被源站拒；本地文件（content://）它更够不着。
+ * 这两类在 UI 层先说清，失败也把渲染器回的错误原样报出来，不假装成功。
+ */
+object DlnaProtocol {
+
+    const val SSDP_ADDRESS = "239.255.255.250"
+    const val SSDP_PORT = 1900
+    const val MEDIA_RENDERER_ST = "urn:schemas-upnp-org:device:MediaRenderer:1"
+    const val AV_TRANSPORT_TYPE = "urn:schemas-upnp-org:service:AVTransport:1"
+    const val RENDERING_CONTROL_TYPE =
+        "urn:schemas-upnp-org:service:RenderingControl:1"
+
+    /** M-SEARCH 发现报文（MX = 渲染器随机延迟应答的上限秒数） */
+    fun mSearch(mxSeconds: Int = 2): String =
+        "M-SEARCH * HTTP/1.1\r\n" +
+            "HOST: $SSDP_ADDRESS:$SSDP_PORT\r\n" +
+            "MAN: \"ssdp:discover\"\r\n" +
+            "MX: ${mxSeconds.coerceIn(1, 5)}\r\n" +
+            "ST: $MEDIA_RENDERER_ST\r\n" +
+            "\r\n"
+
+    data class SsdpResponse(
+        val location: String?,
+        val searchTarget: String?,
+        val usn: String?,
+    )
+
+    /** 解析 SSDP 应答的头（大小写不敏感）；不是 HTTP 形态返回 null */
+    fun parseSsdpResponse(raw: String): SsdpResponse? {
+        val lines = raw.split("\r\n", "\n")
+        if (lines.isEmpty() || !lines[0].startsWith("HTTP/")) return null
+        val headers = mutableMapOf<String, String>()
+        lines.drop(1).forEach { line ->
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                headers[line.substring(0, colon).trim().lowercase()] =
+                    line.substring(colon + 1).trim()
+            }
+        }
+        return SsdpResponse(
+            location = headers["location"]?.takeIf { it.isNotBlank() },
+            searchTarget = headers["st"],
+            usn = headers["usn"],
+        )
+    }
+
+    data class Renderer(
+        val name: String,
+        val descriptionUrl: String,
+        /** AVTransport 控制端点（绝对 URL）；null = 这台设备没声明该服务，投不了 */
+        val avTransportControlUrl: String?,
+        /** RenderingControl 控制端点；null = 不支持远程调音量 */
+        val renderingControlUrl: String? = null,
+        val manufacturer: String? = null,
+    )
+
+    /**
+     * 解析设备描述 XML：friendlyName + 各 service 的 controlURL。
+     * controlURL 可能是相对路径，按 URLBase（有则用）或描述 URL 本身解析。
+     * 解析不出名字时用 host 兜底，不编造设备名。
+     */
+    fun parseDescription(xml: String, descriptionUrl: String): Renderer {
+        val base = tagText(xml, "URLBase")?.takeIf { it.isNotBlank() } ?: descriptionUrl
+        var avTransport: String? = null
+        var rendering: String? = null
+        // 逐个 <service>…</service> 块看 serviceType 与 controlURL 配对，
+        // 不能全局找第一个 controlURL——顺序不保证，会把别的服务的端点认错
+        Regex("(?is)<service\\b[^>]*>(.*?)</service>").findAll(xml).forEach { match ->
+            val block = match.groupValues[1]
+            val type = tagText(block, "serviceType") ?: return@forEach
+            val control = tagText(block, "controlURL")?.takeIf { it.isNotBlank() }
+                ?: return@forEach
+            when {
+                type.contains("AVTransport") && avTransport == null ->
+                    avTransport = resolveUrl(base, control)
+                type.contains("RenderingControl") && rendering == null ->
+                    rendering = resolveUrl(base, control)
+            }
+        }
+        return Renderer(
+            name = tagText(xml, "friendlyName")?.takeIf { it.isNotBlank() }
+                ?: hostOf(descriptionUrl)
+                ?: "未知渲染器",
+            descriptionUrl = descriptionUrl,
+            avTransportControlUrl = avTransport,
+            renderingControlUrl = rendering,
+            manufacturer = tagText(xml, "manufacturer")?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    /** 相对 URL 解析（纯字符串，不依赖 java.net.URL 的异常语义） */
+    fun resolveUrl(base: String, ref: String): String {
+        val cleanRef = ref.trim()
+        if (cleanRef.startsWith("http://", true) || cleanRef.startsWith("https://", true)) {
+            return cleanRef
+        }
+        val schemeEnd = base.indexOf("://")
+        if (schemeEnd < 0) return cleanRef
+        val authorityEnd = base.indexOf('/', schemeEnd + 3)
+        val origin = if (authorityEnd < 0) base else base.substring(0, authorityEnd)
+        if (cleanRef.startsWith("//")) {
+            return base.substring(0, schemeEnd) + ":" + cleanRef
+        }
+        if (cleanRef.startsWith("/")) return origin + cleanRef
+        // 相对路径：拼到 base 所在目录
+        val path = if (authorityEnd < 0) "/" else base.substring(authorityEnd)
+        val dir = path.substringBeforeLast('/', "") + "/"
+        return origin + dir + cleanRef
+    }
+
+    fun hostOf(url: String): String? {
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd < 0) return null
+        val rest = url.substring(schemeEnd + 3)
+        val host = rest.substringBefore('/').substringBefore(':')
+        return host.takeIf { it.isNotBlank() }
+    }
+
+    // ---- SOAP ----
+
+    fun soapActionHeader(serviceType: String, action: String): String =
+        "\"$serviceType#$action\""
+
+    fun setAvTransportUriBody(url: String, metadata: String): String = soapEnvelope(
+        serviceType = AV_TRANSPORT_TYPE,
+        action = "SetAVTransportURI",
+        args = listOf(
+            "InstanceID" to "0",
+            "CurrentURI" to url,
+            "CurrentURIMetaData" to metadata,
+        ),
+    )
+
+    fun playBody(): String = soapEnvelope(
+        AV_TRANSPORT_TYPE,
+        "Play",
+        listOf("InstanceID" to "0", "Speed" to "1"),
+    )
+
+    fun pauseBody(): String = soapEnvelope(
+        AV_TRANSPORT_TYPE,
+        "Pause",
+        listOf("InstanceID" to "0"),
+    )
+
+    fun stopBody(): String = soapEnvelope(
+        AV_TRANSPORT_TYPE,
+        "Stop",
+        listOf("InstanceID" to "0"),
+    )
+
+    fun setVolumeBody(volumePercent: Int): String = soapEnvelope(
+        RENDERING_CONTROL_TYPE,
+        "SetVolume",
+        listOf(
+            "InstanceID" to "0",
+            "Channel" to "Master",
+            "DesiredVolume" to volumePercent.coerceIn(0, 100).toString(),
+        ),
+    )
+
+    private fun soapEnvelope(
+        serviceType: String,
+        action: String,
+        args: List<Pair<String, String>>,
+    ): String {
+        val inner = args.joinToString("") { (name, value) ->
+            "<$name>${escapeXml(value)}</$name>"
+        }
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+            "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+            "<s:Body><u:$action xmlns:u=\"$serviceType\">$inner</u:$action></s:Body>" +
+            "</s:Envelope>"
+    }
+
+    /**
+     * DIDL-Lite 元数据：渲染器靠它显示歌名/歌手，并按 protocolInfo
+     * 判断格式能不能播。res 的 protocolInfo 必须如实写 MIME，
+     * 写错（比如 FLAC 写成 mp3）不少电视会直接拒播。
+     */
+    fun didlMetadata(
+        title: String,
+        artist: String,
+        album: String?,
+        url: String,
+        durationMs: Long = 0L,
+        coverUrl: String? = null,
+    ): String {
+        val mime = mimeForUrl(url)
+        val duration = if (durationMs > 0L) {
+            " duration=\"${formatDuration(durationMs)}\""
+        } else {
+            ""
+        }
+        val albumTag = album?.takeIf { it.isNotBlank() }?.let {
+            "<upnp:album>${escapeXml(it)}</upnp:album>"
+        }.orEmpty()
+        val coverTag = coverUrl?.takeIf { it.startsWith("http") }?.let {
+            "<upnp:albumArtURI>${escapeXml(it)}</upnp:albumArtURI>"
+        }.orEmpty()
+        return "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
+            "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
+            "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
+            "<item id=\"0\" parentID=\"-1\" restricted=\"1\">" +
+            "<dc:title>${escapeXml(title)}</dc:title>" +
+            "<dc:creator>${escapeXml(artist)}</dc:creator>" +
+            "<upnp:artist>${escapeXml(artist)}</upnp:artist>" +
+            albumTag + coverTag +
+            "<upnp:class>object.item.audioItem.musicTrack</upnp:class>" +
+            "<res protocolInfo=\"http-get:*:$mime:*\"$duration>" +
+            escapeXml(url) +
+            "</res></item></DIDL-Lite>"
+    }
+
+    /** 按扩展名猜 MIME；猜不出给 audio/mpeg（多数渲染器仍会试着播） */
+    fun mimeForUrl(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".flac") -> "audio/flac"
+            path.endsWith(".mp3") -> "audio/mpeg"
+            path.endsWith(".m4a") || path.endsWith(".aac") -> "audio/mp4"
+            path.endsWith(".ogg") || path.endsWith(".opus") -> "audio/ogg"
+            path.endsWith(".wav") -> "audio/wav"
+            path.endsWith(".wma") -> "audio/x-ms-wma"
+            else -> "audio/mpeg"
+        }
+    }
+
+    fun formatDuration(durationMs: Long): String {
+        val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return "%d:%02d:%02d".format(h, m, s)
+    }
+
+    /**
+     * 从 SOAP Fault 里提取人能看懂的错误（UPnP errorCode + 描述，
+     * 没有就 faultstring）。提取不到返回 null，调用方用 HTTP 状态兜底。
+     */
+    fun parseSoapFault(xml: String): String? {
+        if (!xml.contains("Fault", ignoreCase = true)) return null
+        val code = tagText(xml, "errorCode")
+        val description = tagText(xml, "errorDescription")
+        if (code != null || description != null) {
+            return listOfNotNull(
+                code?.let { "错误码 $it" },
+                description,
+            ).joinToString(" · ")
+        }
+        return tagText(xml, "faultstring")
+    }
+
+    fun escapeXml(raw: String): String = buildString(raw.length) {
+        raw.forEach { ch ->
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    fun unescapeXml(raw: String): String = raw
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        // &amp; 必须最后还原，否则 &amp;lt; 会被二次还原成 <
+        .replace("&amp;", "&")
+        .trim()
+
+    /** 取第一个 <tag>文本</tag>（容忍命名空间前缀与属性） */
+    private fun tagText(xml: String, tag: String): String? {
+        val regex = Regex(
+            "(?is)<(?:[A-Za-z0-9_-]+:)?$tag\\b[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?$tag>",
+        )
+        val value = regex.find(xml)?.groupValues?.getOrNull(1) ?: return null
+        return unescapeXml(value).takeIf { it.isNotBlank() }
+    }
+}

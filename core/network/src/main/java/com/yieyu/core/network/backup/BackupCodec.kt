@@ -126,6 +126,8 @@ internal object BackupCodec {
                     dataSaverEnabled = it.dataSaverEnabled,
                     dataSaverQuality = it.dataSaverQuality.name,
                     pauseOnNoisy = it.pauseOnNoisy,
+                    hearingCapEnabled = it.hearingCapEnabled,
+                    hearingCapDb = it.hearingCapDb,
                 )
             },
             audioEffects = audioEffects.normalized().let {
@@ -315,6 +317,9 @@ internal object BackupCodec {
                         .getOrDefault(AudioQuality.STANDARD),
                     // 旧备份没有此字段：按默认开（耳机拔出暂停）
                     pauseOnNoisy = it.pauseOnNoisy ?: true,
+                    // 旧备份没有听力保护字段：默认关
+                    hearingCapEnabled = it.hearingCapEnabled ?: false,
+                    hearingCapDb = it.hearingCapDb ?: -6f,
                 ).normalized()
             },
             audioEffects = payload.audioEffects?.let {
@@ -551,6 +556,9 @@ internal data class PlaybackDto(
      * （与 PayloadDto 末尾字段同一套路）。
      */
     val pauseOnNoisy: Boolean? = null,
+    /** 听力保护输出上限；同上可空排末尾，旧备份校验和不受影响 */
+    val hearingCapEnabled: Boolean? = null,
+    val hearingCapDb: Float? = null,
 )
 
 @Serializable
@@ -664,6 +672,8 @@ internal data class ExtraDto(
     val desktopLyricBackgroundAlpha: Float? = null,
     val desktopLyricLocked: Boolean? = null,
     val downloadedFonts: List<String>? = null,
+    val listeningDiaryText: String? = null,
+    val deviceSceneText: String? = null,
 ) {
     fun toDomain(): ExtraAppSettings = ExtraAppSettings(
         language = language?.take(16),
@@ -688,6 +698,9 @@ internal data class ExtraDto(
         desktopLyricBackgroundAlpha = desktopLyricBackgroundAlpha
             ?.takeIf { it.isFinite() }?.coerceIn(0f, 0.9f),
         desktopLyricLocked = desktopLyricLocked,
+        // 日记/场景文本限长防脏备份撑爆；内容合法性由各自 Codec 解码时清洗
+        listeningDiaryText = listeningDiaryText?.take(512_000),
+        deviceSceneText = deviceSceneText?.take(64_000),
         downloadedFonts = downloadedFonts
             ?.filter { name ->
                 com.yieyu.core.domain.model.AppFont.entries
@@ -719,6 +732,8 @@ internal data class ExtraDto(
             desktopLyricBackgroundAlpha = settings.desktopLyricBackgroundAlpha,
             desktopLyricLocked = settings.desktopLyricLocked,
             downloadedFonts = settings.downloadedFonts,
+            listeningDiaryText = settings.listeningDiaryText,
+            deviceSceneText = settings.deviceSceneText,
         )
     }
 }

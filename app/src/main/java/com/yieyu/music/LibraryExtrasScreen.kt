@@ -23,11 +23,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
@@ -89,6 +91,8 @@ internal enum class LibraryExtraPage(val title: String) {
     SMART("智能歌单"),
     IMPORT("导入歌单"),
     BACKUP("备份与恢复"),
+    PLAYGROUND("玩法"),
+    CREATIVE("创作工具"),
 }
 
 @Composable
@@ -101,7 +105,7 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
             modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
         )
         LazyRow(
-            state = rememberRetainedLazyListState("library:tools", itemCount = 4),
+            state = rememberRetainedLazyListState("library:tools", itemCount = 6),
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -124,6 +128,24 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
             item {
                 ToolCard(Icons.Filled.Backup, "备份恢复", "导出 / 导入文件") {
                     onOpen(LibraryExtraPage.BACKUP)
+                }
+            }
+            item {
+                ToolCard(
+                    Icons.Filled.Radio,
+                    "玩法",
+                    "情绪电台 / 时光机 / 双耳 / 日记 / 蓝牙场景",
+                ) {
+                    onOpen(LibraryExtraPage.PLAYGROUND)
+                }
+            }
+            item {
+                ToolCard(
+                    Icons.Filled.AutoAwesome,
+                    "创作工具",
+                    "年度报告 / 铃声 / 标签 / 歌词壁纸 / 转码",
+                ) {
+                    onOpen(LibraryExtraPage.CREATIVE)
                 }
             }
         }
@@ -183,6 +205,12 @@ internal fun LibraryExtraHost(
             LibraryExtraPage.SMART -> SmartPage(viewModel, onOpenArtist, onOpenAlbum)
             LibraryExtraPage.IMPORT -> ImportPage(viewModel, onMessage, sharedImportText)
             LibraryExtraPage.BACKUP -> BackupPage(viewModel, onMessage)
+            LibraryExtraPage.PLAYGROUND -> PlaygroundHost(
+                onMessage = onMessage,
+                onOpenArtist = onOpenArtist,
+                onOpenAlbum = onOpenAlbum,
+            )
+            LibraryExtraPage.CREATIVE -> CreativeToolsPage(onMessage = onMessage)
         }
     }
 }

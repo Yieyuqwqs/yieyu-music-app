@@ -111,6 +111,19 @@ class NativeTempoKey(
         return Snapshot.pulseValue(floats[0].coerceIn(0f, 1f), floats[1])
     }
 
+    /**
+     * 短时色度（和弦估计用，2Hz 取）：12 维 0=C..11=B，非负未归一，
+     * 半衰期约 0.35s，不受累积开关影响。未就绪/失败返回 null，
+     * 调用方如实显示「未识别」，不拿零向量编和弦。
+     */
+    fun chromaSnapshot(): FloatArray? {
+        val floats = FloatArray(13)
+        val ok = guard.withHandle { nativeChroma(it, floats) } ?: return null
+        if (!ok) return null
+        if (floats.any { !it.isFinite() || it < 0f }) return null
+        return floats.copyOf(12)
+    }
+
     override fun close() {
         guard.close()
     }
@@ -205,6 +218,8 @@ class NativeTempoKey(
     ): Int
 
     private external fun nativePulse(handle: Long, floats: FloatArray): Boolean
+
+    private external fun nativeChroma(handle: Long, floats: FloatArray): Boolean
 
     private external fun nativeSnapshot(
         handle: Long,

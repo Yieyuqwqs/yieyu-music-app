@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -89,6 +90,7 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     LYRIC_APP("APP内歌词", "In-app lyrics"),
     DESKTOP_LYRIC("桌面歌词设置", "Desktop lyrics"),
     NOTIFICATION("通知与系统联动", "Notifications & system"),
+    PRACTICE_HEARING("练歌与听力", "Practice & hearing"),
     ACCOUNTS("平台账号登录", "Platform accounts"),
     RESOLVER("第三方解析服务", "Resolver service"),
     LOCAL_MUSIC("本地音乐", "Local music"),
@@ -178,6 +180,12 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 "通知栏操作、歌词推送、Lyricon与音乐上岛",
                 "通知 通知栏 车载 蓝牙歌词 Lyricon 音乐上岛 锁屏",
                 Icons.Filled.Notifications,
+            ),
+            SettingsEntry(
+                SettingsPage.PRACTICE_HEARING,
+                "练歌打分、当前和弦、现场模式与听力保护",
+                "练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音",
+                Icons.Filled.Mic,
             ),
         ),
     ),

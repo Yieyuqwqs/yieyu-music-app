@@ -1,0 +1,1226 @@
+package com.yieyu.music
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.DualEarLogic
+import com.yieyu.core.domain.model.EarSide
+import com.yieyu.core.domain.model.ListeningDiaryLogic
+import com.yieyu.core.domain.model.Mood
+import com.yieyu.core.domain.model.OutputKind
+import com.yieyu.core.domain.model.SceneKind
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.player.EarState
+import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.rememberRetainedLazyListState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 玩法大板块：情绪电台 / 歌单时光机 / 双耳双歌 / 听歌日记 /
+ * 蓝牙场景。入口在资料库「资料库工具」，大板块进来再分小板块，
+ * 不把五件事塞进一页。
+ */
+
+private enum class PlaygroundPage(val title: String) {
+    HOME("玩法"),
+    MOOD("情绪电台"),
+    TIME_MACHINE("歌单时光机"),
+    DUAL_EAR("双耳双歌"),
+    DIARY("听歌日记"),
+    SCENE("蓝牙场景"),
+}
+
+@Composable
+internal fun PlaygroundHost(
+    onMessage: (String) -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+    viewModel: PlaygroundViewModel = hiltViewModel(),
+) {
+    var pageName by rememberSaveable { mutableStateOf(PlaygroundPage.HOME.name) }
+    val page = PlaygroundPage.entries.firstOrNull { it.name == pageName }
+        ?: PlaygroundPage.HOME
+    if (page != PlaygroundPage.HOME) {
+        BackHandler { pageName = PlaygroundPage.HOME.name }
+        Column(Modifier.fillMaxSize()) {
+            SimpleTopBar(title = page.title, onBack = { pageName = PlaygroundPage.HOME.name })
+            when (page) {
+                PlaygroundPage.MOOD -> MoodPage(viewModel, onOpenArtist, onOpenAlbum)
+                PlaygroundPage.TIME_MACHINE ->
+                    TimeMachinePage(viewModel, onOpenArtist, onOpenAlbum)
+                PlaygroundPage.DUAL_EAR -> DualEarPage(viewModel, onMessage)
+                PlaygroundPage.DIARY -> DiaryPage(viewModel, onMessage)
+                PlaygroundPage.SCENE -> ScenePage(viewModel, onMessage)
+                PlaygroundPage.HOME -> Unit
+            }
+        }
+        return
+    }
+    LazyColumn(
+        state = rememberRetainedLazyListState("library:playground"),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item {
+            Text(
+                "挑一个慢慢玩，不赶时间。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+        }
+        item {
+            PlaygroundCard(
+                icon = Icons.Filled.Radio,
+                title = "情绪电台",
+                subtitle = "按本地分析的 BPM / 调性 / 能量组歌",
+            ) { pageName = PlaygroundPage.MOOD.name }
+        }
+        item {
+            PlaygroundCard(
+                icon = Icons.Filled.History,
+                title = "歌单时光机",
+                subtitle = "按发行年份 / 年代翻你的收藏",
+            ) { pageName = PlaygroundPage.TIME_MACHINE.name }
+        }
+        item {
+            PlaygroundCard(
+                icon = Icons.Filled.Headphones,
+                title = "双耳双歌",
+                subtitle = "左耳一首、右耳一首，同时播",
+            ) { pageName = PlaygroundPage.DUAL_EAR.name }
+        }
+        item {
+            PlaygroundCard(
+                icon = Icons.Filled.Book,
+                title = "听歌日记",
+                subtitle = "每天听了什么，再留一句话",
+            ) { pageName = PlaygroundPage.DIARY.name }
+        }
+        item {
+            PlaygroundCard(
+                icon = Icons.Filled.Bluetooth,
+                title = "蓝牙场景",
+                subtitle = "耳机 / 音箱各一套音量与 EQ，自动切换",
+            ) { pageName = PlaygroundPage.SCENE.name }
+        }
+    }
+}
+
+@Composable
+private fun PlaygroundCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun HintText(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 情绪电台
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun MoodPage(
+    viewModel: PlaygroundViewModel,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+) {
+    val library by viewModel.librarySnapshot.collectAsStateWithLifecycle()
+    val features by viewModel.features.collectAsStateWithLifecycle()
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    var moodName by rememberSaveable { mutableStateOf(Mood.BRIGHT.name) }
+    val mood = Mood.entries.firstOrNull { it.name == moodName } ?: Mood.BRIGHT
+    var seed by rememberSaveable { mutableIntStateOf(0) }
+    var showFallback by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) { viewModel.refreshFeatures() }
+
+    val result = remember(library, features, mood, seed) {
+        viewModel.moodRadio(mood, seed)
+    }
+    val fallback = remember(library, showFallback) {
+        if (showFallback) viewModel.fallbackRecent() else emptyList()
+    }
+
+    LazyColumn(
+        state = rememberRetainedLazyListState("library:playground:mood"),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item { SectionLabel("选一台") }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Mood.entries.chunked(2).forEach { row ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    ) {
+                        row.forEach { entry ->
+                            val selected = entry == mood
+                            Surface(
+                                onClick = { moodName = entry.name },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Text(
+                                        entry.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                    )
+                                    Text(
+                                        entry.tagline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
+                                }
+                            }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        item { SectionLabel("这台歌") }
+        when {
+            result == null -> item {
+                HintText("正在读本地分析数据…")
+            }
+            !result.hasAnalysis -> item {
+                Column {
+                    HintText(
+                        "还没有可用的分析数据（资料库 ${result.poolCount} 首，" +
+                            "已分析 0 首）。情绪电台只用真的测过的 BPM / 调性 / 能量组歌，" +
+                            "不拿没测过的歌冒充。先正常听一段时间歌，播放时会在本地慢慢分析，" +
+                            "攒够了这里自然就有歌了。",
+                    )
+                    if (!showFallback) {
+                        OutlinedButton(
+                            onClick = { showFallback = true },
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        ) {
+                            Text("先用最近常听垫一垫（未按情绪筛）")
+                        }
+                    }
+                }
+            }
+            else -> {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "已分析 ${result.analyzedCount} / ${result.poolCount} 首 · " +
+                                "按贴合度排，每首的依据写在歌名下面",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { seed++ }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "换一批")
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.playAll(result.tracks.map { it.song })
+                            },
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Text("播放全部")
+                        }
+                    }
+                }
+                itemsIndexed(
+                    result.tracks,
+                    key = { index, track -> "${track.song.identityKey()}#$index" },
+                ) { _, track ->
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        SongLine(
+                            song = track.song,
+                            highlighted = nowPlaying.highlighted(track.song),
+                            buffering = nowPlaying.buffering(track.song),
+                            onClick = {
+                                viewModel.playFrom(
+                                    result.tracks.map { it.song },
+                                    track.song,
+                                )
+                            },
+                            onOpenArtist = onOpenArtist,
+                            onOpenAlbum = onOpenAlbum,
+                        )
+                        Text(
+                            track.reason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 12.dp, top = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (showFallback && fallback.isNotEmpty()) {
+            item { SectionLabel("最近常听（未按情绪筛，只是垫一垫）") }
+            item {
+                TextButton(
+                    onClick = { viewModel.playAll(fallback) },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Text("播放全部")
+                }
+            }
+            itemsIndexed(
+                fallback,
+                key = { index, song -> "fallback:${song.identityKey()}#$index" },
+            ) { _, song ->
+                SongLine(
+                    song = song,
+                    highlighted = nowPlaying.highlighted(song),
+                    buffering = nowPlaying.buffering(song),
+                    onClick = { viewModel.playFrom(fallback, song) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 歌单时光机
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TimeMachinePage(
+    viewModel: PlaygroundViewModel,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+) {
+    val library by viewModel.librarySnapshot.collectAsStateWithLifecycle()
+    val nowPlaying = rememberNowPlaying(viewModel.playbackState)
+    val result = remember(library) { viewModel.timeMachine() }
+    var openDecade by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val openGroup = result.groups.firstOrNull {
+        (it.decade?.toString() ?: "unknown") == openDecade
+    }
+    if (openGroup != null) {
+        BackHandler { openDecade = null }
+        Column(Modifier.fillMaxSize()) {
+            SimpleTopBar(
+                title = "${openGroup.label} · ${openGroup.songs.size} 首",
+                onBack = { openDecade = null },
+            ) {
+                TextButton(onClick = { viewModel.playAll(openGroup.songs) }) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Text("播放全部")
+                }
+            }
+            LazyColumn(
+                state = rememberRetainedLazyListState(
+                    "library:playground:era:${openGroup.label}",
+                    itemCount = openGroup.songs.size,
+                ),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                itemsIndexed(
+                    openGroup.songs,
+                    key = { index, song -> "${song.identityKey()}#$index" },
+                ) { _, song ->
+                    SongLine(
+                        song = song,
+                        highlighted = nowPlaying.highlighted(song),
+                        buffering = nowPlaying.buffering(song),
+                        onClick = { viewModel.playFrom(openGroup.songs, song) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        onOpenArtist = onOpenArtist,
+                        onOpenAlbum = onOpenAlbum,
+                        trailing = {
+                            Text(
+                                song.releaseYear?.toString() ?: "年份未知",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        state = rememberRetainedLazyListState("library:playground:timemachine"),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item {
+            HintText(
+                "按专辑发行年份分组。已知年份 ${result.knownCount} 首，" +
+                    "未知 ${result.unknownCount} 首（共 ${result.poolCount} 首）。" +
+                    "年份只认真元数据：网易云专辑信息和本地文件标签，" +
+                    "没有的如实归「年份未知」，不猜。老收藏大多没带年份，" +
+                    "从专辑页重新收藏/加入歌单后会带上。",
+            )
+        }
+        if (result.poolCount == 0) {
+            item { HintText("资料库里还没有歌。先收藏几首，再回来坐时光机。") }
+        }
+        items(result.groups, key = { it.decade?.toString() ?: "unknown" }) { group ->
+            Surface(
+                onClick = { openDecade = group.decade?.toString() ?: "unknown" },
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CoverImage(
+                        model = group.songs.firstOrNull()?.coverUrl,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(group.label, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            buildString {
+                                append("${group.songs.size} 首")
+                                group.yearSpan?.let {
+                                    append(" · ${it.first}–${it.last}")
+                                }
+                                if (group.decade == null) {
+                                    append(" · 平台没给年份，不硬猜")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { viewModel.playAll(group.songs) }) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = "播放全部")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 双耳双歌
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun DualEarPage(
+    viewModel: PlaygroundViewModel,
+    onMessage: (String) -> Unit,
+) {
+    val library by viewModel.librarySnapshot.collectAsStateWithLifecycle()
+    val dual by viewModel.dualEarState.collectAsStateWithLifecycle()
+    var pickingSide by rememberSaveable { mutableStateOf<String?>(null) }
+    val pool = remember(library) { viewModel.pool() }
+    val sameSong = DualEarLogic.isSameSong(dual.left.song, dual.right.song)
+
+    LazyColumn(
+        state = rememberRetainedLazyListState("library:playground:dualear"),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item {
+            HintText(
+                "戴上耳机效果才对：左耳一首、右耳一首，各自下混到一侧声道。" +
+                    "开始双耳会暂停主播放器；重新播放主播放器时双耳会自动让路。" +
+                    "双耳不进通知栏/锁屏控制，控制都在这一页。",
+            )
+        }
+        if (sameSong) {
+            item {
+                HintText("左右耳现在是同一首，换一首才有双耳的乐趣哦。")
+            }
+        }
+        item {
+            EarCard(
+                side = EarSide.LEFT,
+                state = dual.left,
+                onPick = { pickingSide = EarSide.LEFT.name },
+                onToggle = { viewModel.dualToggle(EarSide.LEFT) },
+                onVolume = { viewModel.dualSetVolume(EarSide.LEFT, it) },
+                onSeek = { viewModel.dualSeek(EarSide.LEFT, it) },
+            )
+        }
+        item {
+            EarCard(
+                side = EarSide.RIGHT,
+                state = dual.right,
+                onPick = { pickingSide = EarSide.RIGHT.name },
+                onToggle = { viewModel.dualToggle(EarSide.RIGHT) },
+                onVolume = { viewModel.dualSetVolume(EarSide.RIGHT, it) },
+                onSeek = { viewModel.dualSeek(EarSide.RIGHT, it) },
+            )
+        }
+        item { SectionLabel("一起控制") }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = { viewModel.dualPlayBoth() },
+                    enabled = dual.active,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Text("两耳一起播")
+                }
+                OutlinedButton(
+                    onClick = { viewModel.dualPauseBoth() },
+                    enabled = dual.active,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.Pause, contentDescription = null)
+                    Text("两耳暂停")
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.dualSwap() },
+                    enabled = dual.active,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Filled.SwapHoriz, contentDescription = null)
+                    Text("左右互换")
+                }
+                OutlinedButton(
+                    onClick = {
+                        viewModel.dualStop()
+                        onMessage("双耳已停止")
+                    },
+                    enabled = dual.active,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("退出双耳")
+                }
+            }
+        }
+    }
+
+    val side = EarSide.entries.firstOrNull { it.name == pickingSide }
+    if (side != null) {
+        SongPickerDialog(
+            title = "给${side.label}选一首",
+            pool = pool,
+            onDismiss = { pickingSide = null },
+            onPick = { song ->
+                pickingSide = null
+                viewModel.dualPlay(side, song)
+            },
+        )
+    }
+}
+
+@Composable
+private fun EarCard(
+    side: EarSide,
+    state: EarState,
+    onPick: () -> Unit,
+    onToggle: () -> Unit,
+    onVolume: (Float) -> Unit,
+    onSeek: (Long) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    side.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onPick) {
+                    Text(if (state.song == null) "选一首" else "换一首")
+                }
+            }
+            val song = state.song
+            if (song == null) {
+                Text(
+                    "还没选歌",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CoverImage(
+                        model = song.coverUrl,
+                        contentDescription = null,
+                        modifier = Modifier.size(44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            song.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            song.artist,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onToggle) {
+                        Icon(
+                            imageVector = if (state.isPlaying) {
+                                Icons.Filled.Pause
+                            } else {
+                                Icons.Filled.PlayArrow
+                            },
+                            contentDescription = if (state.isPlaying) "暂停" else "播放",
+                        )
+                    }
+                }
+                if (state.isBuffering) {
+                    Text(
+                        "缓冲中…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                state.sourceSwitchNote?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                state.error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                // 进度：拖动时本地值优先，松手才 seek（跟手不跳）
+                var dragValue by remember(song.identityKey()) {
+                    mutableFloatStateOf(-1f)
+                }
+                val duration = state.durationMs.coerceAtLeast(1L)
+                val progress = if (dragValue >= 0f) {
+                    dragValue
+                } else {
+                    (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+                }
+                Slider(
+                    value = progress,
+                    onValueChange = { dragValue = it },
+                    onValueChangeFinished = {
+                        if (dragValue >= 0f) onSeek((dragValue * duration).toLong())
+                        dragValue = -1f
+                    },
+                )
+                Row {
+                    Text(
+                        formatMs(state.positionMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        formatMs(state.durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "音量",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Slider(
+                    value = state.volume,
+                    onValueChange = onVolume,
+                    valueRange = DualEarLogic.MIN_VOLUME..DualEarLogic.MAX_VOLUME,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "${(state.volume * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongPickerDialog(
+    title: String,
+    pool: List<Song>,
+    onDismiss: () -> Unit,
+    onPick: (Song) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val filtered = remember(pool, query) {
+        if (query.isBlank()) {
+            pool
+        } else {
+            pool.filter {
+                it.title.contains(query, ignoreCase = true) ||
+                    it.artist.contains(query, ignoreCase = true)
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    label = { Text("搜歌名 / 歌手") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                if (filtered.isEmpty()) {
+                    Text(
+                        if (pool.isEmpty()) {
+                            "资料库里还没有歌，先收藏几首再来。"
+                        } else {
+                            "没找到，换个关键词试试。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(Modifier.height(360.dp)) {
+                        itemsIndexed(
+                            filtered,
+                            key = { index, song -> "${song.identityKey()}#$index" },
+                        ) { _, song ->
+                            SongLine(
+                                song = song,
+                                onClick = { onPick(song) },
+                                modifier = Modifier.padding(vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 听歌日记
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun DiaryPage(
+    viewModel: PlaygroundViewModel,
+    onMessage: (String) -> Unit,
+) {
+    val entries by viewModel.diaryEntries.collectAsStateWithLifecycle()
+    val stats by viewModel.statsSnapshot.collectAsStateWithLifecycle()
+    val library by viewModel.librarySnapshot.collectAsStateWithLifecycle()
+    val today = remember(stats, library) { viewModel.todaySummary() }
+    val todayEntry = entries.firstOrNull { it.dayStartMs == today.dayStartMs }
+    var note by rememberSaveable(today.dayStartMs) {
+        mutableStateOf(todayEntry?.moodNote.orEmpty())
+    }
+    // 已保存的日记被外部更新（如重进页面）时同步输入框，避免旧文本盖新
+    LaunchedEffect(todayEntry?.updatedAtMs) {
+        val saved = todayEntry?.moodNote.orEmpty()
+        if (note.isBlank() && saved.isNotBlank()) note = saved
+    }
+
+    LazyColumn(
+        state = rememberRetainedLazyListState("library:playground:diary"),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item { SectionLabel("今天") }
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text(
+                        formatDay(today.dayStartMs),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        diarySummaryLine(
+                            listenedMs = today.listenedMs,
+                            playCount = today.playCount,
+                            topTitle = today.topSongTitle,
+                            topArtist = today.topSongArtist,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        ListeningDiaryLogic.promptFor(today.listenedMs, today.playCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = {
+                            note = it.take(ListeningDiaryLogic.MAX_NOTE_LENGTH)
+                        },
+                        label = { Text("今天的心情，一句就好") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 1,
+                        maxLines = 3,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            viewModel.saveDiary(note)
+                            onMessage("记好了，今天这一页留下了")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (todayEntry == null) "记下今天" else "更新今天的日记")
+                    }
+                    Text(
+                        "日记只存在本机，不上传。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        }
+        item { SectionLabel("往日") }
+        val past = entries.filter { it.dayStartMs != today.dayStartMs }
+        if (past.isEmpty()) {
+            item { HintText("还没有往日的日记。写下今天，明天这里就有了第一页。") }
+        }
+        items(past, key = { it.dayStartMs }) { entry ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            formatDay(entry.dayStartMs),
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { viewModel.removeDiary(entry.dayStartMs) }) {
+                            Text("删除")
+                        }
+                    }
+                    if (entry.moodNote.isNotBlank()) {
+                        Text(
+                            entry.moodNote,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Text(
+                        diarySummaryLine(
+                            listenedMs = entry.listenedMs,
+                            playCount = entry.playCount,
+                            topTitle = entry.topSongTitle,
+                            topArtist = entry.topSongArtist,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun diarySummaryLine(
+    listenedMs: Long,
+    playCount: Int,
+    topTitle: String?,
+    topArtist: String?,
+): String = buildString {
+    if (playCount <= 0 && listenedMs <= 0L) {
+        append("这天没有听歌记录")
+    } else {
+        append("听了 ${formatDuration(listenedMs)} · $playCount 次有效播放")
+    }
+    if (!topTitle.isNullOrBlank()) {
+        append(" · 最常听「$topTitle」")
+        if (!topArtist.isNullOrBlank()) append("（$topArtist）")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 蓝牙场景
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun ScenePage(
+    viewModel: PlaygroundViewModel,
+    onMessage: (String) -> Unit,
+) {
+    val config by viewModel.sceneController.config.collectAsStateWithLifecycle()
+    val output by viewModel.sceneController.currentOutput.collectAsStateWithLifecycle()
+
+    LazyColumn(
+        state = rememberRetainedLazyListState("library:playground:scene"),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item { SectionLabel("当前输出") }
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    val current = output
+                    if (current == null) {
+                        Text(
+                            "没读到输出设备",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        Text(current.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            when {
+                                current.kind == OutputKind.BLUETOOTH &&
+                                    current.scene == null ->
+                                    "蓝牙设备还没归类：告诉我它是耳机还是音箱，" +
+                                        "之后连接时自动套用对应场景。没归类之前不乱切。"
+                                current.scene != null ->
+                                    "当前场景：${current.scene.label}"
+                                else -> "这个设备不参与场景切换"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (current.kind == OutputKind.BLUETOOTH) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SceneKind.entries.forEach { kind ->
+                                    val assigned =
+                                        config.bluetoothAssignments[current.name] == kind
+                                    if (assigned) {
+                                        Button(
+                                            onClick = {},
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("它是${kind.label}") }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = {
+                                                viewModel.sceneAssign(current.name, kind)
+                                                onMessage(
+                                                    "记住了，「${current.name}」是${kind.label}",
+                                                )
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        ) { Text("它是${kind.label}") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "自动切换",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "切到耳机/音箱时自动套用各自的音量与 EQ；" +
+                                    "切走前会把你当下的调整存回那个场景。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = config.autoSwitch,
+                            onCheckedChange = { viewModel.sceneSetAutoSwitch(it) },
+                        )
+                    }
+                }
+            }
+        }
+        item { SectionLabel("两套场景") }
+        SceneKind.entries.forEach { kind ->
+            item(key = kind.name) {
+                val profile = config.profileOf(kind)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${kind.label}场景",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (output?.scene == kind) {
+                                Text(
+                                    "使用中",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Text(
+                            "EQ：${if (profile.eqEnabled) "开" else "关"}" +
+                                (profile.eqCustomName?.let { " · $it" }
+                                    ?: profile.eqPresetName?.let { " · 预设 $it" }
+                                    ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "音量",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Slider(
+                                value = profile.gain,
+                                onValueChange = { viewModel.sceneSetGain(kind, it) },
+                                valueRange = 0.1f..2f,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${(profile.gain * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.sceneSaveCurrentAs(kind)
+                                    onMessage("已把当前音量与 EQ 存为${kind.label}场景")
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("保存当前为此场景") }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.sceneApplyNow(kind)
+                                    onMessage("已套用${kind.label}场景")
+                                },
+                                modifier = Modifier.weight(1f),
+                            ) { Text("立即应用") }
+                        }
+                    }
+                }
+            }
+        }
+        if (config.bluetoothAssignments.isNotEmpty()) {
+            item { SectionLabel("已归类的蓝牙设备") }
+            items(
+                config.bluetoothAssignments.entries.toList(),
+                key = { it.key },
+            ) { (name, kind) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(name, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            kind.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { viewModel.sceneUnassign(name) }) {
+                        Text("取消归类")
+                    }
+                }
+            }
+        }
+        item {
+            HintText(
+                "有线耳机自动算耳机场景，手机外放算音箱场景；" +
+                    "蓝牙设备归类一次后按设备名记住（同名设备会共用归类）。" +
+                    "EQ 曲线在播放页调音面板里调，调好后「保存当前为此场景」，" +
+                    "或开着自动切换时切走自动存回。",
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 格式化
+// ---------------------------------------------------------------------------
+
+private fun formatMs(ms: Long): String {
+    val totalSeconds = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+}
+
+private fun formatDuration(ms: Long): String {
+    val minutes = (ms.coerceAtLeast(0L) / 60_000L).toInt()
+    return when {
+        minutes >= 60 -> "${minutes / 60} 小时 ${minutes % 60} 分"
+        minutes > 0 -> "$minutes 分钟"
+        else -> "不到 1 分钟"
+    }
+}
+
+private fun formatDay(dayStartMs: Long): String =
+    SimpleDateFormat("M月d日 EEEE", Locale.CHINA).format(Date(dayStartMs))

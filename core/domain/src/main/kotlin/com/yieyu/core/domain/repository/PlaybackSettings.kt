@@ -84,6 +84,15 @@ data class PlaybackOptions(
     val dataSaverEnabled: Boolean = false,
     /** 省流量时播放音质上限（只封顶、不抬升：用户档位更低时仍用用户档位） */
     val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
+    /**
+     * 听力保护：应用内输出上限开关。开时增益链总增益（主增益 ×
+     * 响度增益）被封顶到 [hearingCapDb]（相对满幅 dB，-24..0），
+     * 在唯一下发点强制，重启/切歌都绕不过。注意这是相对电平上限，
+     * 不是校准声压级——系统音量仍归用户，界面另有高音量提醒。
+     */
+    val hearingCapEnabled: Boolean = false,
+    /** 输出上限（相对满幅 dB，-24..0，默认 -6） */
+    val hearingCapDb: Float = -6f,
 ) {
     /**
      * 当前网络下真正用于解析的音质档位：省流量开且网络计费时取
@@ -112,6 +121,11 @@ data class PlaybackOptions(
             loudnessTargetDb.coerceIn(-20f, -12f)
         } else {
             -16f
+        },
+        hearingCapDb = if (hearingCapDb.isFinite()) {
+            hearingCapDb.coerceIn(-24f, 0f)
+        } else {
+            -6f
         },
     )
 }

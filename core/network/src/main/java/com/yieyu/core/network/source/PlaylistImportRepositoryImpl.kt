@@ -372,6 +372,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         coverUrl = cover,
         durationMs = durationMs,
         source = MusicPlatform.NETEASE,
+        releaseYear = releaseYear,
     )
 
     private companion object {

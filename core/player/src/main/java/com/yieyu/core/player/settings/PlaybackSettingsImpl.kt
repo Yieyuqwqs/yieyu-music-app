@@ -43,6 +43,8 @@ class PlaybackSettingsImpl @Inject constructor(
             CarLyricMode.valueOf(prefs.getString(KEY_CAR_LYRIC_MODE, null) ?: CarLyricMode.OFF.name)
         }.getOrDefault(CarLyricMode.OFF),
         dataSaverEnabled = prefs.getBoolean(KEY_DATA_SAVER, false),
+        hearingCapEnabled = prefs.getBoolean(KEY_HEARING_CAP, false),
+        hearingCapDb = prefs.getFloat(KEY_HEARING_CAP_DB, -6f),
         dataSaverQuality = runCatching {
             AudioQuality.valueOf(
                 prefs.getString(KEY_DATA_SAVER_QUALITY, null) ?: AudioQuality.STANDARD.name,
@@ -66,6 +68,8 @@ class PlaybackSettingsImpl @Inject constructor(
             .putFloat(KEY_LOUDNESS_TARGET, safe.loudnessTargetDb)
             .putBoolean(KEY_SILENCE_TRIM, safe.silenceTrimEnabled)
             .putString(KEY_CAR_LYRIC_MODE, safe.carLyricMode.name)
+            .putBoolean(KEY_HEARING_CAP, safe.hearingCapEnabled)
+            .putFloat(KEY_HEARING_CAP_DB, safe.hearingCapDb)
             .putBoolean(KEY_DATA_SAVER, safe.dataSaverEnabled)
             .putString(KEY_DATA_SAVER_QUALITY, safe.dataSaverQuality.name)
             .apply()
@@ -86,6 +90,8 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_LOUDNESS_TARGET = "loudness_target_db"
         const val KEY_SILENCE_TRIM = "silence_trim_enabled"
         const val KEY_CAR_LYRIC_MODE = "car_lyric_mode"
+        const val KEY_HEARING_CAP = "hearing_cap_enabled"
+        const val KEY_HEARING_CAP_DB = "hearing_cap_db"
         const val KEY_DATA_SAVER = "data_saver_enabled"
         const val KEY_DATA_SAVER_QUALITY = "data_saver_quality"
         const val AUDIO_FOCUS_DEFAULT = "PAUSE"

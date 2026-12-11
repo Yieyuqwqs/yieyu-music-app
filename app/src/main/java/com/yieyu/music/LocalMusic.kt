@@ -34,6 +34,8 @@ data class LocalSong(
     val durationMs: Long,
     val sizeBytes: Long,
     val coverPath: String? = null,
+    /** 内嵌年份标签（时光机用）；文件没写为 null，不猜 */
+    val releaseYear: Int? = null,
 ) {
     fun toSong(): Song = Song(
         id = LOCAL_SONG_ID_PREFIX + uri,
@@ -42,6 +44,7 @@ data class LocalSong(
         album = album,
         coverUrl = coverPath?.let { Uri.fromFile(File(it)).toString() },
         durationMs = durationMs,
+        releaseYear = releaseYear,
     )
 }
 
@@ -262,6 +265,7 @@ class LocalMusicViewModel @Inject constructor(
                     durationMs = o.optLong("durationMs"),
                     sizeBytes = o.optLong("sizeBytes", -1L),
                     coverPath = o.optString("coverPath").takeIf { it.isNotEmpty() },
+                    releaseYear = o.optInt("releaseYear", 0).takeIf { it in 1900..2100 },
                 )
             }
         }.getOrDefault(emptyList())
@@ -278,7 +282,8 @@ class LocalMusicViewModel @Inject constructor(
                     .put("album", song.album ?: "")
                     .put("durationMs", song.durationMs)
                     .put("sizeBytes", song.sizeBytes)
-                    .put("coverPath", song.coverPath ?: ""),
+                    .put("coverPath", song.coverPath ?: "")
+                    .put("releaseYear", song.releaseYear ?: 0),
             )
         }
         prefs.edit().putString(KEY_SONGS, array.toString()).apply()
@@ -330,6 +335,9 @@ object LocalSongReader {
             val duration = retriever
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
+            val year = com.yieyu.core.domain.model.TimeMachine.parseYearTag(
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR),
+            )
             LocalSong(
                 uri = uri.toString(),
                 title = title,
@@ -338,6 +346,7 @@ object LocalSongReader {
                 durationMs = duration,
                 sizeBytes = sizeBytes,
                 coverPath = saveEmbeddedCover(context, retriever, uri),
+                releaseYear = year,
             )
         } catch (_: Exception) {
             null

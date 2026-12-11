@@ -7,6 +7,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.player.service.PlaybackService
@@ -120,6 +121,9 @@ class SessionMusicPlayer @Inject constructor(
     override val spectrum: StateFlow<FloatArray> get() = engine.spectrum
 
     override val beatPulse: StateFlow<Float> get() = engine.beatPulse
+
+    override suspend fun audioFeaturesSnapshot(): Map<String, SongAudioFeatures> =
+        engine.audioFeaturesSnapshot()
 
     // ---------- 传输：统一走引擎（controller 只保连接） ----------
 
@@ -250,6 +254,9 @@ class SessionMusicPlayer @Inject constructor(
     override fun setSilenceTrim(enabled: Boolean) =
         engine.setSilenceTrim(enabled)
 
+    override fun setHearingCap(enabled: Boolean, capDb: Float) =
+        engine.setHearingCap(enabled, capDb)
+
     override fun setCarLyricMode(mode: CarLyricMode) = engine.setCarLyricMode(mode)
 
     override fun setCarLyricLine(line: String?, songKey: String?) =
@@ -268,6 +275,8 @@ class SessionMusicPlayer @Inject constructor(
         engine.setSleepTimer(minutes, stopAfterCurrent)
 
     override fun cancelSleepTimer() = engine.cancelSleepTimer()
+
+    override fun setAlarmFadeFactor(factor: Float) = engine.setAlarmFadeFactor(factor)
 
     override fun setAbLoopA() = engine.setAbLoopA()
 

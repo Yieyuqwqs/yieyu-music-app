@@ -215,6 +215,7 @@ class CatalogRepositoryImpl @Inject constructor(
         durationMs = durationMs,
         source = platform,
         platformAltId = altId,
+        releaseYear = releaseYear,
     )
 
     // ------------------------------------------------------------ 内部
@@ -271,6 +272,7 @@ class CatalogRepositoryImpl @Inject constructor(
         durationMs = durationMs,
         // 目录里的一切都来自网易云公开接口，平台是确定的
         source = MusicPlatform.NETEASE,
+        releaseYear = releaseYear,
     )
 
     private data class CachedPlaylist(val at: Long, val detail: NeteasePlaylistDetail)

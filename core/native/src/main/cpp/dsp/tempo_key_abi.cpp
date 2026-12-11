@@ -78,3 +78,18 @@ extern "C" int yieyu_tempo_key_get_pulse(yieyu_tempo_key *h,
         return 0;
     }
 }
+
+extern "C" int yieyu_tempo_key_get_chroma(yieyu_tempo_key *h, float *out_chroma,
+                                          float *out_energy) {
+    if (h == nullptr || out_chroma == nullptr || out_energy == nullptr) {
+        return 0;
+    }
+    try {
+        const yieyu::ChromaSnapshot snap = h->core.chroma_snapshot();
+        for (int pc = 0; pc < 12; ++pc) out_chroma[pc] = snap.chroma[pc];
+        *out_energy = snap.energy;
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}

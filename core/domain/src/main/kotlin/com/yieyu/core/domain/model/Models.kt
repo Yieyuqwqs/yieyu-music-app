@@ -34,6 +34,13 @@ data class Song(
      * 歌曲身份仍是 source+id，这个字段不参与判重。
      */
     val platformAltId: String? = null,
+    /**
+     * 发行年份（专辑发行年，歌单时光机用）。来源只有真元数据：
+     * 网易云专辑 publishTime、本地文件内嵌年份标签；
+     * 平台不给/老数据没有时为 null——时光机如实归「年份未知」，
+     * 绝不按歌名/歌手猜年份。合法范围见 TimeMachine.YEAR_RANGE。
+     */
+    val releaseYear: Int? = null,
 )
 
 /** 音质档位：apiValue 会原样作为 quality 参数传给自建 API */

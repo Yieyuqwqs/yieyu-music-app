@@ -82,6 +82,43 @@ class NativeTempoKeyTest {
     }
 
     @Test
+    fun chordChroma_cMajorTopPcsAndSilenceDecays() {
+        // C 和弦（C4/E4/G4 + 泛音）2s：短时色度前三应是 C/E/G 音级
+        val frames = sampleRate * 2
+        val shorts = ShortArray(frames * channels)
+        val freqs = listOf(261.63, 329.63, 392.0)
+        for (frame in 0 until frames) {
+            var v = 0.0
+            for (f in freqs) {
+                v += sin(2.0 * PI * f * frame / sampleRate)
+                v += 0.5 * sin(2.0 * PI * f * 2 * frame / sampleRate)
+                v += 0.25 * sin(2.0 * PI * f * 3 * frame / sampleRate)
+            }
+            val sample = (v * 0.16 * 30000).toInt()
+                .coerceIn(-32768, 32767).toShort()
+            for (channel in 0 until channels) {
+                shorts[frame * channels + channel] = sample
+            }
+        }
+        val bytes = ByteArray(shorts.size * 2)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            .asShortBuffer().put(shorts)
+        NativeTempoKey(sampleRate, channels).use { core ->
+            feedAll(core, bytes)
+            val chroma = core.chromaSnapshot()
+            assertTrue("短时色度应可用", chroma != null && chroma.size == 12)
+            val top3 = chroma!!.indices
+                .sortedByDescending { chroma[it] }.take(3).toSet()
+            assertEquals(setOf(0, 4, 7), top3)
+            // 静音 3s 后能量衰减到近零（不拿旧和弦冒充）
+            val energyBefore = chroma.sum()
+            feedAll(core, ByteArray(sampleRate * channels * 2 * 3))
+            val after = core.chromaSnapshot()!!
+            assertTrue(after.sum() < energyBefore * 0.05f)
+        }
+    }
+
+    @Test
     fun silence_unknownAndResetClears() {
         NativeTempoKey(sampleRate, channels).use { core ->
             feedAll(core, ByteArray(sampleRate * channels * 2 * 15))

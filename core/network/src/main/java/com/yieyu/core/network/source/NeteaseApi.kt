@@ -24,6 +24,8 @@ data class NeteaseSong(
     val durationMs: Long,
     val albumId: String? = null,
     val artistId: String? = null,
+    /** 专辑发行年份（album.publishTime）；接口没给为 null，不猜 */
+    val releaseYear: Int? = null,
 )
 
 data class NeteasePage(val songs: List<NeteaseSong>, val total: Int)
@@ -283,6 +285,8 @@ internal fun parseSearch(body: JsonObject): NeteasePage {
             cover = (album?.get("picUrl") as? JsonPrimitive)?.contentOrNull
                 ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             durationMs = ((item["duration"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L),
+            releaseYear = (album?.get("publishTime") as? JsonPrimitive)?.longOrNull
+                ?.let { yearOfEpochMs(it) },
         )
     }.distinctBy { it.id }
     val total = ((result["songCount"] as? JsonPrimitive)?.intOrNull ?: songs.size)

@@ -121,3 +121,19 @@ Java_com_yieyu_core_nativebridge_NativeTempoKey_nativePulse(
     env->SetFloatArrayRegion(floats, 0, 2, float_values);
     return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
 }
+
+/* 短时色度（和弦估计 2Hz）：floats[0..11] = chroma，floats[12] = energy */
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeTempoKey_nativeChroma(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jfloatArray floats) {
+    yieyu_tempo_key *core = tempo_key_of(handle);
+    if (core == nullptr || floats == nullptr) return JNI_FALSE;
+    if (env->GetArrayLength(floats) < 13) return JNI_FALSE;
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    jfloat values[13];
+    if (yieyu_tempo_key_get_chroma(core, values, &values[12]) == 0) {
+        return JNI_FALSE;
+    }
+    env->SetFloatArrayRegion(floats, 0, 13, values);
+    return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+}

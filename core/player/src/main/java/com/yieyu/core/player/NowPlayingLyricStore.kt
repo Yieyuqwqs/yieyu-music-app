@@ -22,7 +22,10 @@ import kotlinx.coroutines.launch
 /** 当前曲歌词快照：播放页、桌面歌词悬浮窗共用这一份，不各拉各的 */
 data class NowPlayingLyric(
     val song: Song? = null,
+    /** 已套歌词校准（整体/逐行偏移）的歌词，所有显示/推送都读这份 */
     val lyric: Lyric = Lyric.EMPTY,
+    /** 未校准的原始歌词：只有歌词校准工具读它显示原始时间 */
+    val rawLyric: Lyric = Lyric.EMPTY,
     /** 正在拉取（切歌后旧歌词已清空，界面显示空/加载中而不是串台） */
     val loading: Boolean = false,
     /** 拉取失败；同曲不自动重试，[NowPlayingLyricStore.retry] 或切歌才再请求 */
@@ -45,6 +48,7 @@ data class NowPlayingLyric(
 class NowPlayingLyricStore @Inject constructor(
     private val player: MusicPlayer,
     private val getLyric: GetLyricUseCase,
+    private val calibrationStore: LyricCalibrationStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -56,6 +60,19 @@ class NowPlayingLyricStore @Inject constructor(
     private var lyricJob: Job? = null
 
     init {
+        // 校准拖动/重置：拿原始歌词按新偏移重算快照，显示与推送即时跟随
+        scope.launch {
+            calibrationStore.revision.collect {
+                val current = _snapshot.value
+                if (current.rawLyric.lines.isNotEmpty()) {
+                    _snapshot.value = current.copy(
+                        lyric = calibrationStore
+                            .calibrationFor(current.songKey)
+                            .applyTo(current.rawLyric),
+                    )
+                }
+            }
+        }
         scope.launch {
             player.state
                 .map { it.currentSong }
@@ -106,7 +123,13 @@ class NowPlayingLyricStore @Inject constructor(
                 getLyric(song)
                     .onSuccess {
                         if (lyricSongKey == key) {
-                            _snapshot.value = NowPlayingLyric(song = song, lyric = it)
+                            _snapshot.value = NowPlayingLyric(
+                                song = song,
+                                lyric = calibrationStore
+                                    .calibrationFor(key)
+                                    .applyTo(it),
+                                rawLyric = it,
+                            )
                         }
                     }
                     .onFailure {

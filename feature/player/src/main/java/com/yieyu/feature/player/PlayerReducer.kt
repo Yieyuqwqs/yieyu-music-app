@@ -68,6 +68,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 audioFeatures = intent.playback.audioFeatures,
                 tempoSummary = intent.playback.tempoSummary,
                 keySummary = intent.playback.keySummary,
+                chordLabel = intent.playback.chordLabel,
+                chordSummary = intent.playback.chordSummary,
                 silenceTrimEnabled = intent.playback.silenceTrimEnabled,
                 sleepRemainingMs = intent.playback.sleepRemainingMs,
                 sleepAfterCurrent = intent.playback.sleepAfterCurrent,

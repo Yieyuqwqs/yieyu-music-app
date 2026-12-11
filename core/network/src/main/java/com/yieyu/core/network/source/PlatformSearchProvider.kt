@@ -28,6 +28,8 @@ data class PlatformSong(
     val durationMs: Long = 0L,
     /** 附属接口的第二种 id（QQ 数字 songid / 哔哩 aid / 酷狗 album_audio_id），见 Song.platformAltId */
     val altId: String? = null,
+    /** 专辑发行年份；目前只有网易云搜索/详情给，其余平台如实 null */
+    val releaseYear: Int? = null,
 ) {
     val artist: String get() = artists.joinToString("/")
 }

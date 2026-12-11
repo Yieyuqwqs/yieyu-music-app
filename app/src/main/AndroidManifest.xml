@@ -9,6 +9,23 @@
     <!-- 设置页「允许后台运行」直达系统放行框：息屏被电池优化杀后台时
          锁屏播控会消失；只在用户点按钮时请求，不自动弹 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 练歌模式录音打分：运行时才请求，拒绝不影响其他功能；
+         录音只存本机缓存、不上传。无麦克风设备也能装（required=false） -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+    <!-- DLNA 发现要收 SSDP 组播应答：组播锁 + WiFi 状态 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- 音乐闹钟：开机/改时区后重排程；全屏通知拉起闹钟页
+         （Android 14+ 全屏权限可能需用户在系统设置里放行，设置页有引导）。
+         调度走 setAlarmClock 系统闹钟通道，不需要 SCHEDULE_EXACT_ALARM -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 铃声剪辑设为系统默认铃声：特殊权限，运行时还要用户在系统设置里
+         手动授权（创作工具页引导）；不授权也能导出铃声文件手动设置 -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
 
     <!-- Lyricon Provider SDK 声明 minSdk 27；本 App minSdk 24，运行时按
          API 27+ 门控推送（低版本开关打开也不推送），故允许合并 -->
@@ -46,6 +63,38 @@
             android:name=".DesktopLyricService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 音乐闹钟：到时前台服务开播+渐强（与全屏页去重，只响一次） -->
+        <service
+            android:name=".MusicAlarmService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 音乐闹钟触发（本应用 PendingIntent，exported=false） -->
+        <receiver
+            android:name=".MusicAlarmReceiver"
+            android:exported="false" />
+
+        <!-- 开机/更新/改时区后重排闹钟：系统广播必须 exported=true -->
+        <receiver
+            android:name=".MusicAlarmBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 音乐闹钟全屏页：锁屏上显示、亮屏 -->
+        <activity
+            android:name=".MusicAlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <!-- 歌词海报分享：只暴露 cache/posters 目录（见 res/xml/file_paths.xml） -->
         <provider

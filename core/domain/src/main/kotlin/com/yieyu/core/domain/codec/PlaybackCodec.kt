@@ -19,8 +19,8 @@ object PlaybackCodec {
     /** 老版本写入的字段数（id/标题/歌手/专辑/封面/时长） */
     private const val LEGACY_FIELDS = 6
 
-    /** 当前版本写入的字段数（平台代号 + 专辑/歌手 id，老队列缺失时降级按名字搜） */
-    private const val FIELDS = 9
+    /** 当前版本写入的字段数（平台 + 专辑/歌手 id + 发行年份，老队列缺失时降级） */
+    private const val FIELDS = 10
 
     fun encodeQueue(songs: List<Song>): String = songs.joinToString(RECORD.toString()) { song ->
         listOf(
@@ -33,6 +33,7 @@ object PlaybackCodec {
             song.source.apiValue,
             song.albumId.orEmpty(),
             song.artistId.orEmpty(),
+            song.releaseYear?.toString().orEmpty(),
         ).joinToString(FIELD.toString()) { escape(it) }
     }
 
@@ -57,6 +58,8 @@ object PlaybackCodec {
                     source = if (f.size >= 7) platformOf(f[6]) else MusicPlatform.NETEASE,
                     albumId = f.getOrNull(7)?.ifBlank { null },
                     artistId = f.getOrNull(8)?.ifBlank { null },
+                    releaseYear = f.getOrNull(9)?.toIntOrNull()
+                        ?.takeIf { it in 1900..2100 },
                 )
             }
     }

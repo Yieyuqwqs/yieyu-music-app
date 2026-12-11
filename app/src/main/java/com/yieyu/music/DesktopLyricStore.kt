@@ -18,6 +18,47 @@ import kotlinx.coroutines.flow.update
  * 两边一致。位置存像素：横向是相对屏幕中心的偏移（窗口水平居中
  * gravity，行宽变化时中心不动），纵向是距顶距离。
  */
+/** 桌面歌词版式：每种都在悬浮窗上真实改变行数/底/边框，不是换个名字 */
+enum class DesktopLyricStyle(val label: String) {
+    /** 当前行 + 下一行，半透明底（原有版式） */
+    DOUBLE("双行"),
+    /** 只显示当前行，窗更矮、更不挡画面 */
+    SINGLE("单行"),
+    /** 无底色，只靠文字阴影，背景透明度设置不参与 */
+    MINIMAL("极简无底"),
+    /** 大圆角卡片 + 描边 + 更大内边距 */
+    CARD("卡片"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): DesktopLyricStyle =
+            entries.firstOrNull { it.name == name } ?: DOUBLE
+    }
+}
+
+enum class DesktopLyricAlign(val label: String) {
+    CENTER("居中"),
+    LEFT("左对齐"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): DesktopLyricAlign =
+            entries.firstOrNull { it.name == name } ?: CENTER
+    }
+}
+
+/** 第二行显示什么：下一行预告，或当前行译文（无译文时回退下一行） */
+enum class DesktopLyricSecondLine(val label: String) {
+    NEXT("下一行"),
+    TRANSLATION("译文优先"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): DesktopLyricSecondLine =
+            entries.firstOrNull { it.name == name } ?: NEXT
+    }
+}
+
 data class DesktopLyricSettings(
     /** 用户期望状态：开 = 应有悬浮窗（权限被收回/进程被杀时与实际运行状态可能不一致） */
     val enabled: Boolean = false,
@@ -38,6 +79,9 @@ data class DesktopLyricSettings(
     val windowCenterOffsetX: Int = UNSET_POSITION,
     /** 距屏幕顶部 px；-1 = 未拖过/已重置，用默认位置 */
     val windowY: Int = -1,
+    val style: DesktopLyricStyle = DesktopLyricStyle.DOUBLE,
+    val align: DesktopLyricAlign = DesktopLyricAlign.CENTER,
+    val secondLine: DesktopLyricSecondLine = DesktopLyricSecondLine.NEXT,
 ) {
     fun normalized(): DesktopLyricSettings = copy(
         fontSizeSp = fontSizeSp.finiteOr(DEFAULT_FONT_SIZE_SP)
@@ -125,6 +169,11 @@ object DesktopLyricStore {
                     DesktopLyricSettings.UNSET_POSITION,
                 ),
                 windowY = p.getInt("windowY", -1),
+                style = DesktopLyricStyle.fromName(p.getString("style", null)),
+                align = DesktopLyricAlign.fromName(p.getString("align", null)),
+                secondLine = DesktopLyricSecondLine.fromName(
+                    p.getString("secondLine", null),
+                ),
             ).normalized()
         }
     }
@@ -142,6 +191,9 @@ object DesktopLyricStore {
             ?.putBoolean("locked", s.locked)
             ?.putInt("windowCenterOffsetX", s.windowCenterOffsetX)
             ?.putInt("windowY", s.windowY)
+            ?.putString("style", s.style.name)
+            ?.putString("align", s.align.name)
+            ?.putString("secondLine", s.secondLine.name)
             ?.apply()
     }
 

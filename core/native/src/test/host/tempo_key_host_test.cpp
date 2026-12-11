@@ -208,6 +208,55 @@ int main() {
               "accumulation off pulse on", detail);
     }
 
+    {
+        // 短时色度（和弦）：C 和弦 2s 后 C/E/G 三音级应占前三；
+        // 换 Am 后 A 音级升起（短时衰减跟得上换和弦）；
+        // 关累积（缓存命中）时短时色度仍更新；静音能量趋零。
+        yieyu::TempoKeyCore core;
+        core.configure(kSampleRate, 2);
+        feed(core, progression({{60, 64, 67}}, 1));
+        const auto c_chroma = core.chroma_snapshot();
+        int top[3] = {-1, -1, -1};
+        for (int pc = 0; pc < 12; ++pc) {
+            for (int slot = 0; slot < 3; ++slot) {
+                if (top[slot] < 0 ||
+                    c_chroma.chroma[pc] > c_chroma.chroma[top[slot]]) {
+                    for (int s = 2; s > slot; --s) top[s] = top[s - 1];
+                    top[slot] = pc;
+                    break;
+                }
+            }
+        }
+        char detail[160];
+        std::snprintf(detail, sizeof(detail),
+                      "top %d %d %d energy %.3f C %.3f E %.3f G %.3f A %.3f",
+                      top[0], top[1], top[2], c_chroma.energy,
+                      c_chroma.chroma[0], c_chroma.chroma[4],
+                      c_chroma.chroma[7], c_chroma.chroma[9]);
+        const bool c_top = (top[0] == 0 || top[0] == 4 || top[0] == 7) &&
+                           (top[1] == 0 || top[1] == 4 || top[1] == 7) &&
+                           (top[2] == 0 || top[2] == 4 || top[2] == 7);
+        check(c_top && c_chroma.energy > 0.02f, "short chroma C chord",
+              detail);
+
+        core.set_accumulation_enabled(false);
+        feed(core, progression({{57, 60, 64}}, 1));  // Am，关累积仍更新
+        const auto am_chroma = core.chroma_snapshot();
+        std::snprintf(detail, sizeof(detail),
+                      "A %.3f (was %.3f) E %.3f energy %.3f",
+                      am_chroma.chroma[9], c_chroma.chroma[9],
+                      am_chroma.chroma[4], am_chroma.energy);
+        check(am_chroma.chroma[9] > c_chroma.chroma[9] * 2.0f &&
+                      am_chroma.chroma[9] > am_chroma.chroma[4] * 0.5f,
+              "short chroma follows Am (accum off)", detail);
+
+        feed(core, std::vector<float>(kSampleRate * 3, 0.0f));
+        const auto silent = core.chroma_snapshot();
+        std::snprintf(detail, sizeof(detail), "energy %.4f", silent.energy);
+        check(silent.energy < am_chroma.energy * 0.05f,
+              "short chroma silence decays", detail);
+    }
+
     std::printf(g_failures == 0 ? "PASS\n" : "FAIL %d\n", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

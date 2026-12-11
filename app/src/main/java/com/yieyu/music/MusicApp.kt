@@ -32,6 +32,10 @@ class MusicApp : Application() {
     @Inject
     lateinit var cacheManager: CacheManager
 
+    /** 蓝牙场景（耳机/音箱音量+EQ 自动切换）：开关关时只挂设备监听不套用 */
+    @Inject
+    lateinit var deviceSceneController: DeviceSceneController
+
     override fun onCreate() {
         super.onCreate()
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
@@ -44,6 +48,7 @@ class MusicApp : Application() {
         runCatching { remoteConfig.refreshAsync() }
         runCatching { widgetUpdater.start() }
         runCatching { lyricPushController.start() }
+        runCatching { deviceSceneController.start() }
         // 缓存上限：启动时后台执行一次淘汰（设置里改上限时也会立即执行）
         val cacheLimitMb = AppPrefs.cacheLimitMb(this)
         if (cacheLimitMb > 0) {

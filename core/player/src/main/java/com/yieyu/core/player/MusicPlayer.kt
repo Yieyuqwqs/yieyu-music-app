@@ -114,6 +114,13 @@ data class PlaybackState(
     val tempoSummary: String? = null,
     /** 调性摘要（如「C 大调 · 置信 76%」） */
     val keySummary: String? = null,
+    /** 当前和弦标签（如「Am」）；null = 未识别（静音/判不了，如实显示） */
+    val chordLabel: String? = null,
+    /** 当前和弦摘要（如「Am 小三 · 置信 72%」）；null = 未识别 */
+    val chordSummary: String? = null,
+    /** 听力保护输出上限开关与上限 dB（相对满幅，-24..0） */
+    val hearingCapEnabled: Boolean = false,
+    val hearingCapDb: Float = -6f,
     /** 首尾静音裁剪开关 */
     val silenceTrimEnabled: Boolean = false,
     /** 定时关闭剩余 ms；null = 没设定时 */
@@ -230,6 +237,13 @@ interface MusicPlayer {
     /** 节拍脉冲 0..1（onset 驱动、随频谱 20fps 节拍更新）；默认恒 0 给 fake 用 */
     val beatPulse: StateFlow<Float>
         get() = EMPTY_BEAT_PULSE
+
+    /**
+     * 全部已缓存的本地分析特征（BPM/调性/能量），键为「平台枚举名|id」，
+     * 与 MoodRadio.featureKey 同形。情绪电台组单用；没分析过的歌不在表里，
+     * 调用方如实降级，不编造。默认空表给 fake/替身。
+     */
+    suspend fun audioFeaturesSnapshot(): Map<String, SongAudioFeatures> = emptyMap()
 
     fun setQueue(songs: List<Song>, startIndex: Int = 0)
 
@@ -417,6 +431,12 @@ interface MusicPlayer {
     /** 首尾静音裁剪开关；持久化 */
     fun setSilenceTrim(enabled: Boolean) = Unit
 
+    /**
+     * 听力保护输出上限：开时增益链总增益封顶到 [capDb]
+     * （相对满幅 -24..0dB），立即生效并持久化，重启恢复。
+     */
+    fun setHearingCap(enabled: Boolean, capDb: Float) = Unit
+
     /** 蓝牙 / 车载歌词策略；持久化，立即改写会话 metadata（不重建播放源） */
     fun setCarLyricMode(mode: CarLyricMode) = Unit
 
@@ -454,6 +474,14 @@ interface MusicPlayer {
     fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) = Unit
 
     fun cancelSleepTimer() = Unit
+
+    /**
+     * 音乐闹钟渐强因子 0..1：与淡化包络、焦点压低是三条独立增益线，
+     * 相乘下发，谁都不踩谁。**不持久化**——进程被杀后自动回 1，
+     * 不会把音量永久留在渐强半路（这也是不用 setGain 的原因：
+     * 主增益会落盘）。闹钟结束/取消时调用方必须恢复 1。
+     */
+    fun setAlarmFadeFactor(factor: Float) = Unit
 
     /** 设 A 点（当前进度）；设 A 时若已有 B 且 B<=A，清 B */
     fun setAbLoopA() = Unit

@@ -52,8 +52,14 @@
 | `android.permission.POST_NOTIFICATIONS` | 媒体通知与通知栏控制 | 拒绝后**播放照常**，但没有通知栏控件；锁屏控制可能缺失 |
 | `android.permission.SYSTEM_ALERT_WINDOW` | 桌面歌词悬浮窗（在其他应用上方显示歌词）；只有用户在设置里主动开启桌面歌词时才申请，不开启不申请 | 拒绝后桌面歌词不可用，**其余功能不受影响**（播放、通知栏控制、应用内歌词照常） |
 | `android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 设置页「允许后台运行」按钮直达系统放行框，避免息屏被电池优化杀后台导致锁屏播控消失；只有用户主动点按钮时才请求 | 拒绝后播放照常，但息屏久了可能被系统杀后台，锁屏/状态栏播控随之消失 |
+| `android.permission.RECORD_AUDIO` | 练歌模式录音与音高检测；只有用户主动进入练歌并授权时才用，录音只存本机缓存 | 拒绝后练歌不能录音/打分，伴奏与播放照常 |
+| `android.permission.CHANGE_WIFI_MULTICAST_STATE` | DLNA 投屏时接收 SSDP 组播发现电视/音箱；只在用户主动搜索设备时持有组播锁 | 不可用时 DLNA 发现不到设备，其余功能不受影响 |
+| `android.permission.ACCESS_WIFI_STATE` | DLNA 投屏判断 WiFi 状态辅助发现 | 不可用时 DLNA 发现可能失败并如实报错 |
+| `android.permission.RECEIVE_BOOT_COMPLETED` | 开机后恢复音乐闹钟排程 | 不可用时重启后闹钟不自动恢复，需打开应用重新排程 |
+| `android.permission.USE_FULL_SCREEN_INTENT` | 音乐闹钟到点在锁屏弹出全屏响铃页 | 拒绝后闹钟仍响，但只走通知不全屏弹出 |
+| `android.permission.WRITE_SETTINGS` | 铃声剪辑设为系统默认铃声；只有用户主动点设置铃声时才引导授权 | 拒绝后可导出铃声文件手动设置，不影响剪辑 |
 
-**没有申请的权限**（这是设计决定，不是遗漏）：`READ_MEDIA_AUDIO`、`READ_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`、位置、通讯录、相机、麦克风。
+**没有申请的权限**（这是设计决定，不是遗漏）：`READ_MEDIA_AUDIO`、`READ_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`、位置、通讯录、相机。
 
 ## 四、明文流量（已知风险，不是疏忽）
 

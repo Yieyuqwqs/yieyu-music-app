@@ -37,6 +37,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -137,6 +138,58 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
             }
 
             if (settings.enabled) {
+                Text("版式", style = MaterialTheme.typography.bodyMedium)
+                CapsuleSegmented(
+                    options = DesktopLyricStyle.entries.map { it.label },
+                    selectedIndex = settings.style.ordinal,
+                    onSelect = { index ->
+                        DesktopLyricStore.update(context) {
+                            it.copy(style = DesktopLyricStyle.entries[index])
+                        }
+                    },
+                )
+                Text(
+                    text = when (settings.style) {
+                        DesktopLyricStyle.DOUBLE -> "当前行 + 下一行，半透明底"
+                        DesktopLyricStyle.SINGLE -> "只显示当前行，悬浮窗更矮"
+                        DesktopLyricStyle.MINIMAL ->
+                            "无底色、只靠文字阴影；下面的背景透明度不参与"
+                        DesktopLyricStyle.CARD -> "大圆角卡片 + 描边 + 更大内边距"
+                    },
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onBackgroundVariant,
+                )
+                Text("对齐", style = MaterialTheme.typography.bodyMedium)
+                CapsuleSegmented(
+                    options = DesktopLyricAlign.entries.map { it.label },
+                    selectedIndex = settings.align.ordinal,
+                    onSelect = { index ->
+                        DesktopLyricStore.update(context) {
+                            it.copy(align = DesktopLyricAlign.entries[index])
+                        }
+                    },
+                )
+                if (settings.style != DesktopLyricStyle.SINGLE) {
+                    Text("第二行", style = MaterialTheme.typography.bodyMedium)
+                    CapsuleSegmented(
+                        options = DesktopLyricSecondLine.entries.map { it.label },
+                        selectedIndex = settings.secondLine.ordinal,
+                        onSelect = { index ->
+                            DesktopLyricStore.update(context) {
+                                it.copy(
+                                    secondLine = DesktopLyricSecondLine.entries[index],
+                                )
+                            }
+                        },
+                    )
+                    Text(
+                        text = "译文优先：当前行有译文时第二行显示译文，没有则显示下一行",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onBackgroundVariant,
+                    )
+                }
                 DesktopLyricSlider(
                     label = "字号",
                     valueText = "${settings.fontSizeSp.toInt()} sp",

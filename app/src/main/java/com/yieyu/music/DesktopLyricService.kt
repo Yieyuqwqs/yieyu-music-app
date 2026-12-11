@@ -106,6 +106,8 @@ class DesktopLyricService : Service() {
 
     // applyStyle 守卫：设置流每次发射都重建背景/查字体是浪费，没变就跳过
     private var appliedBackgroundAlpha: Float? = null
+    private var appliedStyle: DesktopLyricStyle? = null
+    private var appliedAlign: DesktopLyricAlign? = null
     private var appliedFontSizeSp: Float? = null
     private var appliedTheme: ThemeSettings? = null
 
@@ -359,19 +361,56 @@ class DesktopLyricService : Service() {
 
     private fun applyStyle() {
         val lyric = lyricView ?: return
-        if (appliedBackgroundAlpha != style.backgroundAlpha) {
+        if (appliedBackgroundAlpha != style.backgroundAlpha ||
+            appliedStyle != style.style
+        ) {
             appliedBackgroundAlpha = style.backgroundAlpha
-            lyric.background = GradientDrawable().apply {
-                cornerRadius = 16f * resources.displayMetrics.density
-                setColor(
-                    Color.argb(
-                        (style.backgroundAlpha * 255).toInt().coerceIn(0, 255),
-                        0,
-                        0,
-                        0,
-                    ),
-                )
+            appliedStyle = style.style
+            // 版式真生效：极简无底（透明度设置不参与）、卡片大圆角+描边+
+            // 大内边距、双行/单行常规半透明底。触摸模型不变：歌词窗恒穿透。
+            lyric.background = when (style.style) {
+                DesktopLyricStyle.MINIMAL -> null
+                DesktopLyricStyle.CARD -> GradientDrawable().apply {
+                    cornerRadius = 24f * resources.displayMetrics.density
+                    setColor(
+                        Color.argb(
+                            (style.backgroundAlpha * 255).toInt().coerceIn(0, 255),
+                            0,
+                            0,
+                            0,
+                        ),
+                    )
+                    setStroke(dp(1f), Color.argb(90, 255, 255, 255))
+                }
+                DesktopLyricStyle.DOUBLE, DesktopLyricStyle.SINGLE ->
+                    GradientDrawable().apply {
+                        cornerRadius = 16f * resources.displayMetrics.density
+                        setColor(
+                            Color.argb(
+                                (style.backgroundAlpha * 255).toInt().coerceIn(0, 255),
+                                0,
+                                0,
+                                0,
+                            ),
+                        )
+                    }
             }
+            if (style.style == DesktopLyricStyle.CARD) {
+                lyric.setPadding(dp(18f), dp(12f), dp(18f), dp(14f))
+            } else {
+                lyric.setPadding(dp(12f), dp(6f), dp(12f), dp(8f))
+            }
+            // 极简无底靠阴影保可读性，阴影加重；有底时恢复常规阴影
+            val shadow = if (style.style == DesktopLyricStyle.MINIMAL) 8f else 4f
+            currentLineView?.setShadowLayer(shadow, 0f, 1f, Color.BLACK)
+            nextLineView?.setShadowLayer(shadow, 0f, 1f, Color.BLACK)
+        }
+        if (appliedAlign != style.align) {
+            appliedAlign = style.align
+            val start = style.align == DesktopLyricAlign.LEFT
+            lyric.gravity = if (start) Gravity.START else Gravity.CENTER_HORIZONTAL
+            currentLineView?.gravity = if (start) Gravity.START else Gravity.CENTER
+            nextLineView?.gravity = if (start) Gravity.START else Gravity.CENTER
         }
         if (appliedFontSizeSp != style.fontSizeSp || appliedTheme != theme) {
             appliedFontSizeSp = style.fontSizeSp
@@ -624,6 +663,8 @@ class DesktopLyricService : Service() {
                 },
             )
             nextView.setTextColor(withAlpha(style.textArgb, 0.75f))
+            // 无歌词时第二行是状态说明（加载中/暂无），单行版式也保留
+            nextView.visibility = View.VISIBLE
             return
         }
 
@@ -638,21 +679,37 @@ class DesktopLyricService : Service() {
             setTextIfChanged(currentView, lines.first().text)
             currentView.setTextColor(withAlpha(style.textArgb, 0.65f))
             setTextIfChanged(nextView, lines.getOrNull(1)?.text.orEmpty())
+            nextView.visibility = secondLineVisibility()
         } else if (currentLine.words.isEmpty()) {
             // 无逐字时间整行高亮：换行才 setText（setTextIfChanged 守卫）
             clearWordedCache()
             setTextIfChanged(currentView, currentLine.text)
             currentView.setTextColor(style.highlightArgb)
-            setTextIfChanged(nextView, nextLine?.text.orEmpty())
+            setTextIfChanged(nextView, secondLineText(currentLine, nextLine))
         } else {
             renderWordedLine(currentView, currentLine, position)
-            setTextIfChanged(nextView, nextLine?.text.orEmpty())
+            setTextIfChanged(nextView, secondLineText(currentLine, nextLine))
         }
         nextView.setTextColor(withAlpha(style.textArgb, 0.75f))
-        // 下一行恒 VISIBLE + minLines=1：最后一行无下一行时也保留一行高，
-        // 窗高不塌、当前行不跳（旧实现 GONE 会让窗口突然变矮）
-        nextView.visibility = View.VISIBLE
+        // 双行/极简/卡片：第二行恒 VISIBLE + minLines=1，最后一行无
+        // 下一行时也保留一行高，窗高不塌、当前行不跳。
+        // 单行版式是用户明确选的矮窗，第二行 GONE（切版式时变一次高）。
+        nextView.visibility = secondLineVisibility()
     }
+
+    private fun secondLineVisibility(): Int =
+        if (style.style == DesktopLyricStyle.SINGLE) View.GONE else View.VISIBLE
+
+    /** 第二行内容：译文优先且当前行有译文时显示译文，否则下一行 */
+    private fun secondLineText(
+        current: com.yieyu.core.domain.model.LyricLine,
+        next: com.yieyu.core.domain.model.LyricLine?,
+    ): String =
+        if (style.secondLine == DesktopLyricSecondLine.TRANSLATION) {
+            current.translation?.takeIf { it.isNotBlank() } ?: next?.text.orEmpty()
+        } else {
+            next?.text.orEmpty()
+        }
 
     /** 文本没变就不 setText，避免逐帧 relayout 让 WRAP_CONTENT 窗口抖动 */
     private fun setTextIfChanged(view: TextView, text: CharSequence) {

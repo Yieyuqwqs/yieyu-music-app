@@ -28,6 +28,7 @@ class NeteaseSearchProvider @Inject constructor(
                     artistId = song.artistId,
                     cover = song.cover,
                     durationMs = song.durationMs,
+                    releaseYear = song.releaseYear,
                 )
             },
             total = result.total,

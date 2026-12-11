@@ -1987,6 +1987,15 @@ private fun MoreSheet(
                         (!song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()),
                     onClick = onOpenAlbum,
                 )
+                // 当前和弦：本地短时色度实时估计，判不了如实未识别；
+                // 点按进歌曲信息看节拍/调性/和弦全貌
+                MenuRow(
+                    icon = Icons.Filled.MusicNote,
+                    label = "当前和弦",
+                    sublabel = state.chordSummary
+                        ?: "未识别（播放中实时估计）",
+                    onClick = onInfo,
+                )
                 MenuRow(
                     icon = Icons.Filled.Info,
                     label = "歌曲信息",
@@ -2164,6 +2173,11 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                     InfoRow(
                         "调性",
                         state.keySummary ?: "未开始分析",
+                    )
+                    InfoRow(
+                        "当前和弦",
+                        state.chordSummary
+                            ?: "未识别（静音/前奏/和声不明显时如实未知）",
                     )
                     InfoRow(
                         "时长",

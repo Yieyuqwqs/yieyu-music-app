@@ -37,6 +37,9 @@ data class ExtraAppSettings(
     val desktopLyricLocked: Boolean? = null,
     // ---- 字体：已下载清单（字体文件本身不进备份，恢复后按清单重新下载）----
     val downloadedFonts: List<String>? = null,
+    // ---- 玩法：听歌日记 / 蓝牙场景（编解码文本，格式见 domain 两个 Codec）----
+    val listeningDiaryText: String? = null,
+    val deviceSceneText: String? = null,
 )
 
 /** app 层杂项设置的备份读写端口（实现在 app，见 ExtraAppSettingsStoreImpl） */

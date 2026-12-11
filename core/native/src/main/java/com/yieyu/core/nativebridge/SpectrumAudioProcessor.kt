@@ -89,6 +89,12 @@ class SpectrumAudioProcessor(
     fun beatPulse(): Float =
         tempoKeyRef.get()?.let { core -> runIsolated { core.beatPulse() } } ?: 0f
 
+    /** 短时色度 12 维（和弦估计 2Hz 取）；不可用返回 null，如实未识别 */
+    fun chromaSnapshot(): FloatArray? =
+        tempoKeyRef.get()?.let { core ->
+            runIsolated { core.chromaSnapshot() }
+        }
+
     /** 清空 BPM/调性累积（切歌时播放器调；seek 不清，数据越多越准） */
     fun resetTempoKey() {
         tempoKeyRef.get()?.let { core -> runIsolated { core.reset() } }

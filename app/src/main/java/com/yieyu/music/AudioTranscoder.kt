@@ -1,0 +1,811 @@
+package com.yieyu.music
+
+// ALLOW_MEDIASTORE：仅把用户主动剪辑的铃声写入系统铃声库（insert），
+// 不查询/不扫描本地媒体库
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
+import com.yieyu.core.domain.util.ClipPlan
+import com.yieyu.core.domain.util.ClipPlanner
+import com.yieyu.core.domain.util.LinearResampler
+import com.yieyu.core.domain.util.TranscodePlanner
+import com.yieyu.core.domain.util.TranscodeTarget
+import com.yieyu.core.domain.util.floatToPcm16
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+
+/**
+ * 本地音频文件处理引擎：铃声剪辑与格式转码共用一条流水线。
+ *
+ * MediaExtractor → MediaCodec 解码（PCM）→ 剪辑/增益/声道映射/重采样
+ * → AAC 编码 + MediaMuxer（M4A）或 PCM16 直写（WAV）。
+ *
+ * 能力边界如实（UI 同步标注）：
+ * - 输入：系统解码器能解的格式（MP3/FLAC/M4A/AAC/OGG/Opus/WAV 等）；
+ *   APE/DSF/WMA 等系统解不了的会如实失败，不假装支持；
+ * - 输出只有 M4A(AAC) 与 WAV：Android 系统没有 MP3 编码器，
+ *   不为了凑格式表引入来历不明的编码库；
+ * - 多声道只取左右声道，高采样率转 AAC 时重采样到 48kHz，
+ *   结果里带标记，UI 必须把这两件事说出来。
+ *
+ * 内存：全程流式，缓冲恒定（解码块 + 一块待编码 PCM），
+ * 整文件永远不进内存。失败抛 [IllegalStateException] 带人话原因，
+ * 输出文件由调用方删除（半成品不许冒充成品）。
+ */
+object AudioTranscoder {
+
+    data class SourceInfo(
+        val durationMs: Long,
+        val sampleRate: Int,
+        val channels: Int,
+        val mime: String,
+        val title: String?,
+    )
+
+    data class Outcome(
+        val file: File,
+        val sampleRate: Int,
+        val channels: Int,
+        val resampled: Boolean,
+        val droppedChannels: Boolean,
+        /** 实际写出的时长（按输出帧数折算） */
+        val durationMs: Long,
+        val bytes: Long,
+    )
+
+    /** 探测源文件：读不出返回 null（UI 如实提示选错了文件/文件损坏） */
+    fun probe(context: Context, uri: Uri): SourceInfo? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (!mime.startsWith("audio/")) continue
+                val durationUs = runCatching {
+                    format.getLong(MediaFormat.KEY_DURATION)
+                }.getOrDefault(0L)
+                val title = runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_TITLE,
+                        )
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }.getOrNull()
+                return SourceInfo(
+                    durationMs = if (durationUs > 0) durationUs / 1000L else 0L,
+                    sampleRate = runCatching {
+                        format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    }.getOrDefault(0),
+                    channels = runCatching {
+                        format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }.getOrDefault(0),
+                    mime = mime,
+                    title = title?.takeIf { it.isNotBlank() },
+                )
+            }
+            return null
+        } catch (_: Exception) {
+            return null
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    /**
+     * 执行转码/剪辑。阻塞式长任务，调用方放 IO 线程；
+     * 协程取消会在解码循环里被感知并中止（半成品文件由调用方删）。
+     *
+     * @param clip 非 null 时只取片段并做淡入淡出（铃声剪辑）
+     * @param onProgress 0f..1f，已按节流由调用方决定是否刷 UI
+     */
+    suspend fun transcode(
+        context: Context,
+        input: Uri,
+        output: File,
+        target: TranscodeTarget,
+        aacBitrateBps: Int,
+        clip: ClipPlan?,
+        onProgress: (Float) -> Unit,
+    ): Outcome {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var wavFile: RandomAccessFile? = null
+        try {
+            extractor.setDataSource(context, input, null)
+            var trackIndex = -1
+            var trackFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    trackIndex = i
+                    trackFormat = format
+                    break
+                }
+            }
+            val sourceFormat = trackFormat
+                ?: throw IllegalStateException("这个文件里没有音频轨，可能不是音频文件")
+            val sourceMime = sourceFormat.getString(MediaFormat.KEY_MIME)
+                ?: throw IllegalStateException("读不出这个文件的音频格式")
+            val sourceRate = runCatching {
+                sourceFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            }.getOrDefault(0)
+            val sourceChannels = runCatching {
+                sourceFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            }.getOrDefault(0)
+            val spec = TranscodePlanner.outputSpec(target, sourceRate, sourceChannels)
+                ?: throw IllegalStateException(
+                    "源文件采样率/声道数异常（${sourceRate}Hz/${sourceChannels}声道），无法转码",
+                )
+            val sourceDurationUs = runCatching {
+                sourceFormat.getLong(MediaFormat.KEY_DURATION)
+            }.getOrDefault(0L)
+            extractor.selectTrack(trackIndex)
+            if (clip != null && clip.startMs > 0L) {
+                extractor.seekTo(
+                    clip.startMs * 1000L,
+                    MediaExtractor.SEEK_TO_CLOSEST_SYNC,
+                )
+            }
+
+            val dec = try {
+                MediaCodec.createDecoderByType(sourceMime)
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "系统解码器不支持 $sourceMime 格式，这个文件转不了",
+                )
+            }
+            decoder = dec
+            dec.configure(sourceFormat, null, null, 0)
+            dec.start()
+
+            // 输出端：AAC 编码器+Muxer，或 WAV 直写
+            val sink: PcmSink = when (target) {
+                TranscodeTarget.M4A_AAC -> {
+                    val encFormat = MediaFormat.createAudioFormat(
+                        MediaFormat.MIMETYPE_AUDIO_AAC,
+                        spec.sampleRate,
+                        spec.channels,
+                    ).apply {
+                        setInteger(
+                            MediaFormat.KEY_AAC_PROFILE,
+                            MediaCodecInfo.CodecProfileLevel.AACObjectLC,
+                        )
+                        setInteger(
+                            MediaFormat.KEY_BIT_RATE,
+                            TranscodePlanner.clampAacBitrate(aacBitrateBps),
+                        )
+                        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+                    }
+                    val enc = try {
+                        MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                    } catch (e: Exception) {
+                        throw IllegalStateException("系统 AAC 编码器不可用，无法输出 M4A")
+                    }
+                    encoder = enc
+                    enc.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    enc.start()
+                    val mux = MediaMuxer(
+                        output.absolutePath,
+                        MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+                    )
+                    muxer = mux
+                    AacSink(enc, mux, spec.sampleRate, spec.channels)
+                }
+                TranscodeTarget.WAV_PCM16 -> {
+                    val raf = RandomAccessFile(output, "rw")
+                    wavFile = raf
+                    raf.setLength(0L)
+                    raf.write(
+                        TranscodePlanner.wavHeader(spec.sampleRate, spec.channels, 0L),
+                    )
+                    WavSink(raf, spec.sampleRate, spec.channels)
+                }
+            }
+
+            val clipStartUs = (clip?.startMs ?: 0L) * 1000L
+            val clipEndUs = clip?.let { it.endMs * 1000L } ?: Long.MAX_VALUE
+            val totalUs = when {
+                clip != null -> clip.durationMs * 1000L
+                sourceDurationUs > 0L -> sourceDurationUs
+                else -> 0L
+            }
+            val clipTotalFrames = if (clip != null && sourceRate > 0) {
+                ClipPlanner.msToFrames(clip.durationMs, sourceRate)
+            } else {
+                0L
+            }
+
+            var actualRate = sourceRate
+            var actualChannels = sourceChannels
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+            var resampler: LinearResampler? = null
+            var keptFrames = 0L
+            var lastProgress = -1f
+
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var iterations = 0L
+            var stallRounds = 0
+            while (!outputDone) {
+                if (++iterations > MAX_ITERATIONS) {
+                    throw IllegalStateException("解码长时间无进展，已中止（文件可能已损坏）")
+                }
+                if (iterations % 64L == 0L) coroutineContext.ensureActive()
+
+                if (!inputDone) {
+                    val inputIndex = dec.dequeueInputBuffer(TIMEOUT_US)
+                    if (inputIndex >= 0) {
+                        val buffer = dec.getInputBuffer(inputIndex)
+                        val size = if (buffer != null) {
+                            extractor.readSampleData(buffer, 0)
+                        } else {
+                            -1
+                        }
+                        val sampleTimeUs = extractor.sampleTime
+                        when {
+                            size < 0 || sampleTimeUs > clipEndUs -> {
+                                dec.queueInputBuffer(
+                                    inputIndex, 0, 0, 0L,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                                )
+                                inputDone = true
+                            }
+                            else -> {
+                                dec.queueInputBuffer(
+                                    inputIndex, 0, size, sampleTimeUs, 0,
+                                )
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                when (val outputIndex = dec.dequeueOutputBuffer(info, TIMEOUT_US)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFormat = dec.outputFormat
+                        actualRate = runCatching {
+                            outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }.getOrDefault(actualRate)
+                        actualChannels = runCatching {
+                            outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }.getOrDefault(actualChannels).coerceAtLeast(1)
+                        pcmEncoding = runCatching {
+                            outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
+                        if (pcmEncoding != AudioFormat.ENCODING_PCM_16BIT &&
+                            pcmEncoding != AudioFormat.ENCODING_PCM_FLOAT
+                        ) {
+                            throw IllegalStateException(
+                                "解码输出了不支持的 PCM 编码（$pcmEncoding），无法转码",
+                            )
+                        }
+                        resampler = LinearResampler(
+                            sourceRate = actualRate,
+                            targetRate = spec.sampleRate,
+                            channels = spec.channels,
+                        )
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        sink.drain()
+                        // 输入已喂完却长时间不出数据 = 解码器卡死，
+                        // 别让用户对着进度条无限等（约 5 秒无输出判失败）
+                        if (inputDone && ++stallRounds > 500) {
+                            throw IllegalStateException(
+                                "解码长时间无输出，已中止（文件可能已损坏）",
+                            )
+                        }
+                    }
+                    else -> if (outputIndex >= 0) {
+                        stallRounds = 0
+                        val buffer = dec.getOutputBuffer(outputIndex)
+                        if (buffer != null && info.size > 0 && actualRate > 0) {
+                            val pcm = decodeToFloat(
+                                buffer, info, actualChannels, pcmEncoding,
+                            )
+                            val framesInBuffer = if (actualChannels > 0) {
+                                pcm.size / actualChannels
+                            } else {
+                                0
+                            }
+                            // 剪辑窗口裁剪：按帧时间戳判定，不靠 seek 精度
+                            var firstFrame = 0
+                            var frameCount = framesInBuffer
+                            if (clip != null) {
+                                val frameUs = 1_000_000.0 / actualRate
+                                val bufferStartUs = info.presentationTimeUs
+                                if (bufferStartUs < clipStartUs) {
+                                    val skip = ((clipStartUs - bufferStartUs) / frameUs)
+                                        .toInt().coerceIn(0, framesInBuffer)
+                                    firstFrame = skip
+                                    frameCount -= skip
+                                }
+                                val keptStartUs = bufferStartUs +
+                                    (firstFrame * frameUs).toLong()
+                                if (keptStartUs + frameCount * frameUs > clipEndUs) {
+                                    val allowed = ((clipEndUs - keptStartUs) / frameUs)
+                                        .toInt().coerceAtLeast(0)
+                                    frameCount = minOf(frameCount, allowed)
+                                }
+                            }
+                            if (frameCount > 0) {
+                                val mapped = mapChannelsAndGain(
+                                    pcm = pcm,
+                                    firstFrame = firstFrame,
+                                    frameCount = frameCount,
+                                    sourceChannels = actualChannels,
+                                    targetChannels = spec.channels,
+                                    clip = clip,
+                                    keptFramesBefore = keptFrames,
+                                    clipTotalFrames = clipTotalFrames,
+                                    sampleRate = actualRate,
+                                )
+                                keptFrames += frameCount
+                                val activeResampler = resampler ?: LinearResampler(
+                                    sourceRate = actualRate,
+                                    targetRate = spec.sampleRate,
+                                    channels = spec.channels,
+                                ).also { resampler = it }
+                                val resampled = activeResampler.process(
+                                    mapped, frameCount,
+                                )
+                                if (resampled.isNotEmpty()) {
+                                    sink.write(resampled)
+                                }
+                            }
+                            if (totalUs > 0L) {
+                                val doneUs = (info.presentationTimeUs - clipStartUs)
+                                    .coerceAtLeast(0L)
+                                val progress = (doneUs.toFloat() / totalUs)
+                                    .coerceIn(0f, 1f)
+                                if (progress - lastProgress >= 0.01f) {
+                                    lastProgress = progress
+                                    onProgress(progress)
+                                }
+                            }
+                        }
+                        dec.releaseOutputBuffer(outputIndex, false)
+                        sink.drain()
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+
+            if (keptFrames == 0L) {
+                throw IllegalStateException(
+                    if (clip != null) {
+                        "选的片段里没有解出音频（起点可能超出了文件时长）"
+                    } else {
+                        "没有解出任何音频，文件可能已损坏或格式不受支持"
+                    },
+                )
+            }
+            val writtenFrames = sink.finish()
+            onProgress(1f)
+            return Outcome(
+                file = output,
+                sampleRate = spec.sampleRate,
+                channels = spec.channels,
+                resampled = spec.resample,
+                droppedChannels = spec.droppedChannels,
+                durationMs = if (spec.sampleRate > 0) {
+                    writtenFrames * 1000L / spec.sampleRate
+                } else {
+                    0L
+                },
+                bytes = output.length(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "处理失败：${e.message ?: e.javaClass.simpleName}",
+            )
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { wavFile?.close() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** 解码输出块 → 交织 float PCM（-1..1） */
+    private fun decodeToFloat(
+        buffer: ByteBuffer,
+        info: MediaCodec.BufferInfo,
+        channels: Int,
+        pcmEncoding: Int,
+    ): FloatArray {
+        buffer.position(info.offset)
+        buffer.limit(info.offset + info.size)
+        buffer.order(ByteOrder.LITTLE_ENDIAN)
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val floats = buffer.asFloatBuffer()
+                FloatArray(floats.remaining()) { floats.get(it) }
+            }
+            else -> {
+                val shorts = buffer.asShortBuffer()
+                FloatArray(shorts.remaining()) { shorts.get(it) / 32768f }
+            }
+        }
+    }
+
+    /**
+     * 声道映射 + 剪辑增益，一次遍历完成（不产生中间数组）：
+     * 目标 1 声道 = 源前两声道平均；目标 2 声道 = 源 L/R（单声道复制）；
+     * 源多于 2 声道时只取 L/R（结果里 droppedChannels 会如实标注）。
+     */
+    private fun mapChannelsAndGain(
+        pcm: FloatArray,
+        firstFrame: Int,
+        frameCount: Int,
+        sourceChannels: Int,
+        targetChannels: Int,
+        clip: ClipPlan?,
+        keptFramesBefore: Long,
+        clipTotalFrames: Long,
+        sampleRate: Int,
+    ): FloatArray {
+        val out = FloatArray(frameCount * targetChannels)
+        for (frame in 0 until frameCount) {
+            val srcBase = (firstFrame + frame) * sourceChannels
+            val gain = if (clip != null) {
+                ClipPlanner.gainAt(
+                    frameIndex = keptFramesBefore + frame,
+                    totalFrames = clipTotalFrames,
+                    sampleRate = sampleRate,
+                    fadeInMs = clip.fadeInMs,
+                    fadeOutMs = clip.fadeOutMs,
+                )
+            } else {
+                1f
+            }
+            val left = pcm.getOrElse(srcBase) { 0f }
+            val right = if (sourceChannels >= 2) {
+                pcm.getOrElse(srcBase + 1) { left }
+            } else {
+                left
+            }
+            val dstBase = frame * targetChannels
+            if (targetChannels == 1) {
+                out[dstBase] = (left + right) * 0.5f * gain
+            } else {
+                out[dstBase] = left * gain
+                out[dstBase + 1] = right * gain
+            }
+        }
+        return out
+    }
+
+    /** PCM 出口：AAC 编码或 WAV 直写，统一 write/drain/finish 语义 */
+    private interface PcmSink {
+        /** 写入一块交织 float PCM（目标采样率/声道） */
+        fun write(pcm: FloatArray)
+
+        /** 非阻塞地把已编码数据搬走（WAV 无此需要） */
+        fun drain() = Unit
+
+        /** 收尾，返回实际写出的帧数 */
+        fun finish(): Long
+    }
+
+    private class WavSink(
+        private val file: RandomAccessFile,
+        private val sampleRate: Int,
+        private val channels: Int,
+    ) : PcmSink {
+        private var dataBytes = 0L
+        private var frames = 0L
+
+        override fun write(pcm: FloatArray) {
+            val bytes = ByteArray(pcm.size * 2)
+            for (i in pcm.indices) {
+                val sample = floatToPcm16(pcm[i]).toInt()
+                bytes[i * 2] = sample.toByte()
+                bytes[i * 2 + 1] = (sample shr 8).toByte()
+            }
+            if (!TranscodePlanner.wavDataFits(dataBytes + bytes.size)) {
+                throw IllegalStateException(
+                    "WAV 输出超过 4GB 上限，已中止；请改用 M4A 或截取片段",
+                )
+            }
+            file.write(bytes)
+            dataBytes += bytes.size
+            frames += pcm.size / channels
+        }
+
+        override fun finish(): Long {
+            file.seek(0L)
+            file.write(TranscodePlanner.wavHeader(sampleRate, channels, dataBytes))
+            file.close()
+            return frames
+        }
+    }
+
+    private class AacSink(
+        private val encoder: MediaCodec,
+        private val muxer: MediaMuxer,
+        private val sampleRate: Int,
+        private val channels: Int,
+    ) : PcmSink {
+        private var muxerStarted = false
+        private var trackIndex = -1
+        private var framesFed = 0L
+        private var framesWritten = 0L
+
+        /** 待喂给编码器的 PCM16 字节队列（编码器输入缓冲大小不一，分块喂） */
+        private val pending = ArrayDeque<ByteArray>()
+        private var pendingOffset = 0
+        private var pendingFrames = 0L
+
+        override fun write(pcm: FloatArray) {
+            val bytes = ByteArray(pcm.size * 2)
+            for (i in pcm.indices) {
+                val sample = floatToPcm16(pcm[i]).toInt()
+                bytes[i * 2] = sample.toByte()
+                bytes[i * 2 + 1] = (sample shr 8).toByte()
+            }
+            pending.addLast(bytes)
+            pendingFrames += pcm.size / channels
+            feedEncoder(endOfStream = false)
+            drain()
+        }
+
+        override fun drain() {
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val index = encoder.dequeueOutputBuffer(info, 0L)
+                when {
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        check(!muxerStarted) { "编码器输出格式重复变化" }
+                        trackIndex = muxer.addTrack(encoder.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                    }
+                    index >= 0 -> {
+                        val buffer = encoder.getOutputBuffer(index)
+                        val isConfig = info.flags and
+                            MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        if (buffer != null && info.size > 0 && !isConfig) {
+                            check(muxerStarted) { "Muxer 尚未启动就收到编码数据" }
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            muxer.writeSampleData(trackIndex, buffer, info)
+                        }
+                        val isEos = info.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        encoder.releaseOutputBuffer(index, false)
+                        if (isEos) return
+                    }
+                    else -> return
+                }
+            }
+        }
+
+        override fun finish(): Long {
+            // 把队列里剩下的 PCM 全部喂完再发 EOS
+            var guard = 0
+            while (pending.isNotEmpty()) {
+                if (++guard > MAX_ITERATIONS) {
+                    throw IllegalStateException("AAC 编码长时间无进展，已中止")
+                }
+                feedEncoder(endOfStream = false)
+                drain()
+            }
+            feedEncoder(endOfStream = true)
+            // 等编码器吐完 EOS
+            guard = 0
+            while (true) {
+                if (++guard > MAX_ITERATIONS) {
+                    throw IllegalStateException("AAC 编码收尾超时，已中止")
+                }
+                val info = MediaCodec.BufferInfo()
+                val index = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
+                when {
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(encoder.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
+                    }
+                    index >= 0 -> {
+                        val buffer = encoder.getOutputBuffer(index)
+                        val isConfig = info.flags and
+                            MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                        if (buffer != null && info.size > 0 && !isConfig &&
+                            muxerStarted
+                        ) {
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            muxer.writeSampleData(trackIndex, buffer, info)
+                        }
+                        val isEos = info.flags and
+                            MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        encoder.releaseOutputBuffer(index, false)
+                        if (isEos) break
+                    }
+                }
+            }
+            if (!muxerStarted) {
+                throw IllegalStateException("AAC 编码器没有产出任何数据")
+            }
+            muxer.stop()
+            framesWritten = framesFed
+            return framesWritten
+        }
+
+        /** 尽量把 pending 喂给编码器；[endOfStream] 时在队列空后发 EOS */
+        private fun feedEncoder(endOfStream: Boolean) {
+            var eosWaits = 0
+            while (true) {
+                val head = pending.firstOrNull()
+                if (head == null) {
+                    if (!endOfStream) return
+                    val index = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    if (index < 0) {
+                        if (++eosWaits > 500) {
+                            throw IllegalStateException("AAC 编码器无响应，已中止")
+                        }
+                        drain()
+                        continue
+                    }
+                    val ptsUs = framesFed * 1_000_000L / sampleRate
+                    encoder.queueInputBuffer(
+                        index, 0, 0, ptsUs,
+                        MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                    )
+                    return
+                }
+                val index = encoder.dequeueInputBuffer(0L)
+                if (index < 0) return
+                val buffer = encoder.getInputBuffer(index)
+                if (buffer == null) {
+                    encoder.queueInputBuffer(index, 0, 0, 0L, 0)
+                    return
+                }
+                buffer.clear()
+                val frameBytes = channels * 2
+                val capacityFrames = buffer.capacity() / frameBytes
+                val availableFrames = (head.size - pendingOffset) / frameBytes
+                val frames = minOf(capacityFrames, availableFrames)
+                if (frames <= 0) {
+                    // 输入缓冲小到装不下一帧：不该发生，如实失败而不是死循环
+                    throw IllegalStateException("AAC 编码器输入缓冲异常")
+                }
+                val byteCount = frames * frameBytes
+                buffer.put(head, pendingOffset, byteCount)
+                val ptsUs = framesFed * 1_000_000L / sampleRate
+                encoder.queueInputBuffer(index, 0, byteCount, ptsUs, 0)
+                framesFed += frames
+                pendingOffset += byteCount
+                if (pendingOffset >= head.size) {
+                    pending.removeFirst()
+                    pendingOffset = 0
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 铃声安装
+
+    /** 能否直接改系统默认铃声（WRITE_SETTINGS 特殊权限） */
+    fun canSetDefaultRingtone(context: Context): Boolean =
+        Settings.System.canWrite(context)
+
+    /**
+     * 把剪好的 M4A 写进系统铃声库并设为默认铃声（系统路径）：
+     * MediaStore insert（IS_RINGTONE）→ 拷文件 → RingtoneManager
+     * setActualDefaultRingtoneUri。返回铃声 Uri。
+     *
+     * 失败如实抛：API<29 没有免权限写铃声库的路；没拿到 WRITE_SETTINGS
+     * 时文件已进铃声库但默认铃声没改，异常信息里说清，并把 Uri 带回
+     * （[RingtoneInstallException.installedUri]）供授权后重试设置。
+     */
+    fun installAsRingtone(context: Context, file: File, title: String): Uri {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            throw IllegalStateException(
+                "本机系统版本（API ${Build.VERSION.SDK_INT}）没有免权限写铃声库的路径；" +
+                    "请先导出文件，再到系统设置里手动选它做铃声",
+            )
+        }
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Audio.Media.TITLE, title)
+            put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+            put(
+                MediaStore.Audio.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_RINGTONES,
+            )
+            put(MediaStore.Audio.Media.IS_RINGTONE, 1)
+            put(MediaStore.Audio.Media.IS_NOTIFICATION, 0)
+            put(MediaStore.Audio.Media.IS_ALARM, 0)
+            put(MediaStore.Audio.Media.IS_MUSIC, 0)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values,
+        ) ?: throw IllegalStateException("系统铃声库不接受写入")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw IllegalStateException("打不开铃声库的写入通道")
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            if (e is IllegalStateException) throw e
+            throw IllegalStateException(
+                "写入铃声库失败：${e.message ?: e.javaClass.simpleName}",
+            )
+        }
+        if (!canSetDefaultRingtone(context)) {
+            throw RingtoneInstallException(
+                installedUri = uri,
+                message = "铃声已存入系统铃声库，但改默认铃声需要「修改系统设置」权限；" +
+                    "授权后点「设为默认铃声」即可，不用重新剪辑",
+            )
+        }
+        RingtoneManager.setActualDefaultRingtoneUri(
+            context, RingtoneManager.TYPE_RINGTONE, uri,
+        )
+        return uri
+    }
+
+    /** 已授权后把已入库的铃声设为默认（不重复入库） */
+    fun setDefaultRingtone(context: Context, uri: Uri) {
+        if (!canSetDefaultRingtone(context)) {
+            throw IllegalStateException("还没有「修改系统设置」权限，无法改默认铃声")
+        }
+        RingtoneManager.setActualDefaultRingtoneUri(
+            context, RingtoneManager.TYPE_RINGTONE, uri,
+        )
+    }
+
+    class RingtoneInstallException(
+        val installedUri: Uri,
+        message: String,
+    ) : IllegalStateException(message)
+
+    private const val TIMEOUT_US = 10_000L
+
+    /** 循环上限：防坏文件让编解码死循环（正常文件远达不到） */
+    private const val MAX_ITERATIONS = 2_000_000L
+}

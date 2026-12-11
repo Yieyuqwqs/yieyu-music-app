@@ -122,6 +122,7 @@ private fun parseSongArray(array: JsonArray): List<NeteaseSong> = array.mapNotNu
         artistId = artistItems.firstOrNull()?.str("id")?.takeIf { it != "0" },
         cover = album?.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
         durationMs = (item.long("dt") ?: item.long("duration") ?: 0L).coerceAtLeast(0L),
+        releaseYear = album?.long("publishTime")?.let { yearOfEpochMs(it) },
     )
 }
 
@@ -184,6 +185,9 @@ internal fun parseAlbumDetail(body: JsonObject): NeteaseAlbumDetail? {
                 artistId = artistItems.firstOrNull()?.str("id")?.takeIf { it != "0" },
                 cover = a.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
                 durationMs = (item.long("dt") ?: item.long("duration") ?: 0L).coerceAtLeast(0L),
+                // 专辑页曲目年份 = 专辑发行年（真元数据）；曲目自带专辑时优先它自己的
+                releaseYear = trackAlbum?.long("publishTime")?.let { yearOfEpochMs(it) }
+                    ?: a.long("publishTime")?.let { yearOfEpochMs(it) },
             )
         }
         .orEmpty()
@@ -237,6 +241,10 @@ internal fun parseArtistAlbums(body: JsonObject): List<NeteaseAlbumMeta> {
  * 而这是用户会拿来对年份的东西。也不用 java.time —— minSdk 是 24，
  * 那套 API 要开脱糖，为一个年份不值当。
  */
+/** 毫秒时间戳 → 年份 Int（时光机用）；口径与 [formatYear] 一致 */
+internal fun yearOfEpochMs(epochMs: Long): Int? =
+    formatYear(epochMs)?.toIntOrNull()
+
 private fun formatYear(epochMs: Long): String? {
     if (epochMs <= 0L) return null
     val calendar = java.util.GregorianCalendar()

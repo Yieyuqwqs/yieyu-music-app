@@ -34,7 +34,7 @@ sed -n '/^interface MusicPlayer/,/^}/p' "$IFACE" \
 
 BAD=0
 while read -r m; do
-  grep -qE "override (fun|val) $m[ (:<]" "$IMPL" || { fail "MusicPlayer.$m 未实现"; BAD=1; }
+  grep -qE "override (suspend )?(fun|val) $m[ (:<]" "$IMPL" || { fail "MusicPlayer.$m 未实现"; BAD=1; }
 done < $TMP/iface.txt
 [ $BAD -eq 0 ] && ok "MusicPlayer 实现完整（$(grep -c '' $TMP/iface.txt) 个成员）"
 

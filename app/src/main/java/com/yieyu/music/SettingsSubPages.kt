@@ -105,6 +105,7 @@ internal fun SettingsPageContent(
         SettingsPage.LYRIC_APP -> LyricAppPage(onNavigate)
         SettingsPage.DESKTOP_LYRIC -> DesktopLyricSettingsSection()
         SettingsPage.NOTIFICATION -> NotificationPage(state, viewModel, onNavigate)
+        SettingsPage.PRACTICE_HEARING -> PracticeHearingPage()
         SettingsPage.ACCOUNTS -> AccountsPage(state)
         SettingsPage.RESOLVER -> ResolverPage(state, viewModel)
         SettingsPage.LOCAL_MUSIC -> LocalMusicPage(onNavigate)
@@ -376,6 +377,12 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         },
     )
     SettingsInlineMessage(state, SettingsMessageAnchor.PLAYBACK)
+
+    SettingsSectionTitle("DLNA 投屏")
+    DlnaSettingsSection()
+
+    SettingsSectionTitle("音乐闹钟")
+    MusicAlarmSettingsSection()
 }
 
 @Composable
@@ -403,8 +410,11 @@ private fun LyricAppPage(onNavigate: (SettingsPage) -> Unit) {
     SettingsSectionTitle("动效与景深模糊")
     AppearanceSettingsSection(part = AppearancePart.LYRIC_ANIMATION)
 
+    SettingsSectionTitle("歌词校准")
+    LyricCalibrationSection()
+
     SettingsSectionTitle("桌面歌词")
-    SettingsNote("桌面悬浮歌词的字号、配色与锁定在「桌面歌词设置」里单独调。")
+    SettingsNote("桌面悬浮歌词的版式、字号、配色与锁定在「桌面歌词设置」里单独调。")
     TextButton(onClick = { onNavigate(SettingsPage.DESKTOP_LYRIC) }) {
         Text("去桌面歌词设置")
     }
@@ -455,6 +465,42 @@ private fun NotificationPage(
     TextButton(onClick = { onNavigate(SettingsPage.DESKTOP_LYRIC) }) {
         Text("桌面悬浮歌词去「桌面歌词设置」")
     }
+
+    SettingsSectionTitle("锁屏歌词")
+    SettingsNote(
+        "Android 没有公开的锁屏歌词接口，任何 App 都不能直接往锁屏上画歌词。" +
+            "系统允许范围内能做的是两条真实通道：一是把整首歌词按 lyricInfo " +
+            "协议写进媒体会话（ColorOS 等系统的流体云/锁屏歌词会读）；" +
+            "二是把当前歌词行借媒体会话的副标题栏，锁屏媒体卡片的副标题" +
+            "就显示当前行。两条都写进去，但最终显不显示、多久刷新一次" +
+            "由系统/ROM 决定，本机保证不了——这是边界，不是开关没接。",
+    )
+    SettingsInfoRow(
+        "上岛通道（lyricInfo）",
+        if (appPrefs.islandLyricEnabled) "已开启" else "未开启",
+    )
+    SettingsInfoRow(
+        "副标题借栏（当前行）",
+        when (state.carLyricMode) {
+            CarLyricMode.OFF -> "未开启"
+            CarLyricMode.TITLE -> "歌词作标题（锁屏标题显示歌词行）"
+            CarLyricMode.SUBTITLE -> "歌词作副标题（锁屏副标题显示歌词行）"
+        },
+    )
+    val lockScreenLyricOn = appPrefs.islandLyricEnabled &&
+        state.carLyricMode != CarLyricMode.OFF
+    SettingsToggleRow(
+        title = "开启锁屏歌词（两条通道一起开）",
+        hint = "同时打开上岛推送 + 副标题借栏；关掉则两条一起关。" +
+            "单独调某一条用上面的开关/选项。锁屏播控本身的状态见上方「锁屏 / 状态栏播控状态」",
+        checked = lockScreenLyricOn,
+        onChange = { on ->
+            AppPrefs.update { it.copy(islandLyricEnabled = on) }
+            viewModel.onCarLyricMode(
+                if (on) CarLyricMode.SUBTITLE else CarLyricMode.OFF,
+            )
+        },
+    )
 }
 
 /**

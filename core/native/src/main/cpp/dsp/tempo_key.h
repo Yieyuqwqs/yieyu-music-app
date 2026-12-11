@@ -58,6 +58,20 @@ inline constexpr float kTempoKeyMinBpmSeconds = 10.0f;
 /** 调性至少累积这么久才给数。 */
 inline constexpr float kTempoKeyMinKeySeconds = 6.0f;
 
+/**
+ * 短时色度快照（和弦估计用）：与调性用的慢累积色度（半衰期约 30s）
+ * 分开——和弦几秒一换，慢色度只会糊成全曲平均。短时色度半衰期约
+ * 0.35s，且**不受 accumulation 开关影响**（BPM/调性缓存命中关累积
+ * 时和弦仍要实时）。估计本身在 Kotlin 侧（模板匹配，可单测），
+ * 内核只发布色度向量。
+ */
+struct ChromaSnapshot {
+    /** 12 维色度 0=C..11=B，非负、未归一（尺度随音量）；全 0 = 无声/未知。 */
+    float chroma[12] = {};
+    /** 短时色度总能量（与 chroma 同尺度）；太低时上层判未知，不编和弦。 */
+    float energy = 0.0f;
+};
+
 struct TempoKeySnapshot {
     /** BPM；0 = 未知（数据不足/节拍不明显），不要当 0 BPM 显示。 */
     float bpm = 0.0f;
@@ -108,6 +122,10 @@ public:
         fft_ = std::move(fft);
         sample_rate_ = sample_rate;
         channels_ = channels;
+        // 短时色度衰减：半衰期 0.35s，按 hop 时长折算（与采样率无关地恒定听感）
+        short_chroma_decay_ = std::pow(
+                0.5, static_cast<double>(kTempoKeyHop) /
+                             (static_cast<double>(sample_rate) * 0.35));
         clear_state();
         return true;
     }
@@ -180,6 +198,8 @@ private:
         std::fill(prev_mag_.begin(), prev_mag_.end(), 0.0f);
         for (auto &cell : envelope_) cell.store(0.0f, std::memory_order_relaxed);
         for (auto &c : chroma_) c.store(0.0, std::memory_order_relaxed);
+        for (auto &c : short_chroma_) c.store(0.0, std::memory_order_relaxed);
+        short_chroma_energy_.store(0.0, std::memory_order_relaxed);
         ring_pos_ = 0;
         since_hop_ = 0;
         fed_local_ = 0;
@@ -234,7 +254,9 @@ private:
                                           1e-4);
                 if (d > 0.0) flux += d;
             }
-            if (accumulate) {
+            {
+                // 帧色度恒算：短时色度（和弦）不受 accumulation 门控，
+                // 长时色度/包络才在下面按 accumulate 累积
                 const float freq = bin_hz * static_cast<float>(k);
                 if (freq >= 50.0f && freq <= 5000.0f && mag > 1e-5f) {
                     const double midi =
@@ -264,6 +286,21 @@ private:
 
         update_pulse(flux_norm);
         update_energy();
+
+        // 短时色度（和弦）：半衰期约 0.35s，恒更新（见 ChromaSnapshot）
+        for (int pc = 0; pc < 12; ++pc) {
+            const double prev = short_chroma_[static_cast<size_t>(pc)].load(
+                    std::memory_order_relaxed);
+            short_chroma_[static_cast<size_t>(pc)].store(
+                    prev * short_chroma_decay_ +
+                            frame_chroma[static_cast<size_t>(pc)],
+                    std::memory_order_relaxed);
+        }
+        short_chroma_energy_.store(
+                short_chroma_energy_.load(std::memory_order_relaxed) *
+                                short_chroma_decay_ +
+                        frame_chroma_energy,
+                std::memory_order_relaxed);
 
         if (!accumulate) return;
         feature_frames_.store(feature_frames_.load(std::memory_order_relaxed) +
@@ -329,6 +366,22 @@ private:
     }
 
 public:
+    /** 短时色度快照（和弦估计 2Hz 取）：只读发布区，零贵计算。 */
+    ChromaSnapshot chroma_snapshot() const {
+        ChromaSnapshot out;
+        if (sample_rate_ <= 0 || reset_pending_.load(std::memory_order_relaxed)) {
+            return out;
+        }
+        for (int pc = 0; pc < 12; ++pc) {
+            out.chroma[pc] = static_cast<float>(
+                    short_chroma_[static_cast<size_t>(pc)].load(
+                            std::memory_order_relaxed));
+        }
+        out.energy = static_cast<float>(
+                short_chroma_energy_.load(std::memory_order_relaxed));
+        return out;
+    }
+
     /** 脉冲专用快照（可视化 20fps 取）：只读发布区，不跑自相关/模板相关。 */
     TempoKeySnapshot pulse_snapshot() const {
         TempoKeySnapshot out;
@@ -511,6 +564,8 @@ private:
     std::vector<float> ring_, re_, im_, window_, prev_mag_;
     std::vector<std::atomic<float>> envelope_;
     std::array<std::atomic<double>, 12> chroma_{};
+    std::array<std::atomic<double>, 12> short_chroma_{};
+    double short_chroma_decay_ = 0.95;
 
     // 音频线程独占状态
     int ring_pos_ = 0;
@@ -534,6 +589,7 @@ private:
     std::atomic<float> pulse_strength_{0.0f};
     std::atomic<float> energy_{0.0f};
     std::atomic<double> chroma_energy_{0.0};
+    std::atomic<double> short_chroma_energy_{0.0};
 };
 
 }  // namespace yieyu
