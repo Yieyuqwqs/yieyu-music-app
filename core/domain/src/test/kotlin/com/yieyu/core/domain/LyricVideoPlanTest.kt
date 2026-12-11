@@ -24,9 +24,12 @@ class LyricVideoPlanTest {
 
     @Test
     fun plan_clampsToSongEndHonestly() {
-        // 从最后一行起选 60 秒：歌只剩 5 秒 + 收尾，实际时长如实变短
-        val segment = LyricVideoPlan.plan(lines, startLineIndex = 19, durationSec = 60, songDurationMs = 100_000L)!!
-        assertEquals(5_000L, segment.durationMs)
+        // 末行在 95 秒、收尾留 4 秒到 99 秒；歌 98 秒就结束，歌曲终点先钳住
+        val segment = LyricVideoPlan.plan(lines, startLineIndex = 19, durationSec = 60, songDurationMs = 98_000L)!!
+        assertEquals(3_000L, segment.durationMs)
+        // 歌比收尾长时由末行 + 收尾钳住，不拿尾奏凑满 60 秒
+        val tailBound = LyricVideoPlan.plan(lines, startLineIndex = 19, durationSec = 60, songDurationMs = 100_000L)!!
+        assertEquals(4_000L, tailBound.durationMs)
     }
 
     @Test

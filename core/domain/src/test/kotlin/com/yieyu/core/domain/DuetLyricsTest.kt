@@ -34,7 +34,7 @@ assertEquals("乙", result.secondName)
 @Test
 fun bracketMarkers_andAbMarkers() {
 val result = DuetLyrics.classify(
-lines("第一句", "第二句"),
+lines("[男]第一句", "【女】第二句"),
 artist = "某组合",
 )
 assertEquals(DuetBasis.EXPLICIT_MARKERS, result.basis)
@@ -87,7 +87,7 @@ assertEquals(null to null, DuetLyrics.splitArtistNames(""))
 @Test
 fun stripMarker_removesPrefixOnly() {
 assertEquals("我先唱", DuetLyrics.stripMarker("男：我先唱"))
-assertEquals("第一句", DuetLyrics.stripMarker("第一句"))
+assertEquals("第一句", DuetLyrics.stripMarker("[男]第一句"))
 assertEquals("普通歌词", DuetLyrics.stripMarker("普通歌词"))
 }
 

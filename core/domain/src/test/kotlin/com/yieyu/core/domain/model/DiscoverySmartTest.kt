@@ -83,10 +83,11 @@ class DiscoverySmartTest {
             MoodRadio.featureKey(offPace) to features(bpm = 120f),
         )
         val result = PacePlaylist.build(170, 6, pool, table)
-        assertEquals(listOf("1", "2"), result.tracks.map { it.song.id })
-        assertFalse(result.tracks[0].halfTempo)
-        assertTrue(result.tracks[1].halfTempo)
-        assertTrue(result.tracks[1].reason.contains("半拍"))
+        // 按步频差升序：半拍 85×2=170 差 0 在前，全拍 168 差 2 在后
+        assertEquals(listOf("2", "1"), result.tracks.map { it.song.id })
+        assertTrue(result.tracks[0].halfTempo)
+        assertFalse(result.tracks[1].halfTempo)
+        assertTrue(result.tracks[0].reason.contains("半拍"))
         // 覆盖率如实：5 首里 3 首分析过线（低置信不算）
         assertEquals(3, result.analyzedCount)
         assertEquals(5, result.poolCount)

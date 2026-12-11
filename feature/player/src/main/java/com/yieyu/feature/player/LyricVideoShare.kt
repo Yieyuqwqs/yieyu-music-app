@@ -64,10 +64,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SongNoteLogic
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.util.LyricVideoPlan
 import com.yieyu.core.domain.util.LyricVideoSegment
-import com.yieyu.core.domain.util.SongNoteLogic
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.lyricTypeface
