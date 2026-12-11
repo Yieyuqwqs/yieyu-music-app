@@ -6,11 +6,14 @@ import android.media.AudioManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
@@ -35,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -89,6 +93,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,6 +148,7 @@ import com.yieyu.core.ui.formatDuration
 import com.yieyu.core.ui.rememberCoverColor
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -201,6 +208,41 @@ private enum class MoreSection(val title: String) {
     AUDIO("音效"),
     SONG("歌曲"),
     DISPLAY("显示"),
+}
+
+// ---------- 封面↔歌词横滑分页判定（纯逻辑，单测钉住） ----------
+
+/** 松手翻页位移阈值（占内容宽比例）；甩动可提前翻页 */
+internal const val PAGER_FLIP_FRACTION = 0.28f
+
+/** 越界橡皮筋：有效区间内 1:1，超出部分只跟 0.35 手 */
+internal fun pagerRubberOffset(raw: Float, min: Float, max: Float): Float = when {
+    raw < min -> min + (raw - min) * 0.35f
+    raw > max -> max + (raw - max) * 0.35f
+    else -> raw
+}
+
+/**
+ * 松手是否翻页：位移过 [PAGER_FLIP_FRACTION] 宽，或朝翻页方向甩动
+ * （速度过线且位移过最小量，防原地抖动误翻）。位移已过阈值时
+ * 以位移为准（与主流分页器一致），反向小位移甩动永不翻页。
+ */
+internal fun pagerShouldFlip(
+    offset: Float,
+    velocityX: Float,
+    widthPx: Float,
+    showLyrics: Boolean,
+    flingVelocityPx: Float,
+    minFlingOffsetPx: Float,
+): Boolean {
+    if (widthPx <= 0f) return false
+    return if (showLyrics) {
+        offset > widthPx * PAGER_FLIP_FRACTION ||
+            (velocityX > flingVelocityPx && offset > minFlingOffsetPx)
+    } else {
+        offset < -widthPx * PAGER_FLIP_FRACTION ||
+            (velocityX < -flingVelocityPx && offset < -minFlingOffsetPx)
+    }
 }
 
 @Composable
@@ -288,6 +330,57 @@ fun PlayerScreen(
         offsetY.snapTo(0f)
     }
     val dismissDistancePx = with(density) { 320.dp.toPx() }
+    // 封面↔歌词横滑分页位移（相对当前 settled 页，px）：拖动中同步写
+    // MutableFloatState、只失效 graphicsLayer，不重组整页；落位弹簧用
+    // animate() 驱动同一状态，可被新按下打断接管（见下方手势）。
+    // 横滑只切封面/歌词面，绝不切歌（用户明确不要横滑切歌）。
+    val pageOffsetState = remember { mutableFloatStateOf(0f) }
+    val pageTransitioningState = remember { mutableStateOf(false) }
+    val pageWidthPxState = remember { mutableIntStateOf(0) }
+    val pageSettleJobState = remember { mutableStateOf<Job?>(null) }
+    val currentShowLyrics by rememberUpdatedState(showLyrics)
+    val currentSetShowLyrics by rememberUpdatedState<(Boolean) -> Unit> { showLyrics = it }
+    // 松手落位：过阈值/甩动翻页，否则弹簧回位；初速继承手指速度。
+    // 翻页与位移归零、transitioning 关闭三写之间无挂起，同一帧生效不闪空。
+    fun settlePage(velocityX: Float) {
+        val width = pageWidthPxState.intValue.toFloat()
+        val offset = pageOffsetState.floatValue
+        if (width <= 0f || offset == 0f) {
+            pageOffsetState.floatValue = 0f
+            pageTransitioningState.value = false
+            return
+        }
+        val lyrics = currentShowLyrics
+        val flip = pagerShouldFlip(
+            offset = offset,
+            velocityX = velocityX,
+            widthPx = width,
+            showLyrics = lyrics,
+            flingVelocityPx = with(density) { 700.dp.toPx() },
+            minFlingOffsetPx = with(density) { 24.dp.toPx() },
+        )
+        val target = if (flip) (if (lyrics) width else -width) else 0f
+        pageSettleJobState.value?.cancel()
+        pageSettleJobState.value = scope.launch {
+            animate(
+                initialValue = offset,
+                targetValue = target,
+                initialVelocity = velocityX,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            ) { value, _ -> pageOffsetState.floatValue = value }
+            if (flip) currentSetShowLyrics(!lyrics)
+            pageOffsetState.floatValue = 0f
+            pageTransitioningState.value = false
+        }
+    }
+    LaunchedEffect(Unit) {
+        // 重新进入播放页时分页位移归零，不带回上次半路状态
+        pageOffsetState.floatValue = 0f
+        pageTransitioningState.value = false
+    }
     // 单一播放时钟：进度条/歌词高亮/逐字上色共用，帧级外推+tick校准
     val songKey = state.song?.let { "${it.source.name}|${it.id}" }
     val smoothPosition = rememberSmoothPositionState(
@@ -355,8 +448,107 @@ fun PlayerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        // 只保留纵向下拖收起：横滑切歌已删（与看歌词/横向浏览
-                        // 冲突卡手，切歌靠按钮）。歌词模式纵拖归歌词列表滚动，
+                        .onSizeChanged { pageWidthPxState.intValue = it.width }
+                        // 横滑分页：封面页左滑进歌词、歌词页右滑回封面，
+                        // 内容 1:1 跟手（锁定后位移=手指位移-锁定阈值，
+                        // 无跳变）。Initial 通道只观察不消费，方向锁定
+                        // （横向占优）后才消费——纵向歌词滚动/下拉收起/
+                        // 点按/按钮在锁定前完全不受影响，锁定后子手势
+                        // 收到已消费事件自动取消。绝不横滑切歌。
+                        .pointerInput(Unit) {
+                            val lockThreshold = maxOf(
+                                10.dp.toPx(),
+                                viewConfiguration.touchSlop * 0.6f,
+                            )
+                            awaitEachGesture {
+                                val down = awaitFirstDown(
+                                    pass = PointerEventPass.Initial,
+                                )
+                                // 落位动画中按下：打断弹簧，从当前位移接管
+                                if (pageSettleJobState.value?.isActive == true) {
+                                    pageSettleJobState.value?.cancel()
+                                }
+                                val baseOffset = pageOffsetState.floatValue
+                                val start = down.position
+                                val tracker = VelocityTracker()
+                                tracker.addPosition(down.uptimeMillis, start)
+                                var locked = false
+                                var vertical = false
+                                var lockDx = 0f
+                                var thresholdFired = false
+                                while (true) {
+                                    val event = awaitPointerEvent(
+                                        PointerEventPass.Initial,
+                                    )
+                                    val change = event.changes
+                                        .firstOrNull { it.id == down.id } ?: break
+                                    tracker.addPosition(
+                                        change.uptimeMillis,
+                                        change.position,
+                                    )
+                                    val dx = change.position.x - start.x
+                                    val dy = change.position.y - start.y
+                                    if (!locked && !vertical) {
+                                        when {
+                                            // 纵向先占优：归歌词滚动/下拉收起，
+                                            // 本手势整段让路不消费
+                                            abs(dy) > viewConfiguration.touchSlop &&
+                                                abs(dy) >= abs(dx) -> vertical = true
+                                            abs(dx) > lockThreshold &&
+                                                abs(dx) > abs(dy) * 1.15f -> {
+                                                locked = true
+                                                lockDx = if (dx > 0f) {
+                                                    lockThreshold
+                                                } else {
+                                                    -lockThreshold
+                                                }
+                                                pageTransitioningState.value = true
+                                            }
+                                        }
+                                    }
+                                    if (locked) {
+                                        val width =
+                                            pageWidthPxState.intValue.toFloat()
+                                        val raw = baseOffset + (dx - lockDx)
+                                        // 有效方向 1:1；越界（封面右滑/歌词
+                                        // 左滑）橡皮筋阻尼，松手弹回
+                                        val offset = if (width > 0f) {
+                                            if (currentShowLyrics) {
+                                                pagerRubberOffset(raw, 0f, width)
+                                            } else {
+                                                pagerRubberOffset(raw, -width, 0f)
+                                            }
+                                        } else {
+                                            raw
+                                        }
+                                        pageOffsetState.floatValue = offset
+                                        if (!thresholdFired && width > 0f &&
+                                            abs(offset) > width * PAGER_FLIP_FRACTION
+                                        ) {
+                                            thresholdFired = true
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove,
+                                            )
+                                        }
+                                        change.consume()
+                                    }
+                                    if (!change.pressed) {
+                                        if (locked) {
+                                            change.consume()
+                                            settlePage(
+                                                tracker.calculateVelocity().x,
+                                            )
+                                        } else if (baseOffset != 0f) {
+                                            // 打断落位后只是点按：按当前位移
+                                            // 继续落位，不停在半路
+                                            settlePage(0f)
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        // 纵向下拖收起：歌词模式纵拖归歌词列表滚动，
                         // 本手势不启用，收起靠顶栏按钮，避免与滚动抢手势。
                         .pointerInput(showLyrics) {
                             if (showLyrics) return@pointerInput
@@ -407,6 +599,11 @@ fun PlayerScreen(
                                     scope.launch { offsetY.animateTo(0f, spring()) }
                                 },
                             ) { change, dragAmount ->
+                                // 横滑分页已锁定：对角拖动不许再叠加下拉位移
+                                if (pageTransitioningState.value) {
+                                    change.consume()
+                                    return@detectVerticalDragGestures
+                                }
                                 tracker.addPosition(change.uptimeMillis, change.position)
                                 totalY += dragAmount
                                 // 只认下拉；超过阈值后橡皮筋阻尼
@@ -427,77 +624,156 @@ fun PlayerScreen(
                             }
                         },
                 ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (showLyrics) {
-                            LyricsTopBar(
-                                state = state,
-                                onBack = onBack,
-                                onMore = { moreSection = MoreSection.ROOT },
-                            )
-                            ImmersiveLyricsLeaf(
-                                state = state,
-                                positionState = smoothPosition,
-                                // 点行 seek 同时唤回控制区（与点按唤回同一入口）
-                                onIntent = { intent ->
-                                    wakeControls()
-                                    onIntent(intent)
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (coverStyle == CoverStyle.LYRICS_ONLY) {
-                                // 纯歌词形态保留频谱（固定高度，开关不挤歌词列表）
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(56.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (showSpectrum) {
-                                        SpectrumLeaf(
-                                            spectrumFlow, spectrumStyle,
-                                            beatPulseFlow = beatPulseFlow,
-                                            beatPulseEnabled = beatPulseEnabled,
-                                            onTap = { showFluidVisualizer = true },
+                    // 封面/歌词双层分页：settled 时只组合当前层（零额外
+                    // 成本），横滑锁定后才组合另一层并肩滑入。位移只在
+                    // graphicsLayer 里读，拖动逐帧不重组；出层轻微缩小
+                    // 淡出、入层由 0.97 恢复，方向感明确。
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (!showLyrics || pageTransitioningState.value) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val width = pageWidthPxState.intValue
+                                            .toFloat().coerceAtLeast(1f)
+                                        val offset = pageOffsetState.floatValue
+                                        val progress =
+                                            (abs(offset) / width).coerceIn(0f, 1f)
+                                        translationX =
+                                            if (showLyrics) offset - width else offset
+                                        alpha = if (showLyrics) {
+                                            0.75f + 0.25f * progress
+                                        } else {
+                                            1f - 0.25f * progress
+                                        }
+                                        val scale = if (showLyrics) {
+                                            0.97f + 0.03f * progress
+                                        } else {
+                                            1f - 0.03f * progress
+                                        }
+                                        scaleX = scale
+                                        scaleY = scale
+                                    },
+                            ) {
+                                CoverTopBar(
+                                    state = state,
+                                    onBack = onBack,
+                                    onInfo = { showInfo = true },
+                                    onShare = {
+                                        state.song?.let { shareSong(context, it) }
+                                    },
+                                )
+                                CoverModeContent(
+                                    state = state,
+                                    positionState = smoothPosition,
+                                    spectrumFlow = spectrumFlow,
+                                    spectrumStyle = spectrumStyle,
+                                    beatPulseFlow = beatPulseFlow,
+                                    beatPulseEnabled = beatPulseEnabled,
+                                    showSpectrum = showSpectrum,
+                                    coverColor = coverColor,
+                                    vinylDecor = coverStyle == CoverStyle.VINYL,
+                                    onIntent = onIntent,
+                                    onOpenArtist = onOpenArtist,
+                                    onOpenAlbum = onOpenAlbum,
+                                    onCoverTap = { showLyrics = true },
+                                    onSpectrumTap = { showFluidVisualizer = true },
+                                    onCoverDoubleTap = {
+                                        haptic.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
                                         )
+                                        onIntent(
+                                            PlayerIntent.ToggleFavorite(state.song),
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        if (showLyrics || pageTransitioningState.value) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val width = pageWidthPxState.intValue
+                                            .toFloat().coerceAtLeast(1f)
+                                        val offset = pageOffsetState.floatValue
+                                        val progress =
+                                            (abs(offset) / width).coerceIn(0f, 1f)
+                                        translationX =
+                                            if (showLyrics) offset else offset + width
+                                        alpha = if (showLyrics) {
+                                            1f - 0.25f * progress
+                                        } else {
+                                            0.75f + 0.25f * progress
+                                        }
+                                        val scale = if (showLyrics) {
+                                            1f - 0.03f * progress
+                                        } else {
+                                            0.97f + 0.03f * progress
+                                        }
+                                        scaleX = scale
+                                        scaleY = scale
+                                    },
+                            ) {
+                                LyricsTopBar(
+                                    state = state,
+                                    onBack = onBack,
+                                    onMore = { moreSection = MoreSection.ROOT },
+                                )
+                                ImmersiveLyricsLeaf(
+                                    state = state,
+                                    positionState = smoothPosition,
+                                    // 点行 seek 同时唤回控制区（与点按唤回同一入口）
+                                    onIntent = { intent ->
+                                        wakeControls()
+                                        onIntent(intent)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (coverStyle == CoverStyle.LYRICS_ONLY) {
+                                    // 纯歌词形态保留频谱（固定高度，开关不挤歌词列表）
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(56.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (showSpectrum) {
+                                            SpectrumLeaf(
+                                                spectrumFlow, spectrumStyle,
+                                                beatPulseFlow = beatPulseFlow,
+                                                beatPulseEnabled = beatPulseEnabled,
+                                                onTap = { showFluidVisualizer = true },
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        } else {
-                            CoverTopBar(
-                                state = state,
-                                onBack = onBack,
-                                onInfo = { showInfo = true },
-                                onShare = { state.song?.let { shareSong(context, it) } },
-                            )
-                            CoverModeContent(
-                                state = state,
-                                positionState = smoothPosition,
-                                spectrumFlow = spectrumFlow,
-                                spectrumStyle = spectrumStyle,
-                                beatPulseFlow = beatPulseFlow,
-                                beatPulseEnabled = beatPulseEnabled,
-                                showSpectrum = showSpectrum,
-                                coverColor = coverColor,
-                                vinylDecor = coverStyle == CoverStyle.VINYL,
-                                onIntent = onIntent,
-                                onOpenArtist = onOpenArtist,
-                                onOpenAlbum = onOpenAlbum,
-                                onCoverTap = { showLyrics = true },
-                                onSpectrumTap = { showFluidVisualizer = true },
-                                onCoverDoubleTap = {
-                                    haptic.performHapticFeedback(
-                                        HapticFeedbackType.LongPress,
-                                    )
-                                    onIntent(PlayerIntent.ToggleFavorite(state.song))
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
                         }
                     }
                 }
 
-                if (!showLyrics) {
-                    // 直接叠在自定义背景上，无玻璃控制卡（对齐参考截图）
+                // 封面底部控制：横滑进歌词时随分页进度淡出，翻页后高度
+                // 收缩动画让歌词区平滑长高（旧版瞬间消失+歌词区跳高）；
+                // 右滑回封面时展开淡入。直接叠在背景上，无玻璃控制卡。
+                AnimatedVisibility(
+                    visible = !showLyrics,
+                    enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(240)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val width = pageWidthPxState.intValue
+                                    .toFloat().coerceAtLeast(1f)
+                                val progress =
+                                    (abs(pageOffsetState.floatValue) / width)
+                                        .coerceIn(0f, 1f)
+                                alpha = if (showLyrics) 1f else 1f - progress
+                            },
+                    ) {
                     StatusSlot(state = state, onIntent = onIntent)
                     ProgressSection(
                         state = state,
@@ -522,6 +798,7 @@ fun PlayerScreen(
                         onMore = { moreSection = MoreSection.ROOT },
                     )
                     Spacer(Modifier.height(8.dp))
+                    }
                 }
             }
 
