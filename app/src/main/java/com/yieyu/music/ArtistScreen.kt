@@ -34,6 +34,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
+import androidx.compose.material.icons.filled.PlayArrow
 
 @Composable
 fun ArtistRoute(

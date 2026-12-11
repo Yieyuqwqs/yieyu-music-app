@@ -359,7 +359,7 @@ private fun WeekBars(week: List<DayPlayStat>) {
                 Box(
                     modifier = Modifier
                         .width(22.dp)
-                        .height((8 + 72 * day.listenedMs / maxMs).dp)
+                        .height((8f + 72f * day.listenedMs / maxMs).dp)
                         .background(
                             color = if (day.listenedMs > 0) {
                                 MaterialTheme.colorScheme.primary
