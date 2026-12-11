@@ -1,6 +1,5 @@
 package com.yieyu.music
 
-import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.widget.Toast
 import android.os.Build
@@ -643,13 +642,20 @@ fun AppearanceSettingsSection(
             ) {
                 val path = settings.backgroundImagePath
                     ?: settings.backgroundVideoPosterPath
-                if (path != null && File(path).isFile) {
+                // 请求按路径 remember：拖动焦点逐帧重组时不再 stat 文件
+                // （isFile/lastModified×2）+ 重建 ImageRequest，跟手不卡
+                val previewRequest = remember(path, context) {
+                    path?.takeIf { File(it).isFile }?.let { valid ->
+                        coil.request.ImageRequest.Builder(context)
+                            .data(File(valid))
+                            .memoryCacheKey("$valid@${File(valid).lastModified()}")
+                            .diskCacheKey("$valid@${File(valid).lastModified()}")
+                            .build()
+                    }
+                }
+                if (previewRequest != null) {
                     AsyncImage(
-                        model = coil.request.ImageRequest.Builder(context)
-                            .data(File(path))
-                            .memoryCacheKey("$path@${File(path).lastModified()}")
-                            .diskCacheKey("$path@${File(path).lastModified()}")
-                            .build(),
+                        model = previewRequest,
                         contentDescription = "当前背景图，拖动调整焦点，双指缩放",
                         contentScale = ContentScale.Crop,
                         alignment = BiasAlignment(

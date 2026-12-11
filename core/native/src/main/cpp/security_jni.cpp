@@ -1,0 +1,117 @@
+// 防泄露 native 出口：字符串还原 + ptrace/注入特征扫描。
+//
+// 诚实边界：这里的东西全都能被 Frida hook 掉返回值，.so 也能被
+// 静态分析。它的作用只是抬高成本——还原算法与特征关键词不出现在
+// dex 里，批量扒取脚本看不到；决心足够的人照样能过。客户端保密
+// 的真正防线是「包里不放秘密」，见 RELEASE.md。
+//
+// decode 必须与 core:domain 的 ObfuscatedStrings 逐字节一致
+// （xorshift32 密钥流 XOR），测试向量钉在 ObfuscatedStringsTest。
+
+#include <jni.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace {
+
+int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/** 读整个 /proc 文件（上限防爆）；失败返回空串，调用方按「没检出」处理 */
+std::string read_proc_file(const char *path, size_t limit) {
+    FILE *fp = std::fopen(path, "r");
+    if (fp == nullptr) return {};
+    std::string out;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0) {
+        out.append(buf, n);
+        if (out.size() >= limit) break;
+    }
+    std::fclose(fp);
+    return out;
+}
+
+bool contains_ci(const std::string &haystack, const char *needle) {
+    // maps 里路径大小写不一，关键词全小写，逐字折叠比较；
+    // maps 通常几百 KB，朴素查找足够（启动期只跑一次）
+    const size_t nlen = std::strlen(needle);
+    if (nlen == 0 || haystack.size() < nlen) return false;
+    for (size_t i = 0; i + nlen <= haystack.size(); ++i) {
+        size_t j = 0;
+        while (j < nlen) {
+            char c = haystack[i + j];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            if (c != needle[j]) break;
+            ++j;
+        }
+        if (j == nlen) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_yieyu_core_nativebridge_NativeSecurity_nativeDecode(
+        JNIEnv *env, jobject /*thiz*/, jstring hex, jint seed) {
+    if (hex == nullptr) return nullptr;
+    const char *chars = env->GetStringUTFChars(hex, nullptr);
+    if (chars == nullptr) return nullptr;
+    const size_t len = std::strlen(chars);
+    std::string plain;
+    bool ok = (len % 2 == 0);
+    uint32_t state = static_cast<uint32_t>(seed);
+    if (ok) {
+        plain.reserve(len / 2);
+        for (size_t i = 0; i < len; i += 2) {
+            const int hi = hex_digit(chars[i]);
+            const int lo = hex_digit(chars[i + 1]);
+            if (hi < 0 || lo < 0) {
+                ok = false;
+                break;
+            }
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            plain.push_back(static_cast<char>(
+                    ((hi << 4) | lo) ^ static_cast<int>(state >> 24)));
+        }
+    }
+    env->ReleaseStringUTFChars(hex, chars);
+    // 非法 hex 返回 null，Kotlin 侧回退同算法实现（结果同为空串语义）
+    if (!ok) return nullptr;
+    return env->NewStringUTF(plain.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeSecurity_nativeTracerPid(
+        JNIEnv * /*env*/, jobject /*thiz*/) {
+    const std::string status = read_proc_file("/proc/self/status", 64 * 1024);
+    const char *key = "TracerPid:";
+    const size_t pos = status.find(key);
+    if (pos == std::string::npos) return 0;
+    return static_cast<jint>(std::strtol(status.c_str() + pos + std::strlen(key),
+                                          nullptr, 10));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeSecurity_nativeInjectionMask(
+        JNIEnv * /*env*/, jobject /*thiz*/) {
+    // maps 上限 4MB：正常进程远小于此，超限截断也够扫到注入库路径
+    const std::string maps = read_proc_file("/proc/self/maps", 4 * 1024 * 1024);
+    if (maps.empty()) return 0;
+    jint mask = 0;
+    // 关键词与 NativeSecurity.maskOf 保持一致
+    if (contains_ci(maps, "frida") || contains_ci(maps, "gum-js")) mask |= 1;
+    if (contains_ci(maps, "xposed") || contains_ci(maps, "lsposed")) mask |= 2;
+    if (contains_ci(maps, "substrate") || contains_ci(maps, "cydia")) mask |= 4;
+    return mask;
+}

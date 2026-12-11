@@ -18,7 +18,7 @@ object LogRedactor {
     private val KEY_VALUE = Regex(
         "(?i)(cookie|set-cookie|authorization|x-request-key|api[_-]?key|" +
             "access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|" +
-            "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token)" +
+            "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token|qrsig|dfid)" +
             // 值可带 Bearer 前缀（Authorization: Bearer <jwt>）：必须连令牌
             // 一起抹，只抹掉 Bearer 一词会把令牌留在日志里
             "(\\s*[\"']?\\s*[:=]\\s*[\"']?)(?:Bearer\\s+)?([^\\s\"',;}\\]]+)",
@@ -35,8 +35,11 @@ object LogRedactor {
     /** URL 查询串里的签名/令牌参数（音频直链的 sign/authkey 等） */
     private val URL_PARAM = Regex(
         "(?i)([?&](?:token|access_token|sign|signature|auth|authkey|key|api_key|" +
-            "cookie|session|expires|ossaccesskeyid|x-amz-signature)=)([^&\\s\"']+)",
+            "cookie|session|expires|ossaccesskeyid|x-amz-signature|dfid|qrsig|uin)=)([^&\\s\"']+)",
     )
+
+    /** URL 内嵌账号密码：https://user:pass@host，整段 userinfo 抹掉 */
+    private val URL_USERINFO = Regex("(?i)(://)[^/@\\s]+@")
 
     /** 邮箱与手机号：堆栈里出现多半是账号标识，一并抹掉 */
     private val EMAIL = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
@@ -50,6 +53,7 @@ object LogRedactor {
         }
         out = BEARER.replace(out, "Bearer $MASK")
         out = URL_PARAM.replace(out) { "${it.groupValues[1]}$MASK" }
+        out = URL_USERINFO.replace(out) { "${it.groupValues[1]}$MASK@" }
         out = EMAIL.replace(out, MASK)
         out = PHONE.replace(out, MASK)
         return out

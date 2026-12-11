@@ -3,40 +3,43 @@
 > **接手只需三行**：`cat HANDOFF.md AGENT.md` → `node tools/verify.mjs local` → 看 `.verify/report.md`。
 > 工作方式看 `AGENT.md`；阶段看 `PLAN.md`；**要做的事看 `PROJECT.md`**；外部参考看 `REFERENCES.md`。
 
-> 最后更新：2026-12-11
+> 最后更新：2026-12-12（HEAD `97c3133`，CI 全绿；平台/功能口径以 `FEATURE-MATRIX.md` 与代码为准）
 
 ## 文档地图（读什么、别读什么）
 
 | 文档 | 什么时候读 | 行数 |
 | --- | --- | --- |
-| **本文件** | 每次开工必读（现状 / 坑 / 操作手册 / 文件地图） | ~160 |
-| `AGENT.md` | 每次开工必读（说话方式、动手顺序、汇报格式、红线） | 67 |
-| `PLAN.md` | 确定下一步做什么时 | 82 |
+| **本文件** | 每次开工必读（现状 / 坑 / 操作手册 / 文件地图） | ~300 |
+| `AGENT.md` | 每次开工必读（说话方式、动手顺序、汇报格式、红线） | 111 |
+| `PLAN.md` | 确定下一步做什么时 | 193 |
+| `FEATURE-MATRIX.md` | 平台状态与功能清单的权威口径（与旧文案冲突时以它+代码为准） | 194 |
 | `design/VISUAL-DIRECTION.md` | UI 大改的定调：现状诊断、方向选择、可执行规格、验收 |
 | `design/UI-PATTERNS.md` | 版式规范：栅格/触控/字号/对比度/比例系统（所有数字有出处） |
 | `design/UI-REBUILD.md` | 重建计划：旧骨架作废，按设计系统重写 |
-| `REFERENCES.md` | 要迁 DSP 模块时（已迁/待迁/不可用） | 70 |
-| `AUDIO-CORE.md` | **音频核心现状/不变量/参数刻度**（改音频先读这页） | 117 |
+| `REFERENCES.md` | 要迁 DSP 模块时（已迁/待迁/不可用） | 121 |
+| `AUDIO-CORE.md` | **音频核心现状/不变量/参数刻度**（改音频先读这页） | 251 |
 | `BUILD.md` | 需要构建细节或首轮失败定位时 | 120 |
-| `README.md` | 对外说明（公开面） | 150 |
-| `CHANGES.md` | **只在追溯历史时**（741 行，逐轮记录） | 741 |
-| `FEATURE-MATRIX.md` | 需要对照参考产品做能力对比时 | 143 |
+| `README.md` | 对外说明（公开面） | 246 |
+| `CHANGES.md` | **只在追溯历史时**（逐轮记录，止于早期轮次；近期以 git log + `CHANGELOG.md` 为准） | 741 |
 | `.verify/report.md` | 每次推送后自动生成：CI 结论 + 失败原文 | 自动 |
 | ~~`STATUS.md`~~ | **已合并进本文件**（见下） | — |
 
 
 ## 一、一句话现状
 
-Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
-8 平台客户端搜索已落地：网易云/酷我可播，QQ/酷狗解析服务回 403 暂不可播，
-汽水降级可播，哔哩哔哩只搜不可播，JOOX/番茄未接入（详见 README 平台表）。
-平台登录（跳转/扫码按平台而定，cookie 只存本机）、完全自定义主题（背景图/字体/
-对比度兜底，无预设、不跟随系统）、歌曲评论（只读）、系统 MediaStyle 媒体通知、
-2026-12-11 选定的 23 项新功能均已落地。
-**当前在清理批**：应用内自检/假无损鉴别/运行时统计/debug 派发链删除中
-（构建门禁 `scripts/selfcheck.mjs` + `scripts/preflight.sh` 保留）；
-其后是已批准的 C++ 十二项新 DSP（待做）与真机验证（转场抖动、歌词时钟、
-登录链、Android Auto/小部件）。
+Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI，10 模块）。
+8 平台客户端搜索 + 多通道解析已落地：网易云/酷我全通，酷狗/哔哩哔哩匿名直连可播，
+QQ 登录后直连，汽水试听拦截+扫码登录完整版，JOOX 已接入但地区受限
+（需服务区网络+账号），番茄分享链接导入+同曲匹配换源，JS 自定义源 QuickJS 沙箱
+（详见 `FEATURE-MATRIX.md` §二）。
+平台登录（跳转/扫码按平台而定，cookie 加密只存本机、不发网关）、
+完全自定义主题为唯一模式（无预设、不跟随系统；字体插件式下载完整字库含楷体）、
+首页问候+签名入场动画（不可跳过）、歌曲评论（只读）、系统 MediaStyle 媒体通知。
+C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DSD/IR 库/
+动态范围扩展/头追/个人 HRTF）均已代码落地。
+**当前主线**：真机验证覆盖（登录链、歌词抖动、DLNA、USB/DSD、Auto/小部件、长跑）
+与防泄漏/正式签名/测试覆盖（并行批次）；应用内自检/运行时统计链已删除，
+构建门禁 `scripts/selfcheck.mjs` + `scripts/preflight.sh` 保留。
 
 ## 二、技术栈与模块
 
@@ -45,10 +48,11 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
 | `:app` | 导航、各页面（搜索/歌单/下载/设置/播放/队列/发现/在线歌单/专辑/歌手） |
 | `:core:domain` | 纯 Kotlin：模型、端口接口、纯函数（零 Android 依赖） |
 | `:core:mvi` | UiState / Intent / Effect / Reducer 基类 |
-| `:core:network` | 8 平台搜索/登录/评论、解析服务客户端、用户库、下载与备份落盘 |
-| `:core:native` | C/C++：FFT 频谱、增益、LRC/yrc 解析、EQ31/黑胶/环绕/卷积混响/升频/HRTF 音频会话（无自检/假无损/运行时统计） |
-| `:core:player` | ExoPlayer 封装、MediaSession、直链缓存（LRU+TTL+single-flight） |
+| `:core:network` | 8 平台搜索/直连取链/登录/评论、解析服务客户端、用户库、下载与备份落盘 |
+| `:core:native` | C/C++：FFT 频谱、增益、LRC/yrc 解析、EQ31/黑胶/环绕/卷积混响/升频/HRTF（可选链接）及 DSP 三波（人声/R128/假无损/耳机校正/多段压缩/动态扩展等）音频会话 |
+| `:core:player` | ExoPlayer 封装、MediaSession、直链缓存（LRU+TTL+single-flight）、USB DAC 直通/DSD |
 | `:core:ui` | 完全自定义主题、流体背景、玻璃卡、歌词视图、格式化函数 |
+| `:core:customsource` | 落雪式 JS 自定义源：QuickJS 沙箱 + 脚本生命周期（唯一允许 JS 引擎的模块） |
 | `:feature:search` / `:feature:player` | 搜索页 / 播放页（MVI） |
 
 ## 三、阶段状态（详见 PLAN.md）
@@ -58,12 +62,12 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
 | P0 用户库 / 在线目录 / 下载 / 逐字歌词 | ✅ |
 | P1 播放链路出声 | ✅（通知链 2026-12-11 重做为系统 MediaStyle） |
 | P2 DSP 接入（EQ31 → 味精 → 环绕 → 卷积混响 → 升频 → HRTF） | ✅ 代码落地，HRTF/Android Auto/小部件待真机验 |
-| 平台面（8 平台 + 登录 + 评论） | 🟡 网易云/酷我可播，QQ/酷狗解析 403，JOOX/番茄未接入 |
-| 观感（完全自定义主题 / 字体对比度 / 歌词景深模糊） | ✅ 代码落地，真机反馈修复中 |
-| 23 项新功能（2026-12-11 选定） | ✅ 代码落地（淡入淡出为单播放器音量包络、非双混音；无缝为预解析预缓冲） |
+| 平台面（8 平台 + 登录 + 评论 + JS 自定义源） | 🟡 代码落地：网易/酷我全通、酷狗/哔哩匿名直连、QQ/汽水登录直连、JOOX 地区受限、番茄分享链接+换源；登录链待真机验 |
+| 观感（自定义主题唯一模式 / 字体插件下载 / 问候签名 / 歌词景深模糊） | ✅ 代码落地，真机反馈修复中 |
+| 新功能三批 65 项 + 高级七项（2026-12-12） | ✅ 代码落地（淡入淡出为单播放器串行音量包络、非双混音；无缝为预解析预缓冲；USB 非硬件独占、头追测手机、HRTF stub 边界） |
 | P5 根因审计工具 | 工具已落地（`tools/audit.mjs`），持续使用 |
-| P6 收尾清理（删自检/假无损/统计/debug 链 + 冗余） | 🔄 2026-12-11 进行中 |
-| C++ 十二项新 DSP | ⏳ 已批准，清理批与真机修复批之后做 |
+| P6 收尾清理（删自检/统计/debug 链 + 冗余） | ✅ 清理批已执行；防泄漏/签名/覆盖率并行批次中 |
+| C++ DSP 三波 | ✅ 代码落地（人声/R128/假无损/波形/耳机校正/crossfeed/多段压缩/声码器/BPM/动态扩展等） |
 
 ## 四、关键决策与理由（别重复讨论）
 
@@ -202,7 +206,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
 | 目的 | 手段 |
 | --- | --- |
 | 编译是否通过 | 推 GitHub，CI 的 `apk` job |
-| 单测是否通过 | CI 的 `test` job（合计 ~150 项） |
+| 单测是否通过 | CI 的 `test` job（项数以 CI 报告为准，不在此写死） |
 | C/C++ 是否真的能跑 | CI 的 `native` job（x86_64 模拟器跑仪器测试） |
 | 真机行为 | 用户真机复现 + 截图/描述（应用内自检行已删）；本地无 Profiler，性能结论以真机为准 |
 
@@ -211,46 +215,48 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
 
 ## 八、当前未解决
 
-1. QQ/酷狗解析服务回 403（登录也修不了，cookie 不发给网关）；JOOX/番茄未接入；
-   汽水扫码登录实验性（服务端实测拒绝）；哔哩哔哩不可播。
+1. 平台边界（非工程问题，不绕过）：JOOX 地区限制（大陆出口恒空，需服务区网络+账号）；
+   番茄无 Web 面+设备风控（只有分享链接导入+同曲匹配）；QQ 匿名直连被拒（需登录）；
+   汽水匿名试听拦截（完整版需扫码登录）；付费内容依赖用户自己账号权益。
 2. 真机待验：转场垂直抖动、歌词滚动延迟/对齐与焦点梯度、设置/播放页对齐、
-   图片导入、评论与通知重做、平台登录链（QQ ptlogin/酷狗扫码签名/WebView cookie 提取）、
-   Android Auto/桌面小部件；真模糊需 API 31+。
-3. HRTF/Steam Audio：仓库缺其头文件/.so 时编 stub 并如实报不可用，链真实 SDK 时核对符号。
-4. 清理批收尾后做 C++ 十二项新 DSP（已批准待做：人声分离/伴奏+人声增强、
-   EBU R128 响度、假无损检测、波形 seekbar+静音裁剪、耳机校正 EQ、交叉馈送、
-   多段压缩/激励器、高质量变调变速、BPM/调性检测、节拍同步视觉、
-   去削波/降噪、音频指纹去重；其中假无损检测与本次删除的旧鉴别链关系待确认）。
+   图片导入、评论与通知、平台登录链（QQ ptlogin/酷狗扫码签名/汽水 QR/WebView cookie 提取）、
+   Android Auto/桌面小部件、DLNA 设备兼容、USB DAC/DSD/DoP、房间修正测量、
+   各 ROM 锁屏样式、长跑稳定性；真模糊需 API 31+。
+3. HRTF/Steam Audio：.so 不进仓库，缺失编 stub 并如实报不可用；个人 HRTF 为参数化近似；
+   头追测手机姿态；USB 直通非硬件独占；DSD 默认转 PCM、DoP 有条件（见 README 已知限制）。
+4. 防泄漏加固 + 正式签名 + 测试覆盖提升：并行批次进行中，结论以该批次交付为准，
+   本文不预写。一起听歌/代理中继等服务器条件（deferred）。
 
 ## 九、下一步（按顺序）
 
-1. 清理批合流 + 构建验证（删自检/假无损/统计/debug 链，文档对齐，冗余清单处理）
-2. 真机反馈批验证（抖动/歌词/设置对齐/图片导入/评论/通知）
-3. C++ 十二项新 DSP，逐项带仪器测试；已有功能保留、不好用的优化后再发新版
+1. 真机验证批：登录链逐平台、抖动/歌词/设置对齐/图片导入/评论/通知、长跑三场景
+2. 防泄漏/签名/覆盖率批次合流后，更新 `RELEASE.md` 与本文对应段落
+3. 真机问题按根因修（不层叠 if 补丁）；功能冻结后再走发布清单（`PROJECT.md` §3）
 
 ## 十、文件地图（改东西先看这里）
 
 | 想改什么 | 去哪 |
 | --- | --- |
 | 搜索/平台/歌词/评论接口 | `core/network/.../source/`（各平台 Provider、`CommentProvider.kt`、登录相关） |
-| 直链解析（网关） | `core/network/.../source/ResolveClient.kt` |
+| 直链解析（网关） | `core/network/.../source/ResolveClient.kt`；平台直连在各 Provider；JS 自定义源在 `core/customsource/` |
 | 用户库（收藏/歌单/最近播放） | `core/network/.../library/` |
 | 下载 | `core/network/.../download/` |
 | 播放器与音频链 | `core/player/.../ExoMusicPlayer.kt`、`audio/SpectrumRenderersFactory.kt` |
 | 抽头与 DSP（C 侧） | `core/native/src/main/cpp/audio_session.cpp`、`dsp/` |
 | 歌词解析（C） | `core/native/src/main/cpp/lrc_parser.c` |
-| 界面骨架/主题 | `core/ui/`（自定义主题/对比度）、`app/.../AppearanceSettings.kt`、`FontSettings.kt` |
+| 界面骨架/主题 | `core/ui/`（自定义主题/对比度）、`app/.../AppearanceSettings.kt`、`FontSettings.kt`；问候/签名在 `app/.../HomeGreeting.kt` 等 |
+| 高级七项 | 房间修正/IR 库 `core/domain/.../util/RoomCorrection.kt`、`IrLibrary.kt`；头追/个人 HRTF `core/domain/.../model/HeadTracking.kt`、`PersonalHrtf.kt`；USB/DSD `core/player/.../audio/BitPerfect.kt`、`Dsd*.kt`；动态扩展 `core/native/.../dsp/expander*` |
 
 ## 十一、操作手册（这台机器上怎么干活）
 
 **环境限制（先看这条，能省很多时间）**
 
-这台手机**没有任何编译器**：没有 git / JDK / NDK / cmake / make / rustc / cargo / python3，
-只有 `node`（v24）、`rg`、`curl`。所以：
+本地**没有 Android 编译链**（无 JDK/NDK/Gradle 环境时）：
 
-- 不能本地编译、不能本地跑仪器测试 → **一切验证走 CI**
-- 不能 `git commit` → 用 `tools/push.mjs`（走 GitHub Git Data API）
-- 拿不到 logcat / adb / Shizuku（无障碍权限要用户手动开）→ **真机靠界面上的自检行**
+- 不能本地编译、不能本地跑仪器测试 → **编译/单测/仪器测试验证走 CI**；
+  本地只跑静态门禁（`scripts/preflight.sh`、`scripts/selfcheck.mjs`、`tools/audit.mjs`）
+- 提交方式以当轮环境为准（有 git 用 git，没有时用 `tools/push.mjs` 走 GitHub Git Data API）
+- 拿不到 logcat / adb 时，真机靠用户复现描述+截图定位（应用内自检行已删除）
 
 **常用命令**
 
@@ -259,7 +265,7 @@ Android 音乐播放器（Kotlin + Compose + Media3 + C/C++ JNI）。
 | 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
 | 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
 | 只看最近一次 CI | `node tools/ci.mjs` |
-| 静态自检（47 规则，每条带自测 + 元测试"规则必须接进主流程"） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 静态自检（规则条数以 `--selftest` 输出为准，每条带自测 + 元测试"规则必须接进主流程"） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
 | 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
 | 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
 | 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |

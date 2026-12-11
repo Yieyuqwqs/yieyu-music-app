@@ -58,6 +58,19 @@ class LogRedactorTest {
     }
 
     @Test
+    fun urlUserinfoAndLoginParams_masked() {
+        val out = LogRedactor.redact(
+            "GET https://alice:hunter2@gateway.example.com/play?dfid=DEV123&qrsig=QR456&quality=flac",
+        )
+        assertFalse(out.contains("alice"))
+        assertFalse(out.contains("hunter2"))
+        assertFalse(out.contains("DEV123"))
+        assertFalse(out.contains("QR456"))
+        assertTrue(out.contains("gateway.example.com/play"))
+        assertTrue(out.contains("quality=flac"))
+    }
+
+    @Test
     fun plainStack_untouched() {
         val stack = "java.lang.IllegalStateException: tokenizer=fast mode=on\n" +
             "\tat com.yieyu.music.MainActivity.onCreate(MainActivity.kt:100)"

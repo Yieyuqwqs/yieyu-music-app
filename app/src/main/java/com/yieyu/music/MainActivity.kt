@@ -148,6 +148,13 @@ private data class TabItem(
     val icon: ImageVector,
 )
 
+private val tabRoutes = setOf(
+    AppRoute.Search.route,
+    AppRoute.Library.route,
+    AppRoute.Download.route,
+    AppRoute.Settings.route,
+)
+
 private val tabs = listOf(
     TabItem(AppRoute.Search.route, "搜索", "Search", Icons.Filled.Search),
     TabItem(AppRoute.Library.route, "歌单", "Library", Icons.Filled.LibraryMusic),
@@ -335,7 +342,6 @@ private fun MusicAppRoot(
     val currentRoute = backStack.lastOrNull()?.destination?.route
     // 二级页（发现/歌单/专辑/歌手/在线歌单）底栏高亮它的父 Tab：
     // 父 Tab 就是返回栈里离它最近的那个 Tab 路由（从哪个 Tab 进来就亮哪个）
-    val tabRoutes = tabs.map { it.route }.toSet()
     val selectedTabRoute = backStack
         .mapNotNull { it.destination.route }
         .lastOrNull { it in tabRoutes }

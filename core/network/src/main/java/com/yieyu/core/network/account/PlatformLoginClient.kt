@@ -24,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -843,7 +842,7 @@ class PlatformLoginClient @Inject constructor(
             "uuid" to (base["uuid"] ?: mid),
             "dfid" to "-",
         )
-        val salt = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
+        val salt = com.yieyu.core.domain.util.ObfuscatedStrings.kugouWebSalt
         val signature = md5Hex(
             salt + params.entries.sortedBy { it.key }
                 .joinToString("") { "${it.key}=${it.value}" } + salt,

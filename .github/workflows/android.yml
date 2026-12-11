@@ -147,8 +147,57 @@ jobs:
       - name: 构建环境
         uses: ./.github/actions/setup
 
+      # 正式签名：keystore 只经 secrets 注入，永不进仓库（见 RELEASE.md）。
+      # 未配置 KEYSTORE_BASE64 时回退上面的 debug keystore 兜底，
+      # 构建日志会警告——那种包只能自测、不可分发。
+      - name: 注入正式签名（未配置则 debug 兜底）
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "已注入正式签名 keystore"
+          else
+            echo "未配置 KEYSTORE_BASE64：release 用 debug 签名兜底，不可分发"
+          fi
+
+      - name: 注入默认 API 地址（与 compile 作业同口径，release 包不能少）
+        env:
+          BASE_URL: ${{ secrets.MUSIC_API_BASE_URL }}
+        run: |
+          if [ -n "$BASE_URL" ]; then
+            echo "musicApiBaseUrl=$BASE_URL" >> gradle.properties
+          else
+            echo "未配置 MUSIC_API_BASE_URL：用占位地址打包"
+          fi
+
       - name: 编译 release（R8 混淆 + 资源压缩）
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
         run: ./gradlew :app:assembleRelease --stacktrace
+
+      # 16KB 页对齐检查：自有 .so 已在 CMake 里按 16KB 对齐，
+      # 预编译第三方 .so（QuickJS/Steam Audio）取决于上游。
+      # 只报告不阻断——对齐不达标要在真机/上游升级层面解决，
+      # 不能靠 CI 变红假装处理了；结果看这一步日志。
+      - name: 检查 APK 16KB 页对齐（报告，不阻断）
+        if: always()
+        run: |
+          ZIPALIGN=$(ls "$ANDROID_HOME"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+          for apk in app/build/outputs/apk/release/*.apk; do
+            [ -f "$apk" ] || continue
+            echo "== $apk"
+            if [ -n "$ZIPALIGN" ]; then
+              "$ZIPALIGN" -c -P 16 -v 4 "$apk" | tail -5 || echo "16KB 对齐未达标（多半是预编译 .so，见 RELEASE.md）"
+            else
+              echo "找不到 zipalign，跳过"
+            fi
+          done
 
       - name: 上传 release APK
         if: always()
@@ -159,6 +208,7 @@ jobs:
           if-no-files-found: warn
           path: |
             app/build/outputs/apk/release/*.apk
+            # mapping.txt 含混淆前后对照，只能留在私有 CI artifact，绝不随 APK 公开分发
             app/build/outputs/mapping/release/mapping.txt
 
   # ---------------------------------------------------------------------------
@@ -273,8 +323,60 @@ jobs:
       - name: 构建环境
         uses: ./.github/actions/setup
 
-      - name: 单元测试（domain / network / player / native / search）
-        run: ./gradlew test --continue --stacktrace
+      # Kover 与单测同一次调用：测试只跑一遍（插桩版），顺带产出各模块 +
+      # 根聚合的 XML/HTML 覆盖率报告。只报告、不设 verify 硬门槛——
+      # 先看首跑真实数字再定防倒退下限，避免拍脑袋门槛挂 CI。
+      - name: 单元测试 + 覆盖率报告（Kover）
+        run: ./gradlew test koverXmlReport koverHtmlReport koverLog --continue --stacktrace
+
+      - name: 覆盖率摘要（写入 Job Summary）
+        if: always()
+        run: |
+          python3 - <<'PYEOF'
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          rows = []
+          for path in sorted(glob.glob("**/build/reports/kover/report.xml", recursive=True)):
+              module = path[: -len("/build/reports/kover/report.xml")] or "全部模块（聚合）"
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:
+                  continue
+              cells = {}
+              for counter in root.findall("counter"):
+                  covered = int(counter.get("covered", 0))
+                  missed = int(counter.get("missed", 0))
+                  total = covered + missed
+                  cells[counter.get("type")] = (
+                      f"{covered * 100.0 / total:.1f}% ({covered}/{total})" if total else "—"
+                  )
+              rows.append((module, cells.get("LINE", "—"), cells.get("BRANCH", "—")))
+
+          lines = ["## 单元测试覆盖率（Kover）", ""]
+          if rows:
+              lines += ["| 模块 | 行覆盖 | 分支覆盖 |", "| --- | --- | --- |"]
+              lines += [f"| {m} | {line} | {branch} |" for m, line, branch in rows]
+              lines += ["", "HTML 明细见 artifact `yieyu-coverage-report`。"]
+          else:
+              lines.append("未找到覆盖率报告（单测可能在生成报告前失败），见上方日志。")
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write(summary)
+          PYEOF
+
+      - name: 上传覆盖率报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yieyu-coverage-report
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            build/reports/kover/**
+            **/build/reports/kover/**
 
       - name: 上传测试报告
         if: always()

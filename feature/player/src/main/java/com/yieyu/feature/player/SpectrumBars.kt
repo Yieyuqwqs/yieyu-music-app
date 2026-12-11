@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -94,6 +95,13 @@ private fun SpectrumRing(
     pulseGain: Float = 1f,
 ) {
     val colors = spectrumColors()
+    // 48 个方向向量定死：预计算，不每帧（20fps）重算 cos/sin
+    val dirs = remember {
+        Array(48) { i ->
+            val angle = -PI.toFloat() / 2f + i * 2f * PI.toFloat() / 48
+            Offset(cos(angle), sin(angle))
+        }
+    }
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
         if (bins.isEmpty()) return@Canvas
         val spokes = 48
@@ -107,8 +115,7 @@ private fun SpectrumRing(
             val mirrored = if (i <= spokes / 2) i else spokes - i
             val v = bins.sampleAt(mirrored, spokes / 2 + 1)
             val len = (v * pulseGain * maxLen).coerceIn(2.dp.toPx(), maxLen)
-            val angle = -PI.toFloat() / 2f + i * 2f * PI.toFloat() / spokes
-            val dir = Offset(cos(angle), sin(angle))
+            val dir = dirs[i]
             drawLine(
                 color = colors.forValue(v),
                 start = center + dir * inner,
@@ -138,14 +145,18 @@ private fun SpectrumWave(
     pulseGain: Float = 1f,
 ) {
     val colors = spectrumColors()
+    // 三条 Path 复用并 reset：不每帧分配（20fps × 3）
+    val top = remember { Path() }
+    val fill = remember { Path() }
+    val bottom = remember { Path() }
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
         if (bins.isEmpty()) return@Canvas
         val points = 48
         val midY = size.height / 2f
         val amp = size.height / 2f * 0.92f * pulseGain
         val stepX = size.width / (points - 1)
-        val top = Path()
-        val fill = Path()
+        top.reset()
+        fill.reset()
         var prevY = midY
         for (i in 0 until points) {
             val v = bins.sampleAt(i, points)
@@ -173,7 +184,7 @@ private fun SpectrumWave(
             style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
         )
         // 镜像下半：同曲线翻到中线下，透明度减半
-        val bottom = Path()
+        bottom.reset()
         for (i in 0 until points) {
             val v = bins.sampleAt(i, points)
             val edge = sin(PI.toFloat() * i / (points - 1)).coerceIn(0f, 1f)
@@ -201,18 +212,23 @@ private fun SpectrumParticles(
     pulseGain: Float = 1f,
 ) {
     val colors = spectrumColors()
-    Canvas(modifier = modifier.fillMaxWidth().height(height)) {
-        if (bins.isEmpty()) return@Canvas
-        val count = 72
+    // 确定性种子序列定死：预计算三组分数，不每帧重跑伪随机
+    val seeds = remember {
         var rnd = 987_654_321
         fun nextFrac(): Float {
             rnd = rnd * 1_103_515_245 + 12_345
             return abs(rnd % 1000) / 1000f
         }
+        FloatArray(72 * 3) { nextFrac() }
+    }
+    Canvas(modifier = modifier.fillMaxWidth().height(height)) {
+        if (bins.isEmpty()) return@Canvas
+        val count = 72
         for (i in 0 until count) {
-            val xFrac = nextFrac()
-            val band = (nextFrac() * bins.size).toInt().coerceIn(0, bins.size - 1)
-            val jitter = nextFrac()
+            val xFrac = seeds[i * 3]
+            val band = (seeds[i * 3 + 1] * bins.size).toInt()
+                .coerceIn(0, bins.size - 1)
+            val jitter = seeds[i * 3 + 2]
             val value = bins[band].coerceIn(0f, 1f)
             // 静置时贴底微光，能量越大升得越高；jitter 让同频段粒子错开高度
             val lift = (value * pulseGain * (0.55f + jitter * 0.45f))

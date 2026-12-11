@@ -35,6 +35,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
     private val tapSkipController: TapSkipController,
     private val dataUsage: DataUsageRepository,
     private val player: com.yieyu.core.player.MusicPlayer,
+    private val smartCache: SmartCacheManager,
+    private val lyricCalibration: com.yieyu.core.player.LyricCalibrationStore,
 ) : ExtraAppSettingsStore {
 
     override fun snapshot(): ExtraAppSettings {
@@ -44,6 +46,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         val desktop = DesktopLyricStore.settings.value
         val haptics = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
             .getBoolean("haptics_enabled", true)
+        val importedIr = importedIrSnapshot()
+        val alarmSettings = alarm()
         return ExtraAppSettings(
             language = prefs.language.name,
             bottomBarStyle = prefs.bottomBarStyle.name,
@@ -93,7 +97,92 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             spatialEnabled = player.state.value.spatialEnabled,
             spatialX = player.state.value.spatialX,
             spatialY = player.state.value.spatialY,
+            roomProfilesText = roomProfilesText(),
+            importedIrText = importedIr.first,
+            importedIrSkippedCount = importedIr.second.takeIf { it > 0 },
+            smartCacheEnabled = smartCache.settings.value.enabled,
+            smartCacheLimitMb = smartCache.settings.value.limitMb,
+            smartCacheNetworkPolicy =
+                smartCache.settings.value.networkPolicy.name,
+            smartCacheQuality = smartCache.settings.value.quality.name,
+            musicAlarmEnabled = alarmSettings.enabled,
+            musicAlarmHour = alarmSettings.hour,
+            musicAlarmMinute = alarmSettings.minute,
+            musicAlarmRepeatMask = alarmSettings.repeatMask,
+            musicAlarmFadeSeconds = alarmSettings.fadeSeconds,
+            musicAlarmSourceKind = alarmSettings.sourceKind.name,
+            musicAlarmPlaylistId = alarmSettings.sourcePlaylistId,
+            musicAlarmPlaylistName = alarmSettings.sourcePlaylistName,
+            musicAlarmSnoozeMinutes = alarmSettings.snoozeMinutes,
+            musicAlarmSnoozeMaxCount = alarmSettings.snoozeMaxCount,
+            musicAlarmSongText = alarmSongText(alarmSettings),
+            lyricCalibrationText = lyricCalibration.exportText()
+                .takeIf { it.isNotEmpty() },
+            recorderFormat = context
+                .getSharedPreferences("hires_recorder", Context.MODE_PRIVATE)
+                .getString("format", null),
         )
+    }
+
+    private fun alarm(): MusicAlarmSettings {
+        MusicAlarmStore.init(context)
+        return MusicAlarmStore.settings.value
+    }
+
+    /** 房间档案本机存储即文本形态（名字/曲线/创建时间），原样进备份 */
+    private fun roomProfilesText(): String? = context
+        .getSharedPreferences("room_profiles", Context.MODE_PRIVATE)
+        .getString("profiles", null)
+        ?.takeIf { it.isNotBlank() }
+
+    /**
+     * 导入 IR 内嵌快照：按导入顺序逐个读文件，单文件/总量超上限
+     * 的跳过并计数（预览明示），不截断、不静默丢。
+     * 返回 (每行 id/名/base64 的文本, 跳过个数)。
+     */
+    private fun importedIrSnapshot(): Pair<String?, Int> {
+        var totalBytes = 0L
+        var skipped = 0
+        val lines = mutableListOf<String>()
+        for (entry in com.yieyu.core.player.IrLibraryStore.list(context)) {
+            val bytes = com.yieyu.core.player.IrLibraryStore
+                .read(context, entry.id)
+            if (bytes == null ||
+                bytes.size > ExtraAppSettings.MAX_IMPORTED_IR_BYTES_EACH ||
+                totalBytes + bytes.size >
+                ExtraAppSettings.MAX_IMPORTED_IR_BYTES_TOTAL
+            ) {
+                skipped++
+                continue
+            }
+            totalBytes += bytes.size
+            val name = entry.name.replace('\t', ' ').replace('\n', ' ')
+            val base64 = java.util.Base64.getEncoder()
+                .encodeToString(bytes)
+            lines += "${entry.id}\t$name\t$base64"
+        }
+        return lines.takeIf { it.isNotEmpty() }
+            ?.joinToString("\n") to skipped
+    }
+
+    /** 闹钟指定单曲快照文本；没选单曲返回 null（字段缺席） */
+    private fun alarmSongText(alarm: MusicAlarmSettings): String? {
+        if (alarm.sourceSongId.isBlank()) return null
+        fun clean(value: String) =
+            value.replace('\t', ' ').replace('\n', ' ')
+        return listOf(
+            clean(alarm.sourceSongId),
+            clean(alarm.sourceSongTitle),
+            clean(alarm.sourceSongArtist),
+            clean(alarm.sourceSongAlbum),
+            clean(alarm.sourceSongAlbumId),
+            clean(alarm.sourceSongArtistId),
+            clean(alarm.sourceSongCoverUrl),
+            alarm.sourceSongDurationMs.toString(),
+            clean(alarm.sourceSongSource),
+            clean(alarm.sourceSongPlatformAltId),
+            alarm.sourceSongReleaseYear.toString(),
+        ).joinToString("\t")
     }
 
     override fun apply(settings: ExtraAppSettings) {
@@ -216,6 +305,118 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                 x = settings.spatialX ?: current.spatialX,
                 y = settings.spatialY ?: current.spatialY,
             )
+        }
+        // 高级批补齐：旧备份字段为 null 时整项不动本机现值
+        settings.roomProfilesText?.let { text ->
+            context.getSharedPreferences("room_profiles", Context.MODE_PRIVATE)
+                .edit().putString("profiles", text).apply()
+        }
+        settings.importedIrText?.let { text ->
+            // 按原 id 写回（WAV 合法性在 IrLibraryStore.restore 再验）；
+            // 脏行/坏文件逐个跳过，不拖垮整份恢复
+            text.lineSequence().forEach { line ->
+                val parts = line.split('\t')
+                if (parts.size < 3) return@forEach
+                val bytes = runCatching {
+                    java.util.Base64.getDecoder().decode(parts[2])
+                }.getOrNull() ?: return@forEach
+                com.yieyu.core.player.IrLibraryStore.restore(
+                    context, parts[0], parts[1], bytes,
+                )
+            }
+        }
+        if (settings.smartCacheEnabled != null ||
+            settings.smartCacheLimitMb != null ||
+            settings.smartCacheNetworkPolicy != null ||
+            settings.smartCacheQuality != null
+        ) {
+            smartCache.updateSettings { current ->
+                com.yieyu.core.domain.model.SmartCacheSettings.sanitize(
+                    current.copy(
+                        enabled = settings.smartCacheEnabled
+                            ?: current.enabled,
+                        limitMb = settings.smartCacheLimitMb
+                            ?: current.limitMb,
+                        networkPolicy = settings.smartCacheNetworkPolicy
+                            ?.let { name ->
+                                com.yieyu.core.domain.model
+                                    .SmartCacheNetworkPolicy.entries
+                                    .firstOrNull { it.name == name }
+                            } ?: current.networkPolicy,
+                        quality = settings.smartCacheQuality
+                            ?.let { name ->
+                                com.yieyu.core.domain.model.AudioQuality
+                                    .entries.firstOrNull { it.name == name }
+                            } ?: current.quality,
+                    ),
+                )
+            }
+        }
+        if (settings.musicAlarmEnabled != null ||
+            settings.musicAlarmHour != null ||
+            settings.musicAlarmSourceKind != null
+        ) {
+            val songParts = settings.musicAlarmSongText?.split('\t')
+            MusicAlarmStore.update(context) { current ->
+                current.copy(
+                    enabled = settings.musicAlarmEnabled ?: current.enabled,
+                    hour = settings.musicAlarmHour ?: current.hour,
+                    minute = settings.musicAlarmMinute ?: current.minute,
+                    repeatMask = settings.musicAlarmRepeatMask
+                        ?: current.repeatMask,
+                    fadeSeconds = settings.musicAlarmFadeSeconds
+                        ?: current.fadeSeconds,
+                    sourceKind = settings.musicAlarmSourceKind
+                        ?.let { name ->
+                            com.yieyu.core.domain.util.MusicAlarmMath
+                                .AlarmSourceKind.entries
+                                .firstOrNull { it.name == name }
+                        } ?: current.sourceKind,
+                    sourcePlaylistId = settings.musicAlarmPlaylistId
+                        ?: current.sourcePlaylistId,
+                    sourcePlaylistName = settings.musicAlarmPlaylistName
+                        ?: current.sourcePlaylistName,
+                    snoozeMinutes = settings.musicAlarmSnoozeMinutes
+                        ?: current.snoozeMinutes,
+                    snoozeMaxCount = settings.musicAlarmSnoozeMaxCount
+                        ?: current.snoozeMaxCount,
+                    // 触发时刻/贪睡进行态不随备份：清掉旧排程标记，
+                    // 下面 reschedule 按恢复的设置重新排
+                    nextTriggerAtMs = 0L,
+                    snoozeCount = 0,
+                    snoozeTriggerAtMs = 0L,
+                    sourceSongId = songParts?.getOrNull(0)
+                        ?: current.sourceSongId,
+                    sourceSongTitle = songParts?.getOrNull(1)
+                        ?: current.sourceSongTitle,
+                    sourceSongArtist = songParts?.getOrNull(2)
+                        ?: current.sourceSongArtist,
+                    sourceSongAlbum = songParts?.getOrNull(3)
+                        ?: current.sourceSongAlbum,
+                    sourceSongAlbumId = songParts?.getOrNull(4)
+                        ?: current.sourceSongAlbumId,
+                    sourceSongArtistId = songParts?.getOrNull(5)
+                        ?: current.sourceSongArtistId,
+                    sourceSongCoverUrl = songParts?.getOrNull(6)
+                        ?: current.sourceSongCoverUrl,
+                    sourceSongDurationMs = songParts?.getOrNull(7)
+                        ?.toLongOrNull()?.coerceAtLeast(0L)
+                        ?: current.sourceSongDurationMs,
+                    sourceSongSource = songParts?.getOrNull(8)
+                        ?: current.sourceSongSource,
+                    sourceSongPlatformAltId = songParts?.getOrNull(9)
+                        ?: current.sourceSongPlatformAltId,
+                    sourceSongReleaseYear = songParts?.getOrNull(10)
+                        ?.toIntOrNull() ?: current.sourceSongReleaseYear,
+                )
+            }
+            MusicAlarmScheduler.reschedule(context)
+        }
+        settings.lyricCalibrationText?.let { lyricCalibration.importText(it) }
+        settings.recorderFormat?.let { name ->
+            // 录音页 ViewModel 每次创建读此偏好；恢复只写偏好不打断录音
+            context.getSharedPreferences("hires_recorder", Context.MODE_PRIVATE)
+                .edit().putString("format", name).apply()
         }
         // downloadedFonts 只作清单记录：字体选择已随主题恢复，
         // 文件缺失时字体设置页显示「需下载」，不在这里自动下载

@@ -20,7 +20,9 @@ import com.yieyu.core.network.source.CatalogRepositoryImpl
 import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
+import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.net.CleartextGuardInterceptor
+import com.yieyu.core.network.net.CredentialGuardInterceptor
 import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.network.net.DataUsageInterceptor
 import com.yieyu.core.network.stats.DataUsageStore
@@ -38,6 +40,8 @@ import dagger.hilt.components.SingletonComponent
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
+import java.net.URI
+import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 
 @Module
@@ -58,6 +62,10 @@ object NetworkModule {
         settings: RemoteApiSettings,
         dataUsage: DataUsageRepository,
     ): OkHttpClient = OkHttpClient.Builder()
+        // 防篡改降级收口：确凿检出重打包/注入时摘凭据头（见 CredentialGuard）
+        .addInterceptor(CredentialGuardInterceptor { settings.keyHeader() })
+        .addNetworkInterceptor(CredentialGuardInterceptor { settings.keyHeader() })
+        .apply { gatewayCertificatePinner()?.let { certificatePinner(it) } }
         // 明文 http 默认拦下：自建网关确实常见没有证书，但"能连"不等于"该默认允许"。
         // 同一个守卫挂两遍：network 层每一跳都跑，https→http 降级重定向和
         // 跨 host 带密钥重定向都绕不过去（见 CleartextGuardInterceptor）。
@@ -73,6 +81,28 @@ object NetworkModule {
         // 不挂 HttpLoggingInterceptor：BASIC 级别会把完整 URL 打进 logcat，
         // 而 LX 网关的密钥可能就在 ?key= 里——调试日志不该成为密钥泄露面。
         .build()
+
+    /**
+     * 自有解析网关的证书固定（SPKI pin）。口径刻意保守，防把用户锁死：
+     * - 只 pin 构建时默认网关的 host；平台域名永不 pin（证书轮换即砖，
+     *   且平台流量本就走系统信任链）。用户在设置里改成别的 host 后
+     *   pinner 对新 host 不生效——pin 过期时的自救路径就是改地址。
+     * - pin 值不硬编码进源码：构建期由 GATEWAY_CERT_PINS 注入
+     *   （逗号分隔的 sha256/<base64>，获取方法见 RELEASE.md）。
+     *   没注入 = 不 pin（现状），注入了也必须 ≥2 个（主 + 备用，
+     *   轮换时先发带新 pin 的版本再换证书）才启用，单个 pin 直接忽略。
+     */
+    private fun gatewayCertificatePinner(): CertificatePinner? {
+        val pins = BuildConfig.GATEWAY_CERT_PINS.split(',')
+            .map { it.trim() }
+            .filter { it.startsWith("sha256/") }
+        if (pins.size < 2) return null
+        val host = runCatching { URI(BuildConfig.MUSIC_API_BASE_URL).host }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        return CertificatePinner.Builder()
+            .add(host, *pins.toTypedArray())
+            .build()
+    }
 
     // 说明：解析客户端（:core:network/source）每次请求都会读一遍设置，
     // 所以在设置页改了地址/密钥**立刻生效**，不需要重启，也不需要重建 Retrofit。

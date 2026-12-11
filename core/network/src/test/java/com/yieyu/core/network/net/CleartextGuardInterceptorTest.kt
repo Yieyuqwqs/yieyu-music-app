@@ -1,0 +1,156 @@
+package com.yieyu.core.network.net
+
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * 明文守卫拦截器接进真实请求链后的行为：首跳打原始主机标记、跨 host 重定向
+ * 摘掉密钥头与 ?key=、带 body 跨 host 直接拒绝、http 默认拦截不进链。
+ * 策略纯函数另有 CleartextPolicyTest，这里钉的是拦截器层。
+ */
+class CleartextGuardInterceptorTest {
+
+    /** 记录 proceed 收到的请求，返回罐头响应 */
+    private class FakeChain(private val request: Request) : Interceptor.Chain {
+        var proceeded: Request? = null
+        override fun request(): Request = request
+        override fun proceed(request: Request): Response {
+            proceeded = request
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body("".toResponseBody("text/plain".toMediaType()))
+                .build()
+        }
+        override fun connection(): Connection? = null
+        override fun call(): Call = throw UnsupportedOperationException()
+        override fun connectTimeoutMillis(): Int = 0
+        override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+        override fun readTimeoutMillis(): Int = 0
+        override fun withReadTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+        override fun writeTimeoutMillis(): Int = 0
+        override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
+    }
+
+    private fun request(url: String, configure: Request.Builder.() -> Unit = {}): Request =
+        Request.Builder().url(url).apply(configure).build()
+
+    @Test
+    fun firstHop_tagsOriginalHostAndKeepsKey() {
+        val chain = FakeChain(
+            request("https://gateway.example.com/api?key=secret") {
+                header("X-Request-Key", "secret")
+            },
+        )
+        CleartextGuardInterceptor(allowCleartext = { false }).intercept(chain)
+        val proceeded = chain.proceeded!!
+        assertEquals(
+            "gateway.example.com",
+            proceeded.tag(OriginalHostTag::class.java)?.host,
+        )
+        assertEquals("secret", proceeded.header("X-Request-Key"))
+        assertEquals("secret", proceeded.url.queryParameter("key"))
+    }
+
+    @Test
+    fun sameHostRedirect_keepsKey() {
+        val chain = FakeChain(
+            request("https://gateway.example.com/other?key=secret") {
+                header("X-Request-Key", "secret")
+                tag(OriginalHostTag::class.java, OriginalHostTag("gateway.example.com"))
+            },
+        )
+        CleartextGuardInterceptor(allowCleartext = { false }).intercept(chain)
+        assertEquals("secret", chain.proceeded!!.header("X-Request-Key"))
+        assertEquals("secret", chain.proceeded!!.url.queryParameter("key"))
+    }
+
+    @Test
+    fun crossHostRedirect_stripsKeyHeaderAndQuery() {
+        val chain = FakeChain(
+            request("https://cdn.other.example.com/song.mp3?key=secret&keep=1") {
+                header("X-Request-Key", "secret")
+                header("X-Custom-Key", "secret2")
+                header("X-Keep", "yes")
+                tag(OriginalHostTag::class.java, OriginalHostTag("gateway.example.com"))
+            },
+        )
+        CleartextGuardInterceptor(
+            allowCleartext = { false },
+            keyHeader = { "X-Custom-Key" },
+        ).intercept(chain)
+        val proceeded = chain.proceeded!!
+        // 网关密钥绝不能跟着重定向去另一台主机；无关头与参数保留
+        assertNull(proceeded.header("X-Request-Key"))
+        assertNull(proceeded.header("X-Custom-Key"))
+        assertEquals("yes", proceeded.header("X-Keep"))
+        assertNull(proceeded.url.queryParameter("key"))
+        assertEquals("1", proceeded.url.queryParameter("keep"))
+    }
+
+    @Test
+    fun crossHostRedirectWithBody_rejected() {
+        val chain = FakeChain(
+            request("https://other.example.com/submit") {
+                post("{}".toRequestBody("application/json".toMediaType()))
+                tag(OriginalHostTag::class.java, OriginalHostTag("gateway.example.com"))
+            },
+        )
+        try {
+            CleartextGuardInterceptor(allowCleartext = { true }).intercept(chain)
+            fail("带 body 跨 host 必须拒绝")
+        } catch (e: IOException) {
+            assertNotNull(e.message)
+        }
+        assertNull("拒绝时不能进链", chain.proceeded)
+    }
+
+    @Test
+    fun http_blockedByDefaultAndAllowedWhenOptedIn() {
+        val blocked = FakeChain(request("http://gateway.example.com/api"))
+        try {
+            CleartextGuardInterceptor(allowCleartext = { false }).intercept(blocked)
+            fail("默认应拦截明文 http")
+        } catch (e: IOException) {
+            assertEquals(true, e.message!!.contains("允许明文 http"))
+        }
+        assertNull(blocked.proceeded)
+
+        val allowed = FakeChain(request("http://192.168.1.10:1101/api"))
+        CleartextGuardInterceptor(allowCleartext = { true }).intercept(allowed)
+        assertNotNull(allowed.proceeded)
+    }
+
+    @Test
+    fun httpsDowngradeRedirect_blockedAtNetworkLayer() {
+        // https 首跳放行、重定向降级到 http 的第二跳必须被拦（拦截器挂 network 层）
+        val chain = FakeChain(
+            request("http://cdn.example.com/song.mp3") {
+                tag(OriginalHostTag::class.java, OriginalHostTag("gateway.example.com"))
+            },
+        )
+        try {
+            CleartextGuardInterceptor(allowCleartext = { false }).intercept(chain)
+            fail("降级重定向必须拦截")
+        } catch (e: IOException) {
+            // 预期
+        }
+        assertNull(chain.proceeded)
+    }
+}

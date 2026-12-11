@@ -1,6 +1,7 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.util.ObfuscatedStrings
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.serialization.json.JsonObject
@@ -30,7 +31,8 @@ import kotlinx.serialization.json.JsonObject
  */
 internal object KugouWwwapi {
 
-    private const val WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
+    // 盐不明文进 dex：密文与还原见 ObfuscatedStrings（公开协议盐，只抬扒取成本）
+    private val WEB_SALT: String get() = ObfuscatedStrings.kugouWebSalt
 
     /**
      * 签名后的完整 URL。[encodeAlbumAudioId] 是搜索结果的

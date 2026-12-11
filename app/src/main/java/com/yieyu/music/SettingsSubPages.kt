@@ -1278,7 +1278,10 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                        readBytesCapped(input, BackupRepository.MAX_BACKUP_BYTES)
+                        input.readBytesCapped(
+                            BackupRepository.MAX_BACKUP_BYTES,
+                            BackupRepository.MSG_FILE_TOO_LARGE,
+                        )
                     } ?: error("打不开这个文件")
                     viewModel.previewBackup(bytes.toString(Charsets.UTF_8)).getOrThrow()
                 }
@@ -1294,13 +1297,15 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
 
     SettingsSectionTitle("导出")
     SettingsNote(
-        "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词（含版式/对齐/第二行）、" +
-            "番茄专注设置与记录、流量历史聚合、敲击切歌与空间声场设置导出为单个文件；" +
+        "把收藏、歌单、最近播放、播放/音效设置与预设（含头追踪/个人HRTF/动态范围扩展/房间EQ与档案/IR来源）、" +
+            "主题与字体选择、问候昵称、界面与桌面歌词（含版式/对齐/第二行）、" +
+            "番茄专注设置与记录、流量历史聚合、敲击切歌与空间声场、智能缓存/音乐闹钟/歌词校准设置导出为单个文件；" +
+            "导入的 IR 文件会内嵌（单个≤4MB、总量≤8MB，超限的跳过并在导入预览里明示）；" +
             "文件带格式版本与校验和，损坏会被拒绝。与资料库页的备份是同一份数据。",
     )
     SettingsNote(
         "不会导出：解析服务地址与密钥、cookie/登录态、背景图/视频壁纸/字体文件、" +
-            "下载任务与目录授权、播放队列、听歌统计。",
+            "下载任务与目录授权、播放队列、听歌统计、智能缓存与录音文件本体。",
     )
     Button(
         onClick = {
@@ -1383,6 +1388,39 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                             if (currentPreview.hasSensorSettings) {
                                 appendLine("敲击切歌/空间声场设置 有")
                             }
+                            if (currentPreview.hasAdvancedAudioSettings) {
+                                appendLine(
+                                    "高级音效（头追踪/个人HRTF/动态范围扩展/" +
+                                        "房间EQ/IR来源） 有",
+                                )
+                            } else if (currentPreview.hasPlaybackSettings) {
+                                appendLine(
+                                    "高级音效 备份里没有（旧备份），" +
+                                        "覆盖恢复保留本机这组设置",
+                                )
+                            }
+                            if (currentPreview.roomProfileCount > 0) {
+                                appendLine(
+                                    "房间声学档案 ${currentPreview.roomProfileCount} 个",
+                                )
+                            }
+                            if (currentPreview.importedIrCount > 0) {
+                                appendLine(
+                                    "导入 IR 文件 ${currentPreview.importedIrCount} 个" +
+                                        "（已内嵌，恢复按原样写回）",
+                                )
+                            }
+                            if (currentPreview.importedIrSkippedCount > 0) {
+                                appendLine(
+                                    "另有 ${currentPreview.importedIrSkippedCount} 个" +
+                                        "导入 IR 超过备份上限，未随备份走",
+                                )
+                            }
+                            if (currentPreview.hasSmartAlarmSettings) {
+                                appendLine(
+                                    "智能缓存/音乐闹钟/歌词校准/录音格式设置 有",
+                                )
+                            }
                             if (currentPreview.downloadedFontCount > 0) {
                                 appendLine(
                                     "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +
@@ -1454,21 +1492,6 @@ private fun BackupStrategyRow(
             Text(subtitle, style = MaterialTheme.typography.labelSmall)
         }
     }
-}
-
-/** 限长读文件：超过上限直接报错，不把超大文件整份读进内存 */
-private fun readBytesCapped(input: java.io.InputStream, maxBytes: Int): ByteArray {
-    val buffer = java.io.ByteArrayOutputStream()
-    val chunk = ByteArray(64 * 1024)
-    var total = 0
-    while (true) {
-        val read = input.read(chunk)
-        if (read < 0) break
-        total += read
-        require(total <= maxBytes) { BackupRepository.MSG_FILE_TOO_LARGE }
-        buffer.write(chunk, 0, read)
-    }
-    return buffer.toByteArray()
 }
 
 // ---------------------------------------------------------------- 工具与应用

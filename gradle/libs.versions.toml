@@ -43,6 +43,10 @@ zxing = "3.5.3"
 # （无 QuickJsInterruptedException/lineNumber，死循环靠专用线程隔离+
 # 超时放弃，见 QuickJsSandbox）。将来项目升 Kotlin 2.3+ 时再升引擎。
 quickjsKt = "1.0.0-alpha13"
+# Kover 覆盖率：0.8.3 与本项目 Kotlin 2.0.21 / AGP 8.7.2 / Gradle 8.11.1 同期，
+# 新版 Kover 用更新的 Kotlin 编译、metadata 可能读不了（同 quickjsKt 的教训），
+# 升级 Kotlin 时再一起升。只在 CI test job 生成报告，不设硬门槛挂 CI。
+kover = "0.8.3"
 junit = "4.13.2"
 androidxTestRunner = "1.6.2"
 androidxTestExtJunit = "1.2.1"
@@ -70,6 +74,7 @@ androidx-media3-datasource = { module = "androidx.media3:media3-datasource", ver
 androidx-media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 retrofit = { module = "com.squareup.retrofit2:retrofit", version.ref = "retrofit" }
 retrofit-serialization = { module = "com.jakewharton.retrofit:retrofit2-kotlinx-serialization-converter", version.ref = "retrofitSerialization" }
@@ -99,3 +104,4 @@ kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", versi
 kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+kover = { id = "org.jetbrains.kotlinx.kover", version.ref = "kover" }

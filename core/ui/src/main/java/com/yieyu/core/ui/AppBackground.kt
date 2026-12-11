@@ -85,15 +85,19 @@ fun AppBackground(
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val tokens = LocalYieYuTokens.current
-    val videoPath = settings.backgroundVideoPath?.takeIf { File(it).isFile }
-    val posterPath = settings.backgroundVideoPosterPath?.takeIf { File(it).isFile }
+    // 路径有效性按路径 remember：重组（切歌/主题微调）不再每帧 stat 三个文件
+    val videoPath = remember(settings.backgroundVideoPath) {
+        settings.backgroundVideoPath?.takeIf { File(it).isFile }
+    }
+    val posterPath = remember(settings.backgroundVideoPosterPath) {
+        settings.backgroundVideoPosterPath?.takeIf { File(it).isFile }
+    }
     // 视频与图片二选一：视频在时静态层用首帧海报（玻璃采样源 + 兜底），
     // 视频层本身不进玻璃采样（采样不到动态画面，如实降级为海报模糊）
-    val imagePath = if (videoPath != null) {
-        posterPath
-    } else {
+    val imageCandidate = remember(settings.backgroundImagePath) {
         settings.backgroundImagePath?.takeIf { File(it).isFile }
     }
+    val imagePath = if (videoPath != null) posterPath else imageCandidate
     val backdropState = rememberGlassBackdropState()
     // 背景图异步加载完成要重录采样层，否则玻璃一直采到加载前的底色
     var imageVersion by remember { mutableIntStateOf(0) }

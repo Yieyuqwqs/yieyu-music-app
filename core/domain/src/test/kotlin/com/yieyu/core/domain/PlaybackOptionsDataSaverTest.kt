@@ -52,4 +52,37 @@ class PlaybackOptionsDataSaverTest {
         )
         assertFalse(highCap.dataSaverActive(AudioQuality.STANDARD, meteredNetwork = true))
     }
+
+    @Test
+    fun normalized_clampsDirtyPersistedValues() {
+        val options = PlaybackOptions(
+            speed = Float.NaN,
+            pitchSemitones = 99,
+            crossfadeMs = 999_999,
+            loudnessTargetDb = Float.POSITIVE_INFINITY,
+            hearingCapDb = 10f,
+        ).normalized()
+        assertEquals(1f, options.speed, 0.001f)
+        assertEquals(6, options.pitchSemitones)
+        assertEquals(12_000, options.crossfadeMs)
+        // 响度目标非有限回退 -16 LUFS，不能把 NaN 增益喂给响度链
+        assertEquals(-16f, options.loudnessTargetDb, 0.001f)
+        // 听力上限钳到 0dB：脏数据不能把上限抬到满幅以上失效
+        assertEquals(0f, options.hearingCapDb, 0.001f)
+
+        val low = PlaybackOptions(
+            speed = 0.1f,
+            pitchSemitones = -99,
+            crossfadeMs = -5,
+            loudnessTargetDb = -30f,
+            hearingCapDb = Float.NaN,
+        ).normalized()
+        assertEquals(0.5f, low.speed, 0.001f)
+        assertEquals(-6, low.pitchSemitones)
+        assertEquals(0, low.crossfadeMs)
+        assertEquals(-20f, low.loudnessTargetDb, 0.001f)
+        assertEquals(-6f, low.hearingCapDb, 0.001f)
+        // 合法值原样保留，归一化幂等
+        assertEquals(low, low.normalized())
+    }
 }

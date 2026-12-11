@@ -106,9 +106,8 @@ fun FluidVisualizer(
             }
         }
     }
-    // 读一次 tick 建立重绘依赖（Canvas 绘制读 field 的可变数组）
-    @Suppress("UNUSED_EXPRESSION")
-    frameTick
+    // tick 只在 Canvas 绘制阶段读（见下）：整页不因帧时钟重组，
+    // 只有绘制失效。旧实现在组合阶段读 tick，每帧重组整棵子树。
 
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
@@ -119,6 +118,9 @@ fun FluidVisualizer(
             .clickable { onExit() },
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            // 绘制阶段读 tick 建立重绘依赖（field 是可变数组）
+            @Suppress("UNUSED_EXPRESSION")
+            frameTick
             // 背景：封面色径向光晕随低频呼吸，边缘压黑
             val glowRadius = size.minDimension *
                 (0.35f + field.bass * 0.45f + field.energy * 0.2f)

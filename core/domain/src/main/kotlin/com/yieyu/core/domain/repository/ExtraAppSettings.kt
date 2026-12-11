@@ -81,7 +81,65 @@ data class ExtraAppSettings(
     val spatialEnabled: Boolean? = null,
     val spatialX: Float? = null,
     val spatialY: Float? = null,
-)
+    // ---- 高级批补齐（全部可空排末尾：旧备份缺席时导入不覆盖本机）----
+    /**
+     * 房间声学档案列表（编解码文本：每行 名字\t31段校正增益CSV\t创建时间，
+     * 与 room_profiles 本机存储同形）。纯参数无文件，整份随备份走；
+     * 当前应用的档案名/曲线/强度在 AudioEffectOptions 里一并备份。
+     */
+    val roomProfilesText: String? = null,
+    /**
+     * 用户导入的卷积 IR 文件（每行 id\t显示名\tWAV 的 base64）。
+     * 导入时已归一化为 ≤4 秒 16 位 WAV，单文件/总量有上限
+     * （见 [MAX_IMPORTED_IR_BYTES_EACH]/[MAX_IMPORTED_IR_BYTES_TOTAL]）：
+     * 超限的在导出时跳过并计入 [importedIrSkippedCount] 明示，
+     * 不把备份撑爆、也不静默丢。恢复按原 id 写回，音效设置里
+     * irImportedId 的引用不断。合成场馆是参数生成、不占文件。
+     */
+    val importedIrText: String? = null,
+    /** 导出时因超上限未随备份的导入 IR 个数（导入预览明示；0/旧备份为 null） */
+    val importedIrSkippedCount: Int? = null,
+    /** 智能离线缓存设置（开关/上限/网络策略/音质；缓存文件本身不进备份） */
+    val smartCacheEnabled: Boolean? = null,
+    val smartCacheLimitMb: Int? = null,
+    val smartCacheNetworkPolicy: String? = null,
+    val smartCacheQuality: String? = null,
+    /**
+     * 音乐闹钟设置（开关/时刻/重复/渐强/选歌/贪睡档位）。
+     * 下一次触发时刻与贪睡进行态是本机时钟绑定运行时，不进备份，
+     * 恢复后按设置重新排程。指定单曲快照走 [musicAlarmSongText]。
+     */
+    val musicAlarmEnabled: Boolean? = null,
+    val musicAlarmHour: Int? = null,
+    val musicAlarmMinute: Int? = null,
+    val musicAlarmRepeatMask: Int? = null,
+    val musicAlarmFadeSeconds: Int? = null,
+    val musicAlarmSourceKind: String? = null,
+    val musicAlarmPlaylistId: String? = null,
+    val musicAlarmPlaylistName: String? = null,
+    val musicAlarmSnoozeMinutes: Int? = null,
+    val musicAlarmSnoozeMaxCount: Int? = null,
+    /** 闹钟指定单曲快照（制表符分隔字段，编解码在 app 层备份映射） */
+    val musicAlarmSongText: String? = null,
+    /** 逐歌歌词校准（每行 歌曲键\t校准编码，见 LyricCalibration） */
+    val lyricCalibrationText: String? = null,
+    /** Hi-Res 录音格式偏好（RecordingFormat 枚举名；录音文件不进备份） */
+    val recorderFormat: String? = null,
+) {
+    companion object {
+        /** 房间档案上限（与 RoomIrViewModel.MAX_PROFILES 一致） */
+        const val MAX_ROOM_PROFILES = 12
+
+        /** 导入 IR 个数上限（与 IrLibraryStore.MAX_IMPORTED 一致） */
+        const val MAX_IMPORTED_IR_FILES = 32
+
+        /** 单个导入 IR 内嵌上限（归一化后 ≤4 秒，192k 立体声约 3MB） */
+        const val MAX_IMPORTED_IR_BYTES_EACH = 4 * 1024 * 1024
+
+        /** 导入 IR 内嵌总量上限（base64 后约 10.7MB，备份上限 20MB 内留余量） */
+        const val MAX_IMPORTED_IR_BYTES_TOTAL = 8 * 1024 * 1024
+    }
+}
 
 /** app 层杂项设置的备份读写端口（实现在 app，见 ExtraAppSettingsStoreImpl） */
 interface ExtraAppSettingsStore {

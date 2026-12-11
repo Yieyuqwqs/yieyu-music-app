@@ -10,6 +10,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -71,25 +73,48 @@ class PlaybackRecorderViewModel @Inject constructor(
         }
 
         // ---- 听歌统计 ----
-        // 1 秒采样一次播放状态喂给折算器；落盘只发生在跨过有效门槛 /
+        // 播放中 1 秒采样一次喂给折算器；落盘只发生在跨过有效门槛 /
         // 每累计 30 秒 / 切歌暂停时（见 StatsSessionTracker），不每 tick 写。
+        // 事件驱动：暂停/没歌时不每秒醒来——暂停首采样已结算尾巴，
+        // 重复暂停采样是空转。恢复播放时先补一帧「暂停口径」采样把
+        // 折算器的 lastTick 校准到现在，否则暂停时长会被墙钟差
+        // （封顶 5 秒）误记成收听时长。
         viewModelScope.launch {
-            while (true) {
+            fun sampleOnce(isPlaying: Boolean) {
                 val state = player.state.value
-                val flushes = statsTracker.onSample(
-                    nowMs = System.currentTimeMillis(),
-                    currentSong = state.currentSong,
-                    isPlaying = state.isPlaying,
-                    isCompleted = state.isCompleted,
-                    // 逐 tick 进度在独立流里（状态里的 positionMs 是事件级快照，
-                    // 会掩盖重播时的进度回跳，不能取 max）
-                    positionMs = player.positionMs.value,
-                    durationMs = maxOf(state.durationMs, state.currentSong?.durationMs ?: 0L),
-                    speed = state.speed,
+                flushStats(
+                    statsTracker.onSample(
+                        nowMs = System.currentTimeMillis(),
+                        currentSong = state.currentSong,
+                        isPlaying = isPlaying,
+                        isCompleted = state.isCompleted,
+                        // 逐 tick 进度在独立流里（状态里的 positionMs 是事件级快照，
+                        // 会掩盖重播时的进度回跳，不能取 max）
+                        positionMs = player.positionMs.value,
+                        durationMs = maxOf(
+                            state.durationMs,
+                            state.currentSong?.durationMs ?: 0L,
+                        ),
+                        speed = state.speed,
+                    ),
                 )
-                flushStats(flushes)
-                kotlinx.coroutines.delay(STATS_TICK_MS)
             }
+            var pollJob: kotlinx.coroutines.Job? = null
+            player.state.map { it.isPlaying }.distinctUntilChanged()
+                .collect { playing ->
+                    pollJob?.cancel()
+                    sampleOnce(isPlaying = false)
+                    pollJob = if (playing) {
+                        launch {
+                            while (true) {
+                                kotlinx.coroutines.delay(STATS_TICK_MS)
+                                sampleOnce(isPlaying = true)
+                            }
+                        }
+                    } else {
+                        null
+                    }
+                }
         }
 
     }

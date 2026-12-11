@@ -4,106 +4,117 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.Looper
+import android.os.MessageQueue
 import com.yieyu.core.network.config.RemoteConfigRepository
 import com.yieyu.music.widget.NowPlayingWidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
+import javax.inject.Provider
 
 @HiltAndroidApp
 class MusicApp : Application() {
 
-    /** 热更新（远程配置）：启动时后台拉一次，失败静默 */
+    // 全部走 Provider 懒注入：Application.onCreate 只装崩溃捕获 + 读
+    // 首帧必需的 AppPrefs；十几个控制器的构造（各自读一份 prefs、
+    // 多数还会连带构造 MusicPlayer 单例）延后到主线程首次空闲
+    // （首帧已上屏）再逐个 start。它们观察的都是 StateFlow，
+    // 晚启动会立刻拿到当前值补齐，不丢状态；进程被通知/小组件/
+    // 耳机冷拉起时没有首帧，主队列同样会空闲，照常启动。
     @Inject
-    lateinit var remoteConfig: RemoteConfigRepository
-
-    /**
-     * 桌面小组件更新器。注入本身很轻（播放器/歌词仓库是 Provider 懒注入），
-     * start() 里先查桌面上有没有小组件，没有就什么都不碰；
-     * 有才观察播放状态——进程被杀后靠通知/耳机/小组件按钮冷启动时，
-     * 小组件能自己恢复跟随，不用等用户打开 App。
-     */
-    @Inject
-    lateinit var widgetUpdater: NowPlayingWidgetUpdater
-
-    /** Lyricon/音乐上岛推送：开关都关时 start() 只挂观察，不创建 Provider */
-    @Inject
-    lateinit var lyricPushController: LyricPushController
-
-    /** 敲击切歌：开关默认关，关时 start() 不注册传感器 */
-    @Inject
-    lateinit var tapSkipController: TapSkipController
-
-    /** 摇一摇/耳机断开续播：开关默认关，关时 start() 不注册传感器/路由回调 */
-    @Inject
-    lateinit var shakeSkipController: ShakeSkipController
+    lateinit var remoteConfig: Provider<RemoteConfigRepository>
 
     @Inject
-    lateinit var earPresenceController: EarPresenceController
-
-    /** 番茄专注：start() 恢复被进程回收打断的会话（没会话则无事） */
-    @Inject
-    lateinit var focusController: FocusController
+    lateinit var widgetUpdater: Provider<NowPlayingWidgetUpdater>
 
     @Inject
-    lateinit var cacheManager: CacheManager
+    lateinit var lyricPushController: Provider<LyricPushController>
 
-    /** 智能离线缓存：开关关时 start() 只挂观察不下载 */
     @Inject
-    lateinit var smartCacheManager: SmartCacheManager
+    lateinit var tapSkipController: Provider<TapSkipController>
 
-    /** 蓝牙场景（耳机/音箱音量+EQ 自动切换）：开关关时只挂设备监听不套用 */
     @Inject
-    lateinit var deviceSceneController: DeviceSceneController
+    lateinit var shakeSkipController: Provider<ShakeSkipController>
 
-    /** 智能续播电台：开关默认关，关时 start() 不挂轮询 */
     @Inject
-    lateinit var smartRadioController: SmartRadioController
+    lateinit var earPresenceController: Provider<EarPresenceController>
 
-    /** 时间胶囊：start() 重排程到期提醒并补发已到期的 */
     @Inject
-    lateinit var timeCapsuleStore: TimeCapsuleStore
+    lateinit var focusController: Provider<FocusController>
 
-    /** 白噪音混音：开关关时只挂观察，音乐在播才叠加合成底噪 */
     @Inject
-    lateinit var noiseMixController: com.yieyu.core.player.NoiseMixController
+    lateinit var cacheManager: Provider<CacheManager>
+
+    @Inject
+    lateinit var smartCacheManager: Provider<SmartCacheManager>
+
+    @Inject
+    lateinit var deviceSceneController: Provider<DeviceSceneController>
+
+    @Inject
+    lateinit var smartRadioController: Provider<SmartRadioController>
+
+    @Inject
+    lateinit var timeCapsuleStore: Provider<TimeCapsuleStore>
+
+    @Inject
+    lateinit var noiseMixController: Provider<com.yieyu.core.player.NoiseMixController>
 
     override fun onCreate() {
         super.onCreate()
+        // 崩溃捕获最先装：后面任何一步崩了都要有记录（旧实现装在最后，
+        // 启动期崩溃恰好落在没捕获的窗口里）
+        CrashHandler.install(this)
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
         // 不拉远程配置、不拉起桌面歌词/小组件等主进程的东西
-        if (isCrashProcess()) {
-            CrashHandler.install(this)
-            return
-        }
+        if (isCrashProcess()) return
+        // 防篡改自检（签名/注入）：结论写 SecurityState，网络层据此摘凭据头；
+        // debug 构建与软信号只记日志不降级，口径见 TamperCheck
+        runCatching { TamperCheck.run(this) }
         AppPrefs.init(this)
-        runCatching { remoteConfig.refreshAsync() }
-        runCatching { widgetUpdater.start() }
-        runCatching { lyricPushController.start() }
-        runCatching { tapSkipController.start() }
-        runCatching { shakeSkipController.start() }
-        runCatching { earPresenceController.start() }
-        runCatching { focusController.start() }
-        runCatching { deviceSceneController.start() }
-        runCatching { noiseMixController.start() }
-        runCatching { smartCacheManager.start() }
-        runCatching { smartRadioController.start() }
-        runCatching { timeCapsuleStore.start() }
-        // 缓存上限：启动时后台执行一次淘汰（设置里改上限时也会立即执行）
+        Looper.myQueue().addIdleHandler(
+            object : MessageQueue.IdleHandler {
+                override fun queueIdle(): Boolean {
+                    startDeferredControllers()
+                    return false // 只跑一次
+                }
+            },
+        )
+    }
+
+    /**
+     * 非首帧必需的启动工作，首帧上屏后主线程空闲时执行。
+     * 每个控制器开关关时 start() 本就只挂观察；这里再把构造本身
+     * 移出冷启动关键路径。单步失败不拖垮其余（与旧行为一致）。
+     */
+    private fun startDeferredControllers() {
+        runCatching { remoteConfig.get().refreshAsync() }
+        runCatching { widgetUpdater.get().start() }
+        runCatching { lyricPushController.get().start() }
+        runCatching { tapSkipController.get().start() }
+        runCatching { shakeSkipController.get().start() }
+        runCatching { earPresenceController.get().start() }
+        runCatching { focusController.get().start() }
+        runCatching { deviceSceneController.get().start() }
+        runCatching { noiseMixController.get().start() }
+        runCatching { smartCacheManager.get().start() }
+        runCatching { smartRadioController.get().start() }
+        runCatching { timeCapsuleStore.get().start() }
+        // 缓存上限：后台执行一次淘汰（设置里改上限时也会立即执行）
         val cacheLimitMb = AppPrefs.cacheLimitMb(this)
         if (cacheLimitMb > 0) {
             Thread {
-                runCatching { cacheManager.enforceLimit(cacheLimitMb) }
+                runCatching { cacheManager.get().enforceLimit(cacheLimitMb) }
             }.start()
         }
         // 桌面歌词冷启动恢复：期望开着且悬浮窗权限还在就拉起悬浮窗；
-        // 后台进程启动等场景拉不起来也静默（进设置页会再恢复），不拖垮启动
+        // 后台进程启动等场景拉不起来也静默（进设置页会再恢复）
         runCatching {
             DesktopLyricStore.init(this)
             if (DesktopLyricStore.settings.value.enabled) {
                 DesktopLyricController.start(this)
             }
         }
-        CrashHandler.install(this)
     }
 
     private fun isCrashProcess(): Boolean {

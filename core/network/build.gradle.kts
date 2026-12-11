@@ -1,4 +1,5 @@
 plugins {
+    alias(libs.plugins.kover)
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.serialization)
@@ -12,6 +13,26 @@ plugins {
 val musicApiBaseUrl: String = ((findProperty("musicApiBaseUrl") as String?) ?: "")
     .ifBlank { "https://c.wwwweb.top" }
 val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
+// 网关证书固定 pin（逗号分隔 sha256/<base64>，≥2 个才启用，见 NetworkModule）；
+// 不进源码，CI 用 secrets.GATEWAY_CERT_PINS 注入，本地可用 -PgatewayCertPins=
+val gatewayCertPins: String = ((findProperty("gatewayCertPins") as String?)
+    ?: System.getenv("GATEWAY_CERT_PINS") ?: "")
+
+/**
+ * 构建期把网关 API key 编码成 hex 再进 BuildConfig，dex 里不落明文。
+ * 算法与 core:domain 的 ObfuscatedStrings 逐字节一致（xorshift32 XOR，
+ * 种子两半异或），改算法三处同步（Kotlin / C++ / 这里）。
+ * 诚实边界：种子在包里，这只是抬高批量扒取成本，不是保密。
+ */
+fun obfuscateForBuildConfig(plain: String): String {
+    var state = 0x5A3C91E7 xor 0x1F6D48B2
+    return plain.encodeToByteArray().joinToString("") { byte ->
+        state = state xor (state shl 13)
+        state = state xor (state ushr 17)
+        state = state xor (state shl 5)
+        "%02x".format((byte.toInt() and 0xFF) xor (state ushr 24))
+    }
+}
 val musicApiKeyHeader: String = ((findProperty("musicApiKeyHeader") as String?) ?: "")
     // 网关（LX-Source 1.1.17）认的是 X-Request-Key；X-Api-Key 会 403
     .ifBlank { "X-Request-Key" }
@@ -31,7 +52,8 @@ android {
         minSdk = 24
 
         buildConfigField("String", "MUSIC_API_BASE_URL", "\"$musicApiBaseUrl\"")
-        buildConfigField("String", "MUSIC_API_KEY", "\"$musicApiKey\"")
+        buildConfigField("String", "MUSIC_API_KEY_OBFUSCATED", "\"${obfuscateForBuildConfig(musicApiKey)}\"")
+        buildConfigField("String", "GATEWAY_CERT_PINS", "\"$gatewayCertPins\"")
         buildConfigField("String", "MUSIC_API_KEY_HEADER", "\"$musicApiKeyHeader\"")
         buildConfigField("boolean", "MUSIC_API_KEY_IN_QUERY", "$musicApiKeyInQuery")
         buildConfigField("String", "STREAM_USER_AGENT", "\"$streamUserAgent\"")

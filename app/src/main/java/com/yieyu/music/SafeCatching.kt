@@ -1,5 +1,7 @@
 package com.yieyu.music
 
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -12,4 +14,19 @@ internal inline fun <T> catching(block: () -> T): Result<T> = try {
     throw e
 } catch (e: Exception) {
     Result.failure(e)
+}
+
+/** 限长读文件：超过上限直接报错，不把超大文件整份读进内存（备份导入共用） */
+internal fun InputStream.readBytesCapped(maxBytes: Int, tooLargeMessage: String): ByteArray {
+    val buffer = ByteArrayOutputStream()
+    val chunk = ByteArray(64 * 1024)
+    var total = 0
+    while (true) {
+        val read = read(chunk)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) error(tooLargeMessage)
+        buffer.write(chunk, 0, read)
+    }
+    return buffer.toByteArray()
 }

@@ -3,7 +3,6 @@ package com.yieyu.core.network.download
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
-import com.yieyu.core.domain.util.HttpDefaults
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.OutputStream
 import javax.inject.Inject

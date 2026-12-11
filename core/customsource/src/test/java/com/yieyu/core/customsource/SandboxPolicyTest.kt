@@ -54,6 +54,120 @@ class SandboxHttpPolicyTest {
             allowCleartext = false,
         )
         assertEquals(SandboxLimits.MAX_REQUEST_TIMEOUT_MS, checked.timeoutMs)
+        // 下限同样钳：0/负超时不能变成无限等
+        val low = SandboxHttpPolicy.validate(
+            SandboxRequest(url = "https://api.example.com/", timeoutMs = 0L),
+            allowCleartext = false,
+        )
+        assertEquals(1_000L, low.timeoutMs)
+    }
+
+    @Test
+    fun validate_blockedMetadataHostCannotBeDisguised() {
+        // 尾随点 / 大小写 / inet_aton 异形 IP 都会被 HTTP 栈规范化成被封地址
+        val disguised = listOf(
+            "https://metadata.google.internal./computeMetadata/v1/",
+            "https://METADATA.GOOGLE.INTERNAL/computeMetadata/v1/",
+            "https://169.254.169.254./latest/meta-data/",
+            "https://0xA9FEA9FE/latest/meta-data/",
+            "https://169.254.43518/latest/meta-data/",
+        )
+        for (url in disguised) {
+            try {
+                SandboxHttpPolicy.validate(SandboxRequest(url = url), allowCleartext = false)
+                fail("应拒绝伪装的元数据地址：$url")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+    }
+
+    @Test
+    fun validate_methodBlankDefaultsAndUnknownRejected() {
+        val checked = SandboxHttpPolicy.validate(
+            SandboxRequest(url = "https://api.example.com/", method = "  "),
+            allowCleartext = false,
+        )
+        assertEquals("GET", checked.method)
+        for (method in listOf("CONNECT", "OPTIONS", "TRACE", "FOO")) {
+            try {
+                SandboxHttpPolicy.validate(
+                    SandboxRequest(url = "https://api.example.com/", method = method),
+                    allowCleartext = false,
+                )
+                fail("应拒绝方法 $method")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+    }
+
+    @Test
+    fun validate_bodySizeLimitCountsUtf8Bytes() {
+        val atLimit = "a".repeat(SandboxLimits.MAX_REQUEST_BODY_BYTES)
+        SandboxHttpPolicy.validate(
+            SandboxRequest(url = "https://api.example.com/", method = "POST", body = atLimit),
+            allowCleartext = false,
+        )
+        try {
+            SandboxHttpPolicy.validate(
+                SandboxRequest(
+                    url = "https://api.example.com/",
+                    method = "POST",
+                    body = atLimit + "a",
+                ),
+                allowCleartext = false,
+            )
+            fail("超限请求体应拒绝")
+        } catch (e: CustomSourceException) {
+            // 预期
+        }
+        // 多字节字符按 UTF-8 字节数算，不是字符数
+        val multibyte = "歌".repeat(SandboxLimits.MAX_REQUEST_BODY_BYTES / 3 + 1)
+        try {
+            SandboxHttpPolicy.validate(
+                SandboxRequest(url = "https://api.example.com/", method = "POST", body = multibyte),
+                allowCleartext = false,
+            )
+            fail("多字节请求体按字节超限应拒绝")
+        } catch (e: CustomSourceException) {
+            // 预期
+        }
+    }
+
+    @Test
+    fun validate_headersTrimmedForbiddenStrippedCaseInsensitive() {
+        val checked = SandboxHttpPolicy.validate(
+            SandboxRequest(
+                url = "https://api.example.com/",
+                headers = mapOf(
+                    " Host " to "evil.example.com",
+                    "CONTENT-LENGTH" to "999",
+                    "Proxy-Authorization" to "Basic x",
+                    " X-Ok " to "1",
+                    "" to "blank-name",
+                ),
+            ),
+            allowCleartext = false,
+        )
+        assertEquals(mapOf("X-Ok" to "1"), checked.headers)
+    }
+
+    @Test
+    fun validate_malformedUrlsRejected() {
+        for (url in listOf("", "not a url", "https:///path-only", "//api.example.com/x")) {
+            try {
+                SandboxHttpPolicy.validate(SandboxRequest(url = url), allowCleartext = false)
+                fail("应拒绝不合法地址：'$url'")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+        // 局域网自建网关是正经用法：明文放行后不拦私网地址
+        SandboxHttpPolicy.validate(
+            SandboxRequest(url = "http://10.0.0.5:1101/api"),
+            allowCleartext = true,
+        )
     }
 }
 

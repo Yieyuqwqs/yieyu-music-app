@@ -42,6 +42,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -210,12 +212,23 @@ class DesktopLyricService : Service() {
                 if (!playback.isPlaying) render()
             }
         }
-        // 逐字上色节拍：播放中 20fps 外推（同行只换 span 颜色+invalidate，
-        // 见 renderWordedLine）；暂停时不空转
+        // 逐字上色节拍：只在播放中 20fps 外推（同行只换 span 颜色+
+        // invalidate，见 renderWordedLine）。事件驱动：暂停/无歌时
+        // 节拍协程整体停掉，不再 50ms 空转醒来（服务常驻时尤其耗电）
         scope.launch {
-            while (true) {
-                delay(TICK_MS)
-                if (playback.isPlaying && lyricAttached) render()
+            var tickJob: kotlinx.coroutines.Job? = null
+            player.state.map { it.isPlaying }.distinctUntilChanged().collect { playing ->
+                tickJob?.cancel()
+                tickJob = if (playing) {
+                    launch {
+                        while (true) {
+                            delay(TICK_MS)
+                            if (lyricAttached) render()
+                        }
+                    }
+                } else {
+                    null
+                }
             }
         }
     }

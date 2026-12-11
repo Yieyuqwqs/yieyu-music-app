@@ -85,6 +85,16 @@ class BackupRepositoryImpl @Inject constructor(
             hasSensorSettings = data.extra?.let {
                 it.tapSkipEnabled != null || it.spatialEnabled != null
             } ?: false,
+            roomProfileCount = data.extra?.roomProfilesText
+                ?.lineSequence()?.count { it.isNotBlank() } ?: 0,
+            importedIrCount = data.extra?.importedIrText
+                ?.lineSequence()?.count { it.isNotBlank() } ?: 0,
+            importedIrSkippedCount = data.extra?.importedIrSkippedCount ?: 0,
+            hasAdvancedAudioSettings = data.audioEffectsAdvancedPresent,
+            hasSmartAlarmSettings = data.extra?.let {
+                it.smartCacheEnabled != null || it.musicAlarmEnabled != null ||
+                    it.lyricCalibrationText != null || it.recorderFormat != null
+            } ?: false,
         )
     }
 
@@ -102,7 +112,11 @@ class BackupRepositoryImpl @Inject constructor(
             BackupImportStrategy.OVERWRITE -> {
                 library.replaceSnapshot(data.library)
                 data.playback?.let { playbackSettings.update(it) }
-                data.audioEffects?.let { audioEffectSettings.update(it) }
+                // 旧备份没有高级批字段组：那组保留本机现值，不冲默认
+                BackupCodec.restoreAudioEffects(
+                    audioEffectSettings.options(),
+                    data,
+                )?.let { audioEffectSettings.update(it) }
                 data.platform?.let { musicSourceSettings.update(it) }
                 data.theme?.let { imported ->
                     // 背景图文件不随备份走：保留本机现有背景图，只恢复参数
@@ -113,6 +127,14 @@ class BackupRepositoryImpl @Inject constructor(
                             backgroundVideoPath = current.backgroundVideoPath,
                             backgroundVideoPosterPath =
                                 current.backgroundVideoPosterPath,
+                            // 背景派生取色/亮度随本机背景图走，备份里没有，
+                            // 恢复保留本机值不被 null 冲掉
+                            backgroundAccentArgb = current.backgroundAccentArgb,
+                            backgroundLuminance = current.backgroundLuminance,
+                            backgroundLuminanceLow =
+                                current.backgroundLuminanceLow,
+                            backgroundLuminanceHigh =
+                                current.backgroundLuminanceHigh,
                         )
                     }
                 }

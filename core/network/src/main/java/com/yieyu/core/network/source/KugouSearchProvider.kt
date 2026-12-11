@@ -27,7 +27,6 @@ class KugouSearchProvider @Inject constructor(
 ) : PlatformSearchProvider {
 
     private val http = PlatformHttp(client, json, accountStore)
-    private val jsonParser = json
 
     override val platform: MusicPlatform = MusicPlatform.KUGOU
 

@@ -2,6 +2,7 @@ package com.yieyu.core.network
 
 import android.content.Context
 import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.domain.util.ObfuscatedStrings
 import com.yieyu.core.network.source.SourceProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -23,7 +24,9 @@ class RemoteApiSettingsImpl @Inject constructor(
     override fun baseUrl(): String = normalize(prefs.getString(KEY_BASE_URL, null) ?: BuildConfig.MUSIC_API_BASE_URL)
 
     override fun apiKey(): String =
-        cleanCredential(prefs.getString(KEY_API_KEY, null) ?: BuildConfig.MUSIC_API_KEY)
+        cleanCredential(prefs.getString(KEY_API_KEY, null)
+            // 构建期注入的默认密钥以编码形态进 BuildConfig（dex 不落明文，见 build.gradle.kts）
+            ?: ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED))
 
     override fun keyHeader(): String =
         cleanHeaderName(prefs.getString(KEY_HEADER, null) ?: BuildConfig.MUSIC_API_KEY_HEADER)

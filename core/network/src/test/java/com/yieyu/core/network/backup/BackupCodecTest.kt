@@ -54,10 +54,13 @@ class BackupCodecTest {
         extra: ExtraAppSettings? = null,
         downloadQuality: AudioQuality? = null,
         hasVideoWallpaper: Boolean? = null,
+        audioEffects: AudioEffectOptions = AudioEffectOptions(
+            eqEnabled = true, reverbPreset = 3, masterGain = 1.2f,
+        ),
     ): String = BackupCodec.encode(
         library = sampleLibrary(),
         playback = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
-        audioEffects = AudioEffectOptions(eqEnabled = true, reverbPreset = 3, masterGain = 1.2f),
+        audioEffects = audioEffects,
         platform = MusicPlatform.KUWO,
         searchHistory = listOf("周杰伦", "林俊杰"),
         theme = theme,
@@ -381,5 +384,232 @@ class BackupCodecTest {
         assertEquals(null, data.extra?.tapSkipSensitivity)
         assertEquals(1f, data.extra?.spatialX)
         assertEquals(-1f, data.extra?.spatialY)
+    }
+
+    @Test
+    fun advancedAudioSettings_roundTrip() {
+        val exported = export(
+            audioEffects = AudioEffectOptions(
+                headTrackingWanted = true,
+                headTrackingSensitivity = 1.3f,
+                personalHrtfEnabled = true,
+                personalHrtfAbPersonal = false,
+                personalHrtfHeadCircumferenceCm = 60f,
+                personalHrtfEarHeightMm = 70f,
+                personalHrtfEarWidthMm = 35f,
+                expanderEnabled = true,
+                expanderMode = 1,
+                expanderThresholdDb = -30f,
+                expanderRatio = 3.5f,
+                expanderAttackMs = 12f,
+                expanderReleaseMs = 300f,
+                roomEqEnabled = true,
+                roomEqProfileName = "客厅",
+                roomEqGainsDb = List(31) { -2f },
+                roomEqStrength = 0.6f,
+                irSourceKind = AudioEffectOptions.IR_SOURCE_IMPORTED,
+                irSynthId = "cathedral",
+                irImportedId = "ir_abc123",
+                irImportedName = "我的大厅",
+                usbBitPerfectEnabled = true,
+                dopEnabled = true,
+            ),
+        )
+        val data = BackupCodec.decode(exported)
+        assertTrue(data.audioEffectsAdvancedPresent)
+        val effects = data.audioEffects!!
+        assertEquals(true, effects.headTrackingWanted)
+        assertEquals(1.3f, effects.headTrackingSensitivity)
+        assertEquals(true, effects.personalHrtfEnabled)
+        assertEquals(false, effects.personalHrtfAbPersonal)
+        assertEquals(60f, effects.personalHrtfHeadCircumferenceCm)
+        assertEquals(70f, effects.personalHrtfEarHeightMm)
+        assertEquals(35f, effects.personalHrtfEarWidthMm)
+        assertEquals(true, effects.expanderEnabled)
+        assertEquals(1, effects.expanderMode)
+        assertEquals(-30f, effects.expanderThresholdDb)
+        assertEquals(3.5f, effects.expanderRatio)
+        assertEquals(12f, effects.expanderAttackMs)
+        assertEquals(300f, effects.expanderReleaseMs)
+        assertEquals(true, effects.roomEqEnabled)
+        assertEquals("客厅", effects.roomEqProfileName)
+        assertEquals(List(31) { -2f }, effects.roomEqGainsDb)
+        assertEquals(0.6f, effects.roomEqStrength)
+        assertEquals(
+            AudioEffectOptions.IR_SOURCE_IMPORTED,
+            effects.irSourceKind,
+        )
+        assertEquals("cathedral", effects.irSynthId)
+        assertEquals("ir_abc123", effects.irImportedId)
+        assertEquals("我的大厅", effects.irImportedName)
+        assertEquals(true, effects.usbBitPerfectEnabled)
+        assertEquals(true, effects.dopEnabled)
+    }
+
+    @Test
+    fun oldBackupWithoutAdvancedAudio_keepsLocalAdvancedSettings() {
+        // 真旧备份形态：payload 里没有高级批字段，校验和按原文算，
+        // 双路校验的原文路必须放行（DTO 路重编码会多行）
+        val payload = "{\"favorites\":[],\"recents\":[],\"playlists\":[],\"audioEffects\":{\"eqEnabled\":true,\"reverbPreset\":5},\"searchHistory\":[],\"eqPresets\":[]}"
+        val checksum = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val oldBackup = "{\"format\":\"yieyu-music-backup\",\"version\":1," +
+            "\"exportedAt\":42,\"checksum\":\"$checksum\"," +
+            "\"payload\":$payload}"
+        val data = BackupCodec.decode(oldBackup)
+        assertFalse(data.audioEffectsAdvancedPresent)
+        assertEquals(true, data.audioEffects?.eqEnabled)
+        assertEquals(5, data.audioEffects?.reverbPreset)
+
+        // 覆盖导入旧备份：普通音效用备份值，高级批保留本机现值不冲默认
+        val current = AudioEffectOptions(
+            eqEnabled = false,
+            headTrackingWanted = true,
+            expanderEnabled = true,
+            expanderRatio = 4f,
+            roomEqEnabled = true,
+            roomEqProfileName = "本机房间",
+            roomEqGainsDb = List(31) { -3f },
+            irSourceKind = AudioEffectOptions.IR_SOURCE_SYNTH,
+            irSynthId = "hall",
+            personalHrtfEnabled = true,
+        )
+        val restored = BackupCodec.restoreAudioEffects(current, data)!!
+        assertEquals(true, restored.eqEnabled)
+        assertEquals(5, restored.reverbPreset)
+        assertEquals(true, restored.headTrackingWanted)
+        assertEquals(true, restored.expanderEnabled)
+        assertEquals(4f, restored.expanderRatio)
+        assertEquals(true, restored.roomEqEnabled)
+        assertEquals("本机房间", restored.roomEqProfileName)
+        assertEquals(List(31) { -3f }, restored.roomEqGainsDb)
+        assertEquals(AudioEffectOptions.IR_SOURCE_SYNTH, restored.irSourceKind)
+        assertEquals("hall", restored.irSynthId)
+        assertEquals(true, restored.personalHrtfEnabled)
+
+        // 可空末尾字段的根基：DTO 默认值规范编码不含新字段行
+        val canonical = kotlinx.serialization.json.Json {
+            encodeDefaults = true
+            explicitNulls = false
+        }
+        val oldDtoJson = canonical.encodeToString(
+            AudioEffectsDto.serializer(),
+            AudioEffectsDto(),
+        )
+        assertFalse(oldDtoJson.contains("headTrackingWanted"))
+        assertFalse(oldDtoJson.contains("roomEqGainsDb"))
+        assertFalse(oldDtoJson.contains("irImportedId"))
+    }
+
+    @Test
+    fun roomProfilesImportedIrSmartAlarm_roundTrip() {
+        val gains = List(31) { -1.5f }.joinToString(",")
+        val exported = export(
+            extra = ExtraAppSettings(
+                roomProfilesText = "客厅\t$gains\t1700000000000",
+                importedIrText = "ir_abc123\t我的大厅\tUklGRg==",
+                importedIrSkippedCount = 2,
+                smartCacheEnabled = true,
+                smartCacheLimitMb = 1024,
+                smartCacheNetworkPolicy = "ANY",
+                smartCacheQuality = "STANDARD",
+                musicAlarmEnabled = true,
+                musicAlarmHour = 6,
+                musicAlarmMinute = 30,
+                musicAlarmRepeatMask = 0b0011111,
+                musicAlarmFadeSeconds = 90,
+                musicAlarmSourceKind = "PLAYLIST",
+                musicAlarmPlaylistId = "p9",
+                musicAlarmPlaylistName = "晨间",
+                musicAlarmSnoozeMinutes = 10,
+                musicAlarmSnoozeMaxCount = 3,
+                musicAlarmSongText = "s1\t歌\t歌手",
+                lyricCalibrationText = "NETEASE|s1\t250",
+                recorderFormat = "WAV",
+            ),
+        )
+        val extra = BackupCodec.decode(exported).extra!!
+        assertTrue(extra.roomProfilesText!!.contains("客厅"))
+        assertTrue(extra.importedIrText!!.contains("ir_abc123"))
+        assertEquals(2, extra.importedIrSkippedCount)
+        assertEquals(true, extra.smartCacheEnabled)
+        assertEquals(1024, extra.smartCacheLimitMb)
+        assertEquals("ANY", extra.smartCacheNetworkPolicy)
+        assertEquals("STANDARD", extra.smartCacheQuality)
+        assertEquals(true, extra.musicAlarmEnabled)
+        assertEquals(6, extra.musicAlarmHour)
+        assertEquals(30, extra.musicAlarmMinute)
+        assertEquals(0b0011111, extra.musicAlarmRepeatMask)
+        assertEquals(90, extra.musicAlarmFadeSeconds)
+        assertEquals("PLAYLIST", extra.musicAlarmSourceKind)
+        assertEquals("p9", extra.musicAlarmPlaylistId)
+        assertEquals("晨间", extra.musicAlarmPlaylistName)
+        assertEquals(10, extra.musicAlarmSnoozeMinutes)
+        assertEquals(3, extra.musicAlarmSnoozeMaxCount)
+        assertTrue(extra.musicAlarmSongText!!.contains("s1"))
+        assertTrue(extra.lyricCalibrationText!!.contains("NETEASE|s1"))
+        assertEquals("WAV", extra.recorderFormat)
+
+        // 旧备份：新字段全缺席 -> 全 null、校验和通过，导入不覆盖本机
+        val oldStyle = export(extra = ExtraAppSettings(language = "ZH"))
+        for (field in listOf(
+            "roomProfilesText", "importedIrText", "smartCacheEnabled",
+            "musicAlarmEnabled", "lyricCalibrationText", "recorderFormat",
+        )) {
+            assertFalse("旧形态不应含 $field", oldStyle.contains(field))
+        }
+        val oldExtra = BackupCodec.decode(oldStyle).extra!!
+        assertEquals(null, oldExtra.roomProfilesText)
+        assertEquals(null, oldExtra.importedIrText)
+        assertEquals(null, oldExtra.smartCacheEnabled)
+        assertEquals(null, oldExtra.musicAlarmEnabled)
+        assertEquals(null, oldExtra.lyricCalibrationText)
+        assertEquals(null, oldExtra.recorderFormat)
+    }
+
+    @Test
+    fun roomProfilesImportedIrSmartAlarm_dirtyValuesSanitized() {
+        val wildGains = List(31) { 99f }.joinToString(",")
+        val exported = export(
+            extra = ExtraAppSettings(
+                // 增益钳到 +6；同名第二条丢弃；段数不对整行丢弃
+                roomProfilesText = "房间\t$wildGains\t100\n" +
+                    "房间\t$wildGains\t200\n" +
+                    "坏行\t1,2,3\t300",
+                // 路径穿越 id、非法 base64、重复 id 全丢，只留合法一条
+                importedIrText = "../evil\t坏\tUklGRg==\n" +
+                    "ir_ok1\t好\tUklGRg==\n" +
+                    "ir_ok1\t重\tUklGRg==\n" +
+                    "ir_bad\t坏\t!!!not-base64!!!",
+                importedIrSkippedCount = 999,
+                smartCacheNetworkPolicy = "ALWAYS",
+                smartCacheQuality = "LOSSLESS_PLUS",
+                musicAlarmHour = 99,
+                musicAlarmMinute = -5,
+                musicAlarmRepeatMask = 0b11111111,
+                musicAlarmSourceKind = "RADIO",
+                recorderFormat = "MP3",
+            ),
+        )
+        val extra = BackupCodec.decode(exported).extra!!
+        val profileLines = extra.roomProfilesText!!.lines()
+        assertEquals(1, profileLines.size)
+        assertTrue(profileLines[0].contains("6.0"))
+        assertFalse(profileLines[0].contains("99"))
+        val irLines = extra.importedIrText!!.lines()
+        assertEquals(1, irLines.size)
+        assertTrue(irLines[0].startsWith("ir_ok1"))
+        assertEquals(
+            ExtraAppSettings.MAX_IMPORTED_IR_FILES,
+            extra.importedIrSkippedCount,
+        )
+        assertEquals(null, extra.smartCacheNetworkPolicy)
+        assertEquals(null, extra.smartCacheQuality)
+        assertEquals(23, extra.musicAlarmHour)
+        assertEquals(0, extra.musicAlarmMinute)
+        assertEquals(0b1111111, extra.musicAlarmRepeatMask)
+        assertEquals(null, extra.musicAlarmSourceKind)
+        assertEquals(null, extra.recorderFormat)
     }
 }

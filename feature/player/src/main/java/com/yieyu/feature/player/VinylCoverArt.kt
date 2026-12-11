@@ -74,9 +74,11 @@ fun VinylCoverArt(
             animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
         )
     }
-    LaunchedEffect(Unit) {
+    // 帧循环只在播放或转速衰减未停时跑：暂停停稳后不再逐帧醒来
+    // （旧实现 while(true) 常驻，暂停页也每帧请求 Choreographer）
+    LaunchedEffect(isPlaying) {
         var lastMs = -1L
-        while (true) {
+        while (isPlaying || spinSpeed.value > 0.001f) {
             // withFrameMillis 的回调不是挂起上下文，只取帧时间；
             // snapTo 回到协程体里调用
             val frameMs = withFrameMillis { it }

@@ -79,6 +79,12 @@ internal object BackupCodec {
         val downloadQuality: AudioQuality? = null,
         /** 备份时是否用了视频壁纸（仅标记，文件不随备份走） */
         val hasVideoWallpaper: Boolean? = null,
+        /**
+         * 备份里是否带高级批音效字段（头追踪/个人 HRTF/动态范围扩展/
+         * 房间 EQ/IR 来源）。旧备份整组缺席为 false：覆盖导入时这组
+         * 保留本机现值，不被默认值冲掉（见 [restoreAudioEffects]）。
+         */
+        val audioEffectsAdvancedPresent: Boolean = false,
     )
 
     fun encode(
@@ -176,6 +182,30 @@ internal object BackupCodec {
                     orbit8dStrength = it.orbit8dStrength,
                     usbBitPerfectEnabled = it.usbBitPerfectEnabled,
                     dopEnabled = it.dopEnabled,
+                    // 高级批字段无条件写出（哪怕全默认）：导入方据此
+                    // 区分「新备份的默认值」与「旧备份没这组字段」
+                    headTrackingWanted = it.headTrackingWanted,
+                    headTrackingSensitivity = it.headTrackingSensitivity,
+                    personalHrtfEnabled = it.personalHrtfEnabled,
+                    personalHrtfAbPersonal = it.personalHrtfAbPersonal,
+                    personalHrtfHeadCircumferenceCm =
+                        it.personalHrtfHeadCircumferenceCm,
+                    personalHrtfEarHeightMm = it.personalHrtfEarHeightMm,
+                    personalHrtfEarWidthMm = it.personalHrtfEarWidthMm,
+                    expanderEnabled = it.expanderEnabled,
+                    expanderMode = it.expanderMode,
+                    expanderThresholdDb = it.expanderThresholdDb,
+                    expanderRatio = it.expanderRatio,
+                    expanderAttackMs = it.expanderAttackMs,
+                    expanderReleaseMs = it.expanderReleaseMs,
+                    roomEqEnabled = it.roomEqEnabled,
+                    roomEqProfileName = it.roomEqProfileName,
+                    roomEqGainsDb = it.roomEqGainsDb,
+                    roomEqStrength = it.roomEqStrength,
+                    irSourceKind = it.irSourceKind,
+                    irSynthId = it.irSynthId,
+                    irImportedId = it.irImportedId,
+                    irImportedName = it.irImportedName,
                 )
             },
             platform = platform.apiValue,
@@ -387,6 +417,33 @@ internal object BackupCodec {
                     // 旧备份没有直通/DoP 字段：默认关
                     usbBitPerfectEnabled = it.usbBitPerfectEnabled ?: false,
                     dopEnabled = it.dopEnabled ?: false,
+                    // 高级批字段：旧备份缺席先回填默认占位，覆盖导入时
+                    // 由 restoreAudioEffects 按 present 标记换回本机现值；
+                    // 脏值统一经 normalized() 钳制（范围与持久化一致）
+                    headTrackingWanted = it.headTrackingWanted ?: false,
+                    headTrackingSensitivity = it.headTrackingSensitivity ?: 1f,
+                    personalHrtfEnabled = it.personalHrtfEnabled ?: false,
+                    personalHrtfAbPersonal = it.personalHrtfAbPersonal ?: true,
+                    personalHrtfHeadCircumferenceCm =
+                        it.personalHrtfHeadCircumferenceCm ?: 57f,
+                    personalHrtfEarHeightMm = it.personalHrtfEarHeightMm ?: 65f,
+                    personalHrtfEarWidthMm = it.personalHrtfEarWidthMm ?: 32f,
+                    expanderEnabled = it.expanderEnabled ?: false,
+                    expanderMode = it.expanderMode ?: 0,
+                    expanderThresholdDb = it.expanderThresholdDb ?: -24f,
+                    expanderRatio = it.expanderRatio ?: 2f,
+                    expanderAttackMs = it.expanderAttackMs ?: 5f,
+                    expanderReleaseMs = it.expanderReleaseMs ?: 150f,
+                    roomEqEnabled = it.roomEqEnabled ?: false,
+                    roomEqProfileName = it.roomEqProfileName,
+                    roomEqGainsDb = it.roomEqGainsDb
+                        ?: List(AudioEffectOptions.EQ_BAND_COUNT) { 0f },
+                    roomEqStrength = it.roomEqStrength ?: 1f,
+                    irSourceKind = it.irSourceKind
+                        ?: AudioEffectOptions.IR_SOURCE_BUILTIN,
+                    irSynthId = it.irSynthId,
+                    irImportedId = it.irImportedId,
+                    irImportedName = it.irImportedName,
                 ).normalized()
             },
             platform = payload.platform?.takeIf { it.isNotBlank() }?.let { platformOf(it) },
@@ -446,6 +503,48 @@ internal object BackupCodec {
             downloadQuality = payload.downloadQuality
                 ?.let { name -> AudioQuality.entries.firstOrNull { it.name == name } },
             hasVideoWallpaper = payload.hasVideoWallpaper,
+            audioEffectsAdvancedPresent = payload.audioEffects?.let {
+                it.headTrackingWanted != null || it.expanderEnabled != null ||
+                    it.roomEqEnabled != null || it.irSourceKind != null ||
+                    it.personalHrtfEnabled != null
+            } ?: false,
+        )
+    }
+
+    /**
+     * 覆盖导入的音效恢复：新备份整份用备份值；旧备份没有高级批
+     * 字段组时，那组（头追踪/个人 HRTF/扩展器/房间 EQ/IR 来源）
+     * 保留本机现值——旧文件不该把用户后来调好的新设置冲回默认。
+     */
+    fun restoreAudioEffects(
+        current: AudioEffectOptions,
+        data: BackupData,
+    ): AudioEffectOptions? {
+        val imported = data.audioEffects ?: return null
+        if (data.audioEffectsAdvancedPresent) return imported
+        return imported.copy(
+            headTrackingWanted = current.headTrackingWanted,
+            headTrackingSensitivity = current.headTrackingSensitivity,
+            personalHrtfEnabled = current.personalHrtfEnabled,
+            personalHrtfAbPersonal = current.personalHrtfAbPersonal,
+            personalHrtfHeadCircumferenceCm =
+                current.personalHrtfHeadCircumferenceCm,
+            personalHrtfEarHeightMm = current.personalHrtfEarHeightMm,
+            personalHrtfEarWidthMm = current.personalHrtfEarWidthMm,
+            expanderEnabled = current.expanderEnabled,
+            expanderMode = current.expanderMode,
+            expanderThresholdDb = current.expanderThresholdDb,
+            expanderRatio = current.expanderRatio,
+            expanderAttackMs = current.expanderAttackMs,
+            expanderReleaseMs = current.expanderReleaseMs,
+            roomEqEnabled = current.roomEqEnabled,
+            roomEqProfileName = current.roomEqProfileName,
+            roomEqGainsDb = current.roomEqGainsDb,
+            roomEqStrength = current.roomEqStrength,
+            irSourceKind = current.irSourceKind,
+            irSynthId = current.irSynthId,
+            irImportedId = current.irImportedId,
+            irImportedName = current.irImportedName,
         )
     }
 
@@ -694,6 +793,35 @@ internal data class AudioEffectsDto(
     /** USB DAC 直通/DoP 意图；可空排末尾，旧备份缺席时默认关 */
     val usbBitPerfectEnabled: Boolean? = null,
     val dopEnabled: Boolean? = null,
+    /**
+     * 高级批：头追踪意图/灵敏度、个人 HRTF（开关/A-B/头耳尺寸）、
+     * 动态范围扩展、房间 EQ（开关/档案名/31 段曲线/强度）、卷积 IR
+     * 来源（内置/合成 id/导入 id+名；导入文件本体在 Extra 内嵌）。
+     * 刻意全可空且排末尾：旧备份没有这些行，explicitNulls=false 让
+     * 规范编码整行缺席，旧备份校验和仍对得上；新备份无条件写出，
+     * 解码以字段在场判定新旧（见 BackupData.audioEffectsAdvancedPresent）。
+     */
+    val headTrackingWanted: Boolean? = null,
+    val headTrackingSensitivity: Float? = null,
+    val personalHrtfEnabled: Boolean? = null,
+    val personalHrtfAbPersonal: Boolean? = null,
+    val personalHrtfHeadCircumferenceCm: Float? = null,
+    val personalHrtfEarHeightMm: Float? = null,
+    val personalHrtfEarWidthMm: Float? = null,
+    val expanderEnabled: Boolean? = null,
+    val expanderMode: Int? = null,
+    val expanderThresholdDb: Float? = null,
+    val expanderRatio: Float? = null,
+    val expanderAttackMs: Float? = null,
+    val expanderReleaseMs: Float? = null,
+    val roomEqEnabled: Boolean? = null,
+    val roomEqProfileName: String? = null,
+    val roomEqGainsDb: List<Float>? = null,
+    val roomEqStrength: Float? = null,
+    val irSourceKind: Int? = null,
+    val irSynthId: String? = null,
+    val irImportedId: String? = null,
+    val irImportedName: String? = null,
 )
 
 /**
@@ -751,6 +879,31 @@ internal data class ExtraDto(
     val spatialEnabled: Boolean? = null,
     val spatialX: Float? = null,
     val spatialY: Float? = null,
+    /**
+     * 高级批补齐：房间档案列表、导入 IR 内嵌（base64+上限）、
+     * 智能缓存、音乐闹钟、逐歌歌词校准、录音格式。刻意全可空
+     * 且排末尾，旧备份校验和不受影响（同上套路）。
+     */
+    val roomProfilesText: String? = null,
+    val importedIrText: String? = null,
+    val importedIrSkippedCount: Int? = null,
+    val smartCacheEnabled: Boolean? = null,
+    val smartCacheLimitMb: Int? = null,
+    val smartCacheNetworkPolicy: String? = null,
+    val smartCacheQuality: String? = null,
+    val musicAlarmEnabled: Boolean? = null,
+    val musicAlarmHour: Int? = null,
+    val musicAlarmMinute: Int? = null,
+    val musicAlarmRepeatMask: Int? = null,
+    val musicAlarmFadeSeconds: Int? = null,
+    val musicAlarmSourceKind: String? = null,
+    val musicAlarmPlaylistId: String? = null,
+    val musicAlarmPlaylistName: String? = null,
+    val musicAlarmSnoozeMinutes: Int? = null,
+    val musicAlarmSnoozeMaxCount: Int? = null,
+    val musicAlarmSongText: String? = null,
+    val lyricCalibrationText: String? = null,
+    val recorderFormat: String? = null,
 ) {
     fun toDomain(): ExtraAppSettings = ExtraAppSettings(
         language = language?.take(16),
@@ -814,7 +967,136 @@ internal data class ExtraDto(
         spatialEnabled = spatialEnabled,
         spatialX = spatialX?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f),
         spatialY = spatialY?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f),
+        roomProfilesText = sanitizeRoomProfiles(roomProfilesText),
+        importedIrText = sanitizeImportedIr(importedIrText),
+        importedIrSkippedCount = importedIrSkippedCount
+            ?.coerceIn(0, ExtraAppSettings.MAX_IMPORTED_IR_FILES),
+        // 智能缓存：策略/音质只认真实枚举，脏值整项丢弃（保留本机）；
+        // 上限档位吸附在 app 层 SmartCacheSettings.sanitize 再做一次
+        smartCacheEnabled = smartCacheEnabled,
+        smartCacheLimitMb = smartCacheLimitMb?.coerceIn(0, 102_400),
+        smartCacheNetworkPolicy = smartCacheNetworkPolicy?.takeIf { name ->
+            com.yieyu.core.domain.model.SmartCacheNetworkPolicy.entries
+                .any { it.name == name }
+        },
+        smartCacheQuality = smartCacheQuality?.takeIf { name ->
+            AudioQuality.entries.any { it.name == name }
+        },
+        // 音乐闹钟：时刻/重复/渐强钳到与 MusicAlarmSettings.normalized 同范围，
+        // 来源只认真实枚举；触发时刻与贪睡进行态不在备份里
+        musicAlarmEnabled = musicAlarmEnabled,
+        musicAlarmHour = musicAlarmHour?.coerceIn(0, 23),
+        musicAlarmMinute = musicAlarmMinute?.coerceIn(0, 59),
+        musicAlarmRepeatMask = musicAlarmRepeatMask?.and(0b1111111),
+        musicAlarmFadeSeconds = musicAlarmFadeSeconds?.coerceIn(
+            0,
+            com.yieyu.core.domain.util.MusicAlarmMath.MAX_FADE_SECONDS,
+        ),
+        musicAlarmSourceKind = musicAlarmSourceKind?.takeIf { name ->
+            com.yieyu.core.domain.util.MusicAlarmMath.AlarmSourceKind.entries
+                .any { it.name == name }
+        },
+        musicAlarmPlaylistId = musicAlarmPlaylistId?.take(128),
+        musicAlarmPlaylistName = musicAlarmPlaylistName?.take(128),
+        musicAlarmSnoozeMinutes = musicAlarmSnoozeMinutes?.let {
+            com.yieyu.core.domain.util.MusicAlarmMath.clampSnoozeMinutes(it)
+        },
+        musicAlarmSnoozeMaxCount = musicAlarmSnoozeMaxCount?.let {
+            com.yieyu.core.domain.util.MusicAlarmMath.clampSnoozeMaxCount(it)
+        },
+        musicAlarmSongText = musicAlarmSongText?.take(4_000),
+        lyricCalibrationText = sanitizeLyricCalibration(lyricCalibrationText),
+        recorderFormat = recorderFormat?.takeIf { name ->
+            com.yieyu.core.domain.util.RecordingFormat.entries
+                .any { it.name == name }
+        },
     )
+
+    /**
+     * 房间档案清洗：逐行验 名字/31 段有限增益/创建时间，增益钳到
+     * 校正限幅（-12..+6，与 AudioEffectOptions.normalized 一致），
+     * 同名保留首条、总数封顶；全脏返回 null（导入不覆盖本机）。
+     */
+    private fun sanitizeRoomProfiles(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        val seen = HashSet<String>()
+        val lines = text.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 3) return@mapNotNull null
+            val name = parts[0].trim().take(32)
+            if (name.isEmpty() || !seen.add(name)) return@mapNotNull null
+            val gains = parts[1].split(',').map { it.toFloatOrNull() }
+            if (gains.size != AudioEffectOptions.EQ_BAND_COUNT ||
+                gains.any { it == null || !it.isFinite() }
+            ) {
+                return@mapNotNull null
+            }
+            val createdAt = parts[2].toLongOrNull()?.coerceAtLeast(0L)
+                ?: return@mapNotNull null
+            val safeGains = gains.joinToString(",") {
+                it!!.coerceIn(-12f, 6f).toString()
+            }
+            "$name\t$safeGains\t$createdAt"
+        }.take(ExtraAppSettings.MAX_ROOM_PROFILES).toList()
+        return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
+
+    /**
+     * 导入 IR 内嵌清洗：逐行验 id 字符集（防路径穿越，与
+     * IrLibraryStore.isSafeId 同口径）/显示名/base64 字符集与
+     * 单文件+总量上限；超限行整行丢弃（不截断文件冒充完整 IR），
+     * WAV 本体合法性在写回时由 IrLibrary.parseAndNormalize 再验。
+     */
+    private fun sanitizeImportedIr(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        var totalBytes = 0L
+        val seen = HashSet<String>()
+        val lines = text.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 3) return@mapNotNull null
+            val id = parts[0]
+            if (id.length !in 4..64 ||
+                !id.all { it.isLetterOrDigit() || it == '_' } ||
+                !seen.add(id)
+            ) {
+                return@mapNotNull null
+            }
+            val base64 = parts[2]
+            // base64 解码后约 3/4 长；先按编码长估上限再验字符集
+            val approxBytes = base64.length.toLong() * 3 / 4
+            if (approxBytes <= 0 ||
+                approxBytes > ExtraAppSettings.MAX_IMPORTED_IR_BYTES_EACH ||
+                totalBytes + approxBytes >
+                ExtraAppSettings.MAX_IMPORTED_IR_BYTES_TOTAL ||
+                !base64.all {
+                    it.isLetterOrDigit() || it == '+' || it == '/' || it == '='
+                }
+            ) {
+                return@mapNotNull null
+            }
+            totalBytes += approxBytes
+            val name = parts[1].trim().ifBlank { "导入的 IR" }.take(64)
+            "$id\t$name\t$base64"
+        }.take(ExtraAppSettings.MAX_IMPORTED_IR_FILES).toList()
+        return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
+
+    /** 逐歌歌词校准清洗：键/编码限长封顶，内容由 LyricCalibration 解码验 */
+    private fun sanitizeLyricCalibration(text: String?): String? {
+        if (text.isNullOrBlank()) return null
+        val lines = text.lineSequence().mapNotNull { line ->
+            val parts = line.split('\t')
+            if (parts.size < 2) return@mapNotNull null
+            val key = parts[0].trim().take(128)
+            val encoded = parts[1].trim().take(4_096)
+            if (key.isEmpty() || encoded.isEmpty()) {
+                null
+            } else {
+                "$key\t$encoded"
+            }
+        }.take(2_000).toList()
+        return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+    }
 
     companion object {
         fun from(settings: ExtraAppSettings): ExtraDto = ExtraDto(
@@ -859,6 +1141,26 @@ internal data class ExtraDto(
             spatialEnabled = settings.spatialEnabled,
             spatialX = settings.spatialX,
             spatialY = settings.spatialY,
+            roomProfilesText = settings.roomProfilesText,
+            importedIrText = settings.importedIrText,
+            importedIrSkippedCount = settings.importedIrSkippedCount,
+            smartCacheEnabled = settings.smartCacheEnabled,
+            smartCacheLimitMb = settings.smartCacheLimitMb,
+            smartCacheNetworkPolicy = settings.smartCacheNetworkPolicy,
+            smartCacheQuality = settings.smartCacheQuality,
+            musicAlarmEnabled = settings.musicAlarmEnabled,
+            musicAlarmHour = settings.musicAlarmHour,
+            musicAlarmMinute = settings.musicAlarmMinute,
+            musicAlarmRepeatMask = settings.musicAlarmRepeatMask,
+            musicAlarmFadeSeconds = settings.musicAlarmFadeSeconds,
+            musicAlarmSourceKind = settings.musicAlarmSourceKind,
+            musicAlarmPlaylistId = settings.musicAlarmPlaylistId,
+            musicAlarmPlaylistName = settings.musicAlarmPlaylistName,
+            musicAlarmSnoozeMinutes = settings.musicAlarmSnoozeMinutes,
+            musicAlarmSnoozeMaxCount = settings.musicAlarmSnoozeMaxCount,
+            musicAlarmSongText = settings.musicAlarmSongText,
+            lyricCalibrationText = settings.lyricCalibrationText,
+            recorderFormat = settings.recorderFormat,
         )
     }
 }

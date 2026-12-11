@@ -4,6 +4,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,7 +70,13 @@ object SandboxHttpPolicy {
         val host = uri.host?.lowercase()
         if (host.isNullOrBlank()) throw CustomSourceException("脚本请求的地址没有主机名")
         if (uri.userInfo != null) throw CustomSourceException("脚本请求地址不许带 userinfo")
-        if (host in BLOCKED_HOSTS) throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
+        // 封禁判定必须看规范化后的主机：尾随点（metadata.google.internal.）
+        // 与 inet_aton 异形 IP（0xA9FEA9FE / 169.254.43518）都会被 OkHttp
+        // 规范化成被封地址，只比对原始字符串会被绕过
+        val canonicalHost = url.toHttpUrlOrNull()?.host?.removeSuffix(".") ?: host.removeSuffix(".")
+        if (canonicalHost in BLOCKED_HOSTS) {
+            throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝")
+        }
         if (scheme == "http" && !allowCleartext) {
             throw CustomSourceException(
                 "已拦截脚本的明文 http 请求（$host）：如确需使用，" +

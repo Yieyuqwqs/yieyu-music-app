@@ -63,7 +63,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.util.TunerLogic
 import com.yieyu.core.player.DjDeck
 import com.yieyu.core.player.DjDeckState
@@ -304,7 +303,7 @@ private fun EmotionPage(viewModel: ProToolsViewModel) {
                         modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 2.dp),
                     )
                 }
-                items(curve.climaxes) { climax ->
+                items(curve.climaxes, key = { it.startSegment }) { climax ->
                     val startSegment = inputs.segments.getOrNull(climax.startSegment)
                     val endSegment = inputs.segments.getOrNull(climax.endSegment)
                     val peakSegment = inputs.segments.getOrNull(climax.peakSegment)
@@ -522,7 +521,7 @@ private fun DjPage(viewModel: ProToolsViewModel, onMessage: (String) -> Unit) {
                     Text("资料库还是空的，先收藏或下载几首歌再来打碟。")
                 } else {
                     LazyColumn(Modifier.height(360.dp)) {
-                        items(pool) { song ->
+                        items(pool, key = { it.identityKey() }) { song ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()

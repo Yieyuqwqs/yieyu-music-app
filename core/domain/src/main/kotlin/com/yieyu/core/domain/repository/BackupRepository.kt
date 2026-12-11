@@ -41,6 +41,16 @@ data class BackupPreview(
     val hasDataUsageHistory: Boolean = false,
     /** 含敲击切歌/空间声场等传感器与声场设置；旧备份为 false */
     val hasSensorSettings: Boolean = false,
+    /** 房间声学档案数（当前应用曲线在音效设置里）；旧备份为 0 */
+    val roomProfileCount: Int = 0,
+    /** 内嵌随备份走的导入 IR 文件数；旧备份为 0 */
+    val importedIrCount: Int = 0,
+    /** 导出时因超上限未随备份的导入 IR 数（明示，不静默丢） */
+    val importedIrSkippedCount: Int = 0,
+    /** 含高级批音效（头追踪/个人HRTF/扩展器/房间EQ/IR来源）；旧备份为 false，导入保留本机这组 */
+    val hasAdvancedAudioSettings: Boolean = false,
+    /** 含智能缓存/音乐闹钟/歌词校准/录音格式等设置；旧备份为 false */
+    val hasSmartAlarmSettings: Boolean = false,
 ) {
     /** 桌面歌词版式的人话名；不认识的枚举名如实显示原名，不猜 */
     val desktopLyricStyleLabel: String?
@@ -76,12 +86,22 @@ class BackupException(message: String) : Exception(message)
  * - 番茄专注设置（时长档位/陪伴声音）与专注结算记录、流量历史聚合
  *   （按天×平台×类别字节，无 URL/歌曲明细）、敲击切歌开关与灵敏度、
  *   空间声场开关与位置（摇一摇/耳机续播/隔空手势在手势设置文本里）；
- * - 是否使用视频壁纸（仅标记，视频文件不进备份）。
+ * - 是否使用视频壁纸（仅标记，视频文件不进备份）；
+ * - 高级批音效（头追踪意图/灵敏度、个人 HRTF 开关与头耳尺寸、
+ *   动态范围扩展、房间 EQ 开关/档案名/曲线/强度、卷积 IR 来源）、
+ *   房间声学档案列表、导入 IR 文件内嵌（base64，单文件 ≤4MB、
+ *   总量 ≤8MB、≤32 个，超限跳过并在预览明示个数）；
+ * - 智能离线缓存设置、音乐闹钟设置与指定单曲快照（触发/贪睡
+ *   进行态不进）、逐歌歌词校准、Hi-Res 录音格式偏好。
+ *
+ * 旧备份没有高级批字段组时，覆盖导入保留本机这组新设置，
+ * 不被默认值冲掉；其余可空字段同理逐项保留本机现值。
  *
  * **明确排除**：解析服务地址与 API 密钥（RemoteApiSettings 全部）、
  * 任何 cookie/登录态/播放直链、主题背景图/视频壁纸/字体文件与其本机路径、
  * 下载任务与下载目录授权、播放队列与进度、听歌统计、桌面歌词窗口位置、
- * 进行中的专注会话。
+ * 进行中的专注会话、智能缓存/录音文件本体、闹钟触发与贪睡进行态、
+ * 主题背景派生亮度/取色（随本机背景图走，恢复保留本机值）。
  */
 interface BackupRepository {
 

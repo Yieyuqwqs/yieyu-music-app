@@ -20,6 +20,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -83,11 +85,26 @@ class SmartRadioController @Inject constructor(
 
     private fun startWatching() {
         if (watchJob?.isActive == true) return
+        // 事件驱动 + 播放中轮询：剩余窗口靠位置推进、只能轮询，
+        // 但暂停/播完/没歌时不每秒醒来。playWhenReady 落下时补查
+        // 一次，覆盖「队列播完（isCompleted）」的触发。
         watchJob = scope.launch {
-            while (true) {
-                checkTrigger()
-                delay(CHECK_INTERVAL_MS)
-            }
+            var pollJob: Job? = null
+            player.state.map { it.playWhenReady }.distinctUntilChanged()
+                .collect { playing ->
+                    pollJob?.cancel()
+                    if (playing) {
+                        pollJob = launch {
+                            while (true) {
+                                checkTrigger()
+                                delay(CHECK_INTERVAL_MS)
+                            }
+                        }
+                    } else {
+                        pollJob = null
+                        checkTrigger()
+                    }
+                }
         }
     }
 

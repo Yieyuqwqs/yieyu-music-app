@@ -52,6 +52,7 @@ add_library(yieyu_native SHARED
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp
+        security_jni.cpp
 )
 
 target_include_directories(yieyu_native PRIVATE
@@ -107,3 +108,14 @@ endif()
 
 find_library(log-lib log)
 target_link_libraries(yieyu_native PRIVATE ${log-lib})
+
+# 16KB 页大小（Android 15+ 设备 / Google Play 2025-11 起强制）：
+# ELF LOAD 段按 16KB 对齐，4KB 页设备上同样能加载。只对 64 位 ABI
+# 加（32 位没有 16KB 页设备，加了只涨体积）。预编译的第三方 .so
+# （QuickJS / Steam Audio libphonon）对齐与否取决于上游，CI 里用
+# zipalign -P 16 检查并报告，见 .github/workflows/android.yml。
+if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+    target_link_options(yieyu_native PRIVATE
+            "LINKER:-z,max-page-size=16384"
+            "LINKER:-z,common-page-size=16384")
+endif()

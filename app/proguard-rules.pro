@@ -69,3 +69,72 @@
 # Song/ProviderInfo 是跨进程 Parcelable，中心服务按类名找 CREATOR；
 # AIDL Stub/Proxy 的 descriptor 也是类名字符串。混淆改名即协议断裂，整包保留。
 -keep class io.github.proify.lyricon.** { *; }
+
+# ============================================================================
+# 防泄露硬化补全（2026-12-12）：逐项对应真实反射/跨进程/JNI 入口，
+# 不是「保险起见全 keep」——keep 得越多，混淆越没意义。
+# ============================================================================
+
+# --- 枚举：全域（原规则只覆盖 domain/player，app 层 TapSensitivity /
+# FocusSoundMode / RecordingFormat 同样用 valueOf 按名字反序列化，
+# 漏了就是 release 专属崩溃）。常量名本身也进持久化（.name 落盘），
+# 所以连字段一起 keep，不只 values()/valueOf。
+-keepclassmembers enum com.yieyu.** {
+    <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# --- QuickJS 沙箱（dokar3）：JNI 入口类与回调接口靠类名/方法名绑定，
+# 引擎的 native 层按签名回调 Kotlin。整包 keep 只损失这一小块混淆，
+# 换沙箱不因改名在真机上静默失效（自定义源是用户脚本入口，坏了难查）。
+-keep class io.github.dokar3.quickjs.** { *; }
+-dontwarn io.github.dokar3.quickjs.**
+
+# --- Hilt/Dagger：官方 AAR 自带 consumer rules 生成代码本可混淆；
+# 这里只钉住反射入口——HiltAndroidApp 生成的组件管理器按约定类名
+# 被 Application 引用，入口点接口靠运行时查找。业务类不 keep。
+-keep class dagger.hilt.android.internal.managers.** { *; }
+-keep class * extends dagger.hilt.android.internal.managers.ViewComponentManager { *; }
+-keep,allowobfuscation @interface dagger.hilt.EntryPoint
+-keep,allowoptimization @interface dagger.hilt.EntryPoint
+-dontwarn dagger.hilt.**
+-dontwarn javax.inject.**
+
+# --- Media3：AAR 自带 consumer rules；补 dontwarn 与服务入口。
+# PlaybackService 在 Manifest 里声明（aapt 自动 keep 类名），
+# MediaSession 的跨进程回调靠 Binder 接口，接口名被系统进程引用。
+-keep interface androidx.media3.session.** { *; }
+-dontwarn androidx.media3.**
+
+# --- Parcelable / AIDL（通用兜底，Lyricon 整包已在上面 keep）：
+# CREATOR 按字段名反射查找；AIDL Stub 的 descriptor 是接口类名字符串。
+-keepclassmembers class * implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
+-keep class **$Stub { *; }
+-keep class **$Stub$Proxy { *; }
+
+# --- ViewModel：navigation-compose + Hilt 工厂按类构造，
+# SavedState 恢复路径可能反射无参/单参构造器。
+-keep class * extends androidx.lifecycle.ViewModel {
+    <init>(...);
+}
+
+# --- Compose：运行时靠类引用而非类名字符串，官方 rules 已覆盖；
+# 只补 dontwarn，避免可选依赖缺失把 R8 判死。
+-dontwarn androidx.compose.**
+
+# --- release 去 verbose/debug 日志：Log.v/Log.d 调用点整体删除
+# （含参数求值）。Log.i/w/e 保留——崩溃与自检日志要能在真机上看，
+# 且已过 LogRedactor。注意：参数里若有副作用会被一并删掉，
+# 本仓 Log.d 只有 Lyricon vendored 的固定文案，无副作用。
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
+
+# --- 源码文件名/行号：保留行号让崩溃堆栈可定位（mapping 不公开时
+# 行号本身不泄露逻辑），去掉源文件名减小信息面。
+-keepattributes LineNumberTable
+-renamesourcefileattribute SourceFile

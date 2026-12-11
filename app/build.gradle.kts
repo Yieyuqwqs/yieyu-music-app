@@ -1,4 +1,5 @@
 plugins {
+    alias(libs.plugins.kover)
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
@@ -9,6 +10,40 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// ---- 发布签名与版本（防泄露口径，见 RELEASE.md「防泄露硬化」） ----
+// keystore 永不进仓库：CI 用 secrets.KEYSTORE_BASE64 还原成文件后，
+// 经环境变量 KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
+// 注入；本地可用同名环境变量或 -P 属性。四者齐全才用正式签名，
+// 缺任一则 release 回退 debug 签名并在构建日志大声警告——
+// debug 签名的包只能自测，绝不能当正式版分发（签名不一致无法覆盖升级，
+// 且 TamperCheck 的预期指纹也对不上）。
+fun releaseProp(name: String): String? =
+    (findProperty(name) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+
+val ksFile: String? = releaseProp("KEYSTORE_FILE")
+val ksPassword: String? = releaseProp("KEYSTORE_PASSWORD")
+val ksAlias: String? = releaseProp("KEY_ALIAS")
+val ksKeyPassword: String? = releaseProp("KEY_PASSWORD")
+val hasReleaseSigning = listOf(ksFile, ksPassword, ksAlias, ksKeyPassword)
+    .all { it != null } && file(ksFile!!).exists()
+if (!hasReleaseSigning) {
+    println(
+        "[yieyu] 警告：未配置正式签名（KEYSTORE_FILE 等环境变量），" +
+            "release 将使用 debug 签名，仅供自测、不可分发。",
+    )
+}
+
+// 版本规范：versionCode 单调递增（每次分发 +1，永不回退）；
+// versionName 用语义化 X.Y.Z，与 git tag vX.Y.Z 对齐。
+// CI 打 tag 时经 VERSION_CODE / VERSION_NAME 注入，本地默认如下。
+val appVersionCode: Int = releaseProp("VERSION_CODE")?.toIntOrNull() ?: 2
+val appVersionName: String = releaseProp("VERSION_NAME") ?: "1.0.1"
+
+// TamperCheck 的预期签名指纹（SHA-256，逗号分隔可多值，轮换期并存）；
+// 未注入 = 不判签名（正式 keystore 就绪后由 CI secrets 注入，见 RELEASE.md）
+val expectedCertSha256: String = releaseProp("EXPECTED_CERT_SHA256") ?: ""
+
 android {
     namespace = "com.yieyu.music"
     compileSdk = 35
@@ -17,14 +52,31 @@ android {
         applicationId = "com.yieyu.musicplayer"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = appVersionCode
+        versionName = appVersionName
+        buildConfigField("String", "EXPECTED_CERT_SHA256", "\"$expectedCertSha256\"")
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(ksFile!!)
+                storePassword = ksPassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
-            // 个人项目：release 复用 debug 签名，正式发布需换成自己的 keystore
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                // 无正式密钥时 debug 兜底（构建日志已警告）：保证 CI/本地
+                // 永远出得了包验证 R8，但此包不可分发
+                signingConfigs.getByName("debug")
+            }
             // R8：混淆 + 代码裁剪 + 资源压缩（规则见 proguard-rules.pro）
             isMinifyEnabled = true
             isShrinkResources = true
@@ -32,7 +84,11 @@ android {
         }
     }
 
-    buildFeatures { compose = true; aidl = true }
+    buildFeatures { compose = true; aidl = true; buildConfig = true }
+
+    // .so 不解压、直接 mmap 加载：配合 native 的 16KB 页对齐，
+    // 也减小安装占用（minSdk 24 已支持 extractNativeLibs=false）
+    packaging { jniLibs { useLegacyPackaging = false } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -72,4 +128,5 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    testImplementation(libs.junit)
 }

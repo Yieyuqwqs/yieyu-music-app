@@ -67,6 +67,42 @@ class LyricCalibrationStore @Inject constructor(
 
     fun clear(songKey: String) = update(songKey, LyricCalibration())
 
+    /** 备份导出：每行 歌曲键\t校准编码；无校准返回空串 */
+    fun exportText(): String = prefs.all.entries
+        .mapNotNull { (key, value) ->
+            val encoded = value as? String ?: return@mapNotNull null
+            if (LyricCalibration.decode(encoded).isIdentity) {
+                null
+            } else {
+                "$key\t$encoded"
+            }
+        }
+        .sorted()
+        .joinToString("\n")
+
+    /**
+     * 备份恢复：逐行验编码（解码为 identity 的脏行丢弃），
+     * 整份替换现有校准；发 revision 让当前歌词立刻按新偏移重算。
+     */
+    fun importText(text: String) {
+        val editor = prefs.edit().clear()
+        text.lineSequence().forEach { line ->
+            val parts = line.split('\t')
+            if (parts.size < 2) return@forEach
+            val calibration = LyricCalibration.decode(parts[1])
+            if (!calibration.isIdentity) {
+                editor.putString(
+                    parts[0].take(128),
+                    calibration.normalized().encode(),
+                )
+            }
+        }
+        editor.apply()
+        cachedKey = null
+        cached = LyricCalibration()
+        _revision.value += 1
+    }
+
     private companion object {
         const val PREFS_NAME = "yieyu_lyric_calibration"
     }

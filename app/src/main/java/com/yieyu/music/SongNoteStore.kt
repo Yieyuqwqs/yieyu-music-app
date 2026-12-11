@@ -12,7 +12,6 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.updateAndGet
 
 /**
  * 时间戳音乐笔记落盘：SharedPreferences 一份文本（编解码在 domain）。

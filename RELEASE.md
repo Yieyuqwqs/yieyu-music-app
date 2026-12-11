@@ -3,6 +3,11 @@
 > 结论先行：**双仓方案**。开发仓保持私有，另开一个"只放产物"的公开仓。
 > 不公开源码**不等于**别人拿不到代码——Kotlin 反编译门槛极低，
 > R8 只让代码难读，不让人看不到。所以真正的保密线是：**客户端里不能有秘密**。
+>
+> 状态同步（2026-12-12）：功能面已含 8 平台直连/登录、JS 自定义源、C++ DSP 三波、
+> 新功能三批 65 项、高级七项（权威清单 `FEATURE-MATRIX.md`）；本 App 无卡密/授权系统。
+> 正式签名与防泄漏加固由防泄漏批次负责，本文相关段落待其补充，不预写结论；
+> 当前 release 仍为 debug 签名 + R8（minify/shrinkResources 已开）。
 
 ## 一、两个仓库
 
@@ -20,17 +25,17 @@
 | # | 事项 | 为什么 |
 | --- | --- | --- |
 | 1 | **客户端里不留秘密**：解析服务地址改成用户自填（已有 `BASE_URL` 设置项），默认值可选留空 | 反编译就能看到默认地址，等于把服务暴露给所有人 |
-| 2 | 第三方许可证页（设置 → 关于 → 开源许可） | Steam Audio 是 Apache-2.0（要保留 NOTICE）、霞鹜文楷是 OFL（要随分发附许可全文）、Media3/Compose/Coil 等 Apache-2.0 要求声明 |
-| 3 | 正式签名（keystore 放 GitHub Secrets，不进仓库） | debug 签名不能发；`storeFile` 必须来自环境变量 |
-| 4 | Release 工作流：打 tag → 构建 release APK → 上传 + 输出 SHA-256 | 用户能校验包没被动过 |
+| 2 | 第三方许可证页（设置 → 关于 → 开源许可）✅ 已落地 | Steam Audio 是 Apache-2.0（保留 NOTICE）、字体 OFL（随分发附许可全文，字体本身插件式下载不打包）、Media3/Compose/Coil 等 Apache-2.0 要求声明；全文在 `app/src/main/assets/licenses/` |
+| 3 | 正式签名（keystore 放 GitHub Secrets，不进仓库）⏳ 待防泄漏批次 | debug 签名不能发；`storeFile` 必须来自环境变量（细节待该批次补充） |
+| 4 | Release 工作流：打 tag → 构建 release APK → 上传 + 输出 SHA-256 ⏳ 待防泄漏批次 | 用户能校验包没被动过（CI 现有 `release` job 只验 R8 构建） |
 
-## 三、现在扫出来的实际情况（2026-11-30）
+## 三、扫出来的实际情况（2026-11-30 首扫，2026-12-12 复核）
 
 | 检查项 | 结果 |
 | --- | --- |
-| 硬编码密钥 / token | ✅ 没有 |
-| 硬编码服务器地址 | ⚠️ `RemoteApiSettingsImpl.DEFAULT_BASE_URL = https://c.wwwweb.top`，还有测试与报错文案里各一处 |
-| 签名配置 | ⚠️ 尚无 `signingConfig`（现在发的是 debug 包） |
+| 硬编码密钥 / token | ✅ 没有（APK 不打包 API Key；平台 cookie 只存本机加密、不进备份） |
+| 硬编码服务器地址 | ⚠️ `RemoteApiSettingsImpl.DEFAULT_BASE_URL = https://c.wwwweb.top` 仍在（用户可在设置页改）；远程配置 `remote/config.json` 也可下发地址 |
+| 签名配置 | ⚠️ release 仍用 debug `signingConfig`；正式签名待防泄漏批次 |
 
 处理方式：
 - `DEFAULT_BASE_URL` **保留**（用户开箱即用），但在发布说明里写清"这是公共解析服务，可自行替换"
@@ -48,8 +53,53 @@
 
 ## 五、什么时候执行
 
-`PLAN.md` 的 P6（收尾清理与优化）之后。顺序：
-1. P6 清完诊断代码、性能优化做完
-2. 补齐许可证页 + 正式签名
-3. 建 release 仓 + 发布工作流
+顺序（2026-12-12 进度）：
+1. ✅ P6 清理批：诊断代码已删（自检/统计链）；性能以真机长跑验证为准
+2. ✅ 许可证页已落地；⏳ 正式签名 + 防泄漏加固（并行批次）
+3. 建 release 仓 + 发布工作流（待签名就绪）
 4. 开发仓转 Private，README 指向 release 仓
+
+发布说明口径提醒：平台能力如实写（JOOX 地区受限、番茄分享链接+换源、
+QQ/汽水需登录、付费内容靠用户自己账号），已知限制见 `FEATURE-MATRIX.md` §四，
+不要把 stub/近似项（HRTF、USB 非独占、头追测手机、串行淡入）写成完整能力。
+
+## 六、防泄露硬化（2026-12-12 落地）
+
+> 诚实边界：**客户端无法绝对保密**。混淆、字符串编码、防篡改自检
+> 全部能被决心足够的人绕过（Frida hook 返回值、跟调用栈拿明文）。
+> 这一整套的目标是**最大化破解成本**：让批量扒取脚本失效、让
+> 重打包分发的低成本路径断掉。真正的保密线仍是第二节第 1 条：
+> 客户端里不放秘密（用户凭据只存本机加密存储、私有密钥不进包）。
+
+| 项 | 做法 | 状态 |
+| --- | --- | --- |
+| R8 混淆 + 资源收缩 | release `minify + shrinkResources`；keep 覆盖 QuickJS(dokar3)、Lyricon vendored、kotlinx 序列化、Hilt、Media3、JNI、AIDL/Parcelable、全域枚举（valueOf 按名反序列化）；release 删除 Log.v/d | 已开，真机回归见下 |
+| 字符串编码 | 酷狗签名盐、构建期注入的网关 API key 以 hex 密文存，运行时 xorshift32 还原（Kotlin/C++/Gradle 三处同算法）；明文不出现在 dex 与源码 | 已落地 |
+| 防篡改自检 | 启动校验签名指纹、调试器、TracerPid、Frida/Xposed maps 特征；确凿信号（签名不符/注入）时网络层摘凭据头降级，软信号只记日志，debug 构建永不降级，不崩不锁 | 已落地；指纹判定待正式 keystore 注入 |
+| 日志脱敏 | 全仓 Log 审计：业务代码只有崩溃日志一处且已过 LogRedactor；补 URL userinfo、dfid/qrsig 等规则；不挂 HttpLoggingInterceptor | 已落地 |
+| 明文密钥审计 | 无硬编码 key/secret/token；`SCRIPT_INFO_TOKEN` 是占位符非凭据；盐已编码（上） | 已扫 |
+| 证书固定 | 只 pin 默认网关 host、平台域名永不 pin；pin 经 `GATEWAY_CERT_PINS` 注入且须 ≥2 个（主+备用）才启用；用户改 BASE_URL 到其它 host 即绕开，不锁死 | 机制就绪，**pin 值未注入 = 未启用** |
+| 16KB 页大小 | 自有 .so 在 CMake 按 16KB 对齐（arm64/x86_64），`useLegacyPackaging=false`；CI 用 `zipalign -P 16` 报告 | 自有库已对齐；预编译 .so（QuickJS/Steam Audio）待 CI 报告确认 |
+| 发布签名 | keystore 不入仓，CI secrets 注入（下）；无密钥时 debug 签名兜底 + 构建日志警告；versionCode 单调递增、versionName 与 tag `vX.Y.Z` 对齐，可经 `VERSION_CODE/VERSION_NAME` 注入 | 机制就绪，**正式 keystore 待配置** |
+
+### 正式发布前要配的 GitHub Secrets
+
+| Secret | 内容 |
+| --- | --- |
+| `KEYSTORE_BASE64` | 正式 keystore 文件的 base64（`base64 -w0 release.keystore`） |
+| `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` | keystore 口令与别名 |
+| `EXPECTED_CERT_SHA256` | 正式证书 SHA-256 指纹（逗号分隔可多值，轮换期新旧并存）。取法：`keytool -list -v -keystore release.keystore -alias <别名>` 看 SHA256 行 |
+| `GATEWAY_CERT_PINS` | 网关 SPKI pin，逗号分隔 ≥2 个（主证书 + 备用/下一把钥匙）。取法：`openssl s_client -connect <网关host>:443 -servername <网关host> </dev/null 2>/dev/null \| openssl x509 -pubkey -noout \| openssl pkey -pubin -outform der \| openssl dgst -sha256 -binary \| openssl enc -base64`，结果加 `sha256/` 前缀 |
+
+证书轮换纪律（pin 的命门）：**先发带新 pin 的版本，再换服务器证书**；
+备用 pin 提前生成下一把钥匙并 pin 上，轮换时直接切。pin 全过期时
+用户自救路径是设置里把 BASE_URL 改到其它 host——所以网关域名
+最好预留一个备用域名。
+
+### 真机验证点（release 包）
+
+1. 冷启动、播放、搜索、登录、歌词推送（Lyricon）、自定义源脚本、
+   小组件、桌面歌词——R8 keep 漏项通常表现为这几处运行时崩溃。
+2. 酷狗登录后高音质出链与歌单导入（盐还原正确性，服务端签名校验）。
+3. logcat 看 `yieyu-security` 自检日志：正常包应 `compromised=false`。
+4. 16KB 页设备（或模拟器 16KB 镜像）能安装启动；CI zipalign 报告无未对齐 .so。

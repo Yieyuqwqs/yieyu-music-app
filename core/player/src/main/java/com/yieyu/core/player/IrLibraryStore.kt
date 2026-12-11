@@ -110,6 +110,52 @@ object IrLibraryStore {
         }
     }
 
+    /**
+     * 备份恢复一个导入 IR：按备份里的原 id 写回（音效设置
+     * irImportedId 引用不断），同 id 已存在则整份替换。
+     * WAV 仍走 [IrLibrary.parseAndNormalize] 校验+归一化，
+     * 备份文件不可信、脏文件不落盘；失败返回 false 不留半成品。
+     */
+    fun restore(
+        context: Context,
+        id: String,
+        displayName: String,
+        bytes: ByteArray,
+    ): Boolean {
+        if (!isSafeId(id)) return false
+        val normalized = when (val result = IrLibrary.parseAndNormalize(bytes)) {
+            is IrLibrary.ImportResult.Success -> result
+            is IrLibrary.ImportResult.Failure -> return false
+        }
+        synchronized(lock) {
+            val entries = readEntries(context)
+            if (entries.none { it.id == id } && entries.size >= MAX_IMPORTED) {
+                return false
+            }
+            val file = irFile(context, id)
+            val written = runCatching {
+                file.parentFile?.mkdirs()
+                file.writeBytes(normalized.wavBytes)
+            }.isSuccess
+            if (!written) return false
+            val entry = ImportedIr(
+                id = id,
+                name = sanitizeName(displayName),
+                channels = normalized.info.channels,
+                sampleRate = normalized.info.sampleRate,
+                durationSeconds = normalized.info.durationSeconds,
+                sizeBytes = normalized.wavBytes.size.toLong(),
+                createdAtMs = entries.firstOrNull { it.id == id }
+                    ?.createdAtMs ?: System.currentTimeMillis(),
+            )
+            writeEntries(
+                context,
+                entries.filterNot { it.id == id } + entry,
+            )
+            return true
+        }
+    }
+
     /** 读导入 IR 的 WAV 字节；不存在/读失败返回 null（调用方如实回退） */
     fun read(context: Context, id: String?): ByteArray? {
         if (id.isNullOrBlank() || !isSafeId(id)) return null

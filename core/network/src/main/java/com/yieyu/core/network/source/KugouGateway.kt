@@ -1,5 +1,6 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.util.ObfuscatedStrings
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -17,7 +18,8 @@ import java.util.UUID
  */
 internal object KugouGateway {
 
-    private const val SALT = "OIlwieks28dk2k092lksi2UIkp"
+    // 盐不明文进 dex：密文与还原见 ObfuscatedStrings（公开协议盐，只抬扒取成本）
+    private val SALT: String get() = ObfuscatedStrings.kugouAndroidSalt
 
     /** 签名后的完整 URL（params 含 userid/token 时只进 query 发往酷狗自有域名） */
     fun signedUrl(path: String, userid: String, token: String, extra: Map<String, String> = emptyMap()): String {

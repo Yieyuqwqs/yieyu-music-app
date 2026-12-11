@@ -9,3 +9,14 @@ core/native/src/main/cpp/include/phonon_interfaces.h
 
 # 混响 IR（6.5MB，由 scripts/fetch-ir.sh 在构建前取，不进仓库）
 app/src/main/assets/ir/*.wav
+
+# ---- 签名与密钥（防泄露：永不进仓库，CI 经 secrets 注入，见 RELEASE.md）----
+*.keystore
+*.jks
+*.p12
+keystore.properties
+local.properties
+*.pem
+*.key
+# R8 mapping 含混淆对照表，只能留私有 CI artifact
+**/outputs/mapping/

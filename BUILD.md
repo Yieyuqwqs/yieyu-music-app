@@ -19,19 +19,21 @@ gradle wrapper --gradle-version 8.11.1     # 有 gradle 的机器
 
 ## 常用命令
 ```bash
-sh scripts/preflight.sh        # 14 项不变量：catalog 引用/包名/括号/JNI 符号/红线/接口实现
-./gradlew :app:assembleDebug   # 调试包（24–25MB）
-./gradlew :app:assembleRelease # R8 包（6.4MB），用 debug keystore 签名
-./gradlew test                 # 单元测试（domain/network/player/search）
-./gradlew :core:native:connectedDebugAndroidTest   # JNI 仪器测试（需真机）
+sh scripts/preflight.sh        # 不变量：catalog 引用/包名/括号/JNI 符号/红线/接口实现 + 静态自检 + 审计
+./gradlew :app:assembleDebug   # 调试包
+./gradlew :app:assembleRelease # R8 包（minify + shrinkResources），当前用 debug keystore 签名
+./gradlew test                 # 单元测试（各模块）
+./gradlew :core:native:connectedDebugAndroidTest   # JNI 仪器测试（需真机/模拟器）
 ```
 
 ## CI
-`.github/workflows/android.yml` 只有一个 `apk` job：
-1. `actions/cache` 恢复 `~/.android/debug.keystore`（保证每个 run 的 APK 签名一致，可覆盖安装）
-2. JDK 17 → 用镜像自带 SDK 补装 platform-35 / build-tools / NDK / CMake
-3. `assembleDebug` + `assembleRelease`，随后 `test`（不拦出包）
-4. 上传 artifact：两个 APK + `mapping.txt`
+`.github/workflows/android.yml` 四个 job（`compile` / `release` / `native` / `test`），
+共用 `.github/actions/setup`（JDK 17 + Gradle 8.11.1 + SDK 35/NDK/CMake + 生成 wrapper）：
+1. `compile`：preflight 快速闸门 + `assembleDebug`（不含 R8）
+2. `release`：`assembleRelease`（R8 + 资源压缩，漏 keep 多为运行时崩，故每次推送都跑）
+3. `native`：x86_64 模拟器跑 `:core:native` + `:core:player` 仪器测试
+4. `test`：`./gradlew test` JVM 单测
+产物与报告以 workflow 的 artifact 配置为准；正式签名/防泄漏说明待防泄漏批次补充。
 
 ## 已踩过的坑（改代码前先看）
 1. **Hilt 插件 id** 必须是 `com.google.dagger.hilt.android`（点号，不是冒号）
@@ -42,12 +44,17 @@ sh scripts/preflight.sh        # 14 项不变量：catalog 引用/包名/括号/
 6. `:app` 需要 `hilt-navigation-compose`（`hiltViewModel`）与 `coil-compose`（`AsyncImage`）
 7. 网易流地址是 `http://`，实测换 `https://` 同样可播，代码里统一改写
 
-## 已知限制
-- 客户端**直连 LX-Source 网关**：默认地址 `http://127.0.0.1:1101`。没跑网关 or 没填密钥时，搜索会明确报错（不再是「HTTP 404」）
-- 匿名访问网易接口（若将来做直连）：多数歌曲只能拿到 128k（部分可 320k），无损/hires/master 需要登录态
-- QQ/酷狗/酷我/咪咕：无客户端实现，且 `SourceDialog` 目前**没有**禁用/标注（待修）
-- 下载（离线）功能尚未实现，Tab 中是占位说明
-- release 目前 `isMinifyEnabled = false`（未开 R8）
+## 已知限制（构建相关；平台/功能限制见 `FEATURE-MATRIX.md` §四）
+- 解析通道三条：客户端直连官方接口 / 网关（IKUN 系或 LX-Source，用户自配 BASE_URL+API_KEY）/
+  JS 自定义源沙箱。网关没跑或密钥错时，设置页「测试连接」会分别验解析与搜索并明确报错。
+- 平台状态：网易云/酷我全通，酷狗/哔哩匿名直连，QQ/汽水登录直连，
+  JOOX 地区受限，番茄分享链接+同曲匹配（详见 README 平台表）。
+- 下载（离线）已实现（SAF 目录、断点续传、音质选择）；本地音乐走 SAF 目录扫描，
+  不用 MediaStore。
+- release 已开 R8（`isMinifyEnabled + isShrinkResources = true`），当前仍 debug 签名；
+  正式签名与防泄漏加固待防泄漏批次补充，本文不预写结论。
+- Steam Audio .so 不进仓库：构建前 `scripts/fetch-steamaudio.sh` 下载+校验，
+  取不到编 stub，HRTF 如实报不可用（不伪造）。
 
 ## 首轮构建最可能踩的坑（按概率排序）
 
@@ -95,7 +102,7 @@ curl -s https://raw.githubusercontent.com/Yieyuqwqs/yieyu-music-app/main/remote/
 
 ```bash
 ./gradlew :core:native:externalNativeBuildDebug     # 只编译 .so（最快发现 C/C++ 编译错）
-./gradlew :core:native:connectedDebugAndroidTest    # 真机/模拟器跑 14 个 JNI 测试
+./gradlew :core:native:connectedDebugAndroidTest    # 真机/模拟器跑 JNI 仪器测试（项数以 CI 为准）
 ```
 
 CI 里由单独的 `native` job 用 x86_64 模拟器跑（`reactivecircus/android-emulator-runner`），
@@ -109,12 +116,13 @@ CI 里由单独的 `native` job 用 x86_64 模拟器跑（`reactivecircus/androi
 | R8 之后 native 崩 | `core/native/proguard-rules.pro` 里有 keep，别删 |
 | 模拟器上 `no implementation` 但真机正常 | `abiFilters` 少了 x86_64 |
 
-## CI 结构（2026-11-29 重做）
+## CI 结构（2026-12-12）
 ```
-apk  job: checkout → preflight+check_impl → setup(JKD17/Gradle/SDK/NDK) →
-          注入 baseUrl → assembleDebug --continue → (tag 或手选时) assembleRelease →
-          上传 APK(always) → 失败时上传报告
-test job: checkout → setup → ./gradlew test --continue → 上传测试报告(always)
+compile job: checkout → preflight → setup(JDK17/Gradle/SDK/NDK) → assembleDebug --continue
+release job: checkout → setup → assembleRelease（R8）
+native  job: checkout → setup → x86_64 模拟器跑 native+player 仪器测试（启动抖动自动重试一次）
+test    job: checkout → setup → ./gradlew test --continue → 上传测试报告(always)
 ```
-两个 job 并行、互不阻塞；`.github/actions/setup` 是共用的 composite action（避免两边环境漂移）。
+四 job 并行、互不阻塞；`.github/actions/setup` 是共用的 composite action（避免环境漂移）。
+APK 不打包任何 API Key，只在构建时注入默认 baseUrl。
 
