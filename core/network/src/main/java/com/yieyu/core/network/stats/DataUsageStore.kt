@@ -95,6 +95,21 @@ class DataUsageStore @Inject constructor(
         }
     }
 
+    override fun replaceSnapshot(snapshot: DataUsageSnapshot) {
+        val clean = DataUsageLogic.sanitize(snapshot)
+        synchronized(lock) {
+            pending.clear()
+            pendingTotalBytes = 0L
+            _snapshot.value = clean
+            // 直接落盘并重置总量序标：恢复的账可能比本机小，
+            // 走 persist() 会被「总量只增」防乱序守卫误丢
+            synchronized(persistLock) {
+                lastPersistedTotalBytes = clean.totalBytes
+                persistLocked(clean)
+            }
+        }
+    }
+
     private fun flushLocked(nowMs: Long): DataUsageSnapshot? {
         if (pending.isEmpty()) {
             lastFlushMs = nowMs

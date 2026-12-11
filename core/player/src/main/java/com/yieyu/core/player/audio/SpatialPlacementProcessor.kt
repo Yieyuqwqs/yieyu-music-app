@@ -34,6 +34,10 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
     @Volatile
     private var enabled: Boolean = false
 
+    /** USB DAC 直通旁路：configure 返回 NOT_SET 整段跳过（切换时播放器 seek 重建管道） */
+    @Volatile
+    var bypass: Boolean = false
+
     @Volatile
     private var target: SpatialParams = SpatialParams()
 
@@ -62,14 +66,27 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
 
     /** 设置定位（UI 线程调）：立即生效，音频线程逐采样平滑跟上 */
     fun setPlacement(enabled: Boolean, x: Float, y: Float) {
-        this.enabled = enabled
-        target = if (enabled) SpatialPlacementLogic.params(x, y) else SpatialParams()
+        setParams(if (enabled) SpatialPlacementLogic.params(x, y) else SpatialParams())
+    }
+
+    /**
+     * 直接下发合成后的双耳参数（手动锚点 × 头部追踪相对方位 ×
+     * 个人 HRTF 独占 ITD/头影的合成在 HeadTrackingLogic.solveSpatialChain）。
+     * 中性参数即直通，与 setPlacement(false, …) 等价。
+     */
+    fun setParams(params: SpatialParams) {
+        target = params
+        enabled = !params.isTransparent
     }
 
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
         leftover = ByteArray(0)
+        if (bypass) {
+            active = false
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
         active = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
             inputAudioFormat.channelCount in 1..2 &&
             inputAudioFormat.sampleRate > 0
@@ -98,6 +115,14 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        // 旁路切换到管道重建之间：立体声可逐字节直通；单声道已配置成立体声输出，
+        // 只能等 seek 重建（播放器切换旁路时立即 seek，窗口极短）
+        if (bypass && inputAudioFormat.channelCount == 2) {
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         if (!active) {
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)

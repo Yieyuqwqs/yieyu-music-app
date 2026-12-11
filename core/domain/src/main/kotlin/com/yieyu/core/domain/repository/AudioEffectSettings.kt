@@ -98,10 +98,59 @@ data class AudioEffectOptions(
      * （快照只在有队列时才写，空队列改增益以前根本存不下）。
      */
     val masterGain: Float? = null,
+    /**
+     * 头部追踪上次开关意图（与 [hrtfWanted] 同理：重启不自动开传感器，
+     * 界面提示手动打开；默认关零耗电）。灵敏度 0.5–1.5 正常持久化恢复。
+     */
+    val headTrackingWanted: Boolean = false,
+    val headTrackingSensitivity: Float = 1f,
+    /** 个人 HRTF（参数化近似）开关；A/B：true = 个人档案，false = 通用档案 */
+    val personalHrtfEnabled: Boolean = false,
+    val personalHrtfAbPersonal: Boolean = true,
+    /** 个人档案：头围 cm / 耳高 mm / 耳宽 mm（范围见 PersonalHrtfProfile） */
+    val personalHrtfHeadCircumferenceCm: Float = 57f,
+    val personalHrtfEarHeightMm: Float = 65f,
+    val personalHrtfEarWidthMm: Float = 32f,
     /** 左右平衡 -1..1（-1 全左，+1 全右；只衰减对侧，居中逐样本原样） */
     val channelBalance: Float = 0f,
     /** 单耳混音：0 关 1 只左耳 2 只右耳 3 双耳单声道（MonoMode 序数） */
     val monoMode: Int = 0,
+    /** USB DAC 直通意图：设备不在场时不生效（不旁路音效），插上自动生效 */
+    val usbBitPerfectEnabled: Boolean = false,
+    /** DoP 意图：仅直通生效且 DAC 报告载波率+24bit 时真正启用 */
+    val dopEnabled: Boolean = false,
+    /** 动态范围扩展开关（EQ 后、多段压缩前；与多段压缩方向相反可共存） */
+    val expanderEnabled: Boolean = false,
+    /** 扩展模式：0 向下扩展（压低阈值以下） 1 向上扩展（抬高阈值以上） */
+    val expanderMode: Int = 0,
+    /** 扩展阈值 dB（-60..0） */
+    val expanderThresholdDb: Float = -24f,
+    /** 扩展比率（1..10；1 = 不扩展） */
+    val expanderRatio: Float = 2f,
+    /** 扩展包络 attack ms（0.1..100） */
+    val expanderAttackMs: Float = 5f,
+    /** 扩展包络 release ms（10..1000） */
+    val expanderReleaseMs: Float = 150f,
+    /** 房间声学修正开关（扫频测量生成的校正曲线，链尾独立 EQ31 实例） */
+    val roomEqEnabled: Boolean = false,
+    /** 当前应用的房间档案名（仅界面标识；声音由 [roomEqGainsDb] 决定） */
+    val roomEqProfileName: String? = null,
+    /** 房间校正 31 段增益 dB（恒 31 个，提升 ≤+6、衰减 ≥-12，防爆音限幅） */
+    val roomEqGainsDb: List<Float> = List(EQ_BAND_COUNT) { 0f },
+    /** 房间校正强度 0..1（缩放全部校正增益，1 = 全额） */
+    val roomEqStrength: Float = 1f,
+    /**
+     * 卷积 IR 来源：0 内置房间（[reverbPreset]） 1 合成场馆（[irSynthId]）
+     * 2 用户导入（[irImportedId]）。合成/导入时 [reverbPreset] 保持
+     * 载体值（大厅 3）驱动卷积路径，界面按来源显示、不冒充内置房间。
+     */
+    val irSourceKind: Int = IR_SOURCE_BUILTIN,
+    /** 合成场馆 id（IrLibrary.SYNTH_VENUES 的 id） */
+    val irSynthId: String? = null,
+    /** 导入 IR 的 id（IrLibraryStore 的文件 id） */
+    val irImportedId: String? = null,
+    /** 导入 IR 的显示名（重启后界面标识用） */
+    val irImportedName: String? = null,
 ) {
     /** 钳制全部数值：持久化被写脏 / NaN 时回退安全值，绝不把非法值喂给 native */
     fun normalized(): AudioEffectOptions = copy(
@@ -143,9 +192,42 @@ data class AudioEffectOptions(
         masterGain = masterGain?.let { gain ->
             if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f
         },
+        headTrackingSensitivity = com.yieyu.core.domain.model.HeadTrackingLogic
+            .clampSensitivity(headTrackingSensitivity),
+        personalHrtfHeadCircumferenceCm = finiteOr(personalHrtfHeadCircumferenceCm, 57f)
+            .coerceIn(50f, 65f),
+        personalHrtfEarHeightMm = finiteOr(personalHrtfEarHeightMm, 65f)
+            .coerceIn(52f, 78f),
+        personalHrtfEarWidthMm = finiteOr(personalHrtfEarWidthMm, 32f)
+            .coerceIn(24f, 42f),
         channelBalance = com.yieyu.core.domain.model.ChannelBalanceLogic
             .clampBalance(channelBalance),
         monoMode = monoMode.coerceIn(0, 3),
+        expanderMode = expanderMode.coerceIn(0, 1),
+        expanderThresholdDb = finiteOr(expanderThresholdDb, -24f)
+            .coerceIn(-60f, 0f),
+        expanderRatio = finiteOr(expanderRatio, 2f).coerceIn(1f, 10f),
+        expanderAttackMs = finiteOr(expanderAttackMs, 5f)
+            .coerceIn(0.1f, 100f),
+        expanderReleaseMs = finiteOr(expanderReleaseMs, 150f)
+            .coerceIn(10f, 1000f),
+        roomEqProfileName = roomEqProfileName
+            ?.takeIf { it.isNotBlank() }?.take(MAX_NAME_LENGTH),
+        roomEqGainsDb = List(EQ_BAND_COUNT) { index ->
+            val db = roomEqGainsDb.getOrNull(index) ?: 0f
+            // 与 RoomCorrection 的校正限幅一致：脏数据也不能把增益推过防爆线
+            if (db.isFinite()) db.coerceIn(-12f, 6f) else 0f
+        },
+        roomEqStrength = finiteOr(roomEqStrength, 1f).coerceIn(0f, 1f),
+        irSourceKind = irSourceKind.coerceIn(
+            IR_SOURCE_BUILTIN, IR_SOURCE_IMPORTED,
+        ),
+        irSynthId = irSynthId?.takeIf { it.isNotBlank() }
+            ?.take(MAX_NAME_LENGTH),
+        irImportedId = irImportedId?.takeIf { it.isNotBlank() }
+            ?.take(MAX_NAME_LENGTH),
+        irImportedName = irImportedName?.takeIf { it.isNotBlank() }
+            ?.take(MAX_NAME_LENGTH),
     )
 
     companion object {
@@ -162,6 +244,10 @@ data class AudioEffectOptions(
         const val MAX_REVERB_PRESET = 13
         /** 型号 id 的持久化上限（防脏值；真实表长以 native 目录为准） */
         const val MAX_HEADPHONE_PROFILE = 63
+        /** 卷积 IR 来源（见 [irSourceKind]） */
+        const val IR_SOURCE_BUILTIN = 0
+        const val IR_SOURCE_SYNTH = 1
+        const val IR_SOURCE_IMPORTED = 2
         const val MIN_MASTER_GAIN = 0.1f
         const val MAX_MASTER_GAIN = 4f
         private const val MAX_NAME_LENGTH = 64

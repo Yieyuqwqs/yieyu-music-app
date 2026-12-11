@@ -1010,7 +1010,8 @@ private fun BackupPage(
     ) {
         item {
             Text(
-                "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词设置导出为单个文件；" +
+                "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词（含版式/对齐/第二行）、" +
+                    "番茄专注设置与记录、流量历史聚合、敲击切歌与空间声场设置导出为单个文件；" +
                     "导入时先预览内容，再选合并或覆盖。文件带格式版本与校验和，损坏会被拒绝。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1077,6 +1078,21 @@ private fun BackupPage(
                                     "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"} · " +
                                     "界面/桌面歌词设置 ${if (currentPreview.hasExtraSettings) "有" else "无"}",
                             )
+                            currentPreview.desktopLyricStyleLabel?.let { label ->
+                                appendLine("桌面歌词版式 $label（含对齐/第二行设置）")
+                            }
+                            if (currentPreview.focusRecordCount > 0) {
+                                appendLine(
+                                    "番茄专注记录 ${currentPreview.focusRecordCount} 条" +
+                                        "（含专注设置）",
+                                )
+                            }
+                            if (currentPreview.hasDataUsageHistory) {
+                                appendLine("流量历史聚合 有（覆盖恢复时整体替换）")
+                            }
+                            if (currentPreview.hasSensorSettings) {
+                                appendLine("敲击切歌/空间声场设置 有")
+                            }
                             if (currentPreview.downloadedFontCount > 0) {
                                 appendLine(
                                     "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +

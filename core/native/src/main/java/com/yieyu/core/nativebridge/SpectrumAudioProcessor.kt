@@ -57,6 +57,15 @@ class SpectrumAudioProcessor(
     @Volatile
     var allowSampleModification: Boolean = false
 
+    /**
+     * USB DAC 直通旁路：整块逐字节复制，连分析都不喂。
+     * 关键在 24bit/Float：正常路径会转 PCM16 走效果链再转回（低 8 位被截），
+     * 直通时必须原样透传，否则"bit-perfect"是假的。代价是频谱/波形/
+     * 响度分析在直通期间冻结，界面如实标注。
+     */
+    @Volatile
+    var bypassEffects: Boolean = false
+
     /** R128 响度快照（增益前原始输入）；null = 不可用，调用方冻结增益 */
     fun loudnessSnapshot(): NativeLoudness.Snapshot? =
         tapRef.get()?.loudnessSnapshot()
@@ -269,6 +278,38 @@ class SpectrumAudioProcessor(
         }
     }
 
+    /**
+     * 动态范围扩展器（EQ 后、多段压缩前）。存值+下发与 configure
+     * 重放同锁，换歌重建不丢；关闭时会话完全不调用内核（逐字节直通）。
+     */
+    fun setExpander(enabled: Boolean, params: NativeExpander.Params) {
+        synchronized(settingsLock) {
+            expanderEnabled = enabled
+            expanderParams = params.normalized()
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) { it.setExpander(expanderEnabled, expanderParams) }
+            }
+        }
+    }
+
+    /**
+     * 房间声学修正 EQ（链尾 31 段校正曲线）。存值+下发同锁，
+     * 换歌重建不丢；增益钳在 -12..+6dB（防爆音限幅）。
+     */
+    fun setRoomEq(enabled: Boolean, gainsDb: FloatArray) {
+        synchronized(settingsLock) {
+            roomEqEnabled = enabled
+            roomEqGains = FloatArray(31) { index ->
+                NativeValidate.clampFinite(
+                    gainsDb.getOrNull(index) ?: 0f, -12f, 6f, 0f,
+                )
+            }
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) { it.setRoomEq(roomEqEnabled, roomEqGains) }
+            }
+        }
+    }
+
     // ---- 波形 + 首尾静音（本处理器持有，不进 C 会话）----
     // 为什么在这里：波形/静音要整曲绝对帧位置，会话只知"块"。
     // 本处理器在 Media3 链中位于 Sonic（倍速/变调）**之前**
@@ -423,6 +464,10 @@ class SpectrumAudioProcessor(
     private var vocalStrength: Float = NativeSoundTap.DEFAULT_VOCAL_STRENGTH
     private var multibandEnabled: Boolean = false
     private var multibandParams: NativeMultiband.Params = NativeMultiband.Params()
+    private var expanderEnabled: Boolean = false
+    private var expanderParams: NativeExpander.Params = NativeExpander.Params()
+    private var roomEqEnabled: Boolean = false
+    private var roomEqGains: FloatArray = FloatArray(31)
     private var headphoneEnabled: Boolean = false
     private var headphoneProfile: Int = 0
     private var headphoneStrength: Float = 1f
@@ -553,6 +598,8 @@ class SpectrumAudioProcessor(
         applyToTap(tap) { it.setEq(eqEnabled, 31, eqGains) }
         applyToTap(tap) { it.setVocal(vocalMode, vocalStrength) }
         applyToTap(tap) { it.setMultiband(multibandEnabled, multibandParams) }
+        applyToTap(tap) { it.setExpander(expanderEnabled, expanderParams) }
+        applyToTap(tap) { it.setRoomEq(roomEqEnabled, roomEqGains) }
         applyToTap(tap) {
             it.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
         }
@@ -581,6 +628,12 @@ class SpectrumAudioProcessor(
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        if (bypassEffects) {
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         if (!inputBuffer.hasRemaining()) {
             replaceOutputBuffer(0).flip()
             return

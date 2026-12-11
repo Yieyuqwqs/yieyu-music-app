@@ -179,6 +179,17 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         is PlayerIntent.ReverbChanged -> current.copy(
             reverbPreset = intent.preset,
             reverbWet = if (intent.wet.isFinite()) intent.wet.coerceIn(0f, 1f) else current.reverbWet,
+            // 选内置房间 = 切回内置 IR 来源（合成/导入让位）
+            irSourceKind = 0,
+            irLabel = null,
+        )
+
+        is PlayerIntent.ReverbWetChanged -> current.copy(
+            reverbWet = if (intent.wet.isFinite()) {
+                intent.wet.coerceIn(0f, 1f)
+            } else {
+                current.reverbWet
+            },
         )
 
         is PlayerIntent.ReverbDryChanged -> current.copy(
@@ -298,6 +309,30 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 intent.exciter.coerceIn(0f, 1f)
             } else {
                 current.multibandExciter
+            },
+        )
+        is PlayerIntent.ExpanderChanged -> current.copy(
+            expanderEnabled = intent.enabled,
+            expanderMode = intent.mode.coerceIn(0, 1),
+            expanderThresholdDb = if (intent.thresholdDb.isFinite()) {
+                intent.thresholdDb.coerceIn(-60f, 0f)
+            } else {
+                current.expanderThresholdDb
+            },
+            expanderRatio = if (intent.ratio.isFinite()) {
+                intent.ratio.coerceIn(1f, 10f)
+            } else {
+                current.expanderRatio
+            },
+            expanderAttackMs = if (intent.attackMs.isFinite()) {
+                intent.attackMs.coerceIn(0.1f, 100f)
+            } else {
+                current.expanderAttackMs
+            },
+            expanderReleaseMs = if (intent.releaseMs.isFinite()) {
+                intent.releaseMs.coerceIn(10f, 1000f)
+            } else {
+                current.expanderReleaseMs
             },
         )
         is PlayerIntent.CrossfadeChanged -> current.copy(

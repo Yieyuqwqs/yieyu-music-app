@@ -10,6 +10,7 @@ import com.yieyu.core.domain.model.PodcastBookmark
 import com.yieyu.core.domain.model.PodcastChapter
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
+import com.yieyu.core.player.audio.BitPerfectState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -106,6 +107,22 @@ data class PlaybackState(
     val spatialEnabled: Boolean = false,
     val spatialX: Float = 0f,
     val spatialY: Float = 0f,
+    /**
+     * 头部追踪空间音频：传感器真的在跑才 true；[headTrackingAvailable]
+     * = 设备有 rotation vector 传感器（没有时界面如实标注不可用）；
+     * [headTrackingPendingRestore] = 上次开着、重启未自动开（同 HRTF 取舍）。
+     * 实时偏航走 [MusicPlayer.headYawDegrees] 独立流，不进这里防整页重组。
+     */
+    val headTrackingEnabled: Boolean = false,
+    val headTrackingAvailable: Boolean = false,
+    val headTrackingPendingRestore: Boolean = false,
+    val headTrackingSensitivity: Float = 1f,
+    /** 个人 HRTF（参数化近似）：开关 / A-B（true 个人档案）/ 头围耳高耳宽 */
+    val personalHrtfEnabled: Boolean = false,
+    val personalHrtfAbPersonal: Boolean = true,
+    val personalHrtfHeadCircumferenceCm: Float = 57f,
+    val personalHrtfEarHeightMm: Float = 65f,
+    val personalHrtfEarWidthMm: Float = 32f,
     /** 修复：去削波开关+强度、降噪开关+强度（链首，延迟约 46ms） */
     val declipEnabled: Boolean = false,
     val declipStrength: Float = 0.7f,
@@ -161,10 +178,29 @@ data class PlaybackState(
     /** 播客/有声书模式与跳过静音（跳静音只在播客模式下生效） */
     val podcastMode: Boolean = false,
     val podcastSkipSilence: Boolean = true,
+    /** 动态范围扩展：开关 / 模式（0 向下 1 向上）/ 阈值 dB / 比率 / attack / release */
+    val expanderEnabled: Boolean = false,
+    val expanderMode: Int = 0,
+    val expanderThresholdDb: Float = -24f,
+    val expanderRatio: Float = 2f,
+    val expanderAttackMs: Float = 5f,
+    val expanderReleaseMs: Float = 150f,
+    /** 房间声学修正：开关 / 档案名 / 强度（曲线本身在音效偏好里） */
+    val roomEqEnabled: Boolean = false,
+    val roomEqProfileName: String? = null,
+    val roomEqStrength: Float = 1f,
+    /**
+     * 卷积 IR 来源：0 内置房间 1 合成场馆 2 用户导入；
+     * [irLabel] 是合成/导入时的显示名（内置时为 null，用房间名）。
+     */
+    val irSourceKind: Int = 0,
+    val irLabel: String? = null,
     /** 当前曲书签（播客模式 + 本地/已下载内容才有；按位置排序） */
     val podcastBookmarks: List<PodcastBookmark> = emptyList(),
     /** 当前曲章节（内嵌 ID3 + 手动合并；空 = 没有章节，如实显示） */
     val podcastChapters: List<PodcastChapter> = emptyList(),
+    /** USB DAC 直通/DoP 状态（设备、实测输出格式、能力边界文案，见 BitPerfectLogic） */
+    val bitPerfect: BitPerfectState = BitPerfectState(),
 ) {
     /** 省流量正在封顶：之后解析的歌按 [dataSaverQuality] 上限走（当前曲不打断） */
     val dataSaverActive: Boolean
@@ -258,6 +294,13 @@ interface MusicPlayer {
     /** 节拍脉冲 0..1（onset 驱动、随频谱 20fps 节拍更新）；默认恒 0 给 fake 用 */
     val beatPulse: StateFlow<Float>
         get() = EMPTY_BEAT_PULSE
+
+    /**
+     * 头部追踪实时偏航（度，向右为正，约 50Hz 平滑后）。
+     * 独立流：只有声场页的偏航读数叶子节点收集，不驱动整页重组。
+     */
+    val headYawDegrees: StateFlow<Float>
+        get() = EMPTY_HEAD_YAW
 
     /**
      * 全部已缓存的本地分析特征（BPM/调性/能量），键为「平台枚举名|id」，
@@ -438,6 +481,54 @@ interface MusicPlayer {
     ) = Unit
 
     /**
+     * 动态范围扩展器：mode 0 向下（压低阈值以下）1 向上（抬高阈值以上），
+     * thresholdDb -60..0，ratio 1..10，attackMs 0.1..100，
+     * releaseMs 10..1000。挂在 EQ 后、多段压缩前，与多段压缩可共存
+     * 但方向相反。持久化，重启恢复；关闭时逐字节直通。
+     */
+    fun setExpander(
+        enabled: Boolean,
+        mode: Int,
+        thresholdDb: Float,
+        ratio: Float,
+        attackMs: Float,
+        releaseMs: Float,
+    ) = Unit
+
+    /**
+     * 房间声学修正 EQ：扫频测量生成的 31 段校正曲线（链尾独立
+     * EQ31 实例，不覆盖用户 EQ）。[gainsDb] 恒 31 段、钳在
+     * -12..+6dB；[strength] 0..1 缩放全部增益；[profileName]
+     * 是房间档案名（仅标识）。持久化，重启恢复。
+     */
+    fun setRoomEq(
+        enabled: Boolean,
+        profileName: String?,
+        gainsDb: List<Float>,
+        strength: Float,
+    ) = Unit
+
+    /**
+     * 切换卷积 IR 来源到合成场馆 / 用户导入（IR 库）。
+     * kind 1 = 合成（[synthId] 见 IrLibrary.SYNTH_VENUES），
+     * kind 2 = 导入（[importedId] 见 IrLibraryStore）。
+     * 切回内置房间用 [setReverb]（选房间即切回）。
+     * @return true = IR 已解析并装载；false = 场馆/文件不存在，
+     * 当前混响保持不变（不假装切换成功）
+     */
+    fun setCustomIr(
+        kind: Int,
+        synthId: String?,
+        importedId: String?,
+    ): Boolean = false
+
+    /**
+     * 只调混响效果量（0..1），不换房间/IR：合成/导入 IR 激活时
+     * 播放页推子走这里，避免误触发内置房间重装把自定义 IR 冲掉。
+     */
+    fun setReverbWet(wet: Float) = Unit
+
+    /**
      * 高质量变速/变调开关：开走相位声码器（延迟约 93ms@44.1k、音色好），
      * 关走 Media3 Sonic（低延迟）。倍速/变调入口不变；持久化。
      */
@@ -466,6 +557,31 @@ interface MusicPlayer {
         enabled: Boolean,
         x: Float,
         y: Float,
+        persist: Boolean = true,
+    ) = Unit
+
+    /**
+     * 头部追踪空间音频开关 + 灵敏度 0.5–1.5。开时以当前朝向为正前
+     * （自动校准一次），转头声源留在原地；与手动定位叠加（手动位置
+     * 是世界锚点）。关时传感器注销、零耗电。
+     * @return true = 传感器真的启动；false = 设备无可用传感器（如实标注）
+     */
+    fun setHeadTracking(enabled: Boolean, sensitivity: Float): Boolean = false
+
+    /** 头部追踪校准（回正）：当前朝向重新定为正前方 */
+    fun calibrateHeadTracking() = Unit
+
+    /**
+     * 个人 HRTF（参数化近似，非实测）：开关 / A-B（true 个人档案、
+     * false 通用档案）/ 头围 cm / 耳高 mm / 耳宽 mm。持久化、重启恢复；
+     * [persist] = false 是拖滑杆预览不落盘。
+     */
+    fun setPersonalHrtf(
+        enabled: Boolean,
+        abPersonal: Boolean,
+        headCircumferenceCm: Float,
+        earHeightMm: Float,
+        earWidthMm: Float,
         persist: Boolean = true,
     ) = Unit
 
@@ -579,6 +695,19 @@ interface MusicPlayer {
      * 以指定起始进度播放（倒放切入/退出保内容点用）：
      * 队列与下标语义同 [play]，但首曲落地时 seek 到 [startPositionMs]。
      */
+    /**
+     * USB DAC 直通开关：开且 DAC 在场时旁路全部音效并钉路由；
+     * 无设备时只是意图（插上自动生效），界面如实显示未生效。持久化。
+     */
+    fun setUsbBitPerfect(enabled: Boolean) = Unit
+
+    /**
+     * DoP（DSD over PCM）开关：仅直通生效且 DAC 报告载波率+24bit 时
+     * 真正启用（判定见 BitPerfectLogic.dopAvailability），否则 DSD
+     * 照常转 PCM 并在状态里说明原因。持久化；当前曲是 DSD 时立即重建。
+     */
+    fun setDopEnabled(enabled: Boolean) = Unit
+
     fun playAtPosition(song: Song, queue: List<Song>, startPositionMs: Long) {
         play(song, queue)
         if (startPositionMs > 0L) seekTo(startPositionMs)
@@ -590,6 +719,7 @@ interface MusicPlayer {
 
         /** [waveform] 的默认替身：共享恒空流 */
         val EMPTY_BEAT_PULSE: StateFlow<Float> = MutableStateFlow(0f)
+        val EMPTY_HEAD_YAW: StateFlow<Float> = MutableStateFlow(0f)
         val EMPTY_WAVEFORM: StateFlow<WaveformState> =
             MutableStateFlow(WaveformState.EMPTY)
     }

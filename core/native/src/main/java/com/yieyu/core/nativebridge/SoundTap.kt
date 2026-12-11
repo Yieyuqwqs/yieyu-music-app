@@ -54,6 +54,18 @@ interface SoundTap : Closeable {
     fun setMultiband(enabled: Boolean, params: NativeMultiband.Params): Boolean = false
 
     /**
+     * 动态范围扩展器（EQ 后、多段压缩前）。enabled=false 完全旁路；
+     * 参数语义见 [NativeExpander.Params]。
+     */
+    fun setExpander(enabled: Boolean, params: NativeExpander.Params): Boolean = false
+
+    /**
+     * 房间声学修正 EQ：31 段校正曲线（链尾独立 EQ31 实例）。
+     * enabled=false 淡出后逐字节直通；增益钳在 -12..+6dB。
+     */
+    fun setRoomEq(enabled: Boolean, gainsDb: FloatArray): Boolean = false
+
+    /**
      * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1。
      * 链尾处理；关闭/强度 0 且过渡完成时逐字节直通。
      */
@@ -196,6 +208,10 @@ class NativeSoundTap(
     private var vocalStrength = DEFAULT_VOCAL_STRENGTH
     private var multibandEnabled = false
     private var multibandParams = NativeMultiband.Params()
+    private var expanderEnabled = false
+    private var expanderParams = NativeExpander.Params()
+    private var roomEqEnabled = false
+    private var roomEqGains: FloatArray = FloatArray(31)
     private var headphoneEnabled = false
     private var headphoneProfile = 0
     private var headphoneStrength = 1f
@@ -320,6 +336,28 @@ class NativeSoundTap(
         sessionRef.get()?.setMultiband(multibandEnabled, multibandParams) ?: false
     }
 
+    override fun setExpander(
+        enabled: Boolean,
+        params: NativeExpander.Params,
+    ): Boolean = synchronized(settingsLock) {
+        expanderEnabled = enabled
+        expanderParams = params.normalized()
+        sessionRef.get()?.setExpander(expanderEnabled, expanderParams) ?: false
+    }
+
+    override fun setRoomEq(
+        enabled: Boolean,
+        gainsDb: FloatArray,
+    ): Boolean = synchronized(settingsLock) {
+        roomEqEnabled = enabled
+        roomEqGains = FloatArray(31) { index ->
+            NativeValidate.clampFinite(
+                gainsDb.getOrNull(index) ?: 0f, -12f, 6f, 0f,
+            )
+        }
+        sessionRef.get()?.setRoomEq(roomEqEnabled, roomEqGains) ?: false
+    }
+
     override fun loudnessSnapshot(): NativeLoudness.Snapshot? =
         sessionRef.get()?.loudnessSnapshot()
 
@@ -361,6 +399,9 @@ class NativeSoundTap(
         // 人声重放：mode=0 时新会话不建内核（回到零延迟）；非 0 立即常驻
         runCatching { session.setVocal(vocalMode, vocalStrength) }
         runCatching { session.setMultiband(multibandEnabled, multibandParams) }
+        runCatching { session.setExpander(expanderEnabled, expanderParams) }
+        // 房间校正重放：关着时新会话不建内核（零成本）
+        runCatching { session.setRoomEq(roomEqEnabled, roomEqGains) }
         runCatching {
             session.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
         }

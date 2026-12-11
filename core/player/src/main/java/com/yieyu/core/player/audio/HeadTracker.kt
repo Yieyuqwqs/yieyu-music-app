@@ -22,7 +22,8 @@ import android.os.SystemClock
  */
 internal class HeadTracker(
     context: Context,
-    private val onPose: (FloatArray) -> Unit,
+    /** pose = right/up/ahead 9 数（Steam HRTF 用）；yawDegrees = 相对偏航（头追声场用） */
+    private val onPose: (FloatArray, Float) -> Unit,
 ) {
     private val manager: SensorManager? =
         context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -83,7 +84,8 @@ internal class HeadTracker(
             val registered = sensorManager.registerListener(
                 listenerFor(gen),
                 activeSensor,
-                SensorManager.SENSOR_DELAY_GAME,
+                // 采样节流 50Hz：转头跟手足够，又不让传感器满速耗电
+                SAMPLING_PERIOD_US,
                 workerHandler,
             )
             if (!registered) {
@@ -116,6 +118,18 @@ internal class HeadTracker(
         pose = HeadPoseMath.IDENTITY_POSE.copyOf()
         yawDegrees = 0f
     }
+
+    /**
+     * 校准（回正）：下一帧原始姿态成为新参考，相对偏航归零。
+     * 只置标志、传感器线程消费，不与姿态状态跨线程打架；
+     * 没在运行时无事发生（下次 start 本就以首帧为参考）。
+     */
+    fun recalibrate() {
+        recalibratePending = true
+    }
+
+    @Volatile
+    private var recalibratePending = false
 
     @Volatile
     private var currentListener: SensorEventListener? = null
@@ -155,6 +169,10 @@ internal class HeadTracker(
                     lastSentBasis = null
                 }
 
+                if (recalibratePending) {
+                    recalibratePending = false
+                    hasReference = false
+                }
                 if (!hasReference) {
                     raw.copyInto(reference, 0, 0, 4)
                     hasReference = true
@@ -195,6 +213,11 @@ internal class HeadTracker(
 
     private fun emit() {
         // 下发异常不能杀传感器线程
-        runCatching { onPose(pose.copyOf(9)) }
+        runCatching { onPose(pose.copyOf(9), yawDegrees) }
+    }
+
+    private companion object {
+        /** 50Hz 采样周期（微秒） */
+        const val SAMPLING_PERIOD_US = 20_000
     }
 }

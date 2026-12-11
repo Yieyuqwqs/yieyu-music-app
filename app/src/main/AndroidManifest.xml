@@ -23,6 +23,11 @@
     <uses-feature
         android:name="android.hardware.camera.front"
         android:required="false" />
+    <!-- USB DAC 直通：只枚举 USB 音频设备能力，不申请 USB 权限、不直驱端点；
+         无 USB host 的设备也能装（required=false） -->
+    <uses-feature
+        android:name="android.hardware.usb.host"
+        android:required="false" />
     <!-- DLNA 发现要收 SSDP 组播应答：组播锁 + WiFi 状态 -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -163,6 +168,21 @@
                 <data android:scheme="content" />
                 <data android:scheme="file" />
                 <data android:mimeType="audio/*" />
+            </intent-filter>
+            <!-- DSD 文件常被文件管理器标成 octet-stream：按扩展名再接一次
+                 （pathPattern 匹配口径各 ROM 不一，匹配不上时用本地音乐
+                 页「打开单个音频文件」或目录扫描，两种都支持 DSF/DFF） -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\\.dsf" />
+                <data android:pathPattern=".*\\.dff" />
+                <data android:pathPattern=".*\\.DSF" />
+                <data android:pathPattern=".*\\.DFF" />
             </intent-filter>
             <!-- 其他 App 分享文本进来（番茄分享单曲/歌单链接）：进导入页预填，
                  不自动拉取，用户点按钮确认后才解析 -->

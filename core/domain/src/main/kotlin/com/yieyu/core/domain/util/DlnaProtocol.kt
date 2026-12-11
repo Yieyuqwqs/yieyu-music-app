@@ -291,4 +291,85 @@ object DlnaProtocol {
         val value = regex.find(xml)?.groupValues?.getOrNull(1) ?: return null
         return unescapeXml(value).takeIf { it.isNotBlank() }
     }
+
+    // ---- 远程状态查询（队列连续投屏的轮询判定靠它） ----
+
+    fun getTransportInfoBody(): String = soapEnvelope(
+        AV_TRANSPORT_TYPE,
+        "GetTransportInfo",
+        listOf("InstanceID" to "0"),
+    )
+
+    fun getPositionInfoBody(): String = soapEnvelope(
+        AV_TRANSPORT_TYPE,
+        "GetPositionInfo",
+        listOf("InstanceID" to "0"),
+    )
+
+    /** 渲染器传输状态；UNKNOWN = 回包里没有可识别的状态，如实不猜 */
+    enum class TransportState {
+        PLAYING,
+        PAUSED,
+        STOPPED,
+        TRANSITIONING,
+        NO_MEDIA,
+        UNKNOWN,
+    }
+
+    data class TransportInfo(
+        val state: TransportState,
+        val rawState: String?,
+        val status: String?,
+    )
+
+    /** 解析 GetTransportInfo 回包（CurrentTransportState/CurrentTransportStatus） */
+    fun parseTransportInfo(xml: String): TransportInfo {
+        val raw = tagText(xml, "CurrentTransportState")
+        val state = when (raw?.trim()?.uppercase()) {
+            "PLAYING" -> TransportState.PLAYING
+            "PAUSED_PLAYBACK", "PAUSED_RECORDING" -> TransportState.PAUSED
+            "STOPPED" -> TransportState.STOPPED
+            "TRANSITIONING" -> TransportState.TRANSITIONING
+            "NO_MEDIA_PRESENT" -> TransportState.NO_MEDIA
+            else -> TransportState.UNKNOWN
+        }
+        return TransportInfo(
+            state = state,
+            rawState = raw,
+            status = tagText(xml, "CurrentTransportStatus"),
+        )
+    }
+
+    data class PositionInfo(
+        /** 远程进度 ms；-1 = 渲染器没给/给的是 NOT_IMPLEMENTED */
+        val positionMs: Long,
+        /** 远程时长 ms；-1 = 没给（流式/未知时长常见） */
+        val durationMs: Long,
+        val trackUri: String?,
+    )
+
+    /** 解析 GetPositionInfo 回包（RelTime/TrackDuration/TrackURI） */
+    fun parsePositionInfo(xml: String): PositionInfo = PositionInfo(
+        positionMs = parseUpnpTime(tagText(xml, "RelTime")),
+        durationMs = parseUpnpTime(tagText(xml, "TrackDuration")),
+        trackUri = tagText(xml, "TrackURI"),
+    )
+
+    /**
+     * UPnP 时间 `H:MM:SS`（可带小数秒）→ ms。
+     * `NOT_IMPLEMENTED`/空/格式不对返回 -1（未知），绝不编 0 冒充进度。
+     */
+    fun parseUpnpTime(raw: String?): Long {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty() || text.equals("NOT_IMPLEMENTED", ignoreCase = true)) {
+            return -1L
+        }
+        val parts = text.split(":")
+        if (parts.size != 3) return -1L
+        val hours = parts[0].toLongOrNull() ?: return -1L
+        val minutes = parts[1].toLongOrNull() ?: return -1L
+        val seconds = parts[2].substringBefore('.').toLongOrNull() ?: return -1L
+        if (hours < 0L || minutes !in 0L..59L || seconds !in 0L..59L) return -1L
+        return ((hours * 60L + minutes) * 60L + seconds) * 1_000L
+    }
 }

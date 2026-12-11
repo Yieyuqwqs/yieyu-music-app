@@ -41,6 +41,23 @@ class YieyuAudioProcessorChain(
     @Volatile
     private var parameters: PlaybackParameters = PlaybackParameters.DEFAULT
 
+    /**
+     * USB DAC 直通旁路：Sonic/声码器强制中性、静音跳过强制关，
+     * 倍速/变调设置保留但不生效（样本一个不动）。关掉后按原参数恢复。
+     */
+    @Volatile
+    var bypass: Boolean = false
+        private set
+
+    @Volatile
+    private var skipSilenceWanted: Boolean = false
+
+    fun setBypass(enabled: Boolean) {
+        bypass = enabled
+        silenceSkipping.setEnabled(!enabled && skipSilenceWanted)
+        route()
+    }
+
     /** 当前是否真的走声码器（高质量开且内核可用） */
     val hqActive: Boolean
         get() = hqEnabled && vocoder.usable
@@ -67,8 +84,11 @@ class YieyuAudioProcessorChain(
     }
 
     override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean {
-        silenceSkipping.setEnabled(skipSilenceEnabled)
-        return skipSilenceEnabled
+        skipSilenceWanted = skipSilenceEnabled
+        // 直通旁路时静音跳过必须关（跳静音就是改样本流）；意图保留，退出直通恢复
+        val effective = skipSilenceEnabled && !bypass
+        silenceSkipping.setEnabled(effective)
+        return effective
     }
 
     override fun getMediaDuration(playoutDuration: Long): Long =
@@ -84,6 +104,12 @@ class YieyuAudioProcessorChain(
 
     /** 把当前 speed/pitch 下发到选中的那条实现，另一条置中性停用 */
     private fun route() {
+        if (bypass) {
+            sonic.setSpeed(1f)
+            sonic.setPitch(1f)
+            vocoder.setSpeedPitch(1f, 1f)
+            return
+        }
         val params = parameters
         if (hqEnabled && vocoder.usable) {
             sonic.setSpeed(1f)

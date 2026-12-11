@@ -61,9 +61,33 @@ class AudioEffectSettingsImpl @Inject constructor(
         denoiseStrength = prefs.getFloat(KEY_DENOISE_STRENGTH, 0.5f),
         hiresTarget = prefs.getInt(KEY_HIRES_TARGET, 0),
         hrtfWanted = prefs.getBoolean(KEY_HRTF_WANTED, false),
+        headTrackingWanted = prefs.getBoolean(KEY_HEAD_TRACKING_WANTED, false),
+        headTrackingSensitivity = prefs.getFloat(KEY_HEAD_TRACKING_SENSITIVITY, 1f),
+        personalHrtfEnabled = prefs.getBoolean(KEY_PERSONAL_HRTF_ENABLED, false),
+        personalHrtfAbPersonal = prefs.getBoolean(KEY_PERSONAL_HRTF_AB_PERSONAL, true),
+        personalHrtfHeadCircumferenceCm =
+            prefs.getFloat(KEY_PERSONAL_HRTF_HEAD_CM, 57f),
+        personalHrtfEarHeightMm = prefs.getFloat(KEY_PERSONAL_HRTF_EAR_HEIGHT_MM, 65f),
+        personalHrtfEarWidthMm = prefs.getFloat(KEY_PERSONAL_HRTF_EAR_WIDTH_MM, 32f),
         // 没存过就保持 null：播放器据此从旧播放快照迁移主增益
         channelBalance = prefs.getFloat(KEY_CHANNEL_BALANCE, 0f),
         monoMode = prefs.getInt(KEY_MONO_MODE, 0),
+        usbBitPerfectEnabled = prefs.getBoolean(KEY_USB_BIT_PERFECT, false),
+        dopEnabled = prefs.getBoolean(KEY_DOP_ENABLED, false),
+        expanderEnabled = prefs.getBoolean(KEY_EXPANDER_ENABLED, false),
+        expanderMode = prefs.getInt(KEY_EXPANDER_MODE, 0),
+        expanderThresholdDb = prefs.getFloat(KEY_EXPANDER_THRESHOLD, -24f),
+        expanderRatio = prefs.getFloat(KEY_EXPANDER_RATIO, 2f),
+        expanderAttackMs = prefs.getFloat(KEY_EXPANDER_ATTACK, 5f),
+        expanderReleaseMs = prefs.getFloat(KEY_EXPANDER_RELEASE, 150f),
+        roomEqEnabled = prefs.getBoolean(KEY_ROOM_EQ_ENABLED, false),
+        roomEqProfileName = prefs.getString(KEY_ROOM_EQ_PROFILE, null),
+        roomEqGainsDb = decodeGains(prefs.getString(KEY_ROOM_EQ_GAINS, null)),
+        roomEqStrength = prefs.getFloat(KEY_ROOM_EQ_STRENGTH, 1f),
+        irSourceKind = prefs.getInt(KEY_IR_SOURCE_KIND, 0),
+        irSynthId = prefs.getString(KEY_IR_SYNTH_ID, null),
+        irImportedId = prefs.getString(KEY_IR_IMPORTED_ID, null),
+        irImportedName = prefs.getString(KEY_IR_IMPORTED_NAME, null),
         masterGain = if (prefs.contains(KEY_MASTER_GAIN)) {
             prefs.getFloat(KEY_MASTER_GAIN, 1f)
         } else {
@@ -113,8 +137,31 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putFloat(KEY_DENOISE_STRENGTH, safe.denoiseStrength)
             .putInt(KEY_HIRES_TARGET, safe.hiresTarget)
             .putBoolean(KEY_HRTF_WANTED, safe.hrtfWanted)
+            .putBoolean(KEY_HEAD_TRACKING_WANTED, safe.headTrackingWanted)
+            .putFloat(KEY_HEAD_TRACKING_SENSITIVITY, safe.headTrackingSensitivity)
+            .putBoolean(KEY_PERSONAL_HRTF_ENABLED, safe.personalHrtfEnabled)
+            .putBoolean(KEY_PERSONAL_HRTF_AB_PERSONAL, safe.personalHrtfAbPersonal)
+            .putFloat(KEY_PERSONAL_HRTF_HEAD_CM, safe.personalHrtfHeadCircumferenceCm)
+            .putFloat(KEY_PERSONAL_HRTF_EAR_HEIGHT_MM, safe.personalHrtfEarHeightMm)
+            .putFloat(KEY_PERSONAL_HRTF_EAR_WIDTH_MM, safe.personalHrtfEarWidthMm)
             .putFloat(KEY_CHANNEL_BALANCE, safe.channelBalance)
             .putInt(KEY_MONO_MODE, safe.monoMode)
+            .putBoolean(KEY_USB_BIT_PERFECT, safe.usbBitPerfectEnabled)
+            .putBoolean(KEY_DOP_ENABLED, safe.dopEnabled)
+            .putBoolean(KEY_EXPANDER_ENABLED, safe.expanderEnabled)
+            .putInt(KEY_EXPANDER_MODE, safe.expanderMode)
+            .putFloat(KEY_EXPANDER_THRESHOLD, safe.expanderThresholdDb)
+            .putFloat(KEY_EXPANDER_RATIO, safe.expanderRatio)
+            .putFloat(KEY_EXPANDER_ATTACK, safe.expanderAttackMs)
+            .putFloat(KEY_EXPANDER_RELEASE, safe.expanderReleaseMs)
+            .putBoolean(KEY_ROOM_EQ_ENABLED, safe.roomEqEnabled)
+            .putString(KEY_ROOM_EQ_PROFILE, safe.roomEqProfileName)
+            .putString(KEY_ROOM_EQ_GAINS, safe.roomEqGainsDb.joinToString(","))
+            .putFloat(KEY_ROOM_EQ_STRENGTH, safe.roomEqStrength)
+            .putInt(KEY_IR_SOURCE_KIND, safe.irSourceKind)
+            .putString(KEY_IR_SYNTH_ID, safe.irSynthId)
+            .putString(KEY_IR_IMPORTED_ID, safe.irImportedId)
+            .putString(KEY_IR_IMPORTED_NAME, safe.irImportedName)
             .apply {
                 // null 不写键：保留「从没存过」的迁移信号，别被一次无关调音抹掉
                 // 跨模块 public 属性不能 smart cast，先落本地变量
@@ -177,8 +224,31 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_DENOISE_STRENGTH = "denoise_strength"
         const val KEY_HIRES_TARGET = "hires_target"
         const val KEY_HRTF_WANTED = "hrtf_wanted"
+        const val KEY_HEAD_TRACKING_WANTED = "head_tracking_wanted"
+        const val KEY_HEAD_TRACKING_SENSITIVITY = "head_tracking_sensitivity"
+        const val KEY_PERSONAL_HRTF_ENABLED = "personal_hrtf_enabled"
+        const val KEY_PERSONAL_HRTF_AB_PERSONAL = "personal_hrtf_ab_personal"
+        const val KEY_PERSONAL_HRTF_HEAD_CM = "personal_hrtf_head_circumference_cm"
+        const val KEY_PERSONAL_HRTF_EAR_HEIGHT_MM = "personal_hrtf_ear_height_mm"
+        const val KEY_PERSONAL_HRTF_EAR_WIDTH_MM = "personal_hrtf_ear_width_mm"
         const val KEY_MASTER_GAIN = "master_gain"
         const val KEY_CHANNEL_BALANCE = "channel_balance"
         const val KEY_MONO_MODE = "mono_mode"
+        const val KEY_USB_BIT_PERFECT = "usb_bit_perfect"
+        const val KEY_DOP_ENABLED = "dop_enabled"
+        const val KEY_EXPANDER_ENABLED = "expander_enabled"
+        const val KEY_EXPANDER_MODE = "expander_mode"
+        const val KEY_EXPANDER_THRESHOLD = "expander_threshold_db"
+        const val KEY_EXPANDER_RATIO = "expander_ratio"
+        const val KEY_EXPANDER_ATTACK = "expander_attack_ms"
+        const val KEY_EXPANDER_RELEASE = "expander_release_ms"
+        const val KEY_ROOM_EQ_ENABLED = "room_eq_enabled"
+        const val KEY_ROOM_EQ_PROFILE = "room_eq_profile_name"
+        const val KEY_ROOM_EQ_GAINS = "room_eq_gains_db"
+        const val KEY_ROOM_EQ_STRENGTH = "room_eq_strength"
+        const val KEY_IR_SOURCE_KIND = "ir_source_kind"
+        const val KEY_IR_SYNTH_ID = "ir_synth_id"
+        const val KEY_IR_IMPORTED_ID = "ir_imported_id"
+        const val KEY_IR_IMPORTED_NAME = "ir_imported_name"
     }
 }

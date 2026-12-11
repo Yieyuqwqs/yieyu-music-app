@@ -53,6 +53,34 @@ data class ExtraAppSettings(
     val noiseMixText: String? = null,
     // ---- A 线手势/变速设置（编解码文本，见 GestureSettingsCodec）----
     val gestureSettingsText: String? = null,
+    // ---- D 线补齐（全部可空排末尾：旧备份缺席时导入不覆盖本机）----
+    /** 桌面歌词版式/对齐/第二行（枚举名，app 层 DesktopLyric* 枚举，不认识回退默认） */
+    val desktopLyricStyle: String? = null,
+    val desktopLyricAlign: String? = null,
+    val desktopLyricSecondLine: String? = null,
+    /** 番茄专注设置：上次时长档位（分钟）+ 陪伴声音模式（FocusSoundMode 枚举名） */
+    val focusMinutes: Int? = null,
+    val focusSoundMode: String? = null,
+    /**
+     * 专注结算记录（编解码文本，见 FocusLogic）：统计随备份走——
+     * 换机后连续天数/累计时长不清零；只有日期与时长，无敏感信息。
+     * 进行中的会话不进备份（结束时刻与本机时钟绑定，恢复无意义）。
+     */
+    val focusRecordsText: String? = null,
+    /**
+     * 流量历史聚合（编解码文本，见 DataUsageCodec）：按天×平台×类别的
+     * 字节聚合随备份走，报告换机不断档；不含 URL/歌曲/请求明细。
+     * 计量本身没有开关/上限设置（常开实测），省流量封顶开关与档位
+     * 在 PlaybackOptions 里、已随播放设置进备份。
+     */
+    val dataUsageText: String? = null,
+    /** 敲击切歌开关 + 灵敏度（TapSensitivity 枚举名） */
+    val tapSkipEnabled: Boolean? = null,
+    val tapSkipSensitivity: String? = null,
+    /** 空间声场手动定位：开关 + 声源位置 x/y（-1..1） */
+    val spatialEnabled: Boolean? = null,
+    val spatialX: Float? = null,
+    val spatialY: Float? = null,
 )
 
 /** app 层杂项设置的备份读写端口（实现在 app，见 ExtraAppSettingsStoreImpl） */

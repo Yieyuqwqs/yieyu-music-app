@@ -2,6 +2,11 @@ package com.yieyu.music
 
 import android.content.Context
 import com.yieyu.core.domain.model.AppFont
+import com.yieyu.core.domain.model.DataUsageCodec
+import com.yieyu.core.domain.model.FocusLogic
+import com.yieyu.core.domain.model.FocusSoundMode
+import com.yieyu.core.domain.model.TapSensitivity
+import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.domain.repository.ExtraAppSettings
 import com.yieyu.core.domain.repository.ExtraAppSettingsStore
 import com.yieyu.core.domain.repository.ResolveChannel
@@ -26,6 +31,10 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
     private val smartRadio: SmartRadioController,
     private val noiseMix: com.yieyu.core.player.NoiseMixController,
     private val songNoteStore: SongNoteStore,
+    private val focusController: FocusController,
+    private val tapSkipController: TapSkipController,
+    private val dataUsage: DataUsageRepository,
+    private val player: com.yieyu.core.player.MusicPlayer,
 ) : ExtraAppSettingsStore {
 
     override fun snapshot(): ExtraAppSettings {
@@ -67,6 +76,23 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             smartRadioEnabled = smartRadio.enabled.value,
             favoriteSortMode = prefs.favoriteSortMode.name,
             noiseMixText = noiseMix.exportText(),
+            desktopLyricStyle = desktop.style.name,
+            desktopLyricAlign = desktop.align.name,
+            desktopLyricSecondLine = desktop.secondLine.name,
+            focusMinutes = focusController.state.value.plannedMinutes,
+            focusSoundMode = focusController.state.value.mode.name,
+            // 专注记录/流量聚合随备份走（判断与口径见 ExtraAppSettings 注释）；
+            // 空文本写 null，与旧备份同形
+            focusRecordsText = FocusLogic
+                .encode(focusController.state.value.records)
+                .takeIf { it.isNotEmpty() },
+            dataUsageText = DataUsageCodec.encode(dataUsage.snapshot.value)
+                .takeIf { it.isNotEmpty() },
+            tapSkipEnabled = tapSkipController.state.value.enabled,
+            tapSkipSensitivity = tapSkipController.state.value.sensitivity.name,
+            spatialEnabled = player.state.value.spatialEnabled,
+            spatialX = player.state.value.spatialX,
+            spatialY = player.state.value.spatialY,
         )
     }
 
@@ -123,6 +149,23 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                 backgroundAlpha = settings.desktopLyricBackgroundAlpha
                     ?: current.backgroundAlpha,
                 locked = settings.desktopLyricLocked ?: current.locked,
+                // 版式/对齐/第二行：不认识的枚举名保留本机现值，不回退默认覆盖
+                style = settings.desktopLyricStyle
+                    ?.let { name ->
+                        DesktopLyricStyle.entries.firstOrNull { it.name == name }
+                    }
+                    ?: current.style,
+                align = settings.desktopLyricAlign
+                    ?.let { name ->
+                        DesktopLyricAlign.entries.firstOrNull { it.name == name }
+                    }
+                    ?: current.align,
+                secondLine = settings.desktopLyricSecondLine
+                    ?.let { name ->
+                        DesktopLyricSecondLine.entries
+                            .firstOrNull { it.name == name }
+                    }
+                    ?: current.secondLine,
             )
         }
         // 桌面歌词开关走控制器：没悬浮窗权限就不假装开启（设置页会引导授权）
@@ -140,6 +183,40 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         settings.timeCapsuleText?.let { capsuleStore.importText(it) }
         settings.smartRadioEnabled?.let { smartRadio.setEnabled(it) }
         settings.noiseMixText?.let { noiseMix.importText(it) }
+        // D 线：专注设置+记录 / 流量聚合 / 敲击 / 空间声场，
+        // 旧备份字段为 null 时整项不动本机现值
+        if (settings.focusMinutes != null || settings.focusSoundMode != null ||
+            settings.focusRecordsText != null
+        ) {
+            focusController.applyBackup(
+                minutes = settings.focusMinutes,
+                mode = settings.focusSoundMode
+                    ?.let { name ->
+                        FocusSoundMode.entries.firstOrNull { it.name == name }
+                    },
+                recordsText = settings.focusRecordsText,
+            )
+        }
+        settings.dataUsageText?.let {
+            dataUsage.replaceSnapshot(DataUsageCodec.decode(it))
+        }
+        tapSkipController.applyBackup(
+            enabled = settings.tapSkipEnabled,
+            sensitivity = settings.tapSkipSensitivity
+                ?.let { name ->
+                    TapSensitivity.entries.firstOrNull { it.name == name }
+                },
+        )
+        if (settings.spatialEnabled != null || settings.spatialX != null ||
+            settings.spatialY != null
+        ) {
+            val current = player.state.value
+            player.setSpatialPlacement(
+                enabled = settings.spatialEnabled ?: current.spatialEnabled,
+                x = settings.spatialX ?: current.spatialX,
+                y = settings.spatialY ?: current.spatialY,
+            )
+        }
         // downloadedFonts 只作清单记录：字体选择已随主题恢复，
         // 文件缺失时字体设置页显示「需下载」，不在这里自动下载
     }

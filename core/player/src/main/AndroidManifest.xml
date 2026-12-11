@@ -26,5 +26,14 @@
         <receiver
             android:name=".service.NotificationActionReceiver"
             android:exported="false" />
+        <!-- 双耳双歌前台通知：双耳激活期间保活+左右耳播控，
+             退出双耳即停；动作走显式广播接收器 -->
+        <service
+            android:name=".DualEarService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver
+            android:name=".DualEarActionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

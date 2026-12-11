@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -550,7 +551,8 @@ private fun DualEarPage(
             HintText(
                 "戴上耳机效果才对：左耳一首、右耳一首，各自下混到一侧声道。" +
                     "开始双耳会暂停主播放器；重新播放主播放器时双耳会自动让路。" +
-                    "双耳不进通知栏/锁屏控制，控制都在这一页。",
+                    "每只耳朵按资料库队列续播（模式可在卡片里切换），" +
+                    "通知栏/锁屏有左右耳各自的播停与下一首（需通知权限）。",
             )
         }
         if (sameSong) {
@@ -564,6 +566,8 @@ private fun DualEarPage(
                 state = dual.left,
                 onPick = { pickingSide = EarSide.LEFT.name },
                 onToggle = { viewModel.dualToggle(EarSide.LEFT) },
+                onNext = { viewModel.dualNext(EarSide.LEFT) },
+                onCycleMode = { viewModel.dualCycleMode(EarSide.LEFT) },
                 onVolume = { viewModel.dualSetVolume(EarSide.LEFT, it) },
                 onSeek = { viewModel.dualSeek(EarSide.LEFT, it) },
             )
@@ -574,6 +578,8 @@ private fun DualEarPage(
                 state = dual.right,
                 onPick = { pickingSide = EarSide.RIGHT.name },
                 onToggle = { viewModel.dualToggle(EarSide.RIGHT) },
+                onNext = { viewModel.dualNext(EarSide.RIGHT) },
+                onCycleMode = { viewModel.dualCycleMode(EarSide.RIGHT) },
                 onVolume = { viewModel.dualSetVolume(EarSide.RIGHT, it) },
                 onSeek = { viewModel.dualSeek(EarSide.RIGHT, it) },
             )
@@ -649,6 +655,8 @@ private fun EarCard(
     state: EarState,
     onPick: () -> Unit,
     onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onCycleMode: () -> Unit,
     onVolume: (Float) -> Unit,
     onSeek: (Long) -> Unit,
 ) {
@@ -710,6 +718,15 @@ private fun EarCard(
                             contentDescription = if (state.isPlaying) "暂停" else "播放",
                         )
                     }
+                    IconButton(
+                        onClick = onNext,
+                        enabled = state.queueSize > 1,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = "${side.label}下一首",
+                        )
+                    }
                 }
                 if (state.isBuffering) {
                     Text(
@@ -762,6 +779,23 @@ private fun EarCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (state.queueSize > 1) {
+                        "队列 ${state.queueIndex + 1}/${state.queueSize} · 播完自动下一首"
+                    } else if (state.song != null) {
+                        "单曲队列（资料库里多收藏几首就能续播）"
+                    } else {
+                        "选歌后按资料库队列续播"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onCycleMode) {
+                    Text("模式：${state.mode.label}")
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

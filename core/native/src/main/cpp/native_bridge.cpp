@@ -781,6 +781,34 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetMultiband(
             (float) exciter);
 }
 
+// ---- 会话上的动态范围扩展器 + 房间校正 EQ（A 线）----
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetExpander(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean enabled,
+        jint mode, jfloat thresholdDb, jfloat ratio, jfloat attackMs,
+        jfloat releaseMs) {
+    return (jint) yieyu_session_set_expander(
+            (yieyu_session *) (intptr_t) handle,
+            enabled == JNI_TRUE ? 1 : 0, (int) mode, (float) thresholdDb,
+            (float) ratio, (float) attackMs, (float) releaseMs);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetRoomEq(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jboolean enabled,
+        jfloatArray gainsDb) {
+    if (gainsDb == nullptr || env->GetArrayLength(gainsDb) < 31 ||
+        env->ExceptionCheck()) {
+        return 0;
+    }
+    float gains[31];
+    env->GetFloatArrayRegion(gainsDb, 0, 31, gains);
+    if (env->ExceptionCheck()) return 0;
+    return (jint) yieyu_session_set_room_eq(
+            (yieyu_session *) (intptr_t) handle,
+            enabled == JNI_TRUE ? 1 : 0, gains, 31);
+}
+
 // ---- 会话上的 8D 旋转 + 相位分析（专业工具批）----
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetOrbit8d(

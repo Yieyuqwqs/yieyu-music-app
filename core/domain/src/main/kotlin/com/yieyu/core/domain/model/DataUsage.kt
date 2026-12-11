@@ -220,3 +220,51 @@ object DataUsageLogic {
             .sortedByDescending { it.dayStartMs }
     }
 }
+
+/**
+ * 流量聚合的备份编解码：一行一条
+ * `dayStartMs,platformKey,category,bytes,meteredBytes,savedBytesEstimate`。
+ * 平台键只接受小写字母/数字/下划线/连字符（其余整行丢弃），
+ * 解码后走 [DataUsageLogic.sanitize] 合并同键、钳制、淘汰旧天——
+ * 备份文件不可信，脏行不进账。只含聚合字节，不含 URL/歌曲明细。
+ */
+object DataUsageCodec {
+
+    private val PLATFORM_KEY = Regex("[a-z0-9_-]{1,32}")
+
+    fun encode(snapshot: DataUsageSnapshot): String =
+        DataUsageLogic.sanitize(snapshot).entries.joinToString("\n") { entry ->
+            listOf(
+                entry.dayStartMs.toString(),
+                entry.platformKey,
+                entry.category.name,
+                entry.bytes.toString(),
+                entry.meteredBytes.toString(),
+                entry.savedBytesEstimate.toString(),
+            ).joinToString(",")
+        }
+
+    fun decode(text: String?): DataUsageSnapshot {
+        if (text.isNullOrBlank()) return DataUsageSnapshot()
+        val entries = text.lineSequence().mapNotNull { line ->
+            val parts = line.trim().split(',')
+            if (parts.size != 6) return@mapNotNull null
+            val platformKey = parts[1].trim().lowercase()
+            if (!PLATFORM_KEY.matches(platformKey)) return@mapNotNull null
+            val category = DataCategory.entries
+                .firstOrNull { it.name == parts[2].trim() }
+                ?: return@mapNotNull null
+            DataUsageEntry(
+                dayStartMs = parts[0].trim().toLongOrNull()
+                    ?: return@mapNotNull null,
+                platformKey = platformKey,
+                category = category,
+                bytes = parts[3].trim().toLongOrNull()
+                    ?: return@mapNotNull null,
+                meteredBytes = parts[4].trim().toLongOrNull() ?: 0L,
+                savedBytesEstimate = parts[5].trim().toLongOrNull() ?: 0L,
+            )
+        }.toList()
+        return DataUsageLogic.sanitize(DataUsageSnapshot(entries = entries))
+    }
+}

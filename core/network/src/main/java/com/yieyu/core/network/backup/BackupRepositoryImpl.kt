@@ -77,6 +77,14 @@ class BackupRepositoryImpl @Inject constructor(
             hasExtraSettings = data.extra != null,
             downloadedFontCount = data.extra?.downloadedFonts?.size ?: 0,
             hasVideoWallpaper = data.hasVideoWallpaper == true,
+            desktopLyricStyle = data.extra?.desktopLyricStyle,
+            focusRecordCount = data.extra?.focusRecordsText
+                ?.let { com.yieyu.core.domain.model.FocusLogic.decode(it).size }
+                ?: 0,
+            hasDataUsageHistory = !data.extra?.dataUsageText.isNullOrEmpty(),
+            hasSensorSettings = data.extra?.let {
+                it.tapSkipEnabled != null || it.spatialEnabled != null
+            } ?: false,
         )
     }
 

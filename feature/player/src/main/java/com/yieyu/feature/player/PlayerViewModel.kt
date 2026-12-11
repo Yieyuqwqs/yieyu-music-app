@@ -166,6 +166,7 @@ class PlayerViewModel @Inject constructor(
     /** 耳机校正上一次开关+型号：reducer 已写新状态，比状态恒为"没换"，故单独记 */
     private var lastHeadphoneKey: Pair<Boolean, Int>? = null
     private var lastMultibandKey: Pair<Boolean, Int>? = null
+    private var lastExpanderKey: Pair<Boolean, Int>? = null
 
     /** 自定义曲线加载代次：init 的慢加载不能覆盖保存/删除后的新列表 */
     private var eqLoadGen = 0L
@@ -263,6 +264,8 @@ class PlayerViewModel @Inject constructor(
                     )
                 }
             }
+            is PlayerIntent.ReverbWetChanged ->
+                dispatchSlider("reverbWet") { player.setReverbWet(intent.wet) }
             is PlayerIntent.ReverbDryChanged -> {
                 val wet = currentState().reverbWet * 2.4f
                 dispatchSlider("reverbDry") { player.setReverbMix(intent.dry, wet) }
@@ -410,6 +413,24 @@ class PlayerViewModel @Inject constructor(
                         player.setMultiband(
                             intent.enabled, intent.preset, intent.gainDb,
                             intent.thresholdDb, intent.ratio, intent.exciter,
+                        )
+                    }
+                }
+            }
+            is PlayerIntent.ExpanderChanged -> {
+                // 开关/换模式立刻下发（听感即时）；推子拖动合并 50ms
+                val key = intent.enabled to intent.mode
+                if (key != lastExpanderKey) {
+                    lastExpanderKey = key
+                    player.setExpander(
+                        intent.enabled, intent.mode, intent.thresholdDb,
+                        intent.ratio, intent.attackMs, intent.releaseMs,
+                    )
+                } else {
+                    dispatchSlider("expander") {
+                        player.setExpander(
+                            intent.enabled, intent.mode, intent.thresholdDb,
+                            intent.ratio, intent.attackMs, intent.releaseMs,
                         )
                     }
                 }

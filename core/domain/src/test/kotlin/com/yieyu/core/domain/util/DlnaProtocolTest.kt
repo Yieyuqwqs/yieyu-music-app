@@ -138,4 +138,39 @@ class DlnaProtocolTest {
             DlnaProtocol.resolveUrl("http://h:1/x", "https://other/b"),
         )
     }
+
+    @Test
+    fun transportAndPositionInfo_parse() {
+        val transport = DlnaProtocol.parseTransportInfo(
+            "<u:GetTransportInfoResponse>" +
+                "<CurrentTransportState>PAUSED_PLAYBACK</CurrentTransportState>" +
+                "<CurrentTransportStatus>OK</CurrentTransportStatus>" +
+                "</u:GetTransportInfoResponse>",
+        )
+        assertEquals(DlnaProtocol.TransportState.PAUSED, transport.state)
+        assertEquals("OK", transport.status)
+        assertEquals(
+            DlnaProtocol.TransportState.UNKNOWN,
+            DlnaProtocol.parseTransportInfo("<x/>").state,
+        )
+
+        val position = DlnaProtocol.parsePositionInfo(
+            "<u:GetPositionInfoResponse>" +
+                "<TrackDuration>0:03:30</TrackDuration>" +
+                "<TrackURI>http://cdn.example/a.mp3?x=1&amp;y=2</TrackURI>" +
+                "<RelTime>0:01:05</RelTime>" +
+                "</u:GetPositionInfoResponse>",
+        )
+        assertEquals(65_000L, position.positionMs)
+        assertEquals(210_000L, position.durationMs)
+        assertEquals("http://cdn.example/a.mp3?x=1&y=2", position.trackUri)
+
+        // NOT_IMPLEMENTED/坏格式如实未知（-1），不编 0
+        assertEquals(-1L, DlnaProtocol.parseUpnpTime("NOT_IMPLEMENTED"))
+        assertEquals(-1L, DlnaProtocol.parseUpnpTime(null))
+        assertEquals(-1L, DlnaProtocol.parseUpnpTime("12:99"))
+        assertEquals(3_723_000L, DlnaProtocol.parseUpnpTime("1:02:03.5"))
+        assertTrue(DlnaProtocol.getTransportInfoBody().contains("GetTransportInfo"))
+        assertTrue(DlnaProtocol.getPositionInfoBody().contains("GetPositionInfo"))
+    }
 }

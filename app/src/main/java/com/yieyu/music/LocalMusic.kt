@@ -10,9 +10,11 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.audio.DsdFormat
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.FileInputStream
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -319,6 +321,11 @@ class LocalMusicViewModel @Inject constructor(
 object LocalSongReader {
 
     fun read(context: Context, uri: Uri, fallbackName: String, sizeBytes: Long): LocalSong? {
+        // DSD（DSF/DFF）系统 MediaMetadataRetriever 读不了，走自研容器解析：
+        // 时长/声道/采样率 + ID3/DIIN 标签尽力读取。损坏文件返回 null 不崩。
+        if (DsdFormat.isDsdExtension(fallbackName)) {
+            return readDsd(context, uri, fallbackName, sizeBytes)
+        }
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
@@ -349,11 +356,46 @@ object LocalSongReader {
                 releaseYear = year,
             )
         } catch (_: Exception) {
-            null
+            // 改了扩展名的 DSD：retriever 读不出时再按容器魔数试一次
+            readDsd(context, uri, fallbackName, sizeBytes)
         } finally {
             runCatching { retriever.release() }
         }
     }
+
+    /** DSD 元数据：只读头与标签区（随机访问），不把音频数据读进内存 */
+    private fun readDsd(
+        context: Context,
+        uri: Uri,
+        fallbackName: String,
+        sizeBytes: Long,
+    ): LocalSong? = runCatching {
+        val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: return null
+        descriptor.use { pfd ->
+            FileInputStream(pfd.fileDescriptor).channel.use { channel ->
+                val (info, tags) = DsdFormat.probe(channel)
+                LocalSong(
+                    uri = uri.toString(),
+                    title = tags.title.takeIf { it.isNotBlank() }
+                        ?: fallbackName.substringBeforeLast('.'),
+                    artist = tags.artist.takeIf { it.isNotBlank() } ?: "未知歌手",
+                    album = tags.album.takeIf { it.isNotBlank() },
+                    durationMs = info.durationMs,
+                    sizeBytes = if (sizeBytes >= 0L) {
+                        sizeBytes
+                    } else {
+                        runCatching { channel.size() }.getOrDefault(-1L)
+                    },
+                    coverPath = tags.coverBytes?.let { bytes ->
+                        saveCoverBytes(context, uri, bytes)
+                    },
+                    releaseYear = tags.year.take(4).toIntOrNull()
+                        ?.takeIf { it in 1900..2100 },
+                )
+            }
+        }
+    }.getOrNull()
 
     fun displayName(context: Context, uri: Uri): String {
         val queried = runCatching {
@@ -375,6 +417,10 @@ object LocalSongReader {
     ): String? {
         val bytes = runCatching { retriever.embeddedPicture }.getOrNull()
             ?: return null
+        return saveCoverBytes(context, uri, bytes)
+    }
+
+    private fun saveCoverBytes(context: Context, uri: Uri, bytes: ByteArray): String? {
         if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return null
         val dir = File(context.filesDir, "local_covers").apply { mkdirs() }
         val file = File(dir, "${uri.toString().hashCode().toString(16)}.img")

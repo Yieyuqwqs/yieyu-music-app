@@ -287,7 +287,9 @@ internal fun AudioSection(
         ) {
             REVERB_PRESETS.forEachIndexed { index, label ->
                 CapsuleChip(
-                    selected = state.reverbPreset == index,
+                    // 合成/导入 IR 激活时内置房间芯片不高亮（不冒充）
+                    selected = state.irSourceKind == 0 &&
+                        state.reverbPreset == index,
                     onClick = {
                         onIntent(PlayerIntent.ReverbChanged(index, state.reverbWet))
                     },
@@ -305,7 +307,14 @@ internal fun AudioSection(
             CapsuleSlider(
                 value = state.reverbWet,
                 onValueChange = {
-                    onIntent(PlayerIntent.ReverbChanged(state.reverbPreset, it))
+                    // 自定义 IR 时只调效果量，不触发内置房间重装
+                    if (state.irSourceKind != 0) {
+                        onIntent(PlayerIntent.ReverbWetChanged(it))
+                    } else {
+                        onIntent(
+                            PlayerIntent.ReverbChanged(state.reverbPreset, it),
+                        )
+                    }
                 },
                 valueRange = 0f..1f,
             )
@@ -319,6 +328,21 @@ internal fun AudioSection(
                 value = state.reverbDry.coerceIn(0f, 2f),
                 onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
                 valueRange = 0f..2f,
+            )
+        }
+        if (state.irSourceKind != 0) {
+            Text(
+                text = "当前 IR：" + (state.irLabel ?: "自定义") +
+                    if (state.irSourceKind == 1) {
+                        "（合成场馆，模型生成非实测采样）"
+                    } else {
+                        "（用户导入）"
+                    } +
+                    "。在「设置 → 房间与空间音效 → 音乐厅 IR 库」切换/管理；" +
+                    "点上方任一内置房间即切回内置 IR。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
         Text(

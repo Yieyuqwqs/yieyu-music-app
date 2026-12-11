@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
@@ -87,11 +88,13 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     THEME("主题与背景", "Theme & background"),
     INTERFACE("界面与交互", "Interface & gestures"),
     PLAYBACK("播放设置", "Playback"),
+    USB_DAC_DSD("USB DAC 与 DSD", "USB DAC & DSD"),
     PLAYER("播放器", "Player"),
     LYRIC_APP("APP内歌词", "In-app lyrics"),
     DESKTOP_LYRIC("桌面歌词设置", "Desktop lyrics"),
     NOTIFICATION("通知与系统联动", "Notifications & system"),
     PRACTICE_HEARING("练歌与听力", "Practice & hearing"),
+    ROOM_IR("房间与空间音效", "Room & spatial audio"),
     FOCUS_STATS("专注、空间与统计", "Focus, spatial & stats"),
     ACCOUNTS("平台账号登录", "Platform accounts"),
     RESOLVER("第三方解析服务", "Resolver service"),
@@ -160,6 +163,12 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 Icons.Filled.PlayCircle,
             ),
             SettingsEntry(
+                SettingsPage.USB_DAC_DSD,
+                "USB DAC 直通、DoP 与 DSD（DSF/DFF）播放",
+                "USB DAC 直通 bit-perfect DoP DSD DSF DFF 独占 采样率 位深",
+                Icons.Filled.PlayCircle,
+            ),
+            SettingsEntry(
                 SettingsPage.PLAYER,
                 "封面、歌曲信息、进度与迷你播放器",
                 "播放器 封面 唱片 频谱 进度 迷你播放器 MiniPlayer 迷你歌词 当前歌词行",
@@ -188,6 +197,12 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 "一键K歌、练歌打分、当前和弦、现场模式与听力保护",
                 "K歌 一键K歌 练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音 大字歌词",
                 Icons.Filled.Mic,
+            ),
+            SettingsEntry(
+                SettingsPage.ROOM_IR,
+                "房间声学修正扫频测量、音乐厅卷积 IR 库与导入",
+                "房间 校正 扫频 测量 麦克风 IR 脉冲响应 卷积 音乐厅 教堂 导入 动态范围 扩展",
+                Icons.Filled.GraphicEq,
             ),
             SettingsEntry(
                 SettingsPage.FOCUS_STATS,

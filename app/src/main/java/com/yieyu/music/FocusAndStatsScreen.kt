@@ -47,6 +47,8 @@ import com.yieyu.core.domain.model.DataCategory
 import com.yieyu.core.domain.model.DataUsageLogic
 import com.yieyu.core.domain.model.FocusLogic
 import com.yieyu.core.domain.model.FocusSoundMode
+import com.yieyu.core.domain.model.PersonalHrtfLogic
+import com.yieyu.core.domain.model.PersonalHrtfProfile
 import com.yieyu.core.domain.model.SpatialPlacementLogic
 import com.yieyu.core.domain.model.TapSensitivity
 import com.yieyu.core.domain.repository.DataUsageRepository
@@ -55,6 +57,7 @@ import com.yieyu.core.domain.repository.ListeningStatsRepository
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
+import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
@@ -130,7 +133,7 @@ internal fun FocusAndStatsPage(
 
     ExpandableSection(
         title = "空间声场定位",
-        subtitle = "拖动声源到左右/前后 · 戴耳机效果最明显",
+        subtitle = "手动定位 · 头部追踪 · 个人 HRTF · 戴耳机效果最明显",
         expanded = expanded == "spatial",
         onToggle = { expanded = if (expanded == "spatial") "" else "spatial" },
     ) { SpatialSection(viewModel) }
@@ -412,8 +415,7 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
     )
     if (!enabled) {
         SettingsNote("打开后在下方声场图里拖动声源，边拖边听。")
-        return
-    }
+    } else {
 
     SettingsNote(
         "当前声源：${SpatialPlacementLogic.describe(x, y)}" +
@@ -563,8 +565,253 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
     }
     SettingsNote(
         "实现方式：声像 + 双耳时间差（ITD）+ 头影低通 + 早期反射的双耳近似，" +
-            "不是 HRTF 卷积（头追空间音频是另一条链）。戴耳机方位感最明显；" +
+            "不是 HRTF 卷积。戴耳机方位感最明显；" +
             "居中原样时整段直通、不改变声音。位置会保存，重启恢复。",
+    )
+    }
+
+    HeadTrackingSubsection(viewModel)
+    PersonalHrtfSubsection(viewModel)
+}
+
+/** 头部追踪子板块：开关/校准/灵敏度/实时偏航读数（叶子收集偏航流） */
+@Composable
+private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
+    val playerState by viewModel.player.state.collectAsStateWithLifecycle()
+    SettingsSectionTitle("头部追踪空间音频")
+    if (!playerState.headTrackingAvailable) {
+        SettingsUnavailableRow(
+            "头部追踪",
+            "这台设备没有 rotation vector 传感器（陀螺融合姿态），" +
+                "头部追踪不可用；手动声场定位不受影响。",
+        )
+        return
+    }
+    SettingsToggleRow(
+        title = "头部追踪",
+        hint = "转头时声源留在原地；默认关，关时传感器注销不耗电",
+        checked = playerState.headTrackingEnabled,
+        onChange = {
+            viewModel.player.setHeadTracking(it, playerState.headTrackingSensitivity)
+        },
+    )
+    if (playerState.headTrackingPendingRestore && !playerState.headTrackingEnabled) {
+        SettingsNote("上次开着：重启不自动启动传感器，点开开关即恢复（开启时自动校准）。")
+    }
+    if (!playerState.headTrackingEnabled) {
+        SettingsNote(
+            "用手机的陀螺融合姿态测朝向（50Hz 采样 + 平滑防抖）：手机与头同向转动时" +
+                "等价于头追。没开手动定位时声源默认在正前方；开了手动定位，" +
+                "拖好的位置是世界锚点，转头时相对方位反向旋转。",
+        )
+        return
+    }
+    HeadYawReadout(viewModel)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CapsuleChip(
+            selected = false,
+            onClick = { viewModel.player.calibrateHeadTracking() },
+        ) { Text("校准回正") }
+    }
+    SettingsInfoRow(
+        "灵敏度",
+        "%.2f×".format(playerState.headTrackingSensitivity),
+    )
+    CapsuleSlider(
+        value = playerState.headTrackingSensitivity,
+        onValueChange = { viewModel.player.setHeadTracking(true, it) },
+        valueRange = 0.5f..1.5f,
+    )
+    SettingsNote(
+        "1.00× = 转多少声源反转多少；觉得跟不上调高、晃得厉害调低。" +
+            "姿态测的是手机朝向：手机放桌上只转头不会跟随，属传感器边界、非故障。",
+    )
+}
+
+/** 实时偏航读数叶子：单独收集偏航流，50Hz 更新不重组整个板块 */
+@Composable
+private fun HeadYawReadout(viewModel: FocusAndStatsViewModel) {
+    val yaw by viewModel.player.headYawDegrees.collectAsStateWithLifecycle()
+    SettingsInfoRow(
+        "当前偏航",
+        when {
+            yaw > 3f -> "向右 %.0f°".format(yaw)
+            yaw < -3f -> "向左 %.0f°".format(-yaw)
+            else -> "正前方"
+        },
+    )
+}
+
+/** 个人 HRTF 子板块：身体参数滑杆 + 预设 + A/B + 模型派生读数 */
+@Composable
+private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
+    val playerState by viewModel.player.state.collectAsStateWithLifecycle()
+    SettingsSectionTitle("个人 HRTF（参数化近似）")
+    SettingsToggleRow(
+        title = "个人 HRTF",
+        hint = "按你的头围/耳廓尺度生成双耳滤波；关时逐字节直通",
+        checked = playerState.personalHrtfEnabled,
+        onChange = {
+            viewModel.player.setPersonalHrtf(
+                it,
+                playerState.personalHrtfAbPersonal,
+                playerState.personalHrtfHeadCircumferenceCm,
+                playerState.personalHrtfEarHeightMm,
+                playerState.personalHrtfEarWidthMm,
+            )
+        },
+    )
+    SettingsNote(
+        "这是参数近似模型、非实测 HRTF：没有量过你的耳朵，" +
+            "与 Steam Audio 真 HRTF 卷积（SDK 未链入、当前不可用）不是一回事。" +
+            "它按统计规律把双耳线索的尺度调到接近你的身体：头围定 ITD 与头影、" +
+            "耳高定耳廓凹陷频率、耳宽定凹陷深度。开着时 ITD/头影由它独占，" +
+            "不再与空间定位叠两遍。",
+    )
+    if (!playerState.personalHrtfEnabled) return
+
+    SettingsInfoRow("A/B 对比", if (playerState.personalHrtfAbPersonal) "个人档案" else "通用档案")
+    CapsuleSegmented(
+        options = listOf("个人档案", "通用档案"),
+        selectedIndex = if (playerState.personalHrtfAbPersonal) 0 else 1,
+        onSelect = {
+            viewModel.player.setPersonalHrtf(
+                true,
+                it == 0,
+                playerState.personalHrtfHeadCircumferenceCm,
+                playerState.personalHrtfEarHeightMm,
+                playerState.personalHrtfEarWidthMm,
+            )
+        },
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PersonalHrtfProfile.PRESETS.forEach { (label, preset) ->
+            CapsuleChip(
+                selected = playerState.personalHrtfAbPersonal &&
+                    playerState.personalHrtfHeadCircumferenceCm ==
+                    preset.headCircumferenceCm &&
+                    playerState.personalHrtfEarHeightMm == preset.earHeightMm &&
+                    playerState.personalHrtfEarWidthMm == preset.earWidthMm,
+                onClick = {
+                    viewModel.player.setPersonalHrtf(
+                        true, true,
+                        preset.headCircumferenceCm,
+                        preset.earHeightMm,
+                        preset.earWidthMm,
+                    )
+                },
+            ) { Text(label) }
+        }
+    }
+    PersonalHrtfSlider(
+        label = "头围（眉弓上方绕头一周）",
+        valueText = "%.1f cm".format(playerState.personalHrtfHeadCircumferenceCm),
+        value = playerState.personalHrtfHeadCircumferenceCm,
+        range = PersonalHrtfProfile.MIN_HEAD_CIRCUMFERENCE_CM..
+            PersonalHrtfProfile.MAX_HEAD_CIRCUMFERENCE_CM,
+        onChange = {
+            viewModel.player.setPersonalHrtf(
+                true, true, it,
+                playerState.personalHrtfEarHeightMm,
+                playerState.personalHrtfEarWidthMm,
+                persist = false,
+            )
+        },
+        onFinished = {
+            viewModel.player.setPersonalHrtf(
+                true, true,
+                playerState.personalHrtfHeadCircumferenceCm,
+                playerState.personalHrtfEarHeightMm,
+                playerState.personalHrtfEarWidthMm,
+            )
+        },
+    )
+    PersonalHrtfSlider(
+        label = "耳高（耳廓最高点到耳垂）",
+        valueText = "%.0f mm".format(playerState.personalHrtfEarHeightMm),
+        value = playerState.personalHrtfEarHeightMm,
+        range = PersonalHrtfProfile.MIN_EAR_HEIGHT_MM..
+            PersonalHrtfProfile.MAX_EAR_HEIGHT_MM,
+        onChange = {
+            viewModel.player.setPersonalHrtf(
+                true, true,
+                playerState.personalHrtfHeadCircumferenceCm,
+                it,
+                playerState.personalHrtfEarWidthMm,
+                persist = false,
+            )
+        },
+        onFinished = {
+            viewModel.player.setPersonalHrtf(
+                true, true,
+                playerState.personalHrtfHeadCircumferenceCm,
+                playerState.personalHrtfEarHeightMm,
+                playerState.personalHrtfEarWidthMm,
+            )
+        },
+    )
+    PersonalHrtfSlider(
+        label = "耳宽（耳廓最宽处）",
+        valueText = "%.0f mm".format(playerState.personalHrtfEarWidthMm),
+        value = playerState.personalHrtfEarWidthMm,
+        range = PersonalHrtfProfile.MIN_EAR_WIDTH_MM..
+            PersonalHrtfProfile.MAX_EAR_WIDTH_MM,
+        onChange = {
+            viewModel.player.setPersonalHrtf(
+                true, true,
+                playerState.personalHrtfHeadCircumferenceCm,
+                playerState.personalHrtfEarHeightMm,
+                it,
+                persist = false,
+            )
+        },
+        onFinished = {
+            viewModel.player.setPersonalHrtf(
+                true, true,
+                playerState.personalHrtfHeadCircumferenceCm,
+                playerState.personalHrtfEarHeightMm,
+                playerState.personalHrtfEarWidthMm,
+            )
+        },
+    )
+    val shownProfile = if (playerState.personalHrtfAbPersonal) {
+        PersonalHrtfProfile(
+            playerState.personalHrtfHeadCircumferenceCm,
+            playerState.personalHrtfEarHeightMm,
+            playerState.personalHrtfEarWidthMm,
+        )
+    } else {
+        PersonalHrtfProfile.GENERIC
+    }
+    SettingsInfoRow(
+        "模型派生（当前 A/B 侧）",
+        "最大 ITD %.2f ms · 耳廓凹陷 %.1f kHz".format(
+            PersonalHrtfLogic.itdMs(shownProfile, (Math.PI / 2).toFloat()),
+            PersonalHrtfLogic.pinnaNotchHz(shownProfile) / 1000f,
+        ),
+    )
+    SettingsNote(
+        "量不准先选预设档位，再 A/B 对比个人/通用哪侧方位更稳、音色更自然，" +
+            "然后微调滑杆。通用档案开着时仍套用通用模型（不是直通）；" +
+            "关掉开关才是逐字节直通。",
+    )
+}
+
+@Composable
+private fun PersonalHrtfSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+    onFinished: () -> Unit,
+) {
+    SettingsInfoRow(label, valueText)
+    CapsuleSlider(
+        value = value.coerceIn(range.start, range.endInclusive),
+        onValueChange = onChange,
+        onValueChangeFinished = onFinished,
+        valueRange = range,
     )
 }
 

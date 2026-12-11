@@ -174,6 +174,8 @@ internal object BackupCodec {
                     orbit8dEnabled = it.orbit8dEnabled,
                     orbit8dSpeedHz = it.orbit8dSpeedHz,
                     orbit8dStrength = it.orbit8dStrength,
+                    usbBitPerfectEnabled = it.usbBitPerfectEnabled,
+                    dopEnabled = it.dopEnabled,
                 )
             },
             platform = platform.apiValue,
@@ -382,6 +384,9 @@ internal object BackupCodec {
                     orbit8dEnabled = it.orbit8dEnabled ?: false,
                     orbit8dSpeedHz = it.orbit8dSpeedHz ?: 0.08f,
                     orbit8dStrength = it.orbit8dStrength ?: 0.8f,
+                    // 旧备份没有直通/DoP 字段：默认关
+                    usbBitPerfectEnabled = it.usbBitPerfectEnabled ?: false,
+                    dopEnabled = it.dopEnabled ?: false,
                 ).normalized()
             },
             platform = payload.platform?.takeIf { it.isNotBlank() }?.let { platformOf(it) },
@@ -686,6 +691,9 @@ internal data class AudioEffectsDto(
     val orbit8dEnabled: Boolean? = null,
     val orbit8dSpeedHz: Float? = null,
     val orbit8dStrength: Float? = null,
+    /** USB DAC 直通/DoP 意图；可空排末尾，旧备份缺席时默认关 */
+    val usbBitPerfectEnabled: Boolean? = null,
+    val dopEnabled: Boolean? = null,
 )
 
 /**
@@ -724,6 +732,25 @@ internal data class ExtraDto(
     val smartRadioEnabled: Boolean? = null,
     val favoriteSortMode: String? = null,
     val noiseMixText: String? = null,
+    /**
+     * D 线补齐：桌面歌词版式/对齐/第二行、番茄专注设置+记录、
+     * 流量聚合、敲击切歌、空间声场。刻意全可空且排末尾：
+     * 旧备份没有这些行，explicitNulls=false 让规范编码整行缺席，
+     * 旧备份校验和仍对得上（与 PayloadDto 末尾字段同一套路）。
+     * 后续新设置继续往这里末尾追加可空字段即可向后兼容。
+     */
+    val desktopLyricStyle: String? = null,
+    val desktopLyricAlign: String? = null,
+    val desktopLyricSecondLine: String? = null,
+    val focusMinutes: Int? = null,
+    val focusSoundMode: String? = null,
+    val focusRecordsText: String? = null,
+    val dataUsageText: String? = null,
+    val tapSkipEnabled: Boolean? = null,
+    val tapSkipSensitivity: String? = null,
+    val spatialEnabled: Boolean? = null,
+    val spatialX: Float? = null,
+    val spatialY: Float? = null,
 ) {
     fun toDomain(): ExtraAppSettings = ExtraAppSettings(
         language = language?.take(16),
@@ -764,6 +791,29 @@ internal data class ExtraDto(
                     .any { it.name == name && it.downloadable }
             }
             ?.distinct(),
+        // 桌面歌词三枚举在 app 层，域层只透传限长名，app 校验不认识回退默认
+        desktopLyricStyle = desktopLyricStyle?.take(16),
+        desktopLyricAlign = desktopLyricAlign?.take(16),
+        desktopLyricSecondLine = desktopLyricSecondLine?.take(16),
+        // 专注时长只认真实档位，模式/灵敏度只认真实枚举名，脏值整项丢弃
+        focusMinutes = focusMinutes?.takeIf {
+            it in com.yieyu.core.domain.model.FocusLogic.DURATIONS_MINUTES
+        },
+        focusSoundMode = focusSoundMode?.takeIf { name ->
+            com.yieyu.core.domain.model.FocusSoundMode.entries
+                .any { it.name == name }
+        },
+        // 记录/聚合文本限长防脏备份撑爆；内容合法性由各自 Codec 清洗
+        focusRecordsText = focusRecordsText?.take(128_000),
+        dataUsageText = dataUsageText?.take(1_024_000),
+        tapSkipEnabled = tapSkipEnabled,
+        tapSkipSensitivity = tapSkipSensitivity?.takeIf { name ->
+            com.yieyu.core.domain.model.TapSensitivity.entries
+                .any { it.name == name }
+        },
+        spatialEnabled = spatialEnabled,
+        spatialX = spatialX?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f),
+        spatialY = spatialY?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f),
     )
 
     companion object {
@@ -797,6 +847,18 @@ internal data class ExtraDto(
             smartRadioEnabled = settings.smartRadioEnabled,
             favoriteSortMode = settings.favoriteSortMode,
             noiseMixText = settings.noiseMixText,
+            desktopLyricStyle = settings.desktopLyricStyle,
+            desktopLyricAlign = settings.desktopLyricAlign,
+            desktopLyricSecondLine = settings.desktopLyricSecondLine,
+            focusMinutes = settings.focusMinutes,
+            focusSoundMode = settings.focusSoundMode,
+            focusRecordsText = settings.focusRecordsText,
+            dataUsageText = settings.dataUsageText,
+            tapSkipEnabled = settings.tapSkipEnabled,
+            tapSkipSensitivity = settings.tapSkipSensitivity,
+            spatialEnabled = settings.spatialEnabled,
+            spatialX = settings.spatialX,
+            spatialY = settings.spatialY,
         )
     }
 }

@@ -210,6 +210,43 @@ class FocusController @Inject constructor(
         finish(completed = false, restoredAfterDeath = false)
     }
 
+    /**
+     * 备份覆盖恢复：上次时长/陪伴声音 + 结算记录整体替换。
+     * 正在专注时只换记录与下次档位，不打断当前会话的计时与声音
+     * （当前会话结束时照常往恢复后的记录里追加）。
+     * 传 null 的项保留本机现值（旧备份没有这些字段）。
+     */
+    fun applyBackup(
+        minutes: Int?,
+        mode: FocusSoundMode?,
+        recordsText: String?,
+    ) {
+        val editor = prefs.edit()
+        minutes?.takeIf { it in FocusLogic.DURATIONS_MINUTES }
+            ?.let { editor.putInt(KEY_LAST_MINUTES, it) }
+        mode?.let { editor.putString(KEY_LAST_MODE, it.name) }
+        val records = recordsText?.let { FocusLogic.decode(it) }
+        records?.let { editor.putString(KEY_RECORDS, FocusLogic.encode(it)) }
+        editor.apply()
+        val current = _state.value
+        _state.value = current.copy(
+            plannedMinutes = if (current.running) {
+                current.plannedMinutes
+            } else {
+                minutes?.takeIf { it in FocusLogic.DURATIONS_MINUTES }
+                    ?: current.plannedMinutes
+            },
+            remainingMs = if (current.running) {
+                current.remainingMs
+            } else {
+                (minutes?.takeIf { it in FocusLogic.DURATIONS_MINUTES }
+                    ?: current.plannedMinutes) * 60_000L
+            },
+            mode = if (current.running) current.mode else mode ?: current.mode,
+            records = records ?: current.records,
+        )
+    }
+
     fun consumeMessage() {
         _state.value = _state.value.copy(lastMessage = null)
     }

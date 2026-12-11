@@ -3,6 +3,9 @@ package com.yieyu.music
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -13,13 +16,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.util.DlnaProtocol
 import com.yieyu.core.player.MusicPlayer
-import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -32,42 +36,45 @@ import kotlinx.coroutines.launch
 
 /**
  * DLNA 投屏（播放设置 → DLNA 投屏小节）：
- * 发现局域网渲染器（电视/音箱）→ 把当前曲直链推过去播放。
+ * 发现局域网渲染器（电视/音箱）→ 把当前队列投过去连续播放。
+ * 发现是页面级动作留在这里；投屏会话（队列/轮询续播/停投衔接）
+ * 在进程级 [DlnaCastController]，离开本页投屏不停、回来状态还在。
  *
  * 如实边界（界面里也写明）：
  * - 渲染器自己拉直链，带防盗链请求头的直链它带不上，可能被源站拒；
- * - 本地文件（content://）渲染器够不着，明确报错不假装；
- * - 投屏后本机播放不自动停（两边都会响），界面给「暂停本机」按钮。
+ *   FLAC/WMA/OGG 等格式部分电视不支持，投之前就警告；
+ * - 本地文件（content://）渲染器够不着，明确报错并跳过该曲；
+ * - 投屏开始本机暂停，停投时本机对齐回远程曲目/进度（误差标注）。
  */
 @HiltViewModel
 class DlnaViewModel @Inject constructor(
     private val player: MusicPlayer,
-    private val playUrlProvider: PlayUrlProvider,
+    private val castController: DlnaCastController,
 ) : ViewModel() {
 
-    data class UiState(
+    data class DiscoveryState(
         val discovering: Boolean = false,
         val renderers: List<DlnaProtocol.Renderer> = emptyList(),
         val discoveredOnce: Boolean = false,
-        val activeRenderer: DlnaProtocol.Renderer? = null,
-        val busy: Boolean = false,
         val message: String? = null,
         val error: String? = null,
-        val volumePercent: Float = 50f,
     )
 
-    private val _state = MutableStateFlow(UiState())
-    val state: StateFlow<UiState> = _state.asStateFlow()
+    private val _discovery = MutableStateFlow(DiscoveryState())
+    val discovery: StateFlow<DiscoveryState> = _discovery.asStateFlow()
+
+    /** 投屏会话状态（进程级，页面退出不丢） */
+    val castState: StateFlow<DlnaCastState> = castController.state
 
     val playbackState = player.state
 
     fun discover(context: android.content.Context) {
-        if (_state.value.discovering) return
-        _state.update { it.copy(discovering = true, error = null, message = null) }
+        if (_discovery.value.discovering) return
+        _discovery.update { it.copy(discovering = true, error = null, message = null) }
         viewModelScope.launch {
             runCatching { DlnaClient(context).discover() }
                 .onSuccess { result ->
-                    _state.update {
+                    _discovery.update {
                         it.copy(
                             discovering = false,
                             discoveredOnce = true,
@@ -85,7 +92,7 @@ class DlnaViewModel @Inject constructor(
                     }
                 }
                 .onFailure { e ->
-                    _state.update {
+                    _discovery.update {
                         it.copy(
                             discovering = false,
                             discoveredOnce = true,
@@ -96,132 +103,38 @@ class DlnaViewModel @Inject constructor(
         }
     }
 
-    fun cast(context: android.content.Context, renderer: DlnaProtocol.Renderer) {
-        val song = player.state.value.currentSong
-        if (song == null) {
-            _state.update { it.copy(error = "当前没有歌曲，先播放一首再投屏") }
-            return
-        }
-        if (_state.value.busy) return
-        _state.update { it.copy(busy = true, error = null, message = null) }
-        viewModelScope.launch {
-            runCatching {
-                val resolved = playUrlProvider.resolve(
-                    song,
-                    player.state.value.effectiveQuality,
-                )
-                if (!resolved.url.startsWith("http://") &&
-                    !resolved.url.startsWith("https://")
-                ) {
-                    throw IllegalStateException(
-                        "当前曲是本地文件，渲染器够不着本机文件，无法投屏；" +
-                            "播一首在线歌曲再试",
-                    )
-                }
-                DlnaClient(context).cast(
-                    renderer = renderer,
-                    url = resolved.url,
-                    title = song.title,
-                    artist = song.artist,
-                    album = song.album,
-                    durationMs = song.durationMs,
-                    coverUrl = song.coverUrl,
-                )
-                resolved.headers.isNotEmpty()
-            }.onSuccess { hadHeaders ->
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        activeRenderer = renderer,
-                        message = "已推送到「${renderer.name}」" +
-                            if (hadHeaders) {
-                                "。注意：这首歌的直链带防盗链请求头，渲染器带不上，" +
-                                    "若电视没声音多半是被源站拒了"
-                            } else {
-                                ""
-                            },
-                    )
-                }
-            }.onFailure { e ->
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        error = "投屏失败：${e.message ?: e.javaClass.simpleName}",
-                    )
-                }
-            }
-        }
-    }
+    fun cast(renderer: DlnaProtocol.Renderer) = castController.cast(renderer)
 
-    fun pauseRenderer(context: android.content.Context) =
-        rendererAction(context, "已暂停渲染器") { client, renderer ->
-            client.pause(renderer)
-        }
+    fun castQueueIndex(index: Int) = castController.castQueueIndex(index)
 
-    fun stopRenderer(context: android.content.Context) =
-        rendererAction(context, "已停止渲染器") { client, renderer ->
-            client.stop(renderer)
-            _state.update { it.copy(activeRenderer = null) }
-        }
+    fun pauseRenderer() = castController.pauseRenderer()
 
-    /** 拖动中只更新本地值，松手才发 SOAP，避免拖动事件率打爆渲染器 */
-    fun previewVolume(percent: Float) {
-        _state.update { it.copy(volumePercent = percent) }
-    }
+    fun resumeRenderer() = castController.resumeRenderer()
 
-    fun setVolume(context: android.content.Context, percent: Float) {
-        _state.update { it.copy(volumePercent = percent) }
-        val renderer = _state.value.activeRenderer ?: return
-        viewModelScope.launch {
-            runCatching {
-                DlnaClient(context).setVolume(renderer, percent.toInt())
-            }.onFailure { e ->
-                _state.update {
-                    it.copy(error = "调音量失败：${e.message ?: e.javaClass.simpleName}")
-                }
-            }
-        }
-    }
+    fun stopCast() = castController.stopCast()
 
-    fun pauseLocal() = player.pause()
+    fun previewVolume(percent: Float) = castController.previewVolume(percent)
 
-    private fun rendererAction(
-        context: android.content.Context,
-        successMessage: String,
-        action: suspend (DlnaClient, DlnaProtocol.Renderer) -> Unit,
-    ) {
-        val renderer = _state.value.activeRenderer ?: return
-        if (_state.value.busy) return
-        _state.update { it.copy(busy = true, error = null) }
-        viewModelScope.launch {
-            runCatching { action(DlnaClient(context), renderer) }
-                .onSuccess {
-                    _state.update { it.copy(busy = false, message = successMessage) }
-                }
-                .onFailure { e ->
-                    _state.update {
-                        it.copy(
-                            busy = false,
-                            error = "操作失败：${e.message ?: e.javaClass.simpleName}",
-                        )
-                    }
-                }
-        }
-    }
+    fun setVolume(percent: Float) = castController.setVolume(percent)
+
+    fun pauseLocal() = castController.pauseLocal()
 }
 
 @Composable
 fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
     val context = LocalContext.current
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val discovery by viewModel.discovery.collectAsStateWithLifecycle()
+    val cast by viewModel.castState.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val tokens = LocalYieYuTokens.current
 
     Column {
         SettingsNote(
-            "把当前歌曲推到同一 WiFi 下的电视/音箱（DLNA/UPnP）播放。" +
+            "把当前队列推到同一 WiFi 下的电视/音箱（DLNA/UPnP）连续播放，" +
+                "播完按当前播放模式自动下一首，离开本页投屏不停。" +
                 "渲染器自己拉播放直链：带防盗链请求头的直链可能被源站拒，" +
-                "本地文件投不了；投屏后本机不会自动停，需要时点「暂停本机」。",
+                "本地文件投不了（会自动跳过并说明）；投屏开始本机暂停，" +
+                "停止投屏时本机对齐回电视的曲目与进度。",
         )
         SettingsInfoRow(
             "当前歌曲",
@@ -229,11 +142,11 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
         )
         Button(
             onClick = { viewModel.discover(context) },
-            enabled = !state.discovering,
+            enabled = !discovery.discovering,
         ) {
-            Text(if (state.discovering) "正在发现渲染器…" else "发现渲染器")
+            Text(if (discovery.discovering) "正在发现渲染器…" else "发现渲染器")
         }
-        state.renderers.forEach { renderer ->
+        discovery.renderers.forEach { renderer ->
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -256,50 +169,151 @@ fun DlnaSettingsSection(viewModel: DlnaViewModel = hiltViewModel()) {
                     )
                 }
                 TextButton(
-                    onClick = { viewModel.cast(context, renderer) },
-                    enabled = !state.busy &&
+                    onClick = { viewModel.cast(renderer) },
+                    enabled = !cast.busy &&
                         renderer.avTransportControlUrl != null &&
                         playback.currentSong != null,
-                ) { Text("投屏") }
+                ) {
+                    Text(
+                        if (cast.renderer?.descriptionUrl ==
+                            renderer.descriptionUrl
+                        ) {
+                            "重新投屏"
+                        } else {
+                            "投屏"
+                        },
+                    )
+                }
             }
         }
-        if (state.discoveredOnce && state.renderers.isEmpty() && !state.discovering) {
+        if (discovery.discoveredOnce &&
+            discovery.renderers.isEmpty() &&
+            !discovery.discovering
+        ) {
             SettingsNote("没有可用渲染器（原因见上方提示，确认同 WiFi 且设备支持 DLNA）。")
         }
-        state.activeRenderer?.let { renderer ->
-            SettingsInfoRow("正在投屏", renderer.name)
-            Row {
-                TextButton(
-                    onClick = { viewModel.pauseRenderer(context) },
-                    enabled = !state.busy,
-                ) { Text("暂停渲染器") }
-                TextButton(
-                    onClick = { viewModel.stopRenderer(context) },
-                    enabled = !state.busy,
-                ) { Text("停止渲染器") }
-                TextButton(onClick = { viewModel.pauseLocal() }) { Text("暂停本机") }
-            }
-            if (renderer.renderingControlUrl != null) {
-                Text("渲染器音量", style = MaterialTheme.typography.bodyMedium)
-                CapsuleSlider(
-                    value = state.volumePercent,
-                    onValueChange = { viewModel.previewVolume(it) },
-                    onValueChangeFinished = {
-                        viewModel.setVolume(context, state.volumePercent)
-                    },
-                    valueRange = 0f..100f,
-                )
-            } else {
-                SettingsNote("这台渲染器不支持远程调音量，请用设备遥控器。")
-            }
-        }
-        state.message?.let { SettingsNote(it) }
-        state.error?.let {
+        discovery.message?.let { SettingsNote(it) }
+        discovery.error?.let {
             Text(
                 text = it,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
         }
+
+        cast.renderer?.let { renderer ->
+            SettingsInfoRow(
+                "正在投屏",
+                "${renderer.name} · ${remoteStateLabel(cast.remoteState)}" +
+                    remoteProgressLabel(cast),
+            )
+            Row {
+                if (cast.remoteState == DlnaProtocol.TransportState.PAUSED) {
+                    TextButton(
+                        onClick = { viewModel.resumeRenderer() },
+                        enabled = !cast.busy,
+                    ) { Text("恢复渲染器") }
+                } else {
+                    TextButton(
+                        onClick = { viewModel.pauseRenderer() },
+                        enabled = !cast.busy,
+                    ) { Text("暂停渲染器") }
+                }
+                TextButton(
+                    onClick = { viewModel.stopCast() },
+                    enabled = !cast.busy,
+                ) { Text("停止投屏回本机") }
+                TextButton(onClick = { viewModel.pauseLocal() }) {
+                    Text("暂停本机")
+                }
+            }
+            if (renderer.renderingControlUrl != null) {
+                Text("渲染器音量", style = MaterialTheme.typography.bodyMedium)
+                CapsuleSlider(
+                    value = cast.volumePercent,
+                    onValueChange = { viewModel.previewVolume(it) },
+                    onValueChangeFinished = {
+                        viewModel.setVolume(cast.volumePercent)
+                    },
+                    valueRange = 0f..100f,
+                )
+            } else {
+                SettingsNote("这台渲染器不支持远程调音量，请用设备遥控器。")
+            }
+            Text(
+                "投屏队列（点一首立即切到电视播）",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                itemsIndexed(
+                    cast.queue,
+                    key = { index, song ->
+                        "cast:${song.source.name}:${song.id}#$index"
+                    },
+                ) { index, song ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = (if (index == cast.index) "▶ " else "") +
+                                    "${index + 1}. ${song.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (index == cast.index) {
+                                    tokens.accent
+                                } else {
+                                    tokens.onBackground
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                song.artist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.onBackgroundVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(
+                            onClick = { viewModel.castQueueIndex(index) },
+                            enabled = !cast.busy && index != cast.index,
+                        ) { Text(if (index == cast.index) "投屏中" else "点播") }
+                    }
+                }
+            }
+        }
+        cast.message?.let { SettingsNote(it) }
+        cast.error?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+private fun remoteStateLabel(state: DlnaProtocol.TransportState): String =
+    when (state) {
+        DlnaProtocol.TransportState.PLAYING -> "播放中"
+        DlnaProtocol.TransportState.PAUSED -> "已暂停"
+        DlnaProtocol.TransportState.STOPPED -> "已停止"
+        DlnaProtocol.TransportState.TRANSITIONING -> "切换中"
+        DlnaProtocol.TransportState.NO_MEDIA -> "无媒体"
+        DlnaProtocol.TransportState.UNKNOWN -> "状态未知"
+    }
+
+private fun remoteProgressLabel(cast: DlnaCastState): String {
+    if (cast.remotePositionMs < 0L) return ""
+    fun clock(ms: Long): String {
+        val totalSec = (ms / 1_000L).coerceAtLeast(0L)
+        return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    }
+    return if (cast.remoteDurationMs > 0L) {
+        " · ${clock(cast.remotePositionMs)}/${clock(cast.remoteDurationMs)}"
+    } else {
+        " · ${clock(cast.remotePositionMs)}"
     }
 }

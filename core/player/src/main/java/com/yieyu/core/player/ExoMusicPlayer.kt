@@ -1,6 +1,7 @@
 package com.yieyu.core.player
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.net.Uri
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
@@ -25,6 +26,9 @@ import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.model.DataCategory
+import com.yieyu.core.domain.model.HeadTrackingLogic
+import com.yieyu.core.domain.model.PersonalHrtfProfile
+import com.yieyu.core.domain.model.YawSmoother
 import com.yieyu.core.domain.model.DataUsageLogic
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DataUsageRepository
@@ -35,17 +39,27 @@ import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.player.artwork.ArtworkCache
+import com.yieyu.core.player.audio.BitPerfectLogic
 import com.yieyu.core.player.audio.ChannelBalanceProcessor
+import com.yieyu.core.player.audio.DsdExtractorsFactory
+import com.yieyu.core.player.audio.DsdStreamInfo
+import com.yieyu.core.player.audio.OutputFormat
+import com.yieyu.core.player.audio.OutputFormatProbe
+import com.yieyu.core.player.audio.UsbDacCapability
+import com.yieyu.core.player.audio.UsbDacMonitor
 import com.yieyu.core.player.audio.HeadTracker
 import com.yieyu.core.player.audio.ReverseRenderer
 import com.yieyu.core.player.audio.HiresAudioProcessor
+import com.yieyu.core.player.audio.PersonalHrtfProcessor
 import com.yieyu.core.player.audio.SpatialPlacementProcessor
 import com.yieyu.core.player.settings.SpatialPlacementState
 import com.yieyu.core.player.settings.SpatialPlacementStore
 
 import com.yieyu.core.player.audio.HeaderAwareDataSources
 
+import com.yieyu.core.nativebridge.NativeExpander
 import com.yieyu.core.nativebridge.NativeMultiband
+import com.yieyu.core.domain.util.IrLibrary
 import com.yieyu.core.player.audio.SpectrumRenderersFactory
 import com.yieyu.core.player.audio.VocoderAudioProcessor
 import com.yieyu.core.player.audio.YieyuAudioProcessorChain
@@ -123,6 +137,24 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var spatialState: SpatialPlacementState = spatialPlacementStore.load()
 
+    /**
+     * 头部追踪运行时状态：默认关（传感器不注册、零耗电），重启不自动恢复
+     * （同 HRTF 取舍，只留 pendingRestore 提示）。偏航平滑只在传感器
+     * 回调线程推进，[headYawSmoother] 的当前值经 @Volatile 镜像读出。
+     */
+    @Volatile
+    private var headTrackingOn: Boolean = false
+
+    @Volatile
+    private var headTrackingSensitivity: Float = effectOptions.headTrackingSensitivity
+
+    private val headYawSmoother = YawSmoother()
+
+    @Volatile
+    private var smoothedHeadYawRad: Float = 0f
+    private var lastHeadPoseNanos: Long = 0L
+    private var lastSpatialApplyNanos: Long = 0L
+
     /** 媒体音频用途；焦点是否要抢由「播放设置」决定，所以单独抽出来 */
     private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
@@ -157,6 +189,10 @@ class ExoMusicPlayer @Inject constructor(
     private val _beatPulse = MutableStateFlow(0f)
     override val beatPulse: StateFlow<Float> = _beatPulse.asStateFlow()
 
+    /** 头部追踪实时偏航（度，向右为正）：独立流，只有读数叶子收集 */
+    private val _headYawDegrees = MutableStateFlow(0f)
+    override val headYawDegrees: StateFlow<Float> = _headYawDegrees.asStateFlow()
+
     override suspend fun audioFeaturesSnapshot(): Map<String, SongAudioFeatures> {
         // 冷启动后用户直接进情绪电台时缓存可能还没 load 完：先确保读盘，
         // 免得把「还没读完」误报成「没有分析数据」
@@ -179,8 +215,34 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 头追：传感器线程算姿态 → 处理器 → C 侧。没耳机也能用，只是听不出方向 */
 
-    private val headTracker = HeadTracker(appContext) { pose ->
+    private val headTracker = HeadTracker(appContext) { pose, sensorYawDegrees ->
+        // Steam Audio 真 HRTF 链（SDK 未链入时 setHrtfListener 内部如实旁路）
         spectrumProcessor.setHrtfListener(pose)
+        if (headTrackingOn) onHeadYaw(sensorYawDegrees)
+    }
+
+    /** 传感器偏航（传感器线程）：平滑防抖 + 节流下发声场链 */
+    private fun onHeadYaw(sensorYawDegrees: Float) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val dtMs = if (lastHeadPoseNanos == 0L) {
+            20f
+        } else {
+            (now - lastHeadPoseNanos) / 1_000_000f
+        }
+        lastHeadPoseNanos = now
+        // 低通平滑防抖；传感器采样已节流 50Hz，这里再节流声场下发到 50Hz 上限
+        smoothedHeadYawRad = headYawSmoother.update(
+            HeadTrackingLogic.headYawRadFromSensorYawDegrees(sensorYawDegrees),
+            dtMs,
+        )
+        val degrees = Math.toDegrees(smoothedHeadYawRad.toDouble()).toFloat()
+        if (kotlin.math.abs(degrees - _headYawDegrees.value) >= 0.5f) {
+            _headYawDegrees.value = degrees
+        }
+        if (now - lastSpatialApplyNanos >= 20_000_000L) {
+            lastSpatialApplyNanos = now
+            applySpatialChain()
+        }
     }
 
     /** 最近一次换房间到底有没有装到 IR（界面显示"真实 IR / 算法内核"用） */
@@ -188,7 +250,11 @@ class ExoMusicPlayer @Inject constructor(
     private var irLoaded = false
 
     /** 上一次真正装载过 IR 的房间号：用来避免每次拖推子都重装 */
-    private var lastIrPreset = -1
+    /**
+     * 当前装载的 IR 身份键："builtin:<preset>" / "synth:<id>" /
+     * "imported:<id>" / "off"。换 IR 才重装，拖推子不重建分区。
+     */
+    private var lastIrKey: String = "none"
 
 
     /**
@@ -215,6 +281,40 @@ class ExoMusicPlayer @Inject constructor(
         setPlacement(spatialState.enabled, spatialState.x, spatialState.y)
     }
 
+    /** 个人 HRTF（参数化近似）：空间定位之后，ITD/头影/耳廓凹陷归它 */
+    private val personalHrtfProcessor = PersonalHrtfProcessor()
+
+    /** 输出格式探针：链尾实测送往 sink 的采样率/位深/声道（直通状态显示用） */
+    private val outputProbe = OutputFormatProbe { format ->
+        probeFormat = format
+        refreshBitPerfectState()
+    }
+
+    @Volatile
+    private var probeFormat: OutputFormat? = null
+
+    /** USB DAC 枚举/热插拔监听；回调在主线程，变化才触发 */
+    private val usbDacMonitor = UsbDacMonitor(appContext) { capability, info ->
+        onUsbDacChanged(capability, info)
+    }
+
+    @Volatile
+    private var usbDac: UsbDacCapability? = null
+
+    @Volatile
+    private var usbDacInfo: AudioDeviceInfo? = null
+
+    /** 直通是否真生效（开关开 + DAC 在场）的缓存：音量/增益/静音裁剪热路径读它 */
+    @Volatile
+    private var bitPerfectActive = false
+
+    /** 最近一次 Extractor 解析到的 DSD 流（DoP 载波判定/切歌识别用） */
+    @Volatile
+    private var lastDsdInfo: DsdStreamInfo? = null
+
+    @Volatile
+    private var lastDsdSongKey: String? = null
+
     /**
      * 处理器链：抽头效果链 → 升频 → 静音跳过 → Sonic → 声码器。
      * 倍速/变调路由与进度换算都归链管（见 YieyuAudioProcessorChain），
@@ -225,9 +325,12 @@ class ExoMusicPlayer @Inject constructor(
             if (AUDIO_TAP_ENABLED) add(spectrumProcessor)
             // 空间定位在升频之前：它只收 PCM16，升频后的高采样率不该让它旁路
             add(spatialProcessor)
+            add(personalHrtfProcessor)
             // 平衡/单耳在效果之后、升频之前：声像调整作用于最终听到的信号
             add(balanceProcessor)
             add(hiresProcessor)
+            // 探针在链尾：测的是升频后真正送往 sink 的格式
+            add(outputProbe)
         }.toTypedArray(),
         vocoder = vocoderProcessor,
     ).apply { setHqEnabled(featureOptions.hqStretch) }
@@ -243,7 +346,14 @@ class ExoMusicPlayer @Inject constructor(
             ),
         )
 
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setMediaSourceFactory(
+            DefaultMediaSourceFactory(
+                dataSourceFactory,
+                // DSD Extractor 排在默认链前（sniff 只认 DSF/DFF 魔数）；
+                // DoP 与否在解析到流信息时按直通+DAC 能力判定
+                DsdExtractorsFactory { info -> decideDop(info) },
+            ),
+        )
         // 焦点与耳机拔出都由 AudioInterruptionController 自管：
         // Exo 自带处理只有「抢/不抢」两档，做不了导航压低音量，
         // 耳机拔出也没有独立开关。两处都关掉，避免双重处理打架。
@@ -274,8 +384,13 @@ class ExoMusicPlayer @Inject constructor(
     private var alarmFadeFactor = 1f
 
     private fun applyVolume() {
-        exoPlayer.volume =
+        // 直通时软件音量必须钉在 1.0：淡化/压低/闹钟渐强都是样本缩放，
+        // 会毁 bit-perfect 与 DoP 标记。音量交给系统媒体音量/DAC 硬件音量。
+        exoPlayer.volume = if (bitPerfectActive) {
+            1f
+        } else {
             (envelopeVolume * duckFactor * alarmFadeFactor).coerceIn(0f, 1f)
+        }
     }
 
     override fun setAlarmFadeFactor(factor: Float) {
@@ -358,6 +473,17 @@ class ExoMusicPlayer @Inject constructor(
             multibandThresholdDb = effectOptions.multibandThresholdDb,
             multibandRatio = effectOptions.multibandRatio,
             multibandExciter = effectOptions.multibandExciter,
+            expanderEnabled = effectOptions.expanderEnabled,
+            expanderMode = effectOptions.expanderMode,
+            expanderThresholdDb = effectOptions.expanderThresholdDb,
+            expanderRatio = effectOptions.expanderRatio,
+            expanderAttackMs = effectOptions.expanderAttackMs,
+            expanderReleaseMs = effectOptions.expanderReleaseMs,
+            roomEqEnabled = effectOptions.roomEqEnabled,
+            roomEqProfileName = effectOptions.roomEqProfileName,
+            roomEqStrength = effectOptions.roomEqStrength,
+            irSourceKind = effectOptions.irSourceKind,
+            irLabel = irLabelOf(effectOptions),
             headphoneEqEnabled = effectOptions.headphoneEqEnabled,
             headphoneProfile = effectOptions.headphoneProfile,
             headphoneStrength = effectOptions.headphoneStrength,
@@ -368,6 +494,15 @@ class ExoMusicPlayer @Inject constructor(
             spatialEnabled = spatialState.enabled,
             spatialX = spatialState.x,
             spatialY = spatialState.y,
+            headTrackingAvailable = headTracker.available,
+            headTrackingPendingRestore = effectOptions.headTrackingWanted,
+            headTrackingSensitivity = effectOptions.headTrackingSensitivity,
+            personalHrtfEnabled = effectOptions.personalHrtfEnabled,
+            personalHrtfAbPersonal = effectOptions.personalHrtfAbPersonal,
+            personalHrtfHeadCircumferenceCm =
+                effectOptions.personalHrtfHeadCircumferenceCm,
+            personalHrtfEarHeightMm = effectOptions.personalHrtfEarHeightMm,
+            personalHrtfEarWidthMm = effectOptions.personalHrtfEarWidthMm,
             declipEnabled = effectOptions.declipEnabled,
             declipStrength = effectOptions.declipStrength,
             denoiseEnabled = effectOptions.denoiseEnabled,
@@ -673,6 +808,9 @@ class ExoMusicPlayer @Inject constructor(
         // 重启恢复音效：必须在第一次 prepare 之前下发完，
         // 否则第一首歌会先以默认音效出声、再跳变成调好的样子
         restoreAudioEffects()
+        // USB DAC 枚举 + 热插拔监听；直通意图在偏好里，设备在场才真生效
+        usbDacMonitor.start()
+        applyBitPerfect(rebuildPipeline = false)
         scope.launch { progressTicker() }
         // 频谱拉取：FFT 发生在 UI 线程，音频线程只往环形缓冲里拷样本
         scope.launch {
@@ -1418,10 +1556,12 @@ class ExoMusicPlayer @Inject constructor(
 
     override fun setReverb(preset: Int, wet: Float, irWav: ByteArray?) {
         if (isReleased) return
+        // 选内置房间 = 切回内置 IR 来源（合成/导入 IR 让位）。
         // IR 在这里读：换房间就该由播放链路负责装载，不该依赖界面层先读到。
-        // 只在**换了房间**时才重装 IR —— 拖混响量推子每帧都会发一次 ReverbChanged，
-        // 每次都重建 256 个分区等于在音频线程门口砸门（卡顿、爆音都从这里来）。
-        val needIr = preset != lastIrPreset
+        // 只在**换了 IR 身份**时才重装 —— 拖混响量推子每帧都会发一次
+        // ReverbChanged，每次都重建分区等于在音频线程门口砸门。
+        val irKey = if (preset <= 0) "off" else "builtin:$preset"
+        val needIr = irKey != lastIrKey
         val wav = when {
             irWav != null -> irWav
             needIr -> ReverbIr.read(appContext, preset)
@@ -1429,13 +1569,20 @@ class ExoMusicPlayer @Inject constructor(
         }
         if (needIr || preset <= 0) {
             irLoaded = wav != null
-            lastIrPreset = preset
+            lastIrKey = irKey
         }
         spectrumProcessor.setReverb(preset, wet, wav)
         persistEffectOptions {
             it.copy(
                 reverbPreset = preset.coerceIn(0, AudioEffectOptions.MAX_REVERB_PRESET),
                 reverbWet = if (wet.isFinite()) wet.coerceIn(0f, 1f) else it.reverbWet,
+                irSourceKind = AudioEffectOptions.IR_SOURCE_BUILTIN,
+            )
+        }
+        updateState {
+            it.copy(
+                irSourceKind = AudioEffectOptions.IR_SOURCE_BUILTIN,
+                irLabel = null,
             )
         }
         /*
@@ -1454,6 +1601,103 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
+    /**
+     * 只调效果量不换 IR：合成/导入 IR 激活时播放页推子走这里。
+     * 处理器 setReverb 不带 wav 时不重装 IR，只更新 preset/wet 与
+     * wetGain 换算；preset 用当前载体值（自定义 IR 时为大厅 3）。
+     */
+    override fun setReverbWet(wet: Float) {
+        if (isReleased) return
+        val safeWet = if (wet.isFinite()) wet.coerceIn(0f, 1f) else return
+        spectrumProcessor.setReverb(effectOptions.reverbPreset, safeWet)
+        persistEffectOptions { it.copy(reverbWet = safeWet) }
+    }
+
+    /**
+     * 切换到合成场馆 / 导入 IR（IR 库试听）。
+     * 合成 IR 现场参数化生成（确定性，见 IrLibrary），导入 IR 从
+     * IrLibraryStore 读已校验归一化的文件；解析不到就如实返回
+     * false 且当前混响原样保留。载体 preset 固定大厅（3）驱动
+     * 卷积路径，来源与显示名单独持久化，界面不冒充内置房间。
+     * 干湿套场馆校准值（导入 IR 用中性值），之后用户推子优先。
+     */
+    override fun setCustomIr(
+        kind: Int,
+        synthId: String?,
+        importedId: String?,
+    ): Boolean {
+        if (isReleased) return false
+        val resolved = when (kind) {
+            AudioEffectOptions.IR_SOURCE_SYNTH -> {
+                val venue = IrLibrary.venue(synthId) ?: return false
+                Triple(
+                    IrLibrary.synthWavBytes(venue),
+                    venue.label,
+                    venue.dry to venue.wetGain,
+                )
+            }
+            AudioEffectOptions.IR_SOURCE_IMPORTED -> {
+                val entry = IrLibraryStore.entry(appContext, importedId)
+                    ?: return false
+                val wav = IrLibraryStore.read(appContext, importedId)
+                    ?: return false
+                Triple(wav, entry.name, 1.0f to 0.9f)
+            }
+            else -> return false
+        }
+        val (wav, label, mix) = resolved
+        val (dry, wetGain) = mix
+        val carrierPreset = CUSTOM_IR_CARRIER_PRESET
+        val wet = (wetGain / 2.4f).coerceIn(0f, 1f)
+        spectrumProcessor.setReverb(carrierPreset, wet, wav)
+        spectrumProcessor.setReverbMix(dry, wetGain)
+        irLoaded = true
+        lastIrKey = if (kind == AudioEffectOptions.IR_SOURCE_SYNTH) {
+            "synth:$synthId"
+        } else {
+            "imported:$importedId"
+        }
+        persistEffectOptions {
+            it.copy(
+                reverbPreset = carrierPreset,
+                reverbWet = wet,
+                reverbDry = dry,
+                reverbWetGain = wetGain,
+                irSourceKind = kind,
+                irSynthId = if (kind == AudioEffectOptions.IR_SOURCE_SYNTH) {
+                    synthId
+                } else {
+                    it.irSynthId
+                },
+                irImportedId = if (
+                    kind == AudioEffectOptions.IR_SOURCE_IMPORTED
+                ) {
+                    importedId
+                } else {
+                    it.irImportedId
+                },
+                irImportedName = if (
+                    kind == AudioEffectOptions.IR_SOURCE_IMPORTED
+                ) {
+                    label
+                } else {
+                    it.irImportedName
+                },
+            )
+        }
+        updateState { it.copy(irSourceKind = kind, irLabel = label) }
+        return true
+    }
+
+    /** IR 来源显示名（合成取场馆名、导入取存的名字、内置为 null） */
+    private fun irLabelOf(options: AudioEffectOptions): String? =
+        when (options.irSourceKind) {
+            AudioEffectOptions.IR_SOURCE_SYNTH ->
+                IrLibrary.venue(options.irSynthId)?.label
+            AudioEffectOptions.IR_SOURCE_IMPORTED -> options.irImportedName
+            else -> null
+        }
+
 
     /**
      * 头追空间音频：可用时才启动传感器。
@@ -1468,6 +1712,8 @@ class ExoMusicPlayer @Inject constructor(
         // 只认约定的两档，任意正值（如 500k）会让 sink 打开失败
         val next = when (targetRate) { 96_000, 192_000 -> targetRate else -> 0 }
         persistEffectOptions { it.copy(hiresTarget = next) }
+        // 直通期间升频被旁路钉在 0：只记意图，退出直通时 applyBitPerfect 恢复
+        if (bitPerfectActive) return
         if (hiresProcessor.targetRate == next) return
         hiresProcessor.targetRate = next
         if (!isReleased) {
@@ -1477,12 +1723,122 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
+    // ---------------------------------------------------------------- USB DAC 直通 / DoP
+
+    override fun setUsbBitPerfect(enabled: Boolean) {
+        if (isReleased) return
+        persistEffectOptions { it.copy(usbBitPerfectEnabled = enabled) }
+        applyBitPerfect(rebuildPipeline = true)
+    }
+
+    override fun setDopEnabled(enabled: Boolean) {
+        if (isReleased) return
+        persistEffectOptions { it.copy(dopEnabled = enabled) }
+        refreshBitPerfectState()
+        // 当前曲是 DSD 时格式（PCM/DoP 载波）要重建才切换；非 DSD 下一首自然生效
+        if (currentSongIsDsd() && !queuePending && exoPlayer.mediaItemCount > 0) {
+            rebuildCurrent()
+        }
+    }
+
+    /** DAC 插拔/能力变化：更新设备并重新判定；生效状态翻转时重建管道 */
+    private fun onUsbDacChanged(
+        capability: UsbDacCapability?,
+        info: AudioDeviceInfo?,
+    ) {
+        usbDac = capability
+        usbDacInfo = info
+        if (!isReleased) applyBitPerfect(rebuildPipeline = true)
+    }
+
+    /**
+     * 直通落地的唯一下发点：旁路开关、路由偏好、增益/音量钉位、状态刷新。
+     * 生效 = 开关开且 DAC 在场；无设备时全部不旁路（不为不存在的 DAC
+     * 降级外放/耳机），界面显示未生效。
+     */
+    private fun applyBitPerfect(rebuildPipeline: Boolean) {
+        val active = effectOptions.usbBitPerfectEnabled && usbDac != null
+        val wasActive = bitPerfectActive
+        bitPerfectActive = active
+        spectrumProcessor.bypassEffects = active
+        spatialProcessor.bypass = active
+        personalHrtfProcessor.bypass = active
+        balanceProcessor.bypass = active
+        processorChain.setBypass(active)
+        hiresProcessor.targetRate = if (active) 0 else effectOptions.hiresTarget
+        runCatching {
+            exoPlayer.setPreferredAudioDevice(if (active) usbDacInfo else null)
+        }
+        if (active) {
+            // 淡化包络清零：退出直通时不残留半路音量
+            fadeInJob?.cancel()
+            envelopeVolume = 1f
+        }
+        applyGainChain()
+        applyVolume()
+        refreshBitPerfectState()
+        if (!rebuildPipeline || wasActive == active || isReleased ||
+            queuePending || exoPlayer.mediaItemCount == 0
+        ) {
+            return
+        }
+        if (effectOptions.dopEnabled && currentSongIsDsd()) {
+            // DSD 格式可能在 PCM/DoP 间切换，必须重建源（seek 不换 Extractor 格式）
+            rebuildCurrent()
+        } else {
+            // seek 到当前位置触发管道重建：旁路处理器的 configure(NOT_SET) 才生效
+            exoPlayer.seekTo(exoPlayer.currentPosition.coerceAtLeast(0L))
+        }
+    }
+
+    private fun currentSongIsDsd(): Boolean {
+        val song = _state.value.currentSong ?: return false
+        return lastDsdSongKey == keyOf(song)
+    }
+
+    /**
+     * Extractor 解析到 DSD 流时回调（Loader 线程）：记录流信息供状态显示，
+     * 并按「DoP 意图 + 直通生效 + DAC 报告载波率/24bit + 系统版本」判定。
+     * 任一不满足就转 PCM，原因进状态文案，不假装 DoP 在跑。
+     */
+    private fun decideDop(info: DsdStreamInfo): Boolean {
+        lastDsdInfo = info
+        lastDsdSongKey = _state.value.currentSong?.let { keyOf(it) }
+        refreshBitPerfectState()
+        if (!effectOptions.dopEnabled) return false
+        return BitPerfectLogic.dopAvailability(
+            bitPerfectActive = bitPerfectActive,
+            device = usbDac,
+            carrierRate = info.dopCarrierRate,
+            sdkInt = UsbDacMonitor.sdkInt,
+        ).first
+    }
+
+    /** 组装直通状态进 PlaybackState（设备/格式/开关任一变化都走这里） */
+    private fun refreshBitPerfectState() {
+        if (isReleased) return
+        val carrierRate = lastDsdInfo?.dopCarrierRate
+            ?.takeIf { currentSongIsDsd() }
+        val next = BitPerfectLogic.state(
+            enabled = effectOptions.usbBitPerfectEnabled,
+            dopEnabled = effectOptions.dopEnabled,
+            device = usbDac,
+            output = probeFormat,
+            dopCarrierRate = carrierRate,
+            sdkInt = UsbDacMonitor.sdkInt,
+        )
+        if (_state.value.bitPerfect != next) {
+            updateState { it.copy(bitPerfect = next) }
+        }
+    }
+
     override fun setHrtf(enabled: Boolean): Boolean {
         if (isReleased) return false
         val ok = spectrumProcessor.setHrtf(enabled)
         if (ok && enabled) {
             headTracker.start()
-        } else {
+        } else if (!headTrackingOn) {
+            // 传感器与头部追踪共用：头追还开着就不能注销
             headTracker.stop()
         }
         // 只持久化意图：重启不自动开（传感器/耳机状态每次不同），
@@ -1548,6 +1904,13 @@ class ExoMusicPlayer @Inject constructor(
      * 合成增益恒 >0（dB 换算），满足 C 层增益契约，绝不用 gain=0 静音。
      */
     private fun applyGainChain() {
+        if (bitPerfectActive) {
+            // 直通：增益钉 1.0 且不许改样本（主增益/响度/听力上限全部旁路，
+            // 界面明示听力上限同时失效）。增益契约 gain<=0/NaN 回退 1.0 在此恒满足。
+            spectrumProcessor.gain = 1f
+            spectrumProcessor.allowSampleModification = false
+            return
+        }
         val loudnessDb = if (featureOptions.loudnessEnabled) loudnessGainDbCurrent else 0f
         val totalGain = masterGain * PlaybackFeatureMath.dbToGain(loudnessDb)
         // 听力保护封顶在唯一下发点强制：主增益/响度怎么调都绕不过上限；
@@ -1587,7 +1950,21 @@ class ExoMusicPlayer @Inject constructor(
             options.eqPresetName,
             options.eqCustomName,
         )
-        if (options.reverbPreset != 0) {
+        if (options.irSourceKind != AudioEffectOptions.IR_SOURCE_BUILTIN) {
+            // 合成/导入 IR 恢复：先装 IR（套校准干湿），再下发用户存的
+            // 效果量与干/湿覆盖校准值。IR 解析不到（文件被删等）如实
+            // 回退内置载体房间，不假装自定义 IR 还在。
+            val restored = setCustomIr(
+                options.irSourceKind, options.irSynthId, options.irImportedId,
+            )
+            if (restored) {
+                setReverbWet(options.reverbWet)
+                setReverbMix(options.reverbDry, options.reverbWetGain)
+            } else if (options.reverbPreset != 0) {
+                setReverb(options.reverbPreset, options.reverbWet)
+                setReverbMix(options.reverbDry, options.reverbWetGain)
+            }
+        } else if (options.reverbPreset != 0) {
             setReverb(options.reverbPreset, options.reverbWet)
             setReverbMix(options.reverbDry, options.reverbWetGain)
         }
@@ -1600,6 +1977,20 @@ class ExoMusicPlayer @Inject constructor(
             options.multibandThresholdDb,
             options.multibandRatio,
             options.multibandExciter,
+        )
+        setExpander(
+            options.expanderEnabled,
+            options.expanderMode,
+            options.expanderThresholdDb,
+            options.expanderRatio,
+            options.expanderAttackMs,
+            options.expanderReleaseMs,
+        )
+        setRoomEq(
+            options.roomEqEnabled,
+            options.roomEqProfileName,
+            options.roomEqGainsDb,
+            options.roomEqStrength,
         )
         setHeadphoneEq(
             options.headphoneEqEnabled,
@@ -1625,7 +2016,11 @@ class ExoMusicPlayer @Inject constructor(
             options.vinylNoise,
             options.vinylWow,
         )
-        hiresProcessor.targetRate = options.hiresTarget
+        hiresProcessor.targetRate =
+            if (options.usbBitPerfectEnabled) 0 else options.hiresTarget
+        // 个人 HRTF 档案按持久化恢复（头追不自动开传感器，见字段注释）；
+        // 空间链合成一次：手动锚点 + 个人 HRTF 独占 ITD/头影的剥离就位
+        applySpatialChain()
     }
 
     private fun persistFeatureOptions(transform: (PlaybackOptions) -> PlaybackOptions) {
@@ -1810,6 +2205,92 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /**
+     * 动态范围扩展器：下发处理器 + 持久化音效偏好。
+     * 参数先经 NativeExpander.Params.normalized 钳制（非有限回退默认）。
+     * 挂在 EQ 后、多段压缩前，与多段压缩可共存但方向相反（界面标注）。
+     */
+    override fun setExpander(
+        enabled: Boolean,
+        mode: Int,
+        thresholdDb: Float,
+        ratio: Float,
+        attackMs: Float,
+        releaseMs: Float,
+    ) {
+        if (isReleased) return
+        val params = NativeExpander.Params(
+            mode = mode,
+            thresholdDb = thresholdDb,
+            ratio = ratio,
+            attackMs = attackMs,
+            releaseMs = releaseMs,
+        ).normalized()
+        spectrumProcessor.setExpander(enabled, params)
+        persistEffectOptions {
+            it.copy(
+                expanderEnabled = enabled,
+                expanderMode = params.mode,
+                expanderThresholdDb = params.thresholdDb,
+                expanderRatio = params.ratio,
+                expanderAttackMs = params.attackMs,
+                expanderReleaseMs = params.releaseMs,
+            )
+        }
+        updateState {
+            it.copy(
+                expanderEnabled = enabled,
+                expanderMode = params.mode,
+                expanderThresholdDb = params.thresholdDb,
+                expanderRatio = params.ratio,
+                expanderAttackMs = params.attackMs,
+                expanderReleaseMs = params.releaseMs,
+            )
+        }
+    }
+
+    /**
+     * 房间声学修正 EQ：下发处理器（强度缩放后的曲线）+ 持久化。
+     * 原始曲线与强度分开存，拖强度推子不改测量结果本身；
+     * 增益钳在 -12..+6dB（防爆音限幅，与 RoomCorrection 一致）。
+     */
+    override fun setRoomEq(
+        enabled: Boolean,
+        profileName: String?,
+        gainsDb: List<Float>,
+        strength: Float,
+    ) {
+        if (isReleased) return
+        val safeStrength = if (strength.isFinite()) {
+            strength.coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val safeGains = List(AudioEffectOptions.EQ_BAND_COUNT) { index ->
+            val db = gainsDb.getOrNull(index) ?: 0f
+            if (db.isFinite()) db.coerceIn(-12f, 6f) else 0f
+        }
+        spectrumProcessor.setRoomEq(
+            enabled,
+            FloatArray(safeGains.size) { safeGains[it] * safeStrength },
+        )
+        persistEffectOptions {
+            it.copy(
+                roomEqEnabled = enabled,
+                roomEqProfileName = profileName,
+                roomEqGainsDb = safeGains,
+                roomEqStrength = safeStrength,
+            )
+        }
+        updateState {
+            it.copy(
+                roomEqEnabled = enabled,
+                roomEqProfileName = profileName,
+                roomEqStrength = safeStrength,
+            )
+        }
+    }
+
+    /**
      * 高质量变速/变调开关：链内路由 Sonic ↔ 相位声码器，立即生效。
      * 进度公式两条路一致，切换不跳进度；听感延迟差约 93ms（44.1k）。
      */
@@ -1873,10 +2354,148 @@ class ExoMusicPlayer @Inject constructor(
         val safeX = if (x.isFinite()) x.coerceIn(-1f, 1f) else 0f
         val safeY = if (y.isFinite()) y.coerceIn(-1f, 1f) else 0f
         spatialState = SpatialPlacementState(enabled, safeX, safeY)
-        spatialProcessor.setPlacement(enabled, safeX, safeY)
         if (persist) spatialPlacementStore.save(spatialState)
+        applySpatialChain()
         updateState {
             it.copy(spatialEnabled = enabled, spatialX = safeX, spatialY = safeY)
+        }
+    }
+
+    /**
+     * 声场链唯一合成点：手动锚点 × 头部追踪相对方位 → 空间处理器参数，
+     * 相对方位 → 个人 HRTF 处理器。任何一侧变化都走这里，
+     * 不许各 setter 直写处理器互相覆盖。
+     */
+    private fun applySpatialChain() {
+        val options = effectOptions
+        val result = HeadTrackingLogic.solveSpatialChain(
+            manualEnabled = spatialState.enabled,
+            manualX = spatialState.x,
+            manualY = spatialState.y,
+            headTrackingEnabled = headTrackingOn,
+            headYawRad = smoothedHeadYawRad,
+            sensitivity = headTrackingSensitivity,
+            personalHrtfOwnsBinaural = options.personalHrtfEnabled,
+        )
+        spatialProcessor.setParams(result.params)
+        personalHrtfProcessor.setConfig(
+            enabled = options.personalHrtfEnabled,
+            profile = if (options.personalHrtfAbPersonal) {
+                PersonalHrtfProfile(
+                    headCircumferenceCm = options.personalHrtfHeadCircumferenceCm,
+                    earHeightMm = options.personalHrtfEarHeightMm,
+                    earWidthMm = options.personalHrtfEarWidthMm,
+                )
+            } else {
+                PersonalHrtfProfile.GENERIC
+            },
+            azimuthRad = result.azimuthRad,
+        )
+    }
+
+    override fun setHeadTracking(enabled: Boolean, sensitivity: Float): Boolean {
+        if (isReleased) return false
+        headTrackingSensitivity = HeadTrackingLogic.clampSensitivity(sensitivity)
+        if (enabled && !headTracker.available) {
+            // 无传感器如实不可用：不记意图、不假装开启
+            headTrackingOn = false
+            persistEffectOptions {
+                it.copy(
+                    headTrackingWanted = false,
+                    headTrackingSensitivity = headTrackingSensitivity,
+                )
+            }
+            updateState {
+                it.copy(
+                    headTrackingEnabled = false,
+                    headTrackingAvailable = false,
+                    headTrackingPendingRestore = false,
+                    headTrackingSensitivity = headTrackingSensitivity,
+                )
+            }
+            applySpatialChain()
+            return false
+        }
+        val wasOn = headTrackingOn
+        headTrackingOn = enabled
+        if (enabled && !wasOn) {
+            // 开启即校准：当前朝向为正前，平滑器归零不跳变。
+            // 已开着时重复调用（调灵敏度）不重新校准、不重启传感器。
+            headYawSmoother.reset()
+            smoothedHeadYawRad = 0f
+            lastHeadPoseNanos = 0L
+            _headYawDegrees.value = 0f
+            headTracker.start()
+            headTracker.recalibrate()
+        } else if (!enabled && wasOn && !_state.value.hrtfEnabled) {
+            // 关且 Steam HRTF 也没在用传感器：注销，零耗电
+            headTracker.stop()
+            smoothedHeadYawRad = 0f
+            _headYawDegrees.value = 0f
+        }
+        persistEffectOptions {
+            it.copy(
+                headTrackingWanted = enabled,
+                headTrackingSensitivity = headTrackingSensitivity,
+            )
+        }
+        applySpatialChain()
+        updateState {
+            it.copy(
+                headTrackingEnabled = enabled,
+                headTrackingAvailable = headTracker.available,
+                headTrackingPendingRestore = false,
+                headTrackingSensitivity = headTrackingSensitivity,
+            )
+        }
+        return enabled
+    }
+
+    override fun calibrateHeadTracking() {
+        if (isReleased || !headTrackingOn) return
+        headTracker.recalibrate()
+        headYawSmoother.reset()
+        smoothedHeadYawRad = 0f
+        _headYawDegrees.value = 0f
+        applySpatialChain()
+    }
+
+    override fun setPersonalHrtf(
+        enabled: Boolean,
+        abPersonal: Boolean,
+        headCircumferenceCm: Float,
+        earHeightMm: Float,
+        earWidthMm: Float,
+        persist: Boolean,
+    ) {
+        if (isReleased) return
+        val profile = PersonalHrtfProfile(
+            headCircumferenceCm, earHeightMm, earWidthMm,
+        ).normalized()
+        val transform: (AudioEffectOptions) -> AudioEffectOptions = {
+            it.copy(
+                personalHrtfEnabled = enabled,
+                personalHrtfAbPersonal = abPersonal,
+                personalHrtfHeadCircumferenceCm = profile.headCircumferenceCm,
+                personalHrtfEarHeightMm = profile.earHeightMm,
+                personalHrtfEarWidthMm = profile.earWidthMm,
+            )
+        }
+        if (persist) {
+            persistEffectOptions(transform)
+        } else {
+            // 拖滑杆预览：只改内存快照下发，不落盘（松手 persist=true 提交）
+            effectOptions = transform(effectOptions).normalized()
+        }
+        applySpatialChain()
+        updateState {
+            it.copy(
+                personalHrtfEnabled = enabled,
+                personalHrtfAbPersonal = abPersonal,
+                personalHrtfHeadCircumferenceCm = profile.headCircumferenceCm,
+                personalHrtfEarHeightMm = profile.earHeightMm,
+                personalHrtfEarWidthMm = profile.earWidthMm,
+            )
         }
     }
 
@@ -2285,6 +2904,17 @@ class ExoMusicPlayer @Inject constructor(
                 multibandThresholdDb = effectOptions.multibandThresholdDb,
                 multibandRatio = effectOptions.multibandRatio,
                 multibandExciter = effectOptions.multibandExciter,
+                expanderEnabled = effectOptions.expanderEnabled,
+                expanderMode = effectOptions.expanderMode,
+                expanderThresholdDb = effectOptions.expanderThresholdDb,
+                expanderRatio = effectOptions.expanderRatio,
+                expanderAttackMs = effectOptions.expanderAttackMs,
+                expanderReleaseMs = effectOptions.expanderReleaseMs,
+                roomEqEnabled = effectOptions.roomEqEnabled,
+                roomEqProfileName = effectOptions.roomEqProfileName,
+                roomEqStrength = effectOptions.roomEqStrength,
+                irSourceKind = effectOptions.irSourceKind,
+                irLabel = irLabelOf(effectOptions),
                 headphoneEqEnabled = effectOptions.headphoneEqEnabled,
                 headphoneProfile = effectOptions.headphoneProfile,
                 headphoneStrength = effectOptions.headphoneStrength,
@@ -2295,6 +2925,15 @@ class ExoMusicPlayer @Inject constructor(
                 spatialEnabled = spatialState.enabled,
                 spatialX = spatialState.x,
                 spatialY = spatialState.y,
+                headTrackingEnabled = headTrackingOn,
+                headTrackingAvailable = headTracker.available,
+                headTrackingSensitivity = headTrackingSensitivity,
+                personalHrtfEnabled = effectOptions.personalHrtfEnabled,
+                personalHrtfAbPersonal = effectOptions.personalHrtfAbPersonal,
+                personalHrtfHeadCircumferenceCm =
+                    effectOptions.personalHrtfHeadCircumferenceCm,
+                personalHrtfEarHeightMm = effectOptions.personalHrtfEarHeightMm,
+                personalHrtfEarWidthMm = effectOptions.personalHrtfEarWidthMm,
                 declipEnabled = effectOptions.declipEnabled,
                 declipStrength = effectOptions.declipStrength,
                 denoiseEnabled = effectOptions.denoiseEnabled,
@@ -2331,6 +2970,7 @@ class ExoMusicPlayer @Inject constructor(
         // 先停传感器线程，再放播放器：否则传感器可能往已释放的会话下发姿态
         headTracker.stop()
         meteredNetworkMonitor.release()
+        usbDacMonitor.stop()
         exoPlayer.removeListener(listener)
         exoPlayer.release()
         _state.update { it.copy(isPlaying = false, playWhenReady = false, isBuffering = false) }
@@ -2785,7 +3425,7 @@ class ExoMusicPlayer @Inject constructor(
             waveformTargetDurationMs = durationMs
             spectrumProcessor.setWaveformTarget(durationMs, positionMs, reset = true)
         }
-        if (playing && featureOptions.silenceTrimEnabled && songKey != null &&
+        if (playing && !bitPerfectActive && featureOptions.silenceTrimEnabled && songKey != null &&
             silenceTrimTicker(positionMs, durationMs, snapshot, songKey)
         ) {
             return
@@ -3132,6 +3772,17 @@ class ExoMusicPlayer @Inject constructor(
             multibandThresholdDb = effectOptions.multibandThresholdDb,
             multibandRatio = effectOptions.multibandRatio,
             multibandExciter = effectOptions.multibandExciter,
+            expanderEnabled = effectOptions.expanderEnabled,
+            expanderMode = effectOptions.expanderMode,
+            expanderThresholdDb = effectOptions.expanderThresholdDb,
+            expanderRatio = effectOptions.expanderRatio,
+            expanderAttackMs = effectOptions.expanderAttackMs,
+            expanderReleaseMs = effectOptions.expanderReleaseMs,
+            roomEqEnabled = effectOptions.roomEqEnabled,
+            roomEqProfileName = effectOptions.roomEqProfileName,
+            roomEqStrength = effectOptions.roomEqStrength,
+            irSourceKind = effectOptions.irSourceKind,
+            irLabel = irLabelOf(effectOptions),
             headphoneEqEnabled = effectOptions.headphoneEqEnabled,
             headphoneProfile = effectOptions.headphoneProfile,
             headphoneStrength = effectOptions.headphoneStrength,
@@ -3142,6 +3793,15 @@ class ExoMusicPlayer @Inject constructor(
             spatialEnabled = spatialState.enabled,
             spatialX = spatialState.x,
             spatialY = spatialState.y,
+            headTrackingEnabled = headTrackingOn,
+            headTrackingAvailable = headTracker.available,
+            headTrackingSensitivity = headTrackingSensitivity,
+            personalHrtfEnabled = effectOptions.personalHrtfEnabled,
+            personalHrtfAbPersonal = effectOptions.personalHrtfAbPersonal,
+            personalHrtfHeadCircumferenceCm =
+                effectOptions.personalHrtfHeadCircumferenceCm,
+            personalHrtfEarHeightMm = effectOptions.personalHrtfEarHeightMm,
+            personalHrtfEarWidthMm = effectOptions.personalHrtfEarWidthMm,
             declipEnabled = effectOptions.declipEnabled,
             declipStrength = effectOptions.declipStrength,
             denoiseEnabled = effectOptions.denoiseEnabled,
@@ -3349,6 +4009,9 @@ class ExoMusicPlayer @Inject constructor(
          * 3. 真机已经证明：关掉它时能出声，说明播放链路本身是通的。
          */
         const val AUDIO_TAP_ENABLED = true
+
+        /** 合成/导入 IR 的载体房间号（大厅）：只驱动卷积路径，来源单独标记 */
+        const val CUSTOM_IR_CARRIER_PRESET = 3
 
         /** 进度 tick 只写独立流（叶子收集），可以比旧的 500ms 密一倍换平滑 */
         const val PROGRESS_INTERVAL_MS = 250L

@@ -101,11 +101,13 @@ internal fun SettingsPageContent(
         SettingsPage.THEME -> ThemePage()
         SettingsPage.INTERFACE -> InterfacePage(onNavigate)
         SettingsPage.PLAYBACK -> PlaybackPage(state, viewModel)
+        SettingsPage.USB_DAC_DSD -> UsbDacDsdPage()
         SettingsPage.PLAYER -> PlayerPage()
         SettingsPage.LYRIC_APP -> LyricAppPage(onNavigate)
         SettingsPage.DESKTOP_LYRIC -> DesktopLyricSettingsSection()
         SettingsPage.NOTIFICATION -> NotificationPage(state, viewModel, onNavigate)
         SettingsPage.PRACTICE_HEARING -> PracticeHearingPage()
+        SettingsPage.ROOM_IR -> RoomIrPage()
         SettingsPage.FOCUS_STATS -> FocusAndStatsPage()
         SettingsPage.ACCOUNTS -> AccountsPage(state)
         SettingsPage.RESOLVER -> ResolverPage(state, viewModel)
@@ -1032,7 +1034,8 @@ private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = {
             try {
-                filePicker.launch(arrayOf("audio/*"))
+                // DSD 常被标成 octet-stream，一并放行（选错文件会如实报错）
+                filePicker.launch(arrayOf("audio/*", "application/octet-stream"))
             } catch (e: ActivityNotFoundException) {
                 Toast.makeText(context, "这台设备没有可用的文件选择器", Toast.LENGTH_LONG)
                     .show()
@@ -1291,7 +1294,8 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
 
     SettingsSectionTitle("导出")
     SettingsNote(
-        "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词设置导出为单个文件；" +
+        "把收藏、歌单、最近播放、播放/音效设置与预设、主题与字体选择、问候昵称、界面与桌面歌词（含版式/对齐/第二行）、" +
+            "番茄专注设置与记录、流量历史聚合、敲击切歌与空间声场设置导出为单个文件；" +
             "文件带格式版本与校验和，损坏会被拒绝。与资料库页的备份是同一份数据。",
     )
     SettingsNote(
@@ -1364,6 +1368,21 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
                                     "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"} · " +
                                     "界面/桌面歌词设置 ${if (currentPreview.hasExtraSettings) "有" else "无"}",
                             )
+                            currentPreview.desktopLyricStyleLabel?.let { label ->
+                                appendLine("桌面歌词版式 $label（含对齐/第二行设置）")
+                            }
+                            if (currentPreview.focusRecordCount > 0) {
+                                appendLine(
+                                    "番茄专注记录 ${currentPreview.focusRecordCount} 条" +
+                                        "（含专注设置）",
+                                )
+                            }
+                            if (currentPreview.hasDataUsageHistory) {
+                                appendLine("流量历史聚合 有（覆盖恢复时整体替换）")
+                            }
+                            if (currentPreview.hasSensorSettings) {
+                                appendLine("敲击切歌/空间声场设置 有")
+                            }
                             if (currentPreview.downloadedFontCount > 0) {
                                 appendLine(
                                     "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +

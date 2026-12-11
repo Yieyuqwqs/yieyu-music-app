@@ -294,4 +294,92 @@ class BackupCodecTest {
         assertEquals(false, oldData.theme?.lyricDuetEnabled)
         assertEquals(null, oldData.extra?.songNotesText)
     }
+
+    @Test
+    fun desktopLyricLayout_roundTripsAndOldBackupAbsent() {
+        // 四版式/对齐/第二行（译文/罗马音优先）往返
+        val exported = export(
+            extra = ExtraAppSettings(
+                desktopLyricStyle = "CARD",
+                desktopLyricAlign = "LEFT",
+                desktopLyricSecondLine = "ROMA",
+            ),
+        )
+        val data = BackupCodec.decode(exported)
+        assertEquals("CARD", data.extra?.desktopLyricStyle)
+        assertEquals("LEFT", data.extra?.desktopLyricAlign)
+        assertEquals("ROMA", data.extra?.desktopLyricSecondLine)
+        // 旧备份（extra 里没有这三行）：解码为 null、校验和照常通过，
+        // 导入层据此保留本机版式
+        val oldStyle = export(extra = ExtraAppSettings(language = "ZH"))
+        assertFalse(oldStyle.contains("desktopLyricStyle"))
+        assertFalse(oldStyle.contains("desktopLyricSecondLine"))
+        val oldData = BackupCodec.decode(oldStyle)
+        assertEquals(null, oldData.extra?.desktopLyricStyle)
+        assertEquals(null, oldData.extra?.desktopLyricAlign)
+        assertEquals(null, oldData.extra?.desktopLyricSecondLine)
+    }
+
+    @Test
+    fun focusDataTapSpatial_roundTripAndOldBackupAbsent() {
+        val exported = export(
+            extra = ExtraAppSettings(
+                focusMinutes = 45,
+                focusSoundMode = "PINK_NOISE",
+                focusRecordsText = "1700000000000,45,2700000,1,1700002700000",
+                dataUsageText = "1700000000000,netease,PLAYBACK,2000,500,300",
+                tapSkipEnabled = true,
+                tapSkipSensitivity = "HIGH",
+                spatialEnabled = true,
+                spatialX = -0.5f,
+                spatialY = 0.75f,
+            ),
+        )
+        val data = BackupCodec.decode(exported)
+        assertEquals(45, data.extra?.focusMinutes)
+        assertEquals("PINK_NOISE", data.extra?.focusSoundMode)
+        assertTrue(data.extra?.focusRecordsText!!.contains("2700000"))
+        assertTrue(data.extra?.dataUsageText!!.contains("netease"))
+        assertEquals(true, data.extra?.tapSkipEnabled)
+        assertEquals("HIGH", data.extra?.tapSkipSensitivity)
+        assertEquals(true, data.extra?.spatialEnabled)
+        assertEquals(-0.5f, data.extra?.spatialX)
+        assertEquals(0.75f, data.extra?.spatialY)
+
+        // 旧备份：新字段全缺席 -> 全 null、校验和通过，导入不覆盖本机
+        val oldStyle = export(extra = ExtraAppSettings(language = "ZH"))
+        for (field in listOf(
+            "focusMinutes", "focusRecordsText", "dataUsageText",
+            "tapSkipEnabled", "spatialEnabled", "spatialX",
+        )) {
+            assertFalse("旧形态不应含 $field", oldStyle.contains(field))
+        }
+        val oldData = BackupCodec.decode(oldStyle)
+        assertEquals(null, oldData.extra?.focusMinutes)
+        assertEquals(null, oldData.extra?.focusRecordsText)
+        assertEquals(null, oldData.extra?.dataUsageText)
+        assertEquals(null, oldData.extra?.tapSkipEnabled)
+        assertEquals(null, oldData.extra?.spatialX)
+    }
+
+    @Test
+    fun focusDataTapSpatial_dirtyValuesSanitized() {
+        // 脏备份：非法档位/未知枚举整项丢弃，声场位置钳到 -1..1
+        // ——不把脏值喂给控制器
+        val exported = export(
+            extra = ExtraAppSettings(
+                focusMinutes = 999,
+                focusSoundMode = "LOUD_NOISE",
+                tapSkipSensitivity = "ULTRA",
+                spatialX = 5f,
+                spatialY = -5f,
+            ),
+        )
+        val data = BackupCodec.decode(exported)
+        assertEquals(null, data.extra?.focusMinutes)
+        assertEquals(null, data.extra?.focusSoundMode)
+        assertEquals(null, data.extra?.tapSkipSensitivity)
+        assertEquals(1f, data.extra?.spatialX)
+        assertEquals(-1f, data.extra?.spatialY)
+    }
 }

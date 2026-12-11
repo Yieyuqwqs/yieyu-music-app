@@ -300,6 +300,38 @@ int yieyu_session_set_multiband(yieyu_session *session, int enabled,
 /** 当前是否启用多段压缩（1 = 启用）。给自检用。 */
 int yieyu_session_multiband_enabled(yieyu_session *session);
 
+/**
+ * 动态范围扩展器：mode 0 向下扩展（压低阈值以下，最大衰减 30dB）
+ * 1 向上扩展（抬高阈值以上，最大增益 +12dB + 软限幅）；
+ * threshold_db -60..0，ratio 1..10，attack_ms 0.1..100，
+ * release_ms 10..1000，6dB 软拐点。
+ * 插在 EQ 之后、多段压缩之前：先扩展再压缩——向下扩展先压底噪，
+ * 多段压缩的 makeup/激励才不会把底噪抬起来；向上扩展的峰值由
+ * 多段压缩软限幅兜底。两者可共存但方向相反（放大 vs 压小动态），
+ * 同时拉满互相抵消，界面如实标注、不互斥。
+ * enabled=0 时会话完全不调用内核（逐字节直通）；首次启用才建内核。
+ * 任一参数非有限/模式非法整组拒绝、旧设置保留。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来
+ */
+int yieyu_session_set_expander(yieyu_session *session, int enabled,
+                               int mode, float threshold_db, float ratio,
+                               float attack_ms, float release_ms);
+
+/** 当前是否启用扩展器（1 = 启用）。给自检用。 */
+int yieyu_session_expander_enabled(yieyu_session *session);
+
+/**
+ * 房间声学修正 EQ：扫频测量生成的 31 段校正曲线（dB，count 不足
+ * 补 0、超出截断，非有限段按 0 处理，增益钳在 -12..+6 防爆音）。
+ * 用第二个 EQ31 内核实例（自带 headroom 预衰减），与用户 31 段 EQ
+ * 互不覆盖。插在链尾（耳机校正之后）：房间修正作用于最终送进
+ * 房间的全部声音（混响尾巴也在内）。从未启用不建内核、零成本；
+ * 启用过后常驻调用，关闭时内核交叉淡出后逐字节直通。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来（旧设置保留）
+ */
+int yieyu_session_set_room_eq(yieyu_session *session, int enabled,
+                              const float *gains_db, int count);
+
 /** 当前是否启用味精（1 = 启用）。给自检用。 */
 int yieyu_session_vinyl_enabled(yieyu_session *session);
 

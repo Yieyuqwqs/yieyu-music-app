@@ -122,6 +122,8 @@ class SessionMusicPlayer @Inject constructor(
 
     override val beatPulse: StateFlow<Float> get() = engine.beatPulse
 
+    override val headYawDegrees: StateFlow<Float> get() = engine.headYawDegrees
+
     override suspend fun audioFeaturesSnapshot(): Map<String, SongAudioFeatures> =
         engine.audioFeaturesSnapshot()
 
@@ -192,6 +194,14 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun setReverbMix(dry: Float, wetGain: Float) = engine.setReverbMix(dry, wetGain)
 
+    override fun setReverbWet(wet: Float) = engine.setReverbWet(wet)
+
+    override fun setCustomIr(
+        kind: Int,
+        synthId: String?,
+        importedId: String?,
+    ): Boolean = engine.setCustomIr(kind, synthId, importedId)
+
     override val reverbIrReady: Boolean get() = engine.reverbIrReady
 
     override fun setHiresTarget(targetRate: Int) = engine.setHiresTarget(targetRate)
@@ -244,6 +254,22 @@ class SessionMusicPlayer @Inject constructor(
         persist: Boolean,
     ) = engine.setSpatialPlacement(enabled, x, y, persist)
 
+    override fun setHeadTracking(enabled: Boolean, sensitivity: Float): Boolean =
+        engine.setHeadTracking(enabled, sensitivity)
+
+    override fun calibrateHeadTracking() = engine.calibrateHeadTracking()
+
+    override fun setPersonalHrtf(
+        enabled: Boolean,
+        abPersonal: Boolean,
+        headCircumferenceCm: Float,
+        earHeightMm: Float,
+        earWidthMm: Float,
+        persist: Boolean,
+    ) = engine.setPersonalHrtf(
+        enabled, abPersonal, headCircumferenceCm, earHeightMm, earWidthMm, persist,
+    )
+
     override fun setRestore(
         declipEnabled: Boolean,
         declipStrength: Float,
@@ -261,6 +287,24 @@ class SessionMusicPlayer @Inject constructor(
         ratio: List<Float>,
         exciter: Float,
     ) = engine.setMultiband(enabled, preset, gainDb, thresholdDb, ratio, exciter)
+
+    override fun setExpander(
+        enabled: Boolean,
+        mode: Int,
+        thresholdDb: Float,
+        ratio: Float,
+        attackMs: Float,
+        releaseMs: Float,
+    ) = engine.setExpander(
+        enabled, mode, thresholdDb, ratio, attackMs, releaseMs,
+    )
+
+    override fun setRoomEq(
+        enabled: Boolean,
+        profileName: String?,
+        gainsDb: List<Float>,
+        strength: Float,
+    ) = engine.setRoomEq(enabled, profileName, gainsDb, strength)
 
     override fun setHqStretch(enabled: Boolean) =
         engine.setHqStretch(enabled)
@@ -324,6 +368,10 @@ class SessionMusicPlayer @Inject constructor(
         song: com.yieyu.core.domain.model.Song,
         onProgress: (Float) -> Unit,
     ): com.yieyu.core.domain.model.Song = engine.renderReversed(song, onProgress)
+
+    override fun setUsbBitPerfect(enabled: Boolean) = engine.setUsbBitPerfect(enabled)
+
+    override fun setDopEnabled(enabled: Boolean) = engine.setDopEnabled(enabled)
 
     override fun playAtPosition(
         song: com.yieyu.core.domain.model.Song,

@@ -96,7 +96,10 @@ class PlaygroundViewModel @Inject constructor(
 
     // ---------------------------------------------------------- 双耳双歌
 
-    fun dualPlay(side: EarSide, song: Song) = dualEar.play(side, song)
+    /** 选歌带资料库池作这只耳朵的队列，播完自动续播 */
+    fun dualPlay(side: EarSide, song: Song) = dualEar.play(side, song, pool())
+    fun dualNext(side: EarSide) = dualEar.next(side)
+    fun dualCycleMode(side: EarSide) = dualEar.cycleMode(side)
     fun dualToggle(side: EarSide) = dualEar.toggle(side)
     fun dualPlayBoth() = dualEar.playBoth()
     fun dualPauseBoth() = dualEar.pauseBoth()

@@ -136,6 +136,17 @@ class DlnaClient(context: Context) {
         Unit
     }
 
+    /** 恢复远程播放（暂停后继续，不重投直链） */
+    suspend fun play(renderer: DlnaProtocol.Renderer) = withContext(Dispatchers.IO) {
+        soap(
+            avTransport(renderer),
+            DlnaProtocol.AV_TRANSPORT_TYPE,
+            "Play",
+            DlnaProtocol.playBody(),
+        )
+        Unit
+    }
+
     suspend fun pause(renderer: DlnaProtocol.Renderer) = withContext(Dispatchers.IO) {
         soap(
             avTransport(renderer),
@@ -169,6 +180,34 @@ class DlnaClient(context: Context) {
             Unit
         }
 
+    /** 远程传输状态（队列续播轮询判定用） */
+    suspend fun transportInfo(
+        renderer: DlnaProtocol.Renderer,
+    ): DlnaProtocol.TransportInfo = withContext(Dispatchers.IO) {
+        DlnaProtocol.parseTransportInfo(
+            soap(
+                avTransport(renderer),
+                DlnaProtocol.AV_TRANSPORT_TYPE,
+                "GetTransportInfo",
+                DlnaProtocol.getTransportInfoBody(),
+            ),
+        )
+    }
+
+    /** 远程进度/时长（续播判定 + 停投回本机对齐用） */
+    suspend fun positionInfo(
+        renderer: DlnaProtocol.Renderer,
+    ): DlnaProtocol.PositionInfo = withContext(Dispatchers.IO) {
+        DlnaProtocol.parsePositionInfo(
+            soap(
+                avTransport(renderer),
+                DlnaProtocol.AV_TRANSPORT_TYPE,
+                "GetPositionInfo",
+                DlnaProtocol.getPositionInfoBody(),
+            ),
+        )
+    }
+
     private fun avTransport(renderer: DlnaProtocol.Renderer): String =
         renderer.avTransportControlUrl
             ?: throw IOException("「${renderer.name}」没有声明 AVTransport 服务")
@@ -188,12 +227,13 @@ class DlnaClient(context: Context) {
         }
     }
 
+    /** 发一条 SOAP 并返回回包文本（查询类动作要解析回包） */
     private fun soap(
         controlUrl: String,
         serviceType: String,
         action: String,
         body: String,
-    ) {
+    ): String {
         val connection = (URL(controlUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 4_000
@@ -228,6 +268,7 @@ class DlnaClient(context: Context) {
             DlnaProtocol.parseSoapFault(responseText)?.let { fault ->
                 throw IOException("渲染器拒绝了 $action：$fault")
             }
+            return responseText
         } finally {
             connection.disconnect()
         }

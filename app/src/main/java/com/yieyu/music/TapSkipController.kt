@@ -92,6 +92,12 @@ class TapSkipController @Inject constructor(
         detector.sensitivity = sensitivity
     }
 
+    /** 备份覆盖恢复：走既有 setter，传感器注册/注销与开关同步；null 保留本机 */
+    fun applyBackup(enabled: Boolean?, sensitivity: TapSensitivity?) {
+        sensitivity?.let { setSensitivity(it) }
+        enabled?.let { setEnabled(it) }
+    }
+
     private fun registerSensor() {
         val manager = sensorManager ?: return
         val sensor = accelerometer ?: return

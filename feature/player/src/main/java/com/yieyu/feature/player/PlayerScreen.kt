@@ -2001,6 +2001,7 @@ private fun MoreSheet(
                 AudioSection(state = state, onIntent = onIntent)
                 RestoreSection(state = state, onIntent = onIntent)
                 MultibandSection(state = state, onIntent = onIntent)
+                ExpanderSection(state = state, onIntent = onIntent)
                 HeadphoneSection(state = state, onIntent = onIntent)
                 ChannelSection(state = state, onIntent = onIntent)
                 NoiseMixSection()

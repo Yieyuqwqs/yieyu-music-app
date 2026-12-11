@@ -31,7 +31,7 @@ internal object TuningStateStore {
     fun restoreInto(state: PlayerUiState, persisted: AudioEffectOptions? = null): PlayerUiState {
         val saved = snapshot
         if (saved != null) {
-            return state.copy(
+            val restored = state.copy(
                 eqPreset = saved.eqPreset,
                 eqGains = saved.eqGains.copyOf(),
                 eqEnabled = saved.eqEnabled,
@@ -56,6 +56,12 @@ internal object TuningStateStore {
                 multibandThresholdDb = saved.multibandThresholdDb,
                 multibandRatio = saved.multibandRatio,
                 multibandExciter = saved.multibandExciter,
+                expanderEnabled = saved.expanderEnabled,
+                expanderMode = saved.expanderMode,
+                expanderThresholdDb = saved.expanderThresholdDb,
+                expanderRatio = saved.expanderRatio,
+                expanderAttackMs = saved.expanderAttackMs,
+                expanderReleaseMs = saved.expanderReleaseMs,
                 headphoneEqEnabled = saved.headphoneEqEnabled,
                 headphoneProfile = saved.headphoneProfile,
                 headphoneStrength = saved.headphoneStrength,
@@ -69,6 +75,31 @@ internal object TuningStateStore {
                 declipStrength = saved.declipStrength,
                 denoiseEnabled = saved.denoiseEnabled,
                 denoiseStrength = saved.denoiseStrength,
+                irSourceKind = saved.irSourceKind,
+                irLabel = saved.irLabel,
+            )
+            // IR 来源由设置页（IR 库）拥有、每次切换都落盘：快照可能
+            // 是切换前留下的，以持久化为准覆盖，避免面板显示旧 IR。
+            val options = persisted ?: return restored
+            return restored.copy(
+                irSourceKind = options.irSourceKind,
+                irLabel = when (options.irSourceKind) {
+                    1 -> com.yieyu.core.domain.util.IrLibrary
+                        .venue(options.irSynthId)?.label
+                    2 -> options.irImportedName
+                    else -> null
+                },
+                // 自定义 IR 时干湿以持久化为准（设置页切换时套了校准值）
+                reverbWet = if (options.irSourceKind != 0) {
+                    options.reverbWet
+                } else {
+                    restored.reverbWet
+                },
+                reverbDry = if (options.irSourceKind != 0) {
+                    options.reverbDry
+                } else {
+                    restored.reverbDry
+                },
             )
         }
         val options = persisted ?: return state
@@ -97,6 +128,19 @@ internal object TuningStateStore {
             multibandThresholdDb = options.multibandThresholdDb,
             multibandRatio = options.multibandRatio,
             multibandExciter = options.multibandExciter,
+            expanderEnabled = options.expanderEnabled,
+            expanderMode = options.expanderMode,
+            expanderThresholdDb = options.expanderThresholdDb,
+            expanderRatio = options.expanderRatio,
+            expanderAttackMs = options.expanderAttackMs,
+            expanderReleaseMs = options.expanderReleaseMs,
+            irSourceKind = options.irSourceKind,
+            irLabel = when (options.irSourceKind) {
+                1 -> com.yieyu.core.domain.util.IrLibrary
+                    .venue(options.irSynthId)?.label
+                2 -> options.irImportedName
+                else -> null
+            },
             headphoneEqEnabled = options.headphoneEqEnabled,
             headphoneProfile = options.headphoneProfile,
             headphoneStrength = options.headphoneStrength,

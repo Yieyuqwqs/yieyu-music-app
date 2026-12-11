@@ -165,4 +165,43 @@ class DataUsageTest {
         assertEquals(DataUsageSnapshot.MAX_DAYS, days.size)
         assertTrue(days.contains(today))
     }
+
+    @Test
+    fun codec_roundTripsAndDropsDirtyLines() {
+        var snapshot = DataUsageSnapshot()
+        snapshot = DataUsageLogic.record(
+            snapshot, today, "netease", DataCategory.PLAYBACK,
+            bytes = 2_000L, metered = true, savedBytesEstimate = 300L,
+        )
+        snapshot = DataUsageLogic.record(
+            snapshot, today - dayMs, "qq", DataCategory.API,
+            bytes = 500L, metered = false,
+        )
+        val decoded = DataUsageCodec.decode(DataUsageCodec.encode(snapshot))
+        assertEquals(snapshot.totalBytes, decoded.totalBytes)
+        assertEquals(snapshot.totalMeteredBytes, decoded.totalMeteredBytes)
+        assertEquals(
+            snapshot.totalSavedBytesEstimate,
+            decoded.totalSavedBytesEstimate,
+        )
+        assertEquals(2, decoded.entries.size)
+
+        // 脏备份：坏平台键（含路径/大写注入）、未知类别、坏数字整行丢弃，
+        // 合法行照常进账；空/空文本回空快照
+        val dirty = DataUsageCodec.decode(
+            listOf(
+                "$today,netease,PLAYBACK,100,40,0",
+                "$today,../../etc,PLAYBACK,999,999,0",
+                "$today,qq,NOPE,999,0,0",
+                "不是数字,qq,API,999,0,0",
+                "$today,qq,API,-5,0,0",
+            ).joinToString("\n"),
+        )
+        assertEquals(1, dirty.entries.size)
+        assertEquals(100L, dirty.totalBytes)
+        assertEquals(40L, dirty.totalMeteredBytes)
+        assertTrue(DataUsageCodec.decode(null).entries.isEmpty())
+        assertTrue(DataUsageCodec.decode("").entries.isEmpty())
+        assertEquals("", DataUsageCodec.encode(DataUsageSnapshot()))
+    }
 }

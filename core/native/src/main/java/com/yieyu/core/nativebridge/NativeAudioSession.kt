@@ -476,6 +476,42 @@ class NativeAudioSession(
         } ?: false
     }
 
+    /**
+     * 动态范围扩展器：挂在 EQ 后、多段压缩前。enabled=false 时会话
+     * 完全不调用内核（逐字节直通）；首次启用才建内核，建不起来
+     * 如实返回 false。参数先 normalized（非有限回退默认）。
+     */
+    fun setExpander(enabled: Boolean, params: NativeExpander.Params): Boolean {
+        val safe = params.normalized()
+        return guard.withHandle {
+            nativeSetExpander(
+                it,
+                enabled,
+                safe.mode,
+                safe.thresholdDb,
+                safe.ratio,
+                safe.attackMs,
+                safe.releaseMs,
+            ) != 0
+        } ?: false
+    }
+
+    /**
+     * 房间声学修正 EQ：31 段校正曲线（第二个 EQ31 实例，链尾）。
+     * 增益先统一钳到 -12..+6dB（防爆音限幅），非有限段回 0dB；
+     * 从未启用且 enabled=false 时不建内核。
+     */
+    fun setRoomEq(enabled: Boolean, gainsDb: FloatArray): Boolean {
+        val safe = FloatArray(31) { index ->
+            NativeValidate.clampFinite(
+                gainsDb.getOrNull(index) ?: 0f, -12f, 6f, 0f,
+            )
+        }
+        return guard.withHandle {
+            nativeSetRoomEq(it, enabled, safe) != 0
+        } ?: false
+    }
+
     /** 清空响度/假无损累积（切歌/seek）；不动效果状态 */
     fun resetAnalysis(): Boolean =
         guard.withHandle { nativeResetAnalysis(it) } != null
@@ -525,6 +561,22 @@ class NativeAudioSession(
         thresholdDb: FloatArray,
         ratio: FloatArray,
         exciter: Float,
+    ): Int
+
+    private external fun nativeSetExpander(
+        handle: Long,
+        enabled: Boolean,
+        mode: Int,
+        thresholdDb: Float,
+        ratio: Float,
+        attackMs: Float,
+        releaseMs: Float,
+    ): Int
+
+    private external fun nativeSetRoomEq(
+        handle: Long,
+        enabled: Boolean,
+        gainsDb: FloatArray,
     ): Int
 
     private external fun nativeSetHeadphoneEq(

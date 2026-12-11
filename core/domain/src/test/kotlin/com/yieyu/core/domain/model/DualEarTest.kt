@@ -4,6 +4,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,5 +65,79 @@ class DualEarTest {
         assertTrue(DualEarLogic.isSameSong(a, b))
         assertFalse(DualEarLogic.isSameSong(a, c))
         assertFalse(DualEarLogic.isSameSong(a, null))
+    }
+
+    private fun song(id: String) =
+        Song(id = id, title = "歌$id", artist = "歌手", source = MusicPlatform.NETEASE)
+
+    @Test
+    fun earQueue_poolDedupAndPickedIndex() {
+        val pool = listOf(song("a"), song("b"), song("a"), song("c"))
+        val queue = DualEarQueueLogic.buildQueue(pool, song("b"))
+        assertEquals(listOf("a", "b", "c"), queue.songs.map { it.id })
+        assertEquals(1, queue.index)
+        // 选的歌不在池里：单曲成队，不编造续播
+        val solo = DualEarQueueLogic.buildQueue(pool, song("z"))
+        assertEquals(listOf("z"), solo.songs.map { it.id })
+        assertEquals(0, solo.index)
+    }
+
+    @Test
+    fun earAutoNext_modes() {
+        assertEquals(
+            2,
+            DualEarQueueLogic.autoNextIndex(1, 3, DualEarPlayMode.SEQUENCE),
+        )
+        assertNull(
+            DualEarQueueLogic.autoNextIndex(2, 3, DualEarPlayMode.SEQUENCE),
+        )
+        assertEquals(
+            0,
+            DualEarQueueLogic.autoNextIndex(2, 3, DualEarPlayMode.LIST_LOOP),
+        )
+        assertEquals(
+            2,
+            DualEarQueueLogic.autoNextIndex(2, 3, DualEarPlayMode.SINGLE_LOOP),
+        )
+        // 随机候选撞当前曲顺延，不连播同一首
+        assertEquals(
+            2,
+            DualEarQueueLogic.autoNextIndex(1, 3, DualEarPlayMode.SHUFFLE, 1),
+        )
+        assertNull(DualEarQueueLogic.autoNextIndex(0, 0, DualEarPlayMode.LIST_LOOP))
+    }
+
+    @Test
+    fun earManualNext_singleLoopStillChangesSong() {
+        assertEquals(
+            0,
+            DualEarQueueLogic.manualNextIndex(2, 3, DualEarPlayMode.SINGLE_LOOP),
+        )
+        assertEquals(
+            0,
+            DualEarQueueLogic.manualNextIndex(2, 3, DualEarPlayMode.SEQUENCE),
+        )
+    }
+
+    @Test
+    fun dualEarAction_parseAndNotificationContent() {
+        assertEquals(
+            DualEarAction.LEFT_NEXT,
+            DualEarAction.fromAction("com.yieyu.action.dual_ear.LEFT_NEXT"),
+        )
+        assertNull(DualEarAction.fromAction("com.example.NOPE"))
+        assertNull(DualEarAction.fromAction(null))
+
+        val content = DualEarNotificationLogic.content(
+            left = DualEarNotificationLogic.EarLine(
+                song = song("a"), isPlaying = true,
+                queueIndex = 0, queueSize = 3,
+            ),
+            right = DualEarNotificationLogic.EarLine(song = null, isPlaying = false),
+        )
+        assertTrue(content.bigText.contains("左耳：歌a"))
+        assertTrue(content.bigText.contains("播放中"))
+        assertTrue(content.bigText.contains("队列 1/3"))
+        assertTrue(content.bigText.contains("右耳：未选歌"))
     }
 }

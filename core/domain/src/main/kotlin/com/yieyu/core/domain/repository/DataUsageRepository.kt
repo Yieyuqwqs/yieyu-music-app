@@ -31,4 +31,10 @@ interface DataUsageRepository {
 
     /** 清空全部流量统计（报告页的「清空」） */
     fun clear()
+
+    /**
+     * 整体替换流量聚合（备份覆盖恢复用）：实现须清洗后落盘，
+     * 并丢弃未落盘的 pending，避免旧账又被 flush 回来。
+     */
+    fun replaceSnapshot(snapshot: DataUsageSnapshot)
 }

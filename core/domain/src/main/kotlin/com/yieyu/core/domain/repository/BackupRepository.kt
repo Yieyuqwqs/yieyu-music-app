@@ -33,7 +33,26 @@ data class BackupPreview(
     val downloadedFontCount: Int = 0,
     /** 备份时用了视频壁纸（视频文件不随备份走，恢复保留本机壁纸） */
     val hasVideoWallpaper: Boolean = false,
-)
+    /** 桌面歌词版式枚举名（双行/单行/极简无底/卡片）；旧备份无此项为 null */
+    val desktopLyricStyle: String? = null,
+    /** 番茄专注记录条数（设置与记录随备份走）；旧备份为 0 */
+    val focusRecordCount: Int = 0,
+    /** 含流量历史聚合（按天×平台×类别字节）；旧备份为 false */
+    val hasDataUsageHistory: Boolean = false,
+    /** 含敲击切歌/空间声场等传感器与声场设置；旧备份为 false */
+    val hasSensorSettings: Boolean = false,
+) {
+    /** 桌面歌词版式的人话名；不认识的枚举名如实显示原名，不猜 */
+    val desktopLyricStyleLabel: String?
+        get() = when (desktopLyricStyle) {
+            null -> null
+            "DOUBLE" -> "双行"
+            "SINGLE" -> "单行"
+            "MINIMAL" -> "极简无底"
+            "CARD" -> "卡片"
+            else -> desktopLyricStyle
+        }
+}
 
 /** 备份文件不合法/损坏，[message] 是可直接给用户看的人话 */
 class BackupException(message: String) : Exception(message)
@@ -52,12 +71,17 @@ class BackupException(message: String) : Exception(message)
  * - 首页问候开关、昵称与签名入场动画开关；
  * - 动态取色模式与手动强调色、全局/歌词字体选择、已下载字体清单；
  * - app 层杂项设置（语言/底栏/手势/歌词推送/缓存上限/解析顺序/本地过滤/
- *   桌面歌词样式）与下载音质偏好（旧备份无此节，导入保留本机现值）；
+ *   桌面歌词样式含版式/对齐/第二行）与下载音质偏好
+ *   （旧备份无此节，导入保留本机现值）；
+ * - 番茄专注设置（时长档位/陪伴声音）与专注结算记录、流量历史聚合
+ *   （按天×平台×类别字节，无 URL/歌曲明细）、敲击切歌开关与灵敏度、
+ *   空间声场开关与位置（摇一摇/耳机续播/隔空手势在手势设置文本里）；
  * - 是否使用视频壁纸（仅标记，视频文件不进备份）。
  *
  * **明确排除**：解析服务地址与 API 密钥（RemoteApiSettings 全部）、
- * 任何 cookie/登录态、主题背景图/视频壁纸/字体文件与其本机路径、
- * 下载任务与下载目录授权、播放队列与进度、听歌统计、桌面歌词窗口位置。
+ * 任何 cookie/登录态/播放直链、主题背景图/视频壁纸/字体文件与其本机路径、
+ * 下载任务与下载目录授权、播放队列与进度、听歌统计、桌面歌词窗口位置、
+ * 进行中的专注会话。
  */
 interface BackupRepository {
 

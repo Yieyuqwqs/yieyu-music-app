@@ -26,6 +26,10 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
     var balance: Float = 0f
         private set
 
+    /** USB DAC 直通旁路：configure 返回 NOT_SET 整段跳过（切换时播放器 seek 重建管道） */
+    @Volatile
+    var bypass: Boolean = false
+
     @Volatile
     var monoMode: MonoMode = MonoMode.OFF
         private set
@@ -47,6 +51,10 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
         leftover = ByteArray(0)
+        if (bypass) {
+            active = false
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
         active = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
             inputAudioFormat.channelCount in 1..2
         if (!active) return AudioProcessor.AudioFormat.NOT_SET
@@ -58,6 +66,13 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        // 同 SpatialPlacementProcessor：立体声直通，单声道等 seek 重建
+        if (bypass && inputAudioFormat.channelCount == 2) {
+            val out = replaceOutputBuffer(inputBuffer.remaining())
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         if (!active) {
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)

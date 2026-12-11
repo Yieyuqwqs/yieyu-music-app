@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.util
 
+import com.yieyu.core.domain.model.Song
+
 /**
  * 音乐闹钟的纯逻辑（可单测）：下一次触发是几天后、音量渐强曲线。
  *
@@ -85,4 +87,145 @@ object MusicAlarmMath {
             else -> days.joinToString("、") { "周${names[it]}" }
         }
     }
+
+    // ------------------------------------------------------------ 选歌 / 贪睡
+
+    /** 闹钟到点播什么：当前队列（旧行为）/ 指定单曲 / 指定歌单 */
+    enum class AlarmSourceKind { QUEUE, SONG, PLAYLIST }
+
+    /**
+     * 到点实际要播的队列计划。[startIndex] 是首曲下标；
+     * [fallbackNote] 非空 = 指定来源失效、已回退，调用方必须如实
+     * 通知用户（不静默换歌、更不静默无声）；[queue] 为空 = 没得播，
+     * [fallbackNote] 即报错原因。
+     */
+    data class AlarmQueuePlan(
+        val queue: List<Song>,
+        val startIndex: Int,
+        val fallbackNote: String?,
+    )
+
+    /** 指定单曲快照是否还可用（id/歌名缺失的快照播不了，如实判失效） */
+    fun isUsableDesignated(song: Song?): Boolean =
+        song != null && song.id.isNotBlank() && song.title.isNotBlank()
+
+    /**
+     * 组装闹钟队列（纯逻辑）：
+     * - SONG：指定曲排首，后面接当前队列（去重）作失效回退尾巴——
+     *   指定曲解析失败时播放器自动跳过/闹钟看守切到下一首，不会无声；
+     * - PLAYLIST：整张歌单从第一首播，歌单内失效曲靠同样的跳过机制；
+     * - 指定来源失效（快照坏/歌单被删或已空）→ 回退当前队列当前位置，
+     *   并给出 [AlarmQueuePlan.fallbackNote]；
+     * - QUEUE / 回退：保持当前队列与当前下标（调用方 seek 到开头续播）。
+     */
+    fun resolveAlarmQueue(
+        kind: AlarmSourceKind,
+        designatedSong: Song?,
+        playlistSongs: List<Song>,
+        playlistName: String?,
+        currentQueue: List<Song>,
+        currentIndex: Int,
+    ): AlarmQueuePlan {
+        val currentStart = currentIndex.coerceIn(
+            0,
+            (currentQueue.size - 1).coerceAtLeast(0),
+        )
+        fun fallback(note: String): AlarmQueuePlan =
+            if (currentQueue.isEmpty()) {
+                AlarmQueuePlan(emptyList(), 0, note + "；当前队列也为空，没有可播放的歌曲")
+            } else {
+                AlarmQueuePlan(currentQueue, currentStart, note)
+            }
+        return when (kind) {
+            AlarmSourceKind.QUEUE ->
+                if (currentQueue.isEmpty()) {
+                    AlarmQueuePlan(
+                        emptyList(),
+                        0,
+                        "队列为空，没有可播放的歌曲（先在 App 里选好队列再设闹钟）",
+                    )
+                } else {
+                    AlarmQueuePlan(currentQueue, currentStart, null)
+                }
+            AlarmSourceKind.SONG -> {
+                if (!isUsableDesignated(designatedSong)) {
+                    fallback("闹钟指定单曲已失效（快照不完整）")
+                } else {
+                    val song = designatedSong!!
+                    val tail = currentQueue.filterNot {
+                        it.source == song.source && it.id == song.id
+                    }
+                    AlarmQueuePlan(listOf(song) + tail, 0, null)
+                }
+            }
+            AlarmSourceKind.PLAYLIST -> {
+                val usable = playlistSongs.filter { isUsableDesignated(it) }
+                if (usable.isEmpty()) {
+                    val name = playlistName?.takeIf { it.isNotBlank() }
+                        ?.let { "「$it」" } ?: "指定歌单"
+                    fallback("闹钟歌单$name 已被删除或为空")
+                } else {
+                    AlarmQueuePlan(usable, 0, null)
+                }
+            }
+        }
+    }
+
+    /** 贪睡时长可选档（分钟）；设置里只给这两档，逻辑层钳制兜底 */
+    val SNOOZE_MINUTE_OPTIONS: List<Int> = listOf(5, 10)
+    const val DEFAULT_SNOOZE_MINUTES = 5
+
+    /** 贪睡次数上限的合理范围：0 = 不许贪睡 */
+    const val MAX_SNOOZE_COUNT_LIMIT = 10
+    const val DEFAULT_SNOOZE_MAX_COUNT = 3
+
+    fun clampSnoozeMinutes(minutes: Int): Int =
+        if (minutes in SNOOZE_MINUTE_OPTIONS) minutes else DEFAULT_SNOOZE_MINUTES
+
+    fun clampSnoozeMaxCount(maxCount: Int): Int =
+        maxCount.coerceIn(0, MAX_SNOOZE_COUNT_LIMIT)
+
+    /**
+     * 一次贪睡的裁决。[allowed]=false 时 [reason] 是给用户看的人话；
+     * 允许时 [triggerAtMs] 是重排时刻、[nextCount] 是贪睡后的累计次数。
+     */
+    data class SnoozePlan(
+        val allowed: Boolean,
+        val triggerAtMs: Long,
+        val nextCount: Int,
+        val reason: String?,
+    )
+
+    fun snoozePlan(
+        nowMs: Long,
+        snoozeCount: Int,
+        snoozeMaxCount: Int,
+        snoozeMinutes: Int,
+    ): SnoozePlan {
+        val max = clampSnoozeMaxCount(snoozeMaxCount)
+        val count = snoozeCount.coerceAtLeast(0)
+        if (max == 0) {
+            return SnoozePlan(false, 0L, count, "贪睡已关闭（上限为 0 次）")
+        }
+        if (count >= max) {
+            return SnoozePlan(
+                false,
+                0L,
+                count,
+                "已贪睡 $count 次，达到上限 $max 次，该起床啦",
+            )
+        }
+        val minutes = clampSnoozeMinutes(snoozeMinutes)
+        return SnoozePlan(
+            allowed = true,
+            triggerAtMs = nowMs + minutes * 60_000L,
+            nextCount = count + 1,
+            reason = null,
+        )
+    }
+
+    /** 还能贪睡几次（界面按钮文案用）；0 = 不能再贪睡 */
+    fun snoozeRemaining(snoozeCount: Int, snoozeMaxCount: Int): Int =
+        (clampSnoozeMaxCount(snoozeMaxCount) - snoozeCount.coerceAtLeast(0))
+            .coerceAtLeast(0)
 }

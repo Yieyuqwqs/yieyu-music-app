@@ -120,6 +120,19 @@ data class PlayerUiState(
     val multibandThresholdDb: List<Float> = List(4) { 0f },
     val multibandRatio: List<Float> = List(4) { 1f },
     val multibandExciter: Float = 0f,
+    /** 动态范围扩展：开关 / 模式（0 向下 1 向上）/ 阈值 / 比率 / attack / release */
+    val expanderEnabled: Boolean = false,
+    val expanderMode: Int = 0,
+    val expanderThresholdDb: Float = -24f,
+    val expanderRatio: Float = 2f,
+    val expanderAttackMs: Float = 5f,
+    val expanderReleaseMs: Float = 150f,
+    /**
+     * 卷积 IR 来源：0 内置房间 1 合成场馆 2 用户导入（IR 库在设置页管理）；
+     * 非 0 时混响房间芯片不高亮，[irLabel] 显示当前 IR 名。
+     */
+    val irSourceKind: Int = 0,
+    val irLabel: String? = null,
     /** 耳机校正 EQ：开关 / 型号 id / 强度 0..1 */
     val headphoneEqEnabled: Boolean = false,
     val headphoneProfile: Int = 0,
@@ -246,6 +259,9 @@ sealed interface PlayerIntent : MviIntent {
     /** 原声音量（混响的"干声"一侧） */
     data class ReverbDryChanged(val dry: Float) : PlayerIntent
 
+    /** 只调效果量（合成/导入 IR 激活时用，不换 IR） */
+    data class ReverbWetChanged(val wet: Float) : PlayerIntent
+
     /** 环绕变化：mode/amount/speed 一起改，避免拆成三个 intent 各发一次 */
 
     data class SurroundChanged(
@@ -270,6 +286,15 @@ sealed interface PlayerIntent : MviIntent {
         val thresholdDb: List<Float>,
         val ratio: List<Float>,
         val exciter: Float,
+    ) : PlayerIntent
+    /** 动态范围扩展：开关/模式/阈值/比率/attack/release 一起改 */
+    data class ExpanderChanged(
+        val enabled: Boolean,
+        val mode: Int,
+        val thresholdDb: Float,
+        val ratio: Float,
+        val attackMs: Float,
+        val releaseMs: Float,
     ) : PlayerIntent
     /** 耳机校正：开关/型号/强度一起改，避免拆开各发一次 */
     data class HeadphoneEqChanged(
