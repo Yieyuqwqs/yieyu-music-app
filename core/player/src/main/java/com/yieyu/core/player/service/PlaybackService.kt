@@ -4,10 +4,12 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.player.ExoMusicPlayer
+import com.yieyu.core.player.artwork.ArtworkCache
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +21,7 @@ import kotlinx.coroutines.launch
 /**
  * 后台播放服务（MediaLibraryService，兼 Android Auto 入口）：
  * 1. 把全局唯一的 ExoPlayer 交给 MediaLibrarySession，切后台继续播；
- * 2. Media3 自动生成 MediaStyle 通知（播放 / 暂停 / 上一首 / 下一首），
+ * 2. 自研 Provider 生成系统 MediaStyle 通知（封面大图 + 三动作 + 取色），
  *    因为队列是真实的 ExoPlayer playlist，所以通知栏切歌可用；
  * 3. 浏览树（收藏 / 我的歌单 / 最近播放 / 搜索）在 [YieyuLibraryCallback]，
  *    车机点播拦截后走引擎现有队列逻辑，见那边的类注释。
@@ -43,6 +45,12 @@ class PlaybackService : MediaLibraryService() {
     @Inject
     lateinit var musicRepository: MusicRepository
 
+    @Inject
+    lateinit var artworkCache: ArtworkCache
+
+    @Inject
+    lateinit var artworkSource: ArtworkSource
+
     private var mediaSession: MediaLibrarySession? = null
     private var libraryCallback: YieyuLibraryCallback? = null
 
@@ -53,8 +61,8 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         // 自检行靠这个字段判断"服务到底活没活"（服务不活 → 通知永远不会有）
         NotificationProbe.noteServiceRunning(true)
-        // 自研通知：自己的渠道/动作集 + 按语义指纹缓存（避免每次状态变化重建）
-        setMediaNotificationProvider(YieyuMediaNotificationProvider(this))
+        // 媒体通知：系统 MediaStyle + 封面大图/取色，封面管线与播放侧共用同一缓存
+        setMediaNotificationProvider(YieyuMediaNotificationProvider(this, artworkCache, artworkSource))
         val sessionActivity: PendingIntent? = packageManager
 
             .getLaunchIntentForPackage(packageName)

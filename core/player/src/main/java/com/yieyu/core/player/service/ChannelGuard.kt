@@ -2,6 +2,7 @@ package com.yieyu.core.player.service
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.Notification
 import android.content.Context
 import android.os.Build
 
@@ -55,6 +56,11 @@ object ChannelGuard {
         val channel = NotificationChannel(channelId, name, importance).apply {
             this.description = description
             setShowBadge(false)
+            // 媒体通知只展示不打扰：无声、无震动、锁屏可见。
+            // 只对新建渠道生效；已存在渠道的用户设置程序改不了，也不该改。
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(channel)
         return false

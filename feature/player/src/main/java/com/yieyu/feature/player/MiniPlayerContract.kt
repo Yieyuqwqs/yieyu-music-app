@@ -15,6 +15,8 @@ data class MiniPlayerUiState(
     val hasPrevious: Boolean = false,
     /** 进度线分母；逐 tick 进度走 MusicPlayer.positionMs 叶子收集，不进 UiState */
     val durationMs: Long = 0L,
+    /** 倍速：进度线外推要乘它，否则 2 倍速时进度线系统性滞后 */
+    val speed: Float = 1f,
     val error: String? = null,
 ) : UiState
 

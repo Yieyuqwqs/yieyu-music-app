@@ -14,10 +14,8 @@ class NotificationThrottleTest {
     private fun key(
         song: String? = "a",
         playing: Boolean = true,
-        favorite: Boolean = false,
-        hasPrev: Boolean = true,
-        hasNext: Boolean = true,
-    ) = NotificationThrottle.Key(song, playing, favorite, hasPrev, hasNext)
+        artist: String? = "歌手",
+    ) = NotificationThrottle.Key(songId = song, isPlaying = playing, artist = artist)
 
     @Test
     fun sameKey_neverRerenders() {
@@ -41,7 +39,7 @@ class NotificationThrottleTest {
         assertTrue(throttle.shouldRender(key(song = "a")))
         assertTrue(throttle.shouldRender(key(song = "b")))
         assertTrue(throttle.shouldRender(key(song = "b", playing = false)))
-        assertTrue(throttle.shouldRender(key(song = "b", playing = false, favorite = true)))
+        assertTrue(throttle.shouldRender(key(song = "b", playing = false, artist = "另一位歌手")))
         assertEquals(4, throttle.rendered)
     }
 
@@ -63,9 +61,7 @@ class NotificationThrottleTest {
                 NotificationThrottle.Key(
                     songId = "a",
                     isPlaying = true,
-                    isFavorite = false,
-                    hasPrevious = true,
-                    hasNext = true,
+                    artist = "歌手",
                     title = "新标题",
                 ),
             ),
@@ -81,6 +77,16 @@ class NotificationThrottleTest {
         throttle.commit(key())
         assertFalse(throttle.needsRender(key()))
         assertEquals(1, throttle.rendered)
+    }
+
+    @Test
+    fun invalidate_forcesOneRerender() {
+        // 异步封面到达走这条：指纹没变也要重建一次，之后恢复节流
+        val throttle = NotificationThrottle()
+        throttle.shouldRender(key())
+        throttle.invalidate()
+        assertTrue(throttle.shouldRender(key()))
+        assertFalse(throttle.shouldRender(key()))
     }
 
     @Test

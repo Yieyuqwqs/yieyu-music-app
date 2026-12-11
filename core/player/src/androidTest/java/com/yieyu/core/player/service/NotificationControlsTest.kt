@@ -4,9 +4,8 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
-import android.view.View
-import android.widget.FrameLayout
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.media3.common.MediaItem
@@ -18,29 +17,33 @@ import androidx.media3.session.MediaSession
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.collect.ImmutableList
+import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.player.R
+import com.yieyu.core.player.artwork.ArtworkCache
+import java.io.ByteArrayOutputStream
+import java.io.File
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 通知栏控制是**真的接上了**，不是"代码看起来接了"。
+ * 媒体通知是**系统 MediaStyle 标准件**，不是自绘版式。
  *
- * 为什么必须有这条仪器测试：
- * - 自绘 RemoteViews 里 `R.id` 写错**编译期不报**，要等通知栏 inflate 时才炸；
- *   表现是"通知消失"或系统提示"该应用的通知无法显示"，静态检查抓不到。
- * - 按钮的 PendingIntent 有没有挂上，也只有把布局真的 inflate 出来才看得见。
- * - 开发机看不到状态栏，只能让模拟器替我们看。
- *
- * 覆盖四件事：
- * 1. 通知有三个动作（上一首 / 播放暂停 / 下一首）
- * 2. 自绘版式能真的 inflate（id 全对、资源全在）
- * 3. 三个按钮都挂了点击处理（否则点了没反应，用户以为播放器坏了）
- * 4. 点通知主体能回到 App
+ * 为什么必须有这条仪器测试：通知长什么样编译期看不见，旧自绘版式就是
+ * 在"代码看起来接了"的状态下丑了很久（写死深蓝底、顶掉 MediaStyle、
+ * 进度/收藏恒隐藏）。这里把标准件的契约钉死：
+ * 1. 三动作齐全且顺序为上一首/播放暂停/下一首，紧凑态全显示
+ * 2. 没有自绘 RemoteViews（contentView/bigContentView 为 null）
+ * 3. 文案层级：歌名标题、歌手正文、专辑副行；锁屏可见；colorized
+ * 4. 小图标是单色音符 vector，不是系统旧 ic_media 图标
+ * 5. metadata 带封面字节时有大图（largeIcon）
+ * 6. 点通知主体能回到 App（sessionActivity 契约）
  */
 @RunWith(AndroidJUnit4::class)
 class NotificationControlsTest {
@@ -57,24 +60,13 @@ class NotificationControlsTest {
         onMain {
             player = ExoPlayer.Builder(context).build()
             // 必须给会话设 sessionActivity，通知主体的点击才有去处。
-            // 真机上这个值由 PlaybackService 设（打开 App 的 PendingIntent）；
-            // 测试跑在**库模块**里，没有可启动的 Activity，所以这里放一个广播 PI 占位——
-            // 这条用例验的是"provider 有没有把 sessionActivity 用上"，不是系统会不会启动 App。
+            // 真机上这个值由 PlaybackService 设（带 EXTRA_OPEN_PLAYER）；
+            // 测试跑在库模块里没有可启动的 Activity，放一个广播 PI 占位——
+            // 验的是"provider 有没有把 sessionActivity 用上"。
             session = MediaSession.Builder(context, player)
                 .setSessionActivity(broadcastPending(0L))
                 .build()
-            player.setMediaItem(
-                MediaItem.Builder()
-                    .setMediaId("test-song")
-                    .setUri("https://example.com/test.mp3")
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle("测试曲")
-                            .setArtist("测试歌手")
-                            .build(),
-                    )
-                    .build(),
-            )
+            player.setMediaItem(mediaItem(artworkData = null))
             player.prepare()
         }
     }
@@ -88,36 +80,64 @@ class NotificationControlsTest {
     }
 
     @Test
-    fun notification_hasThreeMediaActions() {
+    fun notification_hasThreeMediaActionsInOrder() {
         val notification = buildNotification()
         assertEquals(
             "通知必须有「上一首 / 播放暂停 / 下一首」三个动作",
             3,
             notification.actions?.size ?: 0,
         )
-    }
-
-    @Test
-    fun selfDrawnLayout_inflatesWithoutCrash() {
-        val notification = buildNotification()
-        assertNotNull("自绘版式没生效（可能退回标准 MediaStyle 了）", notification.contentView)
-        // 真正的 inflate：id 写错 / 资源缺失都会在这里炸
-        assertNotNull("自绘版式 inflate 失败", inflate(notification))
-    }
-
-    @Test
-    fun allThreeButtons_haveClickHandlers() {
-        val inflated = inflate(buildNotification())
-        val ids = mapOf(
-            "上一首" to R.id.yieyu_prev,
-            "播放暂停" to R.id.yieyu_toggle,
-            "下一首" to R.id.yieyu_next,
+        assertEquals(
+            listOf("上一首", "播放", "下一首"),
+            notification.actions.map { it.title.toString() },
         )
-        ids.forEach { (name, id) ->
-            val button: View? = inflated.findViewById(id)
-            assertNotNull("布局里找不到「$name」按钮（id=$id）", button)
-            assertTrue("「$name」按钮没有点击处理，点了不会有反应", button!!.hasOnClickListeners())
+        assertArrayEquals(
+            "紧凑态必须三动作全显示（0,1,2）",
+            intArrayOf(0, 1, 2),
+            notification.extras.getIntArray("android.compactActions"),
+        )
+    }
+
+    @Test
+    fun notification_isSystemMediaStyleNotRemoteViews() {
+        val notification = buildNotification()
+        assertNull("不许再自绘 RemoteViews 顶掉 MediaStyle", notification.contentView)
+        assertNull("不许再自绘展开态 RemoteViews", notification.bigContentView)
+        assertEquals(Notification.CATEGORY_TRANSPORT, notification.category)
+        assertEquals(Notification.VISIBILITY_PUBLIC, notification.visibility)
+        assertTrue(
+            "colorized 必须开启（封面取色背景）",
+            notification.extras.getBoolean("android.colorized"),
+        )
+        assertTrue("强调色不能是 0", notification.color != 0)
+    }
+
+    @Test
+    fun notification_textHierarchyTitleArtistAlbum() {
+        val notification = buildNotification()
+        assertEquals("测试曲", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals("测试歌手", notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+        assertEquals("测试专辑", notification.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString())
+    }
+
+    @Test
+    fun notification_smallIconIsMonochromeNote() {
+        val notification = buildNotification()
+        assertEquals(
+            "小图标必须是自绘单色音符 vector",
+            R.drawable.ic_notification_music_note,
+            notification.smallIcon.resId,
+        )
+    }
+
+    @Test
+    fun notification_withArtworkData_hasLargeIcon() {
+        onMain {
+            player.setMediaItem(mediaItem(artworkData = pngBytes()))
+            player.prepare()
         }
+        val notification = buildNotification()
+        assertNotNull("metadata 带封面字节时必须有大图 largeIcon", notification.getLargeIcon())
     }
 
     @Test
@@ -127,6 +147,32 @@ class NotificationControlsTest {
     }
 
     // ---------------------------------------------------------------- 工具
+
+    private fun mediaItem(artworkData: ByteArray?): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle("测试曲")
+            .setDisplayTitle("测试曲")
+            .setArtist("测试歌手")
+            .setAlbumArtist("测试歌手")
+            .setSubtitle("测试歌手")
+            .setAlbumTitle("测试专辑")
+            .setDurationMs(240_000L)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+        artworkData?.let { metadata.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
+        return MediaItem.Builder()
+            .setMediaId("test-song")
+            .setUri("https://example.com/test.mp3")
+            .setMediaMetadata(metadata.build())
+            .build()
+    }
+
+    private fun pngBytes(): ByteArray {
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xFFB03030.toInt())
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray()
+    }
 
     /** 在主线程执行并等结果（Instrumentation.runOnMainSync 不返回值，只能借壳） */
     private fun <T> onMain(block: () -> T): T {
@@ -155,14 +201,14 @@ class NotificationControlsTest {
         )
     }
 
-    private fun inflate(notification: Notification): View {
-        val remoteViews = notification.contentView ?: error("没有自绘版式")
-        val root = FrameLayout(context)
-        return onMain { remoteViews.apply(context, root) }
-    }
-
     private fun buildNotification(): Notification = onMain {
-        val provider = YieyuMediaNotificationProvider(context)
+        val provider = YieyuMediaNotificationProvider(
+            context,
+            ArtworkCache(File(context.cacheDir, "artwork-notification-test")),
+            object : ArtworkSource {
+                override suspend fun fetch(url: String): ByteArray? = null
+            },
+        )
         val actionFactory = object : MediaNotification.ActionFactory {
             override fun createMediaAction(
                 mediaSession: MediaSession,
@@ -190,20 +236,21 @@ class NotificationControlsTest {
             override fun createMediaActionPendingIntent(
                 mediaSession: MediaSession,
                 command: Long,
-            ): PendingIntent = broadcastPending(command.toInt().toLong())
+            ): PendingIntent = broadcastPending(command)
 
             private fun mediaAction(
                 icon: IconCompat?,
                 title: CharSequence,
                 code: Int,
             ): NotificationCompat.Action {
-                val safeIcon = icon ?: IconCompat.createWithResource(context, android.R.drawable.ic_media_play)
+                val safeIcon = icon ?: IconCompat.createWithResource(
+                    context,
+                    R.drawable.ic_notification_play,
+                )
                 return NotificationCompat.Action.Builder(safeIcon, title, broadcastPending(code.toLong())).build()
             }
         }
         val callback = object : MediaNotification.Provider.Callback {
-            // 注意参数类型是 MediaNotification，不是 Notification——
-            // 写成 Notification 编译器只会说"不实现抽象成员"，很容易看歪
             override fun onNotificationChanged(notification: MediaNotification) = Unit
         }
         provider.createNotification(

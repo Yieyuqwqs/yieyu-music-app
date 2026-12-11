@@ -2,7 +2,6 @@ package com.yieyu.music
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -29,7 +28,6 @@ import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSlider
-import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.lyricTypeScale
@@ -120,13 +118,15 @@ fun LyricAppearanceSettingsSection(
     val typeScale = settings.lyricTypeScale()
     val fontFamily = settings.lyricFontFamily.toComposeFontFamily()
 
-    GlassSurface(modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("歌词字体", style = MaterialTheme.typography.titleSmall)
+    // 透明底直接叠自定义背景
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
             Text(
                 text = "字体、字号、行距作用于沉浸歌词与播放页歌词窗，字体同时用于桌面歌词与歌词海报",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
 
             Text("字体", style = MaterialTheme.typography.bodyMedium)
@@ -220,7 +220,6 @@ fun LyricAppearanceSettingsSection(
                     textAlign = TextAlign.Center,
                 )
             }
-        }
     }
 }
 
@@ -233,13 +232,14 @@ private fun LyricAppearanceSlider(
     onChange: (Float) -> Unit,
     onFinished: () -> Unit = {},
 ) {
+    val tokens = LocalYieYuTokens.current
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(
                 text = valueText,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
         }
         CapsuleSlider(

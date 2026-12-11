@@ -39,7 +39,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
-import com.yieyu.core.ui.GlassSurface
+import com.yieyu.core.ui.LocalYieYuTokens
 
 /**
  * 桌面歌词设置（独立 composable，供设置页整合时直接嵌入一个分组）。
@@ -77,14 +77,17 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
         }
     }
 
-    GlassSurface(modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("桌面歌词", style = MaterialTheme.typography.titleSmall)
+    val tokens = LocalYieYuTokens.current
+    // 透明底直接叠自定义背景
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
             Text(
                 text = "在其他应用上层显示当前行与下一行，逐字高亮；可拖动，锁定后触摸穿透",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -100,7 +103,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                         },
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = tokens.onBackgroundVariant,
                     )
                 }
                 CapsuleSwitch(
@@ -182,7 +185,7 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                             text = "锁定后悬浮窗触摸穿透、不挡操作；从通知栏或这里解锁",
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = tokens.onBackgroundVariant,
                         )
                     }
                     CapsuleSwitch(
@@ -203,13 +206,13 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                     },
                 ) { Text("重置悬浮窗位置") }
             }
-        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit) {
+    val tokens = LocalYieYuTokens.current
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -226,9 +229,9 @@ private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit) {
                     .border(
                         width = if (selected) 3.dp else 1.dp,
                         color = if (selected) {
-                            MaterialTheme.colorScheme.onSurface
+                            tokens.onBackground
                         } else {
-                            MaterialTheme.colorScheme.outline
+                            tokens.glassBorder
                         },
                         shape = CircleShape,
                     ),
@@ -245,6 +248,7 @@ private fun DesktopLyricSlider(
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
 ) {
+    val tokens = LocalYieYuTokens.current
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -252,7 +256,7 @@ private fun DesktopLyricSlider(
                 text = valueText,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
         }
         CapsuleSlider(

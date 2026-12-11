@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
  * - 没命中就先预取到磁盘，等这首成为当前曲时自然就有
  *
  * ## 不做什么
- * - 不处理缩放/圆角：那是通知栏的事（`RemoteNotificationViews` 已有 inSampleSize 解码）
+ * - 不处理缩放：那是通知栏的事（Provider 里 inSampleSize 采样解码 + 单条目缓存）
  * - 不做内存缓存：`artworkData` 本身就被播放器持有，再存一份是浪费
  * - 不保证"当前正在播放的那首立刻有图"：换 MediaItem 会重新准备，宁可少一张图也不出毛刺
  *

@@ -35,22 +35,32 @@ class LyricTimingTest {
     }
 
     @Test
-    fun depthBlur_currentLineClearAndSaturatesWithDistance() {
-        // 当前行清晰，邻行轻糊，越远越糊但封顶在最大半径
-        assertEquals(0f, LyricTiming.depthBlurRadiusDp(0, 12f, 0.45f))
-        assertEquals(0f, LyricTiming.depthBlurRadiusDp(-1, 12f, 0.45f))
-        val d1 = LyricTiming.depthBlurRadiusDp(1, 12f, 0.45f)
-        val d2 = LyricTiming.depthBlurRadiusDp(2, 12f, 0.45f)
-        val d5 = LyricTiming.depthBlurRadiusDp(5, 12f, 0.45f)
-        val d20 = LyricTiming.depthBlurRadiusDp(20, 12f, 0.45f)
-        assertEquals(5.4f, d1, 0.01f)
-        assertTrue(d1 < d2 && d2 < d5 && d5 <= d20)
-        assertTrue(d20 <= 12f)
-        // 衰减强度越大，邻行糊得越快
+    fun depthBlur_appleMusicGradient() {
+        // 当前行绝对清晰；默认 max=10/falloff=0.45：邻行 2.8、d2=5.5、d3=8、d>=4 封顶
+        assertEquals(0f, LyricTiming.depthBlurRadiusDp(0, 10f, 0.45f))
+        assertEquals(0f, LyricTiming.depthBlurRadiusDp(-1, 10f, 0.45f))
+        assertEquals(2.8f, LyricTiming.depthBlurRadiusDp(1, 10f, 0.45f), 0.01f)
+        assertEquals(5.5f, LyricTiming.depthBlurRadiusDp(2, 10f, 0.45f), 0.01f)
+        assertEquals(8f, LyricTiming.depthBlurRadiusDp(3, 10f, 0.45f), 0.01f)
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(4, 10f, 0.45f), 0.01f)
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(20, 10f, 0.45f), 0.01f)
+        // 旧存档 max=12：邻行 3.36 仍在 2~4dp 目标区，不整片重糊
+        assertEquals(3.36f, LyricTiming.depthBlurRadiusDp(1, 12f, 0.45f), 0.01f)
+        // 衰减强度越大，邻行糊得越快；封顶不受影响
         assertTrue(
-            LyricTiming.depthBlurRadiusDp(1, 12f, 0.9f) >
-                LyricTiming.depthBlurRadiusDp(1, 12f, 0.2f),
+            LyricTiming.depthBlurRadiusDp(1, 10f, 0.9f) >
+                LyricTiming.depthBlurRadiusDp(1, 10f, 0.2f),
         )
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(9, 10f, 0.2f), 0.01f)
+    }
+
+    @Test
+    fun depthAlpha_gradient() {
+        assertEquals(1f, LyricTiming.depthAlpha(0))
+        assertEquals(0.5f, LyricTiming.depthAlpha(1))
+        assertEquals(0.35f, LyricTiming.depthAlpha(2))
+        assertEquals(0.25f, LyricTiming.depthAlpha(3))
+        assertEquals(0.25f, LyricTiming.depthAlpha(30))
     }
 
     @Test

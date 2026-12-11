@@ -22,6 +22,14 @@ data class Song(
      * 当成 QQ 的 mid），轻则取不到链，重则播到另一首歌上。
      */
     val source: MusicPlatform = MusicPlatform.NETEASE,
+    /**
+     * 平台附属接口要的**第二种 id 形态**，与播放/解析用的 [id] 不是一回事：
+     * QQ 评论要数字 songid（[id] 是 songmid）、哔哩评论要 aid（[id] 是 bvid）、
+     * 酷狗是 album_audio_id（[id] 是 hash）。搜索时平台给了就随歌带走并落盘；
+     * 老数据/平台不给时为 null，评论层能换算的换算（QQ），换不了的如实标暂无。
+     * 歌曲身份仍是 source+id，这个字段不参与判重。
+     */
+    val platformAltId: String? = null,
 )
 
 /** 音质档位：apiValue 会原样作为 quality 参数传给自建 API */

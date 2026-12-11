@@ -215,6 +215,8 @@ internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
                 "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg"
             },
             durationMs = (item.long("interval") ?: 0L).coerceAtLeast(0L) * 1000L,
+            // 评论 topid 要数字 songid；全量搜索给 id 就带上，省一次换算请求
+            altId = item.str("id")?.takeIf { it != "0" },
         )
     }.distinctBy { it.id }
     val total = (data["meta"] as? JsonObject)?.int("sum")

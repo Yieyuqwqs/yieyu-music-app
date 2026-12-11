@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -27,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,7 +40,9 @@ import com.yieyu.core.ui.InterludeDots
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.WordByWordText
-import com.yieyu.core.ui.lyricDepthBlur
+import com.yieyu.core.ui.activeLineIndex
+import com.yieyu.core.ui.LyricLineUi
+import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricEntrance
 import com.yieyu.core.ui.lyricTypeScale
 import com.yieyu.core.ui.toComposeFontFamily
@@ -57,10 +59,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun LyricWindow(
     lyric: Lyric,
-    positionMs: Long,
+    positionState: State<Long>,
     modifier: Modifier = Modifier,
     height: androidx.compose.ui.unit.Dp = 150.dp,
-    isPlaying: Boolean = true,
     onLineClick: ((Long) -> Unit)? = null,
 ) {
     val tokens = LocalYieYuTokens.current
@@ -80,21 +81,30 @@ fun LyricWindow(
         return
     }
 
-    val activeIndex = remember(positionMs, lines) {
-        lines.indexOfLast { it.timeMs <= positionMs }
+    // 与沉浸歌词同一套：单一时钟 + derivedStateOf 换行才重组 + 首帧落在当前行
+    val uiLines = remember(lines) {
+        lines.map { LyricLineUi(it.timeMs, it.text, it.translation, it.roma) }
+    }
+    val activeIndex by remember(uiLines) {
+        derivedStateOf { activeLineIndex(uiLines, positionState.value) }
     }
     val lyricKey = remember(lines) { lines.firstOrNull()?.let { "${it.timeMs}|${it.text}" } }
-    val listState = androidx.compose.runtime.key(lyricKey) { rememberLazyListState() }
+    val listState = androidx.compose.runtime.key(lyricKey) {
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = (activeIndex - 1).coerceAtLeast(0),
+        )
+    }
 
     // **停手后**才起 3 秒跟随计时：手指按住看歌词时跟随绝不抢滚动
     var followPausedUntil by remember(lyricKey) { mutableLongStateOf(0L) }
     var programmaticScroll by remember { mutableStateOf(false) }
     var fingerDown by remember { mutableStateOf(false) }
     var scrollInProgress by remember { mutableStateOf(false) }
-    // 手动滚动中（手指按住或惯性滑动）临时取消景深模糊，停稳后恢复
+    // 手动滚动中冻结模糊半径，程序跟随滚动中半径直接落档（见 lyricFocusLayer）
     val manualScrolling by remember {
         derivedStateOf { fingerDown || (scrollInProgress && !programmaticScroll) }
     }
+    val programmaticScrolling = scrollInProgress && !manualScrolling
     LaunchedEffect(listState, lyricKey) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrollInProgress = it }
     }
@@ -119,7 +129,9 @@ fun LyricWindow(
         programmaticScroll = true
         try {
             val target = (activeIndex - 1).coerceAtLeast(0)
-            if (settings.lyricAnimationEnabled) {
+            if (settings.lyricAnimationEnabled &&
+                kotlin.math.abs(target - listState.firstVisibleItemIndex) <= 6
+            ) {
                 listState.animateScrollToItem(target)
             } else {
                 listState.scrollToItem(target)
@@ -129,14 +141,18 @@ fun LyricWindow(
         }
     }
 
-    val nextLine = lines.getOrNull(activeIndex + 1)
-    val currentLine = lines.getOrNull(activeIndex)
-    val currentEndMs = currentLine?.let { line ->
-        line.words.lastOrNull()?.let { last ->
-            LyricTiming.wordEndMs(last.startMs, last.durationMs, null)
-        } ?: nextLine?.timeMs
+    val showInterlude by remember(lines, activeIndex) {
+        derivedStateOf {
+            val nextLine = lines.getOrNull(activeIndex + 1)
+            val currentLine = lines.getOrNull(activeIndex)
+            val currentEndMs = currentLine?.let { line ->
+                line.words.lastOrNull()?.let { last ->
+                    LyricTiming.wordEndMs(last.startMs, last.durationMs, null)
+                } ?: nextLine?.timeMs
+            }
+            LyricTiming.isInterlude(positionState.value, currentEndMs, nextLine?.timeMs)
+        }
     }
-    val showInterlude = LyricTiming.isInterlude(positionMs, currentEndMs, nextLine?.timeMs)
 
     LazyColumn(
         state = listState,
@@ -152,9 +168,9 @@ fun LyricWindow(
         itemsIndexed(lines, key = { index, line -> "$index|${line.timeMs}" }) { index, line ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val isActive = index == activeIndex
-            val scale by animateFloatAsState(
+            val scale = animateFloatAsState(
                 targetValue = if (isActive && settings.lyricAnimationEnabled) {
-                    1f + 0.10f * settings.lyricAnimationIntensity
+                    1f + 0.08f * settings.lyricAnimationIntensity
                 } else {
                     1f
                 },
@@ -165,14 +181,9 @@ fun LyricWindow(
                 label = "lyric-window-scale",
             )
             val distance = kotlin.math.abs(index - activeIndex)
-            val alpha by animateFloatAsState(
-                targetValue = when {
-                    isActive -> 1f
-                    distance == 1 -> 0.80f
-                    distance == 2 -> 0.66f
-                    else -> 0.52f
-                },
-                animationSpec = tween(if (settings.lyricAnimationEnabled) 300 else 0),
+            val alpha = animateFloatAsState(
+                targetValue = LyricTiming.depthAlpha(distance),
+                animationSpec = tween(if (settings.lyricAnimationEnabled) 320 else 0),
                 label = "lyric-window-alpha",
             )
             Column(
@@ -186,22 +197,22 @@ fun LyricWindow(
                             Modifier
                         },
                     )
-                    // 景深模糊放在 padding 外层，模糊溢出有空间、不被行边界切掉
-                    .lyricDepthBlur(distance = distance, suppressed = manualScrolling)
-                    .padding(horizontal = 8.dp, vertical = (3.5f * typeScale.lineSpacing).dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        this.alpha = alpha
-                    },
+                    // 焦点层（模糊+alpha+缩放一个 graphicsLayer）放 padding 外层
+                    .lyricFocusLayer(
+                        distance = distance,
+                        alpha = alpha,
+                        scale = scale,
+                        holdRadius = manualScrolling,
+                        instantRadius = programmaticScrolling,
+                    )
+                    .padding(horizontal = 8.dp, vertical = (3.5f * typeScale.lineSpacing).dp),
             ) {
                 if (isActive && line.words.isNotEmpty()) {
                     WordByWordText(
                         words = line.words.map {
                             LyricWordUi(it.text, it.startMs, it.durationMs)
                         },
-                        positionMs = positionMs,
-                        isPlaying = isPlaying,
+                        positionState = positionState,
                         activeColor = tokens.accent,
                         dimColor = tokens.onBackground.copy(alpha = 0.5f),
                         fontSize = typeScale.windowActiveSp.sp,

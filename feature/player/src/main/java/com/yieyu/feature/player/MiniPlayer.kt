@@ -214,6 +214,8 @@ private fun MiniPlayer(
                 positionFlow = positionFlow,
                 durationMs = state.durationMs,
                 isPlaying = state.isPlaying,
+                speed = state.speed,
+                songKey = state.song?.let { "${it.source.name}|${it.id}" },
                 color = coverColor,
                 trackColor = tokens.onGlass.copy(alpha = 0.22f),
             )
@@ -306,17 +308,23 @@ private fun MiniPlayer(
     }
 }
 
-/** 进度线叶子：逐 tick 只重组这一条线，MiniPlayer 本体不跟着进度重组 */
+/** 进度线叶子：单一时钟帧级外推，只重组这一条线，MiniPlayer 本体不动 */
 @Composable
 private fun MiniProgressLeaf(
     positionFlow: StateFlow<Long>,
     durationMs: Long,
     isPlaying: Boolean,
+    speed: Float,
+    songKey: String?,
     color: Color,
     trackColor: Color,
 ) {
-    val positionMs by positionFlow.collectAsStateWithLifecycle()
-    val smoothMs = rememberInterpolatedPositionMs(positionMs, isPlaying)
+    val smoothMs = rememberSmoothPositionState(
+        positionFlow = positionFlow,
+        isPlaying = isPlaying,
+        speed = speed,
+        resetKey = songKey,
+    ).value
     val progress = if (durationMs > 0L) {
         (smoothMs.toFloat() / durationMs).coerceIn(0f, 1f)
     } else {

@@ -2065,17 +2065,29 @@ class ExoMusicPlayer @Inject constructor(
      * ResolvingDataSource 懒解析。mediaId 带队列下标：同一首歌出现两次也能分清是哪一份。
      */
     private fun toMediaItem(index: Int, song: Song, resolvedUrl: String? = null): MediaItem {
+        val current = _state.value.index
+        val queueSize = _state.value.queue.size
+        // 会话元数据一次喂全：Android 13+ 媒体面板/锁屏/蓝牙只认 MediaSession
+        // 报的这一份，缺 displayTitle/subtitle/durationMs 就会出现
+        // "面板里没歌手/没时长/标题空白"，而 App 内一切正常。
+        // 与 MediaLibraryTree.songMetadata 同口径，两处别再漂移。
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
+            .setDisplayTitle(song.title)
             .setArtist(song.artist)
+            .setAlbumArtist(song.artist)
+            .setSubtitle(song.artist)
             .setAlbumTitle(song.album)
             .setArtworkUri(song.coverUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .setDurationMs(song.durationMs.takeIf { it > 0L })
+            .setTrackNumber(index + 1)
+            .setTotalTrackCount(queueSize.takeIf { it > index })
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setIsBrowsable(false)
             .setIsPlayable(true)
         // 只给当前曲附近嵌封面字节：整队列都嵌会让 MediaItem 常驻内存随队列线性涨。
-        // 命中封面缓存就直接带上：通知栏第一帧就有图，不用等网络。
-        val current = _state.value.index
-        val queueSize = _state.value.queue.size
+        // 命中封面缓存就直接带上：通知栏第一帧就有图，不用等网络；
+        // 没命中的当前曲由通知 Provider 按 artworkUri 异步补图，不换 MediaItem。
         val nearCurrent = current < 0 || queueSize <= ARTWORK_AHEAD + 1 ||
             (index - current + queueSize) % queueSize <= ARTWORK_AHEAD
         if (nearCurrent) {
@@ -2144,6 +2156,9 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private suspend fun progressTicker() {
+        // 单调调度：按绝对时刻排下一 tick。旧实现 delay(250) 在工作之后，
+        // 周期 = 250 + 工作时长，采样相位持续漂移，UI 外推锚点跟着抖。
+        var nextTickAt = SystemClock.elapsedRealtime()
         while (currentCoroutineContext().isActive) {
             if (!isReleased && !queuePending && exoPlayer.mediaItemCount > 0) {
                 val position = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -2167,7 +2182,14 @@ class ExoMusicPlayer @Inject constructor(
                     }
                 }
             }
-            delay(PROGRESS_INTERVAL_MS)
+            nextTickAt += PROGRESS_INTERVAL_MS
+            val waitMs = nextTickAt - SystemClock.elapsedRealtime()
+            if (waitMs > 0L) {
+                delay(waitMs)
+            } else {
+                // 已落后（主线程卡顿）：重新对齐，不连发补 tick
+                nextTickAt = SystemClock.elapsedRealtime()
+            }
         }
     }
 

@@ -44,10 +44,16 @@ object LyricTiming {
     }
 
     /**
-     * 景深模糊半径（dp）：当前行 0（清晰），非当前行按行距饱和递增到 [maxDp]。
+     * 景深模糊半径（dp）：Apple Music 式焦点梯度。
      *
-     * 半径 = maxDp × (1 − (1−falloff)^distance)：邻行轻糊、远行重糊但封顶，
-     * 不会远到糊成一团。输入全部钳制，NaN 回退到无模糊/默认衰减。
+     * 旧曲线 max×(1-(1-falloff)^d) 在默认 max=12/falloff=0.45 下
+     * 邻行就 5.4dp、d2=8.4、d3=10，梯度全挤在重糊区，整片糊在一起；
+     * 且渲染层只给 d<=3 真模糊，d>=4 突然变清晰，梯度是断的。
+     * 新曲线按距离分档占 [maxDp] 的比例（默认 max=10 时）：
+     * d1=2.8dp（明显虚化但可辨）、d2=5.5、d3=8、d>=4=10 封顶。
+     * [falloff] 仍可调：以默认 0.45 为基准缩放分档比例，
+     * 调大邻行糊得更快、调小梯度更缓，d>=4 始终封顶 maxDp。
+     * 当前行恒 0。输入全部钳制，NaN 回退到无模糊/默认衰减。
      */
     fun depthBlurRadiusDp(distance: Int, maxDp: Float, falloff: Float): Float {
         if (distance <= 0) return 0f
@@ -58,8 +64,27 @@ object LyricTiming {
         } else {
             DEFAULT_DEPTH_BLUR_FALLOFF
         }
-        val ratio = 1f - Math.pow((1f - f).toDouble(), distance.toDouble()).toFloat()
+        val baseRatio = when (distance) {
+            1 -> 0.28f
+            2 -> 0.55f
+            3 -> 0.80f
+            else -> 1f
+        }
+        // falloff=0.45 时 exponent=1，分档比例原样生效
+        val exponent = (f / DEFAULT_DEPTH_BLUR_FALLOFF).toDouble()
+        val ratio = 1f - Math.pow((1f - baseRatio).toDouble(), exponent).toFloat()
         return (max * ratio).coerceIn(0f, max)
+    }
+
+    /**
+     * 焦点梯度透明度：当前行 1，邻行 0.5，d2=0.35，d>=3 封底 0.25。
+     * 与模糊分档同一梯度，渲染层（沉浸歌词/歌词窗）共用，避免两处各写一份。
+     */
+    fun depthAlpha(distance: Int): Float = when {
+        distance <= 0 -> 1f
+        distance == 1 -> 0.5f
+        distance == 2 -> 0.35f
+        else -> 0.25f
     }
 
     const val DEFAULT_DEPTH_BLUR_FALLOFF = 0.45f

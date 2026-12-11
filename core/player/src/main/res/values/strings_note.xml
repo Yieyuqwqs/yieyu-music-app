@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 通知里的无障碍描述：RemoteViews 不能引用 app 模块的资源，所以放在本模块 -->
-    <string name="yieyu_notification_cover">专辑封面</string>
+    <!-- 媒体通知动作的无障碍/长按文案：资源放在 core:player 自己模块，
+         Provider 不跨模块引用 app 资源。 -->
     <string name="yieyu_notification_prev">上一首</string>
-    <string name="yieyu_notification_toggle">播放或暂停</string>
+    <string name="yieyu_notification_play">播放</string>
+    <string name="yieyu_notification_pause">暂停</string>
     <string name="yieyu_notification_next">下一首</string>
-    <string name="yieyu_notification_favorite">收藏</string>
 </resources>

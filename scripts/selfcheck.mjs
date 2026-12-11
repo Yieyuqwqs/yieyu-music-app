@@ -1735,12 +1735,17 @@ function run(files) {
     const layoutDir = 'core/player/src/main/res/layout';
     const layouts = existsSync(layoutDir)
       ? readdirSync(layoutDir)
-          .filter((name) => name.startsWith('notification'))
+          .filter((name) => name.includes('notification'))
           .map((name) => ({ file: layoutDir + '/' + name, text: readFileSync(layoutDir + '/' + name, 'utf8') }))
       : [];
     const builderPath = 'core/player/src/main/java/com/yieyu/core/player/service/RemoteNotificationViews.kt';
     if (layouts.length > 0 && existsSync(builderPath)) {
       problems.push(...checkNotificationIds(layouts, readFileSync(builderPath, 'utf8')));
+    }
+    // 规则 48：媒体通知必须是系统 MediaStyle 标准件（自绘 RemoteViews 已删除）
+    const providerPath = 'core/player/src/main/java/com/yieyu/core/player/service/YieyuMediaNotificationProvider.kt';
+    if (existsSync(providerPath)) {
+      problems.push(...checkMediaStyleNotification(readFileSync(providerPath, 'utf8')));
     }
   } catch (error) {
     problems.push({ rule: 'notification-ids', file: 'scripts/selfcheck.mjs', line: 0, message: '自绘通知检查失败：' + error.message });
@@ -2453,6 +2458,53 @@ export function checkNotificationIds(layouts, builderText) {
           message: '布局缺少 ' + id + '，但自绘代码会往里写数据（inflate 后为 null 会崩）',
         });
       }
+    }
+  }
+  return problems;
+}
+
+/**
+ * 规则 48：媒体通知必须是系统 MediaStyle 标准件，不许自绘 RemoteViews。
+ *
+ * 真实教训：旧自绘版式用 setCustomContentView + setStyle(null) 顶掉
+ * MediaStyle，锁屏/状态栏拿到写死深蓝底的普通通知，与系统深浅色、
+ * 动态取色、Android 13+ 媒体面板全部脱节，展开态进度/收藏恒隐藏。
+ * 系统模板处理了大封面/紧凑三动作/进度插值/锁屏排版，数据喂对即可。
+ * 口径：Provider 必须含 MediaStyle+紧凑三动作+大图+锁屏可见+colorized
+ * +单色小图标，且不得出现自绘入口与系统旧 ic_media 图标（注释不算）。
+ */
+export function checkMediaStyleNotification(sourceText) {
+  const problems = [];
+  const code = sourceText
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+  const required = [
+    'MediaStyleNotificationHelper.MediaStyle',
+    'setShowActionsInCompactView(0, 1, 2)',
+    'setLargeIcon',
+    'VISIBILITY_PUBLIC',
+    'setColorized(true)',
+    'ic_notification_music_note',
+  ];
+  const banned = ['setCustomContentView', 'setCustomBigContentView', 'android.R.drawable.ic_media_'];
+  for (const token of required) {
+    if (!code.includes(token)) {
+      problems.push({
+        rule: 'media-style-notification',
+        file: 'core/player/src/main/java/com/yieyu/core/player/service/YieyuMediaNotificationProvider.kt',
+        line: 0,
+        message: '媒体通知缺 ' + token + '：系统 MediaStyle 标准件不完整（大图/紧凑三动作/锁屏可见/colorized/单色小图标）',
+      });
+    }
+  }
+  for (const token of banned) {
+    if (code.includes(token)) {
+      problems.push({
+        rule: 'media-style-notification',
+        file: 'core/player/src/main/java/com/yieyu/core/player/service/YieyuMediaNotificationProvider.kt',
+        line: 0,
+        message: '媒体通知出现 ' + token + '：自绘 RemoteViews/旧系统图标已删除，不许回潮',
+      });
     }
   }
   return problems;
@@ -3463,6 +3515,16 @@ function selftest() {
     notifLayouts(baseIds, baseIds),
     builder(baseIds.concat('yieyu_ghost')),
   ), 1);
+
+  const mediaStyleOk = [
+    'MediaStyleNotificationHelper.MediaStyle(session).setShowActionsInCompactView(0, 1, 2)',
+    'builder.setLargeIcon(bitmap).setVisibility(VISIBILITY_PUBLIC).setColorized(true)',
+    'setSmallIcon(R.drawable.ic_notification_music_note)',
+  ].join('\n');
+  expect('规则48 MediaStyle 标准件放行', checkMediaStyleNotification(mediaStyleOk), 0);
+  expect('规则48 自绘回潮要报', checkMediaStyleNotification(mediaStyleOk + '\nbuilder.setCustomContentView(views)'), 1);
+  expect('规则48 缺大图要报', checkMediaStyleNotification(mediaStyleOk.replace('setLargeIcon', 'setIcon')), 1);
+  expect('规则48 旧系统图标要报', checkMediaStyleNotification(mediaStyleOk + '\nandroid.R.drawable.ic_media_play'), 1);
 
   expect('规则44 有读者放行', checkProbeOrphans(orphanProbe.concat([
     { path: 'app/src/main/java/com/x/Report.kt', text: 'FooProbe.render()' },

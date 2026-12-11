@@ -107,6 +107,8 @@ internal fun parseKugouSearch(root: JsonObject): PlatformSearchPage {
                 ?.replace("{size}", "480")
                 ?.let { SourceProtocol.toHttps(it) },
             durationMs = (item.long("duration") ?: 0L).coerceAtLeast(0L) * 1000L,
+            // 评论等附属接口认 album_audio_id，不是 hash；先随歌保存
+            altId = item.str("album_audio_id")?.takeIf { it != "0" },
         )
     }.distinctBy { it.id }
     val total = (data.int("total") ?: songs.size).coerceAtLeast(songs.size)

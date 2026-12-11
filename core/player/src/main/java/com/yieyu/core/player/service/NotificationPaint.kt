@@ -1,76 +1,91 @@
 package com.yieyu.core.player.service
 
+import kotlin.math.max
+import kotlin.math.min
+
 /**
- * 通知上要显示的内容：**纯计算**，不碰 Android 类。
+ * 媒体通知要显示什么：**纯计算**，不碰 Android 类，可在 JVM 单测里钉死。
  *
- * ## 为什么要单独抽出来
- * 通知文案的错误不会让 App 崩，只会让人看到"未在播放 / 空副标题 / 进度 0%"这种
- * 说不出所以然的界面，而 RemoteViews 又没法在纯 JVM 里测。
- * 所以把"该显示什么"和"怎么画"分开：这里可以在单测里把边界全打一遍，
- * 画的部分只负责把结果塞进控件。
+ * 渲染归系统 MediaStyle（见 [YieyuMediaNotificationProvider] 的取舍说明），
+ * 这里只决定三行文案的层级与封面强调色——这两件事错了不会崩，
+ * 只会让人看到"标题副标题颠倒 / 空副标题 / 浅色封面配白字看不见"。
  */
 object NotificationPaint {
 
-    /** 通知上要显示的四个文本/数值 */
+    /**
+     * 系统媒体模板的三行：标题（歌名）/ 正文（歌手）/ 副行（专辑）。
+     * [subText] 为 null 时整行不出现，不留空白占位。
+     */
     data class Content(
         val title: String,
-        val subtitle: String,
-        val isPlaying: Boolean,
-        /** 0..100；时长未知时为 0 */
-        val progress: Int,
-        val hasProgress: Boolean,
+        val text: String,
+        val subText: String?,
     )
 
     const val UNKNOWN_TITLE = "未在播放"
 
     /**
-     * 副标题：`歌手 · 专辑`，缺哪个就少哪个，都没有就空串。
-     *
-     * 为什么不用 "-" 占位：中文界面里孤零零一个破折号比留白更难看，
-     * 而且空串会让 RemoteViews 那行自动塌陷，正好符合紧凑态的需求。
+     * 文案层级只有一个数据源：歌名永远是标题，歌手永远是正文，
+     * 专辑只进副行。歌手缺失时专辑顶到正文（副行随之消失，避免同一词出现两次）；
+     * 专辑与歌手同名时副行也不重复。
      */
-    fun subtitle(artist: CharSequence?, album: CharSequence?): String {
-        val a = artist?.toString()?.trim().orEmpty()
-        val b = album?.toString()?.trim().orEmpty()
-        return when {
-            a.isEmpty() && b.isEmpty() -> ""
-            a.isEmpty() -> b
-            b.isEmpty() -> a
-            else -> a + " · " + b
-        }
-    }
-
-    /**
-     * 进度百分比。
-     *
-     * 三个边界必须挡住，否则通知上会出现负数或超过 100% 的进度条
-     * （media3 的 `C.TIME_UNSET` 是 Long.MIN_VALUE，直接除会算出天文数字）：
-     * 1. 时长 <= 0：视为未知，返回 0 且 `hasProgress = false`
-     * 2. 进度为负：夹到 0
-     * 3. 进度超过时长：夹到 100
-     */
-    fun progressPercent(positionMs: Long, durationMs: Long): Int {
-        if (durationMs <= 0L) return 0
-        if (positionMs <= 0L) return 0
-        if (positionMs >= durationMs) return 100
-        return ((positionMs * 100.0) / durationMs).toInt().coerceIn(0, 100)
-    }
-
     fun content(
         title: CharSequence?,
         artist: CharSequence?,
         album: CharSequence?,
-        isPlaying: Boolean,
-        positionMs: Long,
-        durationMs: Long,
     ): Content {
         val cleanTitle = title?.toString()?.trim().orEmpty()
+        val cleanArtist = artist?.toString()?.trim().orEmpty()
+        val cleanAlbum = album?.toString()?.trim().orEmpty()
         return Content(
             title = cleanTitle.ifEmpty { UNKNOWN_TITLE },
-            subtitle = subtitle(artist, album),
-            isPlaying = isPlaying,
-            progress = progressPercent(positionMs, durationMs),
-            hasProgress = durationMs > 0L,
+            text = cleanArtist.ifEmpty { cleanAlbum },
+            subText = cleanAlbum.takeIf { it.isNotEmpty() && cleanArtist.isNotEmpty() && it != cleanArtist },
         )
     }
+
+    /**
+     * 从封面采样像素算强调色（colorized 通知的背景色）。
+     *
+     * 按饱和度加权平均：灰白像素权重低，封面的主色调才算数；
+     * 全透明/无像素时返回 null，调用方退回主题强调色。
+     * 明度夹在 [MIN_LUMINANCE]..[MAX_LUMINANCE]：太浅的封面（白底专辑图）
+     * 直接当背景会让系统选的浅色文字糊掉，太深又和纯黑通知无区别。
+     */
+    fun accentColor(pixels: IntArray): Int? {
+        var weightSum = 0.0
+        var red = 0.0
+        var green = 0.0
+        var blue = 0.0
+        for (pixel in pixels) {
+            val alpha = pixel ushr 24
+            if (alpha < 128) continue
+            val r = (pixel shr 16) and 0xFF
+            val g = (pixel shr 8) and 0xFF
+            val b = pixel and 0xFF
+            val saturation = (max(r, max(g, b)) - min(r, min(g, b))) / 255.0
+            val weight = 0.15 + saturation
+            weightSum += weight
+            red += r * weight
+            green += g * weight
+            blue += b * weight
+        }
+        if (weightSum == 0.0) return null
+        var r = red / weightSum
+        var g = green / weightSum
+        var b = blue / weightSum
+        val luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+        val scale = when {
+            luminance > MAX_LUMINANCE -> MAX_LUMINANCE / luminance
+            luminance in 0.001..MIN_LUMINANCE -> MIN_LUMINANCE / luminance
+            else -> 1.0
+        }
+        r = (r * scale).coerceAtMost(255.0)
+        g = (g * scale).coerceAtMost(255.0)
+        b = (b * scale).coerceAtMost(255.0)
+        return (0xFF shl 24) or (r.toInt() shl 16) or (g.toInt() shl 8) or b.toInt()
+    }
+
+    private const val MIN_LUMINANCE = 0.12
+    private const val MAX_LUMINANCE = 0.5
 }

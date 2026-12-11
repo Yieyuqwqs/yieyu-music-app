@@ -23,6 +23,23 @@ data class ImportedBackground(
     val accentArgb: Int?,
 )
 
+/** 导入失败分类：给用户看人话，也给排查留证据，不再把所有异常吞成一个 null */
+enum class BackgroundImportFailure(val userMessage: String) {
+    NO_ACCESS("读不到这张图（授权失效或文件已被移动），重新选一次试试"),
+    UNSUPPORTED("这张图格式不支持或已损坏（HEIC 等格式部分机型解不了），换一张 JPG/PNG 试试"),
+    TOO_LARGE("这张图太大了，内存不够处理，换一张小一点的试试"),
+    WRITE_FAILED("背景图保存失败（存储空间可能不足），清理空间后重试"),
+    UNKNOWN("背景图导入失败，换一张图或改用文件选图试试"),
+}
+
+sealed interface BackgroundImportResult {
+    data class Success(val imported: ImportedBackground) : BackgroundImportResult
+    data class Failure(
+        val failure: BackgroundImportFailure,
+        val detail: String? = null,
+    ) : BackgroundImportResult
+}
+
 /**
  * 自定义背景图导入：选图后立刻复制进 App 私有目录。
  *
@@ -37,29 +54,71 @@ class BackgroundImageStore @Inject constructor(
 
     private val dir: File get() = File(context.filesDir, "theme").apply { mkdirs() }
 
-    /** 把 [uri] 的图片导入私有目录；失败返回 null（调用方给用户提示） */
-    suspend fun import(uri: Uri): ImportedBackground? = withContext(Dispatchers.IO) {
-        try {
-            val bitmap = decodeDownsampled(uri) ?: return@withContext null
-            val rotated = applyExifRotation(uri, bitmap)
-            val accent = extractAccent(rotated)
-            val file = File(dir, "background_${System.currentTimeMillis()}.jpg")
-            val written = FileOutputStream(file).use { out ->
-                rotated.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+    /** 兼容旧调用：失败返回 null。新代码用 [importDetailed] 拿失败分类。 */
+    suspend fun import(uri: Uri): ImportedBackground? =
+        (importDetailed(uri) as? BackgroundImportResult.Success)?.imported
+
+    /**
+     * 把 [uri] 的图片导入私有目录，失败带分类返回，绝不抛异常给调用方
+     * （OutOfMemoryError 是 Error 不是 Exception，以前 catch(Exception)
+     * 漏掉它，大图导入直接崩进程，用户只看到「点了没反应/闪退」）。
+     */
+    suspend fun importDetailed(uri: Uri): BackgroundImportResult =
+        withContext(Dispatchers.IO) {
+            var bitmap: Bitmap? = null
+            var rotated: Bitmap? = null
+            try {
+                if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+                    return@withContext BackgroundImportResult.Failure(
+                        BackgroundImportFailure.WRITE_FAILED, "mkdirs ${dir.absolutePath}",
+                    )
+                }
+                bitmap = decodeDownsampled(uri)
+                    ?: return@withContext BackgroundImportResult.Failure(
+                        BackgroundImportFailure.UNSUPPORTED,
+                    )
+                rotated = applyExifRotation(uri, bitmap)
+                val accent = extractAccent(rotated)
+                // 文件名带随机后缀：同毫秒连选两张不互相覆盖，
+                // 也保证 Coil 按路径的缓存不会串到上一张图
+                val file = File(
+                    dir,
+                    "background_${System.currentTimeMillis()}_" +
+                        "${(0..Int.MAX_VALUE).random()}.jpg",
+                )
+                val written = try {
+                    FileOutputStream(file).use { out ->
+                        rotated.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                    }
+                } catch (e: Exception) {
+                    file.delete()
+                    return@withContext BackgroundImportResult.Failure(
+                        BackgroundImportFailure.WRITE_FAILED, e.message,
+                    )
+                }
+                if (!written || file.length() <= 0L) {
+                    file.delete()
+                    return@withContext BackgroundImportResult.Failure(
+                        BackgroundImportFailure.WRITE_FAILED, "compress=$written",
+                    )
+                }
+                BackgroundImportResult.Success(
+                    ImportedBackground(path = file.absolutePath, accentArgb = accent),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                BackgroundImportResult.Failure(BackgroundImportFailure.TOO_LARGE, e.message)
+            } catch (e: SecurityException) {
+                BackgroundImportResult.Failure(BackgroundImportFailure.NO_ACCESS, e.message)
+            } catch (e: Exception) {
+                BackgroundImportResult.Failure(BackgroundImportFailure.UNKNOWN, e.message)
+            } finally {
+                // rotated 与 bitmap 可能是同一张（无 EXIF 旋转时），只回收一次
+                if (rotated !== bitmap) bitmap?.recycle()
+                rotated?.recycle()
             }
-            if (rotated !== bitmap) bitmap.recycle()
-            rotated.recycle()
-            if (!written) {
-                file.delete()
-                return@withContext null
-            }
-            ImportedBackground(path = file.absolutePath, accentArgb = accent)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
         }
-    }
 
     /** 换图成功后删旧图；只删自己目录里的文件，防误删外部路径 */
     fun deleteIfOurs(path: String?) {
@@ -82,6 +141,8 @@ class BackgroundImageStore @Inject constructor(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: OutOfMemoryError) {
+            null
         } catch (e: Exception) {
             null
         }

@@ -4,7 +4,6 @@ import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -16,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -40,18 +40,17 @@ import kotlin.math.roundToInt
 /**
  * 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。
  *
- * - 位置在两次状态更新之间用 Animatable 线性插值，
- *   不跟着 positionMs 的更新节拍一跳一跳；
- * - 每个字符按自己的进度在暗/亮色之间 lerp，不是整字跳变；
- * - 只有这个叶子节点读动画值重组，整页不逐帧重组。
- *
- * 动效关掉时直接按 positionMs 静态上色（仍逐字，但不插值）。
+ * 位置直接读播放页单一时钟 [positionState]（帧级外推+tick 校准，
+ * 见 feature/player 的 rememberSmoothPositionState），与进度条/高亮行
+ * 同一时钟源。旧实现在这里再用 Animatable 外推一层
+ * （target+260ms / 520ms，外推速度只有一半），稳态滞后约 260ms，
+ * 是「歌词比进度条慢半拍」的根源，已删除。
+ * 只有这个叶子读时钟逐帧重组；每个字符按自己的进度在暗/亮色之间 lerp。
  */
 @Composable
 fun WordByWordText(
     words: List<LyricWordUi>,
-    positionMs: Long,
-    isPlaying: Boolean,
+    positionState: State<Long>,
     activeColor: Color,
     dimColor: Color,
     fontSize: TextUnit = 22.sp,
@@ -59,33 +58,9 @@ fun WordByWordText(
     fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
 ) {
-    val settings = LocalYieYuTokens.current.settings
-    val animated = settings.lyricAnimationEnabled && isPlaying
-    val smooth = remember { Animatable(positionMs.toFloat()) }
-
-    LaunchedEffect(positionMs, animated) {
-        if (!animated) {
-            smooth.snapTo(positionMs.toFloat())
-            return@LaunchedEffect
-        }
-        val target = positionMs.toFloat()
-        if (abs(smooth.value - target) > SEEK_SNAP_MS) {
-            // seek / 切歌：直接落点，不从旧位置滑过去
-            smooth.snapTo(target)
-        } else {
-            // 向下一个更新点外推一小段，抵消状态更新的节拍感
-            smooth.animateTo(
-                targetValue = target + EXTRAPOLATE_MS,
-                animationSpec = tween(
-                    durationMillis = (EXTRAPOLATE_MS * 2).toInt(),
-                    easing = LinearEasing,
-                ),
-            )
-        }
-    }
-
-    val text = remember(words, smooth.value, activeColor, dimColor) {
-        wordedText(words, smooth.value.toLong(), activeColor, dimColor)
+    val positionMs = positionState.value
+    val text = remember(words, positionMs, activeColor, dimColor) {
+        wordedText(words, positionMs, activeColor, dimColor)
     }
     Text(
         text = text,
@@ -187,82 +162,122 @@ fun Modifier.lyricEntrance(linesKey: Any): Modifier {
 }
 
 /**
- * 歌词景深模糊：当前行清晰，非当前行按行距逐级模糊，像相机对焦。
+ * 歌词焦点层：景深模糊 + 透明度 + 缩放合并在一个 graphicsLayer 里
+ * （旧实现模糊一层、alpha/scale 又一层，每行两个离屏层）。
  *
- * - 半径曲线在 domain 纯函数 [LyricTiming.depthBlurRadiusDp]，设置里可调
- *   开关 / 最大半径 / 衰减强度；动效总开关关掉时一并关；
- * - 换行时半径用 Animatable 过渡（新当前行糊→清、旧行清→糊），
- *   动画值只在 graphicsLayer 阶段读取，不重组整页、只动这一行叶子节点；
- * - 真模糊走 RenderEffect（API 31+）；24~30 没有真模糊，如实降级为
- *   透明度 + 轻微缩放补偿，不假装有模糊；
- * - [suppressed]（手动滚动中）时临时取消模糊方便看清，停稳后恢复；
- * - 帧预算：滚动中半径 **snap 到 0 不 tween**（滚动帧里跑对焦动画纯浪费，
- *   还会让行在滑动时糊成一团）；半径量化到 0.5dp 档、RenderEffect 按档缓存，
- *   不逐帧新建；只有距离 ≤3 的行真模糊，更远的行靠透明度衰减分层。
+ * 梯度（LyricTiming 分档）：当前行 blur=0/alpha=1/缩放略放大，
+ * 邻行约 2.8dp/0.5，d2 约 5.5dp/0.35，d3 约 8dp，d>=4 封顶 maxDp/0.25。
+ * 换行时半径 Animatable 过渡（新当前行糊→清更快、旧行清→糊稍慢），
+ * alpha/scale 由调用方 animateFloatAsState 以 State 传入，
+ * 三者都只在 graphicsLayer 阶段读取，不重组行内容。
+ *
+ * 帧预算：
+ * - 半径量化到固定档位 [BLUR_TIERS_DP]，RenderEffect 全局按档缓存复用，
+ *   对焦过渡中只在跨档时换 effect，不逐帧新建；
+ * - 真模糊只给 d<=5 的行（可见行通常 7~9 行，实际挂 effect 的 <=9 个，
+ *   当前行目标半径恒 0、过渡结束即摘掉 effect）；
+ * - [holdRadius]（手动滚动中）：冻结当前半径不更新，停稳后 tween 到目标，
+ *   不再旧实现的 snap 到 0（滚动一开始整片变清晰是可见跳变）；
+ * - [instantRadius]（程序滚动跟随中）：半径直接落目标档，
+ *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换，alpha/scale 仍平滑；
+ * - 真模糊走 RenderEffect（API 31+）；24~30 如实降级为透明度+缩放补偿。
  */
 @Composable
-fun Modifier.lyricDepthBlur(distance: Int, suppressed: Boolean = false): Modifier {
+fun Modifier.lyricFocusLayer(
+    distance: Int,
+    alpha: State<Float>,
+    scale: State<Float>,
+    holdRadius: Boolean = false,
+    instantRadius: Boolean = false,
+): Modifier {
     val settings = LocalYieYuTokens.current.settings
     val enabled = settings.lyricAnimationEnabled && settings.lyricDepthBlurEnabled
     val maxDp = settings.lyricDepthBlurMaxDp
-    val rawTarget = if (enabled && !suppressed && distance <= MAX_BLUR_DISTANCE) {
+    val rawTarget = if (enabled && distance <= MAX_BLUR_DISTANCE) {
         LyricTiming.depthBlurRadiusDp(distance, maxDp, settings.lyricDepthBlurFalloff)
     } else {
         0f
     }
-    // 半径量化到 0.5dp：对焦过渡的中间值也落档，RenderEffect 才能缓存复用
-    val target = (rawTarget * 2f).roundToInt() / 2f
+    val target = quantizeBlurTier(rawTarget)
     // 首次出现直接落在目标半径（入场动画负责淡入），之后换行才对焦过渡
     val radius = remember { Animatable(target) }
-    LaunchedEffect(target, suppressed, settings.lyricAnimationIntensity) {
+    LaunchedEffect(target, holdRadius, instantRadius, settings.lyricAnimationIntensity) {
         when {
-            // 滚动中：立刻 snap 清晰，不 tween——手指在滑时对焦动画只会拖帧
-            suppressed -> radius.snapTo(0f)
+            holdRadius -> Unit // 手动滚动中冻结，停稳后本 effect 重启再过渡
+            instantRadius || !settings.lyricAnimationEnabled -> radius.snapTo(target)
             radius.value != target -> radius.animateTo(
                 targetValue = target,
                 animationSpec = tween(
-                    durationMillis = (450 * settings.lyricAnimationIntensity)
-                        .toInt().coerceIn(150, 600),
+                    // 糊→清（成为当前行）快一点，当前行尽快完全清晰；
+                    // 清→糊慢一点，退场不抢眼
+                    durationMillis = if (target < radius.value) {
+                        (260 * settings.lyricAnimationIntensity).toInt().coerceIn(120, 320)
+                    } else {
+                        (380 * settings.lyricAnimationIntensity).toInt().coerceIn(150, 480)
+                    },
                 ),
             )
         }
     }
     val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    // 量化半径(px) -> RenderEffect 缓存：同一档反复用，不逐帧 createBlurEffect
-    val effectCache = remember { mutableMapOf<Int, androidx.compose.ui.graphics.RenderEffect>() }
     return this.graphicsLayer {
-        // 动画中间值同样量化，draw 阶段只读档位、命中缓存
-        val radiusDp = (radius.value * 2f).roundToInt() / 2f
+        val radiusDp = quantizeBlurTier(radius.value)
+        var layerAlpha = alpha.value
+        var layerScale = scale.value
         if (blurSupported) {
-            renderEffect = if (radiusDp > MIN_VISIBLE_BLUR_DP) {
-                val radiusPx = radiusDp.dp.toPx()
-                val key = radiusPx.roundToInt()
-                effectCache.getOrPut(key) {
-                    AndroidRenderEffect.createBlurEffect(
-                        key.toFloat(),
-                        key.toFloat(),
-                        Shader.TileMode.CLAMP,
-                    ).asComposeRenderEffect()
-                }
-            } else {
-                null
-            }
+            renderEffect = if (radiusDp > 0f) blurEffectForTier(radiusDp) else null
         } else if (maxDp > 0f && radiusDp > 0f) {
             // 低版本降级：越「远」越淡、越小，模拟景深层次（不是真模糊）
             val fraction = (radiusDp / maxDp).coerceIn(0f, 1f)
-            alpha = 1f - LOW_API_ALPHA_DROP * fraction
-            val compensationScale = 1f - LOW_API_SCALE_DROP * fraction
-            scaleX = compensationScale
-            scaleY = compensationScale
+            layerAlpha *= 1f - LOW_API_ALPHA_DROP * fraction
+            layerScale *= 1f - LOW_API_SCALE_DROP * fraction
         }
+        this.alpha = layerAlpha
+        scaleX = layerScale
+        scaleY = layerScale
     }
 }
 
-/** 真模糊只给当前行附近 3 行；更远的行 RenderEffect 成本不值，靠透明度分层 */
-private const val MAX_BLUR_DISTANCE = 3
-private const val MIN_VISIBLE_BLUR_DP = 0.1f
+/** 模糊半径档位（dp）：过渡中间值落档，effect 才能全局缓存、跨档才切换 */
+private val BLUR_TIERS_DP = floatArrayOf(0f, 1.5f, 3f, 5f, 7.5f, 10f, 14f, 18f, 24f)
+
+private fun quantizeBlurTier(radiusDp: Float): Float {
+    if (radiusDp <= 0f) return 0f
+    var best = BLUR_TIERS_DP[0]
+    var bestDiff = Float.MAX_VALUE
+    for (tier in BLUR_TIERS_DP) {
+        val diff = abs(tier - radiusDp)
+        if (diff < bestDiff) {
+            bestDiff = diff
+            best = tier
+        }
+    }
+    // 最小非零档：目标半径很小（用户把 max 调低）时不要量化成 0 假装没模糊
+    return if (best == 0f) BLUR_TIERS_DP[1] else best
+}
+
+/**
+ * RenderEffect 全局缓存：档位 × 密度最多几十个实例全 App 共用。
+ * 旧实现每行一个 remember 缓存，7 行各建一份相同半径的 effect。
+ * 只在主线程（graphicsLayer 阶段）访问。
+ */
+private val blurEffectCache = mutableMapOf<Int, androidx.compose.ui.graphics.RenderEffect>()
+
+private fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffectForTier(
+    radiusDp: Float,
+): androidx.compose.ui.graphics.RenderEffect {
+    val radiusPx = radiusDp.dp.toPx()
+    val key = radiusPx.roundToInt()
+    return blurEffectCache.getOrPut(key) {
+        AndroidRenderEffect.createBlurEffect(
+            key.toFloat(),
+            key.toFloat(),
+            Shader.TileMode.CLAMP,
+        ).asComposeRenderEffect()
+    }
+}
+
+/** 真模糊只给当前行附近 5 行；更远的行靠透明度封底分层，effect 成本不值 */
+private const val MAX_BLUR_DISTANCE = 5
 private const val LOW_API_ALPHA_DROP = 0.45f
 private const val LOW_API_SCALE_DROP = 0.04f
-
-private const val EXTRAPOLATE_MS = 260f
-private const val SEEK_SNAP_MS = 1_500f

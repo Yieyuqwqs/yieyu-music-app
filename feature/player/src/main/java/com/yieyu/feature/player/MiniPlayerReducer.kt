@@ -14,6 +14,7 @@ internal object MiniPlayerReducer : Reducer<MiniPlayerUiState, MiniPlayerIntent>
                 hasNext = intent.playback.hasNext,
                 hasPrevious = intent.playback.hasPrevious,
                 durationMs = intent.playback.durationMs,
+                speed = intent.playback.speed,
                 error = intent.playback.error,
             )
 

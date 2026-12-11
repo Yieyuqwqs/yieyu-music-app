@@ -1,6 +1,8 @@
 package com.yieyu.music
 
+import android.content.ActivityNotFoundException
 import android.net.Uri
+import android.widget.Toast
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -28,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -57,8 +61,8 @@ import com.yieyu.core.ui.AccentSwatches
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
+import com.yieyu.core.ui.BackgroundImportResult
 import com.yieyu.core.ui.BackgroundImageStore
-import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.backgroundImageTransform
@@ -66,6 +70,7 @@ import com.yieyu.core.ui.lyricDepthBlur
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,6 +108,15 @@ class AppearanceViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** 消息序号：同文案连发也能重新触发 Toast（只看文案会漏掉第二次） */
+    private val _messageSeq = MutableStateFlow(0L)
+    val messageSeq: StateFlow<Long> = _messageSeq.asStateFlow()
+
+    fun showMessage(text: String) {
+        _message.value = text
+        _messageSeq.value += 1
+    }
+
     /** 导入背景图/提取主色进行中：按钮禁用防连点 */
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -113,29 +127,44 @@ class AppearanceViewModel @Inject constructor(
         _busy.value = true
         viewModelScope.launch {
             try {
-                val imported = backgroundStore.import(uri)
-                if (imported == null) {
-                    _message.value = "这张图读不出来，换一张试试"
-                    return@launch
+                when (val result = backgroundStore.importDetailed(uri)) {
+                    is BackgroundImportResult.Failure -> {
+                        val detail = result.detail?.takeIf { it.isNotBlank() }
+                        showMessage(
+                            result.failure.userMessage +
+                                if (detail != null) "（$detail）" else "",
+                        )
+                    }
+                    is BackgroundImportResult.Success -> {
+                        val imported = result.imported
+                        val oldPath = repository.settings.value.backgroundImagePath
+                        repository.update { current ->
+                            current.copy(
+                                backgroundImagePath = imported.path,
+                                // 换图重置焦点/缩放：旧图的焦点对新图没意义
+                                backgroundFocusX = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+                                backgroundFocusY = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+                                backgroundZoom = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
+                                // 换图自动按新图主色生成强调色；提取不到就保留用户原来的
+                                accentArgb = imported.accentArgb ?: current.accentArgb,
+                            )
+                        }
+                        if (oldPath != imported.path) backgroundStore.deleteIfOurs(oldPath)
+                        showMessage(
+                            if (imported.accentArgb != null) {
+                                "背景图已更新，强调色已按图片主色生成"
+                            } else {
+                                "背景图已更新"
+                            },
+                        )
+                    }
                 }
-                val oldPath = repository.settings.value.backgroundImagePath
-                repository.update { current ->
-                    current.copy(
-                        backgroundImagePath = imported.path,
-                        // 换图重置焦点/缩放：旧图的焦点对新图没意义
-                        backgroundFocusX = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
-                        backgroundFocusY = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
-                        backgroundZoom = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
-                        // 换图自动按新图主色生成强调色；提取不到就保留用户原来的
-                        accentArgb = imported.accentArgb ?: current.accentArgb,
-                    )
-                }
-                if (oldPath != imported.path) backgroundStore.deleteIfOurs(oldPath)
-                _message.value = if (imported.accentArgb != null) {
-                    "背景图已更新，强调色已按图片主色生成"
-                } else {
-                    "背景图已更新"
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // repository 落盘等任何一步抛错都要给用户可见反馈，
+                // 以前只有 try-finally，异常直接崩/无声，busy 还看似卡死
+                showMessage("背景图导入失败：${e.message ?: e.javaClass.simpleName}，请重试或改用文件选图")
             } finally {
                 _busy.value = false
             }
@@ -143,11 +172,16 @@ class AppearanceViewModel @Inject constructor(
     }
 
     fun clearBackground() {
+        if (_busy.value) return
         commitPreview()
-        val oldPath = repository.settings.value.backgroundImagePath
-        repository.update { it.copy(backgroundImagePath = null) }
-        backgroundStore.deleteIfOurs(oldPath)
-        _message.value = "已清除背景图"
+        try {
+            val oldPath = repository.settings.value.backgroundImagePath
+            repository.update { it.copy(backgroundImagePath = null) }
+            backgroundStore.deleteIfOurs(oldPath)
+            showMessage("已清除背景图")
+        } catch (e: Throwable) {
+            showMessage("清除背景图失败：${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     fun extractAccentFromBackground() {
@@ -160,10 +194,14 @@ class AppearanceViewModel @Inject constructor(
                 val accent = backgroundStore.extractAccentFromFile(path)
                 if (accent != null) {
                     repository.update { it.copy(accentArgb = accent) }
-                    _message.value = "已按背景图主色生成强调色"
+                    showMessage("已按背景图主色生成强调色")
                 } else {
-                    _message.value = "没能从这张图提取主色"
+                    showMessage("没能从这张图提取主色")
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showMessage("提取主色失败：${e.message ?: e.javaClass.simpleName}")
             } finally {
                 _busy.value = false
             }
@@ -291,7 +329,7 @@ class AppearanceViewModel @Inject constructor(
         commitJob = null
         _preview.value = null
         repository.reset()
-        _message.value = "外观已恢复起始参数"
+        showMessage("外观已恢复起始参数")
     }
 
     override fun onCleared() {
@@ -309,15 +347,29 @@ class AppearanceViewModel @Inject constructor(
     }
 }
 
+/** 外观设置拆到三个设置子页复用：主题与背景 / 播放器 / APP 内歌词动效 */
+enum class AppearancePart { THEME, PLAYER, LYRIC_ANIMATION, ALL }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearanceSettingsSection(
+    part: AppearancePart = AppearancePart.ALL,
     viewModel: AppearanceViewModel = hiltViewModel(),
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val messageSeq by viewModel.messageSeq.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val tokens = LocalYieYuTokens.current
+    val context = LocalContext.current
+
+    // 导入成功/失败都 Toast 明示：以前只有一行小字，用户滚开就错过，
+    // 以为「选了图没反应」。序号为键，同文案连发也重新弹。
+    LaunchedEffect(messageSeq) {
+        if (messageSeq > 0L) {
+            message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -326,14 +378,49 @@ fun AppearanceSettingsSection(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let(viewModel::importBackground) }
 
-    GlassSurface(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("外观", style = MaterialTheme.typography.titleSmall)
+    fun launchFilePicker() {
+        try {
+            filePicker.launch(arrayOf("image/*"))
+        } catch (e: ActivityNotFoundException) {
+            viewModel.showMessage("这台设备没有可用的文件选择器，无法选图")
+        } catch (e: SecurityException) {
+            viewModel.showMessage("文件选择器被系统拒绝打开，无法选图")
+        }
+    }
+
+    fun launchPhotoPicker() {
+        // 部分 ROM 没有系统 Photo Picker（或声明了却打不开）：
+        // 先查可用性，不可用/启动抛错都自动降级文件选图并明说，
+        // 以前直接 launch，抛 ActivityNotFoundException 就是点了没反应/闪退
+        if (!ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+            viewModel.showMessage("系统相册选图不可用，已改用文件选图")
+            launchFilePicker()
+            return
+        }
+        try {
+            photoPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+        } catch (e: ActivityNotFoundException) {
+            viewModel.showMessage("系统相册选图打不开，已改用文件选图")
+            launchFilePicker()
+        } catch (e: SecurityException) {
+            viewModel.showMessage("系统相册选图被拒绝，已改用文件选图")
+            launchFilePicker()
+        }
+    }
+
+    // 透明底直接叠自定义背景，不再套厚重玻璃卡
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (part == AppearancePart.THEME || part == AppearancePart.ALL) {
             Text(
-                text = "主题完全自己调：背景图、模糊、暗化、玻璃、强调色，改完立刻生效",
-                fontFamily = FontFamily.Monospace,
+                text = "主题完全自己调：背景图、模糊、暗化、玻璃、强调色，改完立刻生效。" +
+                    "没有跟随系统/预设主题，只有一套你自己的配置。",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
 
             // 背景图预览 + 焦点编辑器：拖动定焦点、双指缩放，
@@ -368,7 +455,11 @@ fun AppearanceSettingsSection(
                 val path = settings.backgroundImagePath
                 if (path != null && File(path).isFile) {
                     AsyncImage(
-                        model = File(path),
+                        model = coil.request.ImageRequest.Builder(context)
+                            .data(File(path))
+                            .memoryCacheKey("$path@${File(path).lastModified()}")
+                            .diskCacheKey("$path@${File(path).lastModified()}")
+                            .build(),
                         contentDescription = "当前背景图，拖动调整焦点，双指缩放",
                         contentScale = ContentScale.Crop,
                         alignment = BiasAlignment(
@@ -462,11 +553,7 @@ fun AppearanceSettingsSection(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
+                    onClick = { launchPhotoPicker() },
                     enabled = !busy,
                 ) {
                     if (busy) {
@@ -481,7 +568,7 @@ fun AppearanceSettingsSection(
                     }
                 }
                 TextButton(
-                    onClick = { filePicker.launch(arrayOf("image/*")) },
+                    onClick = { launchFilePicker() },
                     enabled = !busy,
                 ) {
                     Text("文件选图")
@@ -495,11 +582,15 @@ fun AppearanceSettingsSection(
             }
             message?.let { msg ->
                 Text(
-                    text = "» $msg",
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { viewModel.consumeMessage() },
+                    text = msg,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.onBackground,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(YieYuShapes.small)
+                        .background(tokens.accent.copy(alpha = 0.22f))
+                        .clickable { viewModel.consumeMessage() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                 )
             }
 
@@ -586,8 +677,9 @@ fun AppearanceSettingsSection(
                 onChange = viewModel::setDarkText,
             )
 
-            Spacer(Modifier.height(2.dp))
-            Text("播放页", style = MaterialTheme.typography.bodyMedium)
+        }
+        if (part == AppearancePart.PLAYER || part == AppearancePart.ALL) {
+            Text("播放页", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
             Text(
                 text = "封面形态（播放页点唱片钮也能切换）",
                 style = MaterialTheme.typography.bodyMedium,
@@ -604,8 +696,9 @@ fun AppearanceSettingsSection(
                 onSelect = { viewModel.setSpectrumStyle(SpectrumStyle.entries[it]) },
             )
 
-            Spacer(Modifier.height(2.dp))
-            Text("歌词动效", style = MaterialTheme.typography.bodyMedium)
+        }
+        if (part == AppearancePart.LYRIC_ANIMATION || part == AppearancePart.ALL) {
+            Text("歌词动效", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
             AppearanceSwitch(
                 title = "歌词动效",
                 hint = "逐字平滑上色、当前行缩放、间奏呼吸点",
@@ -670,6 +763,8 @@ fun AppearanceSettingsSection(
                 }
             }
 
+        }
+        if (part == AppearancePart.THEME || part == AppearancePart.ALL) {
             TextButton(onClick = viewModel::resetAll) { Text("恢复起始参数") }
         }
     }

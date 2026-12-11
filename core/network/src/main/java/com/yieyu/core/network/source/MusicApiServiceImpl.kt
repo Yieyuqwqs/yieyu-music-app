@@ -160,5 +160,6 @@ class MusicApiServiceImpl @Inject constructor(
             AlbumEntity(id = albumId, name = album?.takeIf { it.isNotBlank() }, coverUrl = cover)
         },
         durationMs = durationMs,
+        altId = altId,
     )
 }

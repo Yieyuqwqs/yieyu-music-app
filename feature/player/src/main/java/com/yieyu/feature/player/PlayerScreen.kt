@@ -1,83 +1,142 @@
 package com.yieyu.feature.player
 
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Comment
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SpectrumStyle
+import com.yieyu.core.ui.ArtistAlbumText
+import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSlider
-import com.yieyu.core.ui.CoverImage
+import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.FluidBackground
 import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.ImmersiveLyrics
+import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.formatDuration
 import com.yieyu.core.ui.rememberCoverColor
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -117,9 +176,21 @@ fun PlayerRoute(
         coverStyle = themeSettings.coverStyle,
         spectrumStyle = themeSettings.spectrumStyle,
         onCoverStyleChange = viewModel::setCoverStyle,
+        onSpectrumStyleChange = viewModel::setSpectrumStyle,
+        lyricAnimationEnabled = themeSettings.lyricAnimationEnabled,
+        onLyricAnimationChange = viewModel::setLyricAnimationEnabled,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
     )
+}
+
+/** 「更多」层级：第一层只列板块，点板块进小板块（有返回上一层） */
+private enum class MoreSection(val title: String) {
+    ROOT("更多"),
+    PLAYBACK("播放"),
+    AUDIO("音效"),
+    SONG("歌曲"),
+    DISPLAY("显示"),
 }
 
 @Composable
@@ -135,18 +206,52 @@ fun PlayerScreen(
     coverStyle: CoverStyle = CoverStyle.LARGE,
     spectrumStyle: SpectrumStyle = SpectrumStyle.BARS,
     onCoverStyleChange: (CoverStyle) -> Unit = {},
+    onSpectrumStyleChange: (SpectrumStyle) -> Unit = {},
+    lyricAnimationEnabled: Boolean = true,
+    onLyricAnimationChange: (Boolean) -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
 ) {
+    val tokens = LocalYieYuTokens.current
+    val context = LocalContext.current
     // 纯歌词形态 = 默认进沉浸歌词；临时点封面/歌词钮切换不改偏好，
     // 只有形态本身变化（设置页/播放页切换钮）才重置到形态默认面
-    var showLyrics by androidx.compose.runtime.saveable.rememberSaveable {
+    var showLyrics by rememberSaveable {
         mutableStateOf(coverStyle == CoverStyle.LYRICS_ONLY)
     }
     LaunchedEffect(coverStyle) {
         showLyrics = coverStyle == CoverStyle.LYRICS_ONLY
     }
     var showLyricPoster by remember { mutableStateOf(false) }
+    var showSpectrum by rememberSaveable { mutableStateOf(true) }
+    var moreSection by remember { mutableStateOf<MoreSection?>(null) }
+    var playlistTarget by remember { mutableStateOf<Song?>(null) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
+    var showVolume by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showComments by remember { mutableStateOf(false) }
+    // 歌词模式控制区：默认显示、3 秒无操作自动隐藏、点按唤回（overlay 不挤歌词）
+    var controlsVisible by remember { mutableStateOf(true) }
+    var lastWakeMs by remember { mutableLongStateOf(0L) }
+    fun wakeControls() {
+        controlsVisible = true
+        lastWakeMs = System.currentTimeMillis()
+    }
+    LaunchedEffect(showLyrics) {
+        if (showLyrics) wakeControls()
+    }
+    LaunchedEffect(showLyrics, controlsVisible, lastWakeMs) {
+        if (showLyrics && controlsVisible) {
+            delay(3_000)
+            controlsVisible = false
+        }
+    }
+    // 出错/歌词失败时唤回控制区，错误行不能藏在隐藏层里
+    LaunchedEffect(state.error, state.lyricFailed) {
+        if (state.error != null || state.lyricFailed) wakeControls()
+    }
+    val currentWake by rememberUpdatedState { wakeControls() }
+
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -159,552 +264,733 @@ fun PlayerScreen(
         offsetX.snapTo(0f)
     }
     val dismissDistancePx = with(density) { 320.dp.toPx() }
+    // 单一播放时钟：进度条/歌词高亮/逐字上色共用，帧级外推+tick校准
+    val songKey = state.song?.let { "${it.source.name}|${it.id}" }
+    val smoothPosition = rememberSmoothPositionState(
+        positionFlow = positionFlow,
+        isPlaying = state.isPlaying,
+        speed = state.speed,
+        resetKey = songKey,
+    )
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
     val currentOnBack by rememberUpdatedState(onBack)
 
     FluidBackground(coverColor = coverColor, isPlaying = state.playWhenReady) {
-        Column(
-            modifier = modifier
+        Box(
+            modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    translationY = offsetY.value
-                    // alpha 分母 dp 化：不同密度下淡出节奏一致
-                    alpha = (1f - offsetY.value / dismissDistancePx).coerceIn(0.3f, 1f)
-                }
-                .padding(horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                // 歌词模式点按唤回控制区：只在 Initial 通道观察、不消费事件，
+                // 点行 seek / 歌词滚动 / 按钮都不受影响；拖动（位移超 slop）不算点按
+                .pointerInput(showLyrics) {
+                    if (!showLyrics) return@pointerInput
+                    awaitPointerEventScope {
+                        while (true) {
+                            val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                            val down = downEvent.changes
+                                .firstOrNull { it.changedToDown() } ?: continue
+                            val startPos = down.position
+                            val startTime = down.uptimeMillis
+                            var moved = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes
+                                    .firstOrNull { it.id == down.id } ?: break
+                                if ((change.position - startPos).getDistance() >
+                                    viewConfiguration.touchSlop
+                                ) {
+                                    moved = true
+                                }
+                                if (change.changedToUpOrCanceled()) {
+                                    if (!moved &&
+                                        change.uptimeMillis - startTime < 500L
+                                    ) {
+                                        currentWake()
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                },
         ) {
-            // 手势区只覆盖上半区（封面/歌词/标题），避开底部控制区：
-            // 在进度条/按钮上横滑不会误切歌。歌词列表的纵向滚动由子级先消费。
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        val swipeThreshold = 56.dp.toPx()
-                        val dismissThreshold = 96.dp.toPx()
-                        val flingVelocity = 800.dp.toPx()
-                        var lockedAxis = 0 // 0 未锁定 1 横（切歌） 2 纵（下拉返回）
-                        var totalX = 0f
-                        var totalY = 0f
-                        var thresholdFired = false
-                        val tracker = VelocityTracker()
-                        detectDragGestures(
-                            onDragStart = { start ->
-                                lockedAxis = 0
-                                totalX = 0f
-                                totalY = 0f
-                                thresholdFired = false
-                                tracker.resetTracking()
-                                tracker.addPosition(0L, start)
-                            },
-                            onDragEnd = {
-                                val velocity = tracker.calculateVelocity()
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .graphicsLayer {
+                        translationY = offsetY.value
+                        // alpha 分母 dp 化：不同密度下淡出节奏一致
+                        alpha = (1f - offsetY.value / dismissDistancePx)
+                            .coerceIn(0.3f, 1f)
+                    }
+                    .padding(horizontal = 16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            val swipeThreshold = 56.dp.toPx()
+                            val dismissThreshold = 96.dp.toPx()
+                            val flingVelocity = 800.dp.toPx()
+                            var lockedAxis = 0 // 0 未锁定 1 横（切歌） 2 纵（下拉返回）
+                            var totalX = 0f
+                            var totalY = 0f
+                            var thresholdFired = false
+                            val tracker = VelocityTracker()
+                            detectDragGestures(
+                                onDragStart = { start ->
+                                    lockedAxis = 0
+                                    totalX = 0f
+                                    totalY = 0f
+                                    thresholdFired = false
+                                    tracker.resetTracking()
+                                    tracker.addPosition(0L, start)
+                                },
+                                onDragEnd = {
+                                    val velocity = tracker.calculateVelocity()
+                                    val s = currentState
+                                    when (lockedAxis) {
+                                        1 -> {
+                                            val goNext = offsetX.value < -swipeThreshold ||
+                                                (velocity.x < -flingVelocity &&
+                                                    offsetX.value < -24.dp.toPx())
+                                            val goPrevious = offsetX.value > swipeThreshold ||
+                                                (velocity.x > flingVelocity &&
+                                                    offsetX.value > 24.dp.toPx())
+                                            when {
+                                                goNext && s.hasNext -> {
+                                                    haptic.performHapticFeedback(
+                                                        HapticFeedbackType.LongPress,
+                                                    )
+                                                    currentOnIntent(PlayerIntent.Next)
+                                                }
+                                                goPrevious && s.hasPrevious -> {
+                                                    haptic.performHapticFeedback(
+                                                        HapticFeedbackType.LongPress,
+                                                    )
+                                                    currentOnIntent(PlayerIntent.Previous)
+                                                }
+                                            }
+                                            scope.launch {
+                                                offsetX.animateTo(
+                                                    0f,
+                                                    spring(
+                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                        stiffness = Spring.StiffnessMediumLow,
+                                                    ),
+                                                    initialVelocity = velocity.x,
+                                                )
+                                            }
+                                        }
+                                        2 -> {
+                                            val shouldDismiss = offsetY.value > dismissThreshold ||
+                                                (velocity.y > flingVelocity &&
+                                                    offsetY.value > 32.dp.toPx())
+                                            if (shouldDismiss) {
+                                                // 成功退出：先滑出再返回，动画衔接不跳变
+                                                scope.launch {
+                                                    offsetY.animateTo(
+                                                        dismissDistancePx,
+                                                        tween(durationMillis = 180),
+                                                    )
+                                                    currentOnBack()
+                                                    delay(400)
+                                                    offsetY.snapTo(0f)
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    offsetY.animateTo(
+                                                        0f,
+                                                        spring(
+                                                            dampingRatio =
+                                                                Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMediumLow,
+                                                        ),
+                                                        initialVelocity = velocity.y,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { offsetX.animateTo(0f, spring()) }
+                                    scope.launch { offsetY.animateTo(0f, spring()) }
+                                },
+                            ) { change, dragAmount ->
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                totalX += dragAmount.x
+                                totalY += dragAmount.y
+                                if (lockedAxis == 0) {
+                                    // 方向锁定防对角误触：占优轴赢，另一轴全程忽略
+                                    lockedAxis = if (abs(totalX) >= abs(totalY)) 1 else 2
+                                }
                                 val s = currentState
                                 when (lockedAxis) {
                                     1 -> {
-                                        val goNext = offsetX.value < -swipeThreshold ||
-                                            (velocity.x < -flingVelocity &&
-                                                offsetX.value < -24.dp.toPx())
-                                        val goPrevious = offsetX.value > swipeThreshold ||
-                                            (velocity.x > flingVelocity &&
-                                                offsetX.value > 24.dp.toPx())
-                                        when {
-                                            goNext && s.hasNext -> {
-                                                haptic.performHapticFeedback(
-                                                    HapticFeedbackType.LongPress,
-                                                )
-                                                currentOnIntent(PlayerIntent.Next)
-                                            }
-                                            goPrevious && s.hasPrevious -> {
-                                                haptic.performHapticFeedback(
-                                                    HapticFeedbackType.LongPress,
-                                                )
-                                                currentOnIntent(PlayerIntent.Previous)
-                                            }
+                                        // 内容跟手；队列到头阻尼（只跟 1/3 手）
+                                        val damped = when {
+                                            totalX < 0f && !s.hasNext -> totalX * 0.35f
+                                            totalX > 0f && !s.hasPrevious -> totalX * 0.35f
+                                            else -> totalX
                                         }
-                                        scope.launch {
-                                            offsetX.animateTo(
-                                                0f,
-                                                spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow,
-                                                ),
-                                                initialVelocity = velocity.x,
+                                        val capped = damped.coerceIn(
+                                            -160.dp.toPx(),
+                                            160.dp.toPx(),
+                                        )
+                                        scope.launch { offsetX.snapTo(capped) }
+                                        if (!thresholdFired && abs(capped) >= swipeThreshold) {
+                                            thresholdFired = true
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove,
                                             )
                                         }
                                     }
                                     2 -> {
-                                        val shouldDismiss = offsetY.value > dismissThreshold ||
-                                            (velocity.y > flingVelocity &&
-                                                offsetY.value > 32.dp.toPx())
-                                        if (shouldDismiss) {
-                                            // 成功退出：先滑出再返回，动画衔接不跳变
-                                            scope.launch {
-                                                offsetY.animateTo(
-                                                    dismissDistancePx,
-                                                    tween(durationMillis = 180),
-                                                )
-                                                currentOnBack()
-                                                delay(400)
-                                                offsetY.snapTo(0f)
-                                            }
+                                        // 只认下拉；超过阈值后橡皮筋阻尼
+                                        val raw = totalY.coerceAtLeast(0f)
+                                        val damped = if (raw <= dismissThreshold) {
+                                            raw
                                         } else {
-                                            scope.launch {
-                                                offsetY.animateTo(
-                                                    0f,
-                                                    spring(
-                                                        dampingRatio =
-                                                            Spring.DampingRatioMediumBouncy,
-                                                        stiffness = Spring.StiffnessMediumLow,
-                                                    ),
-                                                    initialVelocity = velocity.y,
-                                                )
-                                            }
+                                            dismissThreshold + (raw - dismissThreshold) * 0.5f
+                                        }
+                                        scope.launch { offsetY.snapTo(damped) }
+                                        if (!thresholdFired && damped >= dismissThreshold) {
+                                            thresholdFired = true
+                                            haptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove,
+                                            )
                                         }
                                     }
                                 }
-                            },
-                            onDragCancel = {
-                                scope.launch { offsetX.animateTo(0f, spring()) }
-                                scope.launch { offsetY.animateTo(0f, spring()) }
-                            },
-                        ) { change, dragAmount ->
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            totalX += dragAmount.x
-                            totalY += dragAmount.y
-                            if (lockedAxis == 0) {
-                                // 方向锁定防对角误触：占优轴赢，另一轴全程忽略
-                                lockedAxis = if (abs(totalX) >= abs(totalY)) 1 else 2
+                                change.consume()
                             }
-                            val s = currentState
-                            when (lockedAxis) {
-                                1 -> {
-                                    // 内容跟手；队列到头阻尼（只跟 1/3 手）
-                                    val damped = when {
-                                        totalX < 0f && !s.hasNext -> totalX * 0.35f
-                                        totalX > 0f && !s.hasPrevious -> totalX * 0.35f
-                                        else -> totalX
-                                    }
-                                    val capped = damped.coerceIn(
-                                        -160.dp.toPx(),
-                                        160.dp.toPx(),
-                                    )
-                                    scope.launch { offsetX.snapTo(capped) }
-                                    if (!thresholdFired && abs(capped) >= swipeThreshold) {
-                                        thresholdFired = true
-                                        haptic.performHapticFeedback(
-                                            HapticFeedbackType.TextHandleMove,
-                                        )
-                                    }
-                                }
-                                2 -> {
-                                    // 只认下拉；超过阈值后橡皮筋阻尼
-                                    val raw = totalY.coerceAtLeast(0f)
-                                    val damped = if (raw <= dismissThreshold) {
-                                        raw
-                                    } else {
-                                        dismissThreshold + (raw - dismissThreshold) * 0.5f
-                                    }
-                                    scope.launch { offsetY.snapTo(damped) }
-                                    if (!thresholdFired && damped >= dismissThreshold) {
-                                        thresholdFired = true
-                                        haptic.performHapticFeedback(
-                                            HapticFeedbackType.TextHandleMove,
-                                        )
-                                    }
-                                }
-                            }
-                            change.consume()
-                        }
-                    },
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { translationX = offsetX.value },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    TopBar(
-                        state = state,
-                        onToggleFavorite = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onIntent(PlayerIntent.ToggleFavorite(state.song))
                         },
-                        onBack = onBack,
-                    )
-
-                    if (showLyrics) {
-                        if (coverStyle == CoverStyle.LYRICS_ONLY) {
-                            // 纯歌词形态：无封面，顶部留歌名/歌手，底部留频谱
-                            MarqueeText(
-                                text = state.song?.title ?: "未在播放",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                                    .padding(top = 10.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { translationX = offsetX.value },
+                    ) {
+                        if (showLyrics) {
+                            LyricsTopBar(
+                                state = state,
+                                onBack = onBack,
+                                onMore = { moreSection = MoreSection.ROOT },
                             )
-                            Text(
-                                text = state.song?.artist ?: "去搜索页挑一首歌",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.66f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        ImmersiveLyricsLeaf(
-                            state = state,
-                            positionFlow = positionFlow,
-                            onIntent = onIntent,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (coverStyle == CoverStyle.LYRICS_ONLY) {
-                            SpectrumLeaf(spectrumFlow, spectrumStyle)
-                            Spacer(Modifier.height(8.dp))
-                        }
-                    } else {
-                        Spacer(Modifier.weight(0.35f))
-                        if (coverStyle == CoverStyle.VINYL) {
-                            VinylCoverArt(
-                                song = state.song,
-                                // 唱针/旋转跟播放意图：点暂停立刻抬针停转
-                                isPlaying = state.playWhenReady,
-                                glow = coverColor,
-                                onTap = { showLyrics = true },
-                                onDoubleTap = {
-                                    haptic.performHapticFeedback(
-                                        HapticFeedbackType.LongPress,
-                                    )
-                                    onIntent(PlayerIntent.ToggleFavorite(state.song))
+                            ImmersiveLyricsLeaf(
+                                state = state,
+                                positionState = smoothPosition,
+                                // 点行 seek 同时唤回控制区（与点按唤回同一入口）
+                                onIntent = { intent ->
+                                    wakeControls()
+                                    onIntent(intent)
                                 },
+                                modifier = Modifier.weight(1f),
                             )
+                            if (coverStyle == CoverStyle.LYRICS_ONLY) {
+                                // 纯歌词形态保留频谱（固定高度，开关不挤歌词列表）
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(56.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (showSpectrum) {
+                                        SpectrumLeaf(spectrumFlow, spectrumStyle)
+                                    }
+                                }
+                            }
                         } else {
-                            CoverArt(
-                                song = state.song,
-                                isPlaying = state.isPlaying,
-                                glow = coverColor,
-                                onTap = { showLyrics = true },
-                                onDoubleTap = {
-                                    haptic.performHapticFeedback(
-                                        HapticFeedbackType.LongPress,
-                                    )
-                                    onIntent(PlayerIntent.ToggleFavorite(state.song))
-                                },
+                            CoverTopBar(
+                                state = state,
+                                onBack = onBack,
+                                onInfo = { showInfo = true },
+                                onShare = { state.song?.let { shareSong(context, it) } },
                             )
-                        }
-                        Spacer(Modifier.height(26.dp))
-                        MarqueeText(
-                            text = state.song?.title ?: "未在播放",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        val playingSong = state.song
-                        if (playingSong != null) {
-                            // 歌手名/专辑名可点进详情页（没 id 靠名字降级搜）
-                            com.yieyu.core.ui.ArtistAlbumText(
-                                song = playingSong,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.66f),
-                                linkColor = Color.White.copy(alpha = 0.92f),
+                            CoverModeContent(
+                                state = state,
+                                positionState = smoothPosition,
+                                spectrumFlow = spectrumFlow,
+                                spectrumStyle = spectrumStyle,
+                                showSpectrum = showSpectrum,
+                                coverColor = coverColor,
+                                vinylDecor = coverStyle == CoverStyle.VINYL,
+                                onIntent = onIntent,
                                 onOpenArtist = onOpenArtist,
                                 onOpenAlbum = onOpenAlbum,
-                            )
-                        } else {
-                            Text(
-                                text = "去搜索页挑一首歌",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.66f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                onCoverTap = { showLyrics = true },
+                                onCoverDoubleTap = {
+                                    haptic.performHapticFeedback(
+                                        HapticFeedbackType.LongPress,
+                                    )
+                                    onIntent(PlayerIntent.ToggleFavorite(state.song))
+                                },
+                                modifier = Modifier.weight(1f),
                             )
                         }
-                        Spacer(Modifier.height(18.dp))
-                        LyricWindowLeaf(
-                            state = state,
-                            positionFlow = positionFlow,
-                            onIntent = onIntent,
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        // 频谱在叶子节点收集（20fps），整页不跟着重组
-                        SpectrumLeaf(spectrumFlow, spectrumStyle)
-                        Spacer(Modifier.weight(0.4f))
                     }
                 }
-            }
 
-            if (state.lyricFailed) {
-                TextButton(onClick = { onIntent(PlayerIntent.RetryLyric) }) {
-                    Text("歌词加载失败 · 点击重试", color = Color.White.copy(alpha = 0.8f))
-                }
-            }
-
-            state.audioDebug?.let { line ->
-                Text(
-                    text = "音频自检：$line",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.55f),
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp),
-                )
-            }
-            state.error?.let { message ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFF9A9A),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = { onIntent(PlayerIntent.Retry) }) {
-                        Text("重试", color = Color.White)
-                    }
-                }
-            }
-
-            GlassSurface(
-                modifier = Modifier.fillMaxWidth(),
-                tint = Color.White,
-                alpha = 0.16f,
-                shape = RoundedCornerShape(26.dp),
-            ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (!showLyrics) {
+                    // 直接叠在自定义背景上，无玻璃控制卡（对齐参考截图）
+                    StatusSlot(state = state, onIntent = onIntent)
                     ProgressSection(
                         state = state,
-                        positionFlow = positionFlow,
+                        positionState = smoothPosition,
                         onIntent = onIntent,
                     )
-                    PlaybackFeatureStatus(state)
-                    ControlSection(state = state, onIntent = onIntent)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { onIntent(PlayerIntent.CyclePlayMode) }) {
-                            Icon(
-                                imageVector = state.playMode.icon(),
-                                contentDescription = state.playMode.label,
-                                tint = Color.White.copy(alpha = 0.85f),
-                            )
-                        }
-                        IconButton(onClick = { onCoverStyleChange(coverStyle.next()) }) {
-                            Icon(
-                                imageVector = Icons.Filled.Album,
-                                contentDescription = "封面形态：${coverStyle.label}，点按切换",
-                                tint = Color.White.copy(alpha = 0.85f),
-                            )
-                        }
-                        IconButton(onClick = { showLyrics = !showLyrics }) {
-                            Icon(
-                                imageVector = Icons.Filled.Subtitles,
-                                contentDescription = "歌词",
-                                tint = Color.White.copy(alpha = 0.85f),
-                            )
-                        }
-                        IconButton(
-                            onClick = { showLyricPoster = true },
-                            enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Image,
-                                contentDescription = "歌词海报",
-                                tint = Color.White.copy(
-                                    alpha = if (
-                                        state.hasMedia &&
-                                        state.lyric.lines.isNotEmpty()
-                                    ) {
-                                        0.85f
-                                    } else {
-                                        0.35f
-                                    },
-                                ),
-                            )
-                        }
-                        IconButton(onClick = { onIntent(PlayerIntent.ToggleTuning) }) {
-                            Icon(
-                                imageVector = Icons.Filled.Tune,
-                                contentDescription = "音质与增益",
-                                tint = Color.White.copy(alpha = 0.85f),
-                            )
-                        }
-                        IconButton(onClick = onOpenQueue) {
-                            Icon(
-                                imageVector = Icons.Filled.QueueMusic,
-                                contentDescription = "播放队列",
-                                tint = Color.White.copy(alpha = 0.85f),
-                            )
-                        }
-                    }
+                    MainControlRow(
+                        state = state,
+                        onIntent = onIntent,
+                        onOpenQueue = onOpenQueue,
+                    )
+                    SecondaryControlRow(
+                        state = state,
+                        onQuality = { onIntent(PlayerIntent.ToggleTuning) },
+                        onVolume = { showVolume = true },
+                        onAddToPlaylist = { playlistTarget = state.song },
+                        onDownload = {
+                            onIntent(PlayerIntent.DownloadCurrent(state.song))
+                        },
+                        onCyclePlayMode = { onIntent(PlayerIntent.CyclePlayMode) },
+                        onMore = { moreSection = MoreSection.ROOT },
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
             }
 
-            if (state.showTuning) {
-                TuningDialog(state = state, onIntent = onIntent)
+            // 歌词模式底部控制：overlay 定位，显隐不改变歌词列表尺寸
+            if (showLyrics) {
+                AnimatedVisibility(
+                    visible = controlsVisible,
+                    enter = fadeIn(tween(220)) +
+                        slideInVertically(tween(220)) { it / 2 },
+                    exit = fadeOut(tween(180)) +
+                        slideOutVertically(tween(180)) { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 8.dp),
+                ) {
+                    Column {
+                        StatusSlot(state = state, onIntent = onIntent)
+                        ProgressSection(
+                            state = state,
+                            positionState = smoothPosition,
+                            onIntent = onIntent,
+                            onInteraction = { wakeControls() },
+                        )
+                        MainControlRow(
+                            state = state,
+                            onIntent = { intent ->
+                                wakeControls()
+                                onIntent(intent)
+                            },
+                            onOpenQueue = onOpenQueue,
+                        )
+                    }
+                }
             }
-
-            if (showLyricPoster) {
-                LyricPosterDialog(
-                    state = state,
-                    positionFlow = positionFlow,
-                    coverColor = coverColor,
-                    onDismiss = { showLyricPoster = false },
-                )
-            }
-
-            if (state.showEqEditor) {
-                EqEditor(
-                    gains = state.eqGains,
-                    enabled = state.eqEnabled,
-                    preset = state.eqPreset,
-                    customName = state.eqCustomName,
-                    customPresets = state.customEqPresets,
-                    onGainsChanged = { gains, commit ->
-                        onIntent(PlayerIntent.EqGainsChanged(gains, commit))
-                    },
-                    onEnabled = { onIntent(PlayerIntent.EqEnabledChanged(it)) },
-                    onPreset = { onIntent(PlayerIntent.EqPresetChanged(it)) },
-                    onCustomApplied = { onIntent(PlayerIntent.EqCustomApplied(it)) },
-                    onSaveCustom = { onIntent(PlayerIntent.EqCustomSaveRequested(it)) },
-                    onDeleteCustom = { onIntent(PlayerIntent.EqCustomDeleted(it)) },
-                    onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
-                    onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
-                )
-            }
-
-            Spacer(Modifier.height(18.dp))
         }
+    }
+
+    // ---------- 面板与对话框（独立窗口，不占播放页布局） ----------
+    if (state.showTuning) {
+        PlayerSheet(onDismiss = { onIntent(PlayerIntent.ToggleTuning) }) {
+            SheetHeader(title = "音质", onClose = {
+                onIntent(PlayerIntent.ToggleTuning)
+            })
+            QualitySection(state = state, onIntent = onIntent)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    moreSection?.let { section ->
+        MoreSheet(
+            section = section,
+            state = state,
+            coverStyle = coverStyle,
+            spectrumStyle = spectrumStyle,
+            showLyrics = showLyrics,
+            showSpectrum = showSpectrum,
+            lyricAnimationEnabled = lyricAnimationEnabled,
+            onSectionChange = { moreSection = it },
+            onDismiss = { moreSection = null },
+            onIntent = onIntent,
+            onCoverStyleChange = onCoverStyleChange,
+            onSpectrumStyleChange = onSpectrumStyleChange,
+            onShowLyricsChange = { showLyrics = it },
+            onShowSpectrumChange = { showSpectrum = it },
+            onLyricAnimationChange = onLyricAnimationChange,
+            onOpenQueue = {
+                moreSection = null
+                onOpenQueue()
+            },
+            onOpenArtist = {
+                moreSection = null
+                state.song?.let(onOpenArtist)
+            },
+            onOpenAlbum = {
+                moreSection = null
+                state.song?.let(onOpenAlbum)
+            },
+            onAddToPlaylist = {
+                moreSection = null
+                playlistTarget = state.song
+            },
+            onLyricPoster = {
+                moreSection = null
+                showLyricPoster = true
+            },
+            onInfo = {
+                moreSection = null
+                showInfo = true
+            },
+            onShare = {
+                moreSection = null
+                state.song?.let { shareSong(context, it) }
+            },
+            onQuality = {
+                moreSection = null
+                onIntent(PlayerIntent.ToggleTuning)
+            },
+            onEqEditor = {
+                moreSection = null
+                onIntent(PlayerIntent.ToggleEqEditor)
+            },
+            onComments = {
+                moreSection = null
+                showComments = true
+            },
+        )
+    }
+
+    playlistTarget?.let { target ->
+        PlayerSheet(onDismiss = { playlistTarget = null }) {
+            SheetHeader(title = "加入歌单", onClose = { playlistTarget = null })
+            if (state.playlists.isEmpty()) {
+                Text(
+                    text = "还没有自建歌单，先新建一个",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.onBackgroundVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
+            state.playlists.forEach { playlist ->
+                MenuRow(
+                    icon = Icons.Filled.QueueMusic,
+                    label = playlist.name,
+                    sublabel = "${playlist.songs.size} 首",
+                    onClick = {
+                        onIntent(PlayerIntent.AddToPlaylist(playlist.id, target))
+                        playlistTarget = null
+                    },
+                )
+            }
+            MenuRow(
+                icon = Icons.Filled.Add,
+                label = "新建歌单并加入",
+                onClick = { showCreatePlaylist = true },
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    if (showCreatePlaylist) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylist = false },
+            title = { Text("新建歌单") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("歌单名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onIntent(
+                            PlayerIntent.CreatePlaylistAndAdd(name, playlistTarget),
+                        )
+                        showCreatePlaylist = false
+                        playlistTarget = null
+                    },
+                    enabled = name.isNotBlank(),
+                ) { Text("新建并加入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylist = false }) { Text("算了") }
+            },
+        )
+    }
+
+    if (showVolume) {
+        VolumeDialog(onDismiss = { showVolume = false })
+    }
+
+    if (showInfo) {
+        SongInfoDialog(state = state, onDismiss = { showInfo = false })
+    }
+
+    // 评论面板：切歌时跟随新歌重载（CommentSheet 内按 songKey 处理），不串话
+    if (showComments) {
+        state.song?.let { song ->
+            CommentSheet(song = song, onDismiss = { showComments = false })
+        }
+    }
+
+    if (showLyricPoster) {
+        LyricPosterDialog(
+            state = state,
+            positionFlow = positionFlow,
+            coverColor = coverColor,
+            onDismiss = { showLyricPoster = false },
+        )
+    }
+
+    if (state.showEqEditor) {
+        EqEditor(
+            gains = state.eqGains,
+            enabled = state.eqEnabled,
+            preset = state.eqPreset,
+            customName = state.eqCustomName,
+            customPresets = state.customEqPresets,
+            onGainsChanged = { gains, commit ->
+                onIntent(PlayerIntent.EqGainsChanged(gains, commit))
+            },
+            onEnabled = { onIntent(PlayerIntent.EqEnabledChanged(it)) },
+            onPreset = { onIntent(PlayerIntent.EqPresetChanged(it)) },
+            onCustomApplied = { onIntent(PlayerIntent.EqCustomApplied(it)) },
+            onSaveCustom = { onIntent(PlayerIntent.EqCustomSaveRequested(it)) },
+            onDeleteCustom = { onIntent(PlayerIntent.EqCustomDeleted(it)) },
+            onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
+            onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
+        )
     }
 }
 
+/** 封面模式顶栏：左下拉收起，右信息 + 分享（对齐参考截图） */
 @Composable
-private fun TopBar(
+private fun CoverTopBar(
     state: PlayerUiState,
-    onToggleFavorite: () -> Unit,
     onBack: () -> Unit,
+    onInfo: () -> Unit,
+    onShare: () -> Unit,
 ) {
+    val tokens = LocalYieYuTokens.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
-                tint = Color.White.copy(alpha = 0.9f),
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = "收起播放页",
+                tint = tokens.onBackground,
+                modifier = Modifier.size(32.dp),
             )
         }
         Spacer(Modifier.weight(1f))
-        if (state.isBuffering || state.isQualitySwitching) {
-            BufferingSpinner(color = Color.White.copy(alpha = 0.8f), size = 14.dp)
-            Spacer(Modifier.width(6.dp))
-        }
-        Text(
-            // 暂停时不能还写「正在播放」：文案按真实状态
-            text = when {
-                state.song == null -> "未在播放"
-                state.isQualitySwitching -> "切换音质中…"
-                state.isBuffering -> "缓冲中…"
-                state.error != null -> "播放出错"
-                state.isPlaying -> "正在播放"
-                state.playWhenReady -> "缓冲中…"
-                else -> "已暂停"
-            },
-            style = MaterialTheme.typography.labelLarge,
-            color = Color.White.copy(alpha = 0.66f),
-        )
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = onToggleFavorite, enabled = state.hasMedia) {
+        StatusHint(state)
+        IconButton(onClick = onInfo, modifier = Modifier.size(48.dp)) {
             Icon(
-                imageVector = if (state.isFavorite) {
-                    Icons.Filled.Favorite
-                } else {
-                    Icons.Filled.FavoriteBorder
-                },
-                contentDescription = if (state.isFavorite) "取消收藏" else "收藏",
-                tint = if (state.isFavorite) {
-                    Color(0xFFFF6B8A)
-                } else {
-                    Color.White.copy(alpha = 0.8f)
-                },
+                imageVector = Icons.Filled.Info,
+                contentDescription = "歌曲信息",
+                tint = tokens.onBackground,
+                modifier = Modifier.size(26.dp),
+            )
+        }
+        IconButton(
+            onClick = onShare,
+            enabled = state.hasMedia,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Share,
+                contentDescription = "分享",
+                tint = tokens.onBackground.copy(
+                    alpha = if (state.hasMedia) 1f else 0.35f,
+                ),
+                modifier = Modifier.size(24.dp),
             )
         }
     }
 }
 
+/** 歌词模式顶栏：左下拉收起，右更多 */
 @Composable
-private fun CoverArt(
-    song: Song?,
-    isPlaying: Boolean,
-    glow: Color,
-    onTap: () -> Unit,
-    onDoubleTap: () -> Unit,
+private fun LyricsTopBar(
+    state: PlayerUiState,
+    onBack: () -> Unit,
+    onMore: () -> Unit,
 ) {
-    val scale by animateFloatAsState(
-        targetValue = if (isPlaying) 1.02f else 1f,
-        animationSpec = tween(900),
-        label = "cover-scale",
-    )
-    // 切歌封面淡入（CoverImage 负责占位，这里补淡入过渡）
-    val coverAlpha = remember(song?.coverUrl) { Animatable(0.35f) }
-    LaunchedEffect(song?.coverUrl) {
-        coverAlpha.animateTo(1f, tween(durationMillis = 350))
-    }
-    val currentOnTap by rememberUpdatedState(onTap)
-    val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
-
-    Box(
-        modifier = Modifier
-            .size(252.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = coverAlpha.value
-            }
-            .shadow(
-                elevation = 26.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = glow,
-                spotColor = glow,
-            )
-            .clip(RoundedCornerShape(28.dp))
-            // 单击切歌词 / 双击收藏
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { currentOnTap() },
-                    onDoubleTap = { currentOnDoubleTap() },
-                )
-            },
-        contentAlignment = Alignment.Center,
+    val tokens = LocalYieYuTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        CoverImage(
-            model = song?.coverUrl,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            shape = RoundedCornerShape(28.dp),
-        )
+        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = "收起播放页",
+                tint = tokens.onBackground,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        StatusHint(state)
+        IconButton(onClick = onMore, modifier = Modifier.size(48.dp)) {
+            Icon(
+                imageVector = Icons.Filled.MoreHoriz,
+                contentDescription = "更多",
+                tint = tokens.onBackground,
+                modifier = Modifier.size(28.dp),
+            )
+        }
     }
 }
 
-/** 沉浸歌词叶子：逐 tick 只重组歌词子树，整页不动 */
+/** 缓冲/切音质时的小提示（平时不占视觉，截图里顶栏是干净的） */
+@Composable
+private fun StatusHint(state: PlayerUiState) {
+    val tokens = LocalYieYuTokens.current
+    val text = when {
+        state.isQualitySwitching -> "切换音质中…"
+        state.isBuffering -> "缓冲中…"
+        else -> null
+    } ?: return
+    BufferingSpinner(color = tokens.onBackgroundVariant, size = 14.dp)
+    Spacer(Modifier.width(6.dp))
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = tokens.onBackgroundVariant,
+    )
+    Spacer(Modifier.width(4.dp))
+}
+
+/**
+ * 封面模式主体：近满宽大圆封面 + 左对齐歌名/歌手 + 歌词窗 + 小频谱。
+ * 封面尺寸取 min(可用宽, 可用高-固定区)，矮屏自动缩小不溢出；
+ * 歌词窗/频谱区高度固定，状态变化不挤压封面。
+ */
+@Composable
+private fun CoverModeContent(
+    state: PlayerUiState,
+    positionState: androidx.compose.runtime.State<Long>,
+    spectrumFlow: StateFlow<FloatArray>,
+    spectrumStyle: SpectrumStyle,
+    showSpectrum: Boolean,
+    coverColor: Color,
+    vinylDecor: Boolean,
+    onIntent: (PlayerIntent) -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+    onCoverTap: () -> Unit,
+    onCoverDoubleTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalYieYuTokens.current
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val reserved = 188.dp
+        val coverSize = minOf(
+            maxWidth,
+            (maxHeight - reserved).coerceAtLeast(150.dp),
+        )
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                VinylCoverArt(
+                    song = state.song,
+                    // 旋转跟播放意图：点暂停立刻停转
+                    isPlaying = state.playWhenReady,
+                    glow = coverColor,
+                    onTap = onCoverTap,
+                    onDoubleTap = onCoverDoubleTap,
+                    modifier = Modifier.size(coverSize),
+                    vinylDecor = vinylDecor,
+                )
+            }
+            Box(
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                MarqueeText(
+                    text = state.song?.title ?: "未在播放",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = tokens.onBackground,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth().height(24.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val playingSong = state.song
+                if (playingSong != null) {
+                    // 歌手名/专辑名可点进详情页（没 id 靠名字降级搜）
+                    ArtistAlbumText(
+                        song = playingSong,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.onBackgroundVariant,
+                        linkColor = tokens.onBackground,
+                        onOpenArtist = onOpenArtist,
+                        onOpenAlbum = onOpenAlbum,
+                    )
+                } else {
+                    Text(
+                        text = "去搜索页挑一首歌",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.onBackgroundVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            LyricWindowLeaf(
+                state = state,
+                positionState = positionState,
+                onIntent = onIntent,
+                height = 78.dp,
+            )
+            Box(
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (showSpectrum) {
+                    SpectrumLeaf(spectrumFlow, spectrumStyle, barHeight = 36.dp)
+                }
+            }
+        }
+    }
+}
+
+/** 沉浸歌词叶子：读单一时钟，换行/逐字才重组对应行，整页不动 */
 @Composable
 private fun ImmersiveLyricsLeaf(
     state: PlayerUiState,
-    positionFlow: StateFlow<Long>,
+    positionState: androidx.compose.runtime.State<Long>,
     onIntent: (PlayerIntent) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val positionMs by positionFlow.collectAsStateWithLifecycle()
     val lines = remember(state.lyric) {
         state.lyric.lines.map { line ->
             LyricLineUi(
@@ -718,82 +1004,204 @@ private fun ImmersiveLyricsLeaf(
     }
     ImmersiveLyrics(
         lines = lines,
-        positionMs = positionMs,
+        positionState = positionState,
         modifier = modifier,
-        isPlaying = state.isPlaying,
         onLineClick = { onIntent(PlayerIntent.SeekCommit(it)) },
     )
 }
 
-/** 歌词窗叶子：同上，position 只在这里收集 */
+/** 歌词窗叶子：同上，读单一时钟 */
 @Composable
 private fun LyricWindowLeaf(
     state: PlayerUiState,
-    positionFlow: StateFlow<Long>,
+    positionState: androidx.compose.runtime.State<Long>,
     onIntent: (PlayerIntent) -> Unit,
+    height: Dp = 132.dp,
 ) {
-    val positionMs by positionFlow.collectAsStateWithLifecycle()
     LyricWindow(
         lyric = state.lyric,
-        positionMs = positionMs,
-        height = 132.dp,
-        isPlaying = state.isPlaying,
+        positionState = positionState,
+        height = height,
         onLineClick = { onIntent(PlayerIntent.SeekCommit(it)) },
     )
 }
 
+/**
+ * 细进度条区：强调色细轨 + 两端时间（对齐参考截图）。
+ * 拖动本地状态不被时钟回弹，松手才 seek；[onInteraction] 供歌词模式续命控制区。
+ */
 @Composable
 private fun ProgressSection(
     state: PlayerUiState,
-    positionFlow: StateFlow<Long>,
+    positionState: androidx.compose.runtime.State<Long>,
     onIntent: (PlayerIntent) -> Unit,
+    onInteraction: () -> Unit = {},
 ) {
+    val tokens = LocalYieYuTokens.current
     val duration = state.durationMs.coerceAtLeast(1L)
-    val tickPositionMs by positionFlow.collectAsStateWithLifecycle()
-    // tick 插值成连续进度，进度条/时间不跳格
-    val smoothPositionMs = rememberInterpolatedPositionMs(tickPositionMs, state.isPlaying)
+    // 单一时钟帧级位置，与歌词高亮同一源，不再各插值各的
+    val smoothPositionMs = positionState.value
     // 拖进度本地状态：拖动中不派发 intent、不被 tick 回弹，松手才 seek
     val songKey = state.song?.let { "${it.source.name}|${it.id}" }
     var dragMs by remember(songKey) { mutableStateOf<Long?>(null) }
     val displayMs = (dragMs ?: smoothPositionMs).coerceIn(0L, duration)
 
-    CapsuleSlider(
-        value = displayMs.toFloat(),
-        onValueChange = { dragMs = it.toLong() },
-        onValueChangeFinished = {
+    ThinProgressSlider(
+        fraction = displayMs.toFloat() / duration.toFloat(),
+        enabled = state.hasMedia && state.durationMs > 0L,
+        onScrub = { fraction ->
+            dragMs = (fraction * duration).toLong()
+            onInteraction()
+        },
+        onScrubFinished = {
             dragMs?.let { onIntent(PlayerIntent.SeekCommit(it)) }
             dragMs = null
         },
-        valueRange = 0f..duration.toFloat(),
-        enabled = state.hasMedia && state.durationMs > 0L,
-        activeColor = Color.White,
-        trackColor = Color.White.copy(alpha = 0.28f),
-        thumbColor = Color.White,
         modifier = Modifier.fillMaxWidth(),
     )
-
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text(
             text = formatDuration(displayMs),
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.6f),
+            color = tokens.onBackgroundVariant,
         )
         Text(
             text = formatDuration(state.durationMs),
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.6f),
+            color = tokens.onBackgroundVariant,
         )
     }
 }
 
+/** 细轨滑杆：触控区 48dp 高、轨 4dp；点按即跳、拖动跟手（胶囊滑杆 30dp 轨太粗） */
 @Composable
-private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
+private fun ThinProgressSlider(
+    fraction: Float,
+    enabled: Boolean,
+    onScrub: (Float) -> Unit,
+    onScrubFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalYieYuTokens.current
+    val clamped = fraction.coerceIn(0f, 1f)
+    val currentOnScrub by rememberUpdatedState(onScrub)
+    val currentOnFinished by rememberUpdatedState(onScrubFinished)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = clamped,
+                    range = 0f..1f,
+                )
+                if (enabled) {
+                    setProgress { target ->
+                        currentOnScrub(target.coerceIn(0f, 1f))
+                        currentOnFinished()
+                        true
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fun update(x: Float) {
+                        currentOnScrub(
+                            (x / size.width.toFloat()).coerceIn(0f, 1f),
+                        )
+                    }
+                    update(down.position.x)
+                    down.consume()
+                    var pointer = down
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes
+                            .firstOrNull { it.id == pointer.id }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        if (change.positionChange() != Offset.Zero) {
+                            update(change.position.x)
+                        }
+                        change.consume()
+                        pointer = change
+                    }
+                    currentOnFinished()
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val alpha = if (enabled) 1f else 0.4f
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(tokens.onBackground.copy(alpha = 0.25f * alpha)),
+        )
+        Box(
+            modifier = Modifier
+                .width((maxWidth * clamped).coerceAtLeast(4.dp))
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(tokens.accent.copy(alpha = alpha)),
+        )
+        Box(
+            modifier = Modifier
+                .offset(
+                    x = (maxWidth * clamped - 6.dp)
+                        .coerceIn(0.dp, (maxWidth - 12.dp).coerceAtLeast(0.dp)),
+                )
+                .size(12.dp)
+                .clip(CircleShape)
+                .background(tokens.accent.copy(alpha = alpha))
+                .border(1.dp, tokens.onBackground.copy(alpha = 0.35f), CircleShape),
+        )
+    }
+}
+
+/** 主控制行：收藏 / 上一首 / 播放暂停（强调色大图标无底）/ 下一首 / 队列 */
+@Composable
+private fun MainControlRow(
+    state: PlayerUiState,
+    onIntent: (PlayerIntent) -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
     val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onIntent(PlayerIntent.ToggleFavorite(state.song))
+            },
+            enabled = state.hasMedia,
+            modifier = Modifier.size(56.dp),
+        ) {
+            Icon(
+                imageVector = if (state.isFavorite) {
+                    Icons.Filled.Favorite
+                } else {
+                    Icons.Filled.FavoriteBorder
+                },
+                contentDescription = if (state.isFavorite) "取消收藏" else "收藏",
+                tint = when {
+                    !state.hasMedia -> tokens.onBackground.copy(alpha = 0.35f)
+                    state.isFavorite -> Color(0xFFFF6B8A)
+                    else -> tokens.onBackground
+                },
+                modifier = Modifier.size(28.dp),
+            )
+        }
         IconButton(
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -805,23 +1213,20 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
             Icon(
                 imageVector = Icons.Filled.SkipPrevious,
                 contentDescription = "上一首",
-                tint = Color.White.copy(alpha = if (state.hasPrevious) 1f else 0.35f),
-                modifier = Modifier.size(34.dp),
+                tint = tokens.onBackground.copy(
+                    alpha = if (state.hasPrevious) 1f else 0.35f,
+                ),
+                modifier = Modifier.size(36.dp),
             )
         }
-        Spacer(Modifier.width(18.dp))
-        FilledIconButton(
+        IconButton(
             onClick = { onIntent(PlayerIntent.TogglePlay) },
             enabled = state.hasMedia,
-            modifier = Modifier.size(68.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = Color.White.copy(alpha = 0.92f),
-                contentColor = Color(0xFF0B0E14),
-            ),
+            modifier = Modifier.size(72.dp),
         ) {
             if (state.isBuffering) {
                 // 缓冲中 spinner 占播放键（仍可点暂停）
-                BufferingSpinner(color = Color(0xFF0B0E14), size = 30.dp)
+                BufferingSpinner(color = tokens.accent, size = 36.dp)
             } else {
                 Icon(
                     imageVector = if (state.playWhenReady) {
@@ -830,11 +1235,13 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
                         Icons.Filled.PlayArrow
                     },
                     contentDescription = if (state.playWhenReady) "暂停" else "播放",
-                    modifier = Modifier.size(36.dp),
+                    tint = tokens.accent.copy(
+                        alpha = if (state.hasMedia) 1f else 0.35f,
+                    ),
+                    modifier = Modifier.size(52.dp),
                 )
             }
         }
-        Spacer(Modifier.width(18.dp))
         IconButton(
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -846,9 +1253,168 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
             Icon(
                 imageVector = Icons.Filled.SkipNext,
                 contentDescription = "下一首",
-                tint = Color.White.copy(alpha = if (state.hasNext) 1f else 0.35f),
-                modifier = Modifier.size(34.dp),
+                tint = tokens.onBackground.copy(
+                    alpha = if (state.hasNext) 1f else 0.35f,
+                ),
+                modifier = Modifier.size(36.dp),
             )
+        }
+        IconButton(onClick = onOpenQueue, modifier = Modifier.size(56.dp)) {
+            Icon(
+                imageVector = Icons.Filled.QueueMusic,
+                contentDescription = "播放队列",
+                tint = tokens.onBackground,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+/** 次控制行：音质 / 音量 / 加入歌单 / 下载 / 循环模式 / 更多 */
+@Composable
+private fun SecondaryControlRow(
+    state: PlayerUiState,
+    onQuality: () -> Unit,
+    onVolume: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onDownload: () -> Unit,
+    onCyclePlayMode: () -> Unit,
+    onMore: () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SecondaryButton(
+            icon = Icons.Filled.HighQuality,
+            label = if (state.isQualitySwitching) {
+                "切换中"
+            } else {
+                qualityShortLabel(state.actualQuality ?: state.quality)
+            },
+            contentDescription = "音质：${state.quality.label}，点按选择",
+            onClick = onQuality,
+        )
+        SecondaryButton(
+            icon = Icons.Filled.VolumeUp,
+            label = "音量",
+            contentDescription = "系统音量",
+            onClick = onVolume,
+        )
+        SecondaryButton(
+            icon = Icons.Filled.PlaylistAdd,
+            label = "加歌单",
+            contentDescription = "加入歌单",
+            enabled = state.hasMedia,
+            onClick = onAddToPlaylist,
+        )
+        SecondaryButton(
+            icon = Icons.Filled.Download,
+            label = "下载",
+            contentDescription = "下载这首歌",
+            enabled = state.hasMedia,
+            onClick = onDownload,
+        )
+        SecondaryButton(
+            icon = state.playMode.icon(),
+            label = state.playMode.label,
+            contentDescription = "播放模式：${state.playMode.label}，点按切换",
+            tint = tokens.accent,
+            onClick = onCyclePlayMode,
+        )
+        SecondaryButton(
+            icon = Icons.Filled.MoreHoriz,
+            label = "更多",
+            contentDescription = "更多",
+            onClick = onMore,
+        )
+    }
+}
+
+@Composable
+private fun SecondaryButton(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color? = null,
+) {
+    val tokens = LocalYieYuTokens.current
+    val color = (tint ?: tokens.onBackground).copy(alpha = if (enabled) 1f else 0.35f)
+    Column(
+        modifier = Modifier
+            .size(width = 56.dp, height = 56.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = color,
+            modifier = Modifier.size(26.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 音质小字：无损档统一写「无损」，其余写码率（对齐截图 HQ 下的「无损」） */
+private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
+    AudioQuality.STANDARD -> "128k"
+    AudioQuality.HIGH -> "320k"
+    AudioQuality.FLAC, AudioQuality.FLAC_24BIT, AudioQuality.MASTER -> "无损"
+}
+
+/**
+ * 状态行固定高度槽：错误/歌词失败/播放工具状态三选一，
+ * 出现与消失都不改变布局尺寸（不挤压封面、不抖）。
+ */
+@Composable
+private fun StatusSlot(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
+    val tokens = LocalYieYuTokens.current
+    Box(
+        modifier = Modifier.fillMaxWidth().height(40.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            state.error != null -> Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = state.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFE5484D),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { onIntent(PlayerIntent.Retry) },
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Text("重试", color = tokens.accent)
+                }
+            }
+            state.lyricFailed -> TextButton(
+                onClick = { onIntent(PlayerIntent.RetryLyric) },
+                modifier = Modifier.height(40.dp),
+            ) {
+                Text(
+                    "歌词加载失败 · 点击重试",
+                    color = tokens.onBackgroundVariant,
+                )
+            }
+            else -> PlaybackFeatureStatus(state)
         }
     }
 }
@@ -857,20 +1423,22 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
 private fun SpectrumLeaf(
     spectrumFlow: StateFlow<FloatArray>,
     style: SpectrumStyle = SpectrumStyle.BARS,
+    barHeight: Dp? = null,
 ) {
     val spectrum by spectrumFlow.collectAsStateWithLifecycle()
     // 环形需要纵向空间才成环，其余样式保持原 48dp 不挤版式
     SpectrumView(
         bins = spectrum,
         style = style,
-        barHeight = if (style == SpectrumStyle.RING) 104.dp else 48.dp,
+        barHeight = barHeight
+            ?: if (style == SpectrumStyle.RING) 104.dp else 48.dp,
     )
 }
 
-
-/** 倍速/变调/定时/A-B 状态行：有任一生效才显示，不占地方 */
+/** 倍速/变调/定时/A-B 状态行：有任一生效才显示 */
 @Composable
 private fun PlaybackFeatureStatus(state: PlayerUiState) {
+    val tokens = LocalYieYuTokens.current
     val parts = buildList {
         if (kotlin.math.abs(state.speed - 1f) > 0.01f) {
             add(String.format(java.util.Locale.US, "%.2fx", state.speed))
@@ -903,8 +1471,551 @@ private fun PlaybackFeatureStatus(state: PlayerUiState) {
     Text(
         text = parts.joinToString(" · "),
         style = MaterialTheme.typography.labelSmall,
-        color = Color.White.copy(alpha = 0.75f),
-        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        color = tokens.onBackgroundVariant,
+        textAlign = TextAlign.Center,
     )
+}
+
+/** 播放页底部面板外壳：玻璃面 + 可滚动内容（与 SongActionsSheet 同一视觉） */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color.Transparent,
+        dragHandle = null,
+    ) {
+        GlassSurface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            backdrop = false,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                content = content,
+            )
+        }
+    }
+}
+
+/** 面板头：二级板块给返回上一层，一级给关闭 */
+@Composable
+private fun SheetHeader(
+    title: String,
+    onBack: (() -> Unit)? = null,
+    onClose: () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回上一层",
+                    tint = tokens.onBackground,
+                )
+            }
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = tokens.onBackground,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = if (onBack == null) 4.dp else 0.dp),
+        )
+        IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "关闭",
+                tint = tokens.onBackgroundVariant,
+            )
+        }
+    }
+}
+
+/** 面板菜单行：图标 + 标题 + 副标 + 可选右箭头，行高 ≥56dp */
+@Composable
+private fun MenuRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    sublabel: String? = null,
+    enabled: Boolean = true,
+    chevron: Boolean = false,
+) {
+    val tokens = LocalYieYuTokens.current
+    val alpha = if (enabled) 1f else 0.35f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tokens.onBackground.copy(alpha = alpha),
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tokens.onBackground.copy(alpha = alpha),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (sublabel != null) {
+                Text(
+                    text = sublabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onBackgroundVariant.copy(alpha = alpha),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (chevron) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = tokens.onBackgroundVariant,
+            )
+        }
+    }
+}
+
+/** 面板里的开关行 */
+@Composable
+private fun SwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    sublabel: String? = null,
+) {
+    val tokens = LocalYieYuTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = tokens.onBackground,
+            )
+            if (sublabel != null) {
+                Text(
+                    text = sublabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onBackgroundVariant,
+                )
+            }
+        }
+        CapsuleSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * 「更多」分层面板：第一层只列 播放/音效/歌曲/显示 四个板块 + 两个直达项，
+ * 点板块进小板块（返回箭头回第一层），每层项数克制，不再一页堆全部。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MoreSheet(
+    section: MoreSection,
+    state: PlayerUiState,
+    coverStyle: CoverStyle,
+    spectrumStyle: SpectrumStyle,
+    showLyrics: Boolean,
+    showSpectrum: Boolean,
+    lyricAnimationEnabled: Boolean,
+    onSectionChange: (MoreSection) -> Unit,
+    onDismiss: () -> Unit,
+    onIntent: (PlayerIntent) -> Unit,
+    onCoverStyleChange: (CoverStyle) -> Unit,
+    onSpectrumStyleChange: (SpectrumStyle) -> Unit,
+    onShowLyricsChange: (Boolean) -> Unit,
+    onShowSpectrumChange: (Boolean) -> Unit,
+    onLyricAnimationChange: (Boolean) -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenArtist: () -> Unit,
+    onOpenAlbum: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onLyricPoster: () -> Unit,
+    onInfo: () -> Unit,
+    onShare: () -> Unit,
+    onQuality: () -> Unit,
+    onEqEditor: () -> Unit,
+    onComments: () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    PlayerSheet(onDismiss = onDismiss) {
+        SheetHeader(
+            title = section.title,
+            onBack = if (section == MoreSection.ROOT) {
+                null
+            } else {
+                { onSectionChange(MoreSection.ROOT) }
+            },
+            onClose = onDismiss,
+        )
+        when (section) {
+            MoreSection.ROOT -> {
+                MenuRow(
+                    icon = Icons.Filled.Speed,
+                    label = "播放",
+                    sublabel = "倍速 / 变调 / 定时 / A-B / 循环模式",
+                    chevron = true,
+                    onClick = { onSectionChange(MoreSection.PLAYBACK) },
+                )
+                MenuRow(
+                    icon = Icons.Filled.GraphicEq,
+                    label = "音效",
+                    sublabel = "EQ / 混响 / 环绕 / 响度 / 音质",
+                    chevron = true,
+                    onClick = { onSectionChange(MoreSection.AUDIO) },
+                )
+                MenuRow(
+                    icon = Icons.Filled.MusicNote,
+                    label = "歌曲",
+                    sublabel = "收藏 / 下载 / 加歌单 / 海报 / 分享",
+                    chevron = true,
+                    onClick = { onSectionChange(MoreSection.SONG) },
+                )
+                MenuRow(
+                    icon = Icons.Filled.Visibility,
+                    label = "显示",
+                    sublabel = "封面形态 / 频谱 / 歌词",
+                    chevron = true,
+                    onClick = { onSectionChange(MoreSection.DISPLAY) },
+                )
+                Spacer(Modifier.height(8.dp))
+                MenuRow(
+                    icon = Icons.Filled.QueueMusic,
+                    label = "播放队列",
+                    onClick = onOpenQueue,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Info,
+                    label = "歌曲信息",
+                    onClick = onInfo,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Comment,
+                    label = "评论",
+                    sublabel = state.song?.source?.label?.let { "$it · 只读" },
+                    enabled = state.song != null,
+                    onClick = onComments,
+                )
+            }
+            MoreSection.PLAYBACK -> {
+                MenuRow(
+                    icon = state.playMode.icon(),
+                    label = "循环模式",
+                    sublabel = state.playMode.label,
+                    onClick = { onIntent(PlayerIntent.CyclePlayMode) },
+                )
+                PlaybackFeatureStatus(state)
+                PlaybackToolsSection(state = state, onIntent = onIntent)
+            }
+            MoreSection.AUDIO -> {
+                MenuRow(
+                    icon = Icons.Filled.HighQuality,
+                    label = "音质",
+                    sublabel = "当前 ${state.quality.label}" +
+                        (state.actualQuality?.let { " · 实际 ${it.label}" } ?: ""),
+                    chevron = true,
+                    onClick = onQuality,
+                )
+                MenuRow(
+                    icon = Icons.Filled.GraphicEq,
+                    label = "31 段 EQ 编辑器",
+                    sublabel = if (state.eqEnabled) "已启用" else "未启用",
+                    chevron = true,
+                    onClick = onEqEditor,
+                )
+                LoudnessSection(state = state, onIntent = onIntent)
+                AudioSection(state = state, onIntent = onIntent)
+            }
+            MoreSection.SONG -> {
+                val song = state.song
+                MenuRow(
+                    icon = if (state.isFavorite) {
+                        Icons.Filled.Favorite
+                    } else {
+                        Icons.Filled.FavoriteBorder
+                    },
+                    label = if (state.isFavorite) "取消收藏" else "收藏",
+                    enabled = state.hasMedia,
+                    onClick = {
+                        onIntent(PlayerIntent.ToggleFavorite(state.song))
+                    },
+                )
+                MenuRow(
+                    icon = Icons.Filled.Download,
+                    label = "下载",
+                    enabled = state.hasMedia,
+                    onClick = {
+                        onIntent(PlayerIntent.DownloadCurrent(state.song))
+                        onDismiss()
+                    },
+                )
+                MenuRow(
+                    icon = Icons.Filled.PlaylistAdd,
+                    label = "加入歌单",
+                    enabled = state.hasMedia,
+                    chevron = true,
+                    onClick = onAddToPlaylist,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Image,
+                    label = "歌词海报",
+                    sublabel = if (state.lyric.lines.isEmpty()) {
+                        "暂无歌词，生成不了海报"
+                    } else {
+                        null
+                    },
+                    enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
+                    onClick = onLyricPoster,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Share,
+                    label = "分享",
+                    enabled = state.hasMedia,
+                    onClick = onShare,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Person,
+                    label = "查看歌手",
+                    sublabel = song?.artist,
+                    enabled = song != null &&
+                        (!song.artistId.isNullOrBlank() || song.artist.isNotBlank()),
+                    onClick = onOpenArtist,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Album,
+                    label = "查看专辑",
+                    sublabel = song?.album,
+                    enabled = song != null &&
+                        (!song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()),
+                    onClick = onOpenAlbum,
+                )
+                MenuRow(
+                    icon = Icons.Filled.Info,
+                    label = "歌曲信息",
+                    onClick = onInfo,
+                )
+            }
+            MoreSection.DISPLAY -> {
+                Text(
+                    text = "封面形态",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.onBackgroundVariant,
+                    modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CoverStyle.entries.forEach { style ->
+                        CapsuleChip(
+                            selected = coverStyle == style,
+                            onClick = { onCoverStyleChange(style) },
+                            label = { Text(style.label) },
+                        )
+                    }
+                }
+                Text(
+                    text = "频谱样式",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.onBackgroundVariant,
+                    modifier = Modifier.padding(start = 8.dp, top = 16.dp),
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SpectrumStyle.entries.forEach { style ->
+                        CapsuleChip(
+                            selected = spectrumStyle == style,
+                            onClick = { onSpectrumStyleChange(style) },
+                            label = { Text(style.label) },
+                        )
+                    }
+                }
+                SwitchRow(
+                    label = "频谱显示",
+                    checked = showSpectrum,
+                    onCheckedChange = onShowSpectrumChange,
+                )
+                SwitchRow(
+                    label = "歌词模式",
+                    sublabel = "点封面也可进歌词，点歌词区唤回控制",
+                    checked = showLyrics,
+                    onCheckedChange = onShowLyricsChange,
+                )
+                SwitchRow(
+                    label = "歌词动画",
+                    sublabel = "逐字上色 / 焦点模糊；字号行距在设置页调整",
+                    checked = lyricAnimationEnabled,
+                    onCheckedChange = onLyricAnimationChange,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** 系统音量弹窗：AudioManager STREAM_MUSIC，真功能 */
+@Composable
+private fun VolumeDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxVolume = remember(audioManager) {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            .coerceAtLeast(1)
+    }
+    var volume by remember(audioManager) {
+        mutableStateOf(
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat(),
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("音量") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (volume <= 0f) {
+                            Icons.Filled.VolumeOff
+                        } else {
+                            Icons.Filled.VolumeUp
+                        },
+                        contentDescription = null,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "${(volume / maxVolume * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+                CapsuleSlider(
+                    value = volume,
+                    onValueChange = { value ->
+                        volume = value
+                        audioManager.setStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            value.roundToInt().coerceIn(0, maxVolume),
+                            0,
+                        )
+                    },
+                    valueRange = 0f..maxVolume.toFloat(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}
+
+/** 歌曲信息：元信息 + 无损鉴别 + 音频自检行 */
+@Composable
+private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
+    val song = state.song
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("歌曲信息") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (song == null) {
+                    Text("未在播放")
+                } else {
+                    InfoRow("歌名", song.title)
+                    InfoRow("歌手", song.artist.ifBlank { "未知歌手" })
+                    InfoRow("专辑", song.album?.takeIf { it.isNotBlank() } ?: "—")
+                    InfoRow("平台", song.source.label)
+                    InfoRow(
+                        "音质",
+                        "请求 ${state.quality.label}" +
+                            (state.actualQuality?.let { " · 实际 ${it.label}" } ?: ""),
+                    )
+                    InfoRow(
+                        "时长",
+                        formatDuration(
+                            if (state.durationMs > 0L) {
+                                state.durationMs
+                            } else {
+                                song.durationMs
+                            },
+                        ),
+                    )
+                    state.losslessLabel?.let { InfoRow("无损鉴别", it) }
+                    state.audioDebug?.let { InfoRow("音频自检", it) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(72.dp),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** 分享：纯文本「歌名 - 歌手（平台）」走系统分享面板 */
+private fun shareSong(context: Context, song: Song) {
+    val text = "${song.title} - ${song.artist}（${song.source.label}）"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, text)
+        putExtra(Intent.EXTRA_SUBJECT, song.title)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "分享歌曲"))
+    }
 }

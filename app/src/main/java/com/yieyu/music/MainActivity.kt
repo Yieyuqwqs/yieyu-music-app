@@ -10,15 +10,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import android.content.SharedPreferences
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -29,12 +34,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -173,10 +190,12 @@ class MainActivity : ComponentActivity() {
                 .collectAsStateWithLifecycle(initialValue = false)
             YieYuTheme(settings = themeSettings) {
                 AppBackground(settings = themeSettings, driftActive = driftActive) {
+                    HapticsGate {
                     MusicAppRoot(
                         openPlayerRequests = openPlayerRequests,
                         onOpenPlayerConsumed = { openPlayerRequests.value = false },
                     )
+                    }
                 }
             }
         }
@@ -289,56 +308,28 @@ private fun MusicAppRoot(
         )
     }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        bottomBar = {
-            Column(Modifier.navigationBarsPadding()) {
-                if (!hideBottomBar) {
-                    MiniPlayerRoute(
-                        onOpenPlayer = {
-                            navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
-                        },
-                    )
-                    NavigationBar(
-                        // 真毛玻璃：采样全 App 背景层模糊（低版本自动加重底色）
-                        modifier = Modifier.glassBarBackground(),
-                        containerColor = Color.Transparent,
-                        tonalElevation = 0.dp,
-                    ) {
-                        tabs.forEach { tab ->
-                            NavigationBarItem(
-                                selected = selectedTabRoute == tab.route,
-                                onClick = {
-                                    if (selectedTabRoute == tab.route) {
-                                        // 重按当前 Tab：弹回该 Tab 的根页面
-                                        // （已经在根页面时 popBackStack 返回 false，什么都不发生）
-                                        if (currentRoute != tab.route) {
-                                            navController.popBackStack(tab.route, false)
-                                        }
-                                    } else {
-                                        navController.navigate(tab.route) {
-                                            popUpTo(AppRoute.Search.route) { saveState = true }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    ) { padding ->
+    // 底栏 overlay 化（返回抖动根因修复）：
+    // 旧实现 Scaffold(bottomBar={ if(!hide) MiniPlayer+NavigationBar })，
+    // 进/出播放页时 bottomBar 瞬间挂载/卸载，Scaffold 给 NavHost 的
+    // bottom padding 在转场第一帧跳变约 140dp，两个页面同时被重新布局，
+    // 表现为上下抖动/闪跳。现在：
+    // - NavHost 恒定 fillMaxSize，转场期间布局尺寸零变化，只做位移/淡入淡出；
+    // - 底栏是底部 overlay，AnimatedVisibility 滑入滑出，不参与内容布局；
+    // - 普通页面用恒定预留高度（实测底栏高）避开底栏，播放页/队列全屏；
+    // - MiniPlayer 出现/消失导致底栏变高时，预留高度平滑动画过渡不跳变。
+    val density = LocalDensity.current
+    var bottomBarHeight by remember { mutableStateOf(80.dp) }
+    val reservedBottom by animateDpAsState(
+        targetValue = bottomBarHeight,
+        animationSpec = tween(300),
+        label = "reserved-bottom",
+    )
+
+    Box(Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
             startDestination = AppRoute.Search.route,
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize(),
             enterTransition = {
                 if (targetState.destination.route == AppRoute.Player.route) {
                     slideInVertically(tween(320)) { height -> height }
@@ -357,6 +348,7 @@ private fun MusicAppRoot(
             },
         ) {
             composable(AppRoute.Search.route) {
+                BottomReservedPage(reservedBottom) {
                 SearchRoute(
                     onOpenDiscover = {
                         navController.navigate(AppRoute.Discover.route) { launchSingleTop = true }
@@ -364,8 +356,10 @@ private fun MusicAppRoot(
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
                 )
+                            }
             }
             composable(AppRoute.Library.route) {
+                BottomReservedPage(reservedBottom) {
                 LibraryRoute(
                     onOpenPlaylist = { id ->
                         navController.navigate(AppRoute.Playlist.route(id)) { launchSingleTop = true }
@@ -373,21 +367,28 @@ private fun MusicAppRoot(
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
                 )
+                            }
             }
             composable(
                 route = AppRoute.Playlist.route,
                 arguments = listOf(navArgument(AppRoute.Playlist.ARG_ID) { type = NavType.StringType }),
             ) {
+                BottomReservedPage(reservedBottom) {
                 PlaylistRoute(
                     onBack = { popIf(AppRoute.Playlist.route) },
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
                 )
+                            }
             }
             composable(AppRoute.Download.route) {
+                BottomReservedPage(reservedBottom) {
                 DownloadRoute(onOpenArtist = ::openArtist, onOpenAlbum = ::openAlbum)
+                            }
             }
-            composable(AppRoute.Settings.route) { SettingsRoute() }
+            composable(AppRoute.Settings.route) {
+                BottomReservedPage(reservedBottom) { SettingsRoute()                 }
+            }
             composable(AppRoute.Player.route) {
                 PlayerRoute(
                     onBack = { popIf(AppRoute.Player.route) },
@@ -403,22 +404,26 @@ private fun MusicAppRoot(
             }
 
             composable(AppRoute.Discover.route) {
+                BottomReservedPage(reservedBottom) {
                 DiscoverRoute(
                     onBack = { popIf(AppRoute.Discover.route) },
                     onOpenPlaylist = { id ->
                         navController.navigate(AppRoute.OnlinePlaylist.route(id)) { launchSingleTop = true }
                     },
                 )
+                            }
             }
             composable(
                 route = AppRoute.OnlinePlaylist.route,
                 arguments = listOf(navArgument(AppRoute.OnlinePlaylist.ARG_ID) { type = NavType.StringType }),
             ) {
+                BottomReservedPage(reservedBottom) {
                 OnlinePlaylistRoute(
                     onBack = { popIf(AppRoute.OnlinePlaylist.route) },
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
                 )
+                            }
             }
             composable(
                 route = AppRoute.Album.route,
@@ -431,6 +436,7 @@ private fun MusicAppRoot(
                     },
                 ),
             ) {
+                BottomReservedPage(reservedBottom) {
                 AlbumRoute(
                     onBack = { popIf(AppRoute.Album.route) },
                     onOpenArtist = { platform, id, name ->
@@ -443,6 +449,7 @@ private fun MusicAppRoot(
                     onOpenAlbum = ::openAlbum,
                     onOpenArtistSong = ::openArtist,
                 )
+                            }
             }
             composable(
                 route = AppRoute.Artist.route,
@@ -455,6 +462,7 @@ private fun MusicAppRoot(
                     },
                 ),
             ) {
+                BottomReservedPage(reservedBottom) {
                 ArtistRoute(
                     onBack = { popIf(AppRoute.Artist.route) },
                     onOpenAlbum = { album ->
@@ -472,7 +480,111 @@ private fun MusicAppRoot(
                     onOpenArtistSong = ::openArtist,
                     onOpenAlbumSong = ::openAlbum,
                 )
+                            }
+            }
+        }
+        AnimatedVisibility(
+            visible = !hideBottomBar,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(tween(300)) { it } + fadeIn(tween(300)),
+            exit = slideOutVertically(tween(280)) { it } + fadeOut(tween(200)),
+        ) {
+            Column(
+                Modifier
+                    .navigationBarsPadding()
+                    .onSizeChanged { size ->
+                        val height = with(density) { size.height.toDp() }
+                        if (height > 0.dp) bottomBarHeight = height
+                    },
+            ) {
+                MiniPlayerRoute(
+                    onOpenPlayer = {
+                        navController.navigate(AppRoute.Player.route) { launchSingleTop = true }
+                    },
+                )
+                NavigationBar(
+                    // 真毛玻璃：采样全 App 背景层模糊（低版本自动加重底色）
+                    modifier = Modifier.glassBarBackground(),
+                    containerColor = Color.Transparent,
+                    tonalElevation = 0.dp,
+                ) {
+                    tabs.forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTabRoute == tab.route,
+                            onClick = {
+                                if (selectedTabRoute == tab.route) {
+                                    // 重按当前 Tab：弹回该 Tab 的根页面
+                                    // （已经在根页面时 popBackStack 返回 false，什么都不发生）
+                                    if (currentRoute != tab.route) {
+                                        navController.popBackStack(tab.route, false)
+                                    }
+                                } else {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(AppRoute.Search.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            ),
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+/**
+ * 普通页面容器：顶部避状态栏、底部避开 overlay 底栏（MiniPlayer+导航栏）。
+ * 预留高度恒定（底栏实测高），进出播放页时本页布局不变，
+ * 转场只做位移/淡入淡出——这是返回不抖的关键。
+ * 播放页/队列不包这一层，全屏显示（各自内部处理 insets）。
+ */
+@Composable
+private fun BottomReservedPage(reservedBottom: Dp, content: @Composable () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(bottom = reservedBottom),
+    ) {
+        content()
+    }
+}
+
+/** 震动开关门控：设置页写 app_prefs/haptics_enabled，关掉时全 App 震动静默 */
+@Composable
+private fun HapticsGate(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var enabled by remember(prefs) {
+        mutableStateOf(prefs.getBoolean("haptics_enabled", true))
+    }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "haptics_enabled") {
+                enabled = prefs.getBoolean("haptics_enabled", true)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    if (enabled) {
+        content()
+    } else {
+        CompositionLocalProvider(LocalHapticFeedback provides NoOpHapticFeedback) {
+            content()
+        }
+    }
+}
+
+private object NoOpHapticFeedback : HapticFeedback {
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) = Unit
 }

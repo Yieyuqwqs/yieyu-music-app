@@ -1,90 +1,68 @@
-# 前台媒体通知（自研规格）
+# 前台媒体通知（系统 MediaStyle 标准件）
 
-> 现状：`MediaSessionService` 由 Media3 自动生成默认 MediaStyle 通知。
-> 能用，但**样式与 App 完全脱节**，且每次 `PlaybackState` 变化都可能触发一次重建。
-> 用户要求：前台状态栏要自己写、别卡。
-> 这份是规格，实现放在 P4；先定清楚"什么算对"，否则又会变成凭感觉调。
+> 现状（2026-12-11 重做）：**纯系统 MediaStyle，不自绘 RemoteViews**。
+> 旧自绘版式已删除：它用 `setCustomContentView` + `setStyle(null)` 顶掉
+> MediaStyle，锁屏/状态栏拿到的是写死深蓝底（`#FF1B2233`）+ 白字的普通通知，
+> 与系统深浅色、动态取色、Android 13+ 媒体面板全部脱节；展开态进度条与
+> 收藏按钮恒为 GONE 只剩空高；封面只有 52dp、没图时画灰圆占位。
+> 系统模板本来就处理大封面、紧凑三动作、进度插值、锁屏排版与各 ROM 适配，
+> 自绘在每个维度都更差。修法是把数据喂对，不是给自绘打补丁。
 
-## 一、目标（可验收）
+## 一、结构（谁负责什么）
 
-| 项 | 门槛 |
+```
+PlaybackService (MediaLibraryService)
+ ├─ MediaLibrarySession（player = CarLyricMetadataPlayer 包住的 ExoPlayer）
+ └─ YieyuMediaNotificationProvider（MediaNotification.Provider）
+     ├─ 文案层级：NotificationPaint（纯计算，单测钉死）
+     ├─ 封面：artworkData 同步解码一次并缓存；只有 artworkUri 时
+     │        走 ArtworkCache 异步取，到了经 callback 更新通知
+     ├─ 取色：封面采样 → accentColor → setColor + setColorized(true)
+     └─ 节流：NotificationThrottle 语义指纹，进度/缓冲不触发重建
+```
+
+## 二、标准件契约（规则 48 + 仪器测试钉住）
+
+| 项 | 口径 |
 | --- | --- |
-| 重建次数 | 切歌 50 次，通知重建 ≤ 切歌次数 + 播放态变化次数（用日志计数核对） |
-| 构建耗时 | 单次通知构建主线程耗时 < 3ms（禁止读磁盘、禁止解码位图） |
-| 点击响应 | 点通知按钮 → 播放态变化 ≤ 1 帧（打点验证） |
-| 样式 | 与 App 主题一致（封面圆角、主色跟随、文案层级），非系统默认模板 |
-| 异常 | 没有 `POST_NOTIFICATIONS` 权限时不崩溃，降级为"仅 App 内可见" |
+| 模板 | `MediaStyleNotificationHelper.MediaStyle(session)`，无自绘 RemoteViews |
+| 文案 | 歌名=标题、歌手=正文、专辑=副行（歌手缺失时专辑顶正文，不重复） |
+| 大图 | `setLargeIcon` 封面位图（采样解码 ≤512px，单条目缓存，不每帧解码） |
+| 动作 | 上一首/播放暂停/下一首恒定齐全，`setShowActionsInCompactView(0,1,2)` |
+| 图标 | 自绘单色 vector（音符小图标 + 三动作），系统按 alpha 染色；不用启动图标/旧 `ic_media_*` |
+| 颜色 | `setColorized(true)` + 封面取色（明度夹紧保文字可读）；无封面退主题默认强调色；不支持的 ROM 自动忽略 |
+| 锁屏 | `VISIBILITY_PUBLIC`；渠道 IMPORTANCE_LOW、无声无震动、无角标 |
+| 进度 | 不自己刷：MediaSession PlaybackState 带 position+speed，系统插值 |
+| 点击 | sessionActivity 带 `EXTRA_OPEN_PLAYER` 进播放页（契约不变） |
+| 降级 | 构建异常 → 同模板最小通知（仍三动作）→ 纯标题；异常记 NotificationProbe |
 
-## 二、结构（谁负责什么）
+## 三、元数据口径（Android 13+ 面板/锁屏/蓝牙只认这一份）
 
-```
-PlaybackService (MediaSessionService)
- ├─ MediaSession（已有）
- └─ MediaNotification.Provider（自研实现）
-     ├─ buildNotification(): RemoteViews 组装（纯内存）
-     ├─ 更新节流器（只在语义变化时重建）
-     └─ 动作：上一首 / 播放暂停 / 下一首 / 收藏（PendingIntent → Service）
-```
+`ExoMusicPlayer.toMediaItem` 与 `MediaLibraryTree.songMetadata` 同口径喂全：
+title/displayTitle、artist/albumArtist/subtitle、albumTitle、
+artworkUri（+当前曲附近 artworkData）、durationMs、trackNumber/totalTrackCount、
+mediaType=MUSIC、isPlayable。PlaybackState 的 state/position/speed/actions
+由 media3 按 Player 状态自动报（play/pause/skip/seek 均在 availableCommands 内），
+切歌/seek/暂停时系统自动更新，不需要手动维护。
 
-要点：
-- **不用系统默认模板**，自己给 `RemoteViews`（`notification_media.xml` + 展开态布局）。
-- 封面：从内存缓存取（`BitmapLruCache`），**命中不了就用主题色占位**，绝不在通知构建时解码文件。
-- 进度：交给系统（`PlaybackState` 里带 speed，MediaStyle 自己插值），
-  **我们不做每秒刷新** —— 这是最常见的耗电与卡顿来源。
+蓝牙歌词模式（CarLyricMetadataPlayer）只改**会话外报**的 metadata，
+通知读 MediaItem 原始 metadata：副标题恒为歌手，两处不打架，
+逐句歌词也不会触发通知重建。
 
-## 三、节流规则（决定重建次数）
+## 四、节流规则
 
-只在下列"语义变化"时重建：
-1. 歌曲 id 变化（切歌）
-2. 播放/暂停变化
-3. 收藏状态变化
-4. 音频会话被系统接管（如通话中断）
+指纹 =（songId, isPlaying, playWhenReady, title, artist, album, artworkHash）。
+只在语义变化时重建；进度、缓冲、时长、上/下首可用性不触发。
+异步封面到达走 `throttle.invalidate()` 强制重建一次。
 
-**不重建**：进度更新、缓冲状态变化、音量变化、频谱数据。
+## 五、测试
 
-实现：维护 `lastRenderedKey = (songId, isPlaying, isFavorite, hasPrev, hasNext)`，
-与上次相同就直接复用现有 `Notification` 对象（`notify(id, notification)` 都不调用）。
-
-## 四、RemoteViews 布局（紧凑态 + 展开态）
-
-> **实现状态（2026-12-01）**：已落地。布局 `core/player/src/main/res/layout/yieyu_notification_compact.xml`
-> 与 `..._expanded.xml`，构建在 `RemoteNotificationViews.kt`，文案与进度在 `NotificationPaint.kt`（6 例单测）。
-> 三条硬约束写进了代码注释：只用基础控件、不跨模块引资源、整体 try 失败退回标准样式。
-> 规则 45 钉住"引用的 id 必须真的在布局里"——这类错编译期查不出来，只会在真机通知栏炸。
-> **未完成**：封面仍是圆角占位（播放链路没有 artwork 管线）；收藏按钮主动隐藏（没有收藏同步）。
-
-
-紧凑态（高度受系统限制，只放最必要）：
-```
-[封面 64dp] 标题（1 行，省略号）
-            副标题（歌手 · 专辑，1 行）
-                              [⏮] [⏯] [⏭]
-```
-展开态：多一行进度条 + 收藏按钮。
-
-样式规则（与 `design/VISUAL-DIRECTION.md` 一致）：
-- 圆角 8dp，封面切圆角在内存里做一次（`RoundedBitmapDrawable`）
-- 文字：标题 16sp 中等字重，副标题 12sp 次要色
-- 按钮图标用单色 vector（跟随主题色），不用彩色 PNG
-
-## 五、权限与降级
-
-- `POST_NOTIFICATIONS`（Android 13+）：启动后首次播放时请求；
-  被拒 → 不崩溃，仅在前台时更新 UI，后台靠 MediaSession 的锁屏控制。
-- 前台服务类型 `mediaPlayback` 已声明；`startForeground` 失败要捕获并记录（
-  `ForegroundServiceStartNotAllowedException` 在后台启动时可能抛出）。
-
-## 六、测试
-
-1. **单元测试**（纯 JVM）：节流器
-   - 相同 key 连调 100 次 → 只渲染 1 次
-   - 进度/缓冲变化 → 渲染次数不增加
-   - 切歌/播放态变化 → 各渲染 1 次
-2. **仪器测试**：构建通知不抛异常；无权限时不崩。
-3. **真机**：切歌 50 次看日志计数；锁屏控制可用；通知栏按钮点击 ≤1 帧响应。
-
-## 七、与其它计划的关系
-
-- 交互与手势：`design/INTERACTION.md`
-- 视觉方向：`design/VISUAL-DIRECTION.md`
-- 阶段：`PLAN.md` 的 P4-2
+1. **单元测试**：`NotificationPaintTest`（文案层级+取色）、
+   `NotificationThrottleTest`（节流+invalidate）
+2. **仪器测试**：`NotificationControlsTest` 6 例（三动作顺序/紧凑态、
+   无 RemoteViews、文案层级、小图标、大图、点击契约）
+3. **静态自检**：规则 48（MediaStyle 标准件不变量）；规则 45 保留给
+   将来任何通知布局（过滤 bug 已修：旧 `startsWith('notification')`
+   永远匹配不到 `yieyu_notification_*`，实际从未生效）
+4. **真机**：各 ROM 锁屏样式、colorized 表现、Android 13+ 媒体面板
+   只能真机验，见发布前清单

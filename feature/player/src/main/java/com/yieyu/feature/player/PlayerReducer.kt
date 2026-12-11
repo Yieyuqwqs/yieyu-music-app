@@ -263,5 +263,10 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         PlayerIntent.AbLoopSetA -> current
         PlayerIntent.AbLoopSetB -> current
         PlayerIntent.AbLoopCleared -> current.copy(abLoopA = null, abLoopB = null)
+        is PlayerIntent.PlaylistsLoaded -> current.copy(playlists = intent.playlists)
+        // 加入歌单/下载是副作用，结果走 Toast effect；歌单列表变化由快照回流
+        is PlayerIntent.AddToPlaylist -> current
+        is PlayerIntent.CreatePlaylistAndAdd -> current
+        is PlayerIntent.DownloadCurrent -> current
     }
 }

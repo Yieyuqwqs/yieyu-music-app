@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.mvi.MviEffect
 import com.yieyu.core.mvi.MviIntent
 import com.yieyu.core.mvi.UiState
@@ -45,8 +46,10 @@ data class PlayerUiState(
     val audioDebug: String? = null,
     /** 无损鉴别的人话结论（C++ 实时统计）；null = 还没数据 */
     val losslessLabel: String? = null,
-    /** 调音面板是否展开 */
+    /** 音质小面板是否展开（原整页调音面板已拆成更多里的板块，音质单独成面板） */
     val showTuning: Boolean = false,
+    /** 自建歌单（LibraryRepository 快照回流，加入歌单面板用） */
+    val playlists: List<UserPlaylist> = emptyList(),
     /** 31 段 EQ 预设 */
     val eqPreset: EqPreset = EqPreset.OFF,
     /** 31 段各自的增益（dB），长度 31 */
@@ -204,6 +207,14 @@ sealed interface PlayerIntent : MviIntent {
     data object AbLoopSetA : PlayerIntent
     data object AbLoopSetB : PlayerIntent
     data object AbLoopCleared : PlayerIntent
+    /** 自建歌单快照回流（LibraryRepository.snapshot） */
+    data class PlaylistsLoaded(val playlists: List<UserPlaylist>) : PlayerIntent
+    /** 加入已有歌单；[song] 是点击时快照，防切歌竞态加错歌 */
+    data class AddToPlaylist(val playlistId: String, val song: Song?) : PlayerIntent
+    /** 新建歌单并加入当前歌 */
+    data class CreatePlaylistAndAdd(val name: String, val song: Song?) : PlayerIntent
+    /** 下载当前歌（DownloadRepository 入队）；[song] 是点击时快照 */
+    data class DownloadCurrent(val song: Song?) : PlayerIntent
 
 }
 

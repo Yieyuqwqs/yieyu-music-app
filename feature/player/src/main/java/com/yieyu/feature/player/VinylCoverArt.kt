@@ -12,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,7 +40,11 @@ import kotlinx.coroutines.delay
 import kotlin.math.floor
 
 /**
- * 黑胶封面形态：唱片旋转 + 唱针落/抬。
+ * 圆形封面（封面模式中央大圆）：尺寸由调用方 [modifier] 决定（近满宽），
+ * 内部全部按比例缩放，不再写死 252dp。
+ *
+ * [vinylDecor] = true 是黑胶形态：唱片纹路 + 中心唱片标 + 唱针落/抬；
+ * false 是大图形态：封面整圆铺满旋转（对齐参考截图），无纹路无唱针。
  *
  * - 播放（[isPlaying]=播放意图）时唱片匀速转，暂停停在当前角度不回跳，
  *   恢复续转；角度只在 graphicsLayer 里读，旋转不重组子树；
@@ -57,6 +60,7 @@ fun VinylCoverArt(
     onTap: () -> Unit,
     onDoubleTap: () -> Unit,
     modifier: Modifier = Modifier,
+    vinylDecor: Boolean = true,
 ) {
     val songKey = song?.let { "${it.source.name}|${it.id}" }
 
@@ -113,7 +117,6 @@ fun VinylCoverArt(
 
     Box(
         modifier = modifier
-            .size(252.dp)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { currentOnTap() },
@@ -122,10 +125,11 @@ fun VinylCoverArt(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // 唱片本体（228dp，给右上唱针留出旋出空间）
+        // 唱片本体：黑胶形态留出右上唱针旋出空间（228/252），
+        // 大图形态封面整圆铺满盒子
         Box(
             modifier = Modifier
-                .size(228.dp)
+                .fillMaxSize(if (vinylDecor) DISC_FRACTION else 1f)
                 .graphicsLayer {
                     rotationZ = angle.value
                     scaleX = discPulse.value
@@ -142,7 +146,7 @@ fun VinylCoverArt(
                 .background(Color(0xFF0A0A0C)),
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.fillMaxSize()) {
+            if (vinylDecor) Canvas(Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val radius = size.minDimension / 2f
                 // 盘面底：中心微亮的径向渐变，不是一块死黑
@@ -193,27 +197,38 @@ fun VinylCoverArt(
                     style = Stroke(width = radius * 0.16f, cap = StrokeCap.Round),
                 )
             }
-            // 中心唱片标：封面裁圆
-            CoverImage(
-                model = song?.coverUrl,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(98.dp)
-                    .border(2.dp, glow.copy(alpha = 0.65f), CircleShape),
-                shape = CircleShape,
-            )
-            // 主轴孔
-            Box(
-                Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFFE8E8EC))
-                    .border(1.dp, Color.Black.copy(alpha = 0.35f), CircleShape),
-            )
+            if (vinylDecor) {
+                // 中心唱片标：封面裁圆（98/228 盘径）
+                CoverImage(
+                    model = song?.coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxSize(LABEL_FRACTION)
+                        .border(2.dp, glow.copy(alpha = 0.65f), CircleShape),
+                    shape = CircleShape,
+                )
+                // 主轴孔
+                Box(
+                    Modifier
+                        .fillMaxSize(0.04f)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE8E8EC))
+                        .border(1.dp, Color.Black.copy(alpha = 0.35f), CircleShape),
+                )
+            } else {
+                // 大图形态：封面整圆铺满，旋转即截图里的效果
+                CoverImage(
+                    model = song?.coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = CircleShape,
+                )
+            }
         }
 
-        // 唱针：整层绕右上支点旋转；几何按 252dp 盒子标定（见常量注释）
-        Canvas(
+        // 唱针：整层绕右上支点旋转；几何按 252 盒子坐标系标定，
+        // Canvas 内按实际盒宽等比缩放，任意尺寸都成立
+        if (vinylDecor) Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -263,6 +278,8 @@ private const val NEEDLE_LIFT_MS = 550L
 // 唱针几何（dp，252 盒子坐标系）：支点在右上盘外，落针点在纹路中段；
 // 抬起旋出 42° 后针尖离开盘面（盘半径 114dp、圆心 126,126）。
 private const val BOX_DP = 252f
+private const val DISC_FRACTION = 228f / 252f
+private const val LABEL_FRACTION = 98f / 228f
 private const val ARM_PIVOT_X = 238f
 private const val ARM_PIVOT_Y = 18f
 private const val ARM_NEEDLE_X = 174f

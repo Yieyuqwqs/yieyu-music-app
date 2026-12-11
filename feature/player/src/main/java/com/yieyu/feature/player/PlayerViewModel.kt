@@ -6,8 +6,11 @@ import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.EqPresetStore
 import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.ThemeSettings
+import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.domain.util.LyricMessages
 import com.yieyu.core.mvi.MviViewModel
@@ -32,6 +35,8 @@ class PlayerViewModel @Inject constructor(
     private val eqPresetStore: EqPresetStore,
     private val audioEffectSettings: AudioEffectSettings,
     private val themeSettingsRepository: ThemeSettingsRepository,
+    private val library: LibraryRepository,
+    private val downloads: DownloadRepository,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
 
 
@@ -83,6 +88,16 @@ class PlayerViewModel @Inject constructor(
         themeSettingsRepository.update { it.copy(coverStyle = style) }
     }
 
+    /** 播放页更多>显示里切频谱样式：与设置页同一份偏好 */
+    fun setSpectrumStyle(style: SpectrumStyle) {
+        themeSettingsRepository.update { it.copy(spectrumStyle = style) }
+    }
+
+    /** 播放页更多>显示里开关歌词动画：与设置页同一份偏好 */
+    fun setLyricAnimationEnabled(enabled: Boolean) {
+        themeSettingsRepository.update { it.copy(lyricAnimationEnabled = enabled) }
+    }
+
     /** 已提示过歌词失败的歌曲键：同一首失败只 Toast 一次 */
     private var lyricFailedToastKey: String? = null
 
@@ -117,6 +132,10 @@ class PlayerViewModel @Inject constructor(
         reduce { TuningStateStore.restoreInto(it, audioEffectSettings.options()) }
         viewModelScope.launch {
             player.state.collect { dispatch(PlayerIntent.PlaybackUpdated(it)) }
+        }
+        // 自建歌单回流：加入歌单面板读 state.playlists，不在 UI 层直连仓库
+        viewModelScope.launch {
+            library.snapshot.collect { dispatch(PlayerIntent.PlaylistsLoaded(it.playlists)) }
         }
         // 歌词由共享的 NowPlayingLyricStore 统一拉取（桌面歌词读同一份，
         // 不重复请求接口）；这里只把快照转成 intent 进状态
@@ -342,11 +361,65 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.AbLoopSetA -> player.setAbLoopA()
             PlayerIntent.AbLoopSetB -> player.setAbLoopB()
             PlayerIntent.AbLoopCleared -> player.clearAbLoop()
+            is PlayerIntent.AddToPlaylist -> {
+                val song = intent.song
+                if (song != null) {
+                    val name = library.playlist(intent.playlistId)?.name ?: "歌单"
+                    val added = runCatching {
+                        library.addToPlaylist(intent.playlistId, song)
+                    }.getOrDefault(false)
+                    sendEffect(
+                        PlayerEffect.ShowMessage(
+                            if (added) "已加入「$name」" else "「$name」里已经有这首歌了",
+                        ),
+                    )
+                }
+            }
+            is PlayerIntent.CreatePlaylistAndAdd -> {
+                val song = intent.song
+                if (song != null) {
+                    val created = runCatching { library.createPlaylist(intent.name) }
+                        .getOrNull()
+                    val added = created != null && runCatching {
+                        library.addToPlaylist(created.id, song)
+                    }.getOrDefault(false)
+                    sendEffect(
+                        PlayerEffect.ShowMessage(
+                            when {
+                                created == null -> "歌单没建起来：名字不能为空，或歌单数量已达上限"
+                                added -> "已新建「${created.name}」并加入"
+                                else -> "已新建「${created.name}」，但这首歌没加进去"
+                            },
+                        ),
+                    )
+                }
+            }
+            is PlayerIntent.DownloadCurrent -> {
+                val song = intent.song
+                if (song != null) {
+                    val added = runCatching { downloads.enqueue(listOf(song)) }
+                    sendEffect(
+                        PlayerEffect.ShowMessage(
+                            when {
+                                added.isFailure ->
+                                    "加入下载队列失败：" +
+                                        (added.exceptionOrNull()?.message ?: "未知错误")
+                                added.getOrDefault(0) == 0 -> "这首已经在下载队列里了"
+                                !downloads.hasTargetDir ->
+                                    "已加入下载队列（" +
+                                        DownloadRepository.MSG_NO_DOWNLOAD_DIR +
+                                        "，去下载页选好目录后开始）"
+                                else -> "已加入下载队列"
+                            },
+                        ),
+                    )
+                }
+            }
             else -> Unit
         }
         // 只在调音类 intent 后存快照，播放 tick 不做无谓拷贝
         if (intent !is PlayerIntent.PlaybackUpdated && intent !is PlayerIntent.LyricLoaded &&
-            intent !is PlayerIntent.LyricFailed
+            intent !is PlayerIntent.LyricFailed && intent !is PlayerIntent.PlaylistsLoaded
         ) {
             TuningStateStore.save(currentState())
         }

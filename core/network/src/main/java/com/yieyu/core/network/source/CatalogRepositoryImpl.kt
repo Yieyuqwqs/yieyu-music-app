@@ -214,6 +214,7 @@ class CatalogRepositoryImpl @Inject constructor(
         coverUrl = cover,
         durationMs = durationMs,
         source = platform,
+        platformAltId = altId,
     )
 
     // ------------------------------------------------------------ 内部

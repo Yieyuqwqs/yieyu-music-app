@@ -99,6 +99,9 @@ internal fun parseBilibiliSearch(root: JsonObject): PlatformSearchPage {
                 }
             },
             durationMs = parseBilibiliDurationMs(item.str("duration")),
+            // 评论接口要 oid=aid，搜索结果里就有；不带走就再也拿不回来
+            // （view 接口匿名实测 412），所以在这里存进 altId 随歌走
+            altId = item.str("aid")?.takeIf { it != "0" },
         )
     }.distinctBy { it.id }
     val total = (data.int("numResults") ?: songs.size).coerceAtLeast(songs.size)

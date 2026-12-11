@@ -4,6 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.AudioEffectSettings
+import com.yieyu.core.domain.repository.BackupException
+import com.yieyu.core.domain.repository.BackupImportStrategy
+import com.yieyu.core.domain.repository.BackupPreview
+import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DownloadRepository
@@ -73,6 +77,12 @@ data class SettingsUiState(
     val cachedUrls: Int = 0,
     /** 下载音质偏好（与播放音质解耦，默认 320k） */
     val downloadQuality: AudioQuality = AudioQuality.HIGH,
+    /** 播放音质（播放器当前档位，与下载音质独立） */
+    val playbackQuality: AudioQuality = AudioQuality.HIGH,
+    /** 播放顺序（播放器当前模式） */
+    val playMode: com.yieyu.core.player.PlayMode = com.yieyu.core.player.PlayMode.LIST_LOOP,
+    /** 下载目录标签；null = 还没选 */
+    val downloadDirLabel: String? = null,
     /** 缓存占用分类统计；null = 还没统计完 */
     val cacheUsage: CacheUsage? = null,
     /** 音效当前状态摘要（重启恢复的那一份，调音在播放页） */
@@ -114,6 +124,7 @@ class SettingsViewModel @Inject constructor(
     @Suppress("unused") private val lyricStore: com.yieyu.core.player.NowPlayingLyricStore,
     private val netease: NeteaseApi,
     private val remoteConfig: RemoteConfigRepository,
+    private val backup: BackupRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(load())
@@ -148,6 +159,9 @@ class SettingsViewModel @Inject constructor(
         dataSaverActive = player.state.value.dataSaverActive,
         cachedUrls = catching { urlResolver.size() }.getOrDefault(0),
         downloadQuality = downloads.downloadQuality.value,
+        playbackQuality = player.state.value.quality,
+        playMode = player.state.value.playMode,
+        downloadDirLabel = downloads.targetDirLabel.value,
         effectSummary = effectSummary(),
         masterGainPercent = ((audioEffectSettings.options().masterGain ?: 1f) * 100).toInt(),
         hrtfPendingRestore = player.state.value.hrtfPendingRestore,
@@ -574,6 +588,54 @@ class SettingsViewModel @Inject constructor(
     }
 
     /** 只清掉序号对应的那条消息，旧计时器不会把新消息提前清掉 */
+    /** 播放音质：与播放页同一入口，当前曲按新档位重新取链 */
+    fun onPlaybackQuality(quality: AudioQuality) {
+        player.setQuality(quality)
+        refreshReadOnly(
+            message = "播放音质已设为 ${quality.label}",
+            anchor = SettingsMessageAnchor.PLAYBACK,
+        )
+    }
+
+    /** 播放顺序：与播放页循环按钮同一状态 */
+    fun onPlayMode(mode: com.yieyu.core.player.PlayMode) {
+        player.setPlayMode(mode)
+        refreshReadOnly(anchor = SettingsMessageAnchor.PLAYBACK)
+    }
+
+    /** 下载目录（SAF 授权由界面层拿，label 只是给人看的目录名） */
+    fun onDownloadDir(treeUri: String?, label: String?) {
+        downloads.setTargetDir(treeUri, label)
+        refreshReadOnly(
+            message = if (label != null) "下载目录已设为「$label」" else "已清除下载目录",
+            anchor = SettingsMessageAnchor.DOWNLOAD,
+        )
+    }
+
+    // ------------------------------------------------------------ 备份与恢复
+    // 与资料库页同一 BackupRepository，设置页只是另一个入口，数据同一份
+
+    fun exportBackupText(): String = backup.exportText()
+
+    fun previewBackup(text: String): Result<BackupPreview> = try {
+        Result.success(backup.previewImport(text))
+    } catch (e: BackupException) {
+        Result.failure(e)
+    }
+
+    fun applyBackup(strategy: BackupImportStrategy): Result<Unit> = try {
+        backup.applyImport(strategy)
+        refreshReadOnly()
+        Result.success(Unit)
+    } catch (e: BackupException) {
+        Result.failure(e)
+    }
+
+    fun discardBackup() = backup.discardImport()
+
+    /** 播放诊断快照文本（分享/导出用，与真机自检报告里同一份 PlaybackProbe） */
+    fun diagnosticText(): String = com.yieyu.core.player.PlaybackProbe.render()
+
     fun consumeMessage(seq: Long) {
         _state.update {
             if (it.messageSeq == seq) it.copy(message = null, messageAnchor = null) else it

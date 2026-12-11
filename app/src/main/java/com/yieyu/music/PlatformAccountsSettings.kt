@@ -62,7 +62,7 @@ import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
 import com.yieyu.core.domain.repository.loginCapability
-import com.yieyu.core.ui.GlassSurface
+import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import java.io.FileOutputStream
@@ -328,25 +328,25 @@ fun PlatformAccountsSection(
 
     LaunchedEffect(viewModel) { viewModel.refreshAll() }
 
-    GlassSurface(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text("平台账号", style = MaterialTheme.typography.titleSmall)
+    val tokens = LocalYieYuTokens.current
+    // 透明底直接叠自定义背景
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
             Text(
                 text = "登录解锁：QQ 全量搜索、网易云个人歌单、各平台搜索完整度。" +
                     "登录不改变解析服务的限制（QQ/酷狗暂不可播放与登录无关）",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
             state.message?.let { msg ->
                 Text(
                     text = "» $msg",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = tokens.accent,
                 )
             }
             MusicPlatform.entries.forEach { platform ->
@@ -383,7 +383,7 @@ fun PlatformAccountsSection(
                                         (playlist.creator?.let { " · $it" } ?: ""),
                                     fontFamily = FontFamily.Monospace,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = tokens.onBackgroundVariant,
                                 )
                             }
                             if (state.importingPlaylistId == playlist.id) {
@@ -406,9 +406,8 @@ fun PlatformAccountsSection(
                     "退出登录即彻底删除。登录仅用于读取你自己的歌单与提升搜索完整度。",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = tokens.onBackgroundVariant,
             )
-        }
     }
 
     state.webPlatform?.let { platform ->
@@ -543,6 +542,7 @@ private fun WebLoginDialog(
     onDismiss: () -> Unit,
     onComplete: (String) -> Unit,
 ) {
+    val tokens = LocalYieYuTokens.current
     var completed by remember(platform) { mutableStateOf(false) }
 
     fun extractCookie(): String {
@@ -587,7 +587,7 @@ private fun WebLoginDialog(
                     text = "在官方页面完成登录后会自动返回；没自动返回就点「我已登录完成」",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = tokens.onBackgroundVariant,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
                 AndroidView(

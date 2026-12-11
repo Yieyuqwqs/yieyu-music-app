@@ -559,9 +559,13 @@ class YieyuLibraryCallback(
                 .build()
         }
 
+    // 与 ExoMusicPlayer.toMediaItem 同口径：浏览条目被车机直接点播时，
+    // 会话元数据不能比引擎队列少字段（displayTitle/albumArtist/mediaType）
     private fun songMetadata(song: Song): MediaMetadata = MediaMetadata.Builder()
         .setTitle(song.title)
+        .setDisplayTitle(song.title)
         .setArtist(song.artist)
+        .setAlbumArtist(song.artist)
         .setAlbumTitle(song.album)
         .setSubtitle(song.artist)
         .setArtworkUri(song.coverUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))

@@ -24,7 +24,7 @@ const CHECKLIST = 'PROJECT.md';
 
 /** 清单表格里的 ✅ 行，逐条绑证据 */
 const REGISTRY = [
-  { id: '4',  note: '通知自绘版式', tests: ['core/player/src/androidTest/java/com/yieyu/core/player/service/NotificationControlsTest.kt'], min: 4 },
+  { id: '4',  note: '媒体通知 MediaStyle 标准件', tests: ['core/player/src/androidTest/java/com/yieyu/core/player/service/NotificationControlsTest.kt'], min: 6 },
   { id: '8',  note: '冷启动读库异步', tests: ['core/network/src/test/java/com/yieyu/core/network/library/LibraryMergeTest.kt'], min: 5 },
   { id: '9',  note: '混响对齐', tests: ['core/native/src/androidTest/java/com/yieyu/core/nativebridge/NativeConvolverTest.kt'], min: 11 },
   { id: '9a', note: '换房间噪声/IR 归属', tests: ['core/player/src/test/java/com/yieyu/core/player/ReverbIrTest.kt'], min: 4 },

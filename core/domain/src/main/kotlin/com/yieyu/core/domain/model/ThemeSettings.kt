@@ -94,8 +94,8 @@ data class ThemeSettings(
     /** 景深模糊最大半径（dp），远行封顶值；0 = 等同关闭 */
     val lyricDepthBlurMaxDp: Float = DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP,
     /**
-     * 景深模糊随行距的衰减强度 0.1..1：
-     * 半径 = 最大半径 × (1 − (1−强度)^行距)，越大邻行糊得越快、越早到顶。
+     * 景深模糊随行距的衰减强度 0.1..1（默认 0.45）：
+     * 以 Apple Music 式分档梯度为基准缩放，越大邻行糊得越快。
      */
     val lyricDepthBlurFalloff: Float = DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF,
     /** 歌词字体档位（系统字体族）；沉浸歌词 / 歌词窗 / 桌面歌词 / 歌词海报共用 */
@@ -188,7 +188,7 @@ data class ThemeSettings(
         const val DEFAULT_LYRIC_INTENSITY = 1f
 
         /** 景深模糊起始最大半径：邻行轻糊、远行重糊，对齐参考效果的量级 */
-        const val DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP = 12f
+        const val DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP = 10f
         const val MAX_LYRIC_DEPTH_BLUR_DP = 24f
 
         const val DEFAULT_LYRIC_DEPTH_BLUR_FALLOFF = 0.45f

@@ -133,6 +133,12 @@ abstract class RepositoryModule {
 
     @Binds
     @Singleton
+    abstract fun bindCommentRepository(
+        impl: com.yieyu.core.network.source.CommentProvider,
+    ): com.yieyu.core.domain.repository.CommentRepository
+
+    @Binds
+    @Singleton
     abstract fun bindPlatformAccountRepository(
         impl: com.yieyu.core.network.account.PlatformLoginClient,
     ): com.yieyu.core.domain.repository.PlatformAccountRepository

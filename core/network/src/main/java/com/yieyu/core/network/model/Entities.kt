@@ -22,6 +22,8 @@ data class SongEntity(
     val artists: List<ArtistEntity> = emptyList(),
     val album: AlbumEntity? = null,
     val durationMs: Long = 0L,
+    /** 附属接口的第二种 id，透传到 Song.platformAltId，别在实体层丢掉 */
+    val altId: String? = null,
 )
 
 @Serializable

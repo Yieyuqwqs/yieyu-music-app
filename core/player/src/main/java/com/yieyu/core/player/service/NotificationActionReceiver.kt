@@ -8,13 +8,11 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
 /**
- * 自绘通知上的按钮入口。
+ * 桌面小组件播控按钮的入口（显式广播，exported=false）。
  *
- * ## 为什么自己写这个接收器
- * 自绘的通知（RemoteViews）**不能**直接用 `NotificationCompat.Action`，
- * 只能自己塞 PendingIntent。media3 提供了"把点击变成媒体按键事件"的内部工具，
- * 但那是库内部 API（不同版本签名会变，这次编译就是这么红的）。
- * 这里改成自己的显式广播：包内可见（exported=false）、动作有限、行为可读。
+ * 媒体通知的三动作已回归 MediaSession 通道（Provider 里
+ * `actionFactory.createMediaAction`），不再走这里；小组件的 RemoteViews
+ * 只能塞 PendingIntent，所以保留这个接收器给它用，动作语义与通知一致。
  *
  * ## 为什么用 `goAsync` 而不是直接调
  * `MusicPlayer.toggle()` 是主线程安全的，但接收器生命周期只有几毫秒；

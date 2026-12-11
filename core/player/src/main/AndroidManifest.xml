@@ -22,7 +22,7 @@
                 <action android:name="androidx.media3.session.MediaLibraryService" />
             </intent-filter>
         </service>
-        <!-- 自绘通知上的按钮：显式广播，exported=false（外部应用无法触发） -->
+        <!-- 桌面小组件播控按钮：显式广播，exported=false（外部应用无法触发） -->
         <receiver
             android:name=".service.NotificationActionReceiver"
             android:exported="false" />

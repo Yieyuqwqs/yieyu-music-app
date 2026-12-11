@@ -5,36 +5,89 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.IconCompat
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
 import com.google.common.collect.ImmutableList
+import com.yieyu.core.domain.model.ThemeSettings
+import com.yieyu.core.domain.repository.ArtworkSource
+import com.yieyu.core.player.R
+import com.yieyu.core.player.artwork.ArtworkCache
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 自研前台媒体通知（P4-2 第一步）。
+ * 前台媒体通知：**纯系统 MediaStyle，不自绘 RemoteViews**。
  *
- * 现状与取舍：
- * - Media3 默认的 MediaStyle 通知样式与 App 主题脱节，而且每次状态变化都会**重建**一遍
- *   Notification（等于在主线程反复做布局），切歌频繁时就是可见卡顿。
- * - 这里先拿到控制权：自己的渠道、自己的图标与动作集、**按语义指纹缓存**。
- *   RemoteViews 自绘版式放到视觉规范定稿后再上（`design/NOTIFICATION.md` 三、四节），
- *   因为自绘布局一旦资源和图标缺失会在运行时崩，比"样式普通"危险得多。
+ * ## 为什么删掉自绘版式（根因，不是偏好）
+ * 旧实现用 `setCustomContentView` + `setStyle(null)` 顶掉 MediaStyle，
+ * 等于主动放弃系统媒体模板：锁屏/状态栏拿到的是一个写死深蓝底
+ * （`#FF1B2233`）+ 白字的普通通知，与系统深浅色、动态取色、Android 13+
+ * 媒体面板全部脱节；展开态的进度条与收藏按钮恒为 GONE，只剩一块空高；
+ * 封面只有 52dp 且没图时画一个灰圆占位。系统模板本来就处理了
+ * 大封面、紧凑三动作、进度插值、锁屏排版与各 ROM 的适配，
+ * 自绘只是在每个维度上都做得更差。删除自绘、把数据喂对，是唯一的修法。
  *
- * 不做的事（照规格）：
- * - 不做每秒进度刷新（进度由系统按 playback speed 插值）
- * - 不在通知构建里读磁盘/解码位图（封面接进来时必须走内存缓存）
+ * ## 这里负责喂对的数据
+ * - 文案层级：歌名=标题、歌手=正文、专辑=副行（[NotificationPaint]）
+ * - 大图：`setLargeIcon` 封面位图；字节已在 metadata 里就同步解码一次并缓存，
+ *   只有 artworkUri 时走 [ArtworkCache] 异步取，到了经 callback 更新通知——
+ *   当前曲的封面第一次播放也能补上，不用等重播，也不换 MediaItem 打断播放
+ * - 强调色：封面取色（[NotificationPaint.accentColor]）+ `setColorized(true)`，
+ *   没封面退回主题默认强调色；不支持 colorized 的 ROM 自动忽略，不崩
+ * - 三动作恒定齐全（上一首/播放暂停/下一首），紧凑态全显示（0,1,2）；
+ *   单曲队列时上一首=重播本曲、下一首无操作，与播放页/MiniPlayer 一致
+ * - 进度不自己刷：MediaSession 的 PlaybackState 带 position+speed，
+ *   系统媒体模板/面板自己插值（每秒重建通知是耗电与卡顿源）
+ *
+ * ## 与蓝牙歌词模式的关系
+ * 这里读的是 MediaItem 的**原始** metadata，歌词借栏只发生在
+ * CarLyricMetadataPlayer 对会话外报的那一层（蓝牙/车机/系统媒体面板）。
+ * 两处数据源不同、互不打架：通知副标题恒为歌手，歌词模式语义不变。
+ * 附带好处：逐句歌词变化不会触发通知重建（节流指纹不含歌词行）。
+ *
+ * 线程：createNotification 在主线程被 media3 调用；解码只在封面变化时
+ * 发生一次并缓存，异步取图在 IO/Default 完成、回主线程发 callback。
  */
 class YieyuMediaNotificationProvider(
     private val context: Context,
+    private val artworkCache: ArtworkCache,
+    private val artworkSource: ArtworkSource,
 ) : MediaNotification.Provider {
 
     private val throttle = NotificationThrottle()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     private var cached: Notification? = null
+
+    /** 最近一次 createNotification 的入参：异步封面到达后靠它重建并回调 */
+    private var lastRequest: Request? = null
+
+    /** 单条目封面缓存：key 是 artworkData 哈希或 artworkUri，换歌即失效 */
+    private var artworkEntry: Pair<String, Artwork>? = null
+    private var artworkLoad: Job? = null
+    private var artworkLoadUrl: String? = null
+
+    private data class Request(
+        val session: MediaSession,
+        val customLayout: ImmutableList<CommandButton>,
+        val actionFactory: MediaNotification.ActionFactory,
+        val callback: MediaNotification.Provider.Callback,
+    )
+
+    private data class Artwork(val bitmap: Bitmap, val accentColor: Int?)
 
     init {
         createChannel()
@@ -46,49 +99,104 @@ class YieyuMediaNotificationProvider(
         actionFactory: MediaNotification.ActionFactory,
         onNotificationChangedCallback: MediaNotification.Provider.Callback,
     ): MediaNotification {
+        lastRequest = Request(mediaSession, customLayout, actionFactory, onNotificationChangedCallback)
         val player = mediaSession.player
         val metadata = player.currentMediaItem?.mediaMetadata
         val key = NotificationThrottle.Key(
             songId = player.currentMediaItem?.mediaId,
             isPlaying = player.isPlaying,
-            isFavorite = false,
-            hasPrevious = player.hasPreviousMediaItem(),
-            hasNext = player.hasNextMediaItem(),
+            playWhenReady = player.playWhenReady,
             title = metadata?.title?.toString(),
             artist = metadata?.artist?.toString(),
             album = metadata?.albumTitle?.toString(),
-            artworkHash = metadata?.artworkData?.contentHashCode() ?: 0,
-            durationMs = player.duration.takeIf { it > 0L } ?: 0L,
-            playWhenReady = player.playWhenReady,
+            artworkHash = artworkKeyOf(metadata)?.hashCode() ?: 0,
         )
-        val notification = if (throttle.needsRender(key) || cached == null) {
-            val built = safeBuild(mediaSession, actionFactory)
-            if (built != null) {
-                // 构建成功才提交指纹并缓存；失败走 fallback 时不提交，
-                // 下次同语义状态还会重试，不会永久停留在降级通知。
+        val notification = when {
+            cached != null && !throttle.needsRender(key) -> cached!!
+            else -> safeBuild(mediaSession, actionFactory)?.also {
+                // 构建成功才提交指纹；失败走 fallback 时下次同语义还会重试，
+                // 不会永久停留在降级通知
                 throttle.commit(key)
-                cached = built
-                built
-            } else {
-                fallback(mediaSession)
-            }
-        } else {
-            // 语义没变：直接复用上一次构建好的对象，避免重复构建开销
-            cached ?: fallback(mediaSession)
+                cached = it
+            } ?: fallback(mediaSession, actionFactory)
         }
+        loadArtworkIfMissing(player, metadata)
         return MediaNotification(NOTIFICATION_ID, notification)
     }
 
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean = false
 
+    // ---------------------------------------------------------------- 构建
+
+    private fun build(
+        mediaSession: MediaSession,
+        actionFactory: MediaNotification.ActionFactory,
+    ): Notification {
+        val player = mediaSession.player
+        val metadata = player.currentMediaItem?.mediaMetadata
+        val content = NotificationPaint.content(
+            title = metadata?.title,
+            artist = metadata?.artist,
+            album = metadata?.albumTitle,
+        )
+        val artwork = artworkOf(metadata)
+        // 缓冲中 isPlaying=false 但意图是播：图标按意图显示暂停
+        val showPause = player.isPlaying || player.playWhenReady
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_music_note)
+            .setContentTitle(content.title)
+            .setContentText(content.text)
+            .setSubText(content.subText)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setColor(artwork?.accentColor ?: ThemeSettings.DEFAULT_ACCENT_ARGB)
+            .setColorized(true)
+            .addAction(
+                actionFactory.createMediaAction(
+                    mediaSession,
+                    IconCompat.createWithResource(context, R.drawable.ic_notification_previous),
+                    context.getString(R.string.yieyu_notification_prev),
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                ),
+            )
+            .addAction(
+                actionFactory.createMediaAction(
+                    mediaSession,
+                    IconCompat.createWithResource(
+                        context,
+                        if (showPause) R.drawable.ic_notification_pause else R.drawable.ic_notification_play,
+                    ),
+                    context.getString(
+                        if (showPause) R.string.yieyu_notification_pause else R.string.yieyu_notification_play,
+                    ),
+                    Player.COMMAND_PLAY_PAUSE,
+                ),
+            )
+            .addAction(
+                actionFactory.createMediaAction(
+                    mediaSession,
+                    IconCompat.createWithResource(context, R.drawable.ic_notification_next),
+                    context.getString(R.string.yieyu_notification_next),
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                ),
+            )
+            .setStyle(
+                MediaStyleNotificationHelper.MediaStyle(mediaSession)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+        artwork?.let { builder.setLargeIcon(it.bitmap) }
+        contentIntent(mediaSession)?.let { builder.setContentIntent(it) }
+        return builder.build()
+    }
+
     /**
-     * 构建通知包一层：**抛异常也不能没有通知**。
-     *
-     * 之前 build() 里任何一处运行时错误（自绘布局资源、封面解码、NullPointer）都会让
-     * media3 那次通知更新静默失败——表现正是"歌在放，通知栏里什么都没有"。
-     * 现在降级成最小可用通知，并把异常记进 NotificationProbe，自检行能直接读出来。
+     * 构建包一层：**抛异常也不能没有通知**。失败降级为同模板的最小通知，
+     * 异常记进 NotificationProbe，自检行能直接读出来。
      */
-    /** @return null 表示构建失败（调用方走 fallback 且不提交节流指纹） */
     private fun safeBuild(
         mediaSession: MediaSession,
         actionFactory: MediaNotification.ActionFactory,
@@ -100,75 +208,67 @@ class YieyuMediaNotificationProvider(
         NotificationProbe.noteError(error)
     }.getOrNull()
 
-    /** 兜底通知：只有标题和播放器动作，不碰 RemoteViews、不读封面 */
-    private fun fallback(mediaSession: MediaSession): Notification = runCatching {
+    /** 兜底：仍是 MediaStyle + 三动作，只是不碰封面解码；再失败才退到纯标题 */
+    private fun fallback(
+        mediaSession: MediaSession,
+        actionFactory: MediaNotification.ActionFactory,
+    ): Notification = runCatching {
         val metadata = mediaSession.player.currentMediaItem?.mediaMetadata
+        val content = NotificationPaint.content(metadata?.title, metadata?.artist, metadata?.albumTitle)
         NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(metadata?.title?.toString() ?: "正在播放")
-            .setContentText(metadata?.artist?.toString() ?: "")
+            .setSmallIcon(R.drawable.ic_notification_music_note)
+            .setContentTitle(content.title)
+            .setContentText(content.text)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setStyle(MediaStyleNotificationHelper.MediaStyle(mediaSession))
+            .addAction(
+                actionFactory.createMediaAction(
+                    mediaSession,
+                    IconCompat.createWithResource(context, R.drawable.ic_notification_previous),
+                    context.getString(R.string.yieyu_notification_prev),
+                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                ),
+            )
+            .addAction(
+                actionFactory.createMediaAction(
+                    mediaSession,
+                    IconCompat.createWithResource(context, R.drawable.ic_notification_play),
+                    context.getString(R.string.yieyu_notification_play),
+                    Player.COMMAND_PLAY_PAUSE,
+                ),
+            )
+            .addAction(
+                actionFactory.createMediaAction(
+                    mediaSession,
+                    IconCompat.createWithResource(context, R.drawable.ic_notification_next),
+                    context.getString(R.string.yieyu_notification_next),
+                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                ),
+            )
+            .setStyle(
+                MediaStyleNotificationHelper.MediaStyle(mediaSession)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
             .build()
     }.getOrElse {
-        // fallback 再失败也不能把异常冒泡给 media3：最小可用通知兜底
         NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("正在播放")
+            .setSmallIcon(R.drawable.ic_notification_music_note)
+            .setContentTitle(NotificationPaint.UNKNOWN_TITLE)
             .setOnlyAlertOnce(true)
             .build()
     }
 
-    private fun build(
-        mediaSession: MediaSession,
-        actionFactory: MediaNotification.ActionFactory,
-    ): Notification {
-        val player = mediaSession.player
-        val metadata = player.currentMediaItem?.mediaMetadata
-
-        val title = metadata?.title?.toString() ?: "未在播放"
-        val artist = metadata?.artist?.toString()
-
-        val toggleCommand = Player.COMMAND_PLAY_PAUSE
-
-        // 缓冲中 isPlaying=false 但意图是播：图标按意图显示暂停
-        val showPause = player.isPlaying || player.playWhenReady
-        val toggleIcon = if (showPause) {
-            android.R.drawable.ic_media_pause
-        } else {
-            android.R.drawable.ic_media_play
-        }
-
-        val previous = actionFactory.createMediaAction(
-            mediaSession,
-            IconCompat.createWithResource(context, android.R.drawable.ic_media_previous),
-            "上一首",
-            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-        )
-        val toggle = actionFactory.createMediaAction(
-            mediaSession,
-            IconCompat.createWithResource(context, toggleIcon),
-            if (showPause) "暂停" else "播放",
-            toggleCommand,
-        )
-        val next = actionFactory.createMediaAction(
-            mediaSession,
-            IconCompat.createWithResource(context, android.R.drawable.ic_media_next),
-            "下一首",
-            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-        )
-
-        // sessionActivity 已带 open_player extra（PlaybackService 塞的）；
-        // 兜底自建时同样带上，通知点击契约只有一个版本
-        val contentIntent: PendingIntent? = mediaSession.sessionActivity ?: context.packageManager
+    /**
+     * 通知点击进播放页：优先 sessionActivity（PlaybackService 已塞
+     * EXTRA_OPEN_PLAYER）；兜底自建时同样带上，契约只有一个版本。
+     */
+    private fun contentIntent(mediaSession: MediaSession): PendingIntent? =
+        mediaSession.sessionActivity ?: context.packageManager
             .getLaunchIntentForPackage(context.packageName)
             ?.let { intent ->
                 intent.putExtra(PlaybackService.EXTRA_OPEN_PLAYER, true)
-                intent.addFlags(
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP,
-                )
+                intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 PendingIntent.getActivity(
                     context,
                     0,
@@ -177,60 +277,101 @@ class YieyuMediaNotificationProvider(
                 )
             }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(title)
-            .setContentText(artist ?: "")
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(true)                 // 换歌不要每次响铃
-            .setShowWhen(false)
-            // 自绘版式是白字，必须配深色底，否则浅色主题下不可见
-            .setColor(0xFF1B2233.toInt())
-            .setColorized(true)
-        // 三动作恒定齐全（上一首/播放暂停/下一首）：自绘版式里三个按钮本来就都在，
-        // 通知动作集必须与之对齐；单曲队列时上一首=重播本曲、下一首无操作，
-        // 与播放页/MiniPlayer 的恒定三键一致，不能按 hasPrevious/hasNext 砍动作
-        // （f4343f8 砍过一次，单曲时通知只剩 1 个动作，仪器测试抓到）。
-        builder.addAction(previous)
-        builder.addAction(toggle)
-        builder.addAction(next)
-        val actionIndices = listOf(0, 1, 2)
-        contentIntent?.let { builder.setContentIntent(it) }
+    // ---------------------------------------------------------------- 封面
 
-
-        // 自绘版式：拿不到就退回标准 MediaStyle（宁可样式普通，也不能没有通知）
-        val content = NotificationPaint.content(
-            title = metadata?.title,
-            artist = metadata?.artist,
-            album = metadata?.albumTitle,
-            isPlaying = player.isPlaying,
-            positionMs = player.currentPosition,
-            durationMs = player.duration,
-        )
-        var styled = false
-        RemoteNotificationViews.build(context, player, content)?.let { (compact, expanded) ->
-            builder.setCustomContentView(compact)
-            builder.setCustomBigContentView(expanded)
-            builder.setStyle(null)
-            styled = true
-        }
-        if (!styled) {
-            builder.setStyle(
-                MediaStyleNotificationHelper.MediaStyle(mediaSession)
-                    .setShowActionsInCompactView(*actionIndices.toIntArray()),
-            )
-        }
-        return builder.build()
-
+    /** 当前封面的缓存键：字节哈希优先，其次 URL；都没有就是没封面 */
+    private fun artworkKeyOf(metadata: MediaMetadata?): String? = when {
+        metadata?.artworkData?.isNotEmpty() == true ->
+            "data:" + metadata.artworkData!!.contentHashCode()
+        else -> metadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() }?.let { "uri:$it" }
     }
 
+    /**
+     * 取已就绪的封面（不触发网络）：字节在 metadata 里就解码一次并缓存，
+     * URL 封面只认异步加载已完成的那张。都没就绪返回 null——
+     * 系统模板无大图时排版依然标准，不画占位假图。
+     */
+    private fun artworkOf(metadata: MediaMetadata?): Artwork? {
+        val key = artworkKeyOf(metadata) ?: return null
+        artworkEntry?.takeIf { it.first == key }?.let { return it.second }
+        val data = metadata?.artworkData?.takeIf { it.isNotEmpty() } ?: return null
+        return decodeArtwork(data)?.also { artworkEntry = key to it }
+    }
+
+    /**
+     * 封面只有 URL、还没图时异步补：走现有 ArtworkCache（磁盘命中或下载），
+     * 到了且仍是当前曲就失效节流指纹、经 callback 让 media3 换上新通知。
+     * 同 URL 不重复起任务；换歌后旧任务的结果靠 mediaId+URL 双校验丢弃。
+     */
+    private fun loadArtworkIfMissing(player: Player, metadata: MediaMetadata?) {
+        val url = metadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() } ?: return
+        val key = "uri:$url"
+        val alreadyHave = artworkEntry?.first == key ||
+            metadata.artworkData?.isNotEmpty() == true ||
+            artworkLoadUrl == url
+        if (alreadyHave) return
+        val mediaId = player.currentMediaItem?.mediaId
+        artworkLoad?.cancel()
+        artworkLoadUrl = url
+        artworkLoad = scope.launch {
+            val artwork = runCatching {
+                val bytes = artworkCache.ensure(url, artworkSource) ?: return@launch
+                withContext(Dispatchers.Default) { decodeArtwork(bytes) }
+            }.getOrNull()
+            if (artworkLoadUrl == url) artworkLoadUrl = null
+            artwork ?: return@launch
+            artworkEntry = key to artwork
+            val request = lastRequest ?: return@launch
+            val current = request.session.player.currentMediaItem
+            val stillCurrent = current?.mediaId == mediaId &&
+                current.mediaMetadata.artworkUri?.toString() == url
+            if (!stillCurrent) return@launch
+            throttle.invalidate()
+            request.callback.onNotificationChanged(
+                createNotification(
+                    request.session,
+                    request.customLayout,
+                    request.actionFactory,
+                    request.callback,
+                ),
+            )
+        }
+    }
+
+    /** 采样解码到大图尺寸 + 缩略采样取色；坏字节返回 null 而不是抛 */
+    private fun decodeArtwork(data: ByteArray): Artwork? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= ARTWORK_TARGET_PX &&
+            bounds.outHeight / (sample * 2) >= ARTWORK_TARGET_PX
+        ) {
+            sample *= 2
+        }
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > ARTWORK_TARGET_PX * 2) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(
+            data,
+            0,
+            data.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return@runCatching null
+        val thumb = Bitmap.createScaledBitmap(bitmap, ACCENT_SAMPLE_PX, ACCENT_SAMPLE_PX, true)
+        val pixels = IntArray(ACCENT_SAMPLE_PX * ACCENT_SAMPLE_PX)
+        thumb.getPixels(pixels, 0, ACCENT_SAMPLE_PX, 0, 0, ACCENT_SAMPLE_PX, ACCENT_SAMPLE_PX)
+        if (thumb !== bitmap) thumb.recycle()
+        Artwork(bitmap, NotificationPaint.accentColor(pixels))
+    }.getOrNull()
+
+    // ---------------------------------------------------------------- 渠道
+
     private fun createChannel() {
-        // 渠道被用户关成"无"时自愈重建一次：否则代码全对、通知永远不显示
+        // 渠道被用户关成"无"时同 ID 救不回来（见 ChannelGuard），这里只保证存在
         val healed = ChannelGuard.ensure(
             context = context,
             channelId = CHANNEL_ID,
             name = "播放控制",
-            importance = NotificationManager.IMPORTANCE_LOW,   // 不带提示音，避免换歌一直叮
+            importance = NotificationManager.IMPORTANCE_LOW, // 不响铃不震动，避免换歌一直叮
             description = "显示当前播放并控制播放/暂停",
         )
         if (healed) NotificationProbe.noteChannelReset()
@@ -240,5 +381,9 @@ class YieyuMediaNotificationProvider(
         // v2：旧渠道若被用户关成 NONE，同 ID 重建恢复原设置救不回来，只能迁新 ID 一次
         const val CHANNEL_ID = "yieyu_playback_v2"
         const val NOTIFICATION_ID = 1001
+
+        /** 大图目标边长：展开态/锁屏够清晰，再大只是让 RemoteViews 传输变重 */
+        private const val ARTWORK_TARGET_PX = 512
+        private const val ACCENT_SAMPLE_PX = 32
     }
 }

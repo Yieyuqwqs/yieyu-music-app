@@ -8,9 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
@@ -42,407 +39,403 @@ import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.player.ReverbIr
 
-/** 音质档位 + C 层增益面板 */
+/**
+ * 音质小节：档位 + 实际音质/省流量说明 + 无损鉴别。
+ * 原整页 TuningDialog 已拆板块：音质由次控制行 HQ 直达，
+ * 播放工具进「更多 > 播放」，其余音效进「更多 > 音效」。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TuningDialog(
+internal fun QualitySection(
     state: PlayerUiState,
     onIntent: (PlayerIntent) -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = { onIntent(PlayerIntent.ToggleTuning) },
-        title = { Text("音质与增益") },
-        text = {
-            // 这一页的内容已经比一屏高：音质档位 / 增益 / 味精 / EQ / 混响 / 环绕。
-            // 原先 Column 没有滚动，下面的混响与环绕被直接裁掉 —— 用户点不到，
-            // 于是就变成"算法都是假数据、听不出区别"。必须可滚动。
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Text(
-                    text = "音质档位",
+    Column {
+        Text(
+            text = "音质档位",
 
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            AudioQuality.entries.forEach { quality ->
+                CapsuleChip(
+                    selected = state.quality == quality,
+                    onClick = { onIntent(PlayerIntent.QualityChanged(quality)) },
+                    // 切换中禁用连点，避免解析竞态
+                    enabled = !state.isQualitySwitching,
+                    label = { Text(quality.label) },
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AudioQuality.entries.forEach { quality ->
-                        CapsuleChip(
-                            selected = state.quality == quality,
-                            onClick = { onIntent(PlayerIntent.QualityChanged(quality)) },
-                            // 切换中禁用连点，避免解析竞态
-                            enabled = !state.isQualitySwitching,
-                            label = { Text(quality.label) },
-                        )
-                    }
-                }
-                if (state.isQualitySwitching) {
-                    Row(
-                        modifier = Modifier.padding(top = 8.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        BufferingSpinner(
-                            color = MaterialTheme.colorScheme.primary,
-                            size = 16.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "正在切换到${state.quality.label}…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                // 省流量封顶中要明说：档位高亮仍是用户档位，实际解析已被封顶，
-                // 不说清楚用户会以为选了 FLAC 却在听 128k 是解析服务降档
-                if (state.dataSaverActive) {
-                    Text(
-                        text = "省流量模式：计费网络上音质封顶 ${state.dataSaverQuality.label}" +
-                            "（回 WiFi 自动恢复 ${state.quality.label}，当前这首不打断）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                // 实际音质以解析服务回报为准，可能低于请求档，如实显示
-                state.actualQuality?.let { actual ->
-                    Text(
-                        text = if (actual == state.quality) {
-                            "当前实际音质：${actual.label}"
-                        } else {
-                            "当前实际音质：${actual.label}（请求 ${state.quality.label}，服务端降档）"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-
-                Text(
-                    text = "无损鉴别（C++ 实时统计）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                Text(
-                    text = state.losslessLabel ?: "还没开始统计（播放几秒后出现）",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-                Text(
-                    text = "只看高频截止，永远说\"大概率\"：老录音本身高频就少，别当判决书。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-                Text(
-                    text = "主增益（C 层处理）：${(state.gain * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                CapsuleSlider(
-                    value = state.gain,
-                    onValueChange = { onIntent(PlayerIntent.GainChanged(it)) },
-                    valueRange = 0.5f..2.0f,
-                )
-
-                PlaybackToolsSection(state, onIntent)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "味精 · 黑胶/胆机",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    CapsuleSwitch(
-                        checked = state.vinylEnabled,
-                        onCheckedChange = { onIntent(PlayerIntent.VinylToggled(it)) },
-                    )
-                }
-                CapsuleSlider(
-                    value = state.vinylAmount,
-                    onValueChange = { onIntent(PlayerIntent.VinylAmountChanged(it)) },
-                    valueRange = 0f..1f,
-                )
-                Text(
-                    text = "含胆机偶次谐波、稀疏黑胶颗粒、内摇抖晃；关掉时逐字节直通。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Text(
-                    text = "31 段均衡（C 层处理）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    EqPreset.entries.forEach { preset ->
-                        CapsuleChip(
-                            // 选了自定义曲线时，内置芯片不高亮，避免两处同时选中
-                            selected = state.eqCustomName == null && state.eqPreset == preset,
-                            onClick = { onIntent(PlayerIntent.EqPresetChanged(preset)) },
-                            label = { Text(preset.label) },
-                        )
-                    }
-                }
-                val curvesReady = remember { NativeAudioBridge.eqPresetCount > 0 }
-                Text(
-                    text = if (curvesReady) {
-                        "9 组曲线都是 C 层逐段设计的 31 个数（不是插值）；「关」时完全旁路。"
-                    } else {
-                        "曲线表没加载（so 不可用）：均衡器暂时不能用，不会拿假曲线糊过去。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-
-                // 用户自存曲线：点一下应用；点名字后面的 × 删除（删除要二次确认）
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.customEqPresets.forEach { curve ->
-                        CapsuleChip(
-                            selected = state.eqCustomName == curve.name,
-                            onClick = { onIntent(PlayerIntent.EqCustomApplied(curve.name)) },
-                        ) {
-                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text(curve.name)
-                                Text(
-                                    text = "×",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier
-                                        .padding(start = 6.dp)
-                                        .clickable { onIntent(PlayerIntent.EqCustomRequestDelete(curve.name)) }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                    CapsuleChip(
-                        selected = false,
-                        onClick = { onIntent(PlayerIntent.ToggleEqSaveDialog) },
-                        label = { Text("存当前曲线") },
-                    )
-                }
-
-                Text(
-                    text = "混响（C 层处理）" +
-                        if (state.reverbPreset != 0) {
-                            if (state.reverbIrReady) " · 真实 IR" else " · 算法内核（没取到 IR）"
-                        } else {
-                            ""
-                        },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    REVERB_PRESETS.forEachIndexed { index, label ->
-                        CapsuleChip(
-                            selected = state.reverbPreset == index,
-                            onClick = {
-                                onIntent(PlayerIntent.ReverbChanged(index, state.reverbWet))
-                            },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                if (state.reverbPreset != 0) {
-                    Text(
-                        text = "效果音量 " + (state.reverbWet * 240).toInt() + "%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    CapsuleSlider(
-                        value = state.reverbWet,
-                        onValueChange = {
-                            onIntent(PlayerIntent.ReverbChanged(state.reverbPreset, it))
-                        },
-                        valueRange = 0f..1f,
-                    )
-                    Text(
-                        text = "原声音量 " + (state.reverbDry * 100).toInt() + "%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    CapsuleSlider(
-                        value = state.reverbDry.coerceIn(0f, 2f),
-                        onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
-                        valueRange = 0f..2f,
-                    )
-                }
-                Text(
-                    text = "两个推子 = 老项目的原声/效果音量。每个房间**自带**一组校准值" +
-                        "（换房间时推子会自己跳过去，这是老项目的行为：同一张 IR 干湿配错就等于白装）。" +
-                        "取到 IR 走真实卷积，取不到用大厅参数兜底，上面会如实标出跑的是哪一种。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-
-                Text(
-                    text = "升频输出（Hi-Res）",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HIRES_TARGETS.forEach { (rate, label) ->
-                        CapsuleChip(
-                            selected = state.hiresTarget == rate,
-                            onClick = { onIntent(PlayerIntent.HiresChanged(rate)) },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                Text(
-                    text = "多相 Blackman sinc 重采样（48 抽头/相位）。换档会重建音频管道，" +
-                        "下一瞬间会有极短静音。中低端机 192k 可能吃力，卡就退回 96k。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "头追空间音频（HRTF）",
-
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    CapsuleSwitch(
-                        checked = state.hrtfEnabled,
-                        onCheckedChange = { onIntent(PlayerIntent.HrtfToggled(it)) },
-                    )
-                }
-                Text(
-                    text = when {
-                        state.hrtfPendingRestore && !state.hrtfEnabled ->
-                            "上次关 App 时开着，重启后没有自动恢复（传感器与耳机状态每次不同），" +
-                                "需要的话手动打开。"
-                        state.hrtfAvailable == true ->
-                            "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
-                        state.hrtfAvailable == false ->
-                            "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
-                        else -> "打开开关后探测是否可用（需戴耳机才听得出来）。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                Text(
-                    text = "环绕声（C 层处理）",
-
-
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SURROUND_MODES.forEachIndexed { index, label ->
-                        CapsuleChip(
-                            selected = state.surroundMode == index,
-                            onClick = {
-                                onIntent(
-                                    PlayerIntent.SurroundChanged(
-                                        mode = index,
-                                        amount = state.surroundAmount,
-                                        speedHz = state.surroundSpeed,
-                                    ),
-                                )
-                            },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                if (state.surroundMode != 0) {
-                    Text(
-                        text = "强度 " + (state.surroundAmount * 100).toInt() + "%",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    CapsuleSlider(
-                        value = state.surroundAmount,
-                        onValueChange = {
-                            onIntent(
-                                PlayerIntent.SurroundChanged(
-                                    mode = state.surroundMode,
-                                    amount = it,
-                                    speedHz = state.surroundSpeed,
-                                ),
-                            )
-                        },
-                        valueRange = 0f..1f,
-                    )
-                    if (state.surroundMode == 3) {
-                        Text(
-                            text = "速度 " + String.format(Locale.US, "%.2f", state.surroundSpeed) + " Hz",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        CapsuleSlider(
-                            value = state.surroundSpeed,
-                            onValueChange = {
-                                onIntent(
-                                    PlayerIntent.SurroundChanged(
-                                        mode = state.surroundMode,
-                                        amount = state.surroundAmount,
-                                        speedHz = it,
-                                    ),
-                                )
-                            },
-                            valueRange = 0.02f..0.6f,
-                        )
-                    }
-                }
-                Text(
-                    text = "声场只加宽侧声道（人声不塌、低频不动）；沉浸加 4.2/6.1ms 交叉延迟；" +
-                        "旋转让声像按速度左右游走。单声道素材自动旁路。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onIntent(PlayerIntent.ToggleEqEditor) }) { Text("31 段编辑") }
-        },
-        dismissButton = {
-            TextButton(onClick = { onIntent(PlayerIntent.ToggleTuning) }) { Text("完成") }
-        },
-    )
+        }
+        if (state.isQualitySwitching) {
+            Row(
+                modifier = Modifier.padding(top = 8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                BufferingSpinner(
+                    color = MaterialTheme.colorScheme.primary,
+                    size = 16.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "正在切换到${state.quality.label}…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        // 省流量封顶中要明说：档位高亮仍是用户档位，实际解析已被封顶，
+        // 不说清楚用户会以为选了 FLAC 却在听 128k 是解析服务降档
+        if (state.dataSaverActive) {
+            Text(
+                text = "省流量模式：计费网络上音质封顶 ${state.dataSaverQuality.label}" +
+                    "（回 WiFi 自动恢复 ${state.quality.label}，当前这首不打断）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        // 实际音质以解析服务回报为准，可能低于请求档，如实显示
+        state.actualQuality?.let { actual ->
+            Text(
+                text = if (actual == state.quality) {
+                    "当前实际音质：${actual.label}"
+                } else {
+                    "当前实际音质：${actual.label}（请求 ${state.quality.label}，服务端降档）"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        Text(
+            text = "无损鉴别（C++ 实时统计）",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        Text(
+            text = state.losslessLabel ?: "还没开始统计（播放几秒后出现）",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Text(
+            text = "只看高频截止，永远说\"大概率\"：老录音本身高频就少，别当判决书。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
+/**
+ * 音效小节（更多 > 音效）：主增益 / 味精 / EQ 预设与自存曲线 /
+ * 混响 / 升频 / HRTF / 环绕。31 段编辑器入口在板块面板里单独一行。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AudioSection(
+    state: PlayerUiState,
+    onIntent: (PlayerIntent) -> Unit,
+) {
+    Column {
+        Text(
+            text = "主增益（C 层处理）：${(state.gain * 100).toInt()}%",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        CapsuleSlider(
+            value = state.gain,
+            onValueChange = { onIntent(PlayerIntent.GainChanged(it)) },
+            valueRange = 0.5f..2.0f,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "味精 · 黑胶/胆机",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+            CapsuleSwitch(
+                checked = state.vinylEnabled,
+                onCheckedChange = { onIntent(PlayerIntent.VinylToggled(it)) },
+            )
+        }
+        CapsuleSlider(
+            value = state.vinylAmount,
+            onValueChange = { onIntent(PlayerIntent.VinylAmountChanged(it)) },
+            valueRange = 0f..1f,
+        )
+        Text(
+            text = "含胆机偶次谐波、稀疏黑胶颗粒、内摇抖晃；关掉时逐字节直通。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Text(
+            text = "31 段均衡（C 层处理）",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            EqPreset.entries.forEach { preset ->
+                CapsuleChip(
+                    // 选了自定义曲线时，内置芯片不高亮，避免两处同时选中
+                    selected = state.eqCustomName == null && state.eqPreset == preset,
+                    onClick = { onIntent(PlayerIntent.EqPresetChanged(preset)) },
+                    label = { Text(preset.label) },
+                )
+            }
+        }
+        val curvesReady = remember { NativeAudioBridge.eqPresetCount > 0 }
+        Text(
+            text = if (curvesReady) {
+                "9 组曲线都是 C 层逐段设计的 31 个数（不是插值）；「关」时完全旁路。"
+            } else {
+                "曲线表没加载（so 不可用）：均衡器暂时不能用，不会拿假曲线糊过去。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+
+        // 用户自存曲线：点一下应用；点名字后面的 × 删除（删除要二次确认）
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            state.customEqPresets.forEach { curve ->
+                CapsuleChip(
+                    selected = state.eqCustomName == curve.name,
+                    onClick = { onIntent(PlayerIntent.EqCustomApplied(curve.name)) },
+                ) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(curve.name)
+                        Text(
+                            text = "×",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .clickable { onIntent(PlayerIntent.EqCustomRequestDelete(curve.name)) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            CapsuleChip(
+                selected = false,
+                onClick = { onIntent(PlayerIntent.ToggleEqSaveDialog) },
+                label = { Text("存当前曲线") },
+            )
+        }
+
+        Text(
+            text = "混响（C 层处理）" +
+                if (state.reverbPreset != 0) {
+                    if (state.reverbIrReady) " · 真实 IR" else " · 算法内核（没取到 IR）"
+                } else {
+                    ""
+                },
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            REVERB_PRESETS.forEachIndexed { index, label ->
+                CapsuleChip(
+                    selected = state.reverbPreset == index,
+                    onClick = {
+                        onIntent(PlayerIntent.ReverbChanged(index, state.reverbWet))
+                    },
+                    label = { Text(label) },
+                )
+            }
+        }
+        if (state.reverbPreset != 0) {
+            Text(
+                text = "效果音量 " + (state.reverbWet * 240).toInt() + "%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            CapsuleSlider(
+                value = state.reverbWet,
+                onValueChange = {
+                    onIntent(PlayerIntent.ReverbChanged(state.reverbPreset, it))
+                },
+                valueRange = 0f..1f,
+            )
+            Text(
+                text = "原声音量 " + (state.reverbDry * 100).toInt() + "%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            CapsuleSlider(
+                value = state.reverbDry.coerceIn(0f, 2f),
+                onValueChange = { onIntent(PlayerIntent.ReverbDryChanged(it)) },
+                valueRange = 0f..2f,
+            )
+        }
+        Text(
+            text = "两个推子 = 老项目的原声/效果音量。每个房间**自带**一组校准值" +
+                "（换房间时推子会自己跳过去，这是老项目的行为：同一张 IR 干湿配错就等于白装）。" +
+                "取到 IR 走真实卷积，取不到用大厅参数兜底，上面会如实标出跑的是哪一种。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+
+        Text(
+            text = "升频输出（Hi-Res）",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            HIRES_TARGETS.forEach { (rate, label) ->
+                CapsuleChip(
+                    selected = state.hiresTarget == rate,
+                    onClick = { onIntent(PlayerIntent.HiresChanged(rate)) },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Text(
+            text = "多相 Blackman sinc 重采样（48 抽头/相位）。换档会重建音频管道，" +
+                "下一瞬间会有极短静音。中低端机 192k 可能吃力，卡就退回 96k。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "头追空间音频（HRTF）",
+
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+            CapsuleSwitch(
+                checked = state.hrtfEnabled,
+                onCheckedChange = { onIntent(PlayerIntent.HrtfToggled(it)) },
+            )
+        }
+        Text(
+            text = when {
+                state.hrtfPendingRestore && !state.hrtfEnabled ->
+                    "上次关 App 时开着，重启后没有自动恢复（传感器与耳机状态每次不同），" +
+                        "需要的话手动打开。"
+                state.hrtfAvailable == true ->
+                    "已可用：双耳渲染，转头时声场留在原地（需戴耳机才听得出来）。"
+                state.hrtfAvailable == false ->
+                    "不可用：这轮构建没链上 Steam Audio，开关不会假装生效。"
+                else -> "打开开关后探测是否可用（需戴耳机才听得出来）。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        Text(
+            text = "环绕声（C 层处理）",
+
+
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SURROUND_MODES.forEachIndexed { index, label ->
+                CapsuleChip(
+                    selected = state.surroundMode == index,
+                    onClick = {
+                        onIntent(
+                            PlayerIntent.SurroundChanged(
+                                mode = index,
+                                amount = state.surroundAmount,
+                                speedHz = state.surroundSpeed,
+                            ),
+                        )
+                    },
+                    label = { Text(label) },
+                )
+            }
+        }
+        if (state.surroundMode != 0) {
+            Text(
+                text = "强度 " + (state.surroundAmount * 100).toInt() + "%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            CapsuleSlider(
+                value = state.surroundAmount,
+                onValueChange = {
+                    onIntent(
+                        PlayerIntent.SurroundChanged(
+                            mode = state.surroundMode,
+                            amount = it,
+                            speedHz = state.surroundSpeed,
+                        ),
+                    )
+                },
+                valueRange = 0f..1f,
+            )
+            if (state.surroundMode == 3) {
+                Text(
+                    text = "速度 " + String.format(Locale.US, "%.2f", state.surroundSpeed) + " Hz",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CapsuleSlider(
+                    value = state.surroundSpeed,
+                    onValueChange = {
+                        onIntent(
+                            PlayerIntent.SurroundChanged(
+                                mode = state.surroundMode,
+                                amount = state.surroundAmount,
+                                speedHz = it,
+                            ),
+                        )
+                    },
+                    valueRange = 0.02f..0.6f,
+                )
+            }
+        }
+        Text(
+            text = "声场只加宽侧声道（人声不塌、低频不动）；沉浸加 4.2/6.1ms 交叉延迟；" +
+                "旋转让声像按速度左右游走。单声道素材自动旁路。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
 
     // 两个子对话框挂在面板外面：各自是独立窗口，不影响面板滚动与布局
     if (state.eqSaveDialogOpen) {
@@ -471,12 +464,12 @@ internal fun TuningDialog(
 }
 
 /**
- * 播放工具：倍速/变调/淡入淡出/无缝/响度/定时/A-B。
+ * 播放工具（更多 > 播放）：倍速/变调/淡入淡出/无缝/定时/A-B。响度在音效板块。
  * 设置都进统一偏好（重启恢复），定时与 A-B 是运行时状态不持久化。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PlaybackToolsSection(
+internal fun PlaybackToolsSection(
     state: PlayerUiState,
     onIntent: (PlayerIntent) -> Unit,
 ) {
@@ -572,39 +565,6 @@ private fun PlaybackToolsSection(
         style = hintStyle, color = labelColor,
     )
 
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-    ) {
-        Text("响度均衡", style = labelStyle, color = labelColor)
-        Spacer(Modifier.width(8.dp))
-        CapsuleSwitch(
-            checked = state.loudnessEnabled,
-            onCheckedChange = {
-                onIntent(PlayerIntent.LoudnessChanged(it, state.loudnessTargetDb))
-            },
-        )
-    }
-    if (state.loudnessEnabled) {
-        Text(
-            text = "目标响度 " + state.loudnessTargetDb.toInt() + " dB" +
-                (state.loudnessGainDb?.let {
-                    " · 当前补偿 " + String.format(Locale.US, "%+.1f dB", it)
-                } ?: " · 测量中…"),
-            style = hintStyle, color = labelColor,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        CapsuleSlider(
-            value = state.loudnessTargetDb,
-            onValueChange = { onIntent(PlayerIntent.LoudnessChanged(true, it)) },
-            valueRange = -24f..-8f,
-        )
-    }
-    Text(
-        text = "按每首歌的实际电平慢速拉平音量（最多 ±12dB），歌内动态不动，不是压缩器。",
-        style = hintStyle, color = labelColor,
-    )
-
     Text(
         text = "定时关闭" + when {
             state.sleepAfterCurrent -> "：播完这首停"
@@ -682,6 +642,51 @@ private fun PlaybackToolsSection(
         style = hintStyle, color = labelColor,
         modifier = Modifier.padding(top = 4.dp),
     )
+}
+
+/** 响度均衡小节（更多 > 音效）：从播放工具里拆出，按板块归类 */
+@Composable
+internal fun LoudnessSection(
+    state: PlayerUiState,
+    onIntent: (PlayerIntent) -> Unit,
+) {
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val hintStyle = MaterialTheme.typography.bodySmall
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text("响度均衡", style = labelStyle, color = labelColor)
+            Spacer(Modifier.width(8.dp))
+            CapsuleSwitch(
+                checked = state.loudnessEnabled,
+                onCheckedChange = {
+                    onIntent(PlayerIntent.LoudnessChanged(it, state.loudnessTargetDb))
+                },
+            )
+        }
+        if (state.loudnessEnabled) {
+            Text(
+                text = "目标响度 " + state.loudnessTargetDb.toInt() + " dB" +
+                    (state.loudnessGainDb?.let {
+                        " · 当前补偿 " + String.format(Locale.US, "%+.1f dB", it)
+                    } ?: " · 测量中…"),
+                style = hintStyle, color = labelColor,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            CapsuleSlider(
+                value = state.loudnessTargetDb,
+                onValueChange = { onIntent(PlayerIntent.LoudnessChanged(true, it)) },
+                valueRange = -24f..-8f,
+            )
+        }
+        Text(
+            text = "按每首歌的实际电平慢速拉平音量（最多 ±12dB），歌内动态不动，不是压缩器。",
+            style = hintStyle, color = labelColor,
+        )
+    }
 }
 
 /** 保存对话框默认名：按当前预设给个能改的名字，省得每次都手打 */

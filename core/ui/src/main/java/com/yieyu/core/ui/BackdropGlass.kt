@@ -144,10 +144,14 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
     // 靠 layer.renderEffect 在合成时模糊（android.graphics.Paint 没有
     // setRenderEffect，那是 View/RenderNode 的 API，saveLayer+Paint 走不通）
     val blurLayer = rememberGraphicsLayer()
-    var position by remember { mutableStateOf(Offset.Zero) }
+    // 位置用普通 holder 不用 snapshot state：旧实现 position 是 mutableStateOf，
+    // 转场滑动时 positionInWindow 每帧变 -> 玻璃面每帧重组 + drawBehind
+    // 每帧重录采样层，是转场掉帧的来源之一。holder 只在 draw 阶段读，
+    // 滑动中图层整体位移、采样内容跟着走（对齐偏差转场后自愈），不重录。
+    val holder = remember { GlassSampleHolder() }
     if (effect == null || backdrop == null) return this
     return this
-        .onGloballyPositioned { position = it.positionInWindow() }
+        .onGloballyPositioned { holder.position = it.positionInWindow() }
         .drawBehind {
             val layer = backdrop.layer
             if (layer.size == IntSize.Zero) return@drawBehind
@@ -159,14 +163,25 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
                 size.width.roundToInt().coerceAtLeast(1),
                 size.height.roundToInt().coerceAtLeast(1),
             )
-            blurLayer.renderEffect = effect
-            blurLayer.record(sampleSize) {
-                val dx = backdrop.positionInWindow.x - position.x
-                val dy = backdrop.positionInWindow.y - position.y
-                withTransform({ translate(dx, dy) }) { drawLayer(layer) }
+            val dx = backdrop.positionInWindow.x - holder.position.x
+            val dy = backdrop.positionInWindow.y - holder.position.y
+            // 尺寸/偏移/背景版本都没变就不重录：重组/重绘不等于重采样
+            val recordKey = listOf(sampleSize, dx.roundToInt(), dy.roundToInt(), backdrop.recordedKey)
+            if (holder.recordedKey != recordKey) {
+                holder.recordedKey = recordKey
+                blurLayer.renderEffect = effect
+                blurLayer.record(sampleSize) {
+                    withTransform({ translate(dx, dy) }) { drawLayer(layer) }
+                }
             }
             clipPath(path) { drawLayer(blurLayer) }
         }
+}
+
+/** 玻璃采样状态 holder：非 snapshot state，位置变化不触发重组 */
+private class GlassSampleHolder {
+    var position: Offset = Offset.Zero
+    var recordedKey: Any? = null
 }
 
 /**

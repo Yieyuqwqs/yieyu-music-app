@@ -21,6 +21,7 @@ fun SongEntity.toDomain(source: MusicPlatform = MusicPlatform.NETEASE): Song = S
         ?.let { com.yieyu.core.network.source.SourceProtocol.toHttps(it) },
     durationMs = durationMs.coerceAtLeast(0L),
     source = source,
+    platformAltId = altId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
 )
 
 fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {

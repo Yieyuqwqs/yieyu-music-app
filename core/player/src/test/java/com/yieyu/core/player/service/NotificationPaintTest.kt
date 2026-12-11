@@ -1,59 +1,85 @@
 package com.yieyu.core.player.service
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 通知文案与进度的边界测试。
+ * 媒体通知文案层级与封面取色的边界测试。
  *
- * 这些值错了不会崩，只会让人看到"空标题/负进度/100% 卡住"——
- * 而这种界面问题排查成本极高（要在真机上看通知），所以在这里一次钉死。
+ * 这些值错了不会崩，只会让人看到"标题副标题颠倒/空副标题/白底封面配白字"，
+ * 而排查要上真机看通知栏，所以在这里一次钉死。
  */
 class NotificationPaintTest {
 
     @Test
-    fun subtitle_joinsArtistAndAlbum() {
-        assertEquals("周杰伦 · 叶惠美", NotificationPaint.subtitle("周杰伦", "叶惠美"))
+    fun content_titleArtistAlbumHierarchy() {
+        val content = NotificationPaint.content("晴天", "周杰伦", "叶惠美")
+        assertEquals("晴天", content.title)
+        assertEquals("周杰伦", content.text)
+        assertEquals("叶惠美", content.subText)
     }
 
     @Test
-    fun subtitle_skipsMissingParts() {
-        assertEquals("周杰伦", NotificationPaint.subtitle("周杰伦", null))
-        assertEquals("叶惠美", NotificationPaint.subtitle(null, "叶惠美"))
-        assertEquals("", NotificationPaint.subtitle(null, null))
-        assertEquals("", NotificationPaint.subtitle("  ", ""))
+    fun content_missingArtist_albumMovesUpWithoutDuplication() {
+        val content = NotificationPaint.content("晴天", "  ", "叶惠美")
+        assertEquals("叶惠美", content.text)
+        assertNull("专辑已顶到正文，副行不能再重复一遍", content.subText)
     }
 
     @Test
-    fun progress_handlesUnsetDuration() {
-        // media3 的 C.TIME_UNSET 就是 Long.MIN_VALUE：直接相除会溢出成天文数字
-        assertEquals(0, NotificationPaint.progressPercent(30_000L, Long.MIN_VALUE))
-        assertEquals(0, NotificationPaint.progressPercent(30_000L, 0L))
+    fun content_albumSameAsArtist_noSubText() {
+        val content = NotificationPaint.content("降温", "Zzh", "Zzh")
+        assertEquals("Zzh", content.text)
+        assertNull(content.subText)
     }
 
     @Test
-    fun progress_clampsBothEnds() {
-        assertEquals(0, NotificationPaint.progressPercent(-5_000L, 100_000L))
-        assertEquals(50, NotificationPaint.progressPercent(50_000L, 100_000L))
-        assertEquals(100, NotificationPaint.progressPercent(200_000L, 100_000L))
+    fun content_blankTitle_fallsBack() {
+        val content = NotificationPaint.content("   ", "歌手", null)
+        assertEquals(NotificationPaint.UNKNOWN_TITLE, content.title)
+        assertEquals("歌手", content.text)
+        assertNull(content.subText)
     }
 
     @Test
-    fun content_fallsBackToUnknownTitle() {
-        val empty = NotificationPaint.content("   ", "歌手", "专辑", isPlaying = false, 0L, 0L)
-        assertEquals(NotificationPaint.UNKNOWN_TITLE, empty.title)
-        assertFalse("时长未知时不该画进度", empty.hasProgress)
+    fun content_allMissing_emptyTextNoSubText() {
+        val content = NotificationPaint.content(null, null, null)
+        assertEquals(NotificationPaint.UNKNOWN_TITLE, content.title)
+        assertEquals("", content.text)
+        assertNull(content.subText)
     }
 
     @Test
-    fun content_keepsRealValues() {
-        val full = NotificationPaint.content("降温", "Zzh", "降温", isPlaying = true, 60_000L, 240_000L)
-        assertEquals("降温", full.title)
-        assertEquals("Zzh · 降温", full.subtitle)
-        assertTrue(full.hasProgress)
-        assertEquals(25, full.progress)
-        assertTrue(full.isPlaying)
+    fun accent_transparentPixels_returnsNull() {
+        assertNull(NotificationPaint.accentColor(IntArray(16) { 0x00000000 }))
+        assertNull(NotificationPaint.accentColor(IntArray(0)))
+    }
+
+    @Test
+    fun accent_whiteCover_clampedDarkEnoughForLightText() {
+        val accent = NotificationPaint.accentColor(IntArray(16) { 0xFFFFFFFF.toInt() })
+        assertNotNull(accent)
+        val red = (accent!! shr 16) and 0xFF
+        assertTrue("白底封面当背景必须压暗，否则浅色文字糊掉，实际 r=$red", red in 100..140)
+    }
+
+    @Test
+    fun accent_saturatedColorDominatesGray() {
+        // 一半纯红一半中灰：按饱和度加权后结果应明显偏红
+        val pixels = IntArray(16) { if (it % 2 == 0) 0xFFFF0000.toInt() else 0xFF808080.toInt() }
+        val accent = NotificationPaint.accentColor(pixels)!!
+        val red = (accent shr 16) and 0xFF
+        val green = (accent shr 8) and 0xFF
+        assertTrue("强调色应偏红 r=$red g=$green", red > green + 40)
+    }
+
+    @Test
+    fun accent_nearBlackCover_liftedAbovePureBlack() {
+        val accent = NotificationPaint.accentColor(IntArray(16) { 0xFF0A0A12.toInt() })!!
+        val blue = accent and 0xFF
+        assertTrue("近黑封面要抬一点明度与纯黑通知区分，实际 b=$blue", blue > 0x12)
     }
 }

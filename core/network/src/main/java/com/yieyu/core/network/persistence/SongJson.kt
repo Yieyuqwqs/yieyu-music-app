@@ -23,6 +23,8 @@ internal data class SongDto(
     val coverUrl: String? = null,
     val durationMs: Long = 0L,
     val source: String = MusicPlatform.NETEASE.apiValue,
+    // 老数据没有：默认 null，评论层按平台降级（见 Song.platformAltId）
+    val platformAltId: String? = null,
 )
 
 internal fun Song.toDto(): SongDto = SongDto(
@@ -35,6 +37,7 @@ internal fun Song.toDto(): SongDto = SongDto(
     coverUrl = coverUrl,
     durationMs = durationMs,
     source = source.apiValue,
+    platformAltId = platformAltId,
 )
 
 /** 脏数据（id 为空等）返回 null，由调用方过滤，而不是在这里抛异常 */
@@ -50,6 +53,7 @@ internal fun SongDto.toDomainOrNull(): Song? {
         coverUrl = coverUrl?.trim()?.ifBlank { null },
         durationMs = durationMs.coerceIn(0L, MAX_DURATION_MS),
         source = platformOf(source),
+        platformAltId = platformAltId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
     )
 }
 
