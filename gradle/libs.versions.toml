@@ -24,8 +24,11 @@ datastore = "1.1.1"
 securityCrypto = "1.1.0-alpha06"
 # 扫码登录二维码本地编码（纯 Java，无 Android 依赖）
 zxing = "3.5.3"
-# Lyricon（词幕）官方 Provider SDK：向状态栏歌词模块推送结构化歌词
-lyricon = "0.1.85"
+# Lyricon（词幕）Provider 协议：官方 AAR（所有版本）minCompileSdk=36 且
+# Kotlin 2.3 编译，本项目 compileSdk 35 / Kotlin 2.0.21 无法消费，降版无路；
+# 故按 Apache-2.0 把官方协议实现 vendoring 到 app/src/main/java/io/github/
+# proify/lyricon（包名必须保留：Parcelable/AIDL 跨进程按类名对接），
+# 用本项目工具链编译。许可证见 assets/licenses/Lyricon-Apache-2.0.txt。
 # 落雪式 JS 自定义源的沙箱引擎绑定（用户 2026-12-11 批准）。
 # 选型：dokar3/quickjs-kt —— Apache-2.0、Maven Central、协程原生 API、
 # memoryLimit/maxStackSize 可设、且有 -jvm 工件让沙箱单测能在 CI 的 JVM 上
@@ -77,7 +80,6 @@ androidx-palette = { module = "androidx.palette:palette-ktx", version.ref = "pal
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "securityCrypto" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
-lyricon-provider = { module = "io.github.proify.lyricon:provider", version.ref = "lyricon" }
 quickjs-kt = { module = "io.github.dokar3:quickjs-kt", version.ref = "quickjsKt" }
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
 hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.ref = "hilt" }
@@ -94,5 +96,6 @@ kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+kotlin-parcelize = { id = "org.jetbrains.kotlin.plugin.parcelize", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }

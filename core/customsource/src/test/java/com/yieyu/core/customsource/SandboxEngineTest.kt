@@ -6,6 +6,8 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -105,6 +107,44 @@ class SandboxEngineTest {
         } finally {
             sandbox.close()
         }
+    }
+
+    /**
+     * 回归：alpha13 native 只有一个全局 JavaVM 缓存，任一引擎 close
+     * 都会清掉它。旧实现 close 异步排队，上个会话的关闭可能落到下个
+     * 引擎创建之后，宿主回调报 "vm is not cached"、请求投递不进去。
+     * 连续会话与并发会话都必须完整跑通带 request 的全链。
+     */
+    @Test
+    fun sandbox_sequentialAndConcurrentSessionsKeepHostCallbacks() = runBlocking {
+        val script = """
+            const { EVENT_NAMES, on, send, request } = globalThis.lx
+            on(EVENT_NAMES.request, () => new Promise((resolve, reject) => {
+              request('https://api.example.com/u', (err, resp) => {
+                if (err) reject(err); else resolve(resp.body.url)
+              })
+            }))
+            send(EVENT_NAMES.inited, { sources: { wy: {
+              name: 'wy', type: 'music', actions: ['musicUrl'], qualitys: ['128k'] } } })
+        """.trimIndent()
+        suspend fun oneSession(): String {
+            val sandbox = QuickJsSandbox(script, meta, mockOk())
+            try {
+                sandbox.initialize()
+                return sandbox.dispatchMusicUrl(
+                    LxProtocol.requestEnvelopeJson(song, "wy", "128k"),
+                )
+            } finally {
+                sandbox.close()
+            }
+        }
+        // 连续三轮：每轮 close 后立刻建下一个引擎
+        repeat(3) {
+            assertEquals("https://cdn.example.com/song.mp3", oneSession())
+        }
+        // 并发三轮：引擎生命周期串行化，但每轮都应成功返回
+        val results = List(3) { async { oneSession() } }.awaitAll()
+        assertTrue(results.all { it == "https://cdn.example.com/song.mp3" })
     }
 
     @Test

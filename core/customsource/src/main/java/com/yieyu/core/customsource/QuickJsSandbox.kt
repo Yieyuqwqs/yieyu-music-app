@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
@@ -33,6 +34,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** 一次脚本初始化的结果：声明能力 + 更新提示 + 脚本日志（给用户看） */
@@ -58,6 +61,16 @@ data class SandboxInitOutcome(
  * close 引擎——close 会等 native 锁，同样挂死）；中毒线程会空转到进程
  * 结束，这是降级引擎的已知代价，全局中毒数有上限防 CPU 被逐个吃光。
  * 会话正常结束直接 close 整个上下文，不试图「修复」一个跑坏的脚本。
+ *
+ * 引擎生命周期全局串行（[engineGate]）：alpha13 的 native 层只有一个
+ * 全局 JavaVM 缓存，initGlobals 时写入、releaseGlobals（close）时
+ * 无条件清掉（jni_globals.c 的 clear_java_vm_cache）。两个引擎只要
+ * 生命周期重叠，先 close 的那个就会把后者的宿主回调（__host_request
+ * 等 binding_bridge 走 get_jni_env）打成 "vm is not cached"，请求
+ * 永远投递不进去。所以同一时刻进程内只允许一个存活引擎：initialize
+ * 拿门才建引擎，close 同步等 native 真关完才放门。自定义源解析本就
+ * 低频，串行无感；这也顺带消除了旧 close 异步排队时「上个会话的
+ * 关闭落到下个会话头上」的竞态（CI 单测即因此挂）。
  */
 class QuickJsSandbox(
     private val script: String,
@@ -65,7 +78,10 @@ class QuickJsSandbox(
     private val http: SandboxHttpExecutor,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val engine: QuickJs = QuickJs.create(Dispatchers.Default)
+
+    // 引擎延迟到 initialize() 拿到全局门后才建（见类文档）；close 前非空
+    private var engine: QuickJs? = null
+    private var gateHeld = false
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     // evaluate 专用单线程：既串行化引擎访问，也把可能的死循环隔离在
@@ -90,32 +106,42 @@ class QuickJsSandbox(
     private val timerJobs = mutableMapOf<Long, Job>()
     @Volatile private var closed = false
 
-    init {
+    private fun createEngine(): QuickJs {
         if (poisonedEngines.get() >= MAX_POISONED_ENGINES) {
-            runCatching { engine.close() }
-            evalExecutor.shutdownNow()
             throw CustomSourceException(
                 "自定义源沙箱多次执行超时，已暂停运行脚本以免占满 CPU，重启应用后恢复",
             )
         }
-        engine.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
-        engine.maxStackSize = SandboxLimits.MAX_STACK_BYTES
-        bindHostFunctions()
+        return QuickJs.create(Dispatchers.Default).also { created ->
+            created.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
+            created.maxStackSize = SandboxLimits.MAX_STACK_BYTES
+            bindHostFunctions(created)
+        }
     }
 
     /** 跑 shim + 脚本顶层，等 inited 声明；语法/运行时错误原样抛给调用方展示 */
     suspend fun initialize(): SandboxInitOutcome {
-        evaluate(LxShim.script(scriptInfoJson()), "lx-shim.js")
-        evaluate(script, "custom-source.js")
-        awaitInited()
-        val declared = LxProtocol.parseDeclaredSources(initedData)
-        if (declared.none { it.supportsMusicUrl }) {
-            throw CustomSourceException(
-                "脚本没有声明可用的 musicUrl 音源" +
-                    if (initedData == null) "（未调用 lx.send(inited)）" else "（inited 里没有 musicUrl 动作）",
-            )
+        engineGate.lock()
+        gateHeld = true
+        try {
+            engine = createEngine()
+            evaluate(LxShim.script(scriptInfoJson()), "lx-shim.js")
+            evaluate(script, "custom-source.js")
+            awaitInited()
+            val declared = LxProtocol.parseDeclaredSources(initedData)
+            if (declared.none { it.supportsMusicUrl }) {
+                throw CustomSourceException(
+                    "脚本没有声明可用的 musicUrl 音源" +
+                        if (initedData == null) "（未调用 lx.send(inited)）" else "（inited 里没有 musicUrl 动作）",
+                )
+            }
+            return SandboxInitOutcome(declared, updateAlert, logs.toList())
+        } catch (e: Throwable) {
+            // 初始化失败不占门：同步收尾引擎并放门，调用方 finally 的
+            // close() 变成空操作。取消也走这里，门不能被取消泄漏。
+            close()
+            throw e
         }
-        return SandboxInitOutcome(declared, updateAlert, logs.toList())
     }
 
     /** 派发一次 musicUrl 并等脚本交回直链（未校验，校验在 LxProtocol） */
@@ -142,22 +168,43 @@ class QuickJsSandbox(
         if (closed) return
         closed = true
         sessionScope.cancel()
-        if (poisoned) {
-            // native evaluate 还在死循环里，engine.close() 会等引擎锁
-            // 一起挂死——放弃引擎与线程（已降最低优先级）才是唯一出路。
+        try {
+            val current = engine
+            engine = null
+            if (current != null && !poisoned) {
+                // 同步等 native 真关完才放门：alpha13 的 close 会清全局
+                // JavaVM 缓存，异步关闭一旦落到下一个引擎创建之后，
+                // 下一个引擎的宿主回调就全断（见类文档）。
+                // 关闭排队在 evaluate 线程上与 evaluate 串行；evaluate
+                // 自带超时并在超时时标中毒，所以这里等到的一定是已结束
+                // 的 evaluate。超时兜底防极端挂死，按中毒放弃计数。
+                val closing = evalExecutor.submit {
+                    // 已按中毒放弃的引擎绝不能再 close：迟到的
+                    // releaseGlobals 会清掉下一个引擎的 JavaVM 缓存
+                    if (!poisoned) runCatching { current.close() }
+                }
+                try {
+                    closing.get(CLOSE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                } catch (e: TimeoutException) {
+                    poisoned = true
+                    poisonedEngines.incrementAndGet()
+                    evalThread?.priority = Thread.MIN_PRIORITY
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
             evalExecutor.shutdownNow()
-            return
+        } finally {
+            if (gateHeld) {
+                gateHeld = false
+                engineGate.unlock()
+            }
         }
-        // 关闭排队在 evaluate 线程上：前面有未完的 evaluate 就等它结束
-        // 再关，调用方永不被 native 锁拖住；真死循环则关闭任务永不执行，
-        // 与中毒放弃等价。
-        evalExecutor.execute { runCatching { engine.close() } }
-        evalExecutor.shutdown()
     }
 
     // ---------------------------------------------------------------- 宿主绑定
 
-    private fun bindHostFunctions() {
+    private fun bindHostFunctions(engine: QuickJs) {
         engine.function("__host_send") { args ->
             onScriptSend(args.firstOrNull() as? String)
             Unit
@@ -308,8 +355,10 @@ class QuickJsSandbox(
         if (poisoned || closed) {
             throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
         }
+        val current = engine
+            ?: throw CustomSourceException("脚本沙箱尚未初始化")
         val done = sessionScope.async(evalDispatcher) {
-            engine.evaluate<Unit>(code, filename = filename)
+            current.evaluate<Unit>(code, filename = filename)
         }
         try {
             withTimeoutOrNull(SandboxLimits.EVALUATE_TIMEOUT_MS) { done.await() }
@@ -389,7 +438,11 @@ class QuickJsSandbox(
     private fun jsonStringLiteral(text: String): String = JsonPrimitive(text).toString()
 
     private companion object {
+        /** 进程内同时只允许一个存活引擎（alpha13 全局 JavaVM 缓存所限） */
+        val engineGate = Mutex()
+
         const val INIT_GRACE_MS = 800L
+        const val CLOSE_TIMEOUT_MS = 2_000L
 
         /** 死循环放弃的引擎上限：再多就暂停沙箱，防空转线程吃光 CPU */
         const val MAX_POISONED_ENGINES = 4

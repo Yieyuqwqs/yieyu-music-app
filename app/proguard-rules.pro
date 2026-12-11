@@ -64,3 +64,8 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# --- Lyricon 协议（vendoring） ----------------------------------------------
+# Song/ProviderInfo 是跨进程 Parcelable，中心服务按类名找 CREATOR；
+# AIDL Stub/Proxy 的 descriptor 也是类名字符串。混淆改名即协议断裂，整包保留。
+-keep class io.github.proify.lyricon.** { *; }

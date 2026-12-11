@@ -2,6 +2,9 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    // Lyricon vendoring 协议模型用 @Parcelize / @Serializable
+    alias(libs.plugins.kotlin.parcelize)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
 }
@@ -29,7 +32,7 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; aidl = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -59,8 +62,10 @@ dependencies {
     implementation(libs.coil.compose)
     // 扫码登录：二维码内容本地编码成图（QQ 除外，平台直接给 PNG）
     implementation(libs.zxing.core)
-    // Lyricon 歌词推送（官方 Provider SDK，运行时 API 27+ 才启用）
-    implementation(libs.lyricon.provider)
+    // Lyricon 歌词推送协议已 vendoring 进源码（见 version catalog 说明），
+    // 这里只补它用到的协程/序列化，不再引官方 AAR
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.foundation)

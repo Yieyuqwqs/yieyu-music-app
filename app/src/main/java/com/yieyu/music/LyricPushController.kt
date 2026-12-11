@@ -26,10 +26,11 @@ import org.json.JSONObject
  * 系统歌词推送（Lyricon / 音乐上岛）的唯一控制器：
  * 数据源与播放页、桌面歌词共用 [NowPlayingLyricStore] 一份，不重复拉歌词。
  *
- * - Lyricon（词幕）：走官方 Provider SDK（io.github.proify.lyricon:provider）
+ * - Lyricon（词幕）：走官方 Provider 协议（实现已 vendoring 到
+ *   io.github.proify.lyricon 包下，原因见 libs.versions.toml）
  *   向 Lyricon 中央服务推送整首结构化歌词（行/逐字/翻译）+ 进度 + 播放状态。
  *   显示端需要用户装 Lyricon App 并在 LSPosed 里启用模块（作用域系统界面），
- *   本 App 只负责按协议推送；SDK 要求 Android 8.1+，低版本开关打开也不推送
+ *   本 App 只负责按协议推送；协议要求 Android 8.1+，低版本开关打开也不推送
  *   （设置页如实标注）。没装 Lyricon 时连接不上，推送静默无副作用。
  * - 音乐上岛：把整首 LRC 按 ColorOS 的 lyricInfo JSON 格式写进媒体会话
  *   metadata extras，流体云/锁屏歌词由系统决定是否显示（版本与白名单
