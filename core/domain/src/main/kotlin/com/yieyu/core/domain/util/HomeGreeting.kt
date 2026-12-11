@@ -172,12 +172,10 @@ data class GreetingHabits(
             var sadPlays = 0
             var upliftingPlays = 0
             for (stat in recentSongs) {
-                val text = (stat.song.title + " " + stat.song.album.orEmpty()).lowercase()
-                val sad = SAD_KEYWORDS.any { it in text }
-                val uplifting = UPLIFTING_KEYWORDS.any { it in text }
-                when {
-                    sad && !uplifting -> sadPlays += stat.playCount
-                    uplifting && !sad -> upliftingPlays += stat.playCount
+                when (classifyMood(stat.song.title, stat.song.album)) {
+                    GreetingMood.SAD -> sadPlays += stat.playCount
+                    GreetingMood.UPLIFTING -> upliftingPlays += stat.playCount
+                    GreetingMood.UNKNOWN -> Unit
                 }
             }
             return when {
@@ -185,6 +183,22 @@ data class GreetingHabits(
                     GreetingMood.SAD
                 upliftingPlays >= MOOD_MIN_CLASSIFIED_PLAYS && upliftingPlays >= sadPlays * 2 ->
                     GreetingMood.UPLIFTING
+                else -> GreetingMood.UNKNOWN
+            }
+        }
+
+        /**
+         * 单首歌的情绪分类（与 [deriveMood] 同一套保守关键词）：
+         * 两边都命中或都不命中一律 UNKNOWN。推荐选歌的情绪边界也用它，
+         * 保证「常听情绪」和「推荐歌曲情绪」是同一把尺子。
+         */
+        internal fun classifyMood(title: String, album: String?): GreetingMood {
+            val text = (title + " " + album.orEmpty()).lowercase()
+            val sad = SAD_KEYWORDS.any { it in text }
+            val uplifting = UPLIFTING_KEYWORDS.any { it in text }
+            return when {
+                sad && !uplifting -> GreetingMood.SAD
+                uplifting && !sad -> GreetingMood.UPLIFTING
                 else -> GreetingMood.UNKNOWN
             }
         }
