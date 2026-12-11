@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorInput
@@ -11,10 +12,9 @@ import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import java.io.EOFException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * DSD 的 Media3 Extractor：DSF/DFF → 176.4kHz PCM16（默认）或
@@ -64,7 +64,10 @@ class DsdExtractor(
     // 复用缓冲：读入块、每声道切片、PCM 输出字节
     private var readBuffer = ByteArray(0)
     private var channelBuffers: Array<ByteArray> = emptyArray()
-    private var pcmBuffer: ByteBuffer = ByteBuffer.allocate(0)
+    private var pcmBytes = ByteArray(0)
+
+    /** 交给 TrackOutput 的复用包装（Media3 1.4 的 sampleData 只收 ParsableByteArray） */
+    private val sampleData = ParsableByteArray()
 
     override fun sniff(input: ExtractorInput): Boolean {
         val header = ByteArray(12)
@@ -348,13 +351,14 @@ class DsdExtractor(
             if (frames == 0) return Extractor.RESULT_CONTINUE
             val byteCount = frames * outputChannels * 2
             ensurePcmBuffer(byteCount)
-            pcmBuffer.clear()
             val shorts = pcm.output
+            // PCM16 小端序手动打包（与原 ByteBuffer LITTLE_ENDIAN 一致）
             for (i in 0 until frames * outputChannels) {
-                pcmBuffer.putShort(shorts[i])
+                val value = shorts[i].toInt()
+                pcmBytes[i * 2] = (value and 0xFF).toByte()
+                pcmBytes[i * 2 + 1] = ((value shr 8) and 0xFF).toByte()
             }
-            pcmBuffer.flip()
-            writeSample(trackOutput, pcmBuffer, byteCount, frames, stream)
+            writeSample(trackOutput, pcmBytes, byteCount, frames, stream)
         }
         return Extractor.RESULT_CONTINUE
     }
@@ -366,27 +370,14 @@ class DsdExtractor(
         frames: Int,
         stream: DsdStreamInfo,
     ) {
-        ensurePcmBuffer(byteCount)
-        pcmBuffer.clear()
-        pcmBuffer.put(bytes, 0, byteCount)
-        pcmBuffer.flip()
-        writeSample(trackOutput, pcmBuffer, byteCount, frames, stream)
-    }
-
-    private fun writeSample(
-        trackOutput: TrackOutput,
-        buffer: ByteBuffer,
-        byteCount: Int,
-        frames: Int,
-        stream: DsdStreamInfo,
-    ) {
         val rate = if (dopMode) {
             stream.dopCarrierRate
         } else {
             DsdStreamInfo.PCM_OUTPUT_RATE
         }
         val timeUs = baseTimeUs + framesEmitted * 1_000_000L / rate
-        trackOutput.sampleData(buffer, byteCount)
+        sampleData.reset(bytes, byteCount)
+        trackOutput.sampleData(sampleData, byteCount)
         trackOutput.sampleMetadata(
             timeUs,
             C.BUFFER_FLAG_KEY_FRAME,
@@ -431,9 +422,8 @@ class DsdExtractor(
     }
 
     private fun ensurePcmBuffer(byteCount: Int) {
-        if (pcmBuffer.capacity() < byteCount) {
-            pcmBuffer = ByteBuffer.allocate(byteCount)
-                .order(ByteOrder.LITTLE_ENDIAN)
+        if (pcmBytes.size < byteCount) {
+            pcmBytes = ByteArray(byteCount)
         }
     }
 
@@ -467,7 +457,7 @@ private class DsdSeekMap(
             DsdContainer.DFF ->
                 info.dataOffset + bytesPerChannel * info.channelCount
         }
-        return SeekMap.SeekPoints(SeekMap.SeekPoint(clamped, position))
+        return SeekMap.SeekPoints(SeekPoint(clamped, position))
     }
 }
 

@@ -70,10 +70,26 @@ object HeadTrackingLogic {
         wrapPi(rawYawRad - calibrationOffsetRad)
 
     /** 世界锚点：手动位置有效就用它，否则正前方 */
-    fun anchor(manualEnabled: Boolean, x: Float, y: Float): Pair<Float, Float> {
+    fun anchor(manualEnabled: Boolean, x: Float, y: Float): Pair<Float, Float> =
+        resolveAnchor(manualEnabled, x, y).first
+
+    /**
+     * 锚点 + 是否来自手动定位。默认正前方锚点是虚拟的：它的半径只决定
+     * 转头时方位变化的幅度，本身不该给声音上色（校准时必须中性直通）；
+     * 手动锚点则是用户选定的真实位置，其电平要原样保留。
+     */
+    private fun resolveAnchor(
+        manualEnabled: Boolean,
+        x: Float,
+        y: Float,
+    ): Pair<Pair<Float, Float>, Boolean> {
         val cx = if (x.isFinite()) x.coerceIn(-1f, 1f) else 0f
         val cy = if (y.isFinite()) y.coerceIn(-1f, 1f) else 0f
-        return if (manualEnabled && hypot(cx, cy) > 0.05f) cx to cy else 0f to FRONT_ANCHOR_Y
+        return if (manualEnabled && hypot(cx, cy) > 0.05f) {
+            (cx to cy) to true
+        } else {
+            (0f to FRONT_ANCHOR_Y) to false
+        }
     }
 
     /**
@@ -125,7 +141,9 @@ object HeadTrackingLogic {
         if (!manualEnabled && !headTrackingEnabled) {
             return SpatialChainResult(SpatialParams(), 0f, 0f, 0f)
         }
-        val (anchorX, anchorY) = anchor(manualEnabled, manualX, manualY)
+        val (anchorPoint, isManualAnchor) =
+            resolveAnchor(manualEnabled, manualX, manualY)
+        val (anchorX, anchorY) = anchorPoint
         val (relX, relY) = if (headTrackingEnabled) {
             relativePlacement(anchorX, anchorY, headYawRad, sensitivity)
         } else {
@@ -136,7 +154,13 @@ object HeadTrackingLogic {
             // 旋转不改变距离：整体电平锚定在锚点电平，只让声像比随方位走，
             // 否则声源转到脑后会被距离增益再压一遍、转回来又涨，听感泵动。
             val anchorParams = SpatialPlacementLogic.params(anchorX, anchorY)
-            val anchorLevel = anchorParams.leftGain + anchorParams.rightGain
+            // 手动锚点锚定其自身电平；默认正前方锚点锚定中性电平（双耳各 1），
+            // 否则锚点半径带来的距离增益会让校准点平白响一截、不再直通。
+            val anchorLevel = if (isManualAnchor) {
+                anchorParams.leftGain + anchorParams.rightGain
+            } else {
+                2f
+            }
             val relLevel = params.leftGain + params.rightGain
             if (relLevel > 0.001f) {
                 val scale = (anchorLevel / relLevel).coerceIn(0.8f, 1.25f)
