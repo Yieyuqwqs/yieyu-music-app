@@ -2038,9 +2038,9 @@ class ExoMusicPlayer @Inject constructor(
                 loudness.shortTermLufs.isFinite() -> loudness.shortTermLufs
                 else -> null
             }
-            val measuredShown = measured?.let { kotlin.math.round(it * 10) / 10f }
+            val measuredShown = measured?.let { (kotlin.math.round(it * 10) / 10.0).toFloat() }
             val peakShown = loudness.truePeakDbtp.takeIf { it.isFinite() }
-                ?.let { kotlin.math.round(it * 10) / 10f }
+                ?.let { (kotlin.math.round(it * 10) / 10.0).toFloat() }
             val gainShown = if (featureOptions.loudnessEnabled) {
                 kotlin.math.round(loudnessGainDbCurrent * 10f) / 10f
             } else {

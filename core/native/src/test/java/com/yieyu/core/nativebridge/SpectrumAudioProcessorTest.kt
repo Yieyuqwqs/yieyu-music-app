@@ -236,12 +236,27 @@ class SpectrumAudioProcessorTest {
     }
 
     @Test
-    fun floatFormat_isBypassed() {
+    fun floatFormat_isProcessedThroughPcm16Chain() {
+        // 语义变化（本批）：Float 不再旁路——转 PCM16 走同一条效果链再转回，
+        // 否则解码器输出 Float 的曲目 EQ/混响整链失效。量化误差 ≤1 LSB。
         val tap = FakeTap()
         val processor = processor(tap)
         configureAndFlush(processor, AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT))
-        assertFalse("非 PCM16 不能激活", processor.isActive)
-        assertEquals("旁路时不该调用抽头", 0, tap.feedCalls)
+        assertTrue("Float 必须激活效果链", processor.isActive)
+
+        val samples = floatArrayOf(0.5f, -0.5f, 1.0f, -1.0f, 0f, 0.25f)
+        val bytes = ByteArray(samples.size * 4)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(samples)
+        val buffer = inputBuffer(bytes)
+        processor.queueInput(buffer)
+        assertEquals("输入必须被消费", 0, buffer.remaining())
+        assertEquals("Float 应经抽头处理", 1, tap.feedCalls)
+
+        val out = ByteBuffer.wrap(drain(processor)).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(samples.size * 4, out.remaining())
+        for (expected in samples) {
+            assertEquals(expected, out.getFloat(), 1f / 32768f)
+        }
     }
 
     @Test
@@ -324,9 +339,10 @@ class SpectrumAudioProcessorTest {
         val processor = processor(tap)
         configureAndFlush(processor)
 
+        // Float/24bit 本批已支持（转 PCM16 处理）；用真不支持的 8bit 验证关闭语义
         configureAndFlush(
             processor,
-            AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_FLOAT),
+            AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_8BIT),
         )
         assertTrue("不支持格式必须关旧 tap", tap.closed)
         assertFalse("不支持格式不能激活处理器", processor.isActive)
