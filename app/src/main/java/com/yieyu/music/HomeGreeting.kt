@@ -14,7 +14,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +41,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -418,8 +416,9 @@ fun HomeGreetingHeader(
  * 用 [PathMeasure] 分段描边划过去，笔宽沿程粗细渐变（起笔细、行笔粗、
  * 收笔细，多段不同 strokeWidth 实现），连笔与下划线随后一划，
  * 印章最后盖下，落定为实心签名。约 1.5s、进程内只播一次
- * （[SignatureEntrance]），点签名可跳过，设置可关；
- * 省电模式/系统动画缩放为 0 时降级为淡入。
+ * （[SignatureEntrance]），完整播放不设跳过（产品级入场仪式）；
+ * 动画不拦截触摸，期间滑动/点歌照常。设置可关，
+ * 省电模式/系统动画缩放为 0 时降级为淡入——那是用户主动设置，不是跳过。
  * 动画进度只在 Canvas 绘制阶段与 graphicsLayer 里读，
  * 只重绘签名这一层，不驱动问候区/整页重组，不掉帧。
  * 颜色走令牌：墨色 onBackground 随深浅文字翻面，连笔/下划线/字标用
@@ -432,7 +431,6 @@ private fun YieYuSignature(animationEnabled: Boolean) {
     val typeface = LocalAppTypeface.current
     val context = LocalContext.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
 
     // 入场方式在首次组合时定死：设置里中途开关不重启/不打断正在播的动画，
     // 回到首页的新组合实例再按新设置与「本进程播过没有」决定
@@ -481,16 +479,9 @@ private fun YieYuSignature(animationEnabled: Boolean) {
             modifier = Modifier
                 .width(SIGNATURE_WIDTH_DP.dp)
                 .height(48.dp)
-                .semantics { contentDescription = "夜雨签名" }
-                // 点签名跳过入场动画（已落定时点击无副作用）
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    if (progress.value < 1f) {
-                        scope.launch { progress.snapTo(1f) }
-                    }
-                },
+                .semantics { contentDescription = "夜雨签名" },
+            // 不挂 clickable：签名入场完整播放不跳过，也不拦截触摸，
+            // 动画期间页面滑动/点歌不受影响
         ) {
             // 进度只在绘制阶段读：动画帧只重绘这一层 Canvas
             drawSignature(
@@ -911,9 +902,9 @@ fun HomeGreetingSettingsSection(
     SettingsToggleRow(
         title = tr("签名入场动画", "Signature entrance animation"),
         hint = tr(
-            "打开 App 时「夜雨」签名以手写笔迹一划而过（只播一次，点签名可跳过）；" +
+            "打开 App 时「夜雨」签名以手写笔迹一划而过（只播一次，完整播放）；" +
                 "省电模式下自动降级为淡入。关掉直接显示签名",
-            "The signature draws itself once when the app opens (tap it to skip); " +
+            "The signature draws itself once when the app opens, in full; " +
                 "power-save mode fades it in instead. Off shows it directly.",
         ),
         checked = prefs.signatureAnimation,
