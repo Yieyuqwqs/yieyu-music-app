@@ -1,5 +1,7 @@
 package com.yieyu.music
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,8 +9,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -30,12 +35,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -287,11 +299,13 @@ fun HomeGreetingHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            // 固定高度：标题+副标题+推荐行三行恒定，有没有推荐/开没开问候都不抖
-            .height(108.dp)
+            // 固定高度：签名行+标题+副标题+推荐行恒定，有没有推荐/开没开问候都不抖。
+            // 「夜雨」签名是品牌标识不随问候开关消失，关掉问候只换简洁标题，版式不动
+            .height(156.dp)
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.Center,
     ) {
+        YieYuSignature()
         Text(
             text = text.title,
             style = MaterialTheme.typography.titleLarge,
@@ -299,6 +313,7 @@ fun HomeGreetingHeader(
             color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp),
         )
         Text(
             // 副标题缺席时留一行同高空白，开关切换高度恒定
@@ -367,6 +382,111 @@ fun HomeGreetingHeader(
     }
 }
 
+/**
+ * 「夜雨」明星签名式 Logo（问候文案上方，填掉顶部的空）。不要图形 Logo，
+ * 也不要普通标题字：两个字排成手写签名的样子——整字倾斜、两字错落
+ * 收紧带连笔感、笔触下划线一划收尾、右下角一枚小印章，
+ * 旁边小字 YIEYU MUSIC 作字标陪衬。
+ *
+ * 签名感靠排版变换实现（斜体合成倾斜 + 旋转 + 错落 + 笔触/印章装饰），
+ * 不依赖某款字体：样式取自 MaterialTheme 字阶（YieYuTheme 已把用户选的
+ * 全局字体注入全字阶，含楷体/行书等插件字体），这里只覆盖字号/行高，
+ * 不写死 fontFamily——用户换什么字体，签名变什么字体，任何字体下都像签名。
+ * 颜色走令牌：字色 onBackground 随深浅文字翻面，笔触与字标用强调色，
+ * 随自定义主题/动态取色走；印章固定朱砂红（印泥本色，不随主题漂移）。
+ * 纯文本+一条笔触路径，无动画、无每帧重组，不掉帧。
+ * 应用图标不在此列：桌面图标是静态资源，跟不了字体，维持现有声波图标。
+ */
+@Composable
+private fun YieYuSignature() {
+    val tokens = LocalYieYuTokens.current
+    // 签名字形样式：从字阶派生，fontFamily/阴影/字体内边距全继承全局设置；
+    // 斜体让任何字体都带手写倾斜，行高守 1.33× 防书法体上下裁切
+    val signatureStyle = MaterialTheme.typography.headlineMedium.copy(
+        fontSize = 30.sp,
+        lineHeight = 40.sp,
+        fontStyle = FontStyle.Italic,
+    )
+    Row(
+        modifier = Modifier.height(48.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "夜",
+                    style = signatureStyle,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.onBackground,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .offset(y = (-2).dp)
+                        .graphicsLayer { rotationZ = -6f },
+                )
+                Text(
+                    text = "雨",
+                    style = signatureStyle,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.onBackground,
+                    maxLines = 1,
+                    // 与「夜」收紧贴合、略沉一点：错落+连笔感，不等高排版
+                    modifier = Modifier
+                        .offset(x = (-3).dp, y = 3.dp)
+                        .graphicsLayer { rotationZ = -4f },
+                )
+            }
+            // 签名笔触下划线：左粗右细、尾端上挑的一划，强调色
+            Canvas(
+                modifier = Modifier
+                    .padding(start = 2.dp)
+                    .width(76.dp)
+                    .height(8.dp),
+            ) {
+                val w = size.width
+                val h = size.height
+                val stroke = Path().apply {
+                    moveTo(0f, h * 0.62f)
+                    quadraticTo(w * 0.45f, h * 0.10f, w, h * 0.02f)
+                    quadraticTo(w * 0.45f, h * 0.78f, 0f, h * 0.95f)
+                    close()
+                }
+                drawPath(path = stroke, color = tokens.accent)
+            }
+        }
+        // 小印章：朱砂底白字「音」，微微歪着盖，像签名落款
+        Box(
+            modifier = Modifier
+                .padding(start = 6.dp, bottom = 6.dp)
+                .size(15.dp)
+                .rotate(6f)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Color(0xFFC0492F)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "音",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                ),
+                color = Color.White,
+                maxLines = 1,
+            )
+        }
+        Box(Modifier.width(12.dp))
+        Text(
+            text = "YIEYU MUSIC",
+            style = MaterialTheme.typography.labelMedium.copy(
+                letterSpacing = 3.sp,
+            ),
+            fontWeight = FontWeight.SemiBold,
+            color = tokens.accent,
+            maxLines = 1,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+}
+
 private fun millisUntilNextBoundary(): Long {
     val now = Calendar.getInstance()
     val nowMs = now.timeInMillis
@@ -401,11 +521,11 @@ fun HomeGreetingSettingsSection(
     SettingsToggleRow(
         title = tr("首页问候语", "Home greeting"),
         hint = tr(
-            "按时段、星期、饭点和你最近常听的歌换一句问候，并从你的收藏/歌单里推荐一首可点播的歌（只用本地统计，不联网）；关掉只显示简洁标题",
+            "按时段、星期、饭点和你最近常听的歌换一句问候，并从你的收藏/歌单里推荐一首可点播的歌（只用本地统计，不联网）；关掉只显示简洁标题，「夜雨」签名保留",
             "A greeting that follows the time of day, weekday, mealtimes and " +
                 "what you've been playing lately, plus a tappable song picked " +
                 "from your own library (local stats only, no network). " +
-                "Off shows a plain title.",
+                "Off shows a plain title; the signature stays.",
         ),
         checked = prefs.enabled,
         onChange = viewModel::setEnabled,
