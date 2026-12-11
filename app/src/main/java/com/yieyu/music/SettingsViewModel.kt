@@ -63,6 +63,8 @@ data class SettingsUiState(
     val autoPlayOnStart: Boolean = false,
     val gaplessEnabled: Boolean = true,
     val loudnessEnabled: Boolean = false,
+    val loudnessTargetDb: Float = -16f,
+    val silenceTrimEnabled: Boolean = false,
     /** 蓝牙 / 车载歌词策略 */
     val carLyricMode: CarLyricMode = CarLyricMode.OFF,
     /** 省流量开关 / 计费网络音质上限 / 当前网络是否计费 / 是否正在封顶 */
@@ -147,6 +149,8 @@ class SettingsViewModel @Inject constructor(
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
         gaplessEnabled = playbackSettings.options().gaplessEnabled,
         loudnessEnabled = playbackSettings.options().loudnessEnabled,
+        loudnessTargetDb = playbackSettings.options().loudnessTargetDb,
+        silenceTrimEnabled = playbackSettings.options().silenceTrimEnabled,
         carLyricMode = playbackSettings.options().carLyricMode,
         dataSaverEnabled = playbackSettings.options().dataSaverEnabled,
         dataSaverQuality = playbackSettings.options().dataSaverQuality,
@@ -320,6 +324,19 @@ class SettingsViewModel @Inject constructor(
     fun onLoudnessEnabled(value: Boolean) {
         player.setLoudness(value, playbackSettings.options().loudnessTargetDb)
         refreshReadOnly(message = "音效设置已更新", anchor = SettingsMessageAnchor.EFFECTS)
+    }
+
+    fun onLoudnessTarget(db: Float) {
+        player.setLoudness(playbackSettings.options().loudnessEnabled, db)
+        refreshReadOnly(message = "目标响度已设为 ${db.toInt()} LUFS", anchor = SettingsMessageAnchor.EFFECTS)
+    }
+
+    fun onSilenceTrimEnabled(value: Boolean) {
+        player.setSilenceTrim(value)
+        refreshReadOnly(
+            message = if (value) "首尾静音裁剪已开" else "首尾静音裁剪已关",
+            anchor = SettingsMessageAnchor.PLAYBACK,
+        )
     }
 
     private fun savePlaybackOptions(options: PlaybackOptions) {

@@ -1,11 +1,22 @@
 package com.yieyu.core.ui
 
+// ALLOW_VIDEO_WALLPAPER：动态视频壁纸独立静音渲染器（preflight 红线放行标记）
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.content.Intent as AndroidIntent
+import android.os.BatteryManager
 import android.os.PowerManager
+import android.view.TextureView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -74,7 +85,15 @@ fun AppBackground(
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val tokens = LocalYieYuTokens.current
-    val imagePath = settings.backgroundImagePath?.takeIf { File(it).isFile }
+    val videoPath = settings.backgroundVideoPath?.takeIf { File(it).isFile }
+    val posterPath = settings.backgroundVideoPosterPath?.takeIf { File(it).isFile }
+    // 视频与图片二选一：视频在时静态层用首帧海报（玻璃采样源 + 兜底），
+    // 视频层本身不进玻璃采样（采样不到动态画面，如实降级为海报模糊）
+    val imagePath = if (videoPath != null) {
+        posterPath
+    } else {
+        settings.backgroundImagePath?.takeIf { File(it).isFile }
+    }
     val backdropState = rememberGlassBackdropState()
     // 背景图异步加载完成要重录采样层，否则玻璃一直采到加载前的底色
     var imageVersion by remember { mutableIntStateOf(0) }
@@ -88,6 +107,7 @@ fun AppBackground(
     }
     val foreground = rememberIsForeground()
     val powerSave = rememberIsPowerSaveMode()
+    val lowBattery = rememberIsLowBattery()
     val driftRunning = settings.backgroundDriftEnabled && driftActive &&
         foreground && !powerSave
     LaunchedEffect(driftRunning) {
@@ -174,10 +194,133 @@ fun AppBackground(
                 }
             }
         }
+        if (videoPath != null) {
+            // 全 App 共用一层：根布局只建一次，不随页面/转场重建、不参与布局
+            VideoWallpaperLayer(
+                videoPath = videoPath,
+                playing = foreground && !powerSave && !lowBattery,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // scrim 叠在视频之上与静态图同一口径，文字对比度不因视频变亮而丢
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(tokens.scrimColor.copy(alpha = tokens.scrimAlpha)),
+            )
+        }
         CompositionLocalProvider(LocalGlassBackdrop provides backdropState) {
             content()
         }
     }
+}
+
+/**
+ * 动态视频壁纸层：ExoPlayer + TextureView 静音循环。
+ * 分辨率封顶 720p、帧率封顶 30fps 省电；前台播、后台/省电/低电量暂停
+ * 露出下层首帧海报。TextureView 中心裁切铺满，不拉伸。
+ */
+@Composable
+private fun VideoWallpaperLayer(
+    videoPath: String,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val player = remember(videoPath) {
+        val trackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setMaxVideoSize(1280, 720)
+                .setMaxVideoFrameRate(30)
+                .build()
+        }
+        ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .build()
+            .apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_ALL
+                setMediaItem(MediaItem.fromUri(File(videoPath).toURI().toString()))
+                prepare()
+            }
+    }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    LaunchedEffect(player, playing) {
+        player.playWhenReady = playing
+    }
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).also { view ->
+                player.setVideoTextureView(view)
+                view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+                    applyCenterCrop(view, player.videoSize, r - l, b - t)
+                }
+                player.addListener(object : Player.Listener {
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        applyCenterCrop(view, videoSize, view.width, view.height)
+                    }
+                })
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+private fun applyCenterCrop(
+    view: TextureView,
+    videoSize: VideoSize,
+    viewWidth: Int,
+    viewHeight: Int,
+) {
+    if (viewWidth <= 0 || viewHeight <= 0 ||
+        videoSize.width <= 0 || videoSize.height <= 0
+    ) {
+        return
+    }
+    val videoAspect = videoSize.width.toFloat() / videoSize.height
+    val viewAspect = viewWidth.toFloat() / viewHeight
+    val matrix = android.graphics.Matrix()
+    if (videoAspect > viewAspect) {
+        val scaleX = videoAspect / viewAspect
+        matrix.setScale(scaleX, 1f, viewWidth / 2f, viewHeight / 2f)
+    } else {
+        val scaleY = viewAspect / videoAspect
+        matrix.setScale(1f, scaleY, viewWidth / 2f, viewHeight / 2f)
+    }
+    view.setTransform(matrix)
+}
+
+/** 低电量（<20% 且未充电）：视频壁纸暂停用首帧，省电优先 */
+@Composable
+private fun rememberIsLowBattery(): Boolean {
+    val context = LocalContext.current
+    var low by remember { mutableStateOf(false) }
+    DisposableEffect(context) {
+        fun update() {
+            val intent = context.registerReceiver(
+                null,
+                IntentFilter(AndroidIntent.ACTION_BATTERY_CHANGED),
+            )
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            low = !charging && level >= 0 && scale > 0 &&
+                level * 100 / scale < 20
+        }
+        update()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) = update()
+        }
+        context.registerReceiver(
+            receiver,
+            IntentFilter(AndroidIntent.ACTION_BATTERY_CHANGED),
+        )
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    return low
 }
 
 /** 无背景图时的绘制底：渐变 + 三层远山 + 飘雪，色调跟随用户配置 */

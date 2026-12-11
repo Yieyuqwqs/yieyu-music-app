@@ -41,6 +41,10 @@ data class AudioEffectOptions(
     val vinylTube: Boolean = true,
     val vinylNoise: Boolean = true,
     val vinylWow: Boolean = true,
+    /** 人声：0=原唱 1=伴奏 2=人声增强（STFT 中置软掩蔽，非 AI 分离） */
+    val vocalMode: Int = 0,
+    /** 人声强度 0..1 */
+    val vocalStrength: Float = 0.8f,
     /** 升频目标率：0 = 关，96000 / 192000 */
     val hiresTarget: Int = 0,
     /** 上次 HRTF 开关意图；重启只提示手动开，不自动开启（理由见类注释） */
@@ -70,6 +74,8 @@ data class AudioEffectOptions(
         surroundAmount = finiteOr(surroundAmount, 0.35f).coerceIn(0f, 1f),
         surroundSpeedHz = finiteOr(surroundSpeedHz, 0.12f).coerceIn(0f, 2f),
         vinylAmount = finiteOr(vinylAmount, 0.35f).coerceIn(0f, 1f),
+        vocalMode = vocalMode.coerceIn(0, 2),
+        vocalStrength = finiteOr(vocalStrength, 0.8f).coerceIn(0f, 1f),
         hiresTarget = when (hiresTarget) { 96_000, 192_000 -> hiresTarget else -> 0 },
         masterGain = masterGain?.let { gain ->
             if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f

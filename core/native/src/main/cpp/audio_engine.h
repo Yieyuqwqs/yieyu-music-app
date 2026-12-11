@@ -147,6 +147,81 @@ void yieyu_session_hrtf_debug(yieyu_session *session, int *out, int count);
 /** 当前环绕模式（0 = 关）。给自检用。 */
 int yieyu_session_surround_mode(yieyu_session *session);
 
+/* ------------------------------------------------------------------ */
+/* 第一波四内核的会话接线（人声 / R128 响度 / 假无损）                  */
+/* 波形+静音不进会话：它们要整曲绝对帧位置，由 Kotlin 侧                */
+/* SpectrumAudioProcessor 持 NativeWaveform/NativeSilence 直接喂。      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1（非有限拒绝）。
+ * 插在主增益之后、味精/EQ 之前（先分离再染色/均衡，顺序反了 EQ 会把
+ * 掩蔽边界一起推，分离更脏）。
+ *
+ * 延迟取舍（常驻 vs 旁路的折中，听感优先）：
+ * - 本会话从未启用过人声时 mode=0 **完全不调用内核**：零延迟、零 CPU、
+ *   歌词时钟与音频严格对齐（默认路径不受影响）；
+ * - 一旦启用过（mode!=0），本会话余生**常驻调用**（切回原唱也走内核的
+ *   2048 帧延迟线逐字节干声）：模式之间切换只有增益平滑，没有 46ms
+ *   时间跳变/重复片段。代价是启用后音频恒比进度/歌词时钟晚约 46ms
+ *   （44.1/48k；采样率越高帧数越多、时长恒约 46ms），小于进度 tick
+ *   250ms 与歌词行粒度，不做时钟补偿——补偿要动 positionMs 会连带
+ *   污染进度条/seek/A-B/定时，得不偿失，如实标注即可。
+ * - 首次启用那一刻会出现一次 46ms 后跳（延迟线从静音填起），
+ *   seek/切歌 flush 重建会话后回到「未启用」状态：若当时 mode=0
+ *   延迟随之消失，跳变被 seek/切歌本身掩盖。
+ * 单声道内核逐字节直通、延迟 0（无法分离，界面须如实标注）。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来（旧设置保留）
+ */
+int yieyu_session_set_vocal(yieyu_session *session, int mode, float strength);
+
+/** R128 响度快照（会话侧镜像 dsp/loudness_abi.h 的同名字段） */
+typedef struct yieyu_session_loudness {
+    double momentary_lufs;   /**< 400ms 滑窗；无信号为 -inf */
+    double short_term_lufs;  /**< 3s 滑窗；无信号为 -inf */
+    double integrated_lufs;  /**< 两段门限；喂满首个 400ms 块前为 -inf */
+    double true_peak_dbtp;   /**< 4x 过采样真峰值 */
+    double sample_peak_dbfs; /**< 样本峰值 */
+    double duration_seconds; /**< 已喂时长（增益前的原始输入） */
+    unsigned long long frames;
+    unsigned long long gated_blocks;
+} yieyu_session_loudness;
+
+/**
+ * 取响度快照（非音频线程，可与 process 并发）。
+ * 喂的是**增益前的原始输入**：自己施加的均衡增益不能把测量带偏，
+ * 否则增益控制会追着自己的尾巴跑。
+ * @return 1 = 已写入 out；0 = 会话/内核不可用
+ */
+int yieyu_session_loudness_snapshot(yieyu_session *session,
+                                    yieyu_session_loudness *out);
+
+/** 假无损判决（会话侧镜像 dsp/lossless_abi.h；verdict 0=未知 1=大概率真无损
+ *  2=疑似320k 3=疑似中低码率 4=高频自然衰减判不了） */
+typedef struct yieyu_session_lossless {
+    float cutoff_hz;        /**< 边缘估计；未知为 0，不展示 */
+    float drop_db;          /**< 跌落深度；未知为 0 */
+    int confidence;         /**< 0..100，对结论的确定度 */
+    int verdict;
+    float analyzed_seconds; /**< 已累积时长，未知时界面据此显示进度 */
+} yieyu_session_lossless;
+
+/**
+ * 取假无损判决（非音频线程）。喂的同样是增益/效果前的原始输入，
+ * 声道 >2 时不喂（内核只收 1/2 声道），判决恒未知、已分析 0 秒。
+ * @return 1 = 已写入 out；0 = 会话/内核不可用
+ */
+int yieyu_session_lossless_report(yieyu_session *session,
+                                  yieyu_session_lossless *out);
+
+/**
+ * 清空分析累积（响度 + 假无损）：切歌/seek 时调，否则上一首的
+ * Integrated/频谱会算到下一首头上。只置内核的待清标志，下一次
+ * process_block 在音频线程真正清；清之前快照如实报空。
+ * 不动人声/EQ 等效果状态（那是 flush 重建会话的事）。
+ */
+void yieyu_session_reset_analysis(yieyu_session *session);
+
 /** 当前是否启用味精（1 = 启用）。给自检用。 */
 int yieyu_session_vinyl_enabled(yieyu_session *session);
 

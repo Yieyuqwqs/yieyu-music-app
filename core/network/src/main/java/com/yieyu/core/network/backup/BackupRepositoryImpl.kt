@@ -82,7 +82,13 @@ class BackupRepositoryImpl @Inject constructor(
                 data.theme?.let { imported ->
                     // 背景图文件不随备份走：保留本机现有背景图，只恢复参数
                     themeSettings.update { current ->
-                        imported.copy(backgroundImagePath = current.backgroundImagePath)
+                        imported.copy(
+                            backgroundImagePath = current.backgroundImagePath,
+                            // 视频壁纸同理是本机文件，备份恢复保留现值
+                            backgroundVideoPath = current.backgroundVideoPath,
+                            backgroundVideoPosterPath =
+                                current.backgroundVideoPosterPath,
+                        )
                     }
                 }
                 // 均衡预设整体替换

@@ -29,9 +29,12 @@
 #include "conv_abi.h"
 #include "eq31_abi.h"
 #include "hrtf_abi.h"
+#include "lossless_abi.h"
+#include "loudness_abi.h"
 #include "reverb_abi.h"
 #include "surround_abi.h"
 #include "vinyl_abi.h"
+#include "vocal_abi.h"
 
 #include <atomic>
 #include <cmath>
@@ -62,6 +65,9 @@ using SurroundHolder = Holder<yieyu_surround, yieyu_surround_destroy>;
 using ReverbHolder = Holder<yieyu_reverb, yieyu_reverb_destroy>;
 using ConvHolder = Holder<yieyu_conv, yieyu_conv_destroy>;
 using HrtfHolder = Holder<yieyu_hrtf, yieyu_hrtf_destroy>;
+using VocalHolder = Holder<yieyu_vocal, yieyu_vocal_destroy>;
+using LoudnessHolder = Holder<yieyu_loudness, yieyu_loudness_destroy>;
+using LosslessHolder = Holder<yieyu_lossless, yieyu_lossless_destroy>;
 
 template <typename T>
 std::shared_ptr<T> load_snapshot(const std::shared_ptr<T> &slot) {
@@ -108,6 +114,11 @@ struct yieyu_session {
     std::shared_ptr<ConvHolder> conv;
     std::shared_ptr<HrtfHolder> hrtf;
     std::shared_ptr<EqHolder> eq;
+    /* 第一波内核：响度/假无损随会话常驻（只测量，原始输入喂入）；
+     * 人声首次启用才建，建后常驻到会话销毁（见 audio_engine.h 延迟取舍） */
+    std::shared_ptr<VocalHolder> vocal;
+    std::shared_ptr<LoudnessHolder> loudness;
+    std::shared_ptr<LosslessHolder> lossless;
 
     /* 控制状态（原子） */
     std::atomic<int> dead{0};
@@ -117,6 +128,8 @@ struct yieyu_session {
     std::atomic<int> reverb_preset{0};
     std::atomic<int> conv_fade{0}; /* 1 = 卷积正在淡出到关（与 preset 解耦推进） */
     std::atomic<int> hrtf_enabled{0};
+    /* 人声在本会话启用过即常驻（切回原唱仍走延迟线，模式切换无跳变） */
+    std::atomic<int> vocal_latched{0};
     std::atomic<float> reverb_wet{0.35f};
     std::atomic<float> reverb_dry{1.0f};
     std::atomic<float> reverb_wet_gain{0.0f};
@@ -176,6 +189,24 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels,
         session->fft_block.assign((size_t) session->fft_size, 0);
         session->silence.assign(8192, 0);
 
+        /* 分析内核随会话建：建不起来只让对应快照报不可用，不挡播放。
+         * 采样率/声道随会话，格式变了上层重建会话，这里不做热切换。 */
+        if (yieyu_loudness *created =
+                yieyu_loudness_create(sample_rate, channels)) {
+            try {
+                session->loudness = std::make_shared<LoudnessHolder>(created);
+            } catch (...) {
+                yieyu_loudness_destroy(created);
+            }
+        }
+        if (yieyu_lossless *created = yieyu_lossless_create(sample_rate)) {
+            try {
+                session->lossless = std::make_shared<LosslessHolder>(created);
+            } catch (...) {
+                yieyu_lossless_destroy(created);
+            }
+        }
+
     } catch (...) {
         return nullptr;
     }
@@ -209,12 +240,16 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     session->reverb_preset.store(0);
     session->conv_fade.store(0);
     session->hrtf_enabled.store(0);
+    session->vocal_latched.store(0);
     store_snapshot(session->eq, std::shared_ptr<EqHolder>());
     store_snapshot(session->vinyl, std::shared_ptr<VinylHolder>());
     store_snapshot(session->surround, std::shared_ptr<SurroundHolder>());
     store_snapshot(session->reverb, std::shared_ptr<ReverbHolder>());
     store_snapshot(session->conv, std::shared_ptr<ConvHolder>());
     store_snapshot(session->hrtf, std::shared_ptr<HrtfHolder>());
+    store_snapshot(session->vocal, std::shared_ptr<VocalHolder>());
+    store_snapshot(session->loudness, std::shared_ptr<LoudnessHolder>());
+    store_snapshot(session->lossless, std::shared_ptr<LosslessHolder>());
 }
 
 extern "C" void yieyu_process_block(yieyu_session *raw,
@@ -238,6 +273,19 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
     const int channels = session->channels;
     const int frames = sample_count / channels;
 
+    /* 分析喂原始输入 in（增益/效果之前）：自己施加的增益/EQ 不能把
+     * 响度测量与假无损判决带偏。只测量不改样本，out==nullptr 也喂。 */
+    if (frames > 0) {
+        if (auto loudness = load_snapshot(session->loudness)) {
+            yieyu_loudness_feed_i16(loudness->p, in, frames);
+        }
+        if (channels <= 2) {
+            if (auto lossless = load_snapshot(session->lossless)) {
+                yieyu_lossless_feed_i16(lossless->p, in, frames, channels);
+            }
+        }
+    }
+
     if (out != nullptr) {
         std::memcpy(out, in, (size_t) sample_count * sizeof(int16_t));
         if (apply_gain != 0) {
@@ -252,6 +300,13 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
             }
         }
 
+        /* 人声在增益后、味精/EQ 前：先分离再染色。未启用过不调用
+         * （零延迟）；启用过常驻调用保状态（取舍见 audio_engine.h）。 */
+        if (session->vocal_latched.load() != 0) {
+            if (auto vocal = load_snapshot(session->vocal)) {
+                yieyu_vocal_process_i16(vocal->p, out, out, sample_count);
+            }
+        }
         if (session->vinyl_enabled.load() != 0) {
             if (auto vinyl = load_snapshot(session->vinyl)) {
                 yieyu_vinyl_process_i16(vinyl->p, out, out, sample_count);
@@ -828,3 +883,99 @@ extern "C" int yieyu_session_eq_enabled(yieyu_session *raw) {
     return (session && session->eq_enabled.load() != 0) ? 1 : 0;
 }
 
+
+extern "C" int yieyu_session_set_vocal(yieyu_session *raw, int mode,
+                                       float strength) {
+    if (mode < YIEYU_VOCAL_MODE_ORIGINAL ||
+        mode > YIEYU_VOCAL_MODE_ENHANCE || !std::isfinite(strength)) {
+        return 0;
+    }
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto vocal = load_snapshot(session->vocal);
+    if (!vocal) {
+        if (mode == YIEYU_VOCAL_MODE_ORIGINAL) {
+            /* 从未启用过就切原唱：不建内核、不引入延迟（默认路径零成本） */
+            return 1;
+        }
+        yieyu_vocal *created =
+            yieyu_vocal_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0; /* 建不起来如实失败，不假开 */
+        try {
+            vocal = std::make_shared<VocalHolder>(created);
+        } catch (...) {
+            yieyu_vocal_destroy(created);
+            return 0;
+        }
+        /* 先配置再发布：音频线程看到的内核模式/强度已就位，
+         * 且发布与 latch 同在 control_mutex 内，不会出现 latch=1 但无内核 */
+        yieyu_vocal_set_strength(vocal->p,
+                                 clamp_finite(strength, 0.0f, 1.0f, 1.0f));
+        yieyu_vocal_set_mode(vocal->p, mode);
+        store_snapshot(session->vocal, vocal);
+        session->vocal_latched.store(1);
+        return 1;
+    }
+    /* 已常驻：mode/strength 是内核原子量，切换只有增益平滑无跳变。
+     * 切回原唱不摘 latch——延迟线保状态，flush 重建会话才回到零延迟。 */
+    yieyu_vocal_set_strength(vocal->p,
+                             clamp_finite(strength, 0.0f, 1.0f, 1.0f));
+    yieyu_vocal_set_mode(vocal->p, mode);
+    if (mode != YIEYU_VOCAL_MODE_ORIGINAL) session->vocal_latched.store(1);
+    return 1;
+}
+
+extern "C" int yieyu_session_loudness_snapshot(
+    yieyu_session *raw, yieyu_session_loudness *out) {
+    if (out == nullptr) return 0;
+    auto session = acquire(raw);
+    if (!session || session->dead.load() != 0) return 0;
+    auto loudness = load_snapshot(session->loudness);
+    if (!loudness) return 0;
+    yieyu_loudness_snapshot snap;
+    if (yieyu_loudness_get_snapshot(loudness->p, &snap) == 0) return 0;
+    out->momentary_lufs = snap.momentary_lufs;
+    out->short_term_lufs = snap.short_term_lufs;
+    out->integrated_lufs = snap.integrated_lufs;
+    out->true_peak_dbtp = snap.true_peak_dbtp;
+    out->sample_peak_dbfs = snap.sample_peak_dbfs;
+    out->duration_seconds = snap.duration_seconds;
+    out->frames = (unsigned long long) snap.frames;
+    out->gated_blocks = (unsigned long long) snap.gated_blocks;
+    return 1;
+}
+
+extern "C" int yieyu_session_lossless_report(
+    yieyu_session *raw, yieyu_session_lossless *out) {
+    if (out == nullptr) return 0;
+    auto session = acquire(raw);
+    if (!session || session->dead.load() != 0) return 0;
+    auto lossless = load_snapshot(session->lossless);
+    if (!lossless) return 0;
+    yieyu_lossless_report report;
+    /* 内核 get_report 返回的是 verdict 本身（0=未知是合法判决，不是失败），
+     * holder/out 已校验非空，这里恒成功写入。 */
+    yieyu_lossless_get_report(lossless->p, &report);
+    out->cutoff_hz = report.cutoff_hz;
+    out->drop_db = report.drop_db;
+    out->confidence = report.confidence;
+    out->verdict = report.verdict;
+    out->analyzed_seconds = report.analyzed_seconds;
+    return 1;
+}
+
+extern "C" void yieyu_session_reset_analysis(yieyu_session *raw) {
+    auto session = acquire(raw);
+    if (!session || session->dead.load() != 0) return;
+    /* 内核 reset 只置待清标志（音频线程下块真清），这里不取 control_mutex：
+     * 切歌/seek 高频调用不该与 set_* 串行排队，快照并发也安全。 */
+    if (auto loudness = load_snapshot(session->loudness)) {
+        yieyu_loudness_reset(loudness->p);
+    }
+    if (auto lossless = load_snapshot(session->lossless)) {
+        yieyu_lossless_reset(lossless->p);
+    }
+}

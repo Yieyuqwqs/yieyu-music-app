@@ -114,6 +114,8 @@ class SessionMusicPlayer @Inject constructor(
 
     override val positionMs: StateFlow<Long> get() = engine.positionMs
 
+    override val waveform: StateFlow<WaveformState> get() = engine.waveform
+
     override val spectrum: StateFlow<FloatArray> get() = engine.spectrum
 
     // ---------- 传输：统一走引擎（controller 只保连接） ----------
@@ -209,6 +211,12 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun setLoudness(enabled: Boolean, targetDb: Float) =
         engine.setLoudness(enabled, targetDb)
+
+    override fun setVocal(mode: Int, strength: Float) =
+        engine.setVocal(mode, strength)
+
+    override fun setSilenceTrim(enabled: Boolean) =
+        engine.setSilenceTrim(enabled)
 
     override fun setCarLyricMode(mode: CarLyricMode) = engine.setCarLyricMode(mode)
 

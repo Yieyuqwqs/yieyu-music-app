@@ -50,10 +50,17 @@ data class PlaybackOptions(
     val crossfadeMs: Int = 0,
     /** 无缝播放：提前解析下一首直链并换成真实地址让 ExoPlayer 预备下一源 */
     val gaplessEnabled: Boolean = true,
-    /** 响度均衡：按输入 RMS 慢速调整增益，把不同歌拉到同一目标响度 */
+    /** 响度均衡：按 EBU R128 Integrated LUFS 慢速调整增益，把不同歌拉到同一目标响度 */
     val loudnessEnabled: Boolean = false,
-    /** 响度目标（输入 RMS，dBFS）：-24..-8，默认 -16 */
+    /**
+     * 响度目标（Integrated LUFS）：-20..-12，默认 -16。
+     * 字段名保留 loudnessTargetDb（持久化键/备份格式不迁移）：旧语义是
+     * 输入 RMS dBFS（-24..-8），数值恰好与 LUFS 目标同量级，存量值
+     * 钳进新范围直接沿用，用户听感目标基本不变。
+     */
     val loudnessTargetDb: Float = -16f,
+    /** 首尾静音裁剪：测到首部静音跳过、尾部静音提前切歌（默认关，不替用户做主） */
+    val silenceTrimEnabled: Boolean = false,
     /** 蓝牙 / 车载歌词策略（默认关：借栏会改通知栏 / 锁屏显示，不替用户做主） */
     val carLyricMode: CarLyricMode = CarLyricMode.OFF,
     /** 省流量模式：计费网络（移动数据 / 计费热点）上自动封顶播放音质 */
@@ -85,7 +92,7 @@ data class PlaybackOptions(
         pitchSemitones = pitchSemitones.coerceIn(-6, 6),
         crossfadeMs = crossfadeMs.coerceIn(0, 12_000),
         loudnessTargetDb = if (loudnessTargetDb.isFinite()) {
-            loudnessTargetDb.coerceIn(-24f, -8f)
+            loudnessTargetDb.coerceIn(-20f, -12f)
         } else {
             -16f
         },

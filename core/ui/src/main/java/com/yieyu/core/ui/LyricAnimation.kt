@@ -174,10 +174,12 @@ fun Modifier.lyricEntrance(linesKey: Any): Modifier {
  * 帧预算：
  * - 半径量化到固定档位 [BLUR_TIERS_DP]，RenderEffect 全局按档缓存复用，
  *   对焦过渡中只在跨档时换 effect，不逐帧新建；
- * - 真模糊只给 d<=5 的行（可见行通常 7~9 行，实际挂 effect 的 <=9 个，
- *   当前行目标半径恒 0、过渡结束即摘掉 effect）；
- * - [holdRadius]（手动滚动中）：冻结当前半径不更新，停稳后 tween 到目标，
- *   不再旧实现的 snap 到 0（滚动一开始整片变清晰是可见跳变）；
+ * - 除当前行外全部真模糊，半径按距离分档封顶 maxDp（d>=4 共用最大档）：
+ *   旧实现只给 d<=5，d>=6 突然变清晰——真机截图里远行可读、近行糊，
+ *   梯度是反的。成本有界：LazyColumn 只组合可见行（约 9~13 行），
+ *   远行共用同一档缓存 RenderEffect，不逐行新建；
+ * - [holdRadius]（手动滚动中）：半径临时压到 [MANUAL_SCROLL_MAX_BLUR_DP]
+ *   以内方便找行，停稳后 tween 恢复全梯度；当前行恒 0 不受影响；
  * - [instantRadius]（程序滚动跟随中）：半径直接落目标档，
  *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换，alpha/scale 仍平滑；
  * - 真模糊走 RenderEffect（API 31+）；24~30 如实降级为透明度+缩放补偿。
@@ -193,17 +195,27 @@ fun Modifier.lyricFocusLayer(
     val settings = LocalYieYuTokens.current.settings
     val enabled = settings.lyricAnimationEnabled && settings.lyricDepthBlurEnabled
     val maxDp = settings.lyricDepthBlurMaxDp
-    val rawTarget = if (enabled && distance <= MAX_BLUR_DISTANCE) {
+    val rawTarget = if (enabled) {
         LyricTiming.depthBlurRadiusDp(distance, maxDp, settings.lyricDepthBlurFalloff)
     } else {
         0f
     }
-    val target = quantizeBlurTier(rawTarget)
+    // 手动滚动找行时临时减弱（不全清：全清再糊回去是可见跳变），停稳恢复
+    val effectiveTarget = if (holdRadius) {
+        minOf(rawTarget, MANUAL_SCROLL_MAX_BLUR_DP)
+    } else {
+        rawTarget
+    }
+    val target = quantizeBlurTier(effectiveTarget)
     // 首次出现直接落在目标半径（入场动画负责淡入），之后换行才对焦过渡
     val radius = remember { Animatable(target) }
     LaunchedEffect(target, holdRadius, instantRadius, settings.lyricAnimationIntensity) {
         when {
-            holdRadius -> Unit // 手动滚动中冻结，停稳后本 effect 重启再过渡
+            // 手动滚动中快速落到减弱档；停稳后 target 恢复全梯度再 tween 回去
+            holdRadius -> radius.animateTo(
+                targetValue = target,
+                animationSpec = tween(durationMillis = 180),
+            )
             instantRadius || !settings.lyricAnimationEnabled -> radius.snapTo(target)
             radius.value != target -> radius.animateTo(
                 targetValue = target,
@@ -277,7 +289,7 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffectForTier(
     }
 }
 
-/** 真模糊只给当前行附近 5 行；更远的行靠透明度封底分层，effect 成本不值 */
-private const val MAX_BLUR_DISTANCE = 5
+/** 手动滚动时模糊上限（dp）：邻行梯度保留，远行从封顶降到可辨认 */
+private const val MANUAL_SCROLL_MAX_BLUR_DP = 3f
 private const val LOW_API_ALPHA_DROP = 0.45f
 private const val LOW_API_SCALE_DROP = 0.04f

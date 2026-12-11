@@ -48,6 +48,8 @@ internal object TuningStateStore {
                 hiresTarget = saved.hiresTarget,
                 hrtfEnabled = saved.hrtfEnabled,
                 hrtfAvailable = saved.hrtfAvailable,
+                vocalMode = saved.vocalMode,
+                vocalStrength = saved.vocalStrength,
             )
         }
         val options = persisted ?: return state
@@ -68,6 +70,8 @@ internal object TuningStateStore {
             hiresTarget = options.hiresTarget,
             // HRTF 重启不自动开：开关显示关，提示走 hrtfPendingRestore
             hrtfEnabled = false,
+            vocalMode = options.vocalMode,
+            vocalStrength = options.vocalStrength,
         )
     }
 }

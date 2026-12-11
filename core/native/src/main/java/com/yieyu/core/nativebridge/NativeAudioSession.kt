@@ -48,15 +48,6 @@ class NativeAudioSession(
     /** 复用统计缓冲：音频线程零分配（旧实现每块 new BlockStats 又被丢弃） */
     private val statsBuffer = FloatArray(4)
 
-    /** 最近一块的峰值/RMS（feedBlock 成功后更新，任意线程可读） */
-    @Volatile
-    var lastPeak: Float = 0f
-        private set
-
-    @Volatile
-    var lastRms: Float = 0f
-        private set
-
     val isReady: Boolean get() = guard.isReady
 
     /** 致命 JNI 错误（缺符号等），null = 正常 */
@@ -106,7 +97,7 @@ class NativeAudioSession(
             }
         }
         val safeGain = NativeValidate.finiteOr(gain, 1f)
-        val ok = guard.withHandle { handle ->
+        return guard.withHandle { handle ->
             nativeProcessBlock(
                 handle,
                 input,
@@ -118,12 +109,7 @@ class NativeAudioSession(
                 applyGain,
                 statsBuffer,
             )
-        } ?: return false
-        if (ok) {
-            lastPeak = statsBuffer[0]
-            lastRms = statsBuffer[1]
-        }
-        return ok
+        } ?: false
     }
 
     /**
@@ -340,6 +326,63 @@ class NativeAudioSession(
     }
 
     /**
+     * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。
+     * 插在主增益后、味精/EQ 前。本会话从未启用时 mode=0 完全旁路
+     * （零延迟）；启用过后常驻内核延迟线（约 46ms），模式切换无跳变，
+     * flush 重建会话后回到零延迟。取舍全文见 audio_engine.h。
+     * @return true = 已下发；false = 参数非法/内核建不起来（旧设置保留）
+     */
+    fun setVocal(mode: Int, strength: Float): Boolean {
+        if (mode !in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE) return false
+        if (!strength.isFinite()) return false
+        return guard.withHandle {
+            nativeSetVocal(it, mode, strength.coerceIn(0f, 1f)) != 0
+        } ?: false
+    }
+
+    /**
+     * R128 响度快照（非音频线程，2-4Hz 轮询）。测的是增益前原始输入。
+     * @return null = 会话/内核不可用，调用方冻结增益、显示未知，
+     *         绝不能把 null 当静音；可用但没数据时各响度为 -inf。
+     */
+    fun loudnessSnapshot(): NativeLoudness.Snapshot? {
+        val doubles = DoubleArray(6)
+        val longs = LongArray(2)
+        val ok = guard.withHandle { nativeLoudnessSnapshot(it, doubles, longs) }
+            ?: return null
+        if (!ok) return null
+        return NativeLoudness.Snapshot(
+            momentaryLufs = doubles[0],
+            shortTermLufs = doubles[1],
+            integratedLufs = doubles[2],
+            truePeakDbtp = doubles[3],
+            samplePeakDbfs = doubles[4],
+            durationSeconds = doubles[5],
+            frames = longs[0],
+            gatedBlocks = longs[1],
+        )
+    }
+
+    /** 假无损判决（非音频线程）；不可用返回 [NativeLossless.Report.UNKNOWN] */
+    fun losslessReport(): NativeLossless.Report {
+        val values = FloatArray(5)
+        val ok = guard.withHandle { nativeLosslessReport(it, values) }
+            ?: return NativeLossless.Report.UNKNOWN
+        if (!ok) return NativeLossless.Report.UNKNOWN
+        return NativeLossless.Report(
+            cutoffHz = values[0],
+            dropDb = values[1],
+            confidence = values[2].toInt().coerceIn(0, 100),
+            verdict = NativeLossless.Verdict.fromCode(values[3].toInt()),
+            analyzedSeconds = values[4],
+        )
+    }
+
+    /** 清空响度/假无损累积（切歌/seek）；不动效果状态 */
+    fun resetAnalysis(): Boolean =
+        guard.withHandle { nativeResetAnalysis(it) } != null
+
+    /**
      * UI 线程调用；返回写入的 bin 数，0 表示这一帧没有新数据。
      * 部分写入时尾部清零，不让上一帧旧值冒充；native 回报越界整帧作废并清零。
      */
@@ -374,6 +417,18 @@ class NativeAudioSession(
     ): Boolean
 
     private external fun nativeAnalyze(handle: Long, binsOut: FloatArray, maxBins: Int): Int
+
+    private external fun nativeSetVocal(handle: Long, mode: Int, strength: Float): Int
+
+    private external fun nativeLoudnessSnapshot(
+        handle: Long,
+        doubles: DoubleArray,
+        longs: LongArray,
+    ): Boolean
+
+    private external fun nativeLosslessReport(handle: Long, out: FloatArray): Boolean
+
+    private external fun nativeResetAnalysis(handle: Long)
 
     private external fun nativeSetEq(
         handle: Long,

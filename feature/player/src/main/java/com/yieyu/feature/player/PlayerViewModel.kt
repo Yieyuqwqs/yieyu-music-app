@@ -79,6 +79,10 @@ class PlayerViewModel @Inject constructor(
      */
     val positionMs: kotlinx.coroutines.flow.StateFlow<Long> = player.positionMs
 
+    /** 波形独立流（1Hz）：只有进度条叶子收集 */
+    val waveform: kotlinx.coroutines.flow.StateFlow<com.yieyu.core.player.WaveformState> =
+        player.waveform
+
     /** 外观偏好（封面形态/频谱样式）：与设置页同一份，任一处改两边同步 */
     val themeSettings: kotlinx.coroutines.flow.StateFlow<ThemeSettings> =
         themeSettingsRepository.settings
@@ -110,6 +114,7 @@ class PlayerViewModel @Inject constructor(
 
     /** EQ 上一份确定生效的状态，预设表拿不到时回滚到这里 */
     private var lastGoodEq: Triple<EqPreset, FloatArray, Boolean>? = null
+    private var lastVocalMode: Int = -1
 
     /** 自定义曲线加载代次：init 的慢加载不能覆盖保存/删除后的新列表 */
     private var eqLoadGen = 0L
@@ -345,6 +350,19 @@ class PlayerViewModel @Inject constructor(
                 dispatchSlider("loudness") {
                     player.setLoudness(intent.enabled, intent.targetDb)
                 }
+            is PlayerIntent.VocalChanged -> {
+                // 模式切换立刻下发（听感即时）；强度拖动合并 50ms
+                if (intent.mode != lastVocalMode) {
+                    lastVocalMode = intent.mode
+                    player.setVocal(intent.mode, intent.strength)
+                } else {
+                    dispatchSlider("vocal") {
+                        player.setVocal(intent.mode, intent.strength)
+                    }
+                }
+            }
+            is PlayerIntent.SilenceTrimToggled ->
+                player.setSilenceTrim(intent.enabled)
             is PlayerIntent.SleepTimerSet -> {
                 player.setSleepTimer(intent.minutes, intent.stopAfterCurrent)
                 sendEffect(

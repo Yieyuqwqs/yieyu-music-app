@@ -41,10 +41,23 @@ interface SoundTap : Closeable {
     fun analyze(bins: FloatArray): Int
 
     /**
-     * 最近一块的**输入** RMS（0..1，增益/效果之前）。
-     * 响度均衡靠它估歌的电平；不支持/没数据返回 0，调用方按"测不出来"处理。
+     * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。
+     * 从未启用时 mode=0 零延迟旁路；启用过后常驻约 46ms 延迟线保状态，
+     * 模式切换无跳变（取舍见 audio_engine.h）。
      */
-    fun lastInputRms(): Float = 0f
+    fun setVocal(mode: Int, strength: Float): Boolean = false
+
+    /**
+     * R128 响度快照（增益前原始输入，非音频线程 2-4Hz 轮询）。
+     * null = 不可用，调用方冻结增益/显示未知，不许当静音。
+     */
+    fun loudnessSnapshot(): NativeLoudness.Snapshot? = null
+
+    /** 假无损判决（增益/效果前原始输入）；不支持返回 UNKNOWN */
+    fun losslessReport(): NativeLossless.Report = NativeLossless.Report.UNKNOWN
+
+    /** 清空响度/假无损累积（切歌/seek） */
+    fun resetAnalysis(): Boolean = false
 
     /**
      * 清空内部状态（ring/效果尾巴），seek/切歌时调，
@@ -143,6 +156,8 @@ class NativeSoundTap(
     private var reverbDry = NativeValidate.DEFAULT_REVERB_DRY
     private var reverbWetGain = NativeValidate.DEFAULT_REVERB_WET_GAIN
     private var irWav: ByteArray? = null
+    private var vocalMode = NativeVocal.MODE_ORIGINAL
+    private var vocalStrength = DEFAULT_VOCAL_STRENGTH
     private var hrtfRequested = false
     private var hrtfListener: FloatArray? = null
 
@@ -174,8 +189,26 @@ class NativeSoundTap(
     override fun analyze(bins: FloatArray): Int =
         sessionRef.get()?.analyze(bins) ?: 0
 
-    override fun lastInputRms(): Float =
-        sessionRef.get()?.lastRms?.takeIf { it.isFinite() && it > 0f } ?: 0f
+    override fun setVocal(mode: Int, strength: Float): Boolean =
+        synchronized(settingsLock) {
+            if (mode !in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE ||
+                !strength.isFinite()
+            ) {
+                return@synchronized false
+            }
+            vocalMode = mode
+            vocalStrength = strength.coerceIn(0f, 1f)
+            sessionRef.get()?.setVocal(vocalMode, vocalStrength) ?: false
+        }
+
+    override fun loudnessSnapshot(): NativeLoudness.Snapshot? =
+        sessionRef.get()?.loudnessSnapshot()
+
+    override fun losslessReport(): NativeLossless.Report =
+        sessionRef.get()?.losslessReport() ?: NativeLossless.Report.UNKNOWN
+
+    override fun resetAnalysis(): Boolean =
+        sessionRef.get()?.resetAnalysis() ?: false
 
     override fun flush(): Boolean {
         if (closed.get()) return false
@@ -206,6 +239,8 @@ class NativeSoundTap(
     /** 把缓存设置重放到新会话；逐项隔离，一项失败不挡其它项 */
     private fun replaySettings(session: NativeAudioSession) {
         runCatching { session.setEq(eqEnabled, eqBands, eqGains) }
+        // 人声重放：mode=0 时新会话不建内核（回到零延迟）；非 0 立即常驻
+        runCatching { session.setVocal(vocalMode, vocalStrength) }
         runCatching { session.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow) }
         runCatching { session.setSurround(surroundMode, surroundAmount, surroundSpeed) }
         irWav?.let { wav -> runCatching { session.loadIr(wav) } }
@@ -301,5 +336,10 @@ class NativeSoundTap(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         sessionRef.getAndSet(null)?.close()
+    }
+
+    companion object {
+        /** 人声强度默认：伴奏拉满易挖空，0.8 留一点中置乐器 */
+        const val DEFAULT_VOCAL_STRENGTH = 0.8f
     }
 }

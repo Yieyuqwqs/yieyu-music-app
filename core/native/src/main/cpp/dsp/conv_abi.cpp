@@ -449,8 +449,15 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
                                  wet_sample * k;
                     ++c->fade_pos;
                 }
-                dst[i] = clamp_i16((float) c->dry_scratch[i] * dry +
-                                   wet_sample * wet);
+                /* 软限幅混音：湿声电平上调后大 wetGain 不硬削波 */
+                const float mixed = (float) c->dry_scratch[i] * dry +
+                    wet_sample * wet;
+                const float ax = std::fabs(mixed) / 32768.0f;
+                const float soft = ax <= 0.8f
+                    ? mixed
+                    : (mixed < 0.0f ? -1.0f : 1.0f) * 32768.0f *
+                        (0.8f + 0.2f * std::tanh((ax - 0.8f) / 0.2f));
+                dst[i] = clamp_i16(soft);
             }
             done_samples += chunk;
 

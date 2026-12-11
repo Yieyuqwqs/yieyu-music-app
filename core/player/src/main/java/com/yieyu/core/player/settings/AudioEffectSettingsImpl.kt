@@ -38,6 +38,8 @@ class AudioEffectSettingsImpl @Inject constructor(
         vinylTube = prefs.getBoolean(KEY_VINYL_TUBE, true),
         vinylNoise = prefs.getBoolean(KEY_VINYL_NOISE, true),
         vinylWow = prefs.getBoolean(KEY_VINYL_WOW, true),
+        vocalMode = prefs.getInt(KEY_VOCAL_MODE, 0),
+        vocalStrength = prefs.getFloat(KEY_VOCAL_STRENGTH, 0.8f),
         hiresTarget = prefs.getInt(KEY_HIRES_TARGET, 0),
         hrtfWanted = prefs.getBoolean(KEY_HRTF_WANTED, false),
         // 没存过就保持 null：播放器据此从旧播放快照迁移主增益
@@ -67,6 +69,8 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putBoolean(KEY_VINYL_TUBE, safe.vinylTube)
             .putBoolean(KEY_VINYL_NOISE, safe.vinylNoise)
             .putBoolean(KEY_VINYL_WOW, safe.vinylWow)
+            .putInt(KEY_VOCAL_MODE, safe.vocalMode)
+            .putFloat(KEY_VOCAL_STRENGTH, safe.vocalStrength)
             .putInt(KEY_HIRES_TARGET, safe.hiresTarget)
             .putBoolean(KEY_HRTF_WANTED, safe.hrtfWanted)
             .apply {
@@ -102,6 +106,8 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_VINYL_TUBE = "vinyl_tube"
         const val KEY_VINYL_NOISE = "vinyl_noise"
         const val KEY_VINYL_WOW = "vinyl_wow"
+        const val KEY_VOCAL_MODE = "vocal_mode"
+        const val KEY_VOCAL_STRENGTH = "vocal_strength"
         const val KEY_HIRES_TARGET = "hires_target"
         const val KEY_HRTF_WANTED = "hrtf_wanted"
         const val KEY_MASTER_GAIN = "master_gain"

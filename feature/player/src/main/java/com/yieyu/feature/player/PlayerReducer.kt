@@ -43,6 +43,12 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 loudnessEnabled = intent.playback.loudnessEnabled,
                 loudnessTargetDb = intent.playback.loudnessTargetDb,
                 loudnessGainDb = intent.playback.loudnessGainDb,
+                vocalMode = intent.playback.vocalMode,
+                vocalStrength = intent.playback.vocalStrength,
+                loudnessMeasuredLufs = intent.playback.loudnessMeasuredLufs,
+                truePeakDbtp = intent.playback.truePeakDbtp,
+                losslessSummary = intent.playback.losslessSummary,
+                silenceTrimEnabled = intent.playback.silenceTrimEnabled,
                 sleepRemainingMs = intent.playback.sleepRemainingMs,
                 sleepAfterCurrent = intent.playback.sleepAfterCurrent,
                 abLoopA = intent.playback.abLoopA,
@@ -243,12 +249,22 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         is PlayerIntent.LoudnessChanged -> current.copy(
             loudnessEnabled = intent.enabled,
             loudnessTargetDb = if (intent.targetDb.isFinite()) {
-                intent.targetDb.coerceIn(-24f, -8f)
+                intent.targetDb.coerceIn(-20f, -12f)
             } else {
                 current.loudnessTargetDb
             },
             loudnessGainDb = if (intent.enabled) current.loudnessGainDb else null,
         )
+        is PlayerIntent.VocalChanged -> current.copy(
+            vocalMode = intent.mode.coerceIn(0, 2),
+            vocalStrength = if (intent.strength.isFinite()) {
+                intent.strength.coerceIn(0f, 1f)
+            } else {
+                current.vocalStrength
+            },
+        )
+        is PlayerIntent.SilenceTrimToggled ->
+            current.copy(silenceTrimEnabled = intent.enabled)
         is PlayerIntent.SleepTimerSet -> current.copy(
             sleepAfterCurrent = intent.stopAfterCurrent,
             sleepRemainingMs = intent.minutes?.takeIf { it > 0 }?.times(60_000L),

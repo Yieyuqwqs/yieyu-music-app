@@ -22,6 +22,10 @@ object ThemeSettingsCodec {
         return buildString {
             appendLine("schemaVersion=${s.schemaVersion}")
             s.backgroundImagePath?.let { appendLine("backgroundImagePath=$it") }
+            s.backgroundVideoPath?.let { appendLine("backgroundVideoPath=$it") }
+            s.backgroundVideoPosterPath?.let {
+                appendLine("backgroundVideoPosterPath=$it")
+            }
             appendLine("blurRadiusDp=${s.blurRadiusDp}")
             appendLine("scrimAlpha=${s.scrimAlpha}")
             appendLine("glassAlpha=${s.glassAlpha}")
@@ -64,6 +68,13 @@ object ThemeSettingsCodec {
                 )
                 "backgroundImagePath" -> result.copy(
                     backgroundImagePath = value.takeIf { it.isNotEmpty() },
+                )
+                // 旧数据没有这两行：保持 null（视频壁纸默认关），不迁移不丢数据
+                "backgroundVideoPath" -> result.copy(
+                    backgroundVideoPath = value.takeIf { it.isNotEmpty() },
+                )
+                "backgroundVideoPosterPath" -> result.copy(
+                    backgroundVideoPosterPath = value.takeIf { it.isNotEmpty() },
                 )
                 "blurRadiusDp" -> value.toFloatOrNull()
                     ?.let { result.copy(blurRadiusDp = it) } ?: result

@@ -235,10 +235,32 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         )
     }
     SettingsToggleRow(
-        title = "响度均衡",
-        hint = "按每首歌实际电平慢速拉平音量，目标响度在播放页调音面板调",
+        title = "响度均衡（EBU R128）",
+        hint = "按 Integrated LUFS 慢速拉平音量，真峰值天花板防爆，静音段冻结",
         checked = state.loudnessEnabled,
         onChange = viewModel::onLoudnessEnabled,
+    )
+    if (state.loudnessEnabled) {
+        Text(
+            "目标响度（LUFS）",
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.onBackground,
+        )
+        CapsuleSegmented(
+            options = listOf("-20", "-18", "-16", "-14", "-12"),
+            selectedIndex = listOf(-20f, -18f, -16f, -14f, -12f)
+                .indexOfFirst { kotlin.math.abs(it - state.loudnessTargetDb) < 0.5f }
+                .coerceAtLeast(0),
+            onSelect = {
+                viewModel.onLoudnessTarget(listOf(-20f, -18f, -16f, -14f, -12f)[it])
+            },
+        )
+    }
+    SettingsToggleRow(
+        title = "首尾静音裁剪",
+        hint = "测到首部静音跳到内容起点（每曲只跳一次），尾部静音提前切歌；没测到不猜",
+        checked = state.silenceTrimEnabled,
+        onChange = viewModel::onSilenceTrimEnabled,
     )
     SettingsInlineMessage(state, SettingsMessageAnchor.EFFECTS)
 

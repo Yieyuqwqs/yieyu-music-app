@@ -13,12 +13,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -168,6 +169,7 @@ fun PlayerRoute(
         state = state,
         spectrumFlow = viewModel.spectrum,
         positionFlow = viewModel.positionMs,
+        waveformFlow = viewModel.waveform,
         onIntent = viewModel::dispatch,
         onBack = onBack,
         onOpenQueue = onOpenQueue,
@@ -197,6 +199,10 @@ fun PlayerScreen(
     state: PlayerUiState,
     spectrumFlow: StateFlow<FloatArray>,
     positionFlow: StateFlow<Long>,
+    waveformFlow: StateFlow<com.yieyu.core.player.WaveformState> =
+        kotlinx.coroutines.flow.MutableStateFlow(
+            com.yieyu.core.player.WaveformState.EMPTY,
+        ),
     onIntent: (PlayerIntent) -> Unit,
     onBack: () -> Unit,
     onOpenQueue: () -> Unit,
@@ -254,13 +260,11 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    // 下拉返回位移 / 横滑切歌位移：Animatable 驱动 graphicsLayer，不重组整页
+    // 下拉返回位移：Animatable 驱动 graphicsLayer，不重组整页
     val offsetY = remember { Animatable(0f) }
-    val offsetX = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         // 重新进入播放页时位移归零（下拉退出动画的残留不能带回来）
         offsetY.snapTo(0f)
-        offsetX.snapTo(0f)
     }
     val dismissDistancePx = with(density) { 320.dp.toPx() }
     // 单一播放时钟：进度条/歌词高亮/逐字上色共用，帧级外推+tick校准
@@ -330,19 +334,18 @@ fun PlayerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .pointerInput(Unit) {
-                            val swipeThreshold = 56.dp.toPx()
+                        // 只保留纵向下拖收起：横滑切歌已删（与看歌词/横向浏览
+                        // 冲突卡手，切歌靠按钮）。歌词模式纵拖归歌词列表滚动，
+                        // 本手势不启用，收起靠顶栏按钮，避免与滚动抢手势。
+                        .pointerInput(showLyrics) {
+                            if (showLyrics) return@pointerInput
                             val dismissThreshold = 96.dp.toPx()
                             val flingVelocity = 800.dp.toPx()
-                            var lockedAxis = 0 // 0 未锁定 1 横（切歌） 2 纵（下拉返回）
-                            var totalX = 0f
                             var totalY = 0f
                             var thresholdFired = false
                             val tracker = VelocityTracker()
-                            detectDragGestures(
+                            detectVerticalDragGestures(
                                 onDragStart = { start ->
-                                    lockedAxis = 0
-                                    totalX = 0f
                                     totalY = 0f
                                     thresholdFired = false
                                     tracker.resetTracking()
@@ -350,130 +353,60 @@ fun PlayerScreen(
                                 },
                                 onDragEnd = {
                                     val velocity = tracker.calculateVelocity()
-                                    val s = currentState
-                                    when (lockedAxis) {
-                                        1 -> {
-                                            val goNext = offsetX.value < -swipeThreshold ||
-                                                (velocity.x < -flingVelocity &&
-                                                    offsetX.value < -24.dp.toPx())
-                                            val goPrevious = offsetX.value > swipeThreshold ||
-                                                (velocity.x > flingVelocity &&
-                                                    offsetX.value > 24.dp.toPx())
-                                            when {
-                                                goNext && s.hasNext -> {
-                                                    haptic.performHapticFeedback(
-                                                        HapticFeedbackType.LongPress,
-                                                    )
-                                                    currentOnIntent(PlayerIntent.Next)
-                                                }
-                                                goPrevious && s.hasPrevious -> {
-                                                    haptic.performHapticFeedback(
-                                                        HapticFeedbackType.LongPress,
-                                                    )
-                                                    currentOnIntent(PlayerIntent.Previous)
-                                                }
-                                            }
-                                            scope.launch {
-                                                offsetX.animateTo(
-                                                    0f,
-                                                    spring(
-                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                        stiffness = Spring.StiffnessMediumLow,
-                                                    ),
-                                                    initialVelocity = velocity.x,
-                                                )
-                                            }
+                                    val shouldDismiss =
+                                        offsetY.value > dismissThreshold ||
+                                            (velocity.y > flingVelocity &&
+                                                offsetY.value > 32.dp.toPx())
+                                    if (shouldDismiss) {
+                                        // 滑出后直接返回：导航转场已改纯淡出，
+                                        // 不再叠加整页下滑（旧叠加会先跳回再滑出=抖）
+                                        scope.launch {
+                                            offsetY.animateTo(
+                                                dismissDistancePx,
+                                                tween(durationMillis = 180),
+                                            )
+                                            currentOnBack()
                                         }
-                                        2 -> {
-                                            val shouldDismiss = offsetY.value > dismissThreshold ||
-                                                (velocity.y > flingVelocity &&
-                                                    offsetY.value > 32.dp.toPx())
-                                            if (shouldDismiss) {
-                                                // 成功退出：先滑出再返回，动画衔接不跳变
-                                                scope.launch {
-                                                    offsetY.animateTo(
-                                                        dismissDistancePx,
-                                                        tween(durationMillis = 180),
-                                                    )
-                                                    currentOnBack()
-                                                    delay(400)
-                                                    offsetY.snapTo(0f)
-                                                }
-                                            } else {
-                                                scope.launch {
-                                                    offsetY.animateTo(
-                                                        0f,
-                                                        spring(
-                                                            dampingRatio =
-                                                                Spring.DampingRatioMediumBouncy,
-                                                            stiffness = Spring.StiffnessMediumLow,
-                                                        ),
-                                                        initialVelocity = velocity.y,
-                                                    )
-                                                }
-                                            }
+                                    } else {
+                                        scope.launch {
+                                            offsetY.animateTo(
+                                                0f,
+                                                spring(
+                                                    dampingRatio =
+                                                        Spring.DampingRatioMediumBouncy,
+                                                    stiffness =
+                                                        Spring.StiffnessMediumLow,
+                                                ),
+                                                initialVelocity = velocity.y,
+                                            )
                                         }
                                     }
                                 },
                                 onDragCancel = {
-                                    scope.launch { offsetX.animateTo(0f, spring()) }
                                     scope.launch { offsetY.animateTo(0f, spring()) }
                                 },
                             ) { change, dragAmount ->
                                 tracker.addPosition(change.uptimeMillis, change.position)
-                                totalX += dragAmount.x
-                                totalY += dragAmount.y
-                                if (lockedAxis == 0) {
-                                    // 方向锁定防对角误触：占优轴赢，另一轴全程忽略
-                                    lockedAxis = if (abs(totalX) >= abs(totalY)) 1 else 2
+                                totalY += dragAmount
+                                // 只认下拉；超过阈值后橡皮筋阻尼
+                                val raw = totalY.coerceAtLeast(0f)
+                                val damped = if (raw <= dismissThreshold) {
+                                    raw
+                                } else {
+                                    dismissThreshold + (raw - dismissThreshold) * 0.5f
                                 }
-                                val s = currentState
-                                when (lockedAxis) {
-                                    1 -> {
-                                        // 内容跟手；队列到头阻尼（只跟 1/3 手）
-                                        val damped = when {
-                                            totalX < 0f && !s.hasNext -> totalX * 0.35f
-                                            totalX > 0f && !s.hasPrevious -> totalX * 0.35f
-                                            else -> totalX
-                                        }
-                                        val capped = damped.coerceIn(
-                                            -160.dp.toPx(),
-                                            160.dp.toPx(),
-                                        )
-                                        scope.launch { offsetX.snapTo(capped) }
-                                        if (!thresholdFired && abs(capped) >= swipeThreshold) {
-                                            thresholdFired = true
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.TextHandleMove,
-                                            )
-                                        }
-                                    }
-                                    2 -> {
-                                        // 只认下拉；超过阈值后橡皮筋阻尼
-                                        val raw = totalY.coerceAtLeast(0f)
-                                        val damped = if (raw <= dismissThreshold) {
-                                            raw
-                                        } else {
-                                            dismissThreshold + (raw - dismissThreshold) * 0.5f
-                                        }
-                                        scope.launch { offsetY.snapTo(damped) }
-                                        if (!thresholdFired && damped >= dismissThreshold) {
-                                            thresholdFired = true
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.TextHandleMove,
-                                            )
-                                        }
-                                    }
+                                scope.launch { offsetY.snapTo(damped) }
+                                if (!thresholdFired && damped >= dismissThreshold) {
+                                    thresholdFired = true
+                                    haptic.performHapticFeedback(
+                                        HapticFeedbackType.TextHandleMove,
+                                    )
                                 }
                                 change.consume()
                             }
                         },
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { translationX = offsetX.value },
-                    ) {
+                    Column(modifier = Modifier.fillMaxSize()) {
                         if (showLyrics) {
                             LyricsTopBar(
                                 state = state,
@@ -540,6 +473,7 @@ fun PlayerScreen(
                     ProgressSection(
                         state = state,
                         positionState = smoothPosition,
+                        waveformFlow = waveformFlow,
                         onIntent = onIntent,
                     )
                     MainControlRow(
@@ -582,6 +516,7 @@ fun PlayerScreen(
                         ProgressSection(
                             state = state,
                             positionState = smoothPosition,
+                            waveformFlow = waveformFlow,
                             onIntent = onIntent,
                             onInteraction = { wakeControls() },
                         )
@@ -925,7 +860,7 @@ private fun CoverModeContent(
                 )
             }
             Box(
-                modifier = Modifier.fillMaxWidth().height(36.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 MarqueeText(
@@ -939,7 +874,7 @@ private fun CoverModeContent(
             }
             Spacer(Modifier.height(2.dp))
             Box(
-                modifier = Modifier.fillMaxWidth().height(24.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 val playingSong = state.song
@@ -1033,6 +968,7 @@ private fun LyricWindowLeaf(
 private fun ProgressSection(
     state: PlayerUiState,
     positionState: androidx.compose.runtime.State<Long>,
+    waveformFlow: StateFlow<com.yieyu.core.player.WaveformState>,
     onIntent: (PlayerIntent) -> Unit,
     onInteraction: () -> Unit = {},
 ) {
@@ -1045,8 +981,36 @@ private fun ProgressSection(
     var dragMs by remember(songKey) { mutableStateOf<Long?>(null) }
     val displayMs = (dragMs ?: smoothPositionMs).coerceIn(0L, duration)
 
+    // 拖动时间气泡：跟手显示目标时间，松手消失（不跳变布局，overlay 在进度条上方）
+    Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.BottomStart) {
+        if (dragMs != null) {
+            val bubbleFraction = (displayMs.toFloat() / duration.toFloat())
+                .coerceIn(0f, 1f)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .offset(
+                            x = (maxWidth * bubbleFraction - 28.dp)
+                                .coerceIn(0.dp, (maxWidth - 56.dp).coerceAtLeast(0.dp)),
+                        )
+                        .width(56.dp)
+                        .clip(YieYuShapes.small)
+                        .background(tokens.accent)
+                        .padding(vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = formatDuration(displayMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onAccent,
+                    )
+                }
+            }
+        }
+    }
     ThinProgressSlider(
         fraction = displayMs.toFloat() / duration.toFloat(),
+        waveformFlow = waveformFlow,
         enabled = state.hasMedia && state.durationMs > 0L,
         onScrub = { fraction ->
             dragMs = (fraction * duration).toLong()
@@ -1076,6 +1040,7 @@ private fun ProgressSection(
 @Composable
 private fun ThinProgressSlider(
     fraction: Float,
+    waveformFlow: StateFlow<com.yieyu.core.player.WaveformState>,
     enabled: Boolean,
     onScrub: (Float) -> Unit,
     onScrubFinished: () -> Unit,
@@ -1136,20 +1101,57 @@ private fun ThinProgressSlider(
         contentAlignment = Alignment.CenterStart,
     ) {
         val alpha = if (enabled) 1f else 0.4f
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(tokens.onBackground.copy(alpha = 0.25f * alpha)),
-        )
-        Box(
-            modifier = Modifier
-                .width((maxWidth * clamped).coerceAtLeast(4.dp))
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(tokens.accent.copy(alpha = alpha)),
-        )
+        // 波形渲染（叶子收集独立流，1Hz 更新不重组整页）：
+        // 已播强调色、未播淡色、未知桶细线占位（不假波形）、真静音小高度；
+        // 无波形/全未知回退细轨。
+        val waveform by waveformFlow.collectAsStateWithLifecycle()
+        val peaks = waveform.peaks
+        if (peaks.isNotEmpty() && peaks.any { it >= 0f }) {
+            Canvas(Modifier.fillMaxWidth().height(36.dp)) {
+                val barCount = peaks.size
+                val step = size.width / barCount
+                val barWidth = (step * 0.55f).coerceAtLeast(1f)
+                for (i in peaks.indices) {
+                    val peak = peaks[i]
+                    val played = (i + 0.5f) / barCount <= clamped
+                    val color = if (played) {
+                        tokens.accent.copy(alpha = alpha)
+                    } else {
+                        tokens.onBackground.copy(alpha = 0.35f * alpha)
+                    }
+                    val h = if (peak < 0f) {
+                        2f // 未知：细线占位
+                    } else {
+                        (peak.coerceIn(0f, 1f) * size.height).coerceAtLeast(3f)
+                    }
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(i * step, (size.height - h) / 2f),
+                        size = androidx.compose.ui.geometry.Size(barWidth, h),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(
+                            barWidth / 2f, barWidth / 2f,
+                        ),
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(tokens.onBackground.copy(alpha = 0.25f * alpha)),
+            )
+        }
+        if (peaks.isEmpty() || peaks.none { it >= 0f }) {
+            Box(
+                modifier = Modifier
+                    .width((maxWidth * clamped).coerceAtLeast(4.dp))
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(tokens.accent.copy(alpha = alpha)),
+            )
+        }
         Box(
             modifier = Modifier
                 .offset(
@@ -1967,6 +1969,21 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                         "音质",
                         "请求 ${state.quality.label}" +
                             (state.actualQuality?.let { " · 实际 ${it.label}" } ?: ""),
+                    )
+                    InfoRow(
+                        "响度",
+                        state.loudnessMeasuredLufs?.let {
+                            String.format(java.util.Locale.US, "%.1f LUFS", it) +
+                                (state.truePeakDbtp?.let { tp ->
+                                    String.format(
+                                        java.util.Locale.US, " · 真峰值 %.1f dBTP", tp,
+                                    )
+                                } ?: "")
+                        } ?: "未测出（播放几秒后更新）",
+                    )
+                    InfoRow(
+                        "音质真伪",
+                        state.losslessSummary ?: "未开始分析",
                     )
                     InfoRow(
                         "时长",

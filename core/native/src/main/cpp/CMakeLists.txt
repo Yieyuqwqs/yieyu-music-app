@@ -21,10 +21,17 @@ add_library(yieyu_native SHARED
         dsp/hrtf.cpp
         dsp/hrtf_abi.cpp
         dsp/hires_abi.cpp
+        dsp/vocal_abi.cpp
+        dsp/loudness_abi.cpp
+        dsp/lossless_abi.cpp
+        dsp/waveform_abi.cpp
 
 
         dsp/vinyl_jni.cpp
         dsp/eq31_jni.cpp
+        dsp/vocal_jni.cpp
+        dsp/loudness_jni.cpp
+        dsp/lossless_jni.cpp
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp

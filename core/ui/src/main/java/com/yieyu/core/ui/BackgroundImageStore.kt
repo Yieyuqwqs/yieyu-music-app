@@ -3,10 +3,13 @@ package com.yieyu.core.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.os.Build
 import android.media.ExifInterface
 import android.net.Uri
 import androidx.palette.graphics.Palette
+import com.yieyu.core.domain.util.BackgroundImageMagic
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
@@ -79,21 +82,58 @@ class BackgroundImageStore @Inject constructor(
         withContext(Dispatchers.IO) {
             var bitmap: Bitmap? = null
             var rotated: Bitmap? = null
+            var rawFile: File? = null
             try {
                 if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
                     return@withContext BackgroundImportResult.Failure(
                         BackgroundImportFailure.WRITE_FAILED, "mkdirs ${dir.absolutePath}",
                     )
                 }
-                bitmap = decodeDownsampled(uri)
+                // 第一步只打开一次 Uri 流、整文件复制落盘，后续解码/EXIF
+                // 全部读本地文件。旧实现对同一 Uri openInputStream 三次
+                // （bounds/解码/EXIF），部分 ROM 的 Photo Picker/SAF
+                // provider 二次打开返回空/抛错，普通图片也导入失败。
+                rawFile = copyRawToTemp(uri)
                     ?: return@withContext BackgroundImportResult.Failure(
-                        BackgroundImportFailure.UNSUPPORTED,
+                        BackgroundImportFailure.NO_ACCESS,
                     )
-                rotated = applyExifRotation(uri, bitmap)
+                bitmap = decodeDownsampledFile(rawFile)
+                if (bitmap == null) {
+                    // 解码器都解不了但魔数是普通图片：原图直存，
+                    // 渲染侧 Coil 再试解码——普通图导入必成功
+                    val head = ByteArray(16)
+                    val read = rawFile.inputStream().use { it.read(head) }
+                    val format = if (read > 0) {
+                        BackgroundImageMagic.detect(head.copyOf(read))
+                    } else {
+                        null
+                    }
+                    if (format == null) {
+                        return@withContext BackgroundImportResult.Failure(
+                            BackgroundImportFailure.UNSUPPORTED,
+                        )
+                    }
+                    val dest = File(
+                        dir,
+                        "background_${System.currentTimeMillis()}_" +
+                            "${(0..Int.MAX_VALUE).random()}.${format.extension}",
+                    )
+                    if (!rawFile.renameTo(dest)) {
+                        rawFile.copyTo(dest, overwrite = true)
+                        rawFile.delete()
+                    }
+                    rawFile = null
+                    return@withContext BackgroundImportResult.Success(
+                        ImportedBackground(
+                            path = dest.absolutePath,
+                            accentArgb = null,
+                            luminance = null,
+                        ),
+                    )
+                }
+                rotated = applyExifRotationFile(rawFile, bitmap)
                 val accent = extractAccent(rotated)
                 val luminance = analyzeLuminance(rotated)
-                // 文件名带随机后缀：同毫秒连选两张不互相覆盖，
-                // 也保证 Coil 按路径的缓存不会串到上一张图
                 val file = File(
                     dir,
                     "background_${System.currentTimeMillis()}_" +
@@ -109,7 +149,12 @@ class BackgroundImageStore @Inject constructor(
                         BackgroundImportFailure.WRITE_FAILED, e.message,
                     )
                 }
-                if (!written || file.length() <= 0L) {
+                // 落盘自检：写出的文件必须能再解出尺寸，否则不算成功
+                val verify = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, verify)
+                if (!written || file.length() <= 0L ||
+                    verify.outWidth <= 0 || verify.outHeight <= 0
+                ) {
                     file.delete()
                     return@withContext BackgroundImportResult.Failure(
                         BackgroundImportFailure.WRITE_FAILED, "compress=$written",
@@ -131,11 +176,47 @@ class BackgroundImageStore @Inject constructor(
             } catch (e: Exception) {
                 BackgroundImportResult.Failure(BackgroundImportFailure.UNKNOWN, e.message)
             } finally {
-                // rotated 与 bitmap 可能是同一张（无 EXIF 旋转时），只回收一次
                 if (rotated !== bitmap) bitmap?.recycle()
                 rotated?.recycle()
+                rawFile?.delete()
             }
         }
+
+    /** 单次打开 Uri 流复制到私有目录临时文件；超上限/读不到返回 null */
+    private fun copyRawToTemp(uri: Uri): File? {
+        val temp = File(dir, "import_${System.nanoTime()}.tmp")
+        return try {
+            val input = context.contentResolver.openInputStream(uri) ?: return null
+            input.use { stream ->
+                FileOutputStream(temp).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_RAW_BYTES) {
+                            temp.delete()
+                            return null
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+            }
+            if (temp.length() <= 0L) {
+                temp.delete()
+                null
+            } else {
+                temp
+            }
+        } catch (e: SecurityException) {
+            temp.delete()
+            throw e
+        } catch (e: Exception) {
+            temp.delete()
+            null
+        }
+    }
 
     /** 换图成功后删旧图；只删自己目录里的文件，防误删外部路径 */
     fun deleteIfOurs(path: String?) {
@@ -246,12 +327,13 @@ class BackgroundImageStore @Inject constructor(
             .toFloat()
     }
 
-    private fun decodeDownsampled(uri: Uri): Bitmap? {
+    private fun decodeDownsampledFile(file: File): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            // HEIC/AVIF 等 BitmapFactory 不认的格式走系统 ImageDecoder
+            return decodeWithImageDecoder(file)
+        }
 
         var sample = 1
         while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE_PX) {
@@ -261,9 +343,8 @@ class BackgroundImageStore @Inject constructor(
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, options)
-        } ?: return null
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, options)
+            ?: return decodeWithImageDecoder(file)
 
         // 采样是 2 的幂，长边可能还略超上限，再精确缩一次
         val longEdge = max(decoded.width, decoded.height)
@@ -279,14 +360,14 @@ class BackgroundImageStore @Inject constructor(
         return scaled
     }
 
-    private fun applyExifRotation(uri: Uri, bitmap: Bitmap): Bitmap {
+    private fun applyExifRotationFile(file: File, bitmap: Bitmap): Bitmap {
         val orientation = try {
-            context.contentResolver.openInputStream(uri)?.use {
+            file.inputStream().use {
                 ExifInterface(it).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL,
                 )
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            }
         } catch (e: Exception) {
             ExifInterface.ORIENTATION_NORMAL
         }
@@ -306,8 +387,44 @@ class BackgroundImageStore @Inject constructor(
         }
     }
 
+    /** 系统解码兜底（HEIC/AVIF，API 28+）；目标长边钳到上限防 OOM */
+    private fun decodeWithImageDecoder(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            val source = ImageDecoder.createSource(file)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                val longEdge = max(info.size.width, info.size.height)
+                if (longEdge > MAX_EDGE_PX) {
+                    val scale = MAX_EDGE_PX.toFloat() / longEdge
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1),
+                    )
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (e: Exception) {
+            null
+        } catch (e: OutOfMemoryError) {
+            null
+        }
+    }
+
     private fun extractAccent(bitmap: Bitmap): Int? = try {
-        val palette = Palette.from(bitmap).clearFilters().maximumColorCount(16).generate()
+        // Palette 只需要小图：2048px 原图直接喂是导入 OOM/慢的来源之一
+        val small = if (max(bitmap.width, bitmap.height) > 256) {
+            val scale = 256f / max(bitmap.width, bitmap.height)
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            bitmap
+        }
+        val palette = Palette.from(small).clearFilters().maximumColorCount(16).generate()
+        if (small !== bitmap) small.recycle()
         val swatch = palette.vibrantSwatch
             ?: palette.dominantSwatch
             ?: palette.mutedSwatch
@@ -318,6 +435,7 @@ class BackgroundImageStore @Inject constructor(
 
     private companion object {
         const val MAX_EDGE_PX = 2048
+        const val MAX_RAW_BYTES = 64L * 1024 * 1024
         const val JPEG_QUALITY = 88
         const val ALPHA_OPAQUE: Int = 0xFF000000.toInt()
     }

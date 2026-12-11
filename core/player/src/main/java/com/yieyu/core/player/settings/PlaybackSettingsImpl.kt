@@ -36,6 +36,7 @@ class PlaybackSettingsImpl @Inject constructor(
         gaplessEnabled = prefs.getBoolean(KEY_GAPLESS, true),
         loudnessEnabled = prefs.getBoolean(KEY_LOUDNESS, false),
         loudnessTargetDb = prefs.getFloat(KEY_LOUDNESS_TARGET, -16f),
+        silenceTrimEnabled = prefs.getBoolean(KEY_SILENCE_TRIM, false),
         carLyricMode = runCatching {
             CarLyricMode.valueOf(prefs.getString(KEY_CAR_LYRIC_MODE, null) ?: CarLyricMode.OFF.name)
         }.getOrDefault(CarLyricMode.OFF),
@@ -59,6 +60,7 @@ class PlaybackSettingsImpl @Inject constructor(
             .putBoolean(KEY_GAPLESS, safe.gaplessEnabled)
             .putBoolean(KEY_LOUDNESS, safe.loudnessEnabled)
             .putFloat(KEY_LOUDNESS_TARGET, safe.loudnessTargetDb)
+            .putBoolean(KEY_SILENCE_TRIM, safe.silenceTrimEnabled)
             .putString(KEY_CAR_LYRIC_MODE, safe.carLyricMode.name)
             .putBoolean(KEY_DATA_SAVER, safe.dataSaverEnabled)
             .putString(KEY_DATA_SAVER_QUALITY, safe.dataSaverQuality.name)
@@ -76,6 +78,7 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_GAPLESS = "gapless_enabled"
         const val KEY_LOUDNESS = "loudness_enabled"
         const val KEY_LOUDNESS_TARGET = "loudness_target_db"
+        const val KEY_SILENCE_TRIM = "silence_trim_enabled"
         const val KEY_CAR_LYRIC_MODE = "car_lyric_mode"
         const val KEY_DATA_SAVER = "data_saver_enabled"
         const val KEY_DATA_SAVER_QUALITY = "data_saver_quality"

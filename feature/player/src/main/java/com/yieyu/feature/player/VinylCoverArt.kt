@@ -2,7 +2,6 @@ package com.yieyu.feature.player
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
 import kotlinx.coroutines.delay
-import kotlin.math.floor
 
 /**
  * 圆形封面（封面模式中央大圆）：尺寸由调用方 [modifier] 决定（近满宽），
@@ -64,23 +63,30 @@ fun VinylCoverArt(
 ) {
     val songKey = song?.let { "${it.source.name}|${it.id}" }
 
-    // ---- 唱片旋转：Animatable 逐圈推进，暂停取消 effect 即停在原角度 ----
+    // ---- 唱片旋转：转速 0..1 缓动启停（600ms），角度按帧积分 ----
+    // 旧实现暂停 effect 取消即冻住、恢复瞬间全速，启停有台阶感；
+    // 现在转速弹簧式爬升/衰减，新输入立刻接管（animateTo 可中断）。
     val angle = remember { Animatable(0f) }
+    val spinSpeed = remember { Animatable(0f) }
     LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+        spinSpeed.animateTo(
+            targetValue = if (isPlaying) 1f else 0f,
+            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        )
+    }
+    LaunchedEffect(Unit) {
+        var lastMs = -1L
         while (true) {
-            val target = (floor(angle.value / 360f) + 1f) * 360f
-            val remainingDeg = target - angle.value
-            angle.animateTo(
-                targetValue = target,
-                animationSpec = tween(
-                    durationMillis = (REVOLUTION_MS * remainingDeg / 360f)
-                        .toInt().coerceAtLeast(1),
-                    easing = LinearEasing,
-                ),
-            )
-            // 整圈归零：视觉无差，避免角度无限累积丢精度
-            angle.snapTo(0f)
+            withFrameMillis { frameMs ->
+                if (lastMs >= 0L && spinSpeed.value > 0.001f) {
+                    val dt = (frameMs - lastMs).coerceIn(0L, 50L)
+                    val next = angle.value +
+                        dt.toFloat() * 360f / REVOLUTION_MS * spinSpeed.value
+                    // 整圈归零避免角度无限累积丢精度（视觉无差）
+                    angle.snapTo(if (next >= 360f) next - 360f else next)
+                }
+                lastMs = frameMs
+            }
         }
     }
 

@@ -8,7 +8,7 @@
 //   1. 接受 1 / 2 / 4 声道 IR。4 声道走真立体声矩阵（L→L, L→R, R→L, R→R）；
 //      2 声道不再"混成单声道"。
 //   2. IR 采样率与会话不同时先重采样（窗口 sinc，半径 24）。
-//   3. 归一化用老项目的参考量级：-58 dBFS / rms × 44100/rate × (4 声道减半)。
+//   3. 归一化用老项目的参考量级：-49 dBFS / rms × 44100/rate × (4 声道减半)。
 //      上一版 0.1/rms 实测比老项目响 23 dB。
 //   4. 长度上限 4 秒（再长内存与 CPU 都不值得）。
 //
@@ -153,7 +153,7 @@ public:
      * 装载脉冲响应（与老项目 PartitionedConvolver / WaveImpulse 对齐）：
      *  1. 接受 1 / 2 / 4 声道，4 声道走真立体声矩阵。
      *  2. IR 采样率与会话不同时先重采样（窗口 sinc，半径 24）。
-     *  3. 归一化 -58 dBFS / rms × 44100/rate × (4 声道减半)。
+     *  3. 归一化 -49 dBFS / rms × 44100/rate × (4 声道减半)。
      *  4. 长度上限 4 秒——在拷贝/重采样之前就查，超限直接拒绝。
      *
      * 线程安全（真同步，不再靠 busy 旗标猜）：
@@ -209,7 +209,10 @@ public:
         for (size_t i = 0; i < total; ++i) power += (double) work[i] * (double) work[i];
         double rms = std::sqrt(power / (double) total);
         if (rms < 0.000125) rms = 0.000125;
-        const double scale = std::pow(10.0, -58.0 * 0.05) / rms * 44100.0 / (double) sample_rate *
+        /* 电平标定：-58 时密集 IR + 房间校准 wetGain(0.8~0.9) 湿声仅
+         * 约 -15dB（主机噪声 IR 实测），真机听感「卷积不起作用」；
+         * -49 湿声约 -6dB，混音软限幅兜底大 wetGain 不硬削。 */
+        const double scale = std::pow(10.0, -49.0 * 0.05) / rms * 44100.0 / (double) sample_rate *
                              (ir_channels == 4 ? 0.5 : 1.0);
 
         struct Tap { int in_ch; int out_ch; int ir_ch; };

@@ -183,6 +183,9 @@ class ExoMusicPlayer @Inject constructor(
             gaplessEnabled = featureOptions.gaplessEnabled,
             loudnessEnabled = featureOptions.loudnessEnabled,
             loudnessTargetDb = featureOptions.loudnessTargetDb,
+            vocalMode = effectOptions.vocalMode,
+            vocalStrength = effectOptions.vocalStrength,
+            silenceTrimEnabled = featureOptions.silenceTrimEnabled,
             // HRTF 不自动恢复：只标记「上次开着」，界面提示手动打开
             hrtfPendingRestore = effectOptions.hrtfWanted,
             carLyricMode = featureOptions.carLyricMode,
@@ -196,6 +199,10 @@ class ExoMusicPlayer @Inject constructor(
     /** 逐 tick 进度独立流：只有进度叶子节点收集，不驱动整页重组 */
     private val _positionMs = MutableStateFlow(0L)
     override val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    /** 波形独立流：1Hz 且覆盖变化才更新，只有进度条叶子收集 */
+    private val _waveform = MutableStateFlow(WaveformState.EMPTY)
+    override val waveform: StateFlow<WaveformState> = _waveform.asStateFlow()
 
     @Volatile
     private var isReleased = false
@@ -267,8 +274,17 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var loudnessGainDbCurrent: Float = 0f
 
-    /** 当前曲输入 RMS 的慢速平均 dB；切歌清零重新测 */
-    private var loudnessMeasuredDbAvg: Float? = null
+    /** 分析 tick 计数（250ms/tick，波形 1Hz 更新用） */
+    private var analysisTick = 0L
+
+    /** 已下发给处理器的波形目标时长；0 = 未知，等真实时长再设 */
+    private var waveformTargetDurationMs = 0L
+
+    /** 本曲已跳过首部静音的歌曲键（每曲只跳一次，防与用户 seek 打架） */
+    private var headTrimmedKey: String? = null
+
+    /** 本曲已触发尾部裁剪的歌曲键（防 tick 重复切歌） */
+    private var tailTrimmedKey: String? = null
 
     private var sleepJob: Job? = null
 
@@ -910,9 +926,9 @@ class ExoMusicPlayer @Inject constructor(
             return
         }
         when {
-            exoPlayer.currentPosition > RESTART_THRESHOLD_MS -> exoPlayer.seekTo(0L)
+            exoPlayer.currentPosition > RESTART_THRESHOLD_MS -> seekInternal(0L)
             exoPlayer.hasPreviousMediaItem() -> exoPlayer.seekToPreviousMediaItem()
-            else -> exoPlayer.seekTo(0L)
+            else -> seekInternal(0L)
         }
         // 同曲重播没有 transition，手动同步进度/完成态
         updateState {
@@ -923,6 +939,25 @@ class ExoMusicPlayer @Inject constructor(
             )
         }
         startPlayback()
+    }
+
+    /**
+     * 曲内 seek 的唯一下发点：波形锚点 + 分析重置与 seek 本身绑死，
+     * 漏一处就会出现波形落错桶/响度串段。
+     * [resetAnalysis]=false 给静音裁剪/A-B 这类内部小跳用：它们跳的是
+     * 同一首的已知位置，清掉刚测的 Integrated/频谱纯属自伤；
+     * 用户 seek/重播则清（新段重新测）。
+     */
+    private fun seekInternal(targetMs: Long, resetAnalysis: Boolean = true) {
+        val duration = waveformTargetDurationMs.takeIf { it > 0L }
+            ?: exoPlayer.duration.takeIf { it > 0L }
+            ?: _state.value.durationMs
+        if (duration > 0L) {
+            waveformTargetDurationMs = duration
+            spectrumProcessor.setWaveformTarget(duration, targetMs)
+        }
+        if (resetAnalysis) spectrumProcessor.resetAnalysis()
+        exoPlayer.seekTo(targetMs)
     }
 
     override fun seekTo(positionMs: Long) {
@@ -938,7 +973,7 @@ class ExoMusicPlayer @Inject constructor(
         } else {
             positionMs.coerceAtLeast(0L)
         }
-        exoPlayer.seekTo(target)
+        seekInternal(target)
         // seek 后包络按新位置重算：跳出淡出区立刻满音量，跳进淡出区按剩余给
         fadeInJob?.cancel()
         val fadeMs = featureOptions.crossfadeMs
@@ -1217,6 +1252,7 @@ class ExoMusicPlayer @Inject constructor(
             setReverbMix(options.reverbDry, options.reverbWetGain)
         }
         setSurround(options.surroundMode, options.surroundAmount, options.surroundSpeedHz)
+        setVocal(options.vocalMode, options.vocalStrength)
         setVinyl(
             options.vinylEnabled,
             options.vinylAmount,
@@ -1278,8 +1314,6 @@ class ExoMusicPlayer @Inject constructor(
     override fun setLoudness(enabled: Boolean, targetDb: Float) {
         if (isReleased) return
         persistFeatureOptions { it.copy(loudnessEnabled = enabled, loudnessTargetDb = targetDb) }
-        // 重新测：旧平均是上一首/旧目标的，不能直接套
-        loudnessMeasuredDbAvg = null
         if (!enabled) loudnessGainDbCurrent = 0f
         applyGainChain()
         updateState {
@@ -1289,6 +1323,27 @@ class ExoMusicPlayer @Inject constructor(
                 loudnessGainDb = if (enabled) loudnessGainDbCurrent else null,
             )
         }
+    }
+
+    /**
+     * 人声（伴奏/增强）：下发处理器 + 持久化音效偏好。
+     * 未启用过时原唱零延迟；启用后常驻约 46ms 延迟线（见 audio_engine.h），
+     * 歌词时钟不补偿（小于 tick 与行粒度）。
+     */
+    override fun setVocal(mode: Int, strength: Float) {
+        if (isReleased) return
+        val safeMode = mode.coerceIn(0, 2)
+        val safeStrength = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0.8f
+        spectrumProcessor.setVocal(safeMode, safeStrength)
+        persistEffectOptions { it.copy(vocalMode = safeMode, vocalStrength = safeStrength) }
+        updateState { it.copy(vocalMode = safeMode, vocalStrength = safeStrength) }
+    }
+
+    /** 首尾静音裁剪开关：持久化；裁剪动作在 featureTicker 里按检测结果执行 */
+    override fun setSilenceTrim(enabled: Boolean) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(silenceTrimEnabled = enabled) }
+        updateState { it.copy(silenceTrimEnabled = enabled) }
     }
 
     // ---------------------------------------------------------------- 车载歌词 / 省流量
@@ -1460,11 +1515,17 @@ class ExoMusicPlayer @Inject constructor(
                 gaplessEnabled = featureOptions.gaplessEnabled,
                 loudnessEnabled = featureOptions.loudnessEnabled,
                 loudnessTargetDb = featureOptions.loudnessTargetDb,
+                vocalMode = effectOptions.vocalMode,
+                vocalStrength = effectOptions.vocalStrength,
+                silenceTrimEnabled = featureOptions.silenceTrimEnabled,
                 hrtfEnabled = it.hrtfEnabled,
                 hrtfPendingRestore = it.hrtfPendingRestore,
             )
         }
         _positionMs.value = 0L
+        _waveform.value = WaveformState.EMPTY
+        spectrumProcessor.setWaveformTarget(0L, 0L, reset = true)
+        spectrumProcessor.resetAnalysis()
         // 必须清盘：persist 因队列空直接 return，旧快照留着会在冷启动复活已停的队列
         scope.launch {
             try {
@@ -1720,8 +1781,28 @@ class ExoMusicPlayer @Inject constructor(
         if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && abLoopKey != key) {
             clearAbLoopInternal()
         }
-        // 响度重新测这一首（增益保留作起点，歌间平滑过渡）
-        loudnessMeasuredDbAvg = null
+        // 分析重新测这一首（响度增益保留作起点，歌间平滑过渡；
+        // Integrated/假无损累积清零，否则上一首算到这一首头上）
+        spectrumProcessor.resetAnalysis()
+        headTrimmedKey = null
+        tailTrimmedKey = null
+        val repeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        waveformTargetDurationMs = song.durationMs.coerceAtLeast(0L)
+        // 单曲循环重播：波形已测数据保留、只把锚点拨回 0；
+        // 换了歌：丢弃上一首波形从头测（时长未知先清空，ticker 补设）
+        spectrumProcessor.setWaveformTarget(
+            waveformTargetDurationMs,
+            anchorMs = 0L,
+            reset = !repeat,
+        )
+        if (!repeat) _waveform.value = WaveformState.EMPTY
+        updateState {
+            it.copy(
+                loudnessMeasuredLufs = null,
+                truePeakDbtp = null,
+                losslessSummary = null,
+            )
+        }
         // 「播完本曲停」：自然推进到下一首说明时长未知没能在曲尾拦住，立刻停；
         // 手动切走说明用户改主意，定时作废不打扰。
         if (_state.value.sleepAfterCurrent && sleepTargetKey != null && sleepTargetKey != key) {
@@ -1813,25 +1894,45 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /** progressTicker 每 250ms 调：A-B/定时曲尾/淡出/响度/无缝临近确保 */
+    /**
+     * progressTicker 每 250ms 调：A-B/静音裁剪/定时曲尾/淡出/无缝/分析。
+     *
+     * 优先级（冲突时）：A-B 循环 > 定时「播完本曲停」> 静音尾部裁剪。
+     * A-B 是用户正在用的循环区间，尾部裁剪不能把人从循环里拽走；
+     * 定时停播是"这首完了就停"，尾部静音到达即视为这首完了——
+     * 停在尾部静音起点而不是跳下一首（跳了就违背定时意图）；
+     * 单曲循环下尾部裁剪跳回首部内容起点（或 0），不切歌。
+     */
     private fun featureTicker(positionMs: Long, durationMs: Long) {
         val snapshot = _state.value
         val playing = exoPlayer.isPlaying
+        val songKey = snapshot.currentSong?.let { keyOf(it) }
         // A-B 循环：自然越过 B 点才跳回（手动 seek 到 B 之后不拽回来）
         val abA = snapshot.abLoopA
         val abB = snapshot.abLoopB
         if (playing && abA != null && abB != null &&
-            abLoopKey == snapshot.currentSong?.let { keyOf(it) } &&
+            abLoopKey == songKey &&
             positionMs >= abB && positionMs <= abB + AB_TRIGGER_WINDOW_MS
         ) {
-            exoPlayer.seekTo(abA)
+            seekInternal(abA, resetAnalysis = false)
             _positionMs.value = abA
+            return
+        }
+        // 波形目标补设：切歌时时长未知（0），拿到真实时长后以当前位为锚建；
+        // 之前播过的部分保持未知（不假装测过），之后渐进填充
+        if (waveformTargetDurationMs <= 0L && durationMs > 0L && songKey != null) {
+            waveformTargetDurationMs = durationMs
+            spectrumProcessor.setWaveformTarget(durationMs, positionMs, reset = true)
+        }
+        if (playing && featureOptions.silenceTrimEnabled && songKey != null &&
+            silenceTrimTicker(positionMs, durationMs, snapshot, songKey)
+        ) {
             return
         }
         val remaining = if (durationMs > 0L) durationMs - positionMs else -1L
         // 定时「播完本曲停」：曲尾 400ms 内暂停，不等它推进到下一首
         if (playing && snapshot.sleepAfterCurrent && remaining in 0..SLEEP_END_WINDOW_MS &&
-            sleepTargetKey == snapshot.currentSong?.let { keyOf(it) }
+            sleepTargetKey == songKey
         ) {
             cancelSleepTimer()
             pause()
@@ -1846,36 +1947,128 @@ class ExoMusicPlayer @Inject constructor(
         if (featureOptions.gaplessEnabled && playing && remaining in 0..GAPLESS_NEAR_END_MS) {
             ensureGaplessNext()
         }
-        // 响度均衡：慢速测量 + 慢速逼近（1dB/s 上限，听不出泵动）
-        if (featureOptions.loudnessEnabled && playing) {
-            val db = PlaybackFeatureMath.rmsToDb(spectrumProcessor.lastInputRms())
-            if (db != null && db > PlaybackFeatureMath.LOUDNESS_GATE_DB) {
-                val avg = loudnessMeasuredDbAvg
-                loudnessMeasuredDbAvg = if (avg == null) {
-                    db
-                } else {
-                    avg * (1f - LOUDNESS_AVG_ALPHA) + db * LOUDNESS_AVG_ALPHA
-                }
-                val target = PlaybackFeatureMath.loudnessGainDb(
-                    loudnessMeasuredDbAvg ?: db,
-                    featureOptions.loudnessTargetDb,
+        analysisTicker(playing)
+    }
+
+    /**
+     * 首尾静音裁剪。返回 true = 本 tick 已执行跳跃/切歌，ticker 收工。
+     * 首部：已知且位置还在静音里（距内容起点 >500ms）才跳，每曲一次——
+     * 用户手动 seek 回开头不会被再次拽走。尾部：已知且位置到达尾部
+     * 静音起点即行动；尾部未知（还没播到结尾附近测不出）不猜。
+     * 注意尾部能被测到靠的是音频管线预读：解码喂入领先播放位置，
+     * 尾部静音在真正播到之前就已进检测器（领先量随缓冲而定，真机验证）。
+     */
+    private fun silenceTrimTicker(
+        positionMs: Long,
+        durationMs: Long,
+        snapshot: PlaybackState,
+        songKey: String,
+    ): Boolean {
+        val trim = spectrumProcessor.silenceTrimMs() ?: return false
+        val headEnd = trim.headEndMs
+        if (headEnd != null && headEnd > 0L &&
+            headTrimmedKey != songKey &&
+            positionMs < headEnd - HEAD_TRIM_MARGIN_MS
+        ) {
+            headTrimmedKey = songKey
+            seekInternal(headEnd, resetAnalysis = false)
+            _positionMs.value = headEnd
+            return true
+        }
+        val tailStart = trim.tailStartMs
+        if (tailStart == null || durationMs <= 0L || tailStart >= durationMs ||
+            positionMs < tailStart || tailTrimmedKey == songKey
+        ) {
+            return false
+        }
+        tailTrimmedKey = songKey
+        when {
+            // 定时「播完本曲停」优先于切歌：尾部静音起点就是这首的终点
+            snapshot.sleepAfterCurrent && sleepTargetKey == songKey -> {
+                cancelSleepTimer()
+                pause()
+            }
+            // 单曲循环：跳回内容起点重播（首部静音也一并跳过）
+            snapshot.playMode == PlayMode.SINGLE_LOOP -> {
+                headTrimmedKey = songKey
+                val target = headEnd?.takeIf { it > 0L } ?: 0L
+                seekInternal(target, resetAnalysis = false)
+                _positionMs.value = target
+                // 下一圈尾部还要能再触发
+                tailTrimmedKey = null
+            }
+            exoPlayer.hasNextMediaItem() -> {
+                exoPlayer.seekToNextMediaItem()
+                startPlayback()
+                prefetchAhead()
+            }
+            // 队列到头：seek 到曲尾触发自然结束（isCompleted/淡出收尾走原路）
+            else -> seekInternal(durationMs, resetAnalysis = false)
+        }
+        return true
+    }
+
+    /**
+     * 分析轮询（4Hz）：R128 快照驱动响度增益 + 实测值/假无损摘要进状态；
+     * 波形 1Hz 且覆盖变化才发新快照。显示值量化到 0.1，状态不每 tick 变。
+     */
+    private fun analysisTicker(playing: Boolean) {
+        analysisTick++
+        val loudness = spectrumProcessor.loudnessSnapshot()
+        if (loudness != null) {
+            if (featureOptions.loudnessEnabled && playing) {
+                val next = PlaybackFeatureMath.loudnessDecisionDb(
+                    currentDb = loudnessGainDbCurrent,
+                    integratedLufs = loudness.integratedLufs,
+                    shortTermLufs = loudness.shortTermLufs,
+                    truePeakDbtp = loudness.truePeakDbtp,
+                    targetLufs = featureOptions.loudnessTargetDb,
+                    elapsedSeconds = loudness.durationSeconds,
+                    dtSeconds = PROGRESS_INTERVAL_MS / 1000f,
                 )
-                if (target != null) {
-                    val next = PlaybackFeatureMath.approachDb(
-                        loudnessGainDbCurrent,
-                        target,
-                        LOUDNESS_MAX_STEP_DB,
-                    )
-                    if (kotlin.math.abs(next - loudnessGainDbCurrent) > 0.01f) {
-                        loudnessGainDbCurrent = next
-                        applyGainChain()
-                        // 界面显示量化到 0.1dB，避免 state 每 tick 变
-                        val shown = kotlin.math.round(next * 10f) / 10f
-                        if (_state.value.loudnessGainDb != shown) {
-                            updateState { it.copy(loudnessGainDb = shown) }
-                        }
-                    }
+                if (next != null &&
+                    kotlin.math.abs(next - loudnessGainDbCurrent) > 0.001f
+                ) {
+                    loudnessGainDbCurrent = next
+                    applyGainChain()
                 }
+            }
+            val measured = when {
+                loudness.integratedLufs.isFinite() -> loudness.integratedLufs
+                loudness.shortTermLufs.isFinite() -> loudness.shortTermLufs
+                else -> null
+            }
+            val measuredShown = measured?.let { kotlin.math.round(it * 10) / 10f }
+            val peakShown = loudness.truePeakDbtp.takeIf { it.isFinite() }
+                ?.let { kotlin.math.round(it * 10) / 10f }
+            val gainShown = if (featureOptions.loudnessEnabled) {
+                kotlin.math.round(loudnessGainDbCurrent * 10f) / 10f
+            } else {
+                null
+            }
+            val summary = spectrumProcessor.losslessReport().summary
+            val current = _state.value
+            if (current.loudnessMeasuredLufs != measuredShown ||
+                current.truePeakDbtp != peakShown ||
+                current.loudnessGainDb != gainShown ||
+                current.losslessSummary != summary
+            ) {
+                updateState {
+                    it.copy(
+                        loudnessMeasuredLufs = measuredShown,
+                        truePeakDbtp = peakShown,
+                        loudnessGainDb = gainShown,
+                        losslessSummary = summary,
+                    )
+                }
+            }
+        }
+        if (analysisTick % WAVEFORM_TICKS_PER_UPDATE == 0L) {
+            val snap = spectrumProcessor.waveformSnapshot()
+            if (snap != null &&
+                kotlin.math.abs(snap.coverage - _waveform.value.coverage) > 0.0005f
+            ) {
+                _waveform.value = WaveformState(snap.peaks, snap.coverage)
             }
         }
     }
@@ -1978,6 +2171,9 @@ class ExoMusicPlayer @Inject constructor(
             gaplessEnabled = featureOptions.gaplessEnabled,
             loudnessEnabled = featureOptions.loudnessEnabled,
             loudnessTargetDb = featureOptions.loudnessTargetDb,
+            vocalMode = effectOptions.vocalMode,
+            vocalStrength = effectOptions.vocalStrength,
+            silenceTrimEnabled = featureOptions.silenceTrimEnabled,
             hrtfEnabled = _state.value.hrtfEnabled,
             hrtfPendingRestore = _state.value.hrtfPendingRestore,
             carLyricMode = featureOptions.carLyricMode,
@@ -2194,10 +2390,10 @@ class ExoMusicPlayer @Inject constructor(
         const val GAPLESS_NEAR_END_MS = 45_000L
         const val GAPLESS_RETRY_MS = 10_000L
 
-        /** 响度测量平均系数（250ms tick，约 5s 时间常数） */
-        const val LOUDNESS_AVG_ALPHA = 0.05f
+        /** 首部静音裁剪余量：位置距内容起点不足 500ms 就不跳了，免得跳过头/抖动 */
+        const val HEAD_TRIM_MARGIN_MS = 500L
 
-        /** 响度增益每 tick 最大步进（= 1dB/s） */
-        const val LOUDNESS_MAX_STEP_DB = 0.25f
+        /** 波形更新节流：4 tick = 1Hz，且覆盖变化才发 */
+        const val WAVEFORM_TICKS_PER_UPDATE = 4L
     }
 }

@@ -9,6 +9,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.util.LyricTiming
@@ -132,6 +135,12 @@ fun ImmersiveLyrics(
         }
     }
 
+    // 当前行居中：scrollOffset 是相对「内容起点（含 contentPadding）」的，
+    // 旧实现 -viewport/3 没扣 180dp 顶部 padding，当前行实际落在约 60% 高度
+    // （真机截图）。正确偏移 = -(视口一半 - 行高一半 - 顶部 padding)。
+    val density = LocalDensity.current
+    val topPaddingPx = with(density) { LYRIC_CONTENT_PADDING_DP.dp.roundToPx() }
+    var firstFollowDone by remember(linesKey) { mutableStateOf(false) }
     LaunchedEffect(linesKey, activeIndex, followPausedUntil, fingerDown) {
         if (sortedLines.isEmpty() || fingerDown) return@LaunchedEffect
         val waitMs = followPausedUntil - System.currentTimeMillis()
@@ -143,14 +152,34 @@ fun ImmersiveLyrics(
         try {
             val target = activeIndex.coerceAtLeast(0)
             val viewport = listState.layoutInfo.viewportSize.height
-            val firstVisible = listState.firstVisibleItemIndex
-            if (settings.lyricAnimationEnabled && kotlin.math.abs(target - firstVisible) <= 6) {
-                // scrollOffset 为负把当前行往视口中部推，行间滚动是连续滑动不是跳页
-                listState.animateScrollToItem(target, scrollOffset = -viewport / 3)
-            } else {
-                // seek/切歌跳很远：直接落点，长距离 animate 只会糊成一片还慢
-                listState.scrollToItem(target, scrollOffset = -viewport / 3)
+            // 以可见项实际 offset 为准校正居中，不猜 scrollOffset 与
+            // contentPadding 的叠加语义（旧 -viewport/3 落在约 60% 高度）
+            fun centerDelta(): Float? {
+                val item = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.index == target } ?: return null
+                return (item.offset - (viewport / 2 - item.size / 2)).toFloat()
             }
+            val firstVisible = listState.firstVisibleItemIndex
+            val animate = firstFollowDone && settings.lyricAnimationEnabled &&
+                kotlin.math.abs(target - firstVisible) <= 6
+            if (centerDelta() == null) {
+                // 目标不在可见区：先粗落点（估算偏移），再按实际 offset 校正
+                val itemHeight = with(density) { 64.dp.roundToPx() }
+                listState.scrollToItem(
+                    target,
+                    scrollOffset = -(viewport / 2 - itemHeight / 2 - topPaddingPx),
+                )
+            }
+            centerDelta()?.let { delta ->
+                if (kotlin.math.abs(delta) > 1f) {
+                    if (animate) {
+                        listState.animateScrollBy(delta, tween(durationMillis = 380))
+                    } else {
+                        listState.scrollBy(delta)
+                    }
+                }
+            }
+            firstFollowDone = true
         } finally {
             programmaticScroll = false
         }
@@ -184,7 +213,7 @@ fun ImmersiveLyrics(
         state = listState,
         modifier = modifier.fillMaxSize().lyricEntrance(linesKey),
         // 左对齐大字（对齐参考截图）；顶部 180dp 内边距保证首行避开状态栏/顶栏
-        contentPadding = PaddingValues(vertical = 180.dp),
+        contentPadding = PaddingValues(vertical = LYRIC_CONTENT_PADDING_DP.dp),
         horizontalAlignment = Alignment.Start,
         // 行间间距随行距设置缩放（基准行距 1.45 时 ≈ 原 18dp）
         verticalArrangement = Arrangement.spacedBy(
@@ -365,6 +394,9 @@ private fun LyricLineItem(
 }
 
 private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
+
+/** 歌词列表上下内边距：首/末行也能滚到视口中部；居中偏移计算要扣它 */
+private const val LYRIC_CONTENT_PADDING_DP = 180
 
 /** 当前行二分查找：derivedStateOf 每帧求值，不能线性扫全表 */
 fun activeLineIndex(lines: List<LyricLineUi>, positionMs: Long): Int {

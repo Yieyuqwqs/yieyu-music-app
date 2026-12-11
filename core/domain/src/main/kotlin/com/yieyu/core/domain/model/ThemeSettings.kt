@@ -154,6 +154,14 @@ data class ThemeSettings(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     /** 背景图在 App 私有目录里的绝对路径；null = 不用图片，用强调色渐变底 */
     val backgroundImagePath: String? = null,
+    /**
+     * 动态视频壁纸在 App 私有目录里的绝对路径；null = 不用视频（默认关）。
+     * 与背景图二选一：设视频清图片、设图片清视频（导入侧保证），
+     * 渲染侧视频优先。循环静音播放，耗电高于静态图，设置页如实标注。
+     */
+    val backgroundVideoPath: String? = null,
+    /** 视频首帧海报图路径：低电量/省电/后台/解码失败时静态兜底 + 亮度采样来源 */
+    val backgroundVideoPosterPath: String? = null,
     /** 背景图模糊半径（dp），0 = 不模糊 */
     val blurRadiusDp: Float = DEFAULT_BLUR_DP,
     /**
@@ -267,6 +275,8 @@ data class ThemeSettings(
     fun normalized(): ThemeSettings = copy(
         schemaVersion = CURRENT_SCHEMA_VERSION,
         backgroundImagePath = backgroundImagePath?.takeIf { it.isNotBlank() },
+        backgroundVideoPath = backgroundVideoPath?.takeIf { it.isNotBlank() },
+        backgroundVideoPosterPath = backgroundVideoPosterPath?.takeIf { it.isNotBlank() },
         blurRadiusDp = blurRadiusDp.finiteOr(DEFAULT_BLUR_DP).coerceIn(0f, MAX_BLUR_DP),
         scrimAlpha = scrimAlpha.finiteOr(DEFAULT_SCRIM_ALPHA)
             .coerceIn(MIN_SCRIM_ALPHA, MAX_SCRIM_ALPHA),

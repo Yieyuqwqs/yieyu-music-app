@@ -226,6 +226,51 @@ internal fun AudioSection(
         }
 
         Text(
+            text = "人声（C 层处理）",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("原唱", "伴奏", "人声增强").forEachIndexed { mode, label ->
+                CapsuleChip(
+                    selected = state.vocalMode == mode,
+                    onClick = {
+                        onIntent(PlayerIntent.VocalChanged(mode, state.vocalStrength))
+                    },
+                    label = { Text(label) },
+                )
+            }
+        }
+        if (state.vocalMode != 0) {
+            Text(
+                text = "强度 " + (state.vocalStrength * 100).toInt() + "%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            CapsuleSlider(
+                value = state.vocalStrength,
+                onValueChange = {
+                    onIntent(PlayerIntent.VocalChanged(state.vocalMode, it))
+                },
+                valueRange = 0f..1f,
+            )
+        }
+        Text(
+            text = "中置声道软掩蔽分离，不是 AI 分轨：混响/合唱里的人声会残留，" +
+                "居中的乐器会一起被压/抬，单声道歌曲无法分离（原样播放）。" +
+                "首次启用有约 46ms 延迟跳变，启用后声音比歌词晚约 46ms（不补偿进度）；" +
+                "切歌/seek 后回原唱恢复零延迟。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+
+        Text(
             text = "混响（C 层处理）" +
                 if (state.reverbPreset != 0) {
                     if (state.reverbIrReady) " · 真实 IR" else " · 算法内核（没取到 IR）"
@@ -547,6 +592,23 @@ internal fun PlaybackToolsSection(
         style = hintStyle, color = labelColor,
     )
 
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text("首尾静音裁剪", style = labelStyle, color = labelColor)
+        Spacer(Modifier.width(8.dp))
+        CapsuleSwitch(
+            checked = state.silenceTrimEnabled,
+            onCheckedChange = { onIntent(PlayerIntent.SilenceTrimToggled(it)) },
+        )
+    }
+    Text(
+        text = "测到首部静音自动跳到内容起点（每曲只跳一次），尾部静音提前切歌；" +
+            "没测到的部分不猜。A-B 循环优先，其次播完本曲停。",
+        style = hintStyle, color = labelColor,
+    )
+
     Text(
         text = "定时关闭" + when {
             state.sleepAfterCurrent -> "：播完这首停"
@@ -651,21 +713,29 @@ internal fun LoudnessSection(
         }
         if (state.loudnessEnabled) {
             Text(
-                text = "目标响度 " + state.loudnessTargetDb.toInt() + " dB" +
+                text = "目标响度 " + state.loudnessTargetDb.toInt() + " LUFS" +
+                    (state.loudnessMeasuredLufs?.let {
+                        " · 实测 " + String.format(Locale.US, "%.1f LUFS", it)
+                    } ?: " · 测量中…") +
+                    (state.truePeakDbtp?.let {
+                        " · 真峰值 " + String.format(Locale.US, "%.1f dBTP", it)
+                    } ?: "") +
                     (state.loudnessGainDb?.let {
                         " · 当前补偿 " + String.format(Locale.US, "%+.1f dB", it)
-                    } ?: " · 测量中…"),
+                    } ?: ""),
                 style = hintStyle, color = labelColor,
                 modifier = Modifier.padding(top = 6.dp),
             )
             CapsuleSlider(
                 value = state.loudnessTargetDb,
                 onValueChange = { onIntent(PlayerIntent.LoudnessChanged(true, it)) },
-                valueRange = -24f..-8f,
+                valueRange = -20f..-12f,
+                steps = 7,
             )
         }
         Text(
-            text = "按每首歌的实际电平慢速拉平音量（最多 ±12dB），歌内动态不动，不是压缩器。",
+            text = "EBU R128 测量（Integrated LUFS + 真峰值天花板），慢速拉平（最多 ±12dB），" +
+                "静音段冻结不泵动，歌内动态不动，不是压缩器。",
             style = hintStyle, color = labelColor,
         )
     }

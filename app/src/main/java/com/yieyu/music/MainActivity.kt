@@ -12,12 +12,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.SharedPreferences
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -331,44 +328,33 @@ private fun MusicAppRoot(
         )
     }
 
-    // 底栏 overlay 化（返回抖动根因修复）：
-    // 旧实现 Scaffold(bottomBar={ if(!hide) MiniPlayer+NavigationBar })，
-    // 进/出播放页时 bottomBar 瞬间挂载/卸载，Scaffold 给 NavHost 的
-    // bottom padding 在转场第一帧跳变约 140dp，两个页面同时被重新布局，
-    // 表现为上下抖动/闪跳。现在：
-    // - NavHost 恒定 fillMaxSize，转场期间布局尺寸零变化，只做位移/淡入淡出；
-    // - 底栏是底部 overlay，AnimatedVisibility 滑入滑出，不参与内容布局；
-    // - 普通页面用恒定预留高度（实测底栏高）避开底栏，播放页/队列全屏；
-    // - MiniPlayer 出现/消失导致底栏变高时，预留高度平滑动画过渡不跳变。
+    // 底栏 overlay 化 + 转场去位移（返回抖动两轮根因）：
+    // 第一轮：Scaffold bottomBar 挂载/卸载让 NavHost bottom padding
+    // 第一帧跳变约 140dp —— 已改 overlay + 恒定预留高度。
+    // 第二轮（overlay 后真机仍抖）剩余根因链：
+    // 1) 播放页 popExit 整页下滑 300ms + 底栏滑入 300ms + 下层页淡入
+    //    200ms 三个位移/淡变叠加，毛玻璃底栏在移动背景上采样；
+    // 2) 下拉收起时页内 offsetY 已滑出 320dp，导航 slideOut 又从 0
+    //    开始，页面先跳回再滑出；
+    // 3) reservedBottom 用 animateDpAsState，底栏实测高变化时下层页
+    //    padding 逐帧动画、列表逐帧重排。
+    // 结构解：转场只淡入淡出不位移（进播放页同理）、底栏只淡入淡出、
+    // 预留高度直接取实测值不动画（变化只发生在 MiniPlayer 出现/消失
+    // 的一帧，顶锚定内容不动）。视频背景层同理不参与布局/转场。
     val density = LocalDensity.current
     var bottomBarHeight by remember { mutableStateOf(80.dp) }
-    val reservedBottom by animateDpAsState(
-        targetValue = bottomBarHeight,
-        animationSpec = tween(300),
-        label = "reserved-bottom",
-    )
+    val reservedBottom = bottomBarHeight
 
     Box(Modifier.fillMaxSize()) {
         NavHost(
             navController = navController,
             startDestination = AppRoute.Search.route,
             modifier = Modifier.fillMaxSize(),
-            enterTransition = {
-                if (targetState.destination.route == AppRoute.Player.route) {
-                    slideInVertically(tween(320)) { height -> height }
-                } else {
-                    fadeIn(tween(200))
-                }
-            },
+            // 转场只淡入淡出：整页位移与底栏/毛玻璃/下拉收起叠加是抖动源
+            enterTransition = { fadeIn(tween(220)) },
             exitTransition = { fadeOut(tween(200)) },
-            popEnterTransition = { fadeIn(tween(200)) },
-            popExitTransition = {
-                if (initialState.destination.route == AppRoute.Player.route) {
-                    slideOutVertically(tween(300)) { height -> height }
-                } else {
-                    fadeOut(tween(200))
-                }
-            },
+            popEnterTransition = { fadeIn(tween(220)) },
+            popExitTransition = { fadeOut(tween(200)) },
         ) {
             composable(AppRoute.Search.route) {
                 BottomReservedPage(reservedBottom) {
@@ -509,8 +495,9 @@ private fun MusicAppRoot(
         AnimatedVisibility(
             visible = !hideBottomBar,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(tween(300)) { it } + fadeIn(tween(300)),
-            exit = slideOutVertically(tween(280)) { it } + fadeOut(tween(200)),
+            // 底栏转场期间静止只淡变：滑动采样毛玻璃 + 与页面位移叠加会抖
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(180)),
         ) {
             Column(
                 Modifier

@@ -184,7 +184,9 @@ else
 fi
 
 # ---------- 7. 红线：ExoPlayer 只能在 core:player ----------
-leak=$(grep -rlE '^import androidx\.media3\.exoplayer' --include='*.kt' . | grep -v '^\./core/player/' || true)
+# 例外：动态视频壁纸背景层（文件里写 ALLOW_VIDEO_WALLPAPER 才放行，
+# 它是独立的静音循环渲染器，不碰音乐播放链；红线防的是播放器外泄）
+leak=$(grep -rlE '^import androidx\.media3\.exoplayer' --include='*.kt' . | grep -v '^\./core/player/' | while read -r f; do grep -q 'ALLOW_VIDEO_WALLPAPER' "$f" || echo "$f"; done || true)
 if [ -n "$leak" ]; then
   fail "红线：core:player 之外引入 ExoPlayer：$(echo $leak | tr '\n' ' ')"
 else

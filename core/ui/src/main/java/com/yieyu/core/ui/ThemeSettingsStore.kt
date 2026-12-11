@@ -37,12 +37,15 @@ class ThemeSettingsStore @Inject constructor(
 
     private fun load(): ThemeSettings {
         val decoded = ThemeSettingsCodec.decode(prefs.getString(KEY_THEME, null))
-        val path = decoded.backgroundImagePath
-        return if (path != null && !File(path).isFile) {
-            decoded.copy(backgroundImagePath = null)
-        } else {
-            decoded
-        }
+        // 指向已删文件的路径清掉，不让 UI 对着不存在的文件渲染空白
+        return decoded.copy(
+            backgroundImagePath = decoded.backgroundImagePath
+                ?.takeIf { File(it).isFile },
+            backgroundVideoPath = decoded.backgroundVideoPath
+                ?.takeIf { File(it).isFile },
+            backgroundVideoPosterPath = decoded.backgroundVideoPosterPath
+                ?.takeIf { File(it).isFile },
+        )
     }
 
     override fun update(transform: (ThemeSettings) -> ThemeSettings) {
@@ -53,10 +56,14 @@ class ThemeSettingsStore @Inject constructor(
     }
 
     override fun reset() {
-        val oldPath = _settings.value.backgroundImagePath
+        val old = _settings.value
         update { ThemeSettings() }
-        // 恢复起始参数后旧背景图文件一并清掉，不留孤儿占空间
-        oldPath?.let { runCatching { File(it).delete() } }
+        // 恢复起始参数后旧背景图/视频/海报文件一并清掉，不留孤儿占空间
+        listOf(
+            old.backgroundImagePath,
+            old.backgroundVideoPath,
+            old.backgroundVideoPosterPath,
+        ).forEach { path -> path?.let { runCatching { File(it).delete() } } }
     }
 
     private companion object {

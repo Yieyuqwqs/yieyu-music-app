@@ -6,10 +6,7 @@ import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -60,8 +57,13 @@ import kotlin.math.roundToInt
 class GlassBackdropState internal constructor(
     internal val layer: GraphicsLayer,
 ) {
-    /** 背景层左上角在窗口中的坐标（px）；玻璃面靠它对齐采样 */
-    internal var positionInWindow: Offset by mutableStateOf(Offset.Zero)
+    /**
+     * 背景层左上角在窗口中的坐标（px）；玻璃面靠它对齐采样。
+     * 普通 var 不是 snapshot state：转场/滚动时位置逐帧变，
+     * state 写入会逐帧失效绘制并重录采样层（转场抖动源之一）；
+     * 采样只在 draw 阶段读最新值即可。
+     */
+    internal var positionInWindow: Offset = Offset.Zero
 
     /** 上次录制时的 key/尺寸：没变就不重录全屏层 */
     internal var recordedKey: Any? = null
@@ -166,7 +168,14 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
             val dx = backdrop.positionInWindow.x - holder.position.x
             val dy = backdrop.positionInWindow.y - holder.position.y
             // 尺寸/偏移/背景版本都没变就不重录：重组/重绘不等于重采样
-            val recordKey = listOf(sampleSize, dx.roundToInt(), dy.roundToInt(), backdrop.recordedKey)
+            // 偏移量化到 32px 档再进 recordKey：滚动/转场时不对每像素
+            // 移动重录采样层，模糊后 ≤32px 对齐偏差不可见
+            val recordKey = listOf(
+                sampleSize,
+                (dx / SAMPLE_OFFSET_QUANTUM_PX).roundToInt(),
+                (dy / SAMPLE_OFFSET_QUANTUM_PX).roundToInt(),
+                backdrop.recordedKey,
+            )
             if (holder.recordedKey != recordKey) {
                 holder.recordedKey = recordKey
                 blurLayer.renderEffect = effect
@@ -210,6 +219,9 @@ fun Modifier.glassBarBackground(): Modifier {
 
 /** 无真模糊时玻璃底色加重幅度：半透明假玻璃靠它保对比度 */
 internal const val GLASS_FALLBACK_ALPHA_BOOST = 0.18f
+
+/** 玻璃采样偏移量化步长（px）：防滚动/转场逐帧重录采样层 */
+private const val SAMPLE_OFFSET_QUANTUM_PX = 32f
 
 /**
  * 模糊 RenderEffect：BlurEffect + 轻微饱和度提升（毛玻璃的通透感一半来自饱和度）。

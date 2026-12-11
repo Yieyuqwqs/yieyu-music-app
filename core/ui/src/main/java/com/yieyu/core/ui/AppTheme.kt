@@ -14,7 +14,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.view.WindowCompat
 import com.yieyu.core.domain.model.ThemeSettings
@@ -106,7 +109,30 @@ private fun Typography.withFontFamily(family: FontFamily, darkText: Boolean): Ty
         offset = Offset(0f, 1f),
         blurRadius = 2f,
     )
-    fun TextStyle.withFamily() = copy(fontFamily = family, shadow = shadow)
+    // 书法/楷体等装饰字体字形常超出 em 框（长撇捺、上下出头），
+    // Material 默认行高（约 1.33×字号）+ Compose 默认 includeFontPadding=false
+    // 会把单行小字的上下沿裁掉（真机：歌名下歌手·专辑小字被截一半）。
+    // 结构解在字阶层统一做，不逐页打补丁：
+    // - includeFontPadding=true：按字体实际 ascent/descent 留边；
+    // - lineHeight 下限 1.5×字号（已有更大行高保持不变）；
+    // - LineHeightStyle Trim.None：首尾行不裁行高盒。
+    fun TextStyle.withFamily(): TextStyle {
+        val minLineHeight = (fontSize.value * 1.5f).sp
+        return copy(
+            fontFamily = family,
+            shadow = shadow,
+            lineHeight = if (lineHeight.value < minLineHeight.value) {
+                minLineHeight
+            } else {
+                lineHeight
+            },
+            platformStyle = PlatformTextStyle(includeFontPadding = true),
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Center,
+                trim = LineHeightStyle.Trim.None,
+            ),
+        )
+    }
     return Typography(
         displayLarge = displayLarge.withFamily(),
         displayMedium = displayMedium.withFamily(),

@@ -65,6 +65,8 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.BackgroundImportResult
 import com.yieyu.core.ui.BackgroundImageStore
+import com.yieyu.core.ui.BackgroundVideoImportResult
+import com.yieyu.core.ui.BackgroundVideoStore
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.backgroundImageTransform
@@ -97,6 +99,7 @@ import kotlinx.coroutines.launch
 class AppearanceViewModel @Inject constructor(
     private val repository: ThemeSettingsRepository,
     private val backgroundStore: BackgroundImageStore,
+    private val backgroundVideoStore: BackgroundVideoStore,
 ) : ViewModel() {
 
     /** 滑杆拖动中的本地预览；null = 没有未提交的预览，直接用 repository 的值 */
@@ -124,7 +127,7 @@ class AppearanceViewModel @Inject constructor(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
-    fun importBackground(uri: Uri) {
+    fun importBackground(uri: Uri, onResult: (Boolean) -> Unit = {}) {
         if (_busy.value) return
         commitPreview()
         _busy.value = true
@@ -137,13 +140,20 @@ class AppearanceViewModel @Inject constructor(
                             result.failure.userMessage +
                                 if (detail != null) "（$detail）" else "",
                         )
+                        onResult(false)
                     }
                     is BackgroundImportResult.Success -> {
                         val imported = result.imported
                         val oldPath = repository.settings.value.backgroundImagePath
+                        val oldVideo = repository.settings.value.backgroundVideoPath
+                        val oldPoster =
+                            repository.settings.value.backgroundVideoPosterPath
                         repository.update { current ->
                             current.copy(
                                 backgroundImagePath = imported.path,
+                                // 图片/视频二选一：设图片清视频
+                                backgroundVideoPath = null,
+                                backgroundVideoPosterPath = null,
                                 // 换图重置焦点/缩放：旧图的焦点对新图没意义
                                 backgroundFocusX = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
                                 backgroundFocusY = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
@@ -158,6 +168,9 @@ class AppearanceViewModel @Inject constructor(
                             )
                         }
                         if (oldPath != imported.path) backgroundStore.deleteIfOurs(oldPath)
+                        backgroundVideoStore.deleteIfOurs(oldVideo)
+                        backgroundVideoStore.deleteIfOurs(oldPoster)
+                        onResult(true)
                         showMessage(
                             if (imported.accentArgb != null) {
                                 "背景图已更新，强调色已按图片主色生成"
@@ -173,6 +186,7 @@ class AppearanceViewModel @Inject constructor(
                 // repository 落盘等任何一步抛错都要给用户可见反馈，
                 // 以前只有 try-finally，异常直接崩/无声，busy 还看似卡死
                 showMessage("背景图导入失败：${e.message ?: e.javaClass.simpleName}，请重试或改用文件选图")
+                onResult(false)
             } finally {
                 _busy.value = false
             }
@@ -183,19 +197,66 @@ class AppearanceViewModel @Inject constructor(
         if (_busy.value) return
         commitPreview()
         try {
-            val oldPath = repository.settings.value.backgroundImagePath
+            val old = repository.settings.value
             repository.update {
                 it.copy(
                     backgroundImagePath = null,
+                    backgroundVideoPath = null,
+                    backgroundVideoPosterPath = null,
                     backgroundLuminance = null,
                     backgroundLuminanceLow = null,
                     backgroundLuminanceHigh = null,
                 )
             }
-            backgroundStore.deleteIfOurs(oldPath)
-            showMessage("已清除背景图")
+            backgroundStore.deleteIfOurs(old.backgroundImagePath)
+            backgroundVideoStore.deleteIfOurs(old.backgroundVideoPath)
+            backgroundVideoStore.deleteIfOurs(old.backgroundVideoPosterPath)
+            showMessage("已清除背景")
         } catch (e: Throwable) {
-            showMessage("清除背景图失败：${e.message ?: e.javaClass.simpleName}")
+            showMessage("清除背景失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /** 导入动态视频壁纸：复制落盘 + 首帧海报；与背景图二选一 */
+    fun importBackgroundVideo(uri: Uri) {
+        if (_busy.value) return
+        commitPreview()
+        _busy.value = true
+        viewModelScope.launch {
+            try {
+                when (val result = backgroundVideoStore.importDetailed(uri)) {
+                    is BackgroundVideoImportResult.Failure ->
+                        showMessage(result.message)
+                    is BackgroundVideoImportResult.Success -> {
+                        val imported = result.imported
+                        val old = repository.settings.value
+                        repository.update { current ->
+                            current.copy(
+                                backgroundVideoPath = imported.videoPath,
+                                backgroundVideoPosterPath = imported.posterPath,
+                                backgroundImagePath = null,
+                                backgroundLuminance = imported.luminance?.mean,
+                                backgroundLuminanceLow = imported.luminance?.low,
+                                backgroundLuminanceHigh = imported.luminance?.high,
+                            )
+                        }
+                        backgroundStore.deleteIfOurs(old.backgroundImagePath)
+                        backgroundVideoStore.deleteIfOurs(old.backgroundVideoPath)
+                        backgroundVideoStore.deleteIfOurs(
+                            old.backgroundVideoPosterPath,
+                        )
+                        showMessage("动态视频壁纸已启用（循环静音，耗电高于静态图）")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                showMessage(
+                    "视频壁纸导入失败：${e.message ?: e.javaClass.simpleName}",
+                )
+            } finally {
+                _busy.value = false
+            }
         }
     }
 
@@ -396,27 +457,52 @@ fun AppearanceSettingsSection(
         }
     }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia(),
-    ) { uri -> uri?.let(viewModel::importBackground) }
+    // 选图三级兜底自动接力：Photo Picker 失败→SAF OpenDocument→
+    // 文件管理器 ACTION_GET_CONTENT；普通图片必有一条路成功，
+    // 失败提示只是最后保险。launch 抛错与导入失败都触发下一级。
+    val getContentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri -> uri?.let { viewModel.importBackground(it) } }
+    fun launchGetContent() {
+        try {
+            getContentPicker.launch("image/*")
+        } catch (e: Exception) {
+            viewModel.showMessage("这台设备没有可用的选图方式，无法导入背景图")
+        }
+    }
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> uri?.let(viewModel::importBackground) }
-
+    ) { uri ->
+        uri?.let {
+            viewModel.importBackground(it) { ok ->
+                if (!ok) {
+                    viewModel.showMessage("文件选图没导入成功，改用文件管理器再试")
+                    launchGetContent()
+                }
+            }
+        }
+    }
     fun launchFilePicker() {
         try {
             filePicker.launch(arrayOf("image/*"))
-        } catch (e: ActivityNotFoundException) {
-            viewModel.showMessage("这台设备没有可用的文件选择器，无法选图")
-        } catch (e: SecurityException) {
-            viewModel.showMessage("文件选择器被系统拒绝打开，无法选图")
+        } catch (e: Exception) {
+            viewModel.showMessage("文件选择器打不开，改用文件管理器选图")
+            launchGetContent()
         }
     }
-
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        uri?.let {
+            viewModel.importBackground(it) { ok ->
+                if (!ok) {
+                    viewModel.showMessage("相册选图没导入成功，改用文件选图再试")
+                    launchFilePicker()
+                }
+            }
+        }
+    }
     fun launchPhotoPicker() {
-        // 部分 ROM 没有系统 Photo Picker（或声明了却打不开）：
-        // 先查可用性，不可用/启动抛错都自动降级文件选图并明说，
-        // 以前直接 launch，抛 ActivityNotFoundException 就是点了没反应/闪退
         if (!ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
             viewModel.showMessage("系统相册选图不可用，已改用文件选图")
             launchFilePicker()
@@ -426,12 +512,19 @@ fun AppearanceSettingsSection(
             photoPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
             )
-        } catch (e: ActivityNotFoundException) {
+        } catch (e: Exception) {
             viewModel.showMessage("系统相册选图打不开，已改用文件选图")
             launchFilePicker()
-        } catch (e: SecurityException) {
-            viewModel.showMessage("系统相册选图被拒绝，已改用文件选图")
-            launchFilePicker()
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let(viewModel::importBackgroundVideo) }
+    fun launchVideoPicker() {
+        try {
+            videoPicker.launch(arrayOf("video/*"))
+        } catch (e: Exception) {
+            viewModel.showMessage("文件选择器打不开，无法选视频")
         }
     }
 
@@ -478,6 +571,7 @@ fun AppearanceSettingsSection(
                 contentAlignment = Alignment.Center,
             ) {
                 val path = settings.backgroundImagePath
+                    ?: settings.backgroundVideoPosterPath
                 if (path != null && File(path).isFile) {
                     AsyncImage(
                         model = coil.request.ImageRequest.Builder(context)
@@ -534,7 +628,11 @@ fun AppearanceSettingsSection(
                     )
                 } else {
                     Text(
-                        text = "未设置背景图（强调色渐变底）",
+                        text = if (settings.backgroundVideoPath != null) {
+                            "动态视频壁纸已启用（首帧预览）"
+                        } else {
+                            "未设置背景图（强调色渐变底）"
+                        },
                         color = tokens.onBackgroundVariant,
                         style = MaterialTheme.typography.labelMedium,
                     )
@@ -598,13 +696,28 @@ fun AppearanceSettingsSection(
                 ) {
                     Text("文件选图")
                 }
-                if (settings.backgroundImagePath != null) {
+                TextButton(
+                    onClick = { launchVideoPicker() },
+                    enabled = !busy,
+                ) {
+                    Text("视频壁纸")
+                }
+                if (settings.backgroundImagePath != null ||
+                    settings.backgroundVideoPath != null
+                ) {
                     TextButton(
                         onClick = viewModel::clearBackground,
                         enabled = !busy,
                     ) { Text("清除") }
                 }
             }
+            Text(
+                text = "背景图与视频壁纸二选一。视频壁纸循环静音播放，耗电高于静态图；" +
+                    "后台、省电模式或低电量时自动暂停用首帧。毛玻璃采样不到动态画面，" +
+                    "玻璃面按首帧模糊。",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onBackgroundVariant,
+            )
             message?.let { msg ->
                 Text(
                     text = msg,

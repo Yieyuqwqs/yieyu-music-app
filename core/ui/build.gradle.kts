@@ -33,5 +33,10 @@ dependencies {
     // AppBackground 漂移的前台判断（LocalLifecycleOwner）
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.hilt.android)
+    // 动态视频壁纸背景层（ExoPlayer 静音循环）
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.common)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
     ksp(libs.hilt.compiler)
 }

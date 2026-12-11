@@ -673,3 +673,60 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeEqEnabled(
     yieyu_session *session = (yieyu_session *) (intptr_t) handle;
     return yieyu_session_eq_enabled(session) != 0 ? JNI_TRUE : JNI_FALSE;
 }
+
+// ---- 会话上的人声 / R128 响度 / 假无损（第一波四内核接线）----
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetVocal(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jint mode, jfloat strength) {
+    return (jint) yieyu_session_set_vocal(
+            (yieyu_session *) (intptr_t) handle, (int) mode, (float) strength);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeLoudnessSnapshot(
+        JNIEnv *env, jobject /*thiz*/, jlong handle,
+        jdoubleArray doubles, jlongArray longs) {
+    if (doubles == nullptr || longs == nullptr) return JNI_FALSE;
+    if (env->GetArrayLength(doubles) < 6 || env->GetArrayLength(longs) < 2 ||
+        env->ExceptionCheck()) {
+        return JNI_FALSE;
+    }
+    yieyu_session_loudness snap;
+    if (yieyu_session_loudness_snapshot(
+                (yieyu_session *) (intptr_t) handle, &snap) == 0) {
+        return JNI_FALSE;
+    }
+    const jdouble values[6] = {snap.momentary_lufs, snap.short_term_lufs,
+                               snap.integrated_lufs, snap.true_peak_dbtp,
+                               snap.sample_peak_dbfs, snap.duration_seconds};
+    const jlong counts[2] = {(jlong) snap.frames, (jlong) snap.gated_blocks};
+    env->SetDoubleArrayRegion(doubles, 0, 6, values);
+    env->SetLongArrayRegion(longs, 0, 2, counts);
+    return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeLosslessReport(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jfloatArray out) {
+    if (out == nullptr || env->GetArrayLength(out) < 5 ||
+        env->ExceptionCheck()) {
+        return JNI_FALSE;
+    }
+    yieyu_session_lossless report;
+    if (yieyu_session_lossless_report(
+                (yieyu_session *) (intptr_t) handle, &report) == 0) {
+        return JNI_FALSE;
+    }
+    const jfloat values[5] = {report.cutoff_hz, report.drop_db,
+                              (jfloat) report.confidence,
+                              (jfloat) report.verdict,
+                              report.analyzed_seconds};
+    env->SetFloatArrayRegion(out, 0, 5, values);
+    return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeResetAnalysis(
+        JNIEnv *, jobject /*thiz*/, jlong handle) {
+    yieyu_session_reset_analysis((yieyu_session *) (intptr_t) handle);
+}

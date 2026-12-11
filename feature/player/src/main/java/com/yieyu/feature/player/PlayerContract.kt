@@ -102,6 +102,15 @@ data class PlayerUiState(
     val loudnessTargetDb: Float = -16f,
     /** 响度均衡当前施加增益 dB（null = 关/未测出） */
     val loudnessGainDb: Float? = null,
+    /** 人声：0=原唱 1=伴奏 2=人声增强；强度 0..1 */
+    val vocalMode: Int = 0,
+    val vocalStrength: Float = 0.8f,
+    /** R128 实测 Integrated LUFS / 真峰值 dBTP；null = 未测出 */
+    val loudnessMeasuredLufs: Float? = null,
+    val truePeakDbtp: Float? = null,
+    /** 假无损判定摘要；null = 还没开始分析 */
+    val losslessSummary: String? = null,
+    val silenceTrimEnabled: Boolean = false,
     /** 定时关闭剩余 ms */
     val sleepRemainingMs: Long? = null,
     val sleepAfterCurrent: Boolean = false,
@@ -197,6 +206,8 @@ sealed interface PlayerIntent : MviIntent {
     data class CrossfadeChanged(val ms: Int) : PlayerIntent
     data class GaplessToggled(val enabled: Boolean) : PlayerIntent
     data class LoudnessChanged(val enabled: Boolean, val targetDb: Float) : PlayerIntent
+    data class VocalChanged(val mode: Int, val strength: Float) : PlayerIntent
+    data class SilenceTrimToggled(val enabled: Boolean) : PlayerIntent
     /** 定时关闭：minutes 非空到时停；stopAfterCurrent 播完本曲停 */
     data class SleepTimerSet(val minutes: Int?, val stopAfterCurrent: Boolean) : PlayerIntent
     data object SleepTimerCancelled : PlayerIntent

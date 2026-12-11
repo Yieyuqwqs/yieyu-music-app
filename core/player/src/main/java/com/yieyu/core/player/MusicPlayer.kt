@@ -61,11 +61,23 @@ data class PlaybackState(
     val crossfadeMs: Int = 0,
     /** 无缝播放开关 */
     val gaplessEnabled: Boolean = true,
-    /** 响度均衡开关与目标（输入 RMS dBFS） */
+    /** 响度均衡开关与目标（Integrated LUFS，-20..-12） */
     val loudnessEnabled: Boolean = false,
     val loudnessTargetDb: Float = -16f,
     /** 响度均衡当前实际施加的增益 dB（关/还没测出来 = null，界面如实显示） */
     val loudnessGainDb: Float? = null,
+    /** 人声：0=原唱 1=伴奏 2=人声增强；强度 0..1 */
+    val vocalMode: Int = 0,
+    val vocalStrength: Float = 0.8f,
+    /** 当前曲实测响度 LUFS（Integrated，前 3s 为 Short-term；null = 还没测出） */
+    val loudnessMeasuredLufs: Float? = null,
+    /** 当前曲真峰值 dBTP（null = 还没测出） */
+    val truePeakDbtp: Float? = null,
+    /** 假无损判定摘要（如「大概率真无损 · 截止 20.2kHz · 置信 100」；
+     *  未知时含已分析秒数；null = 还没开始分析） */
+    val losslessSummary: String? = null,
+    /** 首尾静音裁剪开关 */
+    val silenceTrimEnabled: Boolean = false,
     /** 定时关闭剩余 ms；null = 没设定时 */
     val sleepRemainingMs: Long? = null,
     /** 定时模式：播完当前曲停（与 sleepRemainingMs 互斥） */
@@ -140,6 +152,20 @@ fun interface PlayUrlProvider {
     suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource
 }
 
+/**
+ * 波形峰值快照（独立流，仿 positionMs：塞进 PlaybackState 会让整页
+ * 跟着 1Hz 波形更新重组）。[peaks] 每桶 0..1，-1 = 未知（没播到，
+ * 界面画占位细线，不假装静音）；空数组 = 无波形，进度条回退细轨。
+ */
+class WaveformState(
+    val peaks: FloatArray = FloatArray(0),
+    val coverage: Float = 0f,
+) {
+    companion object {
+        val EMPTY = WaveformState()
+    }
+}
+
 /** 只负责播放网络 URL 流的抽象 */
 interface MusicPlayer {
     val state: StateFlow<PlaybackState>
@@ -155,6 +181,10 @@ interface MusicPlayer {
      */
     val positionMs: StateFlow<Long>
         get() = EMPTY_POSITION_MS
+
+    /** 波形峰值独立流（约 1Hz、覆盖变化才更新）；默认恒空流给 fake 用 */
+    val waveform: StateFlow<WaveformState>
+        get() = EMPTY_WAVEFORM
 
     /** 频谱（0..1 归一化），由 JNI/C++ 抽头实时产出 */
     val spectrum: StateFlow<FloatArray>
@@ -296,8 +326,14 @@ interface MusicPlayer {
     /** 无缝播放开关；持久化 */
     fun setGaplessEnabled(enabled: Boolean) = Unit
 
-    /** 响度均衡开关 + 目标 RMS dBFS（-24..-8）；持久化 */
+    /** 响度均衡开关 + 目标 Integrated LUFS（-20..-12）；持久化 */
     fun setLoudness(enabled: Boolean, targetDb: Float) = Unit
+
+    /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1；持久化 */
+    fun setVocal(mode: Int, strength: Float) = Unit
+
+    /** 首尾静音裁剪开关；持久化 */
+    fun setSilenceTrim(enabled: Boolean) = Unit
 
     /** 蓝牙 / 车载歌词策略；持久化，立即改写会话 metadata（不重建播放源） */
     fun setCarLyricMode(mode: CarLyricMode) = Unit
@@ -334,5 +370,9 @@ interface MusicPlayer {
     companion object {
         /** [positionMs] 的默认替身：共享恒 0 流，不给每个 fake 各造一个 */
         val EMPTY_POSITION_MS: StateFlow<Long> = MutableStateFlow(0L)
+
+        /** [waveform] 的默认替身：共享恒空流 */
+        val EMPTY_WAVEFORM: StateFlow<WaveformState> =
+            MutableStateFlow(WaveformState.EMPTY)
     }
 }
