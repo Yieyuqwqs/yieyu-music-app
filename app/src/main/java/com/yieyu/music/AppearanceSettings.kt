@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
@@ -67,7 +68,8 @@ import com.yieyu.core.ui.BackgroundImageStore
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.backgroundImageTransform
-import com.yieyu.core.ui.lyricDepthBlur
+import com.yieyu.core.domain.util.LyricTiming
+import com.yieyu.core.ui.lyricFocusLayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
@@ -785,7 +787,11 @@ fun AppearanceSettingsSection(
                                     tokens.onBackground
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.lyricDepthBlur(distance = distance),
+                                modifier = Modifier.lyricFocusLayer(
+                                    distance = distance,
+                                    alpha = rememberUpdatedState(LyricTiming.depthAlpha(distance)),
+                                    scale = rememberUpdatedState(if (distance == 0) 1.08f else 1f),
+                                ),
                             )
                         }
                     }
