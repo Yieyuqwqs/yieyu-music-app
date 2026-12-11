@@ -152,13 +152,14 @@ class DeviceSceneController @Inject constructor(
             next = nextScene,
             autoSwitch = config.autoSwitch,
         )
-        if (transition.captureInto != null) {
+        transition.captureInto?.let { captureInto ->
             val captured = captureCurrent()
-            updateConfig { it.withProfile(transition.captureInto, captured) }
+            updateConfig { it.withProfile(captureInto, captured) }
         }
-        if (transition.apply != null) {
-            applyProfile(_config.value.profileOf(transition.apply))
-            appliedScene = transition.apply
+        val applyScene = transition.apply
+        if (applyScene != null) {
+            applyProfile(_config.value.profileOf(applyScene))
+            appliedScene = applyScene
         } else if (nextScene == null) {
             // 切到不参与场景的设备：保持当前声音，appliedScene 不动，
             // 回到原场景设备时判定为同场景不重复套用（声音本来就是它）
