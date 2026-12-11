@@ -8,9 +8,7 @@ package com.yieyu.core.customsource
 
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsException
-import com.dokar.quickjs.QuickJsInterruptedException
 import com.dokar.quickjs.binding.function
-import com.dokar.quickjs.evaluate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -18,14 +16,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,6 +32,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 一次脚本初始化的结果：声明能力 + 更新提示 + 脚本日志（给用户看） */
 data class SandboxInitOutcome(
@@ -47,9 +48,16 @@ data class SandboxInitOutcome(
  * 同一脚本的两次解析之间没有任何共享状态可串扰；代价是顶层代码每次
  * 重跑，这正是落雪脚本的预期模型（它们本就按次请求设计）。
  *
- * 线程模型：所有 evaluate 经 [evalMutex] 串行；HTTP/定时器完成时在
- * 会话作用域里排队投递回调。超时靠协程取消中断引擎（死循环也停得下），
- * 会话结束直接 close 整个上下文，不试图「修复」一个跑坏的脚本。
+ * 线程模型：所有 evaluate 在本会话的专用单线程上串行；HTTP/定时器完成时
+ * 在会话作用域里排队投递回调。
+ *
+ * 死循环：钉死的 quickjs-kt 1.0.0-alpha13 没有中断处理器（新版有，但与
+ * 项目 Kotlin 2.0 不兼容，见 libs.versions.toml），native evaluate 一旦
+ * 进入死循环，协程取消也停不下它。所以 evaluate 隔离在专用守护线程上，
+ * 调用方超时即放弃等待、把该线程降到最低优先级并标记会话中毒（不再
+ * close 引擎——close 会等 native 锁，同样挂死）；中毒线程会空转到进程
+ * 结束，这是降级引擎的已知代价，全局中毒数有上限防 CPU 被逐个吃光。
+ * 会话正常结束直接 close 整个上下文，不试图「修复」一个跑坏的脚本。
  */
 class QuickJsSandbox(
     private val script: String,
@@ -59,7 +67,18 @@ class QuickJsSandbox(
     private val json = Json { ignoreUnknownKeys = true }
     private val engine: QuickJs = QuickJs.create(Dispatchers.Default)
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val evalMutex = Mutex()
+
+    // evaluate 专用单线程：既串行化引擎访问，也把可能的死循环隔离在
+    // 一条可放弃的守护线程上，不拖住调用方和协程调度器。
+    @Volatile private var evalThread: Thread? = null
+    private val evalExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "quickjs-sandbox").apply {
+            isDaemon = true
+            evalThread = this
+        }
+    }
+    private val evalDispatcher = evalExecutor.asCoroutineDispatcher()
+    @Volatile private var poisoned = false
     private val requestSemaphore = Semaphore(SandboxLimits.MAX_CONCURRENT_REQUESTS)
 
     private val logs = mutableListOf<String>()
@@ -72,6 +91,13 @@ class QuickJsSandbox(
     @Volatile private var closed = false
 
     init {
+        if (poisonedEngines.get() >= MAX_POISONED_ENGINES) {
+            runCatching { engine.close() }
+            evalExecutor.shutdownNow()
+            throw CustomSourceException(
+                "自定义源沙箱多次执行超时，已暂停运行脚本以免占满 CPU，重启应用后恢复",
+            )
+        }
         engine.memoryLimit = SandboxLimits.MEMORY_LIMIT_BYTES
         engine.maxStackSize = SandboxLimits.MAX_STACK_BYTES
         bindHostFunctions()
@@ -116,7 +142,17 @@ class QuickJsSandbox(
         if (closed) return
         closed = true
         sessionScope.cancel()
-        runCatching { engine.close() }
+        if (poisoned) {
+            // native evaluate 还在死循环里，engine.close() 会等引擎锁
+            // 一起挂死——放弃引擎与线程（已降最低优先级）才是唯一出路。
+            evalExecutor.shutdownNow()
+            return
+        }
+        // 关闭排队在 evaluate 线程上：前面有未完的 evaluate 就等它结束
+        // 再关，调用方永不被 native 锁拖住；真死循环则关闭任务永不执行，
+        // 与中毒放弃等价。
+        evalExecutor.execute { runCatching { engine.close() } }
+        evalExecutor.shutdown()
     }
 
     // ---------------------------------------------------------------- 宿主绑定
@@ -269,24 +305,32 @@ class QuickJsSandbox(
     // ---------------------------------------------------------------- 引擎执行
 
     private suspend fun evaluate(code: String, filename: String) {
+        if (poisoned || closed) {
+            throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
+        }
+        val done = sessionScope.async(evalDispatcher) {
+            engine.evaluate<Unit>(code, filename = filename)
+        }
         try {
-            evalMutex.withLock {
-                withTimeout(SandboxLimits.EVALUATE_TIMEOUT_MS) {
-                    engine.evaluate<Unit>(code, filename = filename)
+            withTimeoutOrNull(SandboxLimits.EVALUATE_TIMEOUT_MS) { done.await() }
+                ?: run {
+                    // native 层停不下来：标记中毒、降线程优先级、放弃等待。
+                    poisoned = true
+                    poisonedEngines.incrementAndGet()
+                    evalThread?.priority = Thread.MIN_PRIORITY
+                    throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
                 }
-            }
-        } catch (e: QuickJsInterruptedException) {
-            throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
-        } catch (e: TimeoutCancellationException) {
-            throw CustomSourceException("脚本执行超时被沙箱中断（可能陷入死循环）")
         } catch (e: QuickJsException) {
             throw CustomSourceException(formatScriptError(e))
         }
     }
 
     private fun formatScriptError(e: QuickJsException): String {
-        val where = e.lineNumber?.let { line -> "（第 $line 行）" }.orEmpty()
-        val message = e.message?.lineSequence()?.firstOrNull()?.take(300)
+        // alpha13 的异常只有 message（可能带 JS 栈），行号从栈文本里取。
+        val raw = e.message.orEmpty()
+        val line = SCRIPT_LOCATION.find(raw)?.groupValues?.get(1)
+        val where = line?.let { "（第 $it 行）" }.orEmpty()
+        val message = raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(300)
             ?: "脚本执行出错"
         return "脚本错误$where：$message"
     }
@@ -346,5 +390,10 @@ class QuickJsSandbox(
 
     private companion object {
         const val INIT_GRACE_MS = 800L
+
+        /** 死循环放弃的引擎上限：再多就暂停沙箱，防空转线程吃光 CPU */
+        const val MAX_POISONED_ENGINES = 4
+        val poisonedEngines = AtomicInteger(0)
+        val SCRIPT_LOCATION = Regex("""\.js:(\d+)""")
     }
 }

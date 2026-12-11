@@ -31,7 +31,7 @@ configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configu
     resolutionStrategy.dependencySubstitution {
         substitute(module("io.github.dokar3:quickjs-kt-android"))
             // 版本与 catalog 的 quickjsKt 保持一致（preflight 的 catalog 检查不认 versions 访问器）
-            .using(module("io.github.dokar3:quickjs-kt-jvm:1.1.3"))
+            .using(module("io.github.dokar3:quickjs-kt-jvm:1.0.0-alpha13"))
     }
 }
 
