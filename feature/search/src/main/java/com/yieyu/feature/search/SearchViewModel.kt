@@ -8,6 +8,7 @@ import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
 import com.yieyu.core.domain.repository.SearchHistoryRepository
+import com.yieyu.core.domain.repository.SongPartsRepository
 import com.yieyu.core.domain.usecase.SearchMusicUseCase
 import com.yieyu.core.domain.usecase.GetSuggestionsUseCase
 import com.yieyu.core.mvi.MviViewModel
@@ -30,6 +31,7 @@ class SearchViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val favorites: FavoriteRepository,
     private val downloads: DownloadRepository,
+    private val songParts: SongPartsRepository,
 ) : MviViewModel<SearchUiState, SearchIntent, SearchEffect>(SearchUiState()) {
 
     override val reducer: Reducer<SearchUiState, SearchIntent> = SearchReducer
@@ -148,6 +150,15 @@ class SearchViewModel @Inject constructor(
 
                 is SearchIntent.DownloadSong -> downloadSong(intent.song, intent.quality)
 
+                is SearchIntent.PlayPart -> {
+                    player.play(intent.part.song, intent.parts.map { it.song })
+                    sendEffect(
+                        SearchEffect.ShowMessage(
+                            "P${intent.part.page}：${intent.part.title}",
+                        ),
+                    )
+                }
+
                 is SearchIntent.RefreshFavorites -> dispatch(
                     SearchIntent.FavoritesLoaded(
                         favorites.favorites().map { it.favoriteKey() }.toSet(),
@@ -164,6 +175,11 @@ class SearchViewModel @Inject constructor(
     }
 
     // ---- 歌曲操作菜单入口（UI 经 Intent 调用，这里是同一套逻辑的显式 API）----
+
+    /** 菜单「选择分P」展开时拉列表（哔哩多P）；失败抛给菜单如实呈现 */
+    suspend fun loadParts(song: Song): List<com.yieyu.core.domain.model.SongPart> =
+        songParts.parts(song)
+
     fun playNext(song: Song) = dispatch(SearchIntent.PlayNext(song))
 
     fun enqueue(song: Song) = dispatch(SearchIntent.Enqueue(song))

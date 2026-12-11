@@ -14,6 +14,7 @@ import io.github.proify.lyricon.provider.IProviderService
 import io.github.proify.lyricon.provider.IRemoteService
 import io.github.proify.lyricon.provider.ProviderInfo
 import io.github.proify.lyricon.provider.internal.connection.RemoteServiceReceiver
+import kotlinx.serialization.encodeToString
 
 /**
  * 提供端暴露给中心服务的注册 AIDL 适配器。

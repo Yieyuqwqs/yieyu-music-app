@@ -9,6 +9,7 @@ import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
 import com.yieyu.core.network.source.PlatformHttp
 import com.yieyu.core.network.source.SourceProtocol
+import com.yieyu.core.network.source.bool
 import com.yieyu.core.network.source.int
 import com.yieyu.core.network.source.long
 import com.yieyu.core.network.source.str
@@ -34,7 +35,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * - 哔哩 / 网易云扫码端点实测 200 且结构确认；
  * - 酷狗扫码需 Web 签名，本机出口实测回 error_code=20010（签名/风控），
  *   按公开协议实现、服务端拒绝时如实把错误码给用户，不假装成功；
- * - 汽水扫码实测回 4031「当前版本过低」，同上如实呈现；
+ * - 汽水扫码 2026-12-11 实测：只带 aid 必回 4031「当前版本过低」
+ *   （服务端按旧 Mac 客户端判版本，与 version 参数无关）；带齐 PC 端
+ *   公共参数（关键是 is_from_ttaccountsdk=1，见 [qishuiPassportQuery]）
+ *   后 get_qrcode 回 success 出码、check_qrconnect 回 status=new；
  * - QQ ptlogin 本机出口超时，按 ptlogin→OAuth→musicu 公开链路实现。
  *
  * cookie 只进 [PlatformAccountStore]（加密存储），不进日志/异常文案。
@@ -284,54 +288,153 @@ class PlatformLoginClient @Inject constructor(
         }
     }
 
+    /**
+     * 汽水 passport 公共参数（PC 端形态，2026-12-11 逐项二分实测）：
+     * - 只带 aid、或只补 version_name/version_code（数字/点分）/sdk_version/
+     *   device_platform/channel 等，一律 4031「当前版本过低，需要 2.8.8+」；
+     * - 决定项是 is_from_ttaccountsdk=1：缺了服务端按旧 Mac 客户端判版本，
+     *   带上后 version_code 取 2.8.8 / 3.0.0 / 3.5.2 均出码（UA 无关）。
+     *   这里取现行 PC 端的 3.5.2，服务端将来抬门槛只改这一处；
+     * - next 缺失回 error_code=3，get_qrcode 与 check_qrconnect 都要带。
+     * 设备指纹类参数（device_id/msToken/x-tt-passport-* 头）实测非出码必需，
+     * 不造假指纹；真机若遇 error_code=7 限流，轮询按临时限流等待（见下）。
+     */
+    private fun qishuiPassportQuery(): String = queryOf(
+        linkedMapOf(
+            "aid" to "386088",
+            "version_code" to "3.5.2",
+            "device_platform" to "PC",
+            "is_from_ttaccountsdk" to "1",
+            "is_new_login" to "1",
+        ),
+    )
+
     private suspend fun startQishuiQr(): QrLoginSession {
-        val root = getJson(
-            "https://api.qishui.com/passport/web/get_qrcode/?aid=386088",
-            MusicPlatform.QISHUI,
+        val resp = raw(
+            "GET",
+            "https://api.qishui.com/passport/web/get_qrcode/?${qishuiPassportQuery()}" +
+                "&next=${PlatformHttp.encode(QISHUI_PASSPORT_NEXT)}" +
+                "&need_logo=false&need_short_url=false",
         )
-        val data = root?.get("data") as? JsonObject
+        if (resp.code !in 200..299) {
+            throw PlatformLoginException("汽水二维码生成失败（HTTP ${resp.code}），请稍后重试")
+        }
+        val data = parseJson(resp.text)?.get("data") as? JsonObject
         val errorCode = data?.int("error_code")
-        val qr = data?.str("qrcode_url") ?: data?.str("url") ?: data?.str("qrcode")
-        val token = data?.str("token")
-        if (qr.isNullOrBlank() || token.isNullOrBlank()) {
+        // 二维码内容用服务端下发的 qrcode_index_url 原样（官方扫码地址）；
+        // data.qrcode 是 base64 PNG，不当文本编码
+        val qr = data?.str("qrcode_index_url")?.takeIf { it.isNotBlank() }
+        val token = data?.str("token")?.takeIf { it.isNotBlank() }
+        if (qr == null || token == null) {
             val desc = data?.str("description")?.takeIf { it.isNotBlank() }
             throw PlatformLoginException(
                 "汽水扫码被服务端拒绝" +
                     (if (errorCode != null) "（error_code=$errorCode）" else "") +
-                    (if (desc != null) "：$desc" else "，实验性功能，稍后重试"),
+                    (if (desc != null) "：$desc" else "，请稍后重试"),
             )
         }
-        return QrLoginSession(MusicPlatform.QISHUI, qr, null, token)
+        return QrLoginSession(
+            platform = MusicPlatform.QISHUI,
+            qrContent = qr,
+            qrPng = null,
+            token = token,
+            extra = mapOf(
+                // passport_csrf_token 等会话 cookie 必须带到轮询/确认收尾
+                "cookie" to CookieHeaders.merge(null, resp.setCookies),
+                "is_frontier" to (data.bool("is_frontier") ?: false).toString(),
+            ),
+        )
     }
 
     private suspend fun pollQishuiQr(session: QrLoginSession): QrPollResult {
+        val body = queryOf(
+            linkedMapOf(
+                "need_logo" to "false",
+                "need_short_url" to "false",
+                "is_frontier" to (session.extra["is_frontier"] ?: "false"),
+                "token" to session.token,
+                "is_new_login" to "1",
+                "next" to QISHUI_PASSPORT_NEXT,
+            ),
+        )
         val resp = raw(
             "POST",
-            "https://api.qishui.com/passport/web/check_qrconnect/?aid=386088",
-            body = "token=${PlatformHttp.encode(session.token)}",
+            "https://api.qishui.com/passport/web/check_qrconnect/?${qishuiPassportQuery()}",
+            headers = buildMap {
+                session.extra["cookie"]?.takeIf { it.isNotBlank() }
+                    ?.let { put("Cookie", it) }
+                put("x-ss-stub", md5Hex(body).uppercase())
+            },
+            body = body,
             contentType = "application/x-www-form-urlencoded",
         )
-        val root = parseJson(resp.text)
-        val data = root?.get("data") as? JsonObject
-        val status = data?.str("status") ?: root?.str("status")
-        return when {
-            status == "confirmed" || data?.int("error_code") == 0 && resp.setCookies.isNotEmpty() -> {
-                val cookie = CookieHeaders.merge(null, resp.setCookies)
-                if (!hasLoginCookie(MusicPlatform.QISHUI, cookie)) {
-                    QrPollResult.Failed("汽水已确认，但没拿到 sessionid，实验性功能请重试")
-                } else {
-                    store.save(MusicPlatform.QISHUI, cookie, nickname = null)
-                    QrPollResult.Success(store.account(MusicPlatform.QISHUI))
-                }
-            }
-            status == "scanned" -> QrPollResult.Scanned
-            status == "expired" -> QrPollResult.Expired
-            data?.int("error_code") != null && data.int("error_code") != 0 ->
-                QrPollResult.Failed(
-                    "汽水扫码被拒绝（error_code=${data.int("error_code")}），实验性功能",
-                )
-            else -> QrPollResult.Waiting
+        val data = parseJson(resp.text)?.get("data") as? JsonObject
+            ?: return QrPollResult.Failed("汽水扫码状态返回异常")
+        val errorCode = data.int("error_code")
+        val status = data.str("status") ?: data.int("status")?.toString()
+        return when (qishuiQrState(errorCode, status, data.bool("logged_in") == true)) {
+            QishuiQrState.WAITING, QishuiQrState.RATE_LIMITED -> QrPollResult.Waiting
+            QishuiQrState.SCANNED -> QrPollResult.Scanned
+            QishuiQrState.EXPIRED -> QrPollResult.Expired
+            QishuiQrState.SECOND_VERIFY -> QrPollResult.Failed(
+                "汽水要求二次验证（error_code=2046），本 App 不绕过验证；" +
+                    "请先在汽水/抖音 App 内完成验证，再重新扫码",
+            )
+            QishuiQrState.FAILED -> QrPollResult.Failed(
+                "汽水扫码被拒绝（error_code=$errorCode）" +
+                    (data.str("description")?.takeIf { it.isNotBlank() }
+                        ?.let { "：$it" } ?: ""),
+            )
+            QishuiQrState.CONFIRMED -> finishQishuiQr(session, data, resp.setCookies)
         }
+    }
+
+    /**
+     * 确认收尾：登录态可能在响应体（session_cookie/sessionid）、本次
+     * Set-Cookie，或要跟着 redirect_url 走一跳才下发。redirect 只跟
+     * https + 汽水自有域名，cookie 绝不发去别家。
+     */
+    private suspend fun finishQishuiQr(
+        session: QrLoginSession,
+        data: JsonObject,
+        setCookies: List<String>,
+    ): QrPollResult {
+        var cookie = CookieHeaders.merge(session.extra["cookie"], setCookies)
+        val bodyParts = listOfNotNull(
+            data.str("session_cookie"),
+            data.str("cookie"),
+            data.str("sessionid")?.let { "sessionid=$it" },
+            (data["auth"] as? JsonObject)?.str("sessionid")?.let { "sessionid=$it" },
+        )
+        cookie = CookieHeaders.merge(cookie, bodyParts)
+        var redirect = data.str("redirect_url")?.takeIf { it.isNotBlank() }
+        var hops = 0
+        while (!hasLoginCookie(MusicPlatform.QISHUI, cookie) &&
+            redirect != null && hops < 3
+        ) {
+            val target = redirect
+            if (!isQishuiHttpsUrl(target)) break
+            val resp = raw(
+                "GET",
+                target,
+                headers = mapOf("Cookie" to cookie),
+            )
+            cookie = CookieHeaders.merge(cookie, resp.setCookies)
+            redirect = resp.header("Location")?.takeIf { it.isNotBlank() }
+            hops++
+        }
+        if (!hasLoginCookie(MusicPlatform.QISHUI, cookie)) {
+            return QrPollResult.Failed("汽水已确认，但没拿到登录 cookie，请重新扫码")
+        }
+        store.save(MusicPlatform.QISHUI, cookie, nickname = null)
+        return QrPollResult.Success(store.account(MusicPlatform.QISHUI))
+    }
+
+    private fun isQishuiHttpsUrl(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            (host == "qishui.com" || host.endsWith(".qishui.com"))
     }
 
     private suspend fun startQqQr(): QrLoginSession {
@@ -622,8 +725,13 @@ class PlatformLoginClient @Inject constructor(
     }
 
     /**
-     * 哔哩收藏夹：nav 拿 mid → created/list-all（自建收藏夹，含默认收藏夹）。
-     * nav 匿名实测 code=-101/isLogin=false；登录 cookie 后待真机验证。
+     * 哔哩收藏夹：nav 拿 mid → created/list-all（自建，含默认收藏夹）+
+     * collected/list（收藏的别人的收藏夹，分页）。两类 id 都是 media_id，
+     * 导入都走 fav/resource/list。
+     * 匿名实测：nav code=-101/isLogin=false；created/collected 对任意
+     * up_mid 都回 code=0 但 data=null（隐私默认不公开），登录 cookie 后
+     * 结构按官方协议解析，待真机验证。collected 拉不到不拖垮自建列表
+     * （与 QQ 收藏歌单同策略）。
      */
     private suspend fun bilibiliMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.BILIBILI)
@@ -659,7 +767,31 @@ class PlatformLoginClient @Inject constructor(
                 "哔哩收藏夹拉取被拒绝（code=$code），登录可能已过期",
             )
         }
-        return parseBilibiliFavFolders(root)
+        val playlists = parseBilibiliFavFolders(root).toMutableList()
+        // 收藏的收藏夹：collected/list 分页（ps=20，has_more 推进，上限 10 页防死循环）
+        runCatching {
+            var pn = 1
+            while (pn <= 10) {
+                val collected = getJson(
+                    "https://api.bilibili.com/x/v3/fav/folder/collected/list" +
+                        "?pn=$pn&ps=20&up_mid=$mid&platform=web",
+                    MusicPlatform.BILIBILI,
+                    headers = headers,
+                )
+                if ((collected?.int("code") ?: 0) != 0) break
+                val page = parseBilibiliCollectedFolders(collected)
+                if (page.isEmpty()) break
+                playlists += page
+                val hasMore = ((collected?.get("data") as? JsonObject)
+                    ?.get("has_more") as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.content == "true"
+                if (!hasMore) break
+                pn++
+            }
+        }.onFailure { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+        return playlists.distinctBy { it.id }
     }
 
     private suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
@@ -787,6 +919,38 @@ class PlatformLoginClient @Inject constructor(
 
     private companion object {
         const val MAX_BODY_BYTES = 4 * 1024 * 1024
+
+        /** 汽水 passport 的 next（缺失回 error_code=3，实测） */
+        const val QISHUI_PASSPORT_NEXT = "https://api.qishui.com"
+    }
+}
+
+/** 汽水 check_qrconnect 状态归一（纯函数，单测喂实测形态） */
+internal enum class QishuiQrState {
+    WAITING, SCANNED, EXPIRED, CONFIRMED, RATE_LIMITED, SECOND_VERIFY, FAILED,
+}
+
+/**
+ * 判定顺序有讲究：error_code=2 是过期、status="2" 却是已扫码，
+ * 先认 error_code 的过期/限流/二次验证，再认确认与扫码状态。
+ * error_code=7 是临时限流（访问太频繁），绝不判失败，继续等。
+ */
+internal fun qishuiQrState(
+    errorCode: Int?,
+    status: String?,
+    loggedIn: Boolean,
+): QishuiQrState {
+    val normalized = status?.trim()?.lowercase()
+    return when {
+        errorCode == 2046 -> QishuiQrState.SECOND_VERIFY
+        errorCode == 2 || normalized in setOf("expired", "expire", "timeout") ->
+            QishuiQrState.EXPIRED
+        normalized in setOf("confirmed", "success", "3") || loggedIn ->
+            QishuiQrState.CONFIRMED
+        errorCode == 7 -> QishuiQrState.RATE_LIMITED
+        errorCode != null && errorCode != 0 -> QishuiQrState.FAILED
+        normalized in setOf("scanned", "scanning", "2") -> QishuiQrState.SCANNED
+        else -> QishuiQrState.WAITING
     }
 }
 
@@ -942,8 +1106,13 @@ internal fun parseKuwoMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
     }
 }
 
-/** 哔哩自建收藏夹（created/list-all）：data.list[]，id=media_id */
-internal fun parseBilibiliFavFolders(root: JsonObject?): List<OnlinePlaylist> {
+/**
+ * 哔哩收藏夹条目（自建/收藏共用形态）：data.list[]，id=media_id
+ * （导入走 fav/resource/list 认这个 id）；upper 是收藏夹主人，
+ * 收藏的收藏夹靠它在列表里标明来源。匿名实测 data=null，
+ * 登录后结构按官方协议，待真机验证。
+ */
+private fun parseBilibiliFavFolderItems(root: JsonObject?): List<OnlinePlaylist> {
     val list = (((root?.get("data") as? JsonObject)?.get("list")) as? JsonArray).orEmpty()
     return list.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -957,6 +1126,16 @@ internal fun parseBilibiliFavFolders(root: JsonObject?): List<OnlinePlaylist> {
                 ?.let { SourceProtocol.toHttps(it) },
             description = item.str("intro")?.takeIf { it.isNotBlank() },
             trackCount = item.int("media_count") ?: 0,
+            creator = (item["upper"] as? JsonObject)?.str("name")
+                ?.takeIf { it.isNotBlank() },
         )
     }
 }
+
+/** 哔哩自建收藏夹（created/list-all，含默认收藏夹） */
+internal fun parseBilibiliFavFolders(root: JsonObject?): List<OnlinePlaylist> =
+    parseBilibiliFavFolderItems(root)
+
+/** 哔哩收藏的收藏夹一页（collected/list）：data{count,list,has_more} */
+internal fun parseBilibiliCollectedFolders(root: JsonObject?): List<OnlinePlaylist> =
+    parseBilibiliFavFolderItems(root)

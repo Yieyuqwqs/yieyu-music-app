@@ -17,6 +17,7 @@ import io.github.proify.lyricon.lyric.model.Song
 import io.github.proify.lyricon.provider.IRemotePlayer
 import io.github.proify.lyricon.provider.RemotePlayer
 import java.nio.ByteBuffer
+import kotlinx.serialization.encodeToString
 
 /**
  * [RemotePlayer] 的 Binder 通道实现。

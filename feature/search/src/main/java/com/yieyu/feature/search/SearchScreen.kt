@@ -107,6 +107,7 @@ fun SearchRoute(
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
         downloadQuality = downloadQuality,
+        onLoadParts = viewModel::loadParts,
     )
 }
 
@@ -119,6 +120,8 @@ fun SearchScreen(
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
     downloadQuality: AudioQuality? = null,
+    /** 菜单「选择分P」拉列表（哔哩多P）；null 不给入口 */
+    onLoadParts: (suspend (Song) -> List<com.yieyu.core.domain.model.SongPart>)? = null,
 ) {
     // 下拉卡片的位置：用「平台行的 LayoutCoordinates」在「本屏 Box 的坐标系」里算，
     // 而不是钉死 dp（字体/间距变了也不会错位）。Compose 1.7 没有 positionInParent()，用 localPositionOf。
@@ -528,6 +531,24 @@ fun SearchScreen(
                         sheetSong = null
                         onOpenAlbum(song)
                     }
+                },
+                // 分P入口只给哔哩歌（多P视频），其余平台不给假入口
+                onLoadParts = if (
+                    song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
+                ) {
+                    onLoadParts?.let { load -> { load(song) } }
+                } else {
+                    null
+                },
+                onPlayPart = if (
+                    song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
+                ) {
+                    { part, parts ->
+                        sheetSong = null
+                        onIntent(SearchIntent.PlayPart(part, parts))
+                    }
+                } else {
+                    null
                 },
             )
         }

@@ -42,6 +42,34 @@ class PlatformAccountTest {
         assertFalse(
             PlatformAccountStore.hasLoginCookie(MusicPlatform.FANQIE, "sessionid=abc"),
         )
+        // 汽水确认后可能是 sessionid_ss 一组，只认 sessionid 会误判未登录
+        assertTrue(
+            PlatformAccountStore.hasLoginCookie(
+                MusicPlatform.QISHUI, "sessionid_ss=abc; sid_tt=def",
+            ),
+        )
+        assertFalse(
+            PlatformAccountStore.hasLoginCookie(
+                MusicPlatform.QISHUI, "passport_csrf_token=abc",
+            ),
+        )
+    }
+
+    @Test
+    fun qishuiQrState_measuredShapes() {
+        // 2026-12-11 实测：出码后轮询回 error_code=0 / status=new
+        assertEquals(QishuiQrState.WAITING, qishuiQrState(0, "new", false))
+        assertEquals(QishuiQrState.SCANNED, qishuiQrState(0, "scanned", false))
+        assertEquals(QishuiQrState.CONFIRMED, qishuiQrState(0, "confirmed", false))
+        assertEquals(QishuiQrState.CONFIRMED, qishuiQrState(0, null, true))
+        // error_code=2 是过期，status="2" 却是已扫码，别混
+        assertEquals(QishuiQrState.EXPIRED, qishuiQrState(2, null, false))
+        assertEquals(QishuiQrState.SCANNED, qishuiQrState(0, "2", false))
+        assertEquals(QishuiQrState.EXPIRED, qishuiQrState(0, "expired", false))
+        // 7 是临时限流继续等；2046 二次验证不绕过；4031 如实失败
+        assertEquals(QishuiQrState.RATE_LIMITED, qishuiQrState(7, null, false))
+        assertEquals(QishuiQrState.SECOND_VERIFY, qishuiQrState(2046, "scanned", false))
+        assertEquals(QishuiQrState.FAILED, qishuiQrState(4031, null, false))
     }
 
     @Test

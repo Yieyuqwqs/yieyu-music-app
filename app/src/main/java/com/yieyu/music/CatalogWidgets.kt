@@ -116,7 +116,11 @@ internal fun SongActionsHost(
     onRemove: ((Song) -> Unit)? = null,
     removeLabel: String = "移除",
 ) {
+    // 分P接线各列表共用（哔哩多P）；无条件取 VM 保证组合调用顺序稳定
+    val partsViewModel: SongPartsViewModel =
+        androidx.hilt.navigation.compose.hiltViewModel()
     if (song == null) return
+    val isBilibili = song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
     SongActionsSheet(
         song = song,
         isFavorite = isFavorite,
@@ -130,6 +134,16 @@ internal fun SongActionsHost(
         onOpenAlbum = onOpenAlbum?.let { action -> { action(song) } },
         onRemove = onRemove?.let { action -> { action(song) } },
         removeLabel = removeLabel,
+        onLoadParts = if (isBilibili) {
+            { partsViewModel.parts(song) }
+        } else {
+            null
+        },
+        onPlayPart = if (isBilibili) {
+            partsViewModel::playPart
+        } else {
+            null
+        },
     )
 }
 

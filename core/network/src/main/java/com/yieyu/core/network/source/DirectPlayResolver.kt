@@ -25,8 +25,11 @@ import kotlinx.serialization.json.putJsonArray
  * 2026-12-11 匿名实测（只探元数据与直链 Range 可达性，不下完整音频）：
  * - 酷狗 `m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=`：
  *   免费曲目 status=1 给 128k mp3 直链（Range 206）；付费曲目 status=0
- *   「需要付费」、url 为空。wwwapi getdata 现回 SSA 验证、tracker 回
- *   errcode=20028，都不可用，不走。
+ *   「需要付费」、url 为空。已登录且要高音质时先走官方 Web 签名路径
+ *   `wwwapi.kugou.com/play/songinfo`（见 [KugouWwwapi]，带用户自己的
+ *   cookie/token/dfid 按权益出链），失败自动回退 playInfo；匿名
+ *   songinfo 实测回 SSA 风控 30020，故匿名不走、只用 playInfo。
+ *   tracker 回 errcode=20028，不走。
  * - 哔哩 `x/player/pagelist` + `x/player/playurl?fnval=16`：dash 音频流
  *   （30280 约 192k AAC）匿名可达，但 CDN 认 Referer，缺了回 403。
  * - 汽水 `luna/h5/track_v2`：video_model 给明文 m4a（无 enca/senc 盒）；
@@ -67,7 +70,7 @@ class DirectPlayResolver @Inject constructor(
     suspend fun resolveDirect(song: Song, quality: AudioQuality): ResolvedPlay? =
         when (song.source) {
             MusicPlatform.QQ -> resolveQq(song, quality)
-            MusicPlatform.KUGOU -> resolveKugou(song)
+            MusicPlatform.KUGOU -> resolveKugou(song, quality)
             MusicPlatform.BILIBILI -> resolveBilibili(song, quality)
             MusicPlatform.QISHUI -> resolveQishui(song, quality)
             else -> null
@@ -149,9 +152,45 @@ class DirectPlayResolver @Inject constructor(
 
     // ---------------------------------------------------------------- 酷狗
 
-    private suspend fun resolveKugou(song: Song): ResolvedPlay {
+    private suspend fun resolveKugou(song: Song, quality: AudioQuality): ResolvedPlay {
         val hash = song.id.trim().lowercase()
         if (hash.isEmpty()) throw SourceError(400, "这首歌没有酷狗 hash")
+        val loggedIn = accountStore.account(MusicPlatform.KUGOU).isLoggedIn
+        // 高音质先走 wwwapi songinfo 签名路径（登录权益出链），
+        // 任何失败（SSA 风控/无权益/网络）都回退下面的 playInfo，
+        // 不让高音质通道的失败把本来能播的 128k 也拖死
+        var songInfoErr: Int? = null
+        val albumAudioId = song.platformAltId?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
+        if (loggedIn && albumAudioId != null &&
+            quality.ordinal > AudioQuality.STANDARD.ordinal
+        ) {
+            val cookie = accountStore.cookie(MusicPlatform.KUGOU)
+            try {
+                val root = http.getJsonObject(
+                    KugouWwwapi.signedUrl(
+                        encodeAlbumAudioId = albumAudioId,
+                        dfid = CookieHeaders.value(cookie, "dfid") ?: "-",
+                        token = CookieHeaders.value(cookie, "token") ?: "",
+                        userid = CookieHeaders.value(cookie, "userid")
+                            ?: accountStore.extra(MusicPlatform.KUGOU, "userid")
+                            ?: "0",
+                    ),
+                    MusicPlatform.KUGOU.label,
+                    headers = mapOf("Referer" to "https://www.kugou.com/"),
+                )
+                if (root != null) {
+                    val result = parseKugouSongInfo(root, song.durationMs)
+                    result.resolved?.let { return it }
+                    songInfoErr = result.errCode
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 回退 playInfo；最终错误由 playInfo 的结果如实报
+            }
+        }
+        // playInfo 经 PlatformHttp：登录 cookie 只在 https + kugou.com
+        // 后缀白名单时注入、重定向逐跳重判（见 PlatformAccountStore）
         val root = http.getJsonObject(
             "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo" +
                 "&hash=${PlatformHttp.encode(hash)}",
@@ -160,31 +199,41 @@ class DirectPlayResolver @Inject constructor(
         return parseKugouPlayInfo(root)
             ?: throw SourceError(
                 403,
-                if (accountStore.account(MusicPlatform.KUGOU).isLoggedIn) {
+                (if (loggedIn) {
                     "酷狗这首需要付费/VIP，当前账号也取不到直链"
                 } else {
                     "酷狗这首需要付费/VIP，匿名直连拿不到（登录 VIP 账号后可直连）"
-                },
+                }) + (songInfoErr?.let {
+                    "（高音质通道回 err_code=$it" +
+                        if (it == 30020) "，服务端风控验证未通过）" else "）"
+                } ?: ""),
             )
     }
 
     // ---------------------------------------------------------------- 哔哩
 
     private suspend fun resolveBilibili(song: Song, quality: AudioQuality): ResolvedPlay {
-        val bvid = song.id.trim()
-        if (!bvid.startsWith("BV")) throw SourceError(400, "这首歌没有哔哩 bvid")
+        // id 形态 BVxxx（默认 P1）/ BVxxx#页码（菜单里选定的分P），见 BilibiliPlay
+        val (bvid, page) = bilibiliIdParts(song.id)
+            ?: throw SourceError(400, "这首歌没有哔哩 bvid")
         val pageRoot = http.getJsonObject(
             "https://api.bilibili.com/x/player/pagelist?bvid=${PlatformHttp.encode(bvid)}",
             MusicPlatform.BILIBILI.label,
-            headers = BILIBILI_HEADERS,
+            headers = BILIBILI_DESKTOP_HEADERS,
         ) ?: throw SourceError(502, "哔哩分P接口返回的不是 JSON")
-        val cid = parseBilibiliCid(pageRoot)
-            ?: throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
+        val pages = parseBilibiliPagelist(pageRoot)
+        if (pages.isEmpty()) {
+            throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
+        }
+        val target = pages.firstOrNull { it.page == page }
+            ?: throw SourceError(404, "哔哩这个视频没有第 $page P（共 ${pages.size} P）")
+        // qn/fnval 按用户音质档位：高档位带杜比音频位请求 Hi-Res/杜比节点
+        val params = bilibiliPlayParams(quality)
         val playRoot = http.getJsonObject(
             "https://api.bilibili.com/x/player/playurl?bvid=${PlatformHttp.encode(bvid)}" +
-                "&cid=$cid&fnval=16&fourk=1&qn=64",
+                "&cid=${target.cid}&fnval=${params.fnval}&fourk=${params.fourk}&qn=${params.qn}",
             MusicPlatform.BILIBILI.label,
-            headers = BILIBILI_HEADERS,
+            headers = BILIBILI_DESKTOP_HEADERS,
         ) ?: throw SourceError(502, "哔哩播放接口返回的不是 JSON")
         val code = playRoot.int("code")
         if (code != null && code != 0) {
@@ -203,6 +252,9 @@ class DirectPlayResolver @Inject constructor(
     private suspend fun resolveQishui(song: Song, quality: AudioQuality): ResolvedPlay {
         val trackId = song.id.trim()
         if (trackId.isEmpty()) throw SourceError(400, "这首歌没有汽水 track id")
+        // 登录 cookie 由 PlatformHttp 按白名单注入：https + qishui.com 后缀
+        // 才发（api.qishui.com 命中），CDN/网关拿不到；登录后预期回全曲，
+        // 时长校验照旧拦试听冒充全曲，不因登录放宽
         val root = http.getJsonObject(
             "https://api.qishui.com/luna/h5/track_v2?track_id=${PlatformHttp.encode(trackId)}" +
                 "&aid=386088&device_platform=web&channel=pc_web",
@@ -212,7 +264,12 @@ class DirectPlayResolver @Inject constructor(
             is QishuiPlayResult.Full -> result.resolved
             is QishuiPlayResult.PreviewOnly -> throw SourceError(
                 403,
-                "汽水这首匿名只有 ${result.previewSeconds} 秒试听，完整版需登录汽水账号",
+                if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn) {
+                    "汽水这首已登录仍只有 ${result.previewSeconds} 秒试听" +
+                        "（可能需会员，或登录已过期请重新扫码）"
+                } else {
+                    "汽水这首匿名只有 ${result.previewSeconds} 秒试听，完整版需登录汽水账号"
+                },
             )
             QishuiPlayResult.Unavailable ->
                 throw SourceError(404, "汽水这首取不到播放直链（可能已下架）")
@@ -221,13 +278,6 @@ class DirectPlayResolver @Inject constructor(
 
     private companion object {
         const val QQ_RETCODE_NEED_LOGIN = 104009
-        val BILIBILI_HEADERS = mapOf(
-            // 移动端 UA 实测回错误页；桌面 UA + Referer 才回 JSON（同搜索层）
-            "User-Agent" to
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            "Referer" to "https://www.bilibili.com/",
-        )
     }
 }
 
@@ -283,53 +333,6 @@ internal fun parseKugouPlayInfo(root: JsonObject): ResolvedPlay? {
         fallbackUrl = url.takeIf { it != https },
     )
 }
-
-internal fun parseBilibiliCid(root: JsonObject): Long? {
-    if ((root.int("code") ?: 0) != 0) return null
-    val first = ((root["data"] as? JsonArray)?.firstOrNull() as? JsonObject) ?: return null
-    return first.long("cid")?.takeIf { it > 0 }
-}
-
-/**
- * 哔哩 dash 音频流挑选：HIGH 及以上取最高码率（30280 约 192k，
- * 大会员登录时可能有 30251 FLAC）；STANDARD 取不超过约 128k 的最高档。
- * 直链必须带 Referer（实测缺了 CDN 回 403），随 ResolvedPlay.headers 走。
- */
-internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): ResolvedPlay? {
-    val dash = ((root["data"] as? JsonObject)?.get("dash") as? JsonObject) ?: return null
-    val audios = (dash["audio"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-    val streams = audios.mapNotNull { item ->
-        val url = item.str("baseUrl") ?: item.str("base_url") ?: return@mapNotNull null
-        if (!SourceProtocol.isValidHttpUrl(url)) return@mapNotNull null
-        BilibiliStream(
-            url = url,
-            bandwidth = item.long("bandwidth") ?: 0L,
-            codecs = item.str("codecs").orEmpty(),
-        )
-    }
-    if (streams.isEmpty()) return null
-    val chosen = if (requested == AudioQuality.STANDARD) {
-        streams.filter { it.bandwidth in 1..140_000 }.maxByOrNull { it.bandwidth }
-            ?: streams.minByOrNull { it.bandwidth }!!
-    } else {
-        streams.maxByOrNull { it.bandwidth }!!
-    }
-    val deadline = Regex("[?&]deadline=(\\d+)").find(chosen.url)
-        ?.groupValues?.get(1)?.toLongOrNull()
-    return ResolvedPlay(
-        url = chosen.url,
-        quality = when {
-            chosen.codecs.contains("fLaC", ignoreCase = true) -> AudioQuality.FLAC
-            chosen.bandwidth >= 150_000 -> AudioQuality.HIGH
-            else -> AudioQuality.STANDARD
-        },
-        expiresAtMs = deadline?.times(1000L),
-        encrypted = false,
-        headers = mapOf("Referer" to "https://www.bilibili.com/"),
-    )
-}
-
-private data class BilibiliStream(val url: String, val bandwidth: Long, val codecs: String)
 
 internal sealed interface QishuiPlayResult {
     data class Full(val resolved: ResolvedPlay) : QishuiPlayResult

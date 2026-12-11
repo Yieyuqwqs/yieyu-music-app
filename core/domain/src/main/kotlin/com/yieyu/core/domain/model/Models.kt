@@ -4,6 +4,10 @@ import com.yieyu.core.domain.repository.MusicPlatform
 
 /** 领域模型：纯 Kotlin，不依赖 Android / Retrofit / Media3 */
 data class Song(
+    /**
+     * 平台自己的 id 形态。哔哩是 bvid，多P视频选定分P后带 `#页码`
+     * 后缀（P1 不带后缀，与老数据同形），解析层据此选 cid。
+     */
     val id: String,
     val title: String,
     val artist: String,

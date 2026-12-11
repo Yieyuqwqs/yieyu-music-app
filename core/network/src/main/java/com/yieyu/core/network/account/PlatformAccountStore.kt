@@ -229,7 +229,9 @@ class PlatformAccountStore @Inject constructor(
             MusicPlatform.KUGOU to listOf("KuGoo", "token"),
             MusicPlatform.KUWO to listOf("userid"),
             MusicPlatform.JOOX to listOf("session_key", "wmid"),
-            MusicPlatform.QISHUI to listOf("sessionid"),
+            // 汽水确认后下发的可能是 sessionid_ss 一组（同源 passport 实测形态），
+            // 只认 sessionid 会把已登录误判成没拿到 cookie
+            MusicPlatform.QISHUI to listOf("sessionid", "sessionid_ss", "sid_tt", "sid_guard"),
             MusicPlatform.BILIBILI to listOf("SESSDATA"),
         )
 

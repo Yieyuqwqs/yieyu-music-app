@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SongPart
 import com.yieyu.core.domain.model.downloadQualityNote
 import com.yieyu.core.domain.model.downloadQualityOptions
 
@@ -43,6 +44,9 @@ import com.yieyu.core.domain.model.downloadQualityOptions
  *   可选档位与平台标注来自 domain 的 downloadQualityOptions（以解析服务
  *   实际支持为准）；取不到直链的平台明说无法下载，不给假档位。
  *   [downloadQuality] 是上次选择（与设置页下载音质同一份记忆），默认高亮它；
+ * - 「选择分P」同为两级（哔哩多P视频）：展开时才拉分P列表
+ *   （[onLoadParts]），点一P以全部分P为队列从该P开始播
+ *   （[onPlayPart]）；单P/拉取失败都如实呈现，不给假列表；
  * - core/ui 不引图标库（见 [CoverImage]），所以是纯文字行，行高 ≥52dp 好点。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,10 +67,31 @@ fun SongActionsSheet(
     /** 列表专属的移除动作（如最近播放的「从最近播放移除」）；null 不显示 */
     onRemove: (() -> Unit)? = null,
     removeLabel: String = "移除",
+    /** 拉分P列表（哔哩多P）；与 [onPlayPart] 都非 null 才显示「选择分P」 */
+    onLoadParts: (suspend () -> List<SongPart>)? = null,
+    /** 点选一P：该P + 全部分P（调用方以全部分P为队列从该P播） */
+    onPlayPart: ((SongPart, List<SongPart>) -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
-    // 换一首歌打开菜单时回到第一级，不停留在上一首的音质板块
+    // 换一首歌打开菜单时回到第一级，不停留在上一首的音质/分P板块
     var showQuality by remember(song.source, song.id) { mutableStateOf(false) }
+    var showParts by remember(song.source, song.id) { mutableStateOf(false) }
+    // 分P板块状态：null=未拉/拉取中，Result 区分失败与空（单P）
+    var partsResult by remember(song.source, song.id) {
+        mutableStateOf<Result<List<SongPart>>?>(null)
+    }
+    var partsRetry by remember(song.source, song.id) { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(showParts, partsRetry) {
+        if (showParts && onLoadParts != null && partsResult == null) {
+            partsResult = try {
+                Result.success(onLoadParts())
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -163,7 +188,104 @@ fun SongActionsSheet(
                 }
             }
 
-            if (showQuality && onDownload != null) {
+            if (showParts && onLoadParts != null && onPlayPart != null) {
+                // ---- 第二级：选择分P（哔哩多P视频）----
+                actionRow("‹ 选择分P", { showParts = false }, trailing = song.source.label)
+                val result = partsResult
+                when {
+                    result == null -> Text(
+                        text = "正在拉取分P列表…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    result.isFailure -> {
+                        Text(
+                            text = "分P列表拉取失败：${result.exceptionOrNull()?.message ?: "网络错误"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        )
+                        actionRow("重试", {
+                            partsResult = null
+                            partsRetry++
+                        })
+                    }
+                    result.getOrThrow().size <= 1 -> Text(
+                        text = "这个视频只有一P，直接点播就是它。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    else -> {
+                        val parts = result.getOrThrow()
+                        Text(
+                            text = "共 ${parts.size} P，点一P从该P开始连播",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        )
+                        // 分P可达数百，列表限高滚动，不撑爆菜单
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            modifier = Modifier.heightIn(max = 420.dp),
+                        ) {
+                            items(parts.size) { index ->
+                                val part = parts[index]
+                                val current = part.song.id == song.id
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .clickable {
+                                            haptics.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove,
+                                            )
+                                            onDismiss()
+                                            onPlayPart(part, parts)
+                                        }
+                                        .padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "P${part.page}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (current) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.width(52.dp),
+                                    )
+                                    Text(
+                                        text = part.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (current) {
+                                            FontWeight.SemiBold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        color = if (current) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (part.durationMs > 0) {
+                                        Text(
+                                            text = formatDuration(part.durationMs),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (showQuality && onDownload != null) {
                 // ---- 第二级：选择下载音质 ----
                 actionRow("‹ 选择下载音质", { showQuality = false }, trailing = song.source.label)
                 val platformNote = song.source.downloadQualityNote()
@@ -256,6 +378,16 @@ fun SongActionsSheet(
                     label = "下载",
                     action = onDownload?.let { { showQuality = true } },
                     trailing = downloadQuality?.let { "上次 ${it.label} ›" } ?: "›",
+                )
+                // 分P入口只给带分P能力的歌曲（哔哩），展开才拉列表
+                actionRow(
+                    label = "选择分P",
+                    action = if (onLoadParts != null && onPlayPart != null) {
+                        { showParts = true }
+                    } else {
+                        null
+                    },
+                    trailing = "›",
                 )
                 // 没名字也没 id 时入口是假的，不显示（与 ArtistAlbumText 的可点规则一致）
                 actionRow(

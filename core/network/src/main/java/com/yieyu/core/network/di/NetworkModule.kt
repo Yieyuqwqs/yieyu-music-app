@@ -143,6 +143,13 @@ abstract class RepositoryModule {
         impl: com.yieyu.core.network.account.PlatformLoginClient,
     ): com.yieyu.core.domain.repository.PlatformAccountRepository
 
+    /** 哔哩多P分P列表（歌曲菜单「选择分P」） */
+    @Binds
+    @Singleton
+    abstract fun bindSongPartsRepository(
+        impl: com.yieyu.core.network.source.BilibiliPartsRepository,
+    ): com.yieyu.core.domain.repository.SongPartsRepository
+
     /** 平台直连解析通道：注册进解析优先级链（DIRECT），组装在 app 层 */
     @Binds
     @Singleton

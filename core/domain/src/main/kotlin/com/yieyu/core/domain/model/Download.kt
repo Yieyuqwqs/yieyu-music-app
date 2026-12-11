@@ -66,15 +66,25 @@ data class DownloadQualityOption(
  * - 网易云：128k/320k/flac/flac24bit/master 五档全部实测 200，给全档；
  * - 酷我：网关五档词都能发，320k 以上未逐档实测，如实标注；
  * - QQ：登录后直连 vkey 有 128k/320k/FLAC 三档（付费曲目仍拿不到）；
- * - 酷狗/汽水/哔哩：直连只有约 128k–256k 两档，给 STANDARD/HIGH，
+ * - 酷狗/汽水：直连只有约 128k–256k 两档，给 STANDARD/HIGH，
  *   不给点了也下不到的无损假档位；
+ * - 哔哩：AAC 两档之外，Hi-Res 视频在大会员登录时下发 FLAC(30251)，
+ *   给 FLAC 档并注明条件，拿不到自动降档（匿名实测节点存在但流为空）；
  * - JOOX/番茄：未接入，返回空列表，UI 据此明说无法下载。
  */
 fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> = when (this) {
     MusicPlatform.JOOX, MusicPlatform.FANQIE -> emptyList()
-    MusicPlatform.KUGOU, MusicPlatform.QISHUI, MusicPlatform.BILIBILI -> listOf(
+    MusicPlatform.KUGOU, MusicPlatform.QISHUI -> listOf(
         DownloadQualityOption(AudioQuality.STANDARD),
         DownloadQualityOption(AudioQuality.HIGH, "直连最高档，实际码率以平台为准"),
+    )
+    MusicPlatform.BILIBILI -> listOf(
+        DownloadQualityOption(AudioQuality.STANDARD),
+        DownloadQualityOption(AudioQuality.HIGH, "约 192k AAC，实际码率以视频为准"),
+        DownloadQualityOption(
+            AudioQuality.FLAC,
+            "Hi-Res 无损（需大会员登录且视频有 Hi-Res 源，否则自动降档）",
+        ),
     )
     MusicPlatform.QQ -> listOf(
         DownloadQualityOption(AudioQuality.STANDARD),
@@ -107,6 +117,7 @@ fun MusicPlatform.downloadQualityNote(): String? = when (this) {
     MusicPlatform.KUGOU -> "酷狗免费曲目可直连下载；付费曲目需 VIP 登录"
     MusicPlatform.QISHUI ->
         "汽水版权曲目匿名只有试听、网关直链是加密的，下不到完整版时会如实失败"
-    MusicPlatform.BILIBILI -> "下载的是视频的音频流（约 192k AAC）"
+    MusicPlatform.BILIBILI ->
+        "下载的是视频的音频流（多P视频下当前选定的一P，默认 P1）"
     else -> null
 }

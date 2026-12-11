@@ -13,7 +13,8 @@ import kotlinx.serialization.json.JsonObject
  *
  * 这是视频平台：结果是视频（bvid/标题/UP主/时长/封面）。
  * 解析服务没有哔哩映射，但 dash 音频流匿名直连可播
- * （见 [DirectPlayResolver]，多P只播第一P）。
+ * （见 [DirectPlayResolver]；多P默认播第一P，歌曲菜单可切分P，
+ * 见 [BilibiliPartsRepository]）。
  * 没有歌词接口（字幕不是歌词），lyric 走默认 null。
  */
 @Singleton

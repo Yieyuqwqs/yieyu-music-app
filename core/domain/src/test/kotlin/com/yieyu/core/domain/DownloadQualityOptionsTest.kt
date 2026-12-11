@@ -38,7 +38,6 @@ class DownloadQualityOptionsTest {
         for (platform in listOf(
             MusicPlatform.KUGOU,
             MusicPlatform.QISHUI,
-            MusicPlatform.BILIBILI,
         )) {
             assertEquals(
                 listOf(AudioQuality.STANDARD, AudioQuality.HIGH),
@@ -50,6 +49,17 @@ class DownloadQualityOptionsTest {
             listOf(AudioQuality.STANDARD, AudioQuality.HIGH, AudioQuality.FLAC),
             MusicPlatform.QQ.downloadQualityOptions().map { it.quality },
         )
+        // 哔哩 FLAC 是 Hi-Res(30251)，要大会员登录+视频有 Hi-Res 源，
+        // 档位说明必须把条件写清，不能当无条件无损卖
+        val bilibili = MusicPlatform.BILIBILI.downloadQualityOptions()
+        assertEquals(
+            listOf(AudioQuality.STANDARD, AudioQuality.HIGH, AudioQuality.FLAC),
+            bilibili.map { it.quality },
+        )
+        assertTrue(
+            bilibili.last().note?.contains("大会员") == true,
+        )
+        assertNotNull(MusicPlatform.BILIBILI.downloadQualityNote())
     }
 
     @Test
