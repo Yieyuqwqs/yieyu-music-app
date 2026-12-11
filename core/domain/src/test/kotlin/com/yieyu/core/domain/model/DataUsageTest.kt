@@ -7,7 +7,11 @@ import org.junit.Test
 class DataUsageTest {
 
     private val dayMs = 86_400_000L
-    private val today = 300 * dayMs
+
+    // 须大于 MAX_DAYS：prune 测试往前记 MAX_DAYS+10 天，
+    // 若 today 太小，dayStartMs 会落到 <=0 被 record 当非法丢弃，
+    // 测到的就不是淘汰逻辑而是入参校验。
+    private val today = 500 * dayMs
 
     @Test
     fun record_mergesSameKeyAndTracksMetered() {

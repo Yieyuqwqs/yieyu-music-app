@@ -118,7 +118,10 @@ class FlacEncoder(
             require(packed.size == 8)
             var value = 0L
             for (byte in packed) value = (value shl 8) or (byte.toLong() and 0xFF)
-            value = (value and (0xFFFF_FFFFL shl 36).inv()) or
+            // 保留高 28 位（采样率/声道/位深），只换低 36 位总样本。
+            // 注意不能写 (0xFFFF_FFFFL shl 36).inv()：32 位全 1 左移 36
+            // 溢出后取反恰好只剩低 36 位，会把采样率等字段清零。
+            value = (value and (-1L shl 36)) or
                 (totalSamples and ((1L shl 36) - 1))
             return ByteArray(8) { i -> (value ushr (56 - 8 * i)).toByte() }
         }

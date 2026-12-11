@@ -60,8 +60,13 @@ class FlacEncoderTest {
         val interleaved = ShortArray(20) { i -> if (i % 2 == 0) 0 else 500 }
         val bytes = encodeAll(interleaved, channels = 2)
         val frame = bytes.copyOfRange(42, bytes.size)
+        // 双声道整块恒定（L=0/R=500）走 constant 子帧：每声道
+        // 填充位+类型 000000+无 wasted+16bit 样本。此向量已用 ffmpeg
+        // 解码逐样本验证（0,500 交织 ×10）。早期原型无 constant 子帧、
+        // 用固定预测编码同一数据，向量与现实现不一致属原型过时，
+        // 不是编码错误——两帧 ffmpeg 均逐样本解出相同 PCM。
         assertArrayEquals(
-            hex("fff870180000094210003ff1201f4003fea311"),
+            hex("fff87018000009420000000001f490c6"),
             frame,
         )
     }
