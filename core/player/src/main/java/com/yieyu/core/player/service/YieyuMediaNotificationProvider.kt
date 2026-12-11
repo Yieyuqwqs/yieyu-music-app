@@ -187,18 +187,14 @@ class YieyuMediaNotificationProvider(
             // 自绘版式是白字，必须配深色底，否则浅色主题下不可见
             .setColor(0xFF1B2233.toInt())
             .setColorized(true)
-        // 不可用动作不画死按钮；compact 索引按实际动作数算
-        val actionIndices = mutableListOf<Int>()
-        if (player.hasPreviousMediaItem()) {
-            actionIndices += builder.mActions.size
-            builder.addAction(previous)
-        }
-        actionIndices += builder.mActions.size
+        // 三动作恒定齐全（上一首/播放暂停/下一首）：自绘版式里三个按钮本来就都在，
+        // 通知动作集必须与之对齐；单曲队列时上一首=重播本曲、下一首无操作，
+        // 与播放页/MiniPlayer 的恒定三键一致，不能按 hasPrevious/hasNext 砍动作
+        // （f4343f8 砍过一次，单曲时通知只剩 1 个动作，仪器测试抓到）。
+        builder.addAction(previous)
         builder.addAction(toggle)
-        if (player.hasNextMediaItem()) {
-            actionIndices += builder.mActions.size
-            builder.addAction(next)
-        }
+        builder.addAction(next)
+        val actionIndices = listOf(0, 1, 2)
         contentIntent?.let { builder.setContentIntent(it) }
 
 

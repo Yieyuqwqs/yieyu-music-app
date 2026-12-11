@@ -2,8 +2,6 @@ package com.yieyu.core.ui
 
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -21,12 +19,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -48,9 +47,10 @@ import kotlin.math.roundToInt
  * 原理：
  * - 背景层用 [captureGlassBackdrop] 把自己录进一个全屏 [GraphicsLayer]，
  *   正常绘制照旧（drawLayer），录制只在 key/尺寸变化时重做，不逐帧录；
- * - 玻璃面用 [glassBackdrop] 在自己区域内 saveLayer + BlurEffect，
- *   按窗口坐标差把背景层平移对齐后画进来，再叠玻璃色底与描边；
- * - RenderEffect/Paint 按量化半径 remember 缓存，动画/滚动不重建。
+ * - 玻璃面用 [glassBackdrop] 把背景层按窗口坐标差平移对齐后录进
+ *   本面大小的 GraphicsLayer，靠 layer.renderEffect 合成时模糊，
+ *   再叠玻璃色底与描边；
+ * - RenderEffect 按量化半径 remember 缓存，动画/滚动不重建。
  *
  * 降级：API < 31 没有 RenderEffect，或用户把玻璃模糊半径调到 0，
  * 玻璃面只画半透明底并自动加重底色保对比度（见 Glass.kt），不假装有模糊。
@@ -137,11 +137,15 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
         radiusDp.roundToPx().toFloat()
     }
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val paint = remember(radiusPx, supported) {
-        if (supported && radiusPx > 0f) blurPaint(radiusPx) else null
+    val effect = remember(radiusPx, supported) {
+        if (supported && radiusPx > 0f) blurEffect(radiusPx) else null
     }
+    // 模糊采样层：把对齐后的背景录进本玻璃面大小的 GraphicsLayer，
+    // 靠 layer.renderEffect 在合成时模糊（android.graphics.Paint 没有
+    // setRenderEffect，那是 View/RenderNode 的 API，saveLayer+Paint 走不通）
+    val blurLayer = rememberGraphicsLayer()
     var position by remember { mutableStateOf(Offset.Zero) }
-    if (paint == null || backdrop == null) return this
+    if (effect == null || backdrop == null) return this
     return this
         .onGloballyPositioned { position = it.positionInWindow() }
         .drawBehind {
@@ -149,17 +153,19 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
             if (layer.size == IntSize.Zero) return@drawBehind
             val outline = shape.createOutline(size, layoutDirection, this)
             val path = Path().apply { addOutline(outline) }
-            clipPath(path) {
-                // saveLayer 区域只限本玻璃面：模糊成本与玻璃面积成正比，
-                // 不按全屏算；滚动列表里的卡片也只付自己那块的钱
-                val bounds = RectF(0f, 0f, size.width, size.height)
-                val canvas = drawContext.canvas.nativeCanvas
-                val save = canvas.saveLayer(bounds, paint)
+            // 采样层只录本玻璃面大小：模糊成本与玻璃面积成正比，
+            // 不按全屏算；滚动列表里的卡片也只付自己那块的钱
+            val sampleSize = IntSize(
+                size.width.roundToInt().coerceAtLeast(1),
+                size.height.roundToInt().coerceAtLeast(1),
+            )
+            blurLayer.renderEffect = effect
+            blurLayer.record(sampleSize) {
                 val dx = backdrop.positionInWindow.x - position.x
                 val dy = backdrop.positionInWindow.y - position.y
                 withTransform({ translate(dx, dy) }) { drawLayer(layer) }
-                canvas.restoreToCount(save)
             }
+            clipPath(path) { drawLayer(blurLayer) }
         }
 }
 
@@ -191,10 +197,12 @@ fun Modifier.glassBarBackground(): Modifier {
 internal const val GLASS_FALLBACK_ALPHA_BOOST = 0.18f
 
 /**
- * 模糊 Paint：BlurEffect + 轻微饱和度提升（毛玻璃的通透感一半来自饱和度）。
- * 只在 API 31+ 调用（调用方已门控），半径变化才重建。
+ * 模糊 RenderEffect：BlurEffect + 轻微饱和度提升（毛玻璃的通透感一半来自饱和度）。
+ * 只在 API 31+ 调用（调用方已门控），半径变化才重建；
+ * 挂到 GraphicsLayer.renderEffect 上（Compose 1.7.5 的包装类型，
+ * 与 LyricAnimation 同一用法），不要往 android.graphics.Paint 上挂——没这个方法。
  */
-private fun blurPaint(radiusPx: Float): Paint {
+private fun blurEffect(radiusPx: Float): RenderEffect {
     val blur = AndroidRenderEffect.createBlurEffect(
         radiusPx,
         radiusPx,
@@ -203,10 +211,7 @@ private fun blurPaint(radiusPx: Float): Paint {
     val saturation = AndroidRenderEffect.createColorFilterEffect(
         ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.15f) }),
     )
-    // Paint.setRenderEffect 返回 Paint 而非 Unit，Kotlin 不生成合成属性，必须显式调用
-    return Paint().apply {
-        setRenderEffect(AndroidRenderEffect.createChainEffect(blur, saturation))
-    }
+    return AndroidRenderEffect.createChainEffect(blur, saturation).asComposeRenderEffect()
 }
 
 /** 玻璃面最终底色：真模糊在时用用户透明度，降级时加重（半径被用户关掉则尊重原值） */
