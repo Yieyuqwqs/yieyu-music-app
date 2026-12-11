@@ -1,10 +1,7 @@
 package com.yieyu.core.network.source
 
-import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -14,7 +11,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 
 /** 客户端搜到的一首歌（网易云公开接口的字段已归一） */
 data class NeteaseSong(
@@ -60,9 +56,12 @@ data class NeteaseLyric(
  */
 @Singleton
 class NeteaseApi @Inject constructor(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     private val json: Json,
+    accountStore: com.yieyu.core.network.account.PlatformAccountStore,
 ) {
+    // 走 PlatformHttp：登录 cookie 按域名白名单注入、重定向逐跳重判，不跨域泄漏
+    private val http = PlatformHttp(client, json, accountStore)
 
     suspend fun search(keyword: String, page: Int, pageSize: Int): NeteasePage {
         val kw = keyword.trim()
@@ -223,44 +222,13 @@ class NeteaseApi @Inject constructor(
     }
 
     private suspend fun get(pathAndQuery: String): JsonObject? {
-        val request = try {
-            Request.Builder()
-                .url(NETEASE_BASE + pathAndQuery)
-                .header("User-Agent", USER_AGENT)
-                .header("Referer", "https://music.163.com/")
-                .header("Accept", "application/json, text/plain, */*")
-                .get()
-                .build()
-        } catch (e: IllegalArgumentException) {
-            throw SourceError(400, "网易云请求地址非法")
-        }
-        val text = withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request).execute().use { response ->
-                    // HTTP 失败就是失败：以前只要 body 非空就当成功解析，
-                    // 403/500 的错误页会被解析成「搜不到歌」，把真因藏起来。
-                    if (!response.isSuccessful) {
-                        throw SourceError(response.code, "网易云接口 HTTP ${response.code}")
-                    }
-                    val source = response.body?.source()
-                    val buffer = okio.Buffer()
-                    var total = 0L
-                    if (source != null) {
-                        while (true) {
-                            val read = source.read(buffer, READ_CHUNK)
-                            if (read == -1L) break
-                            total += read
-                            if (total > MAX_RESPONSE_BYTES) {
-                                throw SourceError(502, "网易云接口响应过大")
-                            }
-                        }
-                    }
-                    buffer.readUtf8()
-                }
-            } catch (e: IOException) {
-                throw SourceError(503, "连不上网易云：${e.message ?: "网络错误"}")
-            }
-        }
+        // HTTP 失败就是失败（PlatformHttp 抛 SourceError）：以前只要 body 非空就当成功解析，
+        // 403/500 的错误页会被解析成「搜不到歌」，把真因藏起来。
+        val text = http.getText(
+            NETEASE_BASE + pathAndQuery,
+            "网易云",
+            headers = mapOf("Referer" to "https://music.163.com/"),
+        )
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
         // 网易云业务码：HTTP 200 里也可能带 code=-460（风控）/404 等，
         // 不看它就会把「被风控」显示成「没有结果」。
@@ -279,9 +247,6 @@ class NeteaseApi @Inject constructor(
         const val DETAIL_BATCH = 50
 
         const val NETEASE_BASE = "https://music.163.com"
-        const val READ_CHUNK = 32L * 1024
-        const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
-        val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
     }
 }
 

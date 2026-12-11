@@ -24,6 +24,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 quality = intent.playback.quality,
                 actualQuality = intent.playback.actualQuality,
                 isQualitySwitching = intent.playback.isQualitySwitching,
+                dataSaverActive = intent.playback.dataSaverActive,
+                dataSaverQuality = intent.playback.dataSaverQuality,
                 lyricFailed = if (songChanged) false else current.lyricFailed,
                 gain = intent.playback.gain,
                 audioDebug = intent.playback.audioDebug,

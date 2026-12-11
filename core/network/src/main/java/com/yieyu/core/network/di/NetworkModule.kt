@@ -130,4 +130,10 @@ abstract class RepositoryModule {
     abstract fun bindPlaylistImportRepository(
         impl: PlaylistImportRepositoryImpl,
     ): PlaylistImportRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindPlatformAccountRepository(
+        impl: com.yieyu.core.network.account.PlatformLoginClient,
+    ): com.yieyu.core.domain.repository.PlatformAccountRepository
 }

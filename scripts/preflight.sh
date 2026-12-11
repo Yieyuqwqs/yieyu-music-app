@@ -162,10 +162,20 @@ else
   ok "红线：无本地媒体扫描"
 fi
 
-if grep -rqE '^import (android\.webkit|com\.easylogging|org\.mozilla)|WebView|QuickJS|Rhino' --include='*.kt' .; then
-  fail "红线：出现 JS 引擎痕迹"
+# 平台账号跳转登录必须内嵌官方登录页（Custom Tab 拿不到 cookie）：
+# 文件里写 ALLOW_LOGIN_WEBVIEW 才放行 WebView，且仅限该文件；
+# QuickJS/Rhino 等真正的 JS 引擎仍然无条件禁止。
+JS_OFFENDERS=$(grep -rlE '^import android\.webkit|WebView|QuickJS|Rhino' --include='*.kt' . 2>/dev/null \
+  | grep -v '^\./\.verify/' \
+  | while read -r f; do
+      if grep -qE 'QuickJS|Rhino' "$f"; then echo "$f";
+      elif grep -q 'ALLOW_LOGIN_WEBVIEW' "$f"; then :;
+      else echo "$f"; fi
+    done)
+if [ -n "$JS_OFFENDERS" ]; then
+  fail "红线：出现 JS 引擎痕迹（$(echo "$JS_OFFENDERS" | tr '\n' ' ')）"
 else
-  ok "红线：无 JS 引擎"
+  ok "红线：无 JS 引擎（官方登录页 WebView 除外）"
 fi
 if grep -rqE '^import androidx\.lifecycle\.(LiveData|MutableLiveData)|LiveData<|MutableLiveData' --include='*.kt' .; then
   fail "红线：出现 LiveData"

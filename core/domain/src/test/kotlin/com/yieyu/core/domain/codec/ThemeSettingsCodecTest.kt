@@ -1,6 +1,8 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.ThemeSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -27,6 +29,12 @@ class ThemeSettingsCodecTest {
             lyricFontFamily = LyricFontFamily.SERIF,
             lyricFontSizeSp = 23f,
             lyricLineSpacing = 1.7f,
+            coverStyle = CoverStyle.VINYL,
+            spectrumStyle = SpectrumStyle.PARTICLES,
+            backgroundFocusX = 0.25f,
+            backgroundFocusY = 0.8f,
+            backgroundZoom = 1.6f,
+            backgroundDriftEnabled = true,
         )
         assertEquals(settings, ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)))
     }
@@ -121,6 +129,36 @@ class ThemeSettingsCodecTest {
         assertEquals(LyricFontFamily.DEFAULT, decoded.lyricFontFamily)
         assertEquals(ThemeSettings.MAX_LYRIC_FONT_SIZE_SP, decoded.lyricFontSizeSp)
         assertEquals(ThemeSettings.MIN_LYRIC_LINE_SPACING, decoded.lyricLineSpacing)
+    }
+
+    @Test
+    fun decode_oldDataWithoutAppearanceV5Fields_usesStartingValues() {
+        // v4 数据没有封面形态/频谱/背景焦点字段：回退起始参数并升到当前 schema
+        val decoded = ThemeSettingsCodec.decode("schemaVersion=4\nblurRadiusDp=10")
+        assertEquals(CoverStyle.LARGE, decoded.coverStyle)
+        assertEquals(SpectrumStyle.BARS, decoded.spectrumStyle)
+        assertEquals(ThemeSettings.DEFAULT_BACKGROUND_FOCUS, decoded.backgroundFocusX)
+        assertEquals(ThemeSettings.DEFAULT_BACKGROUND_FOCUS, decoded.backgroundFocusY)
+        assertEquals(ThemeSettings.DEFAULT_BACKGROUND_ZOOM, decoded.backgroundZoom)
+        assertEquals(false, decoded.backgroundDriftEnabled)
+        assertEquals(ThemeSettings.CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
+    }
+
+    @Test
+    fun decode_unknownCoverAndSpectrumStyle_fallBackAndClampFocusZoom() {
+        val decoded = ThemeSettingsCodec.decode(
+            "coverStyle=FUTURE\nspectrumStyle=FUTURE" +
+                "\nbackgroundFocusX=2\nbackgroundFocusY=-1\nbackgroundZoom=99",
+        )
+        assertEquals(CoverStyle.LARGE, decoded.coverStyle)
+        assertEquals(SpectrumStyle.BARS, decoded.spectrumStyle)
+        assertEquals(1f, decoded.backgroundFocusX)
+        assertEquals(0f, decoded.backgroundFocusY)
+        assertEquals(ThemeSettings.MAX_BACKGROUND_ZOOM, decoded.backgroundZoom)
+        // 封面形态点按循环：大图→黑胶→纯歌词→大图
+        assertEquals(CoverStyle.VINYL, CoverStyle.LARGE.next())
+        assertEquals(CoverStyle.LYRICS_ONLY, CoverStyle.VINYL.next())
+        assertEquals(CoverStyle.LARGE, CoverStyle.LYRICS_ONLY.next())
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.yieyu.core.domain.codec
 
+import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.ThemeSettings
 
 /**
@@ -32,6 +34,12 @@ object ThemeSettingsCodec {
             appendLine("lyricFontFamily=${s.lyricFontFamily.name}")
             appendLine("lyricFontSizeSp=${s.lyricFontSizeSp}")
             appendLine("lyricLineSpacing=${s.lyricLineSpacing}")
+            appendLine("coverStyle=${s.coverStyle.name}")
+            appendLine("spectrumStyle=${s.spectrumStyle.name}")
+            appendLine("backgroundFocusX=${s.backgroundFocusX}")
+            appendLine("backgroundFocusY=${s.backgroundFocusY}")
+            appendLine("backgroundZoom=${s.backgroundZoom}")
+            appendLine("backgroundDriftEnabled=${s.backgroundDriftEnabled}")
         }.trimEnd()
     }
 
@@ -80,6 +88,19 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(lyricFontSizeSp = it) } ?: result
                 "lyricLineSpacing" -> value.toFloatOrNull()
                     ?.let { result.copy(lyricLineSpacing = it) } ?: result
+                // 不认识的形态/样式名回退默认档，不整份丢弃
+                "coverStyle" -> result.copy(coverStyle = CoverStyle.fromName(value))
+                "spectrumStyle" -> result.copy(
+                    spectrumStyle = SpectrumStyle.fromName(value),
+                )
+                "backgroundFocusX" -> value.toFloatOrNull()
+                    ?.let { result.copy(backgroundFocusX = it) } ?: result
+                "backgroundFocusY" -> value.toFloatOrNull()
+                    ?.let { result.copy(backgroundFocusY = it) } ?: result
+                "backgroundZoom" -> value.toFloatOrNull()
+                    ?.let { result.copy(backgroundZoom = it) } ?: result
+                "backgroundDriftEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(backgroundDriftEnabled = it) } ?: result
                 else -> result
             }
         }

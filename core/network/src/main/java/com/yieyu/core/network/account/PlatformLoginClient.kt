@@ -1,0 +1,695 @@
+package com.yieyu.core.network.account
+
+import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.PlatformAccount
+import com.yieyu.core.domain.repository.PlatformAccountRepository
+import com.yieyu.core.domain.repository.PlatformLoginException
+import com.yieyu.core.domain.repository.QrLoginSession
+import com.yieyu.core.domain.repository.QrPollResult
+import com.yieyu.core.network.source.PlatformHttp
+import com.yieyu.core.network.source.SourceProtocol
+import com.yieyu.core.network.source.int
+import com.yieyu.core.network.source.long
+import com.yieyu.core.network.source.str
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+/**
+ * 平台账号登录实现。端点均来自 2026-12-11 调研与匿名实测：
+ * - 哔哩 / 网易云扫码端点实测 200 且结构确认；
+ * - 酷狗扫码需 Web 签名，本机出口实测回 error_code=20010（签名/风控），
+ *   按公开协议实现、服务端拒绝时如实把错误码给用户，不假装成功；
+ * - 汽水扫码实测回 4031「当前版本过低」，同上如实呈现；
+ * - QQ ptlogin 本机出口超时，按 ptlogin→OAuth→musicu 公开链路实现。
+ *
+ * cookie 只进 [PlatformAccountStore]（加密存储），不进日志/异常文案。
+ */
+@Singleton
+class PlatformLoginClient @Inject constructor(
+    client: OkHttpClient,
+    private val json: Json,
+    private val store: PlatformAccountStore,
+) : PlatformAccountRepository {
+
+    /** 登录请求不自动跟重定向：Set-Cookie 与 Location 都要逐跳自己拿 */
+    private val client: OkHttpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    override val accounts: StateFlow<Map<MusicPlatform, PlatformAccount>> = store.accounts
+
+    // ---------------------------------------------------------------- 跳转登录
+
+    override fun webLoginUrl(platform: MusicPlatform): String? = when (platform) {
+        MusicPlatform.NETEASE -> "https://music.163.com/#/login"
+        MusicPlatform.QQ -> "https://y.qq.com/n/ryqq/profile/like"
+        MusicPlatform.KUGOU -> "https://www.kugou.com/"
+        MusicPlatform.KUWO -> "https://www.kuwo.cn/"
+        MusicPlatform.JOOX -> "https://www.joox.com/"
+        MusicPlatform.BILIBILI -> "https://passport.bilibili.com/login"
+        MusicPlatform.QISHUI, MusicPlatform.FANQIE -> null
+    }
+
+    override fun webLoginDomains(platform: MusicPlatform): List<String> = when (platform) {
+        MusicPlatform.NETEASE -> listOf("music.163.com", "reg.163.com", "id.163.com", "126.net")
+        MusicPlatform.QQ -> listOf("qq.com", "open.weixin.qq.com", "wx.qq.com")
+        MusicPlatform.KUGOU -> listOf("kugou.com")
+        MusicPlatform.KUWO -> listOf("kuwo.cn")
+        MusicPlatform.JOOX -> listOf("joox.com")
+        MusicPlatform.BILIBILI -> listOf("bilibili.com", "hdslb.com")
+        MusicPlatform.QISHUI, MusicPlatform.FANQIE -> emptyList()
+    }
+
+    override fun hasLoginCookie(platform: MusicPlatform, cookieHeader: String): Boolean =
+        PlatformAccountStore.hasLoginCookie(platform, cookieHeader)
+
+    override suspend fun completeWebLogin(
+        platform: MusicPlatform,
+        cookieHeader: String,
+    ): PlatformAccount {
+        if (!hasLoginCookie(platform, cookieHeader)) {
+            throw PlatformLoginException("还没检测到${platform.label}登录状态，请在官方页面完成登录后再点完成")
+        }
+        var cookie = CookieHeaders.format(CookieHeaders.parse(cookieHeader))
+        val extras = mutableMapOf<String, String>()
+        when (platform) {
+            MusicPlatform.NETEASE -> cookie = withNeteaseFingerprint(cookie)
+            MusicPlatform.QQ -> CookieHeaders.value(cookie, "uin")
+                ?.removePrefix("o")?.takeIf { it.isNotEmpty() }
+                ?.let { extras["uin"] = it }
+            else -> Unit
+        }
+        store.save(platform, cookie, nickname = null, extras = extras)
+        // 探一次昵称/uid，探不到不影响登录成功（状态以关键 cookie 为准）
+        runCatching { refreshAccount(platform) }
+        return store.account(platform)
+    }
+
+    // ---------------------------------------------------------------- 扫码登录
+
+    override suspend fun startQrLogin(platform: MusicPlatform): QrLoginSession = when (platform) {
+        MusicPlatform.BILIBILI -> startBilibiliQr()
+        MusicPlatform.NETEASE -> startNeteaseQr()
+        MusicPlatform.KUGOU -> startKugouQr()
+        MusicPlatform.QISHUI -> startQishuiQr()
+        MusicPlatform.QQ -> startQqQr()
+        else -> throw PlatformLoginException("${platform.label}不支持扫码登录")
+    }
+
+    override suspend fun pollQrLogin(session: QrLoginSession): QrPollResult = try {
+        when (session.platform) {
+            MusicPlatform.BILIBILI -> pollBilibiliQr(session)
+            MusicPlatform.NETEASE -> pollNeteaseQr(session)
+            MusicPlatform.KUGOU -> pollKugouQr(session)
+            MusicPlatform.QISHUI -> pollQishuiQr(session)
+            MusicPlatform.QQ -> pollQqQr(session)
+            else -> QrPollResult.Failed("该平台不支持扫码登录")
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: PlatformLoginException) {
+        QrPollResult.Failed(e.message ?: "扫码登录失败")
+    } catch (e: Exception) {
+        QrPollResult.Failed("网络错误，扫码状态没查到（可继续等待或刷新二维码）")
+    }
+
+    private suspend fun startBilibiliQr(): QrLoginSession {
+        val root = getJson(
+            "https://passport.bilibili.com/x/passport-login/web/qrcode/generate",
+            MusicPlatform.BILIBILI,
+        )
+        val data = root?.get("data") as? JsonObject
+        val url = data?.str("url")
+        val key = data?.str("qrcode_key")
+        if (url.isNullOrBlank() || key.isNullOrBlank()) {
+            throw PlatformLoginException("哔哩哔哩二维码生成失败，请稍后重试")
+        }
+        return QrLoginSession(MusicPlatform.BILIBILI, url, null, key)
+    }
+
+    private suspend fun pollBilibiliQr(session: QrLoginSession): QrPollResult {
+        val resp = raw(
+            "GET",
+            "https://passport.bilibili.com/x/passport-login/web/qrcode/poll" +
+                "?qrcode_key=${PlatformHttp.encode(session.token)}",
+            headers = mapOf("Referer" to "https://www.bilibili.com/"),
+        )
+        val data = parseJson(resp.text)?.get("data") as? JsonObject
+            ?: return QrPollResult.Failed("哔哩哔哩扫码状态返回异常")
+        return when (data.int("code")) {
+            86101 -> QrPollResult.Waiting
+            86090 -> QrPollResult.Scanned
+            86038 -> QrPollResult.Expired
+            0 -> {
+                val cookie = CookieHeaders.merge(null, resp.setCookies)
+                if (!hasLoginCookie(MusicPlatform.BILIBILI, cookie)) {
+                    return QrPollResult.Failed("哔哩哔哩已确认，但没拿到登录 cookie，请重试")
+                }
+                store.save(MusicPlatform.BILIBILI, cookie, nickname = null)
+                runCatching { refreshAccount(MusicPlatform.BILIBILI) }
+                QrPollResult.Success(store.account(MusicPlatform.BILIBILI))
+            }
+            else -> QrPollResult.Failed("哔哩哔哩扫码状态异常（code=${data.int("code")}）")
+        }
+    }
+
+    private suspend fun startNeteaseQr(): QrLoginSession {
+        // type=3 是新接口；旧 weapi type=1 会触发 -462 人机验证
+        val resp = raw(
+            "POST",
+            "https://interface.music.163.com/api/login/qrcode/unikey?type=3",
+            headers = mapOf("Referer" to "https://music.163.com/"),
+            body = "",
+            contentType = "application/x-www-form-urlencoded",
+        )
+        val root = parseJson(resp.text)
+        val unikey = root?.str("unikey")
+        if (unikey.isNullOrBlank()) {
+            throw PlatformLoginException("网易云二维码生成失败（code=${root?.int("code")}），请稍后重试")
+        }
+        return QrLoginSession(
+            platform = MusicPlatform.NETEASE,
+            qrContent = "https://music.163.com/login?codekey=$unikey",
+            qrPng = null,
+            token = unikey,
+            extra = mapOf("cookie" to CookieHeaders.merge(null, resp.setCookies)),
+        )
+    }
+
+    private suspend fun pollNeteaseQr(session: QrLoginSession): QrPollResult {
+        val resp = raw(
+            "GET",
+            "https://interface.music.163.com/api/login/qrcode/client/login" +
+                "?key=${PlatformHttp.encode(session.token)}&type=3",
+            headers = buildMap {
+                put("Referer", "https://music.163.com/")
+                session.extra["cookie"]?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+            },
+        )
+        val root = parseJson(resp.text) ?: return QrPollResult.Failed("网易云扫码状态返回异常")
+        return when (root.int("code")) {
+            800 -> QrPollResult.Expired
+            801 -> QrPollResult.Waiting
+            802 -> QrPollResult.Scanned
+            803 -> {
+                val cookie = withNeteaseFingerprint(
+                    CookieHeaders.merge(session.extra["cookie"], resp.setCookies),
+                )
+                if (!hasLoginCookie(MusicPlatform.NETEASE, cookie)) {
+                    return QrPollResult.Failed("网易云已确认，但没拿到登录 cookie，请重试")
+                }
+                store.save(
+                    MusicPlatform.NETEASE,
+                    cookie,
+                    nickname = root.str("nickname"),
+                )
+                runCatching { refreshAccount(MusicPlatform.NETEASE) }
+                QrPollResult.Success(store.account(MusicPlatform.NETEASE))
+            }
+            else -> QrPollResult.Failed("网易云扫码状态异常（code=${root.int("code")}）")
+        }
+    }
+
+    private suspend fun startKugouQr(): QrLoginSession {
+        val params = kugouSignedParams()
+        val root = getJson(
+            "https://login-user.kugou.com/v2/qrcode?${queryOf(params)}",
+            MusicPlatform.KUGOU,
+        )
+        val data = root?.get("data") as? JsonObject
+        val qr = data?.str("qrcode") ?: data?.str("url")
+        if (qr.isNullOrBlank()) {
+            throw PlatformLoginException(
+                "酷狗二维码生成被服务端拒绝（error_code=${root?.int("error_code")}），" +
+                    "可改用跳转登录",
+            )
+        }
+        return QrLoginSession(
+            platform = MusicPlatform.KUGOU,
+            qrContent = qr,
+            qrPng = null,
+            token = data?.str("qrcode_id") ?: qr,
+            extra = params,
+        )
+    }
+
+    private suspend fun pollKugouQr(session: QrLoginSession): QrPollResult {
+        val params = kugouSignedParams(session.extra) + ("qrcode" to session.token)
+        val root = getJson(
+            "https://login-user.kugou.com/v2/get_userinfo_qrcode?${queryOf(params)}",
+            MusicPlatform.KUGOU,
+        ) ?: return QrPollResult.Failed("酷狗扫码状态返回异常")
+        val data = root["data"] as? JsonObject
+        // status: 0 过期 / 1 等待 / 2 待确认 / 4 成功（顶层与 data 内都见过）
+        return when (data?.int("status") ?: root.int("status")) {
+            1 -> QrPollResult.Waiting
+            2 -> QrPollResult.Scanned
+            0 -> QrPollResult.Expired
+            4 -> {
+                val token = data?.str("token")
+                val userid = data?.str("userid") ?: data?.long("userid")?.toString()
+                if (token.isNullOrBlank() || userid.isNullOrBlank()) {
+                    return QrPollResult.Failed("酷狗已确认，但没拿到 token，请改用跳转登录")
+                }
+                val cookie = CookieHeaders.format(
+                    mapOf("token" to token, "userid" to userid),
+                )
+                store.save(
+                    MusicPlatform.KUGOU,
+                    cookie,
+                    nickname = data?.str("nickname"),
+                    extras = mapOf("userid" to userid),
+                )
+                QrPollResult.Success(store.account(MusicPlatform.KUGOU))
+            }
+            else -> QrPollResult.Failed(
+                "酷狗扫码状态异常（error_code=${root.int("error_code")}）",
+            )
+        }
+    }
+
+    private suspend fun startQishuiQr(): QrLoginSession {
+        val root = getJson(
+            "https://api.qishui.com/passport/web/get_qrcode/?aid=386088",
+            MusicPlatform.QISHUI,
+        )
+        val data = root?.get("data") as? JsonObject
+        val errorCode = data?.int("error_code")
+        val qr = data?.str("qrcode_url") ?: data?.str("url") ?: data?.str("qrcode")
+        val token = data?.str("token")
+        if (qr.isNullOrBlank() || token.isNullOrBlank()) {
+            val desc = data?.str("description")?.takeIf { it.isNotBlank() }
+            throw PlatformLoginException(
+                "汽水扫码被服务端拒绝" +
+                    (if (errorCode != null) "（error_code=$errorCode）" else "") +
+                    (if (desc != null) "：$desc" else "，实验性功能，稍后重试"),
+            )
+        }
+        return QrLoginSession(MusicPlatform.QISHUI, qr, null, token)
+    }
+
+    private suspend fun pollQishuiQr(session: QrLoginSession): QrPollResult {
+        val resp = raw(
+            "POST",
+            "https://api.qishui.com/passport/web/check_qrconnect/?aid=386088",
+            body = "token=${PlatformHttp.encode(session.token)}",
+            contentType = "application/x-www-form-urlencoded",
+        )
+        val root = parseJson(resp.text)
+        val data = root?.get("data") as? JsonObject
+        val status = data?.str("status") ?: root?.str("status")
+        return when {
+            status == "confirmed" || data?.int("error_code") == 0 && resp.setCookies.isNotEmpty() -> {
+                val cookie = CookieHeaders.merge(null, resp.setCookies)
+                if (!hasLoginCookie(MusicPlatform.QISHUI, cookie)) {
+                    QrPollResult.Failed("汽水已确认，但没拿到 sessionid，实验性功能请重试")
+                } else {
+                    store.save(MusicPlatform.QISHUI, cookie, nickname = null)
+                    QrPollResult.Success(store.account(MusicPlatform.QISHUI))
+                }
+            }
+            status == "scanned" -> QrPollResult.Scanned
+            status == "expired" -> QrPollResult.Expired
+            data?.int("error_code") != null && data.int("error_code") != 0 ->
+                QrPollResult.Failed(
+                    "汽水扫码被拒绝（error_code=${data.int("error_code")}），实验性功能",
+                )
+            else -> QrPollResult.Waiting
+        }
+    }
+
+    private suspend fun startQqQr(): QrLoginSession {
+        val resp = raw(
+            "GET",
+            "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4" +
+                "&t=${System.currentTimeMillis() / 1000.0}&daid=383&pt_3rd_aid=100497308",
+            headers = mapOf("Referer" to "https://y.qq.com/"),
+        )
+        val qrsig = CookieHeaders.value(
+            CookieHeaders.merge(null, resp.setCookies), "qrsig",
+        )
+        if (resp.code != 200 || resp.body.isEmpty() || qrsig.isNullOrBlank()) {
+            throw PlatformLoginException("QQ 二维码生成失败（HTTP ${resp.code}），可改用跳转登录")
+        }
+        return QrLoginSession(MusicPlatform.QQ, null, resp.body, qrsig)
+    }
+
+    private suspend fun pollQqQr(session: QrLoginSession): QrPollResult {
+        val resp = raw(
+            "GET",
+            "https://ssl.ptlogin2.qq.com/ptqrlogin" +
+                "?u1=${PlatformHttp.encode("https://graph.qq.com/oauth2.0/login_jump")}" +
+                "&ptqrtoken=${hash33(session.token)}&ptredirect=0&h=1&t=1&g=1&from_ui=1" +
+                "&ptlang=2052&action=0-0-${System.currentTimeMillis()}" +
+                "&js_ver=23111510&js_type=1&login_sig=&pt_uistyle=40" +
+                "&aid=716027609&daid=383&pt_3rd_aid=100497308",
+            headers = mapOf(
+                "Referer" to "https://y.qq.com/",
+                "Cookie" to "qrsig=${session.token}",
+            ),
+        )
+        val parsed = parsePtuiCallback(resp.text)
+            ?: return QrPollResult.Failed("QQ 扫码状态返回异常")
+        return when (parsed.code) {
+            "66" -> QrPollResult.Waiting
+            "67" -> QrPollResult.Scanned
+            "65" -> QrPollResult.Expired
+            "0" -> finishQqLogin(parsed)
+            else -> QrPollResult.Failed("QQ 扫码失败：${parsed.message.ifBlank { "code=${parsed.code}" }}")
+        }
+    }
+
+    /** ptlogin 成功后：check_sig 拿 p_skey → OAuth 换 code → musicu 换 musickey */
+    private suspend fun finishQqLogin(parsed: PtuiResult): QrPollResult {
+        if (parsed.url.isBlank()) return QrPollResult.Failed("QQ 登录回调缺少跳转地址")
+        val sigResp = raw("GET", parsed.url, headers = mapOf("Referer" to "https://y.qq.com/"))
+        var cookie = CookieHeaders.merge(null, sigResp.setCookies)
+        val authResp = raw(
+            "GET",
+            "https://graph.qq.com/oauth2.0/authorize?response_type=code" +
+                "&client_id=100497308" +
+                "&redirect_uri=${PlatformHttp.encode("https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/")}" +
+                "&state=state&display=pc&scope=get_user_info,get_app_friends",
+            headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie),
+        )
+        cookie = CookieHeaders.merge(cookie, authResp.setCookies)
+        val location = authResp.header("Location")
+            ?: return QrPollResult.Failed("QQ OAuth 没返回授权码，可改用跳转登录")
+        val code = Regex("[?&]code=([^&]+)").find(location)?.groupValues?.get(1)
+            ?: return QrPollResult.Failed("QQ OAuth 授权码解析失败，可改用跳转登录")
+        val musicu = raw(
+            "POST",
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie),
+            body = """{"comm":{"ct":24,"cv":0},"req_0":{"module":"QQConnectLogin.LoginServer",""" +
+                """"method":"QQLogin","param":{"code":"$code"}}}""",
+            contentType = "application/json; charset=utf-8",
+        )
+        val data = (parseJson(musicu.text)?.get("req_0") as? JsonObject)
+            ?.get("data") as? JsonObject
+        val musickey = data?.str("musickey")
+        val uin = data?.str("musicid") ?: data?.long("musicid")?.toString()
+            ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
+        if (musickey.isNullOrBlank() || uin.isNullOrBlank()) {
+            return QrPollResult.Failed("QQ 已扫码，但换 musickey 失败，可改用跳转登录")
+        }
+        val loginCookie = CookieHeaders.format(
+            CookieHeaders.parse(cookie) + mapOf(
+                "uin" to "o$uin",
+                "qm_keyst" to musickey,
+                "qqmusic_key" to musickey,
+            ),
+        )
+        store.save(
+            MusicPlatform.QQ,
+            loginCookie,
+            nickname = parsed.nickname.takeIf { it.isNotBlank() },
+            extras = mapOf("uin" to uin),
+        )
+        return QrPollResult.Success(store.account(MusicPlatform.QQ))
+    }
+
+    // ---------------------------------------------------------------- 探活 / 歌单
+
+    override suspend fun refreshAccount(platform: MusicPlatform): PlatformAccount {
+        val cookie = store.cookie(platform) ?: return store.account(platform)
+        try {
+            when (platform) {
+                MusicPlatform.NETEASE -> {
+                    val root = getJson(
+                        "https://music.163.com/api/nuser/account/get",
+                        platform,
+                        headers = mapOf(
+                            "Referer" to "https://music.163.com/",
+                            "Cookie" to withNeteaseFingerprint(cookie),
+                        ),
+                    )
+                    val profile = root?.get("profile") as? JsonObject
+                    val account = root?.get("account") as? JsonObject
+                    when {
+                        profile != null -> store.updateProfile(
+                            platform,
+                            nickname = profile.str("nickname"),
+                            extras = mapOfNotNull(
+                                "uid" to (profile.long("userId")?.toString()
+                                    ?: account?.long("id")?.toString()),
+                            ),
+                        )
+                        root?.int("code") == 200 -> store.markExpired(platform)
+                        else -> Unit // 风控/异常不误判过期
+                    }
+                }
+                MusicPlatform.BILIBILI -> {
+                    val root = getJson(
+                        "https://api.bilibili.com/x/web-interface/nav",
+                        platform,
+                        headers = mapOf(
+                            "Referer" to "https://www.bilibili.com/",
+                            "Cookie" to cookie,
+                        ),
+                    )
+                    val data = root?.get("data") as? JsonObject
+                    when {
+                        data?.get("isLogin")?.toString() == "true" ->
+                            store.updateProfile(platform, nickname = data.str("uname"))
+                        data?.get("isLogin")?.toString() == "false" ->
+                            store.markExpired(platform)
+                        else -> Unit
+                    }
+                }
+                MusicPlatform.QQ -> {
+                    val uin = store.extra(platform, "uin")
+                        ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
+                    if (!uin.isNullOrBlank()) {
+                        val root = getJson(
+                            "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg" +
+                                "?format=json&inCharset=utf8&outCharset=utf-8&notice=0" +
+                                "&platform=yqq.json&needNewCode=0&cid=205360838&ct=20" +
+                                "&userid=$uin&reqfrom=1&reqtype=0",
+                            platform,
+                            headers = mapOf(
+                                "Referer" to "https://y.qq.com/",
+                                "Cookie" to cookie,
+                            ),
+                        )
+                        val nick = ((root?.get("data") as? JsonObject)
+                            ?.get("creator") as? JsonObject)?.str("nick")
+                        if (!nick.isNullOrBlank()) {
+                            store.updateProfile(platform, nickname = nick)
+                        }
+                        // QQ 探活接口语义不稳，只回填昵称，不据此判过期
+                    }
+                }
+                else -> Unit // 酷狗/酷我/汽水/JOOX 无稳定轻量探活接口，不误判
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 网络失败保持原状态
+        }
+        return store.account(platform)
+    }
+
+    override suspend fun logout(platform: MusicPlatform) {
+        store.clear(platform)
+    }
+
+    override suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
+        val cookie = store.cookie(MusicPlatform.NETEASE)
+            ?: throw PlatformLoginException("还没登录网易云")
+        var uid = store.extra(MusicPlatform.NETEASE, "uid")
+        if (uid.isNullOrBlank()) {
+            refreshAccount(MusicPlatform.NETEASE)
+            uid = store.extra(MusicPlatform.NETEASE, "uid")
+        }
+        if (uid.isNullOrBlank()) {
+            throw PlatformLoginException("没拿到网易云账号 id，登录可能已过期，请重新登录")
+        }
+        val root = getJson(
+            "https://music.163.com/api/user/playlist?uid=$uid&limit=100&offset=0",
+            MusicPlatform.NETEASE,
+            headers = mapOf(
+                "Referer" to "https://music.163.com/",
+                "Cookie" to withNeteaseFingerprint(cookie),
+            ),
+        ) ?: throw PlatformLoginException("网易云歌单接口返回异常")
+        if (root.int("code") != null && root.int("code") != 200) {
+            throw PlatformLoginException("网易云歌单拉取失败（code=${root.int("code")}），登录可能已过期")
+        }
+        return parseNeteaseMyPlaylists(root)
+    }
+
+    // ---------------------------------------------------------------- 内部工具
+
+    private fun withNeteaseFingerprint(cookie: String): String {
+        // 只带 MUSIC_U 时账号接口回 null（调研结论）：补客户端指纹 cookie
+        val map = CookieHeaders.parse(cookie)
+        map.putIfAbsent("os", "pc")
+        map.putIfAbsent("appver", "2.10.12")
+        map.putIfAbsent("WNMCID", UUID.randomUUID().toString().replace("-", ""))
+        return CookieHeaders.format(map)
+    }
+
+    private fun kugouSignedParams(
+        base: Map<String, String> = emptyMap(),
+    ): Map<String, String> {
+        val mid = base["mid"] ?: md5Hex(UUID.randomUUID().toString())
+        val params = linkedMapOf(
+            "appid" to "1001",
+            "srcappid" to "2919",
+            "clientver" to "20000",
+            "clienttime" to (System.currentTimeMillis() / 1000).toString(),
+            "mid" to mid,
+            "uuid" to (base["uuid"] ?: mid),
+            "dfid" to "-",
+        )
+        val salt = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt"
+        val signature = md5Hex(
+            salt + params.entries.sortedBy { it.key }
+                .joinToString("") { "${it.key}=${it.value}" } + salt,
+        )
+        return params + ("signature" to signature)
+    }
+
+    private fun queryOf(params: Map<String, String>): String =
+        params.entries.joinToString("&") {
+            "${it.key}=${PlatformHttp.encode(it.value)}"
+        }
+
+    private suspend fun getJson(
+        url: String,
+        platform: MusicPlatform,
+        headers: Map<String, String> = emptyMap(),
+    ): JsonObject? {
+        val resp = raw("GET", url, headers = headers)
+        if (resp.code !in 200..299) {
+            throw PlatformLoginException("${platform.label}接口 HTTP ${resp.code}")
+        }
+        return parseJson(resp.text)
+    }
+
+    private fun parseJson(text: String): JsonObject? =
+        PlatformHttp.parseJsonObject(text, json)
+
+    private class RawResponse(
+        val code: Int,
+        private val headers: Map<String, List<String>>,
+        val body: ByteArray,
+    ) {
+        val text: String get() = body.decodeToString()
+        val setCookies: List<String> get() = headers["Set-Cookie"].orEmpty()
+        fun header(name: String): String? = headers[name]?.firstOrNull()
+    }
+
+    private suspend fun raw(
+        method: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        body: String? = null,
+        contentType: String? = null,
+    ): RawResponse = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", PlatformHttp.USER_AGENT)
+            .header("Accept", "application/json, text/plain, */*")
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        if (method == "POST") {
+            builder.post(
+                (body ?: "").toRequestBody(
+                    (contentType ?: "application/x-www-form-urlencoded").toMediaType(),
+                ),
+            )
+        } else {
+            builder.get()
+        }
+        try {
+            client.newCall(builder.build()).execute().use { response ->
+                val bytes = response.body?.bytes()?.take(MAX_BODY_BYTES)?.toByteArray()
+                    ?: ByteArray(0)
+                RawResponse(
+                    code = response.code,
+                    headers = response.headers.toMultimap(),
+                    body = bytes,
+                )
+            }
+        } catch (e: IOException) {
+            throw PlatformLoginException("连不上平台服务器：${e.message ?: "网络错误"}")
+        }
+    }
+
+    private companion object {
+        const val MAX_BODY_BYTES = 4 * 1024 * 1024
+    }
+}
+
+private fun mapOfNotNull(vararg pairs: Pair<String, String?>): Map<String, String> =
+    pairs.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
+
+internal fun md5Hex(text: String): String =
+    MessageDigest.getInstance("MD5").digest(text.encodeToByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+/** QQ ptlogin 的 ptqrtoken 算法（hash33） */
+internal fun hash33(qrsig: String): Int {
+    var hash = 0
+    for (ch in qrsig) {
+        hash += (hash shl 5) + ch.code
+    }
+    return hash and 0x7fffffff
+}
+
+internal data class PtuiResult(
+    val code: String,
+    val url: String,
+    val message: String,
+    val nickname: String,
+)
+
+/** ptuiCB('0','0','https://...check_sig...','0','登录成功！','昵称') */
+internal fun parsePtuiCallback(text: String): PtuiResult? {
+    val match = Regex("""ptuiCB\((.*)\)""", RegexOption.DOT_MATCHES_ALL)
+        .find(text) ?: return null
+    val args = Regex("""'((?:[^'\\]|\\.)*)'""").findAll(match.groupValues[1])
+        .map { it.groupValues[1].replace("\\'", "'") }.toList()
+    if (args.isEmpty()) return null
+    return PtuiResult(
+        code = args.getOrElse(0) { "" },
+        url = args.getOrElse(2) { "" },
+        message = args.getOrElse(4) { "" },
+        nickname = args.getOrElse(5) { "" },
+    )
+}
+
+internal fun parseNeteaseMyPlaylists(root: JsonObject): List<OnlinePlaylist> {
+    val array = root["playlist"] as? JsonArray ?: return emptyList()
+    return array.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.long("id")?.toString() ?: item.str("id") ?: return@mapNotNull null
+        val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = item.str("coverImgUrl")?.let { SourceProtocol.toHttps(it) },
+            description = item.str("description"),
+            trackCount = item.int("trackCount") ?: 0,
+            playCount = item.long("playCount") ?: 0L,
+            creator = (item["creator"] as? JsonObject)?.str("nickname"),
+        )
+    }
+}

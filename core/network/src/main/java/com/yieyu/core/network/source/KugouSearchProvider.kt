@@ -23,9 +23,10 @@ import kotlinx.serialization.json.JsonObject
 class KugouSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
     json: Json,
+    accountStore: com.yieyu.core.network.account.PlatformAccountStore,
 ) : PlatformSearchProvider {
 
-    private val http = PlatformHttp(client, json)
+    private val http = PlatformHttp(client, json, accountStore)
     private val jsonParser = json
 
     override val platform: MusicPlatform = MusicPlatform.KUGOU

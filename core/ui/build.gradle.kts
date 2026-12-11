@@ -29,6 +29,8 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(libs.coil.compose)
     implementation(libs.androidx.palette)
+    // AppBackground 漂移的前台判断（LocalLifecycleOwner）
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
 }

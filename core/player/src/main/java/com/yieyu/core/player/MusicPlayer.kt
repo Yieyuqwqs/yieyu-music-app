@@ -4,6 +4,7 @@ import java.io.IOException
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.CarLyricMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -92,7 +93,23 @@ data class PlaybackState(
      * 没戴耳机时双耳渲染反而怪），界面据此提示用户手动打开。
      */
     val hrtfPendingRestore: Boolean = false,
+    /** 蓝牙 / 车载歌词策略（关 / 歌词作标题 / 歌词作副标题） */
+    val carLyricMode: CarLyricMode = CarLyricMode.OFF,
+    /** 省流量开关与计费网络音质上限 */
+    val dataSaverEnabled: Boolean = false,
+    val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
+    /** 当前默认网络是否计费（移动数据 / 计费热点）；无网络时 false */
+    val meteredNetwork: Boolean = false,
 ) {
+    /** 省流量正在封顶：之后解析的歌按 [dataSaverQuality] 上限走（当前曲不打断） */
+    val dataSaverActive: Boolean
+        get() = dataSaverEnabled && meteredNetwork &&
+            dataSaverQuality.ordinal < quality.ordinal
+
+    /** 之后解析实际用的档位（省流量封顶后）；[quality] 仍是用户选的档位 */
+    val effectiveQuality: AudioQuality
+        get() = if (dataSaverActive) dataSaverQuality else quality
+
     // 列表循环/随机是 REPEAT_MODE_ALL，末尾能绕回第一首，按钮不能在末尾禁用
     val hasNext: Boolean
         get() = queue.size > 1 && index in queue.indices &&
@@ -294,6 +311,22 @@ interface MusicPlayer {
 
     /** 响度均衡开关 + 目标 RMS dBFS（-24..-8）；持久化 */
     fun setLoudness(enabled: Boolean, targetDb: Float) = Unit
+
+    /** 蓝牙 / 车载歌词策略；持久化，立即改写会话 metadata（不重建播放源） */
+    fun setCarLyricMode(mode: CarLyricMode) = Unit
+
+    /**
+     * 当前歌词行（车载歌词数据源）：由 NowPlayingLyricStore 按进度推送，
+     * [line] 为 null = 无歌词行（前奏 / 无歌词）；[songKey] 是这行所属歌曲的
+     * source|id，写入方靠它防切歌串台。界面层不要直接调。
+     */
+    fun setCarLyricLine(line: String?, songKey: String?) = Unit
+
+    /**
+     * 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，
+     * 回到 WiFi 自动恢复用户档位；不打断当前播放。持久化。
+     */
+    fun setDataSaver(enabled: Boolean, quality: AudioQuality) = Unit
 
     /**
      * 定时关闭：[minutes] 非空 = 到时暂停；[stopAfterCurrent] = 播完当前曲停。

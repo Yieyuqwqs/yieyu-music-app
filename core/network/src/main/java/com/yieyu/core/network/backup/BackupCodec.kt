@@ -1,15 +1,19 @@
 package com.yieyu.core.network.backup
 
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.EqCurves
 import com.yieyu.core.domain.model.LibrarySnapshot
+import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.BackupException
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaybackOptions
@@ -97,6 +101,9 @@ internal object BackupCodec {
                     gaplessEnabled = it.gaplessEnabled,
                     loudnessEnabled = it.loudnessEnabled,
                     loudnessTargetDb = it.loudnessTargetDb,
+                    carLyricMode = it.carLyricMode.name,
+                    dataSaverEnabled = it.dataSaverEnabled,
+                    dataSaverQuality = it.dataSaverQuality.name,
                 )
             },
             audioEffects = audioEffects.normalized().let {
@@ -142,6 +149,12 @@ internal object BackupCodec {
                     lyricFontFamily = it.lyricFontFamily.name,
                     lyricFontSizeSp = it.lyricFontSizeSp,
                     lyricLineSpacing = it.lyricLineSpacing,
+                    coverStyle = it.coverStyle.name,
+                    spectrumStyle = it.spectrumStyle.name,
+                    backgroundFocusX = it.backgroundFocusX,
+                    backgroundFocusY = it.backgroundFocusY,
+                    backgroundZoom = it.backgroundZoom,
+                    backgroundDriftEnabled = it.backgroundDriftEnabled,
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -221,6 +234,11 @@ internal object BackupCodec {
                     gaplessEnabled = it.gaplessEnabled,
                     loudnessEnabled = it.loudnessEnabled,
                     loudnessTargetDb = it.loudnessTargetDb,
+                    carLyricMode = runCatching { CarLyricMode.valueOf(it.carLyricMode) }
+                        .getOrDefault(CarLyricMode.OFF),
+                    dataSaverEnabled = it.dataSaverEnabled,
+                    dataSaverQuality = runCatching { AudioQuality.valueOf(it.dataSaverQuality) }
+                        .getOrDefault(AudioQuality.STANDARD),
                 ).normalized()
             },
             audioEffects = payload.audioEffects?.let {
@@ -268,6 +286,12 @@ internal object BackupCodec {
                     lyricFontFamily = LyricFontFamily.fromName(it.lyricFontFamily),
                     lyricFontSizeSp = it.lyricFontSizeSp,
                     lyricLineSpacing = it.lyricLineSpacing,
+                    coverStyle = CoverStyle.fromName(it.coverStyle),
+                    spectrumStyle = SpectrumStyle.fromName(it.spectrumStyle),
+                    backgroundFocusX = it.backgroundFocusX,
+                    backgroundFocusY = it.backgroundFocusY,
+                    backgroundZoom = it.backgroundZoom,
+                    backgroundDriftEnabled = it.backgroundDriftEnabled,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -382,6 +406,9 @@ internal data class PlaybackDto(
     val gaplessEnabled: Boolean = true,
     val loudnessEnabled: Boolean = false,
     val loudnessTargetDb: Float = -16f,
+    val carLyricMode: String = "OFF",
+    val dataSaverEnabled: Boolean = false,
+    val dataSaverQuality: String = "STANDARD",
 )
 
 @Serializable
@@ -400,6 +427,12 @@ internal data class ThemeDto(
     val lyricFontFamily: String = LyricFontFamily.DEFAULT.name,
     val lyricFontSizeSp: Float = ThemeSettings.DEFAULT_LYRIC_FONT_SIZE_SP,
     val lyricLineSpacing: Float = ThemeSettings.DEFAULT_LYRIC_LINE_SPACING,
+    val coverStyle: String = CoverStyle.LARGE.name,
+    val spectrumStyle: String = SpectrumStyle.BARS.name,
+    val backgroundFocusX: Float = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+    val backgroundFocusY: Float = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+    val backgroundZoom: Float = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
+    val backgroundDriftEnabled: Boolean = false,
 )
 
 @Serializable

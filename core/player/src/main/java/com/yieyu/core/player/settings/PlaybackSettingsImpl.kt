@@ -1,7 +1,9 @@
 package com.yieyu.core.player.settings
 
 import android.content.Context
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.domain.repository.PlaybackSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -34,6 +36,15 @@ class PlaybackSettingsImpl @Inject constructor(
         gaplessEnabled = prefs.getBoolean(KEY_GAPLESS, true),
         loudnessEnabled = prefs.getBoolean(KEY_LOUDNESS, false),
         loudnessTargetDb = prefs.getFloat(KEY_LOUDNESS_TARGET, -16f),
+        carLyricMode = runCatching {
+            CarLyricMode.valueOf(prefs.getString(KEY_CAR_LYRIC_MODE, null) ?: CarLyricMode.OFF.name)
+        }.getOrDefault(CarLyricMode.OFF),
+        dataSaverEnabled = prefs.getBoolean(KEY_DATA_SAVER, false),
+        dataSaverQuality = runCatching {
+            AudioQuality.valueOf(
+                prefs.getString(KEY_DATA_SAVER_QUALITY, null) ?: AudioQuality.STANDARD.name,
+            )
+        }.getOrDefault(AudioQuality.STANDARD),
     ).normalized()
 
     override fun update(options: PlaybackOptions) {
@@ -48,6 +59,9 @@ class PlaybackSettingsImpl @Inject constructor(
             .putBoolean(KEY_GAPLESS, safe.gaplessEnabled)
             .putBoolean(KEY_LOUDNESS, safe.loudnessEnabled)
             .putFloat(KEY_LOUDNESS_TARGET, safe.loudnessTargetDb)
+            .putString(KEY_CAR_LYRIC_MODE, safe.carLyricMode.name)
+            .putBoolean(KEY_DATA_SAVER, safe.dataSaverEnabled)
+            .putString(KEY_DATA_SAVER_QUALITY, safe.dataSaverQuality.name)
             .apply()
     }
 
@@ -62,6 +76,9 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_GAPLESS = "gapless_enabled"
         const val KEY_LOUDNESS = "loudness_enabled"
         const val KEY_LOUDNESS_TARGET = "loudness_target_db"
+        const val KEY_CAR_LYRIC_MODE = "car_lyric_mode"
+        const val KEY_DATA_SAVER = "data_saver_enabled"
+        const val KEY_DATA_SAVER_QUALITY = "data_saver_quality"
         const val AUDIO_FOCUS_DEFAULT = "PAUSE"
     }
 }

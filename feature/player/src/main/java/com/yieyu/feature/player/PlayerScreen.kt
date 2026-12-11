@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Pause
@@ -64,7 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.FluidBackground
@@ -89,6 +92,7 @@ fun PlayerRoute(
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val themeSettings by viewModel.themeSettings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val fallback = MaterialTheme.colorScheme.primary
     val coverColor by rememberCoverColor(state.song?.coverUrl, fallback)
@@ -110,6 +114,9 @@ fun PlayerRoute(
         onBack = onBack,
         onOpenQueue = onOpenQueue,
         coverColor = coverColor,
+        coverStyle = themeSettings.coverStyle,
+        spectrumStyle = themeSettings.spectrumStyle,
+        onCoverStyleChange = viewModel::setCoverStyle,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
     )
@@ -125,10 +132,20 @@ fun PlayerScreen(
     onOpenQueue: () -> Unit,
     coverColor: Color,
     modifier: Modifier = Modifier,
+    coverStyle: CoverStyle = CoverStyle.LARGE,
+    spectrumStyle: SpectrumStyle = SpectrumStyle.BARS,
+    onCoverStyleChange: (CoverStyle) -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
 ) {
-    var showLyrics by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // 纯歌词形态 = 默认进沉浸歌词；临时点封面/歌词钮切换不改偏好，
+    // 只有形态本身变化（设置页/播放页切换钮）才重置到形态默认面
+    var showLyrics by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(coverStyle == CoverStyle.LYRICS_ONLY)
+    }
+    LaunchedEffect(coverStyle) {
+        showLyrics = coverStyle == CoverStyle.LYRICS_ONLY
+    }
     var showLyricPoster by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -213,8 +230,8 @@ fun PlayerScreen(
                                                 spring(
                                                     dampingRatio = Spring.DampingRatioMediumBouncy,
                                                     stiffness = Spring.StiffnessMediumLow,
-                                                    initialVelocity = velocity.x,
                                                 ),
+                                                initialVelocity = velocity.x,
                                             )
                                         }
                                     }
@@ -241,8 +258,8 @@ fun PlayerScreen(
                                                         dampingRatio =
                                                             Spring.DampingRatioMediumBouncy,
                                                         stiffness = Spring.StiffnessMediumLow,
-                                                        initialVelocity = velocity.y,
                                                     ),
+                                                    initialVelocity = velocity.y,
                                                 )
                                             }
                                         }
@@ -319,24 +336,65 @@ fun PlayerScreen(
                     )
 
                     if (showLyrics) {
+                        if (coverStyle == CoverStyle.LYRICS_ONLY) {
+                            // 纯歌词形态：无封面，顶部留歌名/歌手，底部留频谱
+                            MarqueeText(
+                                text = state.song?.title ?: "未在播放",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(top = 10.dp),
+                            )
+                            Text(
+                                text = state.song?.artist ?: "去搜索页挑一首歌",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.66f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         ImmersiveLyricsLeaf(
                             state = state,
                             positionFlow = positionFlow,
                             onIntent = onIntent,
                             modifier = Modifier.weight(1f),
                         )
+                        if (coverStyle == CoverStyle.LYRICS_ONLY) {
+                            SpectrumLeaf(spectrumFlow, spectrumStyle)
+                            Spacer(Modifier.height(8.dp))
+                        }
                     } else {
                         Spacer(Modifier.weight(0.35f))
-                        CoverArt(
-                            song = state.song,
-                            isPlaying = state.isPlaying,
-                            glow = coverColor,
-                            onTap = { showLyrics = true },
-                            onDoubleTap = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onIntent(PlayerIntent.ToggleFavorite(state.song))
-                            },
-                        )
+                        if (coverStyle == CoverStyle.VINYL) {
+                            VinylCoverArt(
+                                song = state.song,
+                                // 唱针/旋转跟播放意图：点暂停立刻抬针停转
+                                isPlaying = state.playWhenReady,
+                                glow = coverColor,
+                                onTap = { showLyrics = true },
+                                onDoubleTap = {
+                                    haptic.performHapticFeedback(
+                                        HapticFeedbackType.LongPress,
+                                    )
+                                    onIntent(PlayerIntent.ToggleFavorite(state.song))
+                                },
+                            )
+                        } else {
+                            CoverArt(
+                                song = state.song,
+                                isPlaying = state.isPlaying,
+                                glow = coverColor,
+                                onTap = { showLyrics = true },
+                                onDoubleTap = {
+                                    haptic.performHapticFeedback(
+                                        HapticFeedbackType.LongPress,
+                                    )
+                                    onIntent(PlayerIntent.ToggleFavorite(state.song))
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(26.dp))
                         MarqueeText(
                             text = state.song?.title ?: "未在播放",
@@ -375,7 +433,7 @@ fun PlayerScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         // 频谱在叶子节点收集（20fps），整页不跟着重组
-                        SpectrumLeaf(spectrumFlow)
+                        SpectrumLeaf(spectrumFlow, spectrumStyle)
                         Spacer(Modifier.weight(0.4f))
                     }
                 }
@@ -437,6 +495,13 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = state.playMode.icon(),
                                 contentDescription = state.playMode.label,
+                                tint = Color.White.copy(alpha = 0.85f),
+                            )
+                        }
+                        IconButton(onClick = { onCoverStyleChange(coverStyle.next()) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Album,
+                                contentDescription = "封面形态：${coverStyle.label}，点按切换",
                                 tint = Color.White.copy(alpha = 0.85f),
                             )
                         }
@@ -789,9 +854,17 @@ private fun ControlSection(state: PlayerUiState, onIntent: (PlayerIntent) -> Uni
 }
 
 @Composable
-private fun SpectrumLeaf(spectrumFlow: StateFlow<FloatArray>) {
+private fun SpectrumLeaf(
+    spectrumFlow: StateFlow<FloatArray>,
+    style: SpectrumStyle = SpectrumStyle.BARS,
+) {
     val spectrum by spectrumFlow.collectAsStateWithLifecycle()
-    SpectrumBars(bins = spectrum, barHeight = 48.dp)
+    // 环形需要纵向空间才成环，其余样式保持原 48dp 不挤版式
+    SpectrumView(
+        bins = spectrum,
+        style = style,
+        barHeight = if (style == SpectrumStyle.RING) 104.dp else 48.dp,
+    )
 }
 
 

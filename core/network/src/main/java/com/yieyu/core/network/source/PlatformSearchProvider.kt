@@ -2,14 +2,17 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.network.account.PlatformAccountStore
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** 各平台搜索结果归一后的歌曲（字段缺失用 null/0，不编造） */
 data class PlatformSong(
@@ -71,55 +74,133 @@ interface PlatformSearchProvider {
  * 解析留给各 provider 的纯函数（可单测喂样本）。
  */
 class PlatformHttp(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     private val json: Json,
+    private val accountStore: PlatformAccountStore? = null,
 ) {
+    /**
+     * 关掉 OkHttp 自动重定向、手动跟：登录 cookie 必须每一跳按目标 host
+     * 重新判定白名单，自动重定向会把 Cookie 头原样带去跨域地址。
+     */
+    private val client: OkHttpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     suspend fun getText(
         url: String,
         platformLabel: String,
         headers: Map<String, String> = emptyMap(),
+    ): String = requestText(url, platformLabel, headers, body = null, contentType = null)
+
+    suspend fun postText(
+        url: String,
+        platformLabel: String,
+        body: String,
+        contentType: String = "application/json; charset=utf-8",
+        headers: Map<String, String> = emptyMap(),
+    ): String = requestText(url, platformLabel, headers, body, contentType)
+
+    private suspend fun requestText(
+        url: String,
+        platformLabel: String,
+        headers: Map<String, String>,
+        body: String?,
+        contentType: String?,
     ): String {
-        val builder = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/json, text/plain, */*")
-            .get()
-        headers.forEach { (k, v) -> builder.header(k, v) }
-        val request = try {
-            builder.build()
-        } catch (e: IllegalArgumentException) {
-            throw SourceError(400, "$platformLabel 请求地址非法")
-        }
-        return withContext(Dispatchers.IO) {
-            try {
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw SourceError(
-                            response.code,
-                            "$platformLabel 接口 HTTP ${response.code}",
-                        )
-                    }
-                    val source = response.body?.source()
-                    val buffer = okio.Buffer()
-                    var total = 0L
-                    if (source != null) {
-                        while (true) {
-                            val read = source.read(buffer, READ_CHUNK)
-                            if (read == -1L) break
-                            total += read
-                            if (total > MAX_RESPONSE_BYTES) {
-                                throw SourceError(502, "$platformLabel 接口响应过大")
+        var currentUrl = url
+        var currentBody = body
+        var currentHeaders = headers
+        repeat(MAX_REDIRECTS + 1) { hop ->
+            val request = try {
+                val builder = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", "application/json, text/plain, */*")
+                currentHeaders.forEach { (k, v) -> builder.header(k, v) }
+                // 登录 cookie：仅 https + 平台自有域名白名单（见 PlatformAccountStore）
+                val parsed = builder.build().url
+                accountStore?.cookieHeaderFor(parsed.host, parsed.scheme)
+                    ?.let { builder.header("Cookie", it) }
+                if (currentBody == null) {
+                    builder.get()
+                } else {
+                    builder.post(
+                        currentBody.toRequestBody(
+                            (contentType ?: "application/json").toMediaType(),
+                        ),
+                    )
+                }
+                builder.build()
+            } catch (e: IllegalArgumentException) {
+                throw SourceError(400, "$platformLabel 请求地址非法")
+            }
+            val outcome = withContext(Dispatchers.IO) {
+                try {
+                    client.newCall(request).execute().use { response ->
+                        if (response.isRedirect) {
+                            val location = response.header("Location")
+                            if (location != null && hop < MAX_REDIRECTS) {
+                                return@use Redirect(
+                                    request.url.resolve(location)?.toString()
+                                        ?: throw SourceError(502, "$platformLabel 重定向地址非法"),
+                                    response.code,
+                                )
                             }
                         }
+                        if (!response.isSuccessful) {
+                            throw SourceError(
+                                response.code,
+                                "$platformLabel 接口 HTTP ${response.code}",
+                            )
+                        }
+                        val source = response.body?.source()
+                        val buffer = okio.Buffer()
+                        var total = 0L
+                        if (source != null) {
+                            while (true) {
+                                val read = source.read(buffer, READ_CHUNK)
+                                if (read == -1L) break
+                                total += read
+                                if (total > MAX_RESPONSE_BYTES) {
+                                    throw SourceError(502, "$platformLabel 接口响应过大")
+                                }
+                            }
+                        }
+                        Body(buffer.readUtf8())
                     }
-                    buffer.readUtf8()
+                } catch (e: IOException) {
+                    // 明文守卫的拦截文案本身可操作，原样带出去
+                    throw SourceError(503, e.message ?: "连不上$platformLabel")
                 }
-            } catch (e: IOException) {
-                // 明文守卫的拦截文案本身可操作，原样带出去
-                throw SourceError(503, e.message ?: "连不上$platformLabel")
+            }
+            when (outcome) {
+                is Body -> return outcome.text
+                is Redirect -> {
+                    val crossHost = runCatching {
+                        java.net.URI(outcome.url).host != java.net.URI(currentUrl).host
+                    }.getOrDefault(true)
+                    if (crossHost) {
+                        // 跨域只保留 Referer，其余自定义头（含任何密钥类）不带过去
+                        currentHeaders = currentHeaders.filterKeys {
+                            it.equals("Referer", ignoreCase = true)
+                        }
+                    }
+                    if (outcome.code == 303 ||
+                        ((outcome.code == 301 || outcome.code == 302) && currentBody != null)
+                    ) {
+                        currentBody = null
+                    }
+                    currentUrl = outcome.url
+                }
             }
         }
+        throw SourceError(502, "$platformLabel 重定向次数过多")
     }
+
+    private sealed interface Outcome
+    private data class Body(val text: String) : Outcome
+    private data class Redirect(val url: String, val code: Int) : Outcome
 
     /** 取 JSON 对象；不是 JSON 对象时返回 null（调用方决定算失败还是空） */
     suspend fun getJsonObject(
@@ -132,6 +213,7 @@ class PlatformHttp(
     }
 
     companion object {
+        private const val MAX_REDIRECTS = 5
         private const val READ_CHUNK = 32L * 1024
         private const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
         val USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT

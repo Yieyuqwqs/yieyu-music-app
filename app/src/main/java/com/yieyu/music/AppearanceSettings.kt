@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +29,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -40,15 +49,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.ui.AccentSwatches
+import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.BackgroundImageStore
 import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
+import com.yieyu.core.ui.backgroundImageTransform
 import com.yieyu.core.ui.lyricDepthBlur
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
@@ -109,6 +122,10 @@ class AppearanceViewModel @Inject constructor(
                 repository.update { current ->
                     current.copy(
                         backgroundImagePath = imported.path,
+                        // 换图重置焦点/缩放：旧图的焦点对新图没意义
+                        backgroundFocusX = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+                        backgroundFocusY = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+                        backgroundZoom = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
                         // 换图自动按新图主色生成强调色；提取不到就保留用户原来的
                         accentArgb = imported.accentArgb ?: current.accentArgb,
                     )
@@ -167,6 +184,26 @@ class AppearanceViewModel @Inject constructor(
     fun setLyricDepthBlurFalloff(value: Float) =
         preview { it.copy(lyricDepthBlurFalloff = value) }
 
+    fun setBackgroundZoom(value: Float) = preview { it.copy(backgroundZoom = value) }
+
+    /**
+     * 预览框内拖动/双指：pan 是相对预览框宽高的位移分数（拖图右移=焦点左移），
+     * zoomFactor 是双指缩放倍率。走预览+debounce 落盘，拖动中全 App 不逐帧重组，
+     * 松手（commitPreview）或停顿 300ms 后背景按新焦点裁切。
+     */
+    fun adjustBackgroundTransform(panXFraction: Float, panYFraction: Float, zoomFactor: Float) =
+        preview { current ->
+            val zoom = (current.backgroundZoom * zoomFactor)
+                .coerceIn(ThemeSettings.MIN_BACKGROUND_ZOOM, ThemeSettings.MAX_BACKGROUND_ZOOM)
+            current.copy(
+                backgroundFocusX = (current.backgroundFocusX -
+                    panXFraction / current.backgroundZoom).coerceIn(0f, 1f),
+                backgroundFocusY = (current.backgroundFocusY -
+                    panYFraction / current.backgroundZoom).coerceIn(0f, 1f),
+                backgroundZoom = zoom,
+            )
+        }
+
     private fun preview(transform: (ThemeSettings) -> ThemeSettings) {
         _preview.update { transform(it ?: repository.settings.value) }
         commitJob?.cancel()
@@ -194,6 +231,9 @@ class AppearanceViewModel @Inject constructor(
                 lyricAnimationIntensity = pending.lyricAnimationIntensity,
                 lyricDepthBlurMaxDp = pending.lyricDepthBlurMaxDp,
                 lyricDepthBlurFalloff = pending.lyricDepthBlurFalloff,
+                backgroundFocusX = pending.backgroundFocusX,
+                backgroundFocusY = pending.backgroundFocusY,
+                backgroundZoom = pending.backgroundZoom,
             )
         }
         if (_preview.value == pending) _preview.value = null
@@ -218,6 +258,32 @@ class AppearanceViewModel @Inject constructor(
     fun setLyricDepthBlurEnabled(value: Boolean) {
         commitPreview()
         repository.update { it.copy(lyricDepthBlurEnabled = value) }
+    }
+
+    fun setCoverStyle(style: CoverStyle) {
+        commitPreview()
+        repository.update { it.copy(coverStyle = style) }
+    }
+
+    fun setSpectrumStyle(style: SpectrumStyle) {
+        commitPreview()
+        repository.update { it.copy(spectrumStyle = style) }
+    }
+
+    fun setBackgroundDriftEnabled(value: Boolean) {
+        commitPreview()
+        repository.update { it.copy(backgroundDriftEnabled = value) }
+    }
+
+    fun resetBackgroundFocus() {
+        commitPreview()
+        repository.update {
+            it.copy(
+                backgroundFocusX = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+                backgroundFocusY = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
+                backgroundZoom = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
+            )
+        }
     }
 
     fun resetAll() {
@@ -270,32 +336,85 @@ fun AppearanceSettingsSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            // 背景图预览（带当前模糊/遮罩的近似效果）
+            // 背景图预览 + 焦点编辑器：拖动定焦点、双指缩放，
+            // 预览用与全 App 背景同一套变换数学（backgroundImageTransform），
+            // 只是预览框宽高比与屏幕不同，裁切范围为近似。
+            // 注意：在预览框内起手拖动会消费手势（不滚动设置页），框外照常滚动。
+            var previewSize by remember { mutableStateOf(IntSize.Zero) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(120.dp)
+                    .height(150.dp)
                     .clip(YieYuShapes.medium)
-                    .background(tokens.backgroundBase),
+                    .background(tokens.backgroundBase)
+                    .onSizeChanged { previewSize = it }
+                    .then(
+                        if (settings.backgroundImagePath != null) {
+                            Modifier.backgroundFocusGestures { pan, zoomChange ->
+                                val w = previewSize.width.coerceAtLeast(1)
+                                val h = previewSize.height.coerceAtLeast(1)
+                                viewModel.adjustBackgroundTransform(
+                                    panXFraction = pan.x / w,
+                                    panYFraction = pan.y / h,
+                                    zoomFactor = zoomChange,
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 val path = settings.backgroundImagePath
                 if (path != null && File(path).isFile) {
                     AsyncImage(
                         model = File(path),
-                        contentDescription = "当前背景图",
+                        contentDescription = "当前背景图，拖动调整焦点，双指缩放",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                        alignment = BiasAlignment(
+                            horizontalBias = settings.backgroundFocusX * 2f - 1f,
+                            verticalBias = settings.backgroundFocusY * 2f - 1f,
+                        ),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .backgroundImageTransform(
+                                focusX = settings.backgroundFocusX,
+                                focusY = settings.backgroundFocusY,
+                                zoom = settings.backgroundZoom,
+                            ),
                     )
                     Box(
                         Modifier
                             .fillMaxSize()
                             .background(tokens.scrimColor.copy(alpha = tokens.scrimAlpha)),
                     )
+                    // 焦点标记：圆圈+中心点，位置即焦点在预览框中的落点
+                    Box(
+                        modifier = Modifier
+                            .align(
+                                BiasAlignment(
+                                    horizontalBias = settings.backgroundFocusX * 2f - 1f,
+                                    verticalBias = settings.backgroundFocusY * 2f - 1f,
+                                ),
+                            )
+                            .size(34.dp)
+                            .border(2.dp, tokens.accent, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(tokens.accent),
+                        )
+                    }
                     Text(
-                        text = "背景图预览",
+                        text = "拖动定焦点 · 双指缩放",
                         color = tokens.onBackground,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp),
                     )
                 } else {
                     Text(
@@ -305,6 +424,41 @@ fun AppearanceSettingsSection(
                     )
                 }
             }
+            if (settings.backgroundImagePath != null) {
+                AppearanceSlider(
+                    label = "背景缩放",
+                    valueText = String.format(
+                        java.util.Locale.US, "%.2fx", settings.backgroundZoom,
+                    ),
+                    value = settings.backgroundZoom,
+                    range = ThemeSettings.MIN_BACKGROUND_ZOOM..
+                        ThemeSettings.MAX_BACKGROUND_ZOOM,
+                    onChange = viewModel::setBackgroundZoom,
+                    onFinished = viewModel::commitPreview,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "焦点 ${percent(settings.backgroundFocusX)} / " +
+                            percent(settings.backgroundFocusY),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = viewModel::resetBackgroundFocus) {
+                        Text("重置焦点与缩放")
+                    }
+                }
+            }
+            AppearanceSwitch(
+                title = "背景动态漂移",
+                hint = "播放时背景缓慢漂移；暂停、退后台或省电模式时自动停",
+                checked = settings.backgroundDriftEnabled,
+                onChange = viewModel::setBackgroundDriftEnabled,
+            )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
@@ -433,6 +587,24 @@ fun AppearanceSettingsSection(
             )
 
             Spacer(Modifier.height(2.dp))
+            Text("播放页", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = "封面形态（播放页点唱片钮也能切换）",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            CapsuleSegmented(
+                options = CoverStyle.entries.map { it.label },
+                selectedIndex = settings.coverStyle.ordinal,
+                onSelect = { viewModel.setCoverStyle(CoverStyle.entries[it]) },
+            )
+            Text("频谱样式", style = MaterialTheme.typography.bodyMedium)
+            CapsuleSegmented(
+                options = SpectrumStyle.entries.map { it.label },
+                selectedIndex = settings.spectrumStyle.ordinal,
+                onSelect = { viewModel.setSpectrumStyle(SpectrumStyle.entries[it]) },
+            )
+
+            Spacer(Modifier.height(2.dp))
             Text("歌词动效", style = MaterialTheme.typography.bodyMedium)
             AppearanceSwitch(
                 title = "歌词动效",
@@ -550,5 +722,49 @@ private fun AppearanceSwitch(
             )
         }
         CapsuleSwitch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+private fun percent(value: Float): String = "${(value * 100).toInt()}%"
+
+/**
+ * 焦点编辑手势：单指拖动平移焦点、双指捏合缩放。
+ * 不用 detectTransformGestures——它在可滚动设置页里纵向拖动会被父级滚动抢走；
+ * 这里按下即消费全部事件，预览框内起手必然进编辑（框外滚动不受影响）。
+ */
+private fun Modifier.backgroundFocusGestures(
+    onTransform: (pan: Offset, zoomFactor: Float) -> Unit,
+): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            var prevCentroid = down.position
+            var prevSpan = 0f
+            var prevCount = 1
+            while (true) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.isEmpty()) break
+                pressed.forEach { it.consume() }
+                val centroid = pressed.fold(Offset.Zero) { acc, change ->
+                    acc + change.position
+                } / pressed.size.toFloat()
+                val span = if (pressed.size >= 2) {
+                    (pressed[0].position - pressed[1].position).getDistance()
+                } else {
+                    0f
+                }
+                // 手指增减的那一帧质心会跳，跳过不算平移/缩放
+                if (pressed.size == prevCount) {
+                    val pan = centroid - prevCentroid
+                    val zoom = if (prevSpan > 0f && span > 0f) span / prevSpan else 1f
+                    if (pan != Offset.Zero || zoom != 1f) onTransform(pan, zoom)
+                }
+                prevCentroid = centroid
+                prevSpan = span
+                prevCount = pressed.size
+            }
+        }
     }
 }

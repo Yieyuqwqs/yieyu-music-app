@@ -12,28 +12,92 @@ import kotlinx.serialization.json.JsonObject
  * QQ音乐：正式搜索匿名不可用（实测 2026-12-11：旧 soso 接口 500 空响应，
  * 新 musicu 接口返回成功但空结果），只有 smartbox 联想匿名可用。
  *
- * 所以这是**降级搜索**：单曲只有 songmid/歌名/歌手名（约 4 条、无分页、
+ * 未登录时是**降级搜索**：单曲只有 songmid/歌名/歌手名（约 4 条、无分页、
  * 无专辑/时长/封面——smartbox 不给 albummid，封面拼法成立也拼不出）。
  * UI 必须明示「降级搜索（信息不全）」，见 [MusicPlatform.capabilityNote]。
+ *
+ * 登录后（设置→平台账号）解锁全量搜索：musicu 接口把 musickey 放请求体
+ * `comm.authst`（不是 cookie 头），字段齐全、可分页。musickey 只从加密
+ * 存储读、只发往 u.y.qq.com，不进日志。
  * 歌词接口匿名可用，但必须带 Referer（缺失回 -1310）。
  */
 @Singleton
 class QqSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
     json: Json,
+    private val accountStore: com.yieyu.core.network.account.PlatformAccountStore,
 ) : PlatformSearchProvider {
 
-    private val http = PlatformHttp(client, json)
+    private val http = PlatformHttp(client, json, accountStore)
 
     override val platform: MusicPlatform = MusicPlatform.QQ
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
-        // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
-        if (page.coerceAtLeast(1) > 1) return PlatformSearchPage(emptyList(), 0)
+        val pageNo = page.coerceAtLeast(1)
+        if (accountStore.account(platform).isLoggedIn) {
+            val full = runCatching { musicuSearch(keyword, pageNo, pageSize) }
+                .getOrElse { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    null
+                }
+            if (full != null) return full
+            // 登录态失效/接口异常：第一页降级回 smartbox 并标记过期引导重登，
+            // 后续页如实空（smartbox 无分页，不能拿同一批冒充下一页）
+            accountStore.markExpired(platform)
+            if (pageNo > 1) return PlatformSearchPage(emptyList(), 0)
+        } else if (pageNo > 1) {
+            // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
+            return PlatformSearchPage(emptyList(), 0)
+        }
         val root = smartbox(keyword)
             ?: throw SourceError(502, "QQ音乐联想接口返回的不是 JSON")
         val songs = parseQqSmartboxSongs(root)
         return PlatformSearchPage(songs, songs.size)
+    }
+
+    /** 登录态全量搜索；拿不到 musickey/接口拒绝时返回 null（调用方降级） */
+    private suspend fun musicuSearch(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): PlatformSearchPage? {
+        val cookie = accountStore.cookie(platform) ?: return null
+        val musickey = com.yieyu.core.network.account.CookieHeaders
+            .value(cookie, "qm_keyst")
+            ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "qqmusic_key")
+            ?: return null
+        val uin = accountStore.extra(platform, "uin")
+            ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "uin")
+                ?.removePrefix("o")
+            ?: return null
+        val size = pageSize.coerceIn(1, 50)
+        val body = kotlinx.serialization.json.buildJsonObject {
+            put("comm", kotlinx.serialization.json.buildJsonObject {
+                put("ct", 24)
+                put("cv", 0)
+                put("uin", uin)
+                put("authst", musickey)
+            })
+            put("req_0", kotlinx.serialization.json.buildJsonObject {
+                put("module", "music.search.SearchCgiService")
+                put("method", "DoSearchForQQMusicDesktop")
+                put("param", kotlinx.serialization.json.buildJsonObject {
+                    put("num_per_page", size)
+                    put("page_num", page)
+                    put("query", keyword.trim())
+                    put("search_type", 0)
+                })
+            })
+        }.toString()
+        val text = http.postText(
+            "https://u.y.qq.com/cgi-bin/musicu.fcg",
+            platform.label,
+            body = body,
+            headers = mapOf("Referer" to "https://y.qq.com/"),
+        )
+        val root = PlatformHttp.parseJsonObject(text, Json { ignoreUnknownKeys = true })
+            ?: return null
+        return parseQqMusicuSearch(root)
     }
 
     override suspend fun suggest(keyword: String): List<String> {
@@ -116,4 +180,44 @@ internal fun parseQqLyric(root: JsonObject): PlatformLyric? {
         translation = root.str("trans"),
     )
     return lyric.takeUnless { it.isEmpty }
+}
+
+/**
+ * musicu 全量搜索解析（登录态）。结构：
+ * req_0.data.body.song.list[]（mid/name/singer[]/album/interval），
+ * 总数在 req_0.data.meta.sum 或 body.song.totalnum。
+ * 接口拒绝（code 非 0）返回 null，调用方降级 smartbox 并标记过期。
+ */
+internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
+    if ((root.int("code") ?: 0) != 0) return null
+    val req = root["req_0"] as? JsonObject ?: return null
+    if ((req.int("code") ?: 0) != 0) return null
+    val data = req["data"] as? JsonObject ?: return null
+    val song = ((data["body"] as? JsonObject)?.get("song") as? JsonObject) ?: return null
+    val list = song["list"] as? JsonArray ?: return null
+    val songs = list.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val mid = item.str("mid") ?: return@mapNotNull null
+        val name = item.str("name") ?: item.str("title") ?: return@mapNotNull null
+        val singers = (item["singer"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+            .orEmpty()
+        val album = item["album"] as? JsonObject
+        val albumMid = album?.str("mid")
+        PlatformSong(
+            id = mid,
+            name = name,
+            artists = singers.mapNotNull { it.str("name") },
+            album = album?.str("name"),
+            albumId = albumMid,
+            artistId = singers.firstOrNull()?.str("mid"),
+            cover = albumMid?.let {
+                "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg"
+            },
+            durationMs = (item.long("interval") ?: 0L).coerceAtLeast(0L) * 1000L,
+        )
+    }.distinctBy { it.id }
+    val total = (data["meta"] as? JsonObject)?.int("sum")
+        ?: song.int("totalnum")
+        ?: songs.size
+    return PlatformSearchPage(songs, total.coerceAtLeast(songs.size))
 }

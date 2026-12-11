@@ -48,6 +48,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
+import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.ui.AppBackground
 import com.yieyu.core.ui.glassBarBackground
@@ -58,6 +59,8 @@ import com.yieyu.feature.player.QueueRoute
 import com.yieyu.feature.search.SearchRoute
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
 /** 路由表 */
@@ -135,6 +138,10 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var themeSettingsRepository: ThemeSettingsRepository
 
+    /** 只为背景漂移的「暂停即停」读播放意图（单例，MiniPlayer 本来就会创建它） */
+    @Inject
+    lateinit var musicPlayer: MusicPlayer
+
     /**
      * 通知点击带 extra [PlaybackIntents.EXTRA_OPEN_PLAYER]=true（PlaybackService 侧约定）。
      * 冷启动在 onCreate 读、热启动在 onNewIntent 读，统一汇到这个流，
@@ -159,8 +166,13 @@ class MainActivity : ComponentActivity() {
             // 主题配置唯一真相源：设置页改任何一项，这里立刻重组全 App
             val themeSettings by themeSettingsRepository.settings
                 .collectAsStateWithLifecycle()
+            // 背景漂移许可：只在播放意图翻转时重组根布局，不跟播放状态事件走
+            val driftActive by musicPlayer.state
+                .map { it.playWhenReady }
+                .distinctUntilChanged()
+                .collectAsStateWithLifecycle(initialValue = false)
             YieYuTheme(settings = themeSettings) {
-                AppBackground(settings = themeSettings) {
+                AppBackground(settings = themeSettings, driftActive = driftActive) {
                     MusicAppRoot(
                         openPlayerRequests = openPlayerRequests,
                         onOpenPlayerConsumed = { openPlayerRequests.value = false },

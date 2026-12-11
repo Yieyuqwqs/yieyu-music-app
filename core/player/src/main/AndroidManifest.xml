@@ -8,13 +8,18 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
-        <!-- 后台播放 + 通知栏 / 锁屏控制，由模块自带声明，App 无需重复写 -->
+        <!-- 后台播放 + 通知栏 / 锁屏控制，由模块自带声明，App 无需重复写。
+             MediaLibraryService action 是 Android Auto / MediaBrowser 的发现入口
+             （浏览树在 YieyuLibraryCallback）；MediaSessionService action 保留，
+             现有 MediaController 连接与媒体按键路由不变。
+             automotive_app_desc 的 meta-data 在 app 清单里（资源归 app）。 -->
         <service
             android:name=".service.PlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
             </intent-filter>
         </service>
         <!-- 自绘通知上的按钮：显式广播，exported=false（外部应用无法触发） -->

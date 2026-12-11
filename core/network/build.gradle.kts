@@ -56,6 +56,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     // 用户库（收藏 / 最近播放 / 自建歌单）落盘：DataStore 天然串行化写入，比 SharedPreferences 的 apply() 更适合"边点边写"
     implementation(libs.androidx.datastore.preferences)
+    // 平台账号 cookie：EncryptedSharedPreferences（Keystore 支撑），单独文件，不进备份
+    implementation(libs.androidx.security.crypto)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

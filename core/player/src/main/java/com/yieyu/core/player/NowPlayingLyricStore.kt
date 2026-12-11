@@ -1,6 +1,7 @@
 package com.yieyu.core.player
 
 import com.yieyu.core.domain.model.Lyric
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.usecase.GetLyricUseCase
 import javax.inject.Inject
@@ -13,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -59,6 +61,24 @@ class NowPlayingLyricStore @Inject constructor(
                 .map { it.currentSong }
                 .distinctUntilChanged { old, new -> songKey(old) == songKey(new) }
                 .collect { song -> syncLyric(song) }
+        }
+        // 车载歌词：按进度算当前行推送给播放器写进会话 metadata。
+        // 策略关时只推一次 null 清空、不做逐 tick 计算；行没变不重复推，
+        // 真正的蓝牙节流在 CarLyricMetadataPlayer（900ms 最小间隔）。
+        scope.launch {
+            combine(
+                _snapshot,
+                player.positionMs,
+                player.state.map { it.carLyricMode }.distinctUntilChanged(),
+            ) { snapshot, positionMs, mode ->
+                if (mode == CarLyricMode.OFF) {
+                    null to null
+                } else {
+                    snapshot.lyric.lineAt(positionMs)?.text to snapshot.songKey
+                }
+            }.distinctUntilChanged().collect { (line, key) ->
+                player.setCarLyricLine(line, key)
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.player.service.NotificationProbe
 import com.yieyu.core.player.service.PlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -211,6 +212,14 @@ class SessionMusicPlayer @Inject constructor(
 
     override fun setLoudness(enabled: Boolean, targetDb: Float) =
         engine.setLoudness(enabled, targetDb)
+
+    override fun setCarLyricMode(mode: CarLyricMode) = engine.setCarLyricMode(mode)
+
+    override fun setCarLyricLine(line: String?, songKey: String?) =
+        engine.setCarLyricLine(line, songKey)
+
+    override fun setDataSaver(enabled: Boolean, quality: AudioQuality) =
+        engine.setDataSaver(enabled, quality)
 
     override fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) =
         engine.setSleepTimer(minutes, stopAfterCurrent)

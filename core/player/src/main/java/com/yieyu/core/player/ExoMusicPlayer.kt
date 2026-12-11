@@ -20,6 +20,7 @@ import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
@@ -89,6 +90,9 @@ class ExoMusicPlayer @Inject constructor(
     /** 播放类功能设置（倍速/变调/淡化/无缝/响度）：统一偏好，重启恢复 */
     @Volatile
     private var featureOptions: PlaybackOptions = playbackSettings.options()
+
+    /** 默认网络计费监听（省流量数据源）；初值同步可读，变化走 init 里的收集 */
+    private val meteredNetworkMonitor = MeteredNetworkMonitor(appContext)
 
     /** 音效调音参数（EQ/混响/环绕/Vinyl/Hi-Res/主增益/HRTF 意图）：setter 写、init 恢复 */
     @Volatile
@@ -175,8 +179,16 @@ class ExoMusicPlayer @Inject constructor(
         .setHandleAudioBecomingNoisy(true)
         .build()
 
+    /**
+     * 给 MediaSession 的播放器：包了一层车载歌词 metadata 写入
+     * （[CarLyricMetadataPlayer]），其余行为与 ExoPlayer 完全一致。
+     * 类型放宽为 [Player] 后 PlaybackService 的 Builder(this, player)
+     * 接口不变，服务类型/浏览树那一路不用跟这里耦合。
+     */
+    private val sessionPlayer = CarLyricMetadataPlayer(exoPlayer)
+
     /** 只给 MediaSessionService 用，UI 层永远拿不到 ExoPlayer */
-    internal val player: ExoPlayer get() = exoPlayer
+    internal val player: Player get() = sessionPlayer
 
     private val _state = MutableStateFlow(
         PlaybackState(
@@ -189,6 +201,10 @@ class ExoMusicPlayer @Inject constructor(
             loudnessTargetDb = featureOptions.loudnessTargetDb,
             // HRTF 不自动恢复：只标记「上次开着」，界面提示手动打开
             hrtfPendingRestore = effectOptions.hrtfWanted,
+            carLyricMode = featureOptions.carLyricMode,
+            dataSaverEnabled = featureOptions.dataSaverEnabled,
+            dataSaverQuality = featureOptions.dataSaverQuality,
+            meteredNetwork = meteredNetworkMonitor.metered.value,
         ),
     )
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -252,8 +268,12 @@ class ExoMusicPlayer @Inject constructor(
     private var lastProbeError = ""
 
 
+    /** 用户选的音质档位；省流量封顶只影响解析时用的档位，不改这个值 */
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
+
+    @Volatile
+    private var meteredNetwork: Boolean = meteredNetworkMonitor.metered.value
 
     // ---- 播放类功能运行时状态 ----
     /**
@@ -384,6 +404,20 @@ class ExoMusicPlayer @Inject constructor(
 
     init {
         exoPlayer.addListener(listener)
+        // 车载歌词策略重启恢复（歌词行由 NowPlayingLyricStore 推送）
+        sessionPlayer.setMode(featureOptions.carLyricMode)
+        // 省流量：网络计费状态变化只影响之后解析的歌，不打断当前播放
+        scope.launch {
+            meteredNetworkMonitor.metered.collect { metered ->
+                if (metered == meteredNetwork) return@collect
+                val wasEffective = featureOptions.effectiveQuality(quality, meteredNetwork)
+                meteredNetwork = metered
+                updateState { it.copy(meteredNetwork = metered) }
+                if (featureOptions.effectiveQuality(quality, metered) != wasEffective) {
+                    onDataSaverCapChanged()
+                }
+            }
+        }
         applyAudioFocusBehavior()
         // 重启恢复倍速/变调/响度开关（增益链在 restore 拿到主增益后再叠一遍）
         applyPlaybackParameters()
@@ -983,7 +1017,8 @@ class ExoMusicPlayer @Inject constructor(
                     if (qGen == qualityGen) updateState { it.copy(isQualitySwitching = false) }
                     return@launch
                 }
-                resolveCatching(song, quality, force = true)
+                // 省流量封顶时按封顶档解析：用户档位只记意图，不绕过封顶费流量
+                resolveCatching(song, qualityFor(song), force = true)
                 // 等待期间切歌/暂停/seek/换队列/又切音质：完成时重读现状，
                 // 绝不拿过期快照把用户拽回旧歌旧进度、或把暂停复活。
                 // 被更新的切音质取代时不关指示——新那次落地时会关。
@@ -1235,7 +1270,9 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private fun persistFeatureOptions(transform: (PlaybackOptions) -> PlaybackOptions) {
-        featureOptions = transform(featureOptions).normalized()
+        // 以持久层最新值为基底：设置页有几个开关是直写偏好的，
+        // 用缓存的 featureOptions 整表覆盖会把它们（及车载歌词/省流量）抹回旧值
+        featureOptions = transform(playbackSettings.options()).normalized()
         playbackSettings.update(featureOptions)
     }
 
@@ -1294,6 +1331,65 @@ class ExoMusicPlayer @Inject constructor(
                 loudnessGainDb = if (enabled) loudnessGainDbCurrent else null,
             )
         }
+    }
+
+    // ---------------------------------------------------------------- 车载歌词 / 省流量
+
+    override fun setCarLyricMode(mode: CarLyricMode) {
+        if (isReleased) return
+        persistFeatureOptions { it.copy(carLyricMode = mode) }
+        sessionPlayer.setMode(mode)
+        updateState { it.copy(carLyricMode = mode) }
+    }
+
+    override fun setCarLyricLine(line: String?, songKey: String?) {
+        if (isReleased) return
+        sessionPlayer.setLyricLine(line, songKey)
+    }
+
+    override fun setDataSaver(enabled: Boolean, quality: AudioQuality) {
+        if (isReleased) return
+        val wasEffective = featureOptions.effectiveQuality(this.quality, meteredNetwork)
+        persistFeatureOptions { it.copy(dataSaverEnabled = enabled, dataSaverQuality = quality) }
+        updateState {
+            it.copy(
+                dataSaverEnabled = featureOptions.dataSaverEnabled,
+                dataSaverQuality = featureOptions.dataSaverQuality,
+            )
+        }
+        // 比较封顶后的实际档位：封顶中改上限（128k→320k）也要刷新下一首
+        if (featureOptions.effectiveQuality(this.quality, meteredNetwork) != wasEffective) {
+            onDataSaverCapChanged()
+        }
+    }
+
+    /**
+     * 省流量封顶开始/结束（开关、档位或网络变化触发）：
+     * 当前曲**不打断**（已缓冲的流继续播完），只让之后解析的歌换档——
+     * 1. 按歌降档记录作废（那是旧封顶状态下的档位）；
+     * 2. 下一首若已被无缝确保成真实直链，换回懒解析地址，否则它会绕过封顶
+     *    按旧档位播（换的不是当前曲，不影响正在播的）；
+     * 3. 按新档位重新预取。
+     */
+    private fun onDataSaverCapChanged() {
+        effectiveQuality.clear()
+        gaplessEnsuredKey = null
+        gaplessEnsuredAtMs = 0L
+        val snapshot = _state.value
+        val nextIndex = exoPlayer.nextMediaItemIndex
+        if (!queuePending && nextIndex in snapshot.queue.indices &&
+            nextIndex != exoPlayer.currentMediaItemIndex &&
+            nextIndex < exoPlayer.mediaItemCount
+        ) {
+            val scheme = exoPlayer.getMediaItemAt(nextIndex).localConfiguration?.uri?.scheme
+            if (scheme == "http" || scheme == "https") {
+                exoPlayer.replaceMediaItem(
+                    nextIndex,
+                    toMediaItem(nextIndex, snapshot.queue[nextIndex]),
+                )
+            }
+        }
+        prefetchAhead()
     }
 
     // ---------------------------------------------------------------- 定时关闭
@@ -1437,6 +1533,7 @@ class ExoMusicPlayer @Inject constructor(
         fadeInJob?.cancel()
         // 先停传感器线程，再放播放器：否则传感器可能往已释放的会话下发姿态
         headTracker.stop()
+        meteredNetworkMonitor.release()
         exoPlayer.removeListener(listener)
         exoPlayer.release()
         _state.update { it.copy(isPlaying = false, playWhenReady = false, isBuffering = false) }
@@ -1631,7 +1728,8 @@ class ExoMusicPlayer @Inject constructor(
 
     private fun qualityFor(song: Song): AudioQuality = qualityForKey(keyOf(song))
 
-    private fun qualityForKey(songKey: String): AudioQuality = effectiveQuality[songKey] ?: quality
+    private fun qualityForKey(songKey: String): AudioQuality =
+        effectiveQuality[songKey] ?: featureOptions.effectiveQuality(quality, meteredNetwork)
 
     private fun prefetchAhead() {
         val snapshot = _state.value
@@ -1927,10 +2025,14 @@ class ExoMusicPlayer @Inject constructor(
             loudnessTargetDb = featureOptions.loudnessTargetDb,
             hrtfEnabled = _state.value.hrtfEnabled,
             hrtfPendingRestore = _state.value.hrtfPendingRestore,
+            carLyricMode = featureOptions.carLyricMode,
+            dataSaverEnabled = featureOptions.dataSaverEnabled,
+            dataSaverQuality = featureOptions.dataSaverQuality,
+            meteredNetwork = meteredNetwork,
         )
         _positionMs.value = position
 
-        val resolved = resolveCatching(current, quality)
+        val resolved = resolveCatching(current, qualityFor(current))
         if (isReleased || userTouched || gen != queueGen) return
         exoPlayer.setMediaItems(
             snapshot.queue.mapIndexed { i, song -> toMediaItem(i, song) },

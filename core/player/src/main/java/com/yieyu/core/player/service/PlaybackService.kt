@@ -2,26 +2,52 @@ package com.yieyu.core.player.service
 
 import android.app.PendingIntent
 import android.content.Intent
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import com.yieyu.core.domain.repository.LibraryRepository
+import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.util.PlaybackIntents
 import com.yieyu.core.player.ExoMusicPlayer
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * 后台播放服务：
- * 1. 把全局唯一的 ExoPlayer 交给 MediaSession，切后台继续播；
+ * 后台播放服务（MediaLibraryService，兼 Android Auto 入口）：
+ * 1. 把全局唯一的 ExoPlayer 交给 MediaLibrarySession，切后台继续播；
  * 2. Media3 自动生成 MediaStyle 通知（播放 / 暂停 / 上一首 / 下一首），
- *    因为队列是真实的 ExoPlayer playlist，所以通知栏切歌可用。
+ *    因为队列是真实的 ExoPlayer playlist，所以通知栏切歌可用；
+ * 3. 浏览树（收藏 / 我的歌单 / 最近播放 / 搜索）在 [YieyuLibraryCallback]，
+ *    车机点播拦截后走引擎现有队列逻辑，见那边的类注释。
+ *
+ * 从 MediaSessionService 升级到 MediaLibraryService 对现有链路是透明的：
+ * MediaLibrarySession 是 MediaSession 子类，SessionMusicPlayer 的
+ * MediaController 连接、通知、自检行 ctl 计数都不变；
+ * 只是多了 MediaBrowser（车机）能连进来读浏览树。
+ * 资料库/搜索只依赖 domain 接口，绑定在 core:network，
+ * core:player 编译期不反向依赖 network。
  */
 @AndroidEntryPoint
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     @Inject
     lateinit var musicPlayer: ExoMusicPlayer
 
-    private var mediaSession: MediaSession? = null
+    @Inject
+    lateinit var libraryRepository: LibraryRepository
+
+    @Inject
+    lateinit var musicRepository: MusicRepository
+
+    private var mediaSession: MediaLibrarySession? = null
+    private var libraryCallback: YieyuLibraryCallback? = null
+
+    /** 搜索/资料库通知的协程域；随服务销毁取消，不泄漏到下一次服务实例 */
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
@@ -48,44 +74,33 @@ class PlaybackService : MediaSessionService() {
                 )
             }
 
-        mediaSession = MediaSession.Builder(this, musicPlayer.player)
+        val callback = YieyuLibraryCallback(
+            player = musicPlayer,
+            library = libraryRepository,
+            musicRepository = musicRepository,
+            scope = serviceScope,
+        )
+        libraryCallback = callback
+        mediaSession = MediaLibrarySession.Builder(this, musicPlayer.player, callback)
             .apply { sessionActivity?.let { setSessionActivity(it) } }
-            .setCallback(sessionCallback)
             .build()
+
+        // 资料库变化（收藏/歌单/最近播放增删、冷启动读盘补上）→
+        // 通知已订阅的车机浏览器刷新对应节点（指纹过滤在 callback 里）
+        serviceScope.launch {
+            libraryRepository.snapshot.collect {
+                val session = mediaSession ?: return@collect
+                libraryCallback?.onLibraryChanged(session)
+            }
+        }
 
         // 通知链的开关是「有没有 controller 连进来」。现在由 SessionMusicPlayer（UI 入口）
         // 主动连会话，服务这边不再自连——自连只是把症状盖住，遥控永远接不上。
     }
 
-    /**
-     * 会话回调：onConnect/onDisconnect 属于 MediaSession.Callback，不属于 MediaSessionService
-     * （#478 就红在这——按印象写在服务上，编译器只说 overrides nothing）。
-     *
-     * 这里只做一件事：把"当前有几个 controller 连进来"写进自检行的 ctl 字段。
-     * 这个数就是通知链有没有被接管的直接证据，比截图猜强得多。
-     */
-    private val sessionCallback = object : MediaSession.Callback {
-        override fun onConnect(
-            session: MediaSession,
-            controller: MediaSession.ControllerInfo,
-        ): MediaSession.ConnectionResult {
-            // 回调发生时新 controller 还没计入 connectedControllers，+1 是本次连接
-            NotificationProbe.noteControllers(session.connectedControllers.size + 1)
-            return super.onConnect(session, controller)
-        }
-
-        override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
-            // 这里 connectedControllers 已经包含刚连上的那个，读数最准
-            NotificationProbe.noteControllers(session.connectedControllers.size)
-        }
-
-        override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
-            // media3 的方法名是 onDisconnected（不是 onDisconnect）——#479 就红在这一个 d 上
-            NotificationProbe.noteControllers((session.connectedControllers.size - 1).coerceAtLeast(0))
-        }
-    }
-
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(
+        controllerInfo: MediaSession.ControllerInfo,
+    ): MediaLibrarySession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = mediaSession?.player
@@ -97,6 +112,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         NotificationProbe.noteServiceRunning(false)
         NotificationProbe.noteControllers(0)
+        serviceScope.cancel()
         mediaSession?.run {
             // 播放器是全局单例：只释放会话，不 pause、不 release ExoPlayer。
             // 服务被系统回收时无条件 pause 会清掉 playWhenReady，
@@ -104,6 +120,7 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         mediaSession = null
+        libraryCallback = null
         super.onDestroy()
     }
 

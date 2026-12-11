@@ -19,6 +19,39 @@ enum class LyricFontFamily(val label: String) {
 }
 
 /**
+ * 播放页封面形态：大图 / 黑胶（旋转唱片+唱针）/ 纯歌词（不显封面，歌词占满）。
+ * 持久化存枚举名；不认识的名字回退 [LARGE]（与歌词字体同策略）。
+ */
+enum class CoverStyle(val label: String) {
+    LARGE("大图"),
+    VINYL("黑胶"),
+    LYRICS_ONLY("纯歌词"),
+    ;
+
+    /** 播放页点按切换的下一档（大图→黑胶→纯歌词→大图） */
+    fun next(): CoverStyle = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromName(name: String?): CoverStyle =
+            entries.firstOrNull { it.name == name } ?: LARGE
+    }
+}
+
+/** 播放页频谱样式：同一份 FFT bins 的四种画法，数据源不变。 */
+enum class SpectrumStyle(val label: String) {
+    BARS("柱状"),
+    RING("环形"),
+    WAVE("波形"),
+    PARTICLES("粒子"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): SpectrumStyle =
+            entries.firstOrNull { it.name == name } ?: BARS
+    }
+}
+
+/**
  * 唯一一套主题配置，全部由用户自己调。
  *
  * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
@@ -74,6 +107,23 @@ data class ThemeSettings(
     val lyricFontSizeSp: Float = DEFAULT_LYRIC_FONT_SIZE_SP,
     /** 歌词行距倍率：行高 = 字号 × 倍率，行间间距也按它缩放 */
     val lyricLineSpacing: Float = DEFAULT_LYRIC_LINE_SPACING,
+    /** 播放页封面形态（大图/黑胶/纯歌词），设置页与播放页都能切 */
+    val coverStyle: CoverStyle = CoverStyle.LARGE,
+    /** 播放页频谱样式（柱状/环形/波形/粒子） */
+    val spectrumStyle: SpectrumStyle = SpectrumStyle.BARS,
+    /**
+     * 背景图焦点（0..1，相对图片）：裁切时尽量把焦点留在画面内。
+     * 0.5/0.5 = 居中裁切（旧行为）；换新图时重置回中心。
+     */
+    val backgroundFocusX: Float = DEFAULT_BACKGROUND_FOCUS,
+    val backgroundFocusY: Float = DEFAULT_BACKGROUND_FOCUS,
+    /** 背景图额外缩放 1..3：1 = 刚好铺满裁切，越大裁得越紧、焦点越能对准主体 */
+    val backgroundZoom: Float = DEFAULT_BACKGROUND_ZOOM,
+    /**
+     * 背景动态漂移：播放中背景缓慢平移（呼吸感）。
+     * 暂停播放 / App 退后台 / 系统省电模式时自动停；默认关（省电优先，用户主动开）。
+     */
+    val backgroundDriftEnabled: Boolean = false,
 ) {
     /** 把所有数值钳进合法范围；读旧数据 / 外部输入后必过一遍 */
     fun normalized(): ThemeSettings = copy(
@@ -102,13 +152,21 @@ data class ThemeSettings(
         lyricLineSpacing = lyricLineSpacing
             .finiteOr(DEFAULT_LYRIC_LINE_SPACING)
             .coerceIn(MIN_LYRIC_LINE_SPACING, MAX_LYRIC_LINE_SPACING),
+        backgroundFocusX = backgroundFocusX
+            .finiteOr(DEFAULT_BACKGROUND_FOCUS).coerceIn(0f, 1f),
+        backgroundFocusY = backgroundFocusY
+            .finiteOr(DEFAULT_BACKGROUND_FOCUS).coerceIn(0f, 1f),
+        backgroundZoom = backgroundZoom
+            .finiteOr(DEFAULT_BACKGROUND_ZOOM)
+            .coerceIn(MIN_BACKGROUND_ZOOM, MAX_BACKGROUND_ZOOM),
     )
 
     companion object {
         // v2：新增歌词景深模糊三字段（旧数据缺字段时回退起始参数）
         // v3：新增歌词字体 / 字号 / 行距三字段（同上，缺字段回退起始参数）
         // v4：新增玻璃面背景模糊半径（真毛玻璃，缺字段回退起始参数）
-        const val CURRENT_SCHEMA_VERSION = 4
+        // v5：新增封面形态 / 频谱样式 / 背景焦点+缩放+漂移（同上）
+        const val CURRENT_SCHEMA_VERSION = 5
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f
@@ -145,6 +203,15 @@ data class ThemeSettings(
         const val DEFAULT_LYRIC_LINE_SPACING = 1.45f
         const val MIN_LYRIC_LINE_SPACING = 1.0f
         const val MAX_LYRIC_LINE_SPACING = 2.0f
+
+        /** 背景焦点起始值：正中心 = 旧的居中裁切 */
+        const val DEFAULT_BACKGROUND_FOCUS = 0.5f
+
+        const val DEFAULT_BACKGROUND_ZOOM = 1f
+        const val MIN_BACKGROUND_ZOOM = 1f
+
+        /** 缩放上限：再大背景图糊成色块且焦点平移余量过大 */
+        const val MAX_BACKGROUND_ZOOM = 3f
 
         /** 起始强调色（墨蓝），只是初始值，用户可改 */
         const val DEFAULT_ACCENT_ARGB: Int = 0xFF3D5A80.toInt()

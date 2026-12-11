@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.repository
 
+import com.yieyu.core.domain.model.AudioQuality
+
 /**
  * 其他应用出声时本机的行为。
  *
@@ -9,6 +11,23 @@ package com.yieyu.core.domain.repository
 enum class AudioFocusBehavior(val label: String) {
     NONE("共同播放"),
     PAUSE("暂停播放"),
+}
+
+/**
+ * 蓝牙 / 车载歌词策略：把当前歌词行写进 MediaSession metadata 的哪一栏。
+ *
+ * 车机 / 耳机只认 AVRCP 的标题、艺人、专辑三栏（没有歌词栏），所以只能借栏：
+ * - [TITLE] 歌词行占标题，歌名挪到艺人栏、原艺人挪到专辑栏（信息不丢，但歌名不在大字位）；
+ * - [SUBTITLE] 歌名保留标题，歌词行占艺人栏（副标题），原艺人挪到专辑栏；
+ * - [OFF] 不借栏，metadata 原样。
+ *
+ * 能不能真的在车机 / 耳机上看到歌词，取决于对方协议与固件是否刷新 metadata，
+ * App 这边只能保证把歌词行按策略写进会话、且节流不刷爆蓝牙链路。
+ */
+enum class CarLyricMode(val label: String) {
+    OFF("关"),
+    TITLE("歌词作标题"),
+    SUBTITLE("歌词作副标题"),
 }
 
 /**
@@ -35,7 +54,31 @@ data class PlaybackOptions(
     val loudnessEnabled: Boolean = false,
     /** 响度目标（输入 RMS，dBFS）：-24..-8，默认 -16 */
     val loudnessTargetDb: Float = -16f,
+    /** 蓝牙 / 车载歌词策略（默认关：借栏会改通知栏 / 锁屏显示，不替用户做主） */
+    val carLyricMode: CarLyricMode = CarLyricMode.OFF,
+    /** 省流量模式：计费网络（移动数据 / 计费热点）上自动封顶播放音质 */
+    val dataSaverEnabled: Boolean = false,
+    /** 省流量时播放音质上限（只封顶、不抬升：用户档位更低时仍用用户档位） */
+    val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
 ) {
+    /**
+     * 当前网络下真正用于解析的音质档位：省流量开且网络计费时取
+     * min(用户档位, 省流量上限)，否则用户档位原样（WiFi 恢复即自动回用户档）。
+     * 只影响之后解析的歌（下一首 / 重解析），不打断正在播的这一首。
+     */
+    fun effectiveQuality(userQuality: AudioQuality, meteredNetwork: Boolean): AudioQuality =
+        if (dataSaverEnabled && meteredNetwork &&
+            dataSaverQuality.ordinal < userQuality.ordinal
+        ) {
+            dataSaverQuality
+        } else {
+            userQuality
+        }
+
+    /** 省流量是否正在封顶（开关开 + 计费网络 + 上限低于用户档位） */
+    fun dataSaverActive(userQuality: AudioQuality, meteredNetwork: Boolean): Boolean =
+        effectiveQuality(userQuality, meteredNetwork) != userQuality
+
     /** 钳制全部数值：持久化被写脏 / NaN 时回退安全值，绝不把非法值喂给播放器 */
     fun normalized(): PlaybackOptions = copy(
         speed = if (speed.isFinite()) speed.coerceIn(0.5f, 2f) else 1f,

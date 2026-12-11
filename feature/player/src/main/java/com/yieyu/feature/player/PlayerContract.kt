@@ -36,6 +36,9 @@ data class PlayerUiState(
     val actualQuality: AudioQuality? = null,
     /** 音质切换中（新档位未落地），调音面板显示指示并禁用连点 */
     val isQualitySwitching: Boolean = false,
+    /** 省流量正在封顶（计费网络）：[quality] 是用户档位，实际解析按上限走 */
+    val dataSaverActive: Boolean = false,
+    val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
     /** C 层主增益（1.0 = 原样） */
     val gain: Float = 1f,
     /** 音频抽头自检（最近一条）。没有 adb/logcat 时，这就是唯一能看见的现场证据 */

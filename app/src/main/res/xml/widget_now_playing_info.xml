@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  updatePeriodMillis=0：不靠系统周期唤醒（最低也要 30 分钟，既费电又不及时），
+  更新由 NowPlayingWidgetUpdater 按歌词行/播放状态变化推送；
+  进程被杀后停在最后一帧，点按钮冷启动恢复。
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="80dp"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_now_playing"
+    android:previewLayout="@layout/widget_now_playing"
+    android:description="@string/widget_description"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

@@ -49,6 +49,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSwitch
@@ -120,9 +121,9 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InfoRow("当前音源平台", state.platform)
                 Text(
-                    text = "当前为匿名模式：搜索与播放不登录平台账号。" +
-                        "平台账号登录尚未接入，接入后入口会放在这里（歌单同步、" +
-                        "高音质权益等需要登录的能力届时再开）。",
+                    text = "默认匿名模式：搜索与播放不登录平台账号。" +
+                        "平台账号登录在下方「平台账号」分组（外观之后），" +
+                        "登录解锁 QQ 全量搜索与网易云个人歌单。",
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -148,6 +149,10 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
         Spacer(Modifier.height(12.dp))
 
         DesktopLyricSettingsSection()
+
+        // ------------------------------------------------------------ 平台账号
+        SettingsGroupTitle("平台账号")
+        PlatformAccountsSection()
 
         // ------------------------------------------------------------ 播放
         SettingsGroupTitle("播放")
@@ -183,6 +188,53 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
                     hint = "提前解析下一首直链并预缓冲，切歌不停顿（倍速/变调/淡化在播放页调音面板）",
                     checked = state.gaplessEnabled,
                     onChange = viewModel::onGaplessEnabled,
+                )
+                // 蓝牙 / 车载歌词：借 metadata 栏位写当前歌词行
+                Text(
+                    text = "蓝牙 / 车载歌词",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                Text(
+                    text = "把当前歌词行写进蓝牙/车机会话信息。车机和耳机没有歌词栏，只能借标题/副标题栏；" +
+                        "到底显不显示、显示哪一栏取决于车机/耳机的协议与固件，本机只能保证写进去且不刷爆蓝牙。" +
+                        "通知栏不受影响，仍显示歌名与歌手",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                CapsuleSegmented(
+                    options = CarLyricMode.entries.map { it.label },
+                    selectedIndex = CarLyricMode.entries.indexOf(state.carLyricMode),
+                    onSelect = { viewModel.onCarLyricMode(CarLyricMode.entries[it]) },
+                )
+                // 省流量模式：计费网络封顶播放音质
+                ToggleRow(
+                    title = "省流量模式",
+                    hint = "计费网络（移动数据/计费热点）上自动把播放音质封顶到下面档位，" +
+                        "回 WiFi 自动恢复你选的档位；不打断正在播的这首，下一首生效",
+                    checked = state.dataSaverEnabled,
+                    onChange = viewModel::onDataSaverEnabled,
+                )
+                if (state.dataSaverEnabled) {
+                    Text(
+                        text = "计费网络音质上限",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    CapsuleSegmented(
+                        options = AudioQuality.entries.map { it.label },
+                        selectedIndex = AudioQuality.entries.indexOf(state.dataSaverQuality),
+                        onSelect = { viewModel.onDataSaverQuality(AudioQuality.entries[it]) },
+                    )
+                }
+                InfoRow(
+                    "当前网络",
+                    when {
+                        state.dataSaverActive ->
+                            "计费网络 · 省流量封顶中（上限 ${state.dataSaverQuality.label}）"
+                        state.meteredNetwork -> "计费网络"
+                        else -> "非计费网络（WiFi 等）"
+                    },
                 )
                 InlineMessage(state, SettingsMessageAnchor.PLAYBACK)
             }

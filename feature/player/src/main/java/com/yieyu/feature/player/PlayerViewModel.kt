@@ -5,7 +5,10 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.EqPresetStore
+import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.FavoriteRepository
+import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.domain.util.LyricMessages
 import com.yieyu.core.mvi.MviViewModel
 import com.yieyu.core.mvi.Reducer
@@ -28,6 +31,7 @@ class PlayerViewModel @Inject constructor(
     private val favorites: FavoriteRepository,
     private val eqPresetStore: EqPresetStore,
     private val audioEffectSettings: AudioEffectSettings,
+    private val themeSettingsRepository: ThemeSettingsRepository,
 ) : MviViewModel<PlayerUiState, PlayerIntent, PlayerEffect>(PlayerUiState()) {
 
 
@@ -69,6 +73,15 @@ class PlayerViewModel @Inject constructor(
      * 以前 positionMs 塞在 PlaybackState 里，整页跟着 tick 重组。
      */
     val positionMs: kotlinx.coroutines.flow.StateFlow<Long> = player.positionMs
+
+    /** 外观偏好（封面形态/频谱样式）：与设置页同一份，任一处改两边同步 */
+    val themeSettings: kotlinx.coroutines.flow.StateFlow<ThemeSettings> =
+        themeSettingsRepository.settings
+
+    /** 播放页内切换封面形态：直接落盘到主题偏好（设置页 segmented 同步） */
+    fun setCoverStyle(style: CoverStyle) {
+        themeSettingsRepository.update { it.copy(coverStyle = style) }
+    }
 
     /** 已提示过歌词失败的歌曲键：同一首失败只 Toast 一次 */
     private var lyricFailedToastKey: String? = null

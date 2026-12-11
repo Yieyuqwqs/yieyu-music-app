@@ -98,6 +98,17 @@ internal fun TuningDialog(
                         )
                     }
                 }
+                // 省流量封顶中要明说：档位高亮仍是用户档位，实际解析已被封顶，
+                // 不说清楚用户会以为选了 FLAC 却在听 128k 是解析服务降档
+                if (state.dataSaverActive) {
+                    Text(
+                        text = "省流量模式：计费网络上音质封顶 ${state.dataSaverQuality.label}" +
+                            "（回 WiFi 自动恢复 ${state.quality.label}，当前这首不打断）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 // 实际音质以解析服务回报为准，可能低于请求档，如实显示
                 state.actualQuality?.let { actual ->
                     Text(

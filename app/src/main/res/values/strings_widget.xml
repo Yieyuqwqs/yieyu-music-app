@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label">YieYu Music 播放</string>
+    <string name="widget_description">封面、歌名与当前歌词行，可直接播放/暂停/切歌</string>
+    <string name="widget_cover">专辑封面</string>
+    <string name="widget_prev">上一首</string>
+    <string name="widget_toggle">播放或暂停</string>
+    <string name="widget_next">下一首</string>
+</resources>

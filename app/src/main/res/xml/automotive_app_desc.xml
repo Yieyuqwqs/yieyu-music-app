@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto 媒体应用声明：uses media = 浏览树 + 播放控制走 MediaLibraryService -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

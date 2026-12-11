@@ -22,9 +22,10 @@ import kotlinx.serialization.json.JsonObject
 class QishuiSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
     json: Json,
+    accountStore: com.yieyu.core.network.account.PlatformAccountStore,
 ) : PlatformSearchProvider {
 
-    private val http = PlatformHttp(client, json)
+    private val http = PlatformHttp(client, json, accountStore)
 
     override val platform: MusicPlatform = MusicPlatform.QISHUI
 

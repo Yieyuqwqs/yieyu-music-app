@@ -42,9 +42,10 @@ class PlaylistImportRepositoryImpl @Inject constructor(
     private val netease: NeteaseApi,
     private val client: OkHttpClient,
     json: Json,
+    accountStore: com.yieyu.core.network.account.PlatformAccountStore,
 ) : PlaylistImportRepository {
 
-    private val http = PlatformHttp(client, json)
+    private val http = PlatformHttp(client, json, accountStore)
 
     override suspend fun fetch(platform: MusicPlatform, playlistId: String): ImportedPlaylist {
         val id = playlistId.trim()

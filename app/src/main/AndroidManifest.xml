@@ -18,6 +18,12 @@
         android:usesCleartextTraffic="true"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <!-- Android Auto：声明为车机媒体应用，浏览树/点播走
+             core:player 的 PlaybackService（MediaLibraryService） -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <!-- 独立进程：主进程崩溃被杀时，崩溃页不会被一起带走 -->
         <activity
             android:name=".CrashActivity"
@@ -43,6 +49,21 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- 桌面小组件：封面+歌名/歌手+当前歌词行+播控，点本体进播放页。
+             exported=true 是 AppWidget 的系统要求（桌面进程要发 APPWIDGET_UPDATE）；
+             播控按钮不走这里，发显式广播给 core:player 的 NotificationActionReceiver。 -->
+        <receiver
+            android:name=".widget.NowPlayingWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_now_playing_info" />
+        </receiver>
 
         <activity
             android:name=".MainActivity"

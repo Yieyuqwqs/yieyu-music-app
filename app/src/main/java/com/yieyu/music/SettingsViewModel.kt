@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicPlatform
@@ -61,6 +62,13 @@ data class SettingsUiState(
     val autoPlayOnStart: Boolean = false,
     val gaplessEnabled: Boolean = true,
     val loudnessEnabled: Boolean = false,
+    /** 蓝牙 / 车载歌词策略 */
+    val carLyricMode: CarLyricMode = CarLyricMode.OFF,
+    /** 省流量开关 / 计费网络音质上限 / 当前网络是否计费 / 是否正在封顶 */
+    val dataSaverEnabled: Boolean = false,
+    val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
+    val meteredNetwork: Boolean = false,
+    val dataSaverActive: Boolean = false,
     /** 播放链接缓存条数 */
     val cachedUrls: Int = 0,
     /** 下载音质偏好（与播放音质解耦，默认 320k） */
@@ -101,6 +109,9 @@ class SettingsViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     private val cacheManager: CacheManager,
     private val player: com.yieyu.core.player.MusicPlayer,
+    // 只为实例化：车载歌词行由它推送，用户来设置页开开关时推送链必须已经活着，
+    // 不能等他先打开播放页才开始有歌词行
+    @Suppress("unused") private val lyricStore: com.yieyu.core.player.NowPlayingLyricStore,
     private val netease: NeteaseApi,
     private val remoteConfig: RemoteConfigRepository,
 ) : ViewModel() {
@@ -130,6 +141,11 @@ class SettingsViewModel @Inject constructor(
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
         gaplessEnabled = playbackSettings.options().gaplessEnabled,
         loudnessEnabled = playbackSettings.options().loudnessEnabled,
+        carLyricMode = playbackSettings.options().carLyricMode,
+        dataSaverEnabled = playbackSettings.options().dataSaverEnabled,
+        dataSaverQuality = playbackSettings.options().dataSaverQuality,
+        meteredNetwork = player.state.value.meteredNetwork,
+        dataSaverActive = player.state.value.dataSaverActive,
         cachedUrls = catching { urlResolver.size() }.getOrDefault(0),
         downloadQuality = downloads.downloadQuality.value,
         effectSummary = effectSummary(),
@@ -257,6 +273,40 @@ class SettingsViewModel @Inject constructor(
     fun onGaplessEnabled(value: Boolean) {
         player.setGaplessEnabled(value)
         refreshReadOnly(message = "播放设置已更新", anchor = SettingsMessageAnchor.PLAYBACK)
+    }
+
+    /** 车载歌词策略：走播放器 setter，立即改写会话 metadata 并持久化 */
+    fun onCarLyricMode(mode: CarLyricMode) {
+        player.setCarLyricMode(mode)
+        refreshReadOnly(
+            message = when (mode) {
+                CarLyricMode.OFF -> "车载歌词已关"
+                CarLyricMode.TITLE -> "车载歌词：歌词行作标题（车机是否显示取决于其协议）"
+                CarLyricMode.SUBTITLE -> "车载歌词：歌词行作副标题，保留歌名（车机是否显示取决于其协议）"
+            },
+            anchor = SettingsMessageAnchor.PLAYBACK,
+        )
+    }
+
+    /** 省流量开关/档位：走播放器 setter，计费网络上之后解析的歌封顶，当前曲不打断 */
+    fun onDataSaverEnabled(value: Boolean) {
+        player.setDataSaver(value, playbackSettings.options().dataSaverQuality)
+        refreshReadOnly(
+            message = if (value) {
+                "省流量已开：计费网络上音质封顶，当前这首不打断、下一首生效"
+            } else {
+                "省流量已关：恢复用户音质档位（下一首生效）"
+            },
+            anchor = SettingsMessageAnchor.PLAYBACK,
+        )
+    }
+
+    fun onDataSaverQuality(quality: AudioQuality) {
+        player.setDataSaver(playbackSettings.options().dataSaverEnabled, quality)
+        refreshReadOnly(
+            message = "省流量音质上限已设为 ${quality.label}",
+            anchor = SettingsMessageAnchor.PLAYBACK,
+        )
     }
 
     fun onLoudnessEnabled(value: Boolean) {

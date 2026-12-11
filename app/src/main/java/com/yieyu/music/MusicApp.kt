@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.yieyu.core.network.config.RemoteConfigRepository
+import com.yieyu.music.widget.NowPlayingWidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -16,6 +17,15 @@ class MusicApp : Application() {
     @Inject
     lateinit var remoteConfig: RemoteConfigRepository
 
+    /**
+     * 桌面小组件更新器。注入本身很轻（播放器/歌词仓库是 Provider 懒注入），
+     * start() 里先查桌面上有没有小组件，没有就什么都不碰；
+     * 有才观察播放状态——进程被杀后靠通知/耳机/小组件按钮冷启动时，
+     * 小组件能自己恢复跟随，不用等用户打开 App。
+     */
+    @Inject
+    lateinit var widgetUpdater: NowPlayingWidgetUpdater
+
     override fun onCreate() {
         super.onCreate()
         // 崩溃页的独立进程也会走 Application.onCreate：那里只装崩溃捕获，
@@ -25,6 +35,7 @@ class MusicApp : Application() {
             return
         }
         runCatching { remoteConfig.refreshAsync() }
+        runCatching { widgetUpdater.start() }
         // 桌面歌词冷启动恢复：期望开着且悬浮窗权限还在就拉起悬浮窗；
         // 后台进程启动等场景拉不起来也静默（进设置页会再恢复），不拖垮启动
         runCatching {
