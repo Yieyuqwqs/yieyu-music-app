@@ -1,5 +1,6 @@
 package com.yieyu.music
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +45,8 @@ fun ArtistRoute(
     onOpenAlbum: (com.yieyu.core.domain.model.AlbumSummary) -> Unit,
     onOpenArtistSong: (com.yieyu.core.domain.model.Song) -> Unit = {},
     onOpenAlbumSong: (com.yieyu.core.domain.model.Song) -> Unit = {},
+    /** 相似歌手点进：(平台 apiValue, 歌手 id, 歌手名) */
+    onOpenSimilarArtist: (String, String?, String) -> Unit = { _, _, _ -> },
     viewModel: ArtistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -114,15 +118,28 @@ fun ArtistRoute(
                 Text(
                     text = listOfNotNull(
                         artist.albumCount.takeIf { it > 0 }?.let { "$it 张专辑" },
-                        artist.hotSongs.size.takeIf { it > 0 }?.let { "${it} 首热门" },
+                        artist.songCount.takeIf { it > 0 }?.let { "$it 首歌曲" }
+                            ?: artist.hotSongs.size.takeIf { it > 0 }?.let { "${it} 首热门" },
+                        artist.mvCount.takeIf { it > 0 }?.let { "$it 支 MV" },
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (artist.aliases.isNotEmpty()) {
+                    Text(
+                        text = "别名：${artist.aliases.joinToString(" / ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
-        if (artist.hotSongs.isEmpty() && artist.albums.isEmpty()) {
+        if (artist.hotSongs.isEmpty() && artist.albums.isEmpty() &&
+            artist.briefDesc == null && artist.wikiSections.isEmpty()
+        ) {
             CenterHint(text = "这位歌手暂时没有可展示的歌曲和专辑", onRetry = viewModel::load)
             return@Column
         }
@@ -135,6 +152,52 @@ fun ArtistRoute(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
+            // 百科小板块：平台真实数据，能拿多少展示多少；拿不到如实说
+            item { SectionLabel("歌手百科") }
+            item { ArtistWikiBlock(artist) }
+
+            if (artist.similarArtists.isNotEmpty()) {
+                item { SectionLabel("相似歌手") }
+                item {
+                    Text(
+                        text = "平台未公开相似歌手接口，这里按热门歌曲的合作关系列出相关歌手",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
+                item {
+                    LazyRow(
+                        state = rememberRetainedLazyListState(
+                            "artist:${artist.source.apiValue}:${artist.id}:similar",
+                            itemCount = artist.similarArtists.size,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        itemsIndexed(
+                            artist.similarArtists,
+                            key = { index, similar -> "${similar.id ?: similar.name}#$index" },
+                        ) { _, similar ->
+                            CoverTile(
+                                title = similar.name,
+                                subtitle = similar.relation,
+                                coverUrl = similar.avatarUrl,
+                                width = 96,
+                                onClick = {
+                                    onOpenSimilarArtist(
+                                        similar.source.apiValue,
+                                        similar.id,
+                                        similar.name,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             if (artist.albums.isNotEmpty()) {
                 item { SectionLabel("专辑") }
                 item {
@@ -203,6 +266,73 @@ fun ArtistRoute(
         onOpenArtist = onOpenArtistSong,
         onOpenAlbum = onOpenAlbumSong,
     )
+}
+
+/**
+ * 百科块：简介（默认折叠 4 行，点按展开）+ 分节（主要成就/代表作品，
+ * 点标题展开）。平台没给百科时如实标注，不拿热门曲凑假百科。
+ */
+@Composable
+private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+        val brief = artist.briefDesc
+        if (brief == null && artist.wikiSections.isEmpty()) {
+            Text(
+                text = "${artist.source.label}暂未提供这位歌手的百科信息",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            return@Column
+        }
+        if (brief != null) {
+            var expanded by remember(artist.id, artist.name) { mutableStateOf(false) }
+            Text(
+                text = brief,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (expanded) Int.MAX_VALUE else 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+            )
+            Text(
+                text = if (expanded) "收起简介" else "展开简介",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .clickable { expanded = !expanded },
+            )
+        }
+        artist.wikiSections.forEach { section ->
+          key(section.title) {
+            var expanded by remember(artist.id, section.title) { mutableStateOf(false) }
+            Text(
+                text = "${section.title} ${if (expanded) "▾" else "▸"}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .clickable { expanded = !expanded },
+            )
+            if (expanded) {
+                Text(
+                    text = section.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+          }
+        }
+        Text(
+            text = "资料来源：${artist.source.label}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+    }
 }
 
 @Composable

@@ -7,4 +7,8 @@
     <cache-path
         name="crash_share"
         path="crash-share/" />
+    <!-- 高清录音分享：只暴露 files/recordings 目录 -->
+    <files-path
+        name="recordings"
+        path="recordings/" />
 </paths>

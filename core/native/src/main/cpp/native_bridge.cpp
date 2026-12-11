@@ -780,3 +780,46 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetMultiband(
             enabled == JNI_TRUE ? 1 : 0, gain, threshold, ratios,
             (float) exciter);
 }
+
+// ---- 会话上的 8D 旋转 + 相位分析（专业工具批）----
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetOrbit8d(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean enabled,
+        jfloat speedHz, jfloat strength) {
+    return (jint) yieyu_session_set_orbit8d(
+            (yieyu_session *) (intptr_t) handle, enabled == JNI_TRUE ? 1 : 0,
+            (float) speedHz, (float) strength);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeAnalyzeStereo(
+        JNIEnv *env, jobject /*thiz*/, jlong handle, jfloatArray statsOut,
+        jfloatArray gonioOut) {
+    yieyu_session *session = (yieyu_session *) (intptr_t) handle;
+    if (session == nullptr || statsOut == nullptr || gonioOut == nullptr) {
+        return 0;
+    }
+    const jsize stats_length = env->GetArrayLength(statsOut);
+    const jsize gonio_length = env->GetArrayLength(gonioOut);
+    if (env->ExceptionCheck() || stats_length < 9 || gonio_length < 2) {
+        return 0;
+    }
+    jfloat *stats = env->GetFloatArrayElements(statsOut, nullptr);
+    if (stats == nullptr) return 0;
+    jfloat *gonio = env->GetFloatArrayElements(gonioOut, nullptr);
+    if (gonio == nullptr) {
+        env->ReleaseFloatArrayElements(statsOut, stats, JNI_ABORT);
+        return 0;
+    }
+    int points = 0;
+    try {
+        points = yieyu_session_analyze_stereo(
+                session, stats, (int) stats_length, gonio,
+                (int) (gonio_length / 2));
+    } catch (...) {
+        points = 0;
+    }
+    env->ReleaseFloatArrayElements(statsOut, stats, 0);
+    env->ReleaseFloatArrayElements(gonioOut, gonio, 0);
+    return (jint) points;
+}

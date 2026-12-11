@@ -98,6 +98,8 @@ class PlaybackRecorderViewModel @Inject constructor(
         if (flushes.isEmpty()) return
         val now = System.currentTimeMillis()
         val dayStart = localDayStartMs(now)
+        // 本地小时随结算一起记：深夜/清晨成就的真实数据源
+        val hourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         for (flush in flushes) {
             try {
                 listeningStats.recordListening(
@@ -106,6 +108,7 @@ class PlaybackRecorderViewModel @Inject constructor(
                     effectivePlay = flush.effectivePlay,
                     dayStartMs = dayStart,
                     nowMs = now,
+                    hourOfDay = hourOfDay,
                 )
             } catch (_: Exception) {
                 // 统计落盘失败不影响播放

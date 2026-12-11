@@ -182,6 +182,55 @@ class CatalogParsingTest {
         assertEquals(781, artist.albumCount)
         assertEquals(1, artist.hotSongs.size)
         assertEquals("三万英尺", artist.hotSongs[0].name)
+        // 百科字段没给时保持空/0，不编造
+        assertEquals(null, artist.briefDesc)
+        assertTrue(artist.aliases.isEmpty())
+        assertEquals(0, artist.songCount)
+    }
+
+    @Test
+    fun artistDetail_readsWikiFieldsAndRefs() {
+        // 字段形态按 2026-12-12 实测 /api/v1/artist/6452
+        val artist = parseArtistDetail(
+            json(
+                """
+                {"code":200,"artist":{"id":6452,"name":"周杰伦","picUrl":"https://av.jpg",
+                 "albumSize":49,"musicSize":591,"mvSize":9,
+                 "briefDesc":"周杰伦（Jay Chou），华语流行乐男歌手。",
+                 "alias":["Jay Chou","周董"],"trans":""},
+                 "hotSongs":[{"id":1,"name":"布拉格广场",
+                   "ar":[{"id":6452,"name":"周杰伦"},{"id":7214,"name":"蔡依林"}],
+                   "al":{"name":"看我72变"},"dt":291000}]}
+                """.trimIndent(),
+            ),
+        )!!
+        assertEquals(591, artist.songCount)
+        assertEquals(9, artist.mvCount)
+        assertEquals(listOf("Jay Chou", "周董"), artist.aliases)
+        assertTrue(artist.briefDesc!!.contains("Jay Chou"))
+        // 合作歌手引用带 id（相似歌手派生与点进用）
+        assertEquals(
+            listOf("6452" to "周杰伦", "7214" to "蔡依林"),
+            artist.hotSongs[0].artistRefs.map { it.id to it.name },
+        )
+    }
+
+    @Test
+    fun artistIntroduction_readsSections() {
+        // 字段形态按 2026-12-12 实测 /api/artist/introduction?id=6452
+        val sections = parseArtistIntroduction(
+            json(
+                """
+                {"code":200,"introduction":[
+                  {"ti":"主要成就","txt":"获得十五座金曲奖"},
+                  {"ti":"代表作品","txt":"七里香、青花瓷"},
+                  {"ti":"","txt":"无标题跳过"},
+                  {"ti":"无正文","txt":"  "}]}
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(listOf("主要成就", "代表作品"), sections.map { it.title })
+        assertTrue(parseArtistIntroduction(json("""{"code":200}""")).isEmpty())
     }
 
     @Test

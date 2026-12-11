@@ -50,7 +50,33 @@ data class AlbumDetail(
         com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
 
-/** 歌手详情：热门歌曲 + 专辑 */
+/** 百科小节（标题 + 正文），如「主要成就」「代表作品」；平台给什么展示什么 */
+data class ArtistWikiSection(
+    val title: String,
+    val text: String,
+)
+
+/** 相似/相关歌手摘要：可点进歌手页（有 id 用 id，没有靠名字降级搜） */
+data class ArtistSummary(
+    val id: String? = null,
+    val name: String,
+    val avatarUrl: String? = null,
+    /** 与当前歌手的关系说明（如「合作 3 首」），如实标注来源，不冒充平台推荐 */
+    val relation: String? = null,
+    val source: com.yieyu.core.domain.repository.MusicPlatform =
+        com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
+)
+
+/**
+ * 歌手详情：热门歌曲 + 专辑 + 百科 + 相似歌手。
+ *
+ * 百科字段全部来自平台真实数据（网易云歌手详情自带 briefDesc/alias/
+ * musicSize/mvSize，另有 introduction 接口给分节介绍）；平台不给的
+ * 字段保持空/null，UI 如实显示「暂未提供」，绝不编造生平。
+ * 相似歌手：各平台均未公开匿名相似歌手接口（网易云 similarArtist
+ * 只有 weapi 加密通道），这里按热门歌曲的真实合作关系派生并标注
+ * 关系（见 SimilarArtists），不冒充平台算法推荐。
+ */
 data class ArtistDetail(
     val id: String,
     val name: String,
@@ -60,6 +86,18 @@ data class ArtistDetail(
     val albums: List<AlbumSummary> = emptyList(),
     val source: com.yieyu.core.domain.repository.MusicPlatform =
         com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
+    /** 平台给的简介（网易云 briefDesc）；没有为 null */
+    val briefDesc: String? = null,
+    /** 别名/外文名（网易云 alias + trans）；没有为空 */
+    val aliases: List<String> = emptyList(),
+    /** 平台报的歌曲总数（网易云 musicSize）；0 = 平台没给 */
+    val songCount: Int = 0,
+    /** 平台报的 MV 数（网易云 mvSize）；0 = 平台没给或确实没有 */
+    val mvCount: Int = 0,
+    /** 百科分节（网易云 introduction 接口）；拉不到为空 */
+    val wikiSections: List<ArtistWikiSection> = emptyList(),
+    /** 相似/相关歌手（合作关系派生，relation 标注依据）；没有为空 */
+    val similarArtists: List<ArtistSummary> = emptyList(),
 )
 
 /**

@@ -9,6 +9,7 @@ import com.yieyu.core.domain.model.CoverStyle
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
@@ -423,6 +424,10 @@ class PlayerViewModel @Inject constructor(
             }
             is PlayerIntent.CrossfeedChanged ->
                 player.setCrossfeed(intent.strength)
+            is PlayerIntent.Orbit8dChanged ->
+                dispatchSlider("orbit8d") {
+                    player.setOrbit8d(intent.enabled, intent.speedHz, intent.strength)
+                }
             is PlayerIntent.RestoreChanged -> player.setRestore(
                 intent.declipEnabled, intent.declipStrength,
                 intent.denoiseEnabled, intent.denoiseStrength,
@@ -499,6 +504,71 @@ class PlayerViewModel @Inject constructor(
                     )
                 }
             }
+            is PlayerIntent.ChannelBalanceChanged ->
+                dispatchSlider("balance") {
+                    player.setChannelBalance(intent.balance, intent.monoMode)
+                }
+            is PlayerIntent.PodcastModeChanged -> {
+                player.setPodcastMode(intent.enabled, intent.skipSilence)
+                if (intent.enabled) {
+                    sendEffect(
+                        PlayerEffect.ShowMessage(
+                            "播客模式开：跳过静音 + 本地/已下载进度记忆，" +
+                                "倍速已切高质量（人声更清晰）",
+                        ),
+                    )
+                }
+            }
+            PlayerIntent.PodcastBookmarkAdd -> {
+                val added = player.addPodcastBookmark()
+                sendEffect(
+                    PlayerEffect.ShowMessage(
+                        if (added) {
+                            "书签已加"
+                        } else {
+                            "书签没加上：只有本地/已下载内容能加，" +
+                                "或附近 1 秒内已有书签"
+                        },
+                    ),
+                )
+            }
+            is PlayerIntent.PodcastBookmarkRemove ->
+                player.removePodcastBookmark(intent.positionMs)
+            is PlayerIntent.PodcastBookmarkJump -> player.seekTo(intent.positionMs)
+            is PlayerIntent.PodcastChapterAdd -> {
+                val added = player.addPodcastChapter(intent.title)
+                sendEffect(
+                    PlayerEffect.ShowMessage(
+                        if (added) {
+                            "章节已加"
+                        } else {
+                            "章节没加上：只有本地/已下载内容能加，" +
+                                "或附近 1 秒内已有章节"
+                        },
+                    ),
+                )
+            }
+            is PlayerIntent.PodcastChapterRemove ->
+                player.removePodcastChapter(intent.startMs)
+            is PlayerIntent.PodcastChapterJump -> player.seekToChapter(intent.startMs)
+            PlayerIntent.PodcastChapterPrevious -> {
+                val chapters = currentState().podcastChapters
+                player.seekToChapter(
+                    com.yieyu.core.domain.model.PodcastLogic
+                        .previousChapterTargetMs(chapters, player.positionMs.value),
+                )
+            }
+            PlayerIntent.PodcastChapterNext -> {
+                val chapters = currentState().podcastChapters
+                val target = com.yieyu.core.domain.model.PodcastLogic
+                    .nextChapterTargetMs(chapters, player.positionMs.value)
+                if (target != null) player.seekToChapter(target)
+            }
+            PlayerIntent.ReverseToggle -> toggleReverse()
+            // 渲染进度/进出倒放是 VM 内部回流，无副作用
+            is PlayerIntent.ReverseRenderProgress -> Unit
+            is PlayerIntent.ReverseEntered -> Unit
+            PlayerIntent.ReverseExited -> Unit
             is PlayerIntent.PlayCrossSource -> {
                 player.replaceCurrent(intent.candidate.song)
                 sendEffect(
@@ -515,6 +585,116 @@ class PlayerViewModel @Inject constructor(
         ) {
             TuningStateStore.save(currentState())
         }
+    }
+
+    /**
+     * 倒放开关。进入：本地文件直接渲染；在线流先找已下载文件
+     * （下载完成任务 + SAF 文档 Uri），找不到如实提示先下载。
+     * 退出：按进度映射回原曲同一内容点。队列其余曲目不变，
+     * 当前下标原地替换成倒放版/原曲。
+     */
+    private suspend fun toggleReverse() {
+        val state = currentState()
+        val current = state.song ?: run {
+            sendEffect(PlayerEffect.ShowMessage("先播一首歌再倒放"))
+            return
+        }
+        val playback = player.state.value
+        val queue = playback.queue.ifEmpty { listOf(current) }
+        val index = playback.index.takeIf { it in queue.indices } ?: 0
+        val durationMs = playback.durationMs.takeIf { it > 0L } ?: current.durationMs
+        val positionMs = player.positionMs.value
+
+        val original = state.reverseOriginal
+        if (original != null) {
+            val targetQueue = queue.toMutableList().apply { this[index] = original }
+            val targetPosition = com.yieyu.core.domain.util.ReversePlaybackLogic
+                .toOriginalPositionMs(positionMs, durationMs)
+            dispatch(PlayerIntent.ReverseExited)
+            player.playAtPosition(original, targetQueue, targetPosition)
+            sendEffect(PlayerEffect.ShowMessage("已退出倒放，回到原曲同一位置"))
+            return
+        }
+        if (state.reverseRendering != null) return
+        if (com.yieyu.core.domain.util.ReversePlaybackLogic
+                .isReversedTitle(current.title)
+        ) {
+            sendEffect(
+                PlayerEffect.ShowMessage(
+                    "这首已经是倒放版文件了（原曲关系在重启后不保留），" +
+                        "去本地列表播原曲即可",
+                ),
+            )
+            return
+        }
+        // 找可渲染的本地源：本身是本地文件，或已下载完成的同一首
+        val localSource = if (current.isLocalFile()) {
+            current
+        } else {
+            withContext(Dispatchers.IO) { downloadedLocalVariant(current) }
+        }
+        if (localSource == null) {
+            sendEffect(
+                PlayerEffect.ShowMessage(
+                    "在线流不能直接倒放：先下载这首歌（下载完成后会自动用" +
+                        "下载文件倒放），或选本地文件",
+                ),
+            )
+            return
+        }
+        dispatch(PlayerIntent.ReverseRenderProgress(0f))
+        try {
+            var lastReported = -1f
+            val reversed = player.renderReversed(localSource) { progress ->
+                // 节流：解码块很密，每 2% 才回流一次，免得状态流被刷爆
+                if (progress >= 1f || progress - lastReported >= 0.02f) {
+                    lastReported = progress
+                    dispatch(PlayerIntent.ReverseRenderProgress(progress))
+                }
+            }
+            // 渲染期间用户切了歌：不劫持新歌的播放
+            if (currentState().song?.let { songKey(it) } != songKey(current)) {
+                dispatch(PlayerIntent.ReverseRenderProgress(null))
+                sendEffect(
+                    PlayerEffect.ShowMessage("倒放版已渲染好并缓存，切回这首歌再开倒放即可"),
+                )
+                return
+            }
+            val targetQueue = queue.toMutableList().apply { this[index] = reversed }
+            val targetPosition = com.yieyu.core.domain.util.ReversePlaybackLogic
+                .toReversedPositionMs(positionMs, durationMs)
+            dispatch(PlayerIntent.ReverseEntered(current))
+            player.playAtPosition(reversed, targetQueue, targetPosition)
+            sendEffect(
+                PlayerEffect.ShowMessage("倒放中：整首已翻转，进度条走的是倒放时间线"),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            dispatch(PlayerIntent.ReverseRenderProgress(null))
+            throw e
+        } catch (e: Exception) {
+            dispatch(PlayerIntent.ReverseRenderProgress(null))
+            sendEffect(
+                PlayerEffect.ShowMessage(
+                    e.message ?: "倒放渲染失败",
+                ),
+            )
+        }
+    }
+
+    /** 已下载完成的同一首 → 本地 Song 变体（SAF 文档 Uri）；没有返回 null */
+    private fun downloadedLocalVariant(song: Song): Song? {
+        val task = downloads.tasks.value.firstOrNull { candidate ->
+            candidate.state == com.yieyu.core.domain.model.DownloadState.DONE &&
+                candidate.song.source == song.source &&
+                candidate.song.id == song.id
+        } ?: return null
+        val info = downloads.downloadedFiles()
+            .firstOrNull { it.taskId == task.id && it.exists }
+            ?: return null
+        val documentUri = info.documentUri ?: return null
+        return song.copy(
+            id = com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX + documentUri,
+        )
     }
 
     private fun syncFavoriteToggle(clickedSong: Song?) {

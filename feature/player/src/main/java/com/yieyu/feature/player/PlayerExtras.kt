@@ -462,6 +462,79 @@ internal fun AudioSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "8D 旋转（绕头一圈）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(8.dp))
+            CapsuleSwitch(
+                checked = state.orbit8dEnabled,
+                onCheckedChange = {
+                    onIntent(
+                        PlayerIntent.Orbit8dChanged(
+                            enabled = it,
+                            speedHz = state.orbit8dSpeedHz,
+                            strength = state.orbit8dStrength,
+                        ),
+                    )
+                },
+            )
+        }
+        if (state.orbit8dEnabled) {
+            Text(
+                text = "速度 " + String.format(Locale.US, "%.2f", state.orbit8dSpeedHz) +
+                    " Hz（一圈约 " +
+                    String.format(Locale.US, "%.0f", 1f / state.orbit8dSpeedHz) + " 秒）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            CapsuleSlider(
+                value = state.orbit8dSpeedHz,
+                onValueChange = {
+                    onIntent(
+                        PlayerIntent.Orbit8dChanged(
+                            enabled = true,
+                            speedHz = it,
+                            strength = state.orbit8dStrength,
+                        ),
+                    )
+                },
+                valueRange = 0.02f..0.5f,
+            )
+            Text(
+                text = "强度 " + (state.orbit8dStrength * 100).toInt() + "%",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            CapsuleSlider(
+                value = state.orbit8dStrength,
+                onValueChange = {
+                    onIntent(
+                        PlayerIntent.Orbit8dChanged(
+                            enabled = true,
+                            speedHz = state.orbit8dSpeedHz,
+                            strength = it,
+                        ),
+                    )
+                },
+                valueRange = 0f..1f,
+            )
+        }
+        Text(
+            text = "把声源收成一点绕头旋转：耳间电平差 + 时差 + 头影低通三条双耳线索，" +
+                "转到身后高频会被头挡住。戴耳机才听得出来；与环绕「旋转」叠加会打架，" +
+                "二选一更干净。关掉逐字节直通。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
     }
 
     // 两个子对话框挂在面板外面：各自是独立窗口，不影响面板滚动与布局

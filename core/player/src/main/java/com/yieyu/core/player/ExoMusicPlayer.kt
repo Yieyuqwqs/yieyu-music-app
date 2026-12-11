@@ -16,21 +16,32 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.MonoMode
+import com.yieyu.core.domain.model.PodcastLogic
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.AudioEffectSettings
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.model.DataCategory
+import com.yieyu.core.domain.model.DataUsageLogic
 import com.yieyu.core.domain.repository.CarLyricMode
+import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.nativebridge.NativeAudioBridge
 import com.yieyu.core.nativebridge.SpectrumAudioProcessor
 import com.yieyu.core.player.artwork.ArtworkCache
+import com.yieyu.core.player.audio.ChannelBalanceProcessor
 import com.yieyu.core.player.audio.HeadTracker
+import com.yieyu.core.player.audio.ReverseRenderer
 import com.yieyu.core.player.audio.HiresAudioProcessor
+import com.yieyu.core.player.audio.SpatialPlacementProcessor
+import com.yieyu.core.player.settings.SpatialPlacementState
+import com.yieyu.core.player.settings.SpatialPlacementStore
 
 import com.yieyu.core.player.audio.HeaderAwareDataSources
 
@@ -39,6 +50,7 @@ import com.yieyu.core.player.audio.SpectrumRenderersFactory
 import com.yieyu.core.player.audio.VocoderAudioProcessor
 import com.yieyu.core.player.audio.YieyuAudioProcessorChain
 import com.yieyu.core.player.data.PlaybackSnapshot
+import com.yieyu.core.player.data.PodcastStore
 import com.yieyu.core.domain.codec.PlaybackRestore
 import com.yieyu.core.player.data.PlaybackStore
 import com.yieyu.core.player.data.TempoKeyCache
@@ -89,6 +101,9 @@ class ExoMusicPlayer @Inject constructor(
     private val artworkSource: ArtworkSource,
     private val serviceStarter: PlaybackServiceStarter,
     private val remoteApiSettings: RemoteApiSettings,
+    private val dataUsage: DataUsageRepository,
+    private val spatialPlacementStore: SpatialPlacementStore,
+    private val podcastStore: PodcastStore,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -103,6 +118,10 @@ class ExoMusicPlayer @Inject constructor(
     /** 音效调音参数（EQ/混响/环绕/Vinyl/Hi-Res/主增益/HRTF 意图）：setter 写、init 恢复 */
     @Volatile
     private var effectOptions: AudioEffectOptions = audioEffectSettings.options()
+
+    /** 空间声场定位（独立偏好）：字段初始化即读，第一次 prepare 前就位 */
+    @Volatile
+    private var spatialState: SpatialPlacementState = spatialPlacementStore.load()
 
     /** 媒体音频用途；焦点是否要抢由「播放设置」决定，所以单独抽出来 */
     private val audioAttributes: AudioAttributes = AudioAttributes.Builder()
@@ -124,6 +143,9 @@ class ExoMusicPlayer @Inject constructor(
     private val httpFactory = HeaderAwareDataSources.create(
         context = appContext,
         headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
+        // 流量计量：播放流真实字节，按实际播的平台归因（换源后算实际平台）；
+        // 省流量封顶中顺带算节省估算。回调在 Loader 线程，计量层内存聚合不阻塞。
+        onNetworkBytes = { bytes -> recordPlaybackBytes(bytes) },
     )
 
     private val dataSourceFactory = ResolvingDataSource.Factory(httpFactory, resolver)
@@ -180,6 +202,19 @@ class ExoMusicPlayer @Inject constructor(
     /** 高质量变速/变调（相位声码器）：与 Sonic 在链内二选一，入口仍是倍速/变调 */
     private val vocoderProcessor = VocoderAudioProcessor()
 
+    /** 左右平衡/单耳混音：常驻链内，拖滑杆下一块缓冲生效；中性时逐字节直通 */
+    private val balanceProcessor = ChannelBalanceProcessor().apply {
+        set(
+            effectOptions.channelBalance,
+            MonoMode.fromOrdinal(effectOptions.monoMode),
+        )
+    }
+
+    /** 空间声场手动定位（声像+ITD+头影+早期反射近似）：初始位置按持久化就位 */
+    private val spatialProcessor = SpatialPlacementProcessor().apply {
+        setPlacement(spatialState.enabled, spatialState.x, spatialState.y)
+    }
+
     /**
      * 处理器链：抽头效果链 → 升频 → 静音跳过 → Sonic → 声码器。
      * 倍速/变调路由与进度换算都归链管（见 YieyuAudioProcessorChain），
@@ -188,6 +223,10 @@ class ExoMusicPlayer @Inject constructor(
     private val processorChain = YieyuAudioProcessorChain(
         customProcessors = buildList<AudioProcessor> {
             if (AUDIO_TAP_ENABLED) add(spectrumProcessor)
+            // 空间定位在升频之前：它只收 PCM16，升频后的高采样率不该让它旁路
+            add(spatialProcessor)
+            // 平衡/单耳在效果之后、升频之前：声像调整作用于最终听到的信号
+            add(balanceProcessor)
             add(hiresProcessor)
         }.toTypedArray(),
         vocoder = vocoderProcessor,
@@ -323,6 +362,12 @@ class ExoMusicPlayer @Inject constructor(
             headphoneProfile = effectOptions.headphoneProfile,
             headphoneStrength = effectOptions.headphoneStrength,
             crossfeedStrength = effectOptions.crossfeedStrength,
+            orbit8dEnabled = effectOptions.orbit8dEnabled,
+            orbit8dSpeedHz = effectOptions.orbit8dSpeedHz,
+            orbit8dStrength = effectOptions.orbit8dStrength,
+            spatialEnabled = spatialState.enabled,
+            spatialX = spatialState.x,
+            spatialY = spatialState.y,
             declipEnabled = effectOptions.declipEnabled,
             declipStrength = effectOptions.declipStrength,
             denoiseEnabled = effectOptions.denoiseEnabled,
@@ -336,6 +381,10 @@ class ExoMusicPlayer @Inject constructor(
             dataSaverEnabled = featureOptions.dataSaverEnabled,
             dataSaverQuality = featureOptions.dataSaverQuality,
             meteredNetwork = meteredNetworkMonitor.metered.value,
+            channelBalance = effectOptions.channelBalance,
+            monoMode = MonoMode.fromOrdinal(effectOptions.monoMode),
+            podcastMode = featureOptions.podcastMode,
+            podcastSkipSilence = featureOptions.podcastSkipSilence,
         ),
     )
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -480,6 +529,13 @@ class ExoMusicPlayer @Inject constructor(
             // indexOfFirst 永远拉回第一份，hasNext/预取/持久化全错位。
             val index = exoPlayer.currentMediaItemIndex
             if (index !in songs.indices) return
+            // 切歌前把上一首播客进度落盘（自然播完时位置在曲尾，记为已听完）
+            val previousSong = _state.value.currentSong
+            if (previousSong != null && keyOf(previousSong) != keyOf(songs[index])) {
+                recordPodcastProgress(
+                    previousSong, _positionMs.value, _state.value.durationMs,
+                )
+            }
             updateState {
                 it.copy(
                     index = index,
@@ -500,6 +556,8 @@ class ExoMusicPlayer @Inject constructor(
                     sourceSwitchNote = urlResolver
                         .peek(UrlResolver.keyOf(keyOf(songs[index]), qualityFor(songs[index])))
                         ?.sourceSwitchNote,
+                    podcastBookmarks = emptyList(),
+                    podcastChapters = emptyList(),
                 )
             }
             onTrackTransition(songs[index], reason)
@@ -607,6 +665,8 @@ class ExoMusicPlayer @Inject constructor(
             }
         }
         applyAudioFocusBehavior()
+        // 播客跳过静音重启恢复（链内 SilenceSkipping，进度语义自动对齐）
+        applySkipSilence()
         // 重启恢复倍速/变调/响度开关（增益链在 restore 拿到主增益后再叠一遍）
         applyPlaybackParameters()
         applyGainChain()
@@ -679,10 +739,25 @@ class ExoMusicPlayer @Inject constructor(
         effectiveQuality.clear()
         fallbackTried.clear()
         streamFailureCounts.clear()
+        // 换队列前把上一首播客进度落盘（ticker 节流可能还没记到最新）
+        recordPodcastProgress(
+            _state.value.currentSong,
+            _positionMs.value,
+            _state.value.durationMs,
+        )
         desiredPlayWhenReady = true
         queuePending = true
         pendingSeekMs = nextQueueSeekMs
         nextQueueSeekMs = null
+        // 播客续播：本地/已下载内容且无显式起始进度时，从上次位置接着听
+        if (pendingSeekMs == null && featureOptions.podcastMode) {
+            val startSong = songs[startIndex.coerceIn(0, songs.lastIndex)]
+            if (startSong.isLocalFile()) {
+                pendingSeekMs = PodcastLogic.resumePositionMs(
+                    podcastStore.entry(startSong.id),
+                )
+            }
+        }
         // 新队列：A-B 点属于旧歌，清掉；淡化包络复位（新歌淡入走 transition）
         clearAbLoopInternal()
         fadeInJob?.cancel()
@@ -708,9 +783,13 @@ class ExoMusicPlayer @Inject constructor(
                 actualSource = null,
                 sourceSwitchNote = null,
                 isQualitySwitching = false,
+                // 书签/章节属于上一首，清掉等 refresh 按新歌重填
+                podcastBookmarks = emptyList(),
+                podcastChapters = emptyList(),
             )
         }
-        _positionMs.value = 0L
+        _positionMs.value = pendingSeekMs ?: 0L
+        refreshPodcastStateForCurrent()
         startPlaybackService()
         persist()
 
@@ -1048,6 +1127,11 @@ class ExoMusicPlayer @Inject constructor(
         setEnvelopeVolume(1f)
         exoPlayer.pause()
         updateState { it.copy(playWhenReady = false, isPlaying = false, isBuffering = false) }
+        recordPodcastProgress(
+            _state.value.currentSong,
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            _state.value.durationMs,
+        )
         persist()
         resetSpectrum()
     }
@@ -1523,6 +1607,13 @@ class ExoMusicPlayer @Inject constructor(
             options.headphoneStrength,
         )
         setCrossfeed(options.crossfeedStrength)
+        setOrbit8d(
+            options.orbit8dEnabled, options.orbit8dSpeedHz, options.orbit8dStrength,
+        )
+        setChannelBalance(
+            options.channelBalance,
+            MonoMode.fromOrdinal(options.monoMode),
+        )
         setRestore(
             options.declipEnabled, options.declipStrength,
             options.denoiseEnabled, options.denoiseStrength,
@@ -1719,6 +1810,81 @@ class ExoMusicPlayer @Inject constructor(
         updateState { it.copy(crossfeedStrength = safeStrength) }
     }
 
+    /** 8D 旋转：下发处理器 + 持久化音效偏好 */
+    override fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float) {
+        if (isReleased) return
+        val safeSpeed = if (speedHz.isFinite()) {
+            speedHz.coerceIn(0.02f, 0.5f)
+        } else {
+            0.08f
+        }
+        val safeStrength = if (strength.isFinite()) strength.coerceIn(0f, 1f) else 0.8f
+        spectrumProcessor.setOrbit8d(enabled, safeSpeed, safeStrength)
+        persistEffectOptions {
+            it.copy(
+                orbit8dEnabled = enabled,
+                orbit8dSpeedHz = safeSpeed,
+                orbit8dStrength = safeStrength,
+            )
+        }
+        updateState {
+            it.copy(
+                orbit8dEnabled = enabled,
+                orbit8dSpeedHz = safeSpeed,
+                orbit8dStrength = safeStrength,
+            )
+        }
+    }
+
+    /** 相位/电平分析快照：直通抽头，UI 节流调用 */
+    override fun analyzerSnapshot(): com.yieyu.core.nativebridge.AnalyzerSnapshot? =
+        if (isReleased) null else spectrumProcessor.analyzeStereo()
+
+    /**
+     * 空间声场手动定位：下发处理器（逐采样平滑，拖动跟手无拉链噪声）。
+     * persist=false 是拖动预览不落盘，松手提交时落盘。
+     */
+    override fun setSpatialPlacement(
+        enabled: Boolean,
+        x: Float,
+        y: Float,
+        persist: Boolean,
+    ) {
+        if (isReleased) return
+        val safeX = if (x.isFinite()) x.coerceIn(-1f, 1f) else 0f
+        val safeY = if (y.isFinite()) y.coerceIn(-1f, 1f) else 0f
+        spatialState = SpatialPlacementState(enabled, safeX, safeY)
+        spatialProcessor.setPlacement(enabled, safeX, safeY)
+        if (persist) spatialPlacementStore.save(spatialState)
+        updateState {
+            it.copy(spatialEnabled = enabled, spatialX = safeX, spatialY = safeY)
+        }
+    }
+
+    /** 播放流量计量（Loader 线程回调）：归因到实际在播的平台 */
+    private fun recordPlaybackBytes(bytes: Long) {
+        val state = _state.value
+        val platformKey = state.actualSource?.apiValue
+            ?: state.currentSong?.source?.apiValue
+            ?: DataUsageLogic.OTHER_PLATFORM
+        val saved = if (state.dataSaverActive) {
+            DataUsageLogic.savedEstimate(
+                cappedBytes = bytes,
+                userQuality = state.quality,
+                cappedQuality = state.dataSaverQuality,
+            )
+        } else {
+            0L
+        }
+        dataUsage.record(
+            platformKey = platformKey,
+            category = DataCategory.PLAYBACK,
+            bytes = bytes,
+            metered = state.meteredNetwork,
+            savedBytesEstimate = saved,
+        )
+    }
+
     /** 修复（去削波+降噪）：下发处理器 + 持久化音效偏好 */
     override fun setRestore(
         declipEnabled: Boolean,
@@ -1764,6 +1930,156 @@ class ExoMusicPlayer @Inject constructor(
         persistFeatureOptions { it.copy(silenceTrimEnabled = enabled) }
         updateState { it.copy(silenceTrimEnabled = enabled) }
     }
+
+    // ---------------------------------------------------------------- 平衡/单耳/播客/倒放
+
+    /** 左右平衡 + 单耳混音：下发处理器（下一块缓冲生效）+ 持久化音效偏好 */
+    override fun setChannelBalance(balance: Float, monoMode: MonoMode) {
+        if (isReleased) return
+        balanceProcessor.set(balance, monoMode)
+        val safeBalance = balanceProcessor.balance
+        persistEffectOptions {
+            it.copy(channelBalance = safeBalance, monoMode = monoMode.ordinal)
+        }
+        updateState { it.copy(channelBalance = safeBalance, monoMode = monoMode) }
+    }
+
+    /**
+     * 播客模式开关：跳过静音立即下发；开播客顺带开高质量变速
+     * （人声倍速保清晰，之后用户可单独关，关播客不回滚倍速设置）。
+     * 开/关都刷新当前曲的书签/章节展示（关时清空，不留旧数据冒充）。
+     */
+    override fun setPodcastMode(enabled: Boolean, skipSilence: Boolean) {
+        if (isReleased) return
+        persistFeatureOptions {
+            it.copy(podcastMode = enabled, podcastSkipSilence = skipSilence)
+        }
+        applySkipSilence()
+        updateState { it.copy(podcastMode = enabled, podcastSkipSilence = skipSilence) }
+        if (enabled && !featureOptions.hqStretch) setHqStretch(true)
+        refreshPodcastStateForCurrent()
+    }
+
+    /** 跳过静音唯一下发点：只在播客模式下生效，听歌时不跳 */
+    private fun applySkipSilence() {
+        runCatching {
+            exoPlayer.skipSilenceEnabled =
+                featureOptions.podcastMode && featureOptions.podcastSkipSilence
+        }
+    }
+
+    override fun addPodcastBookmark(note: String): Boolean {
+        if (isReleased || !featureOptions.podcastMode) return false
+        val song = _state.value.currentSong ?: return false
+        if (!song.isLocalFile()) return false
+        val added = podcastStore.addBookmark(
+            song, exoPlayer.currentPosition.coerceAtLeast(0L), note,
+        )
+        if (added) refreshPodcastStateForCurrent()
+        return added
+    }
+
+    override fun removePodcastBookmark(positionMs: Long) {
+        val song = _state.value.currentSong ?: return
+        podcastStore.removeBookmark(song.id, positionMs)
+        refreshPodcastStateForCurrent()
+    }
+
+    override fun addPodcastChapter(title: String): Boolean {
+        if (isReleased || !featureOptions.podcastMode) return false
+        val song = _state.value.currentSong ?: return false
+        if (!song.isLocalFile()) return false
+        val added = podcastStore.addChapter(
+            song,
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            title,
+            embedded = _state.value.podcastChapters.filter { it.embedded },
+        )
+        if (added) refreshPodcastStateForCurrent()
+        return added
+    }
+
+    override fun seekToChapter(startMs: Long) = seekTo(startMs)
+
+    override fun removePodcastChapter(startMs: Long) {
+        val song = _state.value.currentSong ?: return
+        podcastStore.removeChapter(song.id, startMs)
+        refreshPodcastStateForCurrent()
+    }
+
+    /** 倒放渲染：IO 线程整首解码翻转落盘（缓存命中直接回） */
+    override suspend fun renderReversed(
+        song: Song,
+        onProgress: (Float) -> Unit,
+    ): Song = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        ReverseRenderer(appContext).render(song, onProgress).song
+    }
+
+    /**
+     * 定点播放（倒放切入/退出保内容点）：同曲直接 seek，
+     * 异曲走 setQueue 并寄存起始进度（首曲落地时带上）。
+     */
+    override fun playAtPosition(song: Song, queue: List<Song>, startPositionMs: Long) {
+        if (isReleased) return
+        val current = _state.value.currentSong
+        if (current != null && keyOf(current) == keyOf(song) &&
+            _state.value.queue.isNotEmpty()
+        ) {
+            seekTo(startPositionMs)
+            resume()
+            return
+        }
+        nextQueueSeekMs = startPositionMs.coerceAtLeast(0L)
+        play(song, queue)
+    }
+
+    /** 当前曲的书签/章节进状态：书签同步读存储，内嵌章节 IO 读文件头后合并 */
+    private fun refreshPodcastStateForCurrent() {
+        val song = _state.value.currentSong
+        if (!featureOptions.podcastMode || song == null || !song.isLocalFile()) {
+            if (_state.value.podcastBookmarks.isNotEmpty() ||
+                _state.value.podcastChapters.isNotEmpty()
+            ) {
+                updateState {
+                    it.copy(podcastBookmarks = emptyList(), podcastChapters = emptyList())
+                }
+            }
+            return
+        }
+        val entry = podcastStore.entry(song.id)
+        updateState {
+            it.copy(
+                podcastBookmarks = entry?.bookmarks ?: emptyList(),
+                podcastChapters = PodcastLogic.mergeChapters(
+                    embedded = it.podcastChapters.filter { chapter -> chapter.embedded },
+                    manual = entry?.chapters ?: emptyList(),
+                ),
+            )
+        }
+        val songKey = keyOf(song)
+        scope.launch(Dispatchers.IO) {
+            val embedded = podcastStore.loadEmbeddedChapters(song)
+            if (isReleased) return@launch
+            // 切歌/关播客后旧结果作废，不串到新歌上
+            if (!featureOptions.podcastMode) return@launch
+            if (_state.value.currentSong?.let { keyOf(it) } != songKey) return@launch
+            val manual = podcastStore.entry(song.id)?.chapters ?: emptyList()
+            updateState {
+                it.copy(
+                    podcastChapters = PodcastLogic.mergeChapters(embedded, manual),
+                )
+            }
+        }
+    }
+
+    /** 播客进度落盘（模式开 + 本地/已下载才记；存储层再判一次本地） */
+    private fun recordPodcastProgress(song: Song?, positionMs: Long, durationMs: Long) {
+        if (!featureOptions.podcastMode || song == null || !song.isLocalFile()) return
+        podcastStore.recordProgress(song, positionMs, durationMs)
+    }
+
+    /** 上次播客进度记录时刻（ticker 节流，5 秒落一次盘） */
+    private var lastPodcastRecordMs = 0L
 
     // ---------------------------------------------------------------- 车载歌词 / 省流量
 
@@ -1954,6 +2270,12 @@ class ExoMusicPlayer @Inject constructor(
                 headphoneProfile = effectOptions.headphoneProfile,
                 headphoneStrength = effectOptions.headphoneStrength,
                 crossfeedStrength = effectOptions.crossfeedStrength,
+                orbit8dEnabled = effectOptions.orbit8dEnabled,
+                orbit8dSpeedHz = effectOptions.orbit8dSpeedHz,
+                orbit8dStrength = effectOptions.orbit8dStrength,
+                spatialEnabled = spatialState.enabled,
+                spatialX = spatialState.x,
+                spatialY = spatialState.y,
                 declipEnabled = effectOptions.declipEnabled,
                 declipStrength = effectOptions.declipStrength,
                 denoiseEnabled = effectOptions.denoiseEnabled,
@@ -2005,8 +2327,14 @@ class ExoMusicPlayer @Inject constructor(
     private fun resolveFromCache(dataSpec: DataSpec): DataSpec {
         // 已经是真实直链 → 原样放行。
         // 少了这一句，会把 https 链接的 lastPathSegment 当歌曲 id 去查缓存，永远查不到。
+        // file/content 是本地文件（智能离线缓存/本地音乐 SAF），同样原样放行，
+        // 由 HeaderAwareDataSources 的 localFactory 打开。
         val scheme = dataSpec.uri.scheme
-        if (scheme == "http" || scheme == "https") return dataSpec
+        if (scheme == "http" || scheme == "https" ||
+            scheme == "file" || scheme == "content"
+        ) {
+            return dataSpec
+        }
 
         // yieyu://song/{source}/{id}：键带平台，跨平台同 id 不串链
         val segments = dataSpec.uri.pathSegments
@@ -2235,6 +2563,18 @@ class ExoMusicPlayer @Inject constructor(
             val song = snapshot.queue[i]
             urlResolver.prefetch(scope, listOf(song), qualityFor(song))
         }
+        // 播客：书签/章节按新歌刷新；队列内切到本地集时续播到上次位置
+        // （单曲循环重播不续——那是明确要从头再听一遍）
+        refreshPodcastStateForCurrent()
+        if (!repeat && featureOptions.podcastMode && song.isLocalFile()) {
+            val resumeMs = PodcastLogic.resumePositionMs(podcastStore.entry(song.id))
+            if (resumeMs != null &&
+                exoPlayer.currentPosition < resumeMs - 1_000L
+            ) {
+                seekInternal(resumeMs, resetAnalysis = false)
+                _positionMs.value = resumeMs
+            }
+        }
         if (featureOptions.gaplessEnabled) ensureGaplessNext()
     }
 
@@ -2397,6 +2737,14 @@ class ExoMusicPlayer @Inject constructor(
     private fun featureTicker(positionMs: Long, durationMs: Long) {
         val snapshot = _state.value
         val playing = exoPlayer.isPlaying
+        // 播客进度节流落盘：播放中每 5 秒记一次，进程被杀最多丢 5 秒
+        if (playing && featureOptions.podcastMode) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastPodcastRecordMs >= 5_000L) {
+                lastPodcastRecordMs = now
+                recordPodcastProgress(snapshot.currentSong, positionMs, durationMs)
+            }
+        }
         val songKey = snapshot.currentSong?.let { keyOf(it) }
         // A-B 循环：自然越过 B 点才跳回（手动 seek 到 B 之后不拽回来）
         val abA = snapshot.abLoopA
@@ -2766,6 +3114,12 @@ class ExoMusicPlayer @Inject constructor(
             headphoneProfile = effectOptions.headphoneProfile,
             headphoneStrength = effectOptions.headphoneStrength,
             crossfeedStrength = effectOptions.crossfeedStrength,
+            orbit8dEnabled = effectOptions.orbit8dEnabled,
+            orbit8dSpeedHz = effectOptions.orbit8dSpeedHz,
+            orbit8dStrength = effectOptions.orbit8dStrength,
+            spatialEnabled = spatialState.enabled,
+            spatialX = spatialState.x,
+            spatialY = spatialState.y,
             declipEnabled = effectOptions.declipEnabled,
             declipStrength = effectOptions.declipStrength,
             denoiseEnabled = effectOptions.denoiseEnabled,
@@ -2777,8 +3131,13 @@ class ExoMusicPlayer @Inject constructor(
             dataSaverEnabled = featureOptions.dataSaverEnabled,
             dataSaverQuality = featureOptions.dataSaverQuality,
             meteredNetwork = meteredNetwork,
+            channelBalance = effectOptions.channelBalance,
+            monoMode = MonoMode.fromOrdinal(effectOptions.monoMode),
+            podcastMode = featureOptions.podcastMode,
+            podcastSkipSilence = featureOptions.podcastSkipSilence,
         )
         _positionMs.value = position
+        refreshPodcastStateForCurrent()
 
         val resolved = resolveCatching(current, qualityFor(current))
         if (isReleased || userTouched || gen != queueGen) return

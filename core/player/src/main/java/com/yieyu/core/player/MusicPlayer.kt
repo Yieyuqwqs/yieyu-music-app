@@ -5,6 +5,9 @@ import java.io.IOException
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.SongAudioFeatures
+import com.yieyu.core.domain.model.MonoMode
+import com.yieyu.core.domain.model.PodcastBookmark
+import com.yieyu.core.domain.model.PodcastChapter
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,6 +98,14 @@ data class PlaybackState(
     val headphoneStrength: Float = 1f,
     /** Crossfeed 串音强度 0..1（0 = 关） */
     val crossfeedStrength: Float = 0f,
+    /** 8D 旋转：开关 / 速度 Hz / 强度 */
+    val orbit8dEnabled: Boolean = false,
+    val orbit8dSpeedHz: Float = 0.08f,
+    val orbit8dStrength: Float = 0.8f,
+    /** 空间声场手动定位：开关 + 声源位置（x 左右 -1..1，y 前后 -1..1） */
+    val spatialEnabled: Boolean = false,
+    val spatialX: Float = 0f,
+    val spatialY: Float = 0f,
     /** 修复：去削波开关+强度、降噪开关+强度（链首，延迟约 46ms） */
     val declipEnabled: Boolean = false,
     val declipStrength: Float = 0.7f,
@@ -144,6 +155,16 @@ data class PlaybackState(
     val dataSaverQuality: AudioQuality = AudioQuality.STANDARD,
     /** 当前默认网络是否计费（移动数据 / 计费热点）；无网络时 false */
     val meteredNetwork: Boolean = false,
+    /** 左右平衡 -1..1（-1 全左 +1 全右）与单耳混音模式 */
+    val channelBalance: Float = 0f,
+    val monoMode: MonoMode = MonoMode.OFF,
+    /** 播客/有声书模式与跳过静音（跳静音只在播客模式下生效） */
+    val podcastMode: Boolean = false,
+    val podcastSkipSilence: Boolean = true,
+    /** 当前曲书签（播客模式 + 本地/已下载内容才有；按位置排序） */
+    val podcastBookmarks: List<PodcastBookmark> = emptyList(),
+    /** 当前曲章节（内嵌 ID3 + 手动合并；空 = 没有章节，如实显示） */
+    val podcastChapters: List<PodcastChapter> = emptyList(),
 ) {
     /** 省流量正在封顶：之后解析的歌按 [dataSaverQuality] 上限走（当前曲不打断） */
     val dataSaverActive: Boolean
@@ -420,6 +441,26 @@ interface MusicPlayer {
     /** Crossfeed 串音强度 0..1（0 = 关）；持久化 */
     fun setCrossfeed(strength: Float) = Unit
 
+    /** 8D 旋转：开关 / 速度 Hz（0.02..0.5）/ 强度 0..1；持久化 */
+    fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float) = Unit
+
+    /**
+     * 相位/电平分析快照（专业分析仪，UI 线程节流约 15fps 调）；
+     * 无新数据/不可用返回 null，调用方保留上一帧。默认 null 给 fake。
+     */
+    fun analyzerSnapshot(): com.yieyu.core.nativebridge.AnalyzerSnapshot? = null
+
+    /**
+     * 空间声场手动定位：拖动声源到 (x, y)，立即生效（逐采样平滑）。
+     * [persist] = false 是拖动中的预览，只下发不落盘；松手再提交一次。
+     */
+    fun setSpatialPlacement(
+        enabled: Boolean,
+        x: Float,
+        y: Float,
+        persist: Boolean = true,
+    ) = Unit
+
     /** 修复（去削波+降噪）两项开关+强度 0..1；持久化 */
     fun setRestore(
         declipEnabled: Boolean,
@@ -490,6 +531,50 @@ interface MusicPlayer {
     fun setAbLoopB() = Unit
 
     fun clearAbLoop() = Unit
+
+    // ---------- 左右平衡 / 单耳 / 播客 / 倒放（新功能批 D 线） ----------
+
+    /** 左右平衡 -1..1 + 单耳混音；持久化，下一块缓冲即生效不顿 */
+    fun setChannelBalance(balance: Float, monoMode: MonoMode) = Unit
+
+    /**
+     * 播客/有声书模式开关 + 跳过静音。开播客顺带开高质量变速
+     * （人声倍速保清晰，之后可单独关）；进度记忆/书签/章节只对
+     * 本地文件与已下载内容生效。持久化。
+     */
+    fun setPodcastMode(enabled: Boolean, skipSilence: Boolean) = Unit
+
+    /** 在当前进度加书签（本地/已下载内容）；返回是否加上（同点去重） */
+    fun addPodcastBookmark(note: String = ""): Boolean = false
+
+    fun removePodcastBookmark(positionMs: Long) = Unit
+
+    /** 在当前进度加手动章节；返回是否加上（与已有章节同点去重） */
+    fun addPodcastChapter(title: String): Boolean = false
+
+    fun removePodcastChapter(startMs: Long) = Unit
+
+    /** 跳到章节起点（手动/内嵌都可）；位置即媒体时间 */
+    fun seekToChapter(startMs: Long) = seekTo(startMs)
+
+    /**
+     * 渲染当前曲的倒放版并返回可播的本地 Song（整首解码翻转落盘缓存）。
+     * 只支持本地/已下载文件；在线流抛 IllegalStateException 如实说明。
+     * [onProgress] 0..1。默认实现直接失败，fake 不用补。
+     */
+    suspend fun renderReversed(
+        song: Song,
+        onProgress: (Float) -> Unit = {},
+    ): Song = throw IllegalStateException("当前播放器不支持倒放渲染")
+
+    /**
+     * 以指定起始进度播放（倒放切入/退出保内容点用）：
+     * 队列与下标语义同 [play]，但首曲落地时 seek 到 [startPositionMs]。
+     */
+    fun playAtPosition(song: Song, queue: List<Song>, startPositionMs: Long) {
+        play(song, queue)
+        if (startPositionMs > 0L) seekTo(startPositionMs)
+    }
 
     companion object {
         /** [positionMs] 的默认替身：共享恒 0 流，不给每个 fake 各造一个 */

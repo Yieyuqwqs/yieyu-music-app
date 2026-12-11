@@ -44,6 +44,7 @@
 
 | 权限 | 用途 | 拒绝/不可用时的降级 |
 | --- | --- | --- |
+| `android.permission.VIBRATE` | 敲击切歌成功与番茄专注结束的震动反馈；普通权限无弹窗，只在用户开启敲击切歌/完成专注时震动 | 不可用时只是没有震动反馈，切歌与专注提醒照常 |
 | `android.permission.INTERNET` | 搜索、取流、下载、封面 | 拒绝则只能播放已下载到本机的文件 |
 | `android.permission.ACCESS_NETWORK_STATE` | 判断有无网络，决定加载态与重试 | 退化为"直接尝试请求"，失败提示更笼统 |
 | `android.permission.WAKE_LOCK` | 锁屏继续播放（前台服务持锁） | 锁屏后可能被系统挂起，播放中断 |

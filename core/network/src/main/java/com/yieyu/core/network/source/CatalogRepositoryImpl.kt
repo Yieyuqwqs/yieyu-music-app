@@ -3,6 +3,8 @@ package com.yieyu.core.network.source
 import com.yieyu.core.domain.model.AlbumDetail
 import com.yieyu.core.domain.model.AlbumSummary
 import com.yieyu.core.domain.model.ArtistDetail
+import com.yieyu.core.domain.model.ArtistWikiSection
+import com.yieyu.core.domain.util.SimilarArtists
 import com.yieyu.core.domain.model.ChartSummary
 import com.yieyu.core.domain.model.OnlinePlaylist
 import com.yieyu.core.domain.model.Song
@@ -139,12 +141,24 @@ class CatalogRepositoryImpl @Inject constructor(
                 } catch (e: Exception) {
                     emptyList()
                 }
+                val hotSongs = artist.hotSongs.map { it.toDomain() }
+                // 百科分节单独一个接口；拉失败当没有，不让整页挂掉
+                val wiki = netease.artistIntroduction(artistId).map {
+                    ArtistWikiSection(title = it.title, text = it.text)
+                }
+                // 相似歌手：平台无公开匿名接口，按热门曲真实合作关系派生
+                // （网易云曲目带歌手 id，点进相关歌手更准）
+                val refsBySongId = artist.hotSongs.associate { song ->
+                    song.id to song.artistRefs.map {
+                        SimilarArtists.Ref(id = it.id, name = it.name)
+                    }
+                }
                 return ArtistDetail(
                     id = artist.id,
                     name = artist.name,
                     avatarUrl = artist.avatar,
                     albumCount = artist.albumCount,
-                    hotSongs = artist.hotSongs.map { it.toDomain() },
+                    hotSongs = hotSongs,
                     albums = albums.map {
                         AlbumSummary(
                             id = it.id,
@@ -155,6 +169,21 @@ class CatalogRepositoryImpl @Inject constructor(
                         )
                     },
                     source = platform,
+                    briefDesc = artist.briefDesc,
+                    aliases = artist.aliases,
+                    songCount = artist.songCount,
+                    mvCount = artist.mvCount,
+                    wikiSections = wiki,
+                    similarArtists = SimilarArtists.derive(
+                        selfId = artist.id,
+                        selfName = artist.name,
+                        songs = hotSongs,
+                        source = platform,
+                        refsOf = { song ->
+                            refsBySongId[song.id]
+                                ?: SimilarArtists.refsFromArtistString(song)
+                        },
+                    ),
                 )
             }
             if (artistName == null) return null
@@ -181,6 +210,8 @@ class CatalogRepositoryImpl @Inject constructor(
                     source = platform,
                 )
             }
+        // 非网易云平台没有百科接口：briefDesc/wiki 保持空，UI 如实标注；
+        // 相似歌手同样按合作关系派生（只有名字，点进靠名字降级搜）
         return ArtistDetail(
             id = artistId ?: songs.first().artistId.orEmpty(),
             name = keyword,
@@ -189,6 +220,13 @@ class CatalogRepositoryImpl @Inject constructor(
             hotSongs = songs,
             albums = albums,
             source = platform,
+            similarArtists = SimilarArtists.derive(
+                selfId = artistId,
+                selfName = keyword,
+                songs = songs,
+                source = platform,
+                refsOf = SimilarArtists::refsFromArtistString,
+            ),
         )
     }
 

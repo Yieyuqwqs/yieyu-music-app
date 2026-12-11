@@ -391,6 +391,35 @@ class NativeAudioSession(
     }
 
     /**
+     * 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。插在环绕/HRTF
+     * 之后、Crossfeed 之前；从未启用时关不建内核，启用过常驻，
+     * 关掉强度平滑归零逐字节直通。单声道素材直通。
+     */
+    fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float): Boolean {
+        if (!speedHz.isFinite() || !strength.isFinite()) return false
+        return guard.withHandle {
+            nativeSetOrbit8d(
+                it,
+                enabled,
+                speedHz.coerceIn(NativeOrbit8d.MIN_SPEED_HZ, NativeOrbit8d.MAX_SPEED_HZ),
+                strength.coerceIn(0f, 1f),
+            ) != 0
+        } ?: false
+    }
+
+    /**
+     * 相位/电平分析快照（UI 线程节流约 15fps 调）：相关系数/声像/
+     * 中侧比/李萨如点，数据来自会话立体声抽头（效果后输出）。
+     * 无新数据返回 null，调用方保留上一帧，不清零闪烁。
+     */
+    fun analyzeStereo(): AnalyzerSnapshot? {
+        val stats = FloatArray(AnalyzerSnapshot.STATS_COUNT)
+        val gonio = FloatArray(AnalyzerSnapshot.MAX_POINTS * 2)
+        val points = guard.withHandle { nativeAnalyzeStereo(it, stats, gonio) } ?: 0
+        return AnalyzerSnapshot.fromNative(stats, gonio, points)
+    }
+
+    /**
      * R128 响度快照（非音频线程，2-4Hz 轮询）。测的是增益前原始输入。
      * @return null = 会话/内核不可用，调用方冻结增益、显示未知，
      *         绝不能把 null 当静音；可用但没数据时各响度为 -inf。
@@ -506,6 +535,12 @@ class NativeAudioSession(
     ): Int
 
     private external fun nativeSetCrossfeed(handle: Long, strength: Float): Int
+    private external fun nativeSetOrbit8d(
+        handle: Long, enabled: Boolean, speedHz: Float, strength: Float,
+    ): Int
+    private external fun nativeAnalyzeStereo(
+        handle: Long, statsOut: FloatArray, gonioOut: FloatArray,
+    ): Int
 
     private external fun nativeSetRestore(
         handle: Long,

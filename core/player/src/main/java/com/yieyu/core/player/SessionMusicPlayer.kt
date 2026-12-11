@@ -230,6 +230,18 @@ class SessionMusicPlayer @Inject constructor(
     override fun setCrossfeed(strength: Float) =
         engine.setCrossfeed(strength)
 
+    override fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float) =
+        engine.setOrbit8d(enabled, speedHz, strength)
+
+    override fun analyzerSnapshot() = engine.analyzerSnapshot()
+
+    override fun setSpatialPlacement(
+        enabled: Boolean,
+        x: Float,
+        y: Float,
+        persist: Boolean,
+    ) = engine.setSpatialPlacement(enabled, x, y, persist)
+
     override fun setRestore(
         declipEnabled: Boolean,
         declipStrength: Float,
@@ -283,6 +295,39 @@ class SessionMusicPlayer @Inject constructor(
     override fun setAbLoopB() = engine.setAbLoopB()
 
     override fun clearAbLoop() = engine.clearAbLoop()
+
+    override fun setChannelBalance(
+        balance: Float,
+        monoMode: com.yieyu.core.domain.model.MonoMode,
+    ) = engine.setChannelBalance(balance, monoMode)
+
+    override fun setPodcastMode(enabled: Boolean, skipSilence: Boolean) =
+        engine.setPodcastMode(enabled, skipSilence)
+
+    override fun addPodcastBookmark(note: String): Boolean =
+        engine.addPodcastBookmark(note)
+
+    override fun removePodcastBookmark(positionMs: Long) =
+        engine.removePodcastBookmark(positionMs)
+
+    override fun addPodcastChapter(title: String): Boolean =
+        engine.addPodcastChapter(title)
+
+    override fun removePodcastChapter(startMs: Long) =
+        engine.removePodcastChapter(startMs)
+
+    override fun seekToChapter(startMs: Long) = engine.seekToChapter(startMs)
+
+    override suspend fun renderReversed(
+        song: com.yieyu.core.domain.model.Song,
+        onProgress: (Float) -> Unit,
+    ): com.yieyu.core.domain.model.Song = engine.renderReversed(song, onProgress)
+
+    override fun playAtPosition(
+        song: com.yieyu.core.domain.model.Song,
+        queue: List<com.yieyu.core.domain.model.Song>,
+        startPositionMs: Long,
+    ) = engine.playAtPosition(song, queue, startPositionMs)
 
     /** 只释放控制器的连接，播放器归服务所有（服务活着歌就能继续播） */
     override fun release() {

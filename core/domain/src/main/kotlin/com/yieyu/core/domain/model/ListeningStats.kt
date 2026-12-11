@@ -20,6 +20,13 @@ data class DayPlayStat(
     val dayStartMs: Long,
     val listenedMs: Long = 0L,
     val playCount: Int = 0,
+    /**
+     * 深夜（23:00–04:59）收听时长，成就「夜猫子」的数据源。
+     * 只从带时段记录的版本起累积，之前的历史是 0——不回填、不猜。
+     */
+    val nightListenedMs: Long = 0L,
+    /** 清晨（05:00–07:59）收听时长，成就「早起的鸟儿」的数据源，口径同上 */
+    val morningListenedMs: Long = 0L,
 )
 
 /** 统计全量快照：按歌 + 按天两份聚合，不存逐次事件（隐私与体积都更友好）。 */
@@ -84,6 +91,12 @@ object ListeningStatsLogic {
      * 调用方负责节流（切歌/暂停/每 30 秒检查点），这里只保证合并语义：
      * 同歌更新快照与最近时间、按天累加、超限淘汰最久没听的歌与最旧的天。
      */
+    /** 深夜时段：23:00–04:59（本地小时） */
+    fun isNightHour(hourOfDay: Int): Boolean = hourOfDay >= 23 || hourOfDay in 0..4
+
+    /** 清晨时段：05:00–07:59（本地小时） */
+    fun isMorningHour(hourOfDay: Int): Boolean = hourOfDay in 5..7
+
     fun applyListening(
         snapshot: ListeningStatsSnapshot,
         song: Song,
@@ -91,6 +104,8 @@ object ListeningStatsLogic {
         effectivePlay: Boolean,
         dayStartMs: Long,
         nowMs: Long,
+        /** 本地小时 0..23；-1 = 调用方没给，时段时长不记（不猜） */
+        hourOfDay: Int = -1,
     ): ListeningStatsSnapshot {
         if (song.id.isBlank()) return snapshot
         val delta = listenedDeltaMs.coerceAtLeast(0L)
@@ -114,6 +129,10 @@ object ListeningStatsLogic {
             dayStartMs = dayStartMs,
             listenedMs = (day?.listenedMs ?: 0L) + delta,
             playCount = (day?.playCount ?: 0) + if (effectivePlay) 1 else 0,
+            nightListenedMs = (day?.nightListenedMs ?: 0L) +
+                if (isNightHour(hourOfDay)) delta else 0L,
+            morningListenedMs = (day?.morningListenedMs ?: 0L) +
+                if (isMorningHour(hourOfDay)) delta else 0L,
         )
         val days = (listOf(updatedDay) + snapshot.days.filterNot { it.dayStartMs == dayStartMs })
             .sortedByDescending { it.dayStartMs }
@@ -143,6 +162,10 @@ object ListeningStatsLogic {
                     it.copy(
                         listenedMs = it.listenedMs.coerceAtLeast(0L),
                         playCount = it.playCount.coerceAtLeast(0),
+                        nightListenedMs = it.nightListenedMs
+                            .coerceIn(0L, it.listenedMs.coerceAtLeast(0L)),
+                        morningListenedMs = it.morningListenedMs
+                            .coerceIn(0L, it.listenedMs.coerceAtLeast(0L)),
                     )
                 }
                 .distinctBy { it.dayStartMs }

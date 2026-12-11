@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
 import kotlinx.coroutines.runBlocking
@@ -190,5 +191,92 @@ class UrlResolverTest {
             // 预期
         }
         assertEquals(0, searches)
+    }
+
+    // ---------------------------------------------------------- 智能离线缓存
+
+    private fun offlineCacheWith(song: Song, quality: AudioQuality): OfflineAudioCache {
+        val dir = java.nio.file.Files.createTempDirectory("url-resolver-cache").toFile()
+        val cache = OfflineAudioCache.forDirectory(dir)
+        val part = cache.partFileFor(song)
+        part.parentFile?.mkdirs()
+        part.writeBytes(ByteArray(2048) { 1 })
+        cache.commit(song, quality, nowMs = 1000L)
+        return cache
+    }
+
+    private val emptyRepository = object : MusicRepository {
+        override suspend fun search(
+            keyword: String,
+            page: Int,
+            pageSize: Int,
+            platform: MusicPlatform?,
+        ): List<Song> = emptyList()
+
+        override suspend fun getPlayUrl(
+            songId: String,
+            quality: AudioQuality,
+            source: MusicPlatform,
+        ): PlayUrl = throw IllegalStateException("stub")
+
+        override suspend fun getLyric(song: Song): Lyric = Lyric.EMPTY
+    }
+
+    @Test
+    fun offlineCache_preferredWhenQualitySufficient() = runBlocking {
+        var networkCalls = 0
+        val cachedSong = song("42")
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                networkCalls++
+                ResolvedSource("https://x/42.mp3")
+            },
+            emptyRepository,
+            offlineCacheWith(cachedSong, AudioQuality.HIGH),
+        )
+        val resolved = resolver.resolve(cachedSong, AudioQuality.HIGH)
+        assertEquals(0, networkCalls)
+        assertTrue(resolved.url.startsWith("file:"))
+        assertEquals(AudioQuality.HIGH, resolved.actualQuality)
+        assertTrue(resolved.sourceSwitchNote!!.contains("智能离线缓存"))
+        // peek（DataSource 路径）同样命中本地文件
+        val peeked = resolver.peek(UrlResolver.keyOf("NETEASE|42", AudioQuality.HIGH))
+        assertTrue(peeked!!.url.startsWith("file:"))
+        // 本地文件不按直链 TTL 过期
+        assertFalse(
+            resolver.isExpired(
+                peeked,
+                peeked.cachedAtMs + UrlResolver.SAFE_TTL_MS + 1,
+            ),
+        )
+    }
+
+    @Test
+    fun offlineCache_lowerQualityOnlyAsFallback() = runBlocking {
+        val cachedSong = song("43")
+        // 联网能取到 FLAC：不被 320k 缓存悄悄降档
+        val online = UrlResolver(
+            PlayUrlProvider { _, _ -> ResolvedSource("https://x/43.flac") },
+            emptyRepository,
+            offlineCacheWith(cachedSong, AudioQuality.HIGH),
+        )
+        val resolved = online.resolve(cachedSong, AudioQuality.FLAC)
+        assertEquals("https://x/43.flac", resolved.url)
+        // peek 不给低档缓存（DataSource 会走 resolve 联网）
+        assertNull(online.peek(UrlResolver.keyOf("NETEASE|43", AudioQuality.FLAC)))
+
+        // 联网失败（断网）：低档缓存兜底，实际音质如实标注
+        val offline = UrlResolver(
+            PlayUrlProvider { _, _ -> throw IllegalStateException("无网络") },
+            emptyRepository,
+            offlineCacheWith(cachedSong, AudioQuality.HIGH),
+        )
+        val fallback = offline.resolve(
+            cachedSong,
+            AudioQuality.FLAC,
+            allowCrossSource = false,
+        )
+        assertTrue(fallback.url.startsWith("file:"))
+        assertEquals(AudioQuality.HIGH, fallback.actualQuality)
     }
 }

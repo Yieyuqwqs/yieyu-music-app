@@ -18,6 +18,7 @@ import com.yieyu.core.domain.repository.PlaylistImportException
 import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.repository.ShareImportRepository
 import com.yieyu.core.domain.util.PlaylistImportLink
+import com.yieyu.core.domain.util.PlaylistShareCodec
 import com.yieyu.core.domain.util.PlaylistImportLinkParser
 import com.yieyu.core.domain.util.ShareImportLink
 import com.yieyu.core.domain.util.ShareImportLinkParser
@@ -125,6 +126,31 @@ class LibraryExtrasViewModel @Inject constructor(
         importJob = viewModelScope.launch {
             _importState.value = PlaylistImportUiState.Loading
             try {
+                // 本 App 的歌单分享码优先：本地解码不联网，歌曲引用跨平台保留，
+                // 原平台播不了时播放层自动换源并标注实际来源
+                if (PlaylistShareCodec.containsCode(text)) {
+                    val decoded = PlaylistShareCodec.decode(text)
+                        ?: throw PlaylistImportException(
+                            "分享码校验不过，可能复制时少了一截，重新复制完整分享码再试",
+                        )
+                    _importState.value = PlaylistImportUiState.Preview(
+                        ImportedPlaylist(
+                            platform = decoded.songs.first().source,
+                            playlistId = "share-code",
+                            name = decoded.name,
+                            declaredTrackCount = decoded.songs.size + decoded.skippedCount,
+                            songs = decoded.songs,
+                            note = "夜雨音乐分享码导入：歌曲保留各自平台引用，" +
+                                "原平台播不了时自动匹配其他平台同曲，实际来源会标注。" +
+                                if (decoded.skippedCount > 0) {
+                                    "有 ${decoded.skippedCount} 首没认出来已跳过。"
+                                } else {
+                                    ""
+                                },
+                        ),
+                    )
+                    return@launch
+                }
                 // 分享单曲优先：番茄链接在歌单解析器里只会得到「认不出」
                 val share = ShareImportLinkParser.parse(text)
                 if (share is ShareImportLink.FanqieSong) {

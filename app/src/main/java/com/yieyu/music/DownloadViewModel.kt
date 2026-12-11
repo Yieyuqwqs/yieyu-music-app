@@ -23,6 +23,8 @@ class DownloadViewModel @Inject constructor(
     private val downloads: DownloadRepository,
     private val player: MusicPlayer,
     private val favorites: FavoriteRepository,
+    /** 智能离线缓存引擎（下载页「智能缓存」板块用） */
+    val smartCache: SmartCacheManager,
 ) : ViewModel() {
 
     /** 列表高亮用；界面 map+distinct 后再收集，position 跳动不重组整页 */

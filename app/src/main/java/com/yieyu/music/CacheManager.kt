@@ -3,6 +3,7 @@ package com.yieyu.music
 import android.content.Context
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.artwork.ArtworkCache
 import com.yieyu.core.player.playback.UrlResolver
 import com.yieyu.core.ui.ImageLoaderHolder
@@ -13,8 +14,11 @@ import javax.inject.Singleton
 
 /**
  * 设置页的缓存占用分类。口径写在明处，不凑数：
- * - [playbackBytes]：本 App 是流式播放，**没有磁盘媒体缓存**，恒为 0；
+ * - [playbackBytes]：流式播放本身没有磁盘媒体缓存，恒为 0；
  *   播放链接缓存只在内存里（[cachedUrlCount] 条），不占磁盘。
+ * - [smartBytes]：智能离线缓存（常听歌本地文件）。它有自己的上限
+ *   淘汰与清理入口（下载页智能缓存板块），通用清缓存不碰它，
+ *   也不计入「可清理缓存合计」。
  * - [coverBytes]：通知栏封面缓存（cacheDir/artwork）+ Coil 图片磁盘缓存。
  * - [downloadBytes]：用户 SAF 下载目录里与任务对得上的文件真实大小。
  *   它不是缓存——清理缓存绝不碰它，删除走单独确认的入口。
@@ -22,6 +26,7 @@ import javax.inject.Singleton
  */
 data class CacheUsage(
     val playbackBytes: Long = 0L,
+    val smartBytes: Long = 0L,
     val coverBytes: Long = 0L,
     val downloadBytes: Long = 0L,
     val otherBytes: Long = 0L,
@@ -61,12 +66,14 @@ class CacheManager @Inject constructor(
         val downloadUsage = catching { downloads.downloadFilesUsage() }.getOrNull()
         val artworkBytes = artworkCache.sizeBytes()
         val coilBytes = imageLoaderHolder.diskCacheSizeBytes()
+        val smartBytes = dirSize(File(context.cacheDir, OfflineAudioCache.DIR_NAME))
         val cacheTotal = dirSize(context.cacheDir) + dirSize(context.externalCacheDir)
         // Coil 默认磁盘缓存在 cacheDir/image_cache，已含在 cacheTotal 里；
-        // other = 总量减去封面两部分，减出负数说明口径对不上，钳到 0 不报假数
-        val other = (cacheTotal - artworkBytes - coilBytes).coerceAtLeast(0L)
+        // other = 总量减去封面与智能缓存，减出负数说明口径对不上，钳到 0 不报假数
+        val other = (cacheTotal - artworkBytes - coilBytes - smartBytes).coerceAtLeast(0L)
         return CacheUsage(
             playbackBytes = 0L,
+            smartBytes = smartBytes,
             coverBytes = artworkBytes + coilBytes,
             downloadBytes = downloadUsage?.bytes ?: 0L,
             otherBytes = other,
@@ -86,7 +93,10 @@ class CacheManager @Inject constructor(
         catching { urlResolver.clearAll() }
         catching { imageLoaderHolder.clear() }
         artworkCache.clearExcept(player.state.value.currentSong?.coverUrl)
-        clearDirContents(context.cacheDir, keepTopLevel = setOf(ArtworkCache.DIR_NAME, COIL_DIR))
+        clearDirContents(
+            context.cacheDir,
+            keepTopLevel = setOf(ArtworkCache.DIR_NAME, COIL_DIR, OfflineAudioCache.DIR_NAME),
+        )
         clearDirContents(context.externalCacheDir, keepTopLevel = emptySet())
     }
 
@@ -107,7 +117,11 @@ class CacheManager @Inject constructor(
         // 1) 其他缓存最旧优先逐个删（跳过封面/Coil 目录与新鲜文件）
         val now = System.currentTimeMillis()
         val candidates = mutableListOf<File>()
-        collectFiles(context.cacheDir, setOf(ArtworkCache.DIR_NAME, COIL_DIR), candidates)
+        collectFiles(
+            context.cacheDir,
+            setOf(ArtworkCache.DIR_NAME, COIL_DIR, OfflineAudioCache.DIR_NAME),
+            candidates,
+        )
         collectFiles(context.externalCacheDir, emptySet(), candidates)
         candidates.sortBy { it.lastModified() }
         for (file in candidates) {

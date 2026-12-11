@@ -586,6 +586,18 @@ private fun MusicAppRoot(
                     },
                     onOpenArtistSong = ::openArtist,
                     onOpenAlbumSong = ::openAlbum,
+                    onOpenSimilarArtist = { platform, id, name ->
+                        navigateDetail(
+                            route = AppRoute.Artist.route(platform, id, name),
+                            pattern = AppRoute.Artist.route,
+                            alreadyThere = isOnDetail(
+                                AppRoute.Artist.route,
+                                platform,
+                                id,
+                                AppRoute.Artist.ARG_ID,
+                            ),
+                        )
+                    },
                 )
                             }
             }

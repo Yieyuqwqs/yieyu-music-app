@@ -1,0 +1,812 @@
+package com.yieyu.music
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.model.AchievementsLogic
+import com.yieyu.core.domain.model.DataCategory
+import com.yieyu.core.domain.model.DataUsageLogic
+import com.yieyu.core.domain.model.FocusLogic
+import com.yieyu.core.domain.model.FocusSoundMode
+import com.yieyu.core.domain.model.SpatialPlacementLogic
+import com.yieyu.core.domain.model.TapSensitivity
+import com.yieyu.core.domain.repository.DataUsageRepository
+import com.yieyu.core.domain.repository.LibraryRepository
+import com.yieyu.core.domain.repository.ListeningStatsRepository
+import com.yieyu.core.player.MusicPlayer
+import com.yieyu.core.ui.CapsuleChip
+import com.yieyu.core.ui.CapsuleSegmented
+import com.yieyu.core.ui.LocalYieYuTokens
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.Calendar
+import javax.inject.Inject
+import kotlin.math.roundToInt
+
+/**
+ * 「专注、空间与统计」页的依赖汇合点：五个功能各自的控制器/仓库
+ * 在这里汇到一页，页面本身不持有业务状态。
+ */
+@HiltViewModel
+class FocusAndStatsViewModel @Inject constructor(
+    val tapSkip: TapSkipController,
+    val focus: FocusController,
+    val player: MusicPlayer,
+    val listeningStats: ListeningStatsRepository,
+    val dataUsage: DataUsageRepository,
+    val library: LibraryRepository,
+) : ViewModel()
+
+/**
+ * 大板块 → 小板块：敲击切歌 / 番茄专注 / 空间声场 / 听歌成就 / 流量报告
+ * 五个可展开的大板块，每块内再按小节分组，不把所有控件堆成一长页。
+ */
+@Composable
+internal fun FocusAndStatsPage(
+    viewModel: FocusAndStatsViewModel = hiltViewModel(),
+) {
+    var expanded by rememberSaveable { mutableStateOf("focus") }
+
+    ExpandableSection(
+        title = "番茄专注",
+        subtitle = "25/45 分钟计时 · 专注歌单或白噪音 · 结束提醒",
+        expanded = expanded == "focus",
+        onToggle = { expanded = if (expanded == "focus") "" else "focus" },
+    ) { FocusSection(viewModel) }
+
+    ExpandableSection(
+        title = "敲击手机切歌",
+        subtitle = "双敲手机背面切下一首 · 默认关 · 防误触",
+        expanded = expanded == "tap",
+        onToggle = { expanded = if (expanded == "tap") "" else "tap" },
+    ) { TapSkipSection(viewModel) }
+
+    ExpandableSection(
+        title = "空间声场定位",
+        subtitle = "拖动声源到左右/前后 · 戴耳机效果最明显",
+        expanded = expanded == "spatial",
+        onToggle = { expanded = if (expanded == "spatial") "" else "spatial" },
+    ) { SpatialSection(viewModel) }
+
+    ExpandableSection(
+        title = "听歌成就",
+        subtitle = "连续天数、听满首数、深夜听歌等徽章",
+        expanded = expanded == "achievements",
+        onToggle = {
+            expanded = if (expanded == "achievements") "" else "achievements"
+        },
+    ) { AchievementsSection(viewModel) }
+
+    ExpandableSection(
+        title = "流量报告",
+        subtitle = "各平台真实流量 · 省流量节省 · 按日/月查看",
+        expanded = expanded == "data",
+        onToggle = { expanded = if (expanded == "data") "" else "data" },
+    ) { DataUsageSection(viewModel) }
+}
+
+@Composable
+private fun ExpandableSection(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(tokens.glassTint.copy(alpha = 0.14f))
+            .border(1.dp, tokens.glassBorder, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggle() }
+                .padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.onBackground,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.onBackgroundVariant,
+                )
+            }
+            Text(
+                if (expanded) "收起" else "展开",
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.accent,
+            )
+        }
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 番茄专注
+
+@Composable
+private fun FocusSection(viewModel: FocusAndStatsViewModel) {
+    val tokens = LocalYieYuTokens.current
+    val focusState by viewModel.focus.state.collectAsStateWithLifecycle()
+    val library by viewModel.library.snapshot.collectAsStateWithLifecycle()
+
+    var minutes by rememberSaveable { mutableStateOf(focusState.plannedMinutes) }
+    var modeName by rememberSaveable { mutableStateOf(focusState.mode.name) }
+    val mode = FocusSoundMode.entries.firstOrNull { it.name == modeName }
+        ?: FocusSoundMode.WHITE_NOISE
+    // 歌单选择："favorites" 或歌单 id
+    var playlistKey by rememberSaveable { mutableStateOf("favorites") }
+    var startError by remember { mutableStateOf<String?>(null) }
+
+    if (focusState.running) {
+        val remainingSeconds = (focusState.remainingMs / 1_000L).toInt()
+        Text(
+            text = "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60),
+            style = MaterialTheme.typography.displayMedium,
+            fontWeight = FontWeight.Medium,
+            color = tokens.onBackground,
+        )
+        val plannedMs = focusState.plannedMinutes * 60_000L
+        ProgressBar(
+            fraction = FocusLogic.progress(
+                elapsedMs = plannedMs - focusState.remainingMs,
+                plannedMs = plannedMs,
+            ),
+        )
+        SettingsNote(
+            "${focusState.plannedMinutes} 分钟 · ${focusState.mode.label}" +
+                focusState.soundLabel.takeIf { it.isNotBlank() }
+                    ?.let { " · $it" }.orEmpty() +
+                if (focusState.paused) " · 已暂停" else "",
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CapsuleChip(
+                selected = false,
+                onClick = {
+                    if (focusState.paused) viewModel.focus.resume()
+                    else viewModel.focus.pause()
+                },
+            ) { Text(if (focusState.paused) "继续" else "暂停") }
+            CapsuleChip(
+                selected = false,
+                onClick = { viewModel.focus.cancel() },
+            ) { Text("提前结束") }
+        }
+    } else {
+        SettingsSectionTitle("专注时长")
+        CapsuleSegmented(
+            options = FocusLogic.DURATIONS_MINUTES.map { "$it 分钟" },
+            selectedIndex = FocusLogic.DURATIONS_MINUTES.indexOf(minutes)
+                .coerceAtLeast(0),
+            onSelect = { minutes = FocusLogic.DURATIONS_MINUTES[it] },
+        )
+        SettingsSectionTitle("陪伴声音")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FocusSoundMode.entries.take(3).forEach { entry ->
+                CapsuleChip(
+                    selected = mode == entry,
+                    onClick = { modeName = entry.name },
+                ) { Text(entry.label) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FocusSoundMode.entries.drop(3).forEach { entry ->
+                CapsuleChip(
+                    selected = mode == entry,
+                    onClick = { modeName = entry.name },
+                ) { Text(entry.label) }
+            }
+        }
+        if (mode == FocusSoundMode.PLAYLIST) {
+            SettingsSectionTitle("专注歌单")
+            if (library.favorites.isEmpty() && library.playlists.isEmpty()) {
+                SettingsNote("还没有收藏或自建歌单，先去收藏几首歌再来选。")
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CapsuleChip(
+                        selected = playlistKey == "favorites",
+                        onClick = { playlistKey = "favorites" },
+                        enabled = library.favorites.isNotEmpty(),
+                    ) { Text("我的收藏（${library.favorites.size} 首）") }
+                }
+                library.playlists.forEach { playlist ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CapsuleChip(
+                            selected = playlistKey == playlist.id,
+                            onClick = { playlistKey = playlist.id },
+                            enabled = playlist.songs.isNotEmpty(),
+                        ) { Text("${playlist.name}（${playlist.songs.size} 首）") }
+                    }
+                }
+                SettingsNote("开始后从歌单第一首播起，播放顺序跟随你的播放设置。")
+            }
+        }
+        if (mode == FocusSoundMode.KEEP_CURRENT) {
+            SettingsNote("不动当前播放，只计时；结束时暂停并提醒。")
+        }
+        if (mode != FocusSoundMode.PLAYLIST &&
+            mode != FocusSoundMode.KEEP_CURRENT
+        ) {
+            SettingsNote("噪声由本机实时合成，不下载、不占存储；开始时会暂停音乐。")
+        }
+        startError?.let { SettingsNote(it) }
+        CapsuleChip(
+            selected = true,
+            onClick = {
+                val songs = if (mode == FocusSoundMode.PLAYLIST) {
+                    if (playlistKey == "favorites") {
+                        library.favorites
+                    } else {
+                        library.playlists.firstOrNull { it.id == playlistKey }?.songs
+                    }
+                } else {
+                    null
+                }
+                val label = when {
+                    mode != FocusSoundMode.PLAYLIST -> ""
+                    playlistKey == "favorites" -> "我的收藏"
+                    else -> library.playlists
+                        .firstOrNull { it.id == playlistKey }?.name ?: ""
+                }
+                val ok = viewModel.focus.startSession(
+                    minutes = minutes,
+                    mode = mode,
+                    songs = songs,
+                    soundLabel = label,
+                )
+                startError = if (ok) null else "先选一个有歌的歌单再开始。"
+            },
+        ) { Text("开始专注") }
+    }
+
+    focusState.lastMessage?.let { message ->
+        SettingsNote(message)
+    }
+
+    SettingsSectionTitle("专注统计")
+    val stats = remember(focusState.records) {
+        FocusLogic.stats(focusState.records, recentDayStarts(30))
+    }
+    SettingsInfoRow("今日专注", formatMinutes(stats.todayFocusedMs))
+    SettingsInfoRow("近 7 天", formatMinutes(stats.weekFocusedMs))
+    SettingsInfoRow(
+        "累计",
+        "${formatMinutes(stats.totalFocusedMs)} · 完成 ${stats.completedSessions} 次" +
+            "（共 ${stats.totalSessions} 次）",
+    )
+    SettingsInfoRow("连续专注", "${stats.streakDays} 天")
+    SettingsNote("提前结束的时长也照记；连续天数按每天至少专注 5 分钟算。")
+}
+
+// ---------------------------------------------------------------- 敲击切歌
+
+@Composable
+private fun TapSkipSection(viewModel: FocusAndStatsViewModel) {
+    val tapState by viewModel.tapSkip.state.collectAsStateWithLifecycle()
+    if (!tapState.sensorAvailable) {
+        SettingsNote("这台设备没有加速度传感器，敲击切歌不可用。")
+        return
+    }
+    SettingsToggleRow(
+        title = "双敲切歌",
+        hint = "双敲手机背面切到下一首（队列要有下一首）；默认关，关时不占用传感器",
+        checked = tapState.enabled,
+        onChange = { viewModel.tapSkip.setEnabled(it) },
+    )
+    if (tapState.enabled) {
+        SettingsSectionTitle("灵敏度")
+        CapsuleSegmented(
+            options = TapSensitivity.entries.map { it.label },
+            selectedIndex = tapState.sensitivity.ordinal,
+            onSelect = {
+                viewModel.tapSkip.setSensitivity(TapSensitivity.entries[it])
+            },
+        )
+        SettingsNote(
+            "防误触：敲前必须安静、双敲方向力度要一致——走路、放桌子、" +
+                "掏口袋的晃动不会误切。敲太轻没反应就调高灵敏度，" +
+                "容易误切就调低。本次已双敲切歌 ${tapState.triggeredCount} 次。",
+        )
+    }
+}
+
+// ---------------------------------------------------------------- 空间声场
+
+@Composable
+private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
+    val tokens = LocalYieYuTokens.current
+    val playerState by viewModel.player.state.collectAsStateWithLifecycle()
+    val enabled = playerState.spatialEnabled
+    val x = playerState.spatialX
+    val y = playerState.spatialY
+
+    SettingsToggleRow(
+        title = "空间声场定位",
+        hint = "把声源拖到想要的位置：左右靠声像+双耳时差，前后靠远近与反射",
+        checked = enabled,
+        onChange = { viewModel.player.setSpatialPlacement(it, x, y) },
+    )
+    if (!enabled) {
+        SettingsNote("打开后在下方声场图里拖动声源，边拖边听。")
+        return
+    }
+
+    SettingsNote(
+        "当前声源：${SpatialPlacementLogic.describe(x, y)}" +
+            "（左右 ${percentText(x)}，前后 ${percentText(y)}）",
+    )
+
+    var padWidthPx by remember { mutableStateOf(1) }
+    var padHeightPx by remember { mutableStateOf(1) }
+    val density = LocalDensity.current
+    val dotSize = 34.dp
+
+    fun positionFromOffset(offset: Offset): Pair<Float, Float> {
+        val nx = (offset.x / padWidthPx * 2f - 1f).coerceIn(-1f, 1f)
+        // 屏幕上方是前方（y 正），下方是脑后（y 负）
+        val ny = (1f - offset.y / padHeightPx * 2f).coerceIn(-1f, 1f)
+        return nx to ny
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(260.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(tokens.glassTint.copy(alpha = 0.16f))
+            .border(1.dp, tokens.glassBorder, RoundedCornerShape(20.dp))
+            .onSizeChanged {
+                padWidthPx = it.width.coerceAtLeast(1)
+                padHeightPx = it.height.coerceAtLeast(1)
+            }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val (nx, ny) = positionFromOffset(offset)
+                    viewModel.player.setSpatialPlacement(true, nx, ny)
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val (nx, ny) = positionFromOffset(change.position)
+                        // 拖动中预览不落盘，松手提交：跟手且不写爆偏好
+                        viewModel.player.setSpatialPlacement(
+                            true, nx, ny, persist = false,
+                        )
+                    },
+                    onDragEnd = {
+                        val state = viewModel.player.state.value
+                        viewModel.player.setSpatialPlacement(
+                            true, state.spatialX, state.spatialY, persist = true,
+                        )
+                    },
+                )
+            },
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxRadius = minOf(size.width, size.height) / 2f
+            // 同心圆（距离参考）+ 十字（左右/前后轴）
+            listOf(0.33f, 0.66f, 1f).forEach { fraction ->
+                drawCircle(
+                    color = tokens.glassBorder,
+                    radius = maxRadius * fraction,
+                    center = center,
+                    style = Stroke(width = 1f),
+                )
+            }
+            drawLine(
+                tokens.glassBorder,
+                Offset(0f, center.y),
+                Offset(size.width, center.y),
+                strokeWidth = 1f,
+            )
+            drawLine(
+                tokens.glassBorder,
+                Offset(center.x, 0f),
+                Offset(center.x, size.height),
+                strokeWidth = 1f,
+            )
+            // 头部参考点（圆心）
+            drawCircle(tokens.onBackgroundVariant, radius = 6f, center = center)
+        }
+        Text(
+            "前方",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+        )
+        Text(
+            "脑后",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+        )
+        Text(
+            "左",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+        )
+        Text(
+            "右",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp),
+        )
+        // 声源点：位置由播放器状态驱动，拖动即跟手
+        val dotOffsetX = with(density) {
+            ((x + 1f) / 2f * padWidthPx).roundToInt() - dotSize.roundToPx() / 2
+        }
+        val dotOffsetY = with(density) {
+            ((1f - y) / 2f * padHeightPx).roundToInt() - dotSize.roundToPx() / 2
+        }
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(dotOffsetX, dotOffsetY) }
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(tokens.accent)
+                .border(2.dp, tokens.onAccent, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "声",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onAccent,
+            )
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        CapsuleChip(
+            selected = x == 0f && y == 0f,
+            onClick = { viewModel.player.setSpatialPlacement(true, 0f, 0f) },
+        ) { Text("居中原样") }
+        CapsuleChip(
+            selected = false,
+            onClick = { viewModel.player.setSpatialPlacement(true, -0.8f, 0.4f) },
+        ) { Text("左前方") }
+        CapsuleChip(
+            selected = false,
+            onClick = { viewModel.player.setSpatialPlacement(true, 0.8f, 0.4f) },
+        ) { Text("右前方") }
+        CapsuleChip(
+            selected = false,
+            onClick = { viewModel.player.setSpatialPlacement(true, 0f, -0.9f) },
+        ) { Text("脑后远处") }
+    }
+    SettingsNote(
+        "实现方式：声像 + 双耳时间差（ITD）+ 头影低通 + 早期反射的双耳近似，" +
+            "不是 HRTF 卷积（头追空间音频是另一条链）。戴耳机方位感最明显；" +
+            "居中原样时整段直通、不改变声音。位置会保存，重启恢复。",
+    )
+}
+
+// ---------------------------------------------------------------- 听歌成就
+
+@Composable
+private fun AchievementsSection(viewModel: FocusAndStatsViewModel) {
+    val tokens = LocalYieYuTokens.current
+    val snapshot by viewModel.listeningStats.snapshot.collectAsStateWithLifecycle()
+    val badges = remember(snapshot) {
+        AchievementsLogic.evaluate(snapshot, recentDayStarts(400))
+    }
+    val unlockedCount = badges.count { it.unlocked }
+    SettingsInfoRow("已解锁", "$unlockedCount / ${badges.size} 枚")
+    SettingsNote(
+        "全部由本地听歌统计真实派生（有效播放/收听时长/连续天数），" +
+            "清空统计成就也会回到未解锁。深夜/清晨时长从本版本起记录，" +
+            "之前的历史没有时段数据、不回填。",
+    )
+    badges.forEach { badge ->
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        badge.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.onBackground,
+                    )
+                    Text(
+                        badge.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onBackgroundVariant,
+                    )
+                }
+                Text(
+                    if (badge.unlocked) {
+                        "已解锁"
+                    } else {
+                        "${badge.current} / ${badge.target} ${badge.unit}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (badge.unlocked) {
+                        tokens.accent
+                    } else {
+                        tokens.onBackgroundVariant
+                    },
+                )
+            }
+            ProgressBar(fraction = badge.progress)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 流量报告
+
+@Composable
+private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
+    val tokens = LocalYieYuTokens.current
+    val snapshot by viewModel.dataUsage.snapshot.collectAsStateWithLifecycle()
+    var period by rememberSaveable { mutableStateOf(0) } // 0 今日 1 近7天 2 本月 3 全部
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
+
+    val dayStarts = remember { recentDayStarts(400) }
+    val todayStart = dayStarts.first()
+    val entries = remember(snapshot, period) {
+        when (period) {
+            0 -> DataUsageLogic.inRange(snapshot, todayStart, todayStart + DAY_MS)
+            1 -> DataUsageLogic.inRange(
+                snapshot,
+                dayStarts.getOrElse(6) { todayStart },
+                todayStart + DAY_MS,
+            )
+            2 -> {
+                val (monthStart, nextMonthStart) = currentMonthRange()
+                DataUsageLogic.inRange(snapshot, monthStart, nextMonthStart)
+            }
+            else -> snapshot.entries
+        }
+    }
+    val totalBytes = entries.sumOf { it.bytes }
+    val meteredBytes = entries.sumOf { it.meteredBytes }
+    val savedBytes = entries.sumOf { it.savedBytesEstimate }
+
+    CapsuleSegmented(
+        options = listOf("今日", "近 7 天", "本月", "全部"),
+        selectedIndex = period,
+        onSelect = { period = it },
+    )
+    SettingsInfoRow("总流量", formatSettingsBytes(totalBytes))
+    SettingsInfoRow("其中计费网络", formatSettingsBytes(meteredBytes))
+    SettingsInfoRow("省流量估算节省", formatSettingsBytes(savedBytes))
+    SettingsNote(
+        "节省量是估算：按封顶前后音质的名义码率比推算同一段内容" +
+            "原本要走的流量；总流量本身是本地实测字节。",
+    )
+
+    SettingsSectionTitle("按平台")
+    val byPlatform = DataUsageLogic.byPlatform(entries)
+    if (byPlatform.isEmpty()) {
+        SettingsNote("这个时段还没有计量到的流量，播几首歌再回来看。")
+    } else {
+        byPlatform.forEach { entry ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        DataUsageLogic.platformLabel(entry.platformKey),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        formatSettingsBytes(entry.bytes),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.onBackgroundVariant,
+                    )
+                }
+                ProgressBar(
+                    fraction = if (totalBytes > 0L) {
+                        entry.bytes.toFloat() / totalBytes
+                    } else {
+                        0f
+                    },
+                )
+            }
+        }
+    }
+
+    SettingsSectionTitle("按类别")
+    val byCategory = DataUsageLogic.byCategory(entries)
+    DataCategory.entries.forEach { category ->
+        SettingsInfoRow(
+            category.label,
+            formatSettingsBytes(byCategory[category] ?: 0L),
+        )
+    }
+
+    SettingsSectionTitle("近 7 天")
+    val byDay = DataUsageLogic.byDay(snapshot.entries)
+    val last7 = dayStarts.take(7).reversed()
+    val maxDayBytes = last7.maxOfOrNull { byDay[it] ?: 0L } ?: 0L
+    Row(
+        modifier = Modifier.fillMaxWidth().height(96.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        last7.forEachIndexed { index, dayStart ->
+            val bytes = byDay[dayStart] ?: 0L
+            val fraction = if (maxDayBytes > 0L) {
+                bytes.toFloat() / maxDayBytes
+            } else {
+                0f
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom,
+            ) {
+                Text(
+                    if (bytes > 0L) formatSettingsBytes(bytes) else "0",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onBackgroundVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((56f * fraction).dp.coerceAtLeast(3.dp))
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tokens.accent.copy(alpha = 0.75f)),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (index == last7.lastIndex) "今天" else "${6 - index}天前",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onBackgroundVariant,
+                )
+            }
+        }
+    }
+
+    SettingsNote(
+        "计量口径：播放按实际读到的流字节（预缓冲/seek 重拉都算，" +
+            "本地文件不算）、下载与接口/封面按响应体字节；" +
+            "协议开销与界面封面图缓存加载不计，所以会比运营商账单略小。" +
+            "播放/下载按实际来源平台归类（换源算实际播的平台），" +
+            "接口按域名归类，解析网关等认不出的归「其他/解析服务」。" +
+            "从本版本起计量，之前的不回填。",
+    )
+    TextButton(onClick = { showClearConfirm = true }) {
+        Text("清空流量统计")
+    }
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("清空流量统计？") },
+            text = { Text("将删除全部本地流量计量记录，删了找不回来。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    viewModel.dataUsage.clear()
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+// ---------------------------------------------------------------- 共用小件
+
+@Composable
+private fun ProgressBar(fraction: Float) {
+    val tokens = LocalYieYuTokens.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            .clip(RoundedCornerShape(50))
+            .background(tokens.glassTint.copy(alpha = 0.35f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .height(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(tokens.accent),
+        )
+    }
+}
+
+private const val DAY_MS = 86_400_000L
+
+/** 今天、昨天…的本地 00:00 列表（新→旧），按日历逐日退，不用固定毫秒推 */
+private fun recentDayStarts(count: Int): List<Long> {
+    val calendar = Calendar.getInstance()
+    calendar.set(Calendar.HOUR_OF_DAY, 0)
+    calendar.set(Calendar.MINUTE, 0)
+    calendar.set(Calendar.SECOND, 0)
+    calendar.set(Calendar.MILLISECOND, 0)
+    return (0 until count).map {
+        val start = calendar.timeInMillis
+        calendar.add(Calendar.DAY_OF_YEAR, -1)
+        start
+    }
+}
+
+/** 本月 [月初, 下月初) 的本地毫秒范围 */
+private fun currentMonthRange(): Pair<Long, Long> {
+    val calendar = Calendar.getInstance()
+    calendar.set(Calendar.DAY_OF_MONTH, 1)
+    calendar.set(Calendar.HOUR_OF_DAY, 0)
+    calendar.set(Calendar.MINUTE, 0)
+    calendar.set(Calendar.SECOND, 0)
+    calendar.set(Calendar.MILLISECOND, 0)
+    val monthStart = calendar.timeInMillis
+    calendar.add(Calendar.MONTH, 1)
+    return monthStart to calendar.timeInMillis
+}
+
+private fun formatMinutes(ms: Long): String {
+    val minutes = ms / 60_000L
+    return if (minutes < 60L) {
+        "$minutes 分钟"
+    } else {
+        "${minutes / 60} 小时 ${minutes % 60} 分钟"
+    }
+}
+
+private fun percentText(value: Float): String {
+    val percent = (value * 100).roundToInt()
+    return if (percent > 0) "+$percent%" else "$percent%"
+}

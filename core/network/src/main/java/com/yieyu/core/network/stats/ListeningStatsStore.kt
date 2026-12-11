@@ -45,6 +45,7 @@ class ListeningStatsStore @Inject constructor(
         effectivePlay: Boolean,
         dayStartMs: Long,
         nowMs: Long,
+        hourOfDay: Int,
     ) {
         val next = _snapshot.updateAndGet { current ->
             ListeningStatsLogic.applyListening(
@@ -54,6 +55,7 @@ class ListeningStatsStore @Inject constructor(
                 effectivePlay = effectivePlay,
                 dayStartMs = dayStartMs,
                 nowMs = nowMs,
+                hourOfDay = hourOfDay,
             )
         }
         persist(next)
@@ -86,6 +88,8 @@ class ListeningStatsStore @Inject constructor(
                         dayStartMs = it.dayStartMs,
                         listenedMs = it.listenedMs,
                         playCount = it.playCount,
+                        nightListenedMs = it.nightListenedMs,
+                        morningListenedMs = it.morningListenedMs,
                     )
                 },
             ),
@@ -106,7 +110,13 @@ class ListeningStatsStore @Inject constructor(
                         )
                     },
                     days = snapshot.days.map {
-                        DayStatDto(it.dayStartMs, it.listenedMs, it.playCount)
+                        DayStatDto(
+                            dayStartMs = it.dayStartMs,
+                            listenedMs = it.listenedMs,
+                            playCount = it.playCount,
+                            nightListenedMs = it.nightListenedMs,
+                            morningListenedMs = it.morningListenedMs,
+                        )
                     },
                 ),
             )
@@ -146,4 +156,7 @@ internal data class DayStatDto(
     val dayStartMs: Long = 0L,
     val listenedMs: Long = 0L,
     val playCount: Int = 0,
+    // 深夜/清晨时长：旧数据没有这两键，默认 0（不回填猜测）
+    val nightListenedMs: Long = 0L,
+    val morningListenedMs: Long = 0L,
 )

@@ -26,7 +26,12 @@ data class NeteaseSong(
     val artistId: String? = null,
     /** 专辑发行年份（album.publishTime）；接口没给为 null，不猜 */
     val releaseYear: Int? = null,
+    /** 全部歌手引用（id+名）：歌手页派生合作/相似歌手用，搜索接口不给 id 时只有名 */
+    val artistRefs: List<NeteaseArtistRef> = emptyList(),
 )
+
+/** 歌手引用（id 可空：老接口/搜索结果只给名字） */
+data class NeteaseArtistRef(val id: String?, val name: String)
 
 data class NeteasePage(val songs: List<NeteaseSong>, val total: Int)
 
@@ -210,6 +215,22 @@ class NeteaseApi @Inject constructor(
     suspend fun artistDetail(id: String): NeteaseArtistDetail? {
         val body = get("/api/v1/artist/${encode(id)}") ?: return null
         return parseArtistDetail(body)
+    }
+
+    /**
+     * 歌手百科分节（主要成就/代表作品…）。2026-12-12 实测
+     * `/api/artist/introduction?id=` 匿名可达；拉失败返回空，
+     * 百科是增益信息，不能让歌手页整页挂掉。
+     */
+    suspend fun artistIntroduction(id: String): List<NeteaseWikiSection> {
+        val body = try {
+            get("/api/artist/introduction?id=${encode(id)}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } ?: return emptyList()
+        return parseArtistIntroduction(body)
     }
 
     suspend fun artistAlbums(id: String, limit: Int = 30): List<NeteaseAlbumMeta> {

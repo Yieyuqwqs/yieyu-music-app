@@ -6,6 +6,8 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.usecase.CrossSourceFinder
+import com.yieyu.core.domain.model.SmartCachePolicy
+import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
 import kotlinx.coroutines.CancellationException
@@ -59,9 +61,11 @@ data class CachedUrl(
 class UrlResolver @Inject constructor(
     private val provider: PlayUrlProvider,
     musicRepository: MusicRepository,
+    /** 智能离线缓存：常听歌的本地文件，解析时优先/兜底（见 resolve） */
+    private val offlineCache: OfflineAudioCache? = null,
 ) {
 
-    /** 单测替身：不接跨平台换源（搜索恒空） */
+    /** 单测替身：不接跨平台换源（搜索恒空）、不接离线缓存 */
     internal constructor(provider: PlayUrlProvider) : this(
         provider,
         object : MusicRepository {
@@ -145,13 +149,52 @@ class UrlResolver @Inject constructor(
     /** 只查缓存，给播放器的 DataSource 用（绝不阻塞、绝不联网） */
     @Synchronized
     fun peek(key: String): CachedUrl? {
-        val hit = cache[key] ?: return null
-        if (isExpired(hit, System.currentTimeMillis())) {
-            cache.remove(key)
-            headersByUrl.remove(hit.url)
-            return null
+        val hit = cache[key]
+        if (hit != null) {
+            if (isExpired(hit, System.currentTimeMillis())) {
+                cache.remove(key)
+                headersByUrl.remove(hit.url)
+                return offlinePeekLocked(key)
+            }
+            return hit
         }
-        return hit
+        return offlinePeekLocked(key)
+    }
+
+    /**
+     * 离线缓存命中（peek 路径）：键形如 NETEASE|123|HIGH。
+     * 缓存音质不低于请求档才直接给本地文件；低档不给——
+     * DataSource 拿不到会走 warmUp→resolve，那边联网取高档、
+     * 失败再用低档缓存兜底，不悄悄降音质。
+     */
+    private fun offlinePeekLocked(key: String): CachedUrl? {
+        val store = offlineCache ?: return null
+        val parts = key.split('|')
+        if (parts.size < 3) return null
+        val requested = AudioQuality.entries.firstOrNull { it.name == parts.last() }
+            ?: return null
+        // id 本身可能含 |（哔哩多P 带 # 不带 |，但防御性地拼回中间段）
+        val songId = parts.subList(1, parts.size - 1).joinToString("|")
+        val entry = store.entryForKey(parts[0], songId) ?: return null
+        if (!SmartCachePolicy.preferCached(entry.quality, requested)) return null
+        return offlineCachedUrl(entry) ?: return null
+    }
+
+    /** 离线条目 → CachedUrl（文件不在了返回 null，不给假地址） */
+    private fun offlineCachedUrl(
+        entry: com.yieyu.core.domain.model.SmartCacheEntry,
+    ): CachedUrl? {
+        val store = offlineCache ?: return null
+        val file = store.fileFor(entry)
+        if (!file.isFile || file.length() <= 0L) return null
+        return CachedUrl(
+            url = file.toURI().toString(),
+            headers = emptyMap(),
+            expiresAtMs = null,
+            actualQuality = entry.quality,
+            actualSource = entry.song.source,
+            sourceSwitchNote = "已用智能离线缓存（${entry.quality.label}），断网也能播",
+        )
     }
 
     /**
@@ -169,6 +212,11 @@ class UrlResolver @Inject constructor(
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
         val key = keyOf("${song.source.name}|${song.id}", quality)
         if (!force) peek(key)?.let { return it }
+        // 智能离线缓存音质达标时直接用本地文件（force 重解析也一样：
+        // 本地文件不存在过期问题，失败自愈不该绕开它去打网络）
+        offlineCache?.entryFor(song)
+            ?.takeIf { SmartCachePolicy.preferCached(it.quality, quality) }
+            ?.let { entry -> offlineCachedUrl(entry)?.let { return it } }
         val startedAt = System.currentTimeMillis()
         val genAtStart = clearGeneration
         val keyGenAtStart = keyGenerations[key] ?: 0L
@@ -197,6 +245,11 @@ class UrlResolver @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    // 联网解析失败先看离线缓存兜底（低档缓存也用，
+                    // 实际音质如实标注）：断网时常听歌照样能播
+                    offlineCache?.entryFor(song)?.let { entry ->
+                        offlineCachedUrl(entry)?.let { return@withLock it }
+                    }
                     // 原平台解析失败（地区受限/试听拦截/无直连都汇到这里）：
                     // 自动跨平台匹配同曲换源；换不到把原因并进原错误如实抛
                     if (!allowCrossSource) throw e
@@ -370,6 +423,8 @@ class UrlResolver @Inject constructor(
     }
 
     internal fun isExpired(entry: CachedUrl, nowMs: Long): Boolean {
+        // 智能离线缓存的本地文件没有直链寿命，不按 TTL 过期
+        if (entry.url.startsWith("file:")) return false
         // 兜底上限从入缓存时刻算：服务端给多久都最多信 SAFE_TTL
         val deadline = minOf(entry.expiresAtMs ?: Long.MAX_VALUE, entry.cachedAtMs + SAFE_TTL_MS)
         return nowMs >= deadline

@@ -106,6 +106,7 @@ internal fun SettingsPageContent(
         SettingsPage.DESKTOP_LYRIC -> DesktopLyricSettingsSection()
         SettingsPage.NOTIFICATION -> NotificationPage(state, viewModel, onNavigate)
         SettingsPage.PRACTICE_HEARING -> PracticeHearingPage()
+        SettingsPage.FOCUS_STATS -> FocusAndStatsPage()
         SettingsPage.ACCOUNTS -> AccountsPage(state)
         SettingsPage.RESOLVER -> ResolverPage(state, viewModel)
         SettingsPage.LOCAL_MUSIC -> LocalMusicPage(onNavigate)
@@ -1148,6 +1149,10 @@ private fun CachePage(
             TextButton(onClick = viewModel::clearUrlCache) { Text("清空") }
         }
         SettingsInlineMessage(state, SettingsMessageAnchor.URL_CACHE)
+        SettingsInfoRow(
+            "智能离线缓存",
+            "${formatSettingsBytes(usage.smartBytes)}（在下载页「智能缓存」板块管理）",
+        )
         SettingsInfoRow("封面缓存", formatSettingsBytes(usage.coverBytes))
         SettingsInfoRow(
             "下载文件",

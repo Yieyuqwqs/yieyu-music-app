@@ -29,8 +29,20 @@ class MusicApp : Application() {
     @Inject
     lateinit var lyricPushController: LyricPushController
 
+    /** 敲击切歌：开关默认关，关时 start() 不注册传感器 */
+    @Inject
+    lateinit var tapSkipController: TapSkipController
+
+    /** 番茄专注：start() 恢复被进程回收打断的会话（没会话则无事） */
+    @Inject
+    lateinit var focusController: FocusController
+
     @Inject
     lateinit var cacheManager: CacheManager
+
+    /** 智能离线缓存：开关关时 start() 只挂观察不下载 */
+    @Inject
+    lateinit var smartCacheManager: SmartCacheManager
 
     /** 蓝牙场景（耳机/音箱音量+EQ 自动切换）：开关关时只挂设备监听不套用 */
     @Inject
@@ -48,7 +60,10 @@ class MusicApp : Application() {
         runCatching { remoteConfig.refreshAsync() }
         runCatching { widgetUpdater.start() }
         runCatching { lyricPushController.start() }
+        runCatching { tapSkipController.start() }
+        runCatching { focusController.start() }
         runCatching { deviceSceneController.start() }
+        runCatching { smartCacheManager.start() }
         // 缓存上限：启动时后台执行一次淘汰（设置里改上限时也会立即执行）
         val cacheLimitMb = AppPrefs.cacheLimitMb(this)
         if (cacheLimitMb > 0) {

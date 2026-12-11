@@ -15,9 +15,18 @@ import androidx.media3.datasource.TransferListener
 class HeaderInjectingDataSource(
     private val factoryFor: (Map<String, String>) -> DataSource,
     private val headersFor: (Uri) -> Map<String, String>,
+    /**
+     * 网络字节计量回调（流量报告）：只在 http/https 读到字节时调用，
+     * 本地文件不计。回调在 Loader 线程，必须轻量非阻塞。
+     */
+    private val onNetworkBytes: ((Long) -> Unit)? = null,
 ) : DataSource {
 
     private var delegate: DataSource? = null
+
+    /** 当前 delegate 是否走网络（本地文件读字节不算流量） */
+    @Volatile
+    private var delegateIsNetwork: Boolean = false
 
     /** 本地文件（content/file 等非 http scheme）的委托工厂；null 时只支持 http */
     var localFactory: DataSource.Factory? = null
@@ -33,7 +42,8 @@ class HeaderInjectingDataSource(
         runCatching { delegate?.close() }
         delegate = null
         val scheme = dataSpec.uri.scheme?.lowercase()
-        val created = if (scheme == "http" || scheme == "https" || localFactory == null) {
+        delegateIsNetwork = scheme == "http" || scheme == "https"
+        val created = if (delegateIsNetwork || localFactory == null) {
             factoryFor(headersFor(dataSpec.uri))
         } else {
             // 本地音乐 SAF content Uri / file 路径：走系统数据源，不注入请求头
@@ -50,8 +60,15 @@ class HeaderInjectingDataSource(
         }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        (delegate ?: throw java.io.IOException("DataSource 未 open")).read(buffer, offset, length)
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val read = (delegate ?: throw java.io.IOException("DataSource 未 open"))
+            .read(buffer, offset, length)
+        if (read > 0 && delegateIsNetwork) {
+            // 计量失败绝不打断播放
+            runCatching { onNetworkBytes?.invoke(read.toLong()) }
+        }
+        return read
+    }
 
     override fun close() {
         runCatching { delegate?.close() }
@@ -72,8 +89,10 @@ object HeaderAwareDataSources {
         context: Context? = null,
         headersFor: (Uri) -> Map<String, String>,
         userAgent: String? = null,
+        onNetworkBytes: ((Long) -> Unit)? = null,
     ): DataSource.Factory = DataSource.Factory {
         HeaderInjectingDataSource(
+            onNetworkBytes = onNetworkBytes,
             factoryFor = { headers ->
                 DefaultHttpDataSource.Factory()
                     .setUserAgent(userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT)

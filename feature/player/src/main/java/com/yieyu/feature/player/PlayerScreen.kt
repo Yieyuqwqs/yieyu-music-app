@@ -246,6 +246,7 @@ fun PlayerScreen(
     var showInfo by remember { mutableStateOf(false) }
     var showComments by remember { mutableStateOf(false) }
     var showCrossSource by remember { mutableStateOf(false) }
+    var showFluidVisualizer by remember { mutableStateOf(false) }
     // 歌词模式控制区：默认显示、3 秒无操作自动隐藏、点按唤回（overlay 不挤歌词）
     var controlsVisible by remember { mutableStateOf(true) }
     var lastWakeMs by remember { mutableLongStateOf(0L) }
@@ -447,6 +448,7 @@ fun PlayerScreen(
                                             spectrumFlow, spectrumStyle,
                                             beatPulseFlow = beatPulseFlow,
                                             beatPulseEnabled = beatPulseEnabled,
+                                            onTap = { showFluidVisualizer = true },
                                         )
                                     }
                                 }
@@ -472,6 +474,7 @@ fun PlayerScreen(
                                 onOpenArtist = onOpenArtist,
                                 onOpenAlbum = onOpenAlbum,
                                 onCoverTap = { showLyrics = true },
+                                onSpectrumTap = { showFluidVisualizer = true },
                                 onCoverDoubleTap = {
                                     haptic.performHapticFeedback(
                                         HapticFeedbackType.LongPress,
@@ -566,6 +569,7 @@ fun PlayerScreen(
         MoreSheet(
             section = section,
             state = state,
+            positionFlow = positionFlow,
             coverStyle = coverStyle,
             spectrumStyle = spectrumStyle,
             showLyrics = showLyrics,
@@ -619,6 +623,10 @@ fun PlayerScreen(
                 moreSection = null
                 showComments = true
             },
+            onFluidVisualizer = {
+                moreSection = null
+                showFluidVisualizer = true
+            },
             onCrossSource = if (onLoadCrossSource != null) {
                 {
                     moreSection = null
@@ -643,6 +651,18 @@ fun PlayerScreen(
                 onDismiss = { showCrossSource = false },
             )
         }
+    }
+
+    if (showFluidVisualizer) {
+        FluidVisualizer(
+            spectrumFlow = spectrumFlow,
+            beatPulseFlow = beatPulseFlow,
+            beatPulseEnabled = beatPulseEnabled,
+            title = state.song?.title,
+            artist = state.song?.artist,
+            coverColor = coverColor,
+            onExit = { showFluidVisualizer = false },
+        )
     }
 
     playlistTarget?.let { target ->
@@ -874,6 +894,7 @@ private fun CoverModeContent(
     onOpenAlbum: (Song) -> Unit,
     onCoverTap: () -> Unit,
     onCoverDoubleTap: () -> Unit,
+    onSpectrumTap: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalYieYuTokens.current
@@ -956,6 +977,7 @@ private fun CoverModeContent(
                         spectrumFlow, spectrumStyle, barHeight = 36.dp,
                         beatPulseFlow = beatPulseFlow,
                         beatPulseEnabled = beatPulseEnabled,
+                        onTap = onSpectrumTap,
                     )
                 }
             }
@@ -1482,6 +1504,8 @@ private fun SpectrumLeaf(
     beatPulseFlow: StateFlow<Float> =
         kotlinx.coroutines.flow.MutableStateFlow(0f),
     beatPulseEnabled: Boolean = true,
+    /** 点频谱进全屏流体可视化；null 不可点 */
+    onTap: (() -> Unit)? = null,
 ) {
     val spectrum by spectrumFlow.collectAsStateWithLifecycle()
     // 节拍脉冲只在这个叶子收集（与频谱同 20fps），整页不跟着重组；
@@ -1491,6 +1515,7 @@ private fun SpectrumLeaf(
     SpectrumView(
         bins = spectrum,
         style = style,
+        modifier = if (onTap != null) Modifier.clickable { onTap() } else Modifier,
         barHeight = barHeight
             ?: if (style == SpectrumStyle.RING) 104.dp else 48.dp,
         beatPulse = if (beatPulseEnabled) beatPulse else 0f,
@@ -1793,6 +1818,7 @@ private fun CrossSourceSheet(
 private fun MoreSheet(
     section: MoreSection,
     state: PlayerUiState,
+    positionFlow: StateFlow<Long>,
     coverStyle: CoverStyle,
     spectrumStyle: SpectrumStyle,
     showLyrics: Boolean,
@@ -1818,6 +1844,7 @@ private fun MoreSheet(
     onComments: () -> Unit,
     /** 手动换源入口；null 不显示（本地文件/未接线） */
     onCrossSource: (() -> Unit)? = null,
+    onFluidVisualizer: () -> Unit = {},
 ) {
     val tokens = LocalYieYuTokens.current
     PlayerSheet(onDismiss = onDismiss) {
@@ -1835,14 +1862,14 @@ private fun MoreSheet(
                 MenuRow(
                     icon = Icons.Filled.Speed,
                     label = "播放",
-                    sublabel = "倍速 / 变调 / 定时 / A-B / 循环模式",
+                    sublabel = "倍速 / 变调 / 定时 / A-B / 播客 / 倒放",
                     chevron = true,
                     onClick = { onSectionChange(MoreSection.PLAYBACK) },
                 )
                 MenuRow(
                     icon = Icons.Filled.GraphicEq,
                     label = "音效",
-                    sublabel = "EQ / 混响 / 环绕 / 响度 / 耳机校正 / 音质",
+                    sublabel = "EQ / 混响 / 环绕 / 响度 / 耳机 / 平衡单耳 / 音质",
                     chevron = true,
                     onClick = { onSectionChange(MoreSection.AUDIO) },
                 )
@@ -1888,6 +1915,16 @@ private fun MoreSheet(
                 )
                 PlaybackFeatureStatus(state)
                 PlaybackToolsSection(state = state, onIntent = onIntent)
+                PodcastSection(
+                    state = state,
+                    positionFlow = positionFlow,
+                    onIntent = onIntent,
+                )
+                ReverseSection(
+                    state = state,
+                    positionFlow = positionFlow,
+                    onIntent = onIntent,
+                )
             }
             MoreSection.AUDIO -> {
                 MenuRow(
@@ -1910,6 +1947,7 @@ private fun MoreSheet(
                 RestoreSection(state = state, onIntent = onIntent)
                 MultibandSection(state = state, onIntent = onIntent)
                 HeadphoneSection(state = state, onIntent = onIntent)
+                ChannelSection(state = state, onIntent = onIntent)
             }
             MoreSection.SONG -> {
                 val song = state.song
@@ -2043,6 +2081,12 @@ private fun MoreSheet(
                     label = "频谱显示",
                     checked = showSpectrum,
                     onCheckedChange = onShowSpectrumChange,
+                )
+                MenuRow(
+                    icon = Icons.Filled.GraphicEq,
+                    label = "全屏流体可视化",
+                    sublabel = "频谱驱动粒子流场 · 点播放页频谱也可进 · 点按退出",
+                    onClick = onFluidVisualizer,
                 )
                 SwitchRow(
                     label = "歌词模式",

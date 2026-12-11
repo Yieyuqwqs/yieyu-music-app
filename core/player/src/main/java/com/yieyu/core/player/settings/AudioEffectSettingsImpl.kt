@@ -52,6 +52,9 @@ class AudioEffectSettingsImpl @Inject constructor(
         headphoneProfile = prefs.getInt(KEY_HEADPHONE_PROFILE, 0),
         headphoneStrength = prefs.getFloat(KEY_HEADPHONE_STRENGTH, 1f),
         crossfeedStrength = prefs.getFloat(KEY_CROSSFEED_STRENGTH, 0f),
+        orbit8dEnabled = prefs.getBoolean(KEY_ORBIT8D_ENABLED, false),
+        orbit8dSpeedHz = prefs.getFloat(KEY_ORBIT8D_SPEED, 0.08f),
+        orbit8dStrength = prefs.getFloat(KEY_ORBIT8D_STRENGTH, 0.8f),
         declipEnabled = prefs.getBoolean(KEY_DECLIP_ENABLED, false),
         declipStrength = prefs.getFloat(KEY_DECLIP_STRENGTH, 0.7f),
         denoiseEnabled = prefs.getBoolean(KEY_DENOISE_ENABLED, false),
@@ -59,6 +62,8 @@ class AudioEffectSettingsImpl @Inject constructor(
         hiresTarget = prefs.getInt(KEY_HIRES_TARGET, 0),
         hrtfWanted = prefs.getBoolean(KEY_HRTF_WANTED, false),
         // 没存过就保持 null：播放器据此从旧播放快照迁移主增益
+        channelBalance = prefs.getFloat(KEY_CHANNEL_BALANCE, 0f),
+        monoMode = prefs.getInt(KEY_MONO_MODE, 0),
         masterGain = if (prefs.contains(KEY_MASTER_GAIN)) {
             prefs.getFloat(KEY_MASTER_GAIN, 1f)
         } else {
@@ -99,12 +104,17 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putInt(KEY_HEADPHONE_PROFILE, safe.headphoneProfile)
             .putFloat(KEY_HEADPHONE_STRENGTH, safe.headphoneStrength)
             .putFloat(KEY_CROSSFEED_STRENGTH, safe.crossfeedStrength)
+            .putBoolean(KEY_ORBIT8D_ENABLED, safe.orbit8dEnabled)
+            .putFloat(KEY_ORBIT8D_SPEED, safe.orbit8dSpeedHz)
+            .putFloat(KEY_ORBIT8D_STRENGTH, safe.orbit8dStrength)
             .putBoolean(KEY_DECLIP_ENABLED, safe.declipEnabled)
             .putFloat(KEY_DECLIP_STRENGTH, safe.declipStrength)
             .putBoolean(KEY_DENOISE_ENABLED, safe.denoiseEnabled)
             .putFloat(KEY_DENOISE_STRENGTH, safe.denoiseStrength)
             .putInt(KEY_HIRES_TARGET, safe.hiresTarget)
             .putBoolean(KEY_HRTF_WANTED, safe.hrtfWanted)
+            .putFloat(KEY_CHANNEL_BALANCE, safe.channelBalance)
+            .putInt(KEY_MONO_MODE, safe.monoMode)
             .apply {
                 // null 不写键：保留「从没存过」的迁移信号，别被一次无关调音抹掉
                 // 跨模块 public 属性不能 smart cast，先落本地变量
@@ -158,6 +168,9 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_HEADPHONE_PROFILE = "headphone_profile"
         const val KEY_HEADPHONE_STRENGTH = "headphone_strength"
         const val KEY_CROSSFEED_STRENGTH = "crossfeed_strength"
+        const val KEY_ORBIT8D_ENABLED = "orbit8d_enabled"
+        const val KEY_ORBIT8D_SPEED = "orbit8d_speed_hz"
+        const val KEY_ORBIT8D_STRENGTH = "orbit8d_strength"
         const val KEY_DECLIP_ENABLED = "declip_enabled"
         const val KEY_DECLIP_STRENGTH = "declip_strength"
         const val KEY_DENOISE_ENABLED = "denoise_enabled"
@@ -165,5 +178,7 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_HIRES_TARGET = "hires_target"
         const val KEY_HRTF_WANTED = "hrtf_wanted"
         const val KEY_MASTER_GAIN = "master_gain"
+        const val KEY_CHANNEL_BALANCE = "channel_balance"
+        const val KEY_MONO_MODE = "mono_mode"
     }
 }

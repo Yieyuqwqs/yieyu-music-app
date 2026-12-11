@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -91,6 +92,7 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     DESKTOP_LYRIC("桌面歌词设置", "Desktop lyrics"),
     NOTIFICATION("通知与系统联动", "Notifications & system"),
     PRACTICE_HEARING("练歌与听力", "Practice & hearing"),
+    FOCUS_STATS("专注、空间与统计", "Focus, spatial & stats"),
     ACCOUNTS("平台账号登录", "Platform accounts"),
     RESOLVER("第三方解析服务", "Resolver service"),
     LOCAL_MUSIC("本地音乐", "Local music"),
@@ -186,6 +188,12 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 "练歌打分、当前和弦、现场模式与听力保护",
                 "练歌 伴奏 录音 打分 音高 和弦 现场 演唱会 混响 听力保护 音量上限 听力测试 个人EQ 纯音",
                 Icons.Filled.Mic,
+            ),
+            SettingsEntry(
+                SettingsPage.FOCUS_STATS,
+                "番茄专注、敲击切歌、空间声场、听歌成就与流量报告",
+                "番茄 专注 白噪音 敲击 切歌 空间 声场 定位 成就 徽章 流量 省流量 统计",
+                Icons.Filled.SelfImprovement,
             ),
         ),
     ),

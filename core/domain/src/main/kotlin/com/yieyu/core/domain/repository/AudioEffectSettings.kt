@@ -72,6 +72,12 @@ data class AudioEffectOptions(
     val headphoneStrength: Float = 1f,
     /** Crossfeed 串音强度 0..1（0 = 关；弱/中/强 = 0.35/0.65/1.0） */
     val crossfeedStrength: Float = 0f,
+    /** 8D 旋转开关（声源绕头双耳渲染；与环绕旋转二选一更干净） */
+    val orbit8dEnabled: Boolean = false,
+    /** 8D 旋转速度 Hz（0.02..0.5，一圈 2..50 秒） */
+    val orbit8dSpeedHz: Float = 0.08f,
+    /** 8D 强度 0..1 */
+    val orbit8dStrength: Float = 0.8f,
     /** 去削波开关（时域平台检测+Hermite 修复，链首；开启湿声留约 1.7dB 余量） */
     val declipEnabled: Boolean = false,
     /** 去削波强度 0..1（检测门限贴峰值程度 + 修复混合比） */
@@ -92,6 +98,10 @@ data class AudioEffectOptions(
      * （快照只在有队列时才写，空队列改增益以前根本存不下）。
      */
     val masterGain: Float? = null,
+    /** 左右平衡 -1..1（-1 全左，+1 全右；只衰减对侧，居中逐样本原样） */
+    val channelBalance: Float = 0f,
+    /** 单耳混音：0 关 1 只左耳 2 只右耳 3 双耳单声道（MonoMode 序数） */
+    val monoMode: Int = 0,
 ) {
     /** 钳制全部数值：持久化被写脏 / NaN 时回退安全值，绝不把非法值喂给 native */
     fun normalized(): AudioEffectOptions = copy(
@@ -125,12 +135,17 @@ data class AudioEffectOptions(
         headphoneProfile = headphoneProfile.coerceIn(0, MAX_HEADPHONE_PROFILE),
         headphoneStrength = finiteOr(headphoneStrength, 1f).coerceIn(0f, 1f),
         crossfeedStrength = finiteOr(crossfeedStrength, 0f).coerceIn(0f, 1f),
+        orbit8dSpeedHz = finiteOr(orbit8dSpeedHz, 0.08f).coerceIn(0.02f, 0.5f),
+        orbit8dStrength = finiteOr(orbit8dStrength, 0.8f).coerceIn(0f, 1f),
         declipStrength = finiteOr(declipStrength, 0.7f).coerceIn(0f, 1f),
         denoiseStrength = finiteOr(denoiseStrength, 0.5f).coerceIn(0f, 1f),
         hiresTarget = when (hiresTarget) { 96_000, 192_000 -> hiresTarget else -> 0 },
         masterGain = masterGain?.let { gain ->
             if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f
         },
+        channelBalance = com.yieyu.core.domain.model.ChannelBalanceLogic
+            .clampBalance(channelBalance),
+        monoMode = monoMode.coerceIn(0, 3),
     )
 
     companion object {

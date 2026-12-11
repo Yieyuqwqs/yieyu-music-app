@@ -10,7 +10,9 @@ import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.util.HttpDefaults
 import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.domain.model.DataCategory
 import com.yieyu.core.network.BuildConfig
+import com.yieyu.core.network.net.DataUsageTag
 import com.yieyu.core.network.source.DirectPlayResolver
 import com.yieyu.core.network.source.ResolveClient
 import com.yieyu.core.network.source.ResolvedPlay
@@ -379,6 +381,11 @@ class DownloadManager @Inject constructor(
 
         val builder = Request.Builder()
             .url(url)
+            // 流量归类标记：下载按歌曲平台计，域名猜不出类别
+            .tag(
+                DataUsageTag::class.java,
+                DataUsageTag(task.song.source.apiValue, DataCategory.DOWNLOAD),
+            )
             .get()
             .header("User-Agent", BuildConfig.STREAM_USER_AGENT)
         // 直连直链可能认 Referer（哔哩 dash 音频流缺了回 403）

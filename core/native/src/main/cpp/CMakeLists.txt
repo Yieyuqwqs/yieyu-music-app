@@ -31,6 +31,8 @@ add_library(yieyu_native SHARED
         dsp/crossfeed_abi.cpp
         dsp/restore_abi.cpp
         dsp/tempo_key_abi.cpp
+        dsp/orbit8d_abi.cpp
+        dsp/metronome_abi.cpp
 
 
         dsp/vinyl_jni.cpp
@@ -44,6 +46,7 @@ add_library(yieyu_native SHARED
         dsp/crossfeed_jni.cpp
         dsp/restore_jni.cpp
         dsp/tempo_key_jni.cpp
+        dsp/pro_tools_jni.cpp
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp

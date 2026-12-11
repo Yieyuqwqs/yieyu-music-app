@@ -24,6 +24,8 @@ interface ListeningStatsRepository {
         effectivePlay: Boolean,
         dayStartMs: Long,
         nowMs: Long = System.currentTimeMillis(),
+        /** 本地小时 0..23（深夜/清晨成就用）；-1 = 未知，不记时段 */
+        hourOfDay: Int = -1,
     )
 
     /** 清空全部统计（统计页的「清空」） */

@@ -211,6 +211,31 @@ int yieyu_session_set_headphone_eq(yieyu_session *session, int enabled,
  */
 int yieyu_session_set_crossfeed(yieyu_session *session, float strength);
 
+/**
+ * 8D 旋转（声源绕头双耳渲染）：enabled + 速度 Hz（0.02..0.5，
+ * 一圈 2..50 秒）+ 强度 0..1。插在环绕/HRTF 之后、Crossfeed
+ * 之前（它自己就是空间化，之后只剩耳机端修正）。与环绕「旋转」
+ * 叠加会互相打架，界面上二选一提示。从未启用不建内核；启用过
+ * 常驻，关闭后强度平滑归零逐字节直通。单声道素材直通。
+ * @return 1 = 已下发；0 = 参数非法/内核建不起来（旧设置保留）
+ */
+int yieyu_session_set_orbit8d(yieyu_session *session, int enabled,
+                              float speed_hz, float strength);
+
+/**
+ * 相位/电平分析快照（专业分析仪）：stats_out[9] =
+ * {peakL dB, peakR dB, rmsL dB, rmsR dB, 相关系数 -1..1,
+ *  声像平衡 -1..1, 中/侧比 dB, 波峰因数 dB, valid 0/1}；
+ * gonio_out 写至多 max_points 个李萨如点 (x=侧, y=中)。
+ * 数据来自会话立体声抽头环（效果后输出，与频谱抽头同一会话、
+ * 同一 SPSC 纪律）；无新数据返回 0，调用方跳过这一帧。
+ * UI 线程节流调用（约 15fps），音频线程只写环不跑统计。
+ * @return 写入的李萨如点数；0 = 无新数据/不可用
+ */
+int yieyu_session_analyze_stereo(yieyu_session *session, float *stats_out,
+                                 int stats_count, float *gonio_out,
+                                 int max_points);
+
 /** R128 响度快照（会话侧镜像 dsp/loudness_abi.h 的同名字段） */
 typedef struct yieyu_session_loudness {
     double momentary_lufs;   /**< 400ms 滑窗；无信号为 -inf */

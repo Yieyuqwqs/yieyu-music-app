@@ -17,7 +17,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.yieyu.core.domain.model.DataCategory
+import com.yieyu.core.domain.model.DataUsageLogic
 import com.yieyu.core.domain.model.DualEarLogic
+import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.domain.model.EarSide
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.player.audio.EarChannelProcessor
@@ -84,6 +87,7 @@ class DualEarPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val urlResolver: UrlResolver,
     private val mainPlayer: MusicPlayer,
+    private val dataUsage: DataUsageRepository,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -295,6 +299,15 @@ class DualEarPlayer @Inject constructor(
             val dataSourceFactory = HeaderAwareDataSources.create(
                 context = appContext,
                 headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
+                // 流量计量：双耳播放同样是真实播放流量，按这只耳朵的歌归因
+                onNetworkBytes = { bytes ->
+                    dataUsage.record(
+                        platformKey = _state.value.ear(side).song?.source?.apiValue
+                            ?: DataUsageLogic.OTHER_PLATFORM,
+                        category = DataCategory.PLAYBACK,
+                        bytes = bytes,
+                    )
+                },
             )
             val player = ExoPlayer.Builder(appContext)
                 .setRenderersFactory(factory)

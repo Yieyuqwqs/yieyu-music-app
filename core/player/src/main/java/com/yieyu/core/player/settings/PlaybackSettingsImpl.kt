@@ -45,6 +45,8 @@ class PlaybackSettingsImpl @Inject constructor(
         dataSaverEnabled = prefs.getBoolean(KEY_DATA_SAVER, false),
         hearingCapEnabled = prefs.getBoolean(KEY_HEARING_CAP, false),
         hearingCapDb = prefs.getFloat(KEY_HEARING_CAP_DB, -6f),
+        podcastMode = prefs.getBoolean(KEY_PODCAST_MODE, false),
+        podcastSkipSilence = prefs.getBoolean(KEY_PODCAST_SKIP_SILENCE, true),
         dataSaverQuality = runCatching {
             AudioQuality.valueOf(
                 prefs.getString(KEY_DATA_SAVER_QUALITY, null) ?: AudioQuality.STANDARD.name,
@@ -70,6 +72,8 @@ class PlaybackSettingsImpl @Inject constructor(
             .putString(KEY_CAR_LYRIC_MODE, safe.carLyricMode.name)
             .putBoolean(KEY_HEARING_CAP, safe.hearingCapEnabled)
             .putFloat(KEY_HEARING_CAP_DB, safe.hearingCapDb)
+            .putBoolean(KEY_PODCAST_MODE, safe.podcastMode)
+            .putBoolean(KEY_PODCAST_SKIP_SILENCE, safe.podcastSkipSilence)
             .putBoolean(KEY_DATA_SAVER, safe.dataSaverEnabled)
             .putString(KEY_DATA_SAVER_QUALITY, safe.dataSaverQuality.name)
             .apply()
@@ -92,6 +96,8 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_CAR_LYRIC_MODE = "car_lyric_mode"
         const val KEY_HEARING_CAP = "hearing_cap_enabled"
         const val KEY_HEARING_CAP_DB = "hearing_cap_db"
+        const val KEY_PODCAST_MODE = "podcast_mode"
+        const val KEY_PODCAST_SKIP_SILENCE = "podcast_skip_silence"
         const val KEY_DATA_SAVER = "data_saver_enabled"
         const val KEY_DATA_SAVER_QUALITY = "data_saver_quality"
         const val AUDIO_FOCUS_DEFAULT = "PAUSE"

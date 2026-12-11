@@ -225,6 +225,37 @@ class SpectrumAudioProcessor(
     }
 
     /**
+     * 8D 旋转：开关 + 速度 Hz + 强度。存值+下发与 configure 重放
+     * 同锁，换歌重建不丢；关掉后内核强度平滑归零逐字节直通。
+     */
+    fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float) {
+        synchronized(settingsLock) {
+            orbit8dEnabled = enabled
+            orbit8dSpeed = NativeValidate.clampFinite(
+                speedHz,
+                NativeOrbit8d.MIN_SPEED_HZ,
+                NativeOrbit8d.MAX_SPEED_HZ,
+                NativeOrbit8d.DEFAULT_SPEED_HZ,
+            )
+            orbit8dStrength = NativeValidate.clampFinite(
+                strength, 0f, 1f, NativeOrbit8d.DEFAULT_STRENGTH,
+            )
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) {
+                    it.setOrbit8d(orbit8dEnabled, orbit8dSpeed, orbit8dStrength)
+                }
+            }
+        }
+    }
+
+    /**
+     * 相位/电平分析快照（分析仪 UI 线程节流约 15fps 调）；
+     * 无新数据/抽头不可用返回 null，调用方保留上一帧。
+     */
+    fun analyzeStereo(): AnalyzerSnapshot? =
+        tapRef.get()?.let { tap -> runIsolated { tap.analyzeStereo() } }
+
+    /**
      * 四段压缩 + 激励器。存值+下发与 configure 重放同锁，换歌重建不丢；
      * 关闭时会话完全不调用内核（逐字节直通、零延迟）。
      */
@@ -396,6 +427,9 @@ class SpectrumAudioProcessor(
     private var headphoneProfile: Int = 0
     private var headphoneStrength: Float = 1f
     private var crossfeedStrength: Float = 0f
+    private var orbit8dEnabled: Boolean = false
+    private var orbit8dSpeed: Float = NativeOrbit8d.DEFAULT_SPEED_HZ
+    private var orbit8dStrength: Float = NativeOrbit8d.DEFAULT_STRENGTH
     private var declipEnabled: Boolean = false
     private var declipStrength: Float = NativeRestore.DEFAULT_DECLIP_STRENGTH
     private var denoiseEnabled: Boolean = false
@@ -522,6 +556,7 @@ class SpectrumAudioProcessor(
         applyToTap(tap) {
             it.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
         }
+        applyToTap(tap) { it.setOrbit8d(orbit8dEnabled, orbit8dSpeed, orbit8dStrength) }
         applyToTap(tap) { it.setCrossfeed(crossfeedStrength) }
         applyToTap(tap) {
             it.setVinyl(vinylEnabled, vinylAmount, vinylTube, vinylNoise, vinylWow)

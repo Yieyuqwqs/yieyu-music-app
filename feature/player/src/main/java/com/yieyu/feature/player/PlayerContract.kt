@@ -126,6 +126,10 @@ data class PlayerUiState(
     val headphoneStrength: Float = 1f,
     /** Crossfeed 串音强度 0..1（0 = 关） */
     val crossfeedStrength: Float = 0f,
+    /** 8D 旋转：开关 / 速度 Hz / 强度 */
+    val orbit8dEnabled: Boolean = false,
+    val orbit8dSpeedHz: Float = 0.08f,
+    val orbit8dStrength: Float = 0.8f,
     /** 修复：去削波开关+强度、降噪开关+强度（链首，延迟约 46ms） */
     val declipEnabled: Boolean = false,
     val declipStrength: Float = 0.7f,
@@ -150,6 +154,21 @@ data class PlayerUiState(
     val sleepAfterCurrent: Boolean = false,
     val abLoopA: Long? = null,
     val abLoopB: Long? = null,
+    /** 左右平衡 -1..1 与单耳混音 */
+    val channelBalance: Float = 0f,
+    val monoMode: com.yieyu.core.domain.model.MonoMode =
+        com.yieyu.core.domain.model.MonoMode.OFF,
+    /** 播客/有声书模式、跳过静音、当前曲书签与章节 */
+    val podcastMode: Boolean = false,
+    val podcastSkipSilence: Boolean = true,
+    val podcastBookmarks: List<com.yieyu.core.domain.model.PodcastBookmark> =
+        emptyList(),
+    val podcastChapters: List<com.yieyu.core.domain.model.PodcastChapter> =
+        emptyList(),
+    /** 倒放中时原曲（退出倒放保内容点回它）；null = 没在倒放 */
+    val reverseOriginal: Song? = null,
+    /** 倒放渲染进度 0..1；null = 没在渲染 */
+    val reverseRendering: Float? = null,
 ) : UiState {
 
     /** 拖拽中以手指位置为准，避免被播放器进度回弹 */
@@ -259,6 +278,13 @@ sealed interface PlayerIntent : MviIntent {
         val strength: Float,
     ) : PlayerIntent
     data class CrossfeedChanged(val strength: Float) : PlayerIntent
+
+    /** 8D 旋转变化：开关/速度/强度一起改 */
+    data class Orbit8dChanged(
+        val enabled: Boolean,
+        val speedHz: Float,
+        val strength: Float,
+    ) : PlayerIntent
     data class RestoreChanged(
         val declipEnabled: Boolean,
         val declipStrength: Float,
@@ -285,6 +311,39 @@ sealed interface PlayerIntent : MviIntent {
     data class PlayCrossSource(
         val candidate: com.yieyu.core.domain.util.CrossSourceCandidate,
     ) : PlayerIntent
+
+    /** 左右平衡 + 单耳混音一起改（滑杆拖动合并下发） */
+    data class ChannelBalanceChanged(
+        val balance: Float,
+        val monoMode: com.yieyu.core.domain.model.MonoMode,
+    ) : PlayerIntent
+
+    /** 播客模式 + 跳过静音 */
+    data class PodcastModeChanged(
+        val enabled: Boolean,
+        val skipSilence: Boolean,
+    ) : PlayerIntent
+
+    data object PodcastBookmarkAdd : PlayerIntent
+    data class PodcastBookmarkRemove(val positionMs: Long) : PlayerIntent
+    data class PodcastBookmarkJump(val positionMs: Long) : PlayerIntent
+    data class PodcastChapterAdd(val title: String) : PlayerIntent
+    data class PodcastChapterRemove(val startMs: Long) : PlayerIntent
+    data class PodcastChapterJump(val startMs: Long) : PlayerIntent
+    data object PodcastChapterPrevious : PlayerIntent
+    data object PodcastChapterNext : PlayerIntent
+
+    /** 倒放开关：本地/已下载整首渲染翻转；在线流如实提示先下载 */
+    data object ReverseToggle : PlayerIntent
+
+    /** 渲染进度回流（VM 内部投递） */
+    data class ReverseRenderProgress(val progress: Float?) : PlayerIntent
+
+    /** 已进入倒放（VM 内部投递，带原曲） */
+    data class ReverseEntered(val original: Song) : PlayerIntent
+
+    /** 已退出倒放（VM 内部投递） */
+    data object ReverseExited : PlayerIntent
 
 }
 

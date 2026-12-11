@@ -128,6 +128,8 @@ internal object BackupCodec {
                     pauseOnNoisy = it.pauseOnNoisy,
                     hearingCapEnabled = it.hearingCapEnabled,
                     hearingCapDb = it.hearingCapDb,
+                    podcastMode = it.podcastMode,
+                    podcastSkipSilence = it.podcastSkipSilence,
                 )
             },
             audioEffects = audioEffects.normalized().let {
@@ -167,6 +169,11 @@ internal object BackupCodec {
                     hiresTarget = it.hiresTarget,
                     hrtfWanted = it.hrtfWanted,
                     masterGain = it.masterGain,
+                    channelBalance = it.channelBalance,
+                    monoMode = it.monoMode,
+                    orbit8dEnabled = it.orbit8dEnabled,
+                    orbit8dSpeedHz = it.orbit8dSpeedHz,
+                    orbit8dStrength = it.orbit8dStrength,
                 )
             },
             platform = platform.apiValue,
@@ -320,6 +327,9 @@ internal object BackupCodec {
                     // 旧备份没有听力保护字段：默认关
                     hearingCapEnabled = it.hearingCapEnabled ?: false,
                     hearingCapDb = it.hearingCapDb ?: -6f,
+                    // 旧备份没有播客字段：默认关 + 跳静音开
+                    podcastMode = it.podcastMode ?: false,
+                    podcastSkipSilence = it.podcastSkipSilence ?: true,
                 ).normalized()
             },
             audioEffects = payload.audioEffects?.let {
@@ -359,6 +369,13 @@ internal object BackupCodec {
                     hiresTarget = it.hiresTarget,
                     hrtfWanted = it.hrtfWanted,
                     masterGain = it.masterGain,
+                    // 旧备份没有平衡/单耳字段：默认居中 + 关
+                    channelBalance = it.channelBalance ?: 0f,
+                    monoMode = it.monoMode ?: 0,
+                    // 旧备份没有 8D 字段：默认关 + 默认速度/强度
+                    orbit8dEnabled = it.orbit8dEnabled ?: false,
+                    orbit8dSpeedHz = it.orbit8dSpeedHz ?: 0.08f,
+                    orbit8dStrength = it.orbit8dStrength ?: 0.8f,
                 ).normalized()
             },
             platform = payload.platform?.takeIf { it.isNotBlank() }?.let { platformOf(it) },
@@ -559,6 +576,9 @@ internal data class PlaybackDto(
     /** 听力保护输出上限；同上可空排末尾，旧备份校验和不受影响 */
     val hearingCapEnabled: Boolean? = null,
     val hearingCapDb: Float? = null,
+    /** 播客模式；同上可空排末尾，旧备份校验和不受影响 */
+    val podcastMode: Boolean? = null,
+    val podcastSkipSilence: Boolean? = null,
 )
 
 @Serializable
@@ -643,6 +663,13 @@ internal data class AudioEffectsDto(
     val hiresTarget: Int = 0,
     val hrtfWanted: Boolean = false,
     val masterGain: Float? = null,
+    /** 左右平衡/单耳混音；可空排末尾，旧备份缺席时默认居中+关 */
+    val channelBalance: Float? = null,
+    val monoMode: Int? = null,
+    /** 8D 旋转；可空排末尾，旧备份缺席时默认关 */
+    val orbit8dEnabled: Boolean? = null,
+    val orbit8dSpeedHz: Float? = null,
+    val orbit8dStrength: Float? = null,
 )
 
 /**

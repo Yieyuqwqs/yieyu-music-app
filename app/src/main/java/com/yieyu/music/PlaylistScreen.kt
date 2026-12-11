@@ -45,6 +45,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.rememberRetainedLazyListState
+import kotlinx.coroutines.launch
 
 /**
  * 自建歌单详情页。
@@ -92,6 +93,7 @@ fun PlaylistRoute(
     var showRename by rememberSaveable { mutableStateOf(false) }
     var showMenu by rememberSaveable { mutableStateOf(false) }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showShare by rememberSaveable { mutableStateOf(false) }
 
     if (playlist == null) {
         Column(Modifier.fillMaxSize()) {
@@ -216,23 +218,46 @@ fun PlaylistRoute(
         AlertDialog(
             onDismissRequest = { showMenu = false },
             title = { Text(playlist.name) },
-            text = { Text("歌单操作") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showMenu = false
-                    showRename = true
-                }) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("重命名")
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        showMenu = false
+                        showShare = true
+                    }) { Text("分享码 / 二维码") }
+                    TextButton(onClick = {
+                        showMenu = false
+                        showRename = true
+                    }) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("重命名")
+                    }
+                    TextButton(onClick = {
+                        showMenu = false
+                        showDeleteConfirm = true
+                    }) {
+                        Text("删除歌单", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
+            confirmButton = {},
             dismissButton = {
-                TextButton(onClick = {
-                    showMenu = false
-                    showDeleteConfirm = true
-                }) {
-                    Text("删除歌单", color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { showMenu = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showShare) {
+        PlaylistShareDialog(
+            playlist = playlist,
+            onDismiss = { showShare = false },
+            onMessage = { text ->
+                scope.launch {
+                    snackbarHostState.showSnackbar(text)
                 }
             },
         )

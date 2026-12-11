@@ -21,6 +21,9 @@ import com.yieyu.core.network.MusicApiService
 import com.yieyu.core.network.MusicRepositoryImpl
 import com.yieyu.core.network.MusicSourceConfig
 import com.yieyu.core.network.net.CleartextGuardInterceptor
+import com.yieyu.core.domain.repository.DataUsageRepository
+import com.yieyu.core.network.net.DataUsageInterceptor
+import com.yieyu.core.network.stats.DataUsageStore
 import com.yieyu.core.network.SearchHistoryRepositoryImpl
 import com.yieyu.core.network.source.MusicApiServiceImpl
 import com.yieyu.core.network.backup.BackupRepositoryImpl
@@ -51,12 +54,18 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(settings: RemoteApiSettings): OkHttpClient = OkHttpClient.Builder()
+    fun provideOkHttpClient(
+        settings: RemoteApiSettings,
+        dataUsage: DataUsageRepository,
+    ): OkHttpClient = OkHttpClient.Builder()
         // 明文 http 默认拦下：自建网关确实常见没有证书，但"能连"不等于"该默认允许"。
         // 同一个守卫挂两遍：network 层每一跳都跑，https→http 降级重定向和
         // 跨 host 带密钥重定向都绕不过去（见 CleartextGuardInterceptor）。
         .addInterceptor(CleartextGuardInterceptor({ settings.allowCleartext() }, { settings.keyHeader() }))
         .addNetworkInterceptor(CleartextGuardInterceptor({ settings.allowCleartext() }, { settings.keyHeader() }))
+        // 流量计量（network 层数线上字节，口径见 DataUsageLogic）：
+        // 搜索/歌词/封面/解析/下载共用这台 client，一处计量全覆盖
+        .addNetworkInterceptor(DataUsageInterceptor(dataUsage))
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -120,6 +129,10 @@ abstract class RepositoryModule {
     abstract fun bindListeningStatsRepository(
         impl: ListeningStatsStore,
     ): ListeningStatsRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindDataUsageRepository(impl: DataUsageStore): DataUsageRepository
 
     @Binds
     @Singleton

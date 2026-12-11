@@ -63,6 +63,15 @@ interface SoundTap : Closeable {
     fun setCrossfeed(strength: Float): Boolean = false
 
     /**
+     * 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。
+     * 声源绕头双耳渲染（ILD+ITD+头影低通）；关掉逐字节直通。
+     */
+    fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float): Boolean = false
+
+    /** 相位/电平分析快照（UI 线程节流调）；无新数据/不支持返回 null */
+    fun analyzeStereo(): AnalyzerSnapshot? = null
+
+    /**
      * 修复（去削波 + 降噪）：两项各开关+强度 0..1，链首处理。
      * 从未启用时两项都关零延迟旁路；启用过后常驻约 46ms 延迟线
      * 保状态，关掉逐字节直通（取舍见 audio_engine.h）。
@@ -191,6 +200,9 @@ class NativeSoundTap(
     private var headphoneProfile = 0
     private var headphoneStrength = 1f
     private var crossfeedStrength = 0f
+    private var orbit8dEnabled = false
+    private var orbit8dSpeed = NativeOrbit8d.DEFAULT_SPEED_HZ
+    private var orbit8dStrength = NativeOrbit8d.DEFAULT_STRENGTH
     private var declipEnabled = false
     private var declipStrength = NativeRestore.DEFAULT_DECLIP_STRENGTH
     private var denoiseEnabled = false
@@ -260,6 +272,25 @@ class NativeSoundTap(
             crossfeedStrength = strength.coerceIn(0f, 1f)
             sessionRef.get()?.setCrossfeed(crossfeedStrength) ?: false
         }
+
+    override fun setOrbit8d(
+        enabled: Boolean,
+        speedHz: Float,
+        strength: Float,
+    ): Boolean = synchronized(settingsLock) {
+        if (!speedHz.isFinite() || !strength.isFinite()) return@synchronized false
+        orbit8dEnabled = enabled
+        orbit8dSpeed = speedHz.coerceIn(
+            NativeOrbit8d.MIN_SPEED_HZ, NativeOrbit8d.MAX_SPEED_HZ,
+        )
+        orbit8dStrength = strength.coerceIn(0f, 1f)
+        sessionRef.get()?.setOrbit8d(
+            orbit8dEnabled, orbit8dSpeed, orbit8dStrength,
+        ) ?: false
+    }
+
+    override fun analyzeStereo(): AnalyzerSnapshot? =
+        sessionRef.get()?.analyzeStereo()
 
     override fun setRestore(
         declipEnabled: Boolean,
@@ -334,6 +365,7 @@ class NativeSoundTap(
             session.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
         }
         runCatching { session.setCrossfeed(crossfeedStrength) }
+        runCatching { session.setOrbit8d(orbit8dEnabled, orbit8dSpeed, orbit8dStrength) }
         // 修复重放：两项都关时新会话不建内核（回到零延迟）；任一开立即常驻
         runCatching {
             session.setRestore(

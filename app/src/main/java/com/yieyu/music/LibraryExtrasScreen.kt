@@ -27,6 +27,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Radio
@@ -93,6 +96,9 @@ internal enum class LibraryExtraPage(val title: String) {
     BACKUP("备份与恢复"),
     PLAYGROUND("玩法"),
     CREATIVE("创作工具"),
+    PODCAST("播客 / 有声书"),
+    RECORDER("高清录音"),
+    PRO_TOOLS("专业工具"),
 }
 
 @Composable
@@ -105,7 +111,7 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
             modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
         )
         LazyRow(
-            state = rememberRetainedLazyListState("library:tools", itemCount = 6),
+            state = rememberRetainedLazyListState("library:tools", itemCount = 9),
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -146,6 +152,33 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
                     "年度报告 / 铃声 / 标签 / 歌词壁纸 / 转码",
                 ) {
                     onOpen(LibraryExtraPage.CREATIVE)
+                }
+            }
+            item {
+                ToolCard(
+                    Icons.Filled.Podcasts,
+                    "播客 / 有声书",
+                    "继续听 / 跳静音 / 书签章节",
+                ) {
+                    onOpen(LibraryExtraPage.PODCAST)
+                }
+            }
+            item {
+                ToolCard(
+                    Icons.Filled.Mic,
+                    "高清录音",
+                    "WAV / FLAC 无损 / 电平表",
+                ) {
+                    onOpen(LibraryExtraPage.RECORDER)
+                }
+            }
+            item {
+                ToolCard(
+                    Icons.Filled.Analytics,
+                    "专业工具",
+                    "情绪曲线 / DJ 双碟 / 调音器 / 分析仪",
+                ) {
+                    onOpen(LibraryExtraPage.PRO_TOOLS)
                 }
             }
         }
@@ -211,6 +244,9 @@ internal fun LibraryExtraHost(
                 onOpenAlbum = onOpenAlbum,
             )
             LibraryExtraPage.CREATIVE -> CreativeToolsPage(onMessage = onMessage)
+            LibraryExtraPage.PRO_TOOLS -> ProToolsHost(onMessage = onMessage)
+            LibraryExtraPage.PODCAST -> PodcastLibraryPage(onMessage = onMessage)
+            LibraryExtraPage.RECORDER -> HiResRecorderPage()
         }
     }
 }
@@ -617,6 +653,33 @@ private fun ImportPage(
         if (!sharedImportText.isNullOrBlank()) text = sharedImportText
     }
     var barePlatformName by rememberSaveable { mutableStateOf(MusicPlatform.NETEASE.name) }
+    val importContext = LocalContext.current
+    val importScope = rememberCoroutineScope()
+    var decodingQr by remember { mutableStateOf(false) }
+    // 选二维码图片识码：本地 ZXing 解码（无相机权限需求），
+    // 解出的文本填回输入框并直接拉预览
+    val qrImagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        decodingQr = true
+        importScope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching { decodeQrImage(importContext, uri) }.getOrNull()
+            }
+            decodingQr = false
+            if (decoded.isNullOrBlank()) {
+                onMessage("这张图里没识别出二维码，换一张清晰的试试")
+            } else {
+                text = decoded
+                viewModel.fetchImport(
+                    decoded,
+                    MusicPlatform.entries.firstOrNull { it.name == barePlatformName }
+                        ?: MusicPlatform.NETEASE,
+                )
+            }
+        }
+    }
     val barePlatform = MusicPlatform.entries.firstOrNull { it.name == barePlatformName }
         ?: MusicPlatform.NETEASE
 
@@ -654,10 +717,31 @@ private fun ImportPage(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
+            // 小板块三：夜雨音乐分享码 / 二维码
+            Text(
+                "分享码 / 二维码",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "粘贴夜雨音乐的歌单分享码（YIEYU-PL1 开头），或选一张歌单二维码图片识别。" +
+                    "歌曲保留各自平台引用，原平台播不了时自动换源并标注实际来源。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { qrImagePicker.launch("image/*") },
+                enabled = !decodingQr,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (decodingQr) "识别中…" else "选二维码图片导入")
+            }
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                label = { Text("分享文案 / 链接 / 歌单 ID") },
+                label = { Text("分享文案 / 链接 / 歌单 ID / 分享码") },
                 placeholder = { Text("【音乐《歌名》—歌手】… 或歌单链接") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,

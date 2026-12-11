@@ -93,6 +93,15 @@ data class PlaybackOptions(
     val hearingCapEnabled: Boolean = false,
     /** 输出上限（相对满幅 dB，-24..0，默认 -6） */
     val hearingCapDb: Float = -6f,
+    /**
+     * 播客 / 有声书模式：跳过静音 + 本地/已下载内容进度记忆 +
+     * 书签/章节。倍速与清晰度仍走 speed/hqStretch 同一套入口，
+     * 开播客时播放器顺带打开高质量变速（人声倍速更清晰），
+     * 用户之后可单独关。默认关，不替听歌的人做主。
+     */
+    val podcastMode: Boolean = false,
+    /** 播客模式下跳过静音段（Media3 SilenceSkipping，进度语义自动对齐） */
+    val podcastSkipSilence: Boolean = true,
 ) {
     /**
      * 当前网络下真正用于解析的音质档位：省流量开且网络计费时取

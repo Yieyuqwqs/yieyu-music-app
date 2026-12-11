@@ -2,6 +2,8 @@ package com.yieyu.core.network.source
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * 在线目录（歌单 / 榜单 / 专辑 / 歌手）的网络结果与解析。
@@ -55,14 +57,25 @@ data class NeteaseAlbumDetail(
     val artistId: String? = null,
 )
 
-/** 歌手详情（热门歌曲 + 专辑） */
+/** 歌手详情（热门歌曲 + 专辑 + 百科字段，百科字段平台不给时为空/0） */
 data class NeteaseArtistDetail(
     val id: String,
     val name: String,
     val avatar: String?,
     val albumCount: Int,
     val hotSongs: List<NeteaseSong>,
+    /** 简介 briefDesc（2026-12-12 实测 /api/v1/artist 自带） */
+    val briefDesc: String? = null,
+    /** 别名 alias + 外文名 trans */
+    val aliases: List<String> = emptyList(),
+    /** 歌曲总数 musicSize；0 = 没给 */
+    val songCount: Int = 0,
+    /** MV 数 mvSize；0 = 没给或没有 */
+    val mvCount: Int = 0,
 )
+
+/** 百科分节（introduction 接口的 ti/txt） */
+data class NeteaseWikiSection(val title: String, val text: String)
 
 // ---------------------------------------------------------------- 解析
 
@@ -123,6 +136,11 @@ private fun parseSongArray(array: JsonArray): List<NeteaseSong> = array.mapNotNu
         cover = album?.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
         durationMs = (item.long("dt") ?: item.long("duration") ?: 0L).coerceAtLeast(0L),
         releaseYear = album?.long("publishTime")?.let { yearOfEpochMs(it) },
+        artistRefs = artistItems.mapNotNull { ref ->
+            ref.str("name")?.takeIf { it.isNotBlank() }?.let { name ->
+                NeteaseArtistRef(id = ref.str("id")?.takeIf { it != "0" }, name = name)
+            }
+        },
     )
 }
 
@@ -210,13 +228,37 @@ internal fun parseArtistDetail(body: JsonObject): NeteaseArtistDetail? {
     // 注意字段名：这个接口把热门歌曲放在 hotSongs 里。写成 songs 的话，
     // 歌手页会"永远没有歌"，而且不会报错——是最难查的一类问题。
     val hotSongs = (body["hotSongs"] as? JsonArray)?.let { parseSongArray(it) }.orEmpty()
+    // 百科字段都在 artist 对象里（实测 2026-12-12）：briefDesc 简介、
+    // alias 别名数组、trans 外文名、musicSize 歌曲数、mvSize MV 数。
+    // 平台不给就留空/0，上层如实显示「暂未提供」，不编造。
+    val aliases = ((artist["alias"] as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        .orEmpty() + listOfNotNull(artist.str("trans")))
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .distinct()
     return NeteaseArtistDetail(
         id = id,
         name = artist.str("name").orEmpty(),
         avatar = artist.str("picUrl")?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
         albumCount = (artist.int("albumSize") ?: 0).coerceAtLeast(0),
         hotSongs = hotSongs,
+        briefDesc = artist.str("briefDesc")?.trim()?.takeIf { it.isNotBlank() },
+        aliases = aliases,
+        songCount = (artist.int("musicSize") ?: 0).coerceAtLeast(0),
+        mvCount = (artist.int("mvSize") ?: 0).coerceAtLeast(0),
     )
+}
+
+/** 百科分节：introduction 数组的 ti（标题）/txt（正文），缺一不可 */
+internal fun parseArtistIntroduction(body: JsonObject): List<NeteaseWikiSection> {
+    val array = body["introduction"] as? JsonArray ?: return emptyList()
+    return array.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val title = item.str("ti")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val text = item.str("txt")?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        NeteaseWikiSection(title = title, text = text)
+    }
 }
 
 internal fun parseArtistAlbums(body: JsonObject): List<NeteaseAlbumMeta> {

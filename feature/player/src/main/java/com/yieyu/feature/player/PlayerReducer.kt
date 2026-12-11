@@ -58,6 +58,9 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 headphoneProfile = intent.playback.headphoneProfile,
                 headphoneStrength = intent.playback.headphoneStrength,
                 crossfeedStrength = intent.playback.crossfeedStrength,
+                orbit8dEnabled = intent.playback.orbit8dEnabled,
+                orbit8dSpeedHz = intent.playback.orbit8dSpeedHz,
+                orbit8dStrength = intent.playback.orbit8dStrength,
                 declipEnabled = intent.playback.declipEnabled,
                 declipStrength = intent.playback.declipStrength,
                 denoiseEnabled = intent.playback.denoiseEnabled,
@@ -76,6 +79,22 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 abLoopA = intent.playback.abLoopA,
                 abLoopB = intent.playback.abLoopB,
                 hrtfPendingRestore = intent.playback.hrtfPendingRestore,
+                channelBalance = intent.playback.channelBalance,
+                monoMode = intent.playback.monoMode,
+                podcastMode = intent.playback.podcastMode,
+                podcastSkipSilence = intent.playback.podcastSkipSilence,
+                podcastBookmarks = intent.playback.podcastBookmarks,
+                podcastChapters = intent.playback.podcastChapters,
+                // 手动切到别的歌后倒放关系作废（倒放版被切走，原曲映射无意义）；
+                // 切入倒放版本身时 reverseOriginal 由 ReverseEntered 先行设置，
+                // 当前歌是倒放版（标题后缀）则保留
+                reverseOriginal = if (songChanged &&
+                    intent.playback.currentSong?.title?.endsWith("（倒放）") != true
+                ) {
+                    null
+                } else {
+                    current.reverseOriginal
+                },
             )
         }
 
@@ -318,6 +337,19 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 current.crossfeedStrength
             },
         )
+        is PlayerIntent.Orbit8dChanged -> current.copy(
+            orbit8dEnabled = intent.enabled,
+            orbit8dSpeedHz = if (intent.speedHz.isFinite()) {
+                intent.speedHz.coerceIn(0.02f, 0.5f)
+            } else {
+                current.orbit8dSpeedHz
+            },
+            orbit8dStrength = if (intent.strength.isFinite()) {
+                intent.strength.coerceIn(0f, 1f)
+            } else {
+                current.orbit8dStrength
+            },
+        )
         is PlayerIntent.RestoreChanged -> current.copy(
             declipEnabled = intent.declipEnabled,
             declipStrength = if (intent.declipStrength.isFinite()) {
@@ -353,6 +385,39 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         is PlayerIntent.DownloadCurrent -> current
         // 换源播放是副作用，结果由 PlaybackUpdated 回流
         is PlayerIntent.PlayCrossSource -> current
+        is PlayerIntent.ChannelBalanceChanged -> current.copy(
+            channelBalance = com.yieyu.core.domain.model.ChannelBalanceLogic
+                .clampBalance(intent.balance),
+            monoMode = intent.monoMode,
+        )
+        is PlayerIntent.PodcastModeChanged -> current.copy(
+            podcastMode = intent.enabled,
+            podcastSkipSilence = intent.skipSilence,
+            // 关播客立刻清书签/章节展示，不等播放器回流
+            podcastBookmarks = if (intent.enabled) current.podcastBookmarks else emptyList(),
+            podcastChapters = if (intent.enabled) current.podcastChapters else emptyList(),
+        )
+        // 书签/章节增删跳都是副作用，结果由 PlaybackUpdated 回流
+        PlayerIntent.PodcastBookmarkAdd -> current
+        is PlayerIntent.PodcastBookmarkRemove -> current
+        is PlayerIntent.PodcastBookmarkJump -> current
+        is PlayerIntent.PodcastChapterAdd -> current
+        is PlayerIntent.PodcastChapterRemove -> current
+        is PlayerIntent.PodcastChapterJump -> current
+        PlayerIntent.PodcastChapterPrevious -> current
+        PlayerIntent.PodcastChapterNext -> current
+        PlayerIntent.ReverseToggle -> current
+        is PlayerIntent.ReverseRenderProgress -> current.copy(
+            reverseRendering = intent.progress,
+        )
+        is PlayerIntent.ReverseEntered -> current.copy(
+            reverseOriginal = intent.original,
+            reverseRendering = null,
+        )
+        PlayerIntent.ReverseExited -> current.copy(
+            reverseOriginal = null,
+            reverseRendering = null,
+        )
     }
 }
 

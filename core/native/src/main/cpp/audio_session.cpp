@@ -27,7 +27,9 @@
  */
 #include "audio_engine.h"
 #include "conv_abi.h"
+#include "analyzer.h"
 #include "crossfeed_abi.h"
+#include "orbit8d_abi.h"
 #include "headphone_eq_abi.h"
 #include "eq31_abi.h"
 #include "hrtf_abi.h"
@@ -75,6 +77,7 @@ using LosslessHolder = Holder<yieyu_lossless, yieyu_lossless_destroy>;
 using MultibandHolder = Holder<yieyu_multiband, yieyu_multiband_destroy>;
 using HeadphoneEqHolder = Holder<yieyu_headphone_eq, yieyu_headphone_eq_destroy>;
 using CrossfeedHolder = Holder<yieyu_crossfeed, yieyu_crossfeed_destroy>;
+using Orbit8dHolder = Holder<yieyu_orbit8d, yieyu_orbit8d_destroy>;
 using RestoreHolder = Holder<yieyu_restore, yieyu_restore_destroy>;
 
 template <typename T>
@@ -110,6 +113,11 @@ struct yieyu_session {
     /* SPSC 环：atomic 样本 + release/acquire 发布 written */
     std::vector<std::atomic<int16_t>> ring;
     int ring_capacity = 0;
+    /* 立体声抽头环（相位分析仪）：与单声道频谱环同容量同 written 计数，
+     * 写效果后输出（分析仪看的是实际听到的声场，8D/环绕都在里面） */
+    std::vector<std::atomic<int16_t>> ring_stereo;
+    unsigned long long analyzed_stereo = 0; /* analyze_mutex 保护 */
+    std::vector<int16_t> stereo_block;
     std::atomic<unsigned long long> written{0};
     unsigned long long analyzed = 0; /* analyze_mutex 保护 */
     std::mutex analyze_mutex;
@@ -134,6 +142,8 @@ struct yieyu_session {
     std::shared_ptr<CrossfeedHolder> crossfeed;
     /* 第三波：修复（去削波+降噪）首次启用才建，建后常驻（同人声 latch） */
     std::shared_ptr<RestoreHolder> restore;
+    /* 8D 旋转首次启用才建，建后常驻（强度归零逐字节直通） */
+    std::shared_ptr<Orbit8dHolder> orbit8d;
 
     /* 控制状态（原子） */
     std::atomic<int> dead{0};
@@ -149,6 +159,7 @@ struct yieyu_session {
     std::atomic<int> headphone_latched{0};
     std::atomic<int> crossfeed_latched{0};
     std::atomic<int> restore_latched{0};
+    std::atomic<int> orbit8d_latched{0};
     std::atomic<float> reverb_wet{0.35f};
     std::atomic<float> reverb_dry{1.0f};
     std::atomic<float> reverb_wet_gain{0.0f};
@@ -206,6 +217,12 @@ extern "C" yieyu_session *yieyu_session_create(int sample_rate, int channels,
         session->ring = std::vector<std::atomic<int16_t>>((size_t) capacity);
         for (auto &slot : session->ring) slot.store(0, std::memory_order_relaxed);
         session->fft_block.assign((size_t) session->fft_size, 0);
+        session->ring_stereo =
+            std::vector<std::atomic<int16_t>>((size_t) capacity * 2);
+        for (auto &slot : session->ring_stereo) {
+            slot.store(0, std::memory_order_relaxed);
+        }
+        session->stereo_block.assign((size_t) session->fft_size * 2, 0);
         session->silence.assign(8192, 0);
 
         /* 分析内核随会话建：建不起来只让对应快照报不可用，不挡播放。
@@ -264,6 +281,7 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     session->headphone_latched.store(0);
     session->crossfeed_latched.store(0);
     session->restore_latched.store(0);
+    session->orbit8d_latched.store(0);
     store_snapshot(session->eq, std::shared_ptr<EqHolder>());
     store_snapshot(session->vinyl, std::shared_ptr<VinylHolder>());
     store_snapshot(session->surround, std::shared_ptr<SurroundHolder>());
@@ -277,6 +295,7 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     store_snapshot(session->headphone_eq, std::shared_ptr<HeadphoneEqHolder>());
     store_snapshot(session->crossfeed, std::shared_ptr<CrossfeedHolder>());
     store_snapshot(session->restore, std::shared_ptr<RestoreHolder>());
+    store_snapshot(session->orbit8d, std::shared_ptr<Orbit8dHolder>());
 }
 
 extern "C" void yieyu_process_block(yieyu_session *raw,
@@ -392,6 +411,14 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
                 yieyu_hrtf_process_i16(hrtf->p, out, out, sample_count);
             }
         }
+        /* 8D 旋转在环绕/HRTF 后、耳机端修正前：它自己完成空间化，
+         * 之后只剩串音/校正这类耳机端修正。启用过常驻，关掉后
+         * 强度平滑归零逐字节直通。 */
+        if (session->orbit8d_latched.load() != 0) {
+            if (auto orbit8d = load_snapshot(session->orbit8d)) {
+                yieyu_orbit8d_process_i16(orbit8d->p, out, out, sample_count);
+            }
+        }
         /* 耳机端修正放链尾：Crossfeed 收窄低频声像，耳机校正最后
          * 校正频响。启用过即常驻调用，关掉后内核淡出到逐字节直通，
          * 开关切换只有平滑过渡、没有硬切咔哒。 */
@@ -460,6 +487,16 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
                           (unsigned long long) capacity);
             session->ring[slot].store(static_cast<int16_t>(mix),
                                       std::memory_order_relaxed);
+            /* 立体声环写效果后输出（out 为空时写原始输入）；
+             * 单声道素材右声道镜像左声道，分析仪如实显示单声道 */
+            const int16_t *heard = out != nullptr ? out : in;
+            const int16_t heard_l = heard[base_idx];
+            const int16_t heard_r =
+                channels >= 2 ? heard[base_idx + 1] : heard_l;
+            session->ring_stereo[slot * 2].store(
+                heard_l, std::memory_order_relaxed);
+            session->ring_stereo[slot * 2 + 1].store(
+                heard_r, std::memory_order_relaxed);
         }
         session->written.store(base + (unsigned long long) frames,
                                std::memory_order_release);
@@ -1199,4 +1236,94 @@ extern "C" int yieyu_session_set_restore(yieyu_session *raw,
                              denoise_enabled, safe_denoise);
     if (active) session->restore_latched.store(1);
     return 1;
+}
+
+extern "C" int yieyu_session_set_orbit8d(yieyu_session *raw, int enabled,
+                                         float speed_hz, float strength) {
+    if (!std::isfinite(speed_hz) || !std::isfinite(strength)) return 0;
+    const float safe_speed = clamp_finite(speed_hz, 0.02f, 0.5f, 0.08f);
+    const float safe_strength =
+        enabled != 0 ? clamp_finite(strength, 0.0f, 1.0f, 0.8f) : 0.0f;
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto orbit8d = load_snapshot(session->orbit8d);
+    if (!orbit8d) {
+        if (safe_strength <= 0.0f) return 1; /* 从未启用就关：不建内核 */
+        yieyu_orbit8d *created =
+            yieyu_orbit8d_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0;
+        try {
+            orbit8d = std::make_shared<Orbit8dHolder>(created);
+        } catch (...) {
+            yieyu_orbit8d_destroy(created);
+            return 0;
+        }
+        yieyu_orbit8d_set_speed(orbit8d->p, safe_speed);
+        yieyu_orbit8d_set_strength(orbit8d->p, safe_strength);
+        store_snapshot(session->orbit8d, orbit8d);
+        session->orbit8d_latched.store(1);
+        return 1;
+    }
+    yieyu_orbit8d_set_speed(orbit8d->p, safe_speed);
+    yieyu_orbit8d_set_strength(orbit8d->p, safe_strength);
+    if (safe_strength > 0.0f) session->orbit8d_latched.store(1);
+    return 1;
+}
+
+extern "C" int yieyu_session_analyze_stereo(yieyu_session *raw,
+                                            float *stats_out, int stats_count,
+                                            float *gonio_out,
+                                            int max_points) {
+    if (stats_out == nullptr || stats_count < 9 || gonio_out == nullptr ||
+        max_points <= 0) {
+        return 0;
+    }
+    for (int i = 0; i < stats_count; ++i) stats_out[i] = 0.0f;
+    auto session = acquire(raw);
+    if (!session || session->dead.load() != 0) return 0;
+
+    std::lock_guard<std::mutex> lock(session->analyze_mutex);
+    const unsigned long long written =
+        session->written.load(std::memory_order_acquire);
+    if (written == session->analyzed_stereo) return 0;
+    const int need = session->fft_size;
+    if (written < (unsigned long long) need) {
+        session->analyzed_stereo = written;
+        return 0;
+    }
+    const int capacity = session->ring_capacity;
+    const unsigned long long start = written - (unsigned long long) need;
+    for (int i = 0; i < need; ++i) {
+        const size_t slot =
+            (size_t) ((start + (unsigned long long) i) %
+                      (unsigned long long) capacity);
+        session->stereo_block[(size_t) i * 2] =
+            session->ring_stereo[slot * 2].load(std::memory_order_relaxed);
+        session->stereo_block[(size_t) i * 2 + 1] =
+            session->ring_stereo[slot * 2 + 1].load(
+                std::memory_order_relaxed);
+    }
+    const unsigned long long written_after =
+        session->written.load(std::memory_order_acquire);
+    if (written_after - start > (unsigned long long) capacity) {
+        session->analyzed_stereo = written_after;
+        return 0; /* 被生产者套圈，这一帧不可信，丢弃 */
+    }
+    session->analyzed_stereo = written;
+    const auto stats = yieyu::analyzer::analyzeStereo(
+        session->stereo_block.data(), need, 2);
+    stats_out[0] = stats.peak_l_db;
+    stats_out[1] = stats.peak_r_db;
+    stats_out[2] = stats.rms_l_db;
+    stats_out[3] = stats.rms_r_db;
+    stats_out[4] = stats.correlation;
+    stats_out[5] = stats.balance;
+    stats_out[6] = stats.mid_side_db;
+    stats_out[7] = stats.crest_db;
+    stats_out[8] = stats.valid ? 1.0f : 0.0f;
+    return yieyu::analyzer::goniometerPoints(
+        session->stereo_block.data(), need, 2, gonio_out, max_points);
 }

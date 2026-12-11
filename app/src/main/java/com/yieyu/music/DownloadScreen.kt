@@ -61,6 +61,7 @@ import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.DownloadedFileInfo
+import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -94,6 +95,8 @@ fun DownloadRoute(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingDelete by remember { mutableStateOf<DownloadTask?>(null) }
     var showBatchDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    // 下载页大板块：下载任务 / 智能缓存（小板块在各自页内分层）
+    var showSmartCache by rememberSaveable { mutableStateOf(false) }
     // 任务集合/状态/文件名变了才重查目录，下载进度跳动不反复扫 SAF
     val fileProbeKey = tasks.joinToString("|") { "${it.id}:${it.state}:${it.fileName}" }
     LaunchedEffect(fileProbeKey, dirLabel) { viewModel.refreshFileInfos() }
@@ -146,6 +149,18 @@ fun DownloadRoute(
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.padding(start = 20.dp, top = 16.dp),
         )
+
+        CapsuleSegmented(
+            options = listOf("下载任务", "智能缓存"),
+            selectedIndex = if (showSmartCache) 1 else 0,
+            onSelect = { showSmartCache = it == 1 },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+
+        if (showSmartCache) {
+            SmartCacheSection(manager = viewModel.smartCache)
+            return@Column
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
