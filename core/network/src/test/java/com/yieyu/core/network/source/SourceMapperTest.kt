@@ -114,6 +114,37 @@ class SourceMapperTest {
     }
 
     @Test
+    fun absoluteGatewayUrl_resolvesRelativeProxyPath() {
+        val base = "http://127.0.0.1:1101"
+        // 网关代理音频的相对路径：200 成功响应不能被绝对地址判据误杀
+        assertEquals(
+            "http://127.0.0.1:1101/api/v1/file/kg/abc.flac?sign=x",
+            SourceProtocol.absoluteGatewayUrl(base, "/api/v1/file/kg/abc.flac?sign=x"),
+        )
+        assertEquals(
+            "http://127.0.0.1:1101/file/abc.flac",
+            SourceProtocol.absoluteGatewayUrl(base, "file/abc.flac"),
+        )
+        // 协议相对与绝对地址原样/按网关 scheme 解析
+        assertEquals(
+            "http://cdn.example.com/a.mp3",
+            SourceProtocol.absoluteGatewayUrl(base, "//cdn.example.com/a.mp3"),
+        )
+        assertEquals(
+            "https://cdn.example.com/a.mp3",
+            SourceProtocol.absoluteGatewayUrl(base, "https://cdn.example.com/a.mp3"),
+        )
+        // 相对占位音频解析后仍被占位判定命中，不洗白
+        val placeholder = SourceProtocol.absoluteGatewayUrl(base, "/api/v1/file/er/error.mp3")
+        assertTrue(SourceProtocol.isErrorPlaceholder(placeholder))
+        // 非 http(s) 与脏形态一律拒绝
+        assertEquals(null, SourceProtocol.absoluteGatewayUrl(base, "file:///etc/passwd"))
+        assertEquals(null, SourceProtocol.absoluteGatewayUrl(base, ""))
+        assertEquals(null, SourceProtocol.absoluteGatewayUrl(base, null))
+        assertEquals(null, SourceProtocol.absoluteGatewayUrl(base, "/a b.mp3"))
+    }
+
+    @Test
     fun errorPlaceholder_isRejected_asBugInOldProject() {
         // 解析服务出错时 data/url 里仍可能是这个「错误提示音」，绝不能当歌播
         assertTrue(SourceProtocol.isErrorPlaceholder("http://127.0.0.1:1101/api/v1/file/er/error.mp3?x=1"))

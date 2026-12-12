@@ -125,6 +125,25 @@ class ResolveClientTest {
     }
 
     @Test
+    fun localGateway_relativeProxyData_resolvedAgainstBase(): Unit = runBlocking {
+        // 网关全 200 却逐档被拒的真机形态：data 是相对代理路径，
+        // 必须按网关地址解析成绝对直链，一档成功不再打完整条梯子
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":200,"data":"/api/v1/file/kg/abc.flac?sign=x","ext":{"qual":"flac"}}""",
+            )
+        }
+        val resolved = client(
+            FakeSettings("http://127.0.0.1:1101", key = "user-key", customized = true),
+            gateway,
+        ).resolve(MusicPlatform.KUGOU, "ABCDEF0123", AudioQuality.FLAC_24BIT)
+        assertEquals("http://127.0.0.1:1101/api/v1/file/kg/abc.flac?sign=x", resolved.url)
+        assertEquals(1, gateway.requests.size)
+        assertEquals("/api/v0/url/kg/abcdef0123/flac24bit", gateway.requests[0].url.encodedPath)
+    }
+
+    @Test
     fun keyOnlyCustomized_remoteDoesNotOverrideUrlOrKey(): Unit = runBlocking {
         // 只改了 KEY 没改地址：RemoteApiSettingsImpl 现在报 customized=true
         val gateway = RecordingGateway { request, _ -> jsonResponse(request, ikunOk) }

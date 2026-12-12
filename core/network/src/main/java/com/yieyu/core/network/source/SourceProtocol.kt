@@ -305,6 +305,33 @@ object SourceProtocol {
      */
     fun isPrivateHost(host: String): Boolean = CleartextPolicy.isLocalOrPrivateHost(host)
 
+    /**
+     * 网关交回的直链归一成绝对地址。
+     *
+     * LX-Source 网关自己代理音频时，`data` 给的是相对代理路径
+     * （实测占位音频就是 `data=/api/v1/file/er/error.mp3` 这一形态，
+     * 成功直链同理是 `/api/v1/file/...`）：HTTP 与业务码都是 200、
+     * 缓存命中 0ms 就回，客户端却拿「必须是绝对 http(s)」的判据
+     * 把每一档都拒掉、梯子逐档重复打网关，看起来像网关全对、
+     * 软件不认。相对引用按 HTTP 语义以网关地址为基准解析；
+     * 占位判定在解析后照常命中，不会被这一步洗白。
+     * 非 http(s) 绝对地址、带 userinfo、空白/控制字符一律返回 null。
+     */
+    fun absoluteGatewayUrl(base: String, raw: String?): String? {
+        val url = raw?.trim().orEmpty()
+        if (url.isEmpty() || url.any { it.isWhitespace() || it.isISOControl() } ||
+            '\\' in url
+        ) {
+            return null
+        }
+        if (isValidHttpUrl(url)) return url
+        val baseUri = runCatching {
+            java.net.URI(normalizeBase(base) + "/")
+        }.getOrNull() ?: return null
+        val resolved = runCatching { baseUri.resolve(url) }.getOrNull() ?: return null
+        return resolved.toString().takeIf { isValidHttpUrl(it) }
+    }
+
     /** 直链必须是带 host 的 http(s)；file:/content:/javascript: 之类一律拒绝 */
     fun isValidHttpUrl(url: String?): Boolean {
         if (url.isNullOrBlank() || url.any { it.isWhitespace() || it.isISOControl() }) return false

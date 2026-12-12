@@ -82,11 +82,17 @@ object SandboxHttpPolicy {
     private val ALLOWED_SCHEMES = setOf("http", "https")
     private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "HEAD", "PATCH")
 
-    /** 这些头由 HTTP 栈自己管，脚本写了只会造成请求走私式的不一致 */
+    /**
+     * 这些头由 HTTP 栈自己管，脚本写了只会造成请求走私式的不一致。
+     * accept-encoding 同理：脚本照浏览器抄 `gzip, deflate, br` 时
+     * OkHttp 的透明 gzip 解压被关掉，响应体以压缩字节回给脚本，
+     * 脚本拿到的不是 JSON 对象、每条回退线都判失败；剥掉后由
+     * OkHttp 自己协商并解压，与落雪原生请求行为一致。
+     */
     private val FORBIDDEN_HEADERS = setOf(
         "host", "content-length", "connection", "transfer-encoding",
         "keep-alive", "te", "trailer", "upgrade", "proxy-authorization",
-        "proxy-connection",
+        "proxy-connection", "accept-encoding",
     )
 
     /**

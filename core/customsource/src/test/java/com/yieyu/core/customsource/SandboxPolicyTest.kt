@@ -208,6 +208,9 @@ class SandboxHttpPolicyTest {
                     " Host " to "evil.example.com",
                     "CONTENT-LENGTH" to "999",
                     "Proxy-Authorization" to "Basic x",
+                    // 脚本自带 accept-encoding 会关掉 OkHttp 透明解压，
+                    // 压缩字节回给脚本等于每条回退线都失败：宿主剥掉
+                    "Accept-Encoding" to "gzip, deflate, br",
                     " X-Ok " to "1",
                     "" to "blank-name",
                 ),

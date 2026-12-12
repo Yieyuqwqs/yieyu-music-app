@@ -303,7 +303,8 @@ class ResolveClient internal constructor(
             // 只进这份发往解析网关的请求体，不进 query/请求头、不发平台域名。
             put("authst", authst())
         }
-        val body = postJson(SourceProtocol.ikunUrl(baseUrlOrThrow()), payload.toString())
+        val base = baseUrlOrThrow()
+        val body = postJson(SourceProtocol.ikunUrl(base), payload.toString())
         if (SourceProtocol.looksLikeLxEnvelope(body)) {
             // 缓存类型过期、服务端已换成 LX：立刻重探，别串行试完整条梯子
             throw WrongResolveKind(SourceError(502, "解析服务形态已变化，重新识别中"))
@@ -314,9 +315,11 @@ class ResolveClient internal constructor(
             val short = message.lineSequence().first().take(160)
             throw SourceError(if (code == null) 502 else normalizeCode(code), short)
         }
-        val url = body.str("url")
+        // 自建网关可能回相对代理路径：先按网关地址解析成绝对直链再判，
+        // 否则 200 的成功响应会被绝对地址判据逐档误杀（见 absoluteGatewayUrl）
+        val url = SourceProtocol.absoluteGatewayUrl(base, body.str("url"))
         if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
-            throw SourceError(502, "解析服务返回的是错误占位音频（这首/这档没有可用直链）")
+            throw SourceError(502, "解析服务没返回可用直链（占位音频或形态不合法，这首/这档没有可用直链）")
         }
         val ekey = body.str("ekey")
         val https = SourceProtocol.toHttps(url!!)
@@ -356,13 +359,16 @@ class ResolveClient internal constructor(
                 throw SourceError(if (code2 == null) 502 else normalizeCode(code2), body.str("msg") ?: "网关返回 code=$code2")
             }
             val data = body["data"]
-            val url = when (data) {
+            val rawUrl = when (data) {
                 is JsonPrimitive -> data.contentOrNull
                 is JsonObject -> (data["url"] as? JsonPrimitive)?.contentOrNull
                 else -> null
             }
+            // 网关代理音频时 data 是相对路径（/api/v1/file/...）：
+            // 按网关地址解析成绝对直链再判占位/形态，200 不再被误杀
+            val url = SourceProtocol.absoluteGatewayUrl(base, rawUrl)
             if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
-                throw SourceError(502, "网关返回的是错误占位音频")
+                throw SourceError(502, "网关没返回可用直链（占位音频或形态不合法）")
             }
             val ext = body["ext"] as? JsonObject
             val qual = (ext?.get("qual") as? JsonPrimitive)?.contentOrNull
