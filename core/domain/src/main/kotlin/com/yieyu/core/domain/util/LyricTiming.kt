@@ -44,36 +44,69 @@ object LyricTiming {
     }
 
     /**
+     * 逐字羽化进度 0..1：把字符的线性点亮进度按羽化宽度柔化。
+     *
+     * [widthFraction] 0 = 原样线性（硬边）；1 = 全 smoothstep 羽化
+     * （两端渐入渐出、中段顺滑），中间值按比例混合。
+     * 端点恒定：进度 0 恒 0、1 恒 1——羽化只柔化边缘，
+     * 不预亮未唱字、也不让唱完的字差一口气。输入全部钳制，
+     * NaN 回退 0（无进度/无羽化）。
+     */
+    fun featherProgress(charProgress: Float, widthFraction: Float): Float {
+        val p = charProgress.finiteOr(0f).coerceIn(0f, 1f)
+        val w = widthFraction.finiteOr(0f).coerceIn(0f, 1f)
+        val eased = p * p * (3f - 2f * p)
+        return (p + (eased - p) * w).coerceIn(0f, 1f)
+    }
+
+    /**
      * 景深模糊半径（dp）：Apple Music 式焦点梯度。
      *
      * 旧曲线 max×(1-(1-falloff)^d) 在默认 max=12/falloff=0.45 下
      * 邻行就 5.4dp、d2=8.4、d3=10，梯度全挤在重糊区，整片糊在一起；
      * 且渲染层只给 d<=3 真模糊，d>=4 突然变清晰，梯度是断的。
-     * 新曲线按距离分档占 [maxDp] 的比例（默认 max=10 时）：
-     * d1=2.8dp（明显虚化但可辨）、d2=5.5、d3=8、d>=4=10 封顶。
-     * [falloff] 仍可调：以默认 0.45 为基准缩放分档比例，
-     * 调大邻行糊得更快、调小梯度更缓，d>=4 始终封顶 maxDp。
+     * 梯度锚点按「距离 / [distanceLines]」的相对位置定义：
+     * 1/4 处占 max 的 0.28、1/2 处 0.55、3/4 处 0.80、达到
+     * [distanceLines] 封顶 max，锚点间 smoothstep 平滑过渡。
+     * 默认 distanceLines=4 时与旧分档逐点一致（max=10：
+     * d1=2.8dp 明显虚化但可辨、d2=5.5、d3=8、d>=4=10）；
+     * 调小封顶更早到顶、调大梯度铺得更开，封顶点恒为 distanceLines。
+     * [falloff] 仍可调：以默认 0.45 为基准缩放梯度比例，
+     * 调大邻行糊得更快、调小梯度更缓，封顶不受影响。
      * 当前行恒 0。输入全部钳制，NaN 回退到无模糊/默认衰减。
      */
-    fun depthBlurRadiusDp(distance: Int, maxDp: Float, falloff: Float): Float {
+    fun depthBlurRadiusDp(
+        distance: Int,
+        maxDp: Float,
+        falloff: Float,
+        distanceLines: Int = DEFAULT_DEPTH_BLUR_DISTANCE_LINES,
+    ): Float {
         if (distance <= 0) return 0f
-        val max = if (maxDp.isFinite()) maxDp.coerceAtLeast(0f) else 0f
+        val max = maxDp.finiteOr(0f).coerceAtLeast(0f)
         if (max == 0f) return 0f
-        val f = if (falloff.isFinite()) {
-            falloff.coerceIn(MIN_DEPTH_BLUR_FALLOFF, 1f)
-        } else {
-            DEFAULT_DEPTH_BLUR_FALLOFF
-        }
-        val baseRatio = when (distance) {
-            1 -> 0.28f
-            2 -> 0.55f
-            3 -> 0.80f
-            else -> 1f
-        }
-        // falloff=0.45 时 exponent=1，分档比例原样生效
+        val f = falloff.finiteOr(DEFAULT_DEPTH_BLUR_FALLOFF)
+            .coerceIn(MIN_DEPTH_BLUR_FALLOFF, 1f)
+        val cap = distanceLines.coerceAtLeast(1)
+        val baseRatio = depthBlurBaseRatio(distance.toFloat() / cap)
+        // falloff=0.45 时 exponent=1，锚点比例原样生效
         val exponent = (f / DEFAULT_DEPTH_BLUR_FALLOFF).toDouble()
         val ratio = 1f - Math.pow((1f - baseRatio).toDouble(), exponent).toFloat()
         return (max * ratio).coerceIn(0f, max)
+    }
+
+    /**
+     * 梯度锚点表（相对距离 -> 占 max 比例），段间 smoothstep 插值：
+     * 锚点上取值精确、段内单调平滑，相对距离 >=1 恒封顶 1。
+     */
+    private fun depthBlurBaseRatio(relativeDistance: Float): Float {
+        val t = relativeDistance.coerceIn(0f, 1f)
+        val segment = DEPTH_BLUR_ANCHORS.zipWithNext()
+            .first { (_, to) -> t <= to.first }
+        val (fromT, fromRatio) = segment.first
+        val (toT, toRatio) = segment.second
+        val local = ((t - fromT) / (toT - fromT)).coerceIn(0f, 1f)
+        val eased = local * local * (3f - 2f * local)
+        return fromRatio + (toRatio - fromRatio) * eased
     }
 
     /**
@@ -90,6 +123,19 @@ object LyricTiming {
     const val DEFAULT_DEPTH_BLUR_FALLOFF = 0.45f
     const val MIN_DEPTH_BLUR_FALLOFF = 0.1f
 
+    /** 模糊封顶行距默认值，与 ThemeSettings.lyricBlurDistanceLines 起始值一致 */
+    const val DEFAULT_DEPTH_BLUR_DISTANCE_LINES = 4
+
+    private val DEPTH_BLUR_ANCHORS = listOf(
+        0f to 0f,
+        0.25f to 0.28f,
+        0.5f to 0.55f,
+        0.75f to 0.80f,
+        1f to 1f,
+    )
+
     const val FALLBACK_WORD_MS = 600L
     const val INTERLUDE_THRESHOLD_MS = 5_000L
 }
+
+private fun Float.finiteOr(fallback: Float): Float = takeIf { it.isFinite() } ?: fallback

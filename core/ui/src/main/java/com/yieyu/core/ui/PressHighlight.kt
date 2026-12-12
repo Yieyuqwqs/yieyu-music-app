@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
@@ -128,19 +129,93 @@ fun Modifier.highlightClickable(
 fun Modifier.highlightCombinedClickable(
     shape: Shape = YieYuShapes.medium,
     enabled: Boolean = true,
+    clip: Boolean = true,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    onDoubleClick: (() -> Unit)? = null,
 ): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
     return this
-        .pressHighlight(interactionSource, shape)
+        .pressHighlight(interactionSource, shape, clip)
         .combinedClickable(
             interactionSource = interactionSource,
             indication = null,
             enabled = enabled,
             onClick = onClick,
             onLongClick = onLongClick,
+            onDoubleClick = onDoubleClick,
         )
+}
+
+/**
+ * 歌词行点按策略：单击 seek、双击切播放/暂停，两者独立可空。
+ * 双击回调为空（设置关掉或调用方没传）时不挂双击手势，
+ * 单击不被双击判定窗口拖慢；两者都空则整行不可点。
+ */
+@Composable
+fun Modifier.lyricTap(
+    onSeek: (() -> Unit)?,
+    onDoubleTapToggle: (() -> Unit)?,
+    shape: Shape = YieYuShapes.medium,
+): Modifier = when {
+    onSeek == null && onDoubleTapToggle == null -> this
+    else -> highlightCombinedClickable(
+        shape = shape,
+        clip = false,
+        onClick = { onSeek?.invoke() },
+        onDoubleClick = onDoubleTapToggle,
+    )
+}
+
+/**
+ * 当前行背景高亮：强调色半透明衬底 + 细描边，换行时淡入淡出。
+ * [enabled] 关掉（设置关或浏览清晰中）时只剩文字本身的高亮色，
+ * 衬底完全不画；进度只在 draw 阶段读，不重组行内容。
+ */
+@Composable
+fun Modifier.lyricCurrentLineBackground(
+    isActive: Boolean,
+    enabled: Boolean,
+    shape: Shape = YieYuShapes.medium,
+): Modifier {
+    val tokens = LocalYieYuTokens.current
+    val progress = animateFloatAsState(
+        targetValue = when {
+            isActive && enabled -> 1f
+            else -> 0f
+        },
+        animationSpec = tween(durationMillis = 260),
+        label = "lyric-current-background",
+    )
+    val accent = tokens.accent
+    return this.drawBehind {
+        val p = progress.value
+        when {
+            p <= 0f -> Unit
+            else -> {
+                drawOutline(
+                    outline = shape.createOutline(size, layoutDirection, this),
+                    color = accent.copy(alpha = CURRENT_LINE_BACKGROUND_ALPHA * p),
+                )
+                val strokePx = 1.dp.toPx()
+                val inset = strokePx / 2f
+                withTransform({ translate(inset, inset) }) {
+                    drawOutline(
+                        outline = shape.createOutline(
+                            Size(
+                                (size.width - strokePx).coerceAtLeast(0f),
+                                (size.height - strokePx).coerceAtLeast(0f),
+                            ),
+                            layoutDirection,
+                            this,
+                        ),
+                        color = accent.copy(alpha = CURRENT_LINE_BORDER_ALPHA * p),
+                        style = Stroke(strokePx),
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -186,3 +261,9 @@ private val HIGHLIGHT_BORDER_WIDTH = 1.5.dp
 
 /** 高亮缩放增量（满进度 scale = 1.015） */
 private const val HIGHLIGHT_SCALE_DELTA = 0.015f
+
+/** 当前行背景衬底不透明度：够醒目又不压字 */
+private const val CURRENT_LINE_BACKGROUND_ALPHA = 0.16f
+
+/** 当前行背景描边不透明度 */
+private const val CURRENT_LINE_BORDER_ALPHA = 0.38f

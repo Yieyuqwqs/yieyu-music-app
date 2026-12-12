@@ -10,19 +10,25 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -34,8 +40,12 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.util.LyricTiming
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 /**
  * 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。
@@ -46,7 +56,16 @@ import kotlin.math.roundToInt
  * （target+260ms / 520ms，外推速度只有一半），稳态滞后约 260ms，
  * 是「歌词比进度条慢半拍」的根源，已删除。
  * 只有这个叶子读时钟逐帧重组；每个字符按自己的进度在暗/亮色之间 lerp。
+ *
+ * 设置接线（读 tokens.settings，两处歌词面自动一致）：
+ * - 羽化：开时字符进度过 [LyricTiming.featherProgress] 柔化点亮边缘，
+ *   宽度 = lyricWordFeatherWidthPercent/100；关时硬边线性；
+ * - 波浪：开时按字块拆 FlowRow，唱到的字块 graphicsLayer 上浮再落回，
+ *   不改布局尺寸、不触发整行重排；关时单 Text 原路径；
+ * - 助唱：[backingRanges] 内的字符用 [backingColor] 上色（调用方按
+ *   助唱标记开关决定传不传，关时传空表即普通上色）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WordByWordText(
     words: List<LyricWordUi>,
@@ -57,29 +76,113 @@ fun WordByWordText(
     lineHeight: TextUnit = 30.sp,
     fontFamily: FontFamily? = null,
     modifier: Modifier = Modifier,
+    textAlign: TextAlign = TextAlign.Center,
+    backingColor: Color? = null,
+    backingRanges: List<IntRange> = emptyList(),
 ) {
+    val settings = LocalYieYuTokens.current.settings
     val positionMs = positionState.value
-    val text = remember(words, positionMs, activeColor, dimColor) {
-        wordedText(words, positionMs, activeColor, dimColor)
+    val featherFraction = when {
+        settings.lyricWordFeatherEnabled ->
+            settings.lyricWordFeatherWidthPercent / 100f
+        else -> 0f
     }
-    Text(
-        text = text,
-        fontSize = fontSize,
-        lineHeight = lineHeight,
-        fontWeight = FontWeight.SemiBold,
-        fontFamily = fontFamily,
-        textAlign = TextAlign.Center,
-        modifier = modifier,
-    )
+    val waveEnabled = settings.lyricAnimationEnabled && settings.lyricWordWaveEnabled
+    when {
+        waveEnabled -> {
+            val density = LocalDensity.current
+            val amplitudePx = with(density) { fontSize.toPx() } * WAVE_AMPLITUDE_RATIO
+            var charOffset = 0
+            FlowRow(
+                modifier = modifier,
+                horizontalArrangement = when (textAlign) {
+                    TextAlign.End -> Arrangement.End
+                    TextAlign.Center -> Arrangement.Center
+                    else -> Arrangement.Start
+                },
+                verticalArrangement = Arrangement.Top,
+            ) {
+                words.forEachIndexed { index, word ->
+                    val wordRange = charOffset until charOffset + word.text.length
+                    charOffset += word.text.length
+                    val end = LyricTiming.wordEndMs(
+                        startMs = word.startMs,
+                        durationMs = word.durationMs,
+                        nextStartMs = words.getOrNull(index + 1)?.startMs,
+                    )
+                    val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
+                    val backing = backingColor?.takeIf {
+                        backingRanges.any { range -> range overlaps wordRange }
+                    }
+                    Text(
+                        // 空格换不换行空格：拆字块排版时词间空格不被行尾修剪吃掉
+                        text = wordedText(
+                            words = listOf(word.copy(text = word.text.replace(' ', '\u00A0'))),
+                            positionMs = positionMs,
+                            active = backing ?: activeColor,
+                            dim = backing?.copy(alpha = dimColor.alpha) ?: dimColor,
+                            featherWidthFraction = featherFraction,
+                        ),
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = fontFamily,
+                        softWrap = false,
+                        modifier = Modifier.graphicsLayer {
+                            // 唱到上浮、唱完落回：正弦峰在字块中点，依次成波
+                            translationY = -amplitudePx * sin(PI * progress).toFloat()
+                        },
+                    )
+                }
+            }
+        }
+        else -> {
+            val text = remember(
+                words, positionMs, activeColor, dimColor,
+                featherFraction, backingColor, backingRanges,
+            ) {
+                wordedText(
+                    words = words,
+                    positionMs = positionMs,
+                    active = activeColor,
+                    dim = dimColor,
+                    featherWidthFraction = featherFraction,
+                    backingColor = backingColor,
+                    backingRanges = backingRanges,
+                )
+            }
+            Text(
+                text = text,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = fontFamily,
+                textAlign = textAlign,
+                modifier = modifier,
+            )
+        }
+    }
 }
 
-/** 按字符进度插值上色：唱到的字符渐亮，未唱的保持暗色 */
+private infix fun IntRange.overlaps(other: IntRange): Boolean =
+    first <= other.last && other.first <= last
+
+/**
+ * 按字符进度插值上色：唱到的字符渐亮，未唱的保持暗色。
+ * [featherWidthFraction] > 0 时进度先过羽化柔化（点亮边缘渐变带）；
+ * [backingRanges]（全文字符下标）内的字符改用 [backingColor] 的
+ * 亮/暗两档，助唱段与主唱段同进度、异色。
+ */
 fun wordedText(
     words: List<LyricWordUi>,
     positionMs: Long,
     active: Color,
     dim: Color,
+    featherWidthFraction: Float = 0f,
+    backingColor: Color? = null,
+    backingRanges: List<IntRange> = emptyList(),
 ): AnnotatedString = buildAnnotatedString {
+    var charOffset = 0
     words.forEachIndexed { index, word ->
         val end = LyricTiming.wordEndMs(
             startMs = word.startMs,
@@ -88,10 +191,25 @@ fun wordedText(
         )
         val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
         word.text.forEachIndexed { charIndex, ch ->
-            val charProgress = LyricTiming.charProgress(progress, charIndex, word.text.length)
-            withStyle(SpanStyle(color = lerp(dim, active, charProgress))) {
+            val backing = backingColor?.takeIf {
+                backingRanges.any { range -> charOffset in range }
+            }
+            val charProgress = LyricTiming.featherProgress(
+                LyricTiming.charProgress(progress, charIndex, word.text.length),
+                featherWidthFraction,
+            )
+            withStyle(
+                SpanStyle(
+                    color = lerp(
+                        backing?.copy(alpha = dim.alpha) ?: dim,
+                        backing ?: active,
+                        charProgress,
+                    ),
+                ),
+            ) {
                 append(ch)
             }
+            charOffset++
         }
     }
 }
@@ -120,12 +238,13 @@ fun InterludeDots(
     Canvas(modifier = modifier.size(width = 54.dp, height = 18.dp)) {
         val radius = size.height * 0.22f
         repeat(3) { i ->
-            val local = if (settings.lyricAnimationEnabled) {
-                // 每个点错开一拍，呼吸幅度按强度缩放
-                val wave = 1f - abs(phase - i).coerceIn(0f, 1f)
-                0.35f + 0.65f * wave * intensity
-            } else {
-                0.6f
+            val local = when {
+                settings.lyricAnimationEnabled -> {
+                    // 每个点错开一拍，呼吸幅度按强度缩放
+                    val wave = 1f - abs(phase - i).coerceIn(0f, 1f)
+                    0.35f + 0.65f * wave * intensity
+                }
+                else -> 0.6f
             }
             drawCircle(
                 color = color.copy(alpha = local.coerceIn(0.15f, 1f)),
@@ -142,17 +261,18 @@ fun Modifier.lyricEntrance(linesKey: Any): Modifier {
     val settings = LocalYieYuTokens.current.settings
     val progress = remember(linesKey) { Animatable(0f) }
     LaunchedEffect(linesKey, settings.lyricAnimationEnabled) {
-        if (!settings.lyricAnimationEnabled) {
-            progress.snapTo(1f)
-        } else {
-            progress.snapTo(0f)
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = (420 * settings.lyricAnimationIntensity)
-                        .toInt().coerceAtLeast(120),
-                ),
-            )
+        when {
+            settings.lyricAnimationEnabled -> {
+                progress.snapTo(0f)
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = (420 * settings.lyricAnimationIntensity)
+                            .toInt().coerceAtLeast(120),
+                    ),
+                )
+            }
+            else -> progress.snapTo(1f)
         }
     }
     return this.graphicsLayer {
@@ -162,24 +282,62 @@ fun Modifier.lyricEntrance(linesKey: Any): Modifier {
 }
 
 /**
- * 歌词焦点层：景深模糊 + 透明度 + 缩放合并在一个 graphicsLayer 里
- * （旧实现模糊一层、alpha/scale 又一层，每行两个离屏层）。
+ * 交错滚动的行级位移：换行时每行先按滚动方向偏移一小段，
+ * 延迟 [distance] × staggerDelayMs（封顶 [STAGGER_MAX_STEPS] 步）
+ * 后再 tween 落回 0——整列滚动照常同步，行与行之间依次跟上，
+ * 形成错落。关掉（或动效总开关关/手动浏览中由调用方传 false）
+ * 时恒 0、与整列同步。只走 graphicsLayer translationY，不重排。
+ */
+@Composable
+fun rememberLyricStaggerOffset(
+    activeIndex: Int,
+    distance: Int,
+    enabled: Boolean,
+    staggerDelayMs: Int,
+    scrollDurationMs: Int,
+    amplitudePx: Float,
+): State<Float> {
+    val offset = remember { Animatable(0f) }
+    var previousIndex by remember { mutableIntStateOf(activeIndex) }
+    LaunchedEffect(activeIndex, enabled) {
+        val direction = (activeIndex - previousIndex).sign
+        previousIndex = activeIndex
+        when {
+            !enabled || direction == 0 -> offset.snapTo(0f)
+            else -> {
+                offset.snapTo(amplitudePx * direction)
+                delay(distance.coerceIn(0, STAGGER_MAX_STEPS) * staggerDelayMs.toLong())
+                offset.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = scrollDurationMs.coerceAtLeast(0)),
+                )
+            }
+        }
+    }
+    return offset.asState()
+}
+
+/**
+ * 歌词焦点层：景深模糊 + 透明度 + 缩放 + 交错位移合并在一个
+ * graphicsLayer 里（旧实现模糊一层、alpha/scale 又一层，每行两个离屏层）。
  *
  * 梯度（LyricTiming 分档）：当前行 blur=0/alpha=1/缩放略放大，
- * 邻行约 2.8dp/0.5，d2 约 5.5dp/0.35，d3 约 8dp，d>=4 封顶 maxDp/0.25。
+ * 邻行约 2.8dp/0.5，d2 约 5.5dp/0.35，d3 约 8dp，
+ * 距离达到 lyricBlurDistanceLines 封顶 maxDp/0.25。
  * 换行时半径 Animatable 过渡（新当前行糊→清更快、旧行清→糊稍慢），
- * alpha/scale 由调用方 animateFloatAsState 以 State 传入，
- * 三者都只在 graphicsLayer 阶段读取，不重组行内容。
+ * alpha/scale/交错位移由调用方以 State 传入，
+ * 全部只在 graphicsLayer 阶段读取，不重组行内容。
  *
  * 帧预算：
  * - 半径量化到固定档位 [BLUR_TIERS_DP]，RenderEffect 全局按档缓存复用，
  *   对焦过渡中只在跨档时换 effect，不逐帧新建；
- * - 除当前行外全部真模糊，半径按距离分档封顶 maxDp（d>=4 共用最大档）：
+ * - 除当前行外全部真模糊，半径按距离分档封顶 maxDp：
  *   旧实现只给 d<=5，d>=6 突然变清晰——真机截图里远行可读、近行糊，
  *   梯度是反的。成本有界：LazyColumn 只组合可见行（约 9~13 行），
  *   远行共用同一档缓存 RenderEffect，不逐行新建；
- * - [holdRadius]（手动滚动中）：半径临时压到 [MANUAL_SCROLL_MAX_BLUR_DP]
- *   以内方便找行，停稳后 tween 恢复全梯度；当前行恒 0 不受影响；
+ * - [holdRadius]（手动滚动浏览中）：lyricBrowseClearEnabled 开时
+ *   半径清零全行清晰找词，停稳 3 秒恢复跟随（LyricFollow）后
+ *   tween 回全梯度；关时手动滚动也保持梯度。当前行恒 0 不受影响；
  * - [instantRadius]（程序滚动跟随中）：半径直接落目标档，
  *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换，alpha/scale 仍平滑；
  * - 真模糊走 RenderEffect（API 31+）；24~30 如实降级为透明度+缩放补偿。
@@ -191,27 +349,31 @@ fun Modifier.lyricFocusLayer(
     scale: State<Float>,
     holdRadius: Boolean = false,
     instantRadius: Boolean = false,
+    staggerOffset: State<Float>? = null,
 ): Modifier {
     val settings = LocalYieYuTokens.current.settings
     val enabled = settings.lyricAnimationEnabled && settings.lyricDepthBlurEnabled
     val maxDp = settings.lyricDepthBlurMaxDp
-    val rawTarget = if (enabled) {
-        LyricTiming.depthBlurRadiusDp(distance, maxDp, settings.lyricDepthBlurFalloff)
-    } else {
-        0f
+    val rawTarget = when {
+        enabled -> LyricTiming.depthBlurRadiusDp(
+            distance = distance,
+            maxDp = maxDp,
+            falloff = settings.lyricDepthBlurFalloff,
+            distanceLines = settings.lyricBlurDistanceLines,
+        )
+        else -> 0f
     }
-    // 手动滚动找行时临时减弱（不全清：全清再糊回去是可见跳变），停稳恢复
-    val effectiveTarget = if (holdRadius) {
-        minOf(rawTarget, MANUAL_SCROLL_MAX_BLUR_DP)
-    } else {
-        rawTarget
+    // 浏览清晰：手动滚动时清零；关掉则手动也保持梯度
+    val effectiveTarget = when {
+        holdRadius && settings.lyricBrowseClearEnabled -> 0f
+        else -> rawTarget
     }
     val target = quantizeBlurTier(effectiveTarget)
     // 首次出现直接落在目标半径（入场动画负责淡入），之后换行才对焦过渡
     val radius = remember { Animatable(target) }
     LaunchedEffect(target, holdRadius, instantRadius, settings.lyricAnimationIntensity) {
         when {
-            // 手动滚动中快速落到减弱档；停稳后 target 恢复全梯度再 tween 回去
+            // 手动滚动中快速落到目标档（清零或保持梯度）；停稳后 tween 回去
             holdRadius -> radius.animateTo(
                 targetValue = target,
                 animationSpec = tween(durationMillis = 180),
@@ -222,10 +384,11 @@ fun Modifier.lyricFocusLayer(
                 animationSpec = tween(
                     // 糊→清（成为当前行）快一点，当前行尽快完全清晰；
                     // 清→糊慢一点，退场不抢眼
-                    durationMillis = if (target < radius.value) {
-                        (260 * settings.lyricAnimationIntensity).toInt().coerceIn(120, 320)
-                    } else {
-                        (380 * settings.lyricAnimationIntensity).toInt().coerceIn(150, 480)
+                    durationMillis = when {
+                        target < radius.value ->
+                            (260 * settings.lyricAnimationIntensity).toInt().coerceIn(120, 320)
+                        else ->
+                            (380 * settings.lyricAnimationIntensity).toInt().coerceIn(150, 480)
                     },
                 ),
             )
@@ -236,17 +399,21 @@ fun Modifier.lyricFocusLayer(
         val radiusDp = quantizeBlurTier(radius.value)
         var layerAlpha = alpha.value
         var layerScale = scale.value
-        if (blurSupported) {
-            renderEffect = if (radiusDp > 0f) blurEffectForTier(radiusDp) else null
-        } else if (maxDp > 0f && radiusDp > 0f) {
-            // 低版本降级：越「远」越淡、越小，模拟景深层次（不是真模糊）
-            val fraction = (radiusDp / maxDp).coerceIn(0f, 1f)
-            layerAlpha *= 1f - LOW_API_ALPHA_DROP * fraction
-            layerScale *= 1f - LOW_API_SCALE_DROP * fraction
+        when {
+            blurSupported -> renderEffect =
+                radiusDp.takeIf { it > 0f }?.let { blurEffectForTier(it) }
+            maxDp > 0f && radiusDp > 0f -> {
+                // 低版本降级：越「远」越淡、越小，模拟景深层次（不是真模糊）
+                val fraction = (radiusDp / maxDp).coerceIn(0f, 1f)
+                layerAlpha *= 1f - LOW_API_ALPHA_DROP * fraction
+                layerScale *= 1f - LOW_API_SCALE_DROP * fraction
+            }
+            else -> Unit
         }
         this.alpha = layerAlpha
         scaleX = layerScale
         scaleY = layerScale
+        translationY = staggerOffset?.value ?: 0f
     }
 }
 
@@ -254,18 +421,14 @@ fun Modifier.lyricFocusLayer(
 private val BLUR_TIERS_DP = floatArrayOf(0f, 1.5f, 3f, 5f, 7.5f, 10f, 14f, 18f, 24f)
 
 private fun quantizeBlurTier(radiusDp: Float): Float {
+    // 卫语句：无模糊直接回 0，不进档位查找
     if (radiusDp <= 0f) return 0f
-    var best = BLUR_TIERS_DP[0]
-    var bestDiff = Float.MAX_VALUE
-    for (tier in BLUR_TIERS_DP) {
-        val diff = abs(tier - radiusDp)
-        if (diff < bestDiff) {
-            bestDiff = diff
-            best = tier
-        }
-    }
+    val best = BLUR_TIERS_DP.minBy { abs(it - radiusDp) }
     // 最小非零档：目标半径很小（用户把 max 调低）时不要量化成 0 假装没模糊
-    return if (best == 0f) BLUR_TIERS_DP[1] else best
+    return when {
+        best == 0f -> BLUR_TIERS_DP[1]
+        else -> best
+    }
 }
 
 /**
@@ -289,7 +452,11 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffectForTier(
     }
 }
 
-/** 手动滚动时模糊上限（dp）：邻行梯度保留，远行从封顶降到可辨认 */
-private const val MANUAL_SCROLL_MAX_BLUR_DP = 3f
+/** 波浪上浮幅度（相对字号）：看得见起伏又不撞上一行 */
+private const val WAVE_AMPLITUDE_RATIO = 0.22f
+
+/** 交错延迟封顶步数：远行不无限等，整列节奏不拖沓 */
+private const val STAGGER_MAX_STEPS = 8
+
 private const val LOW_API_ALPHA_DROP = 0.45f
 private const val LOW_API_SCALE_DROP = 0.04f

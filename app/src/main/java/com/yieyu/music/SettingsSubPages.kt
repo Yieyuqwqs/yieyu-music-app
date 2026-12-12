@@ -456,11 +456,10 @@ private fun PlayerPage() {
 
 @Composable
 private fun LyricAppPage(onNavigate: (SettingsPage) -> Unit) {
-    SettingsSectionTitle("排版（字体 / 字号 / 行距）")
+    // 歌词显示大板块（内容与交互/字号与排版/当前行位置/歌词动效/
+    // 歌词顺序与启用/时间偏移说明）自带小节标题，整段在
+    // LyricAppearanceSettingsSection 内；校准与桌面歌词接在其下方
     LyricAppearanceSettingsSection()
-
-    SettingsSectionTitle("动效与景深模糊")
-    AppearanceSettingsSection(part = AppearancePart.LYRIC_ANIMATION)
 
     SettingsSectionTitle("歌词校准")
     LyricCalibrationSection()

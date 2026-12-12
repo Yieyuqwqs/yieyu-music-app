@@ -5,7 +5,11 @@ import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.EqCurves
 import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.LyricCenterBasis
+import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.LyricFuriganaMode
+import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.ThemeSettings
@@ -256,6 +260,57 @@ internal object BackupCodec {
                     // 播放页透视频开关默认开：取默认值写 null 与旧备份同形
                     playerVideoWallpaperEnabled =
                         it.playerVideoWallpaperEnabled.takeIf { v -> !v },
+                    // 歌词显示设置组（v11）同上：逐项取默认值写 null
+                    // （字段缺席）与旧备份同形，非默认值才写出
+                    lyricOriginalEnabled =
+                        it.lyricOriginalEnabled.takeIf { v -> !v },
+                    lyricLineOrder = it.lyricLineOrder
+                        .takeIf { order -> order != LyricLineKind.entries }
+                        ?.map { kind -> kind.name },
+                    lyricCurrentLineHighlightEnabled =
+                        it.lyricCurrentLineHighlightEnabled.takeIf { v -> !v },
+                    lyricDoubleTapToggleEnabled =
+                        it.lyricDoubleTapToggleEnabled.takeIf { v -> !v },
+                    lyricFuriganaMode = it.lyricFuriganaMode.name
+                        .takeIf { name -> name != LyricFuriganaMode.OFF.name },
+                    lyricBackingMarkerEnabled =
+                        it.lyricBackingMarkerEnabled.takeIf { v -> v },
+                    lyricCenterBasis = it.lyricCenterBasis.name
+                        .takeIf { name -> name != LyricCenterBasis.SCREEN.name },
+                    lyricCenterReference = it.lyricCenterReference.name
+                        .takeIf { name ->
+                            name != LyricCenterReference.APP_WINDOW.name
+                        },
+                    lyricCenterOffsetPercent = it.lyricCenterOffsetPercent
+                        .takeIf { v ->
+                            v != ThemeSettings.DEFAULT_LYRIC_CENTER_OFFSET_PERCENT
+                        },
+                    lyricWordFeatherEnabled =
+                        it.lyricWordFeatherEnabled.takeIf { v -> !v },
+                    lyricWordFeatherWidthPercent =
+                        it.lyricWordFeatherWidthPercent.takeIf { v ->
+                            v !=
+                                ThemeSettings
+                                    .DEFAULT_LYRIC_WORD_FEATHER_WIDTH_PERCENT
+                        },
+                    lyricWordWaveEnabled =
+                        it.lyricWordWaveEnabled.takeIf { v -> v },
+                    lyricStaggerScrollEnabled =
+                        it.lyricStaggerScrollEnabled.takeIf { v -> !v },
+                    lyricScrollDurationMs = it.lyricScrollDurationMs
+                        .takeIf { v ->
+                            v != ThemeSettings.DEFAULT_LYRIC_SCROLL_DURATION_MS
+                        },
+                    lyricStaggerDelayMs = it.lyricStaggerDelayMs
+                        .takeIf { v ->
+                            v != ThemeSettings.DEFAULT_LYRIC_STAGGER_DELAY_MS
+                        },
+                    lyricBlurDistanceLines = it.lyricBlurDistanceLines
+                        .takeIf { v ->
+                            v != ThemeSettings.DEFAULT_LYRIC_BLUR_DISTANCE_LINES
+                        },
+                    lyricBrowseClearEnabled =
+                        it.lyricBrowseClearEnabled.takeIf { v -> !v },
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -495,6 +550,47 @@ internal object BackupCodec {
                     // 旧备份没有播放页透视频开关：回退默认开
                     playerVideoWallpaperEnabled =
                         it.playerVideoWallpaperEnabled ?: true,
+                    // 旧备份没有歌词显示设置组：逐项回退默认值；
+                    // 顺序表未知种类丢弃、缺失由 normalized() 去重补齐，
+                    // 枚举名不认识回退默认档，数值超界 normalized() 钳制
+                    lyricOriginalEnabled = it.lyricOriginalEnabled ?: true,
+                    lyricLineOrder = it.lyricLineOrder
+                        ?.mapNotNull { name ->
+                            LyricLineKind.entries
+                                .firstOrNull { kind -> kind.name == name }
+                        }
+                        ?: LyricLineKind.entries,
+                    lyricCurrentLineHighlightEnabled =
+                        it.lyricCurrentLineHighlightEnabled ?: true,
+                    lyricDoubleTapToggleEnabled =
+                        it.lyricDoubleTapToggleEnabled ?: true,
+                    lyricFuriganaMode =
+                        LyricFuriganaMode.fromName(it.lyricFuriganaMode),
+                    lyricBackingMarkerEnabled =
+                        it.lyricBackingMarkerEnabled ?: false,
+                    lyricCenterBasis =
+                        LyricCenterBasis.fromName(it.lyricCenterBasis),
+                    lyricCenterReference =
+                        LyricCenterReference.fromName(it.lyricCenterReference),
+                    lyricCenterOffsetPercent = it.lyricCenterOffsetPercent
+                        ?: ThemeSettings.DEFAULT_LYRIC_CENTER_OFFSET_PERCENT,
+                    lyricWordFeatherEnabled =
+                        it.lyricWordFeatherEnabled ?: true,
+                    lyricWordFeatherWidthPercent =
+                        it.lyricWordFeatherWidthPercent
+                            ?: ThemeSettings
+                                .DEFAULT_LYRIC_WORD_FEATHER_WIDTH_PERCENT,
+                    lyricWordWaveEnabled = it.lyricWordWaveEnabled ?: false,
+                    lyricStaggerScrollEnabled =
+                        it.lyricStaggerScrollEnabled ?: true,
+                    lyricScrollDurationMs = it.lyricScrollDurationMs
+                        ?: ThemeSettings.DEFAULT_LYRIC_SCROLL_DURATION_MS,
+                    lyricStaggerDelayMs = it.lyricStaggerDelayMs
+                        ?: ThemeSettings.DEFAULT_LYRIC_STAGGER_DELAY_MS,
+                    lyricBlurDistanceLines = it.lyricBlurDistanceLines
+                        ?: ThemeSettings.DEFAULT_LYRIC_BLUR_DISTANCE_LINES,
+                    lyricBrowseClearEnabled =
+                        it.lyricBrowseClearEnabled ?: true,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -745,6 +841,29 @@ internal data class ThemeDto(
     val lyricDuetEnabled: Boolean? = null,
     /** 播放页透出视频壁纸开关，同上：可空排末尾，旧备份校验和不受影响 */
     val playerVideoWallpaperEnabled: Boolean? = null,
+    /**
+     * 歌词显示设置组（schema v11）。刻意全可空且排末尾：旧备份没有
+     * 这些行，explicitNulls=false 让规范编码整行缺席，旧备份校验和
+     * 仍对得上；新备份也只在非默认值时写出（见 encode 的 takeIf）。
+     * 枚举存名字、行序存名字列表，解码不认识的回退/丢弃后 normalized。
+     */
+    val lyricOriginalEnabled: Boolean? = null,
+    val lyricLineOrder: List<String>? = null,
+    val lyricCurrentLineHighlightEnabled: Boolean? = null,
+    val lyricDoubleTapToggleEnabled: Boolean? = null,
+    val lyricFuriganaMode: String? = null,
+    val lyricBackingMarkerEnabled: Boolean? = null,
+    val lyricCenterBasis: String? = null,
+    val lyricCenterReference: String? = null,
+    val lyricCenterOffsetPercent: Float? = null,
+    val lyricWordFeatherEnabled: Boolean? = null,
+    val lyricWordFeatherWidthPercent: Float? = null,
+    val lyricWordWaveEnabled: Boolean? = null,
+    val lyricStaggerScrollEnabled: Boolean? = null,
+    val lyricScrollDurationMs: Int? = null,
+    val lyricStaggerDelayMs: Int? = null,
+    val lyricBlurDistanceLines: Int? = null,
+    val lyricBrowseClearEnabled: Boolean? = null,
 )
 
 @Serializable

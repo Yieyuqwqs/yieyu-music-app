@@ -163,6 +163,60 @@ enum class AccentMode(val label: String) {
 }
 
 /**
+ * 歌词行种类：原词 / 翻译 / 罗马音。显示顺序由
+ * [ThemeSettings.lyricLineOrder] 决定（可拖拽排序），
+ * 各自显隐仍由原词/译文/罗马音开关管辖——顺序表恒含三类不重不漏。
+ */
+enum class LyricLineKind(val label: String) {
+    ORIGINAL("原词"),
+    TRANSLATION("翻译"),
+    ROMA("罗马音"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): LyricLineKind =
+            entries.firstOrNull { it.name == name } ?: ORIGINAL
+    }
+}
+
+/** 假名注音（振假名）位置：关 / 注音在原词上方 / 下方。数据缺失时不编造注音。 */
+enum class LyricFuriganaMode(val label: String) {
+    OFF("关闭"),
+    ABOVE("上方"),
+    BELOW("下方"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): LyricFuriganaMode =
+            entries.firstOrNull { it.name == name } ?: OFF
+    }
+}
+
+/** 歌词居中偏移的百分比基准：按整屏高算，还是按歌词区域高算。 */
+enum class LyricCenterBasis(val label: String) {
+    SCREEN("基于屏幕"),
+    LYRIC_AREA("基于歌词区域"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): LyricCenterBasis =
+            entries.firstOrNull { it.name == name } ?: SCREEN
+    }
+}
+
+/** 当前行居中的参照中心：应用窗口中心，还是歌词区域自身中心。 */
+enum class LyricCenterReference(val label: String) {
+    APP_WINDOW("应用窗口中心"),
+    LYRIC_AREA("歌词区域中心"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): LyricCenterReference =
+            entries.firstOrNull { it.name == name } ?: APP_WINDOW
+    }
+}
+
+/**
  * 唯一一套主题配置，全部由用户自己调。
  *
  * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
@@ -302,6 +356,43 @@ data class ThemeSettings(
      * 没设视频壁纸时本开关不产生任何效果。
      */
     val playerVideoWallpaperEnabled: Boolean = true,
+    /** 原词显示开关：关掉后只剩译文/罗马音行（都关时渲染层须兜底不留空白）。默认开。 */
+    val lyricOriginalEnabled: Boolean = true,
+    /**
+     * 原词/翻译/罗马音的上下顺序（拖拽排序结果）。
+     * [normalized] 保证去重且补齐缺失种类，恒为三类的一个排列。
+     */
+    val lyricLineOrder: List<LyricLineKind> = LyricLineKind.entries,
+    /** 当前行高亮开关：关掉后当前行与其它行同色（只靠位置/模糊区分）。默认开。 */
+    val lyricCurrentLineHighlightEnabled: Boolean = true,
+    /** 歌词双击切换播放/暂停开关。默认开。 */
+    val lyricDoubleTapToggleEnabled: Boolean = true,
+    /** 假名注音位置（关/上方/下方）；注音来源见 LyricAnnotations，缺数据不显示。 */
+    val lyricFuriganaMode: LyricFuriganaMode = LyricFuriganaMode.OFF,
+    /** 助唱/合唱段标记开关：识别出的助唱段以弱化样式区分。默认关。 */
+    val lyricBackingMarkerEnabled: Boolean = false,
+    /** 居中偏移百分比的基准（屏幕/歌词区域） */
+    val lyricCenterBasis: LyricCenterBasis = LyricCenterBasis.SCREEN,
+    /** 当前行居中的参照中心（应用窗口/歌词区域） */
+    val lyricCenterReference: LyricCenterReference = LyricCenterReference.APP_WINDOW,
+    /** 居中偏移（基准高度的百分比，-50..50；正=当前行下移，0=正中） */
+    val lyricCenterOffsetPercent: Float = DEFAULT_LYRIC_CENTER_OFFSET_PERCENT,
+    /** 逐字上色羽化开关：字与字之间的点亮过渡带渐变带。默认开。 */
+    val lyricWordFeatherEnabled: Boolean = true,
+    /** 羽化宽度（百分比 0..100）：越大点亮边缘越柔，0=硬边。 */
+    val lyricWordFeatherWidthPercent: Float = DEFAULT_LYRIC_WORD_FEATHER_WIDTH_PERCENT,
+    /** 逐字波浪开关：当前行字符随进度起伏。默认关。 */
+    val lyricWordWaveEnabled: Boolean = false,
+    /** 错落滚动开关：切行时各行依次错开时序滚动而非整列同步。默认开。 */
+    val lyricStaggerScrollEnabled: Boolean = true,
+    /** 歌词滚动动画时长（ms，100..1500） */
+    val lyricScrollDurationMs: Int = DEFAULT_LYRIC_SCROLL_DURATION_MS,
+    /** 错落滚动的逐行延迟（ms，0..200）；错落关时不生效 */
+    val lyricStaggerDelayMs: Int = DEFAULT_LYRIC_STAGGER_DELAY_MS,
+    /** 景深模糊达到最大半径的行距（1..8）；距离达到它即封顶，梯度平滑铺满 */
+    val lyricBlurDistanceLines: Int = DEFAULT_LYRIC_BLUR_DISTANCE_LINES,
+    /** 浏览歌词时清除模糊/高亮（手指划动找词时全行清晰）。默认开。 */
+    val lyricBrowseClearEnabled: Boolean = true,
 ) {
     /**
      * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
@@ -376,6 +467,21 @@ data class ThemeSettings(
         backgroundLuminance = backgroundLuminance?.finiteOrNull()?.coerceIn(0f, 1f),
         backgroundLuminanceLow = backgroundLuminanceLow?.finiteOrNull()?.coerceIn(0f, 1f),
         backgroundLuminanceHigh = backgroundLuminanceHigh?.finiteOrNull()?.coerceIn(0f, 1f),
+        // 顺序表去重保序、缺失种类按默认序补到末尾：恒为三类的一个排列
+        lyricLineOrder = lyricLineOrder.distinct() +
+            LyricLineKind.entries.filterNot { it in lyricLineOrder },
+        lyricCenterOffsetPercent = lyricCenterOffsetPercent
+            .finiteOr(DEFAULT_LYRIC_CENTER_OFFSET_PERCENT)
+            .coerceIn(MIN_LYRIC_CENTER_OFFSET_PERCENT, MAX_LYRIC_CENTER_OFFSET_PERCENT),
+        lyricWordFeatherWidthPercent = lyricWordFeatherWidthPercent
+            .finiteOr(DEFAULT_LYRIC_WORD_FEATHER_WIDTH_PERCENT)
+            .coerceIn(0f, MAX_LYRIC_WORD_FEATHER_WIDTH_PERCENT),
+        lyricScrollDurationMs = lyricScrollDurationMs
+            .coerceIn(MIN_LYRIC_SCROLL_DURATION_MS, MAX_LYRIC_SCROLL_DURATION_MS),
+        lyricStaggerDelayMs = lyricStaggerDelayMs
+            .coerceIn(0, MAX_LYRIC_STAGGER_DELAY_MS),
+        lyricBlurDistanceLines = lyricBlurDistanceLines
+            .coerceIn(MIN_LYRIC_BLUR_DISTANCE_LINES, MAX_LYRIC_BLUR_DISTANCE_LINES),
     )
 
     companion object {
@@ -390,7 +496,10 @@ data class ThemeSettings(
         // v8：新增迷你播放器当前歌词行开关（旧数据缺字段默认开）
         // v9：新增译文/罗马音/拼音/合唱双色四开关（旧数据缺字段回退各自默认值）
         // v10：新增播放页透出视频壁纸开关（旧数据缺字段默认开，修播放页看不到视频）
-        const val CURRENT_SCHEMA_VERSION = 10
+        // v11：新增歌词显示设置组（原词开关/行序/高亮/双击/振假名/助唱标记/
+        //      居中基准+参照+偏移/逐字羽化+波浪/错落滚动/模糊距离/浏览清除），
+        //      旧数据缺字段回退各自默认值
+        const val CURRENT_SCHEMA_VERSION = 11
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f
@@ -453,6 +562,27 @@ data class ThemeSettings(
 
         /** 缩放上限：再大背景图糊成色块且焦点平移余量过大 */
         const val MAX_BACKGROUND_ZOOM = 3f
+
+        /** 居中偏移起始值：0 = 当前行正对参照中心 */
+        const val DEFAULT_LYRIC_CENTER_OFFSET_PERCENT = 0f
+        const val MIN_LYRIC_CENTER_OFFSET_PERCENT = -50f
+        const val MAX_LYRIC_CENTER_OFFSET_PERCENT = 50f
+
+        /** 羽化宽度起始值：半宽渐变带，边缘柔而不糊 */
+        const val DEFAULT_LYRIC_WORD_FEATHER_WIDTH_PERCENT = 50f
+        const val MAX_LYRIC_WORD_FEATHER_WIDTH_PERCENT = 100f
+
+        const val DEFAULT_LYRIC_SCROLL_DURATION_MS = 600
+        const val MIN_LYRIC_SCROLL_DURATION_MS = 100
+        const val MAX_LYRIC_SCROLL_DURATION_MS = 1_500
+
+        const val DEFAULT_LYRIC_STAGGER_DELAY_MS = 50
+        const val MAX_LYRIC_STAGGER_DELAY_MS = 200
+
+        /** 模糊封顶行距起始值：与此前写死的 d>=4 封顶一致，升级不跳梯度 */
+        const val DEFAULT_LYRIC_BLUR_DISTANCE_LINES = 4
+        const val MIN_LYRIC_BLUR_DISTANCE_LINES = 1
+        const val MAX_LYRIC_BLUR_DISTANCE_LINES = 8
 
         /** 起始强调色（墨蓝），只是初始值，用户可改 */
         const val DEFAULT_ACCENT_ARGB: Int = 0xFF3D5A80.toInt()

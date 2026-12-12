@@ -55,6 +55,62 @@ class LyricTimingTest {
     }
 
     @Test
+    fun depthBlur_distanceLinesCapsAtConfiguredDistance() {
+        // 默认 distanceLines=4 与旧分档一致（见上）；显式传 4 同值
+        assertEquals(
+            LyricTiming.depthBlurRadiusDp(2, 10f, 0.45f),
+            LyricTiming.depthBlurRadiusDp(2, 10f, 0.45f, distanceLines = 4),
+            0.001f,
+        )
+        // distanceLines=2：d2 起封顶，d1 在半程锚点
+        assertEquals(5.5f, LyricTiming.depthBlurRadiusDp(1, 10f, 0.45f, 2), 0.01f)
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(2, 10f, 0.45f, 2), 0.01f)
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(9, 10f, 0.45f, 2), 0.01f)
+        // distanceLines=8：梯度铺开，d4 只到半程、d8 才封顶
+        assertEquals(2.8f, LyricTiming.depthBlurRadiusDp(2, 10f, 0.45f, 8), 0.01f)
+        assertEquals(5.5f, LyricTiming.depthBlurRadiusDp(4, 10f, 0.45f, 8), 0.01f)
+        assertTrue(LyricTiming.depthBlurRadiusDp(7, 10f, 0.45f, 8) < 10f)
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(8, 10f, 0.45f, 8), 0.01f)
+        // distanceLines=1：邻行即封顶；非法 0 按 1 处理不炸
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(1, 10f, 0.45f, 1), 0.01f)
+        assertEquals(10f, LyricTiming.depthBlurRadiusDp(1, 10f, 0.45f, 0), 0.01f)
+        // 任意 distanceLines 下随距离单调不减、当前行恒清晰
+        val radii = (0..8).map { LyricTiming.depthBlurRadiusDp(it, 10f, 0.45f, 6) }
+        assertEquals(0f, radii.first())
+        assertTrue(radii.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(10f, radii[6], 0.01f)
+    }
+
+    @Test
+    fun featherProgress_softensEdgesKeepsEndpoints() {
+        // 宽度 0 = 线性原样
+        assertEquals(0.25f, LyricTiming.featherProgress(0.25f, 0f), 0.001f)
+        assertEquals(0.75f, LyricTiming.featherProgress(0.75f, 0f), 0.001f)
+        // 端点恒定：不预亮未唱字、唱完必全亮
+        assertEquals(0f, LyricTiming.featherProgress(0f, 1f), 0.001f)
+        assertEquals(1f, LyricTiming.featherProgress(1f, 1f), 0.001f)
+        assertEquals(0.5f, LyricTiming.featherProgress(0.5f, 1f), 0.001f)
+        // 全羽化：前段渐入更缓、后段渐出更满（smoothstep）
+        assertTrue(LyricTiming.featherProgress(0.25f, 1f) < 0.25f)
+        assertTrue(LyricTiming.featherProgress(0.75f, 1f) > 0.75f)
+        // 半宽介于线性与全羽化之间；单调不减
+        val half = LyricTiming.featherProgress(0.25f, 0.5f)
+        assertTrue(half < 0.25f)
+        assertTrue(half > LyricTiming.featherProgress(0.25f, 1f))
+        val samples = (0..10).map { LyricTiming.featherProgress(it / 10f, 0.8f) }
+        assertTrue(samples.zipWithNext().all { (a, b) -> b >= a })
+        // 超界/NaN 钳制不炸
+        assertEquals(0f, LyricTiming.featherProgress(-1f, 2f), 0.001f)
+        assertEquals(1f, LyricTiming.featherProgress(2f, -1f), 0.001f)
+        assertEquals(0f, LyricTiming.featherProgress(Float.NaN, 0.5f), 0.001f)
+        assertEquals(
+            0.25f,
+            LyricTiming.featherProgress(0.25f, Float.NaN),
+            0.001f,
+        )
+    }
+
+    @Test
     fun depthAlpha_gradient() {
         assertEquals(1f, LyricTiming.depthAlpha(0))
         assertEquals(0.5f, LyricTiming.depthAlpha(1))

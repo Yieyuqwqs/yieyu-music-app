@@ -42,6 +42,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yieyu.core.domain.model.LyricFuriganaMode
+import com.yieyu.core.domain.model.LyricLineKind
+import com.yieyu.core.domain.util.DuetVoice
 import com.yieyu.core.domain.util.LyricTiming
 
 /** 间奏呼吸点在歌词 LazyColumn 里的 item key（播放页歌词窗共用同一 key） */
@@ -64,12 +67,15 @@ data class LyricLineUi(
 /**
  * 全屏沉浸歌词。
  *
- * 动效（强度/开关在设置里，见 ThemeSettings.lyricAnimation*）：
- * 逐字平滑上色、当前行弹簧缩放、非当前行景深模糊（行距越远越糊，
- * 换行对焦过渡，手动滚动时临时取消）、按距离衰减透明度、译文/音译淡入、
- * 间奏呼吸点、切歌入场、点行 seek、手动滚动暂停跟随并顺滑恢复。
- * 当前行对齐**屏幕正中心**（量根布局高与列表位置换算，见
- * [rememberLyricFollowState]），手动滚离时出现「回到当前行」按钮。
+ * 动效（强度/开关在设置里，见 ThemeSettings.lyric*）：
+ * 逐字平滑上色（羽化/波浪/助唱异色）、当前行弹簧缩放与背景高亮、
+ * 非当前行景深模糊（行距越远越糊，封顶行距可调，换行对焦过渡，
+ * 手动浏览时按浏览清晰开关清零或保持梯度）、按距离衰减透明度、
+ * 原词/翻译/罗马音按用户顺序与开关渲染、振假名上/下注音、
+ * 间奏呼吸点、切歌入场、点行 seek、双击切播放/暂停（可关）、
+ * 交错滚动、手动滚动暂停跟随并顺滑恢复。
+ * 当前行落点由居中策略决定（参照中心 × 偏移基准 × 偏移%，
+ * 见 [lyricDesiredCenterPx]），手动滚离时出现「回到当前行」按钮。
  * 动画只走 graphicsLayer / Animatable，逐字上色只重组当前行叶子节点。
  *
  * 颜色默认走主题令牌（自定义背景图上也可读）；调用方传 [highlight] 可覆盖高亮色，
@@ -82,6 +88,8 @@ fun ImmersiveLyrics(
     modifier: Modifier = Modifier,
     highlight: Color? = null,
     onLineClick: ((Long) -> Unit)? = null,
+    /** 双击歌词切播放/暂停；设置关掉时不挂双击手势 */
+    onDoubleTapToggle: (() -> Unit)? = null,
     /** 歌手名（合唱双色判定用）；不传则只认歌词自带标记 */
     artist: String = "",
 ) {
@@ -89,6 +97,7 @@ fun ImmersiveLyrics(
     val settings = tokens.settings
     val activeColor = highlight ?: tokens.accent
     val baseColor = tokens.onBackground
+    val lyricFontFamily = rememberLyricFontFamily(settings)
 
     val sortedLines = remember(lines) { lines.sortedBy { it.timeMs } }
     val display = rememberLyricDisplay(sortedLines, artist)
@@ -117,39 +126,55 @@ fun ImmersiveLyrics(
     }
     val hasPreludeItem = showInterlude && activeIndex < 0
     val targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem)
+    val doubleTapToggle = onDoubleTapToggle
+        ?.takeIf { display.doubleTapToggleEnabled }
 
-    // 当前行居中到屏幕正中心：先量视口，再量列表在根布局（窗口）中的
-    // 位置，把屏幕中心换算进列表坐标。旧实现按视口中心居中，顶栏把
-    // 视口往下推，当前行恒在屏幕中心下方约半个顶栏；180dp 内边距
-    // 又小于半个视口，首/末行被滚动范围钳住根本到不了中心。
+    // 当前行落点：先量视口，再量列表在根布局（窗口）中的位置，
+    // 参照中心与偏移基准的策略换算见 lyricDesiredCenterPx。
+    // 旧实现写死屏幕正中心，顶栏把视口往下推时靠换算补正；
+    // 现在参照/基准/偏移都归用户，默认仍是屏幕正中心。
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val viewportDp = if (maxHeight.value.isFinite()) maxHeight else 360.dp
+        val viewportDp = when {
+            maxHeight.value.isFinite() -> maxHeight
+            else -> 360.dp
+        }
         val viewportPx = with(density) { viewportDp.toPx() }
-        // 量到真实位置前先按视口中心，量到后跟随逻辑自动补正到屏幕中心
-        var desiredCenterPx by remember(linesKey) { mutableFloatStateOf(-1f) }
         var measuredViewportPx by remember { mutableIntStateOf(0) }
         var measuredRootPx by remember { mutableIntStateOf(0) }
-        val effectiveCenterPx =
-            if (desiredCenterPx < 0f) viewportPx / 2f else desiredCenterPx
-        val contentPaddingPx = lyricContentPaddingPx(viewportPx, effectiveCenterPx)
+        var listTopInRootPx by remember { mutableFloatStateOf(0f) }
+        val desiredCenterPx = lyricDesiredCenterPx(
+            basis = settings.lyricCenterBasis,
+            reference = settings.lyricCenterReference,
+            offsetPercent = settings.lyricCenterOffsetPercent,
+            viewportPx = viewportPx,
+            rootHeightPx = measuredRootPx,
+            listTopInRootPx = listTopInRootPx,
+        )
+        val contentPaddingPx = lyricContentPaddingPx(viewportPx, desiredCenterPx)
         val follow = rememberLyricFollowState(
             linesKey = linesKey,
             activeIndex = activeIndex,
             targetIndex = targetIndex,
             viewportPx = viewportPx,
-            desiredCenterPx = effectiveCenterPx,
+            desiredCenterPx = desiredCenterPx,
             contentPaddingPx = contentPaddingPx,
             estimatedItemPx = with(density) { 64.dp.toPx() },
             offCenterThresholdPx = with(density) { 20.dp.toPx() },
             animationEnabled = settings.lyricAnimationEnabled,
+            scrollDurationMs = settings.lyricScrollDurationMs,
         )
+        // 浏览清晰：手动滚动中模糊清零、透明度拉满（背景高亮保留作定位）
+        val browsingClear = follow.manualScrolling && settings.lyricBrowseClearEnabled
 
-        if (sortedLines.isEmpty()) {
-            Box(Modifier.fillMaxSize(), Alignment.Center) {
-                Text("暂无歌词", color = baseColor.copy(alpha = 0.65f))
+        when {
+            sortedLines.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    Text("暂无歌词", color = baseColor.copy(alpha = 0.65f))
+                }
+                return@BoxWithConstraints
             }
-            return@BoxWithConstraints
+            else -> Unit
         }
 
         Box(
@@ -161,17 +186,15 @@ fun ImmersiveLyrics(
                     // 只认结构性变化（首测/旋转/顶栏增减改了视口或根高）：
                     // 下拉收起、横滑分页的位移变换不改尺寸，不能让居中
                     // 目标跟着手指跑、跟页面位移反向抢滚动
-                    if (desiredCenterPx < 0f ||
-                        listHeightPx != measuredViewportPx ||
-                        rootHeightPx != measuredRootPx
-                    ) {
-                        measuredViewportPx = listHeightPx
-                        measuredRootPx = rootHeightPx
-                        desiredCenterPx = lyricScreenCenterInListPx(
-                            rootHeightPx = rootHeightPx,
-                            listTopInRootPx = coordinates.positionInRoot().y,
-                            viewportPx = listHeightPx.toFloat(),
-                        )
+                    when {
+                        measuredRootPx == 0 ||
+                            listHeightPx != measuredViewportPx ||
+                            rootHeightPx != measuredRootPx -> {
+                            measuredViewportPx = listHeightPx
+                            measuredRootPx = rootHeightPx
+                            listTopInRootPx = coordinates.positionInRoot().y
+                        }
+                        else -> Unit
                     }
                 },
         ) {
@@ -179,7 +202,7 @@ fun ImmersiveLyrics(
                 state = follow.listState,
                 modifier = Modifier.fillMaxSize().lyricEntrance(linesKey),
                 // 左对齐大字（对齐参考截图）；上下内边距给足半屏量级，
-                // 首/末行也能滚到屏幕正中心（见 lyricContentPaddingPx）
+                // 首/末行也能滚到目标中心（见 lyricContentPaddingPx）
                 contentPadding = PaddingValues(
                     vertical = with(density) { contentPaddingPx.toDp() },
                 ),
@@ -189,9 +212,9 @@ fun ImmersiveLyrics(
                     (12.5f * settings.lyricLineSpacing).dp,
                 ),
             ) {
-                if (hasPreludeItem) {
-                    // 前奏：呼吸点在第一行上方
-                    item(key = INTERLUDE_PRELUDE_KEY) {
+                when {
+                    hasPreludeItem -> item(key = INTERLUDE_PRELUDE_KEY) {
+                        // 前奏：呼吸点在第一行上方
                         Box(
                             Modifier.fillMaxWidth().padding(start = 24.dp, bottom = 4.dp),
                             contentAlignment = Alignment.CenterStart,
@@ -199,50 +222,52 @@ fun ImmersiveLyrics(
                             InterludeDots(color = activeColor)
                         }
                     }
+                    else -> Unit
                 }
                 itemsIndexed(sortedLines, key = { index, line -> "${line.timeMs}#$index" }) { index, line ->
                     Column(horizontalAlignment = Alignment.Start) {
-                    val isActive = index == activeIndex
-                    val distance = kotlin.math.abs(index - activeIndex)
-                    val currentOnLineClick by rememberUpdatedState(onLineClick)
-                    LyricLineItem(
-                        line = line,
-                        displayText = display.displayText(index, line.text),
-                        voice = display.voiceAt(index),
-                        secondVoiceColor = display.secondVoiceColor,
-                        showTranslation = display.showTranslation,
-                        showRoma = display.showRoma,
-                        showPinyin = display.showPinyin,
-                        isActive = isActive,
-                        distance = distance,
-                        positionState = positionState,
-                        activeColor = activeColor,
-                        baseColor = baseColor,
-                        animationEnabled = settings.lyricAnimationEnabled,
-                        intensity = settings.lyricAnimationIntensity,
-                        typeScale = settings.lyricTypeScale(),
-                        fontFamily = rememberLyricFontFamily(settings),
-                        holdRadius = follow.manualScrolling,
-                        instantRadius = follow.programmaticScrolling,
-                        onClick = if (onLineClick != null) {
-                            remember(line.timeMs) { { currentOnLineClick?.invoke(line.timeMs) } }
-                        } else {
-                            null
-                        },
-                    )
-                    if (showInterlude && index == activeIndex) {
-                        // 间奏：呼吸点跟在刚唱完的当前行之后、下一行之前
-                        Box(
-                            Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            InterludeDots(color = activeColor)
+                        val isActive = index == activeIndex
+                        val currentOnLineClick by rememberUpdatedState(onLineClick)
+                        val currentDoubleTap by rememberUpdatedState(doubleTapToggle)
+                        LyricLineItem(
+                            line = line,
+                            displayText = display.displayText(index, line.text),
+                            display = display,
+                            voice = display.voiceAt(index),
+                            isActive = isActive,
+                            activeIndex = activeIndex,
+                            distance = kotlin.math.abs(index - activeIndex),
+                            positionState = positionState,
+                            activeColor = activeColor,
+                            baseColor = baseColor,
+                            typeScale = settings.lyricTypeScale(),
+                            fontFamily = lyricFontFamily,
+                            holdRadius = follow.manualScrolling,
+                            instantRadius = follow.programmaticScrolling,
+                            browsingClear = browsingClear,
+                            onSeek = onLineClick?.let {
+                                remember(line.timeMs) {
+                                    { currentOnLineClick?.invoke(line.timeMs) }
+                                }
+                            },
+                            onDoubleTapToggle = doubleTapToggle?.let {
+                                remember { { currentDoubleTap?.invoke() } }
+                            },
+                        )
+                        when {
+                            showInterlude && isActive -> Box(
+                                // 间奏：呼吸点跟在刚唱完的当前行之后、下一行之前
+                                Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                InterludeDots(color = activeColor)
+                            }
+                            else -> Unit
                         }
                     }
-                    }
-                    }
                 }
-            // 手动滚离当前行时出现：点按把当前行滚回屏幕正中心并恢复跟随；
+            }
+            // 手动滚离当前行时出现：点按把当前行滚回目标中心并恢复跟随；
             // 底部留白避开歌词模式底部控制区（状态槽+进度+控制行约 164dp）
             ReturnToCurrentLineButton(
                 visible = follow.showReturnButton,
@@ -259,29 +284,33 @@ fun ImmersiveLyrics(
 private fun LyricLineItem(
     line: LyricLineUi,
     displayText: String,
-    voice: com.yieyu.core.domain.util.DuetVoice,
-    secondVoiceColor: Color,
-    showTranslation: Boolean,
-    showRoma: Boolean,
-    showPinyin: Boolean,
+    display: LyricDisplayState,
+    voice: DuetVoice,
     isActive: Boolean,
+    activeIndex: Int,
     distance: Int,
     positionState: State<Long>,
     activeColor: Color,
     baseColor: Color,
-    animationEnabled: Boolean,
-    intensity: Float,
     typeScale: LyricTypeScale,
     fontFamily: FontFamily,
     holdRadius: Boolean,
     instantRadius: Boolean,
-    onClick: (() -> Unit)?,
+    browsingClear: Boolean,
+    onSeek: (() -> Unit)?,
+    onDoubleTapToggle: (() -> Unit)?,
 ) {
+    val settings = LocalYieYuTokens.current.settings
+    val density = LocalDensity.current
     // Apple Music 焦点梯度：当前行缩放约 1.08、alpha=1；邻行 0.5、d2=0.35、远行 0.25。
     // alpha/scale 以 State 传给焦点层，只在 graphicsLayer 阶段读，不重组行内容。
-    val targetScale = if (isActive) 1f + 0.08f * intensity else 1f
+    // 浏览清晰中 alpha 全行拉满，找词时不靠猜。
     val scale = animateFloatAsState(
-        targetValue = if (animationEnabled) targetScale else 1f,
+        targetValue = when {
+            isActive && settings.lyricAnimationEnabled ->
+                1f + 0.08f * settings.lyricAnimationIntensity
+            else -> 1f
+        },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow,
@@ -289,130 +318,212 @@ private fun LyricLineItem(
         label = "lyric-scale",
     )
     val alpha = animateFloatAsState(
-        targetValue = LyricTiming.depthAlpha(distance),
-        animationSpec = tween(durationMillis = if (animationEnabled) 320 else 0),
+        targetValue = when {
+            browsingClear -> 1f
+            else -> LyricTiming.depthAlpha(distance)
+        },
+        animationSpec = tween(
+            durationMillis = when {
+                settings.lyricAnimationEnabled -> 320
+                else -> 0
+            },
+        ),
         label = "lyric-alpha",
+    )
+    val staggerOffset = rememberLyricStaggerOffset(
+        activeIndex = activeIndex,
+        distance = distance,
+        enabled = settings.lyricAnimationEnabled &&
+            settings.lyricStaggerScrollEnabled && !holdRadius,
+        staggerDelayMs = settings.lyricStaggerDelayMs,
+        scrollDurationMs = settings.lyricScrollDurationMs,
+        amplitudePx = with(density) { 14.dp.toPx() } *
+            settings.lyricAnimationIntensity,
     )
 
     // 合唱双色：第一声部左对齐用强调色，第二声部右对齐用派生色，
     // 合唱行（BOTH）保持原左对齐。非当前行也带声部色（弱化），
     // 一眼能看出接下来谁唱；当前行声部色全亮。
-    val isSecondVoice = voice == com.yieyu.core.domain.util.DuetVoice.SECOND
+    val isSecondVoice = voice == DuetVoice.SECOND
     val voiceColor = when (voice) {
-        com.yieyu.core.domain.util.DuetVoice.FIRST -> activeColor
-        com.yieyu.core.domain.util.DuetVoice.SECOND -> secondVoiceColor
-        com.yieyu.core.domain.util.DuetVoice.BOTH -> activeColor
+        DuetVoice.FIRST, DuetVoice.BOTH -> activeColor
+        DuetVoice.SECOND -> display.secondVoiceColor
     }
-    val textAlign = if (isSecondVoice) TextAlign.End else TextAlign.Start
-    val pinyin = rememberPinyinLine(displayText, showPinyin)
+    val currentColor = voiceColor
+    val textAlign = when {
+        isSecondVoice -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    val furigana = rememberFurigana(displayText, line.roma, display.furiganaMode)
+    val mainText = furigana?.mainText ?: displayText
+    val backingSegments = rememberBackingSegments(
+        mainText,
+        display.backingMarkerEnabled,
+    )
+    val pinyin = rememberPinyinLine(mainText, display.showPinyin)
 
     Column(
-        horizontalAlignment = if (isSecondVoice) Alignment.End else Alignment.Start,
+        horizontalAlignment = when {
+            isSecondVoice -> Alignment.End
+            else -> Alignment.Start
+        },
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (onClick != null) {
-                    Modifier.highlightClickable(shape = YieYuShapes.medium, clip = false, onClick = onClick)
-                } else {
-                    Modifier
-                },
-            )
-            // 焦点层（模糊+alpha+缩放一个 graphicsLayer）放在 padding 外层，
-            // 模糊溢出有空间、不被行边界切掉
+            .lyricTap(onSeek = onSeek, onDoubleTapToggle = onDoubleTapToggle)
+            // 焦点层（模糊+alpha+缩放+交错位移一个 graphicsLayer）放在
+            // padding 外层，模糊溢出有空间、不被行边界切掉
             .lyricFocusLayer(
                 distance = distance,
                 alpha = alpha,
                 scale = scale,
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
+                staggerOffset = staggerOffset,
+            )
+            .lyricCurrentLineBackground(
+                isActive = isActive,
+                enabled = display.currentLineHighlightEnabled,
             )
             .padding(
-                start = if (isSecondVoice) 64.dp else 24.dp,
+                start = when {
+                    isSecondVoice -> 64.dp
+                    else -> 24.dp
+                },
                 top = 4.dp,
-                end = if (isSecondVoice) 24.dp else 28.dp,
+                end = when {
+                    isSecondVoice -> 24.dp
+                    else -> 28.dp
+                },
                 bottom = 4.dp,
             ),
     ) {
-        // 拼音注音在汉字行上方小字；表外字保留原字，无可注汉字时整行不出现
-        pinyin?.let { text ->
-            Text(
-                text = text,
-                fontSize = typeScale.romaSp.sp,
-                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
-                fontFamily = fontFamily,
-                color = baseColor.copy(alpha = if (isActive) 0.75f else 0.55f),
-                textAlign = textAlign,
-            )
-        }
-        if (isActive && line.words.isNotEmpty()) {
-            WordByWordText(
-                words = line.words,
-                positionState = positionState,
-                activeColor = voiceColor,
-                dimColor = baseColor.copy(alpha = 0.45f),
-                fontSize = typeScale.immersiveSp.sp,
-                lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
-                fontFamily = fontFamily,
-            )
-        } else {
-            Text(
-                text = displayText,
-                fontSize = typeScale.immersiveSp.sp,
-                lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
-                fontFamily = fontFamily,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                color = when {
-                    isActive -> voiceColor
-                    voice == com.yieyu.core.domain.util.DuetVoice.BOTH -> baseColor
-                    else -> voiceColor.copy(alpha = 0.8f)
-                },
-                textAlign = textAlign,
-            )
-        }
-        // 译文 / 音译只在当前行展开，淡入 + 纵向展开，不挤跳版式；
-        // 开关关掉时整段不出现（缺译文的行本来就不显示，不编造）
-        AnimatedVisibility(
-            visible = isActive && showTranslation && line.translation != null,
-            enter = fadeIn(tween(300)) + expandVertically(tween(300)),
-            exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
-        ) {
-            Text(
-                text = line.translation.orEmpty(),
-                fontSize = typeScale.translationSp.sp,
-                lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,
-                fontFamily = fontFamily,
-                color = voiceColor.copy(alpha = 0.82f),
-                textAlign = textAlign,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-        AnimatedVisibility(
-            visible = isActive && showRoma && line.roma != null,
-            enter = fadeIn(tween(300)) + expandVertically(tween(300)),
-            exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
-        ) {
-            Text(
-                text = line.roma.orEmpty(),
-                fontSize = typeScale.romaSp.sp,
-                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
-                fontFamily = fontFamily,
-                color = baseColor.copy(alpha = 0.68f),
-                textAlign = textAlign,
-                modifier = Modifier.padding(top = 1.dp),
-            )
-        }
-        // 非当前行也保留译文的弱提示，避免滚动时信息忽有忽无
-        if (!isActive && showTranslation) {
-            line.translation?.let { text ->
-                Text(
-                    text = text,
-                    fontSize = typeScale.romaSp.sp,
-                    lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
-                    fontFamily = fontFamily,
-                    color = baseColor.copy(alpha = 0.55f),
-                    textAlign = textAlign,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+        // 原词/翻译/罗马音按用户顺序渲染，关掉的种类不在表里；
+        // 全关时策略表兜底原词，不留空白行
+        display.lineKinds.forEach { kind ->
+            when (kind) {
+                LyricLineKind.ORIGINAL -> Column(
+                    horizontalAlignment = when {
+                        isSecondVoice -> Alignment.End
+                        else -> Alignment.Start
+                    },
+                ) {
+                    // 拼音注音在汉字行上方小字；表外字保留原字，无可注汉字时整行不出现
+                    pinyin?.let { text ->
+                        Text(
+                            text = text,
+                            fontSize = typeScale.romaSp.sp,
+                            lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                            fontFamily = fontFamily,
+                            color = baseColor.copy(
+                                alpha = when {
+                                    isActive -> 0.75f
+                                    else -> 0.55f
+                                },
+                            ),
+                            textAlign = textAlign,
+                        )
+                    }
+                    // 振假名按模式贴在原词上方/下方；无注音数据整行不出现
+                    when (display.furiganaMode) {
+                        LyricFuriganaMode.ABOVE -> furigana?.let { annotation ->
+                            LyricFuriganaText(
+                                annotation = annotation.annotation,
+                                fontSize = typeScale.romaSp.sp,
+                                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                                fontFamily = fontFamily,
+                                color = baseColor.copy(alpha = 0.75f),
+                                textAlign = textAlign,
+                            )
+                        }
+                        LyricFuriganaMode.OFF, LyricFuriganaMode.BELOW -> Unit
+                    }
+                    LyricOriginalText(
+                        displayText = displayText,
+                        furigana = furigana,
+                        backingSegments = backingSegments,
+                        isActive = isActive,
+                        words = line.words,
+                        positionState = positionState,
+                        activeColor = currentColor,
+                        dimColor = baseColor.copy(alpha = 0.45f),
+                        plainColor = when {
+                            isActive -> currentColor
+                            voice == DuetVoice.BOTH -> baseColor
+                            else -> voiceColor.copy(alpha = 0.8f)
+                        },
+                        backingColor = display.secondVoiceColor,
+                        fontSize = typeScale.immersiveSp.sp,
+                        lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
+                        fontFamily = fontFamily,
+                        textAlign = textAlign,
+                        fontWeight = when {
+                            isActive -> FontWeight.SemiBold
+                            else -> FontWeight.Normal
+                        },
+                    )
+                    when (display.furiganaMode) {
+                        LyricFuriganaMode.BELOW -> furigana?.let { annotation ->
+                            LyricFuriganaText(
+                                annotation = annotation.annotation,
+                                fontSize = typeScale.romaSp.sp,
+                                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                                fontFamily = fontFamily,
+                                color = baseColor.copy(alpha = 0.75f),
+                                textAlign = textAlign,
+                            )
+                        }
+                        LyricFuriganaMode.OFF, LyricFuriganaMode.ABOVE -> Unit
+                    }
+                }
+                // 译文只在当前行展开，淡入 + 纵向展开，不挤跳版式；
+                // 缺译文的行本来就不显示，不编造
+                LyricLineKind.TRANSLATION -> {
+                    AnimatedVisibility(
+                        visible = isActive && line.translation != null,
+                        enter = fadeIn(tween(300)) + expandVertically(tween(300)),
+                        exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
+                    ) {
+                        Text(
+                            text = line.translation.orEmpty(),
+                            fontSize = typeScale.translationSp.sp,
+                            lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,
+                            fontFamily = fontFamily,
+                            color = currentColor.copy(alpha = 0.82f),
+                            textAlign = textAlign,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    // 非当前行也保留译文的弱提示，避免滚动时信息忽有忽无
+                    when {
+                        isActive -> Unit
+                        else -> line.translation?.let { text ->
+                            Text(
+                                text = text,
+                                fontSize = typeScale.romaSp.sp,
+                                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                                fontFamily = fontFamily,
+                                color = baseColor.copy(alpha = 0.55f),
+                                textAlign = textAlign,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
+                    }
+                }
+                LyricLineKind.ROMA -> AnimatedVisibility(
+                    visible = isActive && line.roma != null,
+                    enter = fadeIn(tween(300)) + expandVertically(tween(300)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
+                ) {
+                    Text(
+                        text = line.roma.orEmpty(),
+                        fontSize = typeScale.romaSp.sp,
+                        lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
+                        fontFamily = fontFamily,
+                        color = baseColor.copy(alpha = 0.68f),
+                        textAlign = textAlign,
+                        modifier = Modifier.padding(top = 1.dp),
+                    )
+                }
             }
         }
     }
@@ -425,6 +536,7 @@ fun activeLineIndex(lines: List<LyricLineUi>, positionMs: Long): Int {
     var result = -1
     while (lo <= hi) {
         val mid = (lo + hi) ushr 1
+        // 卫语句式分支：中点时间决定收哪半边
         if (lines[mid].timeMs <= positionMs) {
             result = mid
             lo = mid + 1

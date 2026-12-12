@@ -3,7 +3,11 @@ package com.yieyu.core.domain.codec
 import com.yieyu.core.domain.model.AccentMode
 import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.LyricCenterBasis
+import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.LyricFuriganaMode
+import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.TextMode
 import com.yieyu.core.domain.model.ThemeSettings
@@ -64,6 +68,33 @@ object ThemeSettingsCodec {
             appendLine(
                 "playerVideoWallpaperEnabled=${s.playerVideoWallpaperEnabled}",
             )
+            appendLine("lyricOriginalEnabled=${s.lyricOriginalEnabled}")
+            appendLine(
+                "lyricLineOrder=" +
+                    s.lyricLineOrder.joinToString(",") { it.name },
+            )
+            appendLine(
+                "lyricCurrentLineHighlightEnabled=" +
+                    s.lyricCurrentLineHighlightEnabled,
+            )
+            appendLine(
+                "lyricDoubleTapToggleEnabled=${s.lyricDoubleTapToggleEnabled}",
+            )
+            appendLine("lyricFuriganaMode=${s.lyricFuriganaMode.name}")
+            appendLine("lyricBackingMarkerEnabled=${s.lyricBackingMarkerEnabled}")
+            appendLine("lyricCenterBasis=${s.lyricCenterBasis.name}")
+            appendLine("lyricCenterReference=${s.lyricCenterReference.name}")
+            appendLine("lyricCenterOffsetPercent=${s.lyricCenterOffsetPercent}")
+            appendLine("lyricWordFeatherEnabled=${s.lyricWordFeatherEnabled}")
+            appendLine(
+                "lyricWordFeatherWidthPercent=${s.lyricWordFeatherWidthPercent}",
+            )
+            appendLine("lyricWordWaveEnabled=${s.lyricWordWaveEnabled}")
+            appendLine("lyricStaggerScrollEnabled=${s.lyricStaggerScrollEnabled}")
+            appendLine("lyricScrollDurationMs=${s.lyricScrollDurationMs}")
+            appendLine("lyricStaggerDelayMs=${s.lyricStaggerDelayMs}")
+            appendLine("lyricBlurDistanceLines=${s.lyricBlurDistanceLines}")
+            appendLine("lyricBrowseClearEnabled=${s.lyricBrowseClearEnabled}")
         }.trimEnd()
     }
 
@@ -167,6 +198,58 @@ object ThemeSettingsCodec {
                     ?.let {
                         result.copy(playerVideoWallpaperEnabled = it)
                     } ?: result
+                // 旧数据没有歌词显示设置组（v10 及更早）：保持各自默认值；
+                // 枚举名不认识回退默认档，顺序表未知种类丢弃、缺失由
+                // normalized() 去重补齐，数值超界同样在 normalized() 钳制
+                "lyricOriginalEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricOriginalEnabled = it) } ?: result
+                "lyricLineOrder" -> result.copy(
+                    lyricLineOrder = value.split(',')
+                        .mapNotNull { name ->
+                            LyricLineKind.entries
+                                .firstOrNull { it.name == name.trim() }
+                        },
+                )
+                "lyricCurrentLineHighlightEnabled" ->
+                    value.toBooleanStrictOrNull()?.let {
+                        result.copy(lyricCurrentLineHighlightEnabled = it)
+                    } ?: result
+                "lyricDoubleTapToggleEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricDoubleTapToggleEnabled = it) }
+                    ?: result
+                "lyricFuriganaMode" -> result.copy(
+                    lyricFuriganaMode = LyricFuriganaMode.fromName(value),
+                )
+                "lyricBackingMarkerEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricBackingMarkerEnabled = it) }
+                    ?: result
+                "lyricCenterBasis" -> result.copy(
+                    lyricCenterBasis = LyricCenterBasis.fromName(value),
+                )
+                "lyricCenterReference" -> result.copy(
+                    lyricCenterReference = LyricCenterReference.fromName(value),
+                )
+                "lyricCenterOffsetPercent" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricCenterOffsetPercent = it) }
+                    ?: result
+                "lyricWordFeatherEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricWordFeatherEnabled = it) } ?: result
+                "lyricWordFeatherWidthPercent" -> value.toFloatOrNull()
+                    ?.let { result.copy(lyricWordFeatherWidthPercent = it) }
+                    ?: result
+                "lyricWordWaveEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricWordWaveEnabled = it) } ?: result
+                "lyricStaggerScrollEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricStaggerScrollEnabled = it) }
+                    ?: result
+                "lyricScrollDurationMs" -> value.toIntOrNull()
+                    ?.let { result.copy(lyricScrollDurationMs = it) } ?: result
+                "lyricStaggerDelayMs" -> value.toIntOrNull()
+                    ?.let { result.copy(lyricStaggerDelayMs = it) } ?: result
+                "lyricBlurDistanceLines" -> value.toIntOrNull()
+                    ?.let { result.copy(lyricBlurDistanceLines = it) } ?: result
+                "lyricBrowseClearEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let { result.copy(lyricBrowseClearEnabled = it) } ?: result
                 else -> result
             }
         }

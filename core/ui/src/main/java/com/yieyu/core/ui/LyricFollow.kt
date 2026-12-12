@@ -37,6 +37,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yieyu.core.domain.model.LyricCenterBasis
+import com.yieyu.core.domain.model.LyricCenterReference
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -83,6 +85,46 @@ fun lyricScreenCenterInListPx(
     if (rootHeightPx <= 0 || viewportPx <= 0f) return viewportPx / 2f
     return (rootHeightPx / 2f - listTopInRootPx).coerceIn(0f, viewportPx)
 }
+
+/**
+ * 当前行目标中心（列表坐标 px）：参照中心决定落点原点，
+ * 基准决定偏移百分比的分母，两者正交、策略表分开算：
+ * - 参照 APP_WINDOW = 应用窗口（屏幕）正中心换算到列表坐标，
+ *   LYRIC_AREA = 歌词视口自身中心；
+ * - 偏移 = [offsetPercent]% × 基准高（SCREEN = 窗口高，
+ *   LYRIC_AREA = 视口高），正值下移；结果钳在视口内保证滚得到。
+ * 量不到窗口高时 SCREEN 基准退回视口高，不让偏移凭空放大。
+ */
+fun lyricDesiredCenterPx(
+    basis: LyricCenterBasis,
+    reference: LyricCenterReference,
+    offsetPercent: Float,
+    viewportPx: Float,
+    rootHeightPx: Int,
+    listTopInRootPx: Float,
+): Float {
+    val referenceCenterPx = when (reference) {
+        LyricCenterReference.APP_WINDOW ->
+            lyricScreenCenterInListPx(rootHeightPx, listTopInRootPx, viewportPx)
+        LyricCenterReference.LYRIC_AREA -> viewportPx / 2f
+    }
+    val basisHeightPx = when (basis) {
+        LyricCenterBasis.SCREEN ->
+            rootHeightPx.toFloat().takeIf { it > 0f } ?: viewportPx
+        LyricCenterBasis.LYRIC_AREA -> viewportPx
+    }
+    val offsetPx = offsetPercent.coerceIn(-50f, 50f) / 100f * basisHeightPx
+    return (referenceCenterPx + offsetPx).coerceIn(0f, viewportPx)
+}
+
+/**
+ * 播放页歌词窗的目标中心：窗本身就是参照（窗口中心），
+ * 偏移按窗口高百分比平移——屏幕基准/参照只管全屏沉浸歌词，
+ * 否则默认设置会把歌词窗当前行顶到窗底。
+ */
+fun lyricWindowCenterPx(viewportPx: Float, offsetPercent: Float): Float =
+    (viewportPx / 2f + offsetPercent.coerceIn(-50f, 50f) / 100f * viewportPx)
+        .coerceIn(0f, viewportPx)
 
 /**
  * 让首/末行也能居中的上下内边距：首行中心最小只能到
@@ -164,6 +206,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         estimatedItemPx: Float,
         animate: Boolean,
         tolerancePx: Float,
+        scrollDurationMs: Int = DEFAULT_SCROLL_DURATION_MS,
     ): Boolean {
         if (targetIndex < 0) return false
         val total = listState.layoutInfo.totalItemsCount
@@ -187,7 +230,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
             val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: return false
             if (abs(delta) > 1f) {
                 if (animate) {
-                    listState.animateScrollBy(delta, tween(durationMillis = 380))
+                    listState.animateScrollBy(delta, tween(durationMillis = scrollDurationMs.coerceAtLeast(0)))
                 } else {
                     listState.scrollBy(delta)
                     withFrameNanos { }
@@ -222,6 +265,8 @@ fun rememberLyricFollowState(
     estimatedItemPx: Float,
     offCenterThresholdPx: Float,
     animationEnabled: Boolean,
+    /** 跟随滚动动画时长（设置 lyricScrollDurationMs）；错落延迟在行级实现 */
+    scrollDurationMs: Int = DEFAULT_SCROLL_DURATION_MS,
 ): LyricFollowState {
     val follow = key(linesKey) {
         val listState = rememberLazyListState(
@@ -299,6 +344,7 @@ fun rememberLyricFollowState(
             estimatedItemPx = estimatedItemPx,
             animate = animate,
             tolerancePx = offCenterThresholdPx,
+            scrollDurationMs = scrollDurationMs,
         )
         follow.firstFollowDone = true
         if (centered) follow.userBrowsing = false
@@ -315,6 +361,7 @@ fun rememberLyricFollowState(
                 estimatedItemPx = estimatedItemPx,
                 animate = animationEnabled,
                 tolerancePx = offCenterThresholdPx,
+                scrollDurationMs = scrollDurationMs,
             )
             if (recentered) follow.userBrowsing = false
         }
@@ -375,6 +422,7 @@ fun ReturnToCurrentLineButton(
     }
 }
 
+private const val DEFAULT_SCROLL_DURATION_MS = 380
 private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
 private const val PROGRAMMATIC_GRACE_MS = 300L
 private const val LAYOUT_SETTLE_TIMEOUT_MS = 600L

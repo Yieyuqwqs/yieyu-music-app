@@ -7,6 +7,10 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AccentMode
 import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.LyricCenterBasis
+import com.yieyu.core.domain.model.LyricCenterReference
+import com.yieyu.core.domain.model.LyricFuriganaMode
+import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.domain.repository.AudioEffectOptions
@@ -180,6 +184,94 @@ class BackupCodecTest {
             true,
             BackupCodec.decode(on).theme?.playerVideoWallpaperEnabled,
         )
+    }
+
+    @Test
+    fun lyricDisplaySettingsV11_roundTripAndDefaultsAbsent() {
+        // 非默认值整组往返
+        val exported = export(
+            theme = ThemeSettings(
+                lyricOriginalEnabled = false,
+                lyricLineOrder = listOf(
+                    LyricLineKind.TRANSLATION,
+                    LyricLineKind.ROMA,
+                    LyricLineKind.ORIGINAL,
+                ),
+                lyricCurrentLineHighlightEnabled = false,
+                lyricDoubleTapToggleEnabled = false,
+                lyricFuriganaMode = LyricFuriganaMode.ABOVE,
+                lyricBackingMarkerEnabled = true,
+                lyricCenterBasis = LyricCenterBasis.LYRIC_AREA,
+                lyricCenterReference = LyricCenterReference.LYRIC_AREA,
+                lyricCenterOffsetPercent = 12.5f,
+                lyricWordFeatherEnabled = false,
+                lyricWordFeatherWidthPercent = 20f,
+                lyricWordWaveEnabled = true,
+                lyricStaggerScrollEnabled = false,
+                lyricScrollDurationMs = 300,
+                lyricStaggerDelayMs = 0,
+                lyricBlurDistanceLines = 2,
+                lyricBrowseClearEnabled = false,
+            ),
+        )
+        val theme = BackupCodec.decode(exported).theme
+        assertEquals(false, theme?.lyricOriginalEnabled)
+        assertEquals(
+            listOf(
+                LyricLineKind.TRANSLATION,
+                LyricLineKind.ROMA,
+                LyricLineKind.ORIGINAL,
+            ),
+            theme?.lyricLineOrder,
+        )
+        assertEquals(false, theme?.lyricCurrentLineHighlightEnabled)
+        assertEquals(false, theme?.lyricDoubleTapToggleEnabled)
+        assertEquals(LyricFuriganaMode.ABOVE, theme?.lyricFuriganaMode)
+        assertEquals(true, theme?.lyricBackingMarkerEnabled)
+        assertEquals(LyricCenterBasis.LYRIC_AREA, theme?.lyricCenterBasis)
+        assertEquals(
+            LyricCenterReference.LYRIC_AREA,
+            theme?.lyricCenterReference,
+        )
+        assertEquals(12.5f, theme?.lyricCenterOffsetPercent)
+        assertEquals(false, theme?.lyricWordFeatherEnabled)
+        assertEquals(20f, theme?.lyricWordFeatherWidthPercent)
+        assertEquals(true, theme?.lyricWordWaveEnabled)
+        assertEquals(false, theme?.lyricStaggerScrollEnabled)
+        assertEquals(300, theme?.lyricScrollDurationMs)
+        assertEquals(0, theme?.lyricStaggerDelayMs)
+        assertEquals(2, theme?.lyricBlurDistanceLines)
+        assertEquals(false, theme?.lyricBrowseClearEnabled)
+        // 默认值整组缺席，与旧备份同形、校验和不受影响；解码回填默认
+        val oldStyle = export(theme = ThemeSettings())
+        listOf(
+            "lyricOriginalEnabled", "lyricLineOrder",
+            "lyricCurrentLineHighlightEnabled", "lyricDoubleTapToggleEnabled",
+            "lyricFuriganaMode", "lyricBackingMarkerEnabled",
+            "lyricCenterBasis", "lyricCenterReference",
+            "lyricCenterOffsetPercent", "lyricWordFeatherEnabled",
+            "lyricWordFeatherWidthPercent", "lyricWordWaveEnabled",
+            "lyricStaggerScrollEnabled", "lyricScrollDurationMs",
+            "lyricStaggerDelayMs", "lyricBlurDistanceLines",
+            "lyricBrowseClearEnabled",
+        ).forEach { key ->
+            assertFalse("默认备份不应含 $key", oldStyle.contains(key))
+        }
+        val oldTheme = BackupCodec.decode(oldStyle).theme
+        assertEquals(true, oldTheme?.lyricOriginalEnabled)
+        assertEquals(LyricLineKind.entries, oldTheme?.lyricLineOrder)
+        assertEquals(LyricFuriganaMode.OFF, oldTheme?.lyricFuriganaMode)
+        assertEquals(LyricCenterBasis.SCREEN, oldTheme?.lyricCenterBasis)
+        assertEquals(
+            LyricCenterReference.APP_WINDOW,
+            oldTheme?.lyricCenterReference,
+        )
+        assertEquals(0f, oldTheme?.lyricCenterOffsetPercent)
+        assertEquals(50f, oldTheme?.lyricWordFeatherWidthPercent)
+        assertEquals(600, oldTheme?.lyricScrollDurationMs)
+        assertEquals(50, oldTheme?.lyricStaggerDelayMs)
+        assertEquals(4, oldTheme?.lyricBlurDistanceLines)
+        assertEquals(true, oldTheme?.lyricBrowseClearEnabled)
     }
 
     @Test

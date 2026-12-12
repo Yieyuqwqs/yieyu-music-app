@@ -2,7 +2,11 @@ package com.yieyu.core.domain.codec
 
 import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.LyricCenterBasis
+import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
+import com.yieyu.core.domain.model.LyricFuriganaMode
+import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.TextMode
 import com.yieyu.core.domain.model.ThemeSettings
@@ -272,5 +276,121 @@ class ThemeSettingsCodecTest {
         val old = ThemeSettingsCodec.decode("schemaVersion=9\nblurRadiusDp=10")
         assertEquals(true, old.playerVideoWallpaperEnabled)
         assertEquals(ThemeSettings.CURRENT_SCHEMA_VERSION, old.schemaVersion)
+    }
+
+    @Test
+    fun lyricDisplaySettingsV11_roundTrip() {
+        val settings = ThemeSettings(
+            lyricOriginalEnabled = false,
+            lyricLineOrder = listOf(
+                LyricLineKind.ROMA,
+                LyricLineKind.ORIGINAL,
+                LyricLineKind.TRANSLATION,
+            ),
+            lyricCurrentLineHighlightEnabled = false,
+            lyricDoubleTapToggleEnabled = false,
+            lyricFuriganaMode = LyricFuriganaMode.BELOW,
+            lyricBackingMarkerEnabled = true,
+            lyricCenterBasis = LyricCenterBasis.LYRIC_AREA,
+            lyricCenterReference = LyricCenterReference.LYRIC_AREA,
+            lyricCenterOffsetPercent = -12.5f,
+            lyricWordFeatherEnabled = false,
+            lyricWordFeatherWidthPercent = 80f,
+            lyricWordWaveEnabled = true,
+            lyricStaggerScrollEnabled = false,
+            lyricScrollDurationMs = 900,
+            lyricStaggerDelayMs = 120,
+            lyricBlurDistanceLines = 7,
+            lyricBrowseClearEnabled = false,
+        )
+        assertEquals(
+            settings,
+            ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)),
+        )
+        assertEquals(11, ThemeSettings.CURRENT_SCHEMA_VERSION)
+    }
+
+    @Test
+    fun lyricDisplaySettingsV11_oldDataDefaults() {
+        // v10 数据没有歌词显示设置组：逐项回退默认并升到 v11
+        val old = ThemeSettingsCodec.decode("schemaVersion=10\nblurRadiusDp=10")
+        assertEquals(11, old.schemaVersion)
+        assertEquals(true, old.lyricOriginalEnabled)
+        assertEquals(LyricLineKind.entries, old.lyricLineOrder)
+        assertEquals(true, old.lyricCurrentLineHighlightEnabled)
+        assertEquals(true, old.lyricDoubleTapToggleEnabled)
+        assertEquals(LyricFuriganaMode.OFF, old.lyricFuriganaMode)
+        assertEquals(false, old.lyricBackingMarkerEnabled)
+        assertEquals(LyricCenterBasis.SCREEN, old.lyricCenterBasis)
+        assertEquals(LyricCenterReference.APP_WINDOW, old.lyricCenterReference)
+        assertEquals(0f, old.lyricCenterOffsetPercent)
+        assertEquals(true, old.lyricWordFeatherEnabled)
+        assertEquals(50f, old.lyricWordFeatherWidthPercent)
+        assertEquals(false, old.lyricWordWaveEnabled)
+        assertEquals(true, old.lyricStaggerScrollEnabled)
+        assertEquals(600, old.lyricScrollDurationMs)
+        assertEquals(50, old.lyricStaggerDelayMs)
+        assertEquals(4, old.lyricBlurDistanceLines)
+        assertEquals(true, old.lyricBrowseClearEnabled)
+    }
+
+    @Test
+    fun lyricDisplaySettingsV11_clampsDedupsAndFallsBack() {
+        val decoded = ThemeSettingsCodec.decode(
+            "lyricLineOrder=ROMA,ROMA,FUTURE,ORIGINAL" +
+                "\nlyricFuriganaMode=FUTURE" +
+                "\nlyricCenterBasis=FUTURE" +
+                "\nlyricCenterReference=FUTURE" +
+                "\nlyricCenterOffsetPercent=999" +
+                "\nlyricWordFeatherWidthPercent=-5" +
+                "\nlyricScrollDurationMs=99999" +
+                "\nlyricStaggerDelayMs=-1" +
+                "\nlyricBlurDistanceLines=99",
+        )
+        // 去重保序 + 缺失种类补末尾；未知种类丢弃
+        assertEquals(
+            listOf(
+                LyricLineKind.ROMA,
+                LyricLineKind.ORIGINAL,
+                LyricLineKind.TRANSLATION,
+            ),
+            decoded.lyricLineOrder,
+        )
+        assertEquals(LyricFuriganaMode.OFF, decoded.lyricFuriganaMode)
+        assertEquals(LyricCenterBasis.SCREEN, decoded.lyricCenterBasis)
+        assertEquals(LyricCenterReference.APP_WINDOW, decoded.lyricCenterReference)
+        assertEquals(50f, decoded.lyricCenterOffsetPercent)
+        assertEquals(0f, decoded.lyricWordFeatherWidthPercent)
+        assertEquals(1_500, decoded.lyricScrollDurationMs)
+        assertEquals(0, decoded.lyricStaggerDelayMs)
+        assertEquals(8, decoded.lyricBlurDistanceLines)
+        // normalized 同样钳制下界与 NaN 回退
+        val normalized = ThemeSettings(
+            lyricLineOrder = emptyList(),
+            lyricCenterOffsetPercent = Float.NaN,
+            lyricWordFeatherWidthPercent = 999f,
+            lyricScrollDurationMs = 1,
+            lyricStaggerDelayMs = 999,
+            lyricBlurDistanceLines = 0,
+        ).normalized()
+        assertEquals(LyricLineKind.entries, normalized.lyricLineOrder)
+        assertEquals(0f, normalized.lyricCenterOffsetPercent)
+        assertEquals(100f, normalized.lyricWordFeatherWidthPercent)
+        assertEquals(100, normalized.lyricScrollDurationMs)
+        assertEquals(200, normalized.lyricStaggerDelayMs)
+        assertEquals(1, normalized.lyricBlurDistanceLines)
+        // 枚举标签与 fromName 回退
+        assertEquals("原词", LyricLineKind.ORIGINAL.label)
+        assertEquals("翻译", LyricLineKind.TRANSLATION.label)
+        assertEquals("罗马音", LyricLineKind.ROMA.label)
+        assertEquals("关闭", LyricFuriganaMode.OFF.label)
+        assertEquals("上方", LyricFuriganaMode.ABOVE.label)
+        assertEquals("下方", LyricFuriganaMode.BELOW.label)
+        assertEquals("基于屏幕", LyricCenterBasis.SCREEN.label)
+        assertEquals("基于歌词区域", LyricCenterBasis.LYRIC_AREA.label)
+        assertEquals("应用窗口中心", LyricCenterReference.APP_WINDOW.label)
+        assertEquals("歌词区域中心", LyricCenterReference.LYRIC_AREA.label)
+        assertEquals(LyricLineKind.ORIGINAL, LyricLineKind.fromName(null))
+        assertEquals(LyricFuriganaMode.ABOVE, LyricFuriganaMode.fromName("ABOVE"))
     }
 }

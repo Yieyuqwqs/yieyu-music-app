@@ -1464,6 +1464,7 @@ private fun ImmersiveLyricsLeaf(
         positionState = positionState,
         modifier = modifier,
         onLineClick = { onIntent(PlayerIntent.SeekCommit(it)) },
+        onDoubleTapToggle = { onIntent(PlayerIntent.TogglePlay) },
         artist = state.song?.artist.orEmpty(),
     )
 }
@@ -1481,6 +1482,7 @@ private fun LyricWindowLeaf(
         positionState = positionState,
         height = height,
         onLineClick = { onIntent(PlayerIntent.SeekCommit(it)) },
+        onDoubleTapToggle = { onIntent(PlayerIntent.TogglePlay) },
         artist = state.song?.artist.orEmpty(),
     )
 }
