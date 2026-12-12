@@ -108,6 +108,24 @@ fun lyricContentPaddingPx(viewportPx: Float, desiredCenterPx: Float): Float = wh
         .coerceAtLeast(0f)
 }
 
+/** 目标行实测中心距目标中心的偏差（px）：正=偏下，负=偏上 */
+fun lyricLandingDeltaPx(
+    itemOffsetPx: Int,
+    itemSizePx: Int,
+    desiredCenterPx: Float,
+): Float = itemOffsetPx + itemSizePx / 2f - desiredCenterPx
+
+/**
+ * 落点复查判定：居中运行结束不等于落到中心——滚动被布局变化
+ * 吸收、粗落点估算偏差、目标行不在可见区时，旧实现直接返回，
+ * 落点偏了就一直偏到下一句。完成前必须实测：不可见（null）
+ * 或偏出容差都要再居中，容差内才算真完成。
+ */
+fun lyricLandingNeedsRecheck(
+    measuredDeltaPx: Float?,
+    tolerancePx: Float = LANDING_TOLERANCE_PX,
+): Boolean = measuredDeltaPx == null || abs(measuredDeltaPx) > tolerancePx
+
 /** 歌词行下标 → LazyColumn 下标（前奏呼吸点占一个 item 时整体后移） */
 fun lyricLazyIndex(activeIndex: Int, hasPreludeItem: Boolean): Int =
     when {
@@ -243,6 +261,14 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
         fingerDown = false
         fingerDownAtMs = 0L
     }
+
+    /** 目标行实测落点偏差；不在可见区为 null（不拿外推冒充落点） */
+    private fun measuredLandingDeltaPx(
+        targetIndex: Int,
+        desiredCenterPx: Float,
+    ): Float? = listState.layoutInfo.visibleItemsInfo
+        .firstOrNull { it.index == targetIndex }
+        ?.let { lyricLandingDeltaPx(it.offset, it.size, desiredCenterPx) }
 
     /**
      * 精确吸附到中心：不在可见区先粗落点进布局，再按实测偏差
@@ -385,6 +411,9 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
      * 再不居中、当前行一路沉底；手动让路后也要等下一句换行
      * 才有新请求，暂停/长间奏时永远不回中心。控制器自身被
      * 取消（切歌/离页）由 ensureActive 原样上抛，不误吞。
+     * 每次运行结束还要落点复查（实测偏差，见
+     * [lyricLandingNeedsRecheck]）：完成不等于居中，偏出容差
+     * 同一请求内精确纠偏，有界次数后才返回。
      */
     internal suspend fun center(
         targetIndexState: State<Int>,
@@ -395,14 +424,28 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
         animationEnabledState: State<Boolean>,
         scrollDurationState: State<Int>,
     ) {
+        var rechecks = 0
+        var attemptedTargetIndex = targetIndexState.value
         while (true) {
             val completed = try {
                 awaitManualEnd()
                 val targetIndex = targetIndexState.value
+                attemptedTargetIndex = targetIndex
                 val total = listState.layoutInfo.totalItemsCount
                 when {
                     targetIndex < 0 ||
                         (total > 0 && targetIndex >= total) -> true
+                    // 落点复查没过：精确吸附纠偏，不再走弹簧慢慢追
+                    rechecks > 0 -> {
+                        snapToCenter(
+                            targetIndex = targetIndex,
+                            desiredCenterPx = desiredCenterState.value,
+                            contentPaddingPx = contentPaddingState.value,
+                            estimatedItemPx = estimatedItemPx,
+                        )
+                        placed = true
+                        true
+                    }
                     !placed || !animationEnabledState.value -> {
                         snapToCenter(
                             targetIndex = targetIndex,
@@ -438,8 +481,47 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                 false
             }
             when {
-                completed -> return
-                else -> Unit
+                !completed -> Unit
+                else -> {
+                    // 落点复查：等一帧让滚动落进布局，再实测目标行
+                    // 中心；布局随后变化（底部控制区收缩/译文行高）
+                    // 也在短延迟后复测一次。偏出容差或不可见就在
+                    // 同一请求内精确纠偏（有界次数，防布局抖动死循环），
+                    // 不把残差留给下一句。复查期间换行交给下一轮
+                    // 弹簧自然跟随；手动接管则让路续跑。
+                    // null = 手动接管打断复查：不算落点失败、不消耗
+                    // 纠偏次数，等手动停稳后同一请求续跑
+                    val verified: Boolean? = try {
+                        withFrameNanos { }
+                        delay(LANDING_RECHECK_DELAY_MS)
+                        val targetIndex = targetIndexState.value
+                        val total = listState.layoutInfo.totalItemsCount
+                        when {
+                            manualActive(System.currentTimeMillis()) -> null
+                            // 复查期间已换行：新请求已在 collect 队列，
+                            // 交给下一轮弹簧自然跟随，不吸附跳过去
+                            targetIndex != attemptedTargetIndex -> true
+                            targetIndex < 0 ||
+                                (total > 0 && targetIndex >= total) -> true
+                            else -> !lyricLandingNeedsRecheck(
+                                measuredLandingDeltaPx(
+                                    targetIndex,
+                                    desiredCenterState.value,
+                                ),
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        velocityPxPerSec = 0f
+                        null
+                    }
+                    when {
+                        verified == true ||
+                            rechecks >= MAX_LANDING_RECHECKS -> return
+                        verified == false -> rechecks++
+                        else -> Unit
+                    }
+                }
             }
         }
     }
@@ -556,3 +638,6 @@ private const val MANUAL_POLL_MS = 50L
 private const val PROGRAMMATIC_GRACE_MS = 300L
 private const val MIN_SPRING_CAP_MS = 1_200f
 private const val SNAP_FRAMES = 8
+private const val LANDING_TOLERANCE_PX = 2f
+private const val LANDING_RECHECK_DELAY_MS = 120L
+private const val MAX_LANDING_RECHECKS = 3

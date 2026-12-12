@@ -63,94 +63,46 @@ class ResolvePriorityTest {
     }
 
     @Test
-    fun plan_defaultOrderWorkingChannelFirstPerPlatform() {
+    fun plan_defaultOrderRestoresOldGatewaySingleLane() {
         val d = ResolveChannel.DEFAULT_ORDER
-        fun plan(platform: MusicPlatform, disabled: Set<ResolveChannel> = emptySet()) =
-            ResolvePlan.of(d, disabled, platform).channels
-        // 网易云/酷我无直连：网关旧路打头（成功零额外请求），不行走脚本
-        assertEquals(
-            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
-            plan(MusicPlatform.NETEASE),
-        )
-        assertEquals(
-            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
-            plan(MusicPlatform.KUWO),
-        )
-        // 有直连的先直连，不行本地网关，再不行脚本
-        for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {
-            assertEquals(
-                listOf(
-                    ResolveChannel.DIRECT, ResolveChannel.GATEWAY, ResolveChannel.CUSTOM,
-                ),
-                plan(platform),
-            )
+        fun plan(
+            platform: MusicPlatform,
+            disabled: Set<ResolveChannel> = emptySet(),
+        ) = ResolvePlan.of(d, disabled, platform).channels
+
+        // 旧路语义：默认序下网关有映射的平台只走网关一条，
+        // 直连/脚本不排队、不成功即停截走网关，本机网关也不例外。
+        for (platform in listOf(
+            MusicPlatform.NETEASE,
+            MusicPlatform.QQ,
+            MusicPlatform.KUGOU,
+            MusicPlatform.KUWO,
+        )) {
+            assertEquals(listOf(ResolveChannel.GATEWAY), plan(platform))
         }
-        // 汽水无脚本码：直连→网关；哔哩/JOOX 只有直连，不白打网关
-        assertEquals(
-            listOf(ResolveChannel.DIRECT, ResolveChannel.GATEWAY),
-            plan(MusicPlatform.QISHUI),
-        )
-        assertEquals(listOf(ResolveChannel.DIRECT), plan(MusicPlatform.BILIBILI))
-        assertEquals(listOf(ResolveChannel.DIRECT), plan(MusicPlatform.JOOX))
-        // 番茄全无实现：空计划，组装层如实报未接入
+        // 网关无映射或直链加密不可播的平台保留原本能用的直连单路，
+        // 不为了恢复旧路把能播的平台打回不可播。
+        for (platform in listOf(
+            MusicPlatform.QISHUI,
+            MusicPlatform.BILIBILI,
+            MusicPlatform.JOOX,
+        )) {
+            assertEquals(listOf(ResolveChannel.DIRECT), plan(platform))
+        }
         assertEquals(emptyList<ResolveChannel>(), plan(MusicPlatform.FANQIE))
-        // 关掉打头的：剩下的能用通道串行顶上
+
+        // 用户明确关掉默认单路后，其余启用且有实现的通道才串行顶上。
         assertEquals(
-            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
-            plan(MusicPlatform.QQ, setOf(ResolveChannel.DIRECT)),
+            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.QQ, setOf(ResolveChannel.GATEWAY)),
         )
         assertEquals(
             listOf(ResolveChannel.CUSTOM),
             plan(MusicPlatform.NETEASE, setOf(ResolveChannel.GATEWAY)),
         )
-    }
-
-    @Test
-    fun plan_localGatewayFirstOnDefaultOrder() {
-        val d = ResolveChannel.DEFAULT_ORDER
-        fun plan(
-            platform: MusicPlatform,
-            disabled: Set<ResolveChannel> = emptySet(),
-            order: List<ResolveChannel> = d,
-        ) = ResolvePlan.of(order, disabled, platform, localGateway = true).channels
-        // 自建本机网关打头：QQ/酷狗不再先串行等一整趟直连才轮到
-        // 用户自己的网关，直连退为兜底、脚本最后
-        for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {
-            assertEquals(
-                listOf(
-                    ResolveChannel.GATEWAY, ResolveChannel.DIRECT, ResolveChannel.CUSTOM,
-                ),
-                plan(platform),
-            )
-        }
-        // 网易云/酷我本来就网关打头，不变
         assertEquals(
-            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
-            plan(MusicPlatform.NETEASE),
-        )
-        // 汽水例外：网关链加密不可播，仍直连打头，不白打梯子
-        assertEquals(
-            listOf(ResolveChannel.DIRECT, ResolveChannel.GATEWAY),
-            plan(MusicPlatform.QISHUI),
-        )
-        // 无网关实现的平台不受影响
-        assertEquals(listOf(ResolveChannel.DIRECT), plan(MusicPlatform.BILIBILI))
-        // 网关被关掉：直连顶上，不因本地网关标记冒出已关通道
-        assertEquals(
-            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
-            plan(MusicPlatform.QQ, setOf(ResolveChannel.GATEWAY)),
-        )
-        // 用户排过序：尊重用户序，本地网关不插队
-        assertEquals(
-            listOf(
-                ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
-            ),
-            plan(
-                MusicPlatform.QQ,
-                order = listOf(
-                    ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
-                ),
-            ),
+            listOf(ResolveChannel.GATEWAY),
+            plan(MusicPlatform.QISHUI, setOf(ResolveChannel.DIRECT)),
         )
     }
 
