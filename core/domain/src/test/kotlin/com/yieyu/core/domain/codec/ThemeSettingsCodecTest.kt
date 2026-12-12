@@ -308,14 +308,14 @@ class ThemeSettingsCodecTest {
             settings,
             ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)),
         )
-        assertEquals(12, ThemeSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(13, ThemeSettings.CURRENT_SCHEMA_VERSION)
     }
 
     @Test
     fun lyricDisplaySettingsV11_oldDataDefaults() {
         // v10 数据没有歌词显示设置组：逐项回退默认并升到 v11
         val old = ThemeSettingsCodec.decode("schemaVersion=10\nblurRadiusDp=10")
-        assertEquals(12, old.schemaVersion)
+        assertEquals(13, old.schemaVersion)
         assertEquals(null, old.lyricSungColorArgb)
         assertEquals(null, old.lyricUnsungColorArgb)
         assertEquals(true, old.lyricOriginalEnabled)
@@ -394,5 +394,21 @@ class ThemeSettingsCodecTest {
         assertEquals("歌词区域中心", LyricCenterReference.LYRIC_AREA.label)
         assertEquals(LyricLineKind.ORIGINAL, LyricLineKind.fromName(null))
         assertEquals(LyricFuriganaMode.ABOVE, LyricFuriganaMode.fromName("ABOVE"))
+    }
+
+    @Test
+    fun lyricCenterOffsetV13_migrationResetsTrappedOffsetOnce() {
+        // v12 存量偏移 +50% 把当前行钉在屏幕最底下（语义陷阱）：
+        // 迁移一次性回正到屏幕正中心
+        val migrated = ThemeSettingsCodec.decode(
+            "schemaVersion=12\nlyricCenterOffsetPercent=50",
+        )
+        assertEquals(13, migrated.schemaVersion)
+        assertEquals(0f, migrated.lyricCenterOffsetPercent)
+        // v13 之后用户再拖偏移照常生效，不再被清
+        val kept = ThemeSettingsCodec.decode(
+            "schemaVersion=13\nlyricCenterOffsetPercent=50",
+        )
+        assertEquals(50f, kept.lyricCenterOffsetPercent)
     }
 }

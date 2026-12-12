@@ -257,6 +257,17 @@ object ThemeSettingsCodec {
         if (!sawManualAccent) {
             result = result.copy(manualAccentArgb = result.accentArgb)
         }
+        // v13 迁移：居中偏移一次性回正。旧设置语义把「偏移基准：
+        // 基于屏幕」和「居中参照」拆成两项，用户选了基于屏幕以为
+        // 就是屏幕居中，存量偏移（极端 +50%）却把当前行钉在屏幕
+        // 最底下，改基准怎么改都不回中心——是语义陷阱留下的存量
+        // 值，不是用户真想要的落点。迁移只清这一次，之后用户再
+        // 拖偏移滑杆照常生效并持久化（v13 数据不再清）。
+        result = when {
+            result.schemaVersion < 13 ->
+                result.copy(lyricCenterOffsetPercent = 0f)
+            else -> result
+        }
         // normalized() 同时把 schemaVersion 升到当前版本并钳制数值
         return result.normalized()
     }

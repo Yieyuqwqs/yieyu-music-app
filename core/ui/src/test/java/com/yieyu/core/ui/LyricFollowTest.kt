@@ -161,9 +161,11 @@ class LyricFollowTest {
         // 重跑误判同行几何变化、反向校正被钳死）
         assertFalse(lyricForwardOnly(true, false, 6, 3))
         assertFalse(lyricForwardOnly(true, false, 6, 3))
-        // 自然推进与同行几何变化单向；首跟随/浏览恢复双向
+        // 只有自然推进单向；同行几何/设置变化双向重居中
+        // （改居中设置后当前行必须能回到新目标，旧口径钳死反向
+        // 校正，设置看起来完全无效）；首跟随/浏览恢复双向
         assertTrue(lyricForwardOnly(true, false, 3, 4))
-        assertTrue(lyricForwardOnly(true, false, 3, 3))
+        assertFalse(lyricForwardOnly(true, false, 3, 3))
         assertFalse(lyricForwardOnly(false, false, 3, 4))
         assertFalse(lyricForwardOnly(true, true, 3, 4))
     }

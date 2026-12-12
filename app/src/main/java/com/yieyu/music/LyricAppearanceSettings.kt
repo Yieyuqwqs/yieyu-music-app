@@ -155,9 +155,18 @@ class LyricAppearanceViewModel @Inject constructor(
     fun setCenterReference(reference: LyricCenterReference) =
         update { it.copy(lyricCenterReference = reference) }
 
-    /** 偏移一键回正：0% 即当前行落参照中心（屏幕正中心） */
-    fun resetCenterOffset() =
-        update { it.copy(lyricCenterOffsetPercent = 0f) }
+    /**
+     * 一键回屏幕正中心：参照/基准/偏移三项原子对齐。
+     * 只清偏移不够——参照若停在歌词区域中心，落点仍不是屏幕
+     * 正中心，用户会觉得「设置了还是不在中间」。
+     */
+    fun resetCenterOffset() = update {
+        it.copy(
+            lyricCenterReference = LyricCenterReference.APP_WINDOW,
+            lyricCenterBasis = LyricCenterBasis.SCREEN,
+            lyricCenterOffsetPercent = 0f,
+        )
+    }
 
     // ---- 歌词动效 ----
 
@@ -838,7 +847,7 @@ private fun LyricCenterSection(
         onFinished = viewModel::commitPreview,
     )
     TextButton(onClick = viewModel::resetCenterOffset) {
-        Text("偏移回正居中（0%）")
+        Text("一键回屏幕正中心")
     }
 }
 

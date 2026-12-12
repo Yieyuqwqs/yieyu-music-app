@@ -132,14 +132,19 @@ fun ImmersiveLyrics(
     // 现在参照/基准/偏移都归用户，默认仍是屏幕正中心。
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        var measuredViewportPx by remember { mutableIntStateOf(0) }
+        var measuredRootPx by remember { mutableIntStateOf(0) }
+        var listTopInRootPx by remember { mutableFloatStateOf(0f) }
         val viewportDp = when {
             maxHeight.value.isFinite() -> maxHeight
             else -> 360.dp
         }
-        val viewportPx = with(density) { viewportDp.toPx() }
-        var measuredViewportPx by remember { mutableIntStateOf(0) }
-        var measuredRootPx by remember { mutableIntStateOf(0) }
-        var listTopInRootPx by remember { mutableFloatStateOf(0f) }
+        // 视口高以实测列表高为准（与 listTop/root 同一次测量、
+        // 同一坐标系），约束高只作首帧未测量时的兜底：两套口径
+        // 不一致时目标中心钳制/内边距会按错的视口算，当前行
+        // 落点整体偏掉一截还查不出公式问题
+        val viewportPx = measuredViewportPx.takeIf { it > 0 }?.toFloat()
+            ?: with(density) { viewportDp.toPx() }
         val desiredCenterPx = lyricDesiredCenterPx(
             basis = settings.lyricCenterBasis,
             reference = settings.lyricCenterReference,

@@ -205,11 +205,14 @@ fun lyricNaturalAdvance(previousActiveIndex: Int, activeIndex: Int): Boolean =
     activeIndex == previousActiveIndex + 1
 
 /**
- * 本次居中是否只许单向推进：自然唱到下一行、或同一行内几何变化
- * （翻页长高/目标中心微调）都不许反向抢滚；首跟随、手动浏览恢复、
- * seek/切歌允许双向定位。[previousActiveIndex] 必须是上一次**已完成**
- * 居中的行——提前提交的话，seek 居中被取消后重跑会误判成同一行
- * 几何变化，反向校正被钳死、当前行偏上再也回不来。
+ * 本次居中是否只许单向推进：只有自然唱到下一行才单向（不回跳）；
+ * 同一行内几何/设置变化（翻页长高、改居中参照/偏移、测量修正）
+ * 必须双向重居中——目标中心是用户刚改的，当前行在新目标上方时
+ * 反向校正被钳死就永远回不了中心，设置看起来完全无效。
+ * 首跟随、手动浏览恢复、seek/切歌同样双向定位。
+ * [previousActiveIndex] 必须是上一次**已居中**的行（失败不提交，
+ * 见调用方）：上一行没居中成功，下一行就不是「自然推进」，
+ * 双向定位自愈，不把残差一路攒下去。
  */
 fun lyricForwardOnly(
     firstFollowDone: Boolean,
@@ -217,8 +220,7 @@ fun lyricForwardOnly(
     previousActiveIndex: Int,
     activeIndex: Int,
 ): Boolean = firstFollowDone && !userBrowsing &&
-    (lyricNaturalAdvance(previousActiveIndex, activeIndex) ||
-        previousActiveIndex == activeIndex)
+    lyricNaturalAdvance(previousActiveIndex, activeIndex)
 
 /**
  * 粗落点行高估算：优先用当前可见行的实际高度中位数（带译文/音译/
@@ -532,8 +534,8 @@ fun rememberLyricFollowState(
             }
             if (follow.fingerDown) return@LaunchedEffect
         }
-        // 同一行内视口/目标中心变化（翻页长高）也不许反向抢滚；
-        // 手动浏览后恢复跟随（userBrowsing）才允许双向回位
+        // 只有自然唱到下一行才单向不回跳；同行几何/设置变化、
+        // 手动浏览恢复都双向重居中（见 lyricForwardOnly）
         val forwardOnly = lyricForwardOnly(
             firstFollowDone = follow.firstFollowDone,
             userBrowsing = follow.userBrowsing,
@@ -558,11 +560,12 @@ fun rememberLyricFollowState(
                 forwardOnly = forwardOnly,
             )
         }
-        // 状态在居中**完成之后**才提交：中途被取消（几何变化/
-        // 手指按下/换行）时 previousActiveIndex 保持旧值，重跑
-        // 按同一口径重新判定，seek 的双向定位不会被误判成同行
-        // 几何变化而钳死反向校正
-        follow.previousActiveIndex = activeIndex
+        // 状态在居中**成功之后**才提交：中途被取消（几何变化/
+        // 手指按下/换行）或没落进容差时 previousActiveIndex 保持
+        // 旧值——下一行不再算自然推进、双向定位自愈；提前提交
+        // 会让失败的残差被单向钳制一路攒下去、当前行回不了中心
+        follow.previousActiveIndex =
+            activeIndex.takeIf { centered } ?: follow.previousActiveIndex
         follow.firstFollowDone = true
         if (centered) follow.userBrowsing = false
         // 不再事后复查补滚：那正是「跳上来渲染完又跳下去」的第二段。

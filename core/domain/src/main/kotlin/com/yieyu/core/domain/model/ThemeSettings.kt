@@ -512,7 +512,8 @@ data class ThemeSettings(
         //      居中基准+参照+偏移/逐字羽化+波浪/错落滚动/模糊距离/浏览清除），
         //      旧数据缺字段回退各自默认值
         // v12：新增逐字已唱/未唱颜色（可空，null=跟随强调色/正文色，旧数据即旧行为）
-        const val CURRENT_SCHEMA_VERSION = 12
+        // v13：居中偏移一次性回正（见 ThemeSettingsCodec 迁移注释）
+        const val CURRENT_SCHEMA_VERSION = 13
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f
