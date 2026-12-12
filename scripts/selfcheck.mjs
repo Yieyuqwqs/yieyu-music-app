@@ -2922,7 +2922,7 @@ export function checkForegroundServiceGuard(sources) {
 }
 
 /**
- * 规则 57：设置界面统一大圆角白 sheet 风（2026-12-12 夜雨拍板）。
+ * 规则 57：设置界面大圆角玻璃风（白框 2026-12-12 真机反馈去掉，回玻璃/透明）。
  * 圆角/面色只许走 YieYuShapes/YieYuTokens 令牌：设置文件不许写死
  * RoundedCornerShape 数值，Material shapes 必须在 AppTheme 一处收口，
  * 设置列表/子页必须套 SettingsCard 分组。
@@ -2952,6 +2952,12 @@ export function checkSettingsSheetStyle(sources) {
     problems.push({
       rule: 'settings-sheet-style', file: theme.path, line: 0,
       message: 'Material shapes 未收口到 YieYuShapes：对话框圆角会漂移',
+    });
+  }
+  if (screen && /sheetTint/.test(screen.text)) {
+    problems.push({
+      rule: 'settings-sheet-style', file: screen.path, line: 0,
+      message: '设置页又用 sheetTint 不透明白框：走 GlassSurface 玻璃面',
     });
   }
   if (screen && (screen.text.match(/SettingsCard \{/g) || []).length < 2) {
@@ -3766,7 +3772,7 @@ function selftest() {
     { path: fgsServiceOk.path, text: 'fun refreshNotificationIfNeeded() {}' },
   ]));
 
-  // 规则 57：设置大圆角白 sheet 风令牌收口
+  // 规则 57：设置大圆角玻璃风令牌收口
   const sheetThemeOk = { path: 'core/ui/src/main/java/com/yieyu/core/ui/AppTheme.kt',
     text: 'shapes = Shapes(extraLarge = YieYuShapes.dialog)' };
   const sheetScreenOk = { path: 'app/src/main/java/com/yieyu/music/SettingsScreen.kt',
@@ -3779,6 +3785,10 @@ function selftest() {
   expect('规则57 shapes 断链必须报', checkSettingsSheetStyle([
     { path: sheetThemeOk.path, text: 'MaterialTheme(colorScheme = colorScheme)' },
     sheetScreenOk,
+  ]));
+  expect('规则57 设置白框必须报', checkSettingsSheetStyle([
+    sheetThemeOk,
+    { path: sheetScreenOk.path, text: 'SettingsCard { a() } SettingsCard { b() } tokens.sheetTint' },
   ]));
   expect('规则57 令牌拓宽成 Shape 必须报', checkSettingsSheetStyle([
     sheetThemeOk, sheetScreenOk,

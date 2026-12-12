@@ -1,8 +1,6 @@
 package com.yieyu.feature.player
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -131,7 +130,7 @@ fun LyricWindow(
             LyricTiming.isInterlude(positionState.value, currentEndMs, nextLine?.timeMs)
         }
     }
-    val hasPreludeItem = showInterlude && activeIndex < 0
+    // 前奏/间奏槽位恒高，见沉浸歌词同口径：只改透明度不推行
     val doubleTapToggle = onDoubleTapToggle
         ?.takeIf { display.doubleTapToggleEnabled }
     // 当前行对齐窗口中心 + 偏移%（按窗口高）。旧实现滚到「上一行
@@ -148,7 +147,7 @@ fun LyricWindow(
     val follow = rememberLyricFollowState(
         linesKey = lyricKey,
         activeIndex = activeIndex,
-        targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem),
+        targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem = true),
         viewportPx = viewportPx,
         desiredCenterPx = desiredCenterPx,
         contentPaddingPx = contentPaddingPx,
@@ -170,11 +169,23 @@ fun LyricWindow(
             ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            when {
-                hasPreludeItem -> item(key = INTERLUDE_PRELUDE_KEY) {
-                    InterludeDots(color = tokens.accent)
+            item(key = INTERLUDE_PRELUDE_KEY) {
+                Box(
+                    Modifier.fillMaxWidth().height(18.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val preludeAlpha by animateFloatAsState(
+                        targetValue = when {
+                            showInterlude && activeIndex < 0 -> 1f
+                            else -> 0f
+                        },
+                        animationSpec = tween(300),
+                        label = "window-prelude-dots",
+                    )
+                    Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
+                        InterludeDots(color = tokens.accent)
+                    }
                 }
-                else -> Unit
             }
             itemsIndexed(lines, key = { index, line -> "$index|${line.timeMs}" }) { index, line ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -203,14 +214,21 @@ fun LyricWindow(
                             remember { { currentDoubleTap?.invoke() } }
                         },
                     )
-                    when {
-                        showInterlude && index == activeIndex -> Box(
-                            Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    Box(
+                        Modifier.fillMaxWidth().height(18.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val dotsAlpha by animateFloatAsState(
+                            targetValue = when {
+                                showInterlude && index == activeIndex -> 1f
+                                else -> 0f
+                            },
+                            animationSpec = tween(300),
+                            label = "window-interlude-dots",
+                        )
+                        Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
                             InterludeDots(color = tokens.accent)
                         }
-                        else -> Unit
                     }
                 }
             }
@@ -245,10 +263,7 @@ private fun LyricWindowLineItem(
                 1f + 0.08f * settings.lyricAnimationIntensity
             else -> 1f
         },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
+        animationSpec = tween(durationMillis = 320),
         label = "lyric-window-scale",
     )
     val alpha = animateFloatAsState(
@@ -385,17 +400,13 @@ private fun LyricWindowLineItem(
                             else -> voiceColor.copy(alpha = 0.8f)
                         },
                         backingColor = display.secondVoiceColor,
-                        fontSize = when {
-                            isActive -> typeScale.windowActiveSp
-                            else -> typeScale.windowInactiveSp
-                        }.sp,
+                        // 字号恒定：当前行放大只走 graphicsLayer 缩放，
+                        // 改字号会改行高、跟随再反向校正 = 回跳
+                        fontSize = typeScale.windowActiveSp.sp,
                         lineHeight = typeScale.lineHeightSp(typeScale.windowActiveSp).sp,
                         fontFamily = fontFamily,
                         textAlign = lineAlign,
-                        fontWeight = when {
-                            isActive -> FontWeight.SemiBold
-                            else -> FontWeight.Normal
-                        },
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                     )
                     when (display.furiganaMode) {

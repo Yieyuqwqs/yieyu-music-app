@@ -18,6 +18,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import android.os.Build
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -45,6 +51,8 @@ fun FluidBackground(
     coverColor: Color,
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
+    /** 封面图：无自定义壁纸时铺满并真模糊作背景（景深不只糊歌词） */
+    coverUrl: String? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val animated by animateColorAsState(targetValue = coverColor, animationSpec = tween(900), label = "fluid")
@@ -87,9 +95,14 @@ fun FluidBackground(
     // 于是恒走不透明档，根布局视频层被整页盖死——播放页看不到视频。
     val tokens = LocalYieYuTokens.current
     val showVideoWallpaper = tokens.playerShowsVideoWallpaper
+    val coverBlurActive = !showVideoWallpaper && !tokens.hasBackgroundImage &&
+        !coverUrl.isNullOrBlank() && tokens.settings.lyricAnimationEnabled &&
+        tokens.settings.lyricDepthBlurEnabled
     val baseAlpha = when {
         showVideoWallpaper -> 0f
-        tokens.hasBackgroundImage -> 0.35f
+        tokens.hasBackgroundImage -> 0.18f
+        // 封面模糊层在下：流体底降透明，模糊背景透出来而不是被盖死
+        coverBlurActive -> 0.45f
         else -> 1f
     }
     // 透视频时光斑只留氛围、不抢画面；其余两档保持原强度，UI 不降质
@@ -151,7 +164,50 @@ fun FluidBackground(
     val parentBackdrop = LocalGlassBackdrop.current
     val backdropState = rememberGlassBackdropState()
 
+    // 背景真模糊：封面铺满 + RenderEffect 模糊（API31+），半径随
+    // 歌词景深设置（开关关 = 不糊、只剩流体底，所见即所得）；
+    // 自定义图/视频壁纸时不叠封面，尊重用户壁纸（图本身已按
+    // blurRadiusDp 在根布局模糊，流体层已降透明让它透出）。
+    val lyricBlur = tokens.settings
+    val coverBlurDp = when {
+        showVideoWallpaper || tokens.hasBackgroundImage -> 0f
+        lyricBlur.lyricAnimationEnabled && lyricBlur.lyricDepthBlurEnabled ->
+            (lyricBlur.lyricDepthBlurMaxDp * 4f).coerceIn(16f, 64f)
+        else -> 0f
+    }
     Box(modifier = modifier.fillMaxSize()) {
+        when {
+            coverBlurDp > 0f && !coverUrl.isNullOrBlank() -> {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // 放大盖住模糊边缘的透明渗入，不露白边
+                        .graphicsLayer { scaleX = 1.25f; scaleY = 1.25f }
+                        .then(
+                            when {
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                                    Modifier.blur(coverBlurDp.dp)
+                                else -> Modifier
+                            },
+                        ),
+                )
+                // 压一层 scrim 保文字对比度（低版本无真模糊时更厚）
+                Canvas(Modifier.fillMaxSize()) {
+                    drawRect(
+                        veilColor.copy(
+                            alpha = when {
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.35f
+                                else -> 0.72f
+                            },
+                        ),
+                    )
+                }
+            }
+            else -> Unit
+        }
         Canvas(
             Modifier
                 .fillMaxSize()

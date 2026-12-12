@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -60,7 +58,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CapsuleSwitch
+import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -390,7 +388,8 @@ fun SettingsRoute(
 }
 
 /**
- * 设置圆角卡片分组（全设置统一）：白 sheet 面 + 大圆角 + 细描边，
+ * 设置圆角卡片分组（全设置统一）：真毛玻璃面（采样背景模糊 +
+ * 半透明底 + 细描边），不要不透明白框——背景透出来才有层次。
  * 列表分组与子页内容共用一处，页面不各自写底色圆角。
  */
 @Composable
@@ -398,16 +397,17 @@ internal fun SettingsCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val tokens = LocalYieYuTokens.current
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(YieYuShapes.card)
-            .background(tokens.sheetTint.copy(alpha = 0.94f))
-            .border(1.dp, tokens.glassBorder, YieYuShapes.card)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) { content() }
+    GlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = YieYuShapes.card,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) { content() }
+    }
 }
 
 @Composable
@@ -482,8 +482,8 @@ private fun SettingsList(
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = tokens.onBackground,
                     unfocusedTextColor = tokens.onBackground,
-                    focusedContainerColor = tokens.sheetTint.copy(alpha = 0.94f),
-                    unfocusedContainerColor = tokens.sheetTint.copy(alpha = 0.88f),
+                    focusedContainerColor = tokens.glassTint.copy(alpha = 0.28f),
+                    unfocusedContainerColor = tokens.glassTint.copy(alpha = 0.18f),
                     focusedBorderColor = tokens.accent,
                     unfocusedBorderColor = tokens.glassBorder,
                     cursorColor = tokens.accent,
@@ -793,8 +793,8 @@ internal fun SettingsTechField(
             },
             shape = YieYuShapes.card,
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = tokens.sheetCardTint,
-                unfocusedContainerColor = tokens.sheetCardTint,
+                focusedContainerColor = tokens.glassTint.copy(alpha = 0.28f),
+                unfocusedContainerColor = tokens.glassTint.copy(alpha = 0.18f),
                 focusedBorderColor = tokens.accent,
                 unfocusedBorderColor = tokens.glassBorder,
                 cursorColor = tokens.accent,

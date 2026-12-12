@@ -46,8 +46,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   落点即居中，不再靠动画结束后反向补滚（旧开环 animateScrollBy
  *   按动画开始时的行高定死总位移，落点偏出一截，380ms 后复查
  *   又用整段时长往回滚——真机上就是每行「跳到当前行又下去」）；
- * - 展开稳定后仍复查一次兜底，但补正时长按残差占行高比例缩放，
- *   小残差是快速落稳，不是第二段慢漂移；
+ * - 自然唱到下一行时只许单向推进（内容上移）：渲染展开/行高变化
+ *   把当前行推偏也绝不反向滚回去校正，不强制、不回跳，落点差
+ *   由下一行推进自然吸收；seek/切歌/手动恢复才允许双向定位；
  * - 手动滚动暂停跟随，计时从**滚动停稳**（含惯性）起算 3 秒再恢复
  *   自动居中（无回位按钮，跟随自己回来）。
  */
@@ -140,6 +141,17 @@ fun lyricCorrectionStepPx(
     return deltaPx * fraction
 }
 
+/** 自然推进单向钳制：只许内容上移（正 delta），反向校正一律不走 */
+fun lyricFollowScrollPx(deltaPx: Float, forwardOnly: Boolean): Float =
+    when {
+        forwardOnly -> deltaPx.coerceAtLeast(0f)
+        else -> deltaPx
+    }
+
+/** 是否自然唱到下一行（相邻推进）；seek/切歌/回退不算，允许双向定位 */
+fun lyricNaturalAdvance(previousActiveIndex: Int, activeIndex: Int): Boolean =
+    activeIndex == previousActiveIndex + 1
+
 /**
  * 复查补正的时长：按残差占一行高度的比例缩放整段跟随时长，
  * 小残差快速落稳（下限 120ms 不生硬），大残差才用满时长。
@@ -166,6 +178,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
     internal var programmaticScroll by mutableStateOf(false)
     internal var scrollInProgress by mutableStateOf(false)
     internal var firstFollowDone = false
+    internal var previousActiveIndex = Int.MIN_VALUE
 
     // 程序滚动刚结束的宽限期：isScrollInProgress 的快照可能晚于
     // programmaticScroll 复位送达，别把程序滚动的收尾误判成手动滚动
@@ -202,6 +215,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         animate: Boolean,
         tolerancePx: Float,
         scrollDurationMs: Int = DEFAULT_SCROLL_DURATION_MS,
+        forwardOnly: Boolean = false,
     ): Boolean {
         if (targetIndex < 0) return false
         val total = listState.layoutInfo.totalItemsCount
@@ -225,14 +239,9 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
             val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: return false
             if (abs(delta) > 1f) {
                 if (animate) {
-                    animateCenter(targetIndex, desiredCenterPx, scrollDurationMs)
+                    animateCenter(targetIndex, desiredCenterPx, scrollDurationMs, forwardOnly)
                 } else {
-                    listState.scrollBy(delta)
-                    withFrameNanos { }
-                    // 落点后行高可能已变（译文展开/间奏点），再微校一次
-                    currentDeltaPx(targetIndex, desiredCenterPx)?.let { rest ->
-                        if (abs(rest) > 1f) listState.scrollBy(rest)
-                    }
+                    listState.scrollBy(lyricFollowScrollPx(delta, forwardOnly))
                 }
             }
             val rest = currentDeltaPx(targetIndex, desiredCenterPx)
@@ -254,9 +263,12 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         targetIndex: Int,
         desiredCenterPx: Float,
         durationMs: Int,
+        forwardOnly: Boolean,
     ) {
         if (durationMs <= 0) {
-            currentDeltaPx(targetIndex, desiredCenterPx)?.let { listState.scrollBy(it) }
+            currentDeltaPx(targetIndex, desiredCenterPx)?.let {
+                listState.scrollBy(lyricFollowScrollPx(it, forwardOnly))
+            }
             return
         }
         val startNanos = withFrameNanos { it }
@@ -269,7 +281,10 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
                     (elapsedMs / durationMs).coerceIn(0f, 1f),
                 )
                 val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: break
-                scrollBy(lyricCorrectionStepPx(delta, previousProgress, progress))
+                scrollBy(lyricFollowScrollPx(
+                    lyricCorrectionStepPx(delta, previousProgress, progress),
+                    forwardOnly,
+                ))
                 previousProgress = progress
             }
         }
@@ -355,6 +370,12 @@ fun rememberLyricFollowState(
             }
             if (follow.fingerDown) return@LaunchedEffect
         }
+        // 同一行内视口/目标中心变化（翻页长高）也不许反向抢滚；
+        // 手动浏览后恢复跟随（userBrowsing）才允许双向回位
+        val forwardOnly = follow.firstFollowDone && !follow.userBrowsing &&
+            (lyricNaturalAdvance(follow.previousActiveIndex, activeIndex) ||
+                follow.previousActiveIndex == activeIndex)
+        follow.previousActiveIndex = activeIndex
         val animate = animationEnabled && follow.firstFollowDone
         val centered = follow.center(
             targetIndex = targetIndex,
@@ -364,31 +385,13 @@ fun rememberLyricFollowState(
             animate = animate,
             tolerancePx = centerTolerancePx,
             scrollDurationMs = scrollDurationMs,
+            forwardOnly = forwardOnly,
         )
         follow.firstFollowDone = true
         if (centered) follow.userBrowsing = false
-        // 闭环校正已吸收动画期间的行高变化；这里只兜动画结束之后
-        // 才发生的漂移（间奏点出现、用户把滚动时长调得比展开还短），
-        // 补正时长按残差缩放，小残差快速落稳、不再慢漂移回跳
-        delay(EXPANSION_SETTLE_MS)
-        if (follow.fingerDown) return@LaunchedEffect
-        val rest = follow.currentDeltaPx(targetIndex, desiredCenterPx)
-        if (rest != null && abs(rest) > 2f) {
-            val recentered = follow.center(
-                targetIndex = targetIndex,
-                desiredCenterPx = desiredCenterPx,
-                contentPaddingPx = contentPaddingPx,
-                estimatedItemPx = estimatedItemPx,
-                animate = animationEnabled,
-                tolerancePx = centerTolerancePx,
-                scrollDurationMs = lyricCorrectionDurationMs(
-                    residualPx = rest,
-                    estimatedItemPx = estimatedItemPx,
-                    fullDurationMs = scrollDurationMs,
-                ),
-            )
-            if (recentered) follow.userBrowsing = false
-        }
+        // 不再事后复查补滚：那正是「跳上来渲染完又跳下去」的第二段。
+        // 行高已稳定化（译文/音译/间奏槽位恒高），残差留给下一行
+        // 自然推进吸收，单向不回跳。
     }
     return follow
 }
@@ -399,4 +402,3 @@ private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
 private const val PROGRAMMATIC_GRACE_MS = 300L
 private const val LAYOUT_SETTLE_TIMEOUT_MS = 600L
 private const val FLING_SETTLE_TIMEOUT_MS = 4_000L
-private const val EXPANSION_SETTLE_MS = 380L

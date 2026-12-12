@@ -55,8 +55,10 @@ fun YieYuTheme(
     }
     val colorScheme = remember(tokens) {
         val base = if (tokens.darkText) lightColorScheme() else darkColorScheme()
-        // 对话框 / 菜单 / sheet 等 Material 表面统一白 sheet 面色，近乎不透明
-        val surface = tokens.sheetTint
+        // 对话框 / 菜单 / sheet 等 Material 表面走玻璃色半透明，
+        // 不用不透明白框（真机反馈难看）；独立窗口采不到背景模糊，
+        // alpha 保持够高保对比度，透出压暗背景即可
+        val surface = tokens.glassTint
         base.copy(
             primary = tokens.accent,
             onPrimary = tokens.onAccent,
@@ -75,16 +77,16 @@ fun YieYuTheme(
             ),
             background = tokens.backgroundBase,
             onBackground = tokens.onBackground,
-            surface = surface,
+            surface = surface.copy(alpha = 0.78f),
             onSurface = tokens.onBackground,
-            surfaceVariant = tokens.sheetCardTint,
+            surfaceVariant = tokens.glassTint.copy(alpha = 0.35f),
             // 弹窗/菜单是独立窗口采不到背景模糊，表面半透明透出压暗背景，
             // alpha 够高保对比度；真毛玻璃只在主窗口的玻璃面上
-            surfaceContainerLowest = surface.copy(alpha = 0.98f),
-            surfaceContainerLow = surface.copy(alpha = 0.96f),
-            surfaceContainer = surface.copy(alpha = 0.94f),
-            surfaceContainerHigh = surface.copy(alpha = 0.92f),
-            surfaceContainerHighest = surface.copy(alpha = 0.90f),
+            surfaceContainerLowest = surface.copy(alpha = 0.82f),
+            surfaceContainerLow = surface.copy(alpha = 0.78f),
+            surfaceContainer = surface.copy(alpha = 0.74f),
+            surfaceContainerHigh = surface.copy(alpha = 0.70f),
+            surfaceContainerHighest = surface.copy(alpha = 0.66f),
             onSurfaceVariant = tokens.onBackgroundVariant,
             outline = tokens.glassBorder,
             outlineVariant = tokens.glassBorder.copy(alpha = 0.5f),

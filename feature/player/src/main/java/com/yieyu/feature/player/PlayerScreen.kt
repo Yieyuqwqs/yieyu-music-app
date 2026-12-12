@@ -1,5 +1,6 @@
 package com.yieyu.feature.player
 
+import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -414,6 +415,33 @@ fun PlayerScreen(
             pageTransitioningState.value = false
         }
     }
+    // 点封面/回封面走与横滑同一套分页落位动画，不布尔直翻硬跳全屏
+    fun flipToPage(lyrics: Boolean) {
+        val width = pageWidthPxState.intValue.toFloat()
+        when {
+            width <= 0f || currentShowLyrics == lyrics -> currentSetShowLyrics(lyrics)
+            else -> {
+                pageTransitioningState.value = true
+                pageSettleJobState.value?.cancel()
+                pageSettleJobState.value = scope.launch {
+                    animate(
+                        initialValue = pageOffsetState.floatValue,
+                        targetValue = if (lyrics) -width else width,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                            visibilityThreshold = 1f,
+                        ),
+                    ) { value, _ -> pageOffsetState.floatValue = value }
+                    currentSetShowLyrics(lyrics)
+                    pageOffsetState.floatValue = 0f
+                    pageTransitioningState.value = false
+                }
+            }
+        }
+    }
+    // 系统返回先退歌词层回封面，不直接弹播放页回主页
+    BackHandler(enabled = showLyrics) { flipToPage(lyrics = false) }
     LaunchedEffect(Unit) {
         // 重新进入播放页时分页位移归零，不带回上次半路状态
         pageOffsetState.floatValue = 0f
@@ -431,7 +459,11 @@ fun PlayerScreen(
     val currentOnIntent by rememberUpdatedState(onIntent)
     val currentOnBack by rememberUpdatedState(onBack)
 
-    FluidBackground(coverColor = coverColor, isPlaying = state.playWhenReady) {
+    FluidBackground(
+        coverColor = coverColor,
+        isPlaying = state.playWhenReady,
+        coverUrl = state.song?.coverUrl,
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -701,7 +733,7 @@ fun PlayerScreen(
                                     onIntent = onIntent,
                                     onOpenArtist = onOpenArtist,
                                     onOpenAlbum = onOpenAlbum,
-                                    onCoverTap = { showLyrics = true },
+                                    onCoverTap = { flipToPage(lyrics = true) },
                                     onSpectrumTap = { overlays.showFluidVisualizer = true },
                                     onCoverDoubleTap = {
                                         haptic.performHapticFeedback(
@@ -724,7 +756,8 @@ fun PlayerScreen(
                             ) {
                                 LyricsTopBar(
                                     state = state,
-                                    onBack = onBack,
+                                    // 左上先回封面，不直接退出播放页回主页
+                                    onBack = { flipToPage(lyrics = false) },
                                     onMore = { overlays.moreSection = MoreSection.ROOT },
                                 )
                                 ImmersiveLyricsLeaf(
@@ -1467,7 +1500,7 @@ private fun CoverModeContent(
             state = state,
             positionState = positionState,
             onIntent = onIntent,
-            height = 78.dp,
+            height = 104.dp,
         )
         Box(
             modifier = Modifier.fillMaxWidth().height(36.dp),

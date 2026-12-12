@@ -1,14 +1,7 @@
 package com.yieyu.core.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -33,6 +27,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -125,8 +120,9 @@ fun ImmersiveLyrics(
             )
         }
     }
-    val hasPreludeItem = showInterlude && activeIndex < 0
-    val targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem)
+    // 前奏槽位恒占一 item（恒高）：间奏点出现/消失只改透明度，
+    // 不插入/移除 item 把整列上下推
+    val targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem = true)
     val doubleTapToggle = onDoubleTapToggle
         ?.takeIf { display.doubleTapToggleEnabled }
 
@@ -213,17 +209,24 @@ fun ImmersiveLyrics(
                     (12.5f * settings.lyricLineSpacing).dp,
                 ),
             ) {
-                when {
-                    hasPreludeItem -> item(key = INTERLUDE_PRELUDE_KEY) {
-                        // 前奏：呼吸点在第一行上方
-                        Box(
-                            Modifier.fillMaxWidth().padding(start = 24.dp, bottom = 4.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
+                item(key = INTERLUDE_PRELUDE_KEY) {
+                    Box(
+                        Modifier.fillMaxWidth().height(22.dp)
+                            .padding(start = 24.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        val preludeAlpha by animateFloatAsState(
+                            targetValue = when {
+                                showInterlude && activeIndex < 0 -> 1f
+                                else -> 0f
+                            },
+                            animationSpec = tween(300),
+                            label = "prelude-dots",
+                        )
+                        Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
                             InterludeDots(color = activeColor)
                         }
                     }
-                    else -> Unit
                 }
                 itemsIndexed(sortedLines, key = { index, line -> "${line.timeMs}#$index" }) { index, line ->
                     Column(horizontalAlignment = Alignment.Start) {
@@ -256,15 +259,23 @@ fun ImmersiveLyrics(
                                 remember { { currentDoubleTap?.invoke() } }
                             },
                         )
-                        when {
-                            showInterlude && isActive -> Box(
-                                // 间奏：呼吸点跟在刚唱完的当前行之后、下一行之前
-                                Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
+                        // 间奏槽位恒高：呼吸点只淡入淡出，不改行高推当前行
+                        Box(
+                            Modifier.fillMaxWidth().height(22.dp)
+                                .padding(start = 24.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            val dotsAlpha by animateFloatAsState(
+                                targetValue = when {
+                                    showInterlude && isActive -> 1f
+                                    else -> 0f
+                                },
+                                animationSpec = tween(300),
+                                label = "interlude-dots",
+                            )
+                            Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
                                 InterludeDots(color = activeColor)
                             }
-                            else -> Unit
                         }
                     }
                 }
@@ -305,10 +316,8 @@ private fun LyricLineItem(
                 1f + 0.08f * settings.lyricAnimationIntensity
             else -> 1f
         },
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
+        // 无过冲 tween：弹簧回弹会让当前行放大后又缩回去，看着像回跳
+        animationSpec = tween(durationMillis = 320),
         label = "lyric-scale",
     )
     val alpha = animateFloatAsState(
@@ -446,10 +455,8 @@ private fun LyricLineItem(
                         lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
                         fontFamily = fontFamily,
                         textAlign = textAlign,
-                        fontWeight = when {
-                            isActive -> FontWeight.SemiBold
-                            else -> FontWeight.Normal
-                        },
+                        // 字重恒定：切换字重会改字宽/换行、行高跟着跳
+                        fontWeight = FontWeight.SemiBold,
                     )
                     when (display.furiganaMode) {
                         LyricFuriganaMode.BELOW -> furigana?.let { annotation ->
@@ -465,51 +472,43 @@ private fun LyricLineItem(
                         LyricFuriganaMode.OFF, LyricFuriganaMode.ABOVE -> Unit
                     }
                 }
-                // 译文只在当前行展开，淡入 + 纵向展开，不挤跳版式；
-                // 缺译文的行本来就不显示，不编造
-                LyricLineKind.TRANSLATION -> {
-                    AnimatedVisibility(
-                        visible = isActive && line.translation != null,
-                        enter = fadeIn(tween(300)) + expandVertically(tween(300)),
-                        exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
-                    ) {
-                        Text(
-                            text = line.translation.orEmpty(),
-                            fontSize = typeScale.translationSp.sp,
-                            lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,
-                            fontFamily = fontFamily,
-                            color = currentColor.copy(alpha = 0.82f),
-                            textAlign = textAlign,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    // 非当前行也保留译文的弱提示，避免滚动时信息忽有忽无
-                    when {
-                        isActive -> Unit
-                        else -> line.translation?.let { text ->
-                            Text(
-                                text = text,
-                                fontSize = typeScale.romaSp.sp,
-                                lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
-                                fontFamily = fontFamily,
-                                color = baseColor.copy(alpha = 0.55f),
-                                textAlign = textAlign,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                    }
-                }
-                LyricLineKind.ROMA -> AnimatedVisibility(
-                    visible = isActive && line.roma != null,
-                    enter = fadeIn(tween(300)) + expandVertically(tween(300)),
-                    exit = fadeOut(tween(200)) + shrinkVertically(tween(200)),
-                ) {
+                // 译文槽位恒高：当前/非当前同字号同行高，只改透明度，
+                // 不展开/收缩改行高把当前行推下去再被跟随拉回来
+                LyricLineKind.TRANSLATION -> line.translation?.let { text ->
+                    val translationAlpha by animateFloatAsState(
+                        targetValue = when {
+                            isActive -> 0.82f
+                            else -> 0.55f
+                        },
+                        animationSpec = tween(300),
+                        label = "lyric-translation-alpha",
+                    )
                     Text(
-                        text = line.roma.orEmpty(),
+                        text = text,
+                        fontSize = typeScale.translationSp.sp,
+                        lineHeight = typeScale.lineHeightSp(typeScale.translationSp).sp,
+                        fontFamily = fontFamily,
+                        color = currentColor.copy(alpha = translationAlpha),
+                        textAlign = textAlign,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                // 音译槽位同理恒高：有音译的行恒占一行，只淡入淡出
+                LyricLineKind.ROMA -> line.roma?.let { text ->
+                    val romaAlpha by animateFloatAsState(
+                        targetValue = when {
+                            isActive -> 0.68f
+                            else -> 0f
+                        },
+                        animationSpec = tween(300),
+                        label = "lyric-roma-alpha",
+                    )
+                    Text(
+                        text = text,
                         fontSize = typeScale.romaSp.sp,
                         lineHeight = typeScale.lineHeightSp(typeScale.romaSp).sp,
                         fontFamily = fontFamily,
-                        color = baseColor.copy(alpha = 0.68f),
+                        color = baseColor.copy(alpha = romaAlpha),
                         textAlign = textAlign,
                         modifier = Modifier.padding(top = 1.dp),
                     )

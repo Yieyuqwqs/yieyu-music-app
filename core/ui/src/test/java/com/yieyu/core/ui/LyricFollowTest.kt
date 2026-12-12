@@ -1,6 +1,8 @@
 package com.yieyu.core.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -80,5 +82,24 @@ class LyricFollowTest {
         // 跟随时长本身很短/为零时不放大
         assertEquals(80, lyricCorrectionDurationMs(3f, 180f, 80))
         assertEquals(0, lyricCorrectionDurationMs(90f, 180f, 0))
+    }
+
+    @Test
+    fun naturalAdvance_onlyAdjacentForwardIsSingleDirection() {
+        assertTrue(lyricNaturalAdvance(3, 4))
+        // seek 跳行/回退/同一行都不是自然推进，允许双向定位
+        assertFalse(lyricNaturalAdvance(3, 8))
+        assertFalse(lyricNaturalAdvance(3, 2))
+        assertFalse(lyricNaturalAdvance(3, 3))
+        assertFalse(lyricNaturalAdvance(Int.MIN_VALUE, 0))
+    }
+
+    @Test
+    fun followScroll_forwardOnlyNeverScrollsBack() {
+        // 自然推进：只许内容上移，反向校正钳成 0，不回跳
+        assertEquals(40f, lyricFollowScrollPx(40f, forwardOnly = true), 0.001f)
+        assertEquals(0f, lyricFollowScrollPx(-40f, forwardOnly = true), 0.001f)
+        // seek/手动恢复：双向原样
+        assertEquals(-40f, lyricFollowScrollPx(-40f, forwardOnly = false), 0.001f)
     }
 }

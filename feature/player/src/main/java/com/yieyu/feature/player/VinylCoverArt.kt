@@ -104,10 +104,22 @@ fun VinylCoverArt(
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .pointerInput(Unit) {
+            .pointerInput(vinylDecor) {
+                // 热区只认圆盘内：方盒四角空白不算点封面，
+                // 免得随便点屏幕中部就跳全屏歌词
+                val discFraction = if (vinylDecor) DISC_FRACTION else 1f
+                fun insideDisc(offset: androidx.compose.ui.geometry.Offset): Boolean {
+                    val center = androidx.compose.ui.geometry.Offset(
+                        size.width / 2f, size.height / 2f,
+                    )
+                    val radius = size.minDimension / 2f * discFraction
+                    return (offset - center).getDistance() <= radius
+                }
                 detectTapGestures(
-                    onTap = { currentOnTap() },
-                    onDoubleTap = { currentOnDoubleTap() },
+                    onTap = { offset -> if (insideDisc(offset)) currentOnTap() },
+                    onDoubleTap = { offset ->
+                        if (insideDisc(offset)) currentOnDoubleTap()
+                    },
                 )
             },
         contentAlignment = Alignment.Center,
