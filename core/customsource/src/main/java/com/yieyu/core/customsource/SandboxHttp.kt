@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -524,11 +525,12 @@ class OkHttpSandboxExecutor(
             .authenticator(Authenticator.NONE)
             .proxyAuthenticator(Authenticator.NONE)
             .cache(null)
-            .dns { hostname ->
-                delegateDns.lookup(hostname).also { addresses ->
-                    SandboxHttpPolicy.checkResolvedAddresses(hostname, addresses)
-                }
-            }
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    delegateDns.lookup(hostname).also { addresses ->
+                        SandboxHttpPolicy.checkResolvedAddresses(hostname, addresses)
+                    }
+            })
             .addNetworkInterceptor { chain ->
                 SandboxHttpPolicy.validate(
                     SandboxRequest(url = chain.request().url.toString()),
@@ -551,7 +553,11 @@ class OkHttpSandboxExecutor(
     private suspend fun <T> executeCancellable(call: Call, block: (Response) -> T): T =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()[Job]
-            val handle = job?.invokeOnCancellation { call.cancel() }
+            // Job 没有 invokeOnCancellation（那是 CancellableContinuation 的）；
+            // 取消时 invokeOnCompletion 的 cause 是 CancellationException，据此断连接
+            val handle = job?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) call.cancel()
+            }
             try {
                 call.execute().use(block)
             } catch (e: CustomSourceException) {

@@ -156,7 +156,10 @@ class DirectPlayTest {
         val resolved = parseKugouPlayInfo(root)
         assertEquals("https://fs.w.kugou.com/abc/song.mp3", resolved?.url)
         assertEquals(AudioQuality.STANDARD, resolved?.quality)
-        assertEquals("http://fs.w.kugou.com/abc/song.mp3", resolved?.backupUrl)
+        // backup_url 同流备用链进 backupUrl（升级 https）；升级前明文原链进
+        // fallbackUrl（受明文开关管），两字段不互相充数
+        assertEquals("https://x/y.mp3", resolved?.backupUrl)
+        assertEquals("http://fs.w.kugou.com/abc/song.mp3", resolved?.fallbackUrl)
     }
 
     @Test

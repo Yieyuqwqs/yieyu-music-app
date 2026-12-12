@@ -496,6 +496,12 @@ internal fun parseKugouPlayInfo(root: JsonObject): ResolvedPlay? {
     val url = root.str("url")?.takeIf { SourceProtocol.isValidHttpUrl(it) } ?: return null
     val bitRate = root.int("bitRate") ?: 128
     val https = SourceProtocol.toHttps(url)
+    // backup_url 是同流备用 CDN 链，进 backupUrl（主链失败自动切）；
+    // 与 fallbackUrl（升级前明文原链、受明文开关管）是两回事，不互相充数
+    val backupHttps = root.str("backup_url")
+        ?.takeIf { SourceProtocol.isValidHttpUrl(it) }
+        ?.let { SourceProtocol.toHttps(it) }
+        ?.takeIf { it != https }
     return ResolvedPlay(
         url = https,
         quality = when {
@@ -506,6 +512,7 @@ internal fun parseKugouPlayInfo(root: JsonObject): ResolvedPlay? {
         expiresAtMs = null,
         encrypted = false,
         fallbackUrl = url.takeIf { it != https },
+        backupUrl = backupHttps,
     )
 }
 
