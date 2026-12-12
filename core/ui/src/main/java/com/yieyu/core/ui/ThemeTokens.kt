@@ -3,7 +3,6 @@ package com.yieyu.core.ui
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,17 +62,20 @@ data class YieYuTokens(
  * 底部 sheet 只圆顶部两角。改圆角只改这里，不逐页写死数值。
  */
 object YieYuShapes {
-    val small: Shape = RoundedCornerShape(16.dp)
-    val medium: Shape = RoundedCornerShape(24.dp)
-    val large: Shape = RoundedCornerShape(28.dp)
-    val extraLarge: Shape = RoundedCornerShape(36.dp)
+    // 令牌保留 RoundedCornerShape 本型（CornerBasedShape 子型）：
+    // Material Shapes 只收 CornerBasedShape，声明成宽泛 Shape 会在收口处丢类型；
+    // 普通 Shape 参数处协变可用，无需任何调用方转换。
+    val small: RoundedCornerShape = RoundedCornerShape(16.dp)
+    val medium: RoundedCornerShape = RoundedCornerShape(24.dp)
+    val large: RoundedCornerShape = RoundedCornerShape(28.dp)
+    val extraLarge: RoundedCornerShape = RoundedCornerShape(36.dp)
     /** 底部 sheet：顶部大圆角，底部贴屏不圆 */
-    val sheet: Shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
-    val pill: Shape = RoundedCornerShape(50)
+    val sheet: RoundedCornerShape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
+    val pill: RoundedCornerShape = RoundedCornerShape(50)
     /** 设置卡片分组 */
-    val card: Shape = medium
+    val card: RoundedCornerShape = medium
     /** 对话框（Material extraLarge 同口径） */
-    val dialog: Shape = extraLarge
+    val dialog: RoundedCornerShape = extraLarge
 }
 
 /** 强调色色板：只是取色快捷方式，不是预设主题——选完仍可继续调其余每一项 */

@@ -2938,6 +2938,14 @@ export function checkSettingsSheetStyle(sources) {
       });
     }
   }
+  // 令牌不许拓宽成 Shape：Material Shapes 只收 CornerBasedShape，
+  // 拓宽后 AppTheme 收口处编译不过（CI 实证），令牌须保留 RoundedCornerShape 本型。
+  sources
+    .filter((f) => f.path.endsWith('/ThemeTokens.kt') && /:\s*Shape\s*=\s*RoundedCornerShape/.test(f.text))
+    .forEach((f) => problems.push({
+      rule: 'settings-sheet-style', file: f.path, line: 0,
+      message: 'YieYuShapes 令牌拓宽成 Shape：须保留 RoundedCornerShape 本型供 Material Shapes 收口',
+    }));
   const theme = sources.find((f) => f.path.endsWith('/AppTheme.kt'));
   const screen = sources.find((f) => f.path.endsWith('/SettingsScreen.kt'));
   if (theme && !theme.text.includes('extraLarge = YieYuShapes.dialog')) {
@@ -3771,6 +3779,11 @@ function selftest() {
   expect('规则57 shapes 断链必须报', checkSettingsSheetStyle([
     { path: sheetThemeOk.path, text: 'MaterialTheme(colorScheme = colorScheme)' },
     sheetScreenOk,
+  ]));
+  expect('规则57 令牌拓宽成 Shape 必须报', checkSettingsSheetStyle([
+    sheetThemeOk, sheetScreenOk,
+    { path: 'core/ui/src/main/java/com/yieyu/core/ui/ThemeTokens.kt',
+      text: 'object YieYuShapes { val small: Shape = RoundedCornerShape(16.dp) }' },
   ]));
 
   // 规则 35：类型名写错（CI #449 那次）
