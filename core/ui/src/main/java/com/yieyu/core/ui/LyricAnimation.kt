@@ -386,7 +386,7 @@ fun lyricStaggerStartOffset(
  *   梯度是反的。成本有界：LazyColumn 只组合可见行（约 9~13 行），
  *   远行共用同一档缓存 RenderEffect，不逐行新建；
  * - [holdRadius]（手动滚动浏览中）：lyricBrowseClearEnabled 开时
- *   半径清零全行清晰找词，停稳 3 秒恢复跟随（LyricFollow）后
+ *   半径清零全行清晰找词，停稳 3 秒恢复跟随后
  *   tween 回全梯度；关时手动滚动也保持梯度。当前行恒 0 不受影响；
  * - [instantRadius]（程序滚动跟随中）：半径直接落目标档，
  *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换，alpha/scale 仍平滑；

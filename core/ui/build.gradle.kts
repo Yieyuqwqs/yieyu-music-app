@@ -28,6 +28,8 @@ dependencies {
     api(libs.androidx.compose.foundation)
     api(libs.androidx.compose.animation)
     implementation(project(":core:domain"))
+    // 歌词居中/弹簧纯数学在 C++（NativeLyricCenter）
+    implementation(project(":core:native"))
     implementation(libs.coil.compose)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.palette)

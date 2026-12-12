@@ -52,6 +52,7 @@ add_library(yieyu_native SHARED
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp
+        lyric_center_jni.cpp
         security_jni.cpp
 )
 

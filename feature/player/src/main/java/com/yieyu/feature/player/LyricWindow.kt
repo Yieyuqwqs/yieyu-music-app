@@ -55,7 +55,7 @@ import com.yieyu.core.ui.lyricWindowCenterPx
 import com.yieyu.core.ui.rememberBackingSegments
 import com.yieyu.core.ui.rememberFurigana
 import com.yieyu.core.ui.rememberLyricDisplay
-import com.yieyu.core.ui.rememberLyricFollowState
+import com.yieyu.core.ui.rememberLyricCenterState
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.rememberLyricStaggerOffset
 import com.yieyu.core.ui.rememberPinyinLine
@@ -70,7 +70,7 @@ import com.yieyu.core.ui.rememberPinyinLine
  * 振假名上/下注音、助唱异色+标记、逐字羽化/波浪、交错滚动、
  * 间奏呼吸点、点行 seek、双击切播放/暂停（可关）、
  * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。当前行对齐窗口中心
- * 加偏移百分比（与沉浸歌词共用 [rememberLyricFollowState]），
+ * 加偏移百分比（与沉浸歌词共用 [rememberLyricCenterState]），
  * 手动滚离停稳几秒后自动跟随回来。
  */
 @Composable
@@ -146,23 +146,21 @@ fun LyricWindow(
         offsetPercent = settings.lyricCenterOffsetPercent,
     )
     val contentPaddingPx = lyricContentPaddingPx(viewportPx, desiredCenterPx)
-    val follow = rememberLyricFollowState(
+    val center = rememberLyricCenterState(
         linesKey = lyricKey,
-        activeIndex = activeIndex,
         targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem = true),
         viewportPx = viewportPx,
         desiredCenterPx = desiredCenterPx,
         contentPaddingPx = contentPaddingPx,
         estimatedItemPx = with(density) { 36.dp.toPx() },
-        centerTolerancePx = with(density) { 14.dp.toPx() },
         animationEnabled = settings.lyricAnimationEnabled,
         scrollDurationMs = settings.lyricScrollDurationMs,
     )
-    val browsingClear = follow.manualScrolling && settings.lyricBrowseClearEnabled
+    val browsingClear = center.manualScrolling && settings.lyricBrowseClearEnabled
 
     Box(modifier = modifier.fillMaxWidth().height(height)) {
         LazyColumn(
-            state = follow.listState,
+            state = center.listState,
             modifier = Modifier.fillMaxWidth().height(height)
                 .lyricEntrance(lyricKey, surface = "window"),
             // 上下内边距给足，首/末行也能滚到窗口目标中心
@@ -204,8 +202,8 @@ fun LyricWindow(
                         positionState = positionState,
                         typeScale = typeScale,
                         fontFamily = lyricFontFamily,
-                        holdRadius = follow.manualScrolling,
-                        instantRadius = follow.programmaticScrolling,
+                        holdRadius = center.manualScrolling,
+                        instantRadius = center.programmaticScrolling,
                         browsingClear = browsingClear,
                         onSeek = onLineClick?.let {
                             remember(line.timeMs) {

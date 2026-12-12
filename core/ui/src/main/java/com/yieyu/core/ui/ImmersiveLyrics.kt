@@ -154,20 +154,18 @@ fun ImmersiveLyrics(
             listTopInRootPx = listTopInRootPx,
         )
         val contentPaddingPx = lyricContentPaddingPx(viewportPx, desiredCenterPx)
-        val follow = rememberLyricFollowState(
+        val center = rememberLyricCenterState(
             linesKey = linesKey,
-            activeIndex = activeIndex,
             targetIndex = targetIndex,
             viewportPx = viewportPx,
             desiredCenterPx = desiredCenterPx,
             contentPaddingPx = contentPaddingPx,
             estimatedItemPx = with(density) { 64.dp.toPx() },
-            centerTolerancePx = with(density) { 20.dp.toPx() },
             animationEnabled = settings.lyricAnimationEnabled,
             scrollDurationMs = settings.lyricScrollDurationMs,
         )
         // 浏览清晰：手动滚动中模糊清零、透明度拉满
-        val browsingClear = follow.manualScrolling && settings.lyricBrowseClearEnabled
+        val browsingClear = center.manualScrolling && settings.lyricBrowseClearEnabled
 
         when {
             sortedLines.isEmpty() -> {
@@ -192,8 +190,7 @@ fun ImmersiveLyrics(
                     // 换算长期偏一截、当前行不在正中心。改为任一量
                     // 变化超过 1px 就更新（同值不写状态、不触发重组）；
                     // 下拉/横滑的瞬时位移只会让目标中心短暂跟随，
-                    // 几何去抖（LyricFollow）保证跟随不在位移中抢滚，
-                    // 落位后以真实位置重新居中。
+                    // 居中控制器逐帧读最新几何，落位后以真实位置重新居中。
                     when {
                         listHeightPx != measuredViewportPx ||
                             rootHeightPx != measuredRootPx ||
@@ -207,7 +204,7 @@ fun ImmersiveLyrics(
                 },
         ) {
             LazyColumn(
-                state = follow.listState,
+                state = center.listState,
                 modifier = Modifier.fillMaxSize()
                     .lyricEntrance(linesKey, surface = "immersive"),
                 // 左对齐大字（对齐参考截图）；上下内边距给足半屏量级，
@@ -259,8 +256,8 @@ fun ImmersiveLyrics(
                             baseColor = baseColor,
                             typeScale = settings.lyricTypeScale(),
                             fontFamily = lyricFontFamily,
-                            holdRadius = follow.manualScrolling,
-                            instantRadius = follow.programmaticScrolling,
+                            holdRadius = center.manualScrolling,
+                            instantRadius = center.programmaticScrolling,
                             browsingClear = browsingClear,
                             onSeek = onLineClick?.let {
                                 remember(line.timeMs) {
