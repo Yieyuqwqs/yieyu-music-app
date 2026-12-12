@@ -584,7 +584,12 @@ class QuickJsSandbox(
                 throw CustomSourceException("脚本沙箱已关闭，回调不再投递")
             }
             started.complete(Unit)
-            current.evaluate<Unit>(code, filename = filename)
+            // 必须用 Any? 接返回值：脚本顶层尾表达式可以是任何东西
+            // （lx.send 返回 Promise、定时器回调返回字符串……），
+            // evaluate<Unit> 会在 alpha13 的转换层抛
+            // "No such type converter to convert ... to kotlin.Unit"，
+            // 把正常脚本误杀成初始化失败。结果本就不看，丢弃即可。
+            current.evaluate<Any?>(code, filename = filename)
         }
         try {
             // 先等真正开始执行：超时从执行起算，排队不算。排队期间

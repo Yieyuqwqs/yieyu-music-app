@@ -8,7 +8,6 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -284,29 +283,32 @@ internal suspend fun <T> OkHttpClient.executeCancellable(
     block: (Response) -> T,
 ): T {
     val call = newCall(request)
-    val job = currentCoroutineContext()[Job]
-    val cancelOnJobEnd = job?.invokeOnCompletion { cause ->
-        if (cause is CancellationException) call.cancel()
-    }
-    try {
-        val response = suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    if (continuation.isActive) continuation.resumeWithException(e)
-                }
+    val response = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
 
-                override fun onResponse(call: Call, response: Response) {
-                    if (continuation.isActive) {
-                        continuation.resume(response)
-                    } else {
-                        response.close()
-                    }
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isActive) {
+                    continuation.resume(response)
+                } else {
+                    response.close()
                 }
-            })
+            }
+        })
+    }
+    // 读响应体是阻塞读：同样挂取消回调断 socket。不能用
+    // Job.invokeOnCompletion——默认只在 Job 最终完成时触发，
+    // 阻塞读不返回 Job 就不完成，取消传不到连接。
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        try {
+            val result = response.use(block)
+            if (continuation.isActive) continuation.resume(result)
+        } catch (e: Throwable) {
+            if (continuation.isActive) continuation.resumeWithException(e)
         }
-        return response.use(block)
-    } finally {
-        cancelOnJobEnd?.dispose()
     }
 }

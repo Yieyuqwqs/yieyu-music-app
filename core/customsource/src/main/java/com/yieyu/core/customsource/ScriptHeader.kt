@@ -109,7 +109,14 @@ object ScriptHeader {
             else -> listOf(Charsets.UTF_16LE, Charsets.UTF_16BE)
         }
         return candidates.firstNotNullOfOrNull { charset ->
-            decodeStrict(bytes, charset)?.takeIf { '\u0000' !in it }
+            decodeStrict(bytes, charset)?.takeIf { text ->
+                // 纯二进制也能「严格解」成一串无空字符的怪字（如
+                // 00 9F FF 01 → U+009F U+FF01）：真脚本不会带
+                // 控制字符（制表/回车/换行除外），带了就不是 UTF-16 文本
+                '\u0000' !in text && text.none {
+                    it.isISOControl() && it != '\t' && it != '\r' && it != '\n'
+                }
+            }
         }
     }
 

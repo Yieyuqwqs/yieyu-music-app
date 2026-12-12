@@ -4,10 +4,11 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Authenticator
 import okhttp3.Call
@@ -552,24 +553,31 @@ class OkHttpSandboxExecutor(
      */
     private suspend fun <T> executeCancellable(call: Call, block: (Response) -> T): T =
         withContext(Dispatchers.IO) {
-            val job = currentCoroutineContext()[Job]
-            // Job 没有 invokeOnCancellation（那是 CancellableContinuation 的）；
-            // 取消时 invokeOnCompletion 的 cause 是 CancellationException，据此断连接
-            val handle = job?.invokeOnCompletion { cause ->
-                if (cause is CancellationException) call.cancel()
-            }
-            try {
-                call.execute().use(block)
-            } catch (e: CustomSourceException) {
-                throw e
-            } catch (e: IOException) {
-                if (job?.isActive == false) throw CancellationException("脚本请求已取消")
-                if (e is InterruptedIOException) {
-                    throw CustomSourceException("脚本请求超时：${e.message ?: "网络超时"}")
+            // 取消联动只能走 CancellableContinuation.invokeOnCancellation：
+            // Job.invokeOnCompletion 默认只在 Job 最终完成时触发，而阻塞
+            // execute 不返回 Job 就不完成，取消永远传不到 socket
+            // （带 onCancelling 的重载是 coroutines 内部 API，不能用）。
+            // 这里在 IO 线程上同步跑阻塞 execute，continuation 的取消
+            // 回调从取消方线程触发 call.cancel() 断连接，execute 随即
+            // 抛 IOException；continuation 已取消时结果直接丢弃，
+            // 挂起点以 CancellationException 恢复。
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                try {
+                    val result = call.execute().use(block)
+                    if (continuation.isActive) continuation.resume(result)
+                } catch (e: CustomSourceException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                } catch (e: IOException) {
+                    if (!continuation.isActive) return@suspendCancellableCoroutine
+                    continuation.resumeWithException(
+                        if (e is InterruptedIOException) {
+                            CustomSourceException("脚本请求超时：${e.message ?: "网络超时"}")
+                        } else {
+                            CustomSourceException("脚本请求失败：${e.message ?: "网络错误"}")
+                        },
+                    )
                 }
-                throw CustomSourceException("脚本请求失败：${e.message ?: "网络错误"}")
-            } finally {
-                handle?.dispose()
             }
         }
 
