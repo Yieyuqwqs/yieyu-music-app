@@ -11,8 +11,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -83,10 +81,6 @@ class ResolveClient @Inject constructor(
     private var cachedKind: ResolveKind? = null
     private var cachedSigHash: Int = 0
     private var cachedAtMs: Long = 0L
-
-    // 各平台上次真正出明文链的档位（进程内）：梯子首批对冲用，见
-    // SourceProtocol.ladderFirstBatch。不持久化、不跨平台串。
-    private val lastPlainTier = java.util.concurrent.ConcurrentHashMap<MusicPlatform, Int>()
 
     // ---------------------------------------------------------------- 探测
 
@@ -188,10 +182,12 @@ class ResolveClient @Inject constructor(
     }
 
     /**
-     * 降档梯子（IKUN/LX 共用）：首批按 [SourceProtocol.ladderFirstBatch]
-     * 对冲并行，其余档位串行。判定与纯串行一致：档位从高到低，
-     * 明文优先于加密、加密只作全程兜底、鉴权/参数错误立即抛。
-     * 网关单步实测约 1.2–1.7 秒，串行试错一档就是一整个往返。
+     * 降档梯子（IKUN/LX 共用）：恢复最初能播版本的串行口径——
+     * 档位从高到低一档一档试，明文优先于加密、加密只作全程兜底、
+     * 鉴权/参数错误立即抛。后来加的首批并行对冲会同时向网关打
+     * 两档请求，网关间歇断连时两档一起断、整条通道判死；串行
+     * 一次只打一档，与旧接口行为一致。保留同档瞬时断连重试一次
+     * （与旧口径不冲突：重试的还是同一档同一请求）。
      */
     private suspend fun resolveLadder(
         platform: MusicPlatform,
@@ -199,13 +195,8 @@ class ResolveClient @Inject constructor(
         request: suspend (AudioQuality) -> ResolvedPlay,
     ): ResolvedPlay {
         val ladder = SourceProtocol.ladder(quality, remoteConfig.minQuality())
-        val firstBatch = SourceProtocol.ladderFirstBatch(ladder, lastPlainTier[platform])
         // 瞬时 IO（连接被重置/断开、DNS 抖动）说明不了这一档有没有链：
-        // 实测默认网关会间歇性直接断连，同一请求重试即成功。以前梯子
-        // 把断连当「该档无链」直接降档，请求档与下一档各断一次整条
-        // 网关通道就判死（真机「解析不了」，而网关本身匿名可出链）。
-        // 同档重试一次再判定；确定性答复（无链 500/403/400）不重试，
-        // 降档/抛错口径与串行一致。重试在通道预算内封顶，不无限等。
+        // 同档延迟重试一次再判定；确定性答复（无链 500/403/400）不重试。
         suspend fun attempt(tier: AudioQuality): ResolvedPlay = try {
             request(tier)
         } catch (e: Exception) {
@@ -213,69 +204,37 @@ class ResolveClient @Inject constructor(
             kotlinx.coroutines.delay(TRANSIENT_RETRY_DELAY_MS)
             request(tier)
         }
-        return coroutineScope {
-            // 首批提前并行发出，但判定严格按梯子顺序逐档进行：
-            // 历史档的明文链不能跳过中间档直接返回（中间档可能有
-            // 更高音质），它只是提前在路上、轮到它时不用再等往返。
-            val pending = firstBatch.associateWith { tier ->
-                async {
-                    try {
-                        Result.success(attempt(tier))
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: WrongResolveKind) {
-                        throw e
-                    } catch (e: Exception) {
-                        Result.failure<ResolvedPlay>(e)
-                    }
-                }
-            }
-            var lastError: SourceError? = null
-            // 先记下「能出链但是加密的」那一档：全程没明文才拿它兜底
-            var encryptedFallback: ResolvedPlay? = null
-            for (tier in ladder) {
-                val result = pending[tier]?.await() ?: try {
-                    Result.success(attempt(tier))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: WrongResolveKind) {
-                    throw e
-                } catch (e: Exception) {
-                    Result.failure<ResolvedPlay>(e)
-                }
-                val resolved = result.getOrNull()
-                if (resolved != null) {
-                    if (!resolved.encrypted) {
-                        lastPlainTier[platform] = tier.ordinal
-                        pending.values.forEach { it.cancel() }
-                        return@coroutineScope resolved
-                    }
-                    if (encryptedFallback == null) encryptedFallback = resolved
-                    continue
-                }
-                val error = result.exceptionOrNull()!!
-                // 鉴权/参数错误再降档也没用（与串行一致）。
-                // 403 在这里统一换成可操作文案（IKUN/LX 两条路都过梯子，
-                // 是单点）：QQ/酷狗网关 403 多为卡密提示，引导去设置填
-                // 网关卡密，并给登录直连/自定义源/换源三条路。
-                if (error is SourceError && error.isUnauthorized) {
-                    pending.values.forEach { it.cancel() }
+        var lastError: SourceError? = null
+        // 先记下「能出链但是加密的」那一档：全程没明文才拿它兜底
+        var encryptedFallback: ResolvedPlay? = null
+        for (tier in ladder) {
+            val resolved = try {
+                attempt(tier)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: WrongResolveKind) {
+                throw e
+            } catch (e: SourceError) {
+                // 鉴权/参数错误再降档也没用（与旧串行一致）。
+                // 403 统一换成可操作文案：QQ/酷狗网关 403 多为卡密
+                // 提示，引导填网关卡密，并给登录直连/自定义源/换源三条路。
+                if (e.isUnauthorized) {
                     throw SourceError(
-                        error.code,
-                        SourceProtocol.gatewayForbiddenMessage(platform, error.message),
-                        error.cause,
+                        e.code,
+                        SourceProtocol.gatewayForbiddenMessage(platform, e.message),
+                        e.cause,
                     )
                 }
-                if (error is SourceError && error.code == 400) {
-                    pending.values.forEach { it.cancel() }
-                    throw error
-                }
-                if (error is SourceError) lastError = error else throw error
+                if (e.code == 400) throw e
+                lastError = e
+                continue
             }
-            // 全程只有加密档：交出去让播放器先试播，真不行再报「需要解密」
-            encryptedFallback?.let { return@coroutineScope it }
-            throw lastError ?: SourceError(502, "解析失败")
+            if (!resolved.encrypted) return resolved
+            if (encryptedFallback == null) encryptedFallback = resolved
         }
+        // 全程只有加密档：交出去让播放器先试播，真不行再报「需要解密」
+        encryptedFallback?.let { return it }
+        throw lastError ?: SourceError(502, "解析失败")
     }
 
     private suspend fun requestIkun(
@@ -418,17 +377,14 @@ class ResolveClient @Inject constructor(
     private class ProbeRound(val kind: ResolveKind?, val transientFailure: Boolean)
 
     /**
-     * 一轮并行探测。异常不吞成无信息 null：瞬时 IO 必须让 [detect]
-     * 知道，才能决定重试而不是误判类型。
-     *
-     * IKUN 探针一拿到 IKUN 信封就定型返回并取消 LX 探针，不等它：
-     * 以前两边都 await，LX 探针打到 IKUN 服务的未知路径上可能挂到
-     * callTimeout（10 秒），把网关通道 12 秒预算几乎吃光，正式请求
-     * 还没发就被通道超时掐死——探测反而成了放不了歌的原因。LX
-     * 先定型时仍等 IKUN 结果再判（detectKind 的 IKUN 优先口径不变，
-     * 自建 LX 网关与此前行为一致）。
+     * 一轮探测：恢复最初版本的串行口径——先探 IKUN，命中信封就
+     * 定型，根本不打 LX 探针；没命中才探 LX 源清单。后来改的
+     * 双探针并行会同时向同一台网关打两个请求（LX 探针打到 IKUN
+     * 服务的未知路径上还可能挂住），与旧行为不一致且徒增断连面。
+     * 异常不吞成无信息 null：瞬时 IO 必须让 [detect] 知道，
+     * 才能决定重试而不是误判类型。
      */
-    private suspend fun probeOnce(base: String): ProbeRound = coroutineScope {
+    private suspend fun probeOnce(base: String): ProbeRound {
         suspend fun probe(request: suspend () -> JsonObject): ProbeResult = try {
             ProbeResult(request(), transientFailure = false)
         } catch (e: CancellationException) {
@@ -436,33 +392,26 @@ class ResolveClient @Inject constructor(
         } catch (e: Exception) {
             ProbeResult(null, SourceProtocol.isTransientGatewayError(e))
         }
-        val ikun = async {
-            probe {
-                postJson(
-                    SourceProtocol.ikunUrl(base),
-                    buildJsonObject {
-                        put("platform", "wyy")
-                        put("musicId", "0")
-                        put("quality", "128k")
-                        // 与正式请求同一形态（卡密优先、空回退 API_KEY），
-                        // 避免探测被鉴权挡下误判服务类型
-                        put("authst", authst())
-                    }.toString(),
-                )
-            }
+        val ikunResult = probe {
+            postJson(
+                SourceProtocol.ikunUrl(base),
+                buildJsonObject {
+                    put("platform", "wyy")
+                    put("musicId", "0")
+                    put("quality", "128k")
+                    // 与正式请求同一形态（卡密优先、空回退 API_KEY），
+                    // 避免探测被鉴权挡下误判服务类型
+                    put("authst", authst())
+                }.toString(),
+            )
         }
-        val lx = async { probe { getJson(SourceProtocol.lxUrl(base, "/")) } }
-        // 先等 IKUN 探针：它定型（默认网关的常态）就立刻走，
-        // LX 探针取消收尾（可取消执行真关 socket，不占连接）
-        val ikunResult = ikun.await()
         if (ikunResult.body != null &&
             SourceProtocol.looksLikeIkunEnvelope(ikunResult.body)
         ) {
-            lx.cancel()
-            return@coroutineScope ProbeRound(ResolveKind.IKUN, transientFailure = false)
+            return ProbeRound(ResolveKind.IKUN, transientFailure = false)
         }
-        val lxResult = lx.await()
-        ProbeRound(
+        val lxResult = probe { getJson(SourceProtocol.lxUrl(base, "/")) }
+        return ProbeRound(
             kind = SourceProtocol.detectKind(ikunResult.body, lxResult.body),
             transientFailure = ikunResult.transientFailure || lxResult.transientFailure,
         )
@@ -532,10 +481,11 @@ class ResolveClient @Inject constructor(
     private suspend fun execute(request: Request, method: String): JsonObject {
         val text = try {
             withContext(Dispatchers.IO) {
-                // 可取消执行：梯子对冲/切歌取消时真关 socket，不等超时
-                client.newBuilder()
-                    .callTimeout(CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .build().executeCancellable(request) { response ->
+                // 可取消执行：切歌取消时真关 socket。
+                // 不再套 10 秒 callTimeout：最初版本用的是客户端
+                // connect12/read20/write20 秒口径，网关慢响应
+                // （移动网络下单步可达数秒）不该被总时长一刀切。
+                client.executeCancellable(request) { response ->
                     // 限长读：解析响应就是一小段 JSON，超限的一律当坏响应，
                     // 不能让一台坏服务用几百 MB 把内存顶爆。
                     val source = response.body?.source()

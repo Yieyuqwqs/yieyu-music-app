@@ -52,8 +52,24 @@ class RemoteApiSettingsImpl @Inject constructor(
             // 构建期注入的默认密钥以编码形态进 BuildConfig（dex 不落明文，见 build.gradle.kts）
             ?: ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED))
 
-    override fun gatewayCardKey(): String =
-        cleanCredential(credentialPrefs?.getString(KEY_GATEWAY_CARD_KEY, null).orEmpty())
+    override fun gatewayCardKey(): String {
+        val stored = cleanCredential(
+            credentialPrefs?.getString(KEY_GATEWAY_CARD_KEY, null).orEmpty(),
+        )
+        // 旧版卡密存在明文 prefs 的 authst 键里（最初能播版本
+        // 就是这么存的）：升级后加密存储为空时把旧值搬过来，
+        // 否则老用户填过的卡密等于没填、QQ/酷狗恒回 403。
+        // 搬完删明文；加密存储不可用时先用旧值不丢卡密。
+        val legacy = cleanCredential(prefs.getString(KEY_LEGACY_AUTHST, null).orEmpty())
+        if (legacy.isEmpty()) return stored
+        if (stored.isNotEmpty()) {
+            prefs.edit().remove(KEY_LEGACY_AUTHST).apply()
+            return stored
+        }
+        runCatching { updateGatewayCardKey(legacy) }
+            .onSuccess { prefs.edit().remove(KEY_LEGACY_AUTHST).apply() }
+        return legacy
+    }
 
     override fun updateGatewayCardKey(value: String) {
         val store = credentialPrefs
@@ -110,6 +126,7 @@ class RemoteApiSettingsImpl @Inject constructor(
             .remove(KEY_API_KEY)
             .remove(KEY_HEADER)
             .remove(KEY_IN_QUERY)
+            .remove(KEY_LEGACY_AUTHST)
             .apply()
         credentialPrefs?.edit()?.remove(KEY_GATEWAY_CARD_KEY)?.apply()
     }
@@ -169,6 +186,9 @@ class RemoteApiSettingsImpl @Inject constructor(
         /** 网关卡密的加密偏好文件（独立于明文 [PREFS]，备份白名单不读） */
         const val CREDENTIAL_PREFS = "gateway_credentials"
         const val KEY_GATEWAY_CARD_KEY = "gateway_card_key"
+
+        /** 旧版明文卡密键（authst），仅作升级迁移读取，搬完即删 */
+        const val KEY_LEGACY_AUTHST = "authst"
 
         const val KEY_BASE_URL = "base_url"
         const val KEY_API_KEY = "api_key"

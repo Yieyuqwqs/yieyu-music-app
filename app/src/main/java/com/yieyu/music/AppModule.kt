@@ -19,7 +19,6 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import javax.inject.Singleton
-import kotlinx.coroutines.withTimeout
 
 /**
  * 组装层：domain 的取地址能力 -> player 的 URL 解析入口。
@@ -71,9 +70,6 @@ abstract class AppModule {
             runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
         }
 
-        /** 整条解析链总预算：点歌后最迟此时给出结果或明确失败 */
-        private const val CHAIN_TIMEOUT_MS = 18_000L
-
         // 通道预算与底层 callTimeout(10s) 对齐（ResolveRace 单一事实源）：
         // 预算短于 callTimeout 会先掐死通道、socket 还占连接等自己超时
         private fun channelBudgetMs(channel: ResolveChannel): Long = when (channel) {
@@ -103,50 +99,75 @@ abstract class AppModule {
                     "order=${order.joinToString(",") { it.name }} " +
                     "disabled=${disabled.joinToString(",") { it.name }}",
             )
-            // 秒播竞速（2026-12-12 用户明确：不要等，要秒播）：三通道
-            // 并行同时跑、先到先得、取消败者，成功延迟≈最快成功通道；
-            // 首到结果降档或更高优先级通道待定时开 250ms 宽限窗口保
-            // 音质/登录态（ResolveRace），完美结果零等待。全部失败仍受
-            // 整链总预算封顶并汇总通道明细，绝不无限缓冲。R8 全开
-            // 不动，音质与通道一个不砍。
-            val lanes = order.filter { it !in disabled }.mapIndexed { index, channel ->
-                ResolveRace.Lane(
-                    channel.label,
-                    index,
-                    budgetMs = channelBudgetMs(channel),
-                    callTimeoutMs = ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
-                ) {
-                    when (channel) {
-                        // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
-                        ResolveChannel.GATEWAY -> getPlayUrl(song, quality).getOrThrow()
-                        ResolveChannel.DIRECT, ResolveChannel.CUSTOM ->
-                            channelProviders.firstOrNull { it.channel == channel }
-                                ?.resolve(song, quality)
-                    }
-                }
-            }
-            if (lanes.isEmpty()) {
+            // 恢复最初能播版本的旧接口口径：解析网关串行优先。
+            // 最初版本只有网关一条路（POST /app/getUrl 一档一档试，
+            // 无通道竞速、无 12 秒通道预算、无 18 秒整链封顶），
+            // 网易云/酷我不填卡密也能出链、QQ/酷狗填卡密出链。
+            // 后来三通道并行竞速 + 预算封顶后真机放不了歌：
+            // 网关慢响应被预算掐死、并行请求又放大网关断连。
+            // 现在网关先单独串行走完旧路（成功即播，本身就是
+            // 秒播）；网关明确失败后，才让直连/自定义源竞速兜底
+            // （保留竞速优化，但不与旧接口冲突）。用户在设置里
+            // 关掉网关通道时跳过旧路、直接竞速其余通道。
+            val enabled = order.filter { it !in disabled }
+            if (enabled.isEmpty()) {
                 throw IllegalStateException(
                     "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
                 )
             }
             val chainStartedAt = System.currentTimeMillis()
-            val playUrl = try {
-                withTimeout(CHAIN_TIMEOUT_MS) {
+            var gatewayFailure: Throwable? = null
+            val playUrl = if (ResolveChannel.GATEWAY in enabled) {
+                try {
+                    // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
+                    getPlayUrl(song, quality).getOrThrow()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    gatewayFailure = e
+                    null
+                }
+            } else {
+                null
+            } ?: run {
+                val fallback = enabled.filter { it != ResolveChannel.GATEWAY }
+                if (fallback.isEmpty()) {
+                    // 只有网关一条路且已失败：原样抛旧路的失败，
+                    // 文案与最初版本一致，不套竞速汇总壳
+                    throw gatewayFailure
+                        ?: IllegalStateException("解析失败")
+                }
+                val lanes = fallback.mapIndexed { index, channel ->
+                    ResolveRace.Lane(
+                        channel.label,
+                        index,
+                        budgetMs = channelBudgetMs(channel),
+                        callTimeoutMs = ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
+                    ) {
+                        channelProviders.firstOrNull { it.channel == channel }
+                            ?.resolve(song, quality)
+                    }
+                }
+                try {
                     ResolveRace.race(
                         lanes,
                         requestedQuality = quality,
                         qualityOf = { it.quality },
                         encryptedOf = { it.encrypted },
                     )
+                } catch (e: ResolveRace.AllFailed) {
+                    val failures = listOfNotNull(
+                        gatewayFailure?.let {
+                            "${ResolveChannel.GATEWAY.label}：${it.message ?: it.javaClass.simpleName}"
+                        },
+                    ) + e.failures
+                    logWarn(LogRedactor.redact(
+                            "resolve all-failed platform=${song.source.name} " +
+                                "quality=${quality.name} failures=${failures.joinToString(";")}",
+                        ),
+                    )
+                    throw ResolveRace.AllFailed(failures)
                 }
-            } catch (e: ResolveRace.AllFailed) {
-                logWarn(LogRedactor.redact(
-                        "resolve all-failed platform=${song.source.name} " +
-                            "quality=${quality.name} failures=${e.failures.joinToString(";")}",
-                    ),
-                )
-                throw e
             }
             logInfo("resolve ok platform=${song.source.name} " +
                     "actualQuality=${playUrl.quality.name} " +
