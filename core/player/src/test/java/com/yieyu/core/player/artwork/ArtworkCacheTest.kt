@@ -127,6 +127,19 @@ class ArtworkCacheTest {
         assertTrue("最新的必须还在", cache.peek("https://example.com/5.jpg") != null)
     }
 
+    @Test
+    fun peekFile_largeOriginal_returnsFileWithoutByteCap() = runBlocking {
+        // 1MB 原图：超过 256KB 内嵌兜底封顶，但文件管道必须完整保留不降质
+        val bytes = jpeg(1024 * 1024)
+        val source = FakeSource(mapOf("https://example.com/hd.jpg" to bytes))
+        val cache = ArtworkCache(dir)
+        val file = cache.ensureFile("https://example.com/hd.jpg", source)
+        assertTrue("ensureFile 必须返回落盘原图", file != null && file.isFile)
+        assertEquals(bytes.size.toLong(), file!!.length())
+        assertEquals(file, cache.peekFile("https://example.com/hd.jpg"))
+        assertNull("内嵌兜底口径仍封顶", cache.peek("https://example.com/hd.jpg", 256 * 1024))
+    }
+
     private fun it_index(url: String): Long = url.substringAfterLast('/').substringBefore('.').toLong()
 
     @Test

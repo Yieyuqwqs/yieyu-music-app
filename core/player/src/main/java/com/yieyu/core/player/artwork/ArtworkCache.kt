@@ -21,12 +21,15 @@ import kotlinx.coroutines.withContext
  * 通知栏是"已经在出声之后"才画的，那时再下载意味着：
  * 切歌瞬间封面是空的，网络一抖就永远空着。
  * 所以缓存放在**队列构建**和**预取**这两处：
- * - 建 MediaItem 时命中缓存 → `artworkData` 直接带上，通知栏第一帧就有图
+ * - 建 MediaItem 时命中缓存 → `artworkUri` 给缓存文件的 content URI，
+ *   封面字节不走 MediaSession 的 Binder 广播（管道等效加大，UI/通知/锁屏
+ *   按 URI 读原图，不降质）；`artworkData` 内嵌只作 URI 不可用时的兜底，
+ *   且封顶 256KB（见 ExoMusicPlayer.MAX_EMBEDDED_ARTWORK_BYTES）
  * - 没命中就先预取到磁盘，等这首成为当前曲时自然就有
  *
  * ## 不做什么
  * - 不处理缩放：那是通知栏的事（Provider 里 inSampleSize 采样解码 + 单条目缓存）
- * - 不做内存缓存：`artworkData` 本身就被播放器持有，再存一份是浪费
+ * - 不做内存缓存：原图在磁盘上，显示方按 URI 解码
  * - 不保证"当前正在播放的那首立刻有图"：换 MediaItem 会重新准备，宁可少一张图也不出毛刺
  *
  * 纯 `java.io.File` 实现，不依赖 Android，所以能在 JVM 单测里跑。
@@ -76,6 +79,51 @@ class ArtworkCache(
             runCatching { file.setLastModified(now) }
         }
         return bytes
+    }
+
+    /**
+     * 同步查缓存文件（只读文件头校验，不整图读进内存）：建 MediaItem 时
+     * 拿它拼 content URI 走文件管道，原图多大都不进 Binder。
+     * 坏文件与 [peek] 同口径删除。
+     */
+    fun peekFile(url: String?): File? {
+        if (url.isNullOrBlank()) return null
+        val file = fileFor(url)
+        if (!file.isFile) return null
+        if (file.length() <= 0L || file.length() > maxBytes) return null
+        val head = runCatching {
+            file.inputStream().use { input ->
+                val buf = ByteArray(12)
+                var read = 0
+                while (read < buf.size) {
+                    val n = input.read(buf, read, buf.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                buf.copyOf(read)
+            }
+        }.getOrNull() ?: return null
+        if (!looksLikeImage(head)) {
+            val lengthBefore = file.length()
+            val modifiedBefore = file.lastModified()
+            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore) {
+                runCatching { file.delete() }
+            }
+            return null
+        }
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() > MTIME_REFRESH_MS) {
+            runCatching { file.setLastModified(now) }
+        }
+        return file
+    }
+
+    /** 保证缓存里有这张图并返回文件（显示方按文件/URI 解码原图，不经字节传递） */
+    suspend fun ensureFile(url: String?, source: ArtworkSource): File? {
+        if (url.isNullOrBlank()) return null
+        withContext(Dispatchers.IO) { peekFile(url) }?.let { return it }
+        ensure(url, source) ?: return null
+        return withContext(Dispatchers.IO) { peekFile(url) }
     }
 
     /**
@@ -179,7 +227,7 @@ class ArtworkCache(
         }
     }
 
-    /** 按数量 + 总字节双裁剪（120 张 x 2MB 上限是 240MB，不能只看数量），顺带清过期 tmp */
+    /** 按数量 + 总字节双裁剪（120 张 x 8MB 上限是 960MB，不能只看数量），顺带清过期 tmp */
     private fun prune() {
         runCatching {
             val now = System.currentTimeMillis()
@@ -234,15 +282,15 @@ class ArtworkCache(
         /** cacheDir 下的封面缓存目录名：缓存统计/清理（app）靠它认领这份占用 */
         const val DIR_NAME = "artwork"
 
-        /** 单张上限：2MB 足够 1024×1024 的封面，再大就只会上传不上去还占内存 */
-        const val MAX_FILE_BYTES = 2 * 1024 * 1024
+        /** 单张上限：8MB，原图高清封面完整落盘走文件管道，不为 Binder 降质 */
+        const val MAX_FILE_BYTES = 8 * 1024 * 1024
 
         /** 最多留 120 张（约 20MB 上限内的现实值），超出按最近使用淘汰 */
         const val MAX_FILES = 120
 
         private const val SUFFIX = ".img"
         private const val MAX_CONCURRENT_DOWNLOADS = 3
-        private const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
+        private const val MAX_TOTAL_BYTES = 64L * 1024 * 1024
         private const val NEGATIVE_TTL_MS = 10 * 60 * 1000L
         private const val MTIME_REFRESH_MS = 24 * 60 * 60 * 1000L
         private const val TMP_MAX_AGE_MS = 60 * 60 * 1000L

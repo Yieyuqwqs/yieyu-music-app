@@ -1,10 +1,12 @@
 package com.yieyu.core.player
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.FileProvider
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -4270,6 +4272,7 @@ class ExoMusicPlayer @Inject constructor(
         // 报的这一份，缺 displayTitle/subtitle/durationMs 就会出现
         // "面板里没歌手/没时长/标题空白"，而 App 内一切正常。
         // 与 MediaLibraryTree.songMetadata 同口径，两处别再漂移。
+        val artworkUri = artworkUriFor(song.coverUrl)
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
             .setDisplayTitle(song.title)
@@ -4277,24 +4280,23 @@ class ExoMusicPlayer @Inject constructor(
             .setAlbumArtist(song.artist)
             .setSubtitle(song.artist)
             .setAlbumTitle(song.album)
-            .setArtworkUri(song.coverUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .setArtworkUri(artworkUri)
             .setDurationMs(song.durationMs.takeIf { it > 0L })
             .setTrackNumber(index + 1)
             .setTotalTrackCount(queueSize.takeIf { it > index })
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setIsBrowsable(false)
             .setIsPlayable(true)
-        // 只给当前曲附近嵌封面字节：整队列都嵌会让 MediaItem 常驻内存随队列线性涨。
-        // 命中封面缓存就直接带上：通知栏第一帧就有图，不用等网络；
-        // 没命中的当前曲由通知 Provider 按 artworkUri 异步补图，不换 MediaItem。
-        // 字节封顶（旧版根本不嵌）：MediaItem 会经 MediaSession 的 Binder
-        // 广播给 controller，Binder 事务缓冲约 1MB 全进程共享，嵌一张
-        // 2MB 封面（缓存上限）足够让会话状态广播 TransactionTooLarge、
-        // controller 反复断开重连与播放打架。超限只留 artworkUri，
-        // Provider 异步补图口径不变；peek 带上限避免主线程白读大文件。
+        // 封面走文件管道不走 Binder 字节：命中缓存时 artworkUri 已是缓存
+        // 原图的 content URI（见 artworkUriFor），通知/锁屏/系统面板按 URI
+        // 读全尺寸原图，UI 仍用 song.coverUrl 原图，处处不降质。
+        // 内嵌 artworkData 只作兜底：content URI 拼不出来（FileProvider
+        // 未配置等）且当前曲附近时，才嵌封顶 256KB 的字节——MediaItem 会经
+        // MediaSession 的 Binder 广播，事务缓冲约 1MB 全进程共享，
+        // 内嵌大图会 TransactionTooLarge 让 controller 反复断开与播放打架。
         val nearCurrent = current < 0 || queueSize <= ARTWORK_AHEAD + 1 ||
             (index - current + queueSize) % queueSize <= ARTWORK_AHEAD
-        if (nearCurrent) {
+        if (nearCurrent && artworkUri?.scheme != "content") {
             artworkCache.peek(song.coverUrl, MAX_EMBEDDED_ARTWORK_BYTES)?.let { bytes ->
                 metadata.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }
@@ -4329,7 +4331,8 @@ class ExoMusicPlayer @Inject constructor(
         for (index in current..last) {
             val item = exoPlayer.getMediaItemAt(index)
             val url = item.mediaMetadata.artworkUri?.toString() ?: continue
-            if (artworkCache.peek(url) != null) continue
+            if (!url.startsWith("http")) continue // 已是文件 content URI，管道已通
+            if (artworkCache.peekFile(url) != null) continue
             if (!artworkInFlight.add(url)) continue
             val gen = queueGen
             scope.launch { fetchArtworkAsync(index, item, url, gen) }
@@ -4342,28 +4345,52 @@ class ExoMusicPlayer @Inject constructor(
      */
     private suspend fun fetchArtworkAsync(index: Int, item: MediaItem, url: String, gen: Long) {
         try {
-            val bytes = artworkCache.ensure(url, artworkSource) ?: return
+            val file = artworkCache.ensureFile(url, artworkSource) ?: return
             if (isReleased || gen != queueGen) return
             if (index == exoPlayer.currentMediaItemIndex) return
             if (index >= exoPlayer.mediaItemCount) return
             val live = exoPlayer.getMediaItemAt(index)
             if (live.mediaId != item.mediaId) return
-            if (live.mediaMetadata.artworkData != null) return
-            // 同 toMediaItem 封顶：大图不嵌进 MediaItem（Binder 广播），
-            // 通知 Provider 按 artworkUri 自己补图
-            if (bytes.size > MAX_EMBEDDED_ARTWORK_BYTES) return
-            exoPlayer.replaceMediaItem(index, withArtwork(live, bytes))
+            if (live.mediaMetadata.artworkUri?.scheme == "content") return
+            // 原图落盘后把 artworkUri 换成文件 content URI：字节不进
+            // MediaItem/Binder，显示方按 URI 读全尺寸原图。
+            val uri = artworkFileUri(file) ?: return
+            val metadata = live.mediaMetadata.buildUpon().setArtworkUri(uri).build()
+            exoPlayer.replaceMediaItem(index, live.buildUpon().setMediaMetadata(metadata).build())
         } finally {
             artworkInFlight.remove(url)
         }
     }
 
-    private fun withArtwork(item: MediaItem, bytes: ByteArray): MediaItem {
-        val metadata = item.mediaMetadata.buildUpon()
-            .setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-            .build()
-        return item.buildUpon().setMediaMetadata(metadata).build()
+    /**
+     * 封面 URI 管道：缓存命中给原图文件的 content URI（FileProvider，
+     * 并授权系统界面读，锁屏/媒体面板才能打开）；没命中先给远程原图
+     * URL，预取落盘后再换文件 URI。两种都不经 Binder 传字节、不降质。
+     */
+    private fun artworkUriFor(coverUrl: String?): Uri? {
+        val url = coverUrl?.takeIf { it.isNotBlank() } ?: return null
+        if (!url.startsWith("http")) return Uri.parse(url) // 本地封面本就是 file URI
+        artworkCache.peekFile(url)?.let { file -> artworkFileUri(file)?.let { return it } }
+        return Uri.parse(url)
     }
+
+    private fun artworkFileUri(file: java.io.File): Uri? = runCatching {
+        FileProvider.getUriForFile(
+            appContext,
+            appContext.packageName + ".fileprovider",
+            file,
+        ).also { uri ->
+            // 锁屏/系统媒体面板在 SystemUI 进程读图：显式授权读，
+            // 否则 content URI 对外是打不开的空管道
+            runCatching {
+                appContext.grantUriPermission(
+                    "com.android.systemui",
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+        }
+    }.getOrNull()
 
     private fun startPlaybackService() {
         // 统一走 PlaybackServiceStarter（幂等，服务已活时直接返回）

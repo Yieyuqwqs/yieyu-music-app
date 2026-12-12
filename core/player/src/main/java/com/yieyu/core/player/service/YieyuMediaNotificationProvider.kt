@@ -42,8 +42,9 @@ import kotlinx.coroutines.withContext
  *
  * ## 这里负责喂对的数据
  * - 文案层级：歌名=标题、歌手=正文、专辑=副行（[NotificationPaint]）
- * - 大图：`setLargeIcon` 封面位图；字节已在 metadata 里就同步解码一次并缓存，
- *   只有 artworkUri 时走 [ArtworkCache] 异步取，到了经 callback 更新通知——
+ * - 大图：`setLargeIcon` 封面位图；artworkUri 是缓存原图的 content URI
+ *   或远程原图 URL（字节不走 Binder），按 URI/文件解码全尺寸原图；
+ *   内嵌 artworkData 只作封顶兜底。异步取到经 callback 更新通知——
  *   当前曲的封面第一次播放也能补上，不用等重播，也不换 MediaItem 打断播放
  * - 强调色：封面取色（[NotificationPaint.accentColor]）+ `setColorized(true)`，
  *   没封面退回主题默认强调色；不支持 colorized 的 ROM 自动忽略，不崩
@@ -363,8 +364,21 @@ class YieyuMediaNotificationProvider(
         artworkLoadUrl = url
         artworkLoad = scope.launch {
             val artwork = runCatching {
-                val bytes = artworkCache.ensure(url, artworkSource) ?: return@launch
-                withContext(Dispatchers.Default) { decodeArtwork(bytes) }
+                // 文件管道优先：content/file URI 直接解码原图文件；
+                // 远程 URL 先落盘缓存再按文件解码，全程不经 Binder 字节
+                val uri = android.net.Uri.parse(url)
+                val file = when (uri.scheme) {
+                    "http", "https" -> artworkCache.ensureFile(url, artworkSource)
+                    else -> null
+                }
+                withContext(Dispatchers.Default) {
+                    when {
+                        file != null -> decodeArtworkFile(file)
+                        uri.scheme == "file" -> uri.path?.let { decodeArtworkFile(java.io.File(it)) }
+                        uri.scheme == "content" -> decodeArtworkUri(uri)
+                        else -> null
+                    }
+                }
             }.getOrNull()
             if (artworkLoadUrl == url) artworkLoadUrl = null
             artwork ?: return@launch
@@ -386,6 +400,19 @@ class YieyuMediaNotificationProvider(
             )
         }
     }
+
+    /** 按文件解码原图（文件管道，不经 Binder 字节） */
+    private fun decodeArtworkFile(file: java.io.File): Artwork? = runCatching {
+        if (!file.isFile) return@runCatching null
+        decodeArtwork(file.readBytes())
+    }.getOrNull()
+
+    /** 按 content URI 解码原图（FileProvider 管道） */
+    private fun decodeArtworkUri(uri: android.net.Uri): Artwork? = runCatching {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: return@runCatching null
+        decodeArtwork(bytes)
+    }.getOrNull()
 
     /** 采样解码到大图尺寸 + 缩略采样取色；坏字节返回 null 而不是抛 */
     private fun decodeArtwork(data: ByteArray): Artwork? = runCatching {
@@ -439,8 +466,8 @@ class YieyuMediaNotificationProvider(
         private val LEGACY_CHANNEL_IDS = listOf("yieyu_playback", "yieyu_playback_v2")
         const val NOTIFICATION_ID = 1001
 
-        /** 大图目标边长：展开态/锁屏够清晰，再大只是让 RemoteViews 传输变重 */
-        private const val ARTWORK_TARGET_PX = 512
+        /** 大图目标边长：通知/锁屏全尺寸高清（原图 ≤1024 不采样降质） */
+        private const val ARTWORK_TARGET_PX = 1024
         private const val ACCENT_SAMPLE_PX = 32
     }
 }
