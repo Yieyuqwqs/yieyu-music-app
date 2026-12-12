@@ -91,6 +91,44 @@ QQ/汽水需登录、付费内容靠用户自己账号），已知限制见 `FEA
 | `EXPECTED_CERT_SHA256` | 正式证书 SHA-256 指纹（逗号分隔可多值，轮换期新旧并存）。取法：`keytool -list -v -keystore release.keystore -alias <别名>` 看 SHA256 行 |
 | `GATEWAY_CERT_PINS` | 网关 SPKI pin，逗号分隔 ≥2 个（主证书 + 备用/下一把钥匙）。取法：`openssl s_client -connect <网关host>:443 -servername <网关host> </dev/null 2>/dev/null \| openssl x509 -pubkey -noout \| openssl pkey -pubin -outform der \| openssl dgst -sha256 -binary \| openssl enc -base64`，结果加 `sha256/` 前缀 |
 
+### 固定签名指纹（覆盖更新的前提，2026-12-12 根因与方案）
+
+覆盖安装要求**包名相同 + 签名证书相同 + versionCode 不降**。
+此前装不上是三条里两条没满足：compile 作业没恢复 debug keystore
+缓存、每个 run 现生成一把钥匙（debug 指纹次次不同，与 release
+兜底包也不同，实证同批两包指纹不一致）；`versionCode` 恒为 2。
+已修：两作业共用同一缓存钥匙、CI 以 `github.run_number` 注入
+单调递增的 `versionCode`、release 成品包过 apksigner 指纹门
+（配了 `EXPECTED_CERT_SHA256` 不一致就 CI 红）。
+
+但缓存钥匙只是过渡：GitHub Actions 缓存 7 天不用或超配额会被
+淘汰，淘汰后自动换钥匙、指纹漂移。**真正固定指纹只能靠正式
+keystore**，且必须由夜雨本人生成保管（私钥不进仓库、不进聊天、
+不由 CI/助手生成——谁生成谁就能冒充签名）：
+
+```bash
+# 在自己电脑上执行（需 JDK 的 keytool），口令自己定、自己记
+keytool -genkeypair -v -keystore release.keystore -alias yieyu \
+  -keyalg RSA -keysize 4096 -validity 10000
+# 看证书指纹（SHA256 行，冒号可留，校验时自动忽略）
+keytool -list -v -keystore release.keystore -alias yieyu
+# 转 base64 供填 Secret（Linux；macOS 去掉 -w0 并删换行）
+base64 -w0 release.keystore
+```
+
+然后在 GitHub 仓库 Settings → Secrets and variables → Actions
+填上表 5 个 Secret（PKCS12 格式下 `KEY_PASSWORD` 与
+`KEYSTORE_PASSWORD` 填同一个），再把同页 Variables 里的
+`REQUIRE_RELEASE_SIGNING` 设为 `true`——此后 secret 缺失或指纹
+不符 CI 直接红，绝不静默换指纹出包。keystore 文件与口令离线
+多处备份：**丢了就永远无法再给已装用户覆盖更新**，只能换包名
+重发。指纹本身是公开信息，可随 APK 一起公布供校验。
+
+切换注意：首个正式签名包与当前 debug 签名包指纹不同，
+**必须先卸载旧版再装**（数据会清，先用 App 内备份/导出歌单），
+此后每版同指纹 + versionCode 递增即可直接覆盖更新；正式发版的
+`versionCode` 不得低于已分发 CI 包的最大值。
+
 证书轮换纪律（pin 的命门）：**先发带新 pin 的版本，再换服务器证书**；
 备用 pin 提前生成下一把钥匙并 pin 上，轮换时直接切。pin 全过期时
 用户自救路径是设置里把 BASE_URL 改到其它 host——所以网关域名

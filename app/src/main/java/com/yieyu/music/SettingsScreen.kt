@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -75,6 +76,7 @@ import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.delay
 import com.yieyu.core.ui.HighlightContainer
+import com.yieyu.core.ui.YieYuLayout
 import com.yieyu.core.ui.YieYuShapes
 
 /**
@@ -409,8 +411,8 @@ internal fun SettingsCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = YieYuLayout.spaceSm, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(YieYuLayout.spaceXs),
         ) { content() }
     }
 }
@@ -445,7 +447,7 @@ private fun SettingsList(
         ),
         modifier = Modifier.fillMaxSize().imePadding(),
         // 底部留白避让悬浮底栏 + 迷你播放器，最后一项不被遮住
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 160.dp),
+        contentPadding = PaddingValues(start = YieYuLayout.pagePadding, end = YieYuLayout.pagePadding, top = 8.dp, bottom = 160.dp),
     ) {
         item {
             Text(
@@ -453,7 +455,7 @@ private fun SettingsList(
                 style = MaterialTheme.typography.displayMedium,
                 fontWeight = FontWeight.Medium,
                 color = tokens.onBackground,
-                modifier = Modifier.padding(top = 20.dp, bottom = 18.dp),
+                modifier = Modifier.padding(top = YieYuLayout.spaceMd, bottom = YieYuLayout.spaceMd),
             )
             OutlinedTextField(
                 value = query,
@@ -523,7 +525,7 @@ private fun SettingsList(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     color = tokens.accent,
-                    modifier = Modifier.padding(top = 28.dp, bottom = 4.dp),
+                    modifier = Modifier.padding(top = YieYuLayout.spaceLg, bottom = 4.dp),
                 )
             }
             item(key = "card-${group.title}") {
@@ -536,6 +538,8 @@ private fun SettingsList(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    // 行高硬下限：拇指热区不被比例压缩
+                                    .heightIn(min = YieYuLayout.rowMinHeight)
                                     .padding(horizontal = 10.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -610,8 +614,8 @@ private fun SettingsSubPageScaffold(
             state = rememberRetainedLazyListState("settings:sub:$title", itemCount = 1),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = YieYuLayout.pagePadding,
+                end = YieYuLayout.pagePadding,
                 top = 12.dp,
                 bottom = 160.dp,
             ),
@@ -635,7 +639,7 @@ internal fun SettingsSectionTitle(text: String) {
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium,
         color = tokens.onBackground,
-        modifier = Modifier.padding(top = 14.dp),
+        modifier = Modifier.padding(top = YieYuLayout.spaceSm),
     )
 }
 

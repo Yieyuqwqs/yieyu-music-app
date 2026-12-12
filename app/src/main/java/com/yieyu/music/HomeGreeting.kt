@@ -82,6 +82,7 @@ import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.LocalAppLanguage
 import com.yieyu.core.ui.LocalAppTypeface
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.rememberHeroHeaderHeight
 import com.yieyu.core.ui.tr
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.text.BreakIterator
@@ -323,9 +324,10 @@ fun HomeGreetingHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            // 固定高度：签名行+标题+副标题+推荐行恒定，有没有推荐/开没开问候都不抖。
-            // 签名跟随昵称（空回退「夜雨」）、不随问候开关消失，关掉问候只换简洁标题，版式不动
-            .height(156.dp)
+            // 头高走 0.618 软锚点随屏高伸缩（850dp 屏约 172dp），
+            // 同一屏高恒定：有没有推荐/开没开问候都不抖。签名跟随昵称
+            // （空回退「夜雨」）、不随问候开关消失，版式不动
+            .height(rememberHeroHeaderHeight())
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -353,7 +355,7 @@ fun HomeGreetingHeader(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp),
+                .height(48.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             val rec = recommendation
@@ -391,7 +393,7 @@ fun HomeGreetingHeader(
                     }
                     IconButton(
                         onClick = viewModel::shuffleRecommendation,
-                        modifier = Modifier.size(32.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Refresh,

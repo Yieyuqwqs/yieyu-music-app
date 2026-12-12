@@ -127,7 +127,8 @@ fun SongActionsSheet(
         dragHandle = null,
     ) {
         GlassSurface(
-            modifier = Modifier.fillMaxWidth(),
+            // 面板统一 0.618 软锚点高度上限，内容在面板内滚动
+            modifier = Modifier.fillMaxWidth().goldenSheetHeight(),
             shape = YieYuShapes.sheet,
             backdrop = false,
         ) {

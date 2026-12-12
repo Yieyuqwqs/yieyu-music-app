@@ -225,7 +225,7 @@ internal fun EqEditor(
                 // ---- 顶栏：关闭 / 标题 / 启用开关 / 完成（全胶囊）----
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant) {
-                        IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Filled.Close, contentDescription = "关闭均衡器")
                         }
                     }

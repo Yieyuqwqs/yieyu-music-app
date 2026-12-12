@@ -65,6 +65,18 @@ jobs:
         run: sh scripts/fetch-ir.sh
 
 
+      # 与 release 作业共用同一把 debug keystore（同缓存 key）：
+      # 此前 compile 没恢复缓存，每个 run 在全新 runner 上现生成一把，
+      # debug 包指纹次次不同、与 release 兜底包也不同，必然不能覆盖安装
+      # （2026-12-12 实证同批两包证书指纹不一致）。正式 keystore
+      # 就绪前靠这把缓存钥匙统一指纹；缓存被淘汰仍会换钥匙，
+      # 真正固定指纹只能靠 secrets 里的正式 keystore（见 RELEASE.md）。
+      - name: 恢复签名 keystore（与 release 共用，保证指纹一致可覆盖安装）
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: yieyu-signing-keystore-v1
+
       - name: 结构 / 红线不变量（不需要 JDK，失败立刻停）
         run: |
           set -e
@@ -86,7 +98,23 @@ jobs:
           fi
 
       - name: 编译 debug（--continue：一次收集所有模块错误）
+        env:
+          # versionCode 随 run 单调递增：此前恒为 2，覆盖安装时
+          # 系统/OEM 安装器可能按同版本拒绝；指纹一致 + 版本递增
+          # 才是完整的覆盖更新条件。正式发版 versionCode 不得
+          # 低于已分发过的最大值（见 RELEASE.md）。
+          VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleDebug --continue --stacktrace
+
+      - name: 打印 debug 包签名指纹（核对与 release 是否一致）
+        if: always()
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            [ -f "$apk" ] || continue
+            echo "== $apk"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256 digest' || true
+          done
 
       - name: 上传 debug APK
         if: always()
@@ -165,13 +193,25 @@ jobs:
       - name: 注入正式签名（未配置则 debug 兜底）
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          # 正式 keystore 配好后把仓库变量 REQUIRE_RELEASE_SIGNING 设为
+          # true 即 fail-closed：secret 缺失/被删时 CI 直接红，
+          # 绝不静默回退 debug 指纹出一个装不上的包（见 RELEASE.md）。
+          REQUIRE_RELEASE_SIGNING: ${{ vars.REQUIRE_RELEASE_SIGNING }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
             echo "已注入正式签名 keystore"
+          elif [ "$REQUIRE_RELEASE_SIGNING" = "true" ]; then
+            echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 KEYSTORE_BASE64，拒绝用 debug 指纹出包"
+            exit 1
           else
-            echo "未配置 KEYSTORE_BASE64：release 用 debug 签名兜底，不可分发"
+            echo "::warning::未配置 KEYSTORE_BASE64：release 用缓存 debug 签名兜底，指纹靠缓存维持、不可分发"
+          fi
+          if [ "$REQUIRE_RELEASE_SIGNING" = "true" ] && [ -z "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 EXPECTED_CERT_SHA256，无法强制校验指纹"
+            exit 1
           fi
 
       - name: 注入默认 API 地址（与 compile 作业同口径，release 包不能少）
@@ -191,7 +231,39 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
           GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
+          # 与 compile 同口径：versionCode 随 run 单调递增
+          VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleRelease --stacktrace
+
+      # 强制指纹门：EXPECTED_CERT_SHA256 配了就必须与成品包证书一致，
+      # 不一致说明注入的 keystore 换了/配错，CI 红、绝不发指纹漂移的包；
+      # 没配则只打印实际指纹供抄录并警告（debug 兜底期）。
+      # 指纹是公开信息，打印无泄漏风险。
+      - name: 校验 release 包签名指纹（强制与预期一致）
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          EXPECTED=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr 'a-z' 'A-Z')
+          for apk in app/build/outputs/apk/release/*.apk; do
+            [ -f "$apk" ] || continue
+            DIGEST=$("$APKSIGNER" verify --print-certs "$apk" \
+              | grep -i 'SHA-256 digest' | head -1 \
+              | awk -F': ' '{print $NF}' | tr -d ': ' | tr 'a-z' 'A-Z')
+            echo "== $apk"
+            echo "证书 SHA-256 指纹：$DIGEST"
+            if [ -z "$EXPECTED" ]; then
+              echo "::warning::未配置 EXPECTED_CERT_SHA256，指纹未强制校验（当前为兜底签名）"
+            else
+              case ",$EXPECTED," in
+                *",$DIGEST,"*) echo "指纹与预期一致" ;;
+                *)
+                  echo "::error::签名指纹与 EXPECTED_CERT_SHA256 不符，拒绝出包（keystore 是否换了？）"
+                  exit 1
+                  ;;
+              esac
+            fi
+          done
 
       # 16KB 页对齐检查：自有 .so 已在 CMake 里按 16KB 对齐，
       # 预编译第三方 .so（QuickJS/Steam Audio）取决于上游。

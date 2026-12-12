@@ -469,7 +469,7 @@ private fun QueueRow(
             // 拖拽手柄：按住上下拖排序（与左滑删除方向正交，不抢手势）
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .pointerInput(Unit) {
                         detectVerticalDragGestures(
                             onDragStart = { currentOnDragStart() },

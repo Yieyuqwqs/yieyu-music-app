@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -147,6 +148,7 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.YieYuShapes
+import com.yieyu.core.ui.goldenSheetHeight
 import com.yieyu.core.ui.formatDuration
 import com.yieyu.core.ui.rememberCoverColor
 import kotlin.math.abs
@@ -407,6 +409,17 @@ fun PlayerScreen(
     val pageOffsetState = remember { mutableFloatStateOf(0f) }
     val pageTransitioningState = remember { mutableStateOf(false) }
     val pageWidthPxState = remember { mutableIntStateOf(0) }
+    // 0.618 软锚点布局：内容区实测尺寸（扣系统栏后）喂纯函数分配，
+    // 尺寸变化（旋转/折叠）才重算，逐帧不参与
+    val contentSizeState = remember {
+        mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)
+    }
+    val layout = remember(contentSizeState.value, density) {
+        playerLayoutMetrics(
+            widthDp = contentSizeState.value.width / density.density,
+            heightDp = contentSizeState.value.height / density.density,
+        )
+    }
     val pageSettleJobState = remember { mutableStateOf<Job?>(null) }
     val currentShowLyrics by rememberUpdatedState(showLyrics)
     val currentSetShowLyrics by rememberUpdatedState<(Boolean) -> Unit> { showLyrics = it }
@@ -560,6 +573,7 @@ fun PlayerScreen(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .onSizeChanged { contentSizeState.value = it }
                     .graphicsLayer {
                         translationY = offsetY.value
                         // alpha 分母 dp 化：不同密度下淡出节奏一致
@@ -775,6 +789,7 @@ fun PlayerScreen(
                                     },
                                 )
                                 CoverModeContent(
+                                    layout = layout,
                                     state = state,
                                     positionState = smoothPosition,
                                     spectrumFlow = spectrumFlow,
@@ -851,6 +866,7 @@ fun PlayerScreen(
                 // 收缩动画让歌词区平滑长高（旧版瞬间消失+歌词区跳高）；
                 // 右滑回封面时展开淡入。直接叠在背景上，无玻璃控制卡。
                 CoverBottomControls(
+                    layout = layout,
                     visible = !showLyrics,
                     showLyrics = showLyrics,
                     pageOffset = pageOffsetState,
@@ -869,6 +885,7 @@ fun PlayerScreen(
             // 歌词模式底部控制：overlay 定位，显隐不改变歌词列表尺寸
             if (showLyrics) {
                 LyricsBottomControls(
+                    layout = layout,
                     visible = controlsVisible,
                     state = state,
                     positionState = smoothPosition,
@@ -881,7 +898,8 @@ fun PlayerScreen(
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp),
+                        // 抬到与封面页同高：翻页按钮不跳位、进拇指自然区
+                        .padding(bottom = layout.lyricsControlsBottomGapDp.dp),
                 )
             }
         }
@@ -970,6 +988,7 @@ private fun PagerPageLayer(
 /** 封面模式底部控制：随分页进度淡出，翻页后高度收缩让歌词区长高 */
 @Composable
 private fun CoverBottomControls(
+    layout: PlayerLayoutMetrics,
     visible: Boolean,
     showLyrics: Boolean,
     pageOffset: androidx.compose.runtime.State<Float>,
@@ -1000,7 +1019,11 @@ private fun CoverBottomControls(
                     alpha = if (showLyrics) 1f else 1f - progress
                 },
         ) {
-            StatusSlot(state = state, onIntent = onIntent)
+            StatusSlot(
+                state = state,
+                onIntent = onIntent,
+                reservedHeight = layout.statusSlotHeightDp.dp,
+            )
             ProgressSection(
                 state = state,
                 positionState = positionState,
@@ -1023,7 +1046,7 @@ private fun CoverBottomControls(
                 onCyclePlayMode = { onIntent(PlayerIntent.CyclePlayMode) },
                 onMore = onMore,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(PlayerLayoutSpec.BOTTOM_GAP_DP.dp))
         }
     }
 }
@@ -1031,6 +1054,7 @@ private fun CoverBottomControls(
 /** 歌词模式底部控制：overlay 定位由调用处 modifier 决定，显隐不挤歌词 */
 @Composable
 private fun LyricsBottomControls(
+    layout: PlayerLayoutMetrics,
     visible: Boolean,
     state: PlayerUiState,
     positionState: androidx.compose.runtime.State<Long>,
@@ -1049,7 +1073,11 @@ private fun LyricsBottomControls(
         modifier = modifier,
     ) {
         Column {
-            StatusSlot(state = state, onIntent = onIntent)
+            StatusSlot(
+                state = state,
+                onIntent = onIntent,
+                reservedHeight = layout.statusSlotHeightDp.dp,
+            )
             ProgressSection(
                 state = state,
                 positionState = positionState,
@@ -1463,15 +1491,15 @@ private fun StatusHint(state: PlayerUiState) {
 }
 
 /**
- * 封面模式主体：近满宽大圆封面 + 左对齐歌名/歌手 + 歌词窗 + 小频谱。
- * 封面边长取封面区（weight 剩余区）实际宽高的较小者，保证正圆：
- * 旧版按写死的下方预留高度估算边长，下方真实高度（歌手行可点
- * padding、字体放大）一旦超过估算，封面区高度就小于边长，
- * size() 宽高被约束分别钳制——宽不变、高被压，圆变横椭圆。
- * 歌词窗/频谱区高度固定，状态变化不挤压封面。
+ * 封面模式主体：大圆黑胶 + 左对齐歌名/歌手 + 歌词窗 + 小频谱。
+ * 纵向位置走 0.618 软锚点分配（[playerLayoutMetrics]）：黑胶约
+ * 屏宽 85%、中心约屏高 34%，歌名约 57% 进入下部操作区。
+ * 直径仍按封面区实际约束取 min(分配值, 宽, 高) 保证正圆：
+ * 字体放大等让封面区变矮时直径跟着缩，绝不宽不变高被压成椭圆。
  */
 @Composable
 private fun CoverModeContent(
+    layout: PlayerLayoutMetrics,
     state: PlayerUiState,
     positionState: androidx.compose.runtime.State<Long>,
     spectrumFlow: StateFlow<FloatArray>,
@@ -1491,14 +1519,21 @@ private fun CoverModeContent(
 ) {
     val tokens = LocalYieYuTokens.current
     Column(modifier = modifier.fillMaxWidth()) {
-        // 封面区即 weight 剩余区本身：边长按它的实际约束取
-        // min(宽, 高)，不估算下方高度，任何屏高/字体下都是正圆
+        // 封面区即 weight 剩余区：黑胶顶对齐 + 分配的上间隙落锚点，
+        // 直径按实际约束再钳一遍，任何屏高/字体下都是正圆
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentAlignment = Alignment.Center,
+            contentAlignment = Alignment.TopCenter,
         ) {
+            val diameter = minOf(
+                layout.coverDiameterDp.dp, maxWidth, maxHeight,
+            )
+            val topGap = minOf(
+                layout.coverTopGapDp.dp,
+                (maxHeight - diameter).coerceAtLeast(0.dp),
+            )
             VinylCoverArt(
                 song = state.song,
                 // 旋转跟播放意图：点暂停立刻停转
@@ -1506,12 +1541,15 @@ private fun CoverModeContent(
                 glow = coverColor,
                 onTap = onCoverTap,
                 onDoubleTap = onCoverDoubleTap,
-                modifier = Modifier.size(minOf(maxWidth, maxHeight)),
+                modifier = Modifier
+                    .padding(top = topGap)
+                    .size(diameter),
                 vinylDecor = vinylDecor,
             )
         }
+        Spacer(Modifier.height(layout.coverTitleGapDp.dp))
         Box(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             MarqueeText(
@@ -1525,7 +1563,7 @@ private fun CoverModeContent(
         }
         Spacer(Modifier.height(2.dp))
         Box(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             val playingSong = state.song
@@ -1549,20 +1587,22 @@ private fun CoverModeContent(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         LyricWindowLeaf(
             state = state,
             positionState = positionState,
             onIntent = onIntent,
-            height = 104.dp,
+            height = layout.lyricWindowHeightDp.dp,
         )
         Box(
-            modifier = Modifier.fillMaxWidth().height(36.dp),
+            modifier = Modifier.fillMaxWidth()
+                .height(layout.spectrumHeightDp.dp),
             contentAlignment = Alignment.Center,
         ) {
             if (showSpectrum) {
                 SpectrumLeaf(
-                    spectrumFlow, spectrumStyle, barHeight = 36.dp,
+                    spectrumFlow, spectrumStyle,
+                    barHeight = layout.spectrumHeightDp.dp,
                     beatPulseFlow = beatPulseFlow,
                     beatPulseEnabled = beatPulseEnabled,
                     onTap = onSpectrumTap,
@@ -1640,8 +1680,25 @@ private fun ProgressSection(
     var dragMs by remember(songKey) { mutableStateOf<Long?>(null) }
     val displayMs = (dragMs ?: smoothPositionMs).coerceIn(0L, duration)
 
-    // 拖动时间气泡：跟手显示目标时间，松手消失（不跳变布局，overlay 在进度条上方）
-    Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.BottomStart) {
+    // 拖动时间气泡：跟手显示目标时间，松手消失。overlay 浮在进度条
+    // 上方不占布局高（旧版常驻预留 28dp 空槽挤压封面锚点）：
+    // 按真实高度测量、汇报高度 0、向上贴齐放置
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(
+                    constraints.copy(
+                        minHeight = 0,
+                        maxHeight = androidx.compose.ui.unit.Constraints.Infinity,
+                    ),
+                )
+                layout(placeable.width, 0) {
+                    placeable.place(0, -placeable.height)
+                }
+            },
+        contentAlignment = Alignment.BottomStart,
+    ) {
         if (dragMs != null) {
             val bubbleFraction = (displayMs.toFloat() / duration.toFloat())
                 .coerceIn(0f, 1f)
@@ -2006,7 +2063,7 @@ private fun SecondaryButton(
     val color = (tint ?: tokens.onBackground).copy(alpha = if (enabled) 1f else 0.35f)
     Column(
         modifier = Modifier
-            .size(width = 56.dp, height = 56.dp)
+            .size(width = 56.dp, height = PlayerLayoutSpec.SECONDARY_ROW_DP.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(enabled = enabled, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2039,13 +2096,18 @@ private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
  * 出现与消失都不改变布局尺寸（不挤压封面、不抖）。
  */
 @Composable
-private fun StatusSlot(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
+private fun StatusSlot(
+    state: PlayerUiState,
+    onIntent: (PlayerIntent) -> Unit,
+    reservedHeight: Dp = 16.dp,
+) {
     val tokens = LocalYieYuTokens.current
     Box(
         // 错误时允许长高到 3 行：通道明细（哪条超时/被拒）必须看得全，
-        // 2 行截断等于没报。平时仍是 40dp 固定槽不抖。
+        // 2 行截断等于没报。平时预留高随屏高自适应（矮屏 0、高屏 16），
+        // 空槽不再挤压封面；真有状态时槽体长高，只在那一刻移位。
         modifier = Modifier.fillMaxWidth()
-            .heightIn(min = 40.dp, max = 64.dp),
+            .heightIn(min = reservedHeight, max = 64.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -2063,14 +2125,14 @@ private fun StatusSlot(state: PlayerUiState, onIntent: (PlayerIntent) -> Unit) {
                 )
                 TextButton(
                     onClick = { onIntent(PlayerIntent.Retry) },
-                    modifier = Modifier.height(40.dp),
+                    modifier = Modifier.height(48.dp),
                 ) {
                     Text("重试", color = tokens.accent)
                 }
             }
             state.lyricFailed -> TextButton(
                 onClick = { onIntent(PlayerIntent.RetryLyric) },
-                modifier = Modifier.height(40.dp),
+                modifier = Modifier.height(48.dp),
             ) {
                 Text(
                     "歌词加载失败 · 点击重试",
@@ -2179,7 +2241,8 @@ private fun PlayerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .heightIn(max = 600.dp)
+                    // 面板统一 0.618 软锚点高度，内容在面板内滚动
+                    .goldenSheetHeight()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 content = content,

@@ -56,6 +56,7 @@ import com.yieyu.core.domain.model.SongComment
 import com.yieyu.core.domain.repository.CommentRepository
 import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.YieYuLayout
 import com.yieyu.core.ui.YieYuShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.text.SimpleDateFormat
@@ -239,7 +240,8 @@ fun CommentSheet(
         GlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f),
+                // 面板统一 0.618 软锚点：上方露出背景，评论在面板内滚动
+                .fillMaxHeight(YieYuLayout.SHEET_FRACTION),
             shape = YieYuShapes.sheet,
             backdrop = false,
         ) {
