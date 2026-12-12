@@ -26,7 +26,9 @@ import androidx.compose.ui.unit.dp
  *
  * @param backdrop 是否采样背景模糊。弹窗/底部菜单是独立窗口，
  *   窗口坐标与背景层对不齐，必须传 false 走加重底色路径。
- * 调用方仍可传 tint/alpha 覆盖（如 MiniPlayer 用封面色时自己保证对比度）。
+ * @param highlightAlpha 顶部高光强度；透明面（如底部播放栏）传 0，
+ *   免得高光渐变在透明底上又刷出一层颜色。
+ * 调用方仍可传 tint/alpha 覆盖（如 MiniPlayer 传透明 tint 只留模糊与描边）。
  *
  * 结构口径：模糊采样 + 色底 + 高光渐变 + 描边全部挂在外层 Box 的
  * Modifier 链上（drawBehind 顺序即叠放顺序），不再为每层各建一个
@@ -41,6 +43,7 @@ fun GlassSurface(
     alpha: Float? = null,
     borderAlpha: Float? = null,
     backdrop: Boolean = true,
+    highlightAlpha: Float = 0.10f,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val tokens = LocalYieYuTokens.current
@@ -58,10 +61,10 @@ fun GlassSurface(
     )
     val tintColor = glassTintWithAlpha(resolvedTint, resolvedAlpha)
     // 高光渐变按颜色 remember，不在每次重组时新建 Brush + 颜色列表
-    val highlightBrush = remember(tokens.onBackground) {
+    val highlightBrush = remember(tokens.onBackground, highlightAlpha) {
         Brush.verticalGradient(
             listOf(
-                tokens.onBackground.copy(alpha = 0.10f),
+                tokens.onBackground.copy(alpha = highlightAlpha),
                 Color.Transparent,
             ),
         )

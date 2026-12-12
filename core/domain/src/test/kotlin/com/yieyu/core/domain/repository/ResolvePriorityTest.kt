@@ -9,7 +9,7 @@ import org.junit.Test
 
 /**
  * 解析通道顺序的持久化往返、串行执行计划与本地歌曲短路判定：顺序读脏了
- * 也不能丢通道（丢了就永远轮不到那个通道），默认序只走网关旧路不兜底，
+ * 也不能丢通道（丢了就永远轮不到那个通道），默认序按平台能用的先走，
  * 本地 id 识别错了会把 content Uri 送去联网解析。
  */
 class ResolvePriorityTest {
@@ -63,39 +63,62 @@ class ResolvePriorityTest {
     }
 
     @Test
-    fun plan_defaultOrderOnlyGatewayNoFallback() {
-        // 默认序（用户没排过）：只走网关旧路，直连/自定义不兜底，
-        // 失败由组装层直接抛网关错误——计划里就不能有别的通道
+    fun plan_defaultOrderWorkingChannelFirstPerPlatform() {
+        val d = ResolveChannel.DEFAULT_ORDER
+        fun plan(platform: MusicPlatform, disabled: Set<ResolveChannel> = emptySet()) =
+            ResolvePlan.of(d, disabled, platform).channels
+        // 网易云/酷我无直连：网关旧路打头（成功零额外请求），不行走脚本
         assertEquals(
-            listOf(ResolveChannel.GATEWAY),
-            ResolvePlan.of(ResolveChannel.DEFAULT_ORDER, emptySet()).channels,
+            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.NETEASE),
         )
-        // 默认序下关掉任一非网关通道：仍是只有网关，不冒出兜底
-        for (disabled in listOf(
-            setOf(ResolveChannel.CUSTOM),
-            setOf(ResolveChannel.DIRECT),
-            setOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
-        )) {
+        assertEquals(
+            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.KUWO),
+        )
+        // 有直连的先直连，不行本地网关，再不行脚本
+        for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {
             assertEquals(
-                listOf(ResolveChannel.GATEWAY),
-                ResolvePlan.of(ResolveChannel.DEFAULT_ORDER, disabled).channels,
+                listOf(
+                    ResolveChannel.DIRECT, ResolveChannel.GATEWAY, ResolveChannel.CUSTOM,
+                ),
+                plan(platform),
             )
         }
+        // 汽水无脚本码：直连→网关；哔哩/JOOX 只有直连，不白打网关
+        assertEquals(
+            listOf(ResolveChannel.DIRECT, ResolveChannel.GATEWAY),
+            plan(MusicPlatform.QISHUI),
+        )
+        assertEquals(listOf(ResolveChannel.DIRECT), plan(MusicPlatform.BILIBILI))
+        assertEquals(listOf(ResolveChannel.DIRECT), plan(MusicPlatform.JOOX))
+        // 番茄全无实现：空计划，组装层如实报未接入
+        assertEquals(emptyList<ResolveChannel>(), plan(MusicPlatform.FANQIE))
+        // 关掉打头的：剩下的能用通道串行顶上
+        assertEquals(
+            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.QQ, setOf(ResolveChannel.DIRECT)),
+        )
+        assertEquals(
+            listOf(ResolveChannel.CUSTOM),
+            plan(MusicPlatform.NETEASE, setOf(ResolveChannel.GATEWAY)),
+        )
     }
 
     @Test
     fun plan_userOrderRunsSeriallyInThatOrder() {
-        // 用户明确排过序：启用通道按用户序串行逐个试（含网关在
-        // 它被排到的位置），组装层成功即停、不并行竞速
+        // 用户明确排过序：能用且启用的通道按用户序串行逐个试，
+        // 不能用的通道（网易云直连）不进计划白打请求
         assertEquals(
             listOf(
-                ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+                ResolveChannel.CUSTOM, ResolveChannel.GATEWAY,
             ),
             ResolvePlan.of(
                 listOf(
                     ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
                 ),
                 emptySet(),
+                MusicPlatform.NETEASE,
             ).channels,
         )
         assertEquals(
@@ -107,19 +130,7 @@ class ResolvePriorityTest {
                     ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
                 ),
                 emptySet(),
-            ).channels,
-        )
-        // 用户把网关排第一（非默认序）：网关先走，其余仍按序串行兜底，
-        // 与默认序的「只有网关」不同——排过序才有兜底
-        assertEquals(
-            listOf(
-                ResolveChannel.GATEWAY, ResolveChannel.CUSTOM, ResolveChannel.DIRECT,
-            ),
-            ResolvePlan.of(
-                listOf(
-                    ResolveChannel.GATEWAY, ResolveChannel.CUSTOM, ResolveChannel.DIRECT,
-                ),
-                emptySet(),
+                MusicPlatform.QQ,
             ).channels,
         )
         // 排过序又关掉一个通道：跳过它，相对序不变
@@ -130,34 +141,16 @@ class ResolvePriorityTest {
                     ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
                 ),
                 setOf(ResolveChannel.DIRECT),
-            ).channels,
-        )
-    }
-
-    @Test
-    fun plan_gatewayDisabledRunsRemainingSerially() {
-        // 网关被关掉：其余通道串行。默认序下即直连 → 自定义
-        assertEquals(
-            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
-            ResolvePlan.of(
-                ResolveChannel.DEFAULT_ORDER, setOf(ResolveChannel.GATEWAY),
-            ).channels,
-        )
-        // 排过序且关网关：按用户序走剩下的
-        assertEquals(
-            listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
-            ResolvePlan.of(
-                listOf(
-                    ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
-                ),
-                setOf(ResolveChannel.GATEWAY),
+                MusicPlatform.KUGOU,
             ).channels,
         )
         // 全关掉：计划为空，组装层据此报「打开至少一个」
         assertEquals(
             emptyList<ResolveChannel>(),
             ResolvePlan.of(
-                ResolveChannel.DEFAULT_ORDER, ResolveChannel.entries.toSet(),
+                ResolveChannel.DEFAULT_ORDER,
+                ResolveChannel.entries.toSet(),
+                MusicPlatform.NETEASE,
             ).channels,
         )
     }

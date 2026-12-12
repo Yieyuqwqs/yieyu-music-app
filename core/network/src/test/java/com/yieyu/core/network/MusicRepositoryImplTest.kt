@@ -76,6 +76,46 @@ class MusicRepositoryImplTest {
     }
 
     @Test
+    fun getLyric_noOwnLyricFallsToCrossPlatformSameSong() = runBlocking {
+        // 哔哩无歌词接口：严格同曲匹配到网易云版本取词
+        val api = object : MusicApiService {
+            override suspend fun search(
+                keyword: String, page: Int, pageSize: Int, platform: MusicPlatform,
+            ) = SearchResponseEntity(
+                code = 0,
+                songs = if (platform == MusicPlatform.NETEASE) {
+                    listOf(
+                        SongEntity(
+                            id = "100", name = "夜曲",
+                            artists = listOf(com.yieyu.core.network.model.ArtistEntity(name = "周杰伦")),
+                        ),
+                    )
+                } else {
+                    emptyList()
+                },
+            )
+
+            override suspend fun getPlayUrl(
+                songId: String, quality: String, source: MusicPlatform,
+            ) = PlayUrlResponseEntity(code = 0, url = "https://cdn/a.mp3")
+
+            override suspend fun getLyric(song: Song) =
+                if (song.source == MusicPlatform.NETEASE) {
+                    LyricResponseEntity(code = 0, raw = rawLrc)
+                } else {
+                    LyricResponseEntity(code = 404, message = "暂无歌词")
+                }
+        }
+        val song = Song(
+            id = "BV1", title = "夜曲", artist = "周杰伦",
+            source = MusicPlatform.BILIBILI,
+        )
+        val lyric = repository(api = api).getLyric(song)
+        assertEquals(2, lyric.lines.size)
+        assertEquals("第一句", lyric.lines[0].text)
+    }
+
+    @Test
     fun getPlayUrl_mapsUrlAndQuality() = runBlocking {
         val playUrl = repository().getPlayUrl("1", AudioQuality.FLAC)
 

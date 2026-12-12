@@ -140,8 +140,8 @@ private fun MiniPlayer(
     // 切歌不重置，盘面连续转过换图瞬间。
     val coverRotation = rememberCoverRotation(state.playWhenReady)
 
-    // 对比度兜底：底色用与文字反相的玻璃色且不透明度有下限，
-    // 不再拿封面色当底配白字（浅色封面时对比度只有 ~2.4:1）；
+    // 透明条：不铺彩色底、不加顶部高光，只留背景模糊采样与一圈淡描边，
+    // 背景直接透出来；文字走 onGlass（随背景明暗反相）保对比度，
     // 封面色只用在进度条上点缀
     GlassSurface(
         modifier = Modifier
@@ -267,9 +267,10 @@ private fun MiniPlayer(
                 }
             },
         shape = RoundedCornerShape(24.dp),
-        tint = tokens.glassTint,
-        alpha = maxOf(tokens.glassAlpha, 0.55f),
-        borderAlpha = 0.5f,
+        tint = Color.Transparent,
+        alpha = 0f,
+        borderAlpha = 0.28f,
+        highlightAlpha = 0f,
     ) {
         Column {
             Row(

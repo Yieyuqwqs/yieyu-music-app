@@ -46,6 +46,10 @@ enum class MusicPlatform(
     val resolveBlocked: Boolean = false,
     /** 客户端直连官方接口可取播放直链（DIRECT 解析通道，见 DirectPlayResolver） */
     val directPlay: Boolean = false,
+    /** JS 自定义音源有这个平台的落雪码（wy/tx/kg/kw，见 LxProtocol.codeOf） */
+    val scriptResolvable: Boolean = false,
+    /** 客户端直连有歌词接口（见各 PlatformSearchProvider.lyric 覆写） */
+    val hasLyric: Boolean = false,
     /**
      * 解析服务要的 musicId 取自歌曲 id 的哪种形态。
      *
@@ -56,22 +60,24 @@ enum class MusicPlatform(
     NETEASE(
         "网易云音乐", "netease",
         searchLevel = PlatformSearchLevel.FULL, resolvable = true,
+        scriptResolvable = true, hasLyric = true,
     ),
     QQ(
         "QQ音乐", "qq",
         searchLevel = PlatformSearchLevel.DEGRADED, resolvable = true, resolveBlocked = true,
-        directPlay = true,
+        directPlay = true, scriptResolvable = true, hasLyric = true,
         musicIdKind = MusicIdKind.QQ_SONGMID,
     ),
     KUGOU(
         "酷狗音乐", "kugou",
         searchLevel = PlatformSearchLevel.FULL, resolvable = true, resolveBlocked = true,
-        directPlay = true,
+        directPlay = true, scriptResolvable = true, hasLyric = true,
         musicIdKind = MusicIdKind.KUGOU_HASH,
     ),
     KUWO(
         "酷我音乐", "kuwo",
         searchLevel = PlatformSearchLevel.FULL, resolvable = true,
+        scriptResolvable = true, hasLyric = true,
     ),
     JOOX(
         "JOOX", "joox",

@@ -8,6 +8,8 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
+import com.yieyu.core.domain.usecase.CrossSourceFinder
+import com.yieyu.core.network.model.LyricResponseEntity
 import com.yieyu.core.network.model.toDomain
 import javax.inject.Inject
 
@@ -97,8 +99,55 @@ class MusicRepositoryImpl @Inject constructor(
         emptyList()
     }
 
+    /**
+     * 歌词：先本平台（能用的接着用）。本平台没有歌词接口
+     * （哔哩/汽水/JOOX/番茄）或这首没词时，跨平台严格同曲匹配
+     * （SongMatcher 高置信/仅缺时长才自动用）去有歌词的平台取词——
+     * 不能播的平台也要能搜歌、能看歌词。匹配不到如实抛本平台的错，
+     * 不拿疑似同曲的词冒充。
+     */
     override suspend fun getLyric(song: Song): Lyric {
-        val response = api.getLyric(song)
+        val own = try {
+            Result.success(parseLyric(api.getLyric(song)))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        own.getOrNull()?.takeIf { it.lines.isNotEmpty() }?.let { return it }
+        crossPlatformLyric(song)?.let { return it }
+        return own.getOrThrow()
+    }
+
+    private suspend fun crossPlatformLyric(song: Song): Lyric? {
+        if (song.title.isBlank()) return null
+        val finder = CrossSourceFinder { platform, keyword ->
+            search(keyword, page = 1, pageSize = 20, platform = platform)
+        }
+        val candidates = try {
+            finder.find(song).candidates
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        for (candidate in candidates
+            .filter { it.assessment.autoAcceptable && it.song.source.hasLyric }
+            .take(MAX_LYRIC_CANDIDATES)
+        ) {
+            val lyric = try {
+                parseLyric(api.getLyric(candidate.song))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (lyric != null && lyric.lines.isNotEmpty()) return lyric
+        }
+        return null
+    }
+
+    private fun parseLyric(response: LyricResponseEntity): Lyric {
         if (!isSuccess(response.code)) {
             throw ApiException(response.code, response.message ?: "获取歌词失败")
         }
@@ -126,6 +175,10 @@ class MusicRepositoryImpl @Inject constructor(
             if (roma.lines.isNotEmpty()) merged = merged.withRoma(roma)
         }
         return merged
+    }
+
+    private companion object {
+        const val MAX_LYRIC_CANDIDATES = 3
     }
 
     private fun isSuccess(code: Int): Boolean = code == 0 || code == 200

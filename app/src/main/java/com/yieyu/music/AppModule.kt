@@ -32,10 +32,10 @@ import kotlinx.coroutines.withTimeout
  * 解析结果带请求头（UA/Referer 等），播放器据此防止直链 403。
  *
  * 多解析优先级在这里真生效：执行计划由 domain 的 [ResolvePlan]
- * 生成，串行逐通道尝试、成功即停，永不并行竞速。默认序（用户
- * 没排过）只走网关旧路，失败直接抛网关错误、不兜底；用户明确
- * 排过序才按其顺序逐个试，全部失败把各通道原因汇总抛出；
- * 网关被关掉则其余通道串行。直连与自定义源由各自模块实现
+ * 按歌的平台生成，串行逐通道尝试、成功即停，永不并行竞速。
+ * 默认序该平台能用的排第一（有直连先直连，网易云/酷我网关旧路
+ * 原样），不行才轮到网关/脚本；用户明确排过序则按其顺序逐个试，
+ * 全部失败把各通道原因汇总抛出。直连与自定义源由各自模块实现
  * [ChannelPlayUrlProvider] 并 @IntoSet 注册后自动入链；
  * 未注册的通道跳过（如实标注在设置页，不假装能解析）。
  * 本地文件不走任何通道：id 里的 SAF Uri 直接就是播放地址。
@@ -118,16 +118,23 @@ abstract class AppModule {
                     "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
                 )
             }
-            // 执行计划（ResolvePlan 纯函数）：串行逐通道尝试、成功
-            // 即停，永不并行竞速。默认序（用户没排过）计划里只有
-            // 网关一条旧路（最初能播版本的旧接口口径：POST 一档一档
-            // 试、无预算封顶等它跑完；并行竞速+预算封顶曾让网关慢
-            // 响应被掐死、并行请求放大断连），失败直接抛网关错误，
-            // 直连/自定义不兜底。用户明确排过序才按其顺序逐个试
-            // （自定义排第一就先走脚本、成功不打网关）；网关被关掉
-            // 则其余通道串行。本地网关/脚本与优先级 UI 语义不变，
-            // 变的只是这里不再竞速、不再默认兜底。
-            val plan = ResolvePlan.of(order, disabled)
+            // 执行计划（ResolvePlan 纯函数，按歌的平台）：串行逐通道
+            // 尝试、成功即停，永不并行竞速。默认序能用的排第一——
+            // 网易云/酷我仍是网关旧路打头（POST 一档一档试、无预算
+            // 封顶等它跑完，成功零额外请求）；有直连的平台直连打头，
+            // 不行才轮到本地网关、再不行脚本。没有实现的通道不进
+            // 计划（哔哩/JOOX 不白打网关）。用户排过序则按其顺序。
+            val plan = ResolvePlan.of(order, disabled, song.source)
+            if (plan.channels.isEmpty()) {
+                throw IllegalStateException(
+                    if (song.source.searchable) {
+                        "${song.source.label}的解析通道都被关掉了，" +
+                            "去「第三方解析服务 → 解析优先级」打开至少一个；搜索与歌词不受影响"
+                    } else {
+                        "${song.source.label}未接入解析（${song.source.capabilityNote}）"
+                    },
+                )
+            }
             logInfo(
                 "resolve plan channels=" +
                     plan.channels.joinToString(",") { it.name },
@@ -155,17 +162,15 @@ abstract class AppModule {
                 } catch (e: TimeoutCancellationException) {
                     // 通道预算超时 vs 整场被取消（切歌）：后者上下文已
                     // inactive，原样上抛；前者只算这一通道失败、继续串行。
-                    // 只有网关一条路时超时也是网关错误，原样抛、不套汇总壳
+                    // 只有一条路时超时原样抛、不套汇总壳
                     if (!currentCoroutineContext().isActive) throw e
-                    if (plan.channels == listOf(ResolveChannel.GATEWAY)) throw e
+                    if (plan.channels.size == 1) throw e
                     failures += "${channel.label}：超时未返回"
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    // 只有网关一条路（默认序，或其余通道都被关掉）：
-                    // 原样抛旧路的失败，文案与最初版本一致，不套汇总壳，
-                    // 也不再试任何兜底通道
-                    if (plan.channels == listOf(ResolveChannel.GATEWAY)) throw e
+                    // 只有一条路：原样抛它的失败，不套汇总壳
+                    if (plan.channels.size == 1) throw e
                     // Error（如脚本引擎 LinkageError）也只算这一通道
                     // 失败：记录原因后继续下一通道，不连带整条链
                     failures += "${channel.label}：" +

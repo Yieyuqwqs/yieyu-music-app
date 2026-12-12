@@ -252,4 +252,10 @@ internal fun resolvedGlassAlpha(
     else -> requested
 }
 
-internal fun glassTintWithAlpha(tint: Color, alpha: Float): Color = tint.copy(alpha = alpha)
+/**
+ * 玻璃底色合成：请求透明度乘 tint 自身 alpha。
+ * 不透明 tint 行为不变；透明 tint（如底部播放栏）即使降级加重
+ * [resolvedGlassAlpha] 也乘出 0，不会被刷成一层黑/白底。
+ */
+internal fun glassTintWithAlpha(tint: Color, alpha: Float): Color =
+    tint.copy(alpha = tint.alpha * alpha)

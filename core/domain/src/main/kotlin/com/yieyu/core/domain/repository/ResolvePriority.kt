@@ -6,8 +6,9 @@ import com.yieyu.core.domain.model.Song
 
 /**
  * 解析通道：播放取直链时串行逐个尝试，任一成功即用、立即停，
- * 全部失败才报错（错误信息汇总各通道原因）。默认序是例外：
- * 用户没排过序时只走网关旧路，不拿直连/自定义兜底（见 [ResolvePlan]）。
+ * 全部失败才报错（错误信息汇总各通道原因）。哪条通道对哪个平台
+ * 真能用由平台能力标记决定（见 [ResolvePlan]），不能用的不进计划、
+ * 不白打请求；能用的接着用，成功即停、不并行竞速。
  *
  * - [DIRECT]：客户端直连平台官方接口解析（平台直连模块实现
  *   [ChannelPlayUrlProvider] 并以 Hilt @IntoSet 注册后自动入链；
@@ -48,19 +49,33 @@ enum class ResolveChannel(val label: String) {
 const val CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS = 30_000L
 
 /**
+ * 这个平台在某条通道上到底有没有实现：直连看 [MusicPlatform.directPlay]，
+ * 网关看 [MusicPlatform.resolvable]（IKUN/LX 映射），脚本看
+ * [MusicPlatform.scriptResolvable]（落雪码）。没有实现的通道进计划
+ * 只会白打请求/报假错（哔哩/JOOX 走网关恒「不在支持平台里」）。
+ */
+fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (channel) {
+    ResolveChannel.DIRECT -> directPlay
+    ResolveChannel.GATEWAY -> resolvable
+    ResolveChannel.CUSTOM -> scriptResolvable
+}
+
+/**
  * 一次解析的通道执行计划（纯函数，组装层照此跑、单测守语义）：
  * [channels] 就是串行执行序，逐个尝试、成功即停，永不并行竞速。
  *
- * 顺序语义：
- * - 默认序（用户从没排过，或拖回默认序）：只走网关一条旧路
- *   （旧接口串行、无预算封顶、等它跑完），失败直接抛网关错误。
- *   直连/自定义不兜底——旧版能播靠的就是这条单路，后加的兜底
- *   竞速只会放大断连、把慢响应掐死、掩盖网关的真实错误。
- * - 用户明确排过序（顺序 ≠ 默认序）：尊重排序，启用中的通道
- *   按用户序串行逐个试（含网关在它被排到的位置走旧路），
- *   成功即停，全失败才汇总报错。
- * - 网关被关掉：其余启用通道按当前顺序串行逐个试；默认序下
- *   即直连 → 自定义。
+ * 顺序语义（能用的接着用，不行才轮到下一条）：
+ * - 先按平台能力过滤：该平台没有实现的通道不进计划
+ *   （网易云/酷我无直连、哔哩/JOOX 无网关无脚本、番茄全无→空计划，
+ *   组装层如实报未接入，搜索/歌词不受解析计划影响）。
+ * - 默认序（用户从没排过，或拖回默认序）：该平台实测能用的排第一——
+ *   有直连的平台直连第一（QQ 登录/酷狗免费/汽水/哔哩/JOOX），
+ *   无直连的网易云/酷我网关第一（旧路原样，成功即停、零额外请求）；
+ *   其余能用通道按网关→脚本串行随后（直连不行走本地网关，
+ *   网关不行走脚本），全部失败才汇总报错。
+ * - 用户明确排过序（顺序 ≠ 默认序）：尊重排序，能用且启用的通道
+ *   按用户序串行逐个试，成功即停。
+ * - 关掉的通道一律跳过；全关/全不能用→空计划。
  */
 data class ResolvePlan(
     /** 串行执行序：逐个尝试、成功即停 */
@@ -70,15 +85,20 @@ data class ResolvePlan(
         fun of(
             order: List<ResolveChannel>,
             disabled: Set<ResolveChannel>,
+            platform: MusicPlatform,
         ): ResolvePlan {
-            val enabled = order.distinct().filter { it !in disabled }
-            if (order == ResolveChannel.DEFAULT_ORDER &&
-                ResolveChannel.GATEWAY in enabled
-            ) {
-                // 默认序旧路：只有网关，失败不兜底
-                return ResolvePlan(listOf(ResolveChannel.GATEWAY))
+            val enabled = order.distinct()
+                .filter { it !in disabled && platform.supportsChannel(it) }
+            if (order != ResolveChannel.DEFAULT_ORDER) return ResolvePlan(enabled)
+            // 默认序：能用的第一，其余网关→直连→脚本串行随后
+            val primary = when {
+                platform.directPlay -> ResolveChannel.DIRECT
+                else -> ResolveChannel.GATEWAY
             }
-            return ResolvePlan(enabled)
+            val rest = listOf(
+                ResolveChannel.GATEWAY, ResolveChannel.DIRECT, ResolveChannel.CUSTOM,
+            ).filter { it != primary }
+            return ResolvePlan((listOf(primary) + rest).filter { it in enabled })
         }
     }
 }

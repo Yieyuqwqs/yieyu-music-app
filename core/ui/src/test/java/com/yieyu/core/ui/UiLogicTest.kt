@@ -121,6 +121,17 @@ class UiLogicTest {
     }
 
     @Test
+    fun glassTint_transparentStaysTransparentUnderFallbackBoost() {
+        // 底部播放栏透明 tint：无真模糊时 resolvedGlassAlpha 会加重，
+        // 合成后仍须全透明，不能被刷成一层黑底
+        val boosted = resolvedGlassAlpha(requested = 0f, blurOn = false, blurRadiusDp = 18f)
+        assertTrue(boosted > 0f)
+        assertEquals(0f, glassTintWithAlpha(Color.Transparent, boosted).alpha, 0f)
+        // 不透明 tint 行为不变：请求透明度原样生效
+        assertEquals(0.4f, glassTintWithAlpha(Color.White, 0.4f).alpha, 0.001f)
+    }
+
+    @Test
     fun wordedText_charsLightUpProgressively() {
         val active = Color.White
         val dim = Color.Black

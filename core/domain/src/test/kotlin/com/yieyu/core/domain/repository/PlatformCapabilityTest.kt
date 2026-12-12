@@ -40,6 +40,28 @@ class PlatformCapabilityTest {
     }
 
     @Test
+    fun scriptAndLyricFlags_matchRealImplementations() {
+        // 脚本落雪码只有 wy/tx/kg/kw；歌词接口只有网易/QQ/酷狗/酷我
+        val script = MusicPlatform.entries.filter { it.scriptResolvable }.toSet()
+        assertEquals(
+            setOf(
+                MusicPlatform.NETEASE, MusicPlatform.QQ,
+                MusicPlatform.KUGOU, MusicPlatform.KUWO,
+            ),
+            script,
+        )
+        assertEquals(script, MusicPlatform.entries.filter { it.hasLyric }.toSet())
+        // 每个平台至少一条能用路径：可搜，或可解析，或如实未接入（番茄）
+        for (platform in MusicPlatform.entries) {
+            assertTrue(
+                "${platform.label} 无搜索无解析又不标未接入",
+                platform.searchable || platform.resolvable || platform.directPlay ||
+                    platform.capabilityNote.contains("未接入"),
+            )
+        }
+    }
+
+    @Test
     fun capabilityNote_neverPromisesWhatFlagsDeny() {
         for (platform in MusicPlatform.entries) {
             assertTrue("${platform.label} 能力文案不能为空", platform.capabilityNote.isNotBlank())
