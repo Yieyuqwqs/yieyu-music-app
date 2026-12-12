@@ -319,6 +319,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
                     desiredCenterPx,
                     estimatedItemPx,
                     scrollDurationMs,
+                    forwardOnly,
                 )
                 else -> {
                     if (currentDeltaPx(targetIndex, desiredCenterPx) == null) {
@@ -371,6 +372,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         desiredCenterPx: Float,
         estimatedItemPx: Float,
         scrollDurationMs: Int,
+        forwardOnly: Boolean,
     ) {
         val omega = lyricSpringOmega(scrollDurationMs)
         var lastFrameNanos = withFrameNanos { it }
@@ -402,10 +404,14 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
                 when {
                     abs(delta) <= 0.5f &&
                         abs(springVelocityPxPerSec) <= 12f -> {
-                        scrollBy(delta)
+                        scrollBy(lyricFollowScrollPx(delta, forwardOnly))
                         springVelocityPxPerSec = 0f
                         break
                     }
+                    // 自然推进只许单向：当前行已偏上就不反向抢滚
+                    // 回中心（不回跳口径，弹簧分支同非动画分支），
+                    // 残差由下一行推进自然吸收，立即收口不空转
+                    forwardOnly && delta < -0.5f -> break
                     else -> {
                         val (step, velocity) = lyricSpringStepPx(
                             delta,
@@ -413,7 +419,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
                             dtSec,
                             omega,
                         )
-                        scrollBy(step)
+                        scrollBy(lyricFollowScrollPx(step, forwardOnly))
                         springVelocityPxPerSec = velocity
                     }
                 }
@@ -481,6 +487,18 @@ fun rememberLyricFollowState(
         }
     }
 
+    // fingerDown 看门狗：横滑分页时父级消费手势，DragInteraction 的
+    // Stop/Cancel 偶尔送不到，fingerDown 卡死为 true 后跟随 effect
+    // 永远早退、当前行一路唱到屏幕最底下也不居中（真机贴底）。
+    // 按住超过手动暂停时长且列表没在滚，判定为卡死状态自愈清掉；
+    // 真在拖动（isScrollInProgress）不打扰。清掉后 effect 以
+    // fingerDown 为 key 自动重跑居中。
+    LaunchedEffect(follow, linesKey, follow.fingerDown) {
+        follow.fingerDown.takeIf { it } ?: return@LaunchedEffect
+        delay(MANUAL_SCROLL_PAUSE_MS)
+        follow.fingerDown = follow.fingerDown && listState.isScrollInProgress
+    }
+
     // 几何（视口/目标中心）先去抖再触发跟随：翻页时底部控制区
     // 高度收缩动画让视口逐帧变化，旧实现把几何直接放进跟随
     // effect 的 key，240ms 收缩里跟随被取消重启十几次、每次都
@@ -523,16 +541,23 @@ fun rememberLyricFollowState(
             activeIndex = activeIndex,
         )
         val animate = animationEnabled && follow.firstFollowDone
-        val centered = follow.center(
-            targetIndex = targetIndex,
-            desiredCenterPx = latestDesiredCenterPx,
-            contentPaddingPx = latestContentPaddingPx,
-            estimatedItemPx = estimatedItemPx,
-            animate = animate,
-            tolerancePx = centerTolerancePx,
-            scrollDurationMs = scrollDurationMs,
-            forwardOnly = forwardOnly,
-        )
+        // 自愈重试：一次居中没落进容差（目标刚进布局/测量刚更新/
+        // 弹簧时长上限先到）就在同一句内以同一弹簧连续补正，
+        // 速度跨尝试保留、丝滑不跳；不再把大残差留给下一行，
+        // 那正是当前行一路偏到屏幕最底下也不回中心的样子。
+        var centered = false
+        repeat(CENTER_ATTEMPTS) {
+            centered = centered || follow.center(
+                targetIndex = targetIndex,
+                desiredCenterPx = latestDesiredCenterPx,
+                contentPaddingPx = latestContentPaddingPx,
+                estimatedItemPx = estimatedItemPx,
+                animate = animate,
+                tolerancePx = centerTolerancePx,
+                scrollDurationMs = scrollDurationMs,
+                forwardOnly = forwardOnly,
+            )
+        }
         // 状态在居中**完成之后**才提交：中途被取消（几何变化/
         // 手指按下/换行）时 previousActiveIndex 保持旧值，重跑
         // 按同一口径重新判定，seek 的双向定位不会被误判成同行
@@ -553,6 +578,7 @@ private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
 private const val PROGRAMMATIC_GRACE_MS = 300L
 private const val LAYOUT_SETTLE_TIMEOUT_MS = 600L
 private const val FLING_SETTLE_TIMEOUT_MS = 4_000L
+private const val CENTER_ATTEMPTS = 3
 
 /**
  * 几何去抖：逐帧变化会不断重置计时，所以只需盖住帧间隔——

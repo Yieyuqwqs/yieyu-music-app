@@ -138,6 +138,18 @@ jobs:
       - name: 取 Steam Audio SDK（失败则编 stub）
         run: sh scripts/fetch-steamaudio.sh
 
+      # 与 compile 作业同口径：release 包不能少 IR。曾漏这两步，
+      # 正式包里 13 个房间 IR 全缺、卷积预设全回退算法内核，
+      # 用户换预设听不出任何差别（selfcheck 规则 58 守卫）。
+      - name: 缓存混响 IR（6.5MB，命中就不下载）
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/ir
+          key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
+
+      - name: 取混响 IR（取不到则回退内置算法混响，不阻断构建）
+        run: sh scripts/fetch-ir.sh
+
       - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
         uses: actions/cache@v4
         with:

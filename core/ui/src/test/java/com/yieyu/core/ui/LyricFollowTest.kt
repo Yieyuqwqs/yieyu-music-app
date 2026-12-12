@@ -1,5 +1,7 @@
 package com.yieyu.core.ui
 
+import com.yieyu.core.domain.model.LyricCenterBasis
+import com.yieyu.core.domain.model.LyricCenterReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -35,6 +37,64 @@ class LyricFollowTest {
         assertEquals(345f, lyricScreenCenterInListPx(0, 110f, 690f), 0.001f)
         assertEquals(0f, lyricScreenCenterInListPx(800, 500f, 690f), 0.001f)
         assertEquals(690f, lyricScreenCenterInListPx(800, -400f, 690f), 0.001f)
+    }
+
+    @Test
+    fun desiredCenter_screenBasisZeroOffsetIsScreenCenter() {
+        // 基于屏幕 + 应用窗口参照 + 偏移 0：落点就是屏幕正中心
+        // 换算到列表坐标（根高 2400、列表顶 180、视口 2220 → 1020），
+        // 不是视口底、也不是视口中心 1110
+        assertEquals(
+            1020f,
+            lyricDesiredCenterPx(
+                basis = LyricCenterBasis.SCREEN,
+                reference = LyricCenterReference.APP_WINDOW,
+                offsetPercent = 0f,
+                viewportPx = 2220f,
+                rootHeightPx = 2400,
+                listTopInRootPx = 180f,
+            ),
+            0.001f,
+        )
+        // 偏移按基准高平移：基于屏幕 +10% = 下移根高一成
+        assertEquals(
+            1260f,
+            lyricDesiredCenterPx(
+                basis = LyricCenterBasis.SCREEN,
+                reference = LyricCenterReference.APP_WINDOW,
+                offsetPercent = 10f,
+                viewportPx = 2220f,
+                rootHeightPx = 2400,
+                listTopInRootPx = 180f,
+            ),
+            0.001f,
+        )
+        // 基于歌词区域 + 歌词区域参照 + 偏移 0：视口自身中心
+        assertEquals(
+            1110f,
+            lyricDesiredCenterPx(
+                basis = LyricCenterBasis.LYRIC_AREA,
+                reference = LyricCenterReference.LYRIC_AREA,
+                offsetPercent = 0f,
+                viewportPx = 2220f,
+                rootHeightPx = 2400,
+                listTopInRootPx = 180f,
+            ),
+            0.001f,
+        )
+        // 量不到根高（首帧未测量）退回视口中心，不贴底不贴顶
+        assertEquals(
+            1110f,
+            lyricDesiredCenterPx(
+                basis = LyricCenterBasis.SCREEN,
+                reference = LyricCenterReference.APP_WINDOW,
+                offsetPercent = 0f,
+                viewportPx = 2220f,
+                rootHeightPx = 0,
+                listTopInRootPx = 0f,
+            ),
+            0.001f,
+        )
     }
 
     @Test

@@ -180,16 +180,22 @@ fun ImmersiveLyrics(
                 .onGloballyPositioned { coordinates ->
                     val rootHeightPx = coordinates.findRootCoordinates().size.height
                     val listHeightPx = coordinates.size.height
-                    // 只认结构性变化（首测/旋转/顶栏增减改了视口或根高）：
-                    // 下拉收起、横滑分页的位移变换不改尺寸，不能让居中
-                    // 目标跟着手指跑、跟页面位移反向抢滚动
+                    val listTopPx = coordinates.positionInRoot().y
+                    // 测量必须自愈、不能首测锁死：旧守卫只在尺寸变化时
+                    // 更新 listTop，首测若落在分页缩放/入场位移期间，
+                    // 之后尺寸不变就永远用着错位的 listTop，屏幕中心
+                    // 换算长期偏一截、当前行不在正中心。改为任一量
+                    // 变化超过 1px 就更新（同值不写状态、不触发重组）；
+                    // 下拉/横滑的瞬时位移只会让目标中心短暂跟随，
+                    // 几何去抖（LyricFollow）保证跟随不在位移中抢滚，
+                    // 落位后以真实位置重新居中。
                     when {
-                        measuredRootPx == 0 ||
-                            listHeightPx != measuredViewportPx ||
-                            rootHeightPx != measuredRootPx -> {
+                        listHeightPx != measuredViewportPx ||
+                            rootHeightPx != measuredRootPx ||
+                            kotlin.math.abs(listTopPx - listTopInRootPx) > 1f -> {
                             measuredViewportPx = listHeightPx
                             measuredRootPx = rootHeightPx
-                            listTopInRootPx = coordinates.positionInRoot().y
+                            listTopInRootPx = listTopPx
                         }
                         else -> Unit
                     }

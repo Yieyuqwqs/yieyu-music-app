@@ -155,6 +155,10 @@ class LyricAppearanceViewModel @Inject constructor(
     fun setCenterReference(reference: LyricCenterReference) =
         update { it.copy(lyricCenterReference = reference) }
 
+    /** 偏移一键回正：0% 即当前行落参照中心（屏幕正中心） */
+    fun resetCenterOffset() =
+        update { it.copy(lyricCenterOffsetPercent = 0f) }
+
     // ---- 歌词动效 ----
 
     fun setAnimationEnabled(enabled: Boolean) =
@@ -798,21 +802,24 @@ private fun LyricCenterSection(
     viewModel: LyricAppearanceViewModel,
 ) {
     SettingsSectionTitle("当前行位置")
+    // 语义消歧：居中参照决定落点（屏幕正中心还是歌词区域中心），
+    // 偏移基准只决定下方偏移百分比的分母——选「基于屏幕」本身
+    // 不等于居中，偏移非 0 时当前行必然偏离中心（+50% 即贴底）。
     LyricEnumSelector(
-        label = "基准",
-        hint = "当前行停靠位置按什么算：基于屏幕整高，或只按歌词区域的高度",
-        entries = LyricCenterBasis.entries,
-        selected = settings.lyricCenterBasis,
-        labelOf = { it.label },
-        onSelect = viewModel::setCenterBasis,
-    )
-    LyricEnumSelector(
-        label = "参照区域",
-        hint = "居中的参照点取应用窗口中心，还是歌词区域自己的中心",
+        label = "居中参照",
+        hint = "当前行落在哪里：应用窗口中心就是屏幕正中心，或歌词区域自己的中心",
         entries = LyricCenterReference.entries,
         selected = settings.lyricCenterReference,
         labelOf = { it.label },
         onSelect = viewModel::setCenterReference,
+    )
+    LyricEnumSelector(
+        label = "偏移基准",
+        hint = "下方偏移百分比按什么高度算：基于屏幕整高，或只按歌词区域的高度",
+        entries = LyricCenterBasis.entries,
+        selected = settings.lyricCenterBasis,
+        labelOf = { it.label },
+        onSelect = viewModel::setCenterBasis,
     )
     LyricFloatSlider(
         label = "偏移",
@@ -830,6 +837,9 @@ private fun LyricCenterSection(
         onChange = viewModel::setCenterOffsetPercent,
         onFinished = viewModel::commitPreview,
     )
+    TextButton(onClick = viewModel::resetCenterOffset) {
+        Text("偏移回正居中（0%）")
+    }
 }
 
 // ---------------------------------------------------------------- 歌词动效

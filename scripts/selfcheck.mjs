@@ -1475,6 +1475,47 @@ export function checkEmulatorRetry(files) {
   return problems;
 }
 
+/**
+ * 规则 58：每个打包 APK 的 job 都必须先取混响 IR
+ *
+ * 真实事故（2026-12-12）：compile job 有 fetch-ir、release job 漏了，
+ * 于是 debug 包 13 个房间 IR 齐全、正式包一个都没有。卷积预设在
+ * 正式包里全回退算法内核（6..13 号参数还完全相同），用户换预设
+ * 跟没换一样，而编译/单测/结构检查全绿——资产缺失不报错。
+ * 约定：workflow 里凡是跑 assembleDebug/assembleRelease 的 job，
+ * 必须在打包步骤之前出现 fetch-ir.sh。
+ */
+export function checkIrFetchPerAssembleJob(files) {
+  const wf = files.find((f) => f.path.endsWith('.github/workflows/android.yml'));
+  if (!wf) return [];
+  const full = wf.original ?? wf.masked;
+  // 只看 jobs: 之后：on: 下的触发器也是两空格键，不能当 job 切
+  const jobsAt = full.search(/^jobs:[ \t]*$/m);
+  if (jobsAt < 0) return [];
+  const text = full.slice(jobsAt);
+  const problems = [];
+  // 按 job 切分：jobs: 下两空格缩进的键就是 job 名
+  const jobStarts = [...text.matchAll(/^ {2}([A-Za-z0-9_-]+):[ \t]*$/gm)];
+  for (let i = 0; i < jobStarts.length; i++) {
+    const start = jobStarts[i].index;
+    const end = i + 1 < jobStarts.length ? jobStarts[i + 1].index : text.length;
+    const body = text.slice(start, end);
+    const assembleAt = body.search(/assemble(?:Debug|Release)/);
+    if (assembleAt < 0) continue;
+    const fetchAt = body.indexOf('fetch-ir.sh');
+    if (fetchAt < 0 || fetchAt > assembleAt) {
+      problems.push({
+        rule: 'ir-fetch-per-job',
+        file: wf.path,
+        line: 0,
+        message: `job ${jobStarts[i][1]} 打包 APK 前没取混响 IR（fetch-ir.sh）：` +
+          '这个包的卷积预设会全回退算法内核，换预设听不出差别',
+      });
+    }
+  }
+  return problems;
+}
+
 
 /**
  * 规则 35：androidTest 里的类型引用必须真的存在
@@ -1698,6 +1739,7 @@ function run(files) {
   problems.push(...checkSessionEnableParity(files));
   problems.push(...checkNestedTypeRefs(files));
   problems.push(...checkEmulatorRetry(files));
+  problems.push(...checkIrFetchPerAssembleJob(files));
 
   // 规则 44/45/46/47：以前只在 selftest 里出现过、主流程根本没调用（= 假的安全性）
   const sources = files.map((f) => ({ path: f.path, text: f.original }));
@@ -3686,6 +3728,37 @@ function selftest() {
     checkEmulatorRetry(workflow(healthy().replace('-no-snapshot -wipe-data -no-window', '-no-snapshot -no-window'))),
   );
   expect('规则36 没有仪器测试的仓库不参与', checkEmulatorRetry(workflow('jobs:\n  compile:\n')), 0);
+
+  // 规则 58：打包 job 漏取 IR，正式包卷积预设全回退（真实事故）
+  const irJobs = (releaseSteps) => workflow(
+    'jobs:\n  compile:\n    steps:\n      - run: sh scripts/fetch-ir.sh\n' +
+    '      - run: ./gradlew :app:assembleDebug\n' +
+    '  release:\n    steps:\n' + releaseSteps,
+  );
+  expect(
+    '规则58 两个打包 job 都先取 IR 放行',
+    checkIrFetchPerAssembleJob(irJobs(
+      '      - run: sh scripts/fetch-ir.sh\n      - run: ./gradlew :app:assembleRelease\n',
+    )),
+    0,
+  );
+  expect(
+    '规则58 release 漏取 IR 要报',
+    checkIrFetchPerAssembleJob(irJobs('      - run: ./gradlew :app:assembleRelease\n')),
+    1,
+  );
+  expect(
+    '规则58 取 IR 排在打包之后要报',
+    checkIrFetchPerAssembleJob(irJobs(
+      '      - run: ./gradlew :app:assembleRelease\n      - run: sh scripts/fetch-ir.sh\n',
+    )),
+    1,
+  );
+  expect(
+    '规则58 不打包的 job 不参与',
+    checkIrFetchPerAssembleJob(workflow('jobs:\n  test:\n    steps:\n      - run: ./gradlew test\n')),
+    0,
+  );
 
   // 没有自测的规则是"假的安全性"：它可能早就因为代码改动而悄悄失效，
 
