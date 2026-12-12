@@ -4194,7 +4194,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /** 串行消费落盘队列：取走待办与关运行标记同锁，后到的操作覆盖先到的 */
-    private fun drainPersistQueue() {
+    private suspend fun drainPersistQueue() {
         while (true) {
             val next = synchronized(this) {
                 val value = pendingPersist
@@ -4214,7 +4214,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    private fun applyPersistOp(op: PersistOp) {
+    private suspend fun applyPersistOp(op: PersistOp) {
         when (op) {
             is PersistOp.Save -> {
                 if (op.progressOnly) {
