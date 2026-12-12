@@ -36,6 +36,30 @@ object SourceProtocol {
 
     const val CODE_UNAUTHORIZED = 403
 
+    const val CODE_RATE_LIMITED = 429
+
+    /**
+     * 网关限流判定（纯函数，单测守）：HTTP/业务码 429，或服务端
+     * 明说请求频繁。真机实证文案「请求过于频繁，请稍后再试」——
+     * 这种答复再降档、再换源、再重试只会把限流打得更狠，
+     * 调用方必须退避并停手（见 ResolveClient 冷却闸门）。
+     */
+    fun isRateLimited(code: Int?, message: String?): Boolean {
+        if (code == CODE_RATE_LIMITED) return true
+        val text = message?.lowercase() ?: return false
+        return RATE_LIMIT_MARKERS.any { it in text }
+    }
+
+    private val RATE_LIMIT_MARKERS = listOf(
+        "过于频繁",
+        "请求频繁",
+        "请求过快",
+        "稍后再试", "冷却中",
+        "too many requests",
+        "rate limit",
+        "rate-limit",
+    )
+
     // ------------------------------------------------------------ 配置优先级
 
     /**
@@ -504,6 +528,7 @@ class SourceError(
 ) : Exception(message, cause) {
     val isUnauthorized: Boolean get() = code == CODE_UNAUTHORIZED
     val isNotFound: Boolean get() = code == 404
+    val isRateLimited: Boolean get() = SourceProtocol.isRateLimited(code, message)
 
     private companion object {
         const val CODE_UNAUTHORIZED = 403

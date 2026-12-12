@@ -365,7 +365,23 @@ object DefinitiveResolveFailure {
     /** 独立出现的 404（前后非数字，防歌 id 里的数字串误伤） */
     private val CODE_404 = Regex("""(?<![0-9])404(?![0-9])""")
 
+    /**
+     * 网关限流判定：自愈/换源据此停手——限流时同音质重试、
+     * 逐档降档、换候选都只会多打网关请求把限流打狠，
+     * 退避冷却在网关层（ResolveClient），这里只负责不再连环试。
+     */
+    fun isRateLimited(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val text = message.lowercase()
+        return listOf(
+            "过于频繁", "请求频繁", "请求过快", "稍后再试", "冷却中",
+            "too many requests", "rate limit",
+        ).any { it in text }
+    }
+
     fun isDefinitive(message: String?): Boolean {
+        // 限流也算「再试无用」：自愈梯子快速失败，不连环重试
+        if (isRateLimited(message)) return true
         if (message.isNullOrBlank()) return false
         if (MARKERS.any { it in message }) return true
         // 404 只在带失败语境时认：裸数字可能来自 id/时长等无关字段
@@ -729,71 +745,55 @@ class UrlResolver @Inject constructor(
         val auto = found.candidates
             .filter { it.assessment.autoAcceptable }
             .take(MAX_AUTO_CROSS_TRIES)
-        // 候选并行竞速（此前逐个串行试：第一个候选卡满通道链预算，
-        // 后面明明能秒回的候选也要排队，失败恢复被拖成几十秒）。
-        // 优先级 = 匹配排名，宽限窗口内更高音质/更高排名者翻盘；
-        // 单候选预算封顶，全部失败明细仍逐候选汇总。
-        var tried: List<String> = emptyList()
-        if (auto.isNotEmpty()) {
-            try {
-                return ResolveRace.race(
-                    lanes = auto.mapIndexed { index, candidate ->
-                        ResolveRace.Lane(
-                            label = candidate.song.source.label,
-                            priority = index,
-                            // 候选预算与通道链最慢 lane + 宽限封顶对齐
-                            // （见 CROSS_CANDIDATE_BUDGET_MS 推导），
-                            // 竞速层统一封顶，不再内套一层 withTimeout
-                            budgetMs = CROSS_CANDIDATE_BUDGET_MS,
-                            callTimeoutMs = ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
-                        ) {
-                            val resolved = provider.resolve(candidate.song, quality)
-                            val note = buildString {
-                                append(song.source.label)
-                                append(
-                                    if (cause == null) {
-                                        "播放失败，已换源："
-                                    } else {
-                                        "无法播放，已换源："
-                                    },
-                                )
-                                append(candidate.song.source.label)
-                                if (candidate.assessment.downgrades.isNotEmpty()) {
-                                    append("（")
-                                    append(candidate.assessment.label)
-                                    append("）")
-                                }
-                            }
-                            val cached = CachedUrl(
-                                url = resolved.url,
-                                headers = resolved.headers,
-                                expiresAtMs = resolved.expiresAtMs,
-                                encrypted = resolved.encrypted,
-                                fallbackUrl = resolved.fallbackUrl,
-                                actualQuality = resolved.actualQuality,
-                                backupUrl = resolved.backupUrl,
-                                actualSource = candidate.song.source,
-                                sourceSwitchNote = note,
-                            )
-                            // 候选自己的键也存一份：之后直接播候选版本不用再解析。
-                            // 宽限内到达但没胜出的候选同样落缓存，不白解析
-                            put(
-                                keyOf(
-                                    "${candidate.song.source.name}|${candidate.song.id}",
-                                    quality,
-                                ),
-                                cached.copy(sourceSwitchNote = null),
-                            )
-                            cached
-                        }
-                    },
-                    requestedQuality = quality,
-                    qualityOf = { it.actualQuality },
-                    encryptedOf = { it.encrypted },
-                )
-            } catch (e: ResolveRace.AllFailed) {
-                tried = e.failures
+        // 候选串行逐个试（旧版一次一请求口径）：并行竞速时三个
+        // 候选同时走通道链、各自再打网关梯子，一首歌瞬时十几个
+        // 网关请求直接触发限流。串行按匹配排名试，成功即停；
+        // 撞上限流立刻停手，不拿后面候选继续打网关。
+        val tried = mutableListOf<String>()
+        for (candidate in auto) {
+            val resolved = try {
+                withTimeout(CROSS_CANDIDATE_BUDGET_MS) {
+                    provider.resolve(candidate.song, quality)
+                }
+            } catch (e: CancellationException) {
+                if (!currentCoroutineContext().isActive) throw e
+                tried += "${candidate.song.source.label}：超时未返回"
+                continue
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: Throwable) {
+                tried += "${candidate.song.source.label}：" +
+                    (e.message ?: e.javaClass.simpleName)
+                if (DefinitiveResolveFailure.isRateLimited(e.message)) break
+                continue
             }
+            val note = buildString {
+                append(song.source.label)
+                append(if (cause == null) "播放失败，已换源：" else "无法播放，已换源：")
+                append(candidate.song.source.label)
+                if (candidate.assessment.downgrades.isNotEmpty()) {
+                    append("（")
+                    append(candidate.assessment.label)
+                    append("）")
+                }
+            }
+            val cached = CachedUrl(
+                url = resolved.url,
+                headers = resolved.headers,
+                expiresAtMs = resolved.expiresAtMs,
+                encrypted = resolved.encrypted,
+                fallbackUrl = resolved.fallbackUrl,
+                actualQuality = resolved.actualQuality,
+                backupUrl = resolved.backupUrl,
+                actualSource = candidate.song.source,
+                sourceSwitchNote = note,
+            )
+            // 候选自己的键也存一份：之后直接播候选版本不用再解析
+            put(
+                keyOf("${candidate.song.source.name}|${candidate.song.id}", quality),
+                cached.copy(sourceSwitchNote = null),
+            )
+            return cached
         }
         if (cause != null && found.searchedPlatforms.isNotEmpty()) {
             val summary = when {

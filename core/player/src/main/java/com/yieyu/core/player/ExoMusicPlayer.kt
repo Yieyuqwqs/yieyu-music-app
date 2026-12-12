@@ -1234,7 +1234,7 @@ class ExoMusicPlayer @Inject constructor(
         if (exoPlayer.mediaItemCount > 0) {
             exoPlayer.addMediaItem(insertAt, toMediaItem(insertAt, song))
         }
-        urlResolver.prefetch(scope, listOf(song), qualityFor(song))
+        // 不预解析下一首：投机请求是网关限流的来源之一（见 PrefetchPolicy）
         persist()
     }
 
@@ -3634,20 +3634,9 @@ class ExoMusicPlayer @Inject constructor(
     private fun prefetchAhead() {
         val snapshot = _state.value
         if (snapshot.queue.isEmpty()) return
-        // 按 Exo 的真实下一首预取（随机模式下 index+1 不是下一首），末尾 wrap 也覆盖；
-        // 音质用每首的实际档位（含降档），否则 resolveFromCache 按降档键查必然 miss。
-        val indices = LinkedHashSet<Int>()
-        val exoNext = exoPlayer.nextMediaItemIndex
-        if (exoNext in snapshot.queue.indices) indices += exoNext
-        var cursor = snapshot.index
-        repeat(PREFETCH_COUNT) {
-            cursor = if (cursor + 1 <= snapshot.queue.lastIndex) cursor + 1 else 0
-            if (cursor != snapshot.index) indices += cursor
-        }
-        for (i in indices.take(PREFETCH_COUNT + 1)) {
-            val song = snapshot.queue[i]
-            urlResolver.prefetch(scope, listOf(song), qualityFor(song))
-        }
+        // 限流根因修：不再预取后面 3 首（每首一整条降档梯子，
+        // 当前曲还没播完网关先被打限流）。只保留用户开了无缝时
+        // 解析真实下一首这 1 首，成功链进缓存、切歌直接命中。
         // 播客：书签/章节按新歌刷新；队列内切到本地集时续播到上次位置
         refreshPodcastStateForCurrent()
         resumePodcastIfNeeded(snapshot)
@@ -4504,7 +4493,6 @@ class ExoMusicPlayer @Inject constructor(
         const val MEDIA_URI_PREFIX = "yieyu://song/"
         /** 播放中进度落盘间隔：进程被杀最多丢这么多进度；进度-only 快写不编码队列 */
         const val PERSIST_INTERVAL_MS = 5_000L
-        const val PREFETCH_COUNT = 2
 
         /** 已是真实直链的 scheme：无缝确保见了就不用再换 */
         val DIRECT_STREAM_SCHEMES = setOf("http", "https")

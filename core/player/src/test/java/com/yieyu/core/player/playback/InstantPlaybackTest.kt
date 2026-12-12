@@ -31,54 +31,19 @@ class InstantPlaybackTest {
         assertTrue(PlaybackBufferPolicy.MAX_BUFFER_MS <= 50_000)
     }
 
-    // ---- 投机预解析节流口径 ----
+    // ---- 投机预解析节流口径：限流根因修后一律停发 ----
 
     @Test
-    fun `candidate limit follows metered and data saver`() {
-        assertEquals(2, PrefetchPolicy.candidateLimit(meteredNetwork = false, dataSaverEnabled = false))
-        assertEquals(2, PrefetchPolicy.candidateLimit(meteredNetwork = false, dataSaverEnabled = true))
-        assertEquals(1, PrefetchPolicy.candidateLimit(meteredNetwork = true, dataSaverEnabled = false))
-        // 计费 + 省流量：投机请求一律不发
+    fun `speculative prefetch is disabled to avoid gateway rate limit`() {
+        // 点歌前预解析把网关打限流、真点反而放不出声：任何网络
+        // 条件下上限恒 0，点歌才解析（旧版一次一请求口径）。
+        assertEquals(0, PrefetchPolicy.candidateLimit(meteredNetwork = false, dataSaverEnabled = false))
+        assertEquals(0, PrefetchPolicy.candidateLimit(meteredNetwork = false, dataSaverEnabled = true))
+        assertEquals(0, PrefetchPolicy.candidateLimit(meteredNetwork = true, dataSaverEnabled = false))
         assertEquals(0, PrefetchPolicy.candidateLimit(meteredNetwork = true, dataSaverEnabled = true))
-    }
-
-    @Test
-    fun `select candidates takes first two in order`() {
-        val songs = listOf(song("1"), song("2"), song("3"))
-        val selected = PrefetchPolicy.selectCandidates(songs, meteredNetwork = false, dataSaverEnabled = false)
-        assertEquals(listOf("1", "2"), selected.map { it.id })
-    }
-
-    @Test
-    fun `select candidates skips local files and dedupes`() {
-        val songs = listOf(
-            song("local:content://media/1"),
-            song("1"),
-            song("1"),
-            song("2"),
-            song("3"),
-        )
-        val selected = PrefetchPolicy.selectCandidates(songs, meteredNetwork = false, dataSaverEnabled = false)
-        assertEquals(listOf("1", "2"), selected.map { it.id })
-    }
-
-    @Test
-    fun `same id on different platforms is not deduped`() {
-        val songs = listOf(song("1", MusicPlatform.NETEASE), song("1", MusicPlatform.QQ))
-        val selected = PrefetchPolicy.selectCandidates(songs, meteredNetwork = false, dataSaverEnabled = false)
-        assertEquals(2, selected.size)
-    }
-
-    @Test
-    fun `metered data saver selects nothing`() {
-        val songs = listOf(song("1"), song("2"))
+        val songs = listOf(song("1"), song("2", MusicPlatform.QQ))
         assertTrue(
-            PrefetchPolicy.selectCandidates(songs, meteredNetwork = true, dataSaverEnabled = true).isEmpty(),
-        )
-        assertEquals(
-            listOf("1"),
-            PrefetchPolicy.selectCandidates(songs, meteredNetwork = true, dataSaverEnabled = false)
-                .map { it.id },
+            PrefetchPolicy.selectCandidates(songs, meteredNetwork = false, dataSaverEnabled = false).isEmpty(),
         )
     }
 }

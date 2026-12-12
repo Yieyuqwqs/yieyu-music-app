@@ -63,10 +63,12 @@ object PlaybackBufferPolicy {
  * 缓存，点击时 setQueue 的首曲解析直接命中缓存，省掉整段
  * 解析往返（成功路径通常 0.3~1.3s，是点歌延迟的大头）。
  *
- * 节流口径（预解析是投机行为，不能拿用户流量和解析服务开玩笑）：
- * - 只预解析排在最前的候选：非计费网络 2 首、计费网络 1 首、
- *   计费网络 + 省流量模式开着则 0 首（用户已明确表态省流量，
- *   投机请求一律不发；真点了歌该解析照常解析）。
+ * 节流口径（限流根因修后）：投机预解析一律停发，上限恒 0。
+ * 真机实证：搜索列表一出来就预解析前 2 首、队列再预取后 3 首，
+ * 每首又走完整降档梯子，用户还没点歌网关已被打到限流，
+ * 真点下去反而「请求过于频繁」放不出声。旧版没有预解析、
+ * 一次一请求，能播优先于省一次往返；成功链缓存（UrlResolver
+ * 5 分钟）与无缝下一首（用户开才解析 1 首）保留。
  * - 本地文件不预解析：本地直通零延迟，预解析纯属浪费。
  * - 同一首歌（source+id）去重；已在缓存里的由调用方 peek 过滤，
  *   这里不感知缓存，保持纯函数。
@@ -76,11 +78,8 @@ object PlaybackBufferPolicy {
 object PrefetchPolicy {
 
     /** 本次允许投机预解析的上限（见类注释的节流口径） */
-    fun candidateLimit(meteredNetwork: Boolean, dataSaverEnabled: Boolean): Int = when {
-        meteredNetwork && dataSaverEnabled -> 0
-        meteredNetwork -> 1
-        else -> 2
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun candidateLimit(meteredNetwork: Boolean, dataSaverEnabled: Boolean): Int = 0
 
     /** 从可见列表里挑出要预解析的歌：过滤本地、去重、按原序取上限内 */
     fun selectCandidates(

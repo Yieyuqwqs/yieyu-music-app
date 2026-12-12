@@ -513,6 +513,24 @@ class SourceMapperTest {
         assertFalse(SourceProtocol.isTransientGatewayError(IllegalArgumentException("x")))
     }
 
+    /** 网关限流判定：429 与「请求过于频繁」文案都认，普通失败不误伤 */
+    @Test
+    fun isRateLimited_codeAndMessage() {
+        assertTrue(SourceProtocol.isRateLimited(429, null))
+        assertTrue(SourceProtocol.isRateLimited(500, "请求过于频繁，请稍后再试"))
+        assertTrue(SourceProtocol.isRateLimited(null, "Too Many Requests"))
+        assertTrue(SourceError(500, "请求过于频繁，请稍后再试").isRateLimited)
+        assertFalse(SourceProtocol.isRateLimited(500, "WyServerError(url为空)"))
+        assertFalse(SourceProtocol.isRateLimited(403, "卡密不存在"))
+        assertFalse(SourceProtocol.isRateLimited(null, null))
+        // 限流不是瞬时 IO：不走断连重试口径，走退避+冷却
+        assertFalse(
+            SourceProtocol.isTransientGatewayError(
+                SourceError(429, "请求过于频繁，请稍后再试"),
+            ),
+        )
+    }
+
     /** detect 定型：命中才定型，没命中返回 null 交给重试/报错，不猜类型 */
     @Test
     fun detectKind_nullWhenNeitherProbeMatches() {
