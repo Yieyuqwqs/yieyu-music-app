@@ -86,16 +86,17 @@ jobs:
           path: ~/.android/debug.keystore
           key: yieyu-signing-keystore-v1
 
-      - name: 结构 / 红线不变量（不需要 JDK，失败立刻停）
+      # CI 顺序（夜雨拍板）：先审计 → 再测试 → 后出包。
+      # 审计 = Rust selfcheck（preflight 内）+ 结构/红线不变量，
+      # 不加缓存（审计缓存了容易崩）；测试 = Python 全问题逻辑测试；
+      # 两道闸门都绿才轮到下面 Gradle 出包，红了立刻停不白等。
+      - name: ① 审计（Rust selfcheck + 红线不变量，不需要 JDK）
         run: |
           set -e
           sh scripts/preflight.sh
           sh scripts/check_impl.sh
 
-      # Python 做测试、Rust 做安全审计（preflight 里的 selfcheck）：
-      # 解析计划单路语义 + 歌词落点复查的镜像逻辑与源码接线断言，
-      # 不需要 JDK，红了立刻停，不白等 Gradle。
-      - name: Python 逻辑测试（解析单路 / 歌词落点复查）
+      - name: ② 测试（Python 全问题逻辑测试，不需要 JDK）
         run: python3 scripts/test_logic.py
 
       - name: 构建环境
@@ -115,7 +116,7 @@ jobs:
             echo "未配置 MUSIC_API_BASE_URL：用占位地址打包，App 内可在「设置」页改 BASE_URL"
           fi
 
-      - name: 编译 debug（--continue：一次收集所有模块错误）
+      - name: ③ 出包 debug（--continue：一次收集所有模块错误）
         env:
           # versionCode 随 run 单调递增：此前恒为 2，覆盖安装时
           # 系统/OEM 安装器可能按同版本拒绝；指纹一致 + 版本递增
@@ -230,6 +231,18 @@ jobs:
           path: ~/.android/debug.keystore
           key: yieyu-signing-keystore-v1
 
+      # 与 compile 同顺序：先审计 → 再测试 → 后出包。release 虽然
+      # needs compile 已被两道闸门挡过一遍，出正式包前再跑一遍
+      # （审计不加缓存、Python 秒级），防以后有人改 needs 绕过。
+      - name: ① 审计（Rust selfcheck + 红线不变量，不需要 JDK）
+        run: |
+          set -e
+          sh scripts/preflight.sh
+          sh scripts/check_impl.sh
+
+      - name: ② 测试（Python 全问题逻辑测试，不需要 JDK）
+        run: python3 scripts/test_logic.py
+
       - name: 构建环境
         id: setup
         uses: ./.github/actions/setup
@@ -273,7 +286,7 @@ jobs:
             echo "未配置 MUSIC_API_BASE_URL：用占位地址打包"
           fi
 
-      - name: 编译 release（R8 混淆 + 资源压缩）
+      - name: ③ 出包 release（R8 混淆 + 资源压缩）
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}

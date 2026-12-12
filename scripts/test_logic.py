@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Python 逻辑测试（入库版）：解析计划单路语义 + 歌词落点复查。
+"""Python 逻辑测试（入库版）：全部已知问题的回归闸门。
 
 分工：Python 做测试、Rust 做安全审计（scripts/selfcheck-rs）。
-本脚本不冒充真机结果：它从 Kotlin 源码里实读平台能力标记，
-再用与 ResolvePlan.of / lyricLanding* 同口径的镜像逻辑跑断言，
-外加源码接线断言——源码改了口径而镜像没跟上，这里先红，
+覆盖口径（夜雨拍板：不能光测一个，全部问题都写进来让云端测）：
+解析计划单路 / 网关协议兼容（相对直链、占位、限流、密钥优先级、
+本机网关识别、音质梯子、信封探测）/ 明文策略 / 歌词居中数学与
+接线 / 底栏真透明 / 播放桥接（封面 Binder、重连退避、旧版拉流、
+自动下一首）/ 卷积 IR 与 EQ31 预设 / LX 歌单导入 / JS 沙箱 /
+主题字体红线 / CI 构建与签名版本 / Kotlin 单测库存。
+本脚本不冒充真机结果：纯逻辑用与 Kotlin 同口径的镜像跑断言，
+集成层用源码接线断言——源码改了口径而镜像没跟上，这里先红，
 免得白等一轮 CI 才发现。Kotlin 单测仍是权威口径，本脚本是
 云端快速闸门（compile 作业 preflight 后、Gradle 前跑）。
 
@@ -15,6 +20,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import quote, urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -22,6 +28,38 @@ PLATFORMS_KT = ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/reposit
 RESOLVE_KT = ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/repository/ResolvePriority.kt"
 LYRIC_KT = ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricCenter.kt"
 APP_MODULE_KT = ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt"
+SOURCE_PROTOCOL_KT = ROOT / "core/network/src/main/java/com/yieyu/core/network/source/SourceProtocol.kt"
+RESOLVE_CLIENT_KT = ROOT / "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt"
+CLEARTEXT_KT = ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/util/CleartextPolicy.kt"
+LYRIC_CENTER_H = ROOT / "core/native/src/main/cpp/lyric_center.h"
+EQ31_PRESETS_H = ROOT / "core/native/src/main/cpp/dsp/eq31_presets.h"
+WORKFLOW_YML = ROOT / ".github/workflows/android.yml"
+APP_BUILD_KTS = ROOT / "app/build.gradle.kts"
+MINI_PLAYER_KT = ROOT / "feature/player/src/main/java/com/yieyu/feature/player/MiniPlayer.kt"
+MAIN_ACTIVITY_KT = ROOT / "app/src/main/java/com/yieyu/music/MainActivity.kt"
+APP_PREFS_KT = ROOT / "app/src/main/java/com/yieyu/music/AppPrefs.kt"
+EXO_PLAYER_KT = ROOT / "core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt"
+SESSION_PLAYER_KT = ROOT / "core/player/src/main/java/com/yieyu/core/player/SessionMusicPlayer.kt"
+HEADER_DS_KT = ROOT / "core/player/src/main/java/com/yieyu/core/player/audio/HeaderAwareDataSources.kt"
+LX_IMPORT_KT = ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/LxPlaylistImport.kt"
+
+
+def src_of(path):
+    return path.read_text(encoding="utf-8")
+
+
+def find_src(pattern, *globs):
+    """在仓库源码里找第一个含 pattern 的文件（相对路径字符串）。"""
+    for glob in globs:
+        for path in sorted(ROOT.glob(glob)):
+            if ".git" in path.parts:
+                continue
+            try:
+                if pattern in path.read_text(encoding="utf-8", errors="ignore"):
+                    return path
+            except OSError:
+                continue
+    return None
 
 CHANNELS = ("DIRECT", "GATEWAY", "CUSTOM")
 DEFAULT_ORDER = list(CHANNELS)  # ResolveChannel.entries 顺序
@@ -43,7 +81,8 @@ def read_platforms():
             continue
         platforms[name] = {
             flag: bool(re.search(rf"\b{flag}\s*=\s*true\b", args))
-            for flag in ("resolvable", "directPlay", "scriptResolvable")
+            for flag in ("resolvable", "directPlay", "scriptResolvable",
+                         "hasLyric", "resolveBlocked")
         }
     return platforms
 
@@ -85,6 +124,310 @@ def landing_delta(item_offset_px, item_size_px, desired_center_px):
 def landing_needs_recheck(measured_delta_px, tolerance_px=2.0):
     """lyricLandingNeedsRecheck 镜像：不可见（None）必复查。"""
     return measured_delta_px is None or abs(measured_delta_px) > tolerance_px
+
+
+# ------------------------------------------------------------ 明文策略镜像
+# CleartextPolicy.isLocalOrPrivateHost：只认字面形态，防 192.168.evil.com
+
+
+def _is_private_ipv4(h):
+    parts = h.split(".")
+    if len(parts) != 4:
+        return False
+    octets = []
+    for part in parts:
+        if not part or len(part) > 3 or (len(part) > 1 and part[0] == "0"):
+            return False
+        if not part.isdigit():
+            return False
+        octets.append(int(part))
+    if any(o > 255 for o in octets):
+        return False
+    a, b = octets[0], octets[1]
+    return (
+        a == 127 or a == 10
+        or (a == 172 and 16 <= b <= 31)
+        or (a == 192 and b == 168)
+        or (a == 169 and b == 254)
+        or (a == 100 and 64 <= b <= 127)
+        or all(o == 0 for o in octets)
+    )
+
+
+def is_local_or_private_host(host):
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    h = h.split("%")[0]
+    if h.endswith("."):
+        h = h[:-1]
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    if h.endswith(".local") and len(h) > len(".local"):
+        return True
+    if ":" in h:
+        if h in ("::1", "::"):
+            return True
+        if h.startswith("::ffff:") and "." in h[7:]:
+            return _is_private_ipv4(h[7:])
+        first = h.split(":")[0]
+        if not first:
+            return False
+        try:
+            value = int(first, 16)
+        except ValueError:
+            return False
+        return (value & 0xFFC0) == 0xFE80 or (value & 0xFE00) == 0xFC00
+    return _is_private_ipv4(h)
+
+
+def should_block_cleartext(is_https, allow_cleartext, host=""):
+    if is_https or allow_cleartext:
+        return False
+    h = (host or "").strip().lower()
+    if h == "mobilecdn.kugou.com":  # 唯一白名单：酷狗搜索元数据
+        return False
+    return not is_local_or_private_host(h)
+
+
+# ------------------------------------------------------------ 网关协议镜像
+# SourceProtocol：相对直链 / 占位 / 限流 / 密钥优先级 / 梯子 / 信封
+
+
+def _has_bad_chars(url):
+    return any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url)
+
+
+def is_valid_http_url(url):
+    if not url or not url.strip() or _has_bad_chars(url):
+        return False
+    parsed = urlparse(url)
+    return (
+        parsed.scheme.lower() in ("http", "https")
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def normalize_base(raw):
+    base = (raw or "").strip()
+    if not base or _has_bad_chars(base):
+        return ""
+    base = base.split("#")[0].split("?")[0]
+    if not base.lower().startswith(("http://", "https://")):
+        host = _host_of_authority(base.split("/")[0])
+        base = ("http://" if is_local_or_private_host(host) else "https://") + base
+    authority = base.split("://", 1)[1].split("/")[0]
+    if not authority or "@" in authority:
+        return ""
+    host, port = _host_of_authority(authority), _port_of_authority(authority)
+    if not host or (port and not (port.isdigit() and 1 <= int(port) <= 65535)):
+        return ""
+    base = base.rstrip("/")
+    base = re.sub(r"/api/v0/*$", "", base, flags=re.I)
+    return base.rstrip("/")
+
+
+def _host_of_authority(authority):
+    if authority.startswith("["):
+        return authority[1:].split("]")[0]
+    return authority.split(":")[0]
+
+
+def _port_of_authority(authority):
+    if authority.startswith("["):
+        rest = authority.split("]", 1)[1] if "]" in authority else ""
+        return rest[1:] if rest.startswith(":") else ""
+    return authority.split(":", 1)[1] if ":" in authority else ""
+
+
+def absolute_gateway_url(base, raw):
+    """终端回了播放器没收到那次：相对代理路径必须按网关基准解析。"""
+    url = (raw or "").strip()
+    if not url or _has_bad_chars(url) or "\\" in url:
+        return None
+    if is_valid_http_url(url):
+        return url
+    normalized = normalize_base(base)
+    if not normalized:
+        return None
+    resolved = urljoin(normalized + "/", url)
+    return resolved if is_valid_http_url(resolved) else None
+
+
+_ERROR_PLACEHOLDER = re.compile(r"/er{1,2}or\.mp3", re.I)
+
+
+def is_error_placeholder(url):
+    return not url or not url.strip() or bool(_ERROR_PLACEHOLDER.search(url))
+
+
+def to_https(url):
+    if not url.lower().startswith("http://"):
+        return url
+    host = urlparse(url).hostname
+    if host and is_local_or_private_host(host):
+        return url  # 本机网关无 TLS，硬升 https 必失败
+    return "https://" + url[len("http://"):]
+
+
+_RATE_MARKERS = ("过于频繁", "请求频繁", "请求过快", "稍后再试", "冷却中",
+                 "too many requests", "rate limit", "rate-limit")
+
+
+def is_rate_limited(code, message):
+    if code == 429:
+        return True
+    text = (message or "").lower()
+    return bool(text) and any(m in text for m in _RATE_MARKERS)
+
+
+def has_ekey(ekey):
+    value = (ekey or "").strip()
+    return bool(value) and value.lower() != "null"
+
+
+def effective_value(user_value, user_customized, remote_override):
+    if user_customized:
+        return user_value
+    return remote_override if remote_override and remote_override.strip() else user_value
+
+
+def authst_value(gateway_card_key, api_key):
+    return gateway_card_key.strip() or api_key.strip()
+
+
+def is_customized_gateway(stored, explicit_saved, default_base, legacy_base, companion):
+    stored_n = normalize_base(stored or "")
+    if not stored_n or stored_n == normalize_base(default_base):
+        return False
+    if stored_n == normalize_base(legacy_base):
+        return explicit_saved or companion
+    return True
+
+
+def lx_key_header(api_key, key_header, key_in_query):
+    key = api_key.strip()
+    if not key or key_in_query:
+        return None
+    return (key_header.strip() or "X-Request-Key", key)
+
+
+def lx_key_url(url, api_key, key_in_query):
+    key = api_key.strip()
+    if not key or not key_in_query:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}key={quote(key, safe='')}"
+
+
+def probe_lx_first(base):
+    host = urlparse(normalize_base(base)).hostname
+    return bool(host) and is_local_or_private_host(host)
+
+
+QUALITIES = ("STANDARD", "HIGH", "FLAC", "FLAC_24BIT", "MASTER")
+QUALITY_WORDS = {"STANDARD": "128k", "HIGH": "320k", "FLAC": "flac",
+                 "FLAC_24BIT": "flac24bit", "MASTER": "master"}
+
+
+def quality_ladder(requested, min_quality=None):
+    floor = QUALITIES.index(min_quality) if min_quality else 0
+    start = max(QUALITIES.index(requested), floor)
+    return [QUALITIES[i] for i in range(start, floor - 1, -1)]
+
+
+def ladder_first_batch(ladder, last_plain_ordinal):
+    if not ladder:
+        return []
+    top = ladder[0]
+    if last_plain_ordinal is None or not (0 <= last_plain_ordinal < len(QUALITIES)):
+        return [top]
+    remembered = QUALITIES[last_plain_ordinal]
+    if remembered in ladder and QUALITIES.index(remembered) < QUALITIES.index(top):
+        return [top, remembered]
+    return [top]
+
+
+MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+
+def expires_from_ttl(ttl_seconds, now_ms):
+    if not ttl_seconds or ttl_seconds <= 0:
+        return None
+    return now_ms + min(ttl_seconds, MAX_TTL_MS // 1000) * 1000
+
+
+def expires_from_expi(expi, now_ms):
+    if not expi or expi <= 0:
+        return None
+    if expi >= 1_000_000_000_000:
+        candidate = expi
+    elif expi >= 1_000_000_000:
+        candidate = expi * 1000
+    else:
+        candidate = now_ms + min(expi, MAX_TTL_MS // 1000) * 1000
+    if candidate <= now_ms:
+        return None
+    return min(candidate, now_ms + MAX_TTL_MS)
+
+
+def looks_like_ikun(root):
+    return not isinstance(root.get("source"), dict) and any(
+        k in root for k in ("message", "url", "ekey"))
+
+
+def looks_like_lx(root):
+    return isinstance(root.get("source"), dict) or (
+        not looks_like_ikun(root)
+        and any(k in root for k in ("data", "ext", "msg")))
+
+
+def detect_kind(ikun_body, lx_body):
+    if ikun_body is not None and looks_like_ikun(ikun_body):
+        return "IKUN"
+    if lx_body is not None and isinstance(lx_body.get("source"), dict):
+        return "LX_SOURCE"
+    return None
+
+
+IKUN_PLATFORM = {"NETEASE": "wyy", "QQ": "qq", "KUGOU": "kugou", "KUWO": "kuwo"}
+LX_PLATFORM = {"NETEASE": "wy", "QQ": "tx", "KUGOU": "kg", "KUWO": "kw"}
+
+
+# ------------------------------------------------------------ 歌词居中镜像
+# lyric_center.h / LyricCenter.kt 兜底同口径
+
+
+def _clamp(value, lo, hi):
+    return min(max(value, lo), hi)
+
+
+def desired_center_px(basis, reference, offset_percent, viewport, root_h, list_top):
+    if reference == "APP_WINDOW":
+        ref = (_clamp(root_h / 2 - list_top, 0, viewport)
+               if root_h > 0 and viewport > 0 else viewport / 2)
+    else:
+        ref = viewport / 2
+    basis_h = root_h if basis == "SCREEN" and root_h > 0 else viewport
+    return _clamp(ref + _clamp(offset_percent, -50, 50) / 100 * basis_h, 0, viewport)
+
+
+def content_padding_px(viewport, desired):
+    return max(desired, viewport - desired, 0)
+
+
+def spring_omega(scroll_duration_ms):
+    return _clamp(5200 / max(scroll_duration_ms, 100), 3.5, 30.0)
+
+
+def lyric_lazy_index(active_index, has_prelude):
+    if active_index < 0:
+        return 0
+    return active_index + 1 if has_prelude else active_index
 
 
 class ResolvePlanTest(unittest.TestCase):
@@ -130,6 +473,16 @@ class ResolvePlanTest(unittest.TestCase):
             ["DIRECT", "GATEWAY"],
         )
 
+    def test_platform_capability_table(self):
+        # 能力表实读：能搜歌/拿歌词的平台与解析通道不许假装
+        lyric = {p for p, f in PLATFORMS.items() if f["hasLyric"]}
+        self.assertEqual(lyric, {"NETEASE", "QQ", "KUGOU", "KUWO"})
+        blocked = {p for p, f in PLATFORMS.items() if f["resolveBlocked"]}
+        self.assertEqual(blocked, {"QQ", "KUGOU"})  # 网关 403 需卡密
+        script = {p for p, f in PLATFORMS.items() if f["scriptResolvable"]}
+        self.assertEqual(script, set(LX_PLATFORM))  # 脚本码与能力一致
+        self.assertFalse(any(PLATFORMS["FANQIE"].values()))  # 番茄全无实现如实
+
     def test_unsupported_channel_never_in_plan(self):
         order = ["GATEWAY", "CUSTOM", "DIRECT"]
         self.assertEqual(resolve_plan(order, set(), "BILIBILI"), ["DIRECT"])
@@ -159,6 +512,646 @@ class LyricLandingTest(unittest.TestCase):
                 delta = 0.0 if delta is None else delta * 0.1  # 吸附后残差
             self.assertLessEqual(attempts, 3)
             self.assertFalse(landing_needs_recheck(delta))
+
+
+class GatewayProtocolTest(unittest.TestCase):
+    """网关兼容全问题：终端回 200、播放器说没收到那一类断点。"""
+
+    def test_relative_proxy_url_resolved_against_gateway(self):
+        base = "http://127.0.0.1:1101"
+        self.assertEqual(
+            absolute_gateway_url(base, "/api/v1/file/abc/song.mp3"),
+            "http://127.0.0.1:1101/api/v1/file/abc/song.mp3")
+        self.assertEqual(
+            absolute_gateway_url(base, "api/v1/file/abc.mp3"),
+            "http://127.0.0.1:1101/api/v1/file/abc.mp3")
+        self.assertEqual(
+            absolute_gateway_url("https://gw.example.com", "//cdn.example.com/a.mp3"),
+            "https://cdn.example.com/a.mp3")
+
+    def test_absolute_url_passthrough_and_placeholder_still_caught(self):
+        self.assertEqual(
+            absolute_gateway_url("http://127.0.0.1:1101", "https://cdn.example.com/a.flac"),
+            "https://cdn.example.com/a.flac")
+        resolved = absolute_gateway_url("http://127.0.0.1:1101", "/api/v1/file/er/error.mp3")
+        self.assertTrue(is_error_placeholder(resolved))  # 解析后占位判定不被洗白
+        self.assertTrue(is_error_placeholder("https://x/eror.mp3"))
+        self.assertTrue(is_error_placeholder(""))
+        self.assertTrue(is_error_placeholder(None))
+        self.assertFalse(is_error_placeholder("https://x/music/errorless.mp3"))
+
+    def test_dangerous_urls_rejected(self):
+        base = "http://127.0.0.1:1101"
+        for bad in ("file:///etc/passwd", "javascript:alert(1)", "content://media/1",
+                    "https://user:pass@cdn.example.com/a.mp3", "https://cdn.example.com/a b.mp3",
+                    "https:\\\\evil.example.com\\a.mp3", "", None, "   "):
+            with self.subTest(bad=bad):
+                self.assertIsNone(absolute_gateway_url(base, bad))
+                self.assertFalse(is_valid_http_url(bad))
+
+    def test_normalize_base(self):
+        cases = {
+            "c.wwwweb.top": "https://c.wwwweb.top",
+            "http://127.0.0.1:1101/": "http://127.0.0.1:1101",
+            "http://h:1101/api/v0": "http://h:1101",
+            "192.168.1.10:1101": "http://192.168.1.10:1101",
+            "192.168.evil.com": "https://192.168.evil.com",  # 长得像内网的公网域名
+            "https://gw.example.com/?x=1#frag": "https://gw.example.com",
+            "https://user@gw.example.com": "",
+            "https://gw.example.com:99999": "",
+            "": "",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_base(raw), expected)
+
+    def test_to_https_keeps_local_http(self):
+        self.assertEqual(to_https("http://127.0.0.1:1101/a.mp3"),
+                         "http://127.0.0.1:1101/a.mp3")
+        self.assertEqual(to_https("http://192.168.1.10:1101/a.mp3"),
+                         "http://192.168.1.10:1101/a.mp3")
+        self.assertEqual(to_https("http://cdn.example.com/a.mp3"),
+                         "https://cdn.example.com/a.mp3")
+        self.assertEqual(to_https("https://cdn.example.com/a.mp3"),
+                         "https://cdn.example.com/a.mp3")
+
+    def test_rate_limit_detection_stops_ladder(self):
+        self.assertTrue(is_rate_limited(429, None))
+        self.assertTrue(is_rate_limited(200, "请求过于频繁，请稍后再试"))
+        self.assertTrue(is_rate_limited(None, "Too Many Requests"))
+        self.assertFalse(is_rate_limited(200, "ok"))
+        self.assertFalse(is_rate_limited(403, "卡密无效"))
+
+    def test_ekey_null_string_is_not_encrypted(self):
+        self.assertFalse(has_ekey(None))
+        self.assertFalse(has_ekey(""))
+        self.assertFalse(has_ekey("null"))
+        self.assertFalse(has_ekey(" NULL "))
+        self.assertTrue(has_ekey("abc123"))
+
+    def test_user_gateway_beats_remote_override(self):
+        # 用户自建网关/密钥不许被远程配置盖掉（改了不生效查不出为什么）
+        self.assertEqual(effective_value("http://127.0.0.1:1101", True, "https://remote"),
+                         "http://127.0.0.1:1101")
+        self.assertEqual(effective_value("https://default", False, "https://remote"),
+                         "https://remote")
+        self.assertEqual(effective_value("https://default", False, "  "),
+                         "https://default")
+        self.assertEqual(effective_value("https://default", False, None),
+                         "https://default")
+
+    def test_authst_card_key_priority(self):
+        self.assertEqual(authst_value(" card ", "api"), "card")
+        self.assertEqual(authst_value("", " api "), "api")
+        self.assertEqual(authst_value("  ", ""), "")
+
+    def test_customized_gateway_legacy_prefill_trap(self):
+        default, legacy = "https://c.wwwweb.top", "http://127.0.0.1:1101"
+        # 旧版预填落盘 ≠ 用户在用本机网关，必须回落云端
+        self.assertFalse(is_customized_gateway(legacy, False, default, legacy, False))
+        self.assertTrue(is_customized_gateway(legacy, True, default, legacy, False))
+        self.assertTrue(is_customized_gateway(legacy, False, default, legacy, True))
+        self.assertFalse(is_customized_gateway(default, True, default, legacy, True))
+        self.assertTrue(is_customized_gateway("http://192.168.1.5:1101", False,
+                                              default, legacy, False))
+        self.assertFalse(is_customized_gateway("", True, default, legacy, True))
+
+    def test_lx_key_header_xor_query_never_both(self):
+        self.assertEqual(lx_key_header("k", "", False), ("X-Request-Key", "k"))
+        self.assertEqual(lx_key_header("k", "X-Custom", False), ("X-Custom", "k"))
+        self.assertIsNone(lx_key_header("k", "", True))
+        self.assertIsNone(lx_key_header("", "", False))
+        self.assertEqual(lx_key_url("http://h/api/v0/url/wy/1/320k", "k", False),
+                         "http://h/api/v0/url/wy/1/320k")
+        self.assertEqual(lx_key_url("http://h/x", "a b", True), "http://h/x?key=a%20b")
+        self.assertEqual(lx_key_url("http://h/x?y=1", "k", True), "http://h/x?y=1&key=k")
+
+    def test_probe_order_local_lx_first_public_ikun_first(self):
+        self.assertTrue(probe_lx_first("http://127.0.0.1:1101"))
+        self.assertTrue(probe_lx_first("http://192.168.1.10:1101"))
+        self.assertFalse(probe_lx_first("https://c.wwwweb.top"))
+
+    def test_quality_ladder_respects_floor(self):
+        self.assertEqual(quality_ladder("MASTER"),
+                         ["MASTER", "FLAC_24BIT", "FLAC", "HIGH", "STANDARD"])
+        self.assertEqual(quality_ladder("MASTER", "FLAC"),
+                         ["MASTER", "FLAC_24BIT", "FLAC"])
+        self.assertEqual(quality_ladder("STANDARD", "HIGH"), ["HIGH"])  # 低于下限从下限起
+        self.assertEqual([QUALITY_WORDS[q] for q in quality_ladder("FLAC")],
+                         ["flac", "320k", "128k"])
+
+    def test_ladder_first_batch_instant_play(self):
+        ladder = quality_ladder("FLAC_24BIT")
+        self.assertEqual(ladder_first_batch(ladder, 1), ["FLAC_24BIT", "HIGH"])
+        self.assertEqual(ladder_first_batch(ladder, None), ["FLAC_24BIT"])
+        self.assertEqual(ladder_first_batch(ladder, 4), ["FLAC_24BIT"])  # 历史不低于请求
+        self.assertEqual(ladder_first_batch([], 1), [])
+
+    def test_ttl_clamped_no_immortal_cache(self):
+        now = 1_700_000_000_000
+        self.assertEqual(expires_from_ttl(3600, now), now + 3_600_000)
+        self.assertEqual(expires_from_ttl(10**12, now), now + MAX_TTL_MS)
+        self.assertIsNone(expires_from_ttl(0, now))
+        self.assertIsNone(expires_from_ttl(None, now))
+        self.assertEqual(expires_from_expi(3600, now), now + 3_600_000)
+        self.assertEqual(expires_from_expi(now // 1000 + 3600, now), now + 3_600_000)
+        self.assertEqual(expires_from_expi(now + 3_600_000, now), now + 3_600_000)
+        self.assertIsNone(expires_from_expi(now - 1000, now))  # 已过期当无信息
+        self.assertEqual(expires_from_expi(now + 10**13, now), now + MAX_TTL_MS)
+
+    def test_envelope_detection(self):
+        self.assertEqual(detect_kind({"code": 200, "url": "x"}, None), "IKUN")
+        self.assertEqual(detect_kind({"code": 404}, {"source": {"wy": {}}}), "LX_SOURCE")
+        self.assertIsNone(detect_kind({"code": 404}, {"code": 404}))
+        self.assertTrue(looks_like_lx({"code": 0, "data": "/api/v1/file/a.mp3"}))
+        self.assertFalse(looks_like_ikun({"source": {}, "url": "x"}))
+
+    def test_platform_mapping_no_invented_codes(self):
+        self.assertEqual(IKUN_PLATFORM, {"NETEASE": "wyy", "QQ": "qq",
+                                         "KUGOU": "kugou", "KUWO": "kuwo"})
+        self.assertEqual(LX_PLATFORM, {"NETEASE": "wy", "QQ": "tx",
+                                       "KUGOU": "kg", "KUWO": "kw"})
+        src = src_of(SOURCE_PROTOCOL_KT)
+        for word in ('"wyy"', '"wy"', '"tx"', '"kg"', '"kw"'):
+            self.assertIn(word, src)
+        # 汽水 LX 二字码未实测不编造；哔哩/JOOX/番茄网关无映射返回 null
+        self.assertIn("汽水二字码未实测，不编造", src)
+
+    def test_success_codes(self):
+        src = src_of(SOURCE_PROTOCOL_KT)
+        self.assertIn("code == 0 || code == 200", src)
+        self.assertIn("CODE_UNAUTHORIZED = 403", src)
+        self.assertIn("CODE_RATE_LIMITED = 429", src)
+
+
+class CleartextPolicyTest(unittest.TestCase):
+    def test_local_hosts_allowed(self):
+        for host in ("127.0.0.1", "localhost", "nas.local", "192.168.1.10",
+                     "10.0.0.5", "172.16.0.1", "172.31.255.1", "100.64.0.1",
+                     "::1", "[::1]", "fe80::1", "fd00::1", "::ffff:127.0.0.1",
+                     "localhost.", "0.0.0.0"):
+            with self.subTest(host=host):
+                self.assertTrue(is_local_or_private_host(host))
+                self.assertFalse(should_block_cleartext(False, False, host))
+
+    def test_lookalike_public_hosts_blocked(self):
+        for host in ("192.168.evil.com", "127.0.0.1.evil.com", "localhost.evil.com",
+                     "8.8.8.8", "172.32.0.1", "010.0.0.1", "example.com", ""):
+            with self.subTest(host=host):
+                self.assertFalse(is_local_or_private_host(host))
+                self.assertTrue(should_block_cleartext(False, False, host))
+
+    def test_https_and_user_switch_and_whitelist(self):
+        self.assertFalse(should_block_cleartext(True, False, "example.com"))
+        self.assertFalse(should_block_cleartext(False, True, "example.com"))
+        self.assertFalse(should_block_cleartext(False, False, "mobilecdn.kugou.com"))
+        src = src_of(CLEARTEXT_KT)
+        self.assertIn('setOf("mobilecdn.kugou.com")', src)
+
+
+class LyricCenterMathTest(unittest.TestCase):
+    """歌词居中：默认屏幕正中心，偏移语义陷阱，半屏 padding。"""
+
+    def test_default_is_screen_center(self):
+        # 根高 2400、列表顶 252、视口 2088 → 目标 948 = 屏幕正中心换算
+        self.assertEqual(
+            desired_center_px("SCREEN", "APP_WINDOW", 0, 2088, 2400, 252), 948)
+        # 歌词区域中心会偏下（1044），默认绝不能是它
+        self.assertEqual(
+            desired_center_px("SCREEN", "LYRIC_AREA", 0, 2088, 2400, 252), 1044)
+
+    def test_offset_trap_plus50_pins_bottom(self):
+        # +50% 屏幕基准 = 钉视口底边，这正是沉底截图的成因，公式须如实
+        self.assertEqual(
+            desired_center_px("SCREEN", "APP_WINDOW", 50, 2088, 2400, 252), 2088)
+        self.assertEqual(
+            desired_center_px("SCREEN", "APP_WINDOW", -50, 2088, 2400, 252), 0)
+        # 超界偏移钳制，不许飞出视口
+        self.assertEqual(
+            desired_center_px("SCREEN", "APP_WINDOW", 999, 2088, 2400, 252), 2088)
+
+    def test_content_padding_half_screen(self):
+        self.assertEqual(content_padding_px(2088, 948), 1140)
+        self.assertEqual(content_padding_px(2000, 1000), 1000)
+        self.assertGreaterEqual(content_padding_px(2000, 0), 2000)
+
+    def test_spring_omega_bounds(self):
+        self.assertAlmostEqual(spring_omega(600), 5200 / 600)
+        self.assertEqual(spring_omega(10), 30.0)
+        self.assertEqual(spring_omega(100000), 3.5)
+
+    def test_lazy_index_prelude(self):
+        self.assertEqual(lyric_lazy_index(0, True), 1)
+        self.assertEqual(lyric_lazy_index(5, False), 5)
+        self.assertEqual(lyric_lazy_index(-1, True), 0)
+
+    def test_cpp_header_constants(self):
+        src = src_of(LYRIC_CENTER_H)
+        self.assertIn("kManualPauseMs = 3000", src)  # 手动停稳 3 秒回中心
+        self.assertIn("kSettleDeltaPx = 0.5f", src)
+        self.assertIn("enum class Basis", src)
+        self.assertIn("enum class Reference", src)
+
+
+class BottomBarTransparentTest(unittest.TestCase):
+    """底栏真透明（夜雨确认做得很好不用改——守住别回退）。"""
+
+    def test_mini_player_no_glass_surface(self):
+        src = src_of(MINI_PLAYER_KT)
+        self.assertIn("真透明条：不走 GlassSurface", src)
+        # 迷你条主体是裸 Box，不画底/模糊/描边
+        self.assertNotIn("GlassSurface(", src)
+
+    def test_navigation_bar_transparent_default(self):
+        src = src_of(MAIN_ACTIVITY_KT)
+        self.assertIn("BottomBarStyle.GLASS", src)
+        self.assertIn("Color.Transparent", src)
+        self.assertIn("tonalElevation = 0.dp", src)
+
+    def test_default_style_is_transparent_floating(self):
+        src = src_of(APP_PREFS_KT)
+        self.assertIn('GLASS("透明悬浮")', src)  # 枚举名不变兼容存量
+        self.assertIn("bottomBarStyle: BottomBarStyle = BottomBarStyle.GLASS", src)
+
+    def test_dead_glass_bar_code_deleted(self):
+        for path in (MAIN_ACTIVITY_KT, MINI_PLAYER_KT, APP_PREFS_KT):
+            src = src_of(path)
+            self.assertNotIn("glassBarBackground", src)
+            self.assertNotIn("highlightAlpha", src)
+
+
+class PlaybackBridgeTest(unittest.TestCase):
+    """桥接打架三根因 + 旧版拉流冻结口径 + 自动下一首。"""
+
+    def test_artwork_file_pipe_not_binder_bytes(self):
+        src = src_of(EXO_PLAYER_KT)
+        self.assertIn("MAX_EMBEDDED_ARTWORK_BYTES = 256 * 1024", src)
+        self.assertIn("封面走文件管道不走 Binder 字节", src)
+        self.assertIn("FileProvider", src)
+        # 内嵌字节只作兜底且只给当前曲目（防 2MB 封面撑爆 ~1MB Binder）
+        self.assertIn('artworkUri?.scheme != "content"', src)
+
+    def test_media_controller_reconnect_backoff(self):
+        src = src_of(SESSION_PLAYER_KT)
+        self.assertIn("RECONNECT_BASE_MS = 1_000L", src)
+        self.assertIn("RECONNECT_MAX_MS = 30_000L", src)
+        self.assertIn("(reconnectBackoffMs * 2).coerceAtMost(RECONNECT_MAX_MS)", src)
+        # 退避序列镜像：1s 起翻倍封顶 30s，绝不零等待紧循环
+        seq, cur = [], 1000
+        for _ in range(7):
+            seq.append(cur)
+            cur = min(cur * 2, 30000)
+        self.assertEqual(seq, [1000, 2000, 4000, 8000, 16000, 30000, 30000])
+
+    def test_legacy_streaming_policy(self):
+        src = src_of(HEADER_DS_KT)
+        self.assertIn("ALLOW_CROSS_PROTOCOL_REDIRECTS = true", src)
+        self.assertIn("CONNECT_TIMEOUT_MS = 20_000", src)
+        self.assertIn("READ_TIMEOUT_MS = 25_000", src)
+        self.assertIn("DefaultHttpDataSource.Factory()", src)
+        # 拉流不查明文开关：http 直链直接播（旧版口径）
+        self.assertNotIn("CleartextPolicy", src)
+        self.assertNotIn("allowCleartext", src)
+
+    def test_auto_advance_policy_wiring(self):
+        src = src_of(EXO_PLAYER_KT)
+        self.assertIn("internal object AutoAdvancePolicy", src)
+        self.assertIn("fun endedAction(", src)
+        self.assertIn("fun stuckAtEndAction(", src)
+        self.assertIn("STUCK_AT_END_WINDOW_MS = 300L", src)
+        self.assertIn("Player.STATE_BUFFERING to 2_000L", src)
+        # warmUp 除 ENDED 外一律 prepare（卡缓冲中根因）
+        self.assertIn("playbackState != Player.STATE_ENDED", src)
+
+    def test_ended_action_mirror(self):
+        def ended(mode, size, cur, nxt, want=True, sleep=False):
+            if not want or sleep or size <= 0:
+                return ("Stop",)
+            if mode == "SINGLE_LOOP" or size == 1:
+                return ("ReplayCurrent",)
+            cur = min(max(cur, 0), size - 1)
+            target = nxt if (0 <= nxt < size and nxt != cur) else (cur + 1) % size
+            return ("AdvanceTo", target)
+
+        self.assertEqual(ended("LIST_LOOP", 5, 4, -1), ("AdvanceTo", 0))  # 队尾绕回
+        self.assertEqual(ended("SHUFFLE", 5, 1, 3), ("AdvanceTo", 3))
+        self.assertEqual(ended("SINGLE_LOOP", 5, 1, 2), ("ReplayCurrent",))
+        self.assertEqual(ended("LIST_LOOP", 1, 0, -1), ("ReplayCurrent",))
+        self.assertEqual(ended("LIST_LOOP", 5, 1, 2, want=False), ("Stop",))
+        self.assertEqual(ended("LIST_LOOP", 5, 1, 2, sleep=True), ("Stop",))
+        self.assertEqual(ended("LIST_LOOP", 0, 0, -1), ("Stop",))
+
+
+class FrozenResolveLayerTest(unittest.TestCase):
+    """冻结层负断言：竞速/预解析/闸门/备用链切换不许被好心接回。"""
+
+    def test_no_race_no_first_batch_in_production(self):
+        for path in (RESOLVE_CLIENT_KT, APP_MODULE_KT):
+            src = src_of(path)
+            self.assertNotIn("ladderFirstBatch", src)
+            self.assertNotIn(".race(", src)
+
+    def test_gateway_no_gate_no_cooldown(self):
+        src = src_of(RESOLVE_CLIENT_KT)
+        self.assertNotIn("Mutex", src)
+        self.assertNotIn("Semaphore", src)
+        self.assertIn("SourceProtocol.ladder(quality, null)", src)  # 无 minQuality 地板
+
+    def test_authst_isolation_card_key_vs_musickey(self):
+        resolve_src = src_of(RESOLVE_CLIENT_KT)
+        self.assertEqual(resolve_src.count('"authst"'), 2)  # 正式+探测，仅 IKUN 体
+        self.assertNotIn("musickey", resolve_src)
+        direct = find_src("musickey", "core/network/src/main/java/**/*.kt")
+        self.assertIsNotNone(direct)
+        self.assertNotIn("gatewayCardKey", src_of(direct))
+
+    def test_quality_word_is_file_level_extension(self):
+        src = src_of(SOURCE_PROTOCOL_KT)
+        self.assertRegex(src, r"(?m)^val AudioQuality\.qualityWord")
+        self.assertRegex(src, r"(?m)^val AudioQuality\.downgradeLadder")
+
+
+class Eq31PresetsTest(unittest.TestCase):
+    """31 段 EQ 预设与老项目对齐：10 组 × 31 段，对比度不许再调小。"""
+
+    def _tables(self):
+        src = src_of(EQ31_PRESETS_H)
+        tables = {}
+        for name, body in re.findall(
+                r"static const float (k\w+)\[EQ31_PRESET_BANDS\] = \{(.*?)\};",
+                src, re.S):
+            tables[name] = [float(x[:-1]) for x in re.findall(r"-?\d+\.\d+f", body)]
+        return tables
+
+    def test_ten_tables_31_bands(self):
+        tables = self._tables()
+        self.assertEqual(len(tables), 10)
+        for name, vals in tables.items():
+            with self.subTest(table=name):
+                self.assertEqual(len(vals), 31)
+                self.assertTrue(all(-12 <= v <= 12 for v in vals))
+                self.assertTrue(all(abs(v * 2 - round(v * 2)) < 1e-6 for v in vals))
+
+    def test_flat_is_zero_and_contrast(self):
+        tables = self._tables()
+        self.assertTrue(all(v == 0 for v in tables["kFlat"]))
+        for name, vals in tables.items():
+            if name == "kFlat":
+                continue
+            with self.subTest(table=name):
+                # 老项目峰峰 8~15dB；调小一半就是夜雨说的没对比度
+                self.assertGreaterEqual(max(vals) - min(vals), 8.0)
+
+    def test_preset_count_constant(self):
+        src = src_of(EQ31_PRESETS_H)
+        self.assertIn("EQ31_PRESET_COUNT = 10", src)
+        self.assertIn("EQ31_PRESET_BANDS = 31", src)
+
+
+class ConvolutionTest(unittest.TestCase):
+    """卷积混响爆音根因：归一化标定 -58dB（曾改 -49 湿声压过干声）。"""
+
+    def test_normalization_minus58(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/dsp/convolver.h")
+        self.assertIn("std::pow(10.0, -58.0 * 0.05)", src)
+        self.assertNotIn("-49.0 * 0.05", src)
+        # -58dB 线性量级镜像：约 0.00126，+9dB 就是 2.8 倍湿声
+        self.assertAlmostEqual(10 ** (-58 * 0.05), 0.001259, places=5)
+        self.assertAlmostEqual(10 ** (9 / 20), 2.818, places=2)
+
+
+class CiOrderTest(unittest.TestCase):
+    """CI 顺序：先审计 → 再测试 → 后出包，两个出包作业都守。"""
+
+    def _job(self, src, name, next_name=None):
+        start = src.index(f"\n  {name}:")
+        end = src.index(f"\n  {next_name}:", start) if next_name else len(src)
+        return src[start:end]
+
+    def test_compile_audit_test_package_order(self):
+        job = self._job(src_of(WORKFLOW_YML), "compile", "release")
+        audit = job.index("sh scripts/preflight.sh")
+        test = job.index("python3 scripts/test_logic.py")
+        package = job.index("assembleDebug")
+        self.assertLess(audit, test)
+        self.assertLess(test, package)
+
+    def test_release_audit_test_package_order(self):
+        job = self._job(src_of(WORKFLOW_YML), "release", "native")
+        self.assertIn("needs: compile", job)
+        audit = job.index("sh scripts/preflight.sh")
+        test = job.index("python3 scripts/test_logic.py")
+        package = job.index("assembleRelease")
+        self.assertLess(audit, test)
+        self.assertLess(test, package)
+        # release 必须取 IR（曾漏：正式包 13 个房间全缺、预设听不出差别）
+        self.assertLess(job.index("sh scripts/fetch-ir.sh"), package)
+
+    def test_compile_also_fetches_ir_before_package(self):
+        job = self._job(src_of(WORKFLOW_YML), "compile", "release")
+        self.assertLess(job.index("sh scripts/fetch-ir.sh"),
+                        job.index("assembleDebug"))
+
+    def test_version_code_monotonic_name_fixed(self):
+        workflow = src_of(WORKFLOW_YML)
+        self.assertEqual(workflow.count("VERSION_CODE: ${{ github.run_number }}"), 2)
+        build = src_of(APP_BUILD_KTS)
+        self.assertIn("0.0.0.1", build)  # 1000-CI-Pass：不轻易升版本号
+
+    def test_rust_audit_and_python_test_roles(self):
+        self.assertTrue((ROOT / "scripts/selfcheck-rs/src/main.rs").exists())
+        self.assertTrue((ROOT / "scripts/test_logic.py").exists())
+        # 旧 Node 审计已删，只用 Rust
+        self.assertFalse((ROOT / "scripts/selfcheck.mjs").exists())
+
+
+class LxImportTest(unittest.TestCase):
+    """LX 歌单导入：7 种 type、gzip、mg/local 跳过计数、QQ songmid。"""
+
+    def test_all_types_recognized(self):
+        src = src_of(LX_IMPORT_KT)
+        self.assertIn('setOf("playList_v2", "playList")', src)
+        self.assertIn('setOf("playListPart_v2", "playListPart")', src)
+        self.assertIn('setOf("allData_v3", "allData_v2", "allData")', src)
+        self.assertIn("MAX_FILE_BYTES = 20 * 1024 * 1024", src)
+        self.assertIn("MAX_INFLATED_BYTES = 32 * 1024 * 1024", src)  # gzip 炸弹上限
+        self.assertIn("GZIPInputStream", src)
+
+    def test_source_mapping_mirror(self):
+        mapping = {"wy": "NETEASE", "netease": "NETEASE", "tx": "QQ", "qq": "QQ",
+                   "kg": "KUGOU", "kugou": "KUGOU", "kw": "KUWO", "kuwo": "KUWO"}
+        # mg 咪咕 / local 本地无对应平台：跳过计数，不冒充其他平台
+        for unsupported in ("mg", "local", "unknown"):
+            self.assertNotIn(unsupported, mapping)
+        src = src_of(LX_IMPORT_KT)
+        self.assertIn("unsupportedCount", src)
+        self.assertIn("strMediaMid", src)  # QQ 媒体 mid 只计数明示
+
+    def test_gzip_fixture_roundtrip(self):
+        import gzip
+        import json as json_mod
+        payload = {"type": "playList_v2", "data": [
+            {"id": "love", "name": "我的收藏", "list": [
+                {"id": "wy_1", "name": "歌", "singer": "人", "source": "wy",
+                 "meta": {"songId": 1}}]}]}
+        blob = gzip.compress(json_mod.dumps(payload).encode())
+        self.assertEqual(blob[:2], b"\x1f\x8b")  # .lxmc 魔数
+        self.assertEqual(json_mod.loads(gzip.decompress(blob)), payload)
+
+
+class SandboxSecurityTest(unittest.TestCase):
+    """JS 自定义源：QuickJS Unit keep、元数据封禁、无 cookie。"""
+
+    def test_kotlin_unit_keep_both_proguard(self):
+        for rel in ("app/proguard-rules.pro",
+                    "core/customsource/consumer-rules.pro"):
+            src = src_of(ROOT / rel)
+            self.assertIn("-keep class kotlin.Unit { *; }", src, rel)
+
+    def test_metadata_hosts_blocked(self):
+        path = find_src("BLOCKED_HOSTS", "core/customsource/src/main/java/**/*.kt")
+        self.assertIsNotNone(path)
+        src = src_of(path)
+        for host in ("169.254.169.254", "metadata.google.internal",
+                     "100.100.100.200"):
+            self.assertIn(host, src)
+        self.assertIn("CookieJar.NO_COOKIES", src)
+        self.assertIn('"accept-encoding"', src)  # 脚本抄浏览器头会关透明解压
+
+    def test_resolve_budget_single_source(self):
+        priority = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain"
+                          "/repository/ResolvePriority.kt")
+        self.assertIn("CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS = 30_000L", priority)
+        models = find_src("RESOLVE_TIMEOUT_MS = CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS",
+                          "core/customsource/src/main/java/**/*.kt")
+        self.assertIsNotNone(models)
+
+
+class LyricWiringTest(unittest.TestCase):
+    """歌词集成层：单控制器、呼吸点零高、迁移三项回正、无回位按钮。"""
+
+    def test_old_follow_deleted_single_controller(self):
+        self.assertFalse(
+            (ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricFollow.kt").exists())
+        src = src_of(LYRIC_KT)
+        self.assertIn("只有一个控制器协程", src)
+        self.assertIn("无回位按钮", src)
+
+    def test_breathing_dots_zero_height(self):
+        path = ROOT / "core/ui/src/main/java/com/yieyu/core/ui/ImmersiveLyrics.kt"
+        src = src_of(path)
+        self.assertIn("间奏呼吸点不占布局高", src)
+        self.assertIn(".height(0.dp)", src)
+
+    def test_schema_v14_three_items_reset(self):
+        codec = find_src("schemaVersion < 14",
+                         "core/domain/src/main/kotlin/**/*.kt")
+        self.assertIsNotNone(codec)
+        self.assertIn("三项一次性回正到屏幕正中心", src_of(codec))
+
+    def test_only_lyric_font_blurred(self):
+        # 只让字体模糊羽化，背景保持清晰（夜雨纠正过）
+        src = src_of(LYRIC_KT)
+        self.assertIn("背景不参与模糊", src)
+
+
+class ThemeFontRedLineTest(unittest.TestCase):
+    """主题只许完全自定义；无预设/跟随系统。"""
+
+    def test_custom_theme_only(self):
+        theme = find_src("不跟随系统、没有预设主题可选",
+                         "core/ui/src/main/java/**/*.kt")
+        self.assertIsNotNone(theme)
+        appearance = find_src("只有一套完全自定义的主题配置，没有预设主题可选",
+                              "app/src/main/java/**/*.kt")
+        self.assertIsNotNone(appearance)
+
+    def test_fonts_complete_plugin_sha_pinned(self):
+        src = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/AppFonts.kt")
+        self.assertIn("完整字库，绝不子集化", src)
+        self.assertIn('MessageDigest.getInstance("SHA-256")', src)
+
+    def test_highlight_no_bold(self):
+        src = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/PressHighlight.kt")
+        self.assertIn("不加粗", src)  # 加粗=老年感，夜雨明确不要
+        self.assertNotIn("FontWeight.Bold", src)
+
+
+class BridgeAndR8GuardTest(unittest.TestCase):
+    """盘点补强：release 防复活、R8 keep 清单、签名 key 一致、增益钳制。"""
+
+    def test_released_never_resurrects(self):
+        src = src_of(SESSION_PLAYER_KT)
+        self.assertGreaterEqual(src.count("if (released) return"), 2)
+        self.assertLess(src.index("released = true"),
+                        src.index("toRelease?.release()")
+                        if "toRelease?.release()" in src else len(src))
+
+    def test_no_system_theme_anywhere(self):
+        for glob in ("app/src/main/java/**/*.kt", "core/ui/src/main/java/**/*.kt",
+                     "feature/player/src/main/java/**/*.kt"):
+            for path in ROOT.glob(glob):
+                src = src_of(path)
+                self.assertNotIn("isSystemInDarkTheme", src, str(path))
+                self.assertNotIn("dynamicDarkColorScheme", src, str(path))
+                self.assertNotIn("dynamicLightColorScheme", src, str(path))
+
+    def test_proguard_keep_list(self):
+        src = src_of(ROOT / "app/proguard-rules.pro")
+        for rule in ("-keep class kotlin.Unit { *; }",
+                     "-keep class com.dokar.quickjs.** { *; }",
+                     "-keep class com.yieyu.core.nativebridge.** { *; }",
+                     "-keep class io.github.proify.lyricon.** { *; }"):
+            self.assertIn(rule, src)
+        self.assertNotIn("-keep class io.github.dokar3", src)  # groupId 写错防复发
+
+    def test_signing_keystore_key_same_both_jobs(self):
+        workflow = src_of(WORKFLOW_YML)
+        self.assertEqual(workflow.count("key: yieyu-signing-keystore-v1"), 2)
+        self.assertIn("REQUIRE_RELEASE_SIGNING", workflow)  # fail-closed 开关在
+
+    def test_gain_sanitize_contract(self):
+        # gain=0/负/NaN → 1.0，绝不拿 0 当静音
+        def sanitize(g):
+            return g if (g == g and abs(g) != float("inf") and g > 0) else 1.0
+        self.assertEqual(sanitize(0), 1.0)
+        self.assertEqual(sanitize(-1), 1.0)
+        self.assertEqual(sanitize(float("nan")), 1.0)
+        self.assertEqual(sanitize(0.5), 0.5)
+        guard = find_src("fun clampFinite", "core/native/src/main/java/**/*.kt")
+        self.assertIsNotNone(guard)
+        self.assertIn("clampFinite(gainsDb[i], -48f, 48f, 0f)", src_of(guard))
+
+    def test_font_catalog_sha_pinned(self):
+        catalog = find_src("LXGWWenKai", "core/domain/src/main/kotlin/**/*.kt")
+        self.assertIsNotNone(catalog)
+        hashes = re.findall(r'"([0-9a-f]{64})"', src_of(catalog))
+        self.assertGreaterEqual(len(hashes), 5)  # 五款下载字体全钉哈希
+        self.assertEqual(list(ROOT.glob("app/src/main/assets/fonts/*.ttf")), [])
+
+
+class MetaCoverageTest(unittest.TestCase):
+    """库存守卫：Kotlin 单测与关键文件不许悄悄变少。"""
+
+    def test_kotlin_test_inventory(self):
+        tests = [p for p in ROOT.glob("**/src/test/**/*.kt")
+                 if ".git" not in p.parts]
+        self.assertGreaterEqual(len(tests), 150)
+
+    def test_key_files_exist(self):
+        for rel in ("scripts/test_logic.py", "scripts/preflight.sh",
+                    "scripts/selfcheck.sh", "scripts/fetch-ir.sh",
+                    ".github/workflows/android.yml",
+                    "core/native/src/main/cpp/lyric_center.h"):
+            self.assertTrue((ROOT / rel).exists(), rel)
+
+    def test_gitattributes_hides_shell_keeps_python(self):
+        attrs = ROOT / ".gitattributes"
+        if not attrs.exists():
+            self.skipTest(".gitattributes 待推")
+        src = src_of(attrs)
+        self.assertIn("*.sh linguist-detectable=false", src)
+        self.assertNotIn("*.py linguist-detectable=false", src)
 
 
 class SourceWiringTest(unittest.TestCase):
