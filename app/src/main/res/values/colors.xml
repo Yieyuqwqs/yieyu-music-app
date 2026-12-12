@@ -1,9 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#14102B</color>
-    <color name="ic_launcher_accent">#5EF2D6</color>
     <!-- 启动屏底色：图标深空渐变的中段色，启动屏与图标不跳色 -->
     <color name="splash_background">#1B123C</color>
-    <!-- 朱砂印泥色：与首页签名印章同色，静态资源里固定 -->
-    <color name="seal_cinnabar">#C0492F</color>
 </resources>

@@ -455,11 +455,6 @@ class SpectrumAudioProcessor(
     @Volatile
     private var configuredEncoding: Int = C.ENCODING_PCM_16BIT
 
-    /** 效果链当前是否真的在处理（UI 如实显示用）：tap 就绪且未熔断 */
-    val effectsAvailable: Boolean
-        get() = configuredChannels > 0 && !broken.get() &&
-            tapRef.get()?.isReady == true
-
     private var vocalMode: Int = NativeVocal.MODE_ORIGINAL
     private var vocalStrength: Float = NativeSoundTap.DEFAULT_VOCAL_STRENGTH
     private var multibandEnabled: Boolean = false

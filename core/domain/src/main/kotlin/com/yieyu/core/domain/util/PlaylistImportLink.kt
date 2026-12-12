@@ -181,7 +181,7 @@ object PlaylistImportLinkParser {
     fun isHostOrSubdomain(host: String?, domain: String): Boolean =
         host != null && (host == domain || host.endsWith(".$domain"))
 
-    private fun hostOf(lowerUrl: String): String? {
+    internal fun hostOf(lowerUrl: String): String? {
         val afterScheme = lowerUrl.substringAfter("://", "")
         if (afterScheme.isEmpty()) return null
         val host = afterScheme.substringBefore('/').substringBefore('?')

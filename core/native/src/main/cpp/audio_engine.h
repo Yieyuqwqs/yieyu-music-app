@@ -335,10 +335,6 @@ int yieyu_session_expander_enabled(yieyu_session *session);
 int yieyu_session_set_room_eq(yieyu_session *session, int enabled,
                               const float *gains_db, int count);
 
-/** 当前是否启用味精（1 = 启用）。给自检用。 */
-int yieyu_session_vinyl_enabled(yieyu_session *session);
-
-
 /**
  * 处理耗时统计（真实设备上判断"会不会爆音"的唯一硬指标）。
  *

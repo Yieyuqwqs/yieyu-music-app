@@ -150,7 +150,7 @@ private val LICENSE_ENTRIES = listOf(
     LicenseEntry(
         "Lyricon（词幕）Provider 协议",
         "Apache License 2.0",
-        "Lyricon-Apache-2.0.txt",
+        "Apache-2.0.txt",
         "桌面歌词推送协议，官方实现 vendoring 随包",
     ),
     LicenseEntry(

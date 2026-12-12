@@ -134,9 +134,7 @@ internal object HeadPoseMath {
         if (seconds <= 0.0005f || seconds >= 0.5f) return 0f
         val delta = normalize(multiply(current, conjugate(previous)))
         // 统一到 w ≥ 0 的半球，避免同一次转动算出相反的符号
-        val d0 = if (delta[3] < 0f) -delta[0] else delta[0]
         val d1 = if (delta[3] < 0f) -delta[1] else delta[1]
-        val d2 = if (delta[3] < 0f) -delta[2] else delta[2]
         val d3 = if (delta[3] < 0f) -delta[3] else delta[3]
         val sinHalf = kotlin.math.sqrt(kotlin.math.max(0f, 1f - d3 * d3))
         if (sinHalf <= 1e-4f) return 0f

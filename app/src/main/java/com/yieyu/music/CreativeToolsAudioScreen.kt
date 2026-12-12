@@ -684,7 +684,7 @@ internal fun TranscodePage(
     }
 }
 
-private fun formatBytesUi(bytes: Long): String = when {
+internal fun formatBytesUi(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format(
         java.util.Locale.CHINA, "%.1f MB", bytes / 1024.0 / 1024.0,
     )

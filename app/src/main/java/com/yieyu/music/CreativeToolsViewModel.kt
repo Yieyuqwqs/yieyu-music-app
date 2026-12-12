@@ -308,7 +308,7 @@ class CreativeToolsViewModel @Inject constructor(
                         )
                     }
                     showMessage(
-                        "处理完成（${formatBytes(outcome.bytes)}）" +
+                        "处理完成（${formatBytesUi(outcome.bytes)}）" +
                             notes.joinToString("；", prefix = if (notes.isEmpty()) "" else "，") +
                             "，请选择保存位置",
                     )
@@ -631,13 +631,5 @@ class CreativeToolsViewModel @Inject constructor(
                 _state.update { it.copy(busyLabel = null, progress = null) }
             }
         }
-    }
-
-    private fun formatBytes(bytes: Long): String = when {
-        bytes >= 1024 * 1024 -> String.format(
-            java.util.Locale.CHINA, "%.1f MB", bytes / 1024.0 / 1024.0,
-        )
-        bytes >= 1024 -> "${bytes / 1024} KB"
-        else -> "$bytes B"
     }
 }

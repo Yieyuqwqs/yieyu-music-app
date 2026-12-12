@@ -583,15 +583,6 @@ Java_com_yieyu_core_nativebridge_NativeHires_nativeOutRate(JNIEnv *, jobject /*t
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_yieyu_core_nativebridge_NativeHires_nativeInRate(JNIEnv *, jobject /*thiz*/, jlong handle) {
-    yieyu_hires *h = (yieyu_hires *) (intptr_t) handle;
-    if (h == nullptr) return 0;
-    int values[4] = {0, 0, 0, 0};
-    yieyu_hires_debug(h, values, 4);
-    return values[2];
-}
-
-extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetHrtf(
 
         JNIEnv *, jobject /*thiz*/, jlong handle, jboolean on) {
@@ -660,15 +651,6 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSurroundMode(
         JNIEnv *, jobject /*thiz*/, jlong handle) {
     return (jint) yieyu_session_surround_mode((yieyu_session *) (intptr_t) handle);
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeVinylEnabled(
-
-
-        JNIEnv *, jobject /*thiz*/, jlong handle) {
-    auto *session = (yieyu_session *) (intptr_t) handle;
-    return yieyu_session_vinyl_enabled(session) != 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

@@ -35,9 +35,6 @@ class NativeHires(
     val outputRate: Int
         get() = guard.withHandle { nativeOutRate(it) } ?: 0
 
-    val inputRate: Int
-        get() = guard.withHandle { nativeInRate(it) } ?: 0
-
     init {
         if (NativeAudioBridge.isUsable && validParams(inRate, channels, outRate)) {
             try {
@@ -119,7 +116,6 @@ class NativeHires(
 
     private external fun nativeDebug(handle: Long, out: IntArray)
     private external fun nativeOutRate(handle: Long): Int
-    private external fun nativeInRate(handle: Long): Int
 
     companion object {
         /** 与 native HiresCore.configure 的范围一致，Kotlin 侧先挡 */

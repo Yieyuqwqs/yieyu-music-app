@@ -45,7 +45,7 @@ object ShareImportLinkParser {
         val (textTitle, textArtist) = parseShareText(text)
         val url = URL_REGEX.find(text)?.value?.trimEnd('.', ',', ')', ']', '}')
             ?: return ShareImportLink.NotShareSong
-        val host = hostOf(url.lowercase()) ?: return ShareImportLink.NotShareSong
+        val host = PlaylistImportLinkParser.hostOf(url.lowercase()) ?: return ShareImportLink.NotShareSong
 
         if (!isFanqieHost(host)) return ShareImportLink.NotShareSong
 
@@ -72,12 +72,4 @@ object ShareImportLinkParser {
     fun isFanqieHost(host: String?): Boolean =
         PlaylistImportLinkParser.isHostOrSubdomain(host, FANQIE_SHORT_HOST) ||
             PlaylistImportLinkParser.isHostOrSubdomain(host, FANQIE_PAGE_HOST)
-
-    private fun hostOf(lowerUrl: String): String? {
-        val afterScheme = lowerUrl.substringAfter("://", "")
-        if (afterScheme.isEmpty()) return null
-        val host = afterScheme.substringBefore('/').substringBefore('?')
-            .substringBefore('#').substringBefore(':')
-        return host.takeIf { it.contains('.') }
-    }
 }

@@ -996,11 +996,6 @@ extern "C" void yieyu_session_hrtf_debug(yieyu_session *raw, int *out,
     yieyu_hrtf_debug(hrtf->p, out, count);
 }
 
-extern "C" int yieyu_session_vinyl_enabled(yieyu_session *raw) {
-    auto session = acquire(raw);
-    return (session && session->vinyl_enabled.load() != 0) ? 1 : 0;
-}
-
 extern "C" int yieyu_session_eq_enabled(yieyu_session *raw) {
     auto session = acquire(raw);
     return (session && session->eq_enabled.load() != 0) ? 1 : 0;

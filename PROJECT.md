@@ -62,7 +62,7 @@
 | 24 | 一起听歌 + 主力代理中继 | 等条件 | ⬜ | 需中继服务器，用户暂无部署条件，deferred；用户自配代理设置仍可用 | 有服务器再立项 |
 | 10 | 诊断探针清理决策 | P6 | ✅ | `PROBES.md` 逐项决定：保留 3 / 开关化 5+5 / 改名 1 / **删除 0**；规则 42 钉住"新探针必须登记决定" | — |
 | 11 | 发布前清理（测试代码、日志、体积） | P6 | 🟨 | 见第 3 节清单 | 功能冻结后 |
-| 12 | 开源许可合规 | 发布 | ✅ | 文件侧：`NOTICE-*.txt` + `strings_legal.xml`，规则 40 钉住"清单 IR 逐个署名"；界面侧：设置→关于→开源许可逐项列出（AndroidX/Media3/OkHttp/Coil/ZXing/quickjs-kt/Lyricon/Steam Audio/OpenAIR/AutoEq/五款字体），点开读 `assets/licenses/` 全文（Apache/MIT/OFL/CC BY 署名随包） | 真机点开各项确认全文可读 |
+| 12 | 开源许可合规 | 发布 | ✅ | 文件侧：`NOTICE-*.txt` + `assets/licenses/`，规则 40 钉住"清单 IR 逐个署名"；界面侧：设置→关于→开源许可逐项列出（AndroidX/Media3/OkHttp/Coil/ZXing/quickjs-kt/Lyricon/Steam Audio/OpenAIR/AutoEq/五款字体），点开读 `assets/licenses/` 全文（Apache/MIT/OFL/CC BY 署名随包） | 真机点开各项确认全文可读 |
 | 15 | 播放黑匣子（出事前后 12 秒可导出） | P3 | 🗑 已删（2026-12-11 清理批） | `PlaybackProbe` 8 例单测 + 报告「七之二」节；规则 44 钉住"探针不许孤儿" | — |
 | 17 | 通知真机可见性（歌在放、通知栏却看不到）——**根因整改** | P4-2b | 🟨 | `ChannelGuard` 会把被关死的渠道删掉重建一次；规则 47 防绕过（自检行/探针已删） | 装新包后真机验通知栏与锁屏控制是否出现、渠道被关后能否自愈 |
 | 16 | 通知封面接入 artwork 管线 | P4-2b | ✅ | `ArtworkSource`(domain) + `NetworkArtworkSource`(okhttp, ≤2MB) + `ArtworkCache`(cacheDir, 120 张, SHA-1 命名, 校验图片头) + 建 MediaItem 时命中缓存直接带 `artworkData`；预取窗口=当前+2 首；`ArtworkCacheTest` 8 例单测。**已知限制**：正在播的那首不换 MediaItem（换=重新准备=可能毛刺），播过的歌下次入队才有图 | — |

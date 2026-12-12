@@ -65,13 +65,6 @@ data class DsdStreamInfo(
             else -> 0
         }
 
-    val generationLabel: String
-        get() = if (generation > 0) {
-            "DSD$generation"
-        } else {
-            "DSD ${BitPerfectLogic.formatSampleRate(sampleRate)}"
-        }
-
     val durationMs: Long
         get() = if (sampleRate > 0) {
             sampleCountPerChannel * 1000L / sampleRate

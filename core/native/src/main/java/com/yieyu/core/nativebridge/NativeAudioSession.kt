@@ -170,9 +170,6 @@ class NativeAudioSession(
         } != null
     }
 
-    val isVinylEnabled: Boolean
-        get() = guard.withHandle { nativeVinylEnabled(it) } ?: false
-
     /**
      * 环绕声。
      * @param mode 0=关 1=声场 2=沉浸 3=旋转（越界钳制）
@@ -287,21 +284,6 @@ class NativeAudioSession(
     }
 
     /**
-     * 处理耗时统计（真机上判断"会不会爆音"的硬指标）。
-     *
-     * blocks 块数 / last 最近一块 / avg 平均 / max 最大（纳秒）/
-     * overBudget 超过预算次数 / budget 预算（纳秒，= 块播放时长的一半）。
-     */
-    data class Timing(
-        val blocks: Long,
-        val lastNs: Long,
-        val avgNs: Long,
-        val maxNs: Long,
-        val overBudget: Int,
-        val budgetNs: Long,
-    )
-
-    /**
      * 零分配版耗时统计：写进调用方复用的 [out]（至少 6 个槽位：
      * blocks/lastUs/avgUs/maxUs/overBudget/budgetUs 的 float 形式（时间槽位为微秒，native 协议））。
      * @return true = 已写入
@@ -309,20 +291,6 @@ class NativeAudioSession(
     fun timingInto(out: FloatArray): Boolean {
         if (out.size < 6) return false
         return guard.withHandle { nativeTiming(it, out) } != null
-    }
-
-    /** 诊断版（会分配，音频线程请用 [timingInto]） */
-    fun timing(): Timing? {
-        val values = FloatArray(6)
-        if (!timingInto(values)) return null
-        return Timing(
-            blocks = values[0].toLong(),
-            lastNs = (values[1] * 1000f).toLong(), // native 微秒 → 纳秒
-            avgNs = (values[2] * 1000f).toLong(), // native 微秒 → 纳秒
-            maxNs = (values[3] * 1000f).toLong(), // native 微秒 → 纳秒
-            overBudget = values[4].toInt(),
-            budgetNs = (values[5] * 1000f).toLong(), // native 微秒 → 纳秒
-        )
     }
 
     /**
@@ -629,8 +597,6 @@ class NativeAudioSession(
         noise: Boolean,
         wow: Boolean,
     )
-
-    private external fun nativeVinylEnabled(handle: Long): Boolean
 
     private external fun nativeTiming(handle: Long, out: FloatArray)
 
