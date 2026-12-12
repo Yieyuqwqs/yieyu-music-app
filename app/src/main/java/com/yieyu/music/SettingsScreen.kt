@@ -54,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -699,7 +700,10 @@ internal fun SettingsTechField(
     isPassword: Boolean = false,
 ) {
     val tokens = LocalYieYuTokens.current
-    var passwordVisible by rememberSaveable { mutableStateOf(false) }
+    // 故意不用 rememberSaveable：显隐状态不许跨页面/进程恢复，
+    // 每次进入都回到默认打码，避免密钥明文残留在截图/录屏里。
+    // 以 label 为键隔离各密码框，互不串状态。
+    var passwordVisible by remember(label) { mutableStateOf(false) }
     Column {
         Text(
             text = label,

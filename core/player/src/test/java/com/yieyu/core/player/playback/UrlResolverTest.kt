@@ -424,6 +424,33 @@ class UrlResolverTest {
     }
 
     @Test
+    fun race_encryptedFirstArrival_plainLaterArrivalWins() = runBlocking {
+        // 加密链先到且音质达标也不能「完美胜出」取消明文通道：
+        // 明文链在宽限内到达必须翻盘；全场只有加密链时才拿它兜底
+        val winner = ResolveRace.race(
+            lanes = listOf(
+                lane("解析网关", 0) {
+                    delay(10)
+                    ResolvedSource(
+                        "https://x/encrypted.flac",
+                        actualQuality = AudioQuality.FLAC,
+                        encrypted = true,
+                    )
+                },
+                lane("自定义音源", 1) {
+                    delay(120)
+                    ResolvedSource("https://x/plain.mp3", actualQuality = AudioQuality.STANDARD)
+                },
+            ),
+            requestedQuality = AudioQuality.FLAC,
+            graceMs = 500,
+            qualityOf = { it.actualQuality },
+            encryptedOf = { it.encrypted },
+        )
+        assertEquals("https://x/plain.mp3", winner.url)
+    }
+
+    @Test
     fun race_failureAndEmptyLanesDoNotBlock() = runBlocking {
         val winner = ResolveRace.race(
             lanes = listOf(

@@ -133,7 +133,12 @@ abstract class AppModule {
             val chainStartedAt = System.currentTimeMillis()
             val playUrl = try {
                 withTimeout(CHAIN_TIMEOUT_MS) {
-                    ResolveRace.race(lanes, requestedQuality = quality, qualityOf = { it.quality })
+                    ResolveRace.race(
+                        lanes,
+                        requestedQuality = quality,
+                        qualityOf = { it.quality },
+                        encryptedOf = { it.encrypted },
+                    )
                 }
             } catch (e: ResolveRace.AllFailed) {
                 logWarn(LogRedactor.redact(

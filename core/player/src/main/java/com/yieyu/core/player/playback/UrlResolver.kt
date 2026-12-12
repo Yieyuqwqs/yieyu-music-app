@@ -98,6 +98,9 @@ object ResolveRace {
     /** 从首个成功起宽限总封顶（含续期）：再等就不是秒播了 */
     const val MAX_GRACE_MS = 1_200L
 
+    /** 加密直链的竞速评分：低于最低音质档，任何明文链都能翻盘 */
+    const val ENCRYPTED_SCORE = -1
+
     /**
      * 底层单请求硬超时（network 侧 ResolveClient/PlatformHttp 的
      * callTimeout 同为 10 秒；改那边必须同步改这里，反之亦然）。
@@ -179,6 +182,11 @@ object ResolveRace {
         requestedQuality: AudioQuality,
         graceMs: Long = DEFAULT_GRACE_MS,
         qualityOf: (T) -> AudioQuality?,
+        // 加密直链（ekey 非空、本机可能解不开）不算「成功胜出」：
+        // 它先到时只作全场兜底，评分压到最低档之下，宽限窗开满等
+        // 明文链翻盘；以前只看音质，加密链能以请求音质「完美胜出」
+        // 并取消还在路上的明文通道，播放器拿到解不开的链只能报错。
+        encryptedOf: (T) -> Boolean = { false },
     ): T {
         require(lanes.isNotEmpty()) { "竞速至少要一条通道" }
         val startedAt = System.nanoTime()
@@ -244,10 +252,19 @@ object ResolveRace {
                         } catch (_: Throwable) {
                             null
                         }
-                        val score = minOf(
-                            reported ?: requestedQuality.ordinal,
-                            requestedQuality.ordinal,
-                        )
+                        val encrypted = try {
+                            encryptedOf(outcome.value)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        val score = if (encrypted) {
+                            ENCRYPTED_SCORE
+                        } else {
+                            minOf(
+                                reported ?: requestedQuality.ordinal,
+                                requestedQuality.ordinal,
+                            )
+                        }
                         val current = best
                         val improved = current == null || score > current.qualityScore ||
                             (score == current.qualityScore && lane.priority < current.priority)
@@ -757,6 +774,7 @@ class UrlResolver @Inject constructor(
                     },
                     requestedQuality = quality,
                     qualityOf = { it.actualQuality },
+                    encryptedOf = { it.encrypted },
                 )
             } catch (e: ResolveRace.AllFailed) {
                 tried = e.failures

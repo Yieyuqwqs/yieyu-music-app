@@ -95,6 +95,13 @@
 # preflight 有一条守卫盯着这里与 import 包名一致，别再写错。
 -keep class com.dokar.quickjs.** { *; }
 -dontwarn com.dokar.quickjs.**
+# alpha13 native 转换层唯独对 Unit 靠类名字符串 strcmp("kotlin.Unit")
+# 识别（其余类型走 IsInstanceOf 平台类），R8 改名（如 I4.y）后 Unit
+# 跨桥即抛 "Cannot convert java type 'I4.y' to a js value"——release
+# 真机导入落雪脚本顶层 lx.send 炸、debug 全绿就是它。宿主绑定已改回
+# null 不让 Unit 跨桥（见 QuickJsSandbox.bindHostFunctions），此处
+# keep 单个 stdlib 类做纵深防御，与 consumer-rules.pro 同口径。
+-keep class kotlin.Unit { *; }
 
 # --- Hilt/Dagger：官方 AAR 自带 consumer rules 生成代码本可混淆；
 # 这里只钉住反射入口——HiltAndroidApp 生成的组件管理器按约定类名

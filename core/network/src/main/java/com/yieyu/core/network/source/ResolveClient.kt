@@ -200,6 +200,19 @@ class ResolveClient @Inject constructor(
     ): ResolvedPlay {
         val ladder = SourceProtocol.ladder(quality, remoteConfig.minQuality())
         val firstBatch = SourceProtocol.ladderFirstBatch(ladder, lastPlainTier[platform])
+        // 瞬时 IO（连接被重置/断开、DNS 抖动）说明不了这一档有没有链：
+        // 实测默认网关会间歇性直接断连，同一请求重试即成功。以前梯子
+        // 把断连当「该档无链」直接降档，请求档与下一档各断一次整条
+        // 网关通道就判死（真机「解析不了」，而网关本身匿名可出链）。
+        // 同档重试一次再判定；确定性答复（无链 500/403/400）不重试，
+        // 降档/抛错口径与串行一致。重试在通道预算内封顶，不无限等。
+        suspend fun attempt(tier: AudioQuality): ResolvedPlay = try {
+            request(tier)
+        } catch (e: Exception) {
+            if (!SourceProtocol.isTransientGatewayError(e)) throw e
+            kotlinx.coroutines.delay(TRANSIENT_RETRY_DELAY_MS)
+            request(tier)
+        }
         return coroutineScope {
             // 首批提前并行发出，但判定严格按梯子顺序逐档进行：
             // 历史档的明文链不能跳过中间档直接返回（中间档可能有
@@ -207,7 +220,7 @@ class ResolveClient @Inject constructor(
             val pending = firstBatch.associateWith { tier ->
                 async {
                     try {
-                        Result.success(request(tier))
+                        Result.success(attempt(tier))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: WrongResolveKind) {
@@ -222,7 +235,7 @@ class ResolveClient @Inject constructor(
             var encryptedFallback: ResolvedPlay? = null
             for (tier in ladder) {
                 val result = pending[tier]?.await() ?: try {
-                    Result.success(request(tier))
+                    Result.success(attempt(tier))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: WrongResolveKind) {
@@ -378,14 +391,13 @@ class ResolveClient @Inject constructor(
         // 连不上就如实报 503，且不写缓存（旧缓存也不清，下次点歌还能
         // 乐观复用），绝不把瞬时失败判成某种 kind 缓存下来。
         repeat(DETECT_ATTEMPTS) { attempt ->
-            val (ikun, lx) = probeOnce(base)
+            val round = probeOnce(base)
             // 一边已定型就直接用，不因另一边瞬时失败多等一轮
-            val kind = SourceProtocol.detectKind(ikun.body, lx.body)
-            if (kind != null) {
-                rememberKind(kind, sigHash)
-                return kind
+            if (round.kind != null) {
+                rememberKind(round.kind, sigHash)
+                return round.kind
             }
-            val transientFailure = ikun.transientFailure || lx.transientFailure
+            val transientFailure = round.transientFailure
             if (!transientFailure) {
                 // 两边都是确定性答复且都不像：地址填错，不空转重试
                 throw SourceError(400, "这个地址既不是 IKUN 解析服务，也不是 LX-Source 网关")
@@ -402,12 +414,21 @@ class ResolveClient @Inject constructor(
     /** 单个探针的结果：拿到信封，或失败且标明是否瞬时 IO */
     private class ProbeResult(val body: JsonObject?, val transientFailure: Boolean)
 
+    /** 一轮探测的结论：定型的 kind（未定型为 null）+ 是否有探针瞬时失败 */
+    private class ProbeRound(val kind: ResolveKind?, val transientFailure: Boolean)
+
     /**
-     * 一轮并行探测（此前串行：LX 网关要先白等一次 IKUN 探测失败才
-     * 轮到源清单）。异常不吞成无信息 null：瞬时 IO 必须让 [detect]
+     * 一轮并行探测。异常不吞成无信息 null：瞬时 IO 必须让 [detect]
      * 知道，才能决定重试而不是误判类型。
+     *
+     * IKUN 探针一拿到 IKUN 信封就定型返回并取消 LX 探针，不等它：
+     * 以前两边都 await，LX 探针打到 IKUN 服务的未知路径上可能挂到
+     * callTimeout（10 秒），把网关通道 12 秒预算几乎吃光，正式请求
+     * 还没发就被通道超时掐死——探测反而成了放不了歌的原因。LX
+     * 先定型时仍等 IKUN 结果再判（detectKind 的 IKUN 优先口径不变，
+     * 自建 LX 网关与此前行为一致）。
      */
-    private suspend fun probeOnce(base: String): Pair<ProbeResult, ProbeResult> = coroutineScope {
+    private suspend fun probeOnce(base: String): ProbeRound = coroutineScope {
         suspend fun probe(request: suspend () -> JsonObject): ProbeResult = try {
             ProbeResult(request(), transientFailure = false)
         } catch (e: CancellationException) {
@@ -431,7 +452,20 @@ class ResolveClient @Inject constructor(
             }
         }
         val lx = async { probe { getJson(SourceProtocol.lxUrl(base, "/")) } }
-        ikun.await() to lx.await()
+        // 先等 IKUN 探针：它定型（默认网关的常态）就立刻走，
+        // LX 探针取消收尾（可取消执行真关 socket，不占连接）
+        val ikunResult = ikun.await()
+        if (ikunResult.body != null &&
+            SourceProtocol.looksLikeIkunEnvelope(ikunResult.body)
+        ) {
+            lx.cancel()
+            return@coroutineScope ProbeRound(ResolveKind.IKUN, transientFailure = false)
+        }
+        val lxResult = lx.await()
+        ProbeRound(
+            kind = SourceProtocol.detectKind(ikunResult.body, lxResult.body),
+            transientFailure = ikunResult.transientFailure || lxResult.transientFailure,
+        )
     }
 
     private fun rememberKind(kind: ResolveKind, sigHash: Int) {
@@ -582,6 +616,8 @@ class ResolveClient @Inject constructor(
         const val DETECT_TTL_MS = 5 * 60 * 1000L
         /** 探测轮数：首探 + 瞬时 IO 时重试一次（确定性答复不重试） */
         const val DETECT_ATTEMPTS = 2
+        /** 梯子同档瞬时断连重试前的间隔：给网关喘口气，不连打 */
+        const val TRANSIENT_RETRY_DELAY_MS = 300L
         /** 单请求硬超时（探测/逐档各算一次；整链预算在 AppModule） */
         const val CALL_TIMEOUT_MS = 10_000L
         const val PROBE_BYTES = 1024L

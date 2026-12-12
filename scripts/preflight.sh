@@ -191,6 +191,23 @@ if grep -q '^-keep class com\.dokar\.quickjs\.\*\*' app/proguard-rules.pro \
 else
   fail "QuickJS keep 包名写错：app/proguard-rules.pro 与 core/customsource/consumer-rules.pro 都须 keep com.dokar.quickjs.**（不是 groupId io.github.dokar3）"
 fi
+# alpha13 native 转换层唯独对 Unit 靠类名字符串 strcmp("kotlin.Unit") 识别
+# （其余走 IsInstanceOf 平台类）：R8 改名后 Unit 跨桥抛
+# "Cannot convert java type 'I4.y' to a js value"，release 真机导入脚本
+# 顶层 lx.send 即炸、debug 全绿。两道防线缺一不可：宿主绑定回 null 不让
+# Unit 跨桥（返回类型只许 Any?/String/Boolean 白名单且须显式标注），
+# 且两份 rules 都 keep kotlin.Unit 做纵深防御。
+SANDBOX_KT=core/customsource/src/main/java/com/yieyu/core/customsource/QuickJsSandbox.kt
+HOST_FN=$(grep -c 'engine\.function' "$SANDBOX_KT")
+HOST_TYPED=$(grep -cE 'engine\.function<(Any\?|String|Boolean)>' "$SANDBOX_KT")
+HOST_UNIT=$(awk '/private fun bindHostFunctions/,/^    }$/' "$SANDBOX_KT" | grep -cw 'Unit' || true)
+if grep -q '^-keep class kotlin\.Unit' app/proguard-rules.pro \
+   && grep -q '^-keep class kotlin\.Unit' core/customsource/consumer-rules.pro \
+   && [ "$HOST_FN" -gt 0 ] && [ "$HOST_FN" -eq "$HOST_TYPED" ] && [ "$HOST_UNIT" -eq 0 ]; then
+  ok "QuickJS 宿主绑定不回 Unit（$HOST_FN 条返回类型在白名单内）且 kotlin.Unit 已 keep"
+else
+  fail "QuickJS Unit 跨桥防线破了：绑定须显式标注 Any?/String/Boolean 返回且不回 Unit（现有 $HOST_FN 条、白名单内 $HOST_TYPED 条、bindHostFunctions 内 Unit 出现 $HOST_UNIT 次），app/proguard-rules.pro 与 core/customsource/consumer-rules.pro 都须 -keep class kotlin.Unit"
+fi
 if grep -rqE '^import androidx\.lifecycle\.(LiveData|MutableLiveData)|LiveData<|MutableLiveData' --include='*.kt' .; then
   fail "红线：出现 LiveData"
 else

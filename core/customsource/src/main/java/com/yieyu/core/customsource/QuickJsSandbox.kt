@@ -365,31 +365,47 @@ class QuickJsSandbox(
 
     private fun Array<*>.stringArg(index: Int): String? = getOrNull(index) as? String
 
+    /**
+     * 全部宿主绑定（只有这 8 条 function，无 define/property/asyncFunction，
+     * 故无 Promise resolve 值跨桥；回调投递走 evaluate 字符串）。
+     *
+     * 返回类型纪律（release 真机血泪）：alpha13 的 native 转换层
+     * （jobject_to_js_value.c）对 Boolean/String 等平台类走 IsInstanceOf，
+     * 唯独 Unit 靠类名字符串 strcmp("kotlin.Unit") 识别。R8 把
+     * kotlin.Unit 改名（如 I4.y）后识别失败，脚本第一次调 lx.send /
+     * console.log 就抛 "Cannot convert java type 'I4.y' to a js value"，
+     * debug/单测不混淆所以全绿。所以无返回值一律回 null（native 直接
+     * 映射 JS null，shim 本就忽略这些返回值），绝不回 Unit；有返回值的
+     * 只有 String/Boolean 两个 java.lang 平台类，改名改不到它们头上。
+     * 入参同理：args 元素只按 String/Number 平台类提取。
+     * 每条绑定显式写返回类型，preflight 守卫盯着这份白名单防回归；
+     * kotlin.Unit 的 keep 规则另在 proguard/consumer rules 里做纵深防御。
+     */
     private fun bindHostFunctions(engine: QuickJs) {
-        engine.function("__host_send") { args ->
+        engine.function<Any?>("__host_send") { args ->
             onScriptSend(args.stringArg(0))
-            Unit
+            null
         }
-        engine.function("__host_request") { args ->
+        engine.function<Any?>("__host_request") { args ->
             onScriptRequest(args.longArg(0), args.stringArg(1))
-            Unit
+            null
         }
-        engine.function("__host_cancel_request") { args ->
+        engine.function<Any?>("__host_cancel_request") { args ->
             synchronized(requestJobs) { requestJobs[args.longArg(0)] }?.cancel()
-            Unit
+            null
         }
-        engine.function("__host_result") { args ->
+        engine.function<Any?>("__host_result") { args ->
             onScriptResult(args.stringArg(0))
-            Unit
+            null
         }
-        engine.function("__host_crypto") { args ->
+        engine.function<String>("__host_crypto") { args ->
             try {
                 HostCrypto.handle(args.firstOrNull() as? String ?: "{}")
             } catch (e: CustomSourceException) {
                 buildJsonObject { put("error", e.message ?: "工具调用失败") }.toString()
             }
         }
-        engine.function("__host_log") { args ->
+        engine.function<Any?>("__host_log") { args ->
             val level = args.getOrNull(0) as? String ?: "log"
             val text = (args.getOrNull(1) as? String).orEmpty()
                 .take(SandboxLimits.MAX_LOG_CHARS)
@@ -397,15 +413,15 @@ class QuickJsSandbox(
                 logs.takeIf { it.size < SandboxLimits.MAX_LOG_LINES }
                     ?.add("[$level] $text")
             }
-            Unit
+            null
         }
-        engine.function("__host_timer") { args ->
+        engine.function<Boolean>("__host_timer") { args ->
             // 返回是否接受：超限时 shim 同步抛错给脚本，而不是静默丢弃
             onScriptTimer(args.longArg(0), args.longArg(1, default = 0L))
         }
-        engine.function("__host_cancel_timer") { args ->
+        engine.function<Any?>("__host_cancel_timer") { args ->
             synchronized(timerJobs) { timerJobs[args.longArg(0)] }?.cancel()
-            Unit
+            null
         }
     }
 
