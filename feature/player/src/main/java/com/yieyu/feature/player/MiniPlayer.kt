@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -57,7 +58,6 @@ import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.util.LyricTiming
 import com.yieyu.core.player.NowPlayingLyric
 import com.yieyu.core.ui.CoverImage
-import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.rememberCoverColor
@@ -140,13 +140,17 @@ private fun MiniPlayer(
     // 切歌不重置，盘面连续转过换图瞬间。
     val coverRotation = rememberCoverRotation(state.playWhenReady)
 
-    // 透明条：不铺彩色底、不加顶部高光，只留背景模糊采样与一圈淡描边，
-    // 背景直接透出来；文字走 onGlass（随背景明暗反相）保对比度，
-    // 封面色只用在进度条上点缀
-    GlassSurface(
+    // 真透明条：不走 GlassSurface——模糊采样本身就是一层与背景
+    // 不一致的毛玻璃色块（饱和度还被抬高），描边又勾出框，
+    // tint 再透明也读作「有底」。这里只 clip 限住点按波纹范围，
+    // 不画任何底/模糊/描边/高光/阴影，只剩封面、文字与控件；
+    // 文字走 onGlass 实色（对比度已按背景明暗修正，背景自带
+    // scrim 下限），封面色只用在进度条上点缀。
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(24.dp))
             .graphicsLayer {
                 translationX = offsetX.floatValue
                 translationY = offsetY.floatValue
@@ -266,11 +270,6 @@ private fun MiniPlayer(
                     change.consume()
                 }
             },
-        shape = RoundedCornerShape(24.dp),
-        tint = Color.Transparent,
-        alpha = 0f,
-        borderAlpha = 0.28f,
-        highlightAlpha = 0f,
     ) {
         Column {
             Row(

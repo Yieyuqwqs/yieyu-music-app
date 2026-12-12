@@ -21,7 +21,10 @@ import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.nativebridge.NativeLyricCenter
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 /**
  * 歌词居中控制器（推翻重做，旧 LyricFollow 整项删除）。
@@ -43,16 +46,20 @@ import kotlinx.coroutines.delay
  * - 目标不在可见区按最近可见行外推偏差连续滚入，进布局后自动
  *   切实测；超时未落稳直接精确吸附兜底，绝不沉底；
  * - 手动滚动只是一个输入信号：手指/惯性期间暂停，停稳 3 秒后
- *   同一控制器自己回来居中（无回位按钮）；手指状态丢失按时间
- *   过期自愈，不靠布尔闩锁。
+ *   同一控制器自己回来居中（无回位按钮），手动接管取消程序
+ *   滚动也不杀控制器、同一请求续跑；手指状态丢失按时间过期
+ *   自愈，不靠布尔闩锁。
  * 字体景深羽化在行级焦点层（LyricAnimation），背景不参与模糊。
  */
 
 /**
  * 居中数学全部在 C++ 纯数学（lyric_center.h，经 [NativeLyricCenter]）：
  * 目标中心/内边距/偏差/行高估算/粗落点/弹簧/落稳/手动判定。
- * 这里只留薄转发与 so 不可用时的结构兜底（视口中心 + 精确吸附），
- * 不复制一份 Kotlin 公式与 C++ 双口径漂移。
+ * 这里只留薄转发；so 不可用时兜底公式与 lyric_center.h 同口径
+ * （屏幕正中心换算/偏移钳制/半屏内边距），落点不因 so 缺席
+ * 退回歌词区域中心——旧兜底恒取视口中心，当前行系统性偏下
+ * 一截，看着就像居中没生效。公式改动须两边同步，C++ 侧由
+ * lyric_center_host_test.cpp 钉住。
  */
 fun lyricDesiredCenterPx(
     basis: LyricCenterBasis,
@@ -65,19 +72,40 @@ fun lyricDesiredCenterPx(
     NativeLyricCenter.isAvailable -> NativeLyricCenter.desiredCenterPx(
         basis, reference, offsetPercent, viewportPx, rootHeightPx, listTopInRootPx,
     )
-    else -> viewportPx / 2f
+    else -> {
+        val referenceCenterPx = when (reference) {
+            LyricCenterReference.APP_WINDOW -> when {
+                rootHeightPx > 0 && viewportPx > 0f ->
+                    (rootHeightPx / 2f - listTopInRootPx)
+                        .coerceIn(0f, viewportPx)
+                else -> viewportPx / 2f
+            }
+            LyricCenterReference.LYRIC_AREA -> viewportPx / 2f
+        }
+        val basisHeightPx = when {
+            basis == LyricCenterBasis.SCREEN && rootHeightPx > 0 ->
+                rootHeightPx.toFloat()
+            else -> viewportPx
+        }
+        (referenceCenterPx +
+            offsetPercent.coerceIn(-50f, 50f) / 100f * basisHeightPx)
+            .coerceIn(0f, viewportPx)
+    }
 }
 
 fun lyricWindowCenterPx(viewportPx: Float, offsetPercent: Float): Float = when {
     NativeLyricCenter.isAvailable ->
         NativeLyricCenter.windowCenterPx(viewportPx, offsetPercent)
-    else -> viewportPx / 2f
+    else -> (viewportPx / 2f +
+        offsetPercent.coerceIn(-50f, 50f) / 100f * viewportPx)
+        .coerceIn(0f, viewportPx)
 }
 
 fun lyricContentPaddingPx(viewportPx: Float, desiredCenterPx: Float): Float = when {
     NativeLyricCenter.isAvailable ->
         NativeLyricCenter.contentPaddingPx(viewportPx, desiredCenterPx)
-    else -> viewportPx / 2f
+    else -> maxOf(desiredCenterPx, viewportPx - desiredCenterPx)
+        .coerceAtLeast(0f)
 }
 
 /** 歌词行下标 → LazyColumn 下标（前奏呼吸点占一个 item 时整体后移） */
@@ -146,17 +174,23 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                 nowMs > programmaticGraceUntilMs)
     }
 
-    /** 当前行距目标中心的偏差；不在可见区按最近可见行外推，无可见项为 null */
+    /**
+     * 当前行距目标中心的偏差；不在可见区按最近可见行外推，无可见项为 null。
+     * 外推步长是行距（行高 + Arrangement 间距）不是行高：间距不算进去，
+     * 远距离 seek 时偏差按每行一个间距系统性低估，弹簧追半天追不上。
+     */
     private fun deltaPx(
         targetIndex: Int,
         desiredCenterPx: Float,
         estimatedItemPx: Float,
+        itemSpacingPx: Float,
     ): Float? {
         val visible = listState.layoutInfo.visibleItemsInfo
         val item = visible.firstOrNull { it.index == targetIndex }
         val anchor = item ?: visible.minByOrNull { abs(it.index - targetIndex) }
         return anchor?.let {
-            val estimatePx = estimatedItemPxNative(visible, estimatedItemPx)
+            val estimatePx =
+                estimatedItemPxNative(visible, estimatedItemPx) + itemSpacingPx
             when {
                 NativeLyricCenter.isAvailable -> NativeLyricCenter.estimatedDeltaPx(
                     targetIndex, it.index, it.offset, it.size,
@@ -246,17 +280,50 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
     }
 
     /**
+     * so 不可用时的动画兜底（借鉴大厂单机制：半屏内边距 +
+     * animateScrollToItem 带 scrollOffset 落点，框架自带弹簧）：
+     * 落点偏移按目标行实测高（可见时）或中位数估算，动画后
+     * 再走吸附的实测偏差精确校正一帧，变高行不留半行误差。
+     */
+    private suspend fun animateToCenter(
+        targetIndex: Int,
+        desiredCenterPx: Float,
+        contentPaddingPx: Float,
+        estimatedItemPx: Float,
+    ) {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        val itemPx = visible.firstOrNull { it.index == targetIndex }
+            ?.size?.toFloat()
+            ?: estimatedItemPxNative(visible, estimatedItemPx)
+        programmatic {
+            listState.animateScrollToItem(
+                targetIndex,
+                coarseOffsetNative(desiredCenterPx, itemPx, contentPaddingPx),
+            )
+        }
+        snapToCenter(
+            targetIndex = targetIndex,
+            desiredCenterPx = desiredCenterPx,
+            contentPaddingPx = contentPaddingPx,
+            estimatedItemPx = estimatedItemPx,
+        )
+    }
+
+    /**
      * 弹簧连续居中：逐帧重测偏差（读最新目标行/中心，换行与
      * 几何变化中途被吸收）、临界阻尼步进、速度跨句保留。
-     * 手动接管立即让路；超时未落稳吸附兜底，绝不沉底。
+     * 手动接管立即让路并返回 false（调用方等手动结束后续跑
+     * 同一请求，不靠下一句换行才回中心）；超时未落稳吸附
+     * 兜底，绝不沉底。
      */
     private suspend fun springToCenter(
         targetIndexState: State<Int>,
         desiredCenterState: State<Float>,
         contentPaddingState: State<Float>,
         estimatedItemPx: Float,
+        itemSpacingState: State<Float>,
         scrollDurationMs: Int,
-    ) {
+    ): Boolean {
         val omega = NativeLyricCenter.springOmega(scrollDurationMs)
         val capMs = (scrollDurationMs * 4f).coerceAtLeast(MIN_SPRING_CAP_MS)
         var elapsedMs = 0f
@@ -270,19 +337,23 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
             when {
                 manualActive(System.currentTimeMillis()) -> {
                     velocityPxPerSec = 0f
-                    return
+                    return false
                 }
                 else -> Unit
             }
             val targetIndex = targetIndexState.value
             val desiredCenterPx = desiredCenterState.value
-            val delta = deltaPx(targetIndex, desiredCenterPx, estimatedItemPx)
-                ?: continue
+            val delta = deltaPx(
+                targetIndex,
+                desiredCenterPx,
+                estimatedItemPx,
+                itemSpacingState.value,
+            ) ?: continue
             when {
                 NativeLyricCenter.settled(delta, velocityPxPerSec) -> {
                     programmatic { listState.scrollBy(delta) }
                     velocityPxPerSec = 0f
-                    return
+                    return true
                 }
                 else -> {
                     val (step, velocity) = NativeLyricCenter.springStep(
@@ -302,38 +373,75 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
             contentPaddingPx = contentPaddingState.value,
             estimatedItemPx = estimatedItemPx,
         )
+        return true
     }
 
-    /** 一次居中运行：等手动结束 → 首帧/关动效吸附，否则弹簧 */
+    /**
+     * 一次居中运行：等手动结束 → 首帧/关动效吸附、so 不可用
+     * 框架动画兜底、否则弹簧。手动接管（弹簧让路，或用户拖拽
+     * 以 UserInput 优先级取消程序滚动抛 CancellationException）
+     * 不结束本次请求：等手动停稳后在同一请求内续跑——旧实现
+     * 取消异常直接穿透 collect 杀死唯一控制器协程，此后整首歌
+     * 再不居中、当前行一路沉底；手动让路后也要等下一句换行
+     * 才有新请求，暂停/长间奏时永远不回中心。控制器自身被
+     * 取消（切歌/离页）由 ensureActive 原样上抛，不误吞。
+     */
     internal suspend fun center(
         targetIndexState: State<Int>,
         desiredCenterState: State<Float>,
         contentPaddingState: State<Float>,
         estimatedItemPx: Float,
+        itemSpacingState: State<Float>,
         animationEnabledState: State<Boolean>,
         scrollDurationState: State<Int>,
     ) {
-        awaitManualEnd()
-        val targetIndex = targetIndexState.value
-        val total = listState.layoutInfo.totalItemsCount
-        when {
-            targetIndex < 0 || (total > 0 && targetIndex >= total) -> return
-            !placed || !animationEnabledState.value ||
-                !NativeLyricCenter.isAvailable -> snapToCenter(
-                targetIndex = targetIndex,
-                desiredCenterPx = desiredCenterState.value,
-                contentPaddingPx = contentPaddingState.value,
-                estimatedItemPx = estimatedItemPx,
-            )
-            else -> springToCenter(
-                targetIndexState = targetIndexState,
-                desiredCenterState = desiredCenterState,
-                contentPaddingState = contentPaddingState,
-                estimatedItemPx = estimatedItemPx,
-                scrollDurationMs = scrollDurationState.value,
-            )
+        while (true) {
+            val completed = try {
+                awaitManualEnd()
+                val targetIndex = targetIndexState.value
+                val total = listState.layoutInfo.totalItemsCount
+                when {
+                    targetIndex < 0 ||
+                        (total > 0 && targetIndex >= total) -> true
+                    !placed || !animationEnabledState.value -> {
+                        snapToCenter(
+                            targetIndex = targetIndex,
+                            desiredCenterPx = desiredCenterState.value,
+                            contentPaddingPx = contentPaddingState.value,
+                            estimatedItemPx = estimatedItemPx,
+                        )
+                        placed = true
+                        true
+                    }
+                    !NativeLyricCenter.isAvailable -> {
+                        animateToCenter(
+                            targetIndex = targetIndex,
+                            desiredCenterPx = desiredCenterState.value,
+                            contentPaddingPx = contentPaddingState.value,
+                            estimatedItemPx = estimatedItemPx,
+                        )
+                        placed = true
+                        true
+                    }
+                    else -> springToCenter(
+                        targetIndexState = targetIndexState,
+                        desiredCenterState = desiredCenterState,
+                        contentPaddingState = contentPaddingState,
+                        estimatedItemPx = estimatedItemPx,
+                        itemSpacingState = itemSpacingState,
+                        scrollDurationMs = scrollDurationState.value,
+                    )
+                }
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                velocityPxPerSec = 0f
+                false
+            }
+            when {
+                completed -> return
+                else -> Unit
+            }
         }
-        placed = true
     }
 }
 
@@ -361,6 +469,8 @@ fun rememberLyricCenterState(
     estimatedItemPx: Float,
     animationEnabled: Boolean,
     scrollDurationMs: Int = DEFAULT_SCROLL_DURATION_MS,
+    /** LazyColumn Arrangement 行间距（px）：外推行距用，无间距传 0 */
+    itemSpacingPx: Float = 0f,
 ): LyricCenterState {
     val center = key(linesKey) {
         val listState = rememberLazyListState(
@@ -379,6 +489,7 @@ fun rememberLyricCenterState(
     // 行高估算随密度变化（折叠屏展开/显示大小调整）：控制器 effect 不重启，
     // 必须读最新值，不能捕获首帧的估算一直用下去
     val estimatedItemPxState = rememberUpdatedState(estimatedItemPx)
+    val itemSpacingState = rememberUpdatedState(itemSpacingPx)
 
     // 输入信号一：手指拖拽（按下/松手只记时间戳，判定在控制器）
     LaunchedEffect(center, linesKey) {
@@ -430,6 +541,7 @@ fun rememberLyricCenterState(
                 desiredCenterState = desiredCenterState,
                 contentPaddingState = contentPaddingState,
                 estimatedItemPx = estimatedItemPxState.value,
+                itemSpacingState = itemSpacingState,
                 animationEnabledState = animationEnabledState,
                 scrollDurationState = scrollDurationState,
             )

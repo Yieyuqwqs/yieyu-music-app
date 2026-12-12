@@ -193,30 +193,6 @@ private class GlassSampleHolder {
     var recordedKey: Any? = null
 }
 
-/**
- * 玻璃条背景（底栏这类非卡片面）：模糊采样 + 玻璃色底 + 顶部描边一把梭。
- * 底色不透明度下限与 MiniPlayer 一致，保文字对比度；
- * 无真模糊时底色自动加重（与 GlassSurface 同一降级规则）。
- */
-@Composable
-fun Modifier.glassBarBackground(): Modifier {
-    val tokens = LocalYieYuTokens.current
-    val blurOn = glassBlurAvailable()
-    val alpha = if (blurOn) {
-        maxOf(tokens.glassAlpha, 0.45f)
-    } else {
-        maxOf(tokens.glassAlpha + GLASS_FALLBACK_ALPHA_BOOST, 0.62f)
-    }
-    val tint = tokens.glassTint.copy(alpha = alpha)
-    val border = tokens.glassBorder
-    return this
-        .glassBackdrop(RectangleShape)
-        .drawBehind {
-            drawRect(tint)
-            drawRect(border, size = androidx.compose.ui.geometry.Size(size.width, 1.dp.toPx()))
-        }
-}
-
 /** 无真模糊时玻璃底色加重幅度：半透明假玻璃靠它保对比度 */
 internal const val GLASS_FALLBACK_ALPHA_BOOST = 0.18f
 
@@ -254,7 +230,7 @@ internal fun resolvedGlassAlpha(
 
 /**
  * 玻璃底色合成：请求透明度乘 tint 自身 alpha。
- * 不透明 tint 行为不变；透明 tint（如底部播放栏）即使降级加重
+ * 不透明 tint 行为不变；透明 tint 即使降级加重
  * [resolvedGlassAlpha] 也乘出 0，不会被刷成一层黑/白底。
  */
 internal fun glassTintWithAlpha(tint: Color, alpha: Float): Color =

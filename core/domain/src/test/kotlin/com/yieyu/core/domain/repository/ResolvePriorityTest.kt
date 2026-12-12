@@ -106,6 +106,55 @@ class ResolvePriorityTest {
     }
 
     @Test
+    fun plan_localGatewayFirstOnDefaultOrder() {
+        val d = ResolveChannel.DEFAULT_ORDER
+        fun plan(
+            platform: MusicPlatform,
+            disabled: Set<ResolveChannel> = emptySet(),
+            order: List<ResolveChannel> = d,
+        ) = ResolvePlan.of(order, disabled, platform, localGateway = true).channels
+        // 自建本机网关打头：QQ/酷狗不再先串行等一整趟直连才轮到
+        // 用户自己的网关，直连退为兜底、脚本最后
+        for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {
+            assertEquals(
+                listOf(
+                    ResolveChannel.GATEWAY, ResolveChannel.DIRECT, ResolveChannel.CUSTOM,
+                ),
+                plan(platform),
+            )
+        }
+        // 网易云/酷我本来就网关打头，不变
+        assertEquals(
+            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.NETEASE),
+        )
+        // 汽水例外：网关链加密不可播，仍直连打头，不白打梯子
+        assertEquals(
+            listOf(ResolveChannel.DIRECT, ResolveChannel.GATEWAY),
+            plan(MusicPlatform.QISHUI),
+        )
+        // 无网关实现的平台不受影响
+        assertEquals(listOf(ResolveChannel.DIRECT), plan(MusicPlatform.BILIBILI))
+        // 网关被关掉：直连顶上，不因本地网关标记冒出已关通道
+        assertEquals(
+            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.QQ, setOf(ResolveChannel.GATEWAY)),
+        )
+        // 用户排过序：尊重用户序，本地网关不插队
+        assertEquals(
+            listOf(
+                ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
+            ),
+            plan(
+                MusicPlatform.QQ,
+                order = listOf(
+                    ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun plan_userOrderRunsSeriallyInThatOrder() {
         // 用户明确排过序：能用且启用的通道按用户序串行逐个试，
         // 不能用的通道（网易云直连）不进计划白打请求

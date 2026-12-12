@@ -280,7 +280,13 @@ class ResolveClient internal constructor(
                 lastError = e
                 continue
             }
-            if (!resolved.encrypted) return resolved
+            // 明文立即返回；汽水加密链也立即返回——它实测恒为 CENC
+            // 加密、组装层必然拒绝（见 MusicApiServiceImpl），降档
+            // 逐档再打也还是加密，白打满整条梯子才报错。其余平台
+            // 加密档先记下、继续降档找明文，全程无明文才兜底。
+            if (!resolved.encrypted || platform == MusicPlatform.QISHUI) {
+                return resolved
+            }
             if (encryptedFallback == null) encryptedFallback = resolved
         }
         // 全程只有加密档：交出去让播放器先试播，真不行再报「需要解密」

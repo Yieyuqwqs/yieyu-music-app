@@ -9,9 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** 底栏样式：玻璃悬浮（默认）/ 实色贴底 */
+/** 底栏样式：透明悬浮（默认，导航与迷你播放条都真透明）/ 实色贴底 */
 enum class BottomBarStyle(val label: String) {
-    GLASS("玻璃悬浮"),
+    GLASS("透明悬浮"),
     SOLID("实色贴底"),
     ;
 

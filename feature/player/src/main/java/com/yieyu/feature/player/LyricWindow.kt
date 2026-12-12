@@ -214,9 +214,12 @@ fun LyricWindow(
                             remember { { currentDoubleTap?.invoke() } }
                         },
                     )
+                    // 间奏呼吸点不占布局高（同沉浸歌词）：恒高槽位
+                    // 并入 item 高会让歌词块系统性偏上半个槽位；
+                    // 零高溢出绘制，只淡入淡出不推行
                     Box(
-                        Modifier.fillMaxWidth().height(18.dp),
-                        contentAlignment = Alignment.Center,
+                        Modifier.fillMaxWidth().height(0.dp),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
                         val dotsAlpha by animateFloatAsState(
                             targetValue = when {

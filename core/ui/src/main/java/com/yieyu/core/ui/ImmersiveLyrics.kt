@@ -154,6 +154,9 @@ fun ImmersiveLyrics(
             listTopInRootPx = listTopInRootPx,
         )
         val contentPaddingPx = lyricContentPaddingPx(viewportPx, desiredCenterPx)
+        // 行间间距随行距设置缩放（基准行距 1.45 时 ≈ 原 18dp）；
+        // 同一数值喂居中控制器外推行距，两处不许各算一份漂移
+        val itemSpacingDp = (12.5f * settings.lyricLineSpacing).dp
         val center = rememberLyricCenterState(
             linesKey = linesKey,
             targetIndex = targetIndex,
@@ -163,6 +166,7 @@ fun ImmersiveLyrics(
             estimatedItemPx = with(density) { 64.dp.toPx() },
             animationEnabled = settings.lyricAnimationEnabled,
             scrollDurationMs = settings.lyricScrollDurationMs,
+            itemSpacingPx = with(density) { itemSpacingDp.toPx() },
         )
         // 浏览清晰：手动滚动中模糊清零、透明度拉满
         val browsingClear = center.manualScrolling && settings.lyricBrowseClearEnabled
@@ -213,10 +217,7 @@ fun ImmersiveLyrics(
                     vertical = with(density) { contentPaddingPx.toDp() },
                 ),
                 horizontalAlignment = Alignment.Start,
-                // 行间间距随行距设置缩放（基准行距 1.45 时 ≈ 原 18dp）
-                verticalArrangement = Arrangement.spacedBy(
-                    (12.5f * settings.lyricLineSpacing).dp,
-                ),
+                verticalArrangement = Arrangement.spacedBy(itemSpacingDp),
             ) {
                 item(key = INTERLUDE_PRELUDE_KEY) {
                     Box(
@@ -268,11 +269,14 @@ fun ImmersiveLyrics(
                                 remember { { currentDoubleTap?.invoke() } }
                             },
                         )
-                        // 间奏槽位恒高：呼吸点只淡入淡出，不改行高推当前行
+                        // 间奏呼吸点不占布局高：旧恒高 22dp 槽位并入
+                        // item 高，item 中心比歌词块中心低 11dp，控制器
+                        // 对齐 item 中心后每句系统性偏上 11dp。改为
+                        // 零高溢出绘制在行间距里，只淡入淡出不推行
                         Box(
-                            Modifier.fillMaxWidth().height(22.dp)
+                            Modifier.fillMaxWidth().height(0.dp)
                                 .padding(start = 24.dp),
-                            contentAlignment = Alignment.CenterStart,
+                            contentAlignment = Alignment.TopStart,
                         ) {
                             val dotsAlpha by animateFloatAsState(
                                 targetValue = when {

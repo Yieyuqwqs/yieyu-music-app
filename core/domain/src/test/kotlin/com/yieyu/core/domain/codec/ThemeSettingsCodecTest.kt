@@ -308,14 +308,14 @@ class ThemeSettingsCodecTest {
             settings,
             ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)),
         )
-        assertEquals(13, ThemeSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(14, ThemeSettings.CURRENT_SCHEMA_VERSION)
     }
 
     @Test
     fun lyricDisplaySettingsV11_oldDataDefaults() {
         // v10 数据没有歌词显示设置组：逐项回退默认并升到 v11
         val old = ThemeSettingsCodec.decode("schemaVersion=10\nblurRadiusDp=10")
-        assertEquals(13, old.schemaVersion)
+        assertEquals(14, old.schemaVersion)
         assertEquals(null, old.lyricSungColorArgb)
         assertEquals(null, old.lyricUnsungColorArgb)
         assertEquals(true, old.lyricOriginalEnabled)
@@ -397,17 +397,38 @@ class ThemeSettingsCodecTest {
     }
 
     @Test
-    fun lyricCenterOffsetV13_migrationResetsTrappedOffsetOnce() {
+    fun lyricCenterV14_migrationResetsTrappedTripleOnce() {
         // v12 存量偏移 +50% 把当前行钉在屏幕最底下（语义陷阱）：
         // 迁移一次性回正到屏幕正中心
         val migrated = ThemeSettingsCodec.decode(
             "schemaVersion=12\nlyricCenterOffsetPercent=50",
         )
-        assertEquals(13, migrated.schemaVersion)
+        assertEquals(14, migrated.schemaVersion)
         assertEquals(0f, migrated.lyricCenterOffsetPercent)
-        // v13 之后用户再拖偏移照常生效，不再被清
+        // v13 只清偏移的漏网：参照停在歌词区域中心、基准停在
+        // 歌词区域，偏移为 0 落点仍在屏幕中心下方，v14 三项齐清
+        val trapped = ThemeSettingsCodec.decode(
+            "schemaVersion=13" +
+                "\nlyricCenterReference=LYRIC_AREA" +
+                "\nlyricCenterBasis=LYRIC_AREA" +
+                "\nlyricCenterOffsetPercent=20",
+        )
+        assertEquals(14, trapped.schemaVersion)
+        assertEquals(
+            LyricCenterReference.APP_WINDOW,
+            trapped.lyricCenterReference,
+        )
+        assertEquals(LyricCenterBasis.SCREEN, trapped.lyricCenterBasis)
+        assertEquals(0f, trapped.lyricCenterOffsetPercent)
+        // v14 之后用户再改三项照常生效，不再被清
         val kept = ThemeSettingsCodec.decode(
-            "schemaVersion=13\nlyricCenterOffsetPercent=50",
+            "schemaVersion=14" +
+                "\nlyricCenterReference=LYRIC_AREA" +
+                "\nlyricCenterOffsetPercent=50",
+        )
+        assertEquals(
+            LyricCenterReference.LYRIC_AREA,
+            kept.lyricCenterReference,
         )
         assertEquals(50f, kept.lyricCenterOffsetPercent)
     }

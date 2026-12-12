@@ -71,7 +71,6 @@ import com.yieyu.core.ui.AppBackground
 import com.yieyu.core.ui.LocalAppLanguage
 import com.yieyu.core.ui.tr
 import com.yieyu.core.ui.BackgroundImageStore
-import com.yieyu.core.ui.glassBarBackground
 import com.yieyu.core.ui.YieYuTheme
 import com.yieyu.feature.player.MiniPlayerRoute
 import com.yieyu.feature.player.PlayerRoute
@@ -687,12 +686,9 @@ private fun MusicAppRoot(
                     )
                 }
                 NavigationBar(
-                    // 玻璃悬浮：真毛玻璃采样背景模糊；实色贴底：不透明底色
-                    modifier = if (appPrefs.bottomBarStyle == BottomBarStyle.GLASS) {
-                        Modifier.glassBarBackground()
-                    } else {
-                        Modifier
-                    },
+                    // 透明悬浮（默认）：与上方迷你播放条同为真透明，
+                    // 不采样模糊、不铺玻璃色底、不画顶描边，整条底栏
+                    // 只剩图标/文字/选中指示；实色贴底才铺不透明底色
                     containerColor = if (
                         appPrefs.bottomBarStyle == BottomBarStyle.GLASS
                     ) {

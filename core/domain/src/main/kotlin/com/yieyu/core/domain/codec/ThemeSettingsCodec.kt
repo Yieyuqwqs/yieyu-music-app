@@ -257,15 +257,22 @@ object ThemeSettingsCodec {
         if (!sawManualAccent) {
             result = result.copy(manualAccentArgb = result.accentArgb)
         }
-        // v13 迁移：居中偏移一次性回正。旧设置语义把「偏移基准：
-        // 基于屏幕」和「居中参照」拆成两项，用户选了基于屏幕以为
-        // 就是屏幕居中，存量偏移（极端 +50%）却把当前行钉在屏幕
-        // 最底下，改基准怎么改都不回中心——是语义陷阱留下的存量
-        // 值，不是用户真想要的落点。迁移只清这一次，之后用户再
-        // 拖偏移滑杆照常生效并持久化（v13 数据不再清）。
+        // v13/v14 迁移：居中三项一次性回正到屏幕正中心。旧设置
+        // 语义把「偏移基准：基于屏幕」和「居中参照」拆成两项，
+        // 用户选了基于屏幕以为就是屏幕居中，存量偏移（极端
+        // +50%）却把当前行钉在屏幕最底下——是语义陷阱留下的
+        // 存量值，不是用户真想要的落点。v13 只清了偏移，参照
+        // 若停在「歌词区域中心」，落点仍在屏幕中心下方一截
+        // （真机反馈「重写了还是不在正中央」），v14 把参照/
+        // 基准/偏移三项原子对齐，与设置页「回屏幕正中心」
+        // 同口径。迁移只清这一次，之后用户再改三项照常生效
+        // 并持久化（v14 数据不再清）。
         result = when {
-            result.schemaVersion < 13 ->
-                result.copy(lyricCenterOffsetPercent = 0f)
+            result.schemaVersion < 14 -> result.copy(
+                lyricCenterReference = LyricCenterReference.APP_WINDOW,
+                lyricCenterBasis = LyricCenterBasis.SCREEN,
+                lyricCenterOffsetPercent = 0f,
+            )
             else -> result
         }
         // normalized() 同时把 schemaVersion 升到当前版本并钳制数值

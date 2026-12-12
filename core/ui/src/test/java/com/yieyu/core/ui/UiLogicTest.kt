@@ -122,7 +122,7 @@ class UiLogicTest {
 
     @Test
     fun glassTint_transparentStaysTransparentUnderFallbackBoost() {
-        // 底部播放栏透明 tint：无真模糊时 resolvedGlassAlpha 会加重，
+        // 透明 tint：无真模糊时 resolvedGlassAlpha 会加重，
         // 合成后仍须全透明，不能被刷成一层黑底
         val boosted = resolvedGlassAlpha(requested = 0f, blurOn = false, blurRadiusDp = 18f)
         assertTrue(boosted > 0f)

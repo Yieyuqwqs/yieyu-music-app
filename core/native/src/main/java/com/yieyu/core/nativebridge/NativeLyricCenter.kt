@@ -13,8 +13,12 @@ import com.yieyu.core.domain.model.LyricCenterReference
  */
 object NativeLyricCenter {
 
+    // 探活到符号级：只 loadLibrary 成功不算可用——老 so 缺
+    // lyric_center 符号时 isAvailable=true，首个 native 调用在
+    // 组合期抛 UnsatisfiedLinkError 直接崩，兜底路径永远进不去
     val isAvailable: Boolean = runCatching {
         System.loadLibrary("yieyu_native")
+        nativeSettled(0f, 0f)
         true
     }.getOrDefault(false)
 

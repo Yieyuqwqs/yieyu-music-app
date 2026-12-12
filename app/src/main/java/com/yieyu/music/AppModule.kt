@@ -4,12 +4,14 @@ import android.content.Context
 import android.util.Log
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
+import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.ResolvePlan
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
 import com.yieyu.core.domain.util.LogRedactor
+import com.yieyu.core.network.source.SourceProtocol
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
 import com.yieyu.core.player.playback.ResolveRace
@@ -34,7 +36,8 @@ import kotlinx.coroutines.withTimeout
  * 多解析优先级在这里真生效：执行计划由 domain 的 [ResolvePlan]
  * 按歌的平台生成，串行逐通道尝试、成功即停，永不并行竞速。
  * 默认序该平台能用的排第一（有直连先直连，网易云/酷我网关旧路
- * 原样），不行才轮到网关/脚本；用户明确排过序则按其顺序逐个试，
+ * 原样；用户自建本机/局域网网关时网关打头、直连兜底，见
+ * [ResolvePlan]），不行才轮到下一条；用户明确排过序则按其顺序逐个试，
  * 全部失败把各通道原因汇总抛出。直连与自定义源由各自模块实现
  * [ChannelPlayUrlProvider] 并 @IntoSet 注册后自动入链；
  * 未注册的通道跳过（如实标注在设置页，不假装能解析）。
@@ -96,6 +99,7 @@ abstract class AppModule {
         fun providePlayUrlProvider(
             @ApplicationContext context: Context,
             getPlayUrl: GetPlayUrlUseCase,
+            remoteApiSettings: RemoteApiSettings,
             channelProviders: Set<@JvmSuppressWildcards ChannelPlayUrlProvider>,
         ): PlayUrlProvider = PlayUrlProvider { song, quality ->
             // 本地文件：SAF Uri 即直链，不联网、不走解析通道
@@ -122,9 +126,16 @@ abstract class AppModule {
             // 尝试、成功即停，永不并行竞速。默认序能用的排第一——
             // 网易云/酷我仍是网关旧路打头（POST 一档一档试、无预算
             // 封顶等它跑完，成功零额外请求）；有直连的平台直连打头，
-            // 不行才轮到本地网关、再不行脚本。没有实现的通道不进
+            // 不行才轮到网关、再不行脚本。没有实现的通道不进
             // 计划（哔哩/JOOX 不白打网关）。用户排过序则按其顺序。
-            val plan = ResolvePlan.of(order, disabled, song.source)
+            // 自建本机/局域网网关是例外：用户亲手配的地址且是
+            // 本机/私网 host（与 ResolveClient 的 LX 优先判定同口径，
+            // 出厂预填的旧本机地址不算自定义、不会误触发），网关
+            // 打头秒播，直连退为兜底——不让 QQ/酷狗先串行等一整趟
+            // 注定失败的直连才轮到他自己的网关。
+            val localGateway = remoteApiSettings.isCustomized() &&
+                SourceProtocol.probeLxFirst(remoteApiSettings.baseUrl())
+            val plan = ResolvePlan.of(order, disabled, song.source, localGateway)
             if (plan.channels.isEmpty()) {
                 throw IllegalStateException(
                     if (song.source.searchable) {
@@ -137,7 +148,8 @@ abstract class AppModule {
             }
             logInfo(
                 "resolve plan channels=" +
-                    plan.channels.joinToString(",") { it.name },
+                    plan.channels.joinToString(",") { it.name } +
+                    " localGateway=$localGateway",
             )
             val chainStartedAt = System.currentTimeMillis()
             val failures = mutableListOf<String>()

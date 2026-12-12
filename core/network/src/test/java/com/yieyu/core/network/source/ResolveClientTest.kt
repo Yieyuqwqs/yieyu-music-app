@@ -144,6 +144,22 @@ class ResolveClientTest {
     }
 
     @Test
+    fun qishuiEncrypted_returnsFirstTierNoLadderWalk(): Unit = runBlocking {
+        // 汽水网关链恒 CENC 加密、组装层必然拒绝：第一档加密就
+        // 返回，不降档逐档打满整条梯子才报错
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":200,"url":"https://cdn.example.com/a.m4a","ekey":"abc","quality":"flac"}""",
+            )
+        }
+        val resolved = client(FakeSettings("https://c.wwwweb.top"), gateway)
+            .resolve(MusicPlatform.QISHUI, "123", AudioQuality.MASTER)
+        assertTrue(resolved.encrypted)
+        assertEquals(1, gateway.requests.size)
+    }
+
+    @Test
     fun keyOnlyCustomized_remoteDoesNotOverrideUrlOrKey(): Unit = runBlocking {
         // 只改了 KEY 没改地址：RemoteApiSettingsImpl 现在报 customized=true
         val gateway = RecordingGateway { request, _ -> jsonResponse(request, ikunOk) }

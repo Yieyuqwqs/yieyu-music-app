@@ -73,6 +73,14 @@ fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (chan
  *   无直连的网易云/酷我网关第一（旧路原样，成功即停、零额外请求）；
  *   其余能用通道按网关→脚本串行随后（直连不行走本地网关，
  *   网关不行走脚本），全部失败才汇总报错。
+ * - 例外：用户亲手配了本机/局域网网关（[localGateway]）时网关打头。
+ *   那台网关是用户为秒播自建的（缓存命中近乎零延迟），QQ/酷狗却
+ *   先串行等一整趟直连（付费曲目注定失败、预算上限 10.5 秒）才
+ *   轮到它，等于把最快的路堵在慢通道后面——真机「网关不秒播」
+ *   即此。直连退为兜底（网关不行仍能播），云端默认网关不享受
+ *   此例外（QQ/酷狗经它实测 403，直连打头不变）。汽水也不例外：
+ *   网关给它的直链实测 CENC 加密不可播、LX 网关更无汽水映射，
+ *   网关打头只会白打一整条梯子再回直连。
  * - 用户明确排过序（顺序 ≠ 默认序）：尊重排序，能用且启用的通道
  *   按用户序串行逐个试，成功即停。
  * - 关掉的通道一律跳过；全关/全不能用→空计划。
@@ -86,12 +94,17 @@ data class ResolvePlan(
             order: List<ResolveChannel>,
             disabled: Set<ResolveChannel>,
             platform: MusicPlatform,
+            localGateway: Boolean = false,
         ): ResolvePlan {
             val enabled = order.distinct()
                 .filter { it !in disabled && platform.supportsChannel(it) }
             if (order != ResolveChannel.DEFAULT_ORDER) return ResolvePlan(enabled)
-            // 默认序：能用的第一，其余网关→直连→脚本串行随后
+            // 默认序：能用的第一，其余网关→直连→脚本串行随后；
+            // 自建本机/局域网网关打头（汽水除外，见类注释）
             val primary = when {
+                localGateway && platform != MusicPlatform.QISHUI &&
+                    platform.supportsChannel(ResolveChannel.GATEWAY) ->
+                    ResolveChannel.GATEWAY
                 platform.directPlay -> ResolveChannel.DIRECT
                 else -> ResolveChannel.GATEWAY
             }
