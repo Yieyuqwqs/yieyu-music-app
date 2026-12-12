@@ -82,6 +82,29 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.tr
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 
 /**
  * 设置子页内容：每个子页只放该主题的项，项多时子页内再按小节分组
@@ -732,7 +755,7 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsTechField(
         label = "BASE_URL（解析服务地址）",
         value = state.baseUrl,
-        placeholder = "c.wwwweb.top（不用填结尾斜杠）",
+        placeholder = "c.wwwweb.top 或 http://127.0.0.1:1101（不用填结尾斜杠）",
         onChange = viewModel::onBaseUrl,
         keyboardOptions = KeyboardOptions(
             capitalization = KeyboardCapitalization.None,
@@ -740,6 +763,11 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Next,
         ),
+    )
+    SettingsNote(
+        "用自己电脑/手机上跑的本地网关：直接填 http://127.0.0.1:1101" +
+            "（局域网网关填电脑的内网地址，如 http://192.168.1.10:1101），" +
+            "点下面「应用」保存后就走它，不会被远程配置覆盖，也不用开下面的开关。",
     )
     if (state.remoteOverrideBaseUrl != null) {
         SettingsNote(
@@ -762,9 +790,16 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         )
         CapsuleSwitch(checked = state.allowCleartext, onCheckedChange = viewModel::onAllowCleartext)
     }
-    if (!state.allowCleartext) {
-        SettingsNote("默认只允许 https：明文直链可能被替换，自建免证书网关才需要打开")
-    }
+    SettingsNote(
+        if (state.allowCleartext) {
+            "已打开：公网 http 地址和明文直链也能连。注意公网 http 不加密，" +
+                "直链可能被中间人替换；只用本地/局域网网关的话可以关掉，不影响本地网关。"
+        } else {
+            "这个开关只管公网 http。本地/局域网网关（127.0.0.1、localhost、" +
+                "192.168.x.x 等）不用开，自动放行；只有公网地址没有 https、" +
+                "只有 http 时才需要打开（明文直链可能被替换，所以默认关）。"
+        },
+    )
     SettingsTechField(
         label = "API_KEY（解析服务密钥）",
         value = state.apiKey,
@@ -829,6 +864,12 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         )
         CapsuleSwitch(checked = state.keyInQuery, onCheckedChange = viewModel::onKeyInQuery)
     }
+    SettingsNote(
+        "上面两项只对 LX-Source 网关有用，是密钥的两种送法、二选一：" +
+            "默认把 API_KEY 放请求头里（头名一般填 X-Request-Key）；" +
+            "网关要求把密钥放网址里时打开 KEY_IN_QUERY，改走 ?key=，两种不会同时发。" +
+            "探测和取链都按这个形态带密钥。IKUN 系不用管这两项，密钥走请求体。",
+    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = viewModel::save, enabled = !state.testingConnection) { Text("应用") }
         TextButton(onClick = viewModel::testConnection, enabled = !state.testingConnection) {
@@ -909,84 +950,312 @@ private fun CustomSourceSectionGuard() {
 }
 
 /**
- * 解析优先级：三通道排序 + 各自开关，持久化后下一首解析立即按新顺序走
- * （组装层 AppModule 逐通道尝试，任一成功即用）。
- * 直连/自定义源由各自模块注册后自动入链；未注册时链上跳过该通道，
- * 这里如实标注，不假装已接通。
+ * 解析优先级：三通道拖拽排序 + 各自开关，松手落盘
+ * （AppPrefs.resolveOrder），下一首解析立即按新顺序走。
+ *
+ * 条目只映射现有三通道，不造假通道：参考图里的「个人账号解析」
+ * 就是 DIRECT 平台直连、「IKUN 解析」就是 GATEWAY 网关（BASE_URL），
+ * Kaede/内置这类本 App 没有的通道不出现。每条标注真实支持平台：
+ * 直连见 DirectPlayResolver 的 when 分支，网关见 SourceProtocol
+ * 的 ikunPlatformOf/lxPlatformOf，自定义源见 LxProtocol.codeOf。
+ *
+ * 顺序语义与 ResolvePlan 一致：默认序（从没排过/拖回默认序）保持
+ * 网关串行优先秒播、其余兜底；用户排过序则尊重排序——排在网关前
+ * 的先试、全失败走网关、再轮到网关后的兜底。文案里如实写明，
+ * 不把默认序说成字面从上到下。
+ *
+ * 拖拽实现：本节嵌在设置页 LazyColumn 的单 item 里，不能再套
+ * LazyColumn，改用绝对定位槽位——每行量高后算槽位顶，拖动行
+ * 原始偏移跟手（不过动画、不滞后），邻行用 animateFloatAsState
+ * 平滑让位；越过邻行中线即交换预览序并扣掉邻行高度，手指下
+ * 的行不跳。松手才落盘，取消拖拽回滚预览。上下移按钮保留作
+ * 无障碍备选（读屏/精细操作不用拖）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResolvePrioritySection() {
     val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
+    val tokens = LocalYieYuTokens.current
+    val density = LocalDensity.current
+    val gapPx = with(density) { 8.dp.toPx() }
+    val fallbackRowPx = with(density) { 96.dp.toPx() }
+
+    // 拖拽期状态用显式 State 持有：手势回调在 pointerInput 里读
+    // .value 永远是最新值，不被组合期捕获的旧值坑
+    val draggingState = remember { mutableStateOf<ResolveChannel?>(null) }
+    val dragOffsetState = remember { mutableFloatStateOf(0f) }
+    val previewOrderState = remember { mutableStateOf(appPrefs.resolveOrder) }
+    val rowHeights = remember { mutableStateMapOf<ResolveChannel, Int>() }
+
+    val dragging = draggingState.value
+    val displayOrder = if (dragging != null) previewOrderState.value else appPrefs.resolveOrder
+    fun rowHeightPx(channel: ResolveChannel): Float =
+        rowHeights[channel]?.toFloat() ?: fallbackRowPx
+    // 各槽位顶（按展示序累计行高 + 间距）
+    val slotTops = displayOrder.runningFold(0f) { acc, channel ->
+        acc + rowHeightPx(channel) + gapPx
+    }.dropLast(1)
+    val totalHeightPx = displayOrder.sumOf { rowHeightPx(it).toDouble() }.toFloat() +
+        gapPx * (displayOrder.size - 1).coerceAtLeast(0)
+    val measured = rowHeights.size >= displayOrder.size
+
     SettingsNote(
-        "播放取直链时从上到下逐个尝试，任一成功就用它，全部失败才报错。" +
-            "直连、网关、自定义源三通道均已接通；关闭的通道会被跳过。下载走直连优先、网关兜底。",
+        "按住左侧手柄上下拖动排序，松手保存；开关关掉的通道会被跳过。" +
+            "默认顺序下网关串行优先（秒播）、直连与自定义源兜底；" +
+            "你排过序后就按你排的来：排在网关前的先试，全部失败才走网关，" +
+            "再失败轮到排在网关后的通道。拖回默认顺序即恢复网关优先。" +
+            "下载走直连优先、网关兜底，不受这里排序影响。",
     )
-    appPrefs.resolveOrder.forEachIndexed { index, channel ->
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "${index + 1}. ${channel.label}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalYieYuTokens.current.onBackground,
+    Box(
+        Modifier.fillMaxWidth()
+            .height(with(density) { totalHeightPx.toDp() }),
+    ) {
+        displayOrder.forEachIndexed { index, channel ->
+            key(channel) {
+                val isDragging = dragging == channel
+                val animatedTop by animateFloatAsState(
+                    targetValue = slotTops[index],
+                    animationSpec = tween(durationMillis = 180),
+                    label = "resolveSlotTop",
                 )
-                SettingsNote(
-                    when (channel) {
-                        ResolveChannel.DIRECT ->
-                            "客户端直连平台官方接口解析（登录只作增强，匿名优先）"
-                        ResolveChannel.GATEWAY ->
-                            "上面的 BASE_URL 解析服务"
-                        ResolveChannel.CUSTOM ->
-                            "LX 格式 JS 自定义音源脚本（沙箱运行，只许联网）"
-                    },
-                )
-            }
-            TextButton(
-                onClick = {
-                    AppPrefs.update { prefs ->
-                        val order = prefs.resolveOrder.toMutableList()
-                        val tmp = order[index - 1]
-                        order[index - 1] = order[index]
-                        order[index] = tmp
-                        prefs.copy(resolveOrder = order)
-                    }
-                },
-                enabled = index > 0,
-            ) { Text("上移") }
-            TextButton(
-                onClick = {
-                    AppPrefs.update { prefs ->
-                        val order = prefs.resolveOrder.toMutableList()
-                        val tmp = order[index + 1]
-                        order[index + 1] = order[index]
-                        order[index] = tmp
-                        prefs.copy(resolveOrder = order)
-                    }
-                },
-                enabled = index < appPrefs.resolveOrder.lastIndex,
-            ) { Text("下移") }
-            CapsuleSwitch(
-                checked = channel !in appPrefs.resolveDisabled,
-                onCheckedChange = { enabled ->
-                    AppPrefs.update { prefs ->
-                        prefs.copy(
-                            resolveDisabled = if (enabled) {
-                                prefs.resolveDisabled - channel
-                            } else {
-                                prefs.resolveDisabled + channel
-                            },
+                // 拖动行跟手走原始偏移；邻行动画让位；首帧未量高前
+                // 直接落槽位，不播一段无意义的入场滑动
+                val topPx = when {
+                    isDragging -> slotTops[index] + dragOffsetState.floatValue
+                    measured -> animatedTop
+                    else -> slotTops[index]
+                }
+                val meta = resolveChannelMeta(channel)
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .offset { IntOffset(0, topPx.roundToInt()) }
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .onSizeChanged { rowHeights[channel] = it.height }
+                        .background(
+                            tokens.glassTint.copy(
+                                alpha = if (isDragging) {
+                                    maxOf(tokens.glassAlpha, 0.72f)
+                                } else {
+                                    maxOf(tokens.glassAlpha, 0.38f)
+                                },
+                            ),
+                            RoundedCornerShape(16.dp),
                         )
+                        .border(
+                            width = 1.dp,
+                            color = if (isDragging) tokens.accent else tokens.glassBorder,
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 拖动手柄：六点抓握区，整行高可拖
+                    Box(
+                        modifier = Modifier.size(width = 36.dp, height = 48.dp)
+                            .semantics {
+                                contentDescription = "拖动排序：${meta.title}，当前第 ${index + 1} 位"
+                            }
+                            .pointerInput(channel) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        previewOrderState.value = AppPrefs.state.value.resolveOrder
+                                        dragOffsetState.floatValue = 0f
+                                        draggingState.value = channel
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        var offset = dragOffsetState.floatValue + dragAmount
+                                        val order = previewOrderState.value.toMutableList()
+                                        var from = order.indexOf(channel)
+                                        // 越过邻行中线就交换预览序，并扣掉
+                                        // 邻行占位，拖动行始终贴在手指下
+                                        while (from < order.lastIndex) {
+                                            val neighbor = rowHeightPx(order[from + 1]) + gapPx
+                                            if (offset <= neighbor / 2f) break
+                                            order[from] = order[from + 1]
+                                            order[from + 1] = channel
+                                            offset -= neighbor
+                                            from++
+                                        }
+                                        while (from > 0) {
+                                            val neighbor = rowHeightPx(order[from - 1]) + gapPx
+                                            if (offset >= -neighbor / 2f) break
+                                            order[from] = order[from - 1]
+                                            order[from - 1] = channel
+                                            offset += neighbor
+                                            from--
+                                        }
+                                        // 钳在列表范围内，不拖出槽位区
+                                        val topLimit = order.take(from)
+                                            .sumOf { (rowHeightPx(it) + gapPx).toDouble() }
+                                            .toFloat()
+                                        val bottomLimit = order.drop(from + 1)
+                                            .sumOf { (rowHeightPx(it) + gapPx).toDouble() }
+                                            .toFloat()
+                                        dragOffsetState.floatValue =
+                                            offset.coerceIn(-topLimit, bottomLimit)
+                                        previewOrderState.value = order
+                                    },
+                                    onDragEnd = {
+                                        val order = previewOrderState.value
+                                        draggingState.value = null
+                                        dragOffsetState.floatValue = 0f
+                                        if (order != AppPrefs.state.value.resolveOrder) {
+                                            AppPrefs.update { prefs ->
+                                                prefs.copy(resolveOrder = order)
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        draggingState.value = null
+                                        dragOffsetState.floatValue = 0f
+                                        previewOrderState.value = AppPrefs.state.value.resolveOrder
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            repeat(3) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    repeat(2) {
+                                        Box(
+                                            Modifier.size(4.dp)
+                                                .background(
+                                                    if (isDragging) {
+                                                        tokens.accent
+                                                    } else {
+                                                        tokens.onBackgroundVariant
+                                                    },
+                                                    CircleShape,
+                                                ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                },
-            )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${index + 1}. ${meta.title}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.onBackground,
+                        )
+                        SettingsNote(meta.description)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(top = 4.dp),
+                        ) {
+                            meta.platforms.forEach { platform ->
+                                Text(
+                                    text = platform,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.onBackgroundVariant,
+                                    modifier = Modifier
+                                        .background(
+                                            tokens.glassTint.copy(alpha = 0.35f),
+                                            RoundedCornerShape(50),
+                                        )
+                                        .border(1.dp, tokens.glassBorder, RoundedCornerShape(50))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
+                    // 上下移：无障碍备选，不拖也能排
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        TextButton(
+                            onClick = {
+                                AppPrefs.update { prefs ->
+                                    val order = prefs.resolveOrder.toMutableList()
+                                    val i = order.indexOf(channel)
+                                    if (i > 0) {
+                                        order[i] = order[i - 1]
+                                        order[i - 1] = channel
+                                    }
+                                    prefs.copy(resolveOrder = order)
+                                }
+                            },
+                            enabled = index > 0 && dragging == null,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.semantics {
+                                contentDescription = "上移：${meta.title}"
+                            },
+                        ) { Text("上移") }
+                        TextButton(
+                            onClick = {
+                                AppPrefs.update { prefs ->
+                                    val order = prefs.resolveOrder.toMutableList()
+                                    val i = order.indexOf(channel)
+                                    if (i in 0 until order.lastIndex) {
+                                        order[i] = order[i + 1]
+                                        order[i + 1] = channel
+                                    }
+                                    prefs.copy(resolveOrder = order)
+                                }
+                            },
+                            enabled = index < displayOrder.lastIndex && dragging == null,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.semantics {
+                                contentDescription = "下移：${meta.title}"
+                            },
+                        ) { Text("下移") }
+                    }
+                    CapsuleSwitch(
+                        checked = channel !in appPrefs.resolveDisabled,
+                        onCheckedChange = { enabled ->
+                            AppPrefs.update { prefs ->
+                                prefs.copy(
+                                    resolveDisabled = if (enabled) {
+                                        prefs.resolveDisabled - channel
+                                    } else {
+                                        prefs.resolveDisabled + channel
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
     if (appPrefs.resolveDisabled.size >= ResolveChannel.entries.size) {
         SettingsNote("三个通道都关了：在线歌曲将无法解析播放，打开至少一个。")
     }
 }
+
+/** 解析通道条目文案：标题/说明/平台标注与真实支持对齐，不编造 */
+private data class ResolveChannelMeta(
+    val title: String,
+    val description: String,
+    val platforms: List<String>,
+)
+
+private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta =
+    when (channel) {
+        ResolveChannel.DIRECT -> ResolveChannelMeta(
+            title = "个人账号解析（平台直连）",
+            description = "客户端直连平台官方接口取链，匿名优先、登录只作增强" +
+                "（QQ 需登录，JOOX 需服务区网络+账号）；网易云/酷我不走此通道",
+            platforms = listOf("QQ音乐", "酷狗", "哔哩哔哩", "汽水", "JOOX"),
+        )
+        ResolveChannel.GATEWAY -> ResolveChannelMeta(
+            title = "IKUN / 本地网关解析",
+            description = "上面的 BASE_URL 解析服务（IKUN 系或自建 LX-Source 本地网关）；" +
+                "汽水仅 IKUN 系有映射且网关链加密不可播，LX 本地网关无汽水映射",
+            platforms = listOf("qq", "kugou", "kuwo", "netease", "qishui"),
+        )
+        ResolveChannel.CUSTOM -> ResolveChannelMeta(
+            title = "自定义源脚本",
+            description = "LX 格式 JS 自定义音源（下方文件/在线链接导入，沙箱运行、只许联网）；" +
+                "实际能解析哪些平台取决于导入的脚本声明",
+            platforms = listOf("wy 网易云", "tx QQ", "kg 酷狗", "kw 酷我"),
+        )
+    }
 
 @Composable
 private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {

@@ -8,9 +8,12 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.yieyu.core.domain.util.CleartextPolicy
 import com.yieyu.core.player.UrlNotReadyException
 import java.io.IOException
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Response
 
 /**
  * 请求头口径（纯逻辑，单测守）：直链自带的显式 User-Agent 优先，
@@ -38,6 +41,22 @@ internal object RequestHeaderPolicy {
 }
 
 /**
+ * 旧版拉流口径（ad58da5 起、真机能播的那套，单测钉住防再漂移）：
+ * DefaultHttpDataSource（HttpURLConnection）+ 跨协议重定向跟随 +
+ * 连接 20 秒 / 读 25 秒。2026-12-12 秒播批把主播放器换成
+ * OkHttpDataSource 并关掉跨协议重定向（followSslRedirects=false）、
+ * 超时压到 10/20 秒后真机放不了歌——CDN 把 https 直链 302 到
+ * http 节点时 OkHttp 直接把 302 当错误回给 ExoPlayer。恢复旧口径：
+ * 重定向由 HttpURLConnection 跟随（含 https→http），http 首链
+ * 也直接播；「允许明文 http」开关只管网关接口请求，不堵拉流。
+ */
+internal object LegacyStreamingPolicy {
+    const val ALLOW_CROSS_PROTOCOL_REDIRECTS = true
+    const val CONNECT_TIMEOUT_MS = 20_000
+    const val READ_TIMEOUT_MS = 25_000
+}
+
+/**
  * 主备直链切换口径（纯逻辑，单测守）：主链失败时什么情况
  * 可以切备用链。只切一次、只切 http(s)、备用与主链不同才切；
  * UrlNotReady 是懒解析未就绪（走 warmUp 重解析），切备用链
@@ -54,6 +73,28 @@ internal object BackupUrlPolicy {
 
     fun isSwitchableFailure(error: Throwable): Boolean =
         error is IOException && error !is UrlNotReadyException
+}
+
+/**
+ * 播放直链的明文守卫（与网关请求同一口径，见 [CleartextPolicy]）：
+ * 本机/局域网 http 自动放行，公网 http 需用户打开「允许明文 http」。
+ *
+ * 播放派生 client 此前把拦截器全摘了（躲计量双计），结果公网 http
+ * 直链绕过开关直接播——开关形同虚设。计量/凭据拦截器仍不挂，
+ * 只把这一道明文检查加回来；application + network 两层都挂，
+ * 重定向每一跳都查（本地 http 302 到公网 http 同样拦）。
+ */
+class PlaybackCleartextInterceptor(
+    private val allowCleartext: () -> Boolean,
+) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val url = request.url
+        if (CleartextPolicy.shouldBlock(url.isHttps, allowCleartext(), url.host)) {
+            throw IOException(CleartextPolicy.explain(url.toString()))
+        }
+        return chain.proceed(request)
+    }
 }
 
 /**
@@ -119,6 +160,8 @@ class HeaderInjectingDataSource(
     }
 
     private fun openDelegate(dataSpec: DataSpec): Long {
+        // 拉流不查明文（旧版口径）：http/https 直链都直接播，
+        // 「允许明文 http」开关只管网关接口请求，不许堵已取到的链。
         val created = if (delegateIsNetwork || localFactory == null) {
             factoryFor(headersFor(dataSpec.uri))
         } else {
@@ -195,13 +238,12 @@ object HeaderAwareDataSources {
     private val DEFAULT_USER_AGENT: String = com.yieyu.core.domain.util.HttpDefaults.USER_AGENT
 
     /**
-     * [okHttpClient] 非空时播放流走 OkHttp（与解析/搜索共用同一连接池：
-     * 同一 CDN 的下一首歌复用已建好的 TLS 连接，省掉 TCP+TLS 握手；
-     * HTTP/2 多路复用也一并拿到）。调用方负责传**派生** client：
-     * 摘掉计量/守卫拦截器（播放字节已由 onNetworkBytes 计量，
-     * 再走 DataUsageInterceptor 会双计；守卫拦截器是给网关密钥的，
-     * 不该拦 CDN 直链），并关跨协议重定向与旧实现保持同一口径。
-     * 为空时回退 DefaultHttpDataSource（双耳/DJ 等次级播放器暂未注入）。
+     * 拉流默认走旧版口径 DefaultHttpDataSource（见
+     * [LegacyStreamingPolicy]：跨协议重定向跟随、20/25 秒超时），
+     * 三处播放器都不传 [okHttpClient]。该参数只保留给单测/将来
+     * 显式选择 OkHttp 的调用方；真要传，必须传摘掉计量/凭据
+     * 拦截器的派生 client 并重挂 [PlaybackCleartextInterceptor]，
+     * 且跨协议重定向口径由那个 client 自己决定——生产路径不用它。
      *
      * [backupUrlFor] 非空时主链失败自动切同流备用链
      * （见 [HeaderInjectingDataSource]）；备用链请求头按备用 URL
@@ -231,14 +273,18 @@ object HeaderAwareDataSources {
                         .setDefaultRequestProperties(resolved.properties)
                         .createDataSource()
                 } else {
+                    // 旧版拉流：DefaultHttpDataSource + 跨协议重定向跟随
+                    // + 20/25 秒超时（见 LegacyStreamingPolicy）。
+                    // 网关直链不带 Cookie 等敏感头；直连/自定义源的
+                    // Referer/UA 随重定向走与旧版一致。
                     DefaultHttpDataSource.Factory()
                         .setUserAgent(resolved.userAgent)
                         .setDefaultRequestProperties(resolved.properties)
-                        // 跨协议重定向会把 Cookie/Referer 等请求头带到 http 明文或第三方主机，关掉。
-                        // 直链本身是 http 时首请求不受影响（用户允许明文的回退路径仍可用）。
-                        .setAllowCrossProtocolRedirects(false)
-                        .setConnectTimeoutMs(20_000)
-                        .setReadTimeoutMs(25_000)
+                        .setAllowCrossProtocolRedirects(
+                            LegacyStreamingPolicy.ALLOW_CROSS_PROTOCOL_REDIRECTS,
+                        )
+                        .setConnectTimeoutMs(LegacyStreamingPolicy.CONNECT_TIMEOUT_MS)
+                        .setReadTimeoutMs(LegacyStreamingPolicy.READ_TIMEOUT_MS)
                         .createDataSource()
                 }
             },

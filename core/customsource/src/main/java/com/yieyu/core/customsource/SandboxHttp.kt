@@ -58,8 +58,12 @@ interface SandboxHttpExecutor {
 /**
  * 请求准入策略（纯函数，可单测）。
  *
- * 原则：脚本只能发 http/https；明文 http 与全 App 同一把锁——用户在
+ * 原则：脚本只能发 http/https；公网明文 http 与全 App 同一把锁——用户在
  * 设置里显式允许明文才放行（allowCleartext 由宿主注入，脚本改不了）。
+ * 例外：localhost / 回环 / 局域网地址的 http 自动放行——落雪脚本常
+ * 请求用户本机或局域网自建网关（如 http://127.0.0.1:1101），这类
+ * 地址不出设备/内网、没有证书可言，要求用户先开 ALLOW_HTTP 只会
+ * 让脚本导入成功却解析不了。元数据封禁优先于本地放行（见下）。
  * 账号 cookie 永不注入：执行器显式挂 NO_COOKIES（不依赖共享客户端
  * 当前恰好没挂 jar），脚本自己写的 Cookie 头是它自带的数据（比如
  * 用户填进脚本的平台 cookie），与 App 账号无关；跨源重定向时连这份
@@ -154,13 +158,52 @@ object SandboxHttpPolicy {
         return CheckedUrl(url, scheme, host)
     }
 
+    /**
+     * 本地/局域网主机判定（明文自动放行用）：看规范化后的主机
+     * （inet_aton 异形 IP、IPv4 映射 IPv6 已在 [canonicalHost] 还原，
+     * 0x7f000001 / 2130706433 / [::ffff:127.0.0.1] 都还原成 127.0.0.1
+     * 再判，不会被异形写法绕成「本地」或漏判）。
+     * 放行面：localhost（含子域）、*.local（mDNS）、回环 127/8 与
+     * ::1、私网 10/8、172.16/12、192.168/16、CGNAT 100.64/10
+     * （Tailscale 等组网）、链路本地 169.254/16 与 fe80::/10、
+     * IPv6 唯一本地 fc00::/7、未指定地址 0.0.0.0/8 与 ::。
+     * 元数据端点不在放行面内：[parseCheckedUrl] 先查封禁表，
+     * 169.254.169.254 等在走到这里之前已被拒绝。
+     * 公网域名即使解析到内网 IP 也不算本地（只看主机字面）：
+     * 那是 rebinding 形态，公网 http 仍须用户开 ALLOW_HTTP。
+     */
+    fun isLocalOrPrivateHost(rawHost: String): Boolean {
+        val host = canonicalHost(rawHost)
+        if (host == "localhost" || host.endsWith(".localhost") ||
+            host.endsWith(".local")
+        ) {
+            return true
+        }
+        if (':' in host) {
+            val groups = host.split(':').map { it.toIntOrNull(16) ?: return false }
+            if (groups.size != 8) return false
+            return groups.all { it == 0 } || // ::
+                (groups.take(7).all { it == 0 } && groups[7] == 1) || // ::1
+                (groups[0] and 0xFFC0) == 0xFE80 || // fe80::/10 链路本地
+                (groups[0] and 0xFE00) == 0xFC00 // fc00::/7 唯一本地
+        }
+        val octets = host.split('.').map { it.toIntOrNull() ?: return false }
+        if (octets.size != 4 || octets.any { it !in 0..255 }) return false
+        val (a, b) = octets[0] to octets[1]
+        return a == 127 || a == 10 || a == 0 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127)
+    }
+
     /** 校验并归一请求；不合规抛 [CustomSourceException]，文案直接回给脚本与用户 */
     fun validate(request: SandboxRequest, allowCleartext: Boolean): SandboxRequest {
         val (url, scheme, host) = parseCheckedUrl(request.url)
-        if (scheme == "http" && !allowCleartext) {
+        if (scheme == "http" && !allowCleartext && !isLocalOrPrivateHost(host)) {
             throw CustomSourceException(
                 "已拦截脚本的明文 http 请求（$host）：如确需使用，" +
-                    "到设置里打开「允许明文 http」",
+                    "到设置里打开「允许明文 http」（本地/局域网地址无需打开）",
             )
         }
         val method = request.method.trim().uppercase().ifBlank { "GET" }
@@ -383,7 +426,8 @@ object SandboxHttpPolicy {
 
 /**
  * OkHttp 执行器。注入的是全 App 共用的客户端——明文守卫拦截器挂在它
- * 上面，脚本请求与其它请求同一把锁；但凭据面在这里收死，不靠共享
+ * 上面，脚本请求与其它请求同一把锁（本地/局域网 http 自动放行须
+ * 与 CleartextGuard 同口径，否则这里放行了、守卫层仍会拦）；但凭据面在这里收死，不靠共享
  * 客户端「当前恰好」的配置：NO_COOKIES + 无 authenticator + 无 cache，
  * 将来共享客户端挂了账号 CookieJar，脚本请求也沾不到。
  *

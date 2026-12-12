@@ -3,6 +3,7 @@ package com.yieyu.core.player.playback
 import android.util.Log
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.isLocalFile
@@ -117,8 +118,16 @@ object ResolveRace {
     /** 解析网关通道预算：梯子多档串行，须高于单请求 callTimeout */
     const val GATEWAY_LANE_BUDGET_MS = 12_000L
 
-    /** 自定义音源通道预算：脚本内多请求，取消须真关 socket（沙箱侧职责） */
-    const val CUSTOM_LANE_BUDGET_MS = UNDERLYING_CALL_TIMEOUT_MS + LANE_BUDGET_SLACK_MS
+    /**
+     * 自定义音源通道预算：与脚本总预算（全部脚本 × 音质梯子，
+     * domain 的 [CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS] 单一事实源）对齐
+     * 再加余量。此前按单请求 callTimeout 给约 10.5 秒，梯子多档时
+     * 脚本总预算还没用完就被通道预算掐死——导入成功、解析永远超时。
+     * 脚本内是多请求、单请求超时由沙箱自己钳（上限 20 秒），取消
+     * 真关 socket 也是沙箱侧职责，故 lane 不再套单请求 callTimeout 对齐。
+     */
+    const val CUSTOM_LANE_BUDGET_MS =
+        CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS + LANE_BUDGET_SLACK_MS
 
     /**
      * 通道预算与底层 callTimeout 对齐：预算不小于
@@ -580,8 +589,8 @@ class UrlResolver @Inject constructor(
         }
         try {
             // 解析总超时（含等 single-flight 锁 + 通道链 + 跨平台换源）：
-            // 通道链自身有 18 秒预算（AppModule），这里再封顶换源段
-            // （并行搜五平台 + 最多 3 个候选逐个走链），点歌最迟
+            // 通道链预算见 RESOLVE_TIMEOUT_MS 推导，这里再封顶换源段
+            // （并行搜五平台 + 最多 3 个候选并行走链），点歌最迟
             // RESOLVE_TIMEOUT_MS 给出结果或带通道明细的失败，
             // 不让「缓冲中」无限持续。超时转成普通失败异常上抛，
             // 播放器据此显示原因+重试；父协程取消仍原样上抛。
@@ -701,7 +710,13 @@ class UrlResolver @Inject constructor(
         if (song.isLocalFile() || song.title.isBlank()) return null
         val songKey = "${song.source.name}|${song.id}"
         val found = cachedCrossFind(songKey) ?: try {
-            crossSourceFinder.find(song).also { putCrossFind(songKey, it) }
+            crossSourceFinder.find(song).also {
+                // 有平台搜索失败的结果不进负缓存：瞬时网络失败
+                // （断连/DNS 抖动）会被缓存成「没匹配到」毒化
+                // 10 分钟，期间自愈链每次换源都直接放弃。
+                // 全部平台都搜过且确实没候选才缓存负结果。
+                if (it.failedPlatforms.isEmpty()) putCrossFind(songKey, it)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: VirtualMachineError) {
@@ -891,16 +906,21 @@ class UrlResolver @Inject constructor(
 
         /**
          * 单次解析总超时：用户可见的硬封顶，超过即失败可见、
-         * 可重试，绝不无限缓冲。它是刻意的总界、不是各段预算
-         * 之和：通道全慢失败（最慢 lane 12 秒）+ 换源搜索
-         * （并行，单请求 callTimeout 10 秒）+ 候选竞速
-         * （[CROSS_CANDIDATE_BUDGET_MS]）的理论最坏超过它，
-         * 此时总封顶截断换源段——宁可早失败早跳歌，也不让
-         * 「缓冲中」拖到半分钟以上；被截断的请求走可取消执行
-         * 真关 socket，不占连接（见 ResolveRace.alignedBudgetMs）。
-         * 常见失败（明确无链/通道快速报错）远在封顶内完成换源。
+         * 可重试，绝不无限缓冲。推导口径：容得下「自定义脚本
+         * 跑满总预算 + 网关旧路再试一遍」这条用户排了序时真实
+         * 存在的串行链（自定义排网关前时先脚本后网关，默认序
+         * 网关失败后自定义兜底同理），再加竞速宽限封顶与余量。
+         * 此前写死 28 秒比脚本总预算（30 秒）还短：通道预算对齐
+         * 了也会被这里先掐死，且掐死后连网关兜底都轮不到。
+         * 换源段（搜索 + 候选竞速）的理论最坏仍超过它，此时
+         * 总封顶截断换源段——宁可早失败早跳歌；被截断的请求走
+         * 可取消执行真关 socket，不占连接。常见失败（明确无链/
+         * 通道快速报错）远在封顶内完成，封顶只约束真挂死的链。
          */
-        const val RESOLVE_TIMEOUT_MS = 28_000L
+        const val RESOLVE_TIMEOUT_MS =
+            ResolveRace.CUSTOM_LANE_BUDGET_MS +
+                ResolveRace.GATEWAY_LANE_BUDGET_MS +
+                ResolveRace.MAX_GRACE_MS + 300L
 
         /**
          * 兜底 TTL：即使服务端说 30 分钟，也只信 5 分钟。
@@ -915,13 +935,13 @@ class UrlResolver @Inject constructor(
 
         /**
          * 单个换源候选的解析预算，与候选内部通道链对齐推导：
-         * 最慢 lane（网关 12 秒）+ 降档宽限封顶 + 余量。
-         * 此前写死 12 秒恰等于网关 lane 预算：候选竞速的宽限
-         * 窗口还没走完就被候选预算掐死，保音质的宽限在换源
-         * 路径上形同虚设。候选并行跑，此预算只封单个候选。
+         * 最慢 lane（自定义脚本总预算）+ 降档宽限封顶 + 余量。
+         * 此前按网关 lane 推导：候选靠自定义源出链时，脚本还没
+         * 跑完就被候选预算掐死。候选并行跑，此预算只封单个候选；
+         * 串行多阶段（脚本+网关）仍受 [RESOLVE_TIMEOUT_MS] 总封顶。
          */
         const val CROSS_CANDIDATE_BUDGET_MS =
-            ResolveRace.GATEWAY_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS + 300L
+            ResolveRace.CUSTOM_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS + 300L
 
         /** 换源查找结果缓存：容量与 TTL（负结果也缓存，防反复搜） */
         const val CROSS_CACHE_CAPACITY = 32

@@ -138,6 +138,39 @@ class CleartextGuardInterceptorTest {
     }
 
     @Test
+    fun localHttp_allowedWithoutOptIn() {
+        // 本地网关确切形态：开关关着也放行，且密钥头原样保留
+        for (url in listOf(
+            "http://127.0.0.1:1101/api/v0/",
+            "http://localhost:1101/api/v0/url/wy/1/320k",
+            "http://192.168.1.10:1101/api/v0/",
+        )) {
+            val chain = FakeChain(request(url) { header("X-Request-Key", "secret") })
+            CleartextGuardInterceptor(allowCleartext = { false }).intercept(chain)
+            assertNotNull("$url 应放行", chain.proceeded)
+            assertEquals("secret", chain.proceeded!!.header("X-Request-Key"))
+        }
+    }
+
+    @Test
+    fun localToPublicHttpRedirect_blockedAndKeyNotSent() {
+        // 本地网关 302 到公网 http：开关没开必须拦，密钥不能跟过去
+        val chain = FakeChain(
+            request("http://cdn.example.com/song.mp3?key=secret") {
+                header("X-Request-Key", "secret")
+                tag(OriginalHostTag::class.java, OriginalHostTag("127.0.0.1"))
+            },
+        )
+        try {
+            CleartextGuardInterceptor(allowCleartext = { false }).intercept(chain)
+            fail("本地→公网 http 重定向必须拦截")
+        } catch (e: IOException) {
+            // 预期
+        }
+        assertNull(chain.proceeded)
+    }
+
+    @Test
     fun httpsDowngradeRedirect_blockedAtNetworkLayer() {
         // https 首跳放行、重定向降级到 http 的第二跳必须被拦（拦截器挂 network 层）
         val chain = FakeChain(

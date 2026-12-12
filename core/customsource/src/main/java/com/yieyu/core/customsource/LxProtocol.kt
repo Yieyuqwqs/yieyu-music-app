@@ -107,7 +107,15 @@ object LxProtocol {
             put("singer", song.artist)
             put("albumName", song.album.orEmpty())
             put("albumId", song.albumId.orEmpty())
-            if (!song.albumId.isNullOrBlank()) put("album_id", song.albumId)
+            if (!song.albumId.isNullOrBlank()) {
+                put("album_id", song.albumId)
+                // QQ 的专辑 id 本就是 albumMid 形态，脚本按这个名字取
+                if (code == "tx") put("albumMid", song.albumId)
+            }
+            song.artistId?.takeIf { it.isNotBlank() }?.let { artistId ->
+                put("artistId", artistId)
+                put("singerId", artistId)
+            }
             put("source", code)
             put("interval", formatInterval(song.durationMs))
             put("img", song.coverUrl.orEmpty())

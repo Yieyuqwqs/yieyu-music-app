@@ -36,15 +36,16 @@ class RemoteApiSettingsImpl @Inject constructor(
     private val credentialPrefs: SharedPreferences? by lazy { openCredentialPrefs() }
 
     override fun baseUrl(): String {
+        // 与 isCustomized() 同一套判定（见 SourceProtocol.isCustomizedGateway）：
+        // 用户显式保存的地址（含 http://127.0.0.1:1101 本地网关）原样生效，
+        // 不回落云端；只有旧版出厂预填落盘的那份 127.0.0.1:1101（无显式
+        // 标记、无配套密钥配置）才视为未自定义、回落云端默认。
         val stored = prefs.getString(KEY_BASE_URL, null)
-        // 旧版出厂默认是本机网关 http://127.0.0.1:1101，老用户 prefs 里
-        // 落盘的这份跨升级保留：手机上没这个服务、明文守卫还默认拦截，
-        // 网关恒失败且看起来像解析全灭。未开明文时视为未自定义回落云端
-        // 默认；真在用本机网关的用户开了明文开关，不受影响。
-        if (stored != null && normalize(stored) == LEGACY_LOOPBACK_BASE && !allowCleartext()) {
-            return normalize(BuildConfig.MUSIC_API_BASE_URL)
+        return if (stored != null && isCustomized()) {
+            normalize(stored)
+        } else {
+            normalize(BuildConfig.MUSIC_API_BASE_URL)
         }
-        return normalize(stored ?: BuildConfig.MUSIC_API_BASE_URL)
     }
 
     override fun apiKey(): String =
@@ -87,17 +88,38 @@ class RemoteApiSettingsImpl @Inject constructor(
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
 
-    override fun isCustomized(): Boolean {
-        val stored = prefs.getString(KEY_BASE_URL, null) ?: return false
-        val normalized = normalize(stored)
-        // 与当前默认相同的值不算用户自定义：远程配置改默认时应能跟上，
-        // 设置页也不该误报已自定义（update() 也不会把默认值落盘）
-        if (normalized == normalize(BuildConfig.MUSIC_API_BASE_URL)) return false
-        // 旧默认 loopback 与 baseUrl() 同一套判定：没开明文时它是旧版
-        // 落盘的出厂默认（baseUrl 已回落云端），不算自定义、远程可覆盖；
-        // 开了明文说明用户真在用本机自建网关，算自定义、远程不许盖。
-        if (normalized == LEGACY_LOOPBACK_BASE) return allowCleartext()
-        return true
+    override fun isCustomized(): Boolean = SourceProtocol.isCustomizedGateway(
+        storedBase = prefs.getString(KEY_BASE_URL, null),
+        explicitSaved = prefs.getBoolean(KEY_BASE_URL_EXPLICIT, false),
+        defaultBase = BuildConfig.MUSIC_API_BASE_URL,
+        legacyFactoryBase = LEGACY_LOOPBACK_BASE,
+        hasExplicitCompanionConfig = hasExplicitCompanionConfig(),
+    )
+
+    /**
+     * 旧版本已保存用户的补救信号（新版本靠 [KEY_BASE_URL_EXPLICIT] 标记，
+     * 不需要猜）：同批落盘的密钥配置与出厂默认不同，说明用户是冲着
+     * 这个网关配的——填了本地地址 + 自己的 KEY、改了 KEY_HEADER、
+     * 打开了 KEY_IN_QUERY、或开过明文开关，任一成立都算显式配置。
+     * 出厂预填落盘的形态是四项全默认，不会误判。
+     */
+    private fun hasExplicitCompanionConfig(): Boolean {
+        val storedKey = prefs.getString(KEY_API_KEY, null)?.let { cleanCredential(it) }
+        val defaultKey = cleanCredential(ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED))
+        if (!storedKey.isNullOrEmpty() && storedKey != defaultKey) return true
+        val storedHeader = prefs.getString(KEY_HEADER, null)?.trim()
+        if (!storedHeader.isNullOrEmpty() &&
+            !storedHeader.equals(BuildConfig.MUSIC_API_KEY_HEADER.trim(), ignoreCase = true)
+        ) {
+            return true
+        }
+        if (prefs.contains(KEY_IN_QUERY) &&
+            prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY) !=
+            BuildConfig.MUSIC_API_KEY_IN_QUERY
+        ) {
+            return true
+        }
+        return allowCleartext()
     }
 
     override fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean) {
@@ -109,8 +131,13 @@ class RemoteApiSettingsImpl @Inject constructor(
             // 不能把默认值当用户自定义落盘（远程改默认跟不上）
             if (baseUrl.isBlank() || normalized == normalize(BuildConfig.MUSIC_API_BASE_URL)) {
                 remove(KEY_BASE_URL)
+                remove(KEY_BASE_URL_EXPLICIT)
             } else {
                 putString(KEY_BASE_URL, normalized)
+                // 显式保存标记：区分「用户亲手填的 http://127.0.0.1:1101」
+                // 与旧版出厂预填落盘的同名地址——前者必须真正生效、
+                // 不回落云端、远程配置不许覆盖（见 isCustomizedGateway）
+                putBoolean(KEY_BASE_URL_EXPLICIT, true)
             }
             putString(KEY_API_KEY, cleanCredential(apiKey))
             putString(KEY_HEADER, cleanHeaderName(keyHeader))
@@ -123,6 +150,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         // authst 回退 API_KEY/打包默认），不留一份用户以为已清掉的凭据
         prefs.edit()
             .remove(KEY_BASE_URL)
+            .remove(KEY_BASE_URL_EXPLICIT)
             .remove(KEY_API_KEY)
             .remove(KEY_HEADER)
             .remove(KEY_IN_QUERY)
@@ -191,11 +219,14 @@ class RemoteApiSettingsImpl @Inject constructor(
         const val KEY_LEGACY_AUTHST = "authst"
 
         const val KEY_BASE_URL = "base_url"
+
+        /** BASE_URL 是用户显式保存的（update 写入）；旧版落盘没有这个键 */
+        const val KEY_BASE_URL_EXPLICIT = "base_url_explicit"
         const val KEY_API_KEY = "api_key"
         const val KEY_HEADER = "key_header"
         const val KEY_IN_QUERY = "key_in_query"
 
-        /** 明文 http 开关：默认关，用户显式打开才放行（见 CleartextGuard） */
+        /** 公网明文 http 开关：默认关；本机/局域网 http 自动放行不看它（见 CleartextPolicy） */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
 
         /**

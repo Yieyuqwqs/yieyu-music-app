@@ -48,6 +48,64 @@ class SandboxHttpPolicyTest {
     }
 
     @Test
+    fun validate_localHttpAllowedWithoutCleartextSwitch() {
+        // 本机/局域网自建网关（如 127.0.0.1:1101）http 自动放行，
+        // 不要求用户先开 ALLOW_HTTP；异形写法还原后同样认
+        val local = listOf(
+            "http://127.0.0.1:1101/api?id=1",
+            "http://localhost:1101/api",
+            "http://sub.localhost:1101/api",
+            "http://192.168.1.10:1101/api",
+            "http://10.0.0.5:1101/api",
+            "http://172.16.0.9:1101/api",
+            "http://172.31.255.1/api",
+            "http://[::1]:1101/api",
+            "http://[fd00::1]:1101/api",
+            "http://mygateway.local:1101/api",
+            "http://0x7f000001:1101/api",
+            "http://2130706433:1101/api",
+            "http://[::ffff:127.0.0.1]:1101/api",
+        )
+        for (url in local) {
+            SandboxHttpPolicy.validate(
+                SandboxRequest(url = url), allowCleartext = false,
+            )
+        }
+        // 公网 http 仍须 ALLOW_HTTP；172.32 已出私网段、公网域名
+        // 即使长得像内网名也不放行
+        for (url in listOf(
+            "http://api.example.com/",
+            "http://172.32.0.1/api",
+            "http://8.8.8.8/api",
+            "http://localhost.example.com/api",
+        )) {
+            try {
+                SandboxHttpPolicy.validate(
+                    SandboxRequest(url = url), allowCleartext = false,
+                )
+                fail("公网明文应拒绝：$url")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+        // 元数据封禁优先于本地放行：链路本地段里的元数据端点照拦
+        for (url in listOf(
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        )) {
+            try {
+                SandboxHttpPolicy.validate(
+                    SandboxRequest(url = url), allowCleartext = false,
+                )
+                fail("元数据端点应拒绝：$url")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+    }
+
+    @Test
     fun validate_clampsTimeout() {
         val checked = SandboxHttpPolicy.validate(
             SandboxRequest(url = "https://api.example.com/", timeoutMs = 999_999L),

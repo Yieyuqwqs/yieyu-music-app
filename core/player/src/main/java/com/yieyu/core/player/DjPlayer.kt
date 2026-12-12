@@ -109,6 +109,8 @@ class DjPlayer @Inject constructor(
     private val urlResolver: UrlResolver,
     private val mainPlayer: MusicPlayer,
 ) {
+    // 拉流与主播放器同一旧口径：DefaultHttpDataSource + 跨协议
+    // 重定向跟随（见 LegacyStreamingPolicy），http 直链直接播。
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(DjState())
@@ -340,8 +342,7 @@ class DjPlayer @Inject constructor(
                     /* handleAudioFocus = */ false,
                 )
                 .setHandleAudioBecomingNoisy(true)
-                // 与主播放器同一组秒播缓冲参数（PlaybackBufferPolicy）
-                .setLoadControl(com.yieyu.core.player.playback.instantLoadControl())
+                // 缓冲同主播放器回旧版 Media3 默认 LoadControl
                 .build()
             val deck = Deck(id, processor, player)
             player.addListener(object : Player.Listener {

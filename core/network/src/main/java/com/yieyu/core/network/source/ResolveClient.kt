@@ -194,7 +194,10 @@ class ResolveClient @Inject constructor(
         quality: AudioQuality,
         request: suspend (AudioQuality) -> ResolvedPlay,
     ): ResolvedPlay {
-        val ladder = SourceProtocol.ladder(quality, remoteConfig.minQuality())
+        // 梯子回旧版口径：从请求档一路降到 128k，不设远程
+        // minQuality 地板——地板会让「只有低档链」的歌整首取不到链，
+        // 远程配置不许堵播放（minQuality 配置保留但不再参与取链）。
+        val ladder = SourceProtocol.ladder(quality, null)
         // 瞬时 IO（连接被重置/断开、DNS 抖动）说明不了这一档有没有链：
         // 同档延迟重试一次再判定；确定性答复（无链 500/403/400）不重试。
         suspend fun attempt(tier: AudioQuality): ResolvedPlay = try {
@@ -356,6 +359,10 @@ class ResolveClient @Inject constructor(
                 rememberKind(round.kind, sigHash)
                 return round.kind
             }
+            // 探针被鉴权拒绝是确定性答复：网关在、密钥不对。以前这里
+            // 一律报「既不是 IKUN 也不是 LX」，用户填对了本地网关地址
+            // 只是 KEY 不对，却被告知地址类型不对，越查越偏。
+            round.authError?.let { throw it }
             val transientFailure = round.transientFailure
             if (!transientFailure) {
                 // 两边都是确定性答复且都不像：地址填错，不空转重试
@@ -370,19 +377,34 @@ class ResolveClient @Inject constructor(
         throw SourceError(503, "连不上解析服务，稍后再试")
     }
 
-    /** 单个探针的结果：拿到信封，或失败且标明是否瞬时 IO */
-    private class ProbeResult(val body: JsonObject?, val transientFailure: Boolean)
+    /** 单个探针的结果：拿到信封，或失败且标明是否瞬时 IO / 是否鉴权拒绝 */
+    private class ProbeResult(
+        val body: JsonObject?,
+        val transientFailure: Boolean,
+        val authError: SourceError? = null,
+    )
 
-    /** 一轮探测的结论：定型的 kind（未定型为 null）+ 是否有探针瞬时失败 */
-    private class ProbeRound(val kind: ResolveKind?, val transientFailure: Boolean)
+    /** 一轮探测的结论：定型的 kind（未定型为 null）+ 瞬时失败 / 鉴权拒绝标记 */
+    private class ProbeRound(
+        val kind: ResolveKind?,
+        val transientFailure: Boolean,
+        val authError: SourceError? = null,
+    )
 
     /**
-     * 一轮探测：恢复最初版本的串行口径——先探 IKUN，命中信封就
-     * 定型，根本不打 LX 探针；没命中才探 LX 源清单。后来改的
-     * 双探针并行会同时向同一台网关打两个请求（LX 探针打到 IKUN
-     * 服务的未知路径上还可能挂住），与旧行为不一致且徒增断连面。
-     * 异常不吞成无信息 null：瞬时 IO 必须让 [detect] 知道，
-     * 才能决定重试而不是误判类型。
+     * 一轮探测：串行探针，命中信封就定型、根本不打第二个探针
+     * （双探针并行会同时向同一台网关打两个请求，探针打到对方未知
+     * 路径上还可能挂住，徒增断连面）。
+     *
+     * 顺序按地址分（见 [SourceProtocol.probeLxFirst]）：本机/局域网
+     * 地址先探 LX 源清单 GET /api/v0/（带密钥头或 ?key=，与正式
+     * 取链同一形态）——本地 Go 网关是 LX-Source 类，先打 IKUN 的
+     * POST /app/getUrl 到它身上轻则 404 白等、重则挂住；公网地址
+     * 先探 IKUN（默认云端服务），没命中再探 LX，维持原口径。
+     *
+     * 异常不吞成无信息 null：瞬时 IO 必须让 [detect] 知道才能决定
+     * 重试；鉴权拒绝（403）也要带出来如实报密钥问题，而不是误判
+     * 成「地址类型不对」。
      */
     private suspend fun probeOnce(base: String): ProbeRound {
         suspend fun probe(request: suspend () -> JsonObject): ProbeResult = try {
@@ -390,9 +412,13 @@ class ResolveClient @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ProbeResult(null, SourceProtocol.isTransientGatewayError(e))
+            ProbeResult(
+                body = null,
+                transientFailure = SourceProtocol.isTransientGatewayError(e),
+                authError = (e as? SourceError)?.takeIf { it.isUnauthorized },
+            )
         }
-        val ikunResult = probe {
+        suspend fun probeIkun(): ProbeResult = probe {
             postJson(
                 SourceProtocol.ikunUrl(base),
                 buildJsonObject {
@@ -405,15 +431,53 @@ class ResolveClient @Inject constructor(
                 }.toString(),
             )
         }
-        if (ikunResult.body != null &&
-            SourceProtocol.looksLikeIkunEnvelope(ikunResult.body)
-        ) {
+        // LX 源清单探测：GET {base}/api/v0/，密钥头/query 与正式取链共用 getJson
+        suspend fun probeLx(): ProbeResult = probe { getJson(SourceProtocol.lxUrl(base, "/")) }
+
+        val first: ProbeResult
+        val second: ProbeResult
+        if (SourceProtocol.probeLxFirst(base)) {
+            first = probeLx()
+            if (first.body != null && first.body["source"] is JsonObject) {
+                return ProbeRound(ResolveKind.LX_SOURCE, transientFailure = false)
+            }
+            second = probeIkun()
+            val kind = SourceProtocol.detectKind(second.body, first.body)
+            return ProbeRound(
+                kind = kind,
+                transientFailure = first.transientFailure || second.transientFailure,
+                // 本地地址的鉴权拒绝优先按 LX 密钥问题报（它就是 LX 网关）
+                authError = if (kind == null) gatewayAuthError(first.authError ?: second.authError) else null,
+            )
+        }
+        first = probeIkun()
+        if (first.body != null && SourceProtocol.looksLikeIkunEnvelope(first.body)) {
             return ProbeRound(ResolveKind.IKUN, transientFailure = false)
         }
-        val lxResult = probe { getJson(SourceProtocol.lxUrl(base, "/")) }
+        second = probeLx()
+        val kind = SourceProtocol.detectKind(first.body, second.body)
         return ProbeRound(
-            kind = SourceProtocol.detectKind(ikunResult.body, lxResult.body),
-            transientFailure = ikunResult.transientFailure || lxResult.transientFailure,
+            kind = kind,
+            transientFailure = first.transientFailure || second.transientFailure,
+            authError = if (kind == null) gatewayAuthError(second.authError ?: first.authError) else null,
+        )
+    }
+
+    /** 探测期鉴权拒绝的可操作文案：保留服务端原话，指出该核对哪几项 */
+    private fun gatewayAuthError(error: SourceError?): SourceError? {
+        error ?: return null
+        val server = error.message.lineSequence().firstOrNull()?.trim()
+            ?.take(80)?.takeIf { it.isNotEmpty() }
+        return SourceError(
+            SourceProtocol.CODE_UNAUTHORIZED,
+            buildString {
+                append("网关拒绝了密钥（403")
+                if (server != null) append("，服务端提示：$server")
+                append("）。地址是通的，核对 设置 → 解析服务 里的 API_KEY；")
+                append("LX-Source 网关还要确认 KEY_HEADER 头名（一般 X-Request-Key）")
+                append("与 KEY_IN_QUERY 形态和网关要求一致（两种只开一种）。")
+            },
+            error.cause,
         )
     }
 
@@ -458,17 +522,21 @@ class ResolveClient @Inject constructor(
         return execute(request, "POST")
     }
 
+    /**
+     * LX-Source 的 GET（源清单探测与正式取链共用）：密钥按
+     * KEY_HEADER / KEY_IN_QUERY 二选一发送（见 [SourceProtocol.lxKeyHeader]），
+     * 探测和取链形态一致，不会出现一边带 key 一边不带。
+     */
     private suspend fun getJson(url: String): JsonObject {
+        val key = apiKey()
         val request = try {
             Request.Builder()
-                .url(withKey(url))
+                .url(SourceProtocol.lxKeyUrl(url, key, settings.keyInQuery()))
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", HttpDefaults.MIME_APPLICATION_JSON)
                 .apply {
-                    val key = apiKey()
-                    if (key.isNotEmpty() && !settings.keyInQuery()) {
-                        header(settings.keyHeader().ifBlank { RemoteApiSettings.DEFAULT_KEY_HEADER }, key)
-                    }
+                    SourceProtocol.lxKeyHeader(key, settings.keyHeader(), settings.keyInQuery())
+                        ?.let { (name, value) -> header(name, value) }
                 }
                 .get()
                 .build()
@@ -546,16 +614,14 @@ class ResolveClient @Inject constructor(
     private fun authst(): String =
         SourceProtocol.authstValue(settings.gatewayCardKey(), apiKey())
 
-    /** 探测缓存签名：地址/API_KEY/卡密任一变化都重新识别，只存哈希不存明文 */
+    /**
+     * 探测缓存签名：地址/API_KEY/卡密/密钥发送形态任一变化都重新识别，
+     * 只存哈希不存明文。KEY_HEADER/KEY_IN_QUERY 必须进签名——改了
+     * 密钥形态却复用旧探测结论，会把「形态不对被拒」缓存成类型结论。
+     */
     private fun credentialSig(base: String): Int =
-        (base + "|" + apiKey() + "|" + authst()).hashCode()
-
-    private fun withKey(url: String): String {
-        val key = apiKey()
-        if (key.isEmpty() || !settings.keyInQuery()) return url
-        val separator = if (url.contains('?')) "&" else "?"
-        return "$url$separator" + "key=" + encode(key)
-    }
+        (base + "|" + apiKey() + "|" + authst() + "|" +
+            settings.keyHeader() + "|" + settings.keyInQuery()).hashCode()
 
     private fun normalizeCode(code: Int): Int = if (code in 100..599) code else 502
 

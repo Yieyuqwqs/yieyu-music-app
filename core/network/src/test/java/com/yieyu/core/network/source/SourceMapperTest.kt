@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -106,6 +107,11 @@ class SourceMapperTest {
         assertEquals("http://127.0.0.1:1101", SourceProtocol.normalizeBase("127.0.0.1:1101"))
         assertEquals("http://127.0.0.1:1101", SourceProtocol.normalizeBase("http://127.0.0.1:1101/api/v0/"))
         assertEquals("", SourceProtocol.normalizeBase("   "))
+        // 本地/局域网无协议补 http，公网补 https；IPv6 字面量不误判
+        assertEquals("http://localhost:1101", SourceProtocol.normalizeBase("localhost:1101"))
+        assertEquals("http://192.168.1.10:1101", SourceProtocol.normalizeBase("192.168.1.10:1101"))
+        assertEquals("http://[::1]:1101", SourceProtocol.normalizeBase("http://[::1]:1101"))
+        assertEquals("http://[::1]:1101", SourceProtocol.normalizeBase("[::1]:1101"))
     }
 
     @Test
@@ -276,6 +282,151 @@ class SourceMapperTest {
         assertEquals(
             "http://192.168.1.10:1101",
             SourceProtocol.effectiveBaseUrl("http://192.168.1.10:1101", true, null),
+        )
+    }
+
+    /**
+     * 显式保存判定：用户亲手填的 http://127.0.0.1:1101 必须算自定义
+     * （不回落云端、远程不覆盖），旧版出厂预填落盘的同名地址不算。
+     */
+    @Test
+    fun isCustomizedGateway_explicitLocalGatewayWins() {
+        val default = "https://c.wwwweb.top"
+        val legacy = "http://127.0.0.1:1101"
+        fun customized(
+            stored: String?,
+            explicit: Boolean = false,
+            companion: Boolean = false,
+        ) = SourceProtocol.isCustomizedGateway(stored, explicit, default, legacy, companion)
+
+        // 新版本显式保存本地网关：算自定义（哪怕没配 KEY、没开明文开关）
+        assertTrue(customized(legacy, explicit = true))
+        assertTrue(customized("127.0.0.1:1101", explicit = true))
+        assertTrue(customized("http://127.0.0.1:1101/api/v0/", explicit = true))
+        // 旧版本已保存地址+KEY（配套配置与出厂不同）：补救为显式，不必重填
+        assertTrue(customized(legacy, companion = true))
+        // 旧版出厂预填落盘：无标记无配套配置，不算自定义，回落云端/远程可覆盖
+        assertFalse(customized(legacy))
+        // 其余非默认地址只可能来自用户输入：局域网/公网自建都算
+        assertTrue(customized("http://192.168.1.10:1101"))
+        assertTrue(customized("http://localhost:1101"))
+        assertTrue(customized("https://my-gateway.example"))
+        // 与默认相同/没存/空白：不算（预填默认点保存不能钉死默认）
+        assertFalse(customized(default, explicit = true))
+        assertFalse(customized(null, explicit = true))
+        assertFalse(customized("  ", explicit = true))
+    }
+
+    /** 显式本地网关 + 远程下发：地址与密钥都用用户的，远程不覆盖 */
+    @Test
+    fun explicitLocalGateway_notOverriddenByRemote() {
+        val customized = SourceProtocol.isCustomizedGateway(
+            storedBase = "http://127.0.0.1:1101",
+            explicitSaved = true,
+            defaultBase = "https://c.wwwweb.top",
+            legacyFactoryBase = "http://127.0.0.1:1101",
+            hasExplicitCompanionConfig = false,
+        )
+        assertEquals(
+            "http://127.0.0.1:1101",
+            SourceProtocol.effectiveBaseUrl(
+                userBaseUrl = "http://127.0.0.1:1101",
+                userCustomized = customized,
+                remoteOverride = "https://remote.example",
+            ),
+        )
+        assertEquals(
+            "user-key",
+            SourceProtocol.effectiveApiKey("user-key", customized, "remote-key"),
+        )
+    }
+
+    /** LX 密钥二选一：请求头形态与 query 形态绝不同时发 */
+    @Test
+    fun lxKey_headerOrQueryExclusively() {
+        // 默认形态：X-Request-Key 请求头，URL 不带 key
+        assertEquals(
+            "X-Request-Key" to "secret",
+            SourceProtocol.lxKeyHeader("secret", "X-Request-Key", keyInQuery = false),
+        )
+        assertEquals(
+            "http://127.0.0.1:1101/api/v0/",
+            SourceProtocol.lxKeyUrl("http://127.0.0.1:1101/api/v0/", "secret", keyInQuery = false),
+        )
+        // 自定义头名原样用；头名空白回落 LX 默认头名
+        assertEquals(
+            "X-Custom" to "secret",
+            SourceProtocol.lxKeyHeader("secret", "X-Custom", keyInQuery = false),
+        )
+        assertEquals(
+            "X-Request-Key" to "secret",
+            SourceProtocol.lxKeyHeader("secret", "  ", keyInQuery = false),
+        )
+        // query 形态：只进 ?key=（含编码），请求头不发
+        assertEquals(null, SourceProtocol.lxKeyHeader("secret", "X-Request-Key", keyInQuery = true))
+        assertEquals(
+            "http://127.0.0.1:1101/api/v0/?key=a%20b%26c",
+            SourceProtocol.lxKeyUrl("http://127.0.0.1:1101/api/v0/", "a b&c", keyInQuery = true),
+        )
+        assertEquals(
+            "http://h/api/v0/url/wy/1/320k?x=1&key=secret",
+            SourceProtocol.lxKeyUrl("http://h/api/v0/url/wy/1/320k?x=1", "secret", keyInQuery = true),
+        )
+        // 无密钥：两种形态都不发
+        assertEquals(null, SourceProtocol.lxKeyHeader("", "X-Request-Key", keyInQuery = false))
+        assertEquals(
+            "http://127.0.0.1:1101/api/v0/",
+            SourceProtocol.lxKeyUrl("http://127.0.0.1:1101/api/v0/", "", keyInQuery = true),
+        )
+    }
+
+    /** 本地/局域网地址先探 LX（不先打 IKUN POST 到本地 Go 网关），公网先探 IKUN */
+    @Test
+    fun probeLxFirst_localGatewayOnly() {
+        assertTrue(SourceProtocol.probeLxFirst("http://127.0.0.1:1101"))
+        assertTrue(SourceProtocol.probeLxFirst("http://localhost:1101"))
+        assertTrue(SourceProtocol.probeLxFirst("http://192.168.1.10:1101"))
+        assertFalse(SourceProtocol.probeLxFirst("https://c.wwwweb.top"))
+        assertFalse(SourceProtocol.probeLxFirst("https://gateway.example.com"))
+        assertFalse(SourceProtocol.probeLxFirst(""))
+    }
+
+    /** 本地直链不硬升级 https（本地端口没有 TLS），公网直链照常升级 */
+    @Test
+    fun toHttps_keepsLocalHttp() {
+        assertEquals(
+            "http://127.0.0.1:1101/file/song.mp3",
+            SourceProtocol.toHttps("http://127.0.0.1:1101/file/song.mp3"),
+        )
+        assertEquals(
+            "http://192.168.1.10:1101/song.mp3",
+            SourceProtocol.toHttps("http://192.168.1.10:1101/song.mp3"),
+        )
+        assertEquals(
+            "https://cdn.example.com/song.mp3",
+            SourceProtocol.toHttps("http://cdn.example.com/song.mp3"),
+        )
+        assertEquals(
+            "https://cdn.example.com/song.mp3",
+            SourceProtocol.toHttps("https://cdn.example.com/song.mp3"),
+        )
+    }
+
+    /** LX 路径形态钉死：探测源清单与正式取链的完整 URL */
+    @Test
+    fun lxUrl_probeAndResolvePaths() {
+        assertEquals(
+            "http://127.0.0.1:1101/api/v0/",
+            SourceProtocol.lxUrl("http://127.0.0.1:1101", "/"),
+        )
+        assertEquals(
+            "http://127.0.0.1:1101/api/v0/url/wy/123/320k",
+            SourceProtocol.lxUrl("http://127.0.0.1:1101/", "/url/wy/123/320k"),
+        )
+        // 用户粘了 /api/v0 结尾也不重复拼
+        assertEquals(
+            "http://127.0.0.1:1101/api/v0/",
+            SourceProtocol.lxUrl("http://127.0.0.1:1101/api/v0", "/"),
         )
     }
 

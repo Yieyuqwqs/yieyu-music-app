@@ -67,7 +67,8 @@ object NetworkModule {
         .addInterceptor(CredentialGuardInterceptor { settings.keyHeader() })
         .addNetworkInterceptor(CredentialGuardInterceptor { settings.keyHeader() })
         .apply { gatewayCertificatePinner()?.let { certificatePinner(it) } }
-        // 明文 http 默认拦下：自建网关确实常见没有证书，但"能连"不等于"该默认允许"。
+        // 明文守卫：本机/局域网 http 自动放行（本地网关填了就该能连），
+        // 公网 http 默认拦下、用户打开「允许明文 http」才放行。
         // 同一个守卫挂两遍：network 层每一跳都跑，https→http 降级重定向和
         // 跨 host 带密钥重定向都绕不过去（见 CleartextGuardInterceptor）。
         .addInterceptor(CleartextGuardInterceptor({ settings.allowCleartext() }, { settings.keyHeader() }))

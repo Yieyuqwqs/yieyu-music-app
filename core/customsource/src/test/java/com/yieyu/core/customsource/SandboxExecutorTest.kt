@@ -146,7 +146,13 @@ class SandboxExecutorTest {
         } catch (e: CustomSourceException) {
             assertTrue(e.message!!.contains("脚本请求失败"))
         }
-        // 执行器入口同样过策略：明文未放行时根本不发请求
+        // 本机网关 http 不开 ALLOW_HTTP 也能发（脚本请求 127.0.0.1:1101）
+        val localServer = FakeServer { respond(it, "ok".toByteArray()) }
+        val localResponse = executor(localServer, allowCleartext = false)
+            .execute(SandboxRequest(url = "http://127.0.0.1:1101/api?id=1"))
+        assertEquals(200, localResponse.statusCode)
+        assertEquals("127.0.0.1", localServer.lastRequest!!.url.host)
+        // 执行器入口同样过策略：公网明文未放行时根本不发请求
         val cleartextServer = FakeServer { respond(it, "ok".toByteArray()) }
         try {
             executor(cleartextServer, allowCleartext = false)

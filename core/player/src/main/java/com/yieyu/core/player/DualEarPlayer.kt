@@ -101,6 +101,8 @@ class DualEarPlayer @Inject constructor(
     private val mainPlayer: MusicPlayer,
     private val dataUsage: DataUsageRepository,
 ) {
+    // 拉流与主播放器同一旧口径：DefaultHttpDataSource + 跨协议
+    // 重定向跟随（见 LegacyStreamingPolicy），http 直链直接播。
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _state = MutableStateFlow(DualEarState())
@@ -427,8 +429,7 @@ class DualEarPlayer @Inject constructor(
                     /* handleAudioFocus = */ false,
                 )
                 .setHandleAudioBecomingNoisy(true)
-                // 与主播放器同一组秒播缓冲参数（PlaybackBufferPolicy）
-                .setLoadControl(com.yieyu.core.player.playback.instantLoadControl())
+                // 缓冲同主播放器回旧版 Media3 默认 LoadControl
                 .build()
             val ear = Ear(side, processor, player)
             player.addListener(object : Player.Listener {

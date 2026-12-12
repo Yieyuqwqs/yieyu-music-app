@@ -35,7 +35,6 @@ import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.domain.repository.PlaybackSettings
-import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.nativebridge.NativeAudioBridge
@@ -77,11 +76,9 @@ import com.yieyu.core.player.playback.PlaybackFeatureMath
 import com.yieyu.core.player.playback.PrefetchPolicy
 import com.yieyu.core.player.playback.DefinitiveResolveFailure
 import com.yieyu.core.player.playback.UrlResolver
-import com.yieyu.core.player.playback.instantLoadControl
 import com.yieyu.core.player.service.PlaybackServiceStarter
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -99,7 +96,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import okhttp3.OkHttpClient
 
 /**
  * warmUp 解析成功后是否要 (重新) prepare（纯逻辑，单测守）。
@@ -107,8 +103,7 @@ import okhttp3.OkHttpClient
  * 此前只在 STATE_IDLE 时 prepare：解析期间播放器若已进
  * STATE_BUFFERING（懒解析地址已被 Loader 摸过、或上一首的
  * 缓冲态还没退），解析成功也不再 prepare，Loader 不会自己
- * 回头重开已失败/未就绪的源，界面就卡在「缓冲中」等看门狗
- * 30 秒。除 STATE_ENDED（已播完，prepare 会把结束态搅乱）
+ * 回头重开已失败/未就绪的源，界面就卡在「缓冲中」。除 STATE_ENDED（已播完，prepare 会把结束态搅乱）
  * 外一律 prepare：READY/BUFFERING 下 Media3 对已 prepared
  * 的源是无操作、对出错待重试的源则真重试，两种情况都安全。
  */
@@ -139,11 +134,9 @@ class ExoMusicPlayer @Inject constructor(
     private val artworkCache: ArtworkCache,
     private val artworkSource: ArtworkSource,
     private val serviceStarter: PlaybackServiceStarter,
-    private val remoteApiSettings: RemoteApiSettings,
     private val dataUsage: DataUsageRepository,
     private val spatialPlacementStore: SpatialPlacementStore,
     private val podcastStore: PodcastStore,
-    okHttpClient: OkHttpClient,
 ) : MusicPlayer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -198,28 +191,13 @@ class ExoMusicPlayer @Inject constructor(
 
     private val resolver = ResolvingDataSource.Resolver { dataSpec -> resolveFromCache(dataSpec) }
 
-    /**
-     * 播放流专用派生 client：与解析/搜索共用连接池（同 CDN 下一首
-     * 复用 TLS 连接），但摘掉全部拦截器——播放字节已由
-     * onNetworkBytes 计量，走 DataUsageInterceptor 会双计；
-     * 凭据/明文守卫是给网关密钥的，不该拦 CDN 直链（与旧
-     * DefaultHttpDataSource 行为保持一致）。跨协议重定向关掉，
-     * 防 Cookie/Referer 被带到 http 明文（同旧口径）。
-     * 不设 callTimeout：整首歌是一次长请求，设了会中途掐流。
-     */
-    private val playbackHttpClient: OkHttpClient = okHttpClient.newBuilder()
-        .apply {
-            interceptors().clear()
-            networkInterceptors().clear()
-        }
-        .followSslRedirects(false)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
-
+    // 拉流恢复旧版口径：DefaultHttpDataSource（不传 OkHttp client），
+    // 跨协议重定向跟随、20/25 秒超时，见 LegacyStreamingPolicy。
+    // 秒播批换 OkHttpDataSource + 关跨协议重定向后真机放不了歌，
+    // 连接池复用的收益不值得拿能播换。直链 http/https 都直接播
+    // （旧版口径）；明文开关只管网关接口请求，不堵拉流。
     private val httpFactory = HeaderAwareDataSources.create(
         context = appContext,
-        okHttpClient = playbackHttpClient,
         headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
         // 主链 403/断流时 DataSource 层直接切同流备用 CDN，不整首重解析
         backupUrlFor = { uri -> urlResolver.backupUrlFor(uri.toString()) },
@@ -407,9 +385,11 @@ class ExoMusicPlayer @Inject constructor(
         // 耳机拔出也没有独立开关。两处都关掉，避免双重处理打架。
         .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
         .setHandleAudioBecomingNoisy(false)
-        // 秒播缓冲：首播只攒 800ms 媒体时长就出声（默认 2.5s 是视频口径），
-        // 参数论证见 PlaybackBufferPolicy
-        .setLoadControl(instantLoadControl())
+        // 缓冲恢复旧版：不设 LoadControl，吃 Media3 默认值
+        // （min/max 50s、首播 2.5s）。秒播批的 800ms 首播与
+        // 拉流栈更换同批上线、真机放不了歌，先整体回旧口径
+        // 排除变量；instantLoadControl 保留未删，验证能播后
+        // 可单独再开。
         .build()
 
     /**
@@ -620,9 +600,6 @@ class ExoMusicPlayer @Inject constructor(
     private var recoveryJob: Job? = null
     private var warmUpJob: Job? = null
 
-    /** STATE_BUFFERING 看门狗（慢滴流 CDN 能让 Exo 永远缓冲不出错） */
-    private var bufferWatchdogJob: Job? = null
-
     /** setQueue 首曲解析任务：快速连点不同歌时直接取消旧解析，不只是代次作废 */
     private var setQueueJob: Job? = null
 
@@ -779,10 +756,8 @@ class ExoMusicPlayer @Inject constructor(
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     updateState { it.copy(isBuffering = true) }
-                    startBufferWatchdog()
                 }
                 Player.STATE_READY -> {
-                    bufferWatchdogJob?.cancel()
                     logPlayback(
                         "state READY durationMs=${exoPlayer.duration} " +
                             "playWhenReady=${exoPlayer.playWhenReady}",
@@ -795,7 +770,6 @@ class ExoMusicPlayer @Inject constructor(
                     }
                 }
                 Player.STATE_ENDED -> {
-                    bufferWatchdogJob?.cancel()
                     // 淡出包络不能残留到下一轮播放
                     fadeInJob?.cancel()
                     setEnvelopeVolume(1f)
@@ -809,7 +783,6 @@ class ExoMusicPlayer @Inject constructor(
                     }
                 }
                 Player.STATE_IDLE -> {
-                    bufferWatchdogJob?.cancel()
                     updateState { it.copy(isBuffering = false) }
                 }
                 else -> Unit
@@ -3304,36 +3277,6 @@ class ExoMusicPlayer @Inject constructor(
         return dataSpec.buildUpon().setUri(Uri.parse(entry.url)).build()
     }
 
-    /**
-     * 缓冲看门狗：进入 STATE_BUFFERING 后 [BUFFER_WATCHDOG_MS] 仍未
-     * READY、进度未推进且用户仍想播 → 判定流卡死（慢滴流/半开连接
-     * 时 Exo 不报错、readTimeout 也可能被零星字节续命），进自愈链
-     * 重解析/降档/报错，绝不无限「缓冲中」。READY/ENDED/IDLE 取消。
-     */
-    private fun startBufferWatchdog() {
-        bufferWatchdogJob?.cancel()
-        val gen = queueGen
-        val songKey = _state.value.currentSong?.let { keyOf(it) } ?: return
-        val startPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
-        bufferWatchdogJob = scope.launch {
-            delay(BUFFER_WATCHDOG_MS)
-            if (isReleased || gen != queueGen) return@launch
-            if (exoPlayer.playbackState != Player.STATE_BUFFERING) return@launch
-            if (!exoPlayer.playWhenReady) return@launch
-            if (_state.value.currentSong?.let { keyOf(it) } != songKey) return@launch
-            if (exoPlayer.currentPosition > startPosition + 1_000L) return@launch
-            if (recoveryJob?.isActive == true) return@launch
-            logPlaybackWarn("buffer watchdog fired songKeyPlatform=${songKey.substringBefore('|')}")
-            recoveryJob = scope.launch {
-                recoverFromFailure(
-                    null, gen,
-                    failureMessage = "缓冲超时（${BUFFER_WATCHDOG_MS / 1000} 秒未出声），" +
-                        "已尝试重新解析",
-                )
-            }
-        }
-    }
-
     /** 缓存里没有 → 异步解析 → 重新 prepare（ExoPlayer 会重新走 DataSource.open） */
     private suspend fun warmUpThenPrepare(songKey: String, gen: Long) {
         if (isReleased || gen != queueGen) return
@@ -3352,7 +3295,7 @@ class ExoMusicPlayer @Inject constructor(
         )
         if (outcome.cached != null) {
             // 非 IDLE 也 prepare（见 WarmUpPreparePolicy）：BUFFERING
-            // 时不 prepare 会卡缓冲等看门狗；READY/BUFFERING 下
+            // 时不 prepare 会卡缓冲；READY/BUFFERING 下
             // 对已 prepared 的源是无操作，不打断正在播的流
             if (WarmUpPreparePolicy.shouldPrepare(exoPlayer.playbackState)) {
                 runCatching { exoPlayer.prepare() }
@@ -3374,7 +3317,7 @@ class ExoMusicPlayer @Inject constructor(
      * [resolveError] 非空 = 纯解析失败（通道链+降档+换源已穷尽且有
      * 总超时）：跳过全部重解析直接收尾——以前这里同音质+逐档把整链
      * 再跑最多 5 遍，是「无限缓冲」的放大器。[failureMessage] 是
-     * 流级失败的人读原因（缓冲看门狗），仍走重解析自愈。
+     * 流级失败的人读原因，仍走重解析自愈。
      * 流级自愈本身也有总预算 [RECOVER_TIMEOUT_MS]，到点收尾报错；
      * 每步解析只拿到剩余预算，单步不能把总封顶顶穿。
      * 明确无链（试听/无版权/404 类，见 DefinitiveResolveFailure）
@@ -3437,7 +3380,7 @@ class ExoMusicPlayer @Inject constructor(
         RECOVER_TIMEOUT_MS - (System.currentTimeMillis() - recoverStartedAt)
 
     /**
-     * https 直链拉不动、且用户已显式允许明文：先回退 toHttps 前的 http 地址，
+     * https 直链拉不动：先回退 toHttps 前的 http 地址（不看明文开关），
      * 比降音质更对症。每首歌只试一次。true = 已回退重建，收工。
      */
     private fun tryCleartextFallback(
@@ -3448,7 +3391,9 @@ class ExoMusicPlayer @Inject constructor(
         val entry = failedEntry ?: return false
         val fallbackUrl = entry.fallbackUrl ?: return false
         if (fallbackUrl == entry.url) return false
-        if (!remoteApiSettings.allowCleartext() || !fallbackTried.add(songKey)) return false
+        // https 拉不动就回退原始 http（旧版口径）：不看明文开关，
+        // 开关只管网关接口请求，不许堵已取到的直链播放。
+        if (!fallbackTried.add(songKey)) return false
         urlResolver.put(
             UrlResolver.keyOf(songKey, qualityFor(song)),
             entry.copy(url = fallbackUrl, fallbackUrl = null),
@@ -4597,9 +4542,6 @@ class ExoMusicPlayer @Inject constructor(
 
         /** 流级失败自愈总预算（同音质+逐档重解析封顶） */
         const val RECOVER_TIMEOUT_MS = 40_000L
-
-        /** STATE_BUFFERING 看门狗：超时未 READY 且进度未推进即自愈 */
-        const val BUFFER_WATCHDOG_MS = 30_000L
 
         /** 首部静音裁剪余量：位置距内容起点不足 500ms 就不跳了，免得跳过头/抖动 */
         const val HEAD_TRIM_MARGIN_MS = 500L

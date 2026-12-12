@@ -62,6 +62,79 @@ class ResolvePriorityTest {
     }
 
     @Test
+    fun plan_defaultOrderKeepsGatewaySerialFirst() {
+        // 默认序旧路不回归：网关先串行走，直连/自定义只作竞速兜底
+        val plan = ResolvePlan.of(ResolveChannel.DEFAULT_ORDER, emptySet())
+        assertEquals(emptyList<ResolveChannel>(), plan.beforeGateway)
+        assertTrue(plan.gatewayEnabled)
+        assertEquals(
+            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
+            plan.afterGateway,
+        )
+        // 默认序下关掉自定义：仍是网关优先、直连兜底
+        val noCustom = ResolvePlan.of(
+            ResolveChannel.DEFAULT_ORDER, setOf(ResolveChannel.CUSTOM),
+        )
+        assertEquals(emptyList<ResolveChannel>(), noCustom.beforeGateway)
+        assertEquals(listOf(ResolveChannel.DIRECT), noCustom.afterGateway)
+    }
+
+    @Test
+    fun plan_customFirstRunsBeforeGateway() {
+        // 用户把自定义排第一：先走脚本，网关只作后备，直连最后
+        val plan = ResolvePlan.of(
+            listOf(
+                ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+            ),
+            emptySet(),
+        )
+        assertEquals(listOf(ResolveChannel.CUSTOM), plan.beforeGateway)
+        assertTrue(plan.gatewayEnabled)
+        assertEquals(listOf(ResolveChannel.DIRECT), plan.afterGateway)
+        // 自定义+直连都排网关前：两者先竞速（序即优先级），全败才网关
+        val both = ResolvePlan.of(
+            listOf(
+                ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
+            ),
+            emptySet(),
+        )
+        assertEquals(
+            listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
+            both.beforeGateway,
+        )
+        assertEquals(emptyList<ResolveChannel>(), both.afterGateway)
+    }
+
+    @Test
+    fun plan_gatewayDisabledOrFirst() {
+        // 网关关掉：其余按用户序竞速，没有串行阶段
+        val noGateway = ResolvePlan.of(
+            listOf(
+                ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+            ),
+            setOf(ResolveChannel.GATEWAY),
+        )
+        assertFalse(noGateway.gatewayEnabled)
+        assertEquals(
+            listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
+            noGateway.beforeGateway,
+        )
+        assertEquals(emptyList<ResolveChannel>(), noGateway.afterGateway)
+        // 用户把网关排第一：网关先走，其余兜底（与旧路同形）
+        val gatewayFirst = ResolvePlan.of(
+            listOf(
+                ResolveChannel.GATEWAY, ResolveChannel.CUSTOM, ResolveChannel.DIRECT,
+            ),
+            emptySet(),
+        )
+        assertEquals(emptyList<ResolveChannel>(), gatewayFirst.beforeGateway)
+        assertEquals(
+            listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
+            gatewayFirst.afterGateway,
+        )
+    }
+
+    @Test
     fun localFile_prefixDetectionAndUriExtraction() {
         val local = Song(
             id = "local:content://com.android.externalstorage.documents/tree/primary%3AMusic",

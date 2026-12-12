@@ -1,5 +1,7 @@
 package com.yieyu.core.customsource
 
+import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
+
 /**
  * 落雪式 JS 自定义源的数据模型与沙箱限额。
  *
@@ -42,8 +44,12 @@ object SandboxLimits {
      */
     const val EVALUATE_TIMEOUT_MS = 10_000L
 
-    /** 一次 musicUrl 解析的总超时（含脚本内多次请求） */
-    const val RESOLVE_TIMEOUT_MS = 30_000L
+    /**
+     * 一次 musicUrl 解析的总超时（含全部脚本 × 音质梯子、脚本内多次请求）。
+     * 与组装层自定义通道预算同源（domain 常量）：通道预算在此之上加余量，
+     * 脚本不会被通道预算先掐死。
+     */
+    const val RESOLVE_TIMEOUT_MS = CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 
     /** 导入探活（跑顶层 + 等 inited）的总超时 */
     const val INIT_TIMEOUT_MS = 15_000L

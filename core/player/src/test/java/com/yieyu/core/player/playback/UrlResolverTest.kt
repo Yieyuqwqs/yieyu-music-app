@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.player.OfflineAudioCache
@@ -151,6 +152,63 @@ class UrlResolverTest {
             assertTrue(e.message!!.contains("QQ 试听拦截"))
             assertTrue(e.message!!.contains("未匹配到"))
         }
+    }
+
+    @Test
+    fun resolve_crossFindTransientSearchFailure_notNegativeCached() = runBlocking {
+        // 第一轮各平台搜索全瞬时失败（断连），第二轮恢复：
+        // 失败结果若进 10 分钟负缓存，第二次换源会直接放弃。
+        var searchRounds = 0
+        val flaky = object : MusicRepository {
+            override suspend fun search(
+                keyword: String,
+                page: Int,
+                pageSize: Int,
+                platform: MusicPlatform?,
+            ): List<Song> {
+                if (searchRounds == 0) throw IllegalStateException("connection reset")
+                return listOf(
+                    Song(
+                        id = "cand-${platform?.name}",
+                        title = "晴天",
+                        artist = "周杰伦",
+                        durationMs = 269_000L,
+                        source = platform ?: MusicPlatform.NETEASE,
+                    ),
+                )
+            }
+
+            override suspend fun getPlayUrl(
+                songId: String,
+                quality: AudioQuality,
+                source: MusicPlatform,
+            ): PlayUrl = throw IllegalStateException("stub")
+
+            override suspend fun getLyric(song: Song): Lyric = Lyric.EMPTY
+        }
+        val target = Song(
+            id = "mid1", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val resolver = UrlResolver(
+            PlayUrlProvider { song, _ ->
+                if (song.source == MusicPlatform.QQ) {
+                    throw IllegalStateException("QQ 试听拦截")
+                }
+                ResolvedSource("https://x/${song.source.name}.mp3")
+            },
+            flaky,
+        )
+        try {
+            resolver.resolve(target, AudioQuality.HIGH)
+            fail("第一轮搜索全失败应抛错")
+        } catch (_: IllegalStateException) {
+            // 预期
+        }
+        searchRounds = 1
+        val cached = resolver.resolve(target, AudioQuality.HIGH, force = true)
+        assertTrue(cached.actualSource != MusicPlatform.QQ)
+        assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
     }
 
     @Test
@@ -594,10 +652,21 @@ class UrlResolverTest {
             ResolveRace.GATEWAY_LANE_BUDGET_MS >
                 ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
         )
-        // 换源候选预算必须容得下最慢 lane + 宽限封顶
+        // 自定义通道预算必须容得下脚本总预算（梯子多档不被通道掐死）
+        assertTrue(
+            ResolveRace.CUSTOM_LANE_BUDGET_MS >=
+                CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS + ResolveRace.LANE_BUDGET_SLACK_MS,
+        )
+        // 解析总超时必须容得下脚本跑满 + 网关兜底，否则总封顶先掐死
+        assertTrue(
+            UrlResolver.RESOLVE_TIMEOUT_MS >=
+                ResolveRace.CUSTOM_LANE_BUDGET_MS +
+                ResolveRace.GATEWAY_LANE_BUDGET_MS,
+        )
+        // 换源候选预算必须容得下最慢 lane（自定义）+ 宽限封顶
         assertTrue(
             UrlResolver.CROSS_CANDIDATE_BUDGET_MS >=
-                ResolveRace.GATEWAY_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS,
+                ResolveRace.CUSTOM_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS,
         )
     }
 

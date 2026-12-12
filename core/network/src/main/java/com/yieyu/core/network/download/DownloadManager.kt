@@ -1,6 +1,7 @@
 package com.yieyu.core.network.download
 
 import android.net.Uri
+import com.yieyu.core.domain.util.CleartextPolicy
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
@@ -342,8 +343,11 @@ class DownloadManager @Inject constructor(
             add(resolved.url)
             // 同流备用 CDN 链（哔哩 backupUrl，https）：主链拉不动直接切，带同一套 headers
             resolved.backupUrl?.takeIf { it != resolved.url }?.let { add(it) }
-            // https 升级版拉不动时的回退：仅当用户已显式允许明文（CleartextGuard 同样会把关）
-            resolved.fallbackUrl?.takeIf { settings.allowCleartext() }?.let { add(it) }
+            // https 升级版拉不动时的回退：本地/局域网 http 自动放行，
+            // 公网 http 仅当用户已显式允许明文（CleartextGuard 同样会把关）
+            resolved.fallbackUrl
+                ?.takeIf { !CleartextPolicy.shouldBlockUrl(it, settings.allowCleartext()) }
+                ?.let { add(it) }
         }
         for ((index, url) in urls.withIndex()) {
             val hasFallback = index < urls.lastIndex

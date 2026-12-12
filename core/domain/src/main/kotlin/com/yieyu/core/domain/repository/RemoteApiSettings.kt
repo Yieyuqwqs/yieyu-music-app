@@ -32,11 +32,13 @@ interface RemoteApiSettings {
     fun updateGatewayCardKey(value: String) = Unit
 
     /**
-     * 是否允许明文 http（**默认 false**）。
+     * 是否允许**公网**明文 http（**默认 false**）。
      *
-     * 为什么默认关：解析服务返回的音频直链若走 http，中间人可替换成任意内容，
-     * 用户听到的就不是他点的歌了。自建网关常常没有证书，所以给开关，
-     * 但必须由用户显式打开（开关文案里写明风险）。
+     * 本机/局域网 http（127.0.0.1、localhost、192.168.x.x 等自建网关）
+     * 自动放行、不看这个开关——流量不出本机/内网，没有公网中间人。
+     * 开关只管公网：解析服务返回的音频直链若走公网 http，中间人可
+     * 替换成任意内容，用户听到的就不是他点的歌了，所以公网明文必须
+     * 由用户显式打开（开关文案里写明风险）。判定见 CleartextPolicy。
      */
     fun allowCleartext(): Boolean = false
 

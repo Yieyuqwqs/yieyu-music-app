@@ -2,6 +2,8 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.domain.util.CleartextPolicy
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -79,6 +81,84 @@ object SourceProtocol {
      */
     fun authstValue(gatewayCardKey: String, apiKey: String): String =
         gatewayCardKey.trim().ifBlank { apiKey.trim() }
+
+    /**
+     * 落盘的 BASE_URL 算不算「用户显式保存的自建网关」。
+     *
+     * 难点只有一个地址：旧版出厂默认就是本机网关 `http://127.0.0.1:1101`，
+     * 老版本保存任何设置都会把预填的这个值一起落盘——那份落盘不代表用户
+     * 真在用本机网关（手机上没这个服务），必须回落云端默认、远程可覆盖。
+     * 但用户**真的**在用本机网关时填的也是这个地址，两者字面完全相同，
+     * 只能靠保存动作本身区分：
+     * - [explicitSaved]：新版本每次保存非默认地址都打的显式标记，有标记
+     *   就是用户亲手保存的，含 127.0.0.1:1101 本身，不回落、远程不覆盖；
+     * - [hasExplicitCompanionConfig]：旧版本已保存用户的补救信号——同批
+     *   落盘的 API_KEY/KEY_HEADER/KEY_IN_QUERY 与出厂默认不同、或用户
+     *   开过明文开关，说明他是冲着这个网关配的（典型：填了地址+KEY），
+     *   同样按显式保存处理，不必让他升级后重填一遍；
+     * - 两者都没有的旧落盘 127.0.0.1:1101 = 出厂预填，不算自定义。
+     *
+     * 其余非默认地址只可能来自用户输入（出厂默认只有云端与旧本机两个），
+     * 一律算自定义；与当前默认相同不算（设置页预填默认点保存不能把
+     * 默认地址钉死，远程热更默认服务还要能跟上）。
+     */
+    fun isCustomizedGateway(
+        storedBase: String?,
+        explicitSaved: Boolean,
+        defaultBase: String,
+        legacyFactoryBase: String,
+        hasExplicitCompanionConfig: Boolean,
+    ): Boolean {
+        val stored = normalizeBase(storedBase.orEmpty())
+        if (stored.isBlank()) return false
+        if (stored == normalizeBase(defaultBase)) return false
+        if (stored == normalizeBase(legacyFactoryBase)) {
+            return explicitSaved || hasExplicitCompanionConfig
+        }
+        return true
+    }
+
+    // ------------------------------------------------------------ LX 密钥发送
+
+    /**
+     * LX-Source 网关密钥的发送形态：**请求头与 query 二选一，绝不同时发**。
+     * 探测（GET /api/v0/）与正式取链（GET /api/v0/url/...）共用这一套，
+     * 免得探测带了 key、正式请求没带（或反过来）这种查不出来的不一致。
+     *
+     * [keyInQuery] = true 时密钥进 `?key=`（见 [lxKeyUrl]），请求头不发；
+     * 否则进请求头，头名取用户配置的 KEY_HEADER，空白回落
+     * [RemoteApiSettings.DEFAULT_KEY_HEADER]（LX-Source 认的 X-Request-Key）。
+     * 密钥为空返回 null（无密钥网关不发空头）。
+     */
+    fun lxKeyHeader(apiKey: String, keyHeader: String, keyInQuery: Boolean): Pair<String, String>? {
+        val key = apiKey.trim()
+        if (key.isEmpty() || keyInQuery) return null
+        val name = keyHeader.trim().ifBlank { RemoteApiSettings.DEFAULT_KEY_HEADER }
+        return name to key
+    }
+
+    /** [lxKeyHeader] 的 query 形态：keyInQuery 时把密钥拼进 `?key=`，否则原样返回 */
+    fun lxKeyUrl(url: String, apiKey: String, keyInQuery: Boolean): String {
+        val key = apiKey.trim()
+        if (key.isEmpty() || !keyInQuery) return url
+        val separator = if (url.contains('?')) "&" else "?"
+        val encoded = java.net.URLEncoder.encode(key, "UTF-8").replace("+", "%20")
+        return "$url${separator}key=$encoded"
+    }
+
+    /**
+     * 网关类型探测顺序：**本机/局域网地址先探 LX，公网地址先探 IKUN**。
+     *
+     * 本机/局域网网关几乎都是自建 LX-Source（127.0.0.1:1101 这类 Go 网关）：
+     * 先打 IKUN 的 POST /app/getUrl 到它身上，轻则 404 白等一轮，重则
+     * 未知路径处理慢/挂住，把点歌拖住；先探 GET /api/v0/ 源清单，
+     * 命中直接定型，根本不打 IKUN 探针。公网默认服务是 IKUN 系，
+     * 维持原串行口径（先 IKUN、没命中再探 LX），行为不变。
+     */
+    fun probeLxFirst(base: String): Boolean {
+        val host = runCatching { java.net.URI(normalizeBase(base)).host }.getOrNull()
+        return host != null && CleartextPolicy.isLocalOrPrivateHost(host)
+    }
 
     // ------------------------------------------------------------ 探测瞬时失败
 
@@ -165,31 +245,41 @@ object SourceProtocol {
         if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) {
             // 没有协议：本机/内网（或带端口的内网地址）走 http，其余走 https。
             // 注意不能用 startsWith("192.168.") 判断内网——192.168.evil.com 是公网域名。
-            val host = base.substringBefore('/').substringBefore(':')
+            val host = hostOfAuthority(base.substringBefore('/'))
             base = if (isPrivateHost(host)) "http://$base" else "https://$base"
         }
         val authority = base.substringAfter("://").substringBefore('/')
         if (authority.isBlank() || '@' in authority) return ""
-        val host = authority.substringBefore(':')
-        val port = authority.substringAfter(':', "")
+        val host = hostOfAuthority(authority)
+        val port = portOfAuthority(authority)
         if (host.isBlank() || (port.isNotEmpty() && ((port.toIntOrNull() ?: 0) !in 1..65535))) return ""
         base = base.trimEnd('/')
         base = base.replace(Regex("/api/v0/*$", RegexOption.IGNORE_CASE), "")
         return base.trimEnd('/')
     }
 
-    /** 本机/局域网主机（自建网关常见形态）；公网域名哪怕长得像 IP 前缀也不算 */
-    fun isPrivateHost(host: String): Boolean {
-        val h = host.trim().trim('[', ']').lowercase()
-        if (h == "localhost" || h == "::1") return true
-        val parts = h.split('.')
-        if (parts.size != 4) return false
-        val octets = parts.map { it.toIntOrNull() ?: return false }
-        if (octets.any { it !in 0..255 }) return false
-        return octets[0] == 127 || octets[0] == 10 ||
-            (octets[0] == 192 && octets[1] == 168) ||
-            (octets[0] == 172 && octets[1] in 16..31)
-    }
+    /** authority 里拆 host：IPv6 字面量 [::1]:1101 的 host 是 ::1，不是 "[" */
+    private fun hostOfAuthority(authority: String): String =
+        if (authority.startsWith("[")) {
+            authority.substringAfter('[').substringBefore(']')
+        } else {
+            authority.substringBefore(':')
+        }
+
+    /** authority 里拆 port（无端口返回空串）；IPv6 只认 ] 后面的 :port */
+    private fun portOfAuthority(authority: String): String =
+        if (authority.startsWith("[")) {
+            authority.substringAfter(']', "").removePrefix(":")
+        } else {
+            authority.substringAfter(':', "")
+        }
+
+    /**
+     * 本机/局域网主机（自建网关常见形态）；公网域名哪怕长得像 IP 前缀也不算。
+     * 判定本体在 domain 的 [CleartextPolicy]（网关请求/直链播放/地址补协议
+     * 三处共用同一口径，不许各写一份慢慢漂移）。
+     */
+    fun isPrivateHost(host: String): Boolean = CleartextPolicy.isLocalOrPrivateHost(host)
 
     /** 直链必须是带 host 的 http(s)；file:/content:/javascript: 之类一律拒绝 */
     fun isValidHttpUrl(url: String?): Boolean {
@@ -242,8 +332,19 @@ object SourceProtocol {
     fun isErrorPlaceholder(url: String?): Boolean =
         url.isNullOrBlank() || ERROR_PLACEHOLDER.containsMatchIn(url)
 
-    /** 音频直链统一走 https（实测同样 206） */
-    fun toHttps(url: String): String = url.replace(Regex("^http://", RegexOption.IGNORE_CASE), "https://")
+    /**
+     * 音频直链统一走 https（公网 CDN 实测同样 206）。
+     * **本机/局域网直链不升级**：本地网关自己代理/回源的
+     * `http://127.0.0.1:1101/...` 根本没有 TLS，硬改 https 只会让
+     * 播放器去跟一个明文端口做握手、必然失败，还得等回退逻辑救；
+     * 本地 http 本就自动放行（见 [CleartextPolicy]），原样交出去即可。
+     */
+    fun toHttps(url: String): String {
+        if (!url.startsWith("http://", ignoreCase = true)) return url
+        val host = runCatching { java.net.URI(url).host }.getOrNull()
+        if (host != null && CleartextPolicy.isLocalOrPrivateHost(host)) return url
+        return "https://" + url.substring("http://".length)
+    }
 
     // ------------------------------------------------------------ 音质词汇
 
