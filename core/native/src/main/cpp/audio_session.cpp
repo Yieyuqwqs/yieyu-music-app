@@ -310,7 +310,7 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     store_snapshot(session->orbit8d, std::shared_ptr<Orbit8dHolder>());
 }
 
-extern "C" void yieyu_process_block(yieyu_session *raw,
+extern "C" int yieyu_process_block(yieyu_session *raw,
                                     const int16_t *in, int sample_count,
                                     int16_t *out,
                                     float gain, int apply_gain,
@@ -322,8 +322,9 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
         stats->samples = 0;
     }
     auto session = acquire(raw);
-    if (!session || in == nullptr || sample_count <= 0) return;
-    if (session->dead.load() != 0) return;
+    /* 失败必须如实返回 0：out 没写过，调用方靠返回值回退直传 */
+    if (!session || in == nullptr || sample_count <= 0) return 0;
+    if (session->dead.load() != 0) return 0;
 
     struct timespec ts_start;
     clock_gettime(CLOCK_MONOTONIC, &ts_start);
@@ -560,6 +561,7 @@ extern "C" void yieyu_process_block(yieyu_session *raw,
     if (block_ns > 0.0 && (double) elapsed_ns > block_ns * 0.5) {
         session->over_budget.fetch_add(1, std::memory_order_relaxed);
     }
+    return 1;
 }
 
 extern "C" void yieyu_session_get_timing(yieyu_session *raw,

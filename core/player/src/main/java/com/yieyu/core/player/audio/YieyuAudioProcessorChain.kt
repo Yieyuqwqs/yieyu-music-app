@@ -70,6 +70,8 @@ class YieyuAudioProcessorChain(
     /** 高质量开关（UI 线程调）：立即按当前倍速/变调重新路由 */
     fun setHqEnabled(enabled: Boolean) {
         hqEnabled = enabled
+        // 声码器内核按需建/释放：默认关时 configure 不建 native 内核
+        vocoder.setHqWanted(enabled)
         route()
     }
 

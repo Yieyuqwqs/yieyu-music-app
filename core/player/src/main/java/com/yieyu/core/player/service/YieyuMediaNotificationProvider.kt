@@ -313,10 +313,24 @@ class YieyuMediaNotificationProvider(
 
     // ---------------------------------------------------------------- 封面
 
-    /** 当前封面的缓存键：字节哈希优先，其次 URL；都没有就是没封面 */
+    /**
+     * 当前封面的缓存键：字节指纹优先，其次 URL；都没有就是没封面。
+     * 指纹只采样（长度 + 均匀 32 点）：createNotification 在主线程被
+     * media3 按状态变化频繁调用，对整张封面 contentHashCode 是
+     * 每次几百 KB 的主线程扫描，与播放状态广播抢主线程。
+     */
     private fun artworkKeyOf(metadata: MediaMetadata?): String? = when {
-        metadata?.artworkData?.isNotEmpty() == true ->
-            "data:" + metadata.artworkData!!.contentHashCode()
+        metadata?.artworkData?.isNotEmpty() == true -> {
+            val data = metadata.artworkData!!
+            var hash = data.size
+            val step = maxOf(1, data.size / 32)
+            var i = 0
+            while (i < data.size) {
+                hash = hash * 31 + data[i]
+                i += step
+            }
+            "data:$hash"
+        }
         else -> metadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() }?.let { "uri:$it" }
     }
 

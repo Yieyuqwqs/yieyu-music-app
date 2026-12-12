@@ -6,6 +6,8 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ResolveChannel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -153,7 +155,12 @@ class CustomSourceResolver(
         song: Song,
         code: String,
         qualityWord: String,
-    ): String {
+    ): String = withContext(Dispatchers.Default) {
+        // 播放解析协程跑在 Main（ExoMusicPlayer scope）：沙箱 close()
+        // 是同步等 native 关完（最坏 CLOSE_TIMEOUT 2 秒），留在调用
+        // 线程就是冻 Main、连带堵住 prepare/playWhenReady 与状态回调。
+        // 整段会话切 Default，close 阻塞的只是后台线程；取消时
+        // finally 仍在本上下文执行，门照常释放后才返回。
         val sandbox = QuickJsSandbox(script, source.meta, http)
         try {
             try {
@@ -179,7 +186,7 @@ class CustomSourceResolver(
             // 形态校验（scheme/host/占位音频）+ 目标封禁（元数据端点）：
             // 返回的直链与脚本自己发的请求同一把锁，不能让播放器替它
             // 去连沙箱不许连的地址。校验失败降档可能拿到正常直链。
-            return SandboxHttpPolicy.validateReturnedUrl(LxProtocol.validatePlayUrl(raw))
+            return@withContext SandboxHttpPolicy.validateReturnedUrl(LxProtocol.validatePlayUrl(raw))
         } finally {
             sandbox.close()
         }

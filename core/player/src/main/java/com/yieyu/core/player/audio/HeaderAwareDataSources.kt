@@ -176,7 +176,11 @@ internal class HeaderInjectingDataSource(
     private val metering = NetworkBytesAggregator()
 
     override fun addTransferListener(transferListener: TransferListener) {
-        if (transferListener !in listeners) listeners += transferListener
+        // 同一监听重复注册只登记一次：旧写法每次都转发给 delegate，
+        // DefaultHttpDataSource 内部列表重复累积，带宽统计被重复回调
+        // （桥接重复注册）；新 delegate 在 openDelegate 里统一补登记。
+        if (transferListener in listeners) return
+        listeners += transferListener
         delegate?.addTransferListener(transferListener)
     }
 

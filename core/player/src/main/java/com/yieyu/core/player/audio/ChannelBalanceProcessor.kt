@@ -47,6 +47,19 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
         this.monoMode = monoMode
     }
 
+    /**
+     * 真旁路：立体声 + 中性（居中且单耳关）时整段停用，sink
+     * 跳过 queueInput，默认状态不再每块拷贝。拖滑杆下一块即
+     * 激活，跟手不变。单声道保持激活做声道复制（configure
+     * 声明立体声输出，跳过会让下游误读格式）。
+     */
+    override fun isActive(): Boolean {
+        if (!super.isActive() || !active) return false
+        if (inputAudioFormat.channelCount == 1) return true
+        if (bypass) return false
+        return !ChannelBalanceLogic.isNeutral(balance, monoMode)
+    }
+
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {

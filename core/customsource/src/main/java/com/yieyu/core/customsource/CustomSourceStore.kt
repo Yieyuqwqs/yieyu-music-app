@@ -206,14 +206,17 @@ class CustomSourceStore(
     }
 
     /** 探活：沙箱里跑顶层拿声明，不派发 musicUrl */
-    suspend fun probe(script: String, meta: ScriptMeta): SandboxInitOutcome {
-        val sandbox = QuickJsSandbox(script, meta, http)
-        try {
-            return sandbox.initialize()
-        } finally {
-            sandbox.close()
+    suspend fun probe(script: String, meta: ScriptMeta): SandboxInitOutcome =
+        withContext(Dispatchers.Default) {
+            // 同 CustomSourceResolver：close() 同步等 native 关完，
+            // 不能落在调用方线程（设置页探活多在 Main）冻住界面。
+            val sandbox = QuickJsSandbox(script, meta, http)
+            try {
+                sandbox.initialize()
+            } finally {
+                sandbox.close()
+            }
         }
-    }
 
     /**
      * 探活通过后的落盘提交（锁内、不可取消、失败全回滚）。

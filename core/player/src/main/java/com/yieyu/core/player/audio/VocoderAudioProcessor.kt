@@ -46,8 +46,48 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     @Volatile
     var onUsabilityChanged: (() -> Unit)? = null
 
+    @Volatile
     private var vocoder: NativeVocoder? = null
     private var scratchIn: ByteBuffer? = null
+
+    /**
+     * 高质量路由是否被请求（链下发）。默认 false：configure 不建
+     * native 内核，默认播放路径零声码器成本；开启时按最近一次
+     * configure 的格式补建，关闭时释放。格式未到时只记意图。
+     */
+    @Volatile
+    private var hqWanted: Boolean = false
+
+    @Volatile
+    private var configuredFormat: AudioProcessor.AudioFormat? = null
+
+    private val kernelLock = Any()
+
+    fun setHqWanted(wanted: Boolean) {
+        hqWanted = wanted
+        if (!wanted) {
+            synchronized(kernelLock) { releaseVocoderLocked() }
+            setUsable(false)
+            return
+        }
+        val format = configuredFormat ?: return
+        val ready = synchronized(kernelLock) {
+            vocoder != null || createVocoderLocked(format)
+        }
+        setUsable(ready)
+    }
+
+    /** kernelLock 内调用；建好后发布 usable（回调在锁外触发） */
+    private fun createVocoderLocked(format: AudioProcessor.AudioFormat): Boolean {
+        val core = NativeVocoder(format.sampleRate, format.channelCount)
+        if (!core.isReady) {
+            core.close()
+            return false
+        }
+        vocoder = core
+        core.setSpeedPitch(speed, pitchRatio)
+        return true
+    }
 
     /** 链下发：speed 0.5-2.0、pitchRatio ±6 半音；中性值使本处理器停用 */
     fun setSpeedPitch(newSpeed: Float, newPitchRatio: Float) {
@@ -66,25 +106,29 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
-        releaseVocoder()
+        synchronized(kernelLock) { releaseVocoderLocked() }
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
             inputAudioFormat.channelCount !in 1..2 ||
             inputAudioFormat.sampleRate <= 0
         ) {
+            configuredFormat = null
             setUsable(false)
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        val core = NativeVocoder(
-            inputAudioFormat.sampleRate,
-            inputAudioFormat.channelCount,
-        )
-        if (!core.isReady) {
-            core.close()
+        configuredFormat = inputAudioFormat
+        if (!hqWanted) {
+            // 默认关：不建 native 内核。返回输入格式保持链格式一致，
+            // isActive 因 usable=false 恒停用，sink 整段跳过。
+            setUsable(false)
+            return inputAudioFormat
+        }
+        val ready = synchronized(kernelLock) {
+            createVocoderLocked(inputAudioFormat)
+        }
+        if (!ready) {
             setUsable(false)
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        vocoder = core
-        core.setSpeedPitch(speed, pitchRatio)
         setUsable(true)
         return inputAudioFormat
     }
@@ -168,7 +212,8 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onReset() {
-        releaseVocoder()
+        synchronized(kernelLock) { releaseVocoderLocked() }
+        configuredFormat = null
         setUsable(false)
     }
 
@@ -227,7 +272,8 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
         }
     }
 
-    private fun releaseVocoder() {
+    /** kernelLock 内调用 */
+    private fun releaseVocoderLocked() {
         vocoder?.close()
         vocoder = null
         scratchIn = null

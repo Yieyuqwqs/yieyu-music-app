@@ -69,8 +69,11 @@ void yieyu_session_destroy(yieyu_session *session);
  * @param apply_gain 0 = 不碰样本。此时 out 与 in 逐字节一致（走 memcpy），
  *                   这是"抽头绝不吃声音"的硬保证
  * @param stats     可为 NULL
+ * @return 1 = 已处理（out 非 NULL 时已写满）；0 = 会话已销毁/
+ *         参数非法，out 未被写过，调用方必须自己回退直传，
+ *         绝不能把未写的输出当成功送出去（静音/旧样本）。
  */
-void yieyu_process_block(yieyu_session *session,
+int yieyu_process_block(yieyu_session *session,
                          const int16_t *in, int sample_count,
                          int16_t *out,
                          float gain, int apply_gain,

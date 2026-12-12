@@ -334,8 +334,9 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeProcessBlock(
 
     yieyu_block_stats stats;
     memset(&stats, 0, sizeof(stats));
+    int processed = 0;
     try {
-        yieyu_process_block(
+        processed = yieyu_process_block(
                 session,
                 (const int16_t *) inBytes,
                 (int) (lengthBytes / 2),
@@ -346,6 +347,9 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeProcessBlock(
     } catch (...) {
         return JNI_FALSE;
     }
+    /* 会话已死等失败：out 未写，必须报 FALSE 让 Kotlin 字节直传，
+     * 以前无条件 TRUE 会把未写的输出缓冲当成功送出（静音/旧样本） */
+    if (processed == 0) return JNI_FALSE;
 
     if (statsOut != nullptr && env->GetArrayLength(statsOut) >= 4 &&
         !env->ExceptionCheck()) {

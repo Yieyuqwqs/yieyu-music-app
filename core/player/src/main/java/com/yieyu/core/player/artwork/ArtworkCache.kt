@@ -49,12 +49,16 @@ class ArtworkCache(
     /** 负缓存：坏图/超大/拉不到的 URL 短期内不重下，免得每次预取都打一遍网络 */
     private val negativeCache = ConcurrentHashMap<String, Long>()
 
-    /** 同步读缓存（命中且是合法图片才返回）。建 MediaItem 时调用，必须快。 */
-    fun peek(url: String?): ByteArray? {
+    /**
+     * 同步读缓存（命中且是合法图片才返回）。建 MediaItem 时调用，必须快。
+     * [limitBytes] 比缓存上限更小时先按文件长度挡掉再读：主线程建队列时
+     * 不为一张注定嵌不进 MediaItem 的大图白读几 MB 磁盘。
+     */
+    fun peek(url: String?, limitBytes: Int = maxBytes): ByteArray? {
         if (url.isNullOrBlank()) return null
         val file = fileFor(url)
         if (!file.isFile) return null
-        if (file.length() <= 0L || file.length() > maxBytes) return null
+        if (file.length() <= 0L || file.length() > minOf(maxBytes, limitBytes)) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         if (!looksLikeImage(bytes)) {
             // 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍。

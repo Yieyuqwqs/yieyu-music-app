@@ -410,9 +410,14 @@ class SpectrumAudioProcessorTest {
         val tap = FakeTap()
         val processor = processor(tap)
         configureAndFlush(processor)
+        // 默认全关：没有效果尾巴可清，不重建 native 会话（零阻塞）
         val before = tap.flushCalls
         processor.flush()
-        assertTrue("onFlush 应转发 tap.flush", tap.flushCalls > before)
+        assertEquals("默认全关 flush 不应转发 tap.flush", before, tap.flushCalls)
+        // 开过效果后 flush 必须转发，清尾巴/闩锁内核
+        processor.setVinyl(true, 0.5f, tube = true, noise = true, wow = true)
+        processor.flush()
+        assertTrue("有效果时 onFlush 应转发 tap.flush", tap.flushCalls > before)
     }
 
     @Test

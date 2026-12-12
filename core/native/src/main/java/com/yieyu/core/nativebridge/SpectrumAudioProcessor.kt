@@ -988,12 +988,40 @@ class SpectrumAudioProcessor(
         clearBrokenState()
     }
 
+    /**
+     * 上次 flush 后是否开过任何效果（settingsLock 内读写）。
+     * 效果关掉后内核可能仍闩锁常驻（人声/修复/8D 等延迟线），
+     * 第一次 flush 必须重建会话清掉，之后才可跳过。
+     */
+    private var effectLatch = false
+
+    /** settingsLock 内调用：当前存储设置里有没有任一效果在开 */
+    private fun anyEffectEnabledLocked(): Boolean =
+        eqEnabled || vinylEnabled || surroundMode != 0 ||
+            reverbPreset != 0 || irWav != null || hrtfRequested ||
+            vocalMode != NativeVocal.MODE_ORIGINAL ||
+            multibandEnabled || expanderEnabled || roomEqEnabled ||
+            headphoneEnabled || crossfeedStrength > 0f ||
+            orbit8dEnabled || declipEnabled || denoiseEnabled
+
     override fun onFlush() {
         // 注意：这里绝不能调 android.os.SystemClock 之类的东西。
         // 这个处理器有纯 JVM 单测（SpectrumAudioProcessorTest），
         // 在单元测试里 android.* 的实现是 "not mocked"，一调就抛。
-        // seek/切歌：清 ring 与效果尾巴，防止上一段串到下一段
-        tapRef.get()?.let { current -> runIsolated { current.flush() } }
+        // seek/切歌：清效果尾巴，防止上一段串到下一段。
+        // 但 tap.flush 是「重建 native 会话 + 重放全部设置 + 关旧
+        // 会话」，在播放线程同步执行；默认全关时没有尾巴可清，
+        // 跳过重建（频谱 ring 约一窗内被新样本覆盖，响度/假无损
+        // 累积由播放器 resetAnalysis 单独清），默认路径零阻塞。
+        val needFlush = synchronized(settingsLock) {
+            val active = anyEffectEnabledLocked()
+            val needed = active || effectLatch
+            effectLatch = active
+            needed
+        }
+        if (needFlush) {
+            tapRef.get()?.let { current -> runIsolated { current.flush() } }
+        }
         // flush 后首块从播放器给的锚点重新计数（seek/切歌位置）
         waveformAnchorPending.set(true)
         consecutiveFeedFailures.set(0)

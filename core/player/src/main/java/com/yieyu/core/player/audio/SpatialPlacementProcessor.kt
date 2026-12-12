@@ -79,6 +79,20 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
         enabled = !params.isTransparent
     }
 
+    /**
+     * 真旁路：立体声 + 参数中性且平滑/反射尾巴已收敛时整段停用，
+     * sink 跳过 queueInput（与声码器中性停用同一契约），默认关
+     * 不再每块分配+拷贝。单声道必须保持激活：configure 声明的
+     * 输出是立体声，跳过会让单声道字节被下游按立体声误读。
+     * 开启/拖动时下一块即激活，跟手不变。
+     */
+    override fun isActive(): Boolean {
+        if (!super.isActive() || !active) return false
+        if (inputAudioFormat.channelCount == 1) return true
+        if (bypass) return false
+        return enabled || !isSettledTransparent()
+    }
+
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {

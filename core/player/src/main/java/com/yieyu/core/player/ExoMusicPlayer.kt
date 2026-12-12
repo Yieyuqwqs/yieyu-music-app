@@ -1103,6 +1103,11 @@ class ExoMusicPlayer @Inject constructor(
         exoPlayer.prepare()
         // 窗口内用户按了暂停：落队列但不回魂
         exoPlayer.playWhenReady = desiredPlayWhenReady
+        // 焦点显式请求，不只靠 onPlayWhenReadyChanged 边沿：上一首
+        // playWhenReady 本就是 true 时赋值不触发回调，焦点若已被
+        // 放弃（设置切换/打断收尾）就没人重新请求。onUserPlay
+        // 幂等（已持有不重复请求），回调已请求过时这里是空操作。
+        if (desiredPlayWhenReady) interruptionController.onUserPlay()
         if (desiredPlayWhenReady) serviceStarter.ensureStarted(foreground = true)
         updateState {
             it.copy(
@@ -1546,8 +1551,24 @@ class ExoMusicPlayer @Inject constructor(
     private fun startPlayback() {
         desiredPlayWhenReady = true
         serviceStarter.ensureStarted(foreground = true)
+        // 错误后播放器停在 STATE_IDLE：seek 到下一首只改位置不加载，
+        // 只设 playWhenReady 永远不出声、界面干转圈。IDLE 必须先
+        // prepare（与 resume/打断恢复同口径），其余状态 prepare 无益。
+        if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         updateState { it.copy(playWhenReady = true) }
+    }
+
+    /**
+     * 手动切歌放弃旧曲自愈/预热：不取消的话旧曲降档梯子继续打网关，
+     * 与新曲解析并行（一首歌两条解析链、触发限流），且 recoveryJob
+     * 占着「单一 recovery」名额，新曲的播放错误会被 onPlayerError
+     * 当并发错误吞掉、干转圈没人收尾。setQueue 本就取消这两者，
+     * 队列内手动切歌同口径。
+     */
+    private fun abandonRecoveryForManualMove() {
+        recoveryJob?.cancel()
+        warmUpJob?.cancel()
     }
 
     override fun playAt(index: Int) {
@@ -1564,6 +1585,7 @@ class ExoMusicPlayer @Inject constructor(
             setQueue(queue, index)
             return
         }
+        abandonRecoveryForManualMove()
         exoPlayer.seekTo(index, 0L)
         updateState {
             it.copy(
@@ -1607,6 +1629,7 @@ class ExoMusicPlayer @Inject constructor(
             return
         }
         if (!exoPlayer.hasNextMediaItem()) return
+        abandonRecoveryForManualMove()
         exoPlayer.seekToNextMediaItem()
         startPlayback()
         prefetchAhead()
@@ -1622,6 +1645,7 @@ class ExoMusicPlayer @Inject constructor(
             }
             return
         }
+        abandonRecoveryForManualMove()
         when {
             exoPlayer.currentPosition > RESTART_THRESHOLD_MS -> seekInternal(0L)
             exoPlayer.hasPreviousMediaItem() -> exoPlayer.seekToPreviousMediaItem()
@@ -1736,6 +1760,13 @@ class ExoMusicPlayer @Inject constructor(
         // 被更新的切音质取代时不关指示——新那次落地时会关。
         if (gen != queueGen || qGen != qualityGen || isReleased || queuePending) return
         val snapshot = _state.value
+        // 队列内切歌不换代次：解析的是旧曲、当前已是新曲时绝不能把
+        // 旧曲直链塞进新曲的 MediaItem（播 A 的音频挂 B 的标题）。
+        // 新曲起播时已按新音质解析，这里只关切换指示。
+        if (snapshot.currentSong?.let { keyOf(it) } != keyOf(song)) {
+            updateState { it.copy(isQualitySwitching = false) }
+            return
+        }
         val index = exoPlayer.currentMediaItemIndex
         if (index !in snapshot.queue.indices) {
             updateState { it.copy(isQualitySwitching = false) }
@@ -4256,10 +4287,15 @@ class ExoMusicPlayer @Inject constructor(
         // 只给当前曲附近嵌封面字节：整队列都嵌会让 MediaItem 常驻内存随队列线性涨。
         // 命中封面缓存就直接带上：通知栏第一帧就有图，不用等网络；
         // 没命中的当前曲由通知 Provider 按 artworkUri 异步补图，不换 MediaItem。
+        // 字节封顶（旧版根本不嵌）：MediaItem 会经 MediaSession 的 Binder
+        // 广播给 controller，Binder 事务缓冲约 1MB 全进程共享，嵌一张
+        // 2MB 封面（缓存上限）足够让会话状态广播 TransactionTooLarge、
+        // controller 反复断开重连与播放打架。超限只留 artworkUri，
+        // Provider 异步补图口径不变；peek 带上限避免主线程白读大文件。
         val nearCurrent = current < 0 || queueSize <= ARTWORK_AHEAD + 1 ||
             (index - current + queueSize) % queueSize <= ARTWORK_AHEAD
         if (nearCurrent) {
-            artworkCache.peek(song.coverUrl)?.let { bytes ->
+            artworkCache.peek(song.coverUrl, MAX_EMBEDDED_ARTWORK_BYTES)?.let { bytes ->
                 metadata.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }
         }
@@ -4313,6 +4349,9 @@ class ExoMusicPlayer @Inject constructor(
             val live = exoPlayer.getMediaItemAt(index)
             if (live.mediaId != item.mediaId) return
             if (live.mediaMetadata.artworkData != null) return
+            // 同 toMediaItem 封顶：大图不嵌进 MediaItem（Binder 广播），
+            // 通知 Provider 按 artworkUri 自己补图
+            if (bytes.size > MAX_EMBEDDED_ARTWORK_BYTES) return
             exoPlayer.replaceMediaItem(index, withArtwork(live, bytes))
         } finally {
             artworkInFlight.remove(url)
@@ -4428,6 +4467,9 @@ class ExoMusicPlayer @Inject constructor(
 
         /** 封面预取窗口：当前曲往后 2 首（与音频预取同宽，别为一首歌拉一队请求） */
         const val ARTWORK_AHEAD = 2
+
+        /** 嵌进 MediaItem 的封面字节上限：会话 Binder 广播安全线内（见 toMediaItem） */
+        const val MAX_EMBEDDED_ARTWORK_BYTES = 256 * 1024
         const val REGISTRY_CAPACITY = 200
 
         /** A-B 最小区间：太短就是噪音循环 */

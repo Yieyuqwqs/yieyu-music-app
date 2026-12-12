@@ -2,6 +2,8 @@ package com.yieyu.core.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -57,12 +59,36 @@ class SessionMusicPlayer @Inject constructor(
     @Volatile
     private var connectGen = 0L
 
+    /** 已 release：断开回调不得再重连复活（旧实现 release 后 onDisconnected 立刻重连） */
+    @Volatile
+    private var released = false
+
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+
+    /** 连续断开的重连退避（毫秒）：会话反复断开时不许紧循环 bind/unbind 抢主线程 */
+    private var reconnectBackoffMs = RECONNECT_BASE_MS
+
+    private val reconnectTask = Runnable { connect() }
+
     init {
         connect()
     }
 
-    /** 往会话上连一个控制器；失败不抛，断开后可重连自愈。 */
+    /**
+     * 往会话上连一个控制器；失败不抛，断开后可重连自愈。
+     *
+     * 桥接防打架三条（2026-12-12 卡转圈排查）：
+     * 1. release 后绝不重连——旧实现 release 触发 onDisconnected 又立刻
+     *    connect()，释放等于没释放，服务被反复拉起；
+     * 2. 自动重连只在有播放意图时：暂停态服务被划掉/回收后立刻 bind
+     *    会把 PlaybackService 复活，与 onTaskRemoved 的 stopSelf 对着干，
+     *    bind/unbind 循环 churn 主线程与通知链。用户下一次传输动作
+     *    （transport/setQueue/play 显式 connect）自然重连；
+     * 3. 重连指数退避（1s→30s 封顶，连上清零）：会话因故反复断开
+     *    （如 metadata 过大 Binder 事务失败）时不紧循环。
+     */
     private fun connect() {
+        if (released) return
         val gen: Long
         synchronized(connectLock) {
             val current = controller
@@ -80,8 +106,7 @@ class SessionMusicPlayer @Inject constructor(
                             this@SessionMusicPlayer.controller = null
                         }
                     }
-                    // 服务被杀/会话断开后主动重连，通知链自愈
-                    connect()
+                    scheduleReconnect()
                 }
             })
             .buildAsync()
@@ -90,16 +115,28 @@ class SessionMusicPlayer @Inject constructor(
                 val connected = runCatching { future.get() }.getOrNull()
                 synchronized(connectLock) {
                     connecting = false
-                    if (gen != connectGen) {
+                    if (gen != connectGen || released) {
                         // 已 release：释放刚连上的，不复活
                         connected?.release()
                         return@addListener
                     }
                     controller = connected
+                    if (connected != null) reconnectBackoffMs = RECONNECT_BASE_MS
                 }
+                if (connected == null) scheduleReconnect()
             },
             ContextCompat.getMainExecutor(appContext),
         )
+    }
+
+    /** 断开后的自动重连：有播放意图才排，退避防紧循环（见 [connect] 说明） */
+    private fun scheduleReconnect() {
+        if (released) return
+        val state = engine.state.value
+        if (!state.playWhenReady && !state.isPlaying && !state.isBuffering) return
+        reconnectHandler.removeCallbacks(reconnectTask)
+        reconnectHandler.postDelayed(reconnectTask, reconnectBackoffMs)
+        reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(RECONNECT_MAX_MS)
     }
 
     /**
@@ -381,6 +418,10 @@ class SessionMusicPlayer @Inject constructor(
 
     /** 只释放控制器的连接，播放器归服务所有（服务活着歌就能继续播） */
     override fun release() {
+        // 先置 released 再释放：controller.release() 触发的
+        // onDisconnected 看到它就不会排重连（旧实现会立刻复活）
+        released = true
+        reconnectHandler.removeCallbacks(reconnectTask)
         val toRelease: MediaController?
         synchronized(connectLock) {
             connectGen++
@@ -389,5 +430,10 @@ class SessionMusicPlayer @Inject constructor(
             controller = null
         }
         toRelease?.release()
+    }
+
+    private companion object {
+        const val RECONNECT_BASE_MS = 1_000L
+        const val RECONNECT_MAX_MS = 30_000L
     }
 }

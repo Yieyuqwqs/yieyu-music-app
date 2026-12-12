@@ -49,6 +49,18 @@ class PersonalHrtfProcessor : BaseAudioProcessor() {
         this.azimuthRad = azimuthRad
     }
 
+    /**
+     * 真旁路：立体声 + 关闭时整段停用，sink 跳过 queueInput，
+     * 默认关不再每块分配+拷贝。单声道保持激活做声道复制
+     * （configure 声明立体声输出，跳过会让下游误读格式）。
+     */
+    override fun isActive(): Boolean {
+        if (!super.isActive() || !active) return false
+        if (inputAudioFormat.channelCount == 1) return true
+        if (bypass) return false
+        return enabled
+    }
+
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
@@ -61,7 +73,9 @@ class PersonalHrtfProcessor : BaseAudioProcessor() {
             inputAudioFormat.channelCount in 1..2 &&
             inputAudioFormat.sampleRate > 0
         if (!active) return AudioProcessor.AudioFormat.NOT_SET
-        if (dsp == null || dspSampleRate != inputAudioFormat.sampleRate) {
+        // 内核懒建：默认关时 configure 不建 DSP（queueInput 首次
+        // 真正启用时补建）；已建的同采样率内核只清状态
+        if (enabled && (dsp == null || dspSampleRate != inputAudioFormat.sampleRate)) {
             dsp = PersonalHrtfDsp(inputAudioFormat.sampleRate)
             dspSampleRate = inputAudioFormat.sampleRate
         }
@@ -117,6 +131,11 @@ class PersonalHrtfProcessor : BaseAudioProcessor() {
             offset += frameBytes
             floatBuffer[frame * 2] = left
             floatBuffer[frame * 2 + 1] = right
+        }
+        // 懒建补位：configure 时关着没建内核，中途开启在这里建一次
+        if (enabled && (dsp == null || dspSampleRate != inputAudioFormat.sampleRate)) {
+            dsp = PersonalHrtfDsp(inputAudioFormat.sampleRate)
+            dspSampleRate = inputAudioFormat.sampleRate
         }
         val kernel = dsp
         if (kernel != null && enabled) {

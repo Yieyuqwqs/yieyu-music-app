@@ -513,8 +513,11 @@ class UrlResolver @Inject constructor(
         val hit = cache[key] ?: return null
         if (isExpired(hit, System.currentTimeMillis())) {
             cache.remove(key)
-            headersByUrl.remove(hit.url)
-            backupByUrl.remove(hit.url)
+            // 不删 headers/backup 登记：真实直链可能已进 MediaItem
+            // （首曲/无缝下一首），过期判定发生在切歌 peek 时删头，
+            // 随后 DataSource 按 URL 查不到 Referer/UA 直接 403——
+            // 链还没播就被自己把头冲掉。登记表 LRU 自淘汰，与
+            // HeaderRegistry「空登记保留旧头」同口径。
             return null
         }
         return hit
@@ -634,6 +637,15 @@ class UrlResolver @Inject constructor(
                     keyGenAtStart == (keyGenerations[key] ?: 0L)
                 ) {
                     put(key, cached)
+                } else if (cached.headers.isNotEmpty()) {
+                    // 不写缓存也要登记请求头：调用方拿到的是裸 URL
+                    // （CachedUrlRef 只带 url），头只走这张旁表进
+                    // DataSource；不登记哔哩/酷狗类直链必 403，
+                    // 表现为「拿到链播不出」。
+                    synchronized(this@UrlResolver) {
+                        headersByUrl[cached.url] = cached.headers
+                        cached.backupUrl?.let { headersByUrl[it] = cached.headers }
+                    }
                 }
                 cached
             }
