@@ -117,5 +117,5 @@ SessionToken 连进来"时才会被调用**。没有人连 → 会话不进 `ses
 1. 读 `HANDOFF.md`（现状、坑、工具、验证方式）
 2. 读 `PLAN.md`（阶段与验收）
 3. 读本文件（还欠哪些模块）
-4. 跑 `node scripts/selfcheck.mjs` + `node tools/audit.mjs`
+4. 跑 `sh scripts/selfcheck.sh` + `node tools/audit.mjs`
 5. 不要凭记忆改东西——上面三份文件 + 两个工具就是全部上下文

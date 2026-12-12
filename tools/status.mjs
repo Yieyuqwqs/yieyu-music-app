@@ -32,7 +32,7 @@ const REGISTRY = [
   { id: '9d', note: '用户自存曲线', tests: ['core/domain/src/test/kotlin/com/yieyu/core/domain/codec/EqPresetCodecTest.kt'], min: 11 },
   { id: '9e', note: '假无损内核', tests: ['core/native/src/androidTest/java/com/yieyu/core/nativebridge/NativeLosslessProbeTest.kt'], min: 5 },
   { id: '9f', note: '假无损接进会话', tests: ['core/native/src/androidTest/java/com/yieyu/core/nativebridge/NativeSessionLosslessTest.kt'], min: 2 },
-  { id: '10', note: '探针清理决策', files: ['PROBES.md'], code: [{ path: 'scripts/selfcheck.mjs', pattern: 'checkProbeOrphans' }] },
+  { id: '10', note: '探针清理决策', files: ['PROBES.md'], code: [{ path: 'scripts/selfcheck-rs/src/main.rs', pattern: 'checkProbeOrphans' }] },
   { id: '12', note: '开源许可文件', files: ['NOTICE-steamaudio.txt', 'NOTICE-ir.txt'] },
   { id: '14', note: '明文 http 默认拦截（本地/局域网自动放行，公网看开关）', tests: ['core/domain/src/test/kotlin/com/yieyu/core/domain/util/CleartextPolicyTest.kt', 'core/network/src/test/java/com/yieyu/core/network/net/CleartextGuardInterceptorTest.kt'], min: 4 },
   { id: '15', note: '播放黑匣子', tests: ['core/player/src/test/java/com/yieyu/core/player/PlaybackProbeTest.kt'], min: 8 },

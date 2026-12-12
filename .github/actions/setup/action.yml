@@ -9,6 +9,17 @@ inputs:
     description: Gradle 版本
     required: false
     default: "8.11.1"
+  cache-scope:
+    description: >-
+      出包缓存作用域（compile / release）。只有出包 job 传，
+      test/native 审计 job 不传（默认 none，不加缓存）。
+    required: false
+    default: "none"
+
+outputs:
+  cxx-cache-hit:
+    description: native .cxx 精确命中（命中则出包 job 不必再存）
+    value: ${{ steps.cxx-cache.outputs.cache-hit }}
 
 runs:
   using: composite
@@ -20,8 +31,10 @@ runs:
         java-version: "17"
 
     # SDK/NDK/CMake 是每轮最贵的固定开销：不缓存时四个 job 各花 50~60 秒
-    # 用 sdkmanager 反复确认安装。缓存命中后这段压到十几秒。
+    # 用 sdkmanager 反复确认安装。缓存命中后整段安装直接跳过（见下方 if）。
     # 键里带版本号：版本一改自动失效，不会拿到错组件。
+    # v2 起把 licenses 一并缓存：命中跳过 sdkmanager 时许可证也必须已接受，
+    # 否则 AGP 会因未接受许可证报错。
     - name: 缓存 Android SDK / NDK / CMake（省掉每 job 50~60 秒）
       id: android-sdk-cache
       uses: actions/cache@v4
@@ -31,14 +44,57 @@ runs:
           ${{ env.ANDROID_HOME }}/build-tools/35.0.0
           ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
           ${{ env.ANDROID_HOME }}/cmake/3.22.1
-        key: android-sdk-35-ndk26-cmake322-v1
+          ${{ env.ANDROID_HOME }}/licenses
+        key: android-sdk-35-ndk26-cmake322-v2
 
+    # setup-gradle 自带 Gradle User Home 缓存（依赖/transforms/本地 build cache），
+    # 但缓存键按 job id 分开：compile 与 release 各存一份、互不共享，
+    # release 在 compile 之后还要把同样的任务再编一遍。
+    # 出包 job 因此把 build-cache-1 从它的缓存里摘出来（excludes），
+    # 改由下方跨 job 共享缓存统一管；审计 job 不传 cache-scope，保持原样。
     - name: Gradle（含依赖缓存）
       uses: gradle/actions/setup-gradle@v4
       with:
         gradle-version: ${{ inputs.gradle-version }}
+        gradle-home-cache-excludes: ${{ inputs.cache-scope != 'none' && 'caches/build-cache-1' || '' }}
 
-    - name: Android SDK / NDK / CMake
+    # 跨 job 共享的 Gradle build cache（仅出包 job）：
+    # 条目按输入哈希寻址，compile 存的 release 能直接命中，反之亦然；
+    # restore-keys 取最近一份（同 run 的 compile 或上一 run 的 release）。
+    # 这里只 restore，save 在 workflow 出包步骤之后（composite 里存会存到空缓存）。
+    - name: 恢复跨 job Gradle build cache（仅出包）
+      if: inputs.cache-scope != 'none'
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.gradle/caches/build-cache-1
+        key: yieyu-gradle-buildcache-${{ inputs.cache-scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          yieyu-gradle-buildcache-
+
+    # native CMake/Ninja 增量目录（仅出包 job）：C++ 没改的提交（多数 UI/Kotlin
+    # 改动）直接复用上次的 .o/.so，不再整套重编。
+    # 键 = 全部 native 源码 + 构建脚本哈希，精确命中才算数：
+    # 源码一变键就变、自动全量重编，不会拿旧对象冒充新代码。
+    # phonon.h 一并入键：Steam Audio 取到/没取到（真头 vs stub）是两套产物。
+    - name: 恢复 native .cxx 增量缓存（仅出包）
+      id: cxx-cache
+      if: inputs.cache-scope != 'none'
+      uses: actions/cache/restore@v4
+      with:
+        path: core/native/.cxx
+        key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
+
+    # checkout 把源码 mtime 刷成当前时间，比缓存里的 .o 还新，
+    # Ninja 按 mtime 判断会把全部对象重编、缓存白恢复。
+    # 精确命中意味着源码与上次逐字节相同，把 .cxx 时间戳拨到现在是安全的。
+    - name: .cxx 命中后校正时间戳（仅出包）
+      if: inputs.cache-scope != 'none' && steps.cxx-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: find core/native/.cxx -type f -exec touch {} +
+
+    # 缓存命中直接跳过下载/安装：sdkmanager 一次都不跑。
+    - name: Android SDK / NDK / CMake（缓存命中跳过安装）
+      if: steps.android-sdk-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -51,20 +107,19 @@ runs:
         if [ -z "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager || true)"; fi
         if [ -z "$SDKMANAGER" ]; then echo "找不到 sdkmanager"; exit 1; fi
         yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-        # 缓存命中时这些目录已经在，就别再让 sdkmanager 跑一遍（每次约 20~40 秒）
+        # 只装缺的，且按精确版本目录判断：runner 镜像预装的其它版本
+        # NDK/CMake 不能冒充项目要的版本，否则缓存里存的也是错版本。
         MISSING=""
         [ -d "$ANDROID_HOME/platforms/android-35" ] || MISSING="$MISSING platforms;android-35"
         [ -d "$ANDROID_HOME/build-tools/35.0.0" ] || MISSING="$MISSING build-tools;35.0.0"
+        [ -d "$ANDROID_HOME/ndk/26.1.10909125" ] || MISSING="$MISSING ndk;26.1.10909125"
+        [ -d "$ANDROID_HOME/cmake/3.22.1" ] || MISSING="$MISSING cmake;3.22.1"
         if [ -n "$MISSING" ]; then
           echo "需要安装：$MISSING"
           "$SDKMANAGER" --install $MISSING
         else
-          echo "platform 与 build-tools 已就绪（缓存命中）"
+          echo "SDK 组件已就绪"
         fi
-        if [ ! -d "$ANDROID_HOME/ndk" ] || [ -z "$(ls -A "$ANDROID_HOME/ndk" 2>/dev/null)" ]; then
-          "$SDKMANAGER" --install "ndk;26.1.10909125"
-        fi
-        if [ ! -d "$ANDROID_HOME/cmake" ]; then "$SDKMANAGER" --install "cmake;3.22.1"; fi
 
     - name: 生成 gradle wrapper（仓库不含 wrapper jar）
       shell: bash

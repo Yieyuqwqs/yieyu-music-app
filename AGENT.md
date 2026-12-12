@@ -30,7 +30,7 @@
 
 ## 三、改代码时
 
-- 每修一个 bug：往 `scripts/selfcheck.mjs` 加一条规则或用例（**能扩现有规则就不新增**）
+- 每修一个 bug：往 `scripts/selfcheck-rs/src/main.rs` 加一条规则或用例（**能扩现有规则就不新增**）
 - **规则写完必须接进 `run()`**：只加 selftest 等于没加（元测试会直接判失败）——
   规则 44/45/46 就这么白躺过一整轮，主流程一次都没调用过
 - 新增规则必须做"注入故障 → 必须报 → 清理 → 必须不报"的双向验证
@@ -82,7 +82,7 @@
 | 现状、踩过的坑、操作手册 | `HANDOFF.md` |
 | 阶段与验收 | `PLAN.md` |
 | 外部参考与待迁清单 | `REFERENCES.md` |
-| 静态规则 | `scripts/selfcheck.mjs`（代码，不靠记忆） |
+| 静态规则 | `scripts/selfcheck-rs/src/main.rs`（代码，不靠记忆） |
 | 风险结构 | `tools/audit.mjs`（每次跑一遍就有答案） |
 | CI 观测 | `tools/ci.mjs` |
 

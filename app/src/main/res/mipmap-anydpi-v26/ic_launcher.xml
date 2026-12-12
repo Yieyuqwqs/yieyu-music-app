@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 夜雨小屋 adaptive icon：前景为照片裁切（各密度 webp，小屋居中落在安全区），
+     不带 monochrome 层——主题图标会把照片压成单色剪影，宁可让启动器显示原图。 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
 </adaptive-icon>

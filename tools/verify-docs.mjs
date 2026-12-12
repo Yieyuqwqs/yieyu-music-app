@@ -29,7 +29,7 @@ const WATCHED = [
   'HANDOFF.md',
   'REFERENCES.md',
   'AUDIO-CORE.md',
-  'scripts/selfcheck.mjs',
+  'scripts/selfcheck-rs/src/main.rs',
 ];
 
 /** git blob 的 sha1 算法：sha1("blob <字节数>\0" + 内容) */

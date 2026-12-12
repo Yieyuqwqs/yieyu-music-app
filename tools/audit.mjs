@@ -166,7 +166,7 @@ for (const file of code.filter((f) => f.endsWith('.kt'))) {
 // ③ 字符串补丁痕迹 ——————————————————————————
 
 /* 分析工具自身会提到 replace/源码扩展名，不是补丁 */
-const ANALYSIS_TOOLS = /(^|\/)(selfcheck\.mjs|audit\.mjs|ci\.mjs)$/;
+const ANALYSIS_TOOLS = /(^|\/)(selfcheck\.sh|audit\.mjs|ci\.mjs)$/;
 for (const file of scripts) {
   if (ANALYSIS_TOOLS.test(file)) continue;
   const lines = contents.get(file).split('\n');

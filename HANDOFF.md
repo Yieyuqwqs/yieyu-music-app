@@ -39,7 +39,7 @@ C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DS
 动态范围扩展/头追/个人 HRTF）均已代码落地。
 **当前主线**：真机验证覆盖（登录链、歌词抖动、DLNA、USB/DSD、Auto/小部件、长跑）
 与防泄漏/正式签名/测试覆盖（并行批次）；应用内自检/运行时统计链已删除，
-构建门禁 `scripts/selfcheck.mjs` + `scripts/preflight.sh` 保留。
+构建门禁 `scripts/selfcheck-rs/src/main.rs` + `scripts/preflight.sh` 保留。
 
 ## 二、技术栈与模块
 
@@ -173,7 +173,7 @@ C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DS
 | `tools/begin.mjs` | 开工报到：远端 HEAD + 文档漂移 + 清单证据 + 最近 CI，写 `.verify/begin.json` 当推送凭据 |
 | `tools/gate.mjs` | 推送闸门：无凭据 / 过期(>12h) / HEAD 变了 / 清单 LIE / 文档漂移没一起推 → 拒绝（自带 7 条自测） |
 | `tools/status.mjs` | 清单 ✅ 的证据核对：测试数/文件存在/符号存在；勾了但无证据 = STATUS LIE（preflight 会失败），有证据没勾 = STALE 提醒 |
-| `scripts/selfcheck.mjs` | 静态规则集（条数以 `--selftest` 输出为准，别在文档里写死数字） | `node scripts/selfcheck.mjs` |
+| `scripts/selfcheck-rs/src/main.rs` | 静态规则集（条数以 `--selftest` 输出为准，别在文档里写死数字） | `sh scripts/selfcheck.sh` |
 | `PROBES.md` | 诊断探针的保留/开关化/改名决定（P6 执行依据） |
 | `tools/audit.mjs` | 根因审计：重复定义 / 特判堆积 / 字符串补丁 / 待办 | `node tools/audit.mjs [--strict]` |
 | `tools/ci.mjs` | 等 CI、报结论、抓编译错误原文 | `node tools/ci.mjs watch` |
@@ -191,13 +191,13 @@ C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DS
 
 
 
-**规矩**：每修一个 bug，往 `selfcheck.mjs` 加一条规则或用例；能扩现有规则就不新增。
+**规矩**：每修一个 bug，往 `scripts/selfcheck-rs/src/main.rs` 加一条规则或用例；能扩现有规则就不新增。
 
 ## 六之二、出事怎么取证
 
 应用内黑匣子/自检报告（`PlaybackProbe`、`NotificationProbe`、`OnDeviceReport`、
 播放页自检行）已于 2026-12-11 清理批删除，不再靠界面自检行取证。
-出事顺序：CI 报告（`tools/ci.mjs`）→ 静态门禁（`scripts/selfcheck.mjs`、
+出事顺序：CI 报告（`tools/ci.mjs`）→ 静态门禁（`scripts/selfcheck-rs/src/main.rs`、
 `scripts/preflight.sh`）→ 真机复现描述（哪一步、什么症状）→ 代码级定位。
 `core` 下新增 `*Probe.kt` 仍受规则 44 约束：记了必须有人读。
 
@@ -254,7 +254,7 @@ C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DS
 本地**没有 Android 编译链**（无 JDK/NDK/Gradle 环境时）：
 
 - 不能本地编译、不能本地跑仪器测试 → **编译/单测/仪器测试验证走 CI**；
-  本地只跑静态门禁（`scripts/preflight.sh`、`scripts/selfcheck.mjs`、`tools/audit.mjs`）
+  本地只跑静态门禁（`scripts/preflight.sh`、`scripts/selfcheck-rs/src/main.rs`、`tools/audit.mjs`）
 - 提交方式以当轮环境为准（有 git 用 git，没有时用 `tools/push.mjs` 走 GitHub Git Data API）
 - 拿不到 logcat / adb 时，真机靠用户复现描述+截图定位（应用内自检行已删除）
 
@@ -265,7 +265,7 @@ C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DS
 | 提交（一次多文件） | `node tools/push.mjs "说明" 文件1 文件2 …` |
 | 等 CI 并抓错误 | `node tools/ci.mjs watch 900` |
 | 只看最近一次 CI | `node tools/ci.mjs` |
-| 静态自检（规则条数以 `--selftest` 输出为准，每条带自测 + 元测试"规则必须接进主流程"） | `node scripts/selfcheck.mjs`（`--selftest` 只跑规则自测） |
+| 静态自检（规则条数以 `--selftest` 输出为准，每条带自测 + 元测试"规则必须接进主流程"） | `sh scripts/selfcheck.sh`（`--selftest` 只跑规则自测） |
 | 根因审计 | `node tools/audit.mjs`（`--strict` 才失败） |
 | 结构/红线检查 | `sh scripts/preflight.sh`（会顺带跑上面两个） |
 | 取 Steam Audio SDK | `sh scripts/fetch-steamaudio.sh`（失败则编 stub） |
@@ -278,7 +278,7 @@ C++ DSP 三波、新功能三批 65 项、高级七项（房间修正/USB DAC/DS
   需要执行时先 `curl -o 文件` 落盘，再单独运行。
 - 不要往仓库塞大二进制（Steam Audio 每个 ABI 18~21MB，走 fetch 脚本）
 - 改完必须小步提交，提交说明写"为什么"，不是"改了什么"
-- 每修一个 bug：往 `scripts/selfcheck.mjs` 加规则或用例（规矩写在脚本头部）
+- 每修一个 bug：往 `scripts/selfcheck-rs/src/main.rs` 加规则或用例（规矩写在脚本头部）
 - 写文档时注意：文档里出现危险命令样式也会被静态防护拦下，描述行为而不是抄命令
 
 **每次收工前**

@@ -152,9 +152,9 @@ if (dry) {
 }
 
 // ---- 兜底：selfcheck 不过就回滚 ----
-if (!noCheck && existsSync('scripts/selfcheck.mjs')) {
+if (!noCheck && existsSync('scripts/selfcheck.sh')) {
   try {
-    const out = execSync('node scripts/selfcheck.mjs', { encoding: 'utf8' });
+    const out = execSync('sh scripts/selfcheck.sh', { encoding: 'utf8' });
     const line = out.split('\n').find((l) => l.includes('SELFCHECK')) || '';
     console.log('自检通过：' + line.trim());
   } catch (error) {

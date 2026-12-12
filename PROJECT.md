@@ -21,7 +21,7 @@
 - 播放链路已跑通：真机出声、频谱可视化、31 段 EQ、味精、环绕、混响、升频；
   HRTF 为 Steam Audio 可选链接（缺 .so 编 stub 如实报不可用），头追测手机姿态
 - CI 四 job（compile / release / native / test）全绿（HEAD `97c3133`）
-- 自检：静态规则条数以 `node scripts/selfcheck.mjs --selftest` 输出为准（不在此写死）；
+- 自检：静态规则条数以 `sh scripts/selfcheck.sh --selftest` 输出为准（不在此写死）；
   审计工具 `tools/audit.mjs`
 - 已知限制与真机待验：见 `FEATURE-MATRIX.md` §四与下方待办表
 
@@ -109,7 +109,7 @@
 1. **先查再问**：能读代码/源码/文档搞清的不问你
 2. **先给方案再动手**：改哪些文件、怎么验证、代价多少、我推荐哪个
 3. **必须验证**：CI 或真机复现，没有客观信号不说"完成"
-4. **每修一个 bug 加一条规则**（`scripts/selfcheck.mjs`），且必须带正反自测
+4. **每修一个 bug 加一条规则**（`scripts/selfcheck-rs/src/main.rs`），且必须带正反自测
 5. **能写工具就不当苦力**：CI 等待、日志抓取、算法验证都脚本化
 6. **推完即停**：推送成功就停手，CI 交给用户盯；他说红了再按脚本抓原文（别自己轮询）
 7. **错误直说**：哪一步判断错了、为什么错、怎么补
@@ -119,7 +119,7 @@
 
 ```sh
 cat PROJECT.md PLAN.md
-node scripts/selfcheck.mjs && node tools/audit.mjs
+sh scripts/selfcheck.sh && node tools/audit.mjs
 node tools/ci.mjs watch 900
 ```
 

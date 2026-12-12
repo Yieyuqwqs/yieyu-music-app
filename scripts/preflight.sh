@@ -244,15 +244,16 @@ fi
 
 sh scripts/check_impl.sh || FAILED=1
 
-# ---------- 静态自检（Node）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------
-if command -v node >/dev/null 2>&1; then
-  if node scripts/selfcheck.mjs; then
-    ok "静态自检（模板变量 / 重复声明 / 括号平衡）"
-  else
-    fail "静态自检未通过（详见上面的 SELFCHECK 输出）"
-  fi
+# ---------- 静态自检（Rust）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------
+# 二进制按源码哈希缓存（scripts/selfcheck.sh）：首次编译慢，之后直接跑缓存。
+sh scripts/selfcheck.sh
+SELFCHECK_EXIT=$?
+if [ $SELFCHECK_EXIT -eq 0 ]; then
+  ok "静态自检（模板变量 / 重复声明 / 括号平衡）"
+elif [ $SELFCHECK_EXIT -eq 127 ]; then
+  echo "skip  没有 cargo 且无缓存二进制，跳过静态自检"
 else
-  echo "skip  没有 node，跳过静态自检"
+  fail "静态自检未通过（详见上面的 SELFCHECK 输出）"
 fi
 
 # ---------- 根因审计（P5）：只报告，不阻断 ----------

@@ -63,7 +63,7 @@ async function api(path) {
 function runLocal() {
   console.log('== 本地静态检查 ==');
   let ok = true;
-  for (const cmd of ['node scripts/selfcheck.mjs', 'node tools/audit.mjs']) {
+  for (const cmd of ['sh scripts/selfcheck.sh', 'node tools/audit.mjs']) {
     try {
       const out = execSync(cmd, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
       const first = out.split('\n').filter(Boolean).slice(0, 2).join(' / ');

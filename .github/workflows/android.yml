@@ -46,22 +46,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 缓存 Steam Audio SDK（181MB 下载物，命中就不再下载）
+      # v2 起连解压产物（头文件 + libphonon.so）一起缓存：
+      # 只缓存 zip 时命中也要重新解压 181MB，缓存了产物才能整步跳过。
+      - name: 缓存 Steam Audio SDK（181MB 下载物 + 解压产物，命中就不再下载）
+        id: steamaudio-cache
         uses: actions/cache@v4
         with:
-          path: .steamaudio
-          key: steamaudio-4-8-1-4a0aa5ec
+          path: |
+            .steamaudio
+            core/native/src/main/cpp/include
+            core/native/src/main/jniLibs
+          key: steamaudio-4-8-1-4a0aa5ec-v2
 
-      - name: 取 Steam Audio SDK（失败则编 stub，不阻断构建）
+      - name: 取 Steam Audio SDK（缓存命中跳过；失败则编 stub，不阻断构建）
+        if: steps.steamaudio-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-steamaudio.sh
 
       - name: 缓存混响 IR（6.5MB，命中就不下载）
+        id: ir-cache
         uses: actions/cache@v4
         with:
           path: app/src/main/assets/ir
           key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
 
-      - name: 取混响 IR（取不到则回退内置算法混响，不阻断构建）
+      - name: 取混响 IR（缓存命中跳过；取不到则回退内置算法混响，不阻断构建）
+        if: steps.ir-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-ir.sh
 
 
@@ -84,7 +93,10 @@ jobs:
           sh scripts/check_impl.sh
 
       - name: 构建环境
+        id: setup
         uses: ./.github/actions/setup
+        with:
+          cache-scope: compile
 
       - name: 注入默认 API 地址（不含密钥）
         env:
@@ -106,6 +118,26 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleDebug --continue --stacktrace
 
+      # 存跨 job build cache + .cxx（恢复在 setup action 里）：
+      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍；
+      # always() 是编译失败时已完成任务的条目也别浪费，continue-on-error
+      # 是缓存存不上绝不能连累出包本身。
+      - name: 存跨 job Gradle build cache（供 release 复用）
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: yieyu-gradle-buildcache-compile-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: 存 native .cxx 增量缓存
+        if: always() && steps.setup.outputs.cxx-cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: core/native/.cxx
+          key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
+
       - name: 打印 debug 包签名指纹（核对与 release 是否一致）
         if: always()
         run: |
@@ -121,6 +153,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: yieyu-apk-debug
+          compression-level: 0
           retention-days: 14
           if-no-files-found: warn
           path: app/build/outputs/apk/debug/*.apk
@@ -157,25 +190,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 缓存 Steam Audio SDK
+      - name: 缓存 Steam Audio SDK（与 compile 同缓存，含解压产物）
+        id: steamaudio-cache
         uses: actions/cache@v4
         with:
-          path: .steamaudio
-          key: steamaudio-4-8-1-4a0aa5ec
+          path: |
+            .steamaudio
+            core/native/src/main/cpp/include
+            core/native/src/main/jniLibs
+          key: steamaudio-4-8-1-4a0aa5ec-v2
 
-      - name: 取 Steam Audio SDK（失败则编 stub）
+      - name: 取 Steam Audio SDK（缓存命中跳过；失败则编 stub）
+        if: steps.steamaudio-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-steamaudio.sh
 
       # 与 compile 作业同口径：release 包不能少 IR。曾漏这两步，
       # 正式包里 13 个房间 IR 全缺、卷积预设全回退算法内核，
       # 用户换预设听不出任何差别（selfcheck 规则 58 守卫）。
       - name: 缓存混响 IR（6.5MB，命中就不下载）
+        id: ir-cache
         uses: actions/cache@v4
         with:
           path: app/src/main/assets/ir
           key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
 
-      - name: 取混响 IR（取不到则回退内置算法混响，不阻断构建）
+      - name: 取混响 IR（缓存命中跳过；取不到则回退内置算法混响，不阻断构建）
+        if: steps.ir-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-ir.sh
 
       - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
@@ -185,7 +225,10 @@ jobs:
           key: yieyu-signing-keystore-v1
 
       - name: 构建环境
+        id: setup
         uses: ./.github/actions/setup
+        with:
+          cache-scope: release
 
       # 正式签名：keystore 只经 secrets 注入，永不进仓库（见 RELEASE.md）。
       # 未配置 KEYSTORE_BASE64 时回退上面的 debug keystore 兜底，
@@ -234,6 +277,26 @@ jobs:
           # 与 compile 同口径：versionCode 随 run 单调递增
           VERSION_CODE: ${{ github.run_number }}
         run: ./gradlew :app:assembleRelease --stacktrace
+
+      # 存跨 job build cache + .cxx（恢复在 setup action 里）：
+      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍；
+      # always() 是编译失败时已完成任务的条目也别浪费，continue-on-error
+      # 是缓存存不上绝不能连累出包本身。
+      - name: 存跨 job Gradle build cache（供下一 run 复用）
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: yieyu-gradle-buildcache-release-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: 存 native .cxx 增量缓存
+        if: always() && steps.setup.outputs.cxx-cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: core/native/.cxx
+          key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
 
       # 强制指纹门：EXPECTED_CERT_SHA256 配了就必须与成品包证书一致，
       # 不一致说明注入的 keystore 换了/配错，CI 红、绝不发指纹漂移的包；
@@ -288,6 +351,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: yieyu-apk-release
+          compression-level: 0
           retention-days: 14
           if-no-files-found: warn
           path: |
@@ -325,15 +389,19 @@ jobs:
               echo "needed=false" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      - name: 缓存 Steam Audio SDK
+      - name: 缓存 Steam Audio SDK（与出包共用同一缓存，含解压产物）
+        id: steamaudio-cache
         if: steps.need.outputs.needed == 'true'
         uses: actions/cache@v4
         with:
-          path: .steamaudio
-          key: steamaudio-4-8-1-4a0aa5ec
+          path: |
+            .steamaudio
+            core/native/src/main/cpp/include
+            core/native/src/main/jniLibs
+          key: steamaudio-4-8-1-4a0aa5ec-v2
 
-      - name: 取 Steam Audio SDK（失败则编 stub）
-        if: steps.need.outputs.needed == 'true'
+      - name: 取 Steam Audio SDK（缓存命中跳过；失败则编 stub）
+        if: steps.need.outputs.needed == 'true' && steps.steamaudio-cache.outputs.cache-hit != 'true'
         run: sh scripts/fetch-steamaudio.sh
 
       - name: 构建环境

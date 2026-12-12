@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!--
-      Android 12+ 系统启动屏：背景色与图标深空底同色，中央图标直接用
-      桌面图标前景（声波/签名下划线/朱砂印），启动屏、桌面图标、
-      首页签名三处同一张脸。静态图跟不了用户字体，如实固定。
+      Android 12+ 系统启动屏：背景色与图标近黑底同色，中央图标直接用
+      桌面图标前景（夜雨小屋照片，系统圆遮罩裁切），启动屏与桌面图标
+      同一张脸。静态图跟不了用户字体，如实固定。
     -->
     <style name="Theme.YieYu" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/splash_background</item>

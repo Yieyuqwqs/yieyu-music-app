@@ -20,3 +20,6 @@ local.properties
 *.key
 # R8 mapping 含混淆对照表，只能留私有 CI artifact
 **/outputs/mapping/
+
+# Rust 审计构建产物（二进制走缓存，不进仓库）
+scripts/selfcheck-rs/target/

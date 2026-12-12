@@ -93,7 +93,7 @@
 ## 六、怎么验证（没有本地编译器时）
 
 ```sh
-node scripts/selfcheck.mjs          # 33 条静态规则，每条带自测
+sh scripts/selfcheck.sh          # 33 条静态规则，每条带自测
 sh scripts/preflight.sh             # 自检 + 根因审计 + 结构检查
 node tools/verify.mjs local         # 本地整链
 node tools/ci.mjs failed            # CI 红了，直接抓失败原文

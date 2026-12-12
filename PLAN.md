@@ -113,7 +113,7 @@
 
 ### 必须保留的长期资产
 
-- `scripts/preflight.sh`、`scripts/selfcheck.mjs`（规则条数以 `--selftest` 输出为准）、`tools/ci.mjs`
+- `scripts/preflight.sh`、`scripts/selfcheck-rs/src/main.rs`（规则条数以 `--selftest` 输出为准）、`tools/ci.mjs`
 - 所有单测与仪器测试（它们是回归网，不是"测试期代码"）
 - `NOTICE-steamaudio.txt`、`scripts/fetch-steamaudio.sh`
 

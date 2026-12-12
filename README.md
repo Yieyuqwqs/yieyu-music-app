@@ -22,7 +22,7 @@ MVI 单向数据流 + Clean Architecture 多模块。
 > - 功能面：C++ DSP 三波、2026-12-12 新功能三批共 65 项、高级七项（房间声学修正/
 >   USB DAC 直通/DSD 播放/音乐厅 IR 库/动态范围扩展/头追空间音频/个人 HRTF）
 >   均已代码落地，清单与已知限制见下文及 `FEATURE-MATRIX.md`；真机验证覆盖仍在补。
-> - 应用内自检/运行时统计链已删除，构建门禁 `scripts/selfcheck.mjs` +
+> - 应用内自检/运行时统计链已删除，构建门禁 `scripts/selfcheck-rs/src/main.rs` +
 >   `scripts/preflight.sh` 保留。设置页两个字段：BASE_URL（**不用填结尾斜杠**）
 >   + API_KEY；旁边有「测试连接」。
 
@@ -238,7 +238,7 @@ gradle wrapper --gradle-version 8.11.1   # 仓库不含 wrapper jar
 ./gradlew test                           # JVM 单测
 ./gradlew :core:native:connectedDebugAndroidTest   # JNI 仪器测试（需模拟器/真机）
 sh scripts/preflight.sh                  # 结构/红线不变量 + 静态自检（纯文本检查，不能替代编译）
-node scripts/selfcheck.mjs --selftest    # 静态规则自测
+sh scripts/selfcheck.sh --selftest    # 静态规则自测
 ```
 CI：`.github/workflows/android.yml` —— `compile` / `release` / `native`（仪器测试）/
 `test` 四个 job，共用 `.github/actions/setup`
