@@ -2085,7 +2085,7 @@ private fun PlayerSheet(
     ) {
         GlassSurface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            shape = YieYuShapes.sheet,
             backdrop = false,
         ) {
             Column(

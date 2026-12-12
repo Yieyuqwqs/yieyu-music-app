@@ -51,6 +51,7 @@ import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricLazyIndex
 import com.yieyu.core.ui.lyricTap
 import com.yieyu.core.ui.lyricTypeScale
+import com.yieyu.core.ui.lyricWordColors
 import com.yieyu.core.ui.lyricWindowCenterPx
 import com.yieyu.core.ui.rememberBackingSegments
 import com.yieyu.core.ui.rememberFurigana
@@ -273,8 +274,11 @@ private fun LyricWindowLineItem(
         amplitudePx = with(density) { 8.dp.toPx() } *
             settings.lyricAnimationIntensity,
     )
+    val wordColors = settings.lyricWordColors(
+        tokens.accent, tokens.onBackground, unsungDimAlpha = 0.5f,
+    )
     val voiceColor = when (voice) {
-        DuetVoice.FIRST, DuetVoice.BOTH -> tokens.accent
+        DuetVoice.FIRST, DuetVoice.BOTH -> wordColors.sung
         DuetVoice.SECOND -> display.secondVoiceColor
     }
     val currentColor = voiceColor
@@ -374,7 +378,7 @@ private fun LyricWindowLineItem(
                         words = words,
                         positionState = positionState,
                         activeColor = currentColor,
-                        dimColor = tokens.onBackground.copy(alpha = 0.5f),
+                        dimColor = wordColors.unsung,
                         plainColor = when {
                             isActive -> currentColor
                             voice == DuetVoice.BOTH -> tokens.onBackground

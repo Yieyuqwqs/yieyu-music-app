@@ -211,6 +211,8 @@ class BackupCodecTest {
                 lyricStaggerDelayMs = 0,
                 lyricBlurDistanceLines = 2,
                 lyricBrowseClearEnabled = false,
+                lyricSungColorArgb = 0xFF7DD3FC.toInt(),
+                lyricUnsungColorArgb = 0xFF9E9E9E.toInt(),
             ),
         )
         val theme = BackupCodec.decode(exported).theme
@@ -240,6 +242,8 @@ class BackupCodecTest {
         assertEquals(0, theme?.lyricStaggerDelayMs)
         assertEquals(2, theme?.lyricBlurDistanceLines)
         assertEquals(false, theme?.lyricBrowseClearEnabled)
+        assertEquals(0xFF7DD3FC.toInt(), theme?.lyricSungColorArgb)
+        assertEquals(0xFF9E9E9E.toInt(), theme?.lyricUnsungColorArgb)
         // 默认值整组缺席，与旧备份同形、校验和不受影响；解码回填默认
         val oldStyle = export(theme = ThemeSettings())
         listOf(
@@ -252,6 +256,7 @@ class BackupCodecTest {
             "lyricStaggerScrollEnabled", "lyricScrollDurationMs",
             "lyricStaggerDelayMs", "lyricBlurDistanceLines",
             "lyricBrowseClearEnabled",
+            "lyricSungColorArgb", "lyricUnsungColorArgb",
         ).forEach { key ->
             assertFalse("默认备份不应含 $key", oldStyle.contains(key))
         }
@@ -270,6 +275,8 @@ class BackupCodecTest {
         assertEquals(50, oldTheme?.lyricStaggerDelayMs)
         assertEquals(4, oldTheme?.lyricBlurDistanceLines)
         assertEquals(true, oldTheme?.lyricBrowseClearEnabled)
+        assertEquals(null, oldTheme?.lyricSungColorArgb)
+        assertEquals(null, oldTheme?.lyricUnsungColorArgb)
     }
 
     @Test

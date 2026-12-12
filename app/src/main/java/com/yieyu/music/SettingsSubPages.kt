@@ -69,6 +69,7 @@ import com.yieyu.core.player.PlayMode
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.YieYuShapes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1047,12 +1048,12 @@ private fun ResolvePrioritySection() {
                                     maxOf(tokens.glassAlpha, 0.38f)
                                 },
                             ),
-                            RoundedCornerShape(16.dp),
+                            YieYuShapes.medium,
                         )
                         .border(
                             width = 1.dp,
                             color = if (isDragging) tokens.accent else tokens.glassBorder,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = YieYuShapes.medium,
                         )
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,

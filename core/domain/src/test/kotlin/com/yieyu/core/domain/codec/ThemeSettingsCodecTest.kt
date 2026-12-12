@@ -301,19 +301,23 @@ class ThemeSettingsCodecTest {
             lyricStaggerDelayMs = 120,
             lyricBlurDistanceLines = 7,
             lyricBrowseClearEnabled = false,
+            lyricSungColorArgb = 0xFF7DD3FC.toInt(),
+            lyricUnsungColorArgb = 0xFF9E9E9E.toInt(),
         )
         assertEquals(
             settings,
             ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)),
         )
-        assertEquals(11, ThemeSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(12, ThemeSettings.CURRENT_SCHEMA_VERSION)
     }
 
     @Test
     fun lyricDisplaySettingsV11_oldDataDefaults() {
         // v10 数据没有歌词显示设置组：逐项回退默认并升到 v11
         val old = ThemeSettingsCodec.decode("schemaVersion=10\nblurRadiusDp=10")
-        assertEquals(11, old.schemaVersion)
+        assertEquals(12, old.schemaVersion)
+        assertEquals(null, old.lyricSungColorArgb)
+        assertEquals(null, old.lyricUnsungColorArgb)
         assertEquals(true, old.lyricOriginalEnabled)
         assertEquals(LyricLineKind.entries, old.lyricLineOrder)
         assertEquals(true, old.lyricDoubleTapToggleEnabled)

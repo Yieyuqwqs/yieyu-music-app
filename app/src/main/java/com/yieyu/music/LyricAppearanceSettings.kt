@@ -19,9 +19,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,19 +30,24 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +63,7 @@ import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
+import com.yieyu.core.ui.AccentSwatches
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
@@ -65,6 +71,7 @@ import com.yieyu.core.ui.FontStore
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.lyricTypeScale
+import com.yieyu.core.ui.lyricWordColors
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.toComposeFontFamily
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -133,6 +140,11 @@ class LyricAppearanceViewModel @Inject constructor(
 
     fun setDuetEnabled(enabled: Boolean) =
         update { it.copy(lyricDuetEnabled = enabled) }
+
+    // ---- 逐字颜色（预览 debounce 落盘，拖色轮不每 tick 写盘） ----
+
+    fun setSungColor(argb: Int?) = preview { it.copy(lyricSungColorArgb = argb) }
+    fun setUnsungColor(argb: Int?) = preview { it.copy(lyricUnsungColorArgb = argb) }
 
     // ---- 当前行位置 ----
 
@@ -276,6 +288,8 @@ class LyricAppearanceViewModel @Inject constructor(
                 lyricScrollDurationMs = pending.lyricScrollDurationMs,
                 lyricStaggerDelayMs = pending.lyricStaggerDelayMs,
                 lyricBlurDistanceLines = pending.lyricBlurDistanceLines,
+                lyricSungColorArgb = pending.lyricSungColorArgb,
+                lyricUnsungColorArgb = pending.lyricUnsungColorArgb,
             )
         }
         _preview.value
@@ -336,6 +350,7 @@ fun LyricAppearanceSettingsSection(
     ) {
         LyricContentSection(settings, viewModel)
         LyricTypographySection(settings, viewModel)
+        LyricWordColorSection(settings, viewModel)
         LyricCenterSection(settings, viewModel)
         LyricMotionSection(settings, viewModel)
         LyricLineOrderSection(settings, viewModel)
@@ -507,9 +522,22 @@ private fun LyricPreviewLine(kind: LyricLineKind, settings: ThemeSettings) {
     val typeScale = settings.lyricTypeScale()
     val fontFamily = rememberLyricFontFamily(settings)
     val meta = kind.previewMeta()
+    val wordColors = settings.lyricWordColors(tokens.accent, tokens.onBackground)
     val mainLine: @Composable () -> Unit = {
         Text(
-            text = meta.sample,
+            // 原词预览半已唱半未唱：调色所见即所得；译文/罗马音保持弱化单色
+            text = when (kind) {
+                LyricLineKind.ORIGINAL -> buildAnnotatedString {
+                    val half = meta.sample.length / 2
+                    withStyle(SpanStyle(color = wordColors.sung)) {
+                        append(meta.sample.substring(0, half))
+                    }
+                    withStyle(SpanStyle(color = wordColors.unsung)) {
+                        append(meta.sample.substring(half))
+                    }
+                }
+                else -> androidx.compose.ui.text.AnnotatedString(meta.sample)
+            },
             fontSize = meta.fontSizeSp(typeScale.immersiveSp, typeScale.translationSp).sp,
             lineHeight = typeScale
                 .lineHeightSp(meta.fontSizeSp(typeScale.immersiveSp, typeScale.translationSp))
@@ -551,6 +579,211 @@ private fun LyricPreviewLine(kind: LyricLineKind, settings: ThemeSettings) {
         -> mainLine()
     }
 }
+
+// ---------------------------------------------------------------- 逐字颜色
+
+/** 调色对象策略表：已唱/未唱共用一套取色 UI，字段差异只在此表 */
+private enum class LyricColorTarget(
+    val label: String,
+    val followHint: String,
+    val argbOf: (ThemeSettings) -> Int?,
+) {
+    SUNG("已唱颜色", "跟随强调色", { it.lyricSungColorArgb }),
+    UNSUNG("未唱颜色", "跟随正文色", { it.lyricUnsungColorArgb }),
+}
+
+/** 歌词专用补充色板（白/黑/灰/金/天蓝/粉）：与强调色板合并只是取色快捷方式 */
+private val LyricExtraSwatches: List<Int> = listOf(
+    0xFFFFFFFF.toInt(), 0xFF111111.toInt(), 0xFF9E9E9E.toInt(),
+    0xFFFFC94D.toInt(), 0xFF7DD3FC.toInt(), 0xFFFF8FAB.toInt(),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LyricWordColorSection(
+    settings: ThemeSettings,
+    viewModel: LyricAppearanceViewModel,
+) {
+    SettingsSectionTitle("逐字颜色")
+    SettingsNote(
+        "唱到的字与还没唱到的字分别选色，沉浸歌词与播放页歌词窗共用；" +
+            "选色原样渲染不修正，上方预览半已唱半未唱即实际效果",
+    )
+    LyricColorTarget.entries.forEach { target ->
+        LyricColorPicker(
+            target = target,
+            selectedArgb = target.argbOf(settings),
+            fallbackArgb = when (target) {
+                LyricColorTarget.SUNG -> settings.accentArgb
+                LyricColorTarget.UNSUNG -> when (settings.effectiveDarkText) {
+                    true -> 0xFF16232F.toInt()
+                    false -> 0xFFF7FAFD.toInt()
+                }
+            },
+            onPick = when (target) {
+                LyricColorTarget.SUNG -> viewModel::setSungColor
+                LyricColorTarget.UNSUNG -> viewModel::setUnsungColor
+            },
+            onFinished = viewModel::commitPreview,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LyricColorPicker(
+    target: LyricColorTarget,
+    selectedArgb: Int?,
+    fallbackArgb: Int,
+    onPick: (Int?) -> Unit,
+    onFinished: () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    var customOpen by remember(target) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                target.label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = selectedArgb?.let { "#%06X".format(it and 0xFFFFFF) }
+                    ?: target.followHint,
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.onBackgroundVariant,
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CapsuleChip(
+                selected = selectedArgb == null,
+                onClick = { onPick(null); onFinished() },
+            ) { Text("跟随默认") }
+            (AccentSwatches + LyricExtraSwatches).forEach { argb ->
+                val selected = selectedArgb == argb
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clickable { onPick(argb); onFinished() }
+                        .padding(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(
+                            width = when (selected) { true -> 3.dp; false -> 1.dp },
+                            color = when (selected) {
+                                true -> tokens.onBackground
+                                false -> tokens.glassBorder
+                            },
+                            shape = CircleShape,
+                        )
+                        .semantics {
+                            contentDescription =
+                                "${target.label} #%06X".format(argb and 0xFFFFFF)
+                        },
+                )
+            }
+            CapsuleChip(
+                selected = customOpen,
+                onClick = { customOpen = !customOpen },
+            ) { Text("自定义") }
+        }
+        AnimatedVisibility(visible = customOpen) {
+            LyricCustomColor(
+                target = target,
+                initialArgb = selectedArgb ?: fallbackArgb,
+                onPick = onPick,
+                onFinished = onFinished,
+            )
+        }
+    }
+}
+
+/** 自定义取色：HSV 三滑杆 + 十六进制输入，拖动即时预览、松手落盘 */
+@Composable
+private fun LyricCustomColor(
+    target: LyricColorTarget,
+    initialArgb: Int,
+    onPick: (Int?) -> Unit,
+    onFinished: () -> Unit,
+) {
+    val hsv = remember(target) {
+        FloatArray(3).also { android.graphics.Color.colorToHSV(initialArgb, it) }
+    }
+    var hue by remember(target) { mutableFloatStateOf(hsv[0]) }
+    var saturation by remember(target) { mutableFloatStateOf(hsv[1]) }
+    var value by remember(target) { mutableFloatStateOf(hsv[2]) }
+    var hex by remember(target) {
+        mutableStateOf("%06X".format(initialArgb and 0xFFFFFF))
+    }
+
+    fun applyHsv() {
+        val argb = android.graphics.Color.HSVToColor(
+            floatArrayOf(hue, saturation, value),
+        )
+        hex = "%06X".format(argb and 0xFFFFFF)
+        onPick(argb)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(YieYuShapes.medium)
+            .background(LocalYieYuTokens.current.glassTint.copy(alpha = 0.18f))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        LyricFloatSlider(
+            label = "色相",
+            valueText = "${hue.roundToInt()}°",
+            value = hue,
+            range = 0f..360f,
+            onChange = { hue = it; applyHsv() },
+            onFinished = onFinished,
+        )
+        LyricFloatSlider(
+            label = "饱和度",
+            valueText = "${(saturation * 100).roundToInt()}%",
+            value = saturation,
+            range = 0f..1f,
+            onChange = { saturation = it; applyHsv() },
+            onFinished = onFinished,
+        )
+        LyricFloatSlider(
+            label = "明度",
+            valueText = "${(value * 100).roundToInt()}%",
+            value = value,
+            range = 0f..1f,
+            onChange = { value = it; applyHsv() },
+            onFinished = onFinished,
+        )
+        OutlinedTextField(
+            value = hex,
+            onValueChange = { input ->
+                hex = input.filter { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
+                    .take(6).uppercase()
+                hex.takeIf { it.length == 6 }
+                    ?.toIntOrNull(16)
+                    ?.let { rgb ->
+                        val argb = rgb or 0xFF000000.toInt()
+                        val parsed = FloatArray(3).also {
+                            android.graphics.Color.colorToHSV(argb, it)
+                        }
+                        hue = parsed[0]; saturation = parsed[1]; value = parsed[2]
+                        onPick(argb)
+                    }
+            },
+            singleLine = true,
+            label = { Text("十六进制 RRGGBB") },
+            prefix = { Text("#") },
+            shape = YieYuShapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
 
 // ---------------------------------------------------------------- 当前行位置
 
@@ -781,7 +1014,7 @@ private fun LyricLineOrderSection(
                                     false -> maxOf(tokens.glassAlpha, 0.38f)
                                 },
                             ),
-                            RoundedCornerShape(16.dp),
+                            YieYuShapes.medium,
                         )
                         .border(
                             width = 1.dp,
@@ -789,7 +1022,7 @@ private fun LyricLineOrderSection(
                                 true -> tokens.accent
                                 false -> tokens.glassBorder
                             },
-                            shape = RoundedCornerShape(16.dp),
+                            shape = YieYuShapes.medium,
                         )
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,

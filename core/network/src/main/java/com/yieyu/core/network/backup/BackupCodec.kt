@@ -309,6 +309,9 @@ internal object BackupCodec {
                         },
                     lyricBrowseClearEnabled =
                         it.lyricBrowseClearEnabled.takeIf { v -> !v },
+                    // 逐字两色本身可空：null 字段缺席与旧备份同形
+                    lyricSungColorArgb = it.lyricSungColorArgb,
+                    lyricUnsungColorArgb = it.lyricUnsungColorArgb,
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -587,6 +590,9 @@ internal object BackupCodec {
                         ?: ThemeSettings.DEFAULT_LYRIC_BLUR_DISTANCE_LINES,
                     lyricBrowseClearEnabled =
                         it.lyricBrowseClearEnabled ?: true,
+                    // 旧备份没有逐字两色：null 跟随默认色，即旧行为
+                    lyricSungColorArgb = it.lyricSungColorArgb,
+                    lyricUnsungColorArgb = it.lyricUnsungColorArgb,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -859,6 +865,9 @@ internal data class ThemeDto(
     val lyricStaggerDelayMs: Int? = null,
     val lyricBlurDistanceLines: Int? = null,
     val lyricBrowseClearEnabled: Boolean? = null,
+    /** 逐字已唱/未唱颜色（schema v12），同上可空排末尾 */
+    val lyricSungColorArgb: Int? = null,
+    val lyricUnsungColorArgb: Int? = null,
 )
 
 @Serializable

@@ -53,11 +53,17 @@ data class YieYuTokens(
     val darkText: Boolean get() = settings.effectiveDarkText
 }
 
+/**
+ * 全 App 圆角令牌（唯一出处）：设置条目/卡片走 medium 大圆角，
+ * 底部 sheet 只圆顶部两角。改圆角只改这里，不逐页写死数值。
+ */
 object YieYuShapes {
-    val small: Shape = RoundedCornerShape(12.dp)
-    val medium: Shape = RoundedCornerShape(18.dp)
-    val large: Shape = RoundedCornerShape(22.dp)
-    val extraLarge: Shape = RoundedCornerShape(28.dp)
+    val small: Shape = RoundedCornerShape(16.dp)
+    val medium: Shape = RoundedCornerShape(24.dp)
+    val large: Shape = RoundedCornerShape(28.dp)
+    val extraLarge: Shape = RoundedCornerShape(36.dp)
+    /** 底部 sheet：顶部大圆角，底部贴屏不圆 */
+    val sheet: Shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
     val pill: Shape = RoundedCornerShape(50)
 }
 

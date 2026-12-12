@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Comment
@@ -57,6 +56,7 @@ import com.yieyu.core.domain.model.SongComment
 import com.yieyu.core.domain.repository.CommentRepository
 import com.yieyu.core.ui.GlassSurface
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.YieYuShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -240,7 +240,7 @@ fun CommentSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.85f),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            shape = YieYuShapes.sheet,
             backdrop = false,
         ) {
             Column(

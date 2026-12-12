@@ -65,6 +65,24 @@ class LyricDisplayState(
 }
 
 /**
+ * 逐字两色（已唱/未唱）唯一解析处：用户自主调色优先，
+ * 没选时已唱跟随 [highlight]/强调色、未唱跟随正文色弱化（旧行为）。
+ * 选色原样渲染不修正、不叠 alpha——预览里看到什么颜色，歌词就是什么颜色。
+ */
+data class LyricWordColors(val sung: Color, val unsung: Color)
+
+fun ThemeSettings.lyricWordColors(
+    accent: Color,
+    onBackground: Color,
+    highlight: Color? = null,
+    unsungDimAlpha: Float = 0.45f,
+): LyricWordColors = LyricWordColors(
+    sung = lyricSungColorArgb?.let(::Color) ?: highlight ?: accent,
+    unsung = lyricUnsungColorArgb?.let(::Color)
+        ?: onBackground.copy(alpha = unsungDimAlpha),
+)
+
+/**
  * 行种类策略表：顺序来自 lyricLineOrder，显隐来自三开关。
  * 三类全关时至少显原词——整行空白比违背开关更糟，设置页文案同口径。
  */

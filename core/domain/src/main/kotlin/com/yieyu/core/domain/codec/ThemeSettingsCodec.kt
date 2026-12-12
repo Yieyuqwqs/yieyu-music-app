@@ -91,6 +91,9 @@ object ThemeSettingsCodec {
             appendLine("lyricStaggerDelayMs=${s.lyricStaggerDelayMs}")
             appendLine("lyricBlurDistanceLines=${s.lyricBlurDistanceLines}")
             appendLine("lyricBrowseClearEnabled=${s.lyricBrowseClearEnabled}")
+            // 逐字两色可空：null 不写行，旧版本读新数据也只是少两行不认识的 key
+            s.lyricSungColorArgb?.let { appendLine("lyricSungColorArgb=$it") }
+            s.lyricUnsungColorArgb?.let { appendLine("lyricUnsungColorArgb=$it") }
         }.trimEnd()
     }
 
@@ -242,6 +245,11 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(lyricBlurDistanceLines = it) } ?: result
                 "lyricBrowseClearEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(lyricBrowseClearEnabled = it) } ?: result
+                // 旧数据没有这两行：保持 null 跟随默认色，即旧行为
+                "lyricSungColorArgb" -> value.toIntOrNull()
+                    ?.let { result.copy(lyricSungColorArgb = it) } ?: result
+                "lyricUnsungColorArgb" -> value.toIntOrNull()
+                    ?.let { result.copy(lyricUnsungColorArgb = it) } ?: result
                 else -> result
             }
         }

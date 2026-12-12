@@ -95,7 +95,8 @@ fun ImmersiveLyrics(
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
-    val activeColor = highlight ?: tokens.accent
+    val wordColors = settings.lyricWordColors(tokens.accent, tokens.onBackground, highlight)
+    val activeColor = wordColors.sung
     val baseColor = tokens.onBackground
     val lyricFontFamily = rememberLyricFontFamily(settings)
 
@@ -239,6 +240,7 @@ fun ImmersiveLyrics(
                             distance = kotlin.math.abs(index - activeIndex),
                             positionState = positionState,
                             activeColor = activeColor,
+                            unsungColor = wordColors.unsung,
                             baseColor = baseColor,
                             typeScale = settings.lyricTypeScale(),
                             fontFamily = lyricFontFamily,
@@ -282,6 +284,7 @@ private fun LyricLineItem(
     distance: Int,
     positionState: State<Long>,
     activeColor: Color,
+    unsungColor: Color,
     baseColor: Color,
     typeScale: LyricTypeScale,
     fontFamily: FontFamily,
@@ -432,7 +435,7 @@ private fun LyricLineItem(
                         words = line.words,
                         positionState = positionState,
                         activeColor = currentColor,
-                        dimColor = baseColor.copy(alpha = 0.45f),
+                        dimColor = unsungColor,
                         plainColor = when {
                             isActive -> currentColor
                             voice == DuetVoice.BOTH -> baseColor

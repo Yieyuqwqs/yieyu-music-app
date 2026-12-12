@@ -391,6 +391,17 @@ data class ThemeSettings(
     val lyricBlurDistanceLines: Int = DEFAULT_LYRIC_BLUR_DISTANCE_LINES,
     /** 浏览歌词时清除模糊/高亮（手指划动找词时全行清晰）。默认开。 */
     val lyricBrowseClearEnabled: Boolean = true,
+    /**
+     * 逐字已唱颜色 ARGB（用户自主调色）；null = 跟随强调色（旧行为）。
+     * 选了就按选色原样渲染，不做对比度修正——自主调色不许被偷偷改色，
+     * 可读性由设置页即时预览让用户自己判断。
+     */
+    val lyricSungColorArgb: Int? = null,
+    /**
+     * 逐字未唱颜色 ARGB；null = 跟随正文色弱化（旧行为）。
+     * 选了同样原样渲染（不叠弱化 alpha），想淡就自己选淡色。
+     */
+    val lyricUnsungColorArgb: Int? = null,
 ) {
     /**
      * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
@@ -480,6 +491,9 @@ data class ThemeSettings(
             .coerceIn(0, MAX_LYRIC_STAGGER_DELAY_MS),
         lyricBlurDistanceLines = lyricBlurDistanceLines
             .coerceIn(MIN_LYRIC_BLUR_DISTANCE_LINES, MAX_LYRIC_BLUR_DISTANCE_LINES),
+        // 逐字两色强制不透明，口径同强调色
+        lyricSungColorArgb = lyricSungColorArgb?.let { it or ALPHA_OPAQUE },
+        lyricUnsungColorArgb = lyricUnsungColorArgb?.let { it or ALPHA_OPAQUE },
     )
 
     companion object {
@@ -497,7 +511,8 @@ data class ThemeSettings(
         // v11：新增歌词显示设置组（原词开关/行序/高亮/双击/振假名/助唱标记/
         //      居中基准+参照+偏移/逐字羽化+波浪/错落滚动/模糊距离/浏览清除），
         //      旧数据缺字段回退各自默认值
-        const val CURRENT_SCHEMA_VERSION = 11
+        // v12：新增逐字已唱/未唱颜色（可空，null=跟随强调色/正文色，旧数据即旧行为）
+        const val CURRENT_SCHEMA_VERSION = 12
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f

@@ -179,9 +179,9 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.LYRIC_APP,
-                "内容与交互、字号排版、当前行位置、动效、顺序启用与时间偏移",
+                "内容与交互、字号排版、逐字颜色、当前行位置、动效、顺序启用与时间偏移",
                 "歌词 内容与交互 字号排版 当前行位置 歌词动效 顺序启用 时间偏移 " +
-                    "字体 字号 行距 景深模糊 拼音 假名 翻译 罗马音 双击 校准",
+                    "字体 字号 行距 景深模糊 拼音 假名 翻译 罗马音 双击 校准 逐字颜色 已唱 未唱 调色",
                 Icons.Filled.Lyrics,
             ),
             SettingsEntry(
