@@ -1,5 +1,6 @@
 package com.yieyu.core.player
 
+import androidx.media3.common.Player
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -106,6 +107,77 @@ class AutoAdvancePolicyTest {
         assertEquals(
             AutoAdvancePolicy.EndedAction.ReplayCurrent,
             ended(queueSize = 1, currentIndex = 0, exoNextIndex = 0),
+        )
+    }
+
+    // ---- 曲尾卡死：不发 ENDED/transition 的停法靠 ticker 兜底 ----
+
+    private fun stuck(
+        playMode: PlayMode = PlayMode.LIST_LOOP,
+        wantPlay: Boolean = true,
+        sleepStopDue: Boolean = false,
+        positionMs: Long = 180_000L,
+        durationMs: Long = 180_000L,
+        playbackState: Int = Player.STATE_READY,
+        isPlaying: Boolean = false,
+        suppressed: Boolean = false,
+        stuckForMs: Long = 600L,
+    ) = AutoAdvancePolicy.stuckAtEndAction(
+        playMode = playMode,
+        queueSize = 3,
+        currentIndex = 0,
+        exoNextIndex = 1,
+        wantPlay = wantPlay,
+        sleepStopDue = sleepStopDue,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        playbackState = playbackState,
+        isPlaying = isPlaying,
+        suppressed = suppressed,
+        stuckForMs = stuckForMs,
+    )
+
+    @Test
+    fun stuck_draggedToExactEndReadyAdvancesAfterGrace() {
+        // 拖到正好曲尾停 READY 不发事件：宽限到就推进
+        assertEquals(AutoAdvancePolicy.EndedAction.AdvanceTo(1), stuck())
+        // 宽限未到不抢 Exo 自己的 transition
+        assertNull(stuck(stuckForMs = 250L))
+    }
+
+    @Test
+    fun stuck_bufferingGetsLongerGrace() {
+        // BUFFERING 可能真在加载尾段/下一首，2s 内不推进
+        assertNull(stuck(playbackState = Player.STATE_BUFFERING, stuckForMs = 1_000L))
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.AdvanceTo(1),
+            stuck(playbackState = Player.STATE_BUFFERING, stuckForMs = 2_000L),
+        )
+    }
+
+    @Test
+    fun stuck_notCandidateWhenPausedPlayingSuppressedOrMidSong() {
+        // 用户暂停贴尾：不擅自推进
+        assertNull(stuck(wantPlay = false))
+        // 正在播到曲尾：Exo 自己会 transition
+        assertNull(stuck(isPlaying = true))
+        // 系统压制（瞬时焦点丢失）：不跟打断策略打架
+        assertNull(stuck(suppressed = true))
+        // 曲中停顿不是曲尾卡死
+        assertNull(stuck(positionMs = 90_000L))
+        // 时长未知不猜
+        assertNull(stuck(durationMs = 0L, positionMs = 0L))
+    }
+
+    @Test
+    fun stuck_singleLoopReplaysAndSleepStops() {
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.ReplayCurrent,
+            stuck(playMode = PlayMode.SINGLE_LOOP),
+        )
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.Stop,
+            stuck(sleepStopDue = true),
         )
     }
 

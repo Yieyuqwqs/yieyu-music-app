@@ -2,6 +2,7 @@ package com.yieyu.core.ui
 
 import android.app.Activity
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -54,14 +55,8 @@ fun YieYuTheme(
     }
     val colorScheme = remember(tokens) {
         val base = if (tokens.darkText) lightColorScheme() else darkColorScheme()
-        // 对话框 / 菜单等 Material 表面要近乎不透明，不能直接用玻璃 alpha
-        val surface = Color(
-            Contrast.mix(
-                tokens.backgroundBase.toArgb(),
-                tokens.glassTint.toArgb(),
-                0.55f,
-            ),
-        )
+        // 对话框 / 菜单 / sheet 等 Material 表面统一白 sheet 面色，近乎不透明
+        val surface = tokens.sheetTint
         base.copy(
             primary = tokens.accent,
             onPrimary = tokens.onAccent,
@@ -82,14 +77,14 @@ fun YieYuTheme(
             onBackground = tokens.onBackground,
             surface = surface,
             onSurface = tokens.onBackground,
-            surfaceVariant = tokens.glassTint.copy(alpha = 0.35f),
+            surfaceVariant = tokens.sheetCardTint,
             // 弹窗/菜单是独立窗口采不到背景模糊，表面半透明透出压暗背景，
             // alpha 够高保对比度；真毛玻璃只在主窗口的玻璃面上
-            surfaceContainerLowest = surface.copy(alpha = 0.94f),
-            surfaceContainerLow = surface.copy(alpha = 0.92f),
-            surfaceContainer = surface.copy(alpha = 0.90f),
-            surfaceContainerHigh = surface.copy(alpha = 0.88f),
-            surfaceContainerHighest = surface.copy(alpha = 0.86f),
+            surfaceContainerLowest = surface.copy(alpha = 0.98f),
+            surfaceContainerLow = surface.copy(alpha = 0.96f),
+            surfaceContainer = surface.copy(alpha = 0.94f),
+            surfaceContainerHigh = surface.copy(alpha = 0.92f),
+            surfaceContainerHighest = surface.copy(alpha = 0.90f),
             onSurfaceVariant = tokens.onBackgroundVariant,
             outline = tokens.glassBorder,
             outlineVariant = tokens.glassBorder.copy(alpha = 0.5f),
@@ -99,7 +94,19 @@ fun YieYuTheme(
         LocalYieYuTokens provides tokens,
         LocalAppTypeface provides typeface,
     ) {
-        MaterialTheme(colorScheme = colorScheme, typography = typography, content = content)
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = typography,
+            // 全 App 圆角一处收口：对话框 extraLarge 大圆角、卡片 medium、菜单 large
+            shapes = Shapes(
+                extraSmall = YieYuShapes.small,
+                small = YieYuShapes.small,
+                medium = YieYuShapes.card,
+                large = YieYuShapes.large,
+                extraLarge = YieYuShapes.dialog,
+            ),
+            content = content,
+        )
     }
 }
 

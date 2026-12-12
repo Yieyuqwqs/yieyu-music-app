@@ -173,6 +173,80 @@ internal object AutoAdvancePolicy {
             ?: (current + 1) % queueSize
         return EndedAction.AdvanceTo(target)
     }
+
+    /**
+     * 曲尾卡死的去向（ticker 每 250ms 问一次，[stuckForMs] 是
+     * 「想播却没在播、位置贴在曲尾」已持续的时长）。
+     *
+     * ENDED 安全网只兜得住发了 ENDED 的停法，真机还有不发事件的：
+     * 拖进度到正好曲尾，Exo 停在 READY 贴尾不 transition、不
+     * ENDED；下一首懒解析错误被预加载吞掉，停在 BUFFERING 贴尾
+     * 再无事件。两种都只能靠 ticker 发现「贴尾 + 想播 + 没播」
+     * 持续超过宽限，再走与 ENDED 相同的推进去向。宽限按状态分：
+     * BUFFERING 可能真在加载尾段/下一首，给 2s；其余状态贴尾
+     * 不播就是卡死，500ms 足够排除切歌瞬态。
+     *
+     * 不算卡死：用户暂停（[wantPlay] 只认 Exo 的 playWhenReady，
+     * 打断暂停保留意图时它为 false）、播放被系统压制
+     * （[suppressed]，如瞬时焦点丢失，推进会跟打断策略打架）、
+     * 正在播、位置还没贴尾。返回 null = 不是卡死或宽限未到，
+     * 调用方据此清零/保留计时。
+     */
+    fun stuckAtEndAction(
+        playMode: PlayMode,
+        queueSize: Int,
+        currentIndex: Int,
+        exoNextIndex: Int,
+        wantPlay: Boolean,
+        sleepStopDue: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        playbackState: Int,
+        isPlaying: Boolean,
+        suppressed: Boolean,
+        stuckForMs: Long,
+    ): EndedAction? {
+        val candidate = isStuckCandidate(
+            wantPlay, isPlaying, suppressed, positionMs, durationMs, playbackState,
+        )
+        val graceMs = STUCK_GRACE_MS_BY_STATE[playbackState] ?: STUCK_GRACE_MS
+        return when {
+            !candidate || stuckForMs < graceMs -> null
+            else -> endedAction(
+                playMode, queueSize, currentIndex, exoNextIndex,
+                wantPlay = true, sleepStopDue = sleepStopDue,
+            )
+        }
+    }
+
+    /** 曲尾卡死候选（宽限未计）：ticker 靠它决定计时保留还是清零，与判定共用一份 */
+    fun isStuckCandidate(
+        wantPlay: Boolean,
+        isPlaying: Boolean,
+        suppressed: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        playbackState: Int,
+    ): Boolean {
+        val atEnd = durationMs > 0L && positionMs >= durationMs - STUCK_AT_END_WINDOW_MS
+        return wantPlay && !isPlaying && !suppressed && atEnd &&
+            playbackState in STUCK_AT_END_STATES
+    }
+
+    /** 贴尾窗口：位置进最后 300ms 还没推进才算贴尾（ticker 250ms 一跳，不漏检） */
+    private const val STUCK_AT_END_WINDOW_MS = 300L
+    private const val STUCK_GRACE_MS = 500L
+
+    /** 会贴尾卡死的状态；BUFFERING 宽限更长（可能真在加载） */
+    private val STUCK_GRACE_MS_BY_STATE = mapOf(
+        Player.STATE_BUFFERING to 2_000L,
+    )
+    private val STUCK_AT_END_STATES = setOf(
+        Player.STATE_READY,
+        Player.STATE_BUFFERING,
+        Player.STATE_ENDED,
+        Player.STATE_IDLE,
+    )
 }
 
 /**
@@ -666,6 +740,10 @@ class ExoMusicPlayer @Inject constructor(
     /** 在飞 warmUp 解析的是哪首：transition 补叫时同歌不重复起、异歌要换人 */
     private var warmUpKey: String? = null
 
+    /** 曲尾卡死计时：贴尾的是哪首（下标+键）、从何时起（见 AutoAdvancePolicy.stuckAtEndAction） */
+    private var stuckAtEndIdentity: String? = null
+    private var stuckAtEndSinceMs = 0L
+
     /** setQueue 首曲解析任务：快速连点不同歌时直接取消旧解析，不只是代次作废 */
     private var setQueueJob: Job? = null
 
@@ -792,10 +870,12 @@ class ExoMusicPlayer @Inject constructor(
             // 自动推进到一首懒解析还没就绪的歌：预加载期的 UrlNotReady
             // 不报 onPlayerError、或错误先于 transition 送达时，warmUp
             // 可能已被旧守卫挡掉/根本没被叫起。transition 落地后若
-            // 播放器已因这首的地址未就绪停在 IDLE，这里补叫一次自愈，
+            // 播放器已因这首的地址未就绪停下（IDLE/BUFFERING 都算，
+            // 只认 IDLE 会漏掉错误先到、状态还停在 BUFFERING 的顺序），
+            // 这里补叫一次自愈，
             // 不等用户手点下一首。
             val notReadyKey = notReadyKeyOf(exoPlayer.playerError)
-            if (exoPlayer.playbackState == Player.STATE_IDLE &&
+            if (exoPlayer.playbackState != Player.STATE_READY &&
                 notReadyKey == keyOf(songs[index]) &&
                 (warmUpJob?.isActive != true || warmUpKey != notReadyKey)
             ) {
@@ -3500,10 +3580,18 @@ class ExoMusicPlayer @Inject constructor(
         val cached = outcome.cached
         if (cached == null) {
             // 解析失败已穷尽通道链：目标已是当前曲才收尾报错/跳歌；
-            // 还只是下一首就先放着，轮到它时 transition+error 会再
-            // 走 warmUp/recover，不能拿正在播的当前曲陪葬
+            // 还只是下一首且当前曲还在播就先放着，轮到它时
+            // transition+error 会再走 warmUp/recover，不能拿正在播
+            // 的当前曲陪葬。但播放器已停（IDLE/ENDED）且还想播时，
+            // 它的轮次已经到了、不会再有事件来叫醒谁——静默返回
+            // 就是停在曲尾等用户手点，必须同样收尾跳歌/报错。
+            val playerStoppedWantPlay =
+                (exoPlayer.playbackState == Player.STATE_IDLE ||
+                    exoPlayer.playbackState == Player.STATE_ENDED) &&
+                    (desiredPlayWhenReady || exoPlayer.playWhenReady)
             if (isExoCurrent ||
-                _state.value.currentSong?.let { keyOf(it) } == songKey
+                _state.value.currentSong?.let { keyOf(it) } == songKey ||
+                playerStoppedWantPlay
             ) {
                 syncStateToQueueIndex(landedIndex)
                 recoverFromFailure(null, gen, resolveError = outcome.error ?: "解析失败")
@@ -4679,7 +4767,84 @@ class ExoMusicPlayer @Inject constructor(
             updateState { it.copy(positionMs = position, durationMs = duration) }
         }
         featureTicker(position, duration)
+        stuckAtEndTicker()
         persistProgressIfDue()
+    }
+
+    /**
+     * 曲尾卡死安全网（判定见 [AutoAdvancePolicy.stuckAtEndAction]）：
+     * 不发 ENDED/transition 的停法（拖到正好曲尾停 READY、下一首
+     * 懒解析错误被预加载吞掉停 BUFFERING）靠这里发现并推进，
+     * 与 ENDED 安全网共用 [handlePlaybackEnded] 的去向执行。
+     * 只动队列推进：seek + 意图下发，不碰解析/拉流。
+     */
+    private fun stuckAtEndTicker() {
+        val snapshot = _state.value
+        val currentKey = snapshot.currentSong?.let { keyOf(it) }
+        val identity = "${exoPlayer.currentMediaItemIndex}|$currentKey"
+        val nowMs = SystemClock.elapsedRealtime()
+        // 贴尾的换了歌/下标就重新计时：上一首的卡死时长不能算到下一首头上
+        val sinceMs = stuckAtEndSinceMs.takeIf { stuckAtEndIdentity == identity }
+            ?: nowMs.also {
+                stuckAtEndIdentity = identity
+                stuckAtEndSinceMs = it
+            }
+        val sleepStopDue = snapshot.sleepAfterCurrent &&
+            sleepTargetKey != null && sleepTargetKey == currentKey
+        val action = AutoAdvancePolicy.stuckAtEndAction(
+            playMode = snapshot.playMode,
+            queueSize = snapshot.queue.size,
+            currentIndex = exoPlayer.currentMediaItemIndex
+                .takeIf { it in snapshot.queue.indices } ?: snapshot.index,
+            exoNextIndex = exoPlayer.nextMediaItemIndex,
+            // 只认 Exo 的 playWhenReady：打断暂停保留意图时它为 false，
+            // 那种停不是卡死，推进会跟打断策略打架
+            wantPlay = exoPlayer.playWhenReady,
+            sleepStopDue = sleepStopDue,
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            durationMs = exoPlayer.duration.takeIf { it > 0L } ?: snapshot.durationMs,
+            playbackState = exoPlayer.playbackState,
+            isPlaying = exoPlayer.isPlaying,
+            suppressed = exoPlayer.playbackSuppressionReason !=
+                Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+            stuckForMs = nowMs - sinceMs,
+        )
+        when (action) {
+            // 不是卡死或宽限未到：候选条件一断，计时必须清零重来，
+            // 否则曲中多次短暂停顿会攒够宽限误推进。用位置/播放态
+            // 复核候选是否还成立，成立才保留计时等宽限。
+            null -> {
+                val stillCandidate = AutoAdvancePolicy.isStuckCandidate(
+                    wantPlay = exoPlayer.playWhenReady,
+                    isPlaying = exoPlayer.isPlaying,
+                    suppressed = exoPlayer.playbackSuppressionReason !=
+                        Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                    durationMs = exoPlayer.duration.takeIf { it > 0L }
+                        ?: snapshot.durationMs,
+                    playbackState = exoPlayer.playbackState,
+                )
+                if (!stillCandidate) stuckAtEndIdentity = null
+            }
+            AutoAdvancePolicy.EndedAction.Stop -> {
+                stuckAtEndIdentity = null
+                // 「播完本曲停」贴尾卡死：featureTicker 的曲尾暂停
+                // 只在 playing 时触发，这里补上停的动作
+                if (sleepStopDue) {
+                    cancelSleepTimer()
+                    pause()
+                }
+            }
+            else -> {
+                stuckAtEndIdentity = null
+                logPlayback(
+                    "stuckAtEnd advance state=${exoPlayer.playbackState} " +
+                        "positionMs=${exoPlayer.currentPosition} " +
+                        "durationMs=${exoPlayer.duration}",
+                )
+                handlePlaybackEnded()
+            }
+        }
     }
 
     /** 播放/缓冲中按间隔落盘进度，进程被杀最多丢一个间隔 */

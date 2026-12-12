@@ -4,6 +4,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.ThemeSettings
@@ -34,6 +35,10 @@ data class YieYuTokens(
     val scrimColor: Color,
     val scrimAlpha: Float,
     val glassAlpha: Float,
+    /** 白 sheet 面色：浅色文字模式为白、深色为近黑，随用户主题翻面不写死 */
+    val sheetTint: Color,
+    /** sheet 内圆角卡片色（预览里 #f3f5f9 那档），由 sheet 面向文字色微混派生 */
+    val sheetCardTint: Color,
     /** 玻璃面背景模糊半径（真毛玻璃）；0 = 关 */
     val glassBlurRadius: Dp,
     val blurRadius: Dp,
@@ -65,6 +70,10 @@ object YieYuShapes {
     /** 底部 sheet：顶部大圆角，底部贴屏不圆 */
     val sheet: Shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
     val pill: Shape = RoundedCornerShape(50)
+    /** 设置卡片分组 */
+    val card: Shape = medium
+    /** 对话框（Material extraLarge 同口径） */
+    val dialog: Shape = extraLarge
 }
 
 /** 强调色色板：只是取色快捷方式，不是预设主题——选完仍可继续调其余每一项 */
@@ -107,6 +116,10 @@ fun ThemeSettings.toTokens(): YieYuTokens {
     } else {
         Color(Contrast.mix(0xFF0B0E14.toInt(), s.accentArgb, 0.14f))
     }
+    val sheetTint = when (darkText) {
+        true -> Color.White
+        false -> Color(Contrast.mix(0xFF141922.toInt(), s.accentArgb, 0.08f))
+    }
     return YieYuTokens(
         settings = s,
         accent = accent,
@@ -125,6 +138,10 @@ fun ThemeSettings.toTokens(): YieYuTokens {
         // 浅图里的深色亭子/山体、深图里的亮区，都靠这层兜底
         scrimAlpha = maxOf(s.scrimAlpha, s.requiredScrimAlpha()),
         glassAlpha = s.glassAlpha,
+        sheetTint = sheetTint,
+        sheetCardTint = Color(
+            Contrast.mix(sheetTint.toArgb(), onBackground.toArgb(), 0.06f),
+        ),
         glassBlurRadius = s.glassBlurRadiusDp.dp,
         blurRadius = s.blurRadiusDp.dp,
         hasBackgroundImage = s.backgroundImagePath != null,

@@ -13,8 +13,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -60,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,11 +77,12 @@ import com.yieyu.core.ui.rememberRetainedLazyListState
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.delay
 import com.yieyu.core.ui.HighlightContainer
+import com.yieyu.core.ui.YieYuShapes
 
 /**
  * 设置页：大标题 + 搜索 + 分组条目列表，点条目进内部子页。
  *
- * 结构对齐参考 App：透明底直接叠自定义背景（不套厚重卡片），
+ * 结构：大圆角白 sheet 卡片分组叠自定义背景，
  * 图标 + 标题 + 副标题 + 右箭头。子页用本页内部状态导航
  * （rememberSaveable 当前子页 + BackHandler 返回列表），不改 NavHost。
  * 没有的功能在子页里如实标注「未接入」+ 原因，不做假开关。
@@ -387,6 +389,27 @@ fun SettingsRoute(
     }
 }
 
+/**
+ * 设置圆角卡片分组（全设置统一）：白 sheet 面 + 大圆角 + 细描边，
+ * 列表分组与子页内容共用一处，页面不各自写底色圆角。
+ */
+@Composable
+internal fun SettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val tokens = LocalYieYuTokens.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(YieYuShapes.card)
+            .background(tokens.sheetTint.copy(alpha = 0.94f))
+            .border(1.dp, tokens.glassBorder, YieYuShapes.card)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) { content() }
+}
+
 @Composable
 private fun SettingsList(
     query: String,
@@ -455,12 +478,12 @@ private fun SettingsList(
                     null
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                shape = RoundedCornerShape(50),
+                shape = YieYuShapes.pill,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = tokens.onBackground,
                     unfocusedTextColor = tokens.onBackground,
-                    focusedContainerColor = tokens.glassTint.copy(alpha = 0.18f),
-                    unfocusedContainerColor = tokens.glassTint.copy(alpha = 0.12f),
+                    focusedContainerColor = tokens.sheetTint.copy(alpha = 0.94f),
+                    unfocusedContainerColor = tokens.sheetTint.copy(alpha = 0.88f),
                     focusedBorderColor = tokens.accent,
                     unfocusedBorderColor = tokens.glassBorder,
                     cursorColor = tokens.accent,
@@ -498,49 +521,54 @@ private fun SettingsList(
                     modifier = Modifier.padding(top = 28.dp, bottom = 4.dp),
                 )
             }
-            items(group.entries, key = { it.page.name }) { entry ->
-                HighlightContainer(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onOpen(entry.page) },
-                ) { active ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = entry.icon,
-                        contentDescription = null,
-                        tint = tokens.onBackground,
-                        modifier = Modifier.size(26.dp),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f).padding(start = 16.dp, end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = tr(entry.page.title, entry.page.titleEn),
-                            style = MaterialTheme.typography.titleMedium,
-
-                            color = tokens.onBackground,
-                        )
-                        Text(
-                            text = tr(entry.subtitle, entry.subtitleEn),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (active) {
-                                tokens.onBackground
-                            } else {
-                                tokens.onBackgroundVariant
-                            },
-                        )
+            item(key = "card-${group.title}") {
+                SettingsCard {
+                    group.entries.forEach { entry ->
+                        HighlightContainer(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onOpen(entry.page) },
+                        ) { active ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = entry.icon,
+                                    contentDescription = null,
+                                    tint = tokens.onBackground,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f).padding(start = 16.dp, end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = tr(entry.page.title, entry.page.titleEn),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = tokens.onBackground,
+                                    )
+                                    Text(
+                                        text = tr(entry.subtitle, entry.subtitleEn),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = when (active) {
+                                            true -> tokens.onBackground
+                                            false -> tokens.onBackgroundVariant
+                                        },
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = null,
+                                    tint = when (active) {
+                                        true -> tokens.accent
+                                        false -> tokens.onBackgroundVariant
+                                    },
+                                )
+                            }
+                        }
                     }
-                    Icon(
-                        imageVector = Icons.Filled.ChevronRight,
-                        contentDescription = null,
-                        tint = if (active) tokens.accent else tokens.onBackgroundVariant,
-                    )
-                }
                 }
             }
         }
@@ -584,9 +612,7 @@ private fun SettingsSubPageScaffold(
             ),
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    content()
-                }
+                SettingsCard { content() }
             }
         }
     }
@@ -765,9 +791,10 @@ internal fun SettingsTechField(
             } else {
                 null
             },
+            shape = YieYuShapes.card,
             colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = tokens.glassTint.copy(alpha = 0.28f),
-                unfocusedContainerColor = tokens.glassTint.copy(alpha = 0.18f),
+                focusedContainerColor = tokens.sheetCardTint,
+                unfocusedContainerColor = tokens.sheetCardTint,
                 focusedBorderColor = tokens.accent,
                 unfocusedBorderColor = tokens.glassBorder,
                 cursorColor = tokens.accent,

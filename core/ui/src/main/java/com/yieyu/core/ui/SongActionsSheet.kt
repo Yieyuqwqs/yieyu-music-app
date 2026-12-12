@@ -128,10 +128,7 @@ fun SongActionsSheet(
     ) {
         GlassSurface(
             modifier = Modifier.fillMaxWidth(),
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(
-                topStart = 28.dp,
-                topEnd = 28.dp,
-            ),
+            shape = YieYuShapes.sheet,
             backdrop = false,
         ) {
         Column(

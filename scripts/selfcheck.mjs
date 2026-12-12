@@ -1719,6 +1719,7 @@ function run(files) {
   problems.push(...checkPlayerVideoWallpaper(sources));
   problems.push(...checkAutoAdvanceWiring(sources));
   problems.push(...checkForegroundServiceGuard(sources));
+  problems.push(...checkSettingsSheetStyle(sources));
   for (const file of files) {
     problems.push(...checkNoLibraryInternalApi(file.original, file.path));
     if (file.path.includes('core/player/') && !file.path.endsWith('ChannelGuard.kt')) {
@@ -2920,6 +2921,40 @@ export function checkForegroundServiceGuard(sources) {
   return problems;
 }
 
+/**
+ * 规则 57：设置界面统一大圆角白 sheet 风（2026-12-12 夜雨拍板）。
+ * 圆角/面色只许走 YieYuShapes/YieYuTokens 令牌：设置文件不许写死
+ * RoundedCornerShape 数值，Material shapes 必须在 AppTheme 一处收口，
+ * 设置列表/子页必须套 SettingsCard 分组。
+ */
+export function checkSettingsSheetStyle(sources) {
+  const problems = [];
+  for (const f of sources) {
+    const isSettings = /Settings[^/]*\.kt$/.test(f.path);
+    if (isSettings && /RoundedCornerShape\s*\(/.test(f.text)) {
+      problems.push({
+        rule: 'settings-sheet-style', file: f.path, line: 0,
+        message: '设置文件写死 RoundedCornerShape：圆角只走 YieYuShapes 令牌',
+      });
+    }
+  }
+  const theme = sources.find((f) => f.path.endsWith('/AppTheme.kt'));
+  const screen = sources.find((f) => f.path.endsWith('/SettingsScreen.kt'));
+  if (theme && !theme.text.includes('extraLarge = YieYuShapes.dialog')) {
+    problems.push({
+      rule: 'settings-sheet-style', file: theme.path, line: 0,
+      message: 'Material shapes 未收口到 YieYuShapes：对话框圆角会漂移',
+    });
+  }
+  if (screen && (screen.text.match(/SettingsCard \{/g) || []).length < 2) {
+    problems.push({
+      rule: 'settings-sheet-style', file: screen.path, line: 0,
+      message: '设置列表/子页未套 SettingsCard 圆角卡片分组',
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
@@ -3721,6 +3756,21 @@ function selftest() {
   expect('规则56 降级链断了必须报', checkForegroundServiceGuard([
     fgsProviderOk,
     { path: fgsServiceOk.path, text: 'fun refreshNotificationIfNeeded() {}' },
+  ]));
+
+  // 规则 57：设置大圆角白 sheet 风令牌收口
+  const sheetThemeOk = { path: 'core/ui/src/main/java/com/yieyu/core/ui/AppTheme.kt',
+    text: 'shapes = Shapes(extraLarge = YieYuShapes.dialog)' };
+  const sheetScreenOk = { path: 'app/src/main/java/com/yieyu/music/SettingsScreen.kt',
+    text: 'SettingsCard { a() } SettingsCard { b() } shape = YieYuShapes.pill' };
+  expect('规则57 令牌收口放行', checkSettingsSheetStyle([sheetThemeOk, sheetScreenOk]), 0);
+  expect('规则57 设置写死圆角必须报', checkSettingsSheetStyle([
+    sheetThemeOk,
+    { path: sheetScreenOk.path, text: 'SettingsCard { a() } SettingsCard { b() } RoundedCornerShape(12.dp)' },
+  ]));
+  expect('规则57 shapes 断链必须报', checkSettingsSheetStyle([
+    { path: sheetThemeOk.path, text: 'MaterialTheme(colorScheme = colorScheme)' },
+    sheetScreenOk,
   ]));
 
   // 规则 35：类型名写错（CI #449 那次）

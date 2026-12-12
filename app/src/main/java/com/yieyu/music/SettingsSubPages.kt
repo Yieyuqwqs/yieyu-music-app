@@ -95,7 +95,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -1167,9 +1166,9 @@ private fun ResolvePrioritySection() {
                                     modifier = Modifier
                                         .background(
                                             tokens.glassTint.copy(alpha = 0.35f),
-                                            RoundedCornerShape(50),
+                                            YieYuShapes.pill,
                                         )
-                                        .border(1.dp, tokens.glassBorder, RoundedCornerShape(50))
+                                        .border(1.dp, tokens.glassBorder, YieYuShapes.pill)
                                         .padding(horizontal = 6.dp, vertical = 1.dp),
                                 )
                             }

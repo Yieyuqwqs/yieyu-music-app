@@ -1,7 +1,7 @@
 package com.yieyu.core.ui
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -56,15 +56,16 @@ fun Modifier.pressHighlight(
 ): Modifier {
     val tokens = LocalYieYuTokens.current
     val active = interactionSource.collectHighlightActiveAsState()
-    // 三条同规格 tween（底 alpha / 描边 alpha / 缩放）合成一条进度：
-    // 旧实现三份 animateFloatAsState 且 alpha 在组合阶段读，
-    // 按下/松开的每一帧都重组整行（列表行、设置条目全中招）。
-    // 现在只留一条进度 State，读数全部推迟到 layer/draw 阶段，
-    // 动画帧只重绘这一行、不重组；视觉数值与旧实现逐项等价
-    // （同 tween 线性比例：alpha=0.62p、描边=0.85p、scale=1+0.015p）。
+    // 一条进度 State 驱动底 alpha / 描边 alpha / 缩放，读数推迟到
+    // layer/draw 阶段，动画帧只重绘这一行、不重组。
+    // 弹簧而非 tween：按下/松开/再按任意时刻打断都从当前值与速度续接，
+    // 跟手不跳变；同一规格双向共用，速度连续不断档。
     val progress = animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = tween(durationMillis = if (active) 90 else 220),
+        targetValue = when (active) {
+            true -> 1f
+            false -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 650f),
         label = "pressHighlight",
     )
     val tint = tokens.glassTint
