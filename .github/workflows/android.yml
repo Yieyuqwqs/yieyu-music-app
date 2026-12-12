@@ -92,6 +92,12 @@ jobs:
           sh scripts/preflight.sh
           sh scripts/check_impl.sh
 
+      # Python 做测试、Rust 做安全审计（preflight 里的 selfcheck）：
+      # 解析计划单路语义 + 歌词落点复查的镜像逻辑与源码接线断言，
+      # 不需要 JDK，红了立刻停，不白等 Gradle。
+      - name: Python 逻辑测试（解析单路 / 歌词落点复查）
+        run: python3 scripts/test_logic.py
+
       - name: 构建环境
         id: setup
         uses: ./.github/actions/setup
