@@ -210,6 +210,29 @@ private enum class MoreSection(val title: String) {
     DISPLAY("显示"),
 }
 
+/**
+ * 播放页浮层开关集合：面板/对话框可以叠放（如歌单 sheet 上再叠新建
+ * 歌单对话框），所以不用密封类互斥，而是独立开关收进一个持有者，
+ * PlayerScreen 本体只管页面与手势，浮层渲染见 PlayerOverlays。
+ */
+private class PlayerOverlayState {
+    var moreSection by mutableStateOf<MoreSection?>(null)
+    var playlistTarget by mutableStateOf<Song?>(null)
+    var showCreatePlaylist by mutableStateOf(false)
+    var showVolume by mutableStateOf(false)
+    var showInfo by mutableStateOf(false)
+    var showComments by mutableStateOf(false)
+    var showCrossSource by mutableStateOf(false)
+    var showFluidVisualizer by mutableStateOf(false)
+    var showLyricPoster by mutableStateOf(false)
+    var showLyricVideo by mutableStateOf(false)
+    var showSongNotes by mutableStateOf(false)
+    var showSongStory by mutableStateOf(false)
+}
+
+/** 横滑分页的两面：封面面在左、歌词面在右 */
+private enum class PagerSide { COVER, LYRICS }
+
 // ---------- 封面↔歌词横滑分页判定（纯逻辑，单测钉住） ----------
 
 /** 松手翻页位移阈值（占内容宽比例）；甩动可提前翻页 */
@@ -275,7 +298,6 @@ fun PlayerScreen(
     /** EQ 预设文件导入：存下并返回实际条数 */
     onImportEqCurves: (List<com.yieyu.core.domain.model.EqCurve>) -> Int = { 0 },
 ) {
-    val tokens = LocalYieYuTokens.current
     val context = LocalContext.current
     // 纯歌词形态 = 默认进沉浸歌词；临时点封面/歌词钮切换不改偏好，
     // 只有形态本身变化（设置页/播放页切换钮）才重置到形态默认面
@@ -285,19 +307,8 @@ fun PlayerScreen(
     LaunchedEffect(coverStyle) {
         showLyrics = coverStyle == CoverStyle.LYRICS_ONLY
     }
-    var showLyricPoster by remember { mutableStateOf(false) }
-    var showLyricVideo by remember { mutableStateOf(false) }
-    var showSongNotes by remember { mutableStateOf(false) }
-    var showSongStory by remember { mutableStateOf(false) }
     var showSpectrum by rememberSaveable { mutableStateOf(true) }
-    var moreSection by remember { mutableStateOf<MoreSection?>(null) }
-    var playlistTarget by remember { mutableStateOf<Song?>(null) }
-    var showCreatePlaylist by remember { mutableStateOf(false) }
-    var showVolume by remember { mutableStateOf(false) }
-    var showInfo by remember { mutableStateOf(false) }
-    var showComments by remember { mutableStateOf(false) }
-    var showCrossSource by remember { mutableStateOf(false) }
-    var showFluidVisualizer by remember { mutableStateOf(false) }
+    val overlays = remember { PlayerOverlayState() }
     // 歌词模式控制区：默认显示、3 秒无操作自动隐藏、点按唤回（overlay 不挤歌词）
     var controlsVisible by remember { mutableStateOf(true) }
     var lastWakeMs by remember { mutableLongStateOf(0L) }
@@ -630,35 +641,16 @@ fun PlayerScreen(
                     // 淡出、入层由 0.97 恢复，方向感明确。
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (!showLyrics || pageTransitioningState.value) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        val width = pageWidthPxState.intValue
-                                            .toFloat().coerceAtLeast(1f)
-                                        val offset = pageOffsetState.floatValue
-                                        val progress =
-                                            (abs(offset) / width).coerceIn(0f, 1f)
-                                        translationX =
-                                            if (showLyrics) offset - width else offset
-                                        alpha = if (showLyrics) {
-                                            0.75f + 0.25f * progress
-                                        } else {
-                                            1f - 0.25f * progress
-                                        }
-                                        val scale = if (showLyrics) {
-                                            0.97f + 0.03f * progress
-                                        } else {
-                                            1f - 0.03f * progress
-                                        }
-                                        scaleX = scale
-                                        scaleY = scale
-                                    },
+                            PagerPageLayer(
+                                side = PagerSide.COVER,
+                                showLyrics = showLyrics,
+                                pageOffset = pageOffsetState,
+                                pageWidthPx = pageWidthPxState,
                             ) {
                                 CoverTopBar(
                                     state = state,
                                     onBack = onBack,
-                                    onInfo = { showInfo = true },
+                                    onInfo = { overlays.showInfo = true },
                                     onShare = {
                                         state.song?.let { shareSong(context, it) }
                                     },
@@ -677,7 +669,7 @@ fun PlayerScreen(
                                     onOpenArtist = onOpenArtist,
                                     onOpenAlbum = onOpenAlbum,
                                     onCoverTap = { showLyrics = true },
-                                    onSpectrumTap = { showFluidVisualizer = true },
+                                    onSpectrumTap = { overlays.showFluidVisualizer = true },
                                     onCoverDoubleTap = {
                                         haptic.performHapticFeedback(
                                             HapticFeedbackType.LongPress,
@@ -691,35 +683,16 @@ fun PlayerScreen(
                             }
                         }
                         if (showLyrics || pageTransitioningState.value) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        val width = pageWidthPxState.intValue
-                                            .toFloat().coerceAtLeast(1f)
-                                        val offset = pageOffsetState.floatValue
-                                        val progress =
-                                            (abs(offset) / width).coerceIn(0f, 1f)
-                                        translationX =
-                                            if (showLyrics) offset else offset + width
-                                        alpha = if (showLyrics) {
-                                            1f - 0.25f * progress
-                                        } else {
-                                            0.75f + 0.25f * progress
-                                        }
-                                        val scale = if (showLyrics) {
-                                            1f - 0.03f * progress
-                                        } else {
-                                            0.97f + 0.03f * progress
-                                        }
-                                        scaleX = scale
-                                        scaleY = scale
-                                    },
+                            PagerPageLayer(
+                                side = PagerSide.LYRICS,
+                                showLyrics = showLyrics,
+                                pageOffset = pageOffsetState,
+                                pageWidthPx = pageWidthPxState,
                             ) {
                                 LyricsTopBar(
                                     state = state,
                                     onBack = onBack,
-                                    onMore = { moreSection = MoreSection.ROOT },
+                                    onMore = { overlays.moreSection = MoreSection.ROOT },
                                 )
                                 ImmersiveLyricsLeaf(
                                     state = state,
@@ -744,7 +717,7 @@ fun PlayerScreen(
                                                 spectrumFlow, spectrumStyle,
                                                 beatPulseFlow = beatPulseFlow,
                                                 beatPulseEnabled = beatPulseEnabled,
-                                                onTap = { showFluidVisualizer = true },
+                                                onTap = { overlays.showFluidVisualizer = true },
                                             )
                                         }
                                     }
@@ -757,90 +730,245 @@ fun PlayerScreen(
                 // 封面底部控制：横滑进歌词时随分页进度淡出，翻页后高度
                 // 收缩动画让歌词区平滑长高（旧版瞬间消失+歌词区跳高）；
                 // 右滑回封面时展开淡入。直接叠在背景上，无玻璃控制卡。
-                AnimatedVisibility(
+                CoverBottomControls(
                     visible = !showLyrics,
-                    enter = fadeIn(tween(220)) + expandVertically(tween(240)),
-                    exit = fadeOut(tween(180)) + shrinkVertically(tween(240)),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                val width = pageWidthPxState.intValue
-                                    .toFloat().coerceAtLeast(1f)
-                                val progress =
-                                    (abs(pageOffsetState.floatValue) / width)
-                                        .coerceIn(0f, 1f)
-                                alpha = if (showLyrics) 1f else 1f - progress
-                            },
-                    ) {
-                    StatusSlot(state = state, onIntent = onIntent)
-                    ProgressSection(
-                        state = state,
-                        positionState = smoothPosition,
-                        waveformFlow = waveformFlow,
-                        onIntent = onIntent,
-                    )
-                    MainControlRow(
-                        state = state,
-                        onIntent = onIntent,
-                        onOpenQueue = onOpenQueue,
-                    )
-                    SecondaryControlRow(
-                        state = state,
-                        onQuality = { onIntent(PlayerIntent.ToggleTuning) },
-                        onVolume = { showVolume = true },
-                        onAddToPlaylist = { playlistTarget = state.song },
-                        onDownload = {
-                            onIntent(PlayerIntent.DownloadCurrent(state.song))
-                        },
-                        onCyclePlayMode = { onIntent(PlayerIntent.CyclePlayMode) },
-                        onMore = { moreSection = MoreSection.ROOT },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    }
-                }
+                    showLyrics = showLyrics,
+                    pageOffset = pageOffsetState,
+                    pageWidthPx = pageWidthPxState,
+                    state = state,
+                    positionState = smoothPosition,
+                    waveformFlow = waveformFlow,
+                    onIntent = onIntent,
+                    onOpenQueue = onOpenQueue,
+                    onVolume = { overlays.showVolume = true },
+                    onAddToPlaylist = { overlays.playlistTarget = state.song },
+                    onMore = { overlays.moreSection = MoreSection.ROOT },
+                )
             }
 
             // 歌词模式底部控制：overlay 定位，显隐不改变歌词列表尺寸
             if (showLyrics) {
-                AnimatedVisibility(
+                LyricsBottomControls(
                     visible = controlsVisible,
-                    enter = fadeIn(tween(220)) +
-                        slideInVertically(tween(220)) { it / 2 },
-                    exit = fadeOut(tween(180)) +
-                        slideOutVertically(tween(180)) { it / 2 },
+                    state = state,
+                    positionState = smoothPosition,
+                    waveformFlow = waveformFlow,
+                    onIntent = onIntent,
+                    onOpenQueue = onOpenQueue,
+                    onWakeControls = { wakeControls() },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 8.dp),
-                ) {
-                    Column {
-                        StatusSlot(state = state, onIntent = onIntent)
-                        ProgressSection(
-                            state = state,
-                            positionState = smoothPosition,
-                            waveformFlow = waveformFlow,
-                            onIntent = onIntent,
-                            onInteraction = { wakeControls() },
-                        )
-                        MainControlRow(
-                            state = state,
-                            onIntent = { intent ->
-                                wakeControls()
-                                onIntent(intent)
-                            },
-                            onOpenQueue = onOpenQueue,
-                        )
-                    }
-                }
+                )
             }
         }
     }
 
     // ---------- 面板与对话框（独立窗口，不占播放页布局） ----------
+    PlayerOverlays(
+        overlays = overlays,
+        state = state,
+        positionFlow = positionFlow,
+        spectrumFlow = spectrumFlow,
+        beatPulseFlow = beatPulseFlow,
+        beatPulseEnabled = beatPulseEnabled,
+        coverColor = coverColor,
+        coverStyle = coverStyle,
+        spectrumStyle = spectrumStyle,
+        showLyrics = showLyrics,
+        showSpectrum = showSpectrum,
+        lyricAnimationEnabled = lyricAnimationEnabled,
+        onIntent = onIntent,
+        onOpenQueue = onOpenQueue,
+        onOpenArtist = onOpenArtist,
+        onOpenAlbum = onOpenAlbum,
+        onCoverStyleChange = onCoverStyleChange,
+        onSpectrumStyleChange = onSpectrumStyleChange,
+        onShowLyricsChange = { showLyrics = it },
+        onShowSpectrumChange = { showSpectrum = it },
+        onLyricAnimationChange = onLyricAnimationChange,
+        onLoadCrossSource = onLoadCrossSource,
+        onImportEqCurves = onImportEqCurves,
+    )
+}
+
+/**
+ * 分页单层：settled 页随手移出并轻微缩小淡出，另一页从其所在侧
+ * （封面在左、歌词在右）滑入恢复。位移只在 graphicsLayer 里读
+ * [pageOffset]/[pageWidthPx]，拖动逐帧不重组。
+ */
+@Composable
+private fun PagerPageLayer(
+    side: PagerSide,
+    showLyrics: Boolean,
+    pageOffset: androidx.compose.runtime.State<Float>,
+    pageWidthPx: androidx.compose.runtime.State<Int>,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val isCurrentPage = (side == PagerSide.LYRICS) == showLyrics
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val width = pageWidthPx.value.toFloat().coerceAtLeast(1f)
+                val offset = pageOffset.value
+                val progress = (abs(offset) / width).coerceIn(0f, 1f)
+                translationX = when {
+                    isCurrentPage -> offset
+                    side == PagerSide.COVER -> offset - width
+                    else -> offset + width
+                }
+                alpha = if (isCurrentPage) {
+                    1f - 0.25f * progress
+                } else {
+                    0.75f + 0.25f * progress
+                }
+                val scale = if (isCurrentPage) {
+                    1f - 0.03f * progress
+                } else {
+                    0.97f + 0.03f * progress
+                }
+                scaleX = scale
+                scaleY = scale
+            },
+        content = content,
+    )
+}
+
+/** 封面模式底部控制：随分页进度淡出，翻页后高度收缩让歌词区长高 */
+@Composable
+private fun CoverBottomControls(
+    visible: Boolean,
+    showLyrics: Boolean,
+    pageOffset: androidx.compose.runtime.State<Float>,
+    pageWidthPx: androidx.compose.runtime.State<Int>,
+    state: PlayerUiState,
+    positionState: androidx.compose.runtime.State<Long>,
+    waveformFlow: StateFlow<com.yieyu.core.player.WaveformState>,
+    onIntent: (PlayerIntent) -> Unit,
+    onOpenQueue: () -> Unit,
+    onVolume: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onMore: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)) + expandVertically(tween(240)),
+        exit = fadeOut(tween(180)) + shrinkVertically(tween(240)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val width = pageWidthPx.value
+                        .toFloat().coerceAtLeast(1f)
+                    val progress =
+                        (abs(pageOffset.value) / width)
+                            .coerceIn(0f, 1f)
+                    alpha = if (showLyrics) 1f else 1f - progress
+                },
+        ) {
+            StatusSlot(state = state, onIntent = onIntent)
+            ProgressSection(
+                state = state,
+                positionState = positionState,
+                waveformFlow = waveformFlow,
+                onIntent = onIntent,
+            )
+            MainControlRow(
+                state = state,
+                onIntent = onIntent,
+                onOpenQueue = onOpenQueue,
+            )
+            SecondaryControlRow(
+                state = state,
+                onQuality = { onIntent(PlayerIntent.ToggleTuning) },
+                onVolume = onVolume,
+                onAddToPlaylist = onAddToPlaylist,
+                onDownload = {
+                    onIntent(PlayerIntent.DownloadCurrent(state.song))
+                },
+                onCyclePlayMode = { onIntent(PlayerIntent.CyclePlayMode) },
+                onMore = onMore,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** 歌词模式底部控制：overlay 定位由调用处 modifier 决定，显隐不挤歌词 */
+@Composable
+private fun LyricsBottomControls(
+    visible: Boolean,
+    state: PlayerUiState,
+    positionState: androidx.compose.runtime.State<Long>,
+    waveformFlow: StateFlow<com.yieyu.core.player.WaveformState>,
+    onIntent: (PlayerIntent) -> Unit,
+    onOpenQueue: () -> Unit,
+    onWakeControls: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(220)) +
+            slideInVertically(tween(220)) { it / 2 },
+        exit = fadeOut(tween(180)) +
+            slideOutVertically(tween(180)) { it / 2 },
+        modifier = modifier,
+    ) {
+        Column {
+            StatusSlot(state = state, onIntent = onIntent)
+            ProgressSection(
+                state = state,
+                positionState = positionState,
+                waveformFlow = waveformFlow,
+                onIntent = onIntent,
+                onInteraction = { onWakeControls() },
+            )
+            MainControlRow(
+                state = state,
+                onIntent = { intent ->
+                    onWakeControls()
+                    onIntent(intent)
+                },
+                onOpenQueue = onOpenQueue,
+            )
+        }
+    }
+}
+
+/** 面板与对话框（独立窗口，不占播放页布局）；开关状态见 [PlayerOverlayState] */
+@Composable
+private fun PlayerOverlays(
+    overlays: PlayerOverlayState,
+    state: PlayerUiState,
+    positionFlow: StateFlow<Long>,
+    spectrumFlow: StateFlow<FloatArray>,
+    beatPulseFlow: StateFlow<Float>,
+    beatPulseEnabled: Boolean,
+    coverColor: Color,
+    coverStyle: CoverStyle,
+    spectrumStyle: SpectrumStyle,
+    showLyrics: Boolean,
+    showSpectrum: Boolean,
+    lyricAnimationEnabled: Boolean,
+    onIntent: (PlayerIntent) -> Unit,
+    onOpenQueue: () -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+    onCoverStyleChange: (CoverStyle) -> Unit,
+    onSpectrumStyleChange: (SpectrumStyle) -> Unit,
+    onShowLyricsChange: (Boolean) -> Unit,
+    onShowSpectrumChange: (Boolean) -> Unit,
+    onLyricAnimationChange: (Boolean) -> Unit,
+    onLoadCrossSource: (suspend (Song) -> List<com.yieyu.core.domain.util.CrossSourceCandidate>)?,
+    onImportEqCurves: (List<com.yieyu.core.domain.model.EqCurve>) -> Int,
+) {
+    val tokens = LocalYieYuTokens.current
+    val context = LocalContext.current
     if (state.showTuning) {
         PlayerSheet(onDismiss = { onIntent(PlayerIntent.ToggleTuning) }) {
             SheetHeader(title = "音质", onClose = {
@@ -851,7 +979,7 @@ fun PlayerScreen(
         }
     }
 
-    moreSection?.let { section ->
+    overlays.moreSection?.let { section ->
         MoreSheet(
             section = section,
             state = state,
@@ -861,74 +989,74 @@ fun PlayerScreen(
             showLyrics = showLyrics,
             showSpectrum = showSpectrum,
             lyricAnimationEnabled = lyricAnimationEnabled,
-            onSectionChange = { moreSection = it },
-            onDismiss = { moreSection = null },
+            onSectionChange = { overlays.moreSection = it },
+            onDismiss = { overlays.moreSection = null },
             onIntent = onIntent,
             onCoverStyleChange = onCoverStyleChange,
             onSpectrumStyleChange = onSpectrumStyleChange,
-            onShowLyricsChange = { showLyrics = it },
-            onShowSpectrumChange = { showSpectrum = it },
+            onShowLyricsChange = onShowLyricsChange,
+            onShowSpectrumChange = onShowSpectrumChange,
             onLyricAnimationChange = onLyricAnimationChange,
             onOpenQueue = {
-                moreSection = null
+                overlays.moreSection = null
                 onOpenQueue()
             },
             onOpenArtist = {
-                moreSection = null
+                overlays.moreSection = null
                 state.song?.let(onOpenArtist)
             },
             onOpenAlbum = {
-                moreSection = null
+                overlays.moreSection = null
                 state.song?.let(onOpenAlbum)
             },
             onAddToPlaylist = {
-                moreSection = null
-                playlistTarget = state.song
+                overlays.moreSection = null
+                overlays.playlistTarget = state.song
             },
             onLyricPoster = {
-                moreSection = null
-                showLyricPoster = true
+                overlays.moreSection = null
+                overlays.showLyricPoster = true
             },
             onLyricVideo = {
-                moreSection = null
-                showLyricVideo = true
+                overlays.moreSection = null
+                overlays.showLyricVideo = true
             },
             onSongNotes = {
-                moreSection = null
-                showSongNotes = true
+                overlays.moreSection = null
+                overlays.showSongNotes = true
             },
             onSongStory = {
-                moreSection = null
-                showSongStory = true
+                overlays.moreSection = null
+                overlays.showSongStory = true
             },
             onInfo = {
-                moreSection = null
-                showInfo = true
+                overlays.moreSection = null
+                overlays.showInfo = true
             },
             onShare = {
-                moreSection = null
+                overlays.moreSection = null
                 state.song?.let { shareSong(context, it) }
             },
             onQuality = {
-                moreSection = null
+                overlays.moreSection = null
                 onIntent(PlayerIntent.ToggleTuning)
             },
             onEqEditor = {
-                moreSection = null
+                overlays.moreSection = null
                 onIntent(PlayerIntent.ToggleEqEditor)
             },
             onComments = {
-                moreSection = null
-                showComments = true
+                overlays.moreSection = null
+                overlays.showComments = true
             },
             onFluidVisualizer = {
-                moreSection = null
-                showFluidVisualizer = true
+                overlays.moreSection = null
+                overlays.showFluidVisualizer = true
             },
             onCrossSource = if (onLoadCrossSource != null) {
                 {
-                    moreSection = null
-                    showCrossSource = true
+                    overlays.moreSection = null
+                    overlays.showCrossSource = true
                 }
             } else {
                 null
@@ -936,22 +1064,22 @@ fun PlayerScreen(
         )
     }
 
-    if (showCrossSource && onLoadCrossSource != null) {
+    if (overlays.showCrossSource && onLoadCrossSource != null) {
         state.song?.let { song ->
             CrossSourceSheet(
                 song = song,
                 actualSource = state.actualSource,
                 onLoad = { onLoadCrossSource(song) },
                 onPick = { candidate ->
-                    showCrossSource = false
+                    overlays.showCrossSource = false
                     onIntent(PlayerIntent.PlayCrossSource(candidate))
                 },
-                onDismiss = { showCrossSource = false },
+                onDismiss = { overlays.showCrossSource = false },
             )
         }
     }
 
-    if (showFluidVisualizer) {
+    if (overlays.showFluidVisualizer) {
         FluidVisualizer(
             spectrumFlow = spectrumFlow,
             beatPulseFlow = beatPulseFlow,
@@ -959,13 +1087,13 @@ fun PlayerScreen(
             title = state.song?.title,
             artist = state.song?.artist,
             coverColor = coverColor,
-            onExit = { showFluidVisualizer = false },
+            onExit = { overlays.showFluidVisualizer = false },
         )
     }
 
-    playlistTarget?.let { target ->
-        PlayerSheet(onDismiss = { playlistTarget = null }) {
-            SheetHeader(title = "加入歌单", onClose = { playlistTarget = null })
+    overlays.playlistTarget?.let { target ->
+        PlayerSheet(onDismiss = { overlays.playlistTarget = null }) {
+            SheetHeader(title = "加入歌单", onClose = { overlays.playlistTarget = null })
             if (state.playlists.isEmpty()) {
                 Text(
                     text = "还没有自建歌单，先新建一个",
@@ -981,23 +1109,23 @@ fun PlayerScreen(
                     sublabel = "${playlist.songs.size} 首",
                     onClick = {
                         onIntent(PlayerIntent.AddToPlaylist(playlist.id, target))
-                        playlistTarget = null
+                        overlays.playlistTarget = null
                     },
                 )
             }
             MenuRow(
                 icon = Icons.Filled.Add,
                 label = "新建歌单并加入",
-                onClick = { showCreatePlaylist = true },
+                onClick = { overlays.showCreatePlaylist = true },
             )
             Spacer(Modifier.height(12.dp))
         }
     }
 
-    if (showCreatePlaylist) {
+    if (overlays.showCreatePlaylist) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showCreatePlaylist = false },
+            onDismissRequest = { overlays.showCreatePlaylist = false },
             title = { Text("新建歌单") },
             text = {
                 OutlinedTextField(
@@ -1012,69 +1140,69 @@ fun PlayerScreen(
                 TextButton(
                     onClick = {
                         onIntent(
-                            PlayerIntent.CreatePlaylistAndAdd(name, playlistTarget),
+                            PlayerIntent.CreatePlaylistAndAdd(name, overlays.playlistTarget),
                         )
-                        showCreatePlaylist = false
-                        playlistTarget = null
+                        overlays.showCreatePlaylist = false
+                        overlays.playlistTarget = null
                     },
                     enabled = name.isNotBlank(),
                 ) { Text("新建并加入") }
             },
             dismissButton = {
-                TextButton(onClick = { showCreatePlaylist = false }) { Text("算了") }
+                TextButton(onClick = { overlays.showCreatePlaylist = false }) { Text("算了") }
             },
         )
     }
 
-    if (showVolume) {
-        VolumeDialog(onDismiss = { showVolume = false })
+    if (overlays.showVolume) {
+        VolumeDialog(onDismiss = { overlays.showVolume = false })
     }
 
-    if (showInfo) {
-        SongInfoDialog(state = state, onDismiss = { showInfo = false })
+    if (overlays.showInfo) {
+        SongInfoDialog(state = state, onDismiss = { overlays.showInfo = false })
     }
 
     // 评论面板：切歌时跟随新歌重载（CommentSheet 内按 songKey 处理），不串话
-    if (showComments) {
+    if (overlays.showComments) {
         state.song?.let { song ->
-            CommentSheet(song = song, onDismiss = { showComments = false })
+            CommentSheet(song = song, onDismiss = { overlays.showComments = false })
         }
     }
 
-    if (showLyricPoster) {
+    if (overlays.showLyricPoster) {
         LyricPosterDialog(
             state = state,
             positionFlow = positionFlow,
             coverColor = coverColor,
-            onDismiss = { showLyricPoster = false },
+            onDismiss = { overlays.showLyricPoster = false },
         )
     }
 
-    if (showLyricVideo) {
+    if (overlays.showLyricVideo) {
         LyricVideoDialog(
             state = state,
             positionFlow = positionFlow,
             coverColor = coverColor,
-            onDismiss = { showLyricVideo = false },
+            onDismiss = { overlays.showLyricVideo = false },
         )
     }
 
-    if (showSongNotes) {
+    if (overlays.showSongNotes) {
         state.song?.let { song ->
             SongNotesSheet(
                 song = song,
                 positionFlow = positionFlow,
                 onSeek = { onIntent(PlayerIntent.SeekCommit(it)) },
-                onDismiss = { showSongNotes = false },
+                onDismiss = { overlays.showSongNotes = false },
             )
         }
     }
 
-    if (showSongStory) {
+    if (overlays.showSongStory) {
         SongStoryDialog(
             state = state,
             coverColor = coverColor,
-            onDismiss = { showSongStory = false },
+            onDismiss = { overlays.showSongStory = false },
         )
     }
 

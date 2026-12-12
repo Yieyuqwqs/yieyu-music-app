@@ -42,7 +42,7 @@ object LyricFragment {
      */
     fun matchedLine(fragment: String, lyric: Lyric): String? {
         val needle = normalize(fragment)
-        if (needle.length < MIN_LENGTH) return null
+        needle.takeIf { it.length >= MIN_LENGTH } ?: return null
         return lyric.lines.firstOrNull { line ->
             normalize(line.text).contains(needle) ||
                 (line.translation?.let { normalize(it).contains(needle) } == true)
@@ -76,8 +76,10 @@ data class PaceTrack(
     val reason: String
         get() = buildString {
             append(bpm.roundToInt()).append(" BPM")
-            if (halfTempo) append(" · 半拍匹配（×2 = ")
-                .append((bpm * 2).roundToInt()).append("）")
+            halfTempo.takeIf { it }?.let {
+                append(" · 半拍匹配（×2 = ")
+                    .append((bpm * 2).roundToInt()).append("）")
+            }
             append(" · 与目标差 ").append(cadenceDiff.roundToInt()).append(" 步/分")
         }
 }
@@ -92,7 +94,8 @@ data class PacePlaylistResult(
     val poolCount: Int,
 ) {
     val coveragePercent: Int
-        get() = if (poolCount == 0) 0 else analyzedCount * 100 / poolCount
+        get() = poolCount.takeIf { it != 0 }
+            ?.let { analyzedCount * 100 / it } ?: 0
 }
 
 object PacePlaylist {
@@ -115,22 +118,24 @@ object PacePlaylist {
     ): PacePlaylistResult {
         val target = targetCadence.coerceIn(MIN_CADENCE, MAX_CADENCE)
         val tol = tolerance.coerceIn(1, 20)
-        var analyzed = 0
-        val tracks = mutableListOf<PaceTrack>()
-        for (song in pool) {
-            val features = featuresByKey[MoodRadio.featureKey(song)] ?: continue
-            if (!features.usableForPace) continue
-            analyzed++
-            val bpm = features.bpm ?: continue
-            val fullDiff = abs(bpm - target)
-            val halfDiff = abs(bpm * 2 - target)
-            val half = halfDiff < fullDiff
-            val diff = if (half) halfDiff else fullDiff
-            if (diff <= tol) {
-                tracks += PaceTrack(song, bpm, diff, half)
-            }
+        // 置信过线的歌（analyzed 口径含 BPM 为空者，与原实现一致）
+        val analyzedSongs = pool.mapNotNull { song ->
+            featuresByKey[MoodRadio.featureKey(song)]
+                ?.takeIf { it.usableForPace }
+                ?.let { song to it }
         }
-        tracks.sortWith(
+        val tracks = analyzedSongs.mapNotNull { (song, features) ->
+            features.bpm?.let { bpm ->
+                // 全拍与半拍取差更小者，半拍如实标注
+                val fullDiff = abs(bpm - target)
+                val halfDiff = abs(bpm * 2 - target)
+                val half = halfDiff < fullDiff
+                val diff = mapOf(true to halfDiff, false to fullDiff)
+                    .getValue(half)
+                diff.takeIf { it <= tol }
+                    ?.let { PaceTrack(song, bpm, it, half) }
+            }
+        }.sortedWith(
             compareBy<PaceTrack> { it.cadenceDiff }
                 .thenBy { it.halfTempo }
                 .thenBy { it.song.title },
@@ -139,7 +144,7 @@ object PacePlaylist {
             targetCadence = target,
             tolerance = tol,
             tracks = tracks.take(limit.coerceAtLeast(0)),
-            analyzedCount = analyzed,
+            analyzedCount = analyzedSongs.size,
             poolCount = pool.size,
         )
     }
@@ -167,9 +172,10 @@ data class TimeCapsule(
     fun isUnlocked(nowMs: Long): Boolean = nowMs >= unlockAtMs
 
     /** 还差多少天（向上取整，今天解锁显示 0） */
-    fun daysRemaining(nowMs: Long): Long =
-        if (isUnlocked(nowMs)) 0L
-        else (unlockAtMs - nowMs + DAY_MS - 1) / DAY_MS
+    fun daysRemaining(nowMs: Long): Long = when {
+        isUnlocked(nowMs) -> 0L
+        else -> (unlockAtMs - nowMs + DAY_MS - 1) / DAY_MS
+    }
 
     companion object {
         const val DAY_MS = 24L * 60 * 60 * 1000
@@ -196,9 +202,9 @@ object TimeCapsules {
         val cleanSongs = songs.filter { it.id.isNotBlank() }
             .distinctBy { it.source.name to it.id }
             .take(MAX_SONGS)
-        if (cleanName.isEmpty() || cleanSongs.isEmpty() || unlockAtMs <= nowMs) {
-            return null
-        }
+        val valid = cleanName.isNotEmpty() && cleanSongs.isNotEmpty() &&
+            unlockAtMs > nowMs
+        valid.takeIf { it } ?: return null
         return TimeCapsule(
             id = id,
             name = cleanName,
@@ -250,7 +256,7 @@ object TimeCapsuleCodec {
                     escape(capsule.note),
                     capsule.createdAtMs.toString(),
                     capsule.unlockAtMs.toString(),
-                    if (capsule.notified) "1" else "0",
+                    mapOf(true to "1", false to "0").getValue(capsule.notified),
                 ).joinToString("\t"),
             ).append('\n')
             for (song in capsule.songs) {
@@ -275,7 +281,7 @@ object TimeCapsuleCodec {
     }.trimEnd('\n')
 
     fun decode(raw: String?): List<TimeCapsule> {
-        if (raw.isNullOrBlank()) return emptyList()
+        val body = raw?.takeIf { it.isNotBlank() } ?: return emptyList()
         val capsules = mutableListOf<TimeCapsule>()
         var current: TimeCapsule? = null
         var songs = mutableListOf<Song>()
@@ -284,53 +290,57 @@ object TimeCapsuleCodec {
             current = null
             songs = mutableListOf()
         }
-        for (line in raw.lineSequence()) {
-            if (line.isBlank()) continue
+        for (line in body.lineSequence()) {
+            line.takeIf { it.isNotBlank() } ?: continue
             val fields = line.split('\t')
             when (fields.firstOrNull()) {
                 "C" -> {
                     flush()
-                    if (fields.size >= 7) {
-                        current = TimeCapsule(
-                            id = unescape(fields[1]),
-                            name = unescape(fields[2]),
-                            note = unescape(fields[3]),
-                            createdAtMs = fields[4].toLongOrNull() ?: 0L,
-                            unlockAtMs = fields[5].toLongOrNull() ?: 0L,
-                            notified = fields[6] == "1",
-                        )
-                    }
+                    current = parseCapsuleHeader(fields)
                 }
-                "S" -> {
-                    if (current != null && fields.size >= 8) {
-                        val platform = MusicPlatform.entries
-                            .firstOrNull { it.apiValue == fields[1] }
-                        if (platform != null) {
-                            songs += Song(
-                                id = unescape(fields[2]),
-                                title = unescape(fields[3]).ifBlank { "未命名" },
-                                artist = unescape(fields[4]),
-                                album = unescape(fields[5]).ifBlank { null },
-                                coverUrl = unescape(fields[6]).ifBlank { null },
-                                durationMs = (fields[7].toLongOrNull() ?: 0L)
-                                    .coerceIn(0L, 24L * 60 * 60 * 1000),
-                                source = platform,
-                                albumId = fields.getOrNull(8)
-                                    ?.let { unescape(it) }?.ifBlank { null },
-                                artistId = fields.getOrNull(9)
-                                    ?.let { unescape(it) }?.ifBlank { null },
-                                platformAltId = fields.getOrNull(10)
-                                    ?.let { unescape(it) }?.ifBlank { null },
-                                releaseYear = fields.getOrNull(11)?.toIntOrNull()
-                                    ?.takeIf { it in 1900..2100 },
-                            )
-                        }
-                    }
-                }
+                // 歌行只挂到当前胶囊下；无当前胶囊/坏行直接丢
+                "S" -> current?.let { parseSong(fields)?.let { songs += it } }
             }
         }
         flush()
         return TimeCapsules.sanitize(capsules)
+    }
+
+    /** C 行 -> 胶囊头（歌曲后填）；字段不足返回 null（整块丢弃） */
+    private fun parseCapsuleHeader(fields: List<String>): TimeCapsule? =
+        fields.takeIf { it.size >= 7 }?.let {
+            TimeCapsule(
+                id = unescape(it[1]),
+                name = unescape(it[2]),
+                note = unescape(it[3]),
+                createdAtMs = it[4].toLongOrNull() ?: 0L,
+                unlockAtMs = it[5].toLongOrNull() ?: 0L,
+                notified = it[6] == "1",
+            )
+        }
+
+    /** S 行 -> 歌曲；字段不足/平台不认识返回 null */
+    private fun parseSong(fields: List<String>): Song? {
+        val valid = fields.takeIf { it.size >= 8 } ?: return null
+        val platform = MusicPlatform.entries
+            .firstOrNull { it.apiValue == valid[1] } ?: return null
+        fun optionalText(index: Int): String? =
+            valid.getOrNull(index)?.let { unescape(it) }?.ifBlank { null }
+        return Song(
+            id = unescape(valid[2]),
+            title = unescape(valid[3]).ifBlank { "未命名" },
+            artist = unescape(valid[4]),
+            album = unescape(valid[5]).ifBlank { null },
+            coverUrl = unescape(valid[6]).ifBlank { null },
+            durationMs = (valid[7].toLongOrNull() ?: 0L)
+                .coerceIn(0L, 24L * 60 * 60 * 1000),
+            source = platform,
+            albumId = optionalText(8),
+            artistId = optionalText(9),
+            platformAltId = optionalText(10),
+            releaseYear = valid.getOrNull(11)?.toIntOrNull()
+                ?.takeIf { it in 1900..2100 },
+        )
     }
 
     private fun escape(value: String): String = value
@@ -339,22 +349,31 @@ object TimeCapsuleCodec {
         .replace("\n", "\\n")
         .replace("\r", "\\r")
 
+    /** 转义表：反斜杠后字符 -> 还原字符；表外原样保留反斜杠 */
+    private val UNESCAPES = mapOf(
+        '\\' to '\\',
+        't' to '\t',
+        'n' to '\n',
+        'r' to '\r',
+    )
+
     private fun unescape(value: String): String {
         val out = StringBuilder(value.length)
         var i = 0
         while (i < value.length) {
             val c = value[i]
-            if (c == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    '\\' -> { out.append('\\'); i += 2 }
-                    't' -> { out.append('\t'); i += 2 }
-                    'n' -> { out.append('\n'); i += 2 }
-                    'r' -> { out.append('\r'); i += 2 }
-                    else -> { out.append(c); i++ }
+            val unescaped = value.getOrNull(i + 1)
+                ?.takeIf { c == '\\' }
+                ?.let { UNESCAPES[it] }
+            when (unescaped) {
+                null -> {
+                    out.append(c)
+                    i++
                 }
-            } else {
-                out.append(c)
-                i++
+                else -> {
+                    out.append(unescaped)
+                    i += 2
+                }
             }
         }
         return out.toString()
@@ -393,28 +412,28 @@ object DeadSongRepair {
         old: Song,
         new: Song,
     ): Pair<LibrarySnapshot, Int> {
-        if (sameSong(old, new)) return snapshot to 0
+        sameSong(old, new).takeIf { !it } ?: return snapshot to 0
         var replaced = 0
         fun swap(songs: List<Song>): List<Song> {
-            if (songs.none { sameSong(it, old) }) return songs
-            val alreadyHasNew = songs.any { sameSong(it, new) }
-            val out = ArrayList<Song>(songs.size)
-            for (song in songs) {
+            songs.any { sameSong(it, old) }.takeIf { it } ?: return songs
+            replaced += songs.count { sameSong(it, old) }
+            // new 顶替第一个 old 的位置，其余 old 删除；
+            // 本来就有 new 时只删 old，不重复插入
+            var inserted = songs.any { sameSong(it, new) }
+            return songs.mapNotNull { song ->
                 when {
-                    sameSong(song, old) -> {
-                        replaced++
-                        if (!alreadyHasNew) out += new
-                    }
-                    else -> out += song
+                    !sameSong(song, old) -> song
+                    inserted -> null
+                    else -> new.also { inserted = true }
                 }
-            }
-            return out.distinctBy { it.source.name to it.id }
+            }.distinctBy { it.source.name to it.id }
         }
         val favorites = swap(snapshot.favorites)
         val playlists = snapshot.playlists.map { playlist ->
-            val songs = swap(playlist.songs)
-            if (songs === playlist.songs) playlist
-            else playlist.copy(songs = songs)
+            swap(playlist.songs)
+                .takeIf { it !== playlist.songs }
+                ?.let { playlist.copy(songs = it) }
+                ?: playlist
         }
         return snapshot.copy(favorites = favorites, playlists = playlists) to replaced
     }
@@ -472,75 +491,140 @@ object SmartRadio {
         val seedFeatures = featuresByKey[MoodRadio.featureKey(seed)]
             ?.takeIf { MoodRadio.isUsable(it) }
         val seedArtists = SongMatcher.parseArtists(seed.artist)
-        var analyzed = 0
-        val tracks = mutableListOf<RadioTrack>()
-        for (song in pool) {
-            val key = song.source.name to song.id
-            if (key == (seed.source.name to seed.id) || key in exclude) continue
-            val features = featuresByKey[MoodRadio.featureKey(song)]
-                ?.takeIf { MoodRadio.isUsable(it) }
-            if (features != null) analyzed++
-            val sameArtist = seedArtists.isNotEmpty() &&
-                SongMatcher.parseArtists(song.artist)
-                    .intersect(seedArtists).isNotEmpty()
-            var weighted = 0f
-            var weights = 0f
-            val reasons = mutableListOf<String>()
-            if (sameArtist) {
-                weighted += WEIGHT_ARTIST
-                weights += WEIGHT_ARTIST
-                reasons += "同歌手"
+        val seedKey = seed.source.name to seed.id
+        // 候选 = 池中除种子/排除集外的歌，附各自可用特征（无则 null）
+        val candidates = pool
+            .filter { song ->
+                val key = song.source.name to song.id
+                key != seedKey && key !in exclude
             }
-            if (seedFeatures != null && features != null) {
-                if (seedFeatures.usableForPace && features.usableForPace) {
-                    val diff = abs(seedFeatures.bpm!! - features.bpm!!)
-                    weighted += closeness(diff / BPM_SCALE) * WEIGHT_BPM
-                    weights += WEIGHT_BPM
-                    if (diff <= 8f) {
-                        reasons += "BPM 接近（${features.bpm.roundToInt()}）"
-                    }
-                }
-                if (seedFeatures.hasKey && features.hasKey &&
-                    seedFeatures.keyConfidence >= SongAudioFeatures.MOOD_MIN_CONFIDENCE &&
-                    features.keyConfidence >= SongAudioFeatures.MOOD_MIN_CONFIDENCE
-                ) {
-                    val distance = fifthsDistance(
-                        seedFeatures.keyPc!!, seedFeatures.keyMinor,
-                        features.keyPc!!, features.keyMinor,
-                    )
-                    weighted += closeness(distance / 6f) * WEIGHT_KEY
-                    weights += WEIGHT_KEY
-                    if (distance <= 1) {
-                        reasons += "调性相容（${keyLabel(features)}）"
-                    }
-                }
-                val energyDiff = abs(seedFeatures.energy - features.energy)
-                weighted += closeness(energyDiff) * WEIGHT_ENERGY
-                weights += WEIGHT_ENERGY
-                if (energyDiff <= 0.15f) reasons += "能量接近"
+            .map { song ->
+                song to featuresByKey[MoodRadio.featureKey(song)]
+                    ?.takeIf { MoodRadio.isUsable(it) }
             }
-            if (weights == 0f) continue
-            val score = (weighted / weights).coerceIn(0f, 1f)
-            // 只有弱依据（分数太低）不如不续：续错风格比停下来更讨厌
-            if (score < MIN_SCORE) continue
-            tracks += RadioTrack(
-                song = song,
-                score = score,
-                reason = reasons.ifEmpty { listOf("特征接近") }
-                    .joinToString(" · "),
+        val tracks = candidates
+            .mapNotNull { (song, features) ->
+                scoreTrack(seedArtists, seedFeatures, song, features)
+            }
+            .sortedWith(
+                compareByDescending<RadioTrack> { it.score }
+                    .thenBy { it.song.title },
             )
-        }
-        tracks.sortWith(
-            compareByDescending<RadioTrack> { it.score }
-                .thenBy { it.song.title },
-        )
         // 同歌手不连排：与情绪电台同一套重排思想的轻量版（贪心避开上一首歌手）
         return SmartRadioResult(
             seed = seed,
             tracks = spreadArtists(tracks).take(limit.coerceAtLeast(0)),
             seedAnalyzed = seedFeatures != null,
-            analyzedCount = analyzed,
+            analyzedCount = candidates.count { it.second != null },
             poolCount = pool.size,
+        )
+    }
+
+    /** 一个相似维度：权重 + 该维度得分（0..1）+ 达标时的人话依据 */
+    private data class Dimension(
+        val weight: Float,
+        val score: Float,
+        val reason: String?,
+    )
+
+    /**
+     * 单首候选打分：维度表里有真实数据的维度才入表，缺哪个就用
+     * 剩下的重新归一；一个真实维度都没有、或归一分太低，返回 null
+     * （不拿随机歌冒充相似，续错风格比停下来更讨厌）。
+     */
+    private fun scoreTrack(
+        seedArtists: Set<String>,
+        seedFeatures: SongAudioFeatures?,
+        song: Song,
+        features: SongAudioFeatures?,
+    ): RadioTrack? {
+        val dimensions = listOfNotNull(
+            artistDimension(seedArtists, song),
+            bpmDimension(seedFeatures, features),
+            keyDimension(seedFeatures, features),
+            energyDimension(seedFeatures, features),
+        )
+        // Float 顺序累加与原实现逐位一致，不用 Double 中转改舍入
+        val weights = dimensions.fold(0f) { acc, d -> acc + d.weight }
+        weights.takeIf { it > 0f } ?: return null
+        val weighted = dimensions
+            .fold(0f) { acc, d -> acc + d.score * d.weight }
+        val score = (weighted / weights).coerceIn(0f, 1f)
+        score.takeIf { it >= MIN_SCORE } ?: return null
+        return RadioTrack(
+            song = song,
+            score = score,
+            reason = dimensions.mapNotNull { it.reason }
+                .ifEmpty { listOf("特征接近") }
+                .joinToString(" · "),
+        )
+    }
+
+    private fun artistDimension(
+        seedArtists: Set<String>,
+        song: Song,
+    ): Dimension? {
+        val sameArtist = seedArtists.isNotEmpty() &&
+            SongMatcher.parseArtists(song.artist)
+                .intersect(seedArtists).isNotEmpty()
+        return sameArtist.takeIf { it }
+            ?.let { Dimension(WEIGHT_ARTIST, 1f, "同歌手") }
+    }
+
+    private fun bpmDimension(
+        seedFeatures: SongAudioFeatures?,
+        features: SongAudioFeatures?,
+    ): Dimension? {
+        val pair = seedFeatures?.takeIf { it.usableForPace }
+            ?.let { seed -> features?.takeIf { it.usableForPace }?.let { seed to it } }
+            ?: return null
+        val (seed, candidate) = pair
+        val diff = abs(seed.bpm!! - candidate.bpm!!)
+        return Dimension(
+            weight = WEIGHT_BPM,
+            score = closeness(diff / BPM_SCALE),
+            reason = (diff <= 8f).takeIf { it }
+                ?.let { "BPM 接近（${candidate.bpm.roundToInt()}）" },
+        )
+    }
+
+    private fun keyDimension(
+        seedFeatures: SongAudioFeatures?,
+        features: SongAudioFeatures?,
+    ): Dimension? {
+        fun confidentKey(value: SongAudioFeatures?): SongAudioFeatures? =
+            value?.takeIf {
+                it.hasKey &&
+                    it.keyConfidence >= SongAudioFeatures.MOOD_MIN_CONFIDENCE
+            }
+        val pair = confidentKey(seedFeatures)
+            ?.let { seed -> confidentKey(features)?.let { seed to it } }
+            ?: return null
+        val (seed, candidate) = pair
+        val distance = fifthsDistance(
+            seed.keyPc!!, seed.keyMinor,
+            candidate.keyPc!!, candidate.keyMinor,
+        )
+        return Dimension(
+            weight = WEIGHT_KEY,
+            score = closeness(distance / 6f),
+            reason = (distance <= 1).takeIf { it }
+                ?.let { "调性相容（${keyLabel(candidate)}）" },
+        )
+    }
+
+    private fun energyDimension(
+        seedFeatures: SongAudioFeatures?,
+        features: SongAudioFeatures?,
+    ): Dimension? {
+        val pair = seedFeatures
+            ?.let { seed -> features?.let { seed to it } }
+            ?: return null
+        val energyDiff = abs(pair.first.energy - pair.second.energy)
+        return Dimension(
+            weight = WEIGHT_ENERGY,
+            score = closeness(energyDiff),
+            reason = (energyDiff <= 0.15f).takeIf { it }?.let { "能量接近" },
         )
     }
 
@@ -550,7 +634,10 @@ object SmartRadio {
     ): Int {
         fun fifthsIndex(pc: Int, minor: Boolean): Int {
             // 小调按相对大调（+3 半音）落位；五度圈位置 = pc*7 mod 12
-            val majorPc = if (minor) (pc + 3) % 12 else pc
+            val majorPc = when (minor) {
+                true -> (pc + 3) % 12
+                false -> pc
+            }
             return (majorPc * 7) % 12
         }
         val diff = abs(fifthsIndex(pcA, minorA) - fifthsIndex(pcB, minorB))
@@ -559,13 +646,13 @@ object SmartRadio {
 
     private fun keyLabel(features: SongAudioFeatures): String =
         "${SongAudioFeatures.KEY_NAMES[features.keyPc!!]} " +
-            if (features.keyMinor) "小调" else "大调"
+            mapOf(true to "小调", false to "大调").getValue(features.keyMinor)
 
     private fun closeness(normalizedDiff: Float): Float =
         (1f - normalizedDiff.coerceIn(0f, 1f)).coerceIn(0f, 1f)
 
     private fun spreadArtists(tracks: List<RadioTrack>): List<RadioTrack> {
-        if (tracks.size <= 2) return tracks
+        tracks.takeIf { it.size > 2 } ?: return tracks
         val remaining = tracks.toMutableList()
         val out = ArrayList<RadioTrack>(tracks.size)
         var lastArtist: String? = null

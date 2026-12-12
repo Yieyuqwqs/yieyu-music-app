@@ -50,147 +50,160 @@ object EqPresetJson {
             append("  \"version\": ").append(VERSION).append(",\n")
             append("  \"bands\": ").append(EqCurves.BANDS).append(",\n")
             append("  \"presets\": [")
-            clean.forEachIndexed { index, curve ->
-                if (index > 0) append(',')
-                append("\n    {\"name\": ").append(quote(curve.name))
-                append(", \"gainsDb\": [")
-                append(curve.gainsDb.joinToString(", ") { formatDb(it) })
-                append("]}")
-            }
-            if (clean.isNotEmpty()) append('\n').append("  ")
+            append(
+                clean.joinToString(",") { curve ->
+                    "\n    {\"name\": ${quote(curve.name)}, \"gainsDb\": [" +
+                        curve.gainsDb.joinToString(", ") { formatDb(it) } + "]}"
+                },
+            )
+            clean.takeIf { it.isNotEmpty() }?.let { append("\n  ") }
             append("]\n}\n")
         }
     }
 
     fun import(text: String): ImportResult {
-        if (text.isBlank()) return ImportResult.Failure("文件是空的")
-        if (text.length > MAX_INPUT_CHARS) {
-            return ImportResult.Failure("文件太大（超过 1MB），不像 EQ 预设文件")
-        }
+        // 输入卫语句表：首个命中的原因即整份失败
+        listOf(
+            text.isBlank() to "文件是空的",
+            (text.length > MAX_INPUT_CHARS) to
+                "文件太大（超过 1MB），不像 EQ 预设文件",
+        ).firstOrNull { it.first }?.let { return ImportResult.Failure(it.second) }
+
         val root = try {
             JsonParser(text).parse()
         } catch (e: JsonException) {
             return ImportResult.Failure("JSON 解析失败：${e.message}")
         }
-        val entries: List<Any?> = when (root) {
-            is Map<*, *> -> {
-                val format = root["format"]
-                if (format != null && format != FORMAT) {
-                    return ImportResult.Failure("不是夜雨 EQ 预设文件（format=$format）")
-                }
-                val version = (root["version"] as? Number)?.toInt()
-                if (version != null && version > VERSION) {
-                    return ImportResult.Failure(
-                        "预设文件版本 $version 比本机支持的 $VERSION 新，先升级 App",
-                    )
-                }
-                val bands = (root["bands"] as? Number)?.toInt()
-                if (bands != null && bands != EqCurves.BANDS) {
-                    return ImportResult.Failure(
-                        "这是 $bands 段 EQ 的预设，本机是 ${EqCurves.BANDS} 段，套不上",
-                    )
-                }
-                when (val presets = root["presets"]) {
-                    is List<*> -> presets
-                    null -> listOf(root) // 单个预设对象
-                    else -> return ImportResult.Failure("presets 字段不是数组")
-                }
-            }
-            is List<*> -> root
-            else -> return ImportResult.Failure("文件结构不对：顶层应该是对象或数组")
+        val entries = when (val extracted = extractEntries(root)) {
+            is EntriesResult.Failure -> return ImportResult.Failure(extracted.reason)
+            is EntriesResult.Entries -> extracted.entries
         }
-        if (entries.isEmpty()) return ImportResult.Failure("文件里没有预设")
-        if (entries.size > MAX_PRESETS) {
-            return ImportResult.Failure("预设条数 ${entries.size} 超过上限 $MAX_PRESETS")
-        }
+        listOf(
+            entries.isEmpty() to "文件里没有预设",
+            (entries.size > MAX_PRESETS) to
+                "预设条数 ${entries.size} 超过上限 $MAX_PRESETS",
+        ).firstOrNull { it.first }?.let { return ImportResult.Failure(it.second) }
 
-        val curves = ArrayList<EqCurve>()
-        val skipped = ArrayList<String>()
-        var clamped = 0
-        entries.forEachIndexed { index, entry ->
-            val label = "第 ${index + 1} 条"
-            val obj = entry as? Map<*, *>
-            if (obj == null) {
-                skipped += "$label：不是预设对象"
-                return@forEachIndexed
-            }
-            val name = obj["name"] as? String
-            if (name.isNullOrBlank()) {
-                skipped += "$label：没有名字"
-                return@forEachIndexed
-            }
-            val rawGains = obj["gainsDb"] as? List<*>
-            if (rawGains == null) {
-                skipped += "「$name」：没有 gainsDb 数组"
-                return@forEachIndexed
-            }
-            if (rawGains.size != EqCurves.BANDS) {
-                skipped += "「$name」：${rawGains.size} 段增益，本机要 ${EqCurves.BANDS} 段"
-                return@forEachIndexed
-            }
-            val gains = ArrayList<Float>(EqCurves.BANDS)
-            var badNumber = false
-            for (value in rawGains) {
-                val number = (value as? Number)?.toFloat()
-                if (number == null || !number.isFinite()) {
-                    badNumber = true
-                    break
-                }
-                gains += number
-            }
-            if (badNumber) {
-                skipped += "「$name」：增益里有非数字/无穷值"
-                return@forEachIndexed
-            }
-            if (gains.any { it < -EqCurves.RANGE_DB || it > EqCurves.RANGE_DB }) {
-                clamped++
-            }
-            val curve = EqCurves.normalize(EqCurve(name = name, gainsDb = gains))
-            if (curve == null) {
-                skipped += "「$name」：名字清洗后为空"
-            } else {
-                curves += curve
-            }
-        }
-        val merged = EqCurves.normalizeAll(curves)
-        if (merged.isEmpty()) {
-            return ImportResult.Failure(
-                "没有一条可用预设" +
-                    if (skipped.isEmpty()) "" else "（${skipped.first()}）",
-            )
-        }
+        val outcomes = entries.mapIndexed { index, entry -> parseEntry(index, entry) }
+        val skipped = outcomes.filterIsInstance<EntryOutcome.Skipped>()
+            .map { it.reason }
+        val merged = EqCurves.normalizeAll(
+            outcomes.filterIsInstance<EntryOutcome.Accepted>().map { it.curve },
+        )
+        merged.takeIf { it.isNotEmpty() } ?: return ImportResult.Failure(
+            "没有一条可用预设" +
+                skipped.firstOrNull()?.let { "（$it）" }.orEmpty(),
+        )
         return ImportResult.Success(
             curves = merged,
             skipped = skipped,
-            clampedCount = clamped,
+            clampedCount = outcomes.count { it.clamped },
         )
+    }
+
+    /** 顶层结构提取结果：条目列表，或整份失败原因 */
+    private sealed interface EntriesResult {
+        data class Entries(val entries: List<Any?>) : EntriesResult
+        data class Failure(val reason: String) : EntriesResult
+    }
+
+    /**
+     * 三种宽容形态归一成条目列表：带头对象 / 单个预设对象 / 预设数组。
+     * 带头对象先过文件头校验表（format/version/bands，缺字段不拦）。
+     */
+    private fun extractEntries(root: Any?): EntriesResult = when (root) {
+        is List<*> -> EntriesResult.Entries(root)
+        is Map<*, *> -> {
+            val format = root["format"]
+            val version = (root["version"] as? Number)?.toInt()
+            val bands = (root["bands"] as? Number)?.toInt()
+            val headerFailure = listOf(
+                (format != null && format != FORMAT) to
+                    "不是夜雨 EQ 预设文件（format=$format）",
+                (version != null && version > VERSION) to
+                    "预设文件版本 $version 比本机支持的 $VERSION 新，先升级 App",
+                (bands != null && bands != EqCurves.BANDS) to
+                    "这是 $bands 段 EQ 的预设，本机是 ${EqCurves.BANDS} 段，套不上",
+            ).firstOrNull { it.first }?.second
+            when {
+                headerFailure != null -> EntriesResult.Failure(headerFailure)
+                else -> when (val presets = root["presets"]) {
+                    is List<*> -> EntriesResult.Entries(presets)
+                    null -> EntriesResult.Entries(listOf(root)) // 单个预设对象
+                    else -> EntriesResult.Failure("presets 字段不是数组")
+                }
+            }
+        }
+        else -> EntriesResult.Failure("文件结构不对：顶层应该是对象或数组")
+    }
+
+    /** 单条预设的解析结果：可用曲线或跳过原因 */
+    private sealed interface EntryOutcome {
+        /** 增益是否被夹回过（名字清洗为空被跳过的条目也按原口径计数） */
+        val clamped: Boolean
+
+        data class Accepted(
+            val curve: EqCurve,
+            override val clamped: Boolean,
+        ) : EntryOutcome
+
+        data class Skipped(
+            val reason: String,
+            override val clamped: Boolean = false,
+        ) : EntryOutcome
+    }
+
+    /** 单条校验卫语句链：每步不过即 Skipped，原因逐字与原实现一致 */
+    private fun parseEntry(index: Int, entry: Any?): EntryOutcome {
+        val label = "第 ${index + 1} 条"
+        val obj = entry as? Map<*, *>
+            ?: return EntryOutcome.Skipped("$label：不是预设对象")
+        val name = (obj["name"] as? String)?.takeIf { it.isNotBlank() }
+            ?: return EntryOutcome.Skipped("$label：没有名字")
+        val rawGains = obj["gainsDb"] as? List<*>
+            ?: return EntryOutcome.Skipped("「$name」：没有 gainsDb 数组")
+        rawGains.takeIf { it.size == EqCurves.BANDS }
+            ?: return EntryOutcome.Skipped(
+                "「$name」：${rawGains.size} 段增益，本机要 ${EqCurves.BANDS} 段",
+            )
+        val gains = rawGains.map { (it as? Number)?.toFloat() }
+            .takeIf { values -> values.all { it != null && it.isFinite() } }
+            ?.filterNotNull()
+            ?: return EntryOutcome.Skipped("「$name」：增益里有非数字/无穷值")
+        val clamped = gains.any { it < -EqCurves.RANGE_DB || it > EqCurves.RANGE_DB }
+        val curve = EqCurves.normalize(EqCurve(name = name, gainsDb = gains))
+            ?: return EntryOutcome.Skipped("「$name」：名字清洗后为空", clamped)
+        return EntryOutcome.Accepted(curve = curve, clamped = clamped)
     }
 
     private fun formatDb(value: Float): String {
         // 整数写整数、小数保留必要位：文件人能读、diff 干净
         val rounded = kotlin.math.round(value * 100f) / 100f
-        return if (rounded == rounded.toInt().toFloat()) {
-            rounded.toInt().toString()
-        } else {
-            rounded.toString()
+        return when (rounded) {
+            rounded.toInt().toFloat() -> rounded.toInt().toString()
+            else -> rounded.toString()
         }
     }
+
+    /** JSON 字符串转义表；表外控制字符走 \uXXXX，其余原样 */
+    private val JSON_ESCAPES = mapOf(
+        '"' to "\\\"",
+        '\\' to "\\\\",
+        '\n' to "\\n",
+        '\r' to "\\r",
+        '\t' to "\\t",
+    )
 
     private fun quote(text: String): String = buildString {
         append('"')
         for (c in text) {
-            when (c) {
-                '"' -> append("\\\"")
-                '\\' -> append("\\\\")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> if (c.code < 0x20) {
-                    append("\\u").append(c.code.toString(16).padStart(4, '0'))
-                } else {
-                    append(c)
-                }
-            }
+            append(
+                JSON_ESCAPES[c] ?: when {
+                    c.code < 0x20 ->
+                        "\\u" + c.code.toString(16).padStart(4, '0')
+                    else -> c.toString()
+                },
+            )
         }
         append('"')
     }
@@ -209,11 +222,16 @@ private class JsonParser(private val text: String) {
     fun parse(): Any? {
         val value = value(depth = 0)
         skipWhitespace()
-        if (pos != text.length) fail("第 $pos 个字符后有多余内容")
+        guard(pos == text.length) { "第 $pos 个字符后有多余内容" }
         return value
     }
 
     private fun fail(message: String): Nothing = throw JsonException(message)
+
+    /** 卫语句：[condition] 不成立即以 [message] 失败 */
+    private fun guard(condition: Boolean, message: () -> String) {
+        condition.takeIf { it } ?: fail(message())
+    }
 
     private fun skipWhitespace() {
         while (pos < text.length && text[pos] in " \t\r\n") pos++
@@ -221,12 +239,22 @@ private class JsonParser(private val text: String) {
 
     private fun peek(): Char {
         skipWhitespace()
-        if (pos >= text.length) fail("文件提前结束")
-        return text[pos]
+        return text.getOrNull(pos) ?: fail("文件提前结束")
+    }
+
+    /** 当前字符必须是 [expected]（不消费），否则以 [message] 失败 */
+    private fun requirePeek(expected: Char, message: () -> String) {
+        guard(peek() == expected, message)
+    }
+
+    /** 当前字符必须是 [expected] 并消费它，否则以 [message] 失败 */
+    private fun expect(expected: Char, message: () -> String) {
+        requirePeek(expected, message)
+        pos++
     }
 
     private fun value(depth: Int): Any? {
-        if (depth > MAX_DEPTH) fail("嵌套太深")
+        guard(depth <= MAX_DEPTH) { "嵌套太深" }
         return when (val c = peek()) {
             '{' -> obj(depth)
             '[' -> array(depth)
@@ -234,61 +262,59 @@ private class JsonParser(private val text: String) {
             't' -> literal("true", true)
             'f' -> literal("false", false)
             'n' -> literal("null", null)
-            else -> if (c == '-' || c.isDigit()) {
-                number()
-            } else {
-                fail("第 $pos 个字符 '$c' 不是合法 JSON")
+            '-' -> number()
+            else -> when {
+                c.isDigit() -> number()
+                else -> fail("第 $pos 个字符 '$c' 不是合法 JSON")
             }
         }
     }
 
     private fun literal(word: String, result: Any?): Any? {
-        if (!text.startsWith(word, pos)) fail("第 $pos 个字符处不是 $word")
+        guard(text.startsWith(word, pos)) { "第 $pos 个字符处不是 $word" }
         pos += word.length
         return result
     }
 
+    /**
+     * 容器元素后的分隔符：逗号返回 false（还有下一个），
+     * [close] 返回 true（容器结束），其余以 [message] 失败。
+     */
+    private fun consumeSeparator(close: Char, message: () -> String): Boolean =
+        when (peek()) {
+            ',' -> false.also { pos++ }
+            close -> true.also { pos++ }
+            else -> fail(message())
+        }
+
     private fun obj(depth: Int): Map<String, Any?> {
         pos++ // {
         val map = LinkedHashMap<String, Any?>()
-        if (peek() == '}') {
+        (peek() == '}').takeIf { it }?.let {
             pos++
             return map
         }
         while (true) {
-            if (peek() != '"') fail("对象键必须是字符串（第 $pos 个字符）")
+            requirePeek('"') { "对象键必须是字符串（第 $pos 个字符）" }
             val key = string()
-            if (peek() != ':') fail("键 \"$key\" 后缺冒号")
-            pos++
+            expect(':') { "键 \"$key\" 后缺冒号" }
             map[key] = value(depth + 1)
-            when (peek()) {
-                ',' -> pos++
-                '}' -> {
-                    pos++
-                    return map
-                }
-                else -> fail("对象里第 $pos 个字符处应是逗号或 }")
-            }
+            consumeSeparator('}') { "对象里第 $pos 个字符处应是逗号或 }" }
+                .takeIf { it }?.let { return map }
         }
     }
 
     private fun array(depth: Int): List<Any?> {
         pos++ // [
         val list = ArrayList<Any?>()
-        if (peek() == ']') {
+        (peek() == ']').takeIf { it }?.let {
             pos++
             return list
         }
         while (true) {
             list += value(depth + 1)
-            when (peek()) {
-                ',' -> pos++
-                ']' -> {
-                    pos++
-                    return list
-                }
-                else -> fail("数组里第 $pos 个字符处应是逗号或 ]")
-            }
+            consumeSeparator(']') { "数组里第 $pos 个字符处应是逗号或 ]" }
+                .takeIf { it }?.let { return list }
         }
     }
 
@@ -296,49 +322,50 @@ private class JsonParser(private val text: String) {
         pos++ // "
         val out = StringBuilder()
         while (true) {
-            if (pos >= text.length) fail("字符串没闭合")
-            val c = text[pos++]
+            val c = text.getOrNull(pos++) ?: fail("字符串没闭合")
             when (c) {
                 '"' -> return out.toString()
-                '\\' -> {
-                    if (pos >= text.length) fail("转义没写完")
-                    when (val e = text[pos++]) {
-                        '"' -> out.append('"')
-                        '\\' -> out.append('\\')
-                        '/' -> out.append('/')
-                        'b' -> out.append('\b')
-                        'f' -> out.append('\u000C')
-                        'n' -> out.append('\n')
-                        'r' -> out.append('\r')
-                        't' -> out.append('\t')
-                        'u' -> {
-                            if (pos + 4 > text.length) fail("\\u 转义不完整")
-                            val hex = text.substring(pos, pos + 4)
-                            val code = hex.toIntOrNull(16)
-                                ?: fail("\\u 后不是十六进制：$hex")
-                            out.append(code.toChar())
-                            pos += 4
-                        }
-                        else -> fail("不认识的转义 \\$e")
-                    }
-                }
+                '\\' -> out.append(escape())
                 else -> out.append(c)
             }
         }
     }
 
+    /** 反斜杠后的一个转义字符（\uXXXX 在此展开） */
+    private fun escape(): Char {
+        val e = text.getOrNull(pos++) ?: fail("转义没写完")
+        return when (e) {
+            'u' -> unicodeEscape()
+            else -> ESCAPES[e] ?: fail("不认识的转义 \\$e")
+        }
+    }
+
+    private fun unicodeEscape(): Char {
+        guard(pos + 4 <= text.length) { "\\u 转义不完整" }
+        val hex = text.substring(pos, pos + 4)
+        val code = hex.toIntOrNull(16) ?: fail("\\u 后不是十六进制：$hex")
+        pos += 4
+        return code.toChar()
+    }
+
+    /** 当前字符在 [chars] 中则消费并返回 true */
+    private fun consumeIf(chars: String): Boolean =
+        (pos < text.length && text[pos] in chars).also { matched ->
+            matched.takeIf { it }?.let { pos++ }
+        }
+
+    private fun consumeDigits() {
+        while (pos < text.length && text[pos].isDigit()) pos++
+    }
+
     private fun number(): Double {
         val start = pos
-        if (pos < text.length && text[pos] == '-') pos++
-        while (pos < text.length && text[pos].isDigit()) pos++
-        if (pos < text.length && text[pos] == '.') {
-            pos++
-            while (pos < text.length && text[pos].isDigit()) pos++
-        }
-        if (pos < text.length && (text[pos] == 'e' || text[pos] == 'E')) {
-            pos++
-            if (pos < text.length && (text[pos] == '+' || text[pos] == '-')) pos++
-            while (pos < text.length && text[pos].isDigit()) pos++
+        consumeIf("-")
+        consumeDigits()
+        consumeIf(".").takeIf { it }?.let { consumeDigits() }
+        consumeIf("eE").takeIf { it }?.let {
+            consumeIf("+-")
+            consumeDigits()
         }
         val raw = text.substring(start, pos)
         return raw.toDoubleOrNull() ?: fail("数字不合法：$raw")
@@ -346,5 +373,17 @@ private class JsonParser(private val text: String) {
 
     private companion object {
         const val MAX_DEPTH = 32
+
+        /** 单字符转义表（\uXXXX 除外，见 unicodeEscape） */
+        val ESCAPES = mapOf(
+            '"' to '"',
+            '\\' to '\\',
+            '/' to '/',
+            'b' to '\b',
+            'f' to '\u000C',
+            'n' to '\n',
+            'r' to '\r',
+            't' to '\t',
+        )
     }
 }

@@ -103,9 +103,12 @@ object ScriptHeader {
             if (lo == 0.toByte() && hi != 0.toByte()) beScore++
             i += 2
         }
+        // 只试空字节格局指向的那一种字节序：两种都试时，纯二进制
+        // 在错误字节序下也能严格解成无控制字符的怪字被放行
+        // （00 9F FF 01 按 BE 是控制字符、按 LE 却「合法」）。
         val candidates = when {
-            leScore > beScore -> listOf(Charsets.UTF_16LE, Charsets.UTF_16BE)
-            beScore > leScore -> listOf(Charsets.UTF_16BE, Charsets.UTF_16LE)
+            leScore > beScore -> listOf(Charsets.UTF_16LE)
+            beScore > leScore -> listOf(Charsets.UTF_16BE)
             else -> listOf(Charsets.UTF_16LE, Charsets.UTF_16BE)
         }
         return candidates.firstNotNullOfOrNull { charset ->

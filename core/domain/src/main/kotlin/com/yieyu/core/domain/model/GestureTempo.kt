@@ -86,8 +86,9 @@ class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM)
 
     /** 喂一个采样；返回 true = 刚确认一次摇一摇（调用方切歌） */
     fun onSample(nowMs: Long, x: Float, y: Float, z: Float): Boolean {
-        if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return false
-        if (!gravityReady) {
+        (x.isFinite() && y.isFinite() && z.isFinite()).takeIf { it }
+            ?: return false
+        gravityReady.takeIf { it } ?: run {
             gravityX = x; gravityY = y; gravityZ = z
             gravityReady = true
             lastSampleMs = nowMs
@@ -115,16 +116,15 @@ class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM)
         val fallLevel = threshold * FALL_RATIO
 
         // 序列过期：摇到一半停下，旧峰不攒着等下一次
-        val lastPeak = sequence.lastOrNull()
-        if (lastPeak != null && nowMs - lastPeak.atMs > MAX_INTERVAL_MS + MAX_PEAK_MS) {
-            sequence.clear()
-        }
+        sequence.lastOrNull()
+            ?.takeIf { nowMs - it.atMs > MAX_INTERVAL_MS + MAX_PEAK_MS }
+            ?.let { sequence.clear() }
 
-        val peakStart = peakStartMs
-        if (peakStart == null) {
-            if (mag >= threshold && nowMs >= suppressedUntilMs &&
-                nowMs >= cooldownUntilMs
-            ) {
+        // 未在峰内：只负责起峰（过门槛且不在抑制/冷却期），不起峰就等下一采样
+        val peakStart = peakStartMs ?: run {
+            val canStart = mag >= threshold &&
+                nowMs >= suppressedUntilMs && nowMs >= cooldownUntilMs
+            canStart.takeIf { it }?.let {
                 peakStartMs = nowMs
                 peakMaxMs = nowMs
                 peakMaxMag = mag
@@ -133,56 +133,54 @@ class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM)
             return false
         }
 
-        if (mag > peakMaxMag) {
+        (mag > peakMaxMag).takeIf { it }?.let {
             peakMaxMag = mag
             peakMaxMs = nowMs
             peakVecX = lx; peakVecY = ly; peakVecZ = lz
         }
-        if (nowMs - peakStart > MAX_PEAK_MS && mag >= fallLevel) {
-            // 宽峰 = 持续推挤/剧烈运动，不是往复摇：作废并抑制
-            peakStartMs = null
-            sequence.clear()
-            suppressedUntilMs = nowMs + SUPPRESS_MS
-            return false
+        // 宽峰 = 持续推挤/剧烈运动，不是往复摇：作废并抑制
+        val widePeak = nowMs - peakStart > MAX_PEAK_MS && mag >= fallLevel
+        // 峰值大到不像手摇（撞击/跌落）同样作废抑制；两者共用收尾
+        val peakEnded = mag < fallLevel
+        when {
+            widePeak || (peakEnded && peakMaxMag > MAX_SHAKE_MAG) -> {
+                peakStartMs = null
+                sequence.clear()
+                suppressedUntilMs = nowMs + SUPPRESS_MS
+                return false
+            }
+            !peakEnded -> return false // 还在峰内，等回落
         }
-        if (mag >= fallLevel) return false
-
-        // 峰结束
         peakStartMs = null
-        if (peakMaxMag > MAX_SHAKE_MAG) {
-            sequence.clear()
-            suppressedUntilMs = nowMs + SUPPRESS_MS
-            return false
-        }
         return onPeakEnded(nowMs)
+    }
+
+    /** 峰作新序列第一峰的前提：起始前相对平静（持续剧烈运动不攒序列） */
+    private fun tryStartSequence(peak: SwingPeak) {
+        wasCalmBefore(peak.atMs - MAX_PEAK_MS / 2)
+            .takeIf { it }?.let { sequence.addLast(peak) }
     }
 
     private fun onPeakEnded(nowMs: Long): Boolean {
         val peak = SwingPeak(peakMaxMs, peakVecX, peakVecY, peakVecZ, peakMaxMag)
-        val previous = sequence.lastOrNull()
-        if (previous == null) {
-            // 序列第一峰：起始前必须相对平静（持续剧烈运动不攒序列）
-            if (wasCalmBefore(peak.atMs - MAX_PEAK_MS / 2)) {
-                sequence.addLast(peak)
-            }
+        val previous = sequence.lastOrNull() ?: run {
+            tryStartSequence(peak)
             return false
         }
-        val interval = peak.atMs - previous.atMs
-        val ratio = peak.mag / previous.mag
-        val cosine = directionCosine(previous, peak)
-        val continues = interval in MIN_INTERVAL_MS..MAX_INTERVAL_MS &&
-            ratio in MIN_PEAK_RATIO..MAX_PEAK_RATIO &&
-            cosine <= MAX_REVERSAL_COSINE
-        if (!continues) {
+        // 接续条件表：间隔/峰值比/方向反转，三项全过才算往复的下一峰
+        val continues = listOf(
+            peak.atMs - previous.atMs in MIN_INTERVAL_MS..MAX_INTERVAL_MS,
+            peak.mag / previous.mag in MIN_PEAK_RATIO..MAX_PEAK_RATIO,
+            directionCosine(previous, peak) <= MAX_REVERSAL_COSINE,
+        ).all { it }
+        continues.takeIf { it } ?: run {
             // 这一峰不接上一峰：它自己若起始平静，可作新序列第一峰
             sequence.clear()
-            if (wasCalmBefore(peak.atMs - MAX_PEAK_MS / 2)) {
-                sequence.addLast(peak)
-            }
+            tryStartSequence(peak)
             return false
         }
         sequence.addLast(peak)
-        if (sequence.size < REQUIRED_PEAKS) return false
+        (sequence.size >= REQUIRED_PEAKS).takeIf { it } ?: return false
         sequence.clear()
         cooldownUntilMs = nowMs + COOLDOWN_MS
         return true
@@ -192,22 +190,21 @@ class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM)
     private fun wasCalmBefore(peakStartMs: Long): Boolean {
         val calmLevel = sensitivity.threshold * CALM_RATIO
         val windowStart = peakStartMs - CALM_WINDOW_MS
-        var coveredFrom = Long.MAX_VALUE
-        for ((t, mag) in history) {
-            if (t < windowStart) continue
-            if (t >= peakStartMs - CALM_GUARD_MS) break
-            if (mag >= calmLevel) return false
-            if (t < coveredFrom) coveredFrom = t
-        }
-        return coveredFrom != Long.MAX_VALUE &&
-            coveredFrom <= windowStart + CALM_WINDOW_MS / 3
+        // 窗口 = [起始-600ms, 起始-60ms)：全程低于平静线，且历史覆盖到窗口前段
+        val window = history
+            .takeWhile { (t, _) -> t < peakStartMs - CALM_GUARD_MS }
+            .filter { (t, _) -> t >= windowStart }
+        return window.isNotEmpty() &&
+            window.all { (_, mag) -> mag < calmLevel } &&
+            window.minOf { it.first } <= windowStart + CALM_WINDOW_MS / 3
     }
 
     private fun directionCosine(a: SwingPeak, b: SwingPeak): Float {
         val aLen = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
         val bLen = sqrt(b.x * b.x + b.y * b.y + b.z * b.z)
-        if (aLen <= 0f || bLen <= 0f) return 0f
-        return (a.x * b.x + a.y * b.y + a.z * b.z) / (aLen * bLen)
+        return (aLen > 0f && bLen > 0f).takeIf { it }
+            ?.let { (a.x * b.x + a.y * b.y + a.z * b.z) / (aLen * bLen) }
+            ?: 0f
     }
 
     companion object {
@@ -285,22 +282,19 @@ class EarPresenceLogic(
         present: Boolean,
         isPlaying: Boolean,
         msSincePlaying: Long,
-    ): Action {
-        if (present == headsetPresent) {
-            pendingPresent = null
-            return Action.NONE
-        }
-        if (pendingPresent != present) {
+    ): Action = when {
+        // 与已确认状态一致：没有待确认变化
+        present == headsetPresent -> Action.NONE.also { pendingPresent = null }
+        // 新变化：记下待确认（冷启动第一次观测直接确认在位，不等去抖、不动作）
+        pendingPresent != present -> Action.NONE.also {
             pendingPresent = present
             pendingSinceMs = nowMs
-            // 冷启动第一次观测直接确认在位，不等去抖、不动作
-            if (headsetPresent == null) {
+            headsetPresent ?: run {
                 headsetPresent = present
                 pendingPresent = null
             }
-            return Action.NONE
         }
-        return confirmIfStable(nowMs, isPlaying, msSincePlaying)
+        else -> confirmIfStable(nowMs, isPlaying, msSincePlaying)
     }
 
     /** 周期调用（控制器定时器）：去抖到期则确认变化并给出动作 */
@@ -313,27 +307,41 @@ class EarPresenceLogic(
         msSincePlaying: Long,
     ): Action {
         val pending = pendingPresent ?: return Action.NONE
-        if (nowMs - pendingSinceMs < debounceMs) return Action.NONE
+        (nowMs - pendingSinceMs >= debounceMs).takeIf { it }
+            ?: return Action.NONE
         pendingPresent = null
         val wasPresent = headsetPresent
         headsetPresent = pending
-        if (wasPresent == null || wasPresent == pending) return Action.NONE
-        return if (!pending) {
-            // 耳机消失
-            if (isPlaying || msSincePlaying <= NOISY_GRACE_MS) {
-                autoPaused = true
-                autoPausedAtMs = nowMs
-                Action.PAUSE
-            } else {
-                Action.NONE
-            }
-        } else {
-            // 耳机回来
-            val shouldResume = autoPaused &&
-                nowMs - autoPausedAtMs <= resumeWindowMs
-            autoPaused = false
-            if (shouldResume) Action.RESUME else Action.NONE
+        // 冷启动确认 / 与原状态相同：只更新在位，不动作
+        (wasPresent != null && wasPresent != pending).takeIf { it }
+            ?: return Action.NONE
+        return when (pending) {
+            false -> onHeadsetGone(nowMs, isPlaying, msSincePlaying)
+            true -> onHeadsetBack(nowMs)
         }
+    }
+
+    /** 耳机消失：正在播（或刚被系统 noisy 停）才暂停并记续播资格 */
+    private fun onHeadsetGone(
+        nowMs: Long,
+        isPlaying: Boolean,
+        msSincePlaying: Long,
+    ): Action {
+        val wasPlaying = isPlaying || msSincePlaying <= NOISY_GRACE_MS
+        return wasPlaying.takeIf { it }?.let {
+            autoPaused = true
+            autoPausedAtMs = nowMs
+            Action.PAUSE
+        } ?: Action.NONE
+    }
+
+    /** 耳机回来：自动暂停过且未超续播窗口才续；资格无论如何用掉 */
+    private fun onHeadsetBack(nowMs: Long): Action {
+        val shouldResume = autoPaused &&
+            nowMs - autoPausedAtMs <= resumeWindowMs
+        autoPaused = false
+        return mapOf(true to Action.RESUME, false to Action.NONE)
+            .getValue(shouldResume)
     }
 
     /** 用户手动播放：自动续播资格作废（他已经自己决定了） */
@@ -400,6 +408,36 @@ class WaveGestureDetector(
         lastMotionFraction = 0f
     }
 
+    /** 单帧运动量分类：整屏变化 / 静止 / 可能是手 */
+    private enum class FrameMotion { OVERLOAD, STILL, ACTIVE }
+
+    private fun classifyMotion(fraction: Float, motionCount: Int): FrameMotion =
+        when {
+            fraction > MAX_MOTION_FRACTION -> FrameMotion.OVERLOAD
+            motionCount == 0 || fraction < MIN_MOTION_FRACTION ->
+                FrameMotion.STILL
+            else -> FrameMotion.ACTIVE
+        }
+
+    private fun clearTrack() {
+        startSide = 0
+        lastCentroidX = -1f
+    }
+
+    /** 以当前帧为新轨迹起点（超时/大幅回退后重新起） */
+    private fun restartTrack(side: Int, centroidX: Float, nowMs: Long) {
+        startSide = side
+        startMs = nowMs
+        lastCentroidX = centroidX
+    }
+
+    /** 质心所在区：-1 左侧区 / +1 右侧区 / 0 中区 */
+    private fun sideOf(centroidX: Float): Int = when {
+        centroidX < SIDE_ZONE -> -1
+        centroidX > 1f - SIDE_ZONE -> 1
+        else -> 0
+    }
+
     /**
      * 喂一帧灰度（0..255，行优先，长度 = [frameWidth]×[frameHeight]）。
      * 返回非 null = 确认一次挥手。
@@ -410,24 +448,23 @@ class WaveGestureDetector(
         frameWidth: Int,
         frameHeight: Int,
     ): WaveDirection? {
-        if (frameWidth <= 0 || frameHeight <= 0 ||
-            gray.size < frameWidth * frameHeight
-        ) {
-            return null
-        }
-        val prev = previous
-        if (prev == null || width != frameWidth || height != frameHeight) {
-            previous = gray.copyOf(frameWidth * frameHeight)
-            width = frameWidth
-            height = frameHeight
-            return null
-        }
+        val frameValid = frameWidth > 0 && frameHeight > 0 &&
+            gray.size >= frameWidth * frameHeight
+        frameValid.takeIf { it } ?: return null
+        val total = frameWidth * frameHeight
+        val prev = previous?.takeIf { width == frameWidth && height == frameHeight }
+            ?: run {
+                previous = gray.copyOf(total)
+                width = frameWidth
+                height = frameHeight
+                return null
+            }
 
+        // 运动像素计数 + x 坐标加权和（质心分子）；手写循环零分配
         var motionCount = 0
         var weightedX = 0L
-        val total = frameWidth * frameHeight
         for (i in 0 until total) {
-            if (abs(gray[i] - prev[i]) > diffThreshold) {
+            (abs(gray[i] - prev[i]) > diffThreshold).takeIf { it }?.let {
                 motionCount++
                 weightedX += i % frameWidth
             }
@@ -437,66 +474,45 @@ class WaveGestureDetector(
 
         val fraction = motionCount.toFloat() / total
         lastMotionFraction = fraction
-        if (fraction > MAX_MOTION_FRACTION) {
+        when (classifyMotion(fraction, motionCount)) {
             // 整屏变化：光线/晃动，轨迹作废
-            startSide = 0
-            lastCentroidX = -1f
-            return null
-        }
-        if (motionCount == 0 || fraction < MIN_MOTION_FRACTION) {
-            // 静止：轨迹超时则清掉（挥到一半停住不算）
-            if (startSide != 0 && nowMs - startMs > WINDOW_MS) {
-                startSide = 0
-                lastCentroidX = -1f
+            FrameMotion.OVERLOAD -> {
+                clearTrack()
+                return null
             }
-            return null
+            // 静止：轨迹超时则清掉（挥到一半停住不算）
+            FrameMotion.STILL -> {
+                val trackExpired = startSide != 0 && nowMs - startMs > WINDOW_MS
+                trackExpired.takeIf { it }?.let { clearTrack() }
+                return null
+            }
+            FrameMotion.ACTIVE -> Unit
         }
-        if (nowMs < cooldownUntilMs) return null
+        (nowMs >= cooldownUntilMs).takeIf { it } ?: return null
 
         val centroidX = (weightedX.toFloat() / motionCount) /
             (frameWidth - 1).coerceAtLeast(1)
-        val side = when {
-            centroidX < SIDE_ZONE -> -1
-            centroidX > 1f - SIDE_ZONE -> 1
-            else -> 0
-        }
+        val side = sideOf(centroidX)
 
-        if (startSide == 0) {
-            if (side != 0) {
-                startSide = side
-                startMs = nowMs
-                lastCentroidX = centroidX
-            }
+        // 无轨迹：质心进侧区才起轨迹
+        (startSide != 0).takeIf { it } ?: run {
+            side.takeIf { it != 0 }?.let { restartTrack(it, centroidX, nowMs) }
             return null
         }
-        if (nowMs - startMs > WINDOW_MS) {
-            // 太慢：按新轨迹重新起（当前帧若在侧区就作起点）
-            startSide = side
-            startMs = nowMs
-            lastCentroidX = centroidX
-            return null
-        }
-        // 大幅反向回退 = 不是一次干脆的挥，轨迹作废
+        // 太慢 / 大幅反向回退 = 不是一次干脆的挥：以当前帧重新起轨迹
         val progress = (centroidX - lastCentroidX) * -startSide
-        if (progress < -MAX_BACKTRACK) {
-            startSide = side
-            startMs = nowMs
-            lastCentroidX = centroidX
+        val restart = nowMs - startMs > WINDOW_MS || progress < -MAX_BACKTRACK
+        restart.takeIf { it }?.let {
+            restartTrack(side, centroidX, nowMs)
             return null
         }
         lastCentroidX = centroidX
-        if (side == -startSide) {
-            val direction = if (startSide < 0) {
-                WaveDirection.LEFT_TO_RIGHT
-            } else {
-                WaveDirection.RIGHT_TO_LEFT
-            }
-            startSide = 0
-            lastCentroidX = -1f
-            cooldownUntilMs = nowMs + COOLDOWN_MS
-            return direction
-        }
-        return null
+        // 到达对侧区：确认一次挥手，方向由起始侧查表
+        (side == -startSide).takeIf { it } ?: return null
+        val direction = DIRECTION_BY_START_SIDE.getValue(startSide)
+        clearTrack()
+        cooldownUntilMs = nowMs + COOLDOWN_MS
+        return direction
     }
 
     companion object {
@@ -507,6 +523,12 @@ class WaveGestureDetector(
         const val WINDOW_MS = 1_200L
         const val MAX_BACKTRACK = 0.18f
         const val COOLDOWN_MS = 1_200L
+
+        /** 起始侧 -> 挥手方向 */
+        private val DIRECTION_BY_START_SIDE = mapOf(
+            -1 to WaveDirection.LEFT_TO_RIGHT,
+            1 to WaveDirection.RIGHT_TO_LEFT,
+        )
     }
 }
 
@@ -534,11 +556,15 @@ data class TempoRampPlan(
     /** [elapsedMs] 时刻应下发的速度（到点后恒为目标） */
     fun speedAt(elapsedMs: Long): Float {
         val plan = normalized()
-        if (elapsedMs <= 0L) return plan.fromSpeed
-        if (elapsedMs >= plan.durationMs) return plan.toSpeed
-        val t = elapsedMs.toFloat() / plan.durationMs
-        val eased = t * t * (3f - 2f * t)
-        return plan.fromSpeed + (plan.toSpeed - plan.fromSpeed) * eased
+        return when {
+            elapsedMs <= 0L -> plan.fromSpeed
+            elapsedMs >= plan.durationMs -> plan.toSpeed
+            else -> {
+                val t = elapsedMs.toFloat() / plan.durationMs
+                val eased = t * t * (3f - 2f * t)
+                plan.fromSpeed + (plan.toSpeed - plan.fromSpeed) * eased
+            }
+        }
     }
 
     fun progressAt(elapsedMs: Long): Float {
@@ -599,11 +625,13 @@ object GestureSettingsCodec {
 
     fun encode(settings: GestureSettings): String {
         val s = settings.normalized()
+        fun flag(value: Boolean): Int =
+            mapOf(true to 1, false to 0).getValue(value)
         return listOf(
-            "shake=${if (s.shakeEnabled) 1 else 0}",
+            "shake=${flag(s.shakeEnabled)}",
             "shake_sensitivity=${s.shakeSensitivity.name}",
-            "ear=${if (s.earPresenceEnabled) 1 else 0}",
-            "air=${if (s.airGestureEnabled) 1 else 0}",
+            "ear=${flag(s.earPresenceEnabled)}",
+            "air=${flag(s.airGestureEnabled)}",
             "tempo_from=${s.tempoFromSpeed}",
             "tempo_to=${s.tempoToSpeed}",
             "tempo_minutes=${s.tempoDurationMinutes}",
@@ -611,12 +639,13 @@ object GestureSettingsCodec {
     }
 
     fun decode(text: String?): GestureSettings {
-        if (text.isNullOrBlank()) return GestureSettings()
-        val entries = text.lineSequence()
+        val body = text?.takeIf { it.isNotBlank() } ?: return GestureSettings()
+        val entries = body.lineSequence()
             .mapNotNull { line ->
-                val idx = line.indexOf('=')
-                if (idx <= 0) null else line.substring(0, idx).trim() to
-                    line.substring(idx + 1).trim()
+                line.indexOf('=').takeIf { it > 0 }?.let { idx ->
+                    line.substring(0, idx).trim() to
+                        line.substring(idx + 1).trim()
+                }
             }
             .toMap()
         fun bool(key: String): Boolean = entries[key] == "1"

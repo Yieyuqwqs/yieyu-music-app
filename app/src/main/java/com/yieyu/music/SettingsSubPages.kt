@@ -122,6 +122,21 @@ internal fun SettingsPageContent(
     }
 }
 
+/**
+ * 启动系统文件/目录选择器：设备上没有可用选择器时走 [onMissingPicker]
+ * 如实报错（各页文案不同），不让 ActivityNotFoundException 崩页面。
+ */
+private inline fun launchFilePicker(
+    onMissingPicker: () -> Unit,
+    launch: () -> Unit,
+) {
+    try {
+        launch()
+    } catch (e: ActivityNotFoundException) {
+        onMissingPicker()
+    }
+}
+
 // ---------------------------------------------------------------- 通用与个性化
 
 @Composable
@@ -1002,12 +1017,12 @@ private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = {
-                try {
-                    dirPicker.launch(null)
-                } catch (e: ActivityNotFoundException) {
-                    Toast.makeText(context, "这台设备没有可用的目录选择器", Toast.LENGTH_LONG)
-                        .show()
-                }
+                launchFilePicker(
+                    onMissingPicker = {
+                        Toast.makeText(context, "这台设备没有可用的目录选择器", Toast.LENGTH_LONG)
+                            .show()
+                    },
+                ) { dirPicker.launch(null) }
             },
             enabled = !state.scanning,
         ) {
@@ -1074,40 +1089,22 @@ private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
         )
     }
     visible.forEachIndexed { index, song ->
-        Row(
-            modifier = Modifier.fillMaxWidth()
-                .clickable { viewModel.playAt(visible, index) }
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    song.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalYieYuTokens.current.onBackground,
-                )
-                SettingsNote(
-                    buildString {
-                        append(song.artist)
-                        song.album?.let { append(" · $it") }
-                        if (song.durationMs > 0) {
-                            val sec = song.durationMs / 1000
-                            append(" · %d:%02d".format(sec / 60, sec % 60))
-                        }
-                    },
-                )
-            }
-            TextButton(onClick = { viewModel.remove(song) }) { Text("移除") }
-        }
+        LocalSongRow(
+            song = song,
+            onPlay = { viewModel.playAt(visible, index) },
+            onRemove = { viewModel.remove(song) },
+        )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = {
-            try {
+            launchFilePicker(
+                onMissingPicker = {
+                    Toast.makeText(context, "这台设备没有可用的文件选择器", Toast.LENGTH_LONG)
+                        .show()
+                },
+            ) {
                 // DSD 常被标成 octet-stream，一并放行（选错文件会如实报错）
                 filePicker.launch(arrayOf("audio/*", "application/octet-stream"))
-            } catch (e: ActivityNotFoundException) {
-                Toast.makeText(context, "这台设备没有可用的文件选择器", Toast.LENGTH_LONG)
-                    .show()
             }
         }) { Text("打开单个音频文件") }
         if (state.songs.isNotEmpty()) {
@@ -1127,6 +1124,41 @@ private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
         TextButton(onClick = { onNavigate(SettingsPage.CACHE) }) { Text("缓存设置") }
     }
 }
+
+/** 本地歌曲一行：点按播放，右侧移除（只动列表，不删文件） */
+@Composable
+private fun LocalSongRow(
+    song: LocalSong,
+    onPlay: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clickable(onClick = onPlay)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                song.title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = LocalYieYuTokens.current.onBackground,
+            )
+            SettingsNote(localSongSubtitle(song))
+        }
+        TextButton(onClick = onRemove) { Text("移除") }
+    }
+}
+
+/** 歌手 · 专辑 · 时长，缺项不占位 */
+private fun localSongSubtitle(song: LocalSong): String = listOfNotNull(
+    song.artist,
+    song.album,
+    song.durationMs.takeIf { it > 0 }?.let { durationMs ->
+        val sec = durationMs / 1000
+        "%d:%02d".format(sec / 60, sec % 60)
+    },
+).joinToString(" · ")
 
 @Composable
 private fun DownloadPage(state: SettingsUiState, viewModel: SettingsViewModel) {
@@ -1158,11 +1190,11 @@ private fun DownloadPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsNote("走系统目录选择器授权，不需要存储权限；下载页选的也是同一个目录。")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = {
-            try {
-                dirPicker.launch(null)
-            } catch (e: ActivityNotFoundException) {
-                Toast.makeText(context, "这台设备没有可用的目录选择器", Toast.LENGTH_LONG).show()
-            }
+            launchFilePicker(
+                onMissingPicker = {
+                    Toast.makeText(context, "这台设备没有可用的目录选择器", Toast.LENGTH_LONG).show()
+                },
+            ) { dirPicker.launch(null) }
         }) { Text(if (state.downloadDirLabel == null) "选择下载目录" else "更换目录") }
         if (state.downloadDirLabel != null) {
             TextButton(onClick = { viewModel.onDownloadDir(null, null) }) { Text("清除") }
@@ -1379,11 +1411,9 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
     Button(
         onClick = {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date())
-            try {
-                exportLauncher.launch("yieyu-backup-$stamp.json")
-            } catch (e: ActivityNotFoundException) {
-                message = "这台设备没有可用的文件选择器，无法导出"
-            }
+            launchFilePicker(
+                onMissingPicker = { message = "这台设备没有可用的文件选择器，无法导出" },
+            ) { exportLauncher.launch("yieyu-backup-$stamp.json") }
         },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
@@ -1393,11 +1423,9 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
     SettingsNote("导入时先预览内容，再选合并还是覆盖。")
     OutlinedButton(
         onClick = {
-            try {
-                importLauncher.launch(arrayOf("*/*"))
-            } catch (e: ActivityNotFoundException) {
-                message = "这台设备没有可用的文件选择器，无法导入"
-            }
+            launchFilePicker(
+                onMissingPicker = { message = "这台设备没有可用的文件选择器，无法导入" },
+            ) { importLauncher.launch(arrayOf("*/*")) }
         },
         enabled = !busy,
         modifier = Modifier.fillMaxWidth(),
@@ -1413,135 +1441,135 @@ private fun BackupSettingsPage(viewModel: SettingsViewModel) {
         Text(it, style = MaterialTheme.typography.bodyMedium, color = tokens.accent)
     }
 
-    val currentPreview = preview
-    if (currentPreview != null) {
-        AlertDialog(
-            onDismissRequest = {
+    preview?.let { currentPreview ->
+        BackupPreviewDialog(
+            preview = currentPreview,
+            strategyName = strategy,
+            onStrategyChange = { strategy = it },
+            onDismiss = {
                 preview = null
                 viewModel.discardBackup()
             },
-            title = { Text("导入备份？") },
-            text = {
-                Column {
-                    Text(
-                        buildString {
-                            appendLine(
-                                "导出于 " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
-                                    .format(Date(currentPreview.exportedAtMs)),
-                            )
-                            appendLine("收藏 ${currentPreview.favoriteCount} 首")
-                            appendLine(
-                                "歌单 ${currentPreview.playlistCount} 个" +
-                                    "（共 ${currentPreview.playlistSongCount} 首）",
-                            )
-                            appendLine("最近播放 ${currentPreview.recentCount} 条")
-                            appendLine("均衡预设 ${currentPreview.eqPresetCount} 组")
-                            appendLine("搜索历史 ${currentPreview.searchHistoryCount} 条")
-                            appendLine(
-                                "主题参数 ${if (currentPreview.hasTheme) "有" else "无"} · " +
-                                    "播放设置 ${if (currentPreview.hasPlaybackSettings) "有" else "无"} · " +
-                                    "界面/桌面歌词设置 ${if (currentPreview.hasExtraSettings) "有" else "无"}",
-                            )
-                            currentPreview.desktopLyricStyleLabel?.let { label ->
-                                appendLine("桌面歌词版式 $label（含对齐/第二行设置）")
-                            }
-                            if (currentPreview.focusRecordCount > 0) {
-                                appendLine(
-                                    "番茄专注记录 ${currentPreview.focusRecordCount} 条" +
-                                        "（含专注设置）",
-                                )
-                            }
-                            if (currentPreview.hasDataUsageHistory) {
-                                appendLine("流量历史聚合 有（覆盖恢复时整体替换）")
-                            }
-                            if (currentPreview.hasSensorSettings) {
-                                appendLine("敲击切歌/空间声场设置 有")
-                            }
-                            if (currentPreview.hasAdvancedAudioSettings) {
-                                appendLine(
-                                    "高级音效（头追踪/个人HRTF/动态范围扩展/" +
-                                        "房间EQ/IR来源） 有",
-                                )
-                            } else if (currentPreview.hasPlaybackSettings) {
-                                appendLine(
-                                    "高级音效 备份里没有（旧备份），" +
-                                        "覆盖恢复保留本机这组设置",
-                                )
-                            }
-                            if (currentPreview.roomProfileCount > 0) {
-                                appendLine(
-                                    "房间声学档案 ${currentPreview.roomProfileCount} 个",
-                                )
-                            }
-                            if (currentPreview.importedIrCount > 0) {
-                                appendLine(
-                                    "导入 IR 文件 ${currentPreview.importedIrCount} 个" +
-                                        "（已内嵌，恢复按原样写回）",
-                                )
-                            }
-                            if (currentPreview.importedIrSkippedCount > 0) {
-                                appendLine(
-                                    "另有 ${currentPreview.importedIrSkippedCount} 个" +
-                                        "导入 IR 超过备份上限，未随备份走",
-                                )
-                            }
-                            if (currentPreview.hasSmartAlarmSettings) {
-                                appendLine(
-                                    "智能缓存/音乐闹钟/歌词校准/录音格式设置 有",
-                                )
-                            }
-                            if (currentPreview.downloadedFontCount > 0) {
-                                appendLine(
-                                    "已下载字体记录 ${currentPreview.downloadedFontCount} 款" +
-                                        "（文件不随备份走，恢复后需重新下载）",
-                                )
-                            }
-                            if (currentPreview.hasVideoWallpaper) {
-                                append("备份时用了视频壁纸（文件不随备份走，恢复保留本机壁纸）")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    BackupStrategyRow(
-                        selected = strategy == BackupImportStrategy.MERGE.name,
-                        title = "合并（推荐）",
-                        subtitle = "收藏/歌单/最近取并集，同名歌单合并曲目；本机设置与主题不变",
-                        onClick = { strategy = BackupImportStrategy.MERGE.name },
-                    )
-                    BackupStrategyRow(
-                        selected = strategy == BackupImportStrategy.OVERWRITE.name,
-                        title = "覆盖",
-                        subtitle = "资料库整体替换为备份内容，设置/主题/预设/字体选择也一并恢复（背景图与视频壁纸保留本机的）",
-                        onClick = { strategy = BackupImportStrategy.OVERWRITE.name },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val chosen = BackupImportStrategy.entries
-                        .firstOrNull { it.name == strategy } ?: BackupImportStrategy.MERGE
-                    preview = null
-                    viewModel.applyBackup(chosen)
-                        .onSuccess {
-                            message = if (chosen == BackupImportStrategy.MERGE) {
-                                "已合并导入备份"
-                            } else {
-                                "已覆盖恢复备份"
-                            }
-                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            onConfirm = { chosen ->
+                preview = null
+                viewModel.applyBackup(chosen)
+                    .onSuccess {
+                        message = if (chosen == BackupImportStrategy.MERGE) {
+                            "已合并导入备份"
+                        } else {
+                            "已覆盖恢复备份"
                         }
-                        .onFailure { message = it.message ?: "导入失败" }
-                }) { Text("确认导入") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    preview = null
-                    viewModel.discardBackup()
-                }) { Text("取消") }
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    }
+                    .onFailure { message = it.message ?: "导入失败" }
             },
         )
     }
+}
+
+/** 备份导入预览：内容清单 + 合并/覆盖策略选择，确认副作用由调用处处理 */
+@Composable
+private fun BackupPreviewDialog(
+    preview: BackupPreview,
+    strategyName: String,
+    onStrategyChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (BackupImportStrategy) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导入备份？") },
+        text = {
+            Column {
+                Text(
+                    backupPreviewText(preview),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(12.dp))
+                BackupStrategyRow(
+                    selected = strategyName == BackupImportStrategy.MERGE.name,
+                    title = "合并（推荐）",
+                    subtitle = "收藏/歌单/最近取并集，同名歌单合并曲目；本机设置与主题不变",
+                    onClick = { onStrategyChange(BackupImportStrategy.MERGE.name) },
+                )
+                BackupStrategyRow(
+                    selected = strategyName == BackupImportStrategy.OVERWRITE.name,
+                    title = "覆盖",
+                    subtitle = "资料库整体替换为备份内容，设置/主题/预设/字体选择也一并恢复（背景图与视频壁纸保留本机的）",
+                    onClick = { onStrategyChange(BackupImportStrategy.OVERWRITE.name) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val chosen = BackupImportStrategy.entries
+                    .firstOrNull { it.name == strategyName } ?: BackupImportStrategy.MERGE
+                onConfirm(chosen)
+            }) { Text("确认导入") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 备份预览清单文案：固定行 + 条件行声明式清单（顺序即展示顺序）。
+ * 尾换行与旧 buildString 一致：每行 appendLine 结尾，唯视频壁纸行
+ * 是 append 无尾换行。
+ */
+private fun backupPreviewText(preview: BackupPreview): String {
+    fun has(label: String, present: Boolean): String =
+        "$label ${if (present) "有" else "无"}"
+    val lines = buildList {
+        add(
+            "导出于 " + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
+                .format(Date(preview.exportedAtMs)),
+        )
+        add("收藏 ${preview.favoriteCount} 首")
+        add("歌单 ${preview.playlistCount} 个（共 ${preview.playlistSongCount} 首）")
+        add("最近播放 ${preview.recentCount} 条")
+        add("均衡预设 ${preview.eqPresetCount} 组")
+        add("搜索历史 ${preview.searchHistoryCount} 条")
+        add(
+            "${has("主题参数", preview.hasTheme)} · " +
+                "${has("播放设置", preview.hasPlaybackSettings)} · " +
+                has("界面/桌面歌词设置", preview.hasExtraSettings),
+        )
+        preview.desktopLyricStyleLabel?.let { label ->
+            add("桌面歌词版式 $label（含对齐/第二行设置）")
+        }
+        addAll(
+            listOf(
+                (preview.focusRecordCount > 0) to
+                    "番茄专注记录 ${preview.focusRecordCount} 条（含专注设置）",
+                preview.hasDataUsageHistory to
+                    "流量历史聚合 有（覆盖恢复时整体替换）",
+                preview.hasSensorSettings to "敲击切歌/空间声场设置 有",
+                preview.hasAdvancedAudioSettings to
+                    "高级音效（头追踪/个人HRTF/动态范围扩展/房间EQ/IR来源） 有",
+                (!preview.hasAdvancedAudioSettings && preview.hasPlaybackSettings) to
+                    "高级音效 备份里没有（旧备份），覆盖恢复保留本机这组设置",
+                (preview.roomProfileCount > 0) to
+                    "房间声学档案 ${preview.roomProfileCount} 个",
+                (preview.importedIrCount > 0) to
+                    "导入 IR 文件 ${preview.importedIrCount} 个（已内嵌，恢复按原样写回）",
+                (preview.importedIrSkippedCount > 0) to
+                    "另有 ${preview.importedIrSkippedCount} 个导入 IR 超过备份上限，未随备份走",
+                preview.hasSmartAlarmSettings to
+                    "智能缓存/音乐闹钟/歌词校准/录音格式设置 有",
+                (preview.downloadedFontCount > 0) to
+                    "已下载字体记录 ${preview.downloadedFontCount} 款" +
+                    "（文件不随备份走，恢复后需重新下载）",
+                preview.hasVideoWallpaper to
+                    "备份时用了视频壁纸（文件不随备份走，恢复保留本机壁纸）",
+            ).filter { (present, _) -> present }.map { (_, line) -> line },
+        )
+    }
+    return lines.joinToString(
+        "\n",
+        postfix = if (preview.hasVideoWallpaper) "" else "\n",
+    )
 }
 
 @Composable

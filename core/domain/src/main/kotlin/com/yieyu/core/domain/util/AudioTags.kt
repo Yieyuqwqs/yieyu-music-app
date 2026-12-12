@@ -44,21 +44,17 @@ data class AudioTags(
     /** null = 合法；否则是给用户看的原因 */
     fun validate(): String? {
         val tags = cleaned()
-        if (tags.year.isNotEmpty()) {
-            val yearValue = tags.year.toIntOrNull()
-            if (yearValue == null || tags.year.length != 4 || yearValue !in 1000..9999) {
-                return "年份要填四位数字（如 2024），或留空"
-            }
-        }
-        if (tags.track.isNotEmpty()) {
-            val parts = tags.track.split('/')
-            val valid = parts.size in 1..2 && parts.all {
-                val value = it.trim().toIntOrNull()
-                value != null && value in 1..999
-            }
-            if (!valid) return "音轨号要填数字（如 3 或 3/12），或留空"
-        }
-        return null
+        val yearValid = tags.year.isEmpty() ||
+            (tags.year.length == 4 && (tags.year.toIntOrNull() ?: 0) in 1000..9999)
+        val trackParts = tags.track.split('/')
+        val trackValid = tags.track.isEmpty() ||
+            (trackParts.size in 1..2 &&
+                trackParts.all { (it.trim().toIntOrNull() ?: 0) in 1..999 })
+        // 规则表：(是否通过 to 不通过时的人话原因)，首个未通过即返回
+        return listOf(
+            yearValid to "年份要填四位数字（如 2024），或留空",
+            trackValid to "音轨号要填数字（如 3 或 3/12），或留空",
+        ).firstOrNull { !it.first }?.second
     }
 
     companion object {
@@ -101,17 +97,45 @@ object AudioTagCodec {
     private val MANAGED_VORBIS_KEYS =
         setOf("TITLE", "ARTIST", "ALBUM", "DATE", "YEAR", "GENRE", "TRACKNUMBER")
 
+    /** ID3 文本帧 -> 如何把帧数据套进 [AudioTags]（TYER/TDRC 只取年份前四位） */
+    private val ID3_TEXT_FRAMES: Map<String, (AudioTags, ByteArray) -> AudioTags> = mapOf(
+        "TIT2" to { tags, data -> tags.copy(title = decodeTextFrame(data)) },
+        "TPE1" to { tags, data -> tags.copy(artist = decodeTextFrame(data)) },
+        "TALB" to { tags, data -> tags.copy(album = decodeTextFrame(data)) },
+        "TYER" to { tags, data -> tags.copy(year = decodeTextFrame(data).take(4)) },
+        "TDRC" to { tags, data -> tags.copy(year = decodeTextFrame(data).take(4)) },
+        "TCON" to { tags, data -> tags.copy(genre = decodeGenre(decodeTextFrame(data))) },
+        "TRCK" to { tags, data -> tags.copy(track = decodeTextFrame(data)) },
+    )
+
+    /** Vorbis 键（大写）-> 如何把值套进 [AudioTags]（DATE/YEAR 只取年份前四位） */
+    private val VORBIS_FIELDS: Map<String, (AudioTags, String) -> AudioTags> = mapOf(
+        "TITLE" to { tags, value -> tags.copy(title = value) },
+        "ARTIST" to { tags, value -> tags.copy(artist = value) },
+        "ALBUM" to { tags, value -> tags.copy(album = value) },
+        "DATE" to { tags, value -> tags.copy(year = value.take(4)) },
+        "YEAR" to { tags, value -> tags.copy(year = value.take(4)) },
+        "GENRE" to { tags, value -> tags.copy(genre = value) },
+        "TRACKNUMBER" to { tags, value -> tags.copy(track = value) },
+    )
+
+    /** 文本帧编码字节 -> 字符集；未知编码按 UTF-8 兜底（与原行为一致） */
+    private val TEXT_FRAME_CHARSETS = mapOf(
+        0 to Charsets.ISO_8859_1,
+        1 to Charsets.UTF_16,
+        2 to Charsets.UTF_16BE,
+        3 to Charsets.UTF_8,
+    )
+
     /**
      * 解析文件头部。[header] 是文件开头的一段字节（执行层最多读
      * [MAX_HEADER_BYTES]），[fileSize] 是文件总长（未知传 -1）。
      * 头部不足以判定/装不下完整标签头时返回 UNSUPPORTED + 原因，
      * 不猜。
      */
-    fun inspect(header: ByteArray, fileSize: Long): TagInspection {
-        if (header.size < 12) {
-            return unsupported("文件太小，读不出格式")
-        }
-        return when {
+    fun inspect(header: ByteArray, fileSize: Long): TagInspection =
+        when {
+            header.size < 12 -> unsupported("文件太小，读不出格式")
             header.startsWithAscii("fLaC") -> inspectFlac(header)
             header.startsWithAscii("ID3") -> inspectId3(header, fileSize)
             isMp3FrameSync(header) -> TagInspection(
@@ -136,7 +160,6 @@ object AudioTagCodec {
                 unsupported("裸 AAC（ADTS）没有标准标签容器，无法写入")
             else -> unsupported("认不出这个文件的格式，不敢写入标签")
         }
-    }
 
     /**
      * 生成编辑后的新头部字节。
@@ -182,59 +205,60 @@ object AudioTagCodec {
         class Replace(val bytes: ByteArray) : CoverAction
     }
 
+    /** 图片魔数表：(所需最小长度, 前缀字节) to MIME，只认 JPEG / PNG */
+    private val IMAGE_SIGNATURES: List<Pair<Pair<Int, ByteArray>, String>> =
+        listOf(
+            (3 to byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())) to
+                "image/jpeg",
+            (8 to byteArrayOf(
+                0x89.toByte(), 'P'.code.toByte(),
+                'N'.code.toByte(), 'G'.code.toByte(),
+            )) to "image/png",
+        )
+
     /** 图片魔数判定：只认 JPEG / PNG（播放器封面事实标准） */
-    fun imageMimeOf(bytes: ByteArray): String? = when {
-        bytes.size >= 3 &&
-            bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
-            bytes[2] == 0xFF.toByte() -> "image/jpeg"
-        bytes.size >= 8 &&
-            bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
-            bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte() ->
-            "image/png"
-        else -> null
-    }
+    fun imageMimeOf(bytes: ByteArray): String? = IMAGE_SIGNATURES
+        .firstOrNull { (signature, _) ->
+            val (minSize, prefix) = signature
+            bytes.size >= minSize &&
+                prefix.indices.all { bytes[it] == prefix[it] }
+        }?.second
 
     // ------------------------------------------------------------------ ID3
 
     private fun inspectId3(header: ByteArray, fileSize: Long): TagInspection {
-        if (header.size < 10) return unsupported("ID3 标签头不完整")
+        header.takeIf { it.size >= 10 } ?: return unsupported("ID3 标签头不完整")
         val major = header[3].toInt() and 0xFF
-        if (major !in 3..4) return unsupported("ID3v2.$major 的帧格式与主流版本不同，不敢重写")
-        if ((header[5].toInt() and 0x80) != 0) {
-            // Unsynchronisation 转义下帧长口径各家实现不一，硬解析可能写坏
-            return unsupported("这个文件的 ID3 标签用了 Unsynchronisation 转义，不敢重写")
-        }
+        // 拒绝原因表：首个命中的即返回（Unsynchronisation 帧长口径不一，硬解析可能写坏）
+        listOf(
+            (major !in 3..4) to "ID3v2.$major 的帧格式与主流版本不同，不敢重写",
+            ((header[5].toInt() and 0x80) != 0) to
+                "这个文件的 ID3 标签用了 Unsynchronisation 转义，不敢重写",
+        ).firstOrNull { it.first }?.let { return unsupported(it.second) }
         val tagSize = syncSafe(header, 6)
         val hasFooter = (header[5].toInt() and 0x10) != 0
-        val audioOffset = 10L + tagSize + if (hasFooter) 10L else 0L
-        if (fileSize in 0 until audioOffset) {
-            return unsupported("文件比它声明的标签头还短，文件可能已损坏")
-        }
-        if (audioOffset > header.size) {
-            return unsupported(
+        val audioOffset = 10L + tagSize +
+            mapOf(true to 10L, false to 0L).getValue(hasFooter)
+        listOf(
+            (fileSize in 0 until audioOffset) to
+                "文件比它声明的标签头还短，文件可能已损坏",
+            (audioOffset > header.size) to
                 "这个文件的标签头超过 ${MAX_HEADER_BYTES / 1024 / 1024}MB，" +
-                    "为防把文件写坏，本工具不处理",
-            )
-        }
+                "为防把文件写坏，本工具不处理",
+        ).firstOrNull { it.first }?.let { return unsupported(it.second) }
         val frames = parseId3Frames(header, major, 10, 10 + tagSize)
         var tags = AudioTags()
         var cover: ByteArray? = null
         var coverMime: String? = null
         for (frame in frames) {
-            when (frame.id) {
-                "TIT2" -> tags = tags.copy(title = decodeTextFrame(frame.data))
-                "TPE1" -> tags = tags.copy(artist = decodeTextFrame(frame.data))
-                "TALB" -> tags = tags.copy(album = decodeTextFrame(frame.data))
-                "TYER", "TDRC" -> tags = tags.copy(
-                    year = decodeTextFrame(frame.data).take(4),
-                )
-                "TCON" -> tags = tags.copy(genre = decodeGenre(decodeTextFrame(frame.data)))
-                "TRCK" -> tags = tags.copy(track = decodeTextFrame(frame.data))
-                "APIC" -> parseApic(frame.data)?.let { (mime, bytes) ->
-                    coverMime = mime
-                    cover = bytes.takeIf { it.size <= MAX_COVER_BYTES }
-                }
-            }
+            // 文本帧查表套用；APIC 是二进制封面，单独解析；未知帧忽略（保留在原文件）
+            ID3_TEXT_FRAMES[frame.id]?.let { apply -> tags = apply(tags, frame.data) }
+                ?: frame.takeIf { it.id == "APIC" }
+                    ?.let { parseApic(it.data) }
+                    ?.let { (mime, bytes) ->
+                        coverMime = mime
+                        cover = bytes.takeIf { it.size <= MAX_COVER_BYTES }
+                    }
         }
         return TagInspection(
             format = AudioTagFormat.MP3_ID3,
@@ -259,21 +283,23 @@ object AudioTagCodec {
         var pos = start
         // 扩展头（v2.3 flag 0x40 / v2.4 flag 0x40）：跳过它再读帧
         val flags = header[5].toInt() and 0xFF
-        if (flags and 0x40 != 0 && pos + 4 <= end) {
-            val extSize = if (major == 4) syncSafe(header, pos) else u32be(header, pos)
-            pos += if (major == 4) extSize else 4 + extSize
+        // v2.4 扩展头长度含自身 4 字节（syncsafe），v2.3 是其后长度（u32）
+        val hasExtendedHeader = flags and 0x40 != 0 && pos + 4 <= end
+        pos += when {
+            !hasExtendedHeader -> 0
+            major == 4 -> syncSafe(header, pos)
+            else -> 4 + u32be(header, pos)
         }
         while (pos + 10 <= end) {
-            val idBytes = header.copyOfRange(pos, pos + 4)
-            if (idBytes.all { it == 0.toByte() }) break // 填充区
-            val id = String(idBytes, Charsets.US_ASCII)
-            if (!id.all { it in 'A'..'Z' || it in '0'..'9' }) break
-            val size = if (major == 4) {
-                syncSafe(header, pos + 4)
-            } else {
-                u32be(header, pos + 4)
+            val id = String(header.copyOfRange(pos, pos + 4), Charsets.US_ASCII)
+            val size = when (major) {
+                4 -> syncSafe(header, pos + 4)
+                else -> u32be(header, pos + 4)
             }
-            if (size < 0 || pos + 10 + size > end) break
+            // 填充零区（ID 全 \0）/ 坏 ID / 帧长越界：停，后面的不猜
+            val frameFits = id.all { it in 'A'..'Z' || it in '0'..'9' } &&
+                size >= 0 && pos + 10 + size <= end
+            if (!frameFits) break
             frames += Id3Frame(id, header.copyOfRange(pos + 10, pos + 10 + size))
             pos += 10 + size
         }
@@ -289,7 +315,7 @@ object AudioTagCodec {
     ): ByteArray {
         val body = ByteArrayOutputStream()
         fun textFrame(id: String, value: String) {
-            if (value.isEmpty()) return
+            value.takeIf { it.isNotEmpty() } ?: return
             val payload = ByteArrayOutputStream()
             payload.write(1) // UTF-16 with BOM
             payload.write(0xFF); payload.write(0xFE) // LE BOM
@@ -302,31 +328,32 @@ object AudioTagCodec {
         textFrame("TYER", tags.year)
         textFrame("TCON", tags.genre)
         textFrame("TRCK", tags.track)
-        if (coverBytes != null) {
-            val mime = imageMimeOf(coverBytes) ?: inspection.coverMime ?: "image/jpeg"
+        coverBytes?.let { cover ->
+            val mime = imageMimeOf(cover) ?: inspection.coverMime ?: "image/jpeg"
             val payload = ByteArrayOutputStream()
             payload.write(0) // 描述用 Latin-1
             payload.write(mime.toByteArray(Charsets.US_ASCII))
             payload.write(0)
             payload.write(3) // front cover
             payload.write(0) // 空描述终止符
-            payload.write(coverBytes)
+            payload.write(cover)
             writeId3Frame(body, "APIC", payload.toByteArray())
         }
         // 保留我们不管的旧帧（歌词 USLT、作曲 TCOM 等），不弄丢别人的数据
-        if (inspection.audioOffset > 0L && originalHeader.startsWithAscii("ID3")) {
+        val hasOriginalId3 = inspection.audioOffset > 0L &&
+            originalHeader.startsWithAscii("ID3")
+        hasOriginalId3.takeIf { it }?.let {
             val major = originalHeader[3].toInt() and 0xFF
-            val tagSize = syncSafe(originalHeader, 6)
-            val end = minOf(10 + tagSize, originalHeader.size)
-            for (frame in parseId3Frames(originalHeader, major, 10, end)) {
-                val keepRawCover = frame.id == "APIC" &&
-                    coverBytes == null &&
-                    coverAction is CoverAction.Keep &&
-                    inspection.coverMime != null
-                if (frame.id !in MANAGED_ID3_FRAMES || keepRawCover) {
-                    writeId3Frame(body, frame.id, frame.data)
+            val end = minOf(10 + syncSafe(originalHeader, 6), originalHeader.size)
+            // 封面过大没读进内存时 Keep 要保留原始 APIC 帧，不能把封面弄丢
+            val keepRawCover = coverBytes == null &&
+                coverAction is CoverAction.Keep && inspection.coverMime != null
+            parseId3Frames(originalHeader, major, 10, end)
+                .filter { frame ->
+                    frame.id !in MANAGED_ID3_FRAMES ||
+                        (keepRawCover && frame.id == "APIC")
                 }
-            }
+                .forEach { frame -> writeId3Frame(body, frame.id, frame.data) }
         }
         val padding = 1024
         val bodyBytes = body.toByteArray()
@@ -349,14 +376,9 @@ object AudioTagCodec {
 
     /** 文本帧解码：编码字节 0=Latin1 1=UTF-16 2=UTF-16BE 3=UTF-8 */
     private fun decodeTextFrame(data: ByteArray): String {
-        if (data.isEmpty()) return ""
-        val text = when (data[0].toInt() and 0xFF) {
-            0 -> String(data, 1, data.size - 1, Charsets.ISO_8859_1)
-            1 -> String(data, 1, data.size - 1, Charsets.UTF_16)
-            2 -> String(data, 1, data.size - 1, Charsets.UTF_16BE)
-            3 -> String(data, 1, data.size - 1, Charsets.UTF_8)
-            else -> String(data, 1, data.size - 1, Charsets.UTF_8)
-        }
+        data.takeIf { it.isNotEmpty() } ?: return ""
+        val charset = TEXT_FRAME_CHARSETS[data[0].toInt() and 0xFF] ?: Charsets.UTF_8
+        val text = String(data, 1, data.size - 1, charset)
         // 多值帧用 \0 分隔：展示/编辑取全部值以 " / " 连接，不静默丢
         return text.split('\u0000').map { it.trim() }
             .filter { it.isNotEmpty() }.joinToString(" / ")
@@ -366,35 +388,26 @@ object AudioTagCodec {
     private fun decodeGenre(raw: String): String = raw.trim()
 
     private fun parseApic(data: ByteArray): Pair<String, ByteArray>? {
-        if (data.size < 4) return null
+        data.takeIf { it.size >= 4 } ?: return null
         val encoding = data[0].toInt() and 0xFF
-        var pos = 1
-        val mimeEnd = indexOfZero(data, pos)
-        if (mimeEnd < 0) return null
-        val mime = String(data, pos, mimeEnd - pos, Charsets.US_ASCII)
-        pos = mimeEnd + 1
-        if (pos >= data.size) return null
-        pos += 1 // picture type
-        // 描述终止符：UTF-16 是双零，其余单零
-        if (encoding == 1 || encoding == 2) {
-            var found = -1
-            var i = pos
-            while (i + 1 < data.size) {
-                if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
-                    found = i; break
-                }
-                i += 2
-            }
-            if (found < 0) return null
-            pos = found + 2
-        } else {
-            val descEnd = indexOfZero(data, pos)
-            if (descEnd < 0) return null
-            pos = descEnd + 1
-        }
-        if (pos >= data.size) return null
-        return mime to data.copyOfRange(pos, data.size)
+        val mimeEnd = indexOfZero(data, 1).takeIf { it >= 0 } ?: return null
+        val mime = String(data, 1, mimeEnd - 1, Charsets.US_ASCII)
+        // mimeEnd+1 是 picture type，其后是描述串
+        val descStart = (mimeEnd + 2).takeIf { it <= data.size } ?: return null
+        val imageStart = apicDescriptionEnd(data, descStart, encoding)
+            ?.takeIf { it < data.size } ?: return null
+        return mime to data.copyOfRange(imageStart, data.size)
     }
+
+    /** APIC 描述串结束后的下标（图片数据起点）；找不到终止符返回 null */
+    private fun apicDescriptionEnd(data: ByteArray, from: Int, encoding: Int): Int? =
+        when (encoding) {
+            // UTF-16 描述以双零终止，按 2 字节步进对齐扫描
+            1, 2 -> (from until data.size - 1 step 2)
+                .firstOrNull { data[it] == 0.toByte() && data[it + 1] == 0.toByte() }
+                ?.plus(2)
+            else -> indexOfZero(data, from).takeIf { it >= 0 }?.plus(1)
+        }
 
     // ----------------------------------------------------------------- FLAC
 
@@ -412,15 +425,15 @@ object AudioTagCodec {
             val length = (header[pos + 1].toInt() and 0xFF shl 16) or
                 (header[pos + 2].toInt() and 0xFF shl 8) or
                 (header[pos + 3].toInt() and 0xFF)
-            if (type == 127) return null // 保留类型，结构不可信
-            if (pos + 4 + length > header.size) return null
+            // 保留类型 127 结构不可信；块长越界同理——都整份拒绝
+            if (type == 127 || pos + 4 + length > header.size) return null
             blocks += FlacBlock(type, header.copyOfRange(pos + 4, pos + 4 + length))
             pos += 4 + length
             if (isLast) break
             if (blocks.size > 64) return null
         }
-        if (blocks.isEmpty() || blocks.first().type != 0) return null
-        return blocks to pos
+        // 首块必须是 STREAMINFO，否则不是可信 FLAC 头
+        return (blocks to pos).takeIf { blocks.firstOrNull()?.type == 0 }
     }
 
     private fun inspectFlac(header: ByteArray): TagInspection {
@@ -451,20 +464,10 @@ object AudioTagCodec {
         )
     }
 
-    private fun parseVorbisComment(data: ByteArray): AudioTags {
-        var tags = AudioTags()
-        for ((key, value) in vorbisEntries(data)) {
-            when (key.uppercase()) {
-                "TITLE" -> tags = tags.copy(title = value)
-                "ARTIST" -> tags = tags.copy(artist = value)
-                "ALBUM" -> tags = tags.copy(album = value)
-                "DATE", "YEAR" -> tags = tags.copy(year = value.take(4))
-                "GENRE" -> tags = tags.copy(genre = value)
-                "TRACKNUMBER" -> tags = tags.copy(track = value)
-            }
+    private fun parseVorbisComment(data: ByteArray): AudioTags =
+        vorbisEntries(data).fold(AudioTags()) { tags, (key, value) ->
+            VORBIS_FIELDS[key.uppercase()]?.invoke(tags, value) ?: tags
         }
-        return tags
-    }
 
     /** Vorbis Comment 条目解析（小端长度）；坏数据返回已读到的部分 */
     private fun vorbisEntries(data: ByteArray): List<Pair<String, String>> {
@@ -476,19 +479,19 @@ object AudioTagCodec {
             pos += 4
             return value
         }
-        val vendorLength = u32le() ?: return emptyList()
-        if (vendorLength < 0 || pos + vendorLength > data.size) return emptyList()
+        val vendorLength = u32le()?.takeIf { it >= 0 && pos + it <= data.size }
+            ?: return emptyList()
         pos += vendorLength
-        val count = u32le() ?: return emptyList()
-        if (count < 0 || count > 10_000) return emptyList()
+        val count = u32le()?.takeIf { it in 0..10_000 } ?: return emptyList()
         val entries = mutableListOf<Pair<String, String>>()
         repeat(count) {
-            val length = u32le() ?: return entries
-            if (length < 0 || pos + length > data.size) return entries
+            val length = u32le()?.takeIf { it >= 0 && pos + it <= data.size }
+                ?: return entries
             val text = String(data, pos, length, Charsets.UTF_8)
             pos += length
-            val eq = text.indexOf('=')
-            if (eq > 0) entries += text.substring(0, eq) to text.substring(eq + 1)
+            text.indexOf('=').takeIf { it > 0 }?.let { eq ->
+                entries += text.substring(0, eq) to text.substring(eq + 1)
+            }
         }
         return entries
     }
@@ -502,19 +505,20 @@ object AudioTagCodec {
             pos += 4
             return value
         }
+        // 读一段「u32be 长度 + 字节」字段，越界返回 null
+        fun lengthPrefixed(): ByteArray? {
+            val length = u32be()?.takeIf { it >= 0 && pos + it <= data.size }
+                ?: return null
+            return data.copyOfRange(pos, pos + length).also { pos += length }
+        }
         u32be() ?: return null // picture type
-        val mimeLength = u32be() ?: return null
-        if (mimeLength < 0 || pos + mimeLength > data.size) return null
-        val mime = String(data, pos, mimeLength, Charsets.US_ASCII)
-        pos += mimeLength
-        val descLength = u32be() ?: return null
-        if (descLength < 0 || pos + descLength > data.size) return null
-        pos += descLength
+        val mime = lengthPrefixed()?.let { String(it, Charsets.US_ASCII) }
+            ?: return null
+        lengthPrefixed() ?: return null // 描述串，内容不用
         // 宽/高/色深/索引色数 4 个 u32
         repeat(4) { u32be() ?: return null }
-        val dataLength = u32be() ?: return null
-        if (dataLength <= 0 || pos + dataLength > data.size) return null
-        return mime to data.copyOfRange(pos, pos + dataLength)
+        val image = lengthPrefixed()?.takeIf { it.isNotEmpty() } ?: return null
+        return mime to image
     }
 
     private fun buildFlacHeader(
@@ -547,14 +551,14 @@ object AudioTagCodec {
         val vendor = "YieYu Music".toByteArray(Charsets.UTF_8)
         writeU32le(vorbis, vendor.size)
         vorbis.write(vendor)
-        val entries = mutableListOf<Pair<String, String>>()
-        if (tags.title.isNotEmpty()) entries += "TITLE" to tags.title
-        if (tags.artist.isNotEmpty()) entries += "ARTIST" to tags.artist
-        if (tags.album.isNotEmpty()) entries += "ALBUM" to tags.album
-        if (tags.year.isNotEmpty()) entries += "DATE" to tags.year
-        if (tags.genre.isNotEmpty()) entries += "GENRE" to tags.genre
-        if (tags.track.isNotEmpty()) entries += "TRACKNUMBER" to tags.track
-        entries += unknownEntries
+        val entries = listOf(
+            "TITLE" to tags.title,
+            "ARTIST" to tags.artist,
+            "ALBUM" to tags.album,
+            "DATE" to tags.year,
+            "GENRE" to tags.genre,
+            "TRACKNUMBER" to tags.track,
+        ).filter { it.second.isNotEmpty() } + unknownEntries
         writeU32le(vorbis, entries.size)
         for ((key, value) in entries) {
             val bytes = "$key=$value".toByteArray(Charsets.UTF_8)
@@ -565,8 +569,8 @@ object AudioTagCodec {
         val newBlocks = mutableListOf<FlacBlock>()
         newBlocks += streamInfo
         newBlocks += FlacBlock(4, vorbis.toByteArray())
-        if (coverBytes != null) {
-            val mime = (imageMimeOf(coverBytes) ?: inspection.coverMime ?: "image/jpeg")
+        coverBytes?.let { cover ->
+            val mime = (imageMimeOf(cover) ?: inspection.coverMime ?: "image/jpeg")
                 .toByteArray(Charsets.US_ASCII)
             val picture = ByteArrayOutputStream()
             fun writeU32be(out: ByteArrayOutputStream, value: Int) {
@@ -577,8 +581,8 @@ object AudioTagCodec {
             picture.write(mime)
             writeU32be(picture, 0) // 描述为空
             repeat(4) { writeU32be(picture, 0) } // 宽高色深未知填 0（规范允许）
-            writeU32be(picture, coverBytes.size)
-            picture.write(coverBytes)
+            writeU32be(picture, cover.size)
+            picture.write(cover)
             newBlocks += FlacBlock(6, picture.toByteArray())
         }
         newBlocks += kept
@@ -587,8 +591,9 @@ object AudioTagCodec {
         val out = ByteArrayOutputStream()
         out.write("fLaC".toByteArray(Charsets.US_ASCII))
         newBlocks.forEachIndexed { index, block ->
-            val isLast = index == newBlocks.lastIndex
-            out.write(block.type or if (isLast) 0x80 else 0)
+            val lastFlag = mapOf(true to 0x80, false to 0)
+                .getValue(index == newBlocks.lastIndex)
+            out.write(block.type or lastFlag)
             out.write(block.data.size shr 16)
             out.write(block.data.size shr 8)
             out.write(block.data.size)
@@ -610,17 +615,17 @@ object AudioTagCodec {
 
     /** MPEG 音频帧同步：0xFFE* 且 Layer 位非 0（ADTS 的 Layer 恒为 0） */
     private fun isMp3FrameSync(header: ByteArray): Boolean {
-        if (header.size < 3) return false
+        header.takeIf { it.size >= 3 } ?: return false
         val b0 = header[0].toInt() and 0xFF
         val b1 = header[1].toInt() and 0xFF
-        if (b0 != 0xFF || b1 and 0xE0 != 0xE0) return false
         val layer = (b1 shr 1) and 0x03
         val bitrateIndex = (header[2].toInt() and 0xFF) shr 4
-        return layer != 0 && bitrateIndex != 0 && bitrateIndex != 15
+        return b0 == 0xFF && b1 and 0xE0 == 0xE0 &&
+            layer != 0 && bitrateIndex !in setOf(0, 15)
     }
 
     private fun isAdtsSync(header: ByteArray): Boolean {
-        if (header.size < 3) return false
+        header.takeIf { it.size >= 3 } ?: return false
         val b0 = header[0].toInt() and 0xFF
         val b1 = header[1].toInt() and 0xFF
         return b0 == 0xFF && b1 and 0xF0 == 0xF0 && (b1 shr 1) and 0x03 == 0
@@ -651,8 +656,7 @@ object AudioTagCodec {
         return -1
     }
 
-    private fun ByteArray.startsWithAscii(prefix: String): Boolean {
-        if (size < prefix.length) return false
-        return prefix.indices.all { this[it] == prefix[it].code.toByte() }
-    }
+    private fun ByteArray.startsWithAscii(prefix: String): Boolean =
+        size >= prefix.length &&
+            prefix.indices.all { this[it] == prefix[it].code.toByte() }
 }

@@ -62,24 +62,24 @@ internal object LxShim {
         hostLog(level, Array.prototype.map.call(args, safeText).join(' ').slice(0, 2000));
       } catch (e) {}
     }
-    globalThis.console = {
-      log: function () { log('log', arguments); },
-      info: function () { log('info', arguments); },
-      warn: function () { log('warn', arguments); },
-      error: function () { log('error', arguments); },
-      debug: function () { log('debug', arguments); },
-      trace: function () { log('debug', arguments); },
-      dir: function () { log('log', arguments); },
-      table: function () { log('log', arguments); },
-      assert: function (cond) {
+    // console 方法表（顺序即键序）：方法名 -> 宿主日志级别，
+    // null 表示吞掉（脚本调了不报错即可），函数表示自定义实现
+    var CONSOLE_METHODS = [
+      ['log', 'log'], ['info', 'info'], ['warn', 'warn'], ['error', 'error'],
+      ['debug', 'debug'], ['trace', 'debug'], ['dir', 'log'], ['table', 'log'],
+      ['assert', function (cond) {
         if (!cond) log('error', Array.prototype.slice.call(arguments, 1));
-      },
-      count: function () {},
-      time: function () {},
-      timeEnd: function () {},
-      group: function () {},
-      groupEnd: function () {}
-    };
+      }],
+      ['count', null], ['time', null], ['timeEnd', null],
+      ['group', null], ['groupEnd', null]
+    ];
+    globalThis.console = {};
+    CONSOLE_METHODS.forEach(function (entry) {
+      var level = entry[1];
+      globalThis.console[entry[0]] = typeof level === 'function' ? level
+        : level === null ? function () {}
+        : function () { log(level, arguments); };
+    });
 
     // ---- 字节工具：与宿主之间统一 base64 ----
     var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -123,46 +123,50 @@ internal object LxShim {
       return resp;
     }
     function wrapBytes(bytes) {
+      // slice/subarray 的结果也要带编码 toString：脚本拿 enc.slice(..)
+      // .toString('hex') 是常见写法，以前拿到的是逗号数字串
+      var methods = {
+        toString: function (encoding) {
+          return cryptoCall({ op: 'bufferToString', dataB64: bytesToB64(bytes), encoding: encoding || 'utf-8' }).text;
+        },
+        slice: function (begin, end) {
+          return wrapBytes(Uint8Array.prototype.slice.call(bytes, begin, end));
+        },
+        subarray: function (begin, end) {
+          return wrapBytes(Uint8Array.prototype.subarray.call(bytes, begin, end));
+        },
+        toJSON: function () {
+          return { type: 'Buffer', data: Array.prototype.slice.call(bytes) };
+        }
+      };
       try {
-        Object.defineProperty(bytes, 'toString', {
-          value: function (encoding) {
-            return cryptoCall({ op: 'bufferToString', dataB64: bytesToB64(bytes), encoding: encoding || 'utf-8' }).text;
-          },
-          writable: true, configurable: true
-        });
-        // slice/subarray 的结果也要带编码 toString：脚本拿 enc.slice(..)
-        // .toString('hex') 是常见写法，以前拿到的是逗号数字串
-        Object.defineProperty(bytes, 'slice', {
-          value: function (begin, end) {
-            return wrapBytes(Uint8Array.prototype.slice.call(bytes, begin, end));
-          },
-          writable: true, configurable: true
-        });
-        Object.defineProperty(bytes, 'subarray', {
-          value: function (begin, end) {
-            return wrapBytes(Uint8Array.prototype.subarray.call(bytes, begin, end));
-          },
-          writable: true, configurable: true
-        });
-        Object.defineProperty(bytes, 'toJSON', {
-          value: function () {
-            return { type: 'Buffer', data: Array.prototype.slice.call(bytes) };
-          },
-          writable: true, configurable: true
+        Object.keys(methods).forEach(function (name) {
+          Object.defineProperty(bytes, name, {
+            value: methods[name], writable: true, configurable: true
+          });
         });
       } catch (e) {}
       return bytes;
     }
+    // 字节归一策略表，顺序即语义：Uint8Array 必须排在通用视图之前，
+    // 视图按其窗口取字节（Int8Array/DataView 不能丢 offset）
+    var BYTE_CONVERTERS = [
+      [function (d) { return d instanceof Uint8Array; },
+       function (d) { return d; }],
+      [function (d) { return ArrayBuffer.isView(d); },
+       function (d) { return new Uint8Array(d.buffer, d.byteOffset, d.byteLength); }],
+      [function (d) { return d instanceof ArrayBuffer; },
+       function (d) { return new Uint8Array(d); }],
+      [function (d) { return Array.isArray(d); },
+       function (d) { return new Uint8Array(d); }],
+      [function (d) { return typeof d === 'string'; },
+       function (d, encoding) {
+         return b64ToBytes(cryptoCall({ op: 'bufferFrom', text: d, encoding: encoding || 'utf-8' }).dataB64);
+       }]
+    ];
     function toBytes(data, encoding) {
-      if (data instanceof Uint8Array) return data;
-      if (ArrayBuffer.isView(data)) {
-        // Int8Array/DataView 等视图：按其窗口取字节，不能丢 offset
-        return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-      }
-      if (data instanceof ArrayBuffer) return new Uint8Array(data);
-      if (Array.isArray(data)) return new Uint8Array(data);
-      if (typeof data === 'string') {
-        return b64ToBytes(cryptoCall({ op: 'bufferFrom', text: data, encoding: encoding || 'utf-8' }).dataB64);
+      for (var i = 0; i < BYTE_CONVERTERS.length; i++) {
+        if (BYTE_CONVERTERS[i][0](data)) return BYTE_CONVERTERS[i][1](data, encoding);
       }
       throw new Error('不支持的字节数据类型');
     }
@@ -185,12 +189,12 @@ internal object LxShim {
       from: bufferUtil.from,
       alloc: function (size, fill) {
         var bytes = new Uint8Array(Math.max(0, Math.floor(Number(size) || 0)));
+        // 填充策略：数字填单字节，字符串/字节数组按图案循环，其余留零
+        var pattern = typeof fill === 'string' && fill.length ? toBytes(fill)
+          : fill instanceof Uint8Array && fill.length ? fill : null;
         if (typeof fill === 'number') bytes.fill(fill & 255);
-        else if (typeof fill === 'string' && fill.length) {
-          var pattern = toBytes(fill);
+        else if (pattern) {
           for (var i = 0; i < bytes.length; i++) bytes[i] = pattern[i % pattern.length];
-        } else if (fill instanceof Uint8Array && fill.length) {
-          for (var j = 0; j < bytes.length; j++) bytes[j] = fill[j % fill.length];
         }
         return wrapBytes(bytes);
       },
@@ -214,9 +218,7 @@ internal object LxShim {
     };
     globalThis.btoa = function (text) {
       var str = String(text);
-      for (var i = 0; i < str.length; i++) {
-        if (str.charCodeAt(i) > 255) throw new Error('btoa: 输入包含 Latin1 之外的字符');
-      }
+      if (/[^\x00-\xff]/.test(str)) throw new Error('btoa: 输入包含 Latin1 之外的字符');
       return bytesToB64(toBytes(str, 'binary'));
     };
     globalThis.TextEncoder = function () { this.encoding = 'utf-8'; };
@@ -280,79 +282,91 @@ internal object LxShim {
     function safeDecode(text) {
       try { return decodeURIComponent(text); } catch (e) { return text; }
     }
+    // 对象自有键值对（for-in 顺序）；多处「普通对象 -> pairs」共用
+    function ownEntries(obj) {
+      var pairs = [];
+      for (var key in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, key)) pairs.push([key, obj[key]]);
+      }
+      return pairs;
+    }
+    // URLSearchParams 与 FormData 共用的 pair-list 原型方法；
+    // 唯一差异是 append 是否把值也 String 化（FormData 值原样保留）
+    function installPairList(proto, stringifyValue) {
+      proto.append = function (k, v) {
+        this._pairs.push([String(k), stringifyValue ? String(v) : v]);
+      };
+      proto.set = function (k, v) {
+        this._pairs = this._pairs.filter(function (p) { return p[0] !== String(k); });
+        this.append(k, v);
+      };
+      proto.get = function (k) {
+        for (var i = 0; i < this._pairs.length; i++) {
+          if (this._pairs[i][0] === String(k)) return this._pairs[i][1];
+        }
+        return null;
+      };
+      proto.has = function (k) { return this.get(k) !== null; };
+      proto.delete = function (k) {
+        this._pairs = this._pairs.filter(function (p) { return p[0] !== String(k); });
+      };
+      proto.forEach = function (fn) {
+        var self = this;
+        this._pairs.forEach(function (p) { fn(p[1], p[0], self); });
+      };
+    }
+    function pairIterator(pairs, pick) {
+      var snapshot = pairs.slice(), i = 0;
+      return { next: function () {
+        return i < snapshot.length
+          ? { value: pick(snapshot[i++]), done: false }
+          : { value: undefined, done: true };
+      } };
+    }
     globalThis.URLSearchParams = function (init) {
       this._pairs = [];
-      if (typeof init === 'string') {
-        var text = init.charAt(0) === '?' ? init.slice(1) : init;
-        if (text) {
-          var parts = text.split('&');
-          for (var i = 0; i < parts.length; i++) {
-            if (!parts[i]) continue;
-            var eq = parts[i].indexOf('=');
-            if (eq < 0) this.append(safeDecode(parts[i].replace(/\+/g, ' ')), '');
-            else this.append(
-              safeDecode(parts[i].slice(0, eq).replace(/\+/g, ' ')),
-              safeDecode(parts[i].slice(eq + 1).replace(/\+/g, ' ')));
-          }
-        }
-      } else if (Array.isArray(init)) {
-        for (var j = 0; j < init.length; j++) this.append(init[j][0], init[j][1]);
-      } else if (init && typeof init === 'object') {
-        if (Array.isArray(init._pairs)) {
-          for (var k = 0; k < init._pairs.length; k++) {
-            this.append(init._pairs[k][0], init._pairs[k][1]);
-          }
-        } else {
-          for (var key in init) {
-            if (Object.prototype.hasOwnProperty.call(init, key)) this.append(key, String(init[key]));
-          }
-        }
+      var self = this;
+      // init 形态策略：查询串 / pairs 数组 / 另一个 pair-list / 普通对象
+      var strategies = [
+        [typeof init === 'string', function () {
+          var text = init.charAt(0) === '?' ? init.slice(1) : init;
+          text.split('&').forEach(function (part) {
+            if (!part) return;
+            var eq = part.indexOf('=');
+            var rawKey = eq < 0 ? part : part.slice(0, eq);
+            var rawValue = eq < 0 ? '' : part.slice(eq + 1);
+            self.append(
+              safeDecode(rawKey.replace(/\+/g, ' ')),
+              safeDecode(rawValue.replace(/\+/g, ' ')));
+          });
+        }],
+        [Array.isArray(init), function () {
+          init.forEach(function (pair) { self.append(pair[0], pair[1]); });
+        }],
+        [!!init && typeof init === 'object' && Array.isArray(init._pairs), function () {
+          init._pairs.forEach(function (pair) { self.append(pair[0], pair[1]); });
+        }],
+        [!!init && typeof init === 'object', function () {
+          ownEntries(init).forEach(function (pair) { self.append(pair[0], String(pair[1])); });
+        }]
+      ];
+      for (var i = 0; i < strategies.length; i++) {
+        if (strategies[i][0]) { strategies[i][1](); break; }
       }
     };
-    globalThis.URLSearchParams.prototype.append = function (k, v) { this._pairs.push([String(k), String(v)]); };
-    globalThis.URLSearchParams.prototype.set = function (k, v) {
-      this._pairs = this._pairs.filter(function (p) { return p[0] !== String(k); });
-      this.append(k, v);
-    };
-    globalThis.URLSearchParams.prototype.get = function (k) {
-      for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === String(k)) return this._pairs[i][1];
-      return null;
-    };
+    installPairList(globalThis.URLSearchParams.prototype, true);
     globalThis.URLSearchParams.prototype.getAll = function (k) {
       return this._pairs.filter(function (p) { return p[0] === String(k); })
         .map(function (p) { return p[1]; });
     };
-    globalThis.URLSearchParams.prototype.has = function (k) { return this.get(k) !== null; };
-    globalThis.URLSearchParams.prototype.delete = function (k) {
-      this._pairs = this._pairs.filter(function (p) { return p[0] !== String(k); });
-    };
-    globalThis.URLSearchParams.prototype.forEach = function (fn) {
-      var self = this;
-      this._pairs.forEach(function (p) { fn(p[1], p[0], self); });
-    };
     globalThis.URLSearchParams.prototype.entries = function () {
-      var pairs = this._pairs.slice(), i = 0;
-      return { next: function () {
-        return i < pairs.length
-          ? { value: pairs[i++].slice(), done: false }
-          : { value: undefined, done: true };
-      } };
+      return pairIterator(this._pairs, function (p) { return p.slice(); });
     };
     globalThis.URLSearchParams.prototype.keys = function () {
-      var pairs = this._pairs.slice(), i = 0;
-      return { next: function () {
-        return i < pairs.length
-          ? { value: pairs[i++][0], done: false }
-          : { value: undefined, done: true };
-      } };
+      return pairIterator(this._pairs, function (p) { return p[0]; });
     };
     globalThis.URLSearchParams.prototype.values = function () {
-      var pairs = this._pairs.slice(), i = 0;
-      return { next: function () {
-        return i < pairs.length
-          ? { value: pairs[i++][1], done: false }
-          : { value: undefined, done: true };
-      } };
+      return pairIterator(this._pairs, function (p) { return p[1]; });
     };
     globalThis.URLSearchParams.prototype.sort = function () {
       this._pairs.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
@@ -362,33 +376,54 @@ internal object LxShim {
         return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]);
       }).join('&');
     };
+    // 相对地址对 base 的解析表：前缀 -> 拼法（顺序即优先级，// 先于 /）
+    var RELATIVE_RESOLVERS = [
+      ['//', function (b, t) { return b.protocol + t; }],
+      ['/', function (b, t) { return b.origin + t; }],
+      ['?', function (b, t) { return b.origin + b.pathname + t; }],
+      ['#', function (b, t) { return b.origin + b.pathname + b.search + t; }],
+      ['', function (b, t) {
+        var dir = b.pathname.slice(0, b.pathname.lastIndexOf('/') + 1);
+        return b.origin + dir + t;
+      }]
+    ];
+    function resolveAgainstBase(text, base) {
+      var baseUrl = new globalThis.URL(String(base));
+      for (var i = 0; i < RELATIVE_RESOLVERS.length; i++) {
+        var prefix = RELATIVE_RESOLVERS[i][0];
+        if (text.slice(0, prefix.length) === prefix) {
+          return RELATIVE_RESOLVERS[i][1](baseUrl, text);
+        }
+      }
+      return text;
+    }
+    function splitHostPort(host) {
+      // IPv6 字面量 [..]:port 与普通 host:port 两种形态
+      var bracketed = host.charAt(0) === '[';
+      var close = bracketed ? host.indexOf(']') : -1;
+      var colon = bracketed ? -1 : host.lastIndexOf(':');
+      var hostnameEnd = bracketed ? (close > 0 ? close + 1 : host.length)
+        : (colon > 0 ? colon : host.length);
+      var portStart = bracketed
+        ? (close > 0 && host.charAt(close + 1) === ':' ? close + 2 : -1)
+        : (colon > 0 ? colon + 1 : -1);
+      return {
+        hostname: host.slice(0, hostnameEnd),
+        port: portStart >= 0 ? host.slice(portStart) : ''
+      };
+    }
     globalThis.URL = function (url, base) {
       var text = String(url);
       if (base !== undefined && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) {
-        var baseUrl = new globalThis.URL(String(base));
-        if (text.slice(0, 2) === '//') text = baseUrl.protocol + text;
-        else if (text.charAt(0) === '/') text = baseUrl.origin + text;
-        else if (text.charAt(0) === '?') text = baseUrl.origin + baseUrl.pathname + text;
-        else if (text.charAt(0) === '#') text = baseUrl.origin + baseUrl.pathname + baseUrl.search + text;
-        else {
-          var dir = baseUrl.pathname.slice(0, baseUrl.pathname.lastIndexOf('/') + 1);
-          text = baseUrl.origin + dir + text;
-        }
+        text = resolveAgainstBase(text, base);
       }
       var match = /^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(text);
       if (!match) throw new Error('Invalid URL: ' + url);
       this.protocol = match[1].toLowerCase();
       this.host = match[2];
-      if (this.host.charAt(0) === '[') {
-        var close = this.host.indexOf(']');
-        this.hostname = close > 0 ? this.host.slice(0, close + 1) : this.host;
-        this.port = close > 0 && this.host.charAt(close + 1) === ':'
-          ? this.host.slice(close + 2) : '';
-      } else {
-        var colon = this.host.lastIndexOf(':');
-        this.hostname = colon > 0 ? this.host.slice(0, colon) : this.host;
-        this.port = colon > 0 ? this.host.slice(colon + 1) : '';
-      }
+      var hostPort = splitHostPort(this.host);
+      this.hostname = hostPort.hostname;
+      this.port = hostPort.port;
       this.pathname = match[3] || '/';
       this.hash = match[5] || '';
       this.origin = this.protocol + '//' + this.host;
@@ -412,39 +447,18 @@ internal object LxShim {
     globalThis.URL.prototype.toString = function () { return this.href; };
 
     globalThis.FormData = function () { this._pairs = []; };
-    globalThis.FormData.prototype.append = function (k, v) { this._pairs.push([String(k), v]); };
-    globalThis.FormData.prototype.set = function (k, v) {
-      this._pairs = this._pairs.filter(function (p) { return p[0] !== String(k); });
-      this.append(k, v);
-    };
-    globalThis.FormData.prototype.get = function (k) {
-      for (var i = 0; i < this._pairs.length; i++) {
-        if (this._pairs[i][0] === String(k)) return this._pairs[i][1];
-      }
-      return null;
-    };
-    globalThis.FormData.prototype.has = function (k) { return this.get(k) !== null; };
-    globalThis.FormData.prototype.delete = function (k) {
-      this._pairs = this._pairs.filter(function (p) { return p[0] !== String(k); });
-    };
-    globalThis.FormData.prototype.forEach = function (fn) {
-      var self = this;
-      this._pairs.forEach(function (p) { fn(p[1], p[0], self); });
-    };
+    installPairList(globalThis.FormData.prototype, false);
 
     globalThis.Headers = function (init) {
       this._map = {};
       var self = this;
+      // init 形态：pairs 数组 / 带 forEach 的 Headers 式对象 / 普通对象
       if (Array.isArray(init)) {
         init.forEach(function (pair) { self.append(pair[0], pair[1]); });
+      } else if (init && typeof init === 'object' && typeof init.forEach === 'function') {
+        init.forEach(function (v, k) { self.append(k, v); });
       } else if (init && typeof init === 'object') {
-        if (typeof init.forEach === 'function') {
-          init.forEach(function (v, k) { self.append(k, v); });
-        } else {
-          for (var key in init) {
-            if (Object.prototype.hasOwnProperty.call(init, key)) this.append(key, init[key]);
-          }
-        }
+        ownEntries(init).forEach(function (pair) { self.append(pair[0], pair[1]); });
       }
     };
     globalThis.Headers.prototype.append = function (k, v) {
@@ -465,22 +479,20 @@ internal object LxShim {
       delete this._map[String(k).toLowerCase()];
     };
     globalThis.Headers.prototype.forEach = function (fn) {
-      for (var name in this._map) {
-        if (Object.prototype.hasOwnProperty.call(this._map, name)) fn(this._map[name], name, this);
-      }
+      var self = this;
+      ownEntries(this._map).forEach(function (pair) { fn(pair[1], pair[0], self); });
     };
 
     function normalizeHeaders(src) {
       var headers = {};
       if (!src) return headers;
+      // 来源形态：pairs 数组 / Headers 实例（_map）/ 普通对象
       if (Array.isArray(src)) {
         src.forEach(function (pair) { headers[String(pair[0])] = String(pair[1]); });
       } else if (typeof src.forEach === 'function' && src._map) {
         src.forEach(function (v, k) { headers[k] = v; });
       } else if (typeof src === 'object') {
-        for (var name in src) {
-          if (Object.prototype.hasOwnProperty.call(src, name)) headers[name] = String(src[name]);
-        }
+        ownEntries(src).forEach(function (pair) { headers[pair[0]] = String(pair[1]); });
       }
       return headers;
     }
@@ -488,17 +500,12 @@ internal object LxShim {
     // ---- lx.request：唯一网络通道 ----
     function encodeForm(obj) {
       var parts = [];
-      for (var key in obj) {
-        if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
-        var value = obj[key];
-        if (Array.isArray(value)) {
-          value.forEach(function (item) {
-            parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(item)));
-          });
-        } else {
-          parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(value)));
-        }
-      }
+      ownEntries(obj).forEach(function (pair) {
+        var values = Array.isArray(pair[1]) ? pair[1] : [pair[1]];
+        values.forEach(function (item) {
+          parts.push(encodeURIComponent(pair[0]) + '=' + encodeURIComponent(String(item)));
+        });
+      });
       return parts.join('&');
     }
     function buildMultipart(pairs) {
@@ -516,12 +523,51 @@ internal object LxShim {
       return { body: body, contentType: 'multipart/form-data; boundary=' + boundary };
     }
     function formDataPairs(formData) {
-      if (formData && Array.isArray(formData._pairs)) return formData._pairs;
-      var pairs = [];
-      for (var key in formData) {
-        if (Object.prototype.hasOwnProperty.call(formData, key)) pairs.push([key, formData[key]]);
+      return formData && Array.isArray(formData._pairs)
+        ? formData._pairs : ownEntries(formData);
+    }
+    // 请求体编码策略表，顺序即优先级：form > formData > body 各形态；
+    // 每条产出 { body, bodyBase64, contentType }，contentType 可为 null
+    var BODY_ENCODERS = [
+      [function (o) { return !!o.form; },
+       function (o) {
+         return { body: encodeForm(o.form), bodyBase64: false,
+                  contentType: 'application/x-www-form-urlencoded' };
+       }],
+      [function (o) { return !!o.formData; },
+       function (o) {
+         var multi = buildMultipart(formDataPairs(o.formData));
+         return { body: multi.body, bodyBase64: false, contentType: multi.contentType };
+       }],
+      [function (o) { return o.body === undefined || o.body === null; },
+       function () { return { body: null, bodyBase64: false, contentType: null }; }],
+      [function (o) { return typeof o.body === 'string'; },
+       function (o) { return { body: o.body, bodyBase64: false, contentType: null }; }],
+      [function (o) { return o.body instanceof globalThis.URLSearchParams; },
+       function (o) {
+         return { body: o.body.toString(), bodyBase64: false,
+                  contentType: 'application/x-www-form-urlencoded' };
+       }],
+      [function (o) { return o.body instanceof globalThis.FormData; },
+       function (o) {
+         var multi = buildMultipart(formDataPairs(o.body));
+         return { body: multi.body, bodyBase64: false, contentType: multi.contentType };
+       }],
+      [function (o) { return ArrayBuffer.isView(o.body) || o.body instanceof ArrayBuffer; },
+       function (o) {
+         return { body: bytesToB64(toBytes(o.body)), bodyBase64: true, contentType: null };
+       }],
+      [function () { return true; },
+       function (o) {
+         return { body: JSON.stringify(o.body), bodyBase64: false,
+                  contentType: 'application/json' };
+       }]
+    ];
+    function encodeRequestBody(options) {
+      for (var i = 0; i < BODY_ENCODERS.length; i++) {
+        if (BODY_ENCODERS[i][0](options)) return BODY_ENCODERS[i][1](options);
       }
-      return pairs;
+      throw new Error('不支持的请求体类型');
     }
     function lxRequest(url, options, callback) {
       if (typeof options === 'function') { callback = options; options = {}; }
@@ -529,40 +575,21 @@ internal object LxShim {
       if (typeof callback !== 'function') throw new Error('lx.request 需要回调函数');
       var id = nextId++;
       var headers = normalizeHeaders(options.headers);
-      function hasHeader(target) {
-        for (var n in headers) if (n.toLowerCase() === target) return true;
-        return false;
-      }
-      var body = null, bodyBase64 = false;
+      var encoded;
       try {
-        if (options.form) {
-          body = encodeForm(options.form);
-          if (!hasHeader('content-type')) headers['Content-Type'] = 'application/x-www-form-urlencoded';
-        } else if (options.formData) {
-          var multi = buildMultipart(formDataPairs(options.formData));
-          body = multi.body;
-          if (!hasHeader('content-type')) headers['Content-Type'] = multi.contentType;
-        } else if (options.body !== undefined && options.body !== null) {
-          if (typeof options.body === 'string') body = options.body;
-          else if (options.body instanceof globalThis.URLSearchParams) {
-            body = options.body.toString();
-            if (!hasHeader('content-type')) headers['Content-Type'] = 'application/x-www-form-urlencoded';
-          } else if (options.body instanceof globalThis.FormData) {
-            var multiBody = buildMultipart(formDataPairs(options.body));
-            body = multiBody.body;
-            if (!hasHeader('content-type')) headers['Content-Type'] = multiBody.contentType;
-          } else if (ArrayBuffer.isView(options.body) || options.body instanceof ArrayBuffer) {
-            body = bytesToB64(toBytes(options.body));
-            bodyBase64 = true;
-          } else {
-            body = JSON.stringify(options.body);
-            if (!hasHeader('content-type')) headers['Content-Type'] = 'application/json';
-          }
-        }
+        encoded = encodeRequestBody(options);
       } catch (e) {
         setTimeout(function () { callback(e); }, 0);
         return function () {};
       }
+      // 策略给出的 contentType 只在脚本没自带时补上
+      var hasContentType = Object.keys(headers).some(function (n) {
+        return n.toLowerCase() === 'content-type';
+      });
+      if (encoded.contentType && !hasContentType) {
+        headers['Content-Type'] = encoded.contentType;
+      }
+      var body = encoded.body, bodyBase64 = encoded.bodyBase64;
       requestCallbacks[id] = { callback: callback, binary: !!options.binary };
       hostRequest(id, JSON.stringify({
         url: String(url),
@@ -581,6 +608,34 @@ internal object LxShim {
         }
       };
     }
+    // 响应头名宿主统一小写；脚本可能按 Content-Type 这种写法查，
+    // 两种形态都给（JS 对象里大小写不同的键互不冲突）
+    function aliasTitledHeaders(headers) {
+      if (!headers) return;
+      Object.keys(headers).forEach(function (name) {
+        var titled = name.replace(/(^|-)([a-z])/g, function (m, dash, ch) {
+          return dash + ch.toUpperCase();
+        });
+        if (!(titled in headers)) headers[titled] = headers[name];
+      });
+    }
+    function decodeResponseBody(resp, binary) {
+      if (resp.bodyBase64) return wrapBytes(b64ToBytes(resp.bodyBase64));
+      // 脚本显式要二进制（options.binary）：body 给字节而不是文本/JSON
+      if (binary) return wrapBytes(toBytes(resp.bodyText || ''));
+      var text = resp.bodyText || '';
+      var trimmed = text.trim();
+      var contentType = '';
+      for (var hn in resp.headers) {
+        if (hn.toLowerCase() === 'content-type') contentType = String(resp.headers[hn]);
+      }
+      // JSON 响应按 content-type 或形态解析，包括 123 / "str" / null
+      // 这类标量体；以前只认 {/[ 开头，标量 JSON 回给脚本的是字符串
+      var looksJson = contentType.indexOf('json') >= 0 ||
+        trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[';
+      if (!looksJson) return text;
+      try { return JSON.parse(trimmed); } catch (e) { return text; }
+    }
     function lxDeliver(id, payloadJson) {
       var entry = requestCallbacks[id];
       if (!entry) return;
@@ -589,37 +644,9 @@ internal object LxShim {
       var payload = JSON.parse(payloadJson);
       if (payload.error) { callback(new Error(payload.error)); return; }
       var resp = payload.response;
-      // 响应头名宿主统一小写；脚本可能按 Content-Type 这种写法查，
-      // 两种形态都给（JS 对象里大小写不同的键互不冲突）
-      if (resp.headers) {
-        var names = Object.keys(resp.headers);
-        for (var hi = 0; hi < names.length; hi++) {
-          var titled = names[hi].replace(/(^|-)([a-z])/g, function (m, dash, ch) {
-            return dash + ch.toUpperCase();
-          });
-          if (!(titled in resp.headers)) resp.headers[titled] = resp.headers[names[hi]];
-        }
-      }
+      aliasTitledHeaders(resp.headers);
       resp.status = resp.statusCode;
-      if (resp.bodyBase64) {
-        resp.body = wrapBytes(b64ToBytes(resp.bodyBase64));
-      } else if (entry.binary) {
-        // 脚本显式要二进制（options.binary）：body 给字节而不是文本/JSON
-        resp.body = wrapBytes(toBytes(resp.bodyText || ''));
-      } else {
-        var text = resp.bodyText || '';
-        var trimmed = text.trim();
-        var contentType = '';
-        for (var hn in resp.headers) {
-          if (hn.toLowerCase() === 'content-type') contentType = String(resp.headers[hn]);
-        }
-        // JSON 响应按 content-type 或形态解析，包括 123 / "str" / null
-        // 这类标量体；以前只认 {/[ 开头，标量 JSON 回给脚本的是字符串
-        if (contentType.indexOf('json') >= 0 ||
-            trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
-          try { resp.body = JSON.parse(trimmed); } catch (e) { resp.body = text; }
-        } else resp.body = text;
-      }
+      resp.body = decodeResponseBody(resp, entry.binary);
       delete resp.bodyText;
       delete resp.bodyBase64;
       callback(null, resp, resp.body);
@@ -720,6 +747,24 @@ internal object LxShim {
       });
     };
 
+    function aesCall(op, data, mode, key, iv) {
+      return wrapBytes(b64ToBytes(cryptoCall({
+        op: op,
+        dataB64: bytesToB64(toBytes(data)),
+        mode: String(mode),
+        keyB64: bytesToB64(toBytes(key)),
+        ivB64: iv ? bytesToB64(toBytes(iv)) : ''
+      }).dataB64));
+    }
+    // zlib 失败必须以 rejected Promise 呈现：同步 throw 会让
+    // inflate(x).catch(...) 这类写法在拿到 Promise 前就炸
+    function zlibCall(op, data) {
+      try {
+        return Promise.resolve(wrapBytes(b64ToBytes(
+          cryptoCall({ op: op, dataB64: bytesToB64(toBytes(data)) }).dataB64)));
+      } catch (e) { return Promise.reject(e); }
+    }
+
     // ---- lx 主对象 ----
     var lx = {
       EVENT_NAMES: Object.freeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' }),
@@ -728,17 +773,16 @@ internal object LxShim {
       currentScriptInfo: __LX_SCRIPT_INFO_JSON__,
       request: lxRequest,
       on: function (eventName, handler) {
-        if (eventName === 'request') {
-          if (typeof handler !== 'function') {
-            throw new TypeError('lx.on(request) 需要函数处理器');
-          }
-          requestHandler = handler;
-          // 通知宿主已注册：探活失败文案靠它区分「没注册」与「注册了
-          // 但没发 inited」；脚本伪造这个事件也只影响错误文案，无能力
-          try {
-            hostSend(JSON.stringify({ event: '__handlerRegistered', data: {} }));
-          } catch (e) {}
+        if (eventName !== 'request') return lx;
+        if (typeof handler !== 'function') {
+          throw new TypeError('lx.on(request) 需要函数处理器');
         }
+        requestHandler = handler;
+        // 通知宿主已注册：探活失败文案靠它区分「没注册」与「注册了
+        // 但没发 inited」；脚本伪造这个事件也只影响错误文案，无能力
+        try {
+          hostSend(JSON.stringify({ event: '__handlerRegistered', data: {} }));
+        } catch (e) {}
         return lx;
       },
       send: function (eventName, data) {
@@ -750,28 +794,16 @@ internal object LxShim {
       utils: {
         crypto: {
           md5: function (data) {
-            if (ArrayBuffer.isView(data) || data instanceof ArrayBuffer) {
-              return cryptoCall({ op: 'md5', dataB64: bytesToB64(toBytes(data)) }).hex;
-            }
-            return cryptoCall({ op: 'md5', text: String(data) }).hex;
+            var payload = ArrayBuffer.isView(data) || data instanceof ArrayBuffer
+              ? { op: 'md5', dataB64: bytesToB64(toBytes(data)) }
+              : { op: 'md5', text: String(data) };
+            return cryptoCall(payload).hex;
           },
           aesEncrypt: function (data, mode, key, iv) {
-            return wrapBytes(b64ToBytes(cryptoCall({
-              op: 'aesEncrypt',
-              dataB64: bytesToB64(toBytes(data)),
-              mode: String(mode),
-              keyB64: bytesToB64(toBytes(key)),
-              ivB64: iv ? bytesToB64(toBytes(iv)) : ''
-            }).dataB64));
+            return aesCall('aesEncrypt', data, mode, key, iv);
           },
           aesDecrypt: function (data, mode, key, iv) {
-            return wrapBytes(b64ToBytes(cryptoCall({
-              op: 'aesDecrypt',
-              dataB64: bytesToB64(toBytes(data)),
-              mode: String(mode),
-              keyB64: bytesToB64(toBytes(key)),
-              ivB64: iv ? bytesToB64(toBytes(iv)) : ''
-            }).dataB64));
+            return aesCall('aesDecrypt', data, mode, key, iv);
           },
           rsaEncrypt: function (data, key) {
             return wrapBytes(b64ToBytes(cryptoCall({
@@ -788,20 +820,8 @@ internal object LxShim {
         },
         buffer: bufferUtil,
         zlib: {
-          // 失败必须以 rejected Promise 呈现：同步 throw 会让
-          // inflate(x).catch(...) 这类写法在拿到 Promise 前就炸
-          inflate: function (data) {
-            try {
-              return Promise.resolve(wrapBytes(b64ToBytes(
-                cryptoCall({ op: 'zlibInflate', dataB64: bytesToB64(toBytes(data)) }).dataB64)));
-            } catch (e) { return Promise.reject(e); }
-          },
-          deflate: function (data) {
-            try {
-              return Promise.resolve(wrapBytes(b64ToBytes(
-                cryptoCall({ op: 'zlibDeflate', dataB64: bytesToB64(toBytes(data)) }).dataB64)));
-            } catch (e) { return Promise.reject(e); }
-          }
+          inflate: function (data) { return zlibCall('zlibInflate', data); },
+          deflate: function (data) { return zlibCall('zlibDeflate', data); }
         }
       }
     };
