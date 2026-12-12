@@ -108,11 +108,10 @@ fun VinylCoverArt(
                 // 热区只认圆盘内：方盒四角空白不算点封面，
                 // 免得随便点屏幕中部就跳全屏歌词
                 val discFraction = if (vinylDecor) DISC_FRACTION else 1f
-                fun insideDisc(offset: androidx.compose.ui.geometry.Offset): Boolean {
-                    val center = androidx.compose.ui.geometry.Offset(
-                        size.width / 2f, size.height / 2f,
-                    )
-                    val radius = size.minDimension / 2f * discFraction
+                fun insideDisc(offset: Offset): Boolean {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    // pointerInput 的 size 是 IntSize，无 minDimension（那是绘制 Size 的）
+                    val radius = minOf(size.width, size.height) / 2f * discFraction
                     return (offset - center).getDistance() <= radius
                 }
                 detectTapGestures(
