@@ -69,6 +69,8 @@ import com.yieyu.core.domain.util.LyricVideoPlan
 import com.yieyu.core.domain.util.LyricVideoSegment
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.darkenArgb
+import com.yieyu.core.ui.ellipsizeText
 import com.yieyu.core.ui.lyricTypeface
 import java.io.File
 import kotlinx.coroutines.CancellationException

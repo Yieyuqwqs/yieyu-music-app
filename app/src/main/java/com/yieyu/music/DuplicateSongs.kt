@@ -39,8 +39,6 @@ import com.yieyu.core.domain.util.AudioFingerprint
 import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -101,8 +99,9 @@ class DuplicateSongsViewModel @Inject constructor(
     private val _state = MutableStateFlow(DuplicateSongsState())
     val state: StateFlow<DuplicateSongsState> = _state.asStateFlow()
 
-    private val cacheFile = File(context.filesDir, "fingerprint_cache.bin")
-    private var cache: LinkedHashMap<String, IntArray>? = null
+    private val fingerprintCache = FingerprintCache(
+        File(context.filesDir, "fingerprint_cache.bin"), MAX_CACHE_ENTRIES, MAX_FINGERPRINT_FRAMES,
+    )
 
     fun scan(localSongs: List<LocalSong>) {
         if (_state.value.scanning) return
@@ -191,7 +190,7 @@ class DuplicateSongsViewModel @Inject constructor(
                 }
             }
         _state.update { it.copy(progressTotal = items.size) }
-        val fingerprints = loadCache()
+        val fingerprints = fingerprintCache.load()
         var failed = 0
         val entries = mutableListOf<AudioFingerprint.Entry>()
         val byKey = items.associateBy { it.key }
@@ -211,7 +210,7 @@ class DuplicateSongsViewModel @Inject constructor(
             }
             _state.update { it.copy(progressDone = index + 1) }
         }
-        saveCache(fingerprints)
+        fingerprintCache.save(fingerprints)
         val groups = AudioFingerprint.groupDuplicates(entries)
             .map { group -> group.mapNotNull { byKey[it.id] } }
             .filter { it.size >= 2 }
@@ -267,44 +266,6 @@ class DuplicateSongsViewModel @Inject constructor(
                         }
                     },
                 )
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- 指纹缓存
-
-    private fun loadCache(): LinkedHashMap<String, IntArray> {
-        cache?.let { return it }
-        val loaded = LinkedHashMap<String, IntArray>()
-        runCatching {
-            if (cacheFile.isFile) {
-                DataInputStream(cacheFile.inputStream().buffered()).use { input ->
-                    val count = input.readInt().coerceIn(0, MAX_CACHE_ENTRIES)
-                    repeat(count) {
-                        val key = input.readUTF()
-                        val size = input.readInt().coerceIn(0, MAX_FINGERPRINT_FRAMES)
-                        loaded[key] = IntArray(size) { input.readInt() }
-                    }
-                }
-            }
-        }
-        cache = loaded
-        return loaded
-    }
-
-    private fun saveCache(fingerprints: LinkedHashMap<String, IntArray>) {
-        // 超上限丢最旧的（LinkedHashMap 插入序）
-        while (fingerprints.size > MAX_CACHE_ENTRIES) {
-            fingerprints.remove(fingerprints.keys.first())
-        }
-        runCatching {
-            DataOutputStream(cacheFile.outputStream().buffered()).use { output ->
-                output.writeInt(fingerprints.size)
-                fingerprints.forEach { (key, fingerprint) ->
-                    output.writeUTF(key)
-                    output.writeInt(fingerprint.size)
-                    fingerprint.forEach { output.writeInt(it) }
-                }
             }
         }
     }

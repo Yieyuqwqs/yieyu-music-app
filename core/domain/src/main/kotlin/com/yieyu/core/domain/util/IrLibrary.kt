@@ -499,13 +499,6 @@ object IrLibrary {
         }
     }
 
-    private fun amplitudeToDb(amplitude: Float): Float =
-        if (amplitude.isFinite() && amplitude > 0f) {
-            (20.0 * log10(amplitude.toDouble())).toFloat()
-        } else {
-            -120f
-        }
-
     private fun ByteArray.asciiEquals(offset: Int, text: String): Boolean {
         if (offset < 0 || offset + text.length > size) return false
         for (i in text.indices) {
@@ -556,3 +549,11 @@ object IrLibrary {
         }
     }
 }
+
+/** 幅度转 dB（IrLibrary / RoomCorrection 共用）；非有限或非正幅度按 -120dB 底噪计 */
+internal fun amplitudeToDb(amplitude: Float): Float =
+    if (amplitude.isFinite() && amplitude > 0f) {
+        (20.0 * log10(amplitude.toDouble())).toFloat()
+    } else {
+        -120f
+    }

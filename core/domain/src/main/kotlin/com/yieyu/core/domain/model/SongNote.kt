@@ -146,30 +146,7 @@ object SongNoteCodec {
         )
     }
 
-    private fun escape(value: String): String = value
-        .replace("\\", "\\\\")
-        .replace("\t", "\\t")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
+    private fun escape(value: String): String = TabFieldCodec.escape(value)
 
-    private fun unescape(value: String): String {
-        val out = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val c = value[i]
-            if (c == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    '\\' -> { out.append('\\'); i += 2 }
-                    't' -> { out.append('\t'); i += 2 }
-                    'n' -> { out.append('\n'); i += 2 }
-                    'r' -> { out.append('\r'); i += 2 }
-                    else -> { out.append(c); i++ }
-                }
-            } else {
-                out.append(c)
-                i++
-            }
-        }
-        return out.toString()
-    }
+    private fun unescape(value: String): String = TabFieldCodec.unescape(value)
 }

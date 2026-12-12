@@ -95,6 +95,11 @@ object FontStore {
                             if (read < 0) break
                             output.write(buffer, 0, read)
                             done += read
+                            // 预期大小已知：超了就是源异常，立刻停，
+                            // 不让异常响应把磁盘写满才在哈希阶段发现
+                            require(done <= font.sizeBytes) {
+                                "字体文件大小异常"
+                            }
                             onProgress((done.toFloat() / total).coerceIn(0f, 1f))
                         }
                     }

@@ -343,41 +343,9 @@ object TimeCapsuleCodec {
         )
     }
 
-    private fun escape(value: String): String = value
-        .replace("\\", "\\\\")
-        .replace("\t", "\\t")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
+    private fun escape(value: String): String = TabFieldCodec.escape(value)
 
-    /** 转义表：反斜杠后字符 -> 还原字符；表外原样保留反斜杠 */
-    private val UNESCAPES = mapOf(
-        '\\' to '\\',
-        't' to '\t',
-        'n' to '\n',
-        'r' to '\r',
-    )
-
-    private fun unescape(value: String): String {
-        val out = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val c = value[i]
-            val unescaped = value.getOrNull(i + 1)
-                ?.takeIf { c == '\\' }
-                ?.let { UNESCAPES[it] }
-            when (unescaped) {
-                null -> {
-                    out.append(c)
-                    i++
-                }
-                else -> {
-                    out.append(unescaped)
-                    i += 2
-                }
-            }
-        }
-        return out.toString()
-    }
+    private fun unescape(value: String): String = TabFieldCodec.unescape(value)
 }
 
 // ---------------------------------------------------------------------------

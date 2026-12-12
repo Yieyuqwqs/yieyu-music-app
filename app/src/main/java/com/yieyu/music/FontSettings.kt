@@ -145,7 +145,11 @@ fun FontSettingsSection(
                             style = MaterialTheme.typography.labelMedium,
                             color = if (selected) tokens.accent else tokens.onBackgroundVariant,
                         )
-                        if (font.downloadable && available && !selected) {
+                        // 全局或歌词字体任一在用都不给删：只看全局会把
+                        // 歌词正在用的字体删掉、歌词静默回退系统字体
+                        val inUse = selected ||
+                            settings.lyricFontFamily.appFont == font
+                        if (font.downloadable && available && !inUse) {
                             TextButton(
                                 onClick = {
                                     FontStore.delete(context, font)

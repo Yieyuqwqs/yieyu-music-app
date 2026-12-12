@@ -60,15 +60,9 @@ fun ArtistRoute(
     SnackbarMessageEffect(state.message, state.messageSeq, snackbarHostState, viewModel::consumeMessage)
 
     // 取消收藏给撤销机会（收藏是顺手点的，误删了要能找回来）
-    fun toggleFavoriteWithUndo(song: Song) {
-        val wasFavorite = song.identityKey() in state.favoriteKeys
-        viewModel.toggleFavorite(song)
-        if (wasFavorite) {
-            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
-                viewModel.toggleFavorite(song)
-            }
-        }
-    }
+    fun toggleFavoriteWithUndo(song: Song) = scope.toggleFavoriteWithUndo(
+        snackbarHostState, song, song.identityKey() in state.favoriteKeys, viewModel::toggleFavorite,
+    )
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -153,11 +147,11 @@ fun ArtistRoute(
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
             // 百科小板块：平台真实数据，能拿多少展示多少；拿不到如实说
-            item { SectionLabel("歌手百科") }
+            item { CatalogSectionTitle("歌手百科") }
             item { ArtistWikiBlock(artist) }
 
             if (artist.similarArtists.isNotEmpty()) {
-                item { SectionLabel("相似歌手") }
+                item { CatalogSectionTitle("相似歌手") }
                 item {
                     Text(
                         text = "平台未公开相似歌手接口，这里按热门歌曲的合作关系列出相关歌手",
@@ -200,7 +194,7 @@ fun ArtistRoute(
             }
 
             if (artist.similarArtists.isNotEmpty()) {
-                item { SectionLabel("合作关系图") }
+                item { CatalogSectionTitle("合作关系图") }
                 item {
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         val graph = remember(artist) {
@@ -232,7 +226,7 @@ fun ArtistRoute(
             }
 
             if (artist.albums.isNotEmpty()) {
-                item { SectionLabel("专辑") }
+                item { CatalogSectionTitle("专辑") }
                 item {
                     LazyRow(
                         state = rememberRetainedLazyListState(
@@ -261,7 +255,7 @@ fun ArtistRoute(
             }
 
             if (artist.hotSongs.isNotEmpty()) {
-                item { SectionLabel("热门歌曲") }
+                item { CatalogSectionTitle("热门歌曲") }
                 itemsIndexed(
                     artist.hotSongs,
                     key = { index, song -> "${song.id}#$index" },
@@ -368,14 +362,4 @@ private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
             modifier = Modifier.padding(top = 8.dp),
         )
     }
-}
-
-@Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
-    )
 }

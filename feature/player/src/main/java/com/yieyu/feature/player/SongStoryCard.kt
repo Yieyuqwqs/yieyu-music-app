@@ -59,7 +59,11 @@ import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ListeningStatsRepository
 import com.yieyu.core.domain.repository.SongNoteRepository
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.darkenArgb
+import com.yieyu.core.ui.ellipsizeText
 import com.yieyu.core.ui.lyricTypeface
+import com.yieyu.core.ui.saveImageBitmapToGallery
+import com.yieyu.core.ui.shareImageBitmap
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -209,7 +213,7 @@ fun SongStoryDialog(
                             busy = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.IO) {
-                                    shareImageBitmap(context, bitmap, "分享歌曲故事卡")
+                                    shareImageBitmap(context, bitmap, "lyric-poster", "分享歌曲故事卡")
                                 }
                                 busy = false
                                 if (!ok) {

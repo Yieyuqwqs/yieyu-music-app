@@ -89,6 +89,7 @@ class NoiseMixController @Inject constructor(
         }
     }
 
+    @Synchronized
     fun update(transform: (NoiseMixSettings) -> NoiseMixSettings) {
         val next = transform(_settings.value).normalized()
         _settings.value = next

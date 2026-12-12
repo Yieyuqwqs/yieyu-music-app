@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -67,7 +66,7 @@ fun DiscoverRoute(
             contentPadding = PaddingValues(bottom = 16.dp),
         ) {
             if (state.playlists.isNotEmpty()) {
-                item { SectionTitle("推荐歌单") }
+                item { CatalogSectionTitle("推荐歌单") }
                 item {
                     LazyRow(
                         state = rememberRetainedLazyListState(
@@ -97,7 +96,7 @@ fun DiscoverRoute(
             }
 
             if (state.charts.isNotEmpty()) {
-                item { SectionTitle("排行榜") }
+                item { CatalogSectionTitle("排行榜") }
                 itemsIndexed(
                     state.charts,
                     key = { index, chart -> "chart-${chart.id}#$index" },
@@ -141,16 +140,6 @@ fun DiscoverRoute(
             }
         }
     }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
-    )
 }
 
 /** 播放量：3.4 亿这种数字直接摆出来没人读得懂 */

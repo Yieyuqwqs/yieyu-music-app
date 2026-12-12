@@ -183,6 +183,8 @@ object DesktopLyricStore {
         }
     }
 
+    // 同 AppPrefs：拖动位置（Service）与设置页/备份恢复并发改，串行化防旧快照覆盖落盘
+    @Synchronized
     fun update(context: Context, transform: (DesktopLyricSettings) -> DesktopLyricSettings) {
         init(context)
         _settings.update { transform(it).normalized() }

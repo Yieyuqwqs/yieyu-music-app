@@ -142,15 +142,9 @@ fun LibraryRoute(
     SnackbarMessageEffect(message, messageSeq, snackbarHostState) { message = null }
 
     // 取消收藏给撤销机会
-    fun toggleFavoriteWithUndo(song: Song) {
-        val wasFavorite = library.favorites.any { it.identityKey() == song.identityKey() }
-        viewModel.toggleFavorite(song)
-        if (wasFavorite) {
-            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
-                viewModel.toggleFavorite(song)
-            }
-        }
-    }
+    fun toggleFavoriteWithUndo(song: Song) = scope.toggleFavoriteWithUndo(
+        snackbarHostState, song, library.favorites.any { it.identityKey() == song.identityKey() }, viewModel::toggleFavorite,
+    )
 
     fun downloadWithMessage(song: Song, quality: AudioQuality) {
         showMessage(

@@ -186,7 +186,7 @@ internal fun AudioSection(
         val curvesReady = remember { NativeAudioBridge.eqPresetCount > 0 }
         Text(
             text = if (curvesReady) {
-                "9 组曲线都是 C 层逐段设计的 31 个数（不是插值）；「关」时完全旁路。"
+                "10 组曲线与老项目预设逐段对齐（峰峰 8~15dB）；「关」时完全旁路。"
             } else {
                 "曲线表没加载（so 不可用）：均衡器暂时不能用，不会拿假曲线糊过去。"
             },

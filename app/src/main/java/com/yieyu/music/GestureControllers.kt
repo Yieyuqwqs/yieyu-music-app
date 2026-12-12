@@ -70,6 +70,7 @@ class GesturePrefs @Inject constructor(
     )
     val state: StateFlow<GestureSettings> = _state.asStateFlow()
 
+    @Synchronized
     fun update(transform: (GestureSettings) -> GestureSettings) {
         val next = transform(_state.value).normalized()
         _state.value = next
@@ -78,6 +79,7 @@ class GesturePrefs @Inject constructor(
 
     fun exportText(): String = GestureSettingsCodec.encode(_state.value)
 
+    @Synchronized
     fun importText(text: String) {
         val decoded = GestureSettingsCodec.decode(text)
         _state.value = decoded
@@ -106,6 +108,49 @@ private fun Context.vibrateOnce() {
     }
 }
 
+/**
+ * 加速度传感器注册（摇一摇 / 敲击切歌共用）：开关开才注册、关就注销，
+ * 回调跑在专用线程上不占主线程。GAME 档约 20ms 一帧：摇的往复峰间隔
+ * 百毫秒级、敲击冲量更短，UI 档会把峰糊成一团。
+ * [onReset] 在注册前与注销后各调一次，清掉检测器的半截状态。
+ */
+internal class AccelerometerRegistration(
+    context: Context,
+    private val listener: SensorEventListener,
+    private val threadName: String,
+    private val onReset: () -> Unit,
+) {
+    private val sensorManager =
+        context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val accelerometer =
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private var sensorThread: HandlerThread? = null
+
+    val sensorAvailable: Boolean get() = accelerometer != null
+
+    fun register() {
+        val manager = sensorManager ?: return
+        val sensor = accelerometer ?: return
+        if (sensorThread != null) return
+        onReset()
+        val thread = HandlerThread(threadName).apply { start() }
+        sensorThread = thread
+        manager.registerListener(
+            listener,
+            sensor,
+            SensorManager.SENSOR_DELAY_GAME,
+            Handler(thread.looper),
+        )
+    }
+
+    fun unregister() {
+        sensorManager?.unregisterListener(listener)
+        sensorThread?.quitSafely()
+        sensorThread = null
+        onReset()
+    }
+}
+
 // ------------------------------------------------------------------ 摇一摇
 
 data class ShakeState(
@@ -125,16 +170,14 @@ class ShakeSkipController @Inject constructor(
     private val gesturePrefs: GesturePrefs,
 ) : SensorEventListener {
 
-    private val sensorManager =
-        context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val accelerometer =
-        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val detector = ShakeSkipDetector()
-    private var sensorThread: HandlerThread? = null
+    private val registration = AccelerometerRegistration(
+        context, this, "shake-skip",
+    ) { detector.reset() }
     private var started = false
 
     private val _state = MutableStateFlow(
-        ShakeState(sensorAvailable = accelerometer != null),
+        ShakeState(sensorAvailable = registration.sensorAvailable),
     )
     val state: StateFlow<ShakeState> = _state.asStateFlow()
 
@@ -144,33 +187,9 @@ class ShakeSkipController @Inject constructor(
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             gesturePrefs.state.collect { settings ->
                 detector.sensitivity = settings.shakeSensitivity
-                if (settings.shakeEnabled) registerSensor() else unregisterSensor()
+                if (settings.shakeEnabled) registration.register() else registration.unregister()
             }
         }
-    }
-
-    private fun registerSensor() {
-        val manager = sensorManager ?: return
-        val sensor = accelerometer ?: return
-        if (sensorThread != null) return
-        detector.reset()
-        val thread = HandlerThread("shake-skip").apply { start() }
-        sensorThread = thread
-        // GAME 档约 20ms：摇的往复峰间隔百毫秒级，UI 档会糊峰；
-        // 只在开关开时注册
-        manager.registerListener(
-            this,
-            sensor,
-            SensorManager.SENSOR_DELAY_GAME,
-            Handler(thread.looper),
-        )
-    }
-
-    private fun unregisterSensor() {
-        sensorManager?.unregisterListener(this)
-        sensorThread?.quitSafely()
-        sensorThread = null
-        detector.reset()
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -530,7 +549,7 @@ class AirGestureController @Inject constructor(
                             return
                         }
                         cameraDevice = device
-                        createSession(device, reader, fpsRange, handler)
+                        createSession(device, reader, fpsRange, handler, gen)
                     }
 
                     override fun onDisconnected(device: CameraDevice) {
@@ -558,13 +577,21 @@ class AirGestureController @Inject constructor(
         reader: ImageReader,
         fpsRange: Range<Int>?,
         handler: Handler,
+        gen: Int,
     ) {
         runCatching {
             device.createCaptureSession(
                 listOf(reader.surface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
-                        session = s
+                        // stop 后迟到的配置回调：自闭会话，不复活已停的相机
+                        // （旧代码直接赋值 session 并起 repeating request，
+                        // 退页后相机可能继续工作、running 却显示 false）
+                        val current = s.takeIf { gen == generation } ?: run {
+                            runCatching { s.close() }
+                            return
+                        }
+                        session = current
                         val request = device
                             .createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                             .apply {
@@ -583,17 +610,22 @@ class AirGestureController @Inject constructor(
                             }
                             .build()
                         runCatching {
-                            s.setRepeatingRequest(request, null, handler)
-                        }.onFailure { fail("摄像头预览启动失败") }
+                            current.setRepeatingRequest(request, null, handler)
+                        }.onFailure {
+                            if (gen == generation) fail("摄像头预览启动失败")
+                        }
                     }
 
                     override fun onConfigureFailed(s: CameraCaptureSession) {
-                        fail("摄像头会话配置失败")
+                        runCatching { s.close() }
+                        if (gen == generation) fail("摄像头会话配置失败")
                     }
                 },
                 handler,
             )
-        }.onFailure { fail("摄像头会话创建失败") }
+        }.onFailure {
+            if (gen == generation) fail("摄像头会话创建失败")
+        }
     }
 
     /** 释放相机全部资源（退页/关开关必调） */

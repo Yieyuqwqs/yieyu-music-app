@@ -233,7 +233,7 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun startTuner() {
-        if (_tuner.value.running) return
+        if (_tuner.value.running || tunerJob?.isActive == true) return
         if (!hasMicPermission()) {
             _tuner.update { it.copy(error = "还没有麦克风权限，授权后才能测音高") }
             return
@@ -244,10 +244,11 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun stopTuner() {
+        // 只置停止标志、running 由录音循环 finally 复位：立刻置 false 会让
+        // 用户在旧循环退出前重启，旧循环随后把新会话的 running 误清、
+        // 两支 AudioRecord 并存。cancel 也打不断阻塞中的 read，无意义
         tunerStopRequested = true
-        tunerJob?.cancel()
-        tunerJob = null
-        _tuner.update { it.copy(running = false, hz = 0f, clarity = 0f, rms = 0f) }
+        _tuner.update { it.copy(hz = 0f, clarity = 0f, rms = 0f) }
     }
 
     /**
@@ -406,7 +407,7 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun startMetronome() {
-        if (_metronome.value.running) return
+        if (_metronome.value.running || metronomeJob?.isActive == true) return
         val core = NativeMetronome(METRONOME_SAMPLE_RATE, channels = 1)
         if (!core.isReady) {
             core.close()
@@ -424,13 +425,12 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun stopMetronome() {
+        // 同调音器：running 由渲染循环 finally 复位，防旧循环误清新会话状态
         metronomeStopRequested = true
         metronomeCore?.stop()
-        metronomeJob?.cancel()
-        metronomeJob = null
         tapTimesMs = emptyList()
         _metronome.update {
-            it.copy(running = false, beatInBar = -1, beatPhase = 0f, tapCount = 0)
+            it.copy(beatInBar = -1, beatPhase = 0f, tapCount = 0)
         }
     }
 

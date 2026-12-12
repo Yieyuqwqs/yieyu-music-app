@@ -357,6 +357,7 @@ class DeviceSceneController @Inject constructor(
     private fun audioManager(): AudioManager? =
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
+    @Synchronized
     private fun updateConfig(transform: (DeviceSceneConfig) -> DeviceSceneConfig) {
         val next = transform(_config.value).normalized()
         _config.value = next

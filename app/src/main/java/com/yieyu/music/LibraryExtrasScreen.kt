@@ -351,7 +351,7 @@ private fun StatsPage(
         }
 
         if (topArtists.isNotEmpty()) {
-            item { StatsSectionTitle("最常听的歌手") }
+            item { SectionLabel("最常听的歌手") }
             itemsIndexed(topArtists, key = { index, artist -> "${artist.artist}#$index" }) { index, artist ->
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -387,7 +387,7 @@ private fun StatsPage(
         }
 
         if (topSongs.isNotEmpty()) {
-            item { StatsSectionTitle("最常听的歌") }
+            item { SectionLabel("最常听的歌") }
             val songs = topSongs.map { it.song }
             itemsIndexed(
                 topSongs,
@@ -488,16 +488,6 @@ private fun WeekBars(week: List<DayPlayStat>) {
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(top = 6.dp),
-    )
-}
-
-@Composable
-private fun StatsSectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
     )
 }
 
@@ -604,7 +594,7 @@ private fun SmartPage(
                 },
             )
         }
-        item { StatsSectionTitle("按平台筛选（收藏 + 歌单）") }
+        item { SectionLabel("按平台筛选（收藏 + 歌单）") }
         if (platformCounts.isEmpty()) {
             item {
                 Text(

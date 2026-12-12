@@ -32,7 +32,7 @@
 | 换房间 | **真无缝**：双内核 A/B，150ms 余弦交叉 | `roomSwitch_crossfadesInsteadOfCutting`（台阶 + 空洞两个不变量） |
 | 关混响 | **淡出 30ms 再关** | `turningReverbOff_fadesInsteadOfCutting` |
 | 31 段 EQ | **真**：31 个 peaking biquad 级联 | `NativeEq31Test` |
-| EQ 预设曲线 | **9 组是"十段插值"的旧数据，待换自研 31 段** | 见第八节待办 |
+| EQ 预设曲线 | **真**：平坦 + 老项目 9 组预设对齐（峰峰 8~15dB，2026-12-13 换回；自研版峰峰 4~9dB 对比度不足已弃） | `NativeEqPresetTest` + 自检规则 34 |
 | 味精（黑胶/胆机） | **真**：软削波 + 噪声 + 6 点 Lagrange 抖晃 + 4× 过采样 | `NativeVinylTest` |
 | 环绕 | **真**：三种模式各有算法（声场/沉浸/旋转） | `NativeSurroundTest` |
 | 头追双耳 | **真**（Steam Audio 链接成功时）；失败则**开关不可用且如实标注** | `NativeHrtfTest`；绝不"假装打开" |
@@ -233,18 +233,18 @@ node tools/ci.mjs failed            # CI 红了，直接抓失败原文
 
 ## 九、还没做（按用户定的顺序）
 
-1. ✅ **自研 9 组 31 段曲线**（2026-11-30 完成）
-   - 唯一真相：`core/native/src/main/cpp/dsp/eq31_presets.h`，9 组各 31 个显式 dB 值
-     （平坦/低音/人声/高音/摇滚/流行/古典/电子/柔和）
+1. ✅ **10 组 31 段曲线**（2026-11-30 自研版完成；2026-12-13 夜雨真机反馈对比度不足，换回老项目 Yieyu-music 预设对齐）
+   - 唯一真相：`core/native/src/main/cpp/dsp/eq31_presets.h`，10 组各 31 个显式 dB 值
+     （平坦/流行/舞曲/摇滚/古典/人声/慢歌/电子乐/重低音/柔和；老十段值经老项目 importTenToThirtyOne 同算法离线插值）
    - 取表通道：`yieyu_eq31_preset_gains` → JNI 挂在 `NativeAudioBridge.nativeEqPresetGains`，不必建会话
    - Kotlin 侧 `EqPreset` 只留 id + 中文名，**不再按频率插值**；取不到表返回 null，界面如实说"不可用"
-   - 防线：自检规则 34（每组 31 值 / ±12dB / 9 组 / Kotlin 禁止自算）+ 仪器测试 `NativeEqPresetTest`（5 例）
+   - 防线：自检规则 34（每组 31 值 / ±12dB / 10 组 / Kotlin 禁止自算）+ 仪器测试 `NativeEqPresetTest`（5 例）
    - 踩坑：审计工具把新数据表当"独立内核"要求 ABI/CMake/测试 → 已在 `tools/audit.mjs` 登记"附属表"
      （SUBORDINATE），而不是造一个假 ABI 文件
 2. ✅ **预设保存/自定义**（2026-12-01 完成）
    - 域层：`EqCurve` + `EqCurves`（校验/清洗，纯函数）+ `EqPresetCodec`（0x1F/0x1E 纯文本，不引序列化库）
    - 存储：`EqPresetStoreImpl`（SharedPreferences 单 key、整表原子写、同名覆盖、读盘绝不抛）
-   - 界面：调音面板内置 9 组下面多一排——用户曲线芯片（点击应用）+「存当前曲线」+ 删除二次确认
+   - 界面：调音面板内置 10 组下面多一排——用户曲线芯片（点击应用）+「存当前曲线」+ 删除二次确认
    - 约定：应用用户曲线走同一个 `setEq(enabled, gains)`，不另开通路；删曲线不改当前声音
    - 防线：`EqPresetCodecTest` 11 例（段数/夹取/NaN/名字清洗/坏记录跳过/版本不认就丢）
 3. 真机长跑（切歌/后台/蓝牙切换下的会话重建计数）

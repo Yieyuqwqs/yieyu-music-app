@@ -1,11 +1,6 @@
 package com.yieyu.music
 
-// ALLOW_MEDIASTORE：仅把用户主动生成的报告图/壁纸图写入相册（insert），
-// 不查询/不扫描本地媒体库
-
-import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -16,28 +11,23 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import androidx.core.content.FileProvider
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.yieyu.core.domain.model.AnnualReport
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.util.LyricWallpaperPlan
-import java.io.File
-import java.io.FileOutputStream
+import com.yieyu.core.ui.darkenArgb
+import com.yieyu.core.ui.ellipsizeText
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * 年度报告分享图与歌词壁纸图的渲染 + 保存/分享。
+ * 年度报告分享图与歌词壁纸图的渲染（保存/分享见 core:ui ImageExport）。
  *
  * 渲染是纯 Canvas 绘制（不截屏 Compose）：尺寸固定、结果可预期，
  * 生成在 IO 线程，预览与分享用同一张 Bitmap，所见即所得。
@@ -60,7 +50,7 @@ object CreativeImageRenderer {
         )
         val canvas = Canvas(bitmap)
         val accent = accentArgb or 0xFF000000.toInt()
-        val dark = darken(accent, 0.32f)
+        val dark = darkenArgb(accent, 0.32f)
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, REPORT_WIDTH.toFloat(), REPORT_HEIGHT.toFloat(),
@@ -225,7 +215,7 @@ object CreativeImageRenderer {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, 0f, size.heightPx.toFloat(),
-                    intArrayOf(darken(accent, 0.45f), AndroidColor.rgb(12, 14, 20)),
+                    intArrayOf(darkenArgb(accent, 0.45f), AndroidColor.rgb(12, 14, 20)),
                     null, Shader.TileMode.CLAMP,
                 )
             }
@@ -277,78 +267,6 @@ object CreativeImageRenderer {
         return bitmap
     }
 
-    // ---------------------------------------------------------- 保存 / 分享
-
-    /** 保存到相册 Pictures/YieYuMusic；返回给用户看的结果文案 */
-    fun saveToGallery(context: Context, bitmap: Bitmap, baseName: String): String {
-        val fileName = "$baseName-${System.currentTimeMillis()}.jpg"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(
-                    MediaStore.Images.Media.RELATIVE_PATH,
-                    Environment.DIRECTORY_PICTURES + "/YieYuMusic",
-                )
-                put(MediaStore.Images.Media.IS_PENDING, 1)
-            }
-            val resolver = context.contentResolver
-            val uri: Uri = resolver.insert(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values,
-            ) ?: return "保存失败：相册不接受写入"
-            val written = runCatching {
-                resolver.openOutputStream(uri)?.use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                } ?: error("no output stream")
-            }.isSuccess
-            if (!written) {
-                runCatching { resolver.delete(uri, null, null) }
-                return "保存失败，请重试"
-            }
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return "已保存到相册 Pictures/YieYuMusic"
-        }
-        val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
-            ?: return "保存失败：外部存储不可用"
-        val file = File(dir, fileName)
-        val written = runCatching {
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            }
-        }.isSuccess
-        return if (written) {
-            "已保存到 ${file.absolutePath}（本机系统版本无法免权限写公共相册）"
-        } else {
-            "保存失败，请重试"
-        }
-    }
-
-    /** 写缓存并拉起系统分享（复用歌词海报的 FileProvider 目录） */
-    fun shareImage(context: Context, bitmap: Bitmap, baseName: String): Boolean {
-        return runCatching {
-            val dir = File(context.cacheDir, "posters").apply { mkdirs() }
-            val file = File(dir, "$baseName-${System.currentTimeMillis()}.jpg")
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            }
-            val uri = FileProvider.getUriForFile(
-                context, "${context.packageName}.fileprovider", file,
-            )
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(
-                Intent.createChooser(intent, "分享图片")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-            true
-        }.getOrDefault(false)
-    }
-
     // -------------------------------------------------------------- 绘制工具
 
     private fun textPaint(sizePx: Float, color: Int, bold: Boolean = false): TextPaint =
@@ -378,7 +296,7 @@ object CreativeImageRenderer {
         topY: Float,
         paint: TextPaint,
         maxWidth: Float,
-    ): Float = drawText(canvas, ellipsize(text, paint, maxWidth), x, topY, paint)
+    ): Float = drawText(canvas, ellipsizeText(text, paint, maxWidth), x, topY, paint)
 
     private fun drawCenteredEllipsized(
         canvas: Canvas,
@@ -388,7 +306,7 @@ object CreativeImageRenderer {
         paint: TextPaint,
         maxWidth: Float,
     ) {
-        val shown = ellipsize(text, paint, maxWidth)
+        val shown = ellipsizeText(text, paint, maxWidth)
         canvas.drawText(shown, centerX - paint.measureText(shown) / 2f, baselineY, paint)
     }
 
@@ -411,26 +329,11 @@ object CreativeImageRenderer {
         canvas.restore()
     }
 
-    private fun ellipsize(text: String, paint: TextPaint, maxWidth: Float): String {
-        if (paint.measureText(text) <= maxWidth) return text
-        var result = text
-        while (result.isNotEmpty() && paint.measureText("$result…") > maxWidth) {
-            result = result.dropLast(1)
-        }
-        return "$result…"
-    }
-
     private fun formatHours(hours: Double): String = when {
         hours >= 100 -> "${hours.toInt()} 小时"
         hours >= 1 -> String.format(Locale.CHINA, "%.1f 小时", hours)
         else -> "${(hours * 60).toInt()} 分钟"
     }
-
-    private fun darken(argb: Int, factor: Float): Int = AndroidColor.rgb(
-        (AndroidColor.red(argb) * factor).toInt(),
-        (AndroidColor.green(argb) * factor).toInt(),
-        (AndroidColor.blue(argb) * factor).toInt(),
-    )
 
     private suspend fun loadCover(
         context: Context,

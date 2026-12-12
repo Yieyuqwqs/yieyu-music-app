@@ -103,15 +103,9 @@ fun PlaylistRoute(
         }
     }
 
-    fun toggleFavoriteWithUndo(song: Song) {
-        val wasFavorite = library.favorites.any { it.identityKey() == song.identityKey() }
-        viewModel.toggleFavorite(song)
-        if (wasFavorite) {
-            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
-                viewModel.toggleFavorite(song)
-            }
-        }
-    }
+    fun toggleFavoriteWithUndo(song: Song) = scope.toggleFavoriteWithUndo(
+        snackbarHostState, song, library.favorites.any { it.identityKey() == song.identityKey() }, viewModel::toggleFavorite,
+    )
 
     var showRename by rememberSaveable { mutableStateOf(false) }
     var cropBitmap by remember { mutableStateOf<Bitmap?>(null) }

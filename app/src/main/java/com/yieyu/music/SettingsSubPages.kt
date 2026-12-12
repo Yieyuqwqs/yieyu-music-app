@@ -171,7 +171,9 @@ private fun GeneralPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Un
     val prefs = remember(context) {
         context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
     }
-    var hapticsEnabled by rememberSaveable {
+    // 不用 rememberSaveable：保存的旧值会在备份恢复改了偏好后回放，
+    // 开关显示与真实门控不一致。每次进页现读偏好才是真相
+    var hapticsEnabled by remember(prefs) {
         mutableStateOf(prefs.getBoolean("haptics_enabled", true))
     }
 

@@ -14,8 +14,6 @@ import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX
 import com.yieyu.core.domain.util.AudioFingerprint
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -73,8 +71,10 @@ class LocalRecognition @Inject constructor(
     @ApplicationContext private val context: Context,
     private val downloads: DownloadRepository,
 ) {
-    private val cacheFile = File(context.filesDir, "recognition_fingerprint_cache.bin")
-    private var cache: LinkedHashMap<String, IntArray>? = null
+    private val fingerprintCache = FingerprintCache(
+        File(context.filesDir, "recognition_fingerprint_cache.bin"),
+        MAX_CACHE_ENTRIES, MAX_FINGERPRINT_FRAMES,
+    )
 
     /** 本地扫描 + 已完成下载合并成识别曲库（去重：同 uri 只留一份） */
     fun libraryEntries(localSongs: List<LocalSong>): List<RecognitionEntry> {
@@ -185,7 +185,7 @@ class LocalRecognition @Inject constructor(
         onProgress: (done: Int, total: Int) -> Unit,
     ): RecognitionOutcome = withContext(Dispatchers.Default) {
         val scoped = entries.take(MAX_LIBRARY)
-        val fingerprints = loadCache()
+        val fingerprints = fingerprintCache.load()
         var failed = 0
         val candidates = mutableListOf<RecognitionCandidate>()
         scoped.forEachIndexed { index, entry ->
@@ -214,7 +214,7 @@ class LocalRecognition @Inject constructor(
             }
             onProgress(index + 1, scoped.size)
         }
-        withContext(Dispatchers.IO) { saveCache(fingerprints) }
+        withContext(Dispatchers.IO) { fingerprintCache.save(fingerprints) }
         RecognitionOutcome(
             candidates = candidates
                 .sortedByDescending { it.similarity }
@@ -223,43 +223,6 @@ class LocalRecognition @Inject constructor(
             libraryCount = entries.size,
             failedCount = failed,
         )
-    }
-
-    // ---------------------------------------------------------------- 指纹缓存
-
-    private fun loadCache(): LinkedHashMap<String, IntArray> {
-        cache?.let { return it }
-        val loaded = LinkedHashMap<String, IntArray>()
-        runCatching {
-            if (cacheFile.isFile) {
-                DataInputStream(cacheFile.inputStream().buffered()).use { input ->
-                    val count = input.readInt().coerceIn(0, MAX_CACHE_ENTRIES)
-                    repeat(count) {
-                        val key = input.readUTF()
-                        val size = input.readInt().coerceIn(0, MAX_FINGERPRINT_FRAMES)
-                        loaded[key] = IntArray(size) { input.readInt() }
-                    }
-                }
-            }
-        }
-        cache = loaded
-        return loaded
-    }
-
-    private fun saveCache(fingerprints: LinkedHashMap<String, IntArray>) {
-        while (fingerprints.size > MAX_CACHE_ENTRIES) {
-            fingerprints.remove(fingerprints.keys.first())
-        }
-        runCatching {
-            DataOutputStream(cacheFile.outputStream().buffered()).use { output ->
-                output.writeInt(fingerprints.size)
-                fingerprints.forEach { (key, fingerprint) ->
-                    output.writeUTF(key)
-                    output.writeInt(fingerprint.size)
-                    fingerprint.forEach { output.writeInt(it) }
-                }
-            }
-        }
     }
 
     // ---------------------------------------------------------------- 整曲解码

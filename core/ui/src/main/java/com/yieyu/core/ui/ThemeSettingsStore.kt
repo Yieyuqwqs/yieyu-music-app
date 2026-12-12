@@ -48,6 +48,9 @@ class ThemeSettingsStore @Inject constructor(
         )
     }
 
+    // update 本身原子，但随后读 value 落盘不在同一临界区：并发改时
+    // 旧快照可能后落盘，重启后设置回退。串行化整段
+    @Synchronized
     override fun update(transform: (ThemeSettings) -> ThemeSettings) {
         _settings.update { transform(it).normalized() }
         prefs.edit()

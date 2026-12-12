@@ -31,9 +31,14 @@ class TempoKeyCache(context: Context) {
         private set
 
     suspend fun load() {
-        val raw = runCatching {
+        // 取消不能当读失败吞掉：吞了会把空表当已加载、清掉内存镜像
+        val raw = try {
             appContext.tempoKeyStore.data.first()[KEY_ENTRIES]
-        }.getOrNull()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
         synchronized(entries) {
             entries.clear()
             entries.putAll(TempoKeyCacheCodec.decode(raw))

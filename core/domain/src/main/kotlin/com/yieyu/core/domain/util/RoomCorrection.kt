@@ -361,13 +361,6 @@ object RoomCorrection {
         return if (count == 0) 0f else sqrt(sum / count).toFloat()
     }
 
-    private fun amplitudeToDb(amplitude: Float): Float =
-        if (amplitude.isFinite() && amplitude > 0f) {
-            (20.0 * log10(amplitude.toDouble())).toFloat()
-        } else {
-            -120f
-        }
-
     /** 迭代基-2 FFT（原地，double 精度；size 须为 2 的幂） */
     private fun fft(re: DoubleArray, im: DoubleArray) {
         val n = re.size

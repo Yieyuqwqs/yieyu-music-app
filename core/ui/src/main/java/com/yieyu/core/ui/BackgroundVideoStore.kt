@@ -85,13 +85,7 @@ class BackgroundVideoStore @Inject constructor(
             }
         }
 
-    fun deleteIfOurs(path: String?) {
-        if (path.isNullOrBlank()) return
-        val file = File(path)
-        if (file.parentFile?.absolutePath == dir.absolutePath) {
-            runCatching { file.delete() }
-        }
-    }
+    fun deleteIfOurs(path: String?) = dir.deleteChildIfOurs(path)
 
     private fun copyUri(uri: Uri, dest: File): Boolean = try {
         val input = context.contentResolver.openInputStream(uri) ?: return false

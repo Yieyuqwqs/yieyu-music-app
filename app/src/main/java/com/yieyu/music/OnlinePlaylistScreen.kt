@@ -66,15 +66,9 @@ fun OnlinePlaylistRoute(
     SnackbarMessageEffect(state.message, state.messageSeq, snackbarHostState, viewModel::consumeMessage)
 
     // 取消收藏给撤销机会
-    fun toggleFavoriteWithUndo(song: Song) {
-        val wasFavorite = song.identityKey() in state.favoriteKeys
-        viewModel.toggleFavorite(song)
-        if (wasFavorite) {
-            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
-                viewModel.toggleFavorite(song)
-            }
-        }
-    }
+    fun toggleFavoriteWithUndo(song: Song) = scope.toggleFavoriteWithUndo(
+        snackbarHostState, song, song.identityKey() in state.favoriteKeys, viewModel::toggleFavorite,
+    )
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {

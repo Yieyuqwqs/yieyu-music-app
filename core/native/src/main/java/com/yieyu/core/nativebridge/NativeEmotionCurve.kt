@@ -13,7 +13,6 @@ object NativeEmotionCurve {
         val climaxes: List<Climax>,
         /** 有真实音频能量的段占比 0..1（界面如实标注覆盖） */
         val energyCoverage: Float,
-        val meanIntensity: Float,
     )
 
     /**
@@ -44,7 +43,7 @@ object NativeEmotionCurve {
             val climaxes = (0 until written).map { i ->
                 Climax(climaxRaw[i * 3], climaxRaw[i * 3 + 1], climaxRaw[i * 3 + 2])
             }
-            Curve(intensity, mood, climaxes, meta[0], meta[1])
+            Curve(intensity, mood, climaxes, meta[0])
         } catch (e: LinkageError) {
             null
         }

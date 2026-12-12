@@ -212,16 +212,6 @@ private fun PlaygroundCard(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
-    )
-}
-
-@Composable
 private fun HintText(text: String) {
     Text(
         text = text,

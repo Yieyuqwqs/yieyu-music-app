@@ -429,3 +429,41 @@ internal fun CoroutineScope.showUndoSnackbar(
         if (result == SnackbarResult.ActionPerformed) onUndo()
     }
 }
+
+/** 列表分区标题（大）：歌手 / 发现页共用。名带 Catalog 前缀避开各页私有的 SectionTitle */
+@Composable
+internal fun CatalogSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+    )
+}
+
+/** 列表分区标题（小）：统计 / 场景页共用 */
+@Composable
+internal fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 20.dp, top = 14.dp, bottom = 2.dp),
+    )
+}
+
+/**
+ * 收藏切换 + 取消收藏时的撤销条（目录类页面共用）。
+ * [wasFavorite] 必须在切换前由调用方按自己的状态源判定，切换后就判不准了。
+ */
+internal fun CoroutineScope.toggleFavoriteWithUndo(
+    hostState: SnackbarHostState,
+    song: Song,
+    wasFavorite: Boolean,
+    toggle: (Song) -> Unit,
+) {
+    toggle(song)
+    if (wasFavorite) {
+        showUndoSnackbar(hostState, "已取消收藏「${song.title}」") { toggle(song) }
+    }
+}

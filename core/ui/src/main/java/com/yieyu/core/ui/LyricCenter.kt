@@ -136,9 +136,14 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
             nowMs, fingerDownAtMs, manualPauseUntilMs,
             scrollInProgress, programmaticScroll, programmaticGraceUntilMs,
         )
-        // so 不可用：手指/暂停期/惯性任一成立即暂停（结构兜底）
-        else -> fingerDownAtMs > 0L || nowMs < manualPauseUntilMs ||
-            (scrollInProgress && !programmaticScroll)
+        // so 不可用：与 native 同口径的时间判定——手指按下超时且没在滚
+        // 视为 DragInteraction 丢失自动过期，否则 awaitManualEnd 永等、
+        // 歌词再也不居中（正是新控制器要根除的沉底路径）
+        else -> (fingerDownAtMs > 0L &&
+            (scrollInProgress || nowMs - fingerDownAtMs < MANUAL_PAUSE_MS)) ||
+            nowMs < manualPauseUntilMs ||
+            (scrollInProgress && !programmaticScroll &&
+                nowMs > programmaticGraceUntilMs)
     }
 
     /** 当前行距目标中心的偏差；不在可见区按最近可见行外推，无可见项为 null */
@@ -371,6 +376,9 @@ fun rememberLyricCenterState(
     val animationEnabledState = rememberUpdatedState(animationEnabled)
     val scrollDurationState = rememberUpdatedState(scrollDurationMs)
     val viewportState = rememberUpdatedState(viewportPx)
+    // 行高估算随密度变化（折叠屏展开/显示大小调整）：控制器 effect 不重启，
+    // 必须读最新值，不能捕获首帧的估算一直用下去
+    val estimatedItemPxState = rememberUpdatedState(estimatedItemPx)
 
     // 输入信号一：手指拖拽（按下/松手只记时间戳，判定在控制器）
     LaunchedEffect(center, linesKey) {
@@ -421,7 +429,7 @@ fun rememberLyricCenterState(
                 targetIndexState = targetIndexState,
                 desiredCenterState = desiredCenterState,
                 contentPaddingState = contentPaddingState,
-                estimatedItemPx = estimatedItemPx,
+                estimatedItemPx = estimatedItemPxState.value,
                 animationEnabledState = animationEnabledState,
                 scrollDurationState = scrollDurationState,
             )

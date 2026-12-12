@@ -435,8 +435,8 @@ class PracticeHearingViewModel @Inject constructor(
         }
         // 回放录音时暂停伴奏，避免两路声音叠在一起
         if (player.state.value.isPlaying) player.pause()
+        val mp = MediaPlayer()
         try {
-            val mp = MediaPlayer()
             mp.setDataSource(file.absolutePath)
             mp.setOnCompletionListener { stopRecordingPlayback() }
             mp.prepare()
@@ -444,6 +444,9 @@ class PracticeHearingViewModel @Inject constructor(
             recordingPlayer = mp
             _state.update { it.copy(isPlayingRecording = true) }
         } catch (e: Exception) {
+            // prepare/start 失败也要释放：MediaPlayer 占原生解码资源，
+            // 只靠 GC 回收会让反复点回放把资源耗尽
+            runCatching { mp.release() }
             message("录音回放失败：${e.message ?: "未知错误"}")
         }
     }

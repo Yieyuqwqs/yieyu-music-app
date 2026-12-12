@@ -1,10 +1,6 @@
 package com.yieyu.feature.player
 
-// ALLOW_MEDIASTORE：仅把用户主动生成的歌词海报写入相册（insert），不查询/不扫描本地媒体库
-
-import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -12,10 +8,6 @@ import android.graphics.Color as AndroidColor
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
-import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -63,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.core.content.FileProvider
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -71,9 +62,12 @@ import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.darkenArgb
+import com.yieyu.core.ui.ellipsizeText
 import com.yieyu.core.ui.lyricTypeface
+import com.yieyu.core.ui.saveImageBitmapToGallery
+import com.yieyu.core.ui.shareImageBitmap
 import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -244,7 +238,7 @@ fun LyricPosterDialog(
                             busy = true
                             scope.launch {
                                 val ok = withContext(Dispatchers.IO) {
-                                    shareImageBitmap(context, bitmap, "分享歌词海报")
+                                    shareImageBitmap(context, bitmap, "lyric-poster", "分享歌词海报")
                                 }
                                 busy = false
                                 if (!ok) {
@@ -488,100 +482,4 @@ internal fun drawBlurredCoverFill(
         paint,
     )
     if (small != source) small.recycle()
-}
-
-internal fun darkenArgb(argb: Int, factor: Float): Int = AndroidColor.rgb(
-    (AndroidColor.red(argb) * factor).toInt(),
-    (AndroidColor.green(argb) * factor).toInt(),
-    (AndroidColor.blue(argb) * factor).toInt(),
-)
-
-internal fun ellipsizeText(text: String, paint: TextPaint, maxWidth: Float): String {
-    if (paint.measureText(text) <= maxWidth) return text
-    var result = text
-    while (result.isNotEmpty() && paint.measureText("$result…") > maxWidth) {
-        result = result.dropLast(1)
-    }
-    return "$result…"
-}
-
-/** 写缓存并拉起系统分享图片（FileProvider 授权读；海报/故事卡共用） */
-internal fun shareImageBitmap(context: Context, bitmap: Bitmap, chooserTitle: String): Boolean {
-    return runCatching {
-        val dir = File(context.cacheDir, "posters").apply { mkdirs() }
-        val file = File(dir, "lyric-poster-${System.currentTimeMillis()}.jpg")
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-        }
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            file,
-        )
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "image/jpeg"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(
-            Intent.createChooser(intent, chooserTitle)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        true
-    }.getOrDefault(false)
-}
-
-/**
- * 保存到相册：API 29+ 写 MediaStore Pictures/YieYuMusic（无需存储权限）；
- * 更低版本没有免权限写公共相册的路，落到 App 外部目录并如实告知路径，
- * 不为这一件事申请 WRITE_EXTERNAL_STORAGE。
- */
-internal fun saveImageBitmapToGallery(
-    context: Context,
-    bitmap: Bitmap,
-    baseName: String,
-): String {
-    val fileName = "$baseName-${System.currentTimeMillis()}.jpg"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(
-                MediaStore.Images.Media.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/YieYuMusic",
-            )
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri: Uri = resolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values,
-        ) ?: return "保存失败：相册不接受写入"
-        val written = runCatching {
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            } ?: error("no output stream")
-        }.isSuccess
-        if (!written) {
-            runCatching { resolver.delete(uri, null, null) }
-            return "保存失败，请重试"
-        }
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return "已保存到相册 Pictures/YieYuMusic"
-    }
-    val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
-        ?: return "保存失败：外部存储不可用"
-    val file = File(dir, fileName)
-    val written = runCatching {
-        FileOutputStream(file).use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-        }
-    }.isSuccess
-    return if (written) {
-        "已保存到 ${file.absolutePath}（本机系统版本无法免权限写公共相册）"
-    } else {
-        "保存失败，请重试"
-    }
 }

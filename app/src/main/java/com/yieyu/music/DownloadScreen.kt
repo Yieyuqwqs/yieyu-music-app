@@ -118,15 +118,9 @@ fun DownloadRoute(
         }
     }
 
-    fun toggleFavoriteWithUndo(song: Song) {
-        val wasFavorite = viewModel.isFavorite(song)
-        viewModel.toggleFavorite(song)
-        if (wasFavorite) {
-            scope.showUndoSnackbar(snackbarHostState, "已取消收藏「${song.title}」") {
-                viewModel.toggleFavorite(song)
-            }
-        }
-    }
+    fun toggleFavoriteWithUndo(song: Song) = scope.toggleFavoriteWithUndo(
+        snackbarHostState, song, viewModel.isFavorite(song), viewModel::toggleFavorite,
+    )
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult

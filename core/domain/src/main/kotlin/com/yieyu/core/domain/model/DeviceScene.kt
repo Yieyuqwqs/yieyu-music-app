@@ -390,30 +390,12 @@ object DeviceSceneCodec {
     private fun format(value: Float): String =
         String.format(java.util.Locale.US, "%.3f", value)
 
-    private fun escape(value: String): String = value
-        .replace("\\", "\\\\")
-        .replace("=", "\\e")
-        .replace("\n", "\\n")
-        .replace(".", "\\d")
+    /** key=value 行式格式的转义表：等号与点是分隔符，也要转义 */
+    private val codec = BackslashCodec(
+        mapOf('\\' to '\\', '=' to 'e', '\n' to 'n', '.' to 'd'),
+    )
 
-    private fun unescape(value: String): String {
-        val out = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val c = value[i]
-            if (c == '\\' && i + 1 < value.length) {
-                when (value[i + 1]) {
-                    '\\' -> { out.append('\\'); i += 2 }
-                    'e' -> { out.append('='); i += 2 }
-                    'n' -> { out.append('\n'); i += 2 }
-                    'd' -> { out.append('.'); i += 2 }
-                    else -> { out.append(c); i++ }
-                }
-            } else {
-                out.append(c)
-                i++
-            }
-        }
-        return out.toString()
-    }
+    private fun escape(value: String): String = codec.escape(value)
+
+    private fun unescape(value: String): String = codec.unescape(value)
 }

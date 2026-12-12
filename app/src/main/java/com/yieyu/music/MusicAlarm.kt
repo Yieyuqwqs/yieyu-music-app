@@ -213,6 +213,8 @@ object MusicAlarmStore {
         }
     }
 
+    // 接收器/设置页/备份恢复多线程改同一份：串行化防贪睡状态被旧快照覆盖
+    @Synchronized
     fun update(
         context: Context,
         transform: (MusicAlarmSettings) -> MusicAlarmSettings,

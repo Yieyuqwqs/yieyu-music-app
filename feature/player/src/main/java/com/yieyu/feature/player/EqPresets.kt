@@ -3,7 +3,7 @@ package com.yieyu.feature.player
 import com.yieyu.core.nativebridge.NativeAudioBridge
 
 /**
- * 31 段均衡的 9 组曲线。
+ * 31 段均衡的 10 组曲线（平坦 + 老项目 Yieyu-music 的 9 组预设）。
  *
  * 关键设计：**曲线表的唯一真相在 C++**（`core/native/src/main/cpp/dsp/eq31_presets.h`）。
  *
@@ -26,14 +26,16 @@ internal val EQ_BAND_HZ = intArrayOf(
 enum class EqPreset(val label: String, val nativeId: Int) {
     OFF("关", -1),
     FLAT("平坦", 0),
-    BASS("低音", 1),
-    VOCAL("人声", 2),
-    TREBLE("高音", 3),
-    ROCK("摇滚", 4),
-    POP("流行", 5),
-    CLASSICAL("古典", 6),
-    ELECTRONIC("电子", 7),
-    SOFT("柔和", 8),
+    POP("流行", 1),
+    DANCE("舞曲", 2),
+    ROCK("摇滚", 3),
+    CLASSICAL("古典", 4),
+    VOCAL("人声", 5),
+    SLOW("慢歌", 6),
+    ELECTRONIC("电子乐", 7),
+    // 枚举名保留 BASS：存量设置里存的是这个名字，改名会让已选重低音的用户掉回「关」
+    BASS("重低音", 8),
+    SOFT("柔和", 9),
     ;
 
     /** OFF 时 C 侧完全旁路（只做 memcpy） */

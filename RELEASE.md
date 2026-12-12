@@ -80,7 +80,7 @@ QQ/汽水需登录、付费内容靠用户自己账号），已知限制见 `FEA
 | 明文密钥审计 | 无硬编码 key/secret/token；`SCRIPT_INFO_TOKEN` 是占位符非凭据；盐已编码（上） | 已扫 |
 | 证书固定 | 只 pin 默认网关 host、平台域名永不 pin；pin 经 `GATEWAY_CERT_PINS` 注入且须 ≥2 个（主+备用）才启用；用户改 BASE_URL 到其它 host 即绕开，不锁死 | 机制就绪，**pin 值未注入 = 未启用** |
 | 16KB 页大小 | 自有 .so 在 CMake 按 16KB 对齐（arm64/x86_64），`useLegacyPackaging=false`；CI 用 `zipalign -P 16` 报告 | 自有库已对齐；预编译 .so（QuickJS/Steam Audio）待 CI 报告确认 |
-| 发布签名 | keystore 不入仓，CI secrets 注入（下）；无密钥时 debug 签名兜底 + 构建日志警告；versionCode 单调递增、versionName 与 tag `vX.Y.Z` 对齐，可经 `VERSION_CODE/VERSION_NAME` 注入 | 机制就绪，**正式 keystore 待配置** |
+| 发布签名 | keystore 不入仓，CI secrets 注入（下）；无密钥时 debug 签名兜底 + 构建日志警告；正式版 `versionName = 0.0.0.1`（tag `v0.0.0.1`，定义在 `app/build.gradle.kts`，CI 不注入 `VERSION_NAME`）；`versionCode` 与之解耦、由 CI 以 `github.run_number` 注入单调递增、永不回退（覆盖更新靠它判定，绝不随 versionName 归零），可经 `VERSION_CODE/VERSION_NAME` 注入覆盖 | 机制就绪，**正式 keystore 待配置** |
 
 ### 正式发布前要配的 GitHub Secrets
 

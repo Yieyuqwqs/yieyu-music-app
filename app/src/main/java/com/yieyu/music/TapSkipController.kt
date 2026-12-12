@@ -4,10 +4,7 @@ import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -49,13 +46,10 @@ class TapSkipController @Inject constructor(
 ) : SensorEventListener {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val sensorManager =
-        context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val accelerometer =
-        sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-
     private val detector = TapSkipDetector()
-    private var sensorThread: HandlerThread? = null
+    private val registration = AccelerometerRegistration(
+        context, this, "tap-skip",
+    ) { detector.reset() }
     private var started = false
 
     private val _state = MutableStateFlow(
@@ -66,7 +60,7 @@ class TapSkipController @Inject constructor(
                     prefs.getString(KEY_SENSITIVITY, null) ?: TapSensitivity.MEDIUM.name,
                 )
             }.getOrDefault(TapSensitivity.MEDIUM),
-            sensorAvailable = accelerometer != null,
+            sensorAvailable = registration.sensorAvailable,
         ),
     )
     val state: StateFlow<TapSkipState> = _state.asStateFlow()
@@ -76,14 +70,14 @@ class TapSkipController @Inject constructor(
         if (started) return
         started = true
         detector.sensitivity = _state.value.sensitivity
-        if (_state.value.enabled) registerSensor()
+        if (_state.value.enabled) registration.register()
     }
 
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
         _state.value = _state.value.copy(enabled = enabled)
         if (!started) return
-        if (enabled) registerSensor() else unregisterSensor()
+        if (enabled) registration.register() else registration.unregister()
     }
 
     fun setSensitivity(sensitivity: TapSensitivity) {
@@ -96,30 +90,6 @@ class TapSkipController @Inject constructor(
     fun applyBackup(enabled: Boolean?, sensitivity: TapSensitivity?) {
         sensitivity?.let { setSensitivity(it) }
         enabled?.let { setEnabled(it) }
-    }
-
-    private fun registerSensor() {
-        val manager = sensorManager ?: return
-        val sensor = accelerometer ?: return
-        if (sensorThread != null) return
-        detector.reset()
-        val thread = HandlerThread("tap-skip").apply { start() }
-        sensorThread = thread
-        // GAME 档约 20ms 一帧：敲击冲量短，UI 档会把双敲糊成一团；
-        // 只在开关开时注册，加速度计本身功耗很低
-        manager.registerListener(
-            this,
-            sensor,
-            SensorManager.SENSOR_DELAY_GAME,
-            Handler(thread.looper),
-        )
-    }
-
-    private fun unregisterSensor() {
-        sensorManager?.unregisterListener(this)
-        sensorThread?.quitSafely()
-        sensorThread = null
-        detector.reset()
     }
 
     override fun onSensorChanged(event: SensorEvent) {

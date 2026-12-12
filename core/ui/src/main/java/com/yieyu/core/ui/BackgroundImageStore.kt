@@ -219,13 +219,7 @@ class BackgroundImageStore @Inject constructor(
     }
 
     /** 换图成功后删旧图；只删自己目录里的文件，防误删外部路径 */
-    fun deleteIfOurs(path: String?) {
-        if (path.isNullOrBlank()) return
-        val file = File(path)
-        if (file.parentFile?.absolutePath == dir.absolutePath) {
-            runCatching { file.delete() }
-        }
-    }
+    fun deleteIfOurs(path: String?) = dir.deleteChildIfOurs(path)
 
     /** 从已导入的背景图重新提取主色（用户点「从背景图取色」时用） */
     suspend fun extractAccentFromFile(path: String): Int? = withContext(Dispatchers.IO) {
@@ -438,5 +432,14 @@ class BackgroundImageStore @Inject constructor(
         const val MAX_RAW_BYTES = 64L * 1024 * 1024
         const val JPEG_QUALITY = 88
         const val ALPHA_OPAQUE: Int = 0xFF000000.toInt()
+    }
+}
+
+/** 换图/换视频成功后删旧文件；只删自己目录里的，防误删外部路径（图片/视频 store 共用） */
+internal fun File.deleteChildIfOurs(path: String?) {
+    if (path.isNullOrBlank()) return
+    val file = File(path)
+    if (file.parentFile?.absolutePath == absolutePath) {
+        runCatching { file.delete() }
     }
 }

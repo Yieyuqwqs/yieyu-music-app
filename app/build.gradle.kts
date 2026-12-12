@@ -34,11 +34,13 @@ if (!hasReleaseSigning) {
     )
 }
 
-// 版本规范：versionCode 单调递增（每次分发 +1，永不回退）；
-// versionName 用语义化 X.Y.Z，与 git tag vX.Y.Z 对齐。
-// CI 打 tag 时经 VERSION_CODE / VERSION_NAME 注入，本地默认如下。
+// 版本规范：正式版 versionName = 0.0.0.1（四段式，与 git tag v0.0.0.1 对齐）。
+// versionCode 与 versionName 解耦、单调递增：CI 以 github.run_number 注入
+// （每次分发 +1、永不回退），覆盖更新靠它判定新旧，绝不随 versionName 归零。
+// CI 不注入 VERSION_NAME，下面的默认值即 debug/release 两作业的正式版本号；
+// 仍可经 VERSION_CODE / VERSION_NAME 环境变量或 -P 属性注入覆盖。
 val appVersionCode: Int = releaseProp("VERSION_CODE")?.toIntOrNull() ?: 2
-val appVersionName: String = releaseProp("VERSION_NAME") ?: "1.0.1"
+val appVersionName: String = releaseProp("VERSION_NAME") ?: "0.0.0.1"
 
 // TamperCheck 的预期签名指纹（SHA-256，逗号分隔可多值，轮换期并存）；
 // 未注入 = 不判签名（正式 keystore 就绪后由 CI secrets 注入，见 RELEASE.md）

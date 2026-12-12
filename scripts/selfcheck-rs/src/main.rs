@@ -2037,13 +2037,13 @@ fn checkEqPresets(files: &[SourceFile]) -> Vec<Problem> {
         }
     }
 
-    if found != 9 {
+    if found != 10 {
         problems.push(problem(
             "eq-presets",
             &header.path,
             0,
             format!(
-                "曲线组数是 {}，界面与 C 侧约定 9 组（组数变了要同步 EqPreset 枚举与仪器测试）",
+                "曲线组数是 {}，界面与 C 侧约定 10 组（组数变了要同步 EqPreset 枚举与仪器测试）",
                 found
             ),
         ));
@@ -4823,9 +4823,9 @@ fn selftest() -> i32 {
   fn preset_header() -> &'static str {
     "core/native/src/main/cpp/dsp/eq31_presets.h"
   }
-  fn nine_tables(extra: &dyn Fn(usize) -> String) -> String {
+  fn ten_tables(extra: &dyn Fn(usize) -> String) -> String {
     let mut rows: Vec<String> = Vec::new();
-    for i in 0..9 {
+    for i in 0..10 {
       rows.push(format!(
         "static const float k{}[EQ31_PRESET_BANDS] = {{{}}};",
         i,
@@ -4833,7 +4833,7 @@ fn selftest() -> i32 {
       ));
     }
     format!(
-      "namespace yieyu {{\nconstexpr int EQ31_PRESET_COUNT = 9;\nconstexpr int EQ31_PRESET_BANDS = 31;\n{}\n}}\n",
+      "namespace yieyu {{\nconstexpr int EQ31_PRESET_COUNT = 10;\nconstexpr int EQ31_PRESET_BANDS = 31;\n{}\n}}\n",
       rows.join("\n")
     )
   }
@@ -4853,20 +4853,20 @@ fn selftest() -> i32 {
     "package p\nenum class EqPreset(val nativeId: Int) { OFF(\"关\", -1) }\n";
 
   expect!(
-    "规则34 九组各 31 个值放行",
-    checkEqPresets(&preset_fixture(&nine_tables(&|_| thirty_one("0")), PRESET_KT_OK)),
+    "规则34 十组各 31 个值放行",
+    checkEqPresets(&preset_fixture(&ten_tables(&|_| thirty_one("0")), PRESET_KT_OK)),
     0,
   );
   expect!(
     "规则34 少一个值必须报（整段错位）",
-    checkEqPresets(&preset_fixture(&nine_tables(&|i| if i == 3 { thirty_one("0")[..thirty_one("0").len() - 2].to_string() } else { thirty_one("0") }), PRESET_KT_OK)),
+    checkEqPresets(&preset_fixture(&ten_tables(&|i| if i == 3 { thirty_one("0")[..thirty_one("0").len() - 2].to_string() } else { thirty_one("0") }), PRESET_KT_OK)),
   );
   expect!(
     "规则34 增益超 ±12 必须报",
-    checkEqPresets(&preset_fixture(&nine_tables(&|i| if i == 2 { format!("20,{}", thirty_one("0")) } else { thirty_one("0") }), PRESET_KT_OK)),
+    checkEqPresets(&preset_fixture(&ten_tables(&|i| if i == 2 { format!("20,{}", thirty_one("0")) } else { thirty_one("0") }), PRESET_KT_OK)),
   );
   expect!(
-    "规则34 组数不是 9 要报",
+    "规则34 组数不是 10 要报",
     checkEqPresets(&preset_fixture(
       &format!(
         "namespace yieyu {{\nconstexpr int EQ31_PRESET_BANDS = 31;\nstatic const float k0[EQ31_PRESET_BANDS] = {{{}}};\n}}\n",
@@ -4878,14 +4878,14 @@ fn selftest() -> i32 {
   expect!(
     "规则34 Kotlin 里重新插值算曲线必须报",
     checkEqPresets(&preset_fixture(
-      &nine_tables(&|_| thirty_one("0")),
+      &ten_tables(&|_| thirty_one("0")),
       "package p\nfun gains(hz: Int) = when { hz <= 80 -> 6f\n else -> 0f }\n",
     )),
   );
   expect!(
     "规则34 注释里讲插值历史不算",
     checkEqPresets(&preset_fixture(
-      &nine_tables(&|_| thirty_one("0")),
+      &ten_tables(&|_| thirty_one("0")),
       "package p\n// 以前是 hz <= 80 -> 6f 那种插值\nval a = 1\n",
     )),
     0,

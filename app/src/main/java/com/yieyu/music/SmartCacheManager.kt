@@ -77,8 +77,9 @@ class SmartCacheManager @Inject constructor(
     private var started = false
     private var debounceJob: Job? = null
 
-    /** 失败退避：身份键 → 失败时刻，自动轮次 6 小时内不重试同一首 */
-    private val failedAt = HashMap<String, Long>()
+    /** 失败退避：身份键 → 失败时刻，自动轮次 6 小时内不重试同一首。
+     *  手动 refreshNow 在界面线程 clear、轮次在 IO 线程读写，必须并发安全 */
+    private val failedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = scheduleRound()
@@ -195,6 +196,8 @@ class SmartCacheManager @Inject constructor(
                     }
                     .map { it.identityKey }
                     .toSet()
+                // 过期退避条目顺手清掉，表不随进程寿命无限长
+                failedAt.entries.removeAll { now - it.value >= FAILURE_BACKOFF_MS }
                 val candidates = SmartCachePolicy.candidates(snapshot, satisfiedKeys)
                     .filter { song ->
                         manual || (failedAt["${song.source.name}|${song.id}"]

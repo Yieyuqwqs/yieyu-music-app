@@ -93,6 +93,9 @@ object AppPrefs {
         )
     }
 
+    // 备份恢复在 IO 线程、设置页在主线程并发改：读-改-写-落盘必须串行，
+    // 否则后写者拿旧快照整表覆盖，先改的那项静默丢失
+    @Synchronized
     fun update(transform: (AppPrefsState) -> AppPrefsState) {
         val next = transform(_state.value)
         _state.value = next

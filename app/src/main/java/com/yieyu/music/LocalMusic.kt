@@ -257,23 +257,29 @@ class LocalMusicViewModel @Inject constructor(
         val raw = prefs.getString(KEY_SONGS, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
-            List(array.length()) { i ->
-                val o = array.getJSONObject(i)
-                LocalSong(
-                    uri = o.getString("uri"),
-                    title = o.getString("title"),
-                    artist = o.optString("artist", "未知歌手"),
-                    album = o.optString("album").takeIf { it.isNotEmpty() },
-                    durationMs = o.optLong("durationMs"),
-                    sizeBytes = o.optLong("sizeBytes", -1L),
-                    coverPath = o.optString("coverPath").takeIf { it.isNotEmpty() },
-                    releaseYear = o.optInt("releaseYear", 0).takeIf { it in 1900..2100 },
-                )
+            // 逐条容错：一条坏数据只丢那一条，不能整份本地列表变空
+            (0 until array.length()).mapNotNull { i ->
+                runCatching {
+                    val o = array.getJSONObject(i)
+                    LocalSong(
+                        uri = o.getString("uri"),
+                        title = o.getString("title"),
+                        artist = o.optString("artist", "未知歌手"),
+                        album = o.optString("album").takeIf { it.isNotEmpty() },
+                        durationMs = o.optLong("durationMs"),
+                        sizeBytes = o.optLong("sizeBytes", -1L),
+                        coverPath = o.optString("coverPath")
+                            .takeIf { it.isNotEmpty() },
+                        releaseYear = o.optInt("releaseYear", 0)
+                            .takeIf { it in 1900..2100 },
+                    )
+                }.getOrNull()
             }
         }.getOrDefault(emptyList())
     }
 
     private fun saveSongs(songs: List<LocalSong>) {
+        pruneOrphanCovers(songs)
         val array = JSONArray()
         songs.forEach { song ->
             array.put(
@@ -291,7 +297,31 @@ class LocalMusicViewModel @Inject constructor(
         prefs.edit().putString(KEY_SONGS, array.toString()).apply()
     }
 
+    /**
+     * 删掉不再被列表引用的内嵌封面文件：移除/清空/重扫后旧封面
+     * 以前永远留在 filesDir/local_covers 无人清理（存储清理页也不管它）。
+     * 只删本目录文件；10 分钟内动过的不删，防并发扫描刚写的新封面
+     * 还没进列表就被误删（与主题残留清理同口径）。
+     */
+    private fun pruneOrphanCovers(songs: List<LocalSong>) {
+        val referenced = songs.mapNotNull { it.coverPath }
+            .map { File(it).absolutePath }.toSet()
+        val dir = File(context.filesDir, "local_covers")
+        val freshBefore = System.currentTimeMillis() - ORPHAN_COVER_FRESH_MS
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                dir.listFiles()
+                    ?.filter { file ->
+                        file.isFile && file.absolutePath !in referenced &&
+                            file.lastModified() < freshBefore
+                    }
+                    ?.forEach { it.delete() }
+            }
+        }
+    }
+
     private companion object {
+        const val ORPHAN_COVER_FRESH_MS = 10 * 60 * 1000L
         const val KEY_DIR_URI = "dir_uri"
         const val KEY_DIR_LABEL = "dir_label"
         const val KEY_SONGS = "songs"

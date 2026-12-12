@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 9 组 31 段原生曲线的仪器测试（唯一真相在 `dsp/eq31_presets.h`）。
+ * 10 组 31 段原生曲线的仪器测试（唯一真相在 `dsp/eq31_presets.h`）。
  *
  * 这里断言的都是"错了会静默失效"的地方：
  * 1. 组数 = 9，每组正好 31 段（少一个值，后面所有段全部错位，声音会怪但不会报错）
@@ -23,7 +23,7 @@ class NativeEqPresetTest {
     @Test
     fun bridgeLoadsAndKnowsNinePresets() {
         assertTrue("libyieyu_native 没加载", NativeAudioBridge.isAvailable)
-        assertEquals("内置曲线组数变了：界面与 C 侧会不同步", 9, NativeAudioBridge.eqPresetCount)
+        assertEquals("内置曲线组数变了：界面与 C 侧会不同步", 10, NativeAudioBridge.eqPresetCount)
     }
 
     @Test

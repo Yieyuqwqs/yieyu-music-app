@@ -23,6 +23,8 @@ import com.yieyu.core.domain.util.TagInspection
 import com.yieyu.core.domain.util.TranscodeTarget
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.PlaybackState
+import com.yieyu.core.ui.saveImageBitmapToGallery
+import com.yieyu.core.ui.shareImageBitmap
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -197,7 +199,7 @@ class CreativeToolsViewModel @Inject constructor(
     fun saveImage(bitmap: Bitmap, baseName: String) {
         runBusy("正在保存图片…") {
             val result = withContext(Dispatchers.IO) {
-                CreativeImageRenderer.saveToGallery(context, bitmap, baseName)
+                saveImageBitmapToGallery(context, bitmap, baseName)
             }
             showMessage(result)
         }
@@ -206,7 +208,7 @@ class CreativeToolsViewModel @Inject constructor(
     fun shareImage(bitmap: Bitmap, baseName: String) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
-                CreativeImageRenderer.shareImage(context, bitmap, baseName)
+                shareImageBitmap(context, bitmap, baseName, "分享图片")
             }
             if (!ok) showMessage("拉起分享失败，请改用保存到相册")
         }

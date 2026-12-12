@@ -278,7 +278,9 @@ class NowPlayingWidgetUpdater @Inject constructor(
             ensuringCoverUrl = url
             artworkJob?.cancel()
             artworkJob = scope.launch {
-                val fetched = runCatching {
+                // catching 重抛 CancellationException：runCatching 吞取消会让
+                // 已停的小组件观察在取消后继续回写 failedCoverUrl 并重推
+                val fetched = com.yieyu.music.catching {
                     artworkCache.ensure(url, artworkSourceProvider.get())
                 }.getOrNull()
                 if (ensuringCoverUrl == url) ensuringCoverUrl = null
