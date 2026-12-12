@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -96,6 +97,7 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     NOTIFICATION("通知与系统联动", "Notifications & system"),
     PRACTICE_HEARING("练歌与听力", "Practice & hearing"),
     ROOM_IR("房间与空间音效", "Room & spatial audio"),
+    GESTURE_SKIP("摇一摇与手势切歌", "Shake & air gestures"),
     FOCUS_STATS("专注、空间与统计", "Focus, spatial & stats"),
     ACCOUNTS("平台账号登录", "Platform accounts"),
     RESOLVER("第三方解析服务", "Resolver service"),
@@ -148,8 +150,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.INTERFACE,
-                "UI风格、屏幕布局、顶栏底栏与返回手势",
-                "界面 UI 布局 顶栏 底栏 返回手势 导航",
+                "UI风格、屏幕布局、顶栏底栏、返回与切歌手势",
+                "界面 UI 布局 顶栏 底栏 返回手势 导航 摇一摇 隔空挥手 手势切歌",
                 Icons.Filled.Dashboard,
             ),
         ),
@@ -206,9 +208,15 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 Icons.Filled.GraphicEq,
             ),
             SettingsEntry(
+                SettingsPage.GESTURE_SKIP,
+                "摇一摇切下一首、前置摄像头隔空挥手切歌 · 两个开关默认关",
+                "摇一摇 隔空 手势 挥手 摄像头 前摄 相机 权限 切歌 shake gesture camera",
+                Icons.Filled.Vibration,
+            ),
+            SettingsEntry(
                 SettingsPage.FOCUS_STATS,
-                "番茄专注、敲击/摇一摇/隔空手势切歌、耳机断开续播、变速训练、空间声场与统计",
-                "番茄 专注 白噪音 敲击 摇一摇 隔空 手势 挥手 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 成就 徽章 流量 省流量 统计",
+                "番茄专注、敲击切歌、耳机断开续播、变速训练、空间声场与统计",
+                "番茄 专注 白噪音 敲击 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 成就 徽章 流量 省流量 统计",
                 Icons.Filled.SelfImprovement,
             ),
         ),

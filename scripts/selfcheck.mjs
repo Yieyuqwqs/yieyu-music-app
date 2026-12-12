@@ -1716,6 +1716,8 @@ function run(files) {
     ),
   );
   problems.push(...checkProbeOrphans(sources));
+  problems.push(...checkPlayerVideoWallpaper(sources));
+  problems.push(...checkAutoAdvanceWiring(sources));
   for (const file of files) {
     problems.push(...checkNoLibraryInternalApi(file.original, file.path));
     if (file.path.includes('core/player/') && !file.path.endsWith('ChannelGuard.kt')) {
@@ -2798,6 +2800,90 @@ export function checkIrManifestParity(roomAssets, manifestNames) {
   return problems;
 }
 
+/**
+ * 规则 54：播放页必须能透出动态视频壁纸。
+ * 真实事故：视频壁纸在根布局 AppBackground 层，播放页 FluidBackground
+ * 只认 hasBackgroundImage 决定底色透明度；设视频时图片路径被清掉，
+ * 于是流体底恒不透明，视频层被整页盖死——其它页面能看、播放页看不到。
+ * 判定收口在 ThemeTokens.playerShowsVideoWallpaper（视频路径+用户开关），
+ * 流体层只读它；任一环被改回去都必须在这里响。
+ */
+export function checkPlayerVideoWallpaper(sources) {
+  const problems = [];
+  const tokens = sources.find((f) => f.path.endsWith('core/ui/ThemeTokens.kt') ||
+    f.path.endsWith('/ThemeTokens.kt'));
+  const fluid = sources.find((f) => f.path.endsWith('/FluidBackground.kt'));
+  if (!tokens || !fluid) return problems;
+  if (!/hasBackgroundVideo\s*=\s*s\.backgroundVideoPath\s*!=\s*null/.test(tokens.text)) {
+    problems.push({
+      rule: 'player-video-wallpaper',
+      file: tokens.path,
+      line: 0,
+      message: 'hasBackgroundVideo 必须由 backgroundVideoPath 派生，否则播放页判定不到视频壁纸',
+    });
+  }
+  if (!tokens.text.includes('playerShowsVideoWallpaper') ||
+      !tokens.text.includes('playerVideoWallpaperEnabled')) {
+    problems.push({
+      rule: 'player-video-wallpaper',
+      file: tokens.path,
+      line: 0,
+      message: 'playerShowsVideoWallpaper 判定（视频+用户开关）缺失，播放页透出开关会失效',
+    });
+  }
+  if (!fluid.text.includes('playerShowsVideoWallpaper')) {
+    problems.push({
+      rule: 'player-video-wallpaper',
+      file: fluid.path,
+      line: 0,
+      message: 'FluidBackground 没读 playerShowsVideoWallpaper：只认背景图会让不透明流体底盖死根布局视频层',
+    });
+  }
+  return problems;
+}
+
+/**
+ * 规则 55：歌播完必须自动推进（2026-12-12 真机「听完不自动下一首、
+ * 手动点才行」）。根因链：下一首懒解析未就绪时预加载错误不报
+ * onPlayerError、错误与 transition 顺序不保证，warmUp 只认
+ * state.currentSong 会在自动推进瞬间被守卫挡死，STATE_ENDED 又只
+ * 标记完成不推进。三处接线任一被改回去都必须在这里响：
+ * ① warmUp 目标认 Exo 当前/下一首下标；② ENDED 走推进安全网；
+ * ③ transition 落地补叫 UrlNotReady 自愈。
+ */
+export function checkAutoAdvanceWiring(sources) {
+  const problems = [];
+  const player = sources.find((f) => f.path.endsWith('/ExoMusicPlayer.kt'));
+  if (!player) return problems;
+  const text = player.text;
+  if (!text.includes('AutoAdvancePolicy.warmUpTargetIndex') ||
+      !text.includes('exoPlayer.nextMediaItemIndex')) {
+    problems.push({
+      rule: 'auto-advance-wiring',
+      file: player.path,
+      line: 0,
+      message: 'warmUp 目标必须认 Exo 当前/下一首下标：只认 state.currentSong 会在自动推进瞬间挡死自愈、停在曲尾',
+    });
+  }
+  if (!/STATE_ENDED[\s\S]{0,600}handlePlaybackEnded\(\)/.test(text)) {
+    problems.push({
+      rule: 'auto-advance-wiring',
+      file: player.path,
+      line: 0,
+      message: 'STATE_ENDED 必须走 handlePlaybackEnded 推进安全网：只标记 isCompleted 会停在曲尾等用户手点',
+    });
+  }
+  if (!text.includes('notReadyKeyOf(exoPlayer.playerError)')) {
+    problems.push({
+      rule: 'auto-advance-wiring',
+      file: player.path,
+      line: 0,
+      message: 'transition 落地必须补查 playerError 的 UrlNotReady 并补叫 warmUp：预加载错误不报 onPlayerError 时没人自愈',
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
@@ -3544,6 +3630,43 @@ function selftest() {
   } catch (error) {
     cases.push({ name: '元测试：读取自身源码失败（' + error.message + '）', ok: false, count: 0 });
   }
+
+  // 规则 54：播放页透出视频壁纸的判定链不能断
+  const videoTokensOk = {
+    path: 'core/ui/src/main/java/com/yieyu/core/ui/ThemeTokens.kt',
+    text: 'hasBackgroundVideo = s.backgroundVideoPath != null\n' +
+      'val playerShowsVideoWallpaper get() = hasBackgroundVideo && settings.playerVideoWallpaperEnabled',
+  };
+  const fluidOk = {
+    path: 'core/ui/src/main/java/com/yieyu/core/ui/FluidBackground.kt',
+    text: 'val showVideoWallpaper = tokens.playerShowsVideoWallpaper',
+  };
+  expect('规则54 判定链完整放行', checkPlayerVideoWallpaper([videoTokensOk, fluidOk]), 0);
+  expect('规则54 流体层只认背景图要报', checkPlayerVideoWallpaper([
+    videoTokensOk,
+    { path: fluidOk.path, text: 'val baseAlpha = if (tokens.hasBackgroundImage) 0.35f else 1f' },
+  ]));
+  expect('规则54 token 不派生视频状态要报', checkPlayerVideoWallpaper([
+    { path: videoTokensOk.path, text: 'hasBackgroundImage = s.backgroundImagePath != null' },
+    fluidOk,
+  ]));
+
+  // 规则 55：自动推进接线（warmUp 认 Exo 下标 / ENDED 安全网 / transition 补叫）
+  const autoAdvanceOk = {
+    path: 'core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt',
+    text: 'AutoAdvancePolicy.warmUpTargetIndex(songKey, listOf(exoPlayer.nextMediaItemIndex))\n' +
+      'Player.STATE_ENDED -> { if (!handlePlaybackEnded()) markCompleted() }\n' +
+      'val k = notReadyKeyOf(exoPlayer.playerError)',
+  };
+  expect('规则55 推进接线完整放行', checkAutoAdvanceWiring([autoAdvanceOk]), 0);
+  expect('规则55 ENDED 只标记完成要报', checkAutoAdvanceWiring([
+    { path: autoAdvanceOk.path, text: autoAdvanceOk.text.replace('handlePlaybackEnded()', 'markCompleted()') },
+  ]));
+  expect('规则55 warmUp 只认 state 要报', checkAutoAdvanceWiring([
+    { path: autoAdvanceOk.path, text: 'if (currentSongKey != songKey) return\n' +
+      'Player.STATE_ENDED -> { if (!handlePlaybackEnded()) markCompleted() }\n' +
+      'val k = notReadyKeyOf(exoPlayer.playerError)' },
+  ]));
 
   // 规则 35：类型名写错（CI #449 那次）
   expect(

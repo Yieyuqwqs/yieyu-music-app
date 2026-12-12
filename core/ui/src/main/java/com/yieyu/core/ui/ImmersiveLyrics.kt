@@ -9,11 +9,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,24 +19,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,7 +43,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.util.LyricTiming
-import kotlinx.coroutines.delay
 
 /** 间奏呼吸点在歌词 LazyColumn 里的 item key（播放页歌词窗共用同一 key） */
 const val INTERLUDE_PRELUDE_KEY = "interlude-prelude"
@@ -72,6 +68,8 @@ data class LyricLineUi(
  * 逐字平滑上色、当前行弹簧缩放、非当前行景深模糊（行距越远越糊，
  * 换行对焦过渡，手动滚动时临时取消）、按距离衰减透明度、译文/音译淡入、
  * 间奏呼吸点、切歌入场、点行 seek、手动滚动暂停跟随并顺滑恢复。
+ * 当前行对齐**屏幕正中心**（量根布局高与列表位置换算，见
+ * [rememberLyricFollowState]），手动滚离时出现「回到当前行」按钮。
  * 动画只走 graphicsLayer / Animatable，逐字上色只重组当前行叶子节点。
  *
  * 颜色默认走主题令牌（自定义背景图上也可读）；调用方传 [highlight] 可覆盖高亮色，
@@ -101,100 +99,6 @@ fun ImmersiveLyrics(
     val activeIndex by remember(sortedLines) {
         derivedStateOf { activeLineIndex(sortedLines, positionState.value) }
     }
-    // 首帧就落在当前行附近：旧实现从第 0 行 animateScroll 过来，
-    // 进页面/切歌时歌词要滑半天才对齐。linesKey 变（切歌/歌词后到）重建。
-    val listState = key(linesKey) {
-        rememberLazyListState(
-            initialFirstVisibleItemIndex = (activeIndex - 1).coerceAtLeast(0),
-        )
-    }
-
-    // 手动滑动后暂停自动跟随，**停手后**才起 3 秒计时再顺滑滑回当前行。
-    // 旧实现滚动一开始就计时：手指按住看歌词超过 3 秒，跟随会跟手指抢滚动。
-    var followPausedUntil by remember(linesKey) { mutableLongStateOf(0L) }
-    var programmaticScroll by remember { mutableStateOf(false) }
-    var fingerDown by remember { mutableStateOf(false) }
-    var scrollInProgress by remember { mutableStateOf(false) }
-    // 手动滚动中（手指按住或惯性滑动）临时取消景深模糊，停稳后恢复
-    val manualScrolling by remember {
-        derivedStateOf { fingerDown || (scrollInProgress && !programmaticScroll) }
-    }
-    // 程序跟随滚动中：模糊半径直接落档，不与滚动动画叠逐帧 effect 切换
-    val programmaticScrolling = scrollInProgress && !manualScrolling
-    LaunchedEffect(listState, linesKey) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrollInProgress = it }
-    }
-    LaunchedEffect(listState, linesKey) {
-        listState.interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> fingerDown = true
-                is DragInteraction.Stop, is DragInteraction.Cancel -> {
-                    fingerDown = false
-                    // 停手这一刻才起跟随计时
-                    followPausedUntil = System.currentTimeMillis() + MANUAL_SCROLL_PAUSE_MS
-                }
-                else -> Unit
-            }
-        }
-    }
-
-    // 当前行居中：scrollOffset 是相对「内容起点（含 contentPadding）」的，
-    // 旧实现 -viewport/3 没扣 180dp 顶部 padding，当前行实际落在约 60% 高度
-    // （真机截图）。正确偏移 = -(视口一半 - 行高一半 - 顶部 padding)。
-    val density = LocalDensity.current
-    val topPaddingPx = with(density) { LYRIC_CONTENT_PADDING_DP.dp.roundToPx() }
-    var firstFollowDone by remember(linesKey) { mutableStateOf(false) }
-    LaunchedEffect(linesKey, activeIndex, followPausedUntil, fingerDown) {
-        if (sortedLines.isEmpty() || fingerDown) return@LaunchedEffect
-        val waitMs = followPausedUntil - System.currentTimeMillis()
-        if (waitMs > 0) delay(waitMs)
-        // 等待期间手指又按上了：本 effect 会因 fingerDown 变化重启，
-        // 这里再兜一层，避免 delay 刚结束与重启之间的竞态抢滚动
-        if (fingerDown) return@LaunchedEffect
-        programmaticScroll = true
-        try {
-            val target = activeIndex.coerceAtLeast(0)
-            val viewport = listState.layoutInfo.viewportSize.height
-            // 以可见项实际 offset 为准校正居中，不猜 scrollOffset 与
-            // contentPadding 的叠加语义（旧 -viewport/3 落在约 60% 高度）
-            fun centerDelta(): Float? {
-                val item = listState.layoutInfo.visibleItemsInfo
-                    .firstOrNull { it.index == target } ?: return null
-                return (item.offset - (viewport / 2 - item.size / 2)).toFloat()
-            }
-            val firstVisible = listState.firstVisibleItemIndex
-            val animate = firstFollowDone && settings.lyricAnimationEnabled &&
-                kotlin.math.abs(target - firstVisible) <= 6
-            if (centerDelta() == null) {
-                // 目标不在可见区：先粗落点（估算偏移），再按实际 offset 校正
-                val itemHeight = with(density) { 64.dp.roundToPx() }
-                listState.scrollToItem(
-                    target,
-                    scrollOffset = -(viewport / 2 - itemHeight / 2 - topPaddingPx),
-                )
-            }
-            centerDelta()?.let { delta ->
-                if (kotlin.math.abs(delta) > 1f) {
-                    if (animate) {
-                        listState.animateScrollBy(delta, tween(durationMillis = 380))
-                    } else {
-                        listState.scrollBy(delta)
-                    }
-                }
-            }
-            firstFollowDone = true
-        } finally {
-            programmaticScroll = false
-        }
-    }
-
-    if (sortedLines.isEmpty()) {
-        Box(modifier.fillMaxSize(), Alignment.Center) {
-            Text("暂无歌词", color = baseColor.copy(alpha = 0.65f))
-        }
-        return
-    }
-
     val showInterlude by remember(sortedLines, activeIndex) {
         derivedStateOf {
             val nextLine = sortedLines.getOrNull(activeIndex + 1)
@@ -211,69 +115,142 @@ fun ImmersiveLyrics(
             )
         }
     }
+    val hasPreludeItem = showInterlude && activeIndex < 0
+    val targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem)
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize().lyricEntrance(linesKey),
-        // 左对齐大字（对齐参考截图）；顶部 180dp 内边距保证首行避开状态栏/顶栏
-        contentPadding = PaddingValues(vertical = LYRIC_CONTENT_PADDING_DP.dp),
-        horizontalAlignment = Alignment.Start,
-        // 行间间距随行距设置缩放（基准行距 1.45 时 ≈ 原 18dp）
-        verticalArrangement = Arrangement.spacedBy(
-            (12.5f * settings.lyricLineSpacing).dp,
-        ),
-    ) {
-        if (showInterlude && activeIndex < 0) {
-            // 前奏：呼吸点在第一行上方
-            item(key = INTERLUDE_PRELUDE_KEY) {
-                Box(
-                    Modifier.fillMaxWidth().padding(start = 24.dp, bottom = 4.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    InterludeDots(color = activeColor)
-                }
+    // 当前行居中到屏幕正中心：先量视口，再量列表在根布局（窗口）中的
+    // 位置，把屏幕中心换算进列表坐标。旧实现按视口中心居中，顶栏把
+    // 视口往下推，当前行恒在屏幕中心下方约半个顶栏；180dp 内边距
+    // 又小于半个视口，首/末行被滚动范围钳住根本到不了中心。
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val viewportDp = if (maxHeight.value.isFinite()) maxHeight else 360.dp
+        val viewportPx = with(density) { viewportDp.toPx() }
+        // 量到真实位置前先按视口中心，量到后跟随逻辑自动补正到屏幕中心
+        var desiredCenterPx by remember(linesKey) { mutableFloatStateOf(-1f) }
+        var measuredViewportPx by remember { mutableIntStateOf(0) }
+        var measuredRootPx by remember { mutableIntStateOf(0) }
+        val effectiveCenterPx =
+            if (desiredCenterPx < 0f) viewportPx / 2f else desiredCenterPx
+        val contentPaddingPx = lyricContentPaddingPx(viewportPx, effectiveCenterPx)
+        val follow = rememberLyricFollowState(
+            linesKey = linesKey,
+            activeIndex = activeIndex,
+            targetIndex = targetIndex,
+            viewportPx = viewportPx,
+            desiredCenterPx = effectiveCenterPx,
+            contentPaddingPx = contentPaddingPx,
+            estimatedItemPx = with(density) { 64.dp.toPx() },
+            offCenterThresholdPx = with(density) { 20.dp.toPx() },
+            animationEnabled = settings.lyricAnimationEnabled,
+        )
+
+        if (sortedLines.isEmpty()) {
+            Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("暂无歌词", color = baseColor.copy(alpha = 0.65f))
             }
+            return@BoxWithConstraints
         }
-        itemsIndexed(sortedLines, key = { index, line -> "${line.timeMs}#$index" }) { index, line ->
-            Column(horizontalAlignment = Alignment.Start) {
-            val isActive = index == activeIndex
-            val distance = kotlin.math.abs(index - activeIndex)
-            val currentOnLineClick by rememberUpdatedState(onLineClick)
-            LyricLineItem(
-                line = line,
-                displayText = display.displayText(index, line.text),
-                voice = display.voiceAt(index),
-                secondVoiceColor = display.secondVoiceColor,
-                showTranslation = display.showTranslation,
-                showRoma = display.showRoma,
-                showPinyin = display.showPinyin,
-                isActive = isActive,
-                distance = distance,
-                positionState = positionState,
-                activeColor = activeColor,
-                baseColor = baseColor,
-                animationEnabled = settings.lyricAnimationEnabled,
-                intensity = settings.lyricAnimationIntensity,
-                typeScale = settings.lyricTypeScale(),
-                fontFamily = rememberLyricFontFamily(settings),
-                holdRadius = manualScrolling,
-                instantRadius = programmaticScrolling,
-                onClick = if (onLineClick != null) {
-                    remember(line.timeMs) { { currentOnLineClick?.invoke(line.timeMs) } }
-                } else {
-                    null
+
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coordinates ->
+                    val rootHeightPx = coordinates.findRootCoordinates().size.height
+                    val listHeightPx = coordinates.size.height
+                    // 只认结构性变化（首测/旋转/顶栏增减改了视口或根高）：
+                    // 下拉收起、横滑分页的位移变换不改尺寸，不能让居中
+                    // 目标跟着手指跑、跟页面位移反向抢滚动
+                    if (desiredCenterPx < 0f ||
+                        listHeightPx != measuredViewportPx ||
+                        rootHeightPx != measuredRootPx
+                    ) {
+                        measuredViewportPx = listHeightPx
+                        measuredRootPx = rootHeightPx
+                        desiredCenterPx = lyricScreenCenterInListPx(
+                            rootHeightPx = rootHeightPx,
+                            listTopInRootPx = coordinates.positionInRoot().y,
+                            viewportPx = listHeightPx.toFloat(),
+                        )
+                    }
                 },
-            )
-            if (showInterlude && index == activeIndex) {
-                // 间奏：呼吸点跟在刚唱完的当前行之后、下一行之前
-                Box(
-                    Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    InterludeDots(color = activeColor)
+        ) {
+            LazyColumn(
+                state = follow.listState,
+                modifier = Modifier.fillMaxSize().lyricEntrance(linesKey),
+                // 左对齐大字（对齐参考截图）；上下内边距给足半屏量级，
+                // 首/末行也能滚到屏幕正中心（见 lyricContentPaddingPx）
+                contentPadding = PaddingValues(
+                    vertical = with(density) { contentPaddingPx.toDp() },
+                ),
+                horizontalAlignment = Alignment.Start,
+                // 行间间距随行距设置缩放（基准行距 1.45 时 ≈ 原 18dp）
+                verticalArrangement = Arrangement.spacedBy(
+                    (12.5f * settings.lyricLineSpacing).dp,
+                ),
+            ) {
+                if (hasPreludeItem) {
+                    // 前奏：呼吸点在第一行上方
+                    item(key = INTERLUDE_PRELUDE_KEY) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(start = 24.dp, bottom = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            InterludeDots(color = activeColor)
+                        }
+                    }
                 }
-            }
-            }
+                itemsIndexed(sortedLines, key = { index, line -> "${line.timeMs}#$index" }) { index, line ->
+                    Column(horizontalAlignment = Alignment.Start) {
+                    val isActive = index == activeIndex
+                    val distance = kotlin.math.abs(index - activeIndex)
+                    val currentOnLineClick by rememberUpdatedState(onLineClick)
+                    LyricLineItem(
+                        line = line,
+                        displayText = display.displayText(index, line.text),
+                        voice = display.voiceAt(index),
+                        secondVoiceColor = display.secondVoiceColor,
+                        showTranslation = display.showTranslation,
+                        showRoma = display.showRoma,
+                        showPinyin = display.showPinyin,
+                        isActive = isActive,
+                        distance = distance,
+                        positionState = positionState,
+                        activeColor = activeColor,
+                        baseColor = baseColor,
+                        animationEnabled = settings.lyricAnimationEnabled,
+                        intensity = settings.lyricAnimationIntensity,
+                        typeScale = settings.lyricTypeScale(),
+                        fontFamily = rememberLyricFontFamily(settings),
+                        holdRadius = follow.manualScrolling,
+                        instantRadius = follow.programmaticScrolling,
+                        onClick = if (onLineClick != null) {
+                            remember(line.timeMs) { { currentOnLineClick?.invoke(line.timeMs) } }
+                        } else {
+                            null
+                        },
+                    )
+                    if (showInterlude && index == activeIndex) {
+                        // 间奏：呼吸点跟在刚唱完的当前行之后、下一行之前
+                        Box(
+                            Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            InterludeDots(color = activeColor)
+                        }
+                    }
+                    }
+                    }
+                }
+            // 手动滚离当前行时出现：点按把当前行滚回屏幕正中心并恢复跟随；
+            // 底部留白避开歌词模式底部控制区（状态槽+进度+控制行约 164dp）
+            ReturnToCurrentLineButton(
+                visible = follow.showReturnButton,
+                onClick = follow::requestReturn,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 176.dp),
+            )
         }
     }
 }
@@ -440,11 +417,6 @@ private fun LyricLineItem(
         }
     }
 }
-
-private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
-
-/** 歌词列表上下内边距：首/末行也能滚到视口中部；居中偏移计算要扣它 */
-private const val LYRIC_CONTENT_PADDING_DP = 180
 
 /** 当前行二分查找：derivedStateOf 每帧求值，不能线性扫全表 */
 fun activeLineIndex(lines: List<LyricLineUi>, positionMs: Long): Int {

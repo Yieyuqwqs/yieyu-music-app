@@ -253,6 +253,9 @@ internal object BackupCodec {
                     lyricRomaEnabled = it.lyricRomaEnabled.takeIf { v -> !v },
                     lyricPinyinEnabled = it.lyricPinyinEnabled.takeIf { v -> v },
                     lyricDuetEnabled = it.lyricDuetEnabled.takeIf { v -> v },
+                    // 播放页透视频开关默认开：取默认值写 null 与旧备份同形
+                    playerVideoWallpaperEnabled =
+                        it.playerVideoWallpaperEnabled.takeIf { v -> !v },
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -489,6 +492,9 @@ internal object BackupCodec {
                     lyricRomaEnabled = it.lyricRomaEnabled ?: true,
                     lyricPinyinEnabled = it.lyricPinyinEnabled ?: false,
                     lyricDuetEnabled = it.lyricDuetEnabled ?: false,
+                    // 旧备份没有播放页透视频开关：回退默认开
+                    playerVideoWallpaperEnabled =
+                        it.playerVideoWallpaperEnabled ?: true,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -737,6 +743,8 @@ internal data class ThemeDto(
     val lyricRomaEnabled: Boolean? = null,
     val lyricPinyinEnabled: Boolean? = null,
     val lyricDuetEnabled: Boolean? = null,
+    /** 播放页透出视频壁纸开关，同上：可空排末尾，旧备份校验和不受影响 */
+    val playerVideoWallpaperEnabled: Boolean? = null,
 )
 
 @Serializable

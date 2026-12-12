@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Pause
@@ -151,6 +152,17 @@ internal fun PlaygroundHost(
                 title = "听歌日记",
                 subtitle = "每天听了什么，再留一句话",
             ) { pageName = PlaygroundPage.DIARY.name }
+        }
+        item {
+            // 一起听歌：双人同步需要一台中继服务器转发队列/进度消息，目前没有可部署的
+            // 服务器，入口如实说明、不做假房间；有服务器后客户端+服务端一起接
+            PlaygroundCard(
+                icon = Icons.Filled.Group,
+                title = "一起听歌（待服务器）",
+                subtitle = "双人同步队列与进度 · 需要中继服务器，暂未开放",
+            ) {
+                onMessage("一起听歌需要一台中继服务器同步两边的队列和进度，现在还没有可部署的服务器，所以暂未开放；有服务器后就能接上")
+            }
         }
         item {
             PlaygroundCard(

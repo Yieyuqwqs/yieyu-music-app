@@ -151,7 +151,7 @@ internal fun FavoritesPage(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(sorted, key = { it.identityKey() }) { song ->
+                items(sorted, key = { it.identityKey() }, contentType = { "song" }) { song ->
                     SongLine(
                         song = song,
                         highlighted = nowPlaying.highlighted(song),

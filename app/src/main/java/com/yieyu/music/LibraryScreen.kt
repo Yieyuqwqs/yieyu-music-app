@@ -250,7 +250,11 @@ fun LibraryRoute(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(sortedFavorites, key = { it.identityKey() }) { song ->
+                        items(
+                            sortedFavorites,
+                            key = { it.identityKey() },
+                            contentType = { "favoriteChip" },
+                        ) { song ->
                             FavoriteChip(
                                 song = song,
                                 highlighted = nowPlaying.highlighted(song),
@@ -286,6 +290,7 @@ fun LibraryRoute(
                     itemsIndexed(
                         library.playlists,
                         key = { index, playlist -> "${playlist.id}#$index" },
+                        contentType = { _, _ -> "playlist" },
                     ) { _, playlist ->
                         Box(Modifier.animateItem()) {
                             PlaylistCard(playlist) { onOpenPlaylist(playlist.id) }
@@ -327,6 +332,7 @@ fun LibraryRoute(
                 items(
                     library.recents,
                     key = { record -> record.song.identityKey() },
+                    contentType = { "recent" },
                 ) { record ->
                     val song = record.song
                     val dismissState = rememberSwipeToDismissBoxState(

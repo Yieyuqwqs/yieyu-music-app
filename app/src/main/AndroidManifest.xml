@@ -17,7 +17,7 @@
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="false" />
-    <!-- 隔空挥手切歌：运行时才请求，只在手势设置页展开时开前摄，
+    <!-- 隔空挥手切歌：运行时才请求，只在「摇一摇与手势切歌」页停留时开前摄，
          帧只在内存算质心不保存；无前摄设备也能装（required=false） -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature

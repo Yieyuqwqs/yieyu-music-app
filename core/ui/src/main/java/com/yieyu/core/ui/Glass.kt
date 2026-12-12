@@ -1,16 +1,18 @@
 package com.yieyu.core.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
 
 /**
@@ -24,6 +26,11 @@ import androidx.compose.ui.unit.dp
  * @param backdrop 是否采样背景模糊。弹窗/底部菜单是独立窗口，
  *   窗口坐标与背景层对不齐，必须传 false 走加重底色路径。
  * 调用方仍可传 tint/alpha 覆盖（如 MiniPlayer 用封面色时自己保证对比度）。
+ *
+ * 结构口径：模糊采样 + 色底 + 高光渐变 + 描边全部挂在外层 Box 的
+ * Modifier 链上（drawBehind 顺序即叠放顺序），不再为每层各建一个
+ * matchParentSize 子 Box——旧结构每张玻璃面多 3 个布局节点，
+ * MiniPlayer/评论层/播放页每帧布局绘制都白付一轮。
  */
 @Composable
 fun GlassSurface(
@@ -48,30 +55,45 @@ fun GlassSurface(
     val resolvedBorder = tokens.glassBorder.copy(
         alpha = borderAlpha ?: tokens.glassBorder.alpha,
     )
-    Box(modifier = modifier.clip(shape)) {
-        if (blurOn) {
-            // 模糊采样层：只占玻璃面本身，成本与面积成正比
-            Box(Modifier.matchParentSize().glassBackdrop(shape))
-        }
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(glassTintWithAlpha(resolvedTint, resolvedAlpha)),
+    val tintColor = glassTintWithAlpha(resolvedTint, resolvedAlpha)
+    // 高光渐变按颜色 remember，不在每次重组时新建 Brush + 颜色列表
+    val highlightBrush = remember(tokens.onBackground) {
+        Brush.verticalGradient(
+            listOf(
+                tokens.onBackground.copy(alpha = 0.10f),
+                Color.Transparent,
+            ),
         )
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            tokens.onBackground.copy(alpha = 0.10f),
-                            Color.Transparent,
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            // 模糊采样层：只占玻璃面本身，成本与面积成正比；
+            // 挂在外层链上与旧 matchParentSize 子 Box 同 bounds
+            // （调用方 padding 在链首，采样区不含 padding，与旧一致）
+            .then(if (blurOn) Modifier.glassBackdrop(shape) else Modifier)
+            .drawBehind {
+                drawRect(tintColor)
+                drawRect(highlightBrush)
+                // 描边与 Modifier.border 同口径：整条线收在 bounds 内
+                val strokePx = 1.dp.toPx()
+                val inset = strokePx / 2f
+                withTransform({ translate(inset, inset) }) {
+                    drawOutline(
+                        outline = shape.createOutline(
+                            Size(
+                                (size.width - strokePx).coerceAtLeast(0f),
+                                (size.height - strokePx).coerceAtLeast(0f),
+                            ),
+                            layoutDirection,
+                            this,
                         ),
-                    ),
-                    shape = RectangleShape,
-                )
-                .border(1.dp, resolvedBorder, shape),
-        )
+                        color = resolvedBorder,
+                        style = Stroke(strokePx),
+                    )
+                }
+            },
+    ) {
         content()
     }
 }

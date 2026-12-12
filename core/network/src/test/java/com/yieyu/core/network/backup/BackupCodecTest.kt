@@ -164,6 +164,25 @@ class BackupCodecTest {
     }
 
     @Test
+    fun playerVideoWallpaperEnabled_roundTripsAndOldBackupFieldAbsent() {
+        val off = export(
+            theme = ThemeSettings(playerVideoWallpaperEnabled = false),
+        )
+        assertTrue(off.contains("\"playerVideoWallpaperEnabled\": false"))
+        assertEquals(
+            false,
+            BackupCodec.decode(off).theme?.playerVideoWallpaperEnabled,
+        )
+        // 默认开时字段缺席，与旧备份同形、校验和不受影响
+        val on = export(theme = ThemeSettings())
+        assertFalse(on.contains("playerVideoWallpaperEnabled"))
+        assertEquals(
+            true,
+            BackupCodec.decode(on).theme?.playerVideoWallpaperEnabled,
+        )
+    }
+
+    @Test
     fun greetingNickname_roundTripsAndOldBackupFieldAbsent() {
         // 新备份：开关 + 昵称往返（昵称落盘前清洗限长）
         val exported = export(greetingEnabled = false, nickname = "  夜雨  ")

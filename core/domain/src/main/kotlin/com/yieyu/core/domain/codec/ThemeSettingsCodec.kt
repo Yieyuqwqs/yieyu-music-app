@@ -61,6 +61,9 @@ object ThemeSettingsCodec {
             appendLine("lyricRomaEnabled=${s.lyricRomaEnabled}")
             appendLine("lyricPinyinEnabled=${s.lyricPinyinEnabled}")
             appendLine("lyricDuetEnabled=${s.lyricDuetEnabled}")
+            appendLine(
+                "playerVideoWallpaperEnabled=${s.playerVideoWallpaperEnabled}",
+            )
         }.trimEnd()
     }
 
@@ -159,6 +162,11 @@ object ThemeSettingsCodec {
                     ?.let { result.copy(lyricPinyinEnabled = it) } ?: result
                 "lyricDuetEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(lyricDuetEnabled = it) } ?: result
+                // 旧数据没有这一行：保持默认开，播放页透出视频壁纸
+                "playerVideoWallpaperEnabled" -> value.toBooleanStrictOrNull()
+                    ?.let {
+                        result.copy(playerVideoWallpaperEnabled = it)
+                    } ?: result
                 else -> result
             }
         }

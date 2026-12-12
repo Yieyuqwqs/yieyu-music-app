@@ -1,5 +1,9 @@
 package com.yieyu.core.network.download
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import com.yieyu.core.domain.util.CleartextPolicy
 import com.yieyu.core.domain.model.AudioQuality
@@ -10,6 +14,7 @@ import com.yieyu.core.domain.repository.DownloadFilesUsage
 import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.domain.repository.DownloadRulesSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.model.DataCategory
 import com.yieyu.core.network.BuildConfig
@@ -19,6 +24,7 @@ import com.yieyu.core.network.source.ResolveClient
 import com.yieyu.core.network.source.ResolvedPlay
 import java.io.IOException
 import javax.inject.Inject
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +43,7 @@ import okhttp3.Request
  * 下载引擎。
  *
  * 设计取舍（都写在明处，不藏着）：
- * - **单线程顺序下载**：同时开几路下载会互相抢带宽，弱网下反而都慢；
+ * - **并发可调（默认 1，上限 3）**：设置里改，弱网建议保持 1；
  * - **不支持后台被杀后继续**：没有做前台服务，App 进程结束任务就停，
  *   重启后显示 PAUSED，用户点继续会**从断点续传**。这是如实的能力边界；
  * - **断点续传靠 HTTP Range**：服务端回 206 且 Content-Range 起点对得上才能续；
@@ -47,6 +53,7 @@ import okhttp3.Request
  */
 @Singleton
 class DownloadManager @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val client: OkHttpClient,
     private val resolver: ResolveClient,
     private val directResolver: DirectPlayResolver,
@@ -74,8 +81,20 @@ class DownloadManager @Inject constructor(
         store.saveDownloadQuality(quality)
     }
 
+    /** 下载规则（命名/并发/仅 WiFi）：设置页改、引擎领取任务时读，同一份落盘 */
+    private val _downloadRules = MutableStateFlow(store.loadDownloadRules())
+    val downloadRules: StateFlow<DownloadRulesSettings> = _downloadRules.asStateFlow()
+
+    fun setDownloadRules(rules: DownloadRulesSettings) {
+        val normalized = rules.normalized()
+        _downloadRules.value = normalized
+        store.saveDownloadRules(normalized)
+        // 放宽并发/关掉仅 WiFi 后，排队任务立刻能开跑，不等下次入队
+        ensureWorker()
+    }
+
     private val workerLock = Any()
-    private var worker: Job? = null
+    private val workers = mutableSetOf<Job>()
 
     /**
      * 每个任务的运行代次。暂停/删除/重新领取都会让代次 +1，
@@ -97,6 +116,28 @@ class DownloadManager @Inject constructor(
     init {
         // 上次没收完的任务：不自动开跑，等用户决定（避免一打开 App 就偷跑流量）
         store.saveTasks(_tasks.value)
+        // 仅 WiFi 时被网络挡住的排队任务：WiFi 一回来自动续跑（ACCESS_NETWORK_STATE 已声明）
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = ensureWorker()
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    caps: NetworkCapabilities,
+                ) = ensureWorker()
+            })
+        }
+    }
+
+    /** 仅 WiFi·有线规则下当前网络是否放行；查不到网络能力时不放行（宁可等，也不偷跑流量） */
+    private fun networkAllowed(): Boolean {
+        if (!_downloadRules.value.wifiOnly) return true
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return false
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     fun setTargetDir(treeUri: String?, label: String?) {
@@ -265,38 +306,51 @@ class DownloadManager @Inject constructor(
 
     private fun ensureWorker() {
         synchronized(workerLock) {
-            if (worker?.isActive == true) return
-            worker = scope.launch {
-                while (true) {
-                    val next = _tasks.value.firstOrNull { it.state == DownloadState.QUEUED } ?: break
+            workers.removeAll { !it.isActive }
+            val wanted = _downloadRules.value.maxConcurrent
+            while (workers.size < wanted) {
+                lateinit var job: Job
+                job = scope.launch {
                     try {
-                        runTask(next.id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        fail(next.id, e.message ?: "下载失败")
+                        while (true) {
+                            if (!networkAllowed()) break
+                            val claimed = claimNext() ?: break
+                            try {
+                                runTask(claimed)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                fail(claimed.id, e.message ?: "下载失败")
+                            }
+                        }
+                    } finally {
+                        synchronized(workerLock) { workers.remove(job) }
                     }
                 }
+                workers += job
             }
         }
     }
 
-    private enum class Outcome { DONE, FAILED, ABORTED, RETRY_FALLBACK, RESTART_FROM_ZERO }
-
-    private suspend fun runTask(taskId: String) {
-        // 领取任务：只有 QUEUED 才能转 RUNNING，代次在领取时定版
+    /** 原子领取队首 QUEUED 任务（并发 worker 不会领到同一首）；无可领返回 null */
+    private fun claimNext(): DownloadTask? {
         var claimed: DownloadTask? = null
         _tasks.update { list ->
-            list.map { task ->
-                if (task.id == taskId && task.state == DownloadState.QUEUED) {
-                    claimed = task.copy(state = DownloadState.RUNNING, error = null)
-                    claimed!!
-                } else {
-                    task
-                }
+            val index = list.indexOfFirst { it.state == DownloadState.QUEUED }
+            if (index < 0) {
+                list
+            } else {
+                claimed = list[index].copy(state = DownloadState.RUNNING, error = null)
+                list.toMutableList().also { it[index] = claimed!! }
             }
         }
-        val task = claimed ?: return
+        return claimed
+    }
+
+    private enum class Outcome { DONE, FAILED, ABORTED, RETRY_FALLBACK, RESTART_FROM_ZERO }
+
+    private suspend fun runTask(task: DownloadTask) {
+        val taskId = task.id
         val generation = bumpGeneration(taskId)
 
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
@@ -334,7 +388,10 @@ class DownloadManager @Inject constructor(
 
         // 已有文件名就沿用（续传要对上同一个文件）；新任务按实际音质命名
         val fileName = task.fileName
-            ?: DownloadRules.fileName(task.song, resolved.quality, resolved.url)
+            ?: DownloadRules.fileName(
+                task.song, resolved.quality, resolved.url,
+                _downloadRules.value.nameTemplate,
+            )
         updateIfCurrent(taskId, generation) {
             it.copy(fileName = fileName, actualQuality = resolved.quality)
         }

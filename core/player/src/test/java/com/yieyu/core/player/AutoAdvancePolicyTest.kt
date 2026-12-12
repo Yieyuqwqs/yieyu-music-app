@@ -1,0 +1,130 @@
+package com.yieyu.core.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * 自动推进纯逻辑：歌播完必须自己往下走（2026-12-12 真机反馈
+ * 「听完不自动下一首、手动点才行」）。判定收口在
+ * [AutoAdvancePolicy]，这里守住每种模式/意图下的去向。
+ */
+class AutoAdvancePolicyTest {
+
+    // ---- warmUp 目标：认 Exo 当前/下一首，不只认还没跟上的 state ----
+
+    @Test
+    fun warmUpTarget_acceptsExoNextWhenStateStillOnPrevious() {
+        // 自动推进瞬间：Exo 当前=1、下一首=2，state 还停在 0；
+        // 目标歌在下标 1（Exo 已切到它）必须认，不能被守卫挡死
+        val keys = listOf("NETEASE|a", "NETEASE|b", "NETEASE|c")
+        assertEquals(
+            1,
+            AutoAdvancePolicy.warmUpTargetIndex(
+                songKey = "NETEASE|b",
+                candidateIndices = listOf(1, 2, 0),
+                keyAt = { keys.getOrNull(it) },
+            ),
+        )
+        // 目标还是下一首（预加载撞 UrlNotReady）同样要认
+        assertEquals(
+            2,
+            AutoAdvancePolicy.warmUpTargetIndex(
+                songKey = "NETEASE|c",
+                candidateIndices = listOf(1, 2, 0),
+                keyAt = { keys.getOrNull(it) },
+            ),
+        )
+    }
+
+    @Test
+    fun warmUpTarget_rejectsSongUserAlreadyLeft() {
+        val keys = listOf("NETEASE|a", "NETEASE|b", "NETEASE|c")
+        // 候选之外（用户已切走的旧解析）不回魂
+        assertNull(
+            AutoAdvancePolicy.warmUpTargetIndex(
+                songKey = "NETEASE|c",
+                candidateIndices = listOf(0, 1, 0),
+                keyAt = { keys.getOrNull(it) },
+            ),
+        )
+        // INDEX_UNSET（-1）候选不越界
+        assertNull(
+            AutoAdvancePolicy.warmUpTargetIndex(
+                songKey = "NETEASE|a",
+                candidateIndices = listOf(-1, -1, -1),
+                keyAt = { keys.getOrNull(it) },
+            ),
+        )
+    }
+
+    // ---- ENDED 去向 ----
+
+    private fun ended(
+        playMode: PlayMode = PlayMode.LIST_LOOP,
+        queueSize: Int = 3,
+        currentIndex: Int = 0,
+        exoNextIndex: Int = 1,
+        wantPlay: Boolean = true,
+        sleepStopDue: Boolean = false,
+    ) = AutoAdvancePolicy.endedAction(
+        playMode, queueSize, currentIndex, exoNextIndex, wantPlay, sleepStopDue,
+    )
+
+    @Test
+    fun ended_listLoopAdvancesAndWrapsAtTail() {
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.AdvanceTo(1),
+            ended(currentIndex = 0, exoNextIndex = 1),
+        )
+        // 队尾且 Exo repeat 被改关（next=INDEX_UNSET）：绕回队首，不停曲尾
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.AdvanceTo(0),
+            ended(currentIndex = 2, exoNextIndex = -1),
+        )
+    }
+
+    @Test
+    fun ended_shuffleUsesExoNextIndex() {
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.AdvanceTo(2),
+            ended(playMode = PlayMode.SHUFFLE, currentIndex = 0, exoNextIndex = 2),
+        )
+        // 随机拿不到下一首时顺序绕回，宁可顺序也别停
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.AdvanceTo(1),
+            ended(playMode = PlayMode.SHUFFLE, currentIndex = 0, exoNextIndex = -1),
+        )
+    }
+
+    @Test
+    fun ended_singleLoopAndSingleSongReplay() {
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.ReplayCurrent,
+            ended(playMode = PlayMode.SINGLE_LOOP, currentIndex = 1, exoNextIndex = 1),
+        )
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.ReplayCurrent,
+            ended(queueSize = 1, currentIndex = 0, exoNextIndex = 0),
+        )
+    }
+
+    @Test
+    fun ended_stopsWithoutIntentOrWhenSleepTimerDue() {
+        // 用户已暂停：播完就停，不擅自推进
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.Stop,
+            ended(wantPlay = false),
+        )
+        // 「播完本曲停」到点：停，不推进到下一首
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.Stop,
+            ended(sleepStopDue = true),
+        )
+        // 空队列无处可推进
+        assertEquals(
+            AutoAdvancePolicy.EndedAction.Stop,
+            ended(queueSize = 0, currentIndex = 0, exoNextIndex = -1),
+        )
+    }
+}

@@ -225,7 +225,12 @@ fun LyricCalibrationSection(
             .fillMaxWidth()
             .heightIn(max = 320.dp),
     ) {
-        itemsIndexed(rawLines) { index, line ->
+        // key+contentType：跟唱自动滚动时行组合按身份复用，不按位置重建
+        itemsIndexed(
+            rawLines,
+            key = { index, line -> "$index|${line.timeMs}" },
+            contentType = { _, _ -> "lyricLine" },
+        ) { index, line ->
             val isActive = index == activeIndex
             val isSelected = index == safeSelected
             val offset = if (calibration.lineCount == rawLines.size) {

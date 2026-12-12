@@ -76,13 +76,28 @@ fun FluidBackground(
         derivedStateOf { (drift.value * DRIFT_STEPS).roundToInt() / DRIFT_STEPS.toFloat() }
     }
 
-    // 用户设了自定义背景图时，流体层只叠光斑、不铺满底色，
-    // 让根布局的背景图在播放页也透出来；没设图时保持原来的深色底
-    val hasCustomImage = LocalYieYuTokens.current.hasBackgroundImage
-    val baseAlpha = if (hasCustomImage) 0.35f else 1f
+    // 播放页背景三档（根布局 AppBackground 在下层，顺序：静态层→
+    // 视频层→scrim→本页内容；本层是播放页唯一的全屏底）：
+    // - 透出视频壁纸（设了视频且开关开）：不铺底色，只留一层轻纱
+    //   （scrim 色，压住视频亮帧）+ 淡光斑，视频动态直接透出来；
+    //   可读性靠根布局 scrim（下限+海报亮度兜底）+ 轻纱 + 文字阴影。
+    // - 自定义背景图：半透明底 + 光斑，图片透出来（原行为不变）。
+    // - 都没设：原来的不透明封面取色流体底。
+    // 此前这里只认 hasBackgroundImage：设视频会清掉图片路径，
+    // 于是恒走不透明档，根布局视频层被整页盖死——播放页看不到视频。
+    val tokens = LocalYieYuTokens.current
+    val showVideoWallpaper = tokens.playerShowsVideoWallpaper
+    val baseAlpha = when {
+        showVideoWallpaper -> 0f
+        tokens.hasBackgroundImage -> 0.35f
+        else -> 1f
+    }
+    // 透视频时光斑只留氛围、不抢画面；其余两档保持原强度，UI 不降质
+    val blobScale = if (showVideoWallpaper) VIDEO_BLOB_SCALE else 1f
+    val veilColor = tokens.scrimColor
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
-    val brushes = remember(animated, baseAlpha, canvasSize, driftStep) {
+    val brushes = remember(animated, baseAlpha, blobScale, veilColor, canvasSize, driftStep) {
         if (canvasSize == IntSize.Zero) {
             null
         } else {
@@ -90,21 +105,39 @@ fun FluidBackground(
             val h = canvasSize.height.toFloat()
             FluidBrushes(
                 base = Brush.verticalGradient(
-                    listOf(
-                        animated.copy(alpha = 0.55f)
-                            .compositeOver(Color(0xFF10131A)).copy(alpha = baseAlpha),
-                        Color(0xFF0B0E14).copy(alpha = baseAlpha),
-                        animated.copy(alpha = 0.35f)
-                            .compositeOver(Color(0xFF0B0E14)).copy(alpha = baseAlpha),
-                    ),
+                    if (baseAlpha == 0f) {
+                        // 透视频档：底色全透明，只叠轻纱（上/下略厚、
+                        // 中间略薄，顶栏与控制区文字底更稳，封面区更透）
+                        listOf(
+                            veilColor.copy(alpha = VIDEO_VEIL_ALPHA),
+                            veilColor.copy(alpha = VIDEO_VEIL_ALPHA * 0.6f),
+                            veilColor.copy(alpha = VIDEO_VEIL_ALPHA),
+                        )
+                    } else {
+                        listOf(
+                            animated.copy(alpha = 0.55f)
+                                .compositeOver(Color(0xFF10131A))
+                                .copy(alpha = baseAlpha),
+                            Color(0xFF0B0E14).copy(alpha = baseAlpha),
+                            animated.copy(alpha = 0.35f)
+                                .compositeOver(Color(0xFF0B0E14))
+                                .copy(alpha = baseAlpha),
+                        )
+                    },
                 ),
                 blobA = Brush.radialGradient(
-                    colors = listOf(animated.copy(alpha = 0.55f), Color.Transparent),
+                    colors = listOf(
+                        animated.copy(alpha = 0.55f * blobScale),
+                        Color.Transparent,
+                    ),
                     center = Offset(w * (0.25f + driftStep * 0.2f), h * 0.28f),
                     radius = w * 0.85f,
                 ),
                 blobB = Brush.radialGradient(
-                    colors = listOf(Color(0xFF7C4DFF).copy(alpha = 0.35f), Color.Transparent),
+                    colors = listOf(
+                        Color(0xFF7C4DFF).copy(alpha = 0.35f * blobScale),
+                        Color.Transparent,
+                    ),
                     center = Offset(w * (0.8f - driftStep * 0.25f), h * 0.72f),
                     radius = w * 0.7f,
                 ),
@@ -125,7 +158,7 @@ fun FluidBackground(
                 .onSizeChanged { canvasSize = it }
                 .captureGlassBackdrop(
                     state = backdropState,
-                    key = listOf(driftStep, animated, baseAlpha, parentBackdrop?.recordedKey),
+                    key = listOf(driftStep, animated, baseAlpha, blobScale, parentBackdrop?.recordedKey),
                     underlay = parentBackdrop,
                 ),
         ) {
@@ -155,6 +188,12 @@ private data class FluidBrushes(
     val blobA: Brush,
     val blobB: Brush,
 )
+
+/** 透视频档轻纱 alpha：叠在根布局 scrim 之上，只补动态亮帧的对比度余量 */
+private const val VIDEO_VEIL_ALPHA = 0.12f
+
+/** 透视频档光斑强度倍率：保留封面取色氛围，但不盖住视频动态 */
+private const val VIDEO_BLOB_SCALE = 0.35f
 
 /** 单程漂移时长（与旧 infiniteTransition 的 14s 一致） */
 private const val DRIFT_PERIOD_MS = 14_000f

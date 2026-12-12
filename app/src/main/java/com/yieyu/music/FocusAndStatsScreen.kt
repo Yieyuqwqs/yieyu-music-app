@@ -79,8 +79,11 @@ class FocusAndStatsViewModel @Inject constructor(
 ) : ViewModel()
 
 /**
- * 大板块 → 小板块：敲击切歌 / 番茄专注 / 空间声场 / 听歌成就 / 流量报告
- * 五个可展开的大板块，每块内再按小节分组，不把所有控件堆成一长页。
+ * 大板块 → 小板块：番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 /
+ * 空间声场 / 听歌成就 / 流量报告，均为可展开的大板块。
+ * 摇一摇 / 隔空挥手不在这里：它们有独立入口页
+ * （设置 → 摇一摇与手势切歌，见 GestureSkipPage），
+ * 埋在折叠板块里用户找不到（2026-12-12 真机反馈）。
  */
 @Composable
 internal fun FocusAndStatsPage(
@@ -104,25 +107,11 @@ internal fun FocusAndStatsPage(
     ) { TapSkipSection(viewModel) }
 
     ExpandableSection(
-        title = "摇一摇切歌",
-        subtitle = "往复摇动切下一首 · 默认关 · 走路放桌不误切",
-        expanded = expanded == "shake",
-        onToggle = { expanded = if (expanded == "shake") "" else "shake" },
-    ) { ShakeSkipSection(gestureViewModel) }
-
-    ExpandableSection(
         title = "耳机断开暂停 · 重连续播",
         subtitle = "断开/入盒暂停 · 重连自动续播 · 默认关",
         expanded = expanded == "ear",
         onToggle = { expanded = if (expanded == "ear") "" else "ear" },
     ) { EarPresenceSection(gestureViewModel) }
-
-    ExpandableSection(
-        title = "隔空挥手切歌",
-        subtitle = "前摄帧差判定 · 只在本板块展开时开相机 · 默认关",
-        expanded = expanded == "air",
-        onToggle = { expanded = if (expanded == "air") "" else "air" },
-    ) { AirGestureSection(gestureViewModel) }
 
     ExpandableSection(
         title = "变速训练",

@@ -40,6 +40,29 @@ data class DownloadedFileInfo(
     val documentUri: String?,
 )
 
+/** 下载文件名模板；唯一性后缀 [平台-id 音质] 恒保留，防同名/不同音质互相覆盖与续传串文件 */
+enum class DownloadNameTemplate(val label: String) {
+    ARTIST_TITLE("歌手 - 歌名"),
+    TITLE_ARTIST("歌名 - 歌手"),
+    TITLE_ONLY("仅歌名"),
+    ALBUM_ARTIST_TITLE("专辑 - 歌手 - 歌名"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): DownloadNameTemplate =
+            entries.firstOrNull { it.name == name } ?: ARTIST_TITLE
+    }
+}
+
+/** 下载规则：命名模板 / 并发数（1..3）/ 仅 WiFi·有线。改动只影响之后领取的任务，已命名文件不改名 */
+data class DownloadRulesSettings(
+    val nameTemplate: DownloadNameTemplate = DownloadNameTemplate.ARTIST_TITLE,
+    val maxConcurrent: Int = 1,
+    val wifiOnly: Boolean = false,
+) {
+    fun normalized(): DownloadRulesSettings = copy(maxConcurrent = maxConcurrent.coerceIn(1, 3))
+}
+
 interface DownloadRepository {
 
     val tasks: StateFlow<List<DownloadTask>>
@@ -62,6 +85,10 @@ interface DownloadRepository {
     val downloadQuality: StateFlow<AudioQuality>
 
     fun setDownloadQuality(quality: AudioQuality)
+
+    val downloadRules: StateFlow<DownloadRulesSettings>
+
+    fun setDownloadRules(rules: DownloadRulesSettings)
 
     /** 用户选好 SAF 目录后调用；传 null 表示清除 */
     fun setTargetDir(treeUri: String?, label: String?)

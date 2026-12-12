@@ -81,6 +81,7 @@ fun DiscoverRoute(
                         itemsIndexed(
                             state.playlists,
                             key = { index, playlist -> "${playlist.id}#$index" },
+                            contentType = { _, _ -> "playlistTile" },
                         ) { _, playlist ->
                             Box(Modifier.animateItem()) {
                             CoverTile(
@@ -100,6 +101,7 @@ fun DiscoverRoute(
                 itemsIndexed(
                     state.charts,
                     key = { index, chart -> "chart-${chart.id}#$index" },
+                    contentType = { _, _ -> "chart" },
                 ) { _, chart ->
                     Surface(
                         onClick = { onOpenPlaylist(chart.id) },

@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadFilesUsage
 import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.DownloadRulesSettings
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +26,10 @@ class DownloadRepositoryImpl @Inject constructor(
     override val downloadQuality: StateFlow<AudioQuality> = manager.downloadQuality
 
     override fun setDownloadQuality(quality: AudioQuality) = manager.setDownloadQuality(quality)
+
+    override val downloadRules: StateFlow<DownloadRulesSettings> = manager.downloadRules
+
+    override fun setDownloadRules(rules: DownloadRulesSettings) = manager.setDownloadRules(rules)
 
     override fun setTargetDir(treeUri: String?, label: String?) = manager.setTargetDir(treeUri, label)
 

@@ -179,6 +179,7 @@ fun ArtistRoute(
                         itemsIndexed(
                             artist.similarArtists,
                             key = { index, similar -> "${similar.id ?: similar.name}#$index" },
+                            contentType = { _, _ -> "similarArtist" },
                         ) { _, similar ->
                             CoverTile(
                                 title = similar.name,
@@ -245,6 +246,7 @@ fun ArtistRoute(
                         itemsIndexed(
                             artist.albums,
                             key = { index, album -> "${album.id}#$index" },
+                            contentType = { _, _ -> "albumTile" },
                         ) { _, album ->
                             CoverTile(
                                 title = album.name,
@@ -263,6 +265,7 @@ fun ArtistRoute(
                 itemsIndexed(
                     artist.hotSongs,
                     key = { index, song -> "${song.id}#$index" },
+                    contentType = { _, _ -> "song" },
                 ) { _, song ->
                     SongLine(
                         song = song,

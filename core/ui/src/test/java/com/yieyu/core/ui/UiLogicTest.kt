@@ -81,6 +81,32 @@ class UiLogicTest {
     }
 
     @Test
+    fun tokens_playerShowsVideoWallpaperOnlyWithVideoAndSwitchOn() {
+        // 根因回归：设视频会清掉背景图路径，播放页判定绝不能只认图片，
+        // 否则流体底恒不透明、根布局视频层被整页盖死
+        val video = ThemeSettings(
+            backgroundImagePath = null,
+            backgroundVideoPath = "/data/theme/wallpaper.mp4",
+        ).toTokens()
+        assertFalse(video.hasBackgroundImage)
+        assertTrue(video.hasBackgroundVideo)
+        assertTrue(video.playerShowsVideoWallpaper)
+        // 用户关掉开关：播放页恢复流体底，不透视频
+        assertFalse(
+            ThemeSettings(
+                backgroundVideoPath = "/data/theme/wallpaper.mp4",
+                playerVideoWallpaperEnabled = false,
+            ).toTokens().playerShowsVideoWallpaper,
+        )
+        // 没设视频（只有图片/什么都没设）：不走透视频档
+        assertFalse(
+            ThemeSettings(backgroundImagePath = "/data/bg.jpg")
+                .toTokens().playerShowsVideoWallpaper,
+        )
+        assertFalse(ThemeSettings().toTokens().playerShowsVideoWallpaper)
+    }
+
+    @Test
     fun tokens_scrimAlphaNeverBelowFloorOrRequired() {
         // 用户把遮罩滑杆拉到 0：归一化下限 + 可读性兜底取大者，不能滑没对比度
         val tokens = ThemeSettings(

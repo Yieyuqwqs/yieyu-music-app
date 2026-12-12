@@ -38,7 +38,17 @@ data class YieYuTokens(
     val glassBlurRadius: Dp,
     val blurRadius: Dp,
     val hasBackgroundImage: Boolean,
+    /** 是否设了动态视频壁纸（与背景图二选一，设视频时图片路径已被清掉） */
+    val hasBackgroundVideo: Boolean,
 ) {
+    /**
+     * 播放页是否透出视频壁纸：设了视频且用户开关开着。
+     * 判定只在这里做一次，播放页流体层只读它，不许各页自己猜——
+     * 此前流体层只认 hasBackgroundImage，设视频清图片后恒走不透明底，
+     * 视频层被整页盖死，这正是「播放页看不到动态壁纸」的根因。
+     */
+    val playerShowsVideoWallpaper: Boolean
+        get() = hasBackgroundVideo && settings.playerVideoWallpaperEnabled
     /** 实际生效的文字深浅（随背景图模式已按采样亮度判定），页面只读它 */
     val darkText: Boolean get() = settings.effectiveDarkText
 }
@@ -112,6 +122,7 @@ fun ThemeSettings.toTokens(): YieYuTokens {
         glassBlurRadius = s.glassBlurRadiusDp.dp,
         blurRadius = s.blurRadiusDp.dp,
         hasBackgroundImage = s.backgroundImagePath != null,
+        hasBackgroundVideo = s.backgroundVideoPath != null,
     )
 }
 

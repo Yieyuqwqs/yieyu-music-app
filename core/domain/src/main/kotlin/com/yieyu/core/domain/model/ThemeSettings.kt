@@ -295,6 +295,13 @@ data class ThemeSettings(
      * 识别不出双人时不上色。默认关。
      */
     val lyricDuetEnabled: Boolean = false,
+    /**
+     * 播放页透出动态视频壁纸：开（默认）时播放页流体底不铺不透明底色，
+     * 根布局的视频层直接透出来（只留轻纱+淡光斑保可读性）；
+     * 关时播放页恢复封面取色流体底，视频只在其它页面显示。
+     * 没设视频壁纸时本开关不产生任何效果。
+     */
+    val playerVideoWallpaperEnabled: Boolean = true,
 ) {
     /**
      * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
@@ -382,7 +389,8 @@ data class ThemeSettings(
         //     旧数据默认手动模式，manualAccentArgb 回填为当时的 accentArgb
         // v8：新增迷你播放器当前歌词行开关（旧数据缺字段默认开）
         // v9：新增译文/罗马音/拼音/合唱双色四开关（旧数据缺字段回退各自默认值）
-        const val CURRENT_SCHEMA_VERSION = 9
+        // v10：新增播放页透出视频壁纸开关（旧数据缺字段默认开，修播放页看不到视频）
+        const val CURRENT_SCHEMA_VERSION = 10
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f

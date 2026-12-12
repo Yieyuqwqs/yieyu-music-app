@@ -115,6 +115,67 @@ internal object WarmUpPreparePolicy {
 }
 
 /**
+ * 自动推进的纯逻辑（单测守）：歌播完必须自己往下走，不等用户手点。
+ *
+ * 根因（2026-12-12 真机「听完不自动下一首、手动点才行」）：推进此前
+ * 全靠 Exo playlist 内部 advance + 下一首预先可播。下一首还是懒解析
+ * 地址（无缝关/无缝解析没赶上/队列刚增删）时，Exo 预加载它会撞
+ * [UrlNotReadyException]，而预加载期的 load error 不报 onPlayerError
+ * （还没轮到它播）；真轮到它时错误与 transition 的送达顺序不保证，
+ * warmUp 若只认 state.currentSong，自动推进瞬间 state 还停在上一首，
+ * 自愈被守卫挡死，STATE_ENDED 又只标记完成不推进——就停在曲尾。
+ * 手动 next 能行，是因为 seek 先把 currentSong 更新了、startPlayback
+ * 又补了 prepare。所以身份判定必须认 Exo 的当前/下一首下标（推进的
+ * 真相在 Exo，不在还没跟上的 state），ENDED 必须有推进安全网。
+ */
+internal object AutoAdvancePolicy {
+
+    /** ENDED 时的去向：停下标记完成 / 重播当前首 / 推进到某下标 */
+    sealed interface EndedAction {
+        data object Stop : EndedAction
+        data object ReplayCurrent : EndedAction
+        data class AdvanceTo(val index: Int) : EndedAction
+    }
+
+    /**
+     * warmUp 的目标下标：在候选下标（Exo 当前、Exo 下一首、state 当前）
+     * 里找歌曲键对上的那一份。同一首歌在队列出现两次时靠下标区分，
+     * 候选之外的一律不认——用户已切走的旧解析不能回魂。
+     */
+    fun warmUpTargetIndex(
+        songKey: String,
+        candidateIndices: List<Int>,
+        keyAt: (Int) -> String?,
+    ): Int? = candidateIndices.distinct().firstOrNull { keyAt(it) == songKey }
+
+    /**
+     * STATE_ENDED 的去向。正常情况下 repeat 模式下 Exo 自己推进、
+     * 根本不进 ENDED；进了 ENDED 说明 Exo 的 repeat 与界面模式已
+     * 分叉（外部会话控制器改过 repeat、队尾无下一首等），按界面
+     * 模式补推进。没播放意图 / 「播完本曲停」到点 / 队列空 → 停。
+     */
+    fun endedAction(
+        playMode: PlayMode,
+        queueSize: Int,
+        currentIndex: Int,
+        exoNextIndex: Int,
+        wantPlay: Boolean,
+        sleepStopDue: Boolean,
+    ): EndedAction {
+        if (!wantPlay || sleepStopDue || queueSize <= 0) return EndedAction.Stop
+        if (playMode == PlayMode.SINGLE_LOOP || queueSize == 1) {
+            return EndedAction.ReplayCurrent
+        }
+        val current = currentIndex.coerceIn(0, queueSize - 1)
+        // 随机模式认 Exo 算好的下一首；拿不到（repeat 被改关时为
+        // INDEX_UNSET）就顺序绕回，宁可顺序也别停在曲尾
+        val target = exoNextIndex.takeIf { it in 0 until queueSize && it != current }
+            ?: (current + 1) % queueSize
+        return EndedAction.AdvanceTo(target)
+    }
+}
+
+/**
  * 唯一播放器实现：只播网络 URL 流，不扫描本地文件、不做任何脚本解析。
  *
  * 第 10 轮（P2）改造要点：
@@ -602,6 +663,9 @@ class ExoMusicPlayer @Inject constructor(
     private var recoveryJob: Job? = null
     private var warmUpJob: Job? = null
 
+    /** 在飞 warmUp 解析的是哪首：transition 补叫时同歌不重复起、异歌要换人 */
+    private var warmUpKey: String? = null
+
     /** setQueue 首曲解析任务：快速连点不同歌时直接取消旧解析，不只是代次作废 */
     private var setQueueJob: Job? = null
 
@@ -725,6 +789,23 @@ class ExoMusicPlayer @Inject constructor(
             onTrackTransition(songs[index], reason)
             prefetchAhead()
             warmArtwork()
+            // 自动推进到一首懒解析还没就绪的歌：预加载期的 UrlNotReady
+            // 不报 onPlayerError、或错误先于 transition 送达时，warmUp
+            // 可能已被旧守卫挡掉/根本没被叫起。transition 落地后若
+            // 播放器已因这首的地址未就绪停在 IDLE，这里补叫一次自愈，
+            // 不等用户手点下一首。
+            val notReadyKey = notReadyKeyOf(exoPlayer.playerError)
+            if (exoPlayer.playbackState == Player.STATE_IDLE &&
+                notReadyKey == keyOf(songs[index]) &&
+                (warmUpJob?.isActive != true || warmUpKey != notReadyKey)
+            ) {
+                // 在飞 warmUp 解析的是别的歌（上一首的残留）时换人：
+                // 它落地时目标已不在候选里会直接返回，不换人就没人
+                // 给这首自愈。解析本身 single-flight，不重复打网关。
+                warmUpJob?.cancel()
+                val gen = queueGen
+                warmUpJob = scope.launch { warmUpThenPrepare(notReadyKey, gen) }
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -767,13 +848,19 @@ class ExoMusicPlayer @Inject constructor(
                     // 淡出包络不能残留到下一轮播放
                     fadeInJob?.cancel()
                     setEnvelopeVolume(1f)
-                    updateState {
-                        it.copy(
-                            isBuffering = false,
-                            isPlaying = false,
-                            playWhenReady = false,
-                            isCompleted = true,
-                        )
+                    // 推进安全网：repeat 正常时 Exo 自己推进、不会进
+                    // ENDED；进了这里还想播就按界面模式补推进/重播，
+                    // 不能只标记完成停在曲尾等用户手点（见
+                    // AutoAdvancePolicy）。真停下才标记完成。
+                    if (!handlePlaybackEnded()) {
+                        updateState {
+                            it.copy(
+                                isBuffering = false,
+                                isPlaying = false,
+                                playWhenReady = false,
+                                isCompleted = true,
+                            )
+                        }
                     }
                 }
                 Player.STATE_IDLE -> {
@@ -789,16 +876,12 @@ class ExoMusicPlayer @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            // cause 可能被 Media3 再包一层，整条链都查
-            val notReady = generateSequence<Throwable>(error) { it.cause }
-                .filterIsInstance<UrlNotReadyException>()
-                .firstOrNull()
+            val notReadySongId = notReadyKeyOf(error)
             val gen = queueGen
             logPlaybackWarn(
-                "playerError code=${error.errorCode} notReady=${notReady != null} " +
+                "playerError code=${error.errorCode} notReady=${notReadySongId != null} " +
                     "error=${error.javaClass.simpleName}: ${error.message}",
             )
-            val notReadySongId = notReady?.songId
             when {
                 notReadySongId != null -> {
                     // 正常路径：缓存里还没有地址（首次播放 / 切到没预取的那首）
@@ -808,6 +891,76 @@ class ExoMusicPlayer @Inject constructor(
                 // 单一 recovery：并发错误不能双重降档/双重跳歌
                 recoveryJob?.isActive == true -> Unit
                 else -> recoveryJob = scope.launch { recoverFromFailure(error, gen) }
+            }
+        }
+    }
+
+    /** 错误链里的懒解析未就绪歌曲键（cause 可能被 Media3 再包一层，整条链都查） */
+    private fun notReadyKeyOf(error: PlaybackException?): String? =
+        generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<UrlNotReadyException>()
+            .firstOrNull()
+            ?.songId
+
+    /**
+     * STATE_ENDED 推进安全网（判定见 [AutoAdvancePolicy.endedAction]）。
+     * 返回 true = 已补推进/重播，调用方不要再标记完成。
+     * 只动队列推进：seek + 意图下发，不碰解析/拉流。
+     */
+    private fun handlePlaybackEnded(): Boolean {
+        if (isReleased || queuePending) return false
+        val snapshot = _state.value
+        val currentKey = snapshot.currentSong?.let { keyOf(it) }
+        val sleepStopDue = snapshot.sleepAfterCurrent &&
+            sleepTargetKey != null && sleepTargetKey == currentKey
+        val action = AutoAdvancePolicy.endedAction(
+            playMode = snapshot.playMode,
+            queueSize = snapshot.queue.size,
+            currentIndex = exoPlayer.currentMediaItemIndex
+                .takeIf { it in snapshot.queue.indices } ?: snapshot.index,
+            exoNextIndex = exoPlayer.nextMediaItemIndex,
+            wantPlay = desiredPlayWhenReady || exoPlayer.playWhenReady,
+            sleepStopDue = sleepStopDue,
+        )
+        when (action) {
+            AutoAdvancePolicy.EndedAction.Stop -> {
+                if (sleepStopDue) cancelSleepTimer()
+                return false
+            }
+            AutoAdvancePolicy.EndedAction.ReplayCurrent -> {
+                // ENDED 证明 Exo repeat 与界面模式分叉：先按界面模式
+                // 重新对齐，下一圈别再靠安全网兜底
+                applyPlayMode(snapshot.playMode)
+                logPlayback("ended replayCurrent mode=${snapshot.playMode.name}")
+                exoPlayer.seekToDefaultPosition()
+                startPlayback()
+                return true
+            }
+            is AutoAdvancePolicy.EndedAction.AdvanceTo -> {
+                applyPlayMode(snapshot.playMode)
+                val target = action.index
+                logPlayback(
+                    "ended advanceTo=$target queueSize=${snapshot.queue.size} " +
+                        "mode=${snapshot.playMode.name}",
+                )
+                // 不取消在飞 warmUp：它解析的正是要推进到的这首，
+                // 取消只会让 seek 后再撞一次 UrlNotReady 重走一遍
+                exoPlayer.seekTo(target, 0L)
+                // transition 会再同步一遍；先同步免得界面在曲尾多停一帧
+                updateState {
+                    it.copy(
+                        index = target,
+                        currentSong = snapshot.queue[target],
+                        positionMs = 0L,
+                        durationMs = snapshot.queue[target].durationMs,
+                        isCompleted = false,
+                        error = null,
+                        playWhenReady = true,
+                    )
+                }
+                startPlayback()
+                prefetchAhead()
+                return true
             }
         }
     }
@@ -3299,37 +3452,126 @@ class ExoMusicPlayer @Inject constructor(
         return dataSpec.buildUpon().setUri(Uri.parse(entry.url)).build()
     }
 
+    /**
+     * warmUp 目标下标：认 Exo 当前/下一首与 state 当前三处候选
+     * （判定见 [AutoAdvancePolicy.warmUpTargetIndex]）。自动推进瞬间
+     * state 还停在上一首、Exo 已切到下一首，只认 state 会把自愈
+     * 挡死在曲尾——这是「听完不自动下一首」的根因之一。
+     */
+    private fun warmUpTargetIndex(songKey: String): Int? {
+        val queue = _state.value.queue
+        return AutoAdvancePolicy.warmUpTargetIndex(
+            songKey = songKey,
+            candidateIndices = listOf(
+                exoPlayer.currentMediaItemIndex,
+                exoPlayer.nextMediaItemIndex,
+                _state.value.index,
+            ),
+            keyAt = { index -> queue.getOrNull(index)?.let { keyOf(it) } },
+        )
+    }
+
     /** 缓存里没有 → 异步解析 → 重新 prepare（ExoPlayer 会重新走 DataSource.open） */
     private suspend fun warmUpThenPrepare(songKey: String, gen: Long) {
+        warmUpKey = songKey
         if (isReleased || gen != queueGen) return
-        val song = songRegistry[songKey]
-            ?: _state.value.queue.firstOrNull { keyOf(it) == songKey }
+        val targetIndex = warmUpTargetIndex(songKey) ?: return
+        val song = _state.value.queue.getOrNull(targetIndex)
+            ?: songRegistry[songKey]
             ?: return
-        if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
-        updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
+        // 目标就是正在播/正要播的这首才亮缓冲指示；只是下一首预热时
+        // 别在当前曲上闪转圈
+        if (targetIndex == exoPlayer.currentMediaItemIndex ||
+            _state.value.currentSong?.let { keyOf(it) } == songKey
+        ) {
+            updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
+        }
         val outcome = resolveCatching(song, qualityFor(song))
         if (isReleased || gen != queueGen) return
-        // 解析期间用户已切走：成功不盲目 prepare，失败更不能拿当前歌去降档/跳歌
-        if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
+        // 解析期间用户已切走（目标不再是当前/下一首）：成功不盲目
+        // prepare，失败更不能拿当前歌去降档/跳歌
+        val landedIndex = warmUpTargetIndex(songKey) ?: return
+        val isExoCurrent = landedIndex == exoPlayer.currentMediaItemIndex
         logPlayback(
             "warmUp resolved=${outcome.cached != null} " +
-                "exoState=${exoPlayer.playbackState}",
+                "exoState=${exoPlayer.playbackState} target=$landedIndex " +
+                "exoCurrent=${exoPlayer.currentMediaItemIndex}",
         )
-        if (outcome.cached != null && outcome.cached.url.startsWith("file:")) {
-            // 联网失败的离线兜底：file: 不进直链缓存，懒解析 peek
-            // 查不到，只 prepare 会 UrlNotReady→warmUp 打转。
-            // 直接带地址重建当前曲落地。
-            rebuildCurrent(resolvedUrl = outcome.cached.url)
-        } else if (outcome.cached != null) {
-            // 非 IDLE 也 prepare（见 WarmUpPreparePolicy）：BUFFERING
-            // 时不 prepare 会卡缓冲；READY/BUFFERING 下
-            // 对已 prepared 的源是无操作，不打断正在播的流
-            if (WarmUpPreparePolicy.shouldPrepare(exoPlayer.playbackState)) {
+        val cached = outcome.cached
+        if (cached == null) {
+            // 解析失败已穷尽通道链：目标已是当前曲才收尾报错/跳歌；
+            // 还只是下一首就先放着，轮到它时 transition+error 会再
+            // 走 warmUp/recover，不能拿正在播的当前曲陪葬
+            if (isExoCurrent ||
+                _state.value.currentSong?.let { keyOf(it) } == songKey
+            ) {
+                syncStateToQueueIndex(landedIndex)
+                recoverFromFailure(null, gen, resolveError = outcome.error ?: "解析失败")
+            }
+            return
+        }
+        if (isExoCurrent) {
+            syncStateToQueueIndex(landedIndex)
+            if (cached.url.startsWith("file:")) {
+                // 联网失败的离线兜底：file: 不进直链缓存，懒解析 peek
+                // 查不到，只 prepare 会 UrlNotReady→warmUp 打转。
+                // 直接带地址重建当前曲落地。
+                rebuildCurrent(resolvedUrl = cached.url)
+            } else if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                // 已播完才解析回来：prepare 会搅乱结束态，走推进安全网
+                handlePlaybackEnded()
+            } else if (WarmUpPreparePolicy.shouldPrepare(exoPlayer.playbackState)) {
+                // 非 IDLE 也 prepare（见 WarmUpPreparePolicy）：BUFFERING
+                // 时不 prepare 会卡缓冲；READY/BUFFERING 下
+                // 对已 prepared 的源是无操作，不打断正在播的流
                 runCatching { exoPlayer.prepare() }
             }
-        } else {
-            // 解析失败已穷尽通道链：直接收尾报错/跳歌，不重跑整链
-            recoverFromFailure(null, gen, resolveError = outcome.error ?: "解析失败")
+            return
+        }
+        // 目标是下一首（还没轮到）：把它的懒解析地址换成真实直链，
+        // Exo 预备下一源时不再撞 UrlNotReady，曲尾自然推进过去
+        // （与无缝确保同一手法，只换下一首、不动正在播的当前曲）。
+        if (landedIndex < exoPlayer.mediaItemCount) {
+            exoPlayer.replaceMediaItem(
+                landedIndex,
+                toMediaItem(landedIndex, song, resolvedUrl = cached.url),
+            )
+        }
+        // 播放器已经停下（上一首播完/出错停在 IDLE/ENDED）且还想播：
+        // 光换地址不会自己走过去，直接推进到这首开播
+        if ((exoPlayer.playbackState == Player.STATE_IDLE ||
+                exoPlayer.playbackState == Player.STATE_ENDED) &&
+            (desiredPlayWhenReady || exoPlayer.playWhenReady)
+        ) {
+            exoPlayer.seekTo(landedIndex, 0L)
+            syncStateToQueueIndex(landedIndex)
+            startPlayback()
+            prefetchAhead()
+        }
+    }
+
+    /**
+     * transition 还没送达、state 还停在上一首时，把 state 对齐到
+     * Exo 已切到的下标。state 已是这首时不动（曲中自愈不能把进度
+     * 快照打回 0）。
+     */
+    private fun syncStateToQueueIndex(index: Int) {
+        val snapshot = _state.value
+        val song = snapshot.queue.getOrNull(index) ?: return
+        if (snapshot.index == index &&
+            snapshot.currentSong?.let { keyOf(it) } == keyOf(song)
+        ) {
+            return
+        }
+        updateState {
+            it.copy(
+                index = index,
+                currentSong = song,
+                positionMs = 0L,
+                durationMs = song.durationMs,
+                isCompleted = false,
+                error = null,
+            )
         }
     }
 
@@ -3504,7 +3746,15 @@ class ExoMusicPlayer @Inject constructor(
                 error = "「${song.title}」播放失败，已跳过（${lastResolveError ?: message}）",
             )
         }
-        exoPlayer.seekToNextMediaItem()
+        // 自愈跳歌也要推进到底：Exo repeat 与界面模式分叉时队尾
+        // seekToNext 是空操作，先按界面模式对齐、没下一首就绕回队首
+        // （单曲循环已在 canSkip 排除，这里只剩列表循环/随机）
+        applyPlayMode(snapshot.playMode)
+        if (exoPlayer.hasNextMediaItem()) {
+            exoPlayer.seekToNextMediaItem()
+        } else {
+            exoPlayer.seekTo(0, 0L)
+        }
         // 首曲解析失败路径没 prepare 过（STATE_IDLE）：跳歌前先 prepare，
         // 否则 seek 完仍是 idle、永远不出声
         if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()

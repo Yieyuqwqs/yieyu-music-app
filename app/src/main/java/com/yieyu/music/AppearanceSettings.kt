@@ -41,11 +41,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -347,6 +347,15 @@ class AppearanceViewModel @Inject constructor(
             )
         }
 
+    /** 点按预览框定焦点：落点即焦点（预览框宽高分数），走同一预览+落盘通道 */
+    fun setBackgroundFocus(xFraction: Float, yFraction: Float) =
+        preview { current ->
+            current.copy(
+                backgroundFocusX = xFraction.coerceIn(0f, 1f),
+                backgroundFocusY = yFraction.coerceIn(0f, 1f),
+            )
+        }
+
     private fun preview(transform: (ThemeSettings) -> ThemeSettings) {
         _preview.update { transform(it ?: repository.settings.value) }
         commitJob?.cancel()
@@ -467,6 +476,12 @@ class AppearanceViewModel @Inject constructor(
     fun setBackgroundDriftEnabled(value: Boolean) {
         commitPreview()
         repository.update { it.copy(backgroundDriftEnabled = value) }
+    }
+
+    /** 播放页是否透出动态视频壁纸（关 = 播放页恢复封面取色流体底） */
+    fun setPlayerVideoWallpaperEnabled(value: Boolean) {
+        commitPreview()
+        repository.update { it.copy(playerVideoWallpaperEnabled = value) }
     }
 
     fun resetBackgroundFocus() {
@@ -611,33 +626,20 @@ fun AppearanceSettingsSection(
                 color = tokens.onBackgroundVariant,
             )
 
-            // 背景图预览 + 焦点编辑器：拖动定焦点、双指缩放，
+            // 背景图预览 + 焦点编辑器：点按定焦点、拖动平移、双指缩放，
             // 预览用与全 App 背景同一套变换数学（backgroundImageTransform），
             // 只是预览框宽高比与屏幕不同，裁切范围为近似。
-            // 注意：在预览框内起手拖动会消费手势（不滚动设置页），框外照常滚动。
-            var previewSize by remember { mutableStateOf(IntSize.Zero) }
+            // 视频壁纸时预览是首帧海报，焦点/缩放作用于海报层（玻璃采样与
+            // 静态兜底），同样可编辑——以前只认 backgroundImagePath，
+            // 海报预览看着能拖、实际手势根本没挂，是死控件。
+            val hasBackgroundPreview = settings.backgroundImagePath != null ||
+                settings.backgroundVideoPosterPath != null
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(150.dp)
                     .clip(YieYuShapes.medium)
-                    .background(tokens.backgroundBase)
-                    .onSizeChanged { previewSize = it }
-                    .then(
-                        if (settings.backgroundImagePath != null) {
-                            Modifier.backgroundFocusGestures { pan, zoomChange ->
-                                val w = previewSize.width.coerceAtLeast(1)
-                                val h = previewSize.height.coerceAtLeast(1)
-                                viewModel.adjustBackgroundTransform(
-                                    panXFraction = pan.x / w,
-                                    panYFraction = pan.y / h,
-                                    zoomFactor = zoomChange,
-                                )
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
+                    .background(tokens.backgroundBase),
                 contentAlignment = Alignment.Center,
             ) {
                 val path = settings.backgroundImagePath
@@ -696,7 +698,7 @@ fun AppearanceSettingsSection(
                         )
                     }
                     Text(
-                        text = "拖动定焦点 · 双指缩放",
+                        text = "点按 / 拖动定焦点 · 双指缩放",
                         color = tokens.onBackground,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier
@@ -714,8 +716,23 @@ fun AppearanceSettingsSection(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
+                // 手势覆盖层必须是预览框最上层子节点：以前 pointerInput 挂在
+                // 父 Box 上、压在 AsyncImage/遮罩/焦点圈/提示字底下，命中链
+                // 先过满框子层，父级手势容易被截走（真机表现为完全点不了/
+                // 拖不动）。覆盖层恒挂载、靠 enabled 开关，不再条件拼
+                // Modifier.then——选图后同页立刻可拖，不依赖修饰符链重建。
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .backgroundFocusGestures(
+                            enabled = hasBackgroundPreview,
+                            onTransform = viewModel::adjustBackgroundTransform,
+                            onTapFocus = viewModel::setBackgroundFocus,
+                            onFinished = viewModel::commitPreview,
+                        ),
+                )
             }
-            if (settings.backgroundImagePath != null) {
+            if (hasBackgroundPreview) {
                 AppearanceSlider(
                     label = "背景缩放",
                     valueText = String.format(
@@ -794,6 +811,18 @@ fun AppearanceSettingsSection(
                     "玻璃面按首帧模糊。",
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.onBackgroundVariant,
+            )
+            AppearanceSwitch(
+                title = "播放页透出视频壁纸",
+                hint = if (settings.backgroundVideoPath != null) {
+                    "开：播放页背景透明，视频动态透出来（保留轻纱保文字可读）；" +
+                        "关：播放页恢复封面取色流体底"
+                } else {
+                    "先选视频壁纸后生效；开：播放页透出视频动态，" +
+                        "关：播放页用封面取色流体底"
+                },
+                checked = settings.playerVideoWallpaperEnabled,
+                onChange = viewModel::setPlayerVideoWallpaperEnabled,
             )
             message?.let { msg ->
                 Text(
@@ -1068,42 +1097,100 @@ private fun AppearanceSwitch(
 private fun percent(value: Float): String = "${(value * 100).toInt()}%"
 
 /**
- * 焦点编辑手势：单指拖动平移焦点、双指捏合缩放。
- * 不用 detectTransformGestures——它在可滚动设置页里纵向拖动会被父级滚动抢走；
- * 这里按下即消费全部事件，预览框内起手必然进编辑（框外滚动不受影响）。
+ * 焦点编辑手势：点按落点定焦点、单指拖动平移、双指捏合缩放。
+ *
+ * 与父级滚动的仲裁（本页嵌在设置子页 LazyColumn 单 item 里）：
+ * LazyColumn 的 draggable 只在 Initial pass 读 down（不消费），
+ * touch-slop 判定在 Main pass，且 positionChange 已被消费就取消滚动。
+ * 旧实现只在 Main pass 消费、还挂在被满框子层压住的父 Box 上，
+ * 真机表现为点不了也拖不动；这里改在 Initial pass 按下即消费
+ * down/move/up，父级 Main pass 看到的每个位移都已消费，slop 判定
+ * 直接取消——预览框内起手必然进编辑，框外滚动不受影响。
+ * PressHighlight/滑杆不在预览框命中链内（高亮本身无 pointerInput），
+ * 不参与竞争；覆盖层是框内最上层，AsyncImage/遮罩/焦点圈/提示字
+ * 都在它下面，不再截走命中。
+ *
+ * 回调经 rememberUpdatedState 转发、pointerInput 只以 enabled 为键：
+ * 不再 pointerInput(Unit) 捕获首帧 lambda，选图/换图后回调恒新。
+ * pan/tap 都换算成预览框宽高分数，用手势域自身的 size，
+ * 不依赖 onSizeChanged 回写的外部状态（零值/陈旧都会让拖动失效或跳变）。
  */
+@Composable
 private fun Modifier.backgroundFocusGestures(
-    onTransform: (pan: Offset, zoomFactor: Float) -> Unit,
-): Modifier = pointerInput(Unit) {
-    awaitPointerEventScope {
-        while (true) {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            down.consume()
-            var prevCentroid = down.position
-            var prevSpan = 0f
-            var prevCount = 1
+    enabled: Boolean,
+    onTransform: (panXFraction: Float, panYFraction: Float, zoomFactor: Float) -> Unit,
+    onTapFocus: (xFraction: Float, yFraction: Float) -> Unit,
+    onFinished: () -> Unit,
+): Modifier {
+    val currentOnTransform by rememberUpdatedState(onTransform)
+    val currentOnTapFocus by rememberUpdatedState(onTapFocus)
+    val currentOnFinished by rememberUpdatedState(onFinished)
+    return pointerInput(enabled) {
+        if (!enabled) return@pointerInput
+        awaitPointerEventScope {
             while (true) {
-                val event = awaitPointerEvent()
-                val pressed = event.changes.filter { it.pressed }
-                if (pressed.isEmpty()) break
-                pressed.forEach { it.consume() }
-                val centroid = pressed.fold(Offset.Zero) { acc, change ->
-                    acc + change.position
-                } / pressed.size.toFloat()
-                val span = if (pressed.size >= 2) {
-                    (pressed[0].position - pressed[1].position).getDistance()
-                } else {
-                    0f
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Initial,
+                )
+                down.consume()
+                var prevCentroid = down.position
+                var prevSpan = 0f
+                var prevCount = 1
+                var maxPointers = 1
+                var totalPan = Offset.Zero
+                var released = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.isEmpty()) {
+                        event.changes.forEach { it.consume() }
+                        released = event.type == PointerEventType.Release
+                        break
+                    }
+                    pressed.forEach { it.consume() }
+                    if (pressed.size > maxPointers) maxPointers = pressed.size
+                    val centroid = pressed.fold(Offset.Zero) { acc, change ->
+                        acc + change.position
+                    } / pressed.size.toFloat()
+                    val span = if (pressed.size >= 2) {
+                        (pressed[0].position - pressed[1].position).getDistance()
+                    } else {
+                        0f
+                    }
+                    // 手指增减的那一帧质心会跳，跳过不算平移/缩放
+                    if (pressed.size == prevCount) {
+                        val pan = centroid - prevCentroid
+                        val zoom = if (prevSpan > 0f && span > 0f) {
+                            span / prevSpan
+                        } else {
+                            1f
+                        }
+                        if (pan != Offset.Zero || zoom != 1f) {
+                            totalPan += pan
+                            currentOnTransform(
+                                pan.x / size.width.coerceAtLeast(1),
+                                pan.y / size.height.coerceAtLeast(1),
+                                zoom,
+                            )
+                        }
+                    }
+                    prevCentroid = centroid
+                    prevSpan = span
+                    prevCount = pressed.size
                 }
-                // 手指增减的那一帧质心会跳，跳过不算平移/缩放
-                if (pressed.size == prevCount) {
-                    val pan = centroid - prevCentroid
-                    val zoom = if (prevSpan > 0f && span > 0f) span / prevSpan else 1f
-                    if (pan != Offset.Zero || zoom != 1f) onTransform(pan, zoom)
+                // 点按（单指、位移未过 slop、正常抬起）：落点即焦点。
+                // 拖动/捏合/取消都不触发，避免松手把焦点拽回起点。
+                if (released && maxPointers == 1 &&
+                    totalPan.getDistance() <= viewConfiguration.touchSlop
+                ) {
+                    currentOnTapFocus(
+                        down.position.x / size.width.coerceAtLeast(1),
+                        down.position.y / size.height.coerceAtLeast(1),
+                    )
                 }
-                prevCentroid = centroid
-                prevSpan = span
-                prevCount = pressed.size
+                // 松手立刻落盘，不等 300ms debounce（跟手且不丢改动）
+                currentOnFinished()
             }
         }
     }

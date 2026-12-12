@@ -49,7 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -137,13 +137,21 @@ fun SearchScreen(
     // 收键盘统一走 clearFocus：键盘下去、光标也停，不会留着焦点又弹回来
     val dismissKeyboard: () -> Unit = { focusManager.clearFocus() }
 
-    var boxCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var rowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // 坐标用普通 holder 不用 snapshot state：onGloballyPositioned 在
+    // 键盘动画/imePadding 变化时逐帧回调，写 state 会逐帧重组整屏；
+    // 偏移只在平台菜单打开那一刻读一次（菜单出现本身触发重组），
+    // holder 里存的最新坐标直接算，不需要 state 通知。
+    val coordinates = remember {
+        object {
+            var box: LayoutCoordinates? = null
+            var row: LayoutCoordinates? = null
+        }
+    }
     val density = LocalDensity.current
-    val menuTopOffset = with(density) {
-        val box = boxCoordinates
-        val row = rowCoordinates
-        if (box != null && row != null) {
+    fun menuTopOffset(): androidx.compose.ui.unit.Dp = with(density) {
+        val box = coordinates.box
+        val row = coordinates.row
+        if (box != null && row != null && box.isAttached && row.isAttached) {
             (box.localPositionOf(row, Offset.Zero).y + row.size.height).toDp()
         } else {
             56.dp
@@ -214,7 +222,7 @@ fun SearchScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .onGloballyPositioned { boxCoordinates = it },
+            .onGloballyPositioned { coordinates.box = it },
     ) {
         Column(
             Modifier
@@ -256,7 +264,7 @@ fun SearchScreen(
                         onIntent(SearchIntent.OpenPlatformDialog)
                     }
                 },
-                onCoordinates = { rowCoordinates = it },
+                onCoordinates = { coordinates.row = it },
             )
 
             Text(
@@ -438,8 +446,10 @@ fun SearchScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.songs.isNotEmpty() -> {
-                        // 改词/新搜索时旧结果置灰，动画过渡不跳变
-                        val listAlpha by animateFloatAsState(
+                        // 改词/新搜索时旧结果置灰，动画过渡不跳变；
+                        // alpha 在 graphicsLayer 里读，动画帧只重绘不重组整列
+                        // （旧实现 Modifier.alpha 在组合阶段读，逐帧重组 LazyColumn）
+                        val listAlpha = animateFloatAsState(
                             targetValue = if (state.isStale) 0.45f else 1f,
                             label = "staleResultsAlpha",
                         )
@@ -447,13 +457,14 @@ fun SearchScreen(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .alpha(listAlpha),
+                                .graphicsLayer { alpha = listAlpha.value },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             itemsIndexed(
                                 state.songs,
                                 key = { _, song -> "${song.source.name}:${song.id}" },
+                                contentType = { _, _ -> "song" },
                             ) { index, song ->
                                 val isCurrent = state.nowPlaying?.id == song.id &&
                                     state.nowPlaying?.source == song.source
@@ -476,7 +487,7 @@ fun SearchScreen(
                                     onOpenAlbum = onOpenAlbum,
                                 )
                             }
-                            item {
+                            item(contentType = "footer") {
                                 Footer(
                                     state = state,
                                     onLoadMore = { onIntent(SearchIntent.LoadMore) },
@@ -539,7 +550,7 @@ fun SearchScreen(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(start = 20.dp)
-                            .offset(y = menuTopOffset),
+                            .offset(y = menuTopOffset()),
                     )
                 }
             }
@@ -669,8 +680,10 @@ private fun SongCard(
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    // 长标题跑马灯：只有溢出时才动，短标题静止
-                    modifier = Modifier.basicMarquee(),
+                    // 长标题跑马灯只给正在播的那行（与歌单/下载/曲库
+                    // 三处 SongLine 口径一致）：全列表长标题一起滚，
+                    // 每行一份 marquee 动画+文本重排，滚动时叠加掉帧
+                    modifier = if (isActive) Modifier.basicMarquee() else Modifier,
                 )
                 com.yieyu.core.ui.ArtistAlbumText(
                     song = song,

@@ -186,7 +186,9 @@ fun CapsuleSwitch(
     enabled: Boolean = true,
 ) {
     val tokens = LocalYieYuTokens.current
-    val knobOffset by animateDpAsState(
+    // 不用 by 委托在组合阶段读：动画帧只走 offset 的布局阶段，
+    // 不重组整个开关（设置页一屏开关，逐帧重组是白付的）
+    val knobOffset = animateDpAsState(
         targetValue = if (checked) 30.dp else 4.dp,
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
         label = "capsuleSwitchKnob",
@@ -222,7 +224,7 @@ fun CapsuleSwitch(
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = knobOffset)
+                    .offset { androidx.compose.ui.unit.IntOffset(knobOffset.value.roundToPx(), 0) }
                     .align(Alignment.CenterStart)
                     .size(26.dp)
                     .clip(YieYuShapes.pill)
@@ -327,14 +329,17 @@ fun CapsuleSegmented(
     ) {
         val segmentWidth = maxWidth / options.size
         if (selectedIndex in options.indices) {
-            val indicatorOffset by animateDpAsState(
+            // 同开关钮：指示器位移只走布局阶段，动画帧不重组整条分段
+            val indicatorOffset = animateDpAsState(
                 targetValue = segmentWidth * selectedIndex,
                 animationSpec = spring(dampingRatio = 0.8f, stiffness = 450f),
                 label = "capsuleSegmentedIndicator",
             )
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
+                    .offset {
+                        androidx.compose.ui.unit.IntOffset(indicatorOffset.value.roundToPx(), 0)
+                    }
                     .width(segmentWidth)
                     .fillMaxHeight()
                     .clip(YieYuShapes.pill)

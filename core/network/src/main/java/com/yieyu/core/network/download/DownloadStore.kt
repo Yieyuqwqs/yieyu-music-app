@@ -4,6 +4,8 @@ import android.content.Context
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
+import com.yieyu.core.domain.repository.DownloadNameTemplate
+import com.yieyu.core.domain.repository.DownloadRulesSettings
 import com.yieyu.core.network.persistence.SongDto
 import com.yieyu.core.network.persistence.toDomainOrNull
 import com.yieyu.core.network.persistence.toDto
@@ -62,6 +64,21 @@ class DownloadStore @Inject constructor(
         prefs.edit().putString(KEY_QUALITY, quality.apiValue).apply()
     }
 
+    fun loadDownloadRules(): DownloadRulesSettings = DownloadRulesSettings(
+        nameTemplate = DownloadNameTemplate.fromName(prefs.getString(KEY_NAME_TEMPLATE, null)),
+        maxConcurrent = prefs.getInt(KEY_MAX_CONCURRENT, 1),
+        wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false),
+    ).normalized()
+
+    fun saveDownloadRules(rules: DownloadRulesSettings) {
+        val r = rules.normalized()
+        prefs.edit()
+            .putString(KEY_NAME_TEMPLATE, r.nameTemplate.name)
+            .putInt(KEY_MAX_CONCURRENT, r.maxConcurrent)
+            .putBoolean(KEY_WIFI_ONLY, r.wifiOnly)
+            .apply()
+    }
+
     fun saveTargetDir(uri: String?, label: String?) {
         prefs.edit().apply {
             if (uri.isNullOrBlank()) remove(KEY_DIR_URI) else putString(KEY_DIR_URI, uri)
@@ -108,6 +125,9 @@ class DownloadStore @Inject constructor(
         const val KEY_DIR_URI = "target_dir_uri"
         const val KEY_DIR_LABEL = "target_dir_label"
         const val KEY_QUALITY = "download_quality"
+        const val KEY_NAME_TEMPLATE = "download_name_template"
+        const val KEY_MAX_CONCURRENT = "download_max_concurrent"
+        const val KEY_WIFI_ONLY = "download_wifi_only"
         const val MAX_TASKS = 500
     }
 }

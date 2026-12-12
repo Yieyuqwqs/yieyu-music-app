@@ -62,6 +62,7 @@ import com.yieyu.core.domain.repository.BackupPreview
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
+import com.yieyu.core.domain.repository.DownloadNameTemplate
 import com.yieyu.core.domain.util.RomBackgroundGuide
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.player.PlayMode
@@ -133,6 +134,7 @@ internal fun SettingsPageContent(
         SettingsPage.NOTIFICATION -> NotificationPage(state, viewModel, onNavigate)
         SettingsPage.PRACTICE_HEARING -> PracticeHearingPage()
         SettingsPage.ROOM_IR -> RoomIrPage()
+        SettingsPage.GESTURE_SKIP -> GestureSkipPage()
         SettingsPage.FOCUS_STATS -> FocusAndStatsPage()
         SettingsPage.ACCOUNTS -> AccountsPage(state)
         SettingsPage.RESOLVER -> ResolverPage(state, viewModel)
@@ -272,6 +274,13 @@ private fun InterfacePage(onNavigate: (SettingsPage) -> Unit) {
         "播放页横滑切歌已按你的要求移除（与左右浏览歌词冲突），" +
             "不提供开关；迷你播放器横滑切歌、队列左滑删除保持原样。",
     )
+    SettingsNote(
+        "摇一摇切歌、前置摄像头隔空挥手切歌在单独一页，两个开关默认关；" +
+            "摄像头权限只在你打开隔空挥手开关时才申请。",
+    )
+    TextButton(onClick = { onNavigate(SettingsPage.GESTURE_SKIP) }) {
+        Text("去摇一摇与手势切歌")
+    }
 
     SettingsSectionTitle(tr("外观", "Appearance"))
     SettingsNote("布局固定一套；外观差异靠主题与背景（背景图、玻璃、强调色、深浅文字）调节。")
@@ -1485,13 +1494,33 @@ private fun DownloadPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsInlineMessage(state, SettingsMessageAnchor.DOWNLOAD)
 
     SettingsSectionTitle("文件命名与下载规则")
-    SettingsUnavailableRow(
-        title = "自定义文件命名模板",
-        reason = "未接入命名模板，下载文件按固定规则命名。",
+    SettingsNote(
+        "命名模板只影响之后开始的下载，已下载/已命名的文件不改名（断点续传要对上原文件）。" +
+            "文件名末尾恒带 [平台-id 音质] 唯一后缀，防同名不同歌、同一首不同音质互相覆盖。",
     )
-    SettingsUnavailableRow(
-        title = "并发数 / 仅 WiFi 下载等规则",
-        reason = "未接入下载并发与网络规则设置；任务的暂停、继续、重试在下载页操作。",
+    CapsuleSegmented(
+        options = DownloadNameTemplate.entries.map { it.label },
+        selectedIndex = DownloadNameTemplate.entries.indexOf(state.downloadRules.nameTemplate),
+        onSelect = {
+            viewModel.onDownloadRules(
+                state.downloadRules.copy(nameTemplate = DownloadNameTemplate.entries[it]),
+            )
+        },
+    )
+    SettingsNote("同时下载几首：弱网建议 1 首，多开会互相抢带宽。调大后排队任务立即开跑。")
+    CapsuleSegmented(
+        options = listOf("1 首", "2 首", "3 首"),
+        selectedIndex = state.downloadRules.maxConcurrent - 1,
+        onSelect = {
+            viewModel.onDownloadRules(state.downloadRules.copy(maxConcurrent = it + 1))
+        },
+    )
+    SettingsToggleRow(
+        title = "仅 WiFi / 有线下载",
+        hint = "在移动网络下排队等待，WiFi 回来自动开始；在任务开始时判定，" +
+            "已经开始下载的不会中途掐断。暂停、继续、重试仍在下载页操作",
+        checked = state.downloadRules.wifiOnly,
+        onChange = { viewModel.onDownloadRules(state.downloadRules.copy(wifiOnly = it)) },
     )
 }
 

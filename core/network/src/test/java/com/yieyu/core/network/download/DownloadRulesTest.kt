@@ -4,6 +4,8 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.DownloadNameTemplate
+import com.yieyu.core.domain.repository.DownloadRulesSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -74,6 +76,27 @@ class DownloadRulesTest {
         assertEquals("歌名.mp3", DownloadRules.fileName("歌名", "", "http://x/a.mp3"))
         // 标题里的斜杠必须被清掉，否则目录里会出现不存在的子路径
         assertEquals("AC DC - Back In Black.mp3", DownloadRules.fileName("Back/In\\Black", "AC/DC", "http://x/a.mp3"))
+    }
+
+    @Test
+    fun fileName_templatesKeepUniqueSuffix() {
+        val s = song("42").copy(title = "歌名", album = "专辑")
+        fun name(template: DownloadNameTemplate) =
+            DownloadRules.fileName(s, AudioQuality.HIGH, "http://x/a.flac", template)
+        assertTrue(name(DownloadNameTemplate.ARTIST_TITLE).startsWith("歌手 - 歌名 ["))
+        assertTrue(name(DownloadNameTemplate.TITLE_ARTIST).startsWith("歌名 - 歌手 ["))
+        assertTrue(name(DownloadNameTemplate.TITLE_ONLY).startsWith("歌名 ["))
+        assertTrue(name(DownloadNameTemplate.ALBUM_ARTIST_TITLE).startsWith("专辑 - 歌手 - 歌名 ["))
+        // 无专辑时不留空段；唯一后缀与扩展名恒在
+        val noAlbum = DownloadRules.fileName(
+            s.copy(album = null), AudioQuality.HIGH, "http://x/a.flac",
+            DownloadNameTemplate.ALBUM_ARTIST_TITLE,
+        )
+        assertTrue(noAlbum.startsWith("歌手 - 歌名 ["))
+        assertTrue(noAlbum.endsWith(".flac"))
+        // 并发钳制 1..3，脏值不进引擎
+        assertEquals(1, DownloadRulesSettings(maxConcurrent = 0).normalized().maxConcurrent)
+        assertEquals(3, DownloadRulesSettings(maxConcurrent = 99).normalized().maxConcurrent)
     }
 
     @Test

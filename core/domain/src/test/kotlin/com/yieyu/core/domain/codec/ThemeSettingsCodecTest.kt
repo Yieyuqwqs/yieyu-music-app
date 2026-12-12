@@ -258,4 +258,19 @@ class ThemeSettingsCodecTest {
         assertEquals(false, old.lyricPinyinEnabled)
         assertEquals(false, old.lyricDuetEnabled)
     }
+
+    @Test
+    fun playerVideoWallpaper_roundTripAndOldDataDefaultsOn() {
+        // 关掉后必须落盘记住；旧数据（v9 及更早）没有这一行默认开，
+        // 升级后播放页立刻能透出已设的视频壁纸，不用用户再去找开关
+        val off = ThemeSettings(playerVideoWallpaperEnabled = false)
+        assertEquals(
+            false,
+            ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(off))
+                .playerVideoWallpaperEnabled,
+        )
+        val old = ThemeSettingsCodec.decode("schemaVersion=9\nblurRadiusDp=10")
+        assertEquals(true, old.playerVideoWallpaperEnabled)
+        assertEquals(ThemeSettings.CURRENT_SCHEMA_VERSION, old.schemaVersion)
+    }
 }

@@ -33,7 +33,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.ShakeSensitivity
 import com.yieyu.core.domain.model.TempoRampPlan
@@ -47,9 +51,10 @@ import javax.inject.Inject
 import kotlin.math.roundToInt
 
 /**
- * A 线设置板块的依赖汇合点：摇一摇 / 耳机断开续播 / 隔空手势 /
- * 变速训练各自控制器汇到「专注、空间与统计」页的大板块里，
- * 与敲击切歌同层级。全部默认关，能力边界如实标注。
+ * A 线设置板块的依赖汇合点：摇一摇 / 隔空手势在独立入口页
+ * [GestureSkipPage]（设置列表直接可见、进页开关就在眼前），
+ * 耳机断开续播 / 变速训练仍在「专注、空间与统计」页的大板块里。
+ * 全部默认关，能力边界如实标注。
  */
 @HiltViewModel
 class GestureTempoViewModel @Inject constructor(
@@ -59,6 +64,26 @@ class GestureTempoViewModel @Inject constructor(
     val air: AirGestureController,
     val tempo: TempoRampController,
 ) : ViewModel()
+
+/**
+ * 「摇一摇与手势切歌」独立入口页：两个开关进页直接可见、不折叠。
+ * 此前它们埋在「专注、空间与统计」的折叠板块里（默认展开的是番茄专注），
+ * 用户没找到入口——功能与开关其实都已接好，缺的是可达性。
+ * 两个开关共用 [GesturePrefs]，默认关；隔空挥手只在本页停留时开前摄。
+ */
+@Composable
+internal fun GestureSkipPage(
+    viewModel: GestureTempoViewModel = hiltViewModel(),
+) {
+    SettingsNote(
+        "两个开关都默认关，打开才占用传感器/摄像头；" +
+            "关掉立即释放，不在后台常驻。",
+    )
+    SettingsSectionTitle("摇一摇切歌")
+    ShakeSkipSection(viewModel)
+    SettingsSectionTitle("前置摄像头隔空挥手切歌")
+    AirGestureSection(viewModel)
+}
 
 // ------------------------------------------------------------------ 摇一摇
 
@@ -153,14 +178,38 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
     ) { granted ->
         hasPermission = granted
         permissionDenied = !granted
-        if (!granted) {
-            viewModel.prefs.update { it.copy(airGestureEnabled = false) }
+        // 授权了才真正打开开关；拒绝则保持关，不崩、不影响其他功能
+        viewModel.prefs.update { it.copy(airGestureEnabled = granted) }
+    }
+    // 按需申请：只在用户点开开关/点申请按钮时弹系统框，进页不弹；
+    // 启动器本身抛异常也只当拒绝处理，绝不带崩页面
+    fun requestCameraPermission() {
+        runCatching { permissionLauncher.launch(Manifest.permission.CAMERA) }
+            .onFailure {
+                permissionDenied = true
+                viewModel.prefs.update { it.copy(airGestureEnabled = false) }
+            }
+    }
+
+    // 从系统设置授权/撤销回来时刷新权限状态，不用重进页面
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPermission) permissionDenied = false
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) { viewModel.air.probeCamera() }
 
-    // 相机只在本板块展开停留时运行：收起/退页即释放（DisposableEffect）
+    // 相机只在本页停留时运行：退页/关开关即释放（DisposableEffect）
     val shouldRun = settings.airGestureEnabled && hasPermission
     DisposableEffect(shouldRun) {
         if (shouldRun) viewModel.air.start()
@@ -173,27 +222,48 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
     }
     SettingsToggleRow(
         title = "隔空挥手切歌",
-        hint = "在前摄前向右挥下一首、向左挥上一首；默认关，只在本板块展开时开相机",
+        hint = "在前摄前向右挥下一首、向左挥上一首；默认关，只在本页停留时开相机",
         checked = settings.airGestureEnabled,
         onChange = { on ->
             if (on && !hasPermission) {
-                permissionLauncher.launch(Manifest.permission.CAMERA)
+                // 先申请权限，授权回调里才打开开关；拒绝保持关
+                requestCameraPermission()
+            } else {
+                viewModel.prefs.update { it.copy(airGestureEnabled = on) }
             }
-            viewModel.prefs.update { it.copy(airGestureEnabled = on) }
         },
     )
-    if (permissionDenied && !hasPermission) {
-        SettingsNote("摄像头权限被拒绝，隔空手势用不了；其他功能不受影响。")
-        TextButton(onClick = {
-            runCatching {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null),
-                    ),
-                )
+    SettingsNote(
+        "权限说明：摄像头权限只在你打开上面这个开关时才申请，进页不会弹。" +
+            "拒绝不会崩、不会影响播放和其他切歌方式，开关会保持关闭。" +
+            "授权后也只在本页停留时开前置摄像头，离开本页立即释放，" +
+            "后台/息屏不开相机；画面帧只在内存里算挥手方向，不保存、不上传、不显示预览。",
+    )
+    if (!hasPermission && (permissionDenied || settings.airGestureEnabled)) {
+        // 被拒，或开关开着但权限已被系统撤销/备份恢复带过来的无权限状态：
+        // 相机不会启动，给出重新申请与系统设置两条路
+        SettingsNote(
+            if (permissionDenied) {
+                "摄像头权限被拒绝，隔空挥手用不了，开关已保持关闭；其他功能不受影响。"
+            } else {
+                "开关开着但还没有摄像头权限，相机不会启动；授权后立即生效。"
+            },
+        )
+        Row {
+            TextButton(onClick = { requestCameraPermission() }) {
+                Text("申请摄像头权限")
             }
-        }) { Text("去系统设置授权") }
+            TextButton(onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                }
+            }) { Text("去系统设置授权") }
+        }
     }
     if (settings.airGestureEnabled && hasPermission) {
         SettingsInfoRow(
@@ -212,7 +282,7 @@ internal fun AirGestureSection(viewModel: GestureTempoViewModel) {
         SettingsNote(
             "用法：手机放稳、镜头对着你，手掌在镜头前约 20–50cm 处" +
                 "干脆地从一侧挥到另一侧。光线太暗、背景有人走动时可能判不出，" +
-                "这是帧差算法的真实边界，不会假装识别。收起本板块或离开页面" +
+                "这是帧差算法的真实边界，不会假装识别。离开本页" +
                 "相机立即释放；帧只在内存里算，不保存不上传。本次已挥切 " +
                 "${airState.triggeredCount} 次" +
                 when (airState.lastDirection) {

@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,20 +13,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,7 +34,11 @@ import com.yieyu.core.ui.InterludeDots
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.WordByWordText
+import com.yieyu.core.ui.ReturnToCurrentLineButton
 import com.yieyu.core.ui.activeLineIndex
+import com.yieyu.core.ui.lyricContentPaddingPx
+import com.yieyu.core.ui.lyricLazyIndex
+import com.yieyu.core.ui.rememberLyricFollowState
 import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricEntrance
@@ -49,7 +47,6 @@ import com.yieyu.core.ui.rememberLyricDisplay
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.rememberPinyinLine
 import com.yieyu.core.domain.util.DuetVoice
-import kotlinx.coroutines.delay
 
 /**
  * 播放页滚动歌词窗：当前行居中高亮，逐字平滑上色。
@@ -57,7 +54,9 @@ import kotlinx.coroutines.delay
  * 颜色走主题令牌（不再用浅色主题色压深色底，对比度 ~2:1 的老问题）；
  * 动效与沉浸歌词共用一套设置：行缩放弹簧、非当前行景深模糊
  * （行距越远越糊，手动滚动时临时取消）、间奏呼吸点、点行 seek、
- * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。
+ * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。当前行对齐窗口正中心
+ * （与沉浸歌词共用 [rememberLyricFollowState]），手动滚离时出现
+ * 「当前行」回位按钮。
  */
 @Composable
 fun LyricWindow(
@@ -96,58 +95,6 @@ fun LyricWindow(
         derivedStateOf { activeLineIndex(uiLines, positionState.value) }
     }
     val lyricKey = remember(lines) { lines.firstOrNull()?.let { "${it.timeMs}|${it.text}" } }
-    val listState = androidx.compose.runtime.key(lyricKey) {
-        rememberLazyListState(
-            initialFirstVisibleItemIndex = (activeIndex - 1).coerceAtLeast(0),
-        )
-    }
-
-    // **停手后**才起 3 秒跟随计时：手指按住看歌词时跟随绝不抢滚动
-    var followPausedUntil by remember(lyricKey) { mutableLongStateOf(0L) }
-    var programmaticScroll by remember { mutableStateOf(false) }
-    var fingerDown by remember { mutableStateOf(false) }
-    var scrollInProgress by remember { mutableStateOf(false) }
-    // 手动滚动中冻结模糊半径，程序跟随滚动中半径直接落档（见 lyricFocusLayer）
-    val manualScrolling by remember {
-        derivedStateOf { fingerDown || (scrollInProgress && !programmaticScroll) }
-    }
-    val programmaticScrolling = scrollInProgress && !manualScrolling
-    LaunchedEffect(listState, lyricKey) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrollInProgress = it }
-    }
-    LaunchedEffect(listState, lyricKey) {
-        listState.interactionSource.interactions.collect { interaction ->
-            when (interaction) {
-                is DragInteraction.Start -> fingerDown = true
-                is DragInteraction.Stop, is DragInteraction.Cancel -> {
-                    fingerDown = false
-                    followPausedUntil = System.currentTimeMillis() + MANUAL_SCROLL_PAUSE_MS
-                }
-                else -> Unit
-            }
-        }
-    }
-
-    LaunchedEffect(activeIndex, lyricKey, followPausedUntil, fingerDown) {
-        if (fingerDown) return@LaunchedEffect
-        val waitMs = followPausedUntil - System.currentTimeMillis()
-        if (waitMs > 0) delay(waitMs)
-        if (fingerDown) return@LaunchedEffect
-        programmaticScroll = true
-        try {
-            val target = (activeIndex - 1).coerceAtLeast(0)
-            if (settings.lyricAnimationEnabled &&
-                kotlin.math.abs(target - listState.firstVisibleItemIndex) <= 6
-            ) {
-                listState.animateScrollToItem(target)
-            } else {
-                listState.scrollToItem(target)
-            }
-        } finally {
-            programmaticScroll = false
-        }
-    }
-
     val showInterlude by remember(lines, activeIndex) {
         derivedStateOf {
             val nextLine = lines.getOrNull(activeIndex + 1)
@@ -160,14 +107,39 @@ fun LyricWindow(
             LyricTiming.isInterlude(positionState.value, currentEndMs, nextLine?.timeMs)
         }
     }
+    val hasPreludeItem = showInterlude && activeIndex < 0
+    // 当前行对齐窗口正中心。旧实现滚到「上一行顶对齐」，当前行落点
+    // 等于上一行高度：带译文/换行时直接掉出 78dp 窗口，看起来就是
+    // 「模糊歌词不会自动滚到当前唱的部分」；52dp 内边距又让首行
+    // 中心最低只能到 52dp+，窗口中心 39dp 永远够不着。
+    val density = LocalDensity.current
+    val viewportPx = with(density) { height.toPx() }
+    val desiredCenterPx = viewportPx / 2f
+    val contentPaddingPx = lyricContentPaddingPx(viewportPx, desiredCenterPx)
+    val follow = rememberLyricFollowState(
+        linesKey = lyricKey,
+        activeIndex = activeIndex,
+        targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem),
+        viewportPx = viewportPx,
+        desiredCenterPx = desiredCenterPx,
+        contentPaddingPx = contentPaddingPx,
+        estimatedItemPx = with(density) { 36.dp.toPx() },
+        offCenterThresholdPx = with(density) { 14.dp.toPx() },
+        animationEnabled = settings.lyricAnimationEnabled,
+    )
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxWidth().height(height).lyricEntrance(lyricKey ?: "lyric"),
-        contentPadding = PaddingValues(vertical = 52.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (showInterlude && activeIndex < 0) {
+    Box(modifier = modifier.fillMaxWidth().height(height)) {
+        LazyColumn(
+            state = follow.listState,
+            modifier = Modifier.fillMaxWidth().height(height)
+                .lyricEntrance(lyricKey ?: "lyric"),
+            // 上下内边距 = 半个窗口高，首/末行也能滚到窗口正中心
+            contentPadding = PaddingValues(
+                vertical = with(density) { contentPaddingPx.toDp() },
+            ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (hasPreludeItem) {
             item(key = INTERLUDE_PRELUDE_KEY) {
                 InterludeDots(color = tokens.accent)
             }
@@ -225,8 +197,8 @@ fun LyricWindow(
                         distance = distance,
                         alpha = alpha,
                         scale = scale,
-                        holdRadius = manualScrolling,
-                        instantRadius = programmaticScrolling,
+                        holdRadius = follow.manualScrolling,
+                        instantRadius = follow.programmaticScrolling,
                     )
                     .padding(
                         start = if (voice == DuetVoice.SECOND) 56.dp else 8.dp,
@@ -310,8 +282,16 @@ fun LyricWindow(
                 }
             }
             }
+            }
         }
+        // 手动滚离当前行时出现：点按把当前行滚回窗口正中心并恢复跟随
+        ReturnToCurrentLineButton(
+            visible = follow.showReturnButton,
+            onClick = follow::requestReturn,
+            compact = true,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 8.dp, bottom = 4.dp),
+        )
     }
 }
-
-private const val MANUAL_SCROLL_PAUSE_MS = 3_000L

@@ -124,7 +124,11 @@ fun OnlinePlaylistRoute(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            itemsIndexed(state.songs, key = { index, song -> "${song.id}#$index" }) { _, song ->
+            itemsIndexed(
+                state.songs,
+                key = { index, song -> "${song.id}#$index" },
+                contentType = { _, _ -> "song" },
+            ) { _, song ->
                 SongLine(
                     song = song,
                     onClick = { viewModel.play(song) },

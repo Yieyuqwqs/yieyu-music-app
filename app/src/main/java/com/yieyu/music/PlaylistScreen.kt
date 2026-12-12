@@ -244,6 +244,7 @@ fun PlaylistRoute(
                 itemsIndexed(
                     playlist.songs,
                     key = { index, song -> "${song.id}#$index" },
+                    contentType = { _, _ -> "song" },
                 ) { _, song ->
                     SongLine(
                         song = song,

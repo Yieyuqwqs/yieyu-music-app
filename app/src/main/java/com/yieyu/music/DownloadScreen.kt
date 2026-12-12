@@ -258,7 +258,11 @@ fun DownloadRoute(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            itemsIndexed(tasks, key = { index, task -> "${task.id}#$index" }) { _, task ->
+            itemsIndexed(
+                tasks,
+                key = { index, task -> "${task.id}#$index" },
+                contentType = { _, _ -> "download" },
+            ) { _, task ->
                 DownloadRow(
                     task = task,
                     fileInfo = fileInfos[task.id],

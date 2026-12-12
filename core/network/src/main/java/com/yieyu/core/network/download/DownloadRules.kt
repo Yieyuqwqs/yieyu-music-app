@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.DownloadNameTemplate
 
 /**
  * 下载里所有"能脱离 Android 讲清楚"的规则。
@@ -78,8 +79,21 @@ internal object DownloadRules {
      * 只用「歌手 - 歌名」时，同名不同歌、同一首歌的不同音质会写进同一个文件，
      * 断点续传还会把 A 歌的后半段接到 B 歌后面，文件直接损坏。
      */
-    fun fileName(song: Song, quality: AudioQuality, url: String?): String {
-        val base = if (song.artist.isBlank()) song.title else "${song.artist} - ${song.title}"
+    fun fileName(
+        song: Song,
+        quality: AudioQuality,
+        url: String?,
+        template: DownloadNameTemplate = DownloadNameTemplate.ARTIST_TITLE,
+    ): String {
+        val parts = when (template) {
+            DownloadNameTemplate.ARTIST_TITLE -> listOf(song.artist, song.title)
+            DownloadNameTemplate.TITLE_ARTIST -> listOf(song.title, song.artist)
+            DownloadNameTemplate.TITLE_ONLY -> listOf(song.title)
+            DownloadNameTemplate.ALBUM_ARTIST_TITLE ->
+                listOf(song.album.orEmpty(), song.artist, song.title)
+        }
+        val base = parts.map { it.trim() }.filter { it.isNotEmpty() }
+            .joinToString(" - ").ifBlank { song.title }
         val suffix = " [${song.source.apiValue}-${sanitize(song.id).take(24)} ${quality.label}]"
         val room = (MAX_NAME_LENGTH - suffix.length).coerceAtLeast(1)
         return "${sanitize(base).take(room).trimEnd()}$suffix.${extensionOf(url)}"

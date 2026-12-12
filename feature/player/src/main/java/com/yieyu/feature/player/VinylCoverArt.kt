@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,35 +62,10 @@ fun VinylCoverArt(
 ) {
     val songKey = song?.let { "${it.source.name}|${it.id}" }
 
-    // ---- 唱片旋转：转速 0..1 缓动启停（600ms），角度按帧积分 ----
-    // 旧实现暂停 effect 取消即冻住、恢复瞬间全速，启停有台阶感；
-    // 现在转速弹簧式爬升/衰减，新输入立刻接管（animateTo 可中断）。
-    val angle = remember { Animatable(0f) }
-    val spinSpeed = remember { Animatable(0f) }
-    LaunchedEffect(isPlaying) {
-        spinSpeed.animateTo(
-            targetValue = if (isPlaying) 1f else 0f,
-            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-        )
-    }
-    // 帧循环只在播放或转速衰减未停时跑：暂停停稳后不再逐帧醒来
-    // （旧实现 while(true) 常驻，暂停页也每帧请求 Choreographer）
-    LaunchedEffect(isPlaying) {
-        var lastMs = -1L
-        while (isPlaying || spinSpeed.value > 0.001f) {
-            // withFrameMillis 的回调不是挂起上下文，只取帧时间；
-            // snapTo 回到协程体里调用
-            val frameMs = withFrameMillis { it }
-            if (lastMs >= 0L && spinSpeed.value > 0.001f) {
-                val dt = (frameMs - lastMs).coerceIn(0L, 50L)
-                val next = angle.value +
-                    dt.toFloat() * 360f / REVOLUTION_MS * spinSpeed.value
-                // 整圈归零避免角度无限累积丢精度（视觉无差）
-                angle.snapTo(if (next >= 360f) next - 360f else next)
-            }
-            lastMs = frameMs
-        }
-    }
+    // ---- 唱片旋转：与首页迷你条圆封面共用 rememberCoverRotation ----
+    // 转速缓动启停、暂停停在当前角度、恢复续转、切歌不重置，
+    // 口径与实现都在 CoverRotation.kt 一处，不再各写一份。
+    val angle = rememberCoverRotation(isPlaying)
 
     // ---- 切歌：唱针抬起片刻 + 盘面脉冲；首次进入不演 ----
     var needleLifted by remember { mutableStateOf(false) }
@@ -140,7 +114,7 @@ fun VinylCoverArt(
             modifier = Modifier
                 .fillMaxSize(if (vinylDecor) DISC_FRACTION else 1f)
                 .graphicsLayer {
-                    rotationZ = angle.value
+                    rotationZ = angle.floatValue
                     scaleX = discPulse.value
                     scaleY = discPulse.value
                     alpha = coverAlpha.value
@@ -277,9 +251,6 @@ fun VinylCoverArt(
         }
     }
 }
-
-/** 一圈时长：真 33 转太快看不清封面标，取慢转的观感速度 */
-private const val REVOLUTION_MS = 9_000f
 
 /** 切歌抬针时长 */
 private const val NEEDLE_LIFT_MS = 550L

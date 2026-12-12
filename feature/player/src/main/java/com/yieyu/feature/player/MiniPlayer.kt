@@ -1,8 +1,8 @@
 package com.yieyu.feature.player
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,6 +64,7 @@ import com.yieyu.core.ui.rememberCoverColor
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.wordedText
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -104,8 +106,20 @@ private fun MiniPlayer(
     val tokens = LocalYieYuTokens.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val offsetX = remember { Animatable(0f) }
-    val offsetY = remember { Animatable(0f) }
+    // 拖动偏移用普通 float state 同步写：旧实现每帧 move 都
+    // scope.launch { animatable.snapTo(...) }，协程排队到主线程
+    // 下一轮才生效，快速拖动时位移滞后手指一拍、队列里还堆
+    // 一串过时 snapTo。现在 move 事件里直接写 state（graphicsLayer
+    // 读，layer 阶段生效），松手回弹才走 animate() 协程写同一 state。
+    val offsetX = remember { mutableFloatStateOf(0f) }
+    val offsetY = remember { mutableFloatStateOf(0f) }
+    // 回弹动画句柄：新拖动开始先取消，避免回弹与手指抢位移
+    val settleJobs = remember {
+        object {
+            var x: Job? = null
+            var y: Job? = null
+        }
+    }
     // 手势回调读最新状态，pointerInput 不因状态变化重启（重启会掐断进行中的拖动）
     val currentState by rememberUpdatedState(state)
     val currentOnOpen by rememberUpdatedState(onOpen)
@@ -121,6 +135,10 @@ private fun MiniPlayer(
         speed = state.speed,
         resetKey = songKey,
     )
+    // 圆封面黑胶旋转（与播放页大圆同一实现）：跟播放意图转/停，
+    // 角度只在下面 graphicsLayer 里读，逐帧不重组整条迷你条；
+    // 切歌不重置，盘面连续转过换图瞬间。
+    val coverRotation = rememberCoverRotation(state.playWhenReady)
 
     // 对比度兜底：底色用与文字反相的玻璃色且不透明度有下限，
     // 不再拿封面色当底配白字（浅色封面时对比度只有 ~2.4:1）；
@@ -130,8 +148,8 @@ private fun MiniPlayer(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .graphicsLayer {
-                translationX = offsetX.value
-                translationY = offsetY.value
+                translationX = offsetX.floatValue
+                translationY = offsetY.floatValue
             }
             .pointerInput(Unit) {
                 val swipeThreshold = 56.dp.toPx()
@@ -144,6 +162,9 @@ private fun MiniPlayer(
                 val tracker = VelocityTracker()
                 detectDragGestures(
                     onDragStart = { start ->
+                        // 上一次回弹还没结束就又按下：先停回弹，位移归手指
+                        settleJobs.x?.cancel()
+                        settleJobs.y?.cancel()
                         lockedAxis = 0
                         totalX = 0f
                         totalY = 0f
@@ -156,10 +177,10 @@ private fun MiniPlayer(
                         val s = currentState
                         when (lockedAxis) {
                             1 -> {
-                                val goNext = offsetX.value < -swipeThreshold ||
-                                    (velocity.x < -flingVelocity && offsetX.value < -24.dp.toPx())
-                                val goPrevious = offsetX.value > swipeThreshold ||
-                                    (velocity.x > flingVelocity && offsetX.value > 24.dp.toPx())
+                                val goNext = offsetX.floatValue < -swipeThreshold ||
+                                    (velocity.x < -flingVelocity && offsetX.floatValue < -24.dp.toPx())
+                                val goPrevious = offsetX.floatValue > swipeThreshold ||
+                                    (velocity.x > flingVelocity && offsetX.floatValue > 24.dp.toPx())
                                 when {
                                     goNext && s.hasNext -> {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -172,24 +193,40 @@ private fun MiniPlayer(
                                 }
                             }
                             2 -> {
-                                val shouldOpen = offsetY.value < -openThreshold ||
-                                    (velocity.y < -flingVelocity && offsetY.value < -20.dp.toPx())
+                                val shouldOpen = offsetY.floatValue < -openThreshold ||
+                                    (velocity.y < -flingVelocity && offsetY.floatValue < -20.dp.toPx())
                                 if (shouldOpen) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     currentOnOpen()
                                 }
                             }
                         }
-                        scope.launch {
-                            offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                        settleJobs.x = scope.launch {
+                            animate(
+                                initialValue = offsetX.floatValue,
+                                targetValue = 0f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            ) { value, _ -> offsetX.floatValue = value }
                         }
-                        scope.launch {
-                            offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                        settleJobs.y = scope.launch {
+                            animate(
+                                initialValue = offsetY.floatValue,
+                                targetValue = 0f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            ) { value, _ -> offsetY.floatValue = value }
                         }
                     },
                     onDragCancel = {
-                        scope.launch { offsetX.animateTo(0f, spring()) }
-                        scope.launch { offsetY.animateTo(0f, spring()) }
+                        settleJobs.x = scope.launch {
+                            animate(offsetX.floatValue, 0f, animationSpec = spring()) { value, _ ->
+                                offsetX.floatValue = value
+                            }
+                        }
+                        settleJobs.y = scope.launch {
+                            animate(offsetY.floatValue, 0f, animationSpec = spring()) { value, _ ->
+                                offsetY.floatValue = value
+                            }
+                        }
                     },
                 ) { change, dragAmount ->
                     tracker.addPosition(change.uptimeMillis, change.position)
@@ -209,7 +246,7 @@ private fun MiniPlayer(
                                 else -> totalX
                             }
                             val capped = damped.coerceIn(-120.dp.toPx(), 120.dp.toPx())
-                            scope.launch { offsetX.snapTo(capped) }
+                            offsetX.floatValue = capped
                             if (!thresholdFired && abs(capped) >= swipeThreshold) {
                                 thresholdFired = true
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -219,7 +256,7 @@ private fun MiniPlayer(
                             // 只认上滑展开；下滑不跟手（底部条下滑无语义）
                             val damped = (totalY.coerceAtMost(0f) * 0.6f)
                                 .coerceAtLeast(-72.dp.toPx())
-                            scope.launch { offsetY.snapTo(damped) }
+                            offsetY.floatValue = damped
                             if (!thresholdFired && damped <= -openThreshold * 0.6f) {
                                 thresholdFired = true
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -245,7 +282,9 @@ private fun MiniPlayer(
                 CoverImage(
                     model = state.song?.coverUrl,
                     contentDescription = null,
-                    modifier = Modifier.size(42.dp),
+                    modifier = Modifier
+                        .size(42.dp)
+                        .graphicsLayer { rotationZ = coverRotation.floatValue },
                     shape = CircleShape,
                 )
                 Spacer(Modifier.width(10.dp))
@@ -351,7 +390,12 @@ private fun MiniPlayer(
     }
 }
 
-/** 进度线叶子：读 MiniPlayer 层共用的单一时钟，只重组这一条线，本体不动 */
+/**
+ * 进度线叶子：读 MiniPlayer 层共用的单一时钟。
+ * 时钟读数放在 progress lambda 里（Material3 在绘制阶段调用它），
+ * 逐帧只重绘这一条线、不重组叶子；旧实现先在组合阶段读 .value
+ * 再把结果塞进 lambda，等于每帧重组一次，白绕一圈。
+ */
 @Composable
 private fun MiniProgressLeaf(
     positionState: State<Long>,
@@ -359,14 +403,14 @@ private fun MiniProgressLeaf(
     color: Color,
     trackColor: Color,
 ) {
-    val smoothMs = positionState.value
-    val progress = if (durationMs > 0L) {
-        (smoothMs.toFloat() / durationMs).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
     LinearProgressIndicator(
-        progress = { progress },
+        progress = {
+            if (durationMs > 0L) {
+                (positionState.value.toFloat() / durationMs).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        },
         modifier = Modifier
             .fillMaxWidth()
             .height(2.dp)

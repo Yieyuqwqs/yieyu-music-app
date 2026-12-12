@@ -11,6 +11,7 @@ import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.DownloadRulesSettings
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
@@ -82,6 +83,8 @@ data class SettingsUiState(
     val cachedUrls: Int = 0,
     /** 下载音质偏好（与播放音质解耦，默认 320k） */
     val downloadQuality: AudioQuality = AudioQuality.HIGH,
+    /** 下载规则：命名模板 / 并发 / 仅 WiFi（与下载引擎同一份） */
+    val downloadRules: DownloadRulesSettings = DownloadRulesSettings(),
     /** 播放音质（播放器当前档位，与下载音质独立） */
     val playbackQuality: AudioQuality = AudioQuality.HIGH,
     /** 播放顺序（播放器当前模式） */
@@ -166,6 +169,7 @@ class SettingsViewModel @Inject constructor(
         dataSaverActive = player.state.value.dataSaverActive,
         cachedUrls = catching { urlResolver.size() }.getOrDefault(0),
         downloadQuality = downloads.downloadQuality.value,
+        downloadRules = downloads.downloadRules.value,
         playbackQuality = player.state.value.quality,
         playMode = player.state.value.playMode,
         downloadDirLabel = downloads.targetDirLabel.value,
@@ -267,6 +271,15 @@ class SettingsViewModel @Inject constructor(
         downloads.setDownloadQuality(quality)
         refreshReadOnly(
             message = "下载音质已设为 ${quality.label}（之后入队的下载按此档）",
+            anchor = SettingsMessageAnchor.DOWNLOAD,
+        )
+    }
+
+    /** 下载规则：点了立刻落盘并通知引擎（放宽后排队任务立即开跑） */
+    fun onDownloadRules(rules: DownloadRulesSettings) {
+        downloads.setDownloadRules(rules)
+        refreshReadOnly(
+            message = "下载规则已更新（命名只影响之后开始的下载，已下载文件不改名）",
             anchor = SettingsMessageAnchor.DOWNLOAD,
         )
     }

@@ -3,8 +3,6 @@ package com.yieyu.core.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,8 +15,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
 
 /**
@@ -53,29 +55,52 @@ fun Modifier.pressHighlight(
 ): Modifier {
     val tokens = LocalYieYuTokens.current
     val active = interactionSource.collectHighlightActiveAsState()
-    val alpha by animateFloatAsState(
-        targetValue = if (active) HIGHLIGHT_ALPHA else 0f,
+    // 三条同规格 tween（底 alpha / 描边 alpha / 缩放）合成一条进度：
+    // 旧实现三份 animateFloatAsState 且 alpha 在组合阶段读，
+    // 按下/松开的每一帧都重组整行（列表行、设置条目全中招）。
+    // 现在只留一条进度 State，读数全部推迟到 layer/draw 阶段，
+    // 动画帧只重绘这一行、不重组；视觉数值与旧实现逐项等价
+    // （同 tween 线性比例：alpha=0.62p、描边=0.85p、scale=1+0.015p）。
+    val progress = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
         animationSpec = tween(durationMillis = if (active) 90 else 220),
-        label = "pressHighlightAlpha",
+        label = "pressHighlight",
     )
-    val borderAlpha by animateFloatAsState(
-        targetValue = if (active) 0.85f else 0f,
-        animationSpec = tween(durationMillis = if (active) 90 else 220),
-        label = "pressHighlightBorder",
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (active) 1.015f else 1f,
-        animationSpec = tween(durationMillis = if (active) 90 else 220),
-        label = "pressHighlightScale",
-    )
+    val tint = tokens.glassTint
+    val accent = tokens.accent
     return this
         .graphicsLayer {
+            val scale = 1f + HIGHLIGHT_SCALE_DELTA * progress.value
             scaleX = scale
             scaleY = scale
         }
         .then(if (clip) Modifier.clip(shape) else Modifier)
-        .background(tokens.glassTint.copy(alpha = alpha), shape)
-        .border(1.5.dp, tokens.accent.copy(alpha = borderAlpha), shape)
+        .drawBehind {
+            val p = progress.value
+            if (p <= 0f) return@drawBehind
+            drawOutline(
+                outline = shape.createOutline(size, layoutDirection, this),
+                color = tint.copy(alpha = HIGHLIGHT_ALPHA * p),
+            )
+            // 描边与 Modifier.border 同口径：整条线收在 bounds 内
+            // （轮廓按半线宽内缩再描），不被 clip 裁掉一半
+            val strokePx = HIGHLIGHT_BORDER_WIDTH.toPx()
+            val inset = strokePx / 2f
+            withTransform({ translate(inset, inset) }) {
+                drawOutline(
+                    outline = shape.createOutline(
+                        Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f),
+                        ),
+                        layoutDirection,
+                        this,
+                    ),
+                    color = accent.copy(alpha = HIGHLIGHT_BORDER_ALPHA * p),
+                    style = Stroke(strokePx),
+                )
+            }
+        }
 }
 
 /** 可点 + 高亮一步到位（替代裸 clickable + 默认涟漪） */
@@ -152,3 +177,12 @@ fun HighlightContainer(
  * 又不至于变成一块死白/死黑贴纸。
  */
 private const val HIGHLIGHT_ALPHA = 0.62f
+
+/** 高亮描边不透明度（满进度时） */
+private const val HIGHLIGHT_BORDER_ALPHA = 0.85f
+
+/** 高亮描边宽 */
+private val HIGHLIGHT_BORDER_WIDTH = 1.5.dp
+
+/** 高亮缩放增量（满进度 scale = 1.015） */
+private const val HIGHLIGHT_SCALE_DELTA = 0.015f

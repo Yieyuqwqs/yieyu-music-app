@@ -227,18 +227,22 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            // 背景漂移许可：只在播放意图翻转时重组根布局，不跟播放状态事件走
-            val driftActive by musicPlayer.state
-                .map { it.playWhenReady }
-                .distinctUntilChanged()
+            // 背景漂移许可：只在播放意图翻转时重组根布局，不跟播放状态事件走。
+            // map 流必须 remember：现场新建流会让 collectAsStateWithLifecycle
+            // 每次根重组（主题/偏好变化）都取消重订阅，白付一轮收集重启
+            val driftFlow = remember(musicPlayer) {
+                musicPlayer.state.map { it.playWhenReady }.distinctUntilChanged()
+            }
+            val driftActive by driftFlow
                 .collectAsStateWithLifecycle(initialValue = false)
             // 语言/界面偏好：设置页改完这里即时重组（切换语言不需重启）
             val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
             // 动态取色·随当前封面：切歌时提取一次（结果缓存），应用为强调色；
             // 手动色单独保存，切回手动恢复用户选色，不被封面色覆盖
-            val currentCoverUrl by musicPlayer.state
-                .map { it.currentSong?.coverUrl }
-                .distinctUntilChanged()
+            val coverFlow = remember(musicPlayer) {
+                musicPlayer.state.map { it.currentSong?.coverUrl }.distinctUntilChanged()
+            }
+            val currentCoverUrl by coverFlow
                 .collectAsStateWithLifecycle(initialValue = null)
             LaunchedEffect(themeSettings.accentMode, currentCoverUrl) {
                 if (themeSettings.accentMode != AccentMode.COVER) {

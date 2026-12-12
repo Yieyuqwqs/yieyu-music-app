@@ -425,7 +425,7 @@ fun HomeGreetingHeader(
  * 描边按构建期切好的固定弧长小段逐段揭示，已揭示的小段每帧画法
  * 恒定，轮廓划完不换笔宽、不重切分，没有逐段跳变。轮廓顺序按
  * 「离笔尖最近」链式衔接并从最近点起笔，笔尖不长距离瞬移。
- * 约 1.4s（长昵称略延，上限约 2s）、进程内只播一次
+ * 约 2.8s（其中笔程约 2.5s，能看清一笔一划；长昵称略延，上限 3.6s）、进程内只播一次
  * （[SignatureEntrance]），完整播放不设跳过（产品级入场仪式）；
  * 动画不拦截触摸，期间滑动/点歌照常。设置可关，
  * 省电模式/系统动画缩放为 0 时降级为淡入——那是用户主动设置，不是跳过。
@@ -470,10 +470,11 @@ private fun YieYuSignature(nickname: String, animationEnabled: Boolean) {
             targetValue = 1f,
             animationSpec = tween(
                 durationMillis = when (entrance) {
-                    SignatureEntranceMode.FADE -> 350
+                    SignatureEntranceMode.FADE -> SIGNATURE_FADE_MS
                     // 字越多笔程越长：每多一字多给一点时间，上限封顶不拖沓
-                    else -> (1_300 + (units - 1).coerceAtLeast(0) * 65)
-                        .coerceAtMost(2_050)
+                    else -> (SIGNATURE_STROKE_BASE_MS +
+                        (units - 1).coerceAtLeast(0) * SIGNATURE_STROKE_PER_UNIT_MS)
+                        .coerceAtMost(SIGNATURE_STROKE_MAX_MS)
                 },
                 easing = LinearEasing,
             ),
@@ -586,13 +587,22 @@ private const val SIGNATURE_HEIGHT_DP = 48f
 private const val SIGNATURE_MIN_WIDTH_DP = 56f
 private const val SIGNATURE_MAX_WIDTH_DP = 210f
 
-// 单时钟时间映射（progress 0..1）：笔尖 0–0.82 按弧长划完，
-// 0.82–0.94 描边与实心交叉淡化落定，字标/印章随后收尾到 1。
+// 入场时长：像开机仪式一样给足过程——默认两字总长约 2.82s、
+// 笔程约 2.48s（见下方笔尖份额），能看清连贯笔画；长昵称按字
+// 延时、上限 3.6s。只放慢笔程：落定/印章收尾只占尾段约 0.34s，
+// 不跟着等比拖长。省电降级的淡入保持短促，不冒充仪式。
+private const val SIGNATURE_STROKE_BASE_MS = 2_700
+private const val SIGNATURE_STROKE_PER_UNIT_MS = 120
+private const val SIGNATURE_STROKE_MAX_MS = 3_600
+private const val SIGNATURE_FADE_MS = 350
+
+// 单时钟时间映射（progress 0..1）：笔尖 0–0.88 按弧长划完，
+// 0.88–0.96 描边与实心交叉淡化落定，字标/印章随后收尾到 1。
 // 各段首尾相接、映射函数导数连续，图层之间不抢戏、不跳变。
-private const val SIGNATURE_PEN_END = 0.82f
-private const val SIGNATURE_FILL_END = 0.94f
-private const val SIGNATURE_WORDMARK_START = 0.88f
-private const val SIGNATURE_STAMP_START = 0.90f
+private const val SIGNATURE_PEN_END = 0.88f
+private const val SIGNATURE_FILL_END = 0.96f
+private const val SIGNATURE_WORDMARK_START = 0.92f
+private const val SIGNATURE_STAMP_START = 0.93f
 
 /** 提按幅度：笔速在均值 ±35% 间平滑起伏（见 [signaturePenArcFraction]） */
 private const val SIGNATURE_PEN_EASE = 0.35f
@@ -1373,9 +1383,9 @@ fun HomeGreetingSettingsSection(
     SettingsToggleRow(
         title = tr("签名入场动画", "Signature entrance animation"),
         hint = tr(
-            "打开 App 时签名（你的昵称，留空显示「夜雨」）以手写笔迹一划而过（只播一次，完整播放）；" +
+            "打开 App 时签名（你的昵称，留空显示「夜雨」）以手写笔迹一笔一划写出来，约三秒（只播一次，完整播放）；" +
                 "省电模式下自动降级为淡入。关掉直接显示签名",
-            "The signature draws itself once when the app opens, in full; " +
+            "The signature draws itself stroke by stroke over about three seconds, once, in full; " +
                 "power-save mode fades it in instead. Off shows it directly.",
         ),
         checked = prefs.signatureAnimation,
