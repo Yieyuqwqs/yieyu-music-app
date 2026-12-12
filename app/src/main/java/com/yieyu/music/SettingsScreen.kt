@@ -179,8 +179,9 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.LYRIC_APP,
-                "歌词页排版与详情页迷你歌词",
-                "歌词 字体 字号 行距 动效 景深模糊 排版",
+                "内容与交互、字号排版、当前行位置、动效、顺序启用与时间偏移",
+                "歌词 内容与交互 字号排版 当前行位置 歌词动效 顺序启用 时间偏移 " +
+                    "字体 字号 行距 景深模糊 拼音 假名 翻译 罗马音 双击 校准",
                 Icons.Filled.Lyrics,
             ),
             SettingsEntry(
@@ -287,7 +288,11 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
 )
 
 @Composable
-fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
+fun SettingsRoute(
+    /** 深链直达子页（如播放页「歌词显示设置」）；null 进设置列表 */
+    initialPage: SettingsPage? = null,
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     // 进页面刷新只读字段（平台/收藏数/远程配置/缓存占用），不抹未保存的输入
@@ -302,7 +307,9 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
         }
     }
 
-    var pageName by rememberSaveable { mutableStateOf<String?>(null) }
+    var pageName by rememberSaveable(initialPage) {
+        mutableStateOf(initialPage?.name)
+    }
     val page = SettingsPage.entries.firstOrNull { it.name == pageName }
     var query by rememberSaveable { mutableStateOf("") }
     var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }

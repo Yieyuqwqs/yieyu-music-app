@@ -197,7 +197,6 @@ class BackupCodecTest {
                     LyricLineKind.ROMA,
                     LyricLineKind.ORIGINAL,
                 ),
-                lyricCurrentLineHighlightEnabled = false,
                 lyricDoubleTapToggleEnabled = false,
                 lyricFuriganaMode = LyricFuriganaMode.ABOVE,
                 lyricBackingMarkerEnabled = true,
@@ -224,7 +223,6 @@ class BackupCodecTest {
             ),
             theme?.lyricLineOrder,
         )
-        assertEquals(false, theme?.lyricCurrentLineHighlightEnabled)
         assertEquals(false, theme?.lyricDoubleTapToggleEnabled)
         assertEquals(LyricFuriganaMode.ABOVE, theme?.lyricFuriganaMode)
         assertEquals(true, theme?.lyricBackingMarkerEnabled)
@@ -246,7 +244,7 @@ class BackupCodecTest {
         val oldStyle = export(theme = ThemeSettings())
         listOf(
             "lyricOriginalEnabled", "lyricLineOrder",
-            "lyricCurrentLineHighlightEnabled", "lyricDoubleTapToggleEnabled",
+            "lyricDoubleTapToggleEnabled",
             "lyricFuriganaMode", "lyricBackingMarkerEnabled",
             "lyricCenterBasis", "lyricCenterReference",
             "lyricCenterOffsetPercent", "lyricWordFeatherEnabled",

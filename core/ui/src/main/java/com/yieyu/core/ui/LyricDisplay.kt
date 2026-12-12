@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 /**
  * 歌词显示开关的统一判定（沉浸歌词 / 播放页歌词窗共用）：
  * 原词/译文/罗马音显隐与顺序、拼音、合唱双色、振假名、助唱标记、
- * 当前行高亮、双击切换都在 ThemeSettings 里，这里一次算成策略，
+ * 双击切换都在 ThemeSettings 里，这里一次算成策略，
  * 行组件只管按策略画。判定依据见 domain，UI 文案如实标注。
  */
 class LyricDisplayState(
@@ -45,7 +45,6 @@ class LyricDisplayState(
     val showPinyin: Boolean,
     val furiganaMode: LyricFuriganaMode,
     val backingMarkerEnabled: Boolean,
-    val currentLineHighlightEnabled: Boolean,
     val doubleTapToggleEnabled: Boolean,
     /** 合唱判定结果；开关关或识别不出双人时为 null（不上色不改对齐） */
     val duet: DuetAssignment?,
@@ -117,7 +116,6 @@ fun rememberLyricDisplay(
         settings.lyricPinyinEnabled,
         settings.lyricFuriganaMode,
         settings.lyricBackingMarkerEnabled,
-        settings.lyricCurrentLineHighlightEnabled,
         settings.lyricDoubleTapToggleEnabled,
         duet,
         secondVoiceColor,
@@ -127,7 +125,6 @@ fun rememberLyricDisplay(
             showPinyin = settings.lyricPinyinEnabled,
             furiganaMode = settings.lyricFuriganaMode,
             backingMarkerEnabled = settings.lyricBackingMarkerEnabled,
-            currentLineHighlightEnabled = settings.lyricCurrentLineHighlightEnabled,
             doubleTapToggleEnabled = settings.lyricDoubleTapToggleEnabled,
             duet = duet,
             secondVoiceColor = secondVoiceColor,

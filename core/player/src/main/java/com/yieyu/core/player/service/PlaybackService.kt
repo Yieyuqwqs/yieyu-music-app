@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
 import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicRepository
@@ -84,10 +85,24 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         isRunning = true
         liveInstance = this
-        // 媒体通知：系统 MediaStyle + 封面大图/取色，封面管线与播放侧共用同一缓存
-        val provider = YieyuMediaNotificationProvider(this, artworkCache, artworkSource)
+        // 媒体通知：系统 MediaStyle + 封面大图/取色，封面管线与播放侧共用同一缓存。
+        // Provider 重发通知一律回调 updateNotificationSafely，不直调
+        // media3 的 callback（后台强启前台服务崩进程，见那边注释）。
+        val provider = YieyuMediaNotificationProvider(
+            this,
+            artworkCache,
+            artworkSource,
+            requestNotificationUpdate = ::updateNotificationSafely,
+        )
         notificationProvider = provider
         setMediaNotificationProvider(provider)
+        // media3 自己事件链前台化被系统拒绝时它只回调这里、不崩；
+        // 降级发普通通知保播控，用户回前台手势点播再正常前台化。
+        setListener(object : MediaSessionService.Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                notificationProvider?.postPlainNotification()
+            }
+        })
         runCatching {
             ContextCompat.registerReceiver(
                 this,
@@ -155,15 +170,52 @@ class PlaybackService : MediaLibraryService() {
     fun refreshNotificationIfNeeded() {
         val player = mediaSession?.player ?: return
         if (player.mediaItemCount == 0) return
-        if (player.playbackState != Player.STATE_READY &&
-            player.playbackState != Player.STATE_BUFFERING
-        ) {
-            return
-        }
+        if (player.playbackState !in FOREGROUND_STATES) return
+        // 没发过通知就不凭空造：亮屏不该给暂停的队列突然挂一条播控
+        if (notificationProvider?.hasPostedNotification != true) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastNotificationRefreshMs < REFRESH_DEDUPE_MS) return
         lastNotificationRefreshMs = now
-        notificationProvider?.refresh()
+        updateNotificationSafely()
+    }
+
+    /**
+     * 通知重发的唯一入口（Provider 封面补图/亮屏恢复都走这里）。
+     *
+     * 为什么不能直调 Provider 的 callback：media3 的
+     * MediaNotificationManager.onNotificationChanged 内部直接
+     * startForegroundService 且无人捕获，Android 12+ 后台
+     * （mAllowStartForeground=false）抛
+     * ForegroundServiceStartNotAllowedException 整进程崩——
+     * 2026-12-12 真机崩溃栈顶就是封面下载完成协程。
+     * media3 自己的事件链走 onUpdateNotificationInternal 是有捕获的；
+     * 这里对齐它：经 [onUpdateNotification] 重发，前台化被拒就降级
+     * 普通通知保播控，不强启、不崩。用户回前台手势点播时
+     * PlaybackServiceStarter + media3 事件会正常前台化接管。
+     *
+     * 必须在主线程同步执行：media3 内部 postOrRun 到播放器主 Looper，
+     * 同步时异常才落进这里的 runCatching；异步投递会把异常甩到
+     * Handler 上无人接。serviceScope 是 Main.immediate——主线程调用
+     * 内联执行，非主线程投递回主线程后同样同步，两种都安全；
+     * 服务销毁后 scope 已取消，迟到请求自然无事发生。
+     */
+    private fun updateNotificationSafely() {
+        serviceScope.launch {
+            val session = mediaSession ?: return@launch
+            val player = session.player
+            // 与 media3 shouldRunInForeground 同口径：意图播 + 可播/缓冲
+            val foregroundRequired = player.playWhenReady &&
+                player.playbackState in FOREGROUND_STATES
+            runCatching { onUpdateNotification(session, foregroundRequired) }
+                .onFailure { error ->
+                    when (error) {
+                        // 前台化被系统拒绝（后台启动限制）：降级普通通知
+                        is IllegalStateException ->
+                            notificationProvider?.postPlainNotification()
+                        else -> throw error
+                    }
+                }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -177,7 +229,10 @@ class PlaybackService : MediaLibraryService() {
         isRunning = false
         if (liveInstance === this) liveInstance = null
         runCatching { unregisterReceiver(screenReceiver) }
+        // 封面加载协程随服务一起停：迟到完成不许摸已销毁的服务
+        notificationProvider?.release()
         notificationProvider = null
+        clearListener()
         serviceScope.cancel()
         mediaSession?.run {
             // 播放器是全局单例：只释放会话，不 pause、不 release ExoPlayer。
@@ -212,6 +267,9 @@ class PlaybackService : MediaLibraryService() {
         }
 
         private const val REFRESH_DEDUPE_MS = 1_500L
+
+        /** 可播/缓冲才谈得上前台化与通知重发（与 media3 同口径） */
+        private val FOREGROUND_STATES = setOf(Player.STATE_READY, Player.STATE_BUFFERING)
 
         /** 通知点击带此 extra（true）= 打开播放页；MainActivity 消费后应 removeExtra */
         const val EXTRA_OPEN_PLAYER = PlaybackIntents.EXTRA_OPEN_PLAYER

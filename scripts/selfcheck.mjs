@@ -1718,6 +1718,7 @@ function run(files) {
   problems.push(...checkProbeOrphans(sources));
   problems.push(...checkPlayerVideoWallpaper(sources));
   problems.push(...checkAutoAdvanceWiring(sources));
+  problems.push(...checkForegroundServiceGuard(sources));
   for (const file of files) {
     problems.push(...checkNoLibraryInternalApi(file.original, file.path));
     if (file.path.includes('core/player/') && !file.path.endsWith('ChannelGuard.kt')) {
@@ -2884,6 +2885,41 @@ export function checkAutoAdvanceWiring(sources) {
   return problems;
 }
 
+/**
+ * 规则 56：通知重发不许直调 media3 的 Provider.Callback。
+ * 真实崩溃（2026-12-12）：封面下载完成协程直调
+ * callback.onNotificationChanged，绕过 media3 内部对
+ * ForegroundServiceStartNotAllowedException 的捕获，后台
+ * startForegroundService 被系统拒绝整进程崩。重发必须经
+ * PlaybackService.updateNotificationSafely（捕获+普通通知降级），
+ * Provider 只许回调 requestNotificationUpdate。
+ */
+export function checkForegroundServiceGuard(sources) {
+  const problems = [];
+  const provider = sources.find((f) => f.path.endsWith('/YieyuMediaNotificationProvider.kt'));
+  const service = sources.find((f) => f.path.endsWith('/service/PlaybackService.kt'));
+  if (!provider || !service) return problems;
+  if (/\.callback\.onNotificationChanged\s*\(/.test(provider.text)) {
+    problems.push({
+      rule: 'foreground-service-guard',
+      file: provider.path,
+      line: 0,
+      message: 'Provider 直调 callback.onNotificationChanged：后台强启前台服务被拒会崩进程，必须经 requestNotificationUpdate 回服务受保护入口',
+    });
+  }
+  if (!provider.text.includes('requestNotificationUpdate') ||
+      !service.text.includes('updateNotificationSafely') ||
+      !service.text.includes('postPlainNotification')) {
+    problems.push({
+      rule: 'foreground-service-guard',
+      file: service.path,
+      line: 0,
+      message: '通知重发受保护入口缺失：updateNotificationSafely 捕获前台化拒绝并降级普通通知的链不能断',
+    });
+  }
+  return problems;
+}
+
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
@@ -3666,6 +3702,25 @@ function selftest() {
     { path: autoAdvanceOk.path, text: 'if (currentSongKey != songKey) return\n' +
       'Player.STATE_ENDED -> { if (!handlePlaybackEnded()) markCompleted() }\n' +
       'val k = notReadyKeyOf(exoPlayer.playerError)' },
+  ]));
+
+  // 规则 56：通知重发不许直调 media3 callback（后台强启 FGS 崩进程）
+  const fgsProviderOk = {
+    path: 'core/player/src/main/java/com/yieyu/core/player/service/YieyuMediaNotificationProvider.kt',
+    text: 'private val requestNotificationUpdate: () -> Unit\nfun refresh() { requestNotificationUpdate() }',
+  };
+  const fgsServiceOk = {
+    path: 'core/player/src/main/java/com/yieyu/core/player/service/PlaybackService.kt',
+    text: 'private fun updateNotificationSafely() { notificationProvider?.postPlainNotification() }',
+  };
+  expect('规则56 受保护入口完整放行', checkForegroundServiceGuard([fgsProviderOk, fgsServiceOk]), 0);
+  expect('规则56 直调 callback 必须报', checkForegroundServiceGuard([
+    { path: fgsProviderOk.path, text: 'request.callback.onNotificationChanged(notification)' },
+    fgsServiceOk,
+  ]));
+  expect('规则56 降级链断了必须报', checkForegroundServiceGuard([
+    fgsProviderOk,
+    { path: fgsServiceOk.path, text: 'fun refreshNotificationIfNeeded() {}' },
   ]));
 
   // 规则 35：类型名写错（CI #449 那次）

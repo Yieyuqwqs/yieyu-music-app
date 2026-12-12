@@ -44,10 +44,8 @@ import com.yieyu.core.ui.LyricLineUi
 import com.yieyu.core.ui.LyricOriginalText
 import com.yieyu.core.ui.LyricTypeScale
 import com.yieyu.core.ui.LyricWordUi
-import com.yieyu.core.ui.ReturnToCurrentLineButton
 import com.yieyu.core.ui.activeLineIndex
 import com.yieyu.core.ui.lyricContentPaddingPx
-import com.yieyu.core.ui.lyricCurrentLineBackground
 import com.yieyu.core.ui.lyricEntrance
 import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricLazyIndex
@@ -67,13 +65,13 @@ import com.yieyu.core.ui.rememberPinyinLine
  *
  * 颜色走主题令牌（不再用浅色主题色压深色底，对比度 ~2:1 的老问题）；
  * 动效与沉浸歌词共用一套设置与策略（LyricDisplayState）：行缩放弹簧、
- * 当前行背景高亮、非当前行景深模糊（封顶行距可调，手动浏览时按
+ * 逐字上色不带背景框、非当前行景深模糊（封顶行距可调，手动浏览时按
  * 浏览清晰开关清零或保持梯度）、原词/翻译/罗马音顺序与开关、
  * 振假名上/下注音、助唱异色+标记、逐字羽化/波浪、交错滚动、
  * 间奏呼吸点、点行 seek、双击切播放/暂停（可关）、
  * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。当前行对齐窗口中心
  * 加偏移百分比（与沉浸歌词共用 [rememberLyricFollowState]），
- * 手动滚离时出现「当前行」回位按钮。
+ * 手动滚离停稳几秒后自动跟随回来。
  */
 @Composable
 fun LyricWindow(
@@ -154,7 +152,7 @@ fun LyricWindow(
         desiredCenterPx = desiredCenterPx,
         contentPaddingPx = contentPaddingPx,
         estimatedItemPx = with(density) { 36.dp.toPx() },
-        offCenterThresholdPx = with(density) { 14.dp.toPx() },
+        centerTolerancePx = with(density) { 14.dp.toPx() },
         animationEnabled = settings.lyricAnimationEnabled,
         scrollDurationMs = settings.lyricScrollDurationMs,
     )
@@ -216,15 +214,6 @@ fun LyricWindow(
                 }
             }
         }
-        // 手动滚离当前行时出现：点按把当前行滚回窗口目标中心并恢复跟随
-        ReturnToCurrentLineButton(
-            visible = follow.showReturnButton,
-            onClick = follow::requestReturn,
-            compact = true,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 8.dp, bottom = 4.dp),
-        )
     }
 }
 
@@ -322,10 +311,6 @@ private fun LyricWindowLineItem(
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
                 staggerOffset = staggerOffset,
-            )
-            .lyricCurrentLineBackground(
-                isActive = isActive,
-                enabled = display.currentLineHighlightEnabled,
             )
             .padding(
                 start = when (voice) {

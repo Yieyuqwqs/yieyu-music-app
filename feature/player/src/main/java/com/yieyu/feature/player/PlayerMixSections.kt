@@ -79,7 +79,7 @@ internal fun LyricOffsetSection(
 
     Column {
         Text(
-            text = "歌词偏移微调",
+            text = "歌词时间偏移",
             style = labelStyle,
             color = labelColor,
             modifier = Modifier.padding(start = 8.dp, top = 16.dp),

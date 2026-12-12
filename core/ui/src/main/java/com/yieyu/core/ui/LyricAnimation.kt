@@ -303,7 +303,9 @@ fun rememberLyricStaggerOffset(
         val direction = (activeIndex - previousIndex).sign
         previousIndex = activeIndex
         when {
-            !enabled || direction == 0 -> offset.snapTo(0f)
+            // 当前行不参与错落：它先被甩开再爬回中心，看着就是
+            // 居中后又掉下去；错落只给邻行，当前行落点纹丝不动
+            !enabled || direction == 0 || distance == 0 -> offset.snapTo(0f)
             else -> {
                 offset.snapTo(amplitudePx * direction)
                 delay(distance.coerceIn(0, STAGGER_MAX_STEPS) * staggerDelayMs.toLong())

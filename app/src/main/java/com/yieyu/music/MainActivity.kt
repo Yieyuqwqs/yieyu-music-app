@@ -86,7 +86,13 @@ sealed class AppRoute(val route: String) {
     data object Search : AppRoute("search")
     data object Library : AppRoute("library")
     data object Download : AppRoute("download")
-    data object Settings : AppRoute("settings")
+    data object Settings : AppRoute("settings?page={page}") {
+        const val ARG_PAGE = "page"
+
+        /** [page] 为空进设置列表；给子页则直达该子页（播放页歌词设置入口） */
+        fun route(page: SettingsPage? = null): String =
+            "settings?page=${page?.name.orEmpty()}"
+    }
     data object Player : AppRoute("player")
     data object Queue : AppRoute("queue")
 
@@ -142,10 +148,13 @@ sealed class AppRoute(val route: String) {
 }
 
 private data class TabItem(
+    /** 路由模板（与 destination.route 比对高亮/弹栈） */
     val route: String,
     val labelZh: String,
     val labelEn: String,
     val icon: ImageVector,
+    /** 实际跳转地址；带参模板的 Tab 在此给无参地址 */
+    val navigateRoute: String = route,
 )
 
 private val tabRoutes = setOf(
@@ -159,7 +168,10 @@ private val tabs = listOf(
     TabItem(AppRoute.Search.route, "搜索", "Search", Icons.Filled.Search),
     TabItem(AppRoute.Library.route, "歌单", "Library", Icons.Filled.LibraryMusic),
     TabItem(AppRoute.Download.route, "下载", "Downloads", Icons.Filled.Download),
-    TabItem(AppRoute.Settings.route, "设置", "Settings", Icons.Filled.Settings),
+    TabItem(
+        AppRoute.Settings.route, "设置", "Settings", Icons.Filled.Settings,
+        navigateRoute = AppRoute.Settings.route(),
+    ),
 )
 
 @AndroidEntryPoint
@@ -513,8 +525,24 @@ private fun MusicAppRoot(
                 DownloadRoute(onOpenArtist = ::openArtist, onOpenAlbum = ::openAlbum)
                             }
             }
-            composable(AppRoute.Settings.route) {
-                BottomReservedPage(reservedBottom) { SettingsRoute()                 }
+            composable(
+                route = AppRoute.Settings.route,
+                arguments = listOf(
+                    navArgument(AppRoute.Settings.ARG_PAGE) {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                BottomReservedPage(reservedBottom) {
+                    SettingsRoute(
+                        initialPage = SettingsPage.entries.firstOrNull {
+                            it.name ==
+                                entry.arguments
+                                    ?.getString(AppRoute.Settings.ARG_PAGE)
+                        },
+                    )
+                }
             }
             composable(AppRoute.Player.route) {
                 PlayerRoute(
@@ -524,6 +552,11 @@ private fun MusicAppRoot(
                     },
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
+                    onOpenLyricSettings = {
+                        navController.navigate(
+                            AppRoute.Settings.route(SettingsPage.LYRIC_APP),
+                        ) { launchSingleTop = true }
+                    },
                 )
             }
             composable(AppRoute.Queue.route) {
@@ -674,7 +707,7 @@ private fun MusicAppRoot(
                                         navController.popBackStack(tab.route, false)
                                     }
                                 } else {
-                                    navController.navigate(tab.route) {
+                                    navController.navigate(tab.navigateRoute) {
                                         popUpTo(AppRoute.Search.route) { saveState = true }
                                         launchSingleTop = true
                                         restoreState = true

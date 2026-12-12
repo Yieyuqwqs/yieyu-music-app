@@ -1,42 +1,20 @@
 package com.yieyu.core.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.model.LyricCenterBasis
 import com.yieyu.core.domain.model.LyricCenterReference
 import kotlin.math.abs
@@ -63,9 +41,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   列表坐标，歌词窗 = 窗口中心），以可见项实际 offset/size 算 delta；
  * - 上下内边距由 [lyricContentPaddingPx] 给足，首/末行也能滚到中心；
  * - 目标不在可见区先粗落点，等它真的进布局（snapshotFlow）再精确校正；
- * - 换行后等译文/音译展开稳定再复查一次，偏了顺滑补正；
- * - 手动滚动暂停跟随，计时从**滚动停稳**（含惯性）起算 3 秒再恢复，
- *   期间出现「回到当前行」按钮，点按立即居中并恢复跟随。
+ * - 动画校正是**闭环**的：逐帧重测 delta 再走剩余进度的一份，
+ *   译文/音译展开、上一行收缩在动画期间改的行高被当场吸收，
+ *   落点即居中，不再靠动画结束后反向补滚（旧开环 animateScrollBy
+ *   按动画开始时的行高定死总位移，落点偏出一截，380ms 后复查
+ *   又用整段时长往回滚——真机上就是每行「跳到当前行又下去」）；
+ * - 展开稳定后仍复查一次兜底，但补正时长按残差占行高比例缩放，
+ *   小残差是快速落稳，不是第二段慢漂移；
+ * - 手动滚动暂停跟随，计时从**滚动停稳**（含惯性）起算 3 秒再恢复
+ *   自动居中（无回位按钮，跟随自己回来）。
  */
 
 /** 当前行中心距目标中心的偏差（px，正 = 当前行偏下，需要向上滚） */
@@ -138,20 +122,47 @@ fun lyricContentPaddingPx(viewportPx: Float, desiredCenterPx: Float): Float =
 fun lyricLazyIndex(activeIndex: Int, hasPreludeItem: Boolean): Int =
     if (activeIndex < 0) 0 else activeIndex + if (hasPreludeItem) 1 else 0
 
-/** 偏差超过阈值（或当前行根本不在可见区）才算「没居中」 */
-fun lyricOffCenter(deltaPx: Float?, thresholdPx: Float): Boolean =
-    deltaPx == null || abs(deltaPx) > thresholdPx
+/**
+ * 闭环校正的单帧步长：本帧走掉「剩余进度」里新推进的那一份
+ * 剩余偏差。偏差每帧重测，行高在动画中途变化只改变下一步长，
+ * 不改变落点；progress 到 1 时步长 = 全部剩余偏差，精确落稳。
+ */
+fun lyricCorrectionStepPx(
+    deltaPx: Float,
+    previousProgress: Float,
+    progress: Float,
+): Float {
+    val remaining = 1f - previousProgress
+    val fraction = when {
+        remaining <= 0f -> 1f
+        else -> ((progress - previousProgress) / remaining).coerceIn(0f, 1f)
+    }
+    return deltaPx * fraction
+}
+
+/**
+ * 复查补正的时长：按残差占一行高度的比例缩放整段跟随时长，
+ * 小残差快速落稳（下限 120ms 不生硬），大残差才用满时长。
+ * 旧实现残差 3px 也滚满 600ms，看起来就是居中后又慢慢漂走。
+ */
+fun lyricCorrectionDurationMs(
+    residualPx: Float,
+    estimatedItemPx: Float,
+    fullDurationMs: Int,
+): Int {
+    if (fullDurationMs <= 0) return 0
+    val ratio = abs(residualPx) / estimatedItemPx.coerceAtLeast(1f)
+    return (fullDurationMs * ratio).roundToInt()
+        .coerceIn(minOf(MIN_CORRECTION_DURATION_MS, fullDurationMs), fullDurationMs)
+}
 
 class LyricFollowState internal constructor(val listState: LazyListState) {
     var fingerDown by mutableStateOf(false)
         internal set
     var userBrowsing by mutableStateOf(false)
         internal set
-    var offCenter by mutableStateOf(false)
-        internal set
 
     internal var followPausedUntil by mutableLongStateOf(0L)
-    internal var returnTick by mutableIntStateOf(0)
     internal var programmaticScroll by mutableStateOf(false)
     internal var scrollInProgress by mutableStateOf(false)
     internal var firstFollowDone = false
@@ -169,22 +180,6 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
     /** 程序跟随滚动中：模糊半径直接落档用 */
     val programmaticScrolling: Boolean
         get() = scrollInProgress && programmaticScroll
-
-    /** 手动滚离当前行时才出现回位按钮，自动跟随中不闪 */
-    val showReturnButton: Boolean
-        get() = userBrowsing && offCenter && !programmaticScroll
-
-    /**
-     * 点「回到当前行」：清暂停立即居中并恢复跟随。
-     * 顺手清 fingerDown——万一拖拽 Stop/Cancel 丢了（被父级手势
-     * 吞掉等），跟随不能就此永久停摆，显式点按就是用户意图。
-     */
-    fun requestReturn() {
-        fingerDown = false
-        followPausedUntil = 0L
-        userBrowsing = false
-        returnTick++
-    }
 
     /** 当前行距目标中心的偏差；不在可见区返回 null */
     fun currentDeltaPx(targetIndex: Int, desiredCenterPx: Float): Float? {
@@ -230,7 +225,7 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
             val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: return false
             if (abs(delta) > 1f) {
                 if (animate) {
-                    listState.animateScrollBy(delta, tween(durationMillis = scrollDurationMs.coerceAtLeast(0)))
+                    animateCenter(targetIndex, desiredCenterPx, scrollDurationMs)
                 } else {
                     listState.scrollBy(delta)
                     withFrameNanos { }
@@ -245,6 +240,38 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         } finally {
             programmaticScroll = false
             programmaticGraceUntilMs = System.currentTimeMillis() + PROGRAMMATIC_GRACE_MS
+        }
+    }
+
+    /**
+     * 闭环动画居中：单次 scroll 变更内逐帧重测偏差、按剩余进度
+     * 走步长（见 [lyricCorrectionStepPx]）。译文展开/上一行收缩
+     * 在动画期间改的行高被逐步吸收，动画结束即居中，
+     * 不需要事后反向补滚。用户拖拽以更高优先级抢占 scroll
+     * 变更时本协程被取消，与旧 animateScrollBy 同口径。
+     */
+    private suspend fun animateCenter(
+        targetIndex: Int,
+        desiredCenterPx: Float,
+        durationMs: Int,
+    ) {
+        if (durationMs <= 0) {
+            currentDeltaPx(targetIndex, desiredCenterPx)?.let { listState.scrollBy(it) }
+            return
+        }
+        val startNanos = withFrameNanos { it }
+        var previousProgress = 0f
+        listState.scroll {
+            while (previousProgress < 1f) {
+                val frameNanos = withFrameNanos { it }
+                val elapsedMs = (frameNanos - startNanos) / 1_000_000f
+                val progress = FastOutSlowInEasing.transform(
+                    (elapsedMs / durationMs).coerceIn(0f, 1f),
+                )
+                val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: break
+                scrollBy(lyricCorrectionStepPx(delta, previousProgress, progress))
+                previousProgress = progress
+            }
         }
     }
 }
@@ -263,7 +290,7 @@ fun rememberLyricFollowState(
     desiredCenterPx: Float,
     contentPaddingPx: Float,
     estimatedItemPx: Float,
-    offCenterThresholdPx: Float,
+    centerTolerancePx: Float,
     animationEnabled: Boolean,
     /** 跟随滚动动画时长（设置 lyricScrollDurationMs）；错落延迟在行级实现 */
     scrollDurationMs: Int = DEFAULT_SCROLL_DURATION_MS,
@@ -307,13 +334,6 @@ fun rememberLyricFollowState(
             }
         }
     }
-    // 当前行是否偏离中心（按钮显隐）：滚动中逐帧由快照驱动
-    LaunchedEffect(follow, linesKey, targetIndex, desiredCenterPx.roundToInt()) {
-        snapshotFlow { follow.currentDeltaPx(targetIndex, desiredCenterPx) }
-            .collect { delta ->
-                follow.offCenter = lyricOffCenter(delta, offCenterThresholdPx)
-            }
-    }
 
     LaunchedEffect(
         linesKey,
@@ -321,7 +341,6 @@ fun rememberLyricFollowState(
         targetIndex,
         follow.followPausedUntil,
         follow.fingerDown,
-        follow.returnTick,
         viewportPx.roundToInt(),
         desiredCenterPx.roundToInt(),
     ) {
@@ -343,13 +362,14 @@ fun rememberLyricFollowState(
             contentPaddingPx = contentPaddingPx,
             estimatedItemPx = estimatedItemPx,
             animate = animate,
-            tolerancePx = offCenterThresholdPx,
+            tolerancePx = centerTolerancePx,
             scrollDurationMs = scrollDurationMs,
         )
         follow.firstFollowDone = true
         if (centered) follow.userBrowsing = false
-        // 译文/音译展开（300ms）与间奏点会改当前行高度，中心随之漂移；
-        // 等展开稳定复查一次，偏了顺滑补正，而不是等下一行才对齐
+        // 闭环校正已吸收动画期间的行高变化；这里只兜动画结束之后
+        // 才发生的漂移（间奏点出现、用户把滚动时长调得比展开还短），
+        // 补正时长按残差缩放，小残差快速落稳、不再慢漂移回跳
         delay(EXPANSION_SETTLE_MS)
         if (follow.fingerDown) return@LaunchedEffect
         val rest = follow.currentDeltaPx(targetIndex, desiredCenterPx)
@@ -360,8 +380,12 @@ fun rememberLyricFollowState(
                 contentPaddingPx = contentPaddingPx,
                 estimatedItemPx = estimatedItemPx,
                 animate = animationEnabled,
-                tolerancePx = offCenterThresholdPx,
-                scrollDurationMs = scrollDurationMs,
+                tolerancePx = centerTolerancePx,
+                scrollDurationMs = lyricCorrectionDurationMs(
+                    residualPx = rest,
+                    estimatedItemPx = estimatedItemPx,
+                    fullDurationMs = scrollDurationMs,
+                ),
             )
             if (recentered) follow.userBrowsing = false
         }
@@ -369,60 +393,8 @@ fun rememberLyricFollowState(
     return follow
 }
 
-/**
- * 「回到当前行」悬浮按钮：手动滚离当前行时出现，点按把当前行
- * 滚回目标中心并恢复自动跟随。玻璃胶囊 + 准星，不占布局。
- */
-@Composable
-fun ReturnToCurrentLineButton(
-    visible: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false,
-) {
-    val tokens = LocalYieYuTokens.current
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-        exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
-        modifier = modifier,
-    ) {
-        GlassSurface(
-            shape = YieYuShapes.pill,
-            modifier = Modifier
-                .semantics { contentDescription = "回到当前行" }
-                .highlightClickable(shape = YieYuShapes.pill, onClick = onClick),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(
-                    horizontal = if (compact) 10.dp else 14.dp,
-                    vertical = if (compact) 6.dp else 9.dp,
-                ),
-            ) {
-                val accent = tokens.accent
-                Canvas(Modifier.size(if (compact) 14.dp else 16.dp)) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    drawCircle(
-                        color = accent,
-                        radius = size.minDimension / 2f - 1.dp.toPx(),
-                        center = center,
-                        style = Stroke(width = 1.6.dp.toPx()),
-                    )
-                    drawCircle(color = accent, radius = 2.dp.toPx(), center = center)
-                }
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (compact) "当前行" else "回到当前行",
-                    fontSize = if (compact) 12.sp else 13.sp,
-                    color = tokens.onBackground,
-                )
-            }
-        }
-    }
-}
-
 private const val DEFAULT_SCROLL_DURATION_MS = 380
+private const val MIN_CORRECTION_DURATION_MS = 120
 private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
 private const val PROGRAMMATIC_GRACE_MS = 300L
 private const val LAYOUT_SETTLE_TIMEOUT_MS = 600L

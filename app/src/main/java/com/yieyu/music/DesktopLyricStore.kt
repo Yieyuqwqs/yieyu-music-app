@@ -241,16 +241,20 @@ object DesktopLyricController {
     /**
      * 打开桌面歌词。没悬浮窗权限时不启动、返回 false，由调用方引导授权——
      * 强行 start 只会让 Service 挂着却加不上窗口，界面还以为开了。
+     * 后台冷启动恢复时 startForegroundService 会被系统拒绝
+     * （ForegroundServiceStartNotAllowedException）：捕获降级返回 false，
+     * enabled 意图保留，用户回前台进设置页再启，不崩进程。
      */
     fun start(context: Context): Boolean {
         DesktopLyricStore.init(context)
         if (!DesktopLyricPermission.canDrawOverlays(context)) return false
         DesktopLyricStore.update(context) { it.copy(enabled = true) }
-        ContextCompat.startForegroundService(
-            context,
-            Intent(context, DesktopLyricService::class.java),
-        )
-        return true
+        return runCatching {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DesktopLyricService::class.java),
+            )
+        }.isSuccess
     }
 
     fun stop(context: Context) {

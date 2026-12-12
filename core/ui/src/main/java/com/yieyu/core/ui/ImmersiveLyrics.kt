@@ -68,14 +68,14 @@ data class LyricLineUi(
  * 全屏沉浸歌词。
  *
  * 动效（强度/开关在设置里，见 ThemeSettings.lyric*）：
- * 逐字平滑上色（羽化/波浪/助唱异色）、当前行弹簧缩放与背景高亮、
+ * 逐字平滑上色（羽化/波浪/助唱异色，不带背景框）、当前行弹簧缩放、
  * 非当前行景深模糊（行距越远越糊，封顶行距可调，换行对焦过渡，
  * 手动浏览时按浏览清晰开关清零或保持梯度）、按距离衰减透明度、
  * 原词/翻译/罗马音按用户顺序与开关渲染、振假名上/下注音、
  * 间奏呼吸点、切歌入场、点行 seek、双击切播放/暂停（可关）、
  * 交错滚动、手动滚动暂停跟随并顺滑恢复。
  * 当前行落点由居中策略决定（参照中心 × 偏移基准 × 偏移%，
- * 见 [lyricDesiredCenterPx]），手动滚离时出现「回到当前行」按钮。
+ * 见 [lyricDesiredCenterPx]），手动滚离停稳几秒后自动跟随回来。
  * 动画只走 graphicsLayer / Animatable，逐字上色只重组当前行叶子节点。
  *
  * 颜色默认走主题令牌（自定义背景图上也可读）；调用方传 [highlight] 可覆盖高亮色，
@@ -160,11 +160,11 @@ fun ImmersiveLyrics(
             desiredCenterPx = desiredCenterPx,
             contentPaddingPx = contentPaddingPx,
             estimatedItemPx = with(density) { 64.dp.toPx() },
-            offCenterThresholdPx = with(density) { 20.dp.toPx() },
+            centerTolerancePx = with(density) { 20.dp.toPx() },
             animationEnabled = settings.lyricAnimationEnabled,
             scrollDurationMs = settings.lyricScrollDurationMs,
         )
-        // 浏览清晰：手动滚动中模糊清零、透明度拉满（背景高亮保留作定位）
+        // 浏览清晰：手动滚动中模糊清零、透明度拉满
         val browsingClear = follow.manualScrolling && settings.lyricBrowseClearEnabled
 
         when {
@@ -267,15 +267,6 @@ fun ImmersiveLyrics(
                     }
                 }
             }
-            // 手动滚离当前行时出现：点按把当前行滚回目标中心并恢复跟随；
-            // 底部留白避开歌词模式底部控制区（状态槽+进度+控制行约 164dp）
-            ReturnToCurrentLineButton(
-                visible = follow.showReturnButton,
-                onClick = follow::requestReturn,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 20.dp, bottom = 176.dp),
-            )
         }
     }
 }
@@ -379,10 +370,6 @@ private fun LyricLineItem(
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
                 staggerOffset = staggerOffset,
-            )
-            .lyricCurrentLineBackground(
-                isActive = isActive,
-                enabled = display.currentLineHighlightEnabled,
             )
             .padding(
                 start = when {

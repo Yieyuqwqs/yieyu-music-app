@@ -267,8 +267,6 @@ internal object BackupCodec {
                     lyricLineOrder = it.lyricLineOrder
                         .takeIf { order -> order != LyricLineKind.entries }
                         ?.map { kind -> kind.name },
-                    lyricCurrentLineHighlightEnabled =
-                        it.lyricCurrentLineHighlightEnabled.takeIf { v -> !v },
                     lyricDoubleTapToggleEnabled =
                         it.lyricDoubleTapToggleEnabled.takeIf { v -> !v },
                     lyricFuriganaMode = it.lyricFuriganaMode.name
@@ -560,8 +558,6 @@ internal object BackupCodec {
                                 .firstOrNull { kind -> kind.name == name }
                         }
                         ?: LyricLineKind.entries,
-                    lyricCurrentLineHighlightEnabled =
-                        it.lyricCurrentLineHighlightEnabled ?: true,
                     lyricDoubleTapToggleEnabled =
                         it.lyricDoubleTapToggleEnabled ?: true,
                     lyricFuriganaMode =
@@ -849,7 +845,6 @@ internal data class ThemeDto(
      */
     val lyricOriginalEnabled: Boolean? = null,
     val lyricLineOrder: List<String>? = null,
-    val lyricCurrentLineHighlightEnabled: Boolean? = null,
     val lyricDoubleTapToggleEnabled: Boolean? = null,
     val lyricFuriganaMode: String? = null,
     val lyricBackingMarkerEnabled: Boolean? = null,

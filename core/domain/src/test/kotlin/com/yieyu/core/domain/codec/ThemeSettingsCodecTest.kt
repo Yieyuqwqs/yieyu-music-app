@@ -287,7 +287,6 @@ class ThemeSettingsCodecTest {
                 LyricLineKind.ORIGINAL,
                 LyricLineKind.TRANSLATION,
             ),
-            lyricCurrentLineHighlightEnabled = false,
             lyricDoubleTapToggleEnabled = false,
             lyricFuriganaMode = LyricFuriganaMode.BELOW,
             lyricBackingMarkerEnabled = true,
@@ -317,7 +316,6 @@ class ThemeSettingsCodecTest {
         assertEquals(11, old.schemaVersion)
         assertEquals(true, old.lyricOriginalEnabled)
         assertEquals(LyricLineKind.entries, old.lyricLineOrder)
-        assertEquals(true, old.lyricCurrentLineHighlightEnabled)
         assertEquals(true, old.lyricDoubleTapToggleEnabled)
         assertEquals(LyricFuriganaMode.OFF, old.lyricFuriganaMode)
         assertEquals(false, old.lyricBackingMarkerEnabled)

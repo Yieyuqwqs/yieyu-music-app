@@ -56,6 +56,46 @@ class PlayerPagerLogicTest {
         assertFalse(flip(-100f, -100f, showLyrics = false))
     }
 
+    // 缩放后封面右边缘 / 歌词左边缘（绕中心缩放，边缘内缩一半）
+    private fun coverRightEdge(offset: Float, currentIndex: Int, scale: Float) =
+        pagerLayerTranslationX(0, currentIndex, offset, width, scale) +
+            width - (1f - scale) * width / 2f
+
+    private fun lyricsLeftEdge(offset: Float, currentIndex: Int, scale: Float) =
+        pagerLayerTranslationX(1, currentIndex, offset, width, scale) +
+            (1f - scale) * width / 2f
+
+    @Test
+    fun layerTranslation_seamEdgesCoincideAtEveryProgress() {
+        // 封面→歌词：出层 scale 1→0.97、入层 0.97→1，接缝恒重合
+        for (p in listOf(0f, 0.28f, 0.5f, 0.9f, 0.99f, 1f)) {
+            assertEquals(
+                coverRightEdge(-p * width, 0, 1f - 0.03f * p),
+                lyricsLeftEdge(-p * width, 0, 0.97f + 0.03f * p),
+                0.001f,
+            )
+            // 歌词→封面同理
+            assertEquals(
+                coverRightEdge(p * width, 1, 0.97f + 0.03f * p),
+                lyricsLeftEdge(p * width, 1, 1f - 0.03f * p),
+                0.001f,
+            )
+        }
+    }
+
+    @Test
+    fun layerTranslation_landsExactlyAtZeroNoPeek() {
+        // 翻页落位：入层横移恰为 0（完全落位），出层恰滑出视口
+        assertEquals(0f, pagerLayerTranslationX(1, 0, -width, width, 1f), 0.001f)
+        assertEquals(0f, coverRightEdge(-width, 0, 0.97f), 0.001f)
+        assertEquals(0f, pagerLayerTranslationX(0, 1, width, width, 1f), 0.001f)
+        assertEquals(width, lyricsLeftEdge(width, 1, 0.97f), 0.001f)
+        // settled 当前页零位移；越界橡皮筋时邻页不探进视口
+        assertEquals(0f, pagerLayerTranslationX(0, 0, 0f, width, 1f), 0.001f)
+        assertTrue(lyricsLeftEdge(70f, 0, 0.97f) >= width)
+        assertTrue(coverRightEdge(-70f, 1, 0.97f) <= 0f)
+    }
+
     @Test
     fun zeroWidth_neverFlips() {
         assertFalse(pagerShouldFlip(-500f, -2000f, 0f, false, fling, minFlingOffset))

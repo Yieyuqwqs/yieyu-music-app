@@ -119,9 +119,6 @@ class LyricAppearanceViewModel @Inject constructor(
 
     // ---- 内容与交互 ----
 
-    fun setCurrentLineHighlightEnabled(enabled: Boolean) =
-        update { it.copy(lyricCurrentLineHighlightEnabled = enabled) }
-
     fun setDoubleTapToggleEnabled(enabled: Boolean) =
         update { it.copy(lyricDoubleTapToggleEnabled = enabled) }
 
@@ -355,12 +352,6 @@ private fun LyricContentSection(
 ) {
     SettingsSectionTitle("内容与交互")
     SettingsToggleRow(
-        title = "完整歌词当前行背景高亮",
-        hint = "完整歌词里当前行整行垫一层背景高亮，一眼定位正在唱哪行",
-        checked = settings.lyricCurrentLineHighlightEnabled,
-        onChange = viewModel::setCurrentLineHighlightEnabled,
-    )
-    SettingsToggleRow(
         title = "双击歌词播放或暂停",
         hint = "在歌词上双击切换播放/暂停；关掉后双击不触发，单击选行照常",
         checked = settings.lyricDoubleTapToggleEnabled,
@@ -461,7 +452,7 @@ private fun LyricTypographySection(
 
 /**
  * 即时预览：邻行 + 当前行（按顺序/启用组合渲染原词/翻译/罗马音，
- * 假名位置与当前行背景高亮同步所见即所得）。
+ * 假名位置同步所见即所得；当前行只逐字上色，不带背景框）。
  */
 @Composable
 private fun LyricPreview(settings: ThemeSettings) {
@@ -492,17 +483,7 @@ private fun LyricPreview(settings: ThemeSettings) {
             textAlign = TextAlign.Center,
         )
         Column(
-            modifier = Modifier
-                .clip(YieYuShapes.medium)
-                .background(
-                    tokens.accent.copy(
-                        alpha = when (settings.lyricCurrentLineHighlightEnabled) {
-                            true -> 0.22f
-                            false -> 0f
-                        },
-                    ),
-                )
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             settings.completeLineOrder()
@@ -620,118 +601,114 @@ private fun LyricMotionSection(
     settings: ThemeSettings,
     viewModel: LyricAppearanceViewModel,
 ) {
+    // 滑块恒显：开关关掉只置灰禁用，不藏起来——藏起来的滑块等于没做
+    val motionOn = settings.lyricAnimationEnabled
     SettingsSectionTitle("歌词动效")
     SettingsToggleRow(
         title = "歌词动效",
-        hint = "逐字进度、滚动与模糊等动态效果的总开关；关掉只保留静态高亮与滚动",
-        checked = settings.lyricAnimationEnabled,
+        hint = "逐字进度、滚动与模糊等动态效果的总开关；关掉只保留静态高亮与滚动，下方滑块置灰",
+        checked = motionOn,
         onChange = viewModel::setAnimationEnabled,
     )
-    AnimatedVisibility(visible = settings.lyricAnimationEnabled) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            LyricFloatSlider(
-                label = "动效强度",
-                valueText = "${(settings.lyricAnimationIntensity * 100).toInt()}%",
-                value = settings.lyricAnimationIntensity,
-                range = 0f..1f,
-                onChange = viewModel::setAnimationIntensity,
-                onFinished = viewModel::commitPreview,
-            )
-            SettingsToggleRow(
-                title = "逐字进度羽化",
-                hint = "逐字唱到的边界不硬切，边缘按羽化宽度柔和过渡",
-                checked = settings.lyricWordFeatherEnabled,
-                onChange = viewModel::setWordFeatherEnabled,
-            )
-            AnimatedVisibility(visible = settings.lyricWordFeatherEnabled) {
-                LyricFloatSlider(
-                    label = "羽化宽度",
-                    hint = "按字号的百分比算，越大边界越柔、越小越利落",
-                    valueText =
-                        "${settings.lyricWordFeatherWidthPercent.roundToInt()}% 字号",
-                    value = settings.lyricWordFeatherWidthPercent,
-                    range = 0f..100f,
-                    steps = 99,
-                    onChange = viewModel::setWordFeatherWidthPercent,
-                    onFinished = viewModel::commitPreview,
-                )
-            }
-            SettingsToggleRow(
-                title = "逐字波浪上浮",
-                hint = "唱到的字依次轻轻上浮，像波浪推过整行",
-                checked = settings.lyricWordWaveEnabled,
-                onChange = viewModel::setWordWaveEnabled,
-            )
-            SettingsToggleRow(
-                title = "交错滚动",
-                hint = "换行滚动时各行错开一点时间依次到位，不整屏一起动",
-                checked = settings.lyricStaggerScrollEnabled,
-                onChange = viewModel::setStaggerScrollEnabled,
-            )
-            AnimatedVisibility(visible = settings.lyricStaggerScrollEnabled) {
-                LyricIntSlider(
-                    label = "行间延迟",
-                    hint = "交错滚动时相邻两行启动的时间差",
-                    valueText = "${settings.lyricStaggerDelayMs} ms",
-                    value = settings.lyricStaggerDelayMs,
-                    range = 0..200,
-                    step = 5,
-                    onChange = viewModel::setStaggerDelayMs,
-                    onFinished = viewModel::commitPreview,
-                )
-            }
-            LyricIntSlider(
-                label = "滚动时长",
-                hint = "切到下一行时歌词滚动动画走多久",
-                valueText = "${settings.lyricScrollDurationMs} ms",
-                value = settings.lyricScrollDurationMs,
-                range = 100..1500,
-                step = 10,
-                onChange = viewModel::setScrollDurationMs,
-                onFinished = viewModel::commitPreview,
-            )
-            SettingsToggleRow(
-                title = "距离渐进模糊",
-                hint = "当前行清晰，离当前行越远越糊（景深对焦感）；" +
-                    "真模糊需要 Android 12+，低版本用透明度补偿",
-                checked = settings.lyricDepthBlurEnabled,
-                onChange = viewModel::setDepthBlurEnabled,
-            )
-            AnimatedVisibility(visible = settings.lyricDepthBlurEnabled) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LyricFloatSlider(
-                        label = "最大模糊半径",
-                        valueText = "${settings.lyricDepthBlurMaxDp.toInt()} dp",
-                        value = settings.lyricDepthBlurMaxDp,
-                        range = 0f..ThemeSettings.MAX_LYRIC_DEPTH_BLUR_DP,
-                        onChange = viewModel::setDepthBlurMaxDp,
-                        onFinished = viewModel::commitPreview,
-                    )
-                    LyricIntSlider(
-                        label = "达到最大模糊的距离",
-                        hint = "离当前行这么多行时糊到最大，中间逐行渐进",
-                        valueText = "${settings.lyricBlurDistanceLines} 行",
-                        value = settings.lyricBlurDistanceLines,
-                        range = 1..8,
-                        step = 1,
-                        onChange = viewModel::setBlurDistanceLines,
-                        onFinished = viewModel::commitPreview,
-                    )
-                }
-            }
-            SettingsToggleRow(
-                title = "浏览时清晰",
-                hint = "手动滚动浏览歌词时临时取消模糊，看清每一行；" +
-                    "松手回到当前行后恢复渐进模糊",
-                checked = settings.lyricBrowseClearEnabled,
-                onChange = viewModel::setBrowseClearEnabled,
-            )
-        }
-    }
+    LyricFloatSlider(
+        label = "动效强度",
+        valueText = "${(settings.lyricAnimationIntensity * 100).toInt()}%",
+        value = settings.lyricAnimationIntensity,
+        range = 0f..1f,
+        onChange = viewModel::setAnimationIntensity,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn,
+    )
+    SettingsToggleRow(
+        title = "逐字进度羽化",
+        hint = "逐字唱到的边界不硬切，边缘按羽化宽度柔和过渡",
+        checked = settings.lyricWordFeatherEnabled,
+        onChange = viewModel::setWordFeatherEnabled,
+    )
+    LyricFloatSlider(
+        label = "羽化宽度",
+        hint = "按字号的百分比算，越大边界越柔、越小越利落",
+        valueText = "${settings.lyricWordFeatherWidthPercent.roundToInt()}% 字号",
+        value = settings.lyricWordFeatherWidthPercent,
+        range = 0f..100f,
+        steps = 99,
+        onChange = viewModel::setWordFeatherWidthPercent,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn && settings.lyricWordFeatherEnabled,
+    )
+    SettingsToggleRow(
+        title = "逐字波浪上浮",
+        hint = "唱到的字依次轻轻上浮，像波浪推过整行",
+        checked = settings.lyricWordWaveEnabled,
+        onChange = viewModel::setWordWaveEnabled,
+    )
+    SettingsToggleRow(
+        title = "交错滚动",
+        hint = "换行滚动时各行错开一点时间依次到位，不整屏一起动",
+        checked = settings.lyricStaggerScrollEnabled,
+        onChange = viewModel::setStaggerScrollEnabled,
+    )
+    LyricIntSlider(
+        label = "行间延迟",
+        hint = "交错滚动时相邻两行启动的时间差",
+        valueText = "${settings.lyricStaggerDelayMs} ms",
+        value = settings.lyricStaggerDelayMs,
+        range = 0..200,
+        step = 5,
+        onChange = viewModel::setStaggerDelayMs,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn && settings.lyricStaggerScrollEnabled,
+    )
+    LyricIntSlider(
+        label = "滚动时长",
+        hint = "切到下一行时歌词滚动动画走多久",
+        valueText = "${settings.lyricScrollDurationMs} ms",
+        value = settings.lyricScrollDurationMs,
+        range = 100..1500,
+        step = 10,
+        onChange = viewModel::setScrollDurationMs,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn,
+    )
+    SettingsToggleRow(
+        title = "距离渐进模糊",
+        hint = "当前行清晰，离当前行越远越糊（景深对焦感）；" +
+            "真模糊需要 Android 12+，低版本用透明度补偿",
+        checked = settings.lyricDepthBlurEnabled,
+        onChange = viewModel::setDepthBlurEnabled,
+    )
+    LyricFloatSlider(
+        label = "最大模糊半径",
+        valueText = "${settings.lyricDepthBlurMaxDp.toInt()} dp",
+        value = settings.lyricDepthBlurMaxDp,
+        range = 0f..ThemeSettings.MAX_LYRIC_DEPTH_BLUR_DP,
+        onChange = viewModel::setDepthBlurMaxDp,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn && settings.lyricDepthBlurEnabled,
+    )
+    LyricIntSlider(
+        label = "达到最大模糊的距离",
+        hint = "离当前行这么多行时糊到最大，中间逐行渐进",
+        valueText = "${settings.lyricBlurDistanceLines} 行",
+        value = settings.lyricBlurDistanceLines,
+        range = 1..8,
+        step = 1,
+        onChange = viewModel::setBlurDistanceLines,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn && settings.lyricDepthBlurEnabled,
+    )
+    SettingsToggleRow(
+        title = "浏览时清晰",
+        hint = "手动滚动浏览歌词时临时取消模糊，看清每一行；" +
+            "松手回到当前行后恢复渐进模糊",
+        checked = settings.lyricBrowseClearEnabled,
+        onChange = viewModel::setBrowseClearEnabled,
+    )
     TextButton(onClick = viewModel::resetMotion) {
         Text("重置动效为默认")
     }
 }
+
 
 // ------------------------------------------------------------ 歌词顺序与启用
 
@@ -1034,9 +1011,10 @@ private fun LyricFloatSlider(
     onFinished: () -> Unit = {},
     hint: String? = null,
     steps: Int = 0,
+    enabled: Boolean = true,
 ) {
     val tokens = LocalYieYuTokens.current
-    Column {
+    Column(Modifier.alpha(when (enabled) { true -> 1f; false -> 0.45f })) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 label,
@@ -1056,6 +1034,7 @@ private fun LyricFloatSlider(
             onValueChangeFinished = onFinished,
             valueRange = range,
             steps = steps,
+            enabled = enabled,
         )
     }
 }
@@ -1071,9 +1050,10 @@ private fun LyricIntSlider(
     step: Int,
     onChange: (Int) -> Unit,
     onFinished: () -> Unit = {},
+    enabled: Boolean = true,
 ) {
     val tokens = LocalYieYuTokens.current
-    Column {
+    Column(Modifier.alpha(when (enabled) { true -> 1f; false -> 0.45f })) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 label,
@@ -1093,6 +1073,7 @@ private fun LyricIntSlider(
             onValueChangeFinished = onFinished,
             valueRange = range.first.toFloat()..range.last.toFloat(),
             steps = (range.last - range.first) / step - 1,
+            enabled = enabled,
         )
     }
 }

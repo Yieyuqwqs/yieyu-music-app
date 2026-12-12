@@ -1,8 +1,6 @@
 package com.yieyu.core.ui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -56,11 +54,31 @@ class LyricFollowTest {
     }
 
     @Test
-    fun offCenter_notVisibleOrBeyondThreshold() {
-        assertTrue(lyricOffCenter(deltaPx = null, thresholdPx = 20f))
-        assertTrue(lyricOffCenter(deltaPx = 21f, thresholdPx = 20f))
-        assertTrue(lyricOffCenter(deltaPx = -21f, thresholdPx = 20f))
-        assertFalse(lyricOffCenter(deltaPx = 20f, thresholdPx = 20f))
-        assertFalse(lyricOffCenter(deltaPx = 0f, thresholdPx = 20f))
+    fun correctionStep_walksRemainingDeltaByRemainingProgress() {
+        // 进度过半：走掉剩余偏差的一半
+        assertEquals(50f, lyricCorrectionStepPx(100f, 0f, 0.5f), 0.001f)
+        // 已走一半、再推进到 3/4：剩余进度 0.5 里新推进 0.25，
+        // 走剩余偏差的一半——行高变化改的只是重测的偏差，落点不变
+        assertEquals(25f, lyricCorrectionStepPx(50f, 0.5f, 0.75f), 0.001f)
+        // 进度到 1：全部剩余偏差一次走完，精确落稳不留残差
+        assertEquals(-12f, lyricCorrectionStepPx(-12f, 0.9f, 1f), 0.001f)
+        assertEquals(7f, lyricCorrectionStepPx(7f, 1f, 1f), 0.001f)
+        // 进度没推进就不滚（帧重复/暂停时不空转位移）
+        assertEquals(0f, lyricCorrectionStepPx(80f, 0.4f, 0.4f), 0.001f)
+    }
+
+    @Test
+    fun correctionDuration_scalesWithResidual() {
+        // 残差一整行：用满跟随时长
+        assertEquals(600, lyricCorrectionDurationMs(180f, 180f, 600))
+        // 残差超过一行也封顶，不比正常跟随还慢
+        assertEquals(600, lyricCorrectionDurationMs(400f, 180f, 600))
+        // 小残差快速落稳：旧实现 3px 也滚满 600ms 慢漂移回跳
+        assertEquals(120, lyricCorrectionDurationMs(3f, 180f, 600))
+        // 半行残差用一半时长；负残差（偏上）同口径
+        assertEquals(300, lyricCorrectionDurationMs(-90f, 180f, 600))
+        // 跟随时长本身很短/为零时不放大
+        assertEquals(80, lyricCorrectionDurationMs(3f, 180f, 80))
+        assertEquals(0, lyricCorrectionDurationMs(90f, 180f, 0))
     }
 }

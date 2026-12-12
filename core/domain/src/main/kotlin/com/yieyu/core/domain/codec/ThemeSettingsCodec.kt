@@ -74,10 +74,6 @@ object ThemeSettingsCodec {
                     s.lyricLineOrder.joinToString(",") { it.name },
             )
             appendLine(
-                "lyricCurrentLineHighlightEnabled=" +
-                    s.lyricCurrentLineHighlightEnabled,
-            )
-            appendLine(
                 "lyricDoubleTapToggleEnabled=${s.lyricDoubleTapToggleEnabled}",
             )
             appendLine("lyricFuriganaMode=${s.lyricFuriganaMode.name}")
@@ -210,10 +206,6 @@ object ThemeSettingsCodec {
                                 .firstOrNull { it.name == name.trim() }
                         },
                 )
-                "lyricCurrentLineHighlightEnabled" ->
-                    value.toBooleanStrictOrNull()?.let {
-                        result.copy(lyricCurrentLineHighlightEnabled = it)
-                    } ?: result
                 "lyricDoubleTapToggleEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(lyricDoubleTapToggleEnabled = it) }
                     ?: result

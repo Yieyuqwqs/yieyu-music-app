@@ -363,8 +363,6 @@ data class ThemeSettings(
      * [normalized] 保证去重且补齐缺失种类，恒为三类的一个排列。
      */
     val lyricLineOrder: List<LyricLineKind> = LyricLineKind.entries,
-    /** 当前行高亮开关：关掉后当前行与其它行同色（只靠位置/模糊区分）。默认开。 */
-    val lyricCurrentLineHighlightEnabled: Boolean = true,
     /** 歌词双击切换播放/暂停开关。默认开。 */
     val lyricDoubleTapToggleEnabled: Boolean = true,
     /** 假名注音位置（关/上方/下方）；注音来源见 LyricAnnotations，缺数据不显示。 */

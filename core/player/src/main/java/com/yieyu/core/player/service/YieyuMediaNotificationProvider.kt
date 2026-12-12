@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -44,7 +45,7 @@ import kotlinx.coroutines.withContext
  * - 文案层级：歌名=标题、歌手=正文、专辑=副行（[NotificationPaint]）
  * - 大图：`setLargeIcon` 封面位图；artworkUri 是缓存原图的 content URI
  *   或远程原图 URL（字节不走 Binder），按 URI/文件解码全尺寸原图；
- *   内嵌 artworkData 只作封顶兜底。异步取到经 callback 更新通知——
+ *   内嵌 artworkData 只作封顶兜底。异步取到经服务受保护入口更新通知——
  *   当前曲的封面第一次播放也能补上，不用等重播，也不换 MediaItem 打断播放
  * - 强调色：封面取色（[NotificationPaint.accentColor]）+ `setColorized(true)`，
  *   没封面退回主题默认强调色；不支持 colorized 的 ROM 自动忽略，不崩
@@ -60,12 +61,21 @@ import kotlinx.coroutines.withContext
  * 附带好处：逐句歌词变化不会触发通知重建（节流指纹不含歌词行）。
  *
  * 线程：createNotification 在主线程被 media3 调用；解码只在封面变化时
- * 发生一次并缓存，异步取图在 IO/Default 完成、回主线程发 callback。
+ * 发生一次并缓存，异步取图在 IO/Default 完成、回主线程请求服务重发。
  */
 class YieyuMediaNotificationProvider(
     private val context: Context,
     private val artworkCache: ArtworkCache,
     private val artworkSource: ArtworkSource,
+    /**
+     * 需要重发通知时回调服务走 media3 的受保护入口
+     * （PlaybackService.updateNotificationSafely），**绝不直调**
+     * MediaNotification.Provider.Callback.onNotificationChanged：
+     * 那条链绕过 media3 内部对 ForegroundServiceStartNotAllowedException
+     * 的捕获，后台封面下载完成一回调就 startForegroundService 被系统
+     * 拒绝、整进程崩（2026-12-12 真机崩溃日志，栈顶正是封面协程）。
+     */
+    private val requestNotificationUpdate: () -> Unit = {},
 ) : MediaNotification.Provider {
 
     private val throttle = NotificationThrottle()
@@ -127,28 +137,54 @@ class YieyuMediaNotificationProvider(
 
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean = false
 
+    /** media3 是否已经向我们要过通知：没发过就不凭空造一条出来 */
+    val hasPostedNotification: Boolean
+        get() = lastRequest != null
+
     /**
      * 事件驱动的幂等重发（亮屏/解锁/再次点播时由 PlaybackService 调用）：
      * 国产 ROM 会在息屏期间把低优先级媒体通知从锁屏/状态栏清掉，或用户在
      * Android 14+ 划掉了前台服务通知——歌还在放，但播放状态没变，
      * media3 不会自己再发一次，于是锁屏控制一直缺席到下一次切歌。
      *
-     * 这里经上次的 callback 把通知再交给 media3 一次：指纹没变时
+     * 重发经服务走 media3 受保护入口（见构造参数注释）：指纹没变时
      * [createNotification] 直接返回缓存的同一通知对象、同 ID 更新，
      * 不重建、不闪烁、不响铃（onlyAlertOnce）；语义变了才重建一次。
      * 还没发过通知（没播过）时无事可做，返回 false。
      */
     fun refresh(): Boolean {
-        val request = lastRequest ?: return false
-        request.callback.onNotificationChanged(
-            createNotification(
-                request.session,
-                request.customLayout,
-                request.actionFactory,
-                request.callback,
-            ),
-        )
+        lastRequest ?: return false
+        requestNotificationUpdate()
         return true
+    }
+
+    /**
+     * 前台化被系统拒绝时的降级：同一条 MediaStyle 通知按普通通知发出，
+     * 锁屏/通知栏播控还在，只是不占前台服务。等用户回到前台手势点播，
+     * media3 下一次状态事件会正常前台化接管同 ID 通知。
+     * 还没发过通知时无事可做；发出失败也静默（降级路径不许再崩）。
+     */
+    fun postPlainNotification() {
+        val request = lastRequest ?: return
+        runCatching {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE)
+                as? NotificationManager ?: return
+            manager.notify(
+                NOTIFICATION_ID,
+                createNotification(
+                    request.session,
+                    request.customLayout,
+                    request.actionFactory,
+                    request.callback,
+                ).notification,
+            )
+        }
+    }
+
+    /** 服务销毁时取消封面加载：迟到的回调不许摸已销毁的服务 */
+    fun release() {
+        artworkLoad?.cancel()
+        scope.cancel()
     }
 
     // ---------------------------------------------------------------- 构建
@@ -349,7 +385,7 @@ class YieyuMediaNotificationProvider(
 
     /**
      * 封面只有 URL、还没图时异步补：走现有 ArtworkCache（磁盘命中或下载），
-     * 到了且仍是当前曲就失效节流指纹、经 callback 让 media3 换上新通知。
+     * 到了且仍是当前曲就失效节流指纹、经服务受保护入口让 media3 换上新通知。
      * 同 URL 不重复起任务；换歌后旧任务的结果靠 mediaId+URL 双校验丢弃。
      */
     private fun loadArtworkIfMissing(player: Player, metadata: MediaMetadata?) {
@@ -390,14 +426,9 @@ class YieyuMediaNotificationProvider(
                 current.mediaMetadata.artworkUri?.toString() == url
             if (!stillCurrent) return@launch
             throttle.invalidate()
-            request.callback.onNotificationChanged(
-                createNotification(
-                    request.session,
-                    request.customLayout,
-                    request.actionFactory,
-                    request.callback,
-                ),
-            )
+            // 经服务受保护入口重发：后台完成时直调 callback 会强启
+            // 前台服务被系统拒绝崩进程（见构造参数注释）
+            requestNotificationUpdate()
         }
     }
 

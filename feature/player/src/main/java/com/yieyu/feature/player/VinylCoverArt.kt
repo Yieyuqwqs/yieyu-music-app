@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -39,7 +40,9 @@ import kotlinx.coroutines.delay
 
 /**
  * 圆形封面（封面模式中央大圆）：尺寸由调用方 [modifier] 决定（近满宽），
- * 内部全部按比例缩放，不再写死 252dp。
+ * 内部全部按比例缩放，不再写死 252dp。本体 aspectRatio(1f) 兜底：
+ * 内部 fillMaxSize(比例) 是宽高各按比例，盒子一旦非正方形盘面
+ * 就是椭圆，所以先把盒子内切成正方形再谈内部比例。
  *
  * [vinylDecor] = true 是黑胶形态：唱片纹路 + 中心唱片标 + 唱针落/抬；
  * false 是大图形态：封面整圆铺满旋转（对齐参考截图），无纹路无唱针。
@@ -100,6 +103,7 @@ fun VinylCoverArt(
 
     Box(
         modifier = modifier
+            .aspectRatio(1f)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { currentOnTap() },
