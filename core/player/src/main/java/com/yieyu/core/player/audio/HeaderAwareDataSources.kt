@@ -142,7 +142,7 @@ internal class NetworkBytesAggregator(
  * 时会把解码器喂坏。按「选更旧版者」全关：[backupUrlFor] 参数
  * 只为兼容现有调用方签名保留，传入也不使用。
  */
-class HeaderInjectingDataSource(
+internal class HeaderInjectingDataSource(
     private val factoryFor: (Map<String, String>) -> DataSource,
     private val headersFor: (Uri) -> Map<String, String>,
     /**
