@@ -51,9 +51,6 @@ class LyricDisplayState(
     /** 第二声部颜色（强调色色相旋转派生，与第一声部明显区分） */
     val secondVoiceColor: Color,
 ) {
-    val showTranslation: Boolean get() = LyricLineKind.TRANSLATION in lineKinds
-    val showRoma: Boolean get() = LyricLineKind.ROMA in lineKinds
-
     fun voiceAt(index: Int): DuetVoice =
         duet?.voices?.getOrNull(index) ?: DuetVoice.BOTH
 

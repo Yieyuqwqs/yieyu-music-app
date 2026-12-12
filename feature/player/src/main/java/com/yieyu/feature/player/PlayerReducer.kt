@@ -30,13 +30,6 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 dataSaverQuality = intent.playback.dataSaverQuality,
                 lyricFailed = if (songChanged) false else current.lyricFailed,
                 gain = intent.playback.gain,
-                // 拖进度期间切歌：旧歌的 seek 状态作废，松手不能把新歌 seek 到旧位置
-                isSeeking = if (songChanged) false else current.isSeeking,
-                seekProgressMs = if (current.isSeeking && !songChanged) {
-                    current.seekProgressMs
-                } else {
-                    intent.playback.positionMs
-                },
                 isFavorite = if (songChanged) false else current.isFavorite,
                 speed = intent.playback.speed,
                 pitchSemitones = intent.playback.pitchSemitones,
@@ -115,15 +108,9 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
         PlayerIntent.RetryLyric -> current.copy(lyricFailed = false)
         PlayerIntent.Retry -> current.copy(error = null, isBuffering = true)
 
-        is PlayerIntent.SeekPreview -> current.copy(
-            isSeeking = true,
-            seekProgressMs = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L)),
+        is PlayerIntent.SeekCommit -> current.copy(
+            positionMs = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L)),
         )
-
-        is PlayerIntent.SeekCommit -> {
-            val target = intent.positionMs.coerceIn(0L, current.durationMs.coerceAtLeast(0L))
-            current.copy(isSeeking = false, positionMs = target, seekProgressMs = target)
-        }
 
         is PlayerIntent.QualityChanged -> current.copy(
             quality = intent.quality,
@@ -209,22 +196,6 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 current.surroundSpeed
             },
         )
-
-
-        is PlayerIntent.EqGainChanged -> {
-            // 数组要复制：直接改原数组不会产生新对象，Compose 不会重组
-            val next = current.eqGains.copyOf()
-            if (intent.index in next.indices) {
-                next[intent.index] = if (intent.db.isFinite()) intent.db else 0f
-            }
-            // 手动改过就不再是预设/自定义曲线原样，高亮必须失效
-            current.copy(
-                eqGains = next,
-                eqEnabled = true,
-                eqPreset = EqPreset.OFF,
-                eqCustomName = null,
-            )
-        }
 
         is PlayerIntent.EqGainsChanged -> {
             // 整条曲线替换：段数不对就整条拒绝（少一段后面全错位，不能猜）

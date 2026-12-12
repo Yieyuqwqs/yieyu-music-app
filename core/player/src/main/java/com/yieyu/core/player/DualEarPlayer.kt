@@ -129,6 +129,13 @@ class DualEarPlayer @Inject constructor(
             }
         /** 自动续播闩锁：同一首 ENDED 重复回调只续一次 */
         var advancing: Boolean = false
+
+        /**
+         * 播放意图：解析窗口内 player 还没 playWhenReady，
+         * 只看 player 状态会把「缓冲中点暂停」判成「点播放」，
+         * 解析完成又无条件 play 把暂停复活。意图以这里为准。
+         */
+        var wantPlay: Boolean = false
     }
 
     private var ears: Map<EarSide, Ear>? = null
@@ -194,6 +201,7 @@ class DualEarPlayer @Inject constructor(
         ear.queue = queue
         ear.queueIndex = index
         ear.advancing = false
+        ear.wantPlay = true
         mainPlayer.pause()
         requestFocus()
         watchMainPlayer()
@@ -230,7 +238,8 @@ class DualEarPlayer @Inject constructor(
                     ear.player.seekTo(ear.pendingSeekMs)
                     ear.pendingSeekMs = 0L
                 }
-                ear.player.play()
+                // 解析窗口内用户暂停/焦点丢失：落地保持暂停，不复活
+                if (ear.wantPlay) ear.player.play()
                 updateEar(side) {
                     it.copy(sourceSwitchNote = cached.sourceSwitchNote)
                 }
@@ -256,9 +265,11 @@ class DualEarPlayer @Inject constructor(
     fun toggle(side: EarSide) {
         val ear = ears?.get(side) ?: return
         if (_state.value.ear(side).song == null) return
-        if (ear.player.isPlaying || ear.player.playWhenReady) {
+        if (ear.wantPlay) {
+            ear.wantPlay = false
             ear.player.pause()
         } else {
+            ear.wantPlay = true
             mainPlayer.pause()
             requestFocus()
             if (_state.value.ear(side).ended) ear.player.seekTo(0L)
@@ -270,7 +281,10 @@ class DualEarPlayer @Inject constructor(
     }
 
     fun pauseBoth() {
-        ears?.values?.forEach { it.player.pause() }
+        ears?.values?.forEach {
+            it.wantPlay = false
+            it.player.pause()
+        }
         EarSide.entries.forEach { syncEar(it) }
         refreshNotification()
     }
@@ -282,6 +296,7 @@ class DualEarPlayer @Inject constructor(
         requestFocus()
         current.values.forEach { ear ->
             if (_state.value.ear(ear.side).song != null) {
+                ear.wantPlay = true
                 if (_state.value.ear(ear.side).ended) ear.player.seekTo(0L)
                 ear.player.play()
             }
@@ -374,6 +389,7 @@ class DualEarPlayer @Inject constructor(
 
     private fun clearEar(side: EarSide) {
         val ear = ears?.get(side) ?: return
+        ear.wantPlay = false
         ear.generation++
         ear.resolveJob?.cancel()
         ear.player.stop()
@@ -470,7 +486,8 @@ class DualEarPlayer @Inject constructor(
      */
     private fun autoAdvance(side: EarSide) {
         val ear = ears?.get(side) ?: return
-        if (ear.advancing || !_state.value.active) return
+        // 暂停意图下贴尾 ENDED 不自动下一首（同主播放器口径）
+        if (ear.advancing || !_state.value.active || !ear.wantPlay) return
         val next = DualEarQueueLogic.autoNextIndex(
             currentIndex = ear.queueIndex,
             queueSize = ear.queue.size,

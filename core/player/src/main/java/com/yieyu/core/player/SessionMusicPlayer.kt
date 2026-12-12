@@ -70,6 +70,9 @@ class SessionMusicPlayer @Inject constructor(
 
     private val reconnectTask = Runnable { connect() }
 
+    /** 在飞连接的超时任务：future 永不完成时 connecting 不能永久卡死 */
+    private var connectTimeoutTask: Runnable? = null
+
     init {
         connect()
     }
@@ -90,40 +93,79 @@ class SessionMusicPlayer @Inject constructor(
     private fun connect() {
         if (released) return
         val gen: Long
+        val stale: MediaController?
         synchronized(connectLock) {
             val current = controller
             if (current != null && current.isConnected) return
             if (connecting) return
+            // 已断开的陈旧 controller 先摘掉释放：不摘就泄漏一条
+            // bind，它的迟到 onDisconnected 还会误排重连、涨退避
+            stale = current
+            controller = null
             connecting = true
             gen = connectGen
         }
+        stale?.release()
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
-        val future = MediaController.Builder(appContext, token)
-            .setListener(object : MediaController.Listener {
-                override fun onDisconnected(controller: MediaController) {
-                    synchronized(connectLock) {
-                        if (this@SessionMusicPlayer.controller === controller) {
-                            this@SessionMusicPlayer.controller = null
+        val future = runCatching {
+            MediaController.Builder(appContext, token)
+                .setListener(object : MediaController.Listener {
+                    override fun onDisconnected(controller: MediaController) {
+                        val wasCurrent = synchronized(connectLock) {
+                            val was = this@SessionMusicPlayer.controller === controller
+                            if (was) this@SessionMusicPlayer.controller = null
+                            was
                         }
+                        // 陈旧连接的断开与当前连接无关，不排重连不涨退避
+                        if (wasCurrent) scheduleReconnect()
                     }
-                    scheduleReconnect()
+                })
+                .buildAsync()
+        }.getOrElse {
+            // buildAsync 同步抛错：connecting 必须复位，
+            // 否则此后所有 connect() 都被挡死、通知链永久断
+            synchronized(connectLock) { connecting = false }
+            scheduleReconnect()
+            return
+        }
+        // 连接超时自愈：服务被杀/会话为空时 future 可能永不完成，
+        // connecting 卡死等于桥接永久断。超时作废这一代、排重连，
+        // 迟到的 future 完成时按 gen 守卫释放，不装回去。
+        val timeoutTask = Runnable {
+            val timedOut = synchronized(connectLock) {
+                val hit = connecting && gen == connectGen && !released
+                if (hit) {
+                    connectGen++
+                    connecting = false
                 }
-            })
-            .buildAsync()
+                hit
+            }
+            if (timedOut) scheduleReconnect()
+        }
+        connectTimeoutTask = timeoutTask
+        reconnectHandler.postDelayed(timeoutTask, CONNECT_TIMEOUT_MS)
         future.addListener(
             {
+                reconnectHandler.removeCallbacks(timeoutTask)
                 val connected = runCatching { future.get() }.getOrNull()
+                var usable = false
                 synchronized(connectLock) {
-                    connecting = false
                     if (gen != connectGen || released) {
-                        // 已 release：释放刚连上的，不复活
+                        // 已 release/超时作废：释放刚连上的，不复活
                         connected?.release()
                         return@addListener
                     }
-                    controller = connected
-                    if (connected != null) reconnectBackoffMs = RECONNECT_BASE_MS
+                    connecting = false
+                    // 完成瞬间已断开（onDisconnected 先到、身份对不上
+                    // 没排重连）：不装陈旧连接，走重连自愈
+                    usable = connected?.isConnected == true
+                    controller = if (usable) connected else null
+                    if (usable) reconnectBackoffMs = RECONNECT_BASE_MS
                 }
-                if (connected == null) scheduleReconnect()
+                if (!usable) {
+                    connected?.release()
+                    scheduleReconnect()
+                }
             },
             ContextCompat.getMainExecutor(appContext),
         )
@@ -422,6 +464,8 @@ class SessionMusicPlayer @Inject constructor(
         // onDisconnected 看到它就不会排重连（旧实现会立刻复活）
         released = true
         reconnectHandler.removeCallbacks(reconnectTask)
+        connectTimeoutTask?.let { reconnectHandler.removeCallbacks(it) }
+        connectTimeoutTask = null
         val toRelease: MediaController?
         synchronized(connectLock) {
             connectGen++
@@ -435,5 +479,8 @@ class SessionMusicPlayer @Inject constructor(
     private companion object {
         const val RECONNECT_BASE_MS = 1_000L
         const val RECONNECT_MAX_MS = 30_000L
+
+        /** 连接超时：正常 bind 远快于此，超时即作废重连（见 connect） */
+        const val CONNECT_TIMEOUT_MS = 10_000L
     }
 }

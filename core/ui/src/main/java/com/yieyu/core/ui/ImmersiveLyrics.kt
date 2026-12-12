@@ -197,7 +197,8 @@ fun ImmersiveLyrics(
         ) {
             LazyColumn(
                 state = follow.listState,
-                modifier = Modifier.fillMaxSize().lyricEntrance(linesKey),
+                modifier = Modifier.fillMaxSize()
+                    .lyricEntrance(linesKey, surface = "immersive"),
                 // 左对齐大字（对齐参考截图）；上下内边距给足半屏量级，
                 // 首/末行也能滚到目标中心（见 lyricContentPaddingPx）
                 contentPadding = PaddingValues(

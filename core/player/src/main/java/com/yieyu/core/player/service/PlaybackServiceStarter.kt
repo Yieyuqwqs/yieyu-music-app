@@ -46,6 +46,10 @@ class PlaybackServiceStarter @Inject constructor(
         // 起不来不抛（后台启动限制等）：isRunning 仍为 false，下次 ensureStarted 会重试
         runCatching {
             if (foreground) {
+                // 标记这是手动 FGS：服务须在 5 秒内自己 startForeground
+                // 兑现契约（见 PlaybackService.onStartCommand），
+                // media3 只在真播起来时才前台化，解析慢了会超时崩进程
+                intent.action = PlaybackService.ACTION_FOREGROUND_START
                 ContextCompat.startForegroundService(context, intent)
             } else {
                 context.startService(intent)

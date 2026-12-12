@@ -53,6 +53,7 @@ import com.yieyu.core.domain.util.MusicAlarmMath
 import kotlinx.coroutines.flow.StateFlow
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.ui.CapsuleChip
+import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.CapsuleSlider
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.text.SimpleDateFormat
@@ -443,6 +444,7 @@ private fun AlarmSongPickerDialog(
                     onValueChange = { query = it },
                     singleLine = true,
                     label = { Text("搜歌名 / 歌手") },
+                    shape = YieYuShapes.card,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (filtered.isEmpty()) {

@@ -97,6 +97,30 @@ class PlayerPagerLogicTest {
     }
 
     @Test
+    fun flipTargetOffset_requestingCurrentPageAnimatesBackToZero() {
+        // 翻页动画进行中按返回：settled 面仍是封面、请求封面，
+        // 目标位移 0 动画回位（旧实现同页早退，动画仍翻过去）
+        assertEquals(0f, pagerFlipTargetOffset(false, showLyrics = false, width), 0.001f)
+        assertEquals(0f, pagerFlipTargetOffset(true, showLyrics = true, width), 0.001f)
+        // 正常点按翻页：目标为整页宽、方向与横滑一致
+        assertEquals(-width, pagerFlipTargetOffset(true, showLyrics = false, width), 0.001f)
+        assertEquals(width, pagerFlipTargetOffset(false, showLyrics = true, width), 0.001f)
+    }
+
+    @Test
+    fun directionLock_symmetricDistanceForVerticalYield() {
+        val lock = 11f
+        // 斜向滚歌词：纵向分量先占优即让路，不等 touchSlop
+        // （旧实现 dy=12 时纵向未让路、dx 继续增长先锁横向抢手势）
+        assertEquals(PagerDirection.VERTICAL, pagerDirectionLock(10f, 12f, lock))
+        assertEquals(PagerDirection.VERTICAL, pagerDirectionLock(-12f, 12f, lock))
+        // 横向占优 1.15 倍才锁分页；接近对角未占优时不定
+        assertEquals(PagerDirection.HORIZONTAL, pagerDirectionLock(-14f, 10f, lock))
+        assertEquals(PagerDirection.UNDECIDED, pagerDirectionLock(12f, 11f, lock))
+        assertEquals(PagerDirection.UNDECIDED, pagerDirectionLock(5f, 5f, lock))
+    }
+
+    @Test
     fun zeroWidth_neverFlips() {
         assertFalse(pagerShouldFlip(-500f, -2000f, 0f, false, fling, minFlingOffset))
     }

@@ -12,6 +12,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -153,6 +154,43 @@ fun lyricNaturalAdvance(previousActiveIndex: Int, activeIndex: Int): Boolean =
     activeIndex == previousActiveIndex + 1
 
 /**
+ * 本次居中是否只许单向推进：自然唱到下一行、或同一行内几何变化
+ * （翻页长高/目标中心微调）都不许反向抢滚；首跟随、手动浏览恢复、
+ * seek/切歌允许双向定位。[previousActiveIndex] 必须是上一次**已完成**
+ * 居中的行——提前提交的话，seek 居中被取消后重跑会误判成同一行
+ * 几何变化，反向校正被钳死、当前行偏上再也回不来。
+ */
+fun lyricForwardOnly(
+    firstFollowDone: Boolean,
+    userBrowsing: Boolean,
+    previousActiveIndex: Int,
+    activeIndex: Int,
+): Boolean = firstFollowDone && !userBrowsing &&
+    (lyricNaturalAdvance(previousActiveIndex, activeIndex) ||
+        previousActiveIndex == activeIndex)
+
+/**
+ * 粗落点行高估算：优先用当前可见行的实际高度中位数（带译文/音译/
+ * 间奏槽位的真实行高），量不到才用调用方给的固定估算。旧实现恒用
+ * 固定值（歌词窗 36dp vs 实际可达 90dp+），粗落点先跳偏几十 dp，
+ * 再用整段动画时长慢慢漂回中心。
+ */
+fun lyricEstimatedItemPx(visibleItemSizesPx: List<Int>, fallbackPx: Float): Float {
+    val sorted = visibleItemSizesPx.filter { it > 0 }.sorted()
+    return when {
+        sorted.isEmpty() -> fallbackPx
+        else -> sorted[sorted.size / 2].toFloat()
+    }
+}
+
+/** 粗落点 scrollOffset：让估算行高下的行中心落在目标中心 */
+fun lyricCoarseScrollOffsetPx(
+    desiredCenterPx: Float,
+    estimatedItemPx: Float,
+    contentPaddingPx: Float,
+): Int = -(desiredCenterPx - estimatedItemPx / 2f - contentPaddingPx).roundToInt()
+
+/**
  * 复查补正的时长：按残差占一行高度的比例缩放整段跟随时长，
  * 小残差快速落稳（下限 120ms 不生硬），大残差才用满时长。
  * 旧实现残差 3px 也滚满 600ms，看起来就是居中后又慢慢漂走。
@@ -223,13 +261,26 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         programmaticScroll = true
         try {
             if (currentDeltaPx(targetIndex, desiredCenterPx) == null) {
-                // scrollOffset 口径：-(目标中心 - 行高/2 - 顶部内边距)
-                listState.scrollToItem(
-                    targetIndex,
-                    scrollOffset = -(
-                        desiredCenterPx - estimatedItemPx / 2f - contentPaddingPx
-                        ).roundToInt(),
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val estimatePx = lyricEstimatedItemPx(
+                    visible.map { it.size },
+                    estimatedItemPx,
                 )
+                val coarseOffset = lyricCoarseScrollOffsetPx(
+                    desiredCenterPx,
+                    estimatePx,
+                    contentPaddingPx,
+                )
+                // 目标紧挨可见区（高行把下一行挤出小窗）时粗落点也走
+                // 动画：瞬间 scrollToItem 会先跳一整行、再漂移校正，
+                // 看着就是上下跳；远距离 seek 才瞬间落点不扫过全表
+                val adjacent = visible.isNotEmpty() &&
+                    targetIndex in (visible.first().index - 1)..(visible.last().index + 1)
+                when {
+                    animate && adjacent ->
+                        listState.animateScrollToItem(targetIndex, coarseOffset)
+                    else -> listState.scrollToItem(targetIndex, coarseOffset)
+                }
                 withTimeoutOrNull(LAYOUT_SETTLE_TIMEOUT_MS) {
                     snapshotFlow { currentDeltaPx(targetIndex, desiredCenterPx) != null }
                         .first { it }
@@ -239,7 +290,18 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
             val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: return false
             if (abs(delta) > 1f) {
                 if (animate) {
-                    animateCenter(targetIndex, desiredCenterPx, scrollDurationMs, forwardOnly)
+                    // 时长按残差占行高比例缩放：自然推进残差≈一行用满
+                    // 时长，粗落点后的小残差快速落稳，不再整段慢漂
+                    val itemPx = lyricEstimatedItemPx(
+                        listState.layoutInfo.visibleItemsInfo.map { it.size },
+                        estimatedItemPx,
+                    )
+                    animateCenter(
+                        targetIndex,
+                        desiredCenterPx,
+                        lyricCorrectionDurationMs(delta, itemPx, scrollDurationMs),
+                        forwardOnly,
+                    )
                 } else {
                     listState.scrollBy(lyricFollowScrollPx(delta, forwardOnly))
                 }
@@ -350,14 +412,27 @@ fun rememberLyricFollowState(
         }
     }
 
+    // 几何（视口/目标中心）先去抖再触发跟随：翻页时底部控制区
+    // 高度收缩动画让视口逐帧变化，旧实现把几何直接放进跟随
+    // effect 的 key，240ms 收缩里跟随被取消重启十几次、每次都
+    // 从头走整段动画，落页后歌词还在上下追。去抖后几何只在
+    // 稳定后触发一次同行校正；换行触发时读最新几何值居中。
+    val geometry = viewportPx.roundToInt() to desiredCenterPx.roundToInt()
+    var settledGeometry by remember(linesKey) { mutableStateOf(geometry) }
+    LaunchedEffect(linesKey, geometry) {
+        delay(GEOMETRY_SETTLE_MS)
+        settledGeometry = geometry
+    }
+    val latestDesiredCenterPx by rememberUpdatedState(desiredCenterPx)
+    val latestContentPaddingPx by rememberUpdatedState(contentPaddingPx)
+
     LaunchedEffect(
         linesKey,
         activeIndex,
         targetIndex,
         follow.followPausedUntil,
         follow.fingerDown,
-        viewportPx.roundToInt(),
-        desiredCenterPx.roundToInt(),
+        settledGeometry,
     ) {
         if (targetIndex < 0 || follow.fingerDown) return@LaunchedEffect
         val waitMs = follow.followPausedUntil - System.currentTimeMillis()
@@ -372,21 +447,28 @@ fun rememberLyricFollowState(
         }
         // 同一行内视口/目标中心变化（翻页长高）也不许反向抢滚；
         // 手动浏览后恢复跟随（userBrowsing）才允许双向回位
-        val forwardOnly = follow.firstFollowDone && !follow.userBrowsing &&
-            (lyricNaturalAdvance(follow.previousActiveIndex, activeIndex) ||
-                follow.previousActiveIndex == activeIndex)
-        follow.previousActiveIndex = activeIndex
+        val forwardOnly = lyricForwardOnly(
+            firstFollowDone = follow.firstFollowDone,
+            userBrowsing = follow.userBrowsing,
+            previousActiveIndex = follow.previousActiveIndex,
+            activeIndex = activeIndex,
+        )
         val animate = animationEnabled && follow.firstFollowDone
         val centered = follow.center(
             targetIndex = targetIndex,
-            desiredCenterPx = desiredCenterPx,
-            contentPaddingPx = contentPaddingPx,
+            desiredCenterPx = latestDesiredCenterPx,
+            contentPaddingPx = latestContentPaddingPx,
             estimatedItemPx = estimatedItemPx,
             animate = animate,
             tolerancePx = centerTolerancePx,
             scrollDurationMs = scrollDurationMs,
             forwardOnly = forwardOnly,
         )
+        // 状态在居中**完成之后**才提交：中途被取消（几何变化/
+        // 手指按下/换行）时 previousActiveIndex 保持旧值，重跑
+        // 按同一口径重新判定，seek 的双向定位不会被误判成同行
+        // 几何变化而钳死反向校正
+        follow.previousActiveIndex = activeIndex
         follow.firstFollowDone = true
         if (centered) follow.userBrowsing = false
         // 不再事后复查补滚：那正是「跳上来渲染完又跳下去」的第二段。
@@ -402,3 +484,10 @@ private const val MANUAL_SCROLL_PAUSE_MS = 3_000L
 private const val PROGRAMMATIC_GRACE_MS = 300L
 private const val LAYOUT_SETTLE_TIMEOUT_MS = 600L
 private const val FLING_SETTLE_TIMEOUT_MS = 4_000L
+
+/**
+ * 几何去抖：逐帧变化会不断重置计时，所以只需盖住帧间隔——
+ * 翻页收缩动画全程不触发，稳定后 90ms 只校正一次；
+ * 旋转/首测这类单次几何变化也只晚 90ms 校正，不拖沓。
+ */
+private const val GEOMETRY_SETTLE_MS = 90L

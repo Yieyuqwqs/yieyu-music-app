@@ -149,12 +149,12 @@ internal fun LibraryToolsSection(onOpen: (LibraryExtraPage) -> Unit) {
                 }
             }
             item {
-                ToolCard(Icons.Filled.PlaylistAdd, "导入歌单", "分享单曲 / 歌单链接") {
+                ToolCard(Icons.Filled.PlaylistAdd, "导入歌单", "链接 / 分享码 / LX 文件") {
                     onOpen(LibraryExtraPage.IMPORT)
                 }
             }
             item {
-                ToolCard(Icons.Filled.Backup, "备份恢复", "导出 / 导入文件") {
+                ToolCard(Icons.Filled.Backup, "备份恢复", "本 App / LX 备份文件") {
                     onOpen(LibraryExtraPage.BACKUP)
                 }
             }
@@ -774,10 +774,13 @@ private fun ImportPage(
                 Text(if (decodingQr) "识别中…" else "选二维码图片导入")
             }
             Spacer(Modifier.height(12.dp))
+            // 小板块四：LX Music 歌单/备份文件
+            LxImportSection(viewModel, onMessage, showPasteHint = true)
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                label = { Text("分享文案 / 链接 / 歌单 ID / 分享码") },
+                label = { Text("分享文案 / 链接 / 歌单 ID / 分享码 / LX JSON") },
                 placeholder = { Text("【音乐《歌名》—歌手】… 或歌单链接") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
@@ -1051,6 +1054,8 @@ private fun BackupPage(
                     Text("处理中…", style = MaterialTheme.typography.bodySmall)
                 }
             }
+            Spacer(Modifier.height(20.dp))
+            LxImportSection(viewModel, onMessage)
         }
     }
 

@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
@@ -64,6 +66,14 @@ class PlaybackService : MediaLibraryService() {
 
     /** 上次事件驱动重发通知的时刻：亮屏+解锁连发两个广播，只重发一次 */
     private var lastNotificationRefreshMs = 0L
+
+    /**
+     * 已用占位通知手动前台化（兑现手动 startForegroundService 的
+     * 5 秒契约，见 [onStartCommand]）。播放意图消失时要自己降级：
+     * media3 内部不知道这次前台化，不会替我们 stopForeground，
+     * 不降级就是暂停/失败后前台服务与占位通知一直挂着。
+     */
+    private var manualForeground = false
 
     /**
      * 息屏期间国产 ROM 清掉媒体通知、或用户划掉前台服务通知后，
@@ -155,6 +165,56 @@ class PlaybackService : MediaLibraryService() {
 
         // 通知链的开关是「有没有 controller 连进来」。现在由 SessionMusicPlayer（UI 入口）
         // 主动连会话，服务这边不再自连——自连只是把症状盖住，遥控永远接不上。
+
+        // 手动前台化的降级收口：意图消失（暂停/解析失败/停播）就
+        // detach 占位通知，队列空了连通知一起摘。真播起来时
+        // media3 已用正式通知同 ID 接管，detach 保留它不闪烁。
+        serviceScope.launch {
+            musicPlayer.state.collect { state ->
+                if (!manualForeground || state.playWhenReady) return@collect
+                manualForeground = false
+                runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+                if (state.queue.isEmpty()) notificationProvider?.cancelNotification()
+            }
+        }
+    }
+
+    /**
+     * 手动 startForegroundService（[PlaybackServiceStarter] 标记的
+     * intent）必须在约 5 秒内 startForeground，否则系统抛
+     * ForegroundServiceDidNotStartInTimeException 崩进程。
+     * media3 只在 playWhenReady 且 READY/BUFFERING 时才前台化：
+     * 解析窗口（queuePending 重试/恢复）超过 5 秒、或首曲解析
+     * 失败时它永远不会前台化——契约只能服务自己同步兑现。
+     * 占位通知与正式通知同 ID，media3 接管时原地替换。
+     * media3 自己 startForegroundService 的 intent 无此标记，
+     * 走 super 由它自己的通知管理器前台化，不重复插手。
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_FOREGROUND_START) {
+            val song = musicPlayer.state.value.currentSong
+            val notification = notificationProvider?.foregroundPlaceholder(
+                title = song?.title,
+                artist = song?.artist,
+                contentIntent = mediaSession?.sessionActivity,
+            )
+            if (notification != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        YieyuMediaNotificationProvider.NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                    )
+                } else {
+                    startForeground(
+                        YieyuMediaNotificationProvider.NOTIFICATION_ID,
+                        notification,
+                    )
+                }
+                manualForeground = true
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
     }
 
     override fun onGetSession(
@@ -273,5 +333,8 @@ class PlaybackService : MediaLibraryService() {
 
         /** 通知点击带此 extra（true）= 打开播放页；MainActivity 消费后应 removeExtra */
         const val EXTRA_OPEN_PLAYER = PlaybackIntents.EXTRA_OPEN_PLAYER
+
+        /** 手动 FGS 标记：启动器打上，服务据此同步前台化兑现 5 秒契约 */
+        const val ACTION_FOREGROUND_START = "com.yieyu.action.playback.FOREGROUND_START"
     }
 }

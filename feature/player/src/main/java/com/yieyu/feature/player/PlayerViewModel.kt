@@ -352,10 +352,6 @@ class PlayerViewModel @Inject constructor(
                     customName = current.eqCustomName,
                 )
             }
-            is PlayerIntent.EqGainChanged -> {
-                // reducer 已把新值写进状态；立即下发，不走 50ms 合并（跟手优先）
-                player.setEq(true, currentState().eqGains, presetName = null, customName = null)
-            }
             PlayerIntent.ResetEqGains ->
                 player.setEq(false, FloatArray(31), presetName = EqPreset.OFF.name, customName = null)
             is PlayerIntent.HiresChanged -> {

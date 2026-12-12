@@ -35,33 +35,10 @@ class PlayerReducerTest {
     }
 
     @Test
-    fun seekPreview_keepsDraggedPosition_againstPlaybackTicks() {
-        val state = initial.copy(durationMs = 10_000L, positionMs = 9_000L)
-
-        val seeking = PlayerReducer.reduce(state, PlayerIntent.SeekPreview(3_000L))
-        assertTrue(seeking.isSeeking)
-        assertEquals(3_000L, seeking.displayPositionMs)
-
-        val ticked = PlayerReducer.reduce(
-            seeking,
-            PlayerIntent.PlaybackUpdated(PlaybackState(positionMs = 9_500L, durationMs = 10_000L)),
-        )
-        assertEquals(3_000L, ticked.displayPositionMs)
-    }
-
-    @Test
-    fun seekPreview_clampsToDuration() {
-        val state = initial.copy(durationMs = 5_000L)
-        val next = PlayerReducer.reduce(state, PlayerIntent.SeekPreview(99_000L))
-        assertEquals(5_000L, next.seekProgressMs)
-    }
-
-    @Test
-    fun seekCommit_appliesPositionAndUnlocks() {
-        val state = initial.copy(isSeeking = true, seekProgressMs = 4_200L, durationMs = 10_000L)
-        val next = PlayerReducer.reduce(state, PlayerIntent.SeekCommit(4_200L))
-        assertFalse(next.isSeeking)
-        assertEquals(4_200L, next.positionMs)
+    fun seekCommit_appliesPositionClampedToDuration() {
+        val state = initial.copy(durationMs = 10_000L)
+        val next = PlayerReducer.reduce(state, PlayerIntent.SeekCommit(99_000L))
+        assertEquals(10_000L, next.positionMs)
     }
 
     @Test
@@ -118,21 +95,20 @@ class PlayerReducerTest {
     }
 
     @Test
-    fun playbackUpdated_songChange_resetsSeeking() {
-        val seeking = initial.copy(
+    fun playbackUpdated_songChange_followsNewSongPosition() {
+        val state = initial.copy(
             song = song("1"),
-            isSeeking = true,
-            seekProgressMs = 9_000L,
+            positionMs = 9_000L,
             durationMs = 10_000L,
         )
         val next = PlayerReducer.reduce(
-            seeking,
+            state,
             PlayerIntent.PlaybackUpdated(
                 PlaybackState(currentSong = song("2"), positionMs = 0L, durationMs = 5_000L),
             ),
         )
-        assertFalse(next.isSeeking)
-        assertEquals(0L, next.seekProgressMs)
+        assertEquals(0L, next.positionMs)
+        assertEquals(5_000L, next.durationMs)
     }
 
     @Test

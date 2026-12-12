@@ -23,8 +23,6 @@ data class PlayerUiState(
     val hasPrevious: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val isSeeking: Boolean = false,
-    val seekProgressMs: Long = 0L,
     val error: String? = null,
     /** 歌词（C 解析器产出，失败时由 Kotlin 兜底） */
     val lyric: Lyric = Lyric.EMPTY,
@@ -184,12 +182,11 @@ data class PlayerUiState(
     val reverseRendering: Float? = null,
 ) : UiState {
 
-    /** 拖拽中以手指位置为准，避免被播放器进度回弹 */
-    val displayPositionMs: Long get() = if (isSeeking) seekProgressMs else positionMs
-
+    // 拖进度是 ProgressSection 的本地状态（松手才 SeekCommit），
+    // 不进 UiState：逐帧派发 intent 只会让整页跟着手指重组
     val progress: Float
         get() = if (durationMs > 0L) {
-            (displayPositionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+            (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
         } else {
             0f
         }
@@ -201,7 +198,6 @@ sealed interface PlayerIntent : MviIntent {
     data object TogglePlay : PlayerIntent
     data object Next : PlayerIntent
     data object Previous : PlayerIntent
-    data class SeekPreview(val positionMs: Long) : PlayerIntent
     data class SeekCommit(val positionMs: Long) : PlayerIntent
     data class PlaybackUpdated(val playback: PlaybackState) : PlayerIntent
     /** [songKey] = source|id，reducer 校验仍是当前歌才收，旧歌词不覆盖新歌 */
@@ -223,7 +219,6 @@ sealed interface PlayerIntent : MviIntent {
     data class GainChanged(val gain: Float) : PlayerIntent
     data class EqPresetChanged(val preset: EqPreset) : PlayerIntent
     data class EqEnabledChanged(val enabled: Boolean) : PlayerIntent
-    data class EqGainChanged(val index: Int, val db: Float) : PlayerIntent
 
     /**
      * 整条曲线一次下发（EQ 页横滑绘制：一划扫过很多段，逐段发 intent 会排队滞后）。

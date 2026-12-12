@@ -117,7 +117,9 @@ fun LyricWindow(
     val activeIndex by remember(uiLines) {
         derivedStateOf { activeLineIndex(uiLines, positionState.value) }
     }
-    val lyricKey = remember(lines) { lines.firstOrNull()?.let { "${it.timeMs}|${it.text}" } }
+    // 全表哈希作键（与沉浸歌词同口径）：只用首行时，不同歌首行
+    // 相同会串用上一首的跟随状态与滚动位置
+    val lyricKey = remember(lines) { lines.hashCode() }
     val showInterlude by remember(lines, activeIndex) {
         derivedStateOf {
             val nextLine = lines.getOrNull(activeIndex + 1)
@@ -162,7 +164,7 @@ fun LyricWindow(
         LazyColumn(
             state = follow.listState,
             modifier = Modifier.fillMaxWidth().height(height)
-                .lyricEntrance(lyricKey ?: "lyric"),
+                .lyricEntrance(lyricKey, surface = "window"),
             // 上下内边距给足，首/末行也能滚到窗口目标中心
             contentPadding = PaddingValues(
                 vertical = with(density) { contentPaddingPx.toDp() },

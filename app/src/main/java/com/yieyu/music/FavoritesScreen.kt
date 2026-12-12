@@ -1,5 +1,6 @@
 package com.yieyu.music
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +82,12 @@ internal fun FavoritesPage(
     fun exitSelecting() {
         selecting = false
         selectedKeys = emptySet()
+    }
+
+    // 系统返回与顶栏返回同层级：多选中先退出多选，否则回歌单页；
+    // 没有它按返回会直接弹导航栈、跳过歌单页
+    BackHandler {
+        if (selecting) exitSelecting() else onBack()
     }
 
     Column(Modifier.fillMaxSize()) {

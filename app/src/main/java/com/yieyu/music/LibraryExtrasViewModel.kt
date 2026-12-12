@@ -22,6 +22,9 @@ import com.yieyu.core.domain.util.PlaylistShareCodec
 import com.yieyu.core.domain.util.PlaylistImportLinkParser
 import com.yieyu.core.domain.util.ShareImportLink
 import com.yieyu.core.domain.util.ShareImportLinkParser
+import com.yieyu.core.network.backup.LxImportData
+import com.yieyu.core.network.backup.LxPlaylistImport
+import com.yieyu.core.network.backup.LxPlaylistImportException
 import com.yieyu.core.player.MusicPlayer
 import com.yieyu.core.player.PlaybackState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -32,6 +35,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+
+/** LX 文件导入的界面状态：选文件/粘贴 JSON → 预览确认 → 同步合并 */
+sealed interface LxImportUiState {
+    data object Idle : LxImportUiState
+    data class Preview(val data: LxImportData) : LxImportUiState
+    data class Failed(val reason: String) : LxImportUiState
+}
 
 /** 歌单导入的界面状态：粘贴 → 拉取中 → 预览确认 → 完成/失败 */
 sealed interface PlaylistImportUiState {
@@ -156,7 +166,13 @@ class LibraryExtrasViewModel @Inject constructor(
                     )
                     return@launch
                 }
-                // 分享单曲优先：番茄链接在歌单解析器里只会得到「认不出」
+                // LX 导出的 JSON 粘贴进来也认（单歌单/全部数据备份），
+                // 本地解析不联网，预览确认后同步合并
+                if (LxPlaylistImport.looksLikeLxJson(text)) {
+                    previewLxImport(text.toByteArray(Charsets.UTF_8))
+                    return@launch
+                }
+                // 分享单曲优先：番茄链接在歌单解析器里只会得到「认不出"
                 val share = ShareImportLinkParser.parse(text)
                 if (share is ShareImportLink.FanqieSong) {
                     val imported = shareImport.fetchFanqieSong(
@@ -271,5 +287,61 @@ class LibraryExtrasViewModel @Inject constructor(
     fun resetImport() {
         importJob?.cancel()
         _importState.value = PlaylistImportUiState.Idle
+    }
+
+    // ---------------------------------------------------------- LX 文件导入
+
+    private val _lxImportState =
+        MutableStateFlow<LxImportUiState>(LxImportUiState.Idle)
+    val lxImportState: StateFlow<LxImportUiState> = _lxImportState.asStateFlow()
+
+    /**
+     * 解析 LX 导出文件（.json/.lxmc 单歌单或全部数据备份）进预览态。
+     * 解析是纯本地计算，大文件请在 IO 线程调用（界面层已如此）。
+     */
+    fun previewLxImport(bytes: ByteArray, fallbackName: String = "LX 导入歌单") {
+        _lxImportState.value = try {
+            LxImportUiState.Preview(LxPlaylistImport.parse(bytes, fallbackName))
+        } catch (e: LxPlaylistImportException) {
+            LxImportUiState.Failed(e.message ?: "LX 文件导入失败")
+        }
+    }
+
+    /**
+     * 确认同步合并：收藏取并集、同名歌单合并曲目、新歌单才新建，
+     * 不覆盖/删除本机已有内容。返回提示文案；不在预览态返回 null。
+     */
+    fun confirmLxImport(): String? {
+        val data = (_lxImportState.value as? LxImportUiState.Preview)?.data
+            ?: return null
+        val outcome = LxPlaylistImport.mergeInto(library.snapshot.value, data)
+        library.replaceSnapshot(outcome.snapshot)
+        _lxImportState.value = LxImportUiState.Idle
+        return buildString {
+            append("LX 同步完成")
+            if (outcome.createdPlaylists > 0) {
+                append(" · 新建歌单 ${outcome.createdPlaylists} 个")
+            }
+            if (outcome.mergedPlaylists > 0) {
+                append(" · 合并同名歌单 ${outcome.mergedPlaylists} 个")
+            }
+            append(" · 新增歌曲 ${outcome.addedSongs} 首")
+            if (outcome.addedFavorites > 0) {
+                append(" · 新增收藏 ${outcome.addedFavorites} 首")
+            }
+            if (outcome.skippedPlaylists > 0) {
+                append("（${outcome.skippedPlaylists} 个歌单因数量上限没建）")
+            }
+            if (data.unsupportedCount > 0) {
+                append("（${data.unsupportedCount} 首咪咕/本地来源已跳过）")
+            }
+            if (data.skippedCount > 0) {
+                append("（${data.skippedCount} 首字段残缺已跳过）")
+            }
+        }
+    }
+
+    fun resetLxImport() {
+        _lxImportState.value = LxImportUiState.Idle
     }
 }

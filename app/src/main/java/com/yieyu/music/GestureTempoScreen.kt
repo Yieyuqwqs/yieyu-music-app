@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +45,7 @@ import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.YieYuShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlin.math.roundToInt
@@ -101,23 +101,22 @@ internal fun ShakeSkipSection(viewModel: GestureTempoViewModel) {
         checked = settings.shakeEnabled,
         onChange = { on -> viewModel.prefs.update { it.copy(shakeEnabled = on) } },
     )
-    if (settings.shakeEnabled) {
-        SettingsSectionTitle("灵敏度")
-        CapsuleSegmented(
-            options = ShakeSensitivity.entries.map { it.label },
-            selectedIndex = settings.shakeSensitivity.ordinal,
-            onSelect = { index ->
-                viewModel.prefs.update {
-                    it.copy(shakeSensitivity = ShakeSensitivity.entries[index])
-                }
-            },
-        )
-        SettingsNote(
-            "防误触：要往复摇三下（方向交替）才算，走路的摆动幅度不够、" +
-                "放桌子只有一个顿挫，都不会误切。摇不动就调高灵敏度，" +
-                "容易误切就调低。本次已摇切 ${shakeState.triggeredCount} 次。",
-        )
-    }
+    SettingsSectionTitle("灵敏度")
+    CapsuleSegmented(
+        enabled = settings.shakeEnabled,
+        options = ShakeSensitivity.entries.map { it.label },
+        selectedIndex = settings.shakeSensitivity.ordinal,
+        onSelect = { index ->
+            viewModel.prefs.update {
+                it.copy(shakeSensitivity = ShakeSensitivity.entries[index])
+            }
+        },
+    )
+    SettingsNote(
+        "防误触：要往复摇三下（方向交替）才算，走路的摆动幅度不够、" +
+            "放桌子只有一个顿挫，都不会误切。摇不动就调高灵敏度，" +
+            "容易误切就调低。本次已摇切 ${shakeState.triggeredCount} 次。",
+    )
 }
 
 // ------------------------------------------------------- 耳机断开暂停/续播
@@ -324,14 +323,14 @@ internal fun TempoRampSection(viewModel: GestureTempoViewModel) {
             modifier = Modifier
                 .fillMaxWidth()
                 .height(8.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(YieYuShapes.pill)
                 .background(tokens.glassTint.copy(alpha = 0.35f)),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(tempoState.progress.coerceIn(0f, 1f))
                     .height(8.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(YieYuShapes.pill)
                     .background(tokens.accent),
             )
         }

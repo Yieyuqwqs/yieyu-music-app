@@ -151,7 +151,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.INTERFACE,
                 "UI风格、屏幕布局、顶栏底栏、返回与切歌手势",
-                "界面 UI 布局 顶栏 底栏 返回手势 导航 摇一摇 隔空挥手 手势切歌",
+                "界面 UI 布局 顶栏 底栏 返回手势 导航 摇一摇 隔空挥手 手势切歌 首页问候 昵称 字体 楷体 迷你播放器 重按 Tab 回根",
                 Icons.Filled.Dashboard,
             ),
         ),
@@ -162,7 +162,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.PLAYBACK,
                 "音质、播放顺序、声音打断与播放内核",
-                "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 均衡 混响 响度 自动跳过",
+                "播放 音质 顺序 循环 随机 音频焦点 打断 无缝 省流量 EQ 音效 均衡 混响 响度 自动跳过 静音裁剪 DLNA 投屏 音乐闹钟 闹钟",
                 Icons.Filled.PlayCircle,
             ),
             SettingsEntry(
@@ -181,7 +181,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
                 SettingsPage.LYRIC_APP,
                 "内容与交互、字号排版、逐字颜色、当前行位置、动效、顺序启用与时间偏移",
                 "歌词 内容与交互 字号排版 当前行位置 歌词动效 顺序启用 时间偏移 " +
-                    "字体 字号 行距 景深模糊 拼音 假名 翻译 罗马音 双击 校准 逐字颜色 已唱 未唱 调色",
+                    "字体 字号 行距 景深模糊 衰减 羽化 波浪 交错 拼音 假名 翻译 罗马音 双击 校准 逐字颜色 已唱 未唱 调色",
                 Icons.Filled.Lyrics,
             ),
             SettingsEntry(
@@ -217,7 +217,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.FOCUS_STATS,
                 "番茄专注、敲击切歌、耳机断开续播、变速训练、空间声场与统计",
-                "番茄 专注 白噪音 敲击 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 成就 徽章 流量 省流量 统计",
+                "番茄 专注 白噪音 敲击 耳机 入耳 断开 续播 变速 训练 tempo 切歌 空间 声场 定位 头部追踪 HRTF 成就 徽章 流量 省流量 统计",
                 Icons.Filled.SelfImprovement,
             ),
         ),
@@ -234,7 +234,7 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             SettingsEntry(
                 SettingsPage.RESOLVER,
                 "解析服务、优先级与自定义音源",
-                "解析 BASE_URL API_KEY 网关 热更新 远程配置 自定义音源 优先级",
+                "解析 BASE_URL API_KEY 网关 热更新 远程配置 自定义音源 JS 脚本 优先级",
                 Icons.Filled.Extension,
             ),
         ),
@@ -291,6 +291,8 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
 fun SettingsRoute(
     /** 深链直达子页（如播放页「歌词显示设置」）；null 进设置列表 */
     initialPage: SettingsPage? = null,
+    /** 重按设置 Tab 回列表信号：值变化即回设置列表（子页是内部状态，弹栈弹不到） */
+    resetToListTick: Int = 0,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -309,6 +311,9 @@ fun SettingsRoute(
 
     var pageName by rememberSaveable(initialPage) {
         mutableStateOf(initialPage?.name)
+    }
+    LaunchedEffect(resetToListTick) {
+        if (resetToListTick > 0) pageName = null
     }
     val page = SettingsPage.entries.firstOrNull { it.name == pageName }
     var query by rememberSaveable { mutableStateOf("") }

@@ -84,7 +84,11 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
 
     /** 音乐上岛歌词推送（整首 lyricInfo JSON）；变化立即通知会话 */
     fun setIslandLyric(json: String?, songKey: String?) {
-        val clean = json?.takeIf { it.isNotBlank() }
+        // 整首 LRC 进 metadata extras 后，每次会话广播都经 Binder
+        // 整份重发（歌词行通知约 1.1 次/秒）。超大 JSON（逐字歌词
+        // 可达数百 KB）叠上封面字节会贴 1MB 事务上限，宁可不上岛
+        // 也不让 controller 反复断开；不截断，截断的 JSON 是坏数据。
+        val clean = json?.takeIf { it.isNotBlank() && it.length <= MAX_ISLAND_LYRIC_CHARS }
         if (clean == islandLyricJson && songKey == islandSongKey) return
         islandLyricJson = clean
         islandSongKey = songKey
@@ -145,6 +149,9 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
 
         /** metadata 通知最小间隔：歌词行再密也最多约 1.1 次/秒，不刷爆蓝牙 */
         const val MIN_NOTIFY_INTERVAL_MS = 900L
+
+        /** 上岛 JSON 上限：整首 LRC 正常远小于此，超限不上岛保 Binder */
+        const val MAX_ISLAND_LYRIC_CHARS = 128 * 1024
 
         /**
          * 按策略借栏（纯函数，可单测）：

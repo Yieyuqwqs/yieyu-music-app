@@ -189,6 +189,7 @@ class LyricAppearanceViewModel @Inject constructor(
                 lyricStaggerDelayMs = defaults.lyricStaggerDelayMs,
                 lyricDepthBlurEnabled = defaults.lyricDepthBlurEnabled,
                 lyricDepthBlurMaxDp = defaults.lyricDepthBlurMaxDp,
+                lyricDepthBlurFalloff = defaults.lyricDepthBlurFalloff,
                 lyricBlurDistanceLines = defaults.lyricBlurDistanceLines,
                 lyricBrowseClearEnabled = defaults.lyricBrowseClearEnabled,
             )
@@ -242,6 +243,8 @@ class LyricAppearanceViewModel @Inject constructor(
         preview { it.copy(lyricAnimationIntensity = value) }
     fun setDepthBlurMaxDp(value: Float) =
         preview { it.copy(lyricDepthBlurMaxDp = value) }
+    fun setDepthBlurFalloff(value: Float) =
+        preview { it.copy(lyricDepthBlurFalloff = value) }
 
     fun setCenterOffsetPercent(value: Float) = preview {
         it.copy(lyricCenterOffsetPercent = value.coerceIn(-50f, 50f))
@@ -283,6 +286,7 @@ class LyricAppearanceViewModel @Inject constructor(
                 lyricLineSpacing = pending.lyricLineSpacing,
                 lyricAnimationIntensity = pending.lyricAnimationIntensity,
                 lyricDepthBlurMaxDp = pending.lyricDepthBlurMaxDp,
+                lyricDepthBlurFalloff = pending.lyricDepthBlurFalloff,
                 lyricCenterOffsetPercent = pending.lyricCenterOffsetPercent,
                 lyricWordFeatherWidthPercent = pending.lyricWordFeatherWidthPercent,
                 lyricScrollDurationMs = pending.lyricScrollDurationMs,
@@ -927,6 +931,16 @@ private fun LyricMotionSection(
         range = 1..8,
         step = 1,
         onChange = viewModel::setBlurDistanceLines,
+        onFinished = viewModel::commitPreview,
+        enabled = motionOn && settings.lyricDepthBlurEnabled,
+    )
+    LyricFloatSlider(
+        label = "模糊衰减强度",
+        hint = "离当前行越远模糊加深的快慢；越大远行糊得越快",
+        valueText = "${(settings.lyricDepthBlurFalloff * 100).toInt()}%",
+        value = settings.lyricDepthBlurFalloff,
+        range = ThemeSettings.MIN_LYRIC_DEPTH_BLUR_FALLOFF..1f,
+        onChange = viewModel::setDepthBlurFalloff,
         onFinished = viewModel::commitPreview,
         enabled = motionOn && settings.lyricDepthBlurEnabled,
     )

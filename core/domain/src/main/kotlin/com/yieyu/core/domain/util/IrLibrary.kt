@@ -555,12 +555,4 @@ object IrLibrary {
             return ((value ushr 40) and 0xFFFFFFL).toFloat() / 16777216f
         }
     }
-
-    // 供界面/单测参考的衰减包络：t=RT60 时 -60dB
-    internal fun decayEnvelope(tSeconds: Float, rt60Seconds: Float): Float =
-        if (rt60Seconds > 0f) {
-            exp(-6.9078f * tSeconds / rt60Seconds)
-        } else {
-            0f
-        }
 }

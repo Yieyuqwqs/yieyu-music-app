@@ -291,6 +291,42 @@ internal fun pagerLayerTranslationX(
 ): Float = offset + (sideIndex - currentIndex) * widthPx +
     (1 - 2 * sideIndex) * (1f - scale) * widthPx / 2f
 
+/**
+ * 点按/返回请求去 [lyrics] 面时分页位移的目标值（相对当前
+ * settled 面）：请求面就是当前面时目标为 0——这覆盖了「翻页
+ * 动画进行中按返回」：settled 面还没变、位移已过半，旧实现
+ * 按同页早退且不取消落位动画，返回被吞、动画完成仍翻过去；
+ * 现在统一动画回 0 落回当前面。
+ */
+internal fun pagerFlipTargetOffset(
+    lyrics: Boolean,
+    showLyrics: Boolean,
+    widthPx: Float,
+): Float = when {
+    lyrics == showLyrics -> 0f
+    lyrics -> -widthPx
+    else -> widthPx
+}
+
+/** 横滑分页手势的方向锁定结果 */
+internal enum class PagerDirection { UNDECIDED, HORIZONTAL, VERTICAL }
+
+/**
+ * 方向锁定判定：横纵共用同一锁定距离。旧实现横向 10dp 就锁、
+ * 纵向要过 touchSlop（约 18dp）才让路，斜向滚歌词时横向分量
+ * 先过线把手势抢成分页、歌词滚动被取消。横向仍要求占优
+ * 1.15 倍防斜拖误翻，纵向只要不弱于横向就让路给滚动/下拉。
+ */
+internal fun pagerDirectionLock(
+    dx: Float,
+    dy: Float,
+    lockThresholdPx: Float,
+): PagerDirection = when {
+    abs(dy) > lockThresholdPx && abs(dy) >= abs(dx) -> PagerDirection.VERTICAL
+    abs(dx) > lockThresholdPx && abs(dx) > abs(dy) * 1.15f -> PagerDirection.HORIZONTAL
+    else -> PagerDirection.UNDECIDED
+}
+
 @Composable
 fun PlayerScreen(
     state: PlayerUiState,
@@ -328,9 +364,8 @@ fun PlayerScreen(
     var showLyrics by rememberSaveable {
         mutableStateOf(coverStyle == CoverStyle.LYRICS_ONLY)
     }
-    LaunchedEffect(coverStyle) {
-        showLyrics = coverStyle == CoverStyle.LYRICS_ONLY
-    }
+    // coverStyle 变化重置到形态默认面走下方 resetPagerTo（单一
+    // 分页状态入口），不在这里裸写 showLyrics 绕过落位动画状态
     var showSpectrum by rememberSaveable { mutableStateOf(true) }
     val overlays = remember { PlayerOverlayState() }
     // 歌词模式控制区：默认显示、3 秒无操作自动隐藏、点按唤回（overlay 不挤歌词）
@@ -415,18 +450,37 @@ fun PlayerScreen(
             pageTransitioningState.value = false
         }
     }
-    // 点封面/回封面走与横滑同一套分页落位动画，不布尔直翻硬跳全屏
+    // 外部直达切面（形态变化/更多菜单开关）的唯一入口：取消在飞
+    // 的落位动画并把位移/transitioning 一并归零。旧实现多处裸写
+    // showLyrics，动画完成时又把页面翻回去，或位移残留让 settled
+    // 页半幅偏出屏幕且 transitioning 已关、另一层不组合补位。
+    fun resetPagerTo(lyrics: Boolean) {
+        pageSettleJobState.value?.cancel()
+        pageSettleJobState.value = null
+        pageOffsetState.floatValue = 0f
+        pageTransitioningState.value = false
+        currentSetShowLyrics(lyrics)
+    }
+    LaunchedEffect(coverStyle) {
+        resetPagerTo(coverStyle == CoverStyle.LYRICS_ONLY)
+    }
+    // 点封面/回封面走与横滑同一套分页落位动画，不布尔直翻硬跳全屏。
+    // 目标位移由 pagerFlipTargetOffset 给：动画进行中请求回当前面
+    // 时目标为 0，动画回位而不是同页早退被在飞动画覆盖。
     fun flipToPage(lyrics: Boolean) {
         val width = pageWidthPxState.intValue.toFloat()
+        val target = pagerFlipTargetOffset(lyrics, currentShowLyrics, width)
         when {
-            width <= 0f || currentShowLyrics == lyrics -> currentSetShowLyrics(lyrics)
+            width <= 0f -> resetPagerTo(lyrics)
+            pageOffsetState.floatValue == target &&
+                !pageTransitioningState.value -> currentSetShowLyrics(lyrics)
             else -> {
                 pageTransitioningState.value = true
                 pageSettleJobState.value?.cancel()
                 pageSettleJobState.value = scope.launch {
                     animate(
                         initialValue = pageOffsetState.floatValue,
-                        targetValue = if (lyrics) -width else width,
+                        targetValue = target,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMedium,
@@ -559,13 +613,11 @@ fun PlayerScreen(
                                     val dx = change.position.x - start.x
                                     val dy = change.position.y - start.y
                                     if (!locked && !vertical) {
-                                        when {
-                                            // 纵向先占优：归歌词滚动/下拉收起，
-                                            // 本手势整段让路不消费
-                                            abs(dy) > viewConfiguration.touchSlop &&
-                                                abs(dy) >= abs(dx) -> vertical = true
-                                            abs(dx) > lockThreshold &&
-                                                abs(dx) > abs(dy) * 1.15f -> {
+                                        // 横纵同距锁定（见 pagerDirectionLock）：
+                                        // 纵向占优归歌词滚动/下拉收起整段让路
+                                        when (pagerDirectionLock(dx, dy, lockThreshold)) {
+                                            PagerDirection.VERTICAL -> vertical = true
+                                            PagerDirection.HORIZONTAL -> {
                                                 locked = true
                                                 lockDx = if (dx > 0f) {
                                                     lockThreshold
@@ -574,6 +626,7 @@ fun PlayerScreen(
                                                 }
                                                 pageTransitioningState.value = true
                                             }
+                                            PagerDirection.UNDECIDED -> Unit
                                         }
                                     }
                                     if (locked) {
@@ -603,16 +656,17 @@ fun PlayerScreen(
                                         change.consume()
                                     }
                                     if (!change.pressed) {
-                                        if (locked) {
-                                            change.consume()
-                                            settlePage(
-                                                tracker.calculateVelocity().x,
-                                            )
-                                        } else if (baseOffset != 0f) {
-                                            // 打断落位后只是点按：按当前位移
-                                            // 继续落位，不停在半路
-                                            settlePage(0f)
-                                        }
+                                        if (locked) change.consume()
+                                        // 无论是否锁定都收口落位：打断动画后
+                                        // 点按/纵滑松手也要按当前位移落稳并
+                                        // 关 transitioning，旧实现位移恰为 0
+                                        // 时不收口，双层永久同组合白耗性能
+                                        settlePage(
+                                            when {
+                                                locked -> tracker.calculateVelocity().x
+                                                else -> 0f
+                                            },
+                                        )
                                         break
                                     }
                                 }
@@ -854,7 +908,7 @@ fun PlayerScreen(
         onOpenLyricSettings = onOpenLyricSettings,
         onCoverStyleChange = onCoverStyleChange,
         onSpectrumStyleChange = onSpectrumStyleChange,
-        onShowLyricsChange = { showLyrics = it },
+        onShowLyricsChange = { resetPagerTo(it) },
         onShowSpectrumChange = { showSpectrum = it },
         onLyricAnimationChange = onLyricAnimationChange,
         onLoadCrossSource = onLoadCrossSource,

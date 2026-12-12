@@ -19,9 +19,6 @@ object PlaybackCodec {
     /** 老版本写入的字段数（id/标题/歌手/专辑/封面/时长） */
     private const val LEGACY_FIELDS = 6
 
-    /** 当前版本写入的字段数（平台 + 专辑/歌手 id + 发行年份，老队列缺失时降级） */
-    private const val FIELDS = 10
-
     fun encodeQueue(songs: List<Song>): String = songs.joinToString(RECORD.toString()) { song ->
         listOf(
             song.id,

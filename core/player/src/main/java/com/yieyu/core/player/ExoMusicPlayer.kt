@@ -138,6 +138,21 @@ internal object AutoAdvancePolicy {
     }
 
     /**
+     * Exo 的 repeat/shuffle → 界面播放模式。外部控制器（车机/手表）
+     * 改了 repeat/shuffle 时靠它同步回 state，否则界面模式与 Exo
+     * 分叉：手动 next 在队尾成空操作、落盘还把旧模式写回去。
+     * repeat OFF 界面没有对应模式（只有三种循环），保留当前模式，
+     * 由 ENDED 安全网按界面模式推进——与既有口径一致。
+     */
+    fun playModeOf(repeatMode: Int, shuffleEnabled: Boolean, current: PlayMode): PlayMode =
+        when {
+            shuffleEnabled -> PlayMode.SHUFFLE
+            repeatMode == Player.REPEAT_MODE_ONE -> PlayMode.SINGLE_LOOP
+            repeatMode == Player.REPEAT_MODE_ALL -> PlayMode.LIST_LOOP
+            else -> current
+        }
+
+    /**
      * warmUp 的目标下标：在候选下标（Exo 当前、Exo 下一首、state 当前）
      * 里找歌曲键对上的那一份。同一首歌在队列出现两次时靠下标区分，
      * 候选之外的一律不认——用户已切走的旧解析不能回魂。
@@ -724,6 +739,9 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var queuePending = false
 
+    /** 自己下发 repeat/shuffle 中：回调不是外部改动，别同步回 state 打架 */
+    private var applyingPlayMode = false
+
     /** 解析窗口内的 seek 目标，落队列时一并应用 */
     private var pendingSeekMs: Long? = null
 
@@ -953,6 +971,31 @@ class ExoMusicPlayer @Inject constructor(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             updateState { it.copy(isPlaying = isPlaying) }
             if (!isPlaying) resetSpectrum()
+        }
+
+        // 外部控制器（车机/手表/系统面板）改 repeat/shuffle：同步回
+        // state 并按界面模式归一 Exo（shuffle+repeat-one 这类界面
+        // 表达不了的组合不能留着，否则 UI 显示随机、实际单曲循环）。
+        // 自己 applyPlayMode 触发的回调模式已一致，守卫挡住回环。
+        override fun onRepeatModeChanged(repeatMode: Int) = syncPlayModeFromExo()
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) =
+            syncPlayModeFromExo()
+
+        private fun syncPlayModeFromExo() {
+            if (applyingPlayMode) return
+            val current = _state.value.playMode
+            val synced = AutoAdvancePolicy.playModeOf(
+                exoPlayer.repeatMode,
+                exoPlayer.shuffleModeEnabled,
+                current,
+            )
+            // 模式没变也要归一：repeat OFF / shuffle+repeat-one
+            // 这类组合映射回当前模式，但 Exo 内部仍是分叉状态
+            applyPlayMode(synced)
+            if (synced == current) return
+            updateState { it.copy(playMode = synced) }
+            persist()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1839,18 +1882,23 @@ class ExoMusicPlayer @Inject constructor(
 
     override fun setPlayMode(mode: PlayMode) {
         if (isReleased) return
-        applyPlayMode(mode)
         updateState { it.copy(playMode = mode) }
+        applyPlayMode(mode)
         persist()
     }
 
     private fun applyPlayMode(mode: PlayMode) {
-        exoPlayer.repeatMode = when (mode) {
-            PlayMode.LIST_LOOP -> Player.REPEAT_MODE_ALL
-            PlayMode.SINGLE_LOOP -> Player.REPEAT_MODE_ONE
-            PlayMode.SHUFFLE -> Player.REPEAT_MODE_ALL
+        applyingPlayMode = true
+        try {
+            exoPlayer.repeatMode = when (mode) {
+                PlayMode.LIST_LOOP -> Player.REPEAT_MODE_ALL
+                PlayMode.SINGLE_LOOP -> Player.REPEAT_MODE_ONE
+                PlayMode.SHUFFLE -> Player.REPEAT_MODE_ALL
+            }
+            exoPlayer.shuffleModeEnabled = mode == PlayMode.SHUFFLE
+        } finally {
+            applyingPlayMode = false
         }
-        exoPlayer.shuffleModeEnabled = mode == PlayMode.SHUFFLE
     }
 
     override fun next() {
@@ -1863,6 +1911,9 @@ class ExoMusicPlayer @Inject constructor(
             }
             return
         }
+        // 先按界面模式对齐再问 hasNext：Exo repeat 被外部改关时
+        // 队尾 hasNext=false，手动下一首会成空操作（同自愈跳歌口径）
+        applyPlayMode(_state.value.playMode)
         if (!exoPlayer.hasNextMediaItem()) return
         abandonRecoveryForManualMove()
         exoPlayer.seekToNextMediaItem()
@@ -1880,6 +1931,7 @@ class ExoMusicPlayer @Inject constructor(
             }
             return
         }
+        applyPlayMode(_state.value.playMode)
         abandonRecoveryForManualMove()
         when {
             exoPlayer.currentPosition > RESTART_THRESHOLD_MS -> seekInternal(0L)
@@ -4002,6 +4054,15 @@ class ExoMusicPlayer @Inject constructor(
      */
     private fun handleSleepAfterCurrentTransition(key: String, reason: Int) {
         if (!_state.value.sleepAfterCurrent) return
+        // 单曲循环时长未知时曲尾窗口拦不住，REPEAT transition 就是
+        // 「本曲播完」的证据：同曲也要停，否则无限循环永不睡
+        if (sleepTargetKey == key &&
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+        ) {
+            cancelSleepTimer()
+            pause()
+            return
+        }
         if (sleepTargetKey == null || sleepTargetKey == key) return
         val wasAuto = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
         cancelSleepTimer()
@@ -4058,6 +4119,9 @@ class ExoMusicPlayer @Inject constructor(
         val nextIndex = exoPlayer.nextMediaItemIndex
         if (nextIndex !in snapshot.queue.indices) return
         if (nextIndex >= exoPlayer.mediaItemCount) return
+        // 单曲循环/单曲队列的「下一首」就是自己：解析它纯属浪费，
+        // 曲尾 ticker 还会每 10 秒重打一次解析通道
+        if (nextIndex == exoPlayer.currentMediaItemIndex) return
         val song = snapshot.queue[nextIndex]
         val key = keyOf(song)
         val item = exoPlayer.getMediaItemAt(nextIndex)
@@ -4205,6 +4269,7 @@ class ExoMusicPlayer @Inject constructor(
             return false
         }
         tailTrimmedKey = songKey
+        applyPlayMode(snapshot.playMode)
         when {
             // 定时「播完本曲停」优先于切歌：尾部静音起点就是这首的终点
             snapshot.sleepAfterCurrent && sleepTargetKey == songKey -> {
@@ -4629,12 +4694,13 @@ class ExoMusicPlayer @Inject constructor(
         // 原图的 content URI（见 artworkUriFor），通知/锁屏/系统面板按 URI
         // 读全尺寸原图，UI 仍用 song.coverUrl 原图，处处不降质。
         // 内嵌 artworkData 只作兜底：content URI 拼不出来（FileProvider
-        // 未配置等）且当前曲附近时，才嵌封顶 256KB 的字节——MediaItem 会经
-        // MediaSession 的 Binder 广播，事务缓冲约 1MB 全进程共享，
-        // 内嵌大图会 TransactionTooLarge 让 controller 反复断开与播放打架。
-        val nearCurrent = current < 0 || queueSize <= ARTWORK_AHEAD + 1 ||
-            (index - current + queueSize) % queueSize <= ARTWORK_AHEAD
-        if (nearCurrent && artworkUri?.scheme != "content") {
+        // 未配置等）且正是当前曲时，才嵌封顶 256KB 的字节——MediaItem 会经
+        // MediaSession 的 Binder 广播，事务缓冲约 1MB 全进程共享。
+        // 只嵌当前曲：会话广播的是当前 metadata，下一首的字节没人读，
+        // 此前当前+后两首各 256KB 合计 768KB，再叠上岛歌词 JSON 与
+        // 队列 timeline 就贴着 1MB 上限，TransactionTooLarge 让
+        // controller 反复断开与播放打架。下一首走 URI 管道预热。
+        if (index == current.coerceAtLeast(0) && artworkUri?.scheme != "content") {
             artworkCache.peek(song.coverUrl, MAX_EMBEDDED_ARTWORK_BYTES)?.let { bytes ->
                 metadata.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             }
@@ -4663,10 +4729,12 @@ class ExoMusicPlayer @Inject constructor(
      */
     private fun warmArtwork() {
         val current = exoPlayer.currentMediaItemIndex
-        if (current < 0) return
-        val last = minOf(current + ARTWORK_AHEAD, exoPlayer.mediaItemCount - 1)
-        if (last < current) return
-        for (index in current..last) {
+        val count = exoPlayer.mediaItemCount
+        if (current < 0 || count <= 0) return
+        // 队尾自动推进绕回队首：预热窗口同样绕回，否则绕回那首
+        // 封面没落盘、切过去通知先空一帧（与 toMediaItem 同口径）
+        val indices = (0..ARTWORK_AHEAD).map { (current + it) % count }.distinct()
+        for (index in indices) {
             val item = exoPlayer.getMediaItemAt(index)
             val url = item.mediaMetadata.artworkUri?.toString() ?: continue
             if (!url.startsWith("http")) continue // 已是文件 content URI，管道已通
@@ -4691,9 +4759,14 @@ class ExoMusicPlayer @Inject constructor(
             if (live.mediaId != item.mediaId) return
             if (live.mediaMetadata.artworkUri?.scheme == "content") return
             // 原图落盘后把 artworkUri 换成文件 content URI：字节不进
-            // MediaItem/Binder，显示方按 URI 读全尺寸原图。
+            // MediaItem/Binder，显示方按 URI 读全尺寸原图。旧内嵌
+            // artworkData 必须一并摘掉，buildUpon 默认保留它，
+            // 不摘等于文件管道通了字节还在 Binder 里白占 256KB。
             val uri = artworkFileUri(file) ?: return
-            val metadata = live.mediaMetadata.buildUpon().setArtworkUri(uri).build()
+            val metadata = live.mediaMetadata.buildUpon()
+                .setArtworkUri(uri)
+                .setArtworkData(null, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                .build()
             exoPlayer.replaceMediaItem(index, live.buildUpon().setMediaMetadata(metadata).build())
         } finally {
             artworkInFlight.remove(url)

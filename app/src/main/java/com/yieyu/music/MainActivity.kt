@@ -354,6 +354,8 @@ private fun MusicAppRoot(
     val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
 
     val navController = rememberNavController()
+    // 重按设置 Tab 回设置列表的信号（设置子页是内部状态，弹栈到不了）
+    var settingsResetTick by remember { mutableStateOf(0) }
     val backStack by navController.currentBackStack.collectAsStateWithLifecycle()
     val currentRoute = backStack.lastOrNull()?.destination?.route
     // 二级页（发现/歌单/专辑/歌手/在线歌单）底栏高亮它的父 Tab：
@@ -536,6 +538,7 @@ private fun MusicAppRoot(
             ) { entry ->
                 BottomReservedPage(reservedBottom) {
                     SettingsRoute(
+                        resetToListTick = settingsResetTick,
                         initialPage = SettingsPage.entries.firstOrNull {
                             it.name ==
                                 entry.arguments
@@ -700,11 +703,19 @@ private fun MusicAppRoot(
                             selected = selectedTabRoute == tab.route,
                             onClick = {
                                 if (selectedTabRoute == tab.route) {
-                                    // 重按当前 Tab：弹回该 Tab 的根页面（设置可关）
-                                    if (appPrefs.retapTabToRoot &&
-                                        currentRoute != tab.route
-                                    ) {
-                                        navController.popBackStack(tab.route, false)
+                                    // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；
+                                    // 设置子页是内部状态、当前路由恒为设置模板，
+                                    // 弹栈条件永远不成立，改发回列表信号
+                                    if (appPrefs.retapTabToRoot) {
+                                        when {
+                                            tab.route == AppRoute.Settings.route &&
+                                                currentRoute == tab.route ->
+                                                settingsResetTick++
+                                            currentRoute != tab.route ->
+                                                navController.popBackStack(
+                                                    tab.route, false,
+                                                )
+                                        }
                                     }
                                 } else {
                                     navController.navigate(tab.navigateRoute) {

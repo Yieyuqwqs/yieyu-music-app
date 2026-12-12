@@ -59,6 +59,44 @@ class AutoAdvancePolicyTest {
         )
     }
 
+    // ---- 外部控制器改 repeat/shuffle：同步回界面模式 ----
+
+    @Test
+    fun playModeOf_externalRepeatShuffleSyncsBack() {
+        assertEquals(
+            PlayMode.SHUFFLE,
+            AutoAdvancePolicy.playModeOf(
+                Player.REPEAT_MODE_ALL, shuffleEnabled = true, PlayMode.LIST_LOOP,
+            ),
+        )
+        assertEquals(
+            PlayMode.SINGLE_LOOP,
+            AutoAdvancePolicy.playModeOf(
+                Player.REPEAT_MODE_ONE, shuffleEnabled = false, PlayMode.LIST_LOOP,
+            ),
+        )
+        assertEquals(
+            PlayMode.LIST_LOOP,
+            AutoAdvancePolicy.playModeOf(
+                Player.REPEAT_MODE_ALL, shuffleEnabled = false, PlayMode.SHUFFLE,
+            ),
+        )
+        // repeat OFF 界面无对应模式：保留当前，ENDED 安全网按它推进
+        assertEquals(
+            PlayMode.LIST_LOOP,
+            AutoAdvancePolicy.playModeOf(
+                Player.REPEAT_MODE_OFF, shuffleEnabled = false, PlayMode.LIST_LOOP,
+            ),
+        )
+        // shuffle+repeat-one 组合界面表达不了：认随机，归一由调用方做
+        assertEquals(
+            PlayMode.SHUFFLE,
+            AutoAdvancePolicy.playModeOf(
+                Player.REPEAT_MODE_ONE, shuffleEnabled = true, PlayMode.SINGLE_LOOP,
+            ),
+        )
+    }
+
     // ---- ENDED 去向 ----
 
     private fun ended(

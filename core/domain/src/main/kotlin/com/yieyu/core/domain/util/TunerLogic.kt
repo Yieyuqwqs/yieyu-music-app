@@ -110,10 +110,6 @@ object TunerLogic {
         return nearest.takeIf { kotlin.math.abs(it.midi - midi) <= 3f }
     }
 
-    /** 相对目标弦的音分差（正=偏高要松弦） */
-    fun centsToTarget(hz: Float, target: StringTarget, a4Hz: Float = DEFAULT_A4): Float =
-        (hzToMidi(hz, a4Hz) - target.midi) * 100f
-
     // ------------------------------------------------------------ 节拍器
 
     /** 常用拍号：每小节拍数 + 显示名；重音默认第一拍 */

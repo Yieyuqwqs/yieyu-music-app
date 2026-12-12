@@ -157,11 +157,11 @@ class DualEarService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 先前台化再判活：本服务只经 startForegroundService 拉起，
+        // 5 秒内不 startForeground 就超时崩进程。拉起后用户立刻
+        // 退出双耳（stopAll）时 state 已 inactive，旧实现直接
+        // stopSelf 不前台化，正是这个崩法。
         val state = dualEar.state.value
-        if (!state.active) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
         val notification = DualEarNotifications.build(this, state)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -171,6 +171,10 @@ class DualEarService : Service() {
             )
         } else {
             startForeground(DualEarNotifications.NOTIFICATION_ID, notification)
+        }
+        if (!state.active) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
         }
         return START_NOT_STICKY
     }

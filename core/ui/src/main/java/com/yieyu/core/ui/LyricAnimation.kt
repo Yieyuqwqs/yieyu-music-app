@@ -255,14 +255,26 @@ fun InterludeDots(
     }
 }
 
-/** 入场动画：切歌时歌词整体淡入 + 轻微上浮，走 graphicsLayer 不触发重排 */
+/**
+ * 入场动画：切歌时歌词整体淡入 + 轻微上浮，走 graphicsLayer 不触发重排。
+ * 只对每个歌词面（[surface]）的每首歌演一次：分页 settled 时另一层
+ * 不组合，翻回来是全新组合，旧实现每次翻页都重播淡入+上浮，
+ * 与分页横滑叠加成歌词上下跳。已演记录按面保留在进程内
+ * （同 RetainedListState 的导航级保留口径），切到别的歌再切回来
+ * linesKey 已变、照常入场。
+ */
 @Composable
-fun Modifier.lyricEntrance(linesKey: Any): Modifier {
+fun Modifier.lyricEntrance(linesKey: Any, surface: String = "lyrics"): Modifier {
     val settings = LocalYieYuTokens.current.settings
-    val progress = remember(linesKey) { Animatable(0f) }
-    LaunchedEffect(linesKey, settings.lyricAnimationEnabled) {
+    val alreadyPlayed = LyricEntrancePlayed.lastKey(surface) == linesKey
+    val progress = remember(linesKey, surface) {
+        Animatable(if (alreadyPlayed) 1f else 0f)
+    }
+    LaunchedEffect(linesKey, surface, settings.lyricAnimationEnabled) {
         when {
-            settings.lyricAnimationEnabled -> {
+            alreadyPlayed || !settings.lyricAnimationEnabled -> progress.snapTo(1f)
+            else -> {
+                LyricEntrancePlayed.markPlayed(surface, linesKey)
                 progress.snapTo(0f)
                 progress.animateTo(
                     targetValue = 1f,
@@ -272,12 +284,24 @@ fun Modifier.lyricEntrance(linesKey: Any): Modifier {
                     ),
                 )
             }
-            else -> progress.snapTo(1f)
         }
     }
     return this.graphicsLayer {
         alpha = progress.value
         translationY = (1f - progress.value) * 24f * settings.lyricAnimationIntensity
+    }
+}
+
+/** 各歌词面最近一次已演入场的 linesKey（进程内保留，见 [lyricEntrance]） */
+private object LyricEntrancePlayed {
+    private val lastKeys = mutableMapOf<String, Any>()
+
+    @Synchronized
+    fun lastKey(surface: String): Any? = lastKeys[surface]
+
+    @Synchronized
+    fun markPlayed(surface: String, linesKey: Any) {
+        lastKeys[surface] = linesKey
     }
 }
 
@@ -307,7 +331,12 @@ fun rememberLyricStaggerOffset(
             // 居中后又掉下去；错落只给邻行，当前行落点纹丝不动
             !enabled || direction == 0 || distance == 0 -> offset.snapTo(0f)
             else -> {
-                offset.snapTo(amplitudePx * direction)
+                // 起始位移与当前值连续：快歌换行间隔短于错落动画时，
+                // 旧实现每行把已爬回大半的位移 snap 回满幅，邻行
+                // 每行向下跳一截；现在只补到满幅、不回跳
+                offset.snapTo(
+                    lyricStaggerStartOffset(offset.value, amplitudePx, direction),
+                )
                 delay(distance.coerceIn(0, STAGGER_MAX_STEPS) * staggerDelayMs.toLong())
                 offset.animateTo(
                     targetValue = 0f,
@@ -317,6 +346,22 @@ fun rememberLyricStaggerOffset(
         }
     }
     return offset.asState()
+}
+
+/**
+ * 交错位移的起始值：朝滚动方向补到满幅，但不越过当前值回跳——
+ * 上一轮错落还没爬回 0 就换行时，从当前位移继续，避免邻行
+ * 每行 snap 回满幅上下跳。方向反转（seek 回退）时当前值在
+ * 反侧，直接落到新方向满幅。
+ */
+fun lyricStaggerStartOffset(
+    currentPx: Float,
+    amplitudePx: Float,
+    direction: Int,
+): Float = when {
+    direction > 0 -> maxOf(currentPx, amplitudePx)
+    direction < 0 -> minOf(currentPx, -amplitudePx)
+    else -> 0f
 }
 
 /**

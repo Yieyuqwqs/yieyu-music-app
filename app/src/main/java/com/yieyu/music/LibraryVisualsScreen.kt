@@ -1,5 +1,6 @@
 package com.yieyu.music
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,9 @@ internal fun LibraryVisualsHost(
 ) {
     var pageName by rememberSaveable { mutableStateOf<String?>(null) }
     val page = VisualPage.entries.firstOrNull { it.name == pageName }
+    // 系统返回先回可视化列表；不接的话外层 LibraryExtraHost 的
+    // BackHandler 会直接把整个工具页关掉，跳过这一层
+    BackHandler(enabled = page != null) { pageName = null }
     if (page == null) {
         VisualIndexPage(viewModel) { pageName = it.name }
         return

@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -137,139 +138,146 @@ fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {
                 }
             }
 
-            if (settings.enabled) {
-                Text("版式", style = MaterialTheme.typography.bodyMedium)
-                CapsuleSegmented(
-                    options = DesktopLyricStyle.entries.map { it.label },
-                    selectedIndex = settings.style.ordinal,
-                    onSelect = { index ->
-                        DesktopLyricStore.update(context) {
-                            it.copy(style = DesktopLyricStyle.entries[index])
-                        }
-                    },
-                )
-                Text(
-                    text = when (settings.style) {
-                        DesktopLyricStyle.DOUBLE -> "当前行 + 下一行，半透明底"
-                        DesktopLyricStyle.SINGLE -> "只显示当前行，悬浮窗更矮"
-                        DesktopLyricStyle.MINIMAL ->
-                            "无底色、只靠文字阴影；下面的背景透明度不参与"
-                        DesktopLyricStyle.CARD -> "大圆角卡片 + 描边 + 更大内边距"
-                    },
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.onBackgroundVariant,
-                )
-                Text("对齐", style = MaterialTheme.typography.bodyMedium)
-                CapsuleSegmented(
-                    options = DesktopLyricAlign.entries.map { it.label },
-                    selectedIndex = settings.align.ordinal,
-                    onSelect = { index ->
-                        DesktopLyricStore.update(context) {
-                            it.copy(align = DesktopLyricAlign.entries[index])
-                        }
-                    },
-                )
-                if (settings.style != DesktopLyricStyle.SINGLE) {
-                    Text("第二行", style = MaterialTheme.typography.bodyMedium)
-                    CapsuleSegmented(
-                        options = DesktopLyricSecondLine.entries.map { it.label },
-                        selectedIndex = settings.secondLine.ordinal,
-                        onSelect = { index ->
-                            DesktopLyricStore.update(context) {
-                                it.copy(
-                                    secondLine = DesktopLyricSecondLine.entries[index],
-                                )
-                            }
-                        },
-                    )
+            // 控件恒显：桌面歌词关着时整组置灰禁用，不藏起来（先调好再开也行）
+            Text("版式", style = MaterialTheme.typography.bodyMedium)
+            CapsuleSegmented(
+                enabled = settings.enabled,
+                options = DesktopLyricStyle.entries.map { it.label },
+                selectedIndex = settings.style.ordinal,
+                onSelect = { index ->
+                    DesktopLyricStore.update(context) {
+                        it.copy(style = DesktopLyricStyle.entries[index])
+                    }
+                },
+            )
+            Text(
+                text = when (settings.style) {
+                    DesktopLyricStyle.DOUBLE -> "当前行 + 下一行，半透明底"
+                    DesktopLyricStyle.SINGLE -> "只显示当前行，悬浮窗更矮"
+                    DesktopLyricStyle.MINIMAL ->
+                        "无底色、只靠文字阴影；下面的背景不透明度不参与"
+                    DesktopLyricStyle.CARD -> "大圆角卡片 + 描边 + 更大内边距"
+                },
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onBackgroundVariant,
+            )
+            Text("对齐", style = MaterialTheme.typography.bodyMedium)
+            CapsuleSegmented(
+                enabled = settings.enabled,
+                options = DesktopLyricAlign.entries.map { it.label },
+                selectedIndex = settings.align.ordinal,
+                onSelect = { index ->
+                    DesktopLyricStore.update(context) {
+                        it.copy(align = DesktopLyricAlign.entries[index])
+                    }
+                },
+            )
+            Text("第二行", style = MaterialTheme.typography.bodyMedium)
+            CapsuleSegmented(
+                enabled = settings.enabled &&
+                    settings.style != DesktopLyricStyle.SINGLE,
+                options = DesktopLyricSecondLine.entries.map { it.label },
+                selectedIndex = settings.secondLine.ordinal,
+                onSelect = { index ->
+                    DesktopLyricStore.update(context) {
+                        it.copy(
+                            secondLine = DesktopLyricSecondLine.entries[index],
+                        )
+                    }
+                },
+            )
+            Text(
+                text = "译文/罗马音优先：当前行有对应文本时第二行显示它，没有则显示下一行；" +
+                    "歌词显示总开关关掉译文/罗马音时同样回退下一行",
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onBackgroundVariant,
+            )
+            DesktopLyricSlider(
+                enabled = settings.enabled,
+                label = "字号",
+                valueText = "${settings.fontSizeSp.toInt()} sp",
+                value = settings.fontSizeSp,
+                range = DesktopLyricSettings.MIN_FONT_SIZE_SP..
+                    DesktopLyricSettings.MAX_FONT_SIZE_SP,
+                onChange = { value ->
+                    DesktopLyricStore.update(context) {
+                        it.copy(fontSizeSp = value)
+                    }
+                },
+            )
+            DesktopLyricSlider(
+                enabled = settings.enabled,
+                label = "背景不透明度",
+                valueText = "${(settings.backgroundAlpha * 100).toInt()}%",
+                value = settings.backgroundAlpha,
+                range = 0f..DesktopLyricSettings.MAX_BG_ALPHA,
+                onChange = { value ->
+                    DesktopLyricStore.update(context) {
+                        it.copy(backgroundAlpha = value)
+                    }
+                },
+            )
+
+            Text("高亮颜色（已唱部分）", style = MaterialTheme.typography.bodyMedium)
+            DesktopLyricColorRow(
+                enabled = settings.enabled,
+                selectedArgb = settings.highlightArgb,
+                onPick = { argb ->
+                    DesktopLyricStore.update(context) {
+                        it.copy(highlightArgb = argb)
+                    }
+                },
+            )
+            Text("文字颜色（未唱/下一行）", style = MaterialTheme.typography.bodyMedium)
+            DesktopLyricColorRow(
+                enabled = settings.enabled,
+                selectedArgb = settings.textArgb,
+                onPick = { argb ->
+                    DesktopLyricStore.update(context) { it.copy(textArgb = argb) }
+                },
+            )
+
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("锁定模式", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "译文/罗马音优先：当前行有对应文本时第二行显示它，没有则显示下一行；" +
-                            "歌词显示总开关关掉译文/罗马音时同样回退下一行",
+                        text = "锁定后把手隐藏、全穿透不挡操作；从通知栏「解锁」或这里解锁，解锁后把手回来可拖动",
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.onBackgroundVariant,
                     )
                 }
-                DesktopLyricSlider(
-                    label = "字号",
-                    valueText = "${settings.fontSizeSp.toInt()} sp",
-                    value = settings.fontSizeSp,
-                    range = DesktopLyricSettings.MIN_FONT_SIZE_SP..
-                        DesktopLyricSettings.MAX_FONT_SIZE_SP,
-                    onChange = { value ->
+                CapsuleSwitch(
+                    enabled = settings.enabled,
+                    checked = settings.locked,
+                    onCheckedChange = { locked ->
                         DesktopLyricStore.update(context) {
-                            it.copy(fontSizeSp = value)
+                            it.copy(locked = locked)
                         }
                     },
                 )
-                DesktopLyricSlider(
-                    label = "背景透明度",
-                    valueText = "${((1f - settings.backgroundAlpha) * 100).toInt()}% 透明",
-                    value = settings.backgroundAlpha,
-                    range = 0f..DesktopLyricSettings.MAX_BG_ALPHA,
-                    onChange = { value ->
-                        DesktopLyricStore.update(context) {
-                            it.copy(backgroundAlpha = value)
-                        }
-                    },
-                )
-
-                Text("高亮颜色（已唱部分）", style = MaterialTheme.typography.bodyMedium)
-                DesktopLyricColorRow(
-                    selectedArgb = settings.highlightArgb,
-                    onPick = { argb ->
-                        DesktopLyricStore.update(context) {
-                            it.copy(highlightArgb = argb)
-                        }
-                    },
-                )
-                Text("文字颜色（未唱/下一行）", style = MaterialTheme.typography.bodyMedium)
-                DesktopLyricColorRow(
-                    selectedArgb = settings.textArgb,
-                    onPick = { argb ->
-                        DesktopLyricStore.update(context) { it.copy(textArgb = argb) }
-                    },
-                )
-
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("锁定模式", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "锁定后把手隐藏、全穿透不挡操作；从通知栏「解锁」或这里解锁，解锁后把手回来可拖动",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.onBackgroundVariant,
+            }
+            Spacer(Modifier.height(2.dp))
+            TextButton(
+                enabled = settings.enabled,
+                onClick = {
+                    DesktopLyricStore.update(context) {
+                        it.copy(
+                            windowCenterOffsetX =
+                                DesktopLyricSettings.UNSET_POSITION,
+                            windowY = -1,
                         )
                     }
-                    CapsuleSwitch(
-                        checked = settings.locked,
-                        onCheckedChange = { locked ->
-                            DesktopLyricStore.update(context) {
-                                it.copy(locked = locked)
-                            }
-                        },
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                TextButton(
-                    onClick = {
-                        DesktopLyricStore.update(context) {
-                            it.copy(
-                                windowCenterOffsetX =
-                                    DesktopLyricSettings.UNSET_POSITION,
-                                windowY = -1,
-                            )
-                        }
-                    },
-                ) { Text("重置悬浮窗位置") }
-            }
+                },
+            ) { Text("重置悬浮窗位置") }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit) {
+private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit, enabled: Boolean = true) {
     val tokens = LocalYieYuTokens.current
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -280,7 +288,8 @@ private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit) {
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clickable { onPick(argb) }
+                    .alpha(if (enabled) 1f else 0.4f)
+                    .clickable(enabled = enabled) { onPick(argb) }
                     .padding(6.dp)
                     .clip(CircleShape)
                     .background(Color(argb))
@@ -300,6 +309,7 @@ private fun DesktopLyricColorRow(selectedArgb: Int, onPick: (Int) -> Unit) {
 
 @Composable
 private fun DesktopLyricSlider(
+    enabled: Boolean = true,
     label: String,
     valueText: String,
     value: Float,
@@ -307,7 +317,7 @@ private fun DesktopLyricSlider(
     onChange: (Float) -> Unit,
 ) {
     val tokens = LocalYieYuTokens.current
-    Column {
+    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(
@@ -321,6 +331,7 @@ private fun DesktopLyricSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
+            enabled = enabled,
         )
     }
 }

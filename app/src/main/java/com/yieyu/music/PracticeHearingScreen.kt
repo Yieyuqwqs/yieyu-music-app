@@ -130,18 +130,18 @@ internal fun PracticeHearingPage(
         checked = state.accompanimentOn,
         onChange = { viewModel.setAccompaniment(it) },
     )
-    if (state.accompanimentOn) {
-        Text(
-            text = "消人声强度 ${(state.vocalStrength * 100).roundToInt()}%",
-            style = MaterialTheme.typography.labelMedium,
-            color = tokens.onBackgroundVariant,
-        )
-        CapsuleSlider(
-            value = state.vocalStrength,
-            onValueChange = { viewModel.setVocalStrength(it) },
-            valueRange = 0f..1f,
-        )
-    }
+    // 强度滑块恒显：伴奏关时置灰
+    Text(
+        text = "消人声强度 ${(state.vocalStrength * 100).roundToInt()}%",
+        style = MaterialTheme.typography.labelMedium,
+        color = tokens.onBackgroundVariant,
+    )
+    CapsuleSlider(
+        value = state.vocalStrength,
+        onValueChange = { viewModel.setVocalStrength(it) },
+        valueRange = 0f..1f,
+        enabled = state.accompanimentOn,
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -253,22 +253,21 @@ internal fun PracticeHearingPage(
             ) { Text(venue.label) }
         }
     }
-    state.liveVenue?.let { venue ->
-        SettingsNote(venue.hint)
-        Text(
-            text = "氛围强度 ${(state.liveIntensity * 100).roundToInt()}%",
-            style = MaterialTheme.typography.labelMedium,
-            color = tokens.onBackgroundVariant,
-        )
-        CapsuleSlider(
-            value = state.liveIntensity,
-            onValueChange = { viewModel.setLiveIntensity(it, commit = false) },
-            onValueChangeFinished = {
-                viewModel.setLiveIntensity(state.liveIntensity, commit = true)
-            },
-            valueRange = 0f..1f,
-        )
-    }
+    state.liveVenue?.let { venue -> SettingsNote(venue.hint) }
+    Text(
+        text = "氛围强度 ${(state.liveIntensity * 100).roundToInt()}%",
+        style = MaterialTheme.typography.labelMedium,
+        color = tokens.onBackgroundVariant,
+    )
+    CapsuleSlider(
+        value = state.liveIntensity,
+        onValueChange = { viewModel.setLiveIntensity(it, commit = false) },
+        onValueChangeFinished = {
+            viewModel.setLiveIntensity(state.liveIntensity, commit = true)
+        },
+        valueRange = 0f..1f,
+        enabled = state.liveVenue != null,
+    )
 
     // ---------------------------------------------------------- 听力保护
     SettingsSectionTitle("听力保护")
@@ -283,25 +282,24 @@ internal fun PracticeHearingPage(
         checked = state.hearingCapEnabled,
         onChange = { viewModel.setHearingCap(it, state.hearingCapDb) },
     )
-    if (state.hearingCapEnabled) {
-        var capDraft by remember(state.hearingCapDb) {
-            mutableStateOf(state.hearingCapDb)
-        }
-        Text(
-            text = "上限 ${capDraft.roundToInt()} dB" +
-                "（越低越保守，-6dB 约为满幅一半电平）",
-            style = MaterialTheme.typography.labelMedium,
-            color = tokens.onBackgroundVariant,
-        )
-        CapsuleSlider(
-            value = capDraft,
-            onValueChange = { capDraft = it },
-            onValueChangeFinished = {
-                viewModel.setHearingCap(true, capDraft)
-            },
-            valueRange = HearingCare.CAP_MIN_DB..HearingCare.CAP_MAX_DB,
-        )
+    var capDraft by remember(state.hearingCapDb) {
+        mutableStateOf(state.hearingCapDb)
     }
+    Text(
+        text = "上限 ${capDraft.roundToInt()} dB" +
+            "（越低越保守，-6dB 约为满幅一半电平）",
+        style = MaterialTheme.typography.labelMedium,
+        color = tokens.onBackgroundVariant,
+    )
+    CapsuleSlider(
+        value = capDraft,
+        onValueChange = { capDraft = it },
+        onValueChangeFinished = {
+            viewModel.setHearingCap(state.hearingCapEnabled, capDraft)
+        },
+        valueRange = HearingCare.CAP_MIN_DB..HearingCare.CAP_MAX_DB,
+        enabled = state.hearingCapEnabled,
+    )
     SettingsInfoRow(
         "系统媒体音量",
         "${(state.systemVolumeRatio * 100).roundToInt()}%" +

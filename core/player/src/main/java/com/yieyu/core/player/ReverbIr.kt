@@ -54,9 +54,6 @@ object ReverbIr {
     /** preset → 房间；0（关）或越界返回 null */
     fun room(preset: Int): Room? = if (preset <= 0 || preset > ROOMS.size) null else ROOMS[preset - 1]
 
-    /** 这个预设有没有对应 IR 文件（不看缓存，纯静态信息） */
-    fun hasAsset(preset: Int): Boolean = room(preset) != null
-
     private val cache = HashMap<Int, ByteArray>()
 
     /** 读 IR 字节；取不到返回 null（调用方回退算法混响，并如实显示） */

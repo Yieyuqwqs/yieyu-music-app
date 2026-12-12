@@ -299,19 +299,32 @@ class NowPlayingWidgetUpdater @Inject constructor(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        // 最长边封顶 COVER_PX*2：RemoteViews 位图经 Binder 送
+        // 小组件宿主，此前放行 768px 方图（2.3MB parcel）；
+        // 显示位 192px，384 已是 2 倍锐度，足够且事务安全。
+        val maxPx = COVER_PX * 2
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= COVER_PX &&
-            bounds.outHeight / (sample * 2) >= COVER_PX
-        ) {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) {
             sample *= 2
         }
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > COVER_PX * 4) sample *= 2
-        BitmapFactory.decodeByteArray(
+        val decoded = BitmapFactory.decodeByteArray(
             bytes,
             0,
             bytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample },
-        )
+        ) ?: return@runCatching null
+        val longest = maxOf(decoded.width, decoded.height)
+        if (longest <= maxPx) {
+            decoded
+        } else {
+            val scale = maxPx.toFloat() / longest
+            Bitmap.createScaledBitmap(
+                decoded,
+                maxOf(1, (decoded.width * scale).toInt()),
+                maxOf(1, (decoded.height * scale).toInt()),
+                true,
+            ).also { if (it !== decoded) decoded.recycle() }
+        }
     }.getOrNull()
 
     /** 占位封面：与通知栏同风格的深灰底 + 音符点，画一次缓存复用 */

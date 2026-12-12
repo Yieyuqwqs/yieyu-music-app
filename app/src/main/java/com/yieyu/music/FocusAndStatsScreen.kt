@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -59,6 +60,7 @@ import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.YieYuShapes
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Calendar
 import javax.inject.Inject
@@ -156,9 +158,9 @@ private fun ExpandableSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(YieYuShapes.medium)
             .background(tokens.glassTint.copy(alpha = 0.14f))
-            .border(1.dp, tokens.glassBorder, RoundedCornerShape(20.dp))
+            .border(1.dp, tokens.glassBorder, YieYuShapes.medium)
             .padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Row(
@@ -369,21 +371,20 @@ private fun TapSkipSection(viewModel: FocusAndStatsViewModel) {
         checked = tapState.enabled,
         onChange = { viewModel.tapSkip.setEnabled(it) },
     )
-    if (tapState.enabled) {
-        SettingsSectionTitle("灵敏度")
-        CapsuleSegmented(
-            options = TapSensitivity.entries.map { it.label },
-            selectedIndex = tapState.sensitivity.ordinal,
-            onSelect = {
-                viewModel.tapSkip.setSensitivity(TapSensitivity.entries[it])
-            },
-        )
-        SettingsNote(
-            "防误触：敲前必须安静、双敲方向力度要一致——走路、放桌子、" +
-                "掏口袋的晃动不会误切。敲太轻没反应就调高灵敏度，" +
-                "容易误切就调低。本次已双敲切歌 ${tapState.triggeredCount} 次。",
-        )
-    }
+    SettingsSectionTitle("灵敏度")
+    CapsuleSegmented(
+        enabled = tapState.enabled,
+        options = TapSensitivity.entries.map { it.label },
+        selectedIndex = tapState.sensitivity.ordinal,
+        onSelect = {
+            viewModel.tapSkip.setSensitivity(TapSensitivity.entries[it])
+        },
+    )
+    SettingsNote(
+        "防误触：敲前必须安静、双敲方向力度要一致——走路、放桌子、" +
+            "掏口袋的晃动不会误切。敲太轻没反应就调高灵敏度，" +
+            "容易误切就调低。本次已双敲切歌 ${tapState.triggeredCount} 次。",
+    )
 }
 
 // ---------------------------------------------------------------- 空间声场
@@ -403,8 +404,8 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
         onChange = { viewModel.player.setSpatialPlacement(it, x, y) },
     )
     if (!enabled) {
-        SettingsNote("打开后在下方声场图里拖动声源，边拖边听。")
-    } else {
+        SettingsNote("声场图恒显置灰；打开开关后拖动声源，边拖边听。")
+    }
 
     SettingsNote(
         "当前声源：${SpatialPlacementLogic.describe(x, y)}" +
@@ -427,33 +428,36 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
         modifier = Modifier
             .fillMaxWidth()
             .height(260.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(YieYuShapes.medium)
             .background(tokens.glassTint.copy(alpha = 0.16f))
-            .border(1.dp, tokens.glassBorder, RoundedCornerShape(20.dp))
+            .border(1.dp, tokens.glassBorder, YieYuShapes.medium)
             .onSizeChanged {
                 padWidthPx = it.width.coerceAtLeast(1)
                 padHeightPx = it.height.coerceAtLeast(1)
             }
-            .pointerInput(Unit) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     val (nx, ny) = positionFromOffset(offset)
-                    viewModel.player.setSpatialPlacement(true, nx, ny)
+                    viewModel.player.setSpatialPlacement(enabled, nx, ny)
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 detectDragGestures(
                     onDrag = { change, _ ->
                         change.consume()
                         val (nx, ny) = positionFromOffset(change.position)
                         // 拖动中预览不落盘，松手提交：跟手且不写爆偏好
                         viewModel.player.setSpatialPlacement(
-                            true, nx, ny, persist = false,
+                            enabled, nx, ny, persist = false,
                         )
                     },
                     onDragEnd = {
                         val state = viewModel.player.state.value
                         viewModel.player.setSpatialPlacement(
-                            true, state.spatialX, state.spatialY, persist = true,
+                            enabled, state.spatialX, state.spatialY, persist = true,
                         )
                     },
                 )
@@ -537,19 +541,23 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         CapsuleChip(
             selected = x == 0f && y == 0f,
-            onClick = { viewModel.player.setSpatialPlacement(true, 0f, 0f) },
+            enabled = enabled,
+            onClick = { viewModel.player.setSpatialPlacement(enabled, 0f, 0f) },
         ) { Text("居中原样") }
         CapsuleChip(
             selected = false,
-            onClick = { viewModel.player.setSpatialPlacement(true, -0.8f, 0.4f) },
+            enabled = enabled,
+            onClick = { viewModel.player.setSpatialPlacement(enabled, -0.8f, 0.4f) },
         ) { Text("左前方") }
         CapsuleChip(
             selected = false,
-            onClick = { viewModel.player.setSpatialPlacement(true, 0.8f, 0.4f) },
+            enabled = enabled,
+            onClick = { viewModel.player.setSpatialPlacement(enabled, 0.8f, 0.4f) },
         ) { Text("右前方") }
         CapsuleChip(
             selected = false,
-            onClick = { viewModel.player.setSpatialPlacement(true, 0f, -0.9f) },
+            enabled = enabled,
+            onClick = { viewModel.player.setSpatialPlacement(enabled, 0f, -0.9f) },
         ) { Text("脑后远处") }
     }
     SettingsNote(
@@ -557,7 +565,6 @@ private fun SpatialSection(viewModel: FocusAndStatsViewModel) {
             "不是 HRTF 卷积。戴耳机方位感最明显；" +
             "居中原样时整段直通、不改变声音。位置会保存，重启恢复。",
     )
-    }
 
     HeadTrackingSubsection(viewModel)
     PersonalHrtfSubsection(viewModel)
@@ -587,18 +594,18 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
     if (playerState.headTrackingPendingRestore && !playerState.headTrackingEnabled) {
         SettingsNote("上次开着：重启不自动启动传感器，点开开关即恢复（开启时自动校准）。")
     }
-    if (!playerState.headTrackingEnabled) {
-        SettingsNote(
-            "用手机的陀螺融合姿态测朝向（50Hz 采样 + 平滑防抖）：手机与头同向转动时" +
-                "等价于头追。没开手动定位时声源默认在正前方；开了手动定位，" +
-                "拖好的位置是世界锚点，转头时相对方位反向旋转。",
-        )
-        return
+    SettingsNote(
+        "用手机的陀螺融合姿态测朝向（50Hz 采样 + 平滑防抖）：手机与头同向转动时" +
+            "等价于头追。没开手动定位时声源默认在正前方；开了手动定位，" +
+            "拖好的位置是世界锚点，转头时相对方位反向旋转。",
+    )
+    if (playerState.headTrackingEnabled) {
+        HeadYawReadout(viewModel)
     }
-    HeadYawReadout(viewModel)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         CapsuleChip(
             selected = false,
+            enabled = playerState.headTrackingEnabled,
             onClick = { viewModel.player.calibrateHeadTracking() },
         ) { Text("校准回正") }
     }
@@ -608,8 +615,11 @@ private fun HeadTrackingSubsection(viewModel: FocusAndStatsViewModel) {
     )
     CapsuleSlider(
         value = playerState.headTrackingSensitivity,
-        onValueChange = { viewModel.player.setHeadTracking(true, it) },
+        onValueChange = {
+            viewModel.player.setHeadTracking(playerState.headTrackingEnabled, it)
+        },
         valueRange = 0.5f..1.5f,
+        enabled = playerState.headTrackingEnabled,
     )
     SettingsNote(
         "1.00× = 转多少声源反转多少；觉得跟不上调高、晃得厉害调低。" +
@@ -657,15 +667,16 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
             "耳高定耳廓凹陷频率、耳宽定凹陷深度。开着时 ITD/头影由它独占，" +
             "不再与空间定位叠两遍。",
     )
-    if (!playerState.personalHrtfEnabled) return
+    // 滑杆/预设恒显：关时置灰，不藏起来
 
     SettingsInfoRow("A/B 对比", if (playerState.personalHrtfAbPersonal) "个人档案" else "通用档案")
     CapsuleSegmented(
+        enabled = playerState.personalHrtfEnabled,
         options = listOf("个人档案", "通用档案"),
         selectedIndex = if (playerState.personalHrtfAbPersonal) 0 else 1,
         onSelect = {
             viewModel.player.setPersonalHrtf(
-                true,
+                playerState.personalHrtfEnabled,
                 it == 0,
                 playerState.personalHrtfHeadCircumferenceCm,
                 playerState.personalHrtfEarHeightMm,
@@ -676,6 +687,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PersonalHrtfProfile.PRESETS.forEach { (label, preset) ->
             CapsuleChip(
+                enabled = playerState.personalHrtfEnabled,
                 selected = playerState.personalHrtfAbPersonal &&
                     playerState.personalHrtfHeadCircumferenceCm ==
                     preset.headCircumferenceCm &&
@@ -683,7 +695,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
                     playerState.personalHrtfEarWidthMm == preset.earWidthMm,
                 onClick = {
                     viewModel.player.setPersonalHrtf(
-                        true, true,
+                        playerState.personalHrtfEnabled, true,
                         preset.headCircumferenceCm,
                         preset.earHeightMm,
                         preset.earWidthMm,
@@ -693,6 +705,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         }
     }
     PersonalHrtfSlider(
+        enabled = playerState.personalHrtfEnabled,
         label = "头围（眉弓上方绕头一周）",
         valueText = "%.1f cm".format(playerState.personalHrtfHeadCircumferenceCm),
         value = playerState.personalHrtfHeadCircumferenceCm,
@@ -700,7 +713,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
             PersonalHrtfProfile.MAX_HEAD_CIRCUMFERENCE_CM,
         onChange = {
             viewModel.player.setPersonalHrtf(
-                true, true, it,
+                playerState.personalHrtfEnabled, true, it,
                 playerState.personalHrtfEarHeightMm,
                 playerState.personalHrtfEarWidthMm,
                 persist = false,
@@ -708,7 +721,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         },
         onFinished = {
             viewModel.player.setPersonalHrtf(
-                true, true,
+                playerState.personalHrtfEnabled, true,
                 playerState.personalHrtfHeadCircumferenceCm,
                 playerState.personalHrtfEarHeightMm,
                 playerState.personalHrtfEarWidthMm,
@@ -716,6 +729,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         },
     )
     PersonalHrtfSlider(
+        enabled = playerState.personalHrtfEnabled,
         label = "耳高（耳廓最高点到耳垂）",
         valueText = "%.0f mm".format(playerState.personalHrtfEarHeightMm),
         value = playerState.personalHrtfEarHeightMm,
@@ -723,7 +737,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
             PersonalHrtfProfile.MAX_EAR_HEIGHT_MM,
         onChange = {
             viewModel.player.setPersonalHrtf(
-                true, true,
+                playerState.personalHrtfEnabled, true,
                 playerState.personalHrtfHeadCircumferenceCm,
                 it,
                 playerState.personalHrtfEarWidthMm,
@@ -732,7 +746,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         },
         onFinished = {
             viewModel.player.setPersonalHrtf(
-                true, true,
+                playerState.personalHrtfEnabled, true,
                 playerState.personalHrtfHeadCircumferenceCm,
                 playerState.personalHrtfEarHeightMm,
                 playerState.personalHrtfEarWidthMm,
@@ -740,6 +754,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         },
     )
     PersonalHrtfSlider(
+        enabled = playerState.personalHrtfEnabled,
         label = "耳宽（耳廓最宽处）",
         valueText = "%.0f mm".format(playerState.personalHrtfEarWidthMm),
         value = playerState.personalHrtfEarWidthMm,
@@ -747,7 +762,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
             PersonalHrtfProfile.MAX_EAR_WIDTH_MM,
         onChange = {
             viewModel.player.setPersonalHrtf(
-                true, true,
+                playerState.personalHrtfEnabled, true,
                 playerState.personalHrtfHeadCircumferenceCm,
                 playerState.personalHrtfEarHeightMm,
                 it,
@@ -756,7 +771,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         },
         onFinished = {
             viewModel.player.setPersonalHrtf(
-                true, true,
+                playerState.personalHrtfEnabled, true,
                 playerState.personalHrtfHeadCircumferenceCm,
                 playerState.personalHrtfEarHeightMm,
                 playerState.personalHrtfEarWidthMm,
@@ -788,6 +803,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
 
 @Composable
 private fun PersonalHrtfSlider(
+    enabled: Boolean = true,
     label: String,
     valueText: String,
     value: Float,
@@ -795,13 +811,16 @@ private fun PersonalHrtfSlider(
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
 ) {
-    SettingsInfoRow(label, valueText)
-    CapsuleSlider(
-        value = value.coerceIn(range.start, range.endInclusive),
-        onValueChange = onChange,
-        onValueChangeFinished = onFinished,
-        valueRange = range,
-    )
+    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
+        SettingsInfoRow(label, valueText)
+        CapsuleSlider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            onValueChangeFinished = onFinished,
+            valueRange = range,
+            enabled = enabled,
+        )
+    }
 }
 
 // ---------------------------------------------------------------- 听歌成就
@@ -1020,14 +1039,14 @@ private fun ProgressBar(fraction: Float) {
         modifier = Modifier
             .fillMaxWidth()
             .height(8.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(YieYuShapes.pill)
             .background(tokens.glassTint.copy(alpha = 0.35f)),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(fraction.coerceIn(0f, 1f))
                 .height(8.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(YieYuShapes.pill)
                 .background(tokens.accent),
         )
     }

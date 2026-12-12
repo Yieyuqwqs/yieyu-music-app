@@ -41,6 +41,7 @@ import com.yieyu.core.domain.util.IrLibrary
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.LocalYieYuTokens
+import com.yieyu.core.ui.YieYuShapes
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -125,21 +126,21 @@ internal fun RoomIrPage(
         checked = state.roomEqEnabled,
         onChange = viewModel::setRoomEqEnabled,
     )
-    if (state.roomEqEnabled || state.roomEqProfileName != null) {
-        Text(
-            text = "校正强度 ${(state.roomEqStrength * 100).toInt()}%",
-            style = MaterialTheme.typography.bodyMedium,
-            color = LocalYieYuTokens.current.onBackground,
-        )
-        CapsuleSlider(
-            value = state.roomEqStrength,
-            onValueChange = { viewModel.setRoomEqStrength(it, commit = false) },
-            onValueChangeFinished = {
-                viewModel.setRoomEqStrength(state.roomEqStrength, commit = true)
-            },
-            valueRange = 0f..1f,
-        )
-    }
+    // 强度滑块恒显：还没档案/没开启时置灰
+    Text(
+        text = "校正强度 ${(state.roomEqStrength * 100).toInt()}%",
+        style = MaterialTheme.typography.bodyMedium,
+        color = LocalYieYuTokens.current.onBackground,
+    )
+    CapsuleSlider(
+        value = state.roomEqStrength,
+        onValueChange = { viewModel.setRoomEqStrength(it, commit = false) },
+        onValueChangeFinished = {
+            viewModel.setRoomEqStrength(state.roomEqStrength, commit = true)
+        },
+        valueRange = 0f..1f,
+        enabled = state.roomEqEnabled || state.roomEqProfileName != null,
+    )
 
     if (state.measuring) {
         SettingsInfoRow(
@@ -215,6 +216,7 @@ internal fun RoomIrPage(
             onValueChange = { profileName = it },
             label = { Text("房间档案名（如：客厅沙发位）") },
             singleLine = true,
+            shape = YieYuShapes.card,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

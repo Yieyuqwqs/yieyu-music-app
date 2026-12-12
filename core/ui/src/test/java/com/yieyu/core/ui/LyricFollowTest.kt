@@ -95,6 +95,48 @@ class LyricFollowTest {
     }
 
     @Test
+    fun forwardOnly_seekRerunAfterCancelStaysBidirectional() {
+        // seek 6→3：双向定位；居中被取消后 previous 仍是 6，
+        // 重跑同一行仍双向（旧实现提前提交 previous=3，
+        // 重跑误判同行几何变化、反向校正被钳死）
+        assertFalse(lyricForwardOnly(true, false, 6, 3))
+        assertFalse(lyricForwardOnly(true, false, 6, 3))
+        // 自然推进与同行几何变化单向；首跟随/浏览恢复双向
+        assertTrue(lyricForwardOnly(true, false, 3, 4))
+        assertTrue(lyricForwardOnly(true, false, 3, 3))
+        assertFalse(lyricForwardOnly(false, false, 3, 4))
+        assertFalse(lyricForwardOnly(true, true, 3, 4))
+    }
+
+    @Test
+    fun estimatedItemPx_usesVisibleMedianNotFixedGuess() {
+        // 可见行真实高度中位数（含间奏槽位），前奏小项不拉偏
+        assertEquals(180f, lyricEstimatedItemPx(listOf(44, 180, 190, 175), 72f), 0.001f)
+        // 量不到可见行才用固定估算
+        assertEquals(72f, lyricEstimatedItemPx(emptyList(), 72f), 0.001f)
+        assertEquals(72f, lyricEstimatedItemPx(listOf(0), 72f), 0.001f)
+    }
+
+    @Test
+    fun coarseScrollOffset_centersEstimatedItem() {
+        // 目标中心 300、行高估算 180、顶部内边距 400：
+        // 行顶应落 300-90=210，即从内边距位置再上滚 190
+        assertEquals(190, lyricCoarseScrollOffsetPx(300f, 180f, 400f))
+    }
+
+    @Test
+    fun staggerStartOffset_neverSnapsBackToFullAmplitude() {
+        // 上一轮错落已爬回 4px 就换行：补到满幅 28，不回跳
+        assertEquals(28f, lyricStaggerStartOffset(4f, 28f, 1), 0.001f)
+        // 当前位移已超满幅（强度调小）：保持当前值连续爬回
+        assertEquals(40f, lyricStaggerStartOffset(40f, 28f, 1), 0.001f)
+        // 回退方向对称；无方向归零
+        assertEquals(-28f, lyricStaggerStartOffset(-4f, 28f, -1), 0.001f)
+        assertEquals(-40f, lyricStaggerStartOffset(-40f, 28f, -1), 0.001f)
+        assertEquals(0f, lyricStaggerStartOffset(10f, 28f, 0), 0.001f)
+    }
+
+    @Test
     fun followScroll_forwardOnlyNeverScrollsBack() {
         // 自然推进：只许内容上移，反向校正钳成 0，不回跳
         assertEquals(40f, lyricFollowScrollPx(40f, forwardOnly = true), 0.001f)

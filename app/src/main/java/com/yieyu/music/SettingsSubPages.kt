@@ -37,7 +37,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,6 +65,7 @@ import com.yieyu.core.domain.repository.DownloadNameTemplate
 import com.yieyu.core.domain.util.RomBackgroundGuide
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.player.PlayMode
+import com.yieyu.core.ui.CapsuleRadio
 import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -379,22 +379,22 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         checked = state.loudnessEnabled,
         onChange = viewModel::onLoudnessEnabled,
     )
-    if (state.loudnessEnabled) {
-        Text(
-            "目标响度（LUFS）",
-            style = MaterialTheme.typography.bodyMedium,
-            color = tokens.onBackground,
-        )
-        CapsuleSegmented(
-            options = listOf("-20", "-18", "-16", "-14", "-12"),
-            selectedIndex = listOf(-20f, -18f, -16f, -14f, -12f)
-                .indexOfFirst { kotlin.math.abs(it - state.loudnessTargetDb) < 0.5f }
-                .coerceAtLeast(0),
-            onSelect = {
-                viewModel.onLoudnessTarget(listOf(-20f, -18f, -16f, -14f, -12f)[it])
-            },
-        )
-    }
+    // 档位恒显：开关关时置灰，不藏起来
+    Text(
+        "目标响度（LUFS）",
+        style = MaterialTheme.typography.bodyMedium,
+        color = tokens.onBackground,
+    )
+    CapsuleSegmented(
+        enabled = state.loudnessEnabled,
+        options = listOf("-20", "-18", "-16", "-14", "-12"),
+        selectedIndex = listOf(-20f, -18f, -16f, -14f, -12f)
+            .indexOfFirst { kotlin.math.abs(it - state.loudnessTargetDb) < 0.5f }
+            .coerceAtLeast(0),
+        onSelect = {
+            viewModel.onLoudnessTarget(listOf(-20f, -18f, -16f, -14f, -12f)[it])
+        },
+    )
     SettingsToggleRow(
         title = "首尾静音裁剪",
         hint = "测到首部静音跳到内容起点（每曲只跳一次），尾部静音提前切歌；没测到不猜",
@@ -411,14 +411,13 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         checked = state.dataSaverEnabled,
         onChange = viewModel::onDataSaverEnabled,
     )
-    if (state.dataSaverEnabled) {
-        Text("计费网络音质上限", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
-        CapsuleSegmented(
-            options = AudioQuality.entries.map { it.label },
-            selectedIndex = AudioQuality.entries.indexOf(state.dataSaverQuality),
-            onSelect = { viewModel.onDataSaverQuality(AudioQuality.entries[it]) },
-        )
-    }
+    Text("计费网络音质上限", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
+    CapsuleSegmented(
+        enabled = state.dataSaverEnabled,
+        options = AudioQuality.entries.map { it.label },
+        selectedIndex = AudioQuality.entries.indexOf(state.dataSaverQuality),
+        onSelect = { viewModel.onDataSaverQuality(AudioQuality.entries[it]) },
+    )
     SettingsInfoRow(
         "当前网络",
         when {
@@ -1880,7 +1879,7 @@ private fun BackupStrategyRow(
         modifier = Modifier.fillMaxWidth().highlightClickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        CapsuleRadio(selected = selected)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
             Text(subtitle, style = MaterialTheme.typography.labelSmall)

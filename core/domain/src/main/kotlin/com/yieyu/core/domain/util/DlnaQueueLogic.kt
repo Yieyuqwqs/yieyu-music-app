@@ -87,7 +87,6 @@ object DlnaQueueLogic {
             latched = false
         }
 
-        val hasSeenPlaying: Boolean get() = sawPlaying
 
         fun onSample(sample: RemoteSample): AdvanceDecision {
             if (latched) return AdvanceDecision.WAIT

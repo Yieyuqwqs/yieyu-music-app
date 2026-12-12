@@ -91,6 +91,9 @@ class YieyuMediaNotificationProvider(
     private var artworkLoad: Job? = null
     private var artworkLoadUrl: String? = null
 
+    /** 最近失败的封面 key：createNotification 频繁调用，坏图不反复下载/解码 */
+    private var artworkFailedKey: String? = null
+
     private data class Request(
         val session: MediaSession,
         val customLayout: ImmutableList<CommandButton>,
@@ -179,6 +182,43 @@ class YieyuMediaNotificationProvider(
                 ).notification,
             )
         }
+    }
+
+    /**
+     * 手动 startForegroundService 的占位通知（与正式通知同 ID）：
+     * 服务在 onStartCommand 同步 startForeground 兑现 5 秒契约，
+     * media3 真播起来后用带播控的正式通知替换同一槽位，
+     * 不留第二条。文案给当前曲，解析窗口内锁屏也不是空白。
+     */
+    fun foregroundPlaceholder(
+        title: String?,
+        artist: String?,
+        contentIntent: PendingIntent?,
+    ): Notification {
+        val content = NotificationPaint.content(title, artist, null)
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_music_note)
+            .setContentTitle(content.title)
+            .setContentText(content.text)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .apply { contentIntent?.let { setContentIntent(it) } }
+            .build()
+    }
+
+    /** 队列已清空时摘掉通知（含占位）：停播后不留幽灵播控 */
+    fun cancelNotification() {
+        runCatching {
+            (context.getSystemService(Context.NOTIFICATION_SERVICE)
+                as? NotificationManager)?.cancel(NOTIFICATION_ID)
+        }
+        cached = null
+        throttle.invalidate()
     }
 
     /** 服务销毁时取消封面加载：迟到的回调不许摸已销毁的服务 */
@@ -393,13 +433,16 @@ class YieyuMediaNotificationProvider(
         val key = "uri:$url"
         val alreadyHave = artworkEntry?.first == key ||
             metadata.artworkData?.isNotEmpty() == true ||
-            artworkLoadUrl == url
+            artworkLoadUrl == url ||
+            artworkFailedKey == key
         if (alreadyHave) return
         val mediaId = player.currentMediaItem?.mediaId
         artworkLoad?.cancel()
         artworkLoadUrl = url
         artworkLoad = scope.launch {
-            val artwork = runCatching {
+            // CancellationException 必须放行：被换歌取消不是封面失败，
+            // 吞掉会把好图记进失败缓存、还会摸已销毁的服务
+            val artwork = try {
                 // 文件管道优先：content/file URI 直接解码原图文件；
                 // 远程 URL 先落盘缓存再按文件解码，全程不经 Binder 字节
                 val uri = android.net.Uri.parse(url)
@@ -415,9 +458,19 @@ class YieyuMediaNotificationProvider(
                         else -> null
                     }
                 }
-            }.getOrNull()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             if (artworkLoadUrl == url) artworkLoadUrl = null
-            artwork ?: return@launch
+            if (artwork == null) {
+                // 记失败：下次 createNotification 不再为同一张坏图
+                // 重打下载+解码；换歌（key 变）自然重试
+                artworkFailedKey = key
+                return@launch
+            }
+            artworkFailedKey = null
             artworkEntry = key to artwork
             val request = lastRequest ?: return@launch
             val current = request.session.player.currentMediaItem
@@ -445,24 +498,36 @@ class YieyuMediaNotificationProvider(
         decodeArtwork(bytes)
     }.getOrNull()
 
-    /** 采样解码到大图尺寸 + 缩略采样取色；坏字节返回 null 而不是抛 */
+    /**
+     * 采样解码到大图尺寸 + 缩略采样取色；坏字节返回 null 而不是抛。
+     * 最长边封顶 [ARTWORK_TARGET_PX]：此前采样只保证 ≤2048，
+     * 2000x2000 原图整张解码成 15.6MB 位图挂进通知 parcel 与
+     * 单条目缓存——通知/锁屏 1024 足够（金标口径），UI 原图不动。
+     * ≤1024 的原图不缩放不降质。
+     */
     private fun decodeArtwork(data: ByteArray): Artwork? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= ARTWORK_TARGET_PX &&
-            bounds.outHeight / (sample * 2) >= ARTWORK_TARGET_PX
-        ) {
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= ARTWORK_TARGET_PX) {
             sample *= 2
         }
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > ARTWORK_TARGET_PX * 2) sample *= 2
-        val bitmap = BitmapFactory.decodeByteArray(
+        val decoded = BitmapFactory.decodeByteArray(
             data,
             0,
             data.size,
             BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: return@runCatching null
+        val (targetW, targetH) = NotificationArtworkSize.target(
+            decoded.width, decoded.height, ARTWORK_TARGET_PX,
+        )
+        val bitmap = if (targetW == decoded.width && targetH == decoded.height) {
+            decoded
+        } else {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                .also { if (it !== decoded) decoded.recycle() }
+        }
         val thumb = Bitmap.createScaledBitmap(bitmap, ACCENT_SAMPLE_PX, ACCENT_SAMPLE_PX, true)
         val pixels = IntArray(ACCENT_SAMPLE_PX * ACCENT_SAMPLE_PX)
         thumb.getPixels(pixels, 0, ACCENT_SAMPLE_PX, 0, 0, ACCENT_SAMPLE_PX, ACCENT_SAMPLE_PX)
@@ -500,5 +565,15 @@ class YieyuMediaNotificationProvider(
         /** 大图目标边长：通知/锁屏全尺寸高清（原图 ≤1024 不采样降质） */
         private const val ARTWORK_TARGET_PX = 1024
         private const val ACCENT_SAMPLE_PX = 32
+    }
+}
+
+/** 通知封面目标尺寸（纯逻辑单测守）：最长边封顶、等比、不放大 */
+internal object NotificationArtworkSize {
+    fun target(width: Int, height: Int, maxPx: Int): Pair<Int, Int> {
+        val longest = maxOf(width, height)
+        if (longest <= maxPx || longest <= 0) return width to height
+        val scale = maxPx.toFloat() / longest
+        return maxOf(1, (width * scale).toInt()) to maxOf(1, (height * scale).toInt())
     }
 }

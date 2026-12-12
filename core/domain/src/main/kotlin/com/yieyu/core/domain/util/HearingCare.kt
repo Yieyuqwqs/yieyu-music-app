@@ -23,9 +23,6 @@ object HearingCare {
     fun dbToGain(db: Float): Float =
         if (db.isFinite()) 10f.pow(db / 20f) else 1f
 
-    fun gainToDb(gain: Float): Float =
-        if (gain.isFinite() && gain > 0f) 20f * kotlin.math.log10(gain) else 0f
-
     /**
      * 听力保护封顶：总增益（主增益 × 响度增益）不得超过上限。
      * 只压不抬：用户增益低于上限时原样通过。关时原样返回。

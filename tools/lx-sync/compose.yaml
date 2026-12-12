@@ -1,0 +1,39 @@
+# LX 同步服务器自建示例（原版 lyswhut/lx-music-sync-server，自行构建镜像）
+# 用法见仓库根目录 LX-SYNC-SELFHOST.md。先把下面所有 CHANGE_ME 换掉再启动，
+# 连接码不要写进聊天/截图/仓库；.env 或服务器本地文件保存，权限 600。
+#
+# 原版只有同步（无 Web 播放器/管理后台），攻击面最小，是推荐路线。
+# 镜像需在服务器上从上游源码构建（Dockerfile 在上游仓库根目录）：
+#   git clone https://github.com/lyswhut/lx-music-sync-server.git
+#   cd lx-music-sync-server && docker build -t lx-music-sync-server:local .
+services:
+  lx-sync:
+    image: lx-music-sync-server:local
+    container_name: lx-sync
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "9527"
+      # 容器内监听全部网卡；对外暴露范围由 ports 的绑定地址决定（见下）
+      BIND_IP: "0.0.0.0"
+      DATA_PATH: /server/data
+      LOG_PATH: /server/data/logs
+      MAX_SNAPSHOT_NUM: "10"
+      # 同步用户：LX_USER_<用户名>=<连接码>。原版靠连接码本身区分用户，
+      # 每个用户的连接码必须互不相同，且足够长（建议 20+ 位随机）。
+      LX_USER_yieyu: "CHANGE_ME_LONG_RANDOM_CONNECTION_CODE"
+    volumes:
+      # 同步数据 + 快照 + 日志都在这里，备份就是备份这个目录
+      - ./data:/server/data
+    ports:
+      # 默认只绑本机，前面放反代（Caddy/Nginx）终止 HTTPS 再转发；
+      # 纯局域网自用可改成 "9527:9527"，但不要把明文 9527 直接暴露公网。
+      - "127.0.0.1:9527:9527"
+    # 只读根文件系统 + 数据卷可写，缩小被攻破后的落脚面
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

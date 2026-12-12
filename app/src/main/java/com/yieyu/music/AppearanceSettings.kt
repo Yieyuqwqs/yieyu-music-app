@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -70,8 +71,6 @@ import com.yieyu.core.ui.BackgroundVideoStore
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
 import com.yieyu.core.ui.backgroundImageTransform
-import com.yieyu.core.domain.util.LyricTiming
-import com.yieyu.core.ui.lyricFocusLayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
@@ -318,15 +317,6 @@ class AppearanceViewModel @Inject constructor(
     fun setScrim(value: Float) = preview { it.copy(scrimAlpha = value) }
     fun setGlass(value: Float) = preview { it.copy(glassAlpha = value) }
     fun setGlassBlur(value: Float) = preview { it.copy(glassBlurRadiusDp = value) }
-    fun setLyricAnimationIntensity(value: Float) =
-        preview { it.copy(lyricAnimationIntensity = value) }
-
-    fun setLyricDepthBlurMax(value: Float) =
-        preview { it.copy(lyricDepthBlurMaxDp = value) }
-
-    fun setLyricDepthBlurFalloff(value: Float) =
-        preview { it.copy(lyricDepthBlurFalloff = value) }
-
     fun setBackgroundZoom(value: Float) = preview { it.copy(backgroundZoom = value) }
 
     /**
@@ -380,9 +370,6 @@ class AppearanceViewModel @Inject constructor(
                 scrimAlpha = pending.scrimAlpha,
                 glassAlpha = pending.glassAlpha,
                 glassBlurRadiusDp = pending.glassBlurRadiusDp,
-                lyricAnimationIntensity = pending.lyricAnimationIntensity,
-                lyricDepthBlurMaxDp = pending.lyricDepthBlurMaxDp,
-                lyricDepthBlurFalloff = pending.lyricDepthBlurFalloff,
                 backgroundFocusX = pending.backgroundFocusX,
                 backgroundFocusY = pending.backgroundFocusY,
                 backgroundZoom = pending.backgroundZoom,
@@ -448,16 +435,6 @@ class AppearanceViewModel @Inject constructor(
         }
     }
 
-    fun setLyricAnimationEnabled(value: Boolean) {
-        commitPreview()
-        repository.update { it.copy(lyricAnimationEnabled = value) }
-    }
-
-    fun setLyricDepthBlurEnabled(value: Boolean) {
-        commitPreview()
-        repository.update { it.copy(lyricDepthBlurEnabled = value) }
-    }
-
     fun setCoverStyle(style: CoverStyle) {
         commitPreview()
         repository.update { it.copy(coverStyle = style) }
@@ -518,13 +495,13 @@ class AppearanceViewModel @Inject constructor(
     }
 }
 
-/** 外观设置拆到三个设置子页复用：主题与背景 / 播放器 / APP 内歌词动效 */
-enum class AppearancePart { THEME, PLAYER, LYRIC_ANIMATION, ALL }
+/** 外观设置拆到两个设置子页复用：主题与背景 / 播放器。歌词动效只在 APP内歌词页调，不在此重复一份 */
+enum class AppearancePart { THEME, PLAYER }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearanceSettingsSection(
-    part: AppearancePart = AppearancePart.ALL,
+    part: AppearancePart,
     viewModel: AppearanceViewModel = hiltViewModel(),
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -618,7 +595,7 @@ fun AppearanceSettingsSection(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (part == AppearancePart.THEME || part == AppearancePart.ALL) {
+        if (part == AppearancePart.THEME) {
             Text(
                 text = "主题完全自己调：背景图、模糊、暗化、玻璃、强调色，改完立刻生效。" +
                     "没有跟随系统/预设主题，只有一套你自己的配置。",
@@ -732,33 +709,36 @@ fun AppearanceSettingsSection(
                         ),
                 )
             }
-            if (hasBackgroundPreview) {
-                AppearanceSlider(
-                    label = "背景缩放",
-                    valueText = String.format(
-                        java.util.Locale.US, "%.2fx", settings.backgroundZoom,
-                    ),
-                    value = settings.backgroundZoom,
-                    range = ThemeSettings.MIN_BACKGROUND_ZOOM..
-                        ThemeSettings.MAX_BACKGROUND_ZOOM,
-                    onChange = viewModel::setBackgroundZoom,
-                    onFinished = viewModel::commitPreview,
+            // 缩放滑块恒显：没选背景图时置灰，不藏起来
+            AppearanceSlider(
+                label = "背景缩放",
+                enabled = hasBackgroundPreview,
+                valueText = String.format(
+                    java.util.Locale.US, "%.2fx", settings.backgroundZoom,
+                ),
+                value = settings.backgroundZoom,
+                range = ThemeSettings.MIN_BACKGROUND_ZOOM..
+                    ThemeSettings.MAX_BACKGROUND_ZOOM,
+                onChange = viewModel::setBackgroundZoom,
+                onFinished = viewModel::commitPreview,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "焦点 ${percent(settings.backgroundFocusX)} / " +
+                        percent(settings.backgroundFocusY),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                TextButton(
+                    onClick = viewModel::resetBackgroundFocus,
+                    enabled = hasBackgroundPreview,
                 ) {
-                    Text(
-                        text = "焦点 ${percent(settings.backgroundFocusX)} / " +
-                            percent(settings.backgroundFocusY),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = viewModel::resetBackgroundFocus) {
-                        Text("重置焦点与缩放")
-                    }
+                    Text("重置焦点与缩放")
                 }
             }
             AppearanceSwitch(
@@ -871,7 +851,7 @@ fun AppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
             AppearanceSlider(
-                label = "玻璃卡透明度",
+                label = "玻璃卡不透明度",
                 valueText = "${(settings.glassAlpha * 100).toInt()}%",
                 value = settings.glassAlpha,
                 range = ThemeSettings.MIN_GLASS_ALPHA..ThemeSettings.MAX_GLASS_ALPHA,
@@ -942,7 +922,7 @@ fun AppearanceSettingsSection(
             )
 
         }
-        if (part == AppearancePart.PLAYER || part == AppearancePart.ALL) {
+        if (part == AppearancePart.PLAYER) {
             Text("播放页", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
             Text(
                 text = "封面形态（播放页点唱片钮也能切换）",
@@ -967,78 +947,7 @@ fun AppearanceSettingsSection(
             )
 
         }
-        if (part == AppearancePart.LYRIC_ANIMATION || part == AppearancePart.ALL) {
-            Text("歌词动效", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
-            AppearanceSwitch(
-                title = "歌词动效",
-                hint = "逐字平滑上色、当前行缩放、间奏呼吸点",
-                checked = settings.lyricAnimationEnabled,
-                onChange = viewModel::setLyricAnimationEnabled,
-            )
-            if (settings.lyricAnimationEnabled) {
-                AppearanceSlider(
-                    label = "动效强度",
-                    valueText = "${(settings.lyricAnimationIntensity * 100).toInt()}%",
-                    value = settings.lyricAnimationIntensity,
-                    range = 0f..1f,
-                    onChange = viewModel::setLyricAnimationIntensity,
-                    onFinished = viewModel::commitPreview,
-                )
-                AppearanceSwitch(
-                    title = "歌词景深模糊",
-                    hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        "当前行清晰，非当前行越远越糊；手动滚动时临时取消"
-                    } else {
-                        "当前行清晰，非当前行越远越淡（本机系统低于 Android 12，无真模糊，用透明度补偿）"
-                    },
-                    checked = settings.lyricDepthBlurEnabled,
-                    onChange = viewModel::setLyricDepthBlurEnabled,
-                )
-                if (settings.lyricDepthBlurEnabled) {
-                    AppearanceSlider(
-                        label = "模糊最大半径",
-                        valueText = "${settings.lyricDepthBlurMaxDp.toInt()} dp",
-                        value = settings.lyricDepthBlurMaxDp,
-                        range = 0f..ThemeSettings.MAX_LYRIC_DEPTH_BLUR_DP,
-                        onChange = viewModel::setLyricDepthBlurMax,
-                    onFinished = viewModel::commitPreview,
-                    )
-                    AppearanceSlider(
-                        label = "模糊衰减强度",
-                        valueText = "${(settings.lyricDepthBlurFalloff * 100).toInt()}%",
-                        value = settings.lyricDepthBlurFalloff,
-                        range = ThemeSettings.MIN_LYRIC_DEPTH_BLUR_FALLOFF..1f,
-                        onChange = viewModel::setLyricDepthBlurFalloff,
-                    onFinished = viewModel::commitPreview,
-                    )
-                    // 景深即时预览：拖滑杆立刻看到邻行/远行的模糊程度
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        listOf(2, 1, 0, 1, 2).forEach { distance ->
-                            Text(
-                                text = if (distance == 0) "当前行清晰" else "非当前行景深模糊",
-                                color = if (distance == 0) {
-                                    tokens.accent
-                                } else {
-                                    tokens.onBackground
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.lyricFocusLayer(
-                                    distance = distance,
-                                    alpha = rememberUpdatedState(LyricTiming.depthAlpha(distance)),
-                                    scale = rememberUpdatedState(if (distance == 0) 1.08f else 1f),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-
-        }
-        if (part == AppearancePart.THEME || part == AppearancePart.ALL) {
+        if (part == AppearancePart.THEME) {
             TextButton(onClick = viewModel::resetAll) { Text("恢复起始参数") }
         }
     }
@@ -1053,8 +962,9 @@ private fun AppearanceSlider(
     onChange: (Float) -> Unit,
     /** 松手提交：拖动中只预览，松手立刻落盘（不等 debounce） */
     onFinished: () -> Unit = {},
+    enabled: Boolean = true,
 ) {
-    Column {
+    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
             Text(
@@ -1069,6 +979,7 @@ private fun AppearanceSlider(
             onValueChange = onChange,
             onValueChangeFinished = onFinished,
             valueRange = range,
+            enabled = enabled,
         )
     }
 }
