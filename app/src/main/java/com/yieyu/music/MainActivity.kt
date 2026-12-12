@@ -47,6 +47,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Color
@@ -459,6 +461,8 @@ private fun MusicAppRoot(
     // 预留高度直接取实测值不动画（变化只发生在 MiniPlayer 出现/消失
     // 的一帧，顶锚定内容不动）。视频背景层同理不参与布局/转场。
     val density = LocalDensity.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     var bottomBarHeight by remember { mutableStateOf(80.dp) }
     val reservedBottom = bottomBarHeight
 
@@ -702,6 +706,10 @@ private fun MusicAppRoot(
                         NavigationBarItem(
                             selected = selectedTabRoute == tab.route,
                             onClick = {
+                                // 设置页搜索框聚焦时键盘盖住底栏、焦点还留在
+                                // 设置页：先收键盘清焦点，点搜索主页才真跳回去
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
                                 if (selectedTabRoute == tab.route) {
                                     // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；
                                     // 设置子页是内部状态、当前路由恒为设置模板，
@@ -715,6 +723,18 @@ private fun MusicAppRoot(
                                                 navController.popBackStack(
                                                     tab.route, false,
                                                 )
+                                        }
+                                    }
+                                } else if (tab.route == AppRoute.Search.route) {
+                                    // 主页就是起始目的地：直接弹回栈底保证落点，
+                                    // 不走 navigate+restoreState（恢复已保存的
+                                    // 设置栈时可能原地不动、点了没反应）
+                                    val popped = navController.popBackStack(
+                                        AppRoute.Search.route, false,
+                                    )
+                                    if (!popped) {
+                                        navController.navigate(tab.navigateRoute) {
+                                            launchSingleTop = true
                                         }
                                     }
                                 } else {

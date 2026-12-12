@@ -1,6 +1,5 @@
 package com.yieyu.core.ui
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.LazyListState
@@ -20,6 +19,7 @@ import com.yieyu.core.domain.model.LyricCenterBasis
 import com.yieyu.core.domain.model.LyricCenterReference
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.exp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -149,6 +149,57 @@ fun lyricFollowScrollPx(deltaPx: Float, forwardOnly: Boolean): Float =
         else -> deltaPx
     }
 
+/**
+ * 临界阻尼弹簧单步（解析解）：误差 e=当前行距中心偏差，
+ * velocity=内容滚动速度（px/s，正=上移）。每句不再重启一段
+ * FastOutSlowIn 补间（起步猛、尾巴拖、换行打断又从零加速，
+ * 真机就是僵硬一跳一停），速度跨句保留、连续跟随；
+ * 初速钳在不过冲界内，误差单调收敛到 0——每句落屏幕中心，
+ * 不越过中心再弹回来，也不再把偏上残差钳死攒到后面整段跳。
+ * 返回 (本帧滚动量, 新速度)。
+ */
+fun lyricSpringStepPx(
+    deltaPx: Float,
+    velocityPxPerSec: Float,
+    dtSec: Float,
+    omega: Float,
+): Pair<Float, Float> {
+    val dt = dtSec.coerceIn(0f, 0.05f)
+    val w = omega.coerceAtLeast(0.1f)
+    // e 的变化率 = -滚动速度；钳初速保证不过冲（e 与 e' 同号侧）
+    val eDot0 = (-velocityPxPerSec).let { raw ->
+        when {
+            deltaPx > 0f -> raw.coerceAtLeast(-w * deltaPx)
+            deltaPx < 0f -> raw.coerceAtMost(-w * deltaPx)
+            else -> 0f
+        }
+    }
+    val decay = exp(-w * dt)
+    val coeff = eDot0 + w * deltaPx
+    val nextDelta = (deltaPx + coeff * dt) * decay
+    val nextEDot = (eDot0 - w * coeff * dt) * decay
+    return (deltaPx - nextDelta) to -nextEDot
+}
+
+/** 跟随时长设置 → 弹簧角频率：600ms 约 0.55s 落稳，长短手感同向 */
+fun lyricSpringOmega(scrollDurationMs: Int): Float =
+    (5200f / scrollDurationMs.coerceAtLeast(100)).coerceIn(3.5f, 30f)
+
+/**
+ * 目标行不在可见区时的偏差估算：以最近可见行中心为锚，
+ * 按行距 × 估算行高外推。粗落点也走同一弹簧连续滚入，
+ * 不再 animateScrollToItem 一段 + 校正一段的二段僵硬动画。
+ */
+fun lyricEstimatedDeltaPx(
+    targetIndex: Int,
+    anchorIndex: Int,
+    anchorOffsetPx: Int,
+    anchorSizePx: Int,
+    estimatedItemPx: Float,
+    desiredCenterPx: Float,
+): Float = anchorOffsetPx + anchorSizePx / 2f +
+    (targetIndex - anchorIndex) * estimatedItemPx - desiredCenterPx
+
 /** 是否自然唱到下一行（相邻推进）；seek/切歌/回退不算，允许双向定位 */
 fun lyricNaturalAdvance(previousActiveIndex: Int, activeIndex: Int): Boolean =
     activeIndex == previousActiveIndex + 1
@@ -216,6 +267,8 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
     internal var programmaticScroll by mutableStateOf(false)
     internal var scrollInProgress by mutableStateOf(false)
     internal var firstFollowDone = false
+    // 弹簧滚动速度跨句保留：换行打断动画时不从零加速
+    internal var springVelocityPxPerSec = 0f
     internal var previousActiveIndex = Int.MIN_VALUE
 
     // 程序滚动刚结束的宽限期：isScrollInProgress 的快照可能晚于
@@ -260,50 +313,41 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
         if (total > 0 && targetIndex >= total) return false
         programmaticScroll = true
         try {
-            if (currentDeltaPx(targetIndex, desiredCenterPx) == null) {
-                val visible = listState.layoutInfo.visibleItemsInfo
-                val estimatePx = lyricEstimatedItemPx(
-                    visible.map { it.size },
-                    estimatedItemPx,
-                )
-                val coarseOffset = lyricCoarseScrollOffsetPx(
+            when {
+                animate -> animateCenter(
+                    targetIndex,
                     desiredCenterPx,
-                    estimatePx,
-                    contentPaddingPx,
+                    estimatedItemPx,
+                    scrollDurationMs,
                 )
-                // 目标紧挨可见区（高行把下一行挤出小窗）时粗落点也走
-                // 动画：瞬间 scrollToItem 会先跳一整行、再漂移校正，
-                // 看着就是上下跳；远距离 seek 才瞬间落点不扫过全表
-                val adjacent = visible.isNotEmpty() &&
-                    targetIndex in (visible.first().index - 1)..(visible.last().index + 1)
-                when {
-                    animate && adjacent ->
-                        listState.animateScrollToItem(targetIndex, coarseOffset)
-                    else -> listState.scrollToItem(targetIndex, coarseOffset)
-                }
-                withTimeoutOrNull(LAYOUT_SETTLE_TIMEOUT_MS) {
-                    snapshotFlow { currentDeltaPx(targetIndex, desiredCenterPx) != null }
-                        .first { it }
-                }
-                withFrameNanos { }
-            }
-            val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: return false
-            if (abs(delta) > 1f) {
-                if (animate) {
-                    // 时长按残差占行高比例缩放：自然推进残差≈一行用满
-                    // 时长，粗落点后的小残差快速落稳，不再整段慢漂
-                    val itemPx = lyricEstimatedItemPx(
-                        listState.layoutInfo.visibleItemsInfo.map { it.size },
-                        estimatedItemPx,
-                    )
-                    animateCenter(
-                        targetIndex,
-                        desiredCenterPx,
-                        lyricCorrectionDurationMs(delta, itemPx, scrollDurationMs),
-                        forwardOnly,
-                    )
-                } else {
-                    listState.scrollBy(lyricFollowScrollPx(delta, forwardOnly))
+                else -> {
+                    if (currentDeltaPx(targetIndex, desiredCenterPx) == null) {
+                        val visible = listState.layoutInfo.visibleItemsInfo
+                        val estimatePx = lyricEstimatedItemPx(
+                            visible.map { it.size },
+                            estimatedItemPx,
+                        )
+                        listState.scrollToItem(
+                            targetIndex,
+                            lyricCoarseScrollOffsetPx(
+                                desiredCenterPx,
+                                estimatePx,
+                                contentPaddingPx,
+                            ),
+                        )
+                        withTimeoutOrNull(LAYOUT_SETTLE_TIMEOUT_MS) {
+                            snapshotFlow {
+                                currentDeltaPx(targetIndex, desiredCenterPx) != null
+                            }.first { it }
+                        }
+                        withFrameNanos { }
+                    }
+                    val delta = currentDeltaPx(targetIndex, desiredCenterPx)
+                        ?: return false
+                    if (abs(delta) > 1f) {
+                        listState.scrollBy(lyricFollowScrollPx(delta, forwardOnly))
+                    }
+                    springVelocityPxPerSec = 0f
                 }
             }
             val rest = currentDeltaPx(targetIndex, desiredCenterPx)
@@ -315,39 +359,64 @@ class LyricFollowState internal constructor(val listState: LazyListState) {
     }
 
     /**
-     * 闭环动画居中：单次 scroll 变更内逐帧重测偏差、按剩余进度
-     * 走步长（见 [lyricCorrectionStepPx]）。译文展开/上一行收缩
-     * 在动画期间改的行高被逐步吸收，动画结束即居中，
-     * 不需要事后反向补滚。用户拖拽以更高优先级抢占 scroll
-     * 变更时本协程被取消，与旧 animateScrollBy 同口径。
+     * 弹簧连续居中：单次 scroll 变更内逐帧重测偏差（目标不在
+     * 可见区时按最近可见行外推，滚入后自动切实测），临界阻尼
+     * 解析步进、速度跨句保留。译文/行高变化被重测吸收；
+     * 误差单调收敛到中心不过冲，每句都落中心、不攒残差整段跳。
+     * 用户拖拽以更高优先级抢占 scroll 变更时本协程被取消，
+     * 速度保留供下一次跟随续接（手指按下时调用方不会进来）。
      */
     private suspend fun animateCenter(
         targetIndex: Int,
         desiredCenterPx: Float,
-        durationMs: Int,
-        forwardOnly: Boolean,
+        estimatedItemPx: Float,
+        scrollDurationMs: Int,
     ) {
-        if (durationMs <= 0) {
-            currentDeltaPx(targetIndex, desiredCenterPx)?.let {
-                listState.scrollBy(lyricFollowScrollPx(it, forwardOnly))
-            }
-            return
-        }
-        val startNanos = withFrameNanos { it }
-        var previousProgress = 0f
+        val omega = lyricSpringOmega(scrollDurationMs)
+        var lastFrameNanos = withFrameNanos { it }
+        var elapsedMs = 0f
+        // 上限防目标永远量不到时空转；正常 600ms 设置约 0.55s 落稳
+        val capMs = (scrollDurationMs.coerceAtLeast(100) * 4f).coerceAtLeast(1200f)
         listState.scroll {
-            while (previousProgress < 1f) {
+            while (elapsedMs < capMs) {
                 val frameNanos = withFrameNanos { it }
-                val elapsedMs = (frameNanos - startNanos) / 1_000_000f
-                val progress = FastOutSlowInEasing.transform(
-                    (elapsedMs / durationMs).coerceIn(0f, 1f),
-                )
-                val delta = currentDeltaPx(targetIndex, desiredCenterPx) ?: break
-                scrollBy(lyricFollowScrollPx(
-                    lyricCorrectionStepPx(delta, previousProgress, progress),
-                    forwardOnly,
-                ))
-                previousProgress = progress
+                val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f)
+                    .coerceIn(0.001f, 0.05f)
+                lastFrameNanos = frameNanos
+                elapsedMs += dtSec * 1000f
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val delta = currentDeltaPx(targetIndex, desiredCenterPx)
+                    ?: visible.minByOrNull { abs(it.index - targetIndex) }?.let { anchor ->
+                        lyricEstimatedDeltaPx(
+                            targetIndex = targetIndex,
+                            anchorIndex = anchor.index,
+                            anchorOffsetPx = anchor.offset,
+                            anchorSizePx = anchor.size,
+                            estimatedItemPx = lyricEstimatedItemPx(
+                                visible.map { it.size },
+                                estimatedItemPx,
+                            ),
+                            desiredCenterPx = desiredCenterPx,
+                        )
+                    } ?: break
+                when {
+                    abs(delta) <= 0.5f &&
+                        abs(springVelocityPxPerSec) <= 12f -> {
+                        scrollBy(delta)
+                        springVelocityPxPerSec = 0f
+                        break
+                    }
+                    else -> {
+                        val (step, velocity) = lyricSpringStepPx(
+                            delta,
+                            springVelocityPxPerSec,
+                            dtSec,
+                            omega,
+                        )
+                        scrollBy(step)
+                        springVelocityPxPerSec = velocity
+                    }
+                }
             }
         }
     }

@@ -25,7 +25,7 @@ class LxPlaylistImportTest {
                      "qualitys":[{"type":"128k"},{"type":"flac"}]}},
             {"id":"tx_0039MnYb0qxYhV","name":"稻香","singer":"周杰伦","source":"tx","interval":"03:43",
              "meta":{"songId":"0039MnYb0qxYhV","id":"107192078","albumName":"魔杰座","albumMid":"000MkMni19ClKG",
-                     "strMediaMid":"0039MnYb0qxYhV","picUrl":"https://example.com/daoxiang.jpg"}},
+                     "strMediaMid":"0010qPTU3QteHx","picUrl":"https://example.com/daoxiang.jpg"}},
             {"id":"kg_ABCDEF0123456789ABCDEF0123456789","name":"海阔天空","singer":"Beyond",
              "source":"kg","interval":"05:26",
              "meta":{"hash":"ABCDEF0123456789ABCDEF0123456789","songId":"98765",

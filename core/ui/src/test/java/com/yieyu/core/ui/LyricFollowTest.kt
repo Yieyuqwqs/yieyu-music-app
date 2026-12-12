@@ -137,6 +137,51 @@ class LyricFollowTest {
     }
 
     @Test
+    fun springStep_monotonicToCenterNoOvershoot() {
+        // 临界阻尼：误差单调收敛、永不越过中心弹回来；
+        // 偏上（负误差）也平滑回中心，不钳死攒残差整段跳
+        var delta = 180f
+        var velocity = 0f
+        repeat(120) {
+            val (step, nextVelocity) = lyricSpringStepPx(delta, velocity, 1f / 60f, lyricSpringOmega(600))
+            assertTrue(step >= -0.001f)
+            delta -= step
+            velocity = nextVelocity
+            assertTrue(delta >= -0.001f)
+        }
+        assertEquals(0f, delta, 1f)
+        var upDelta = -60f
+        var upVelocity = 400f
+        repeat(120) {
+            val (step, nextVelocity) = lyricSpringStepPx(upDelta, upVelocity, 1f / 60f, lyricSpringOmega(600))
+            upDelta -= step
+            upVelocity = nextVelocity
+            assertTrue(upDelta <= 0.001f)
+        }
+        assertEquals(0f, upDelta, 1f)
+    }
+
+    @Test
+    fun springStep_velocityCarriesAcrossLines() {
+        // 上一句滚动速度保留：新一句起步不从零加速（僵硬一跳一停的根源）
+        val (stepFromRest, _) = lyricSpringStepPx(180f, 0f, 1f / 60f, lyricSpringOmega(600))
+        val (stepCarried, _) = lyricSpringStepPx(180f, 500f, 1f / 60f, lyricSpringOmega(600))
+        assertTrue(stepCarried > stepFromRest)
+        // 时长设置越短弹簧越硬
+        assertTrue(lyricSpringOmega(300) > lyricSpringOmega(900))
+    }
+
+    @Test
+    fun estimatedDelta_extrapolatesFromAnchor() {
+        // 锚行中心 300、目标在下两行、行高 180：偏差 300+360-320=340
+        assertEquals(
+            340f,
+            lyricEstimatedDeltaPx(7, 5, 210, 180, 180f, 320f),
+            0.001f,
+        )
+    }
+
+    @Test
     fun followScroll_forwardOnlyNeverScrollsBack() {
         // 自然推进：只许内容上移，反向校正钳成 0，不回跳
         assertEquals(40f, lyricFollowScrollPx(40f, forwardOnly = true), 0.001f)

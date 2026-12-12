@@ -329,13 +329,16 @@ fun rememberLyricStaggerOffset(
         when {
             // 当前行不参与错落：它先被甩开再爬回中心，看着就是
             // 居中后又掉下去；错落只给邻行，当前行落点纹丝不动
-            !enabled || direction == 0 || distance == 0 -> offset.snapTo(0f)
+            !enabled || direction == 0 || distance == 0 ->
+                offset.animateTo(0f, tween(durationMillis = 220))
             else -> {
                 // 起始位移与当前值连续：快歌换行间隔短于错落动画时，
                 // 旧实现每行把已爬回大半的位移 snap 回满幅，邻行
                 // 每行向下跳一截；现在只补到满幅、不回跳
-                offset.snapTo(
+                // 补到满幅也走动画不 snap：瞬间跳 14dp 是僵硬感来源之一
+                offset.animateTo(
                     lyricStaggerStartOffset(offset.value, amplitudePx, direction),
+                    tween(durationMillis = 140),
                 )
                 delay(distance.coerceIn(0, STAGGER_MAX_STEPS) * staggerDelayMs.toLong())
                 offset.animateTo(
