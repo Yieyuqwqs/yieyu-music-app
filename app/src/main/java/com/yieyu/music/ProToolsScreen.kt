@@ -942,6 +942,38 @@ private fun TunerPage(viewModel: ProToolsViewModel) {
                     onValueChange = { viewModel.setMetronomeBpm(it) },
                     valueRange = 30f..300f,
                 )
+                // 点按测 BPM：连点满 3 下起实时把测得速度设进节拍器
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.tapTempo() },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            when (metronome.tapCount) {
+                                0 -> "点按测 BPM"
+                                1, 2 -> "跟着节拍点（已点 ${metronome.tapCount} 下）"
+                                else -> "已点 ${metronome.tapCount} 下 · " +
+                                    "${metronome.bpm.roundToInt()} BPM"
+                            },
+                        )
+                    }
+                    TextButton(
+                        onClick = { viewModel.resetTapTempo() },
+                        enabled = metronome.tapCount > 0,
+                    ) {
+                        Text("重测")
+                    }
+                }
+                Text(
+                    "跟着想测的节奏连点，满 3 下开始出数并直接设为节拍器速度；" +
+                        "停 2 秒以上再点会自动重新测。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TunerLogic.TIME_SIGNATURES.forEach { signature ->
                         val selected = metronome.beatsPerBar == signature.beatsPerBar

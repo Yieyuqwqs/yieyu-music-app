@@ -61,6 +61,11 @@ target_include_directories(yieyu_native PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # include/ 里放的是构建前取回来的第三方头（phonon.h 等），没取到就是空目录
 
+# 卷积是全链最重的实时内核：Debug 的 -O0 下 4 秒 IR 直接欠载爆音，
+# 这一文件任何配置都 -O2（不影响其余文件的调试/覆盖率）。
+set_source_files_properties(dsp/conv_abi.cpp PROPERTIES
+        COMPILE_OPTIONS "-O2")
+
 target_compile_options(yieyu_native PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:-fexceptions>
         $<$<COMPILE_LANGUAGE:CXX>:-frtti>

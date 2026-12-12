@@ -17,47 +17,55 @@ class NotificationThrottleTest {
         artist: String? = "歌手",
     ) = NotificationThrottle.Key(songId = song, isPlaying = playing, artist = artist)
 
+    /**
+     * 模拟生产调用方（YieyuMediaNotificationProvider）的两阶段用法：
+     * 先 needsRender 判断、构建成功后 commit。节流器刻意不提供合一的
+     * shouldRender——构建失败时指纹不能被提前记下（见 needsRender 单测）。
+     */
+    private fun NotificationThrottle.render(key: NotificationThrottle.Key): Boolean =
+        needsRender(key).also { needed -> if (needed) commit(key) }
+
     @Test
     fun sameKey_neverRerenders() {
         val throttle = NotificationThrottle()
-        assertTrue(throttle.shouldRender(key()))
-        repeat(99) { assertFalse(throttle.shouldRender(key())) }
+        assertTrue(throttle.render(key()))
+        repeat(99) { assertFalse(throttle.render(key())) }
         assertEquals("相同语义只该渲染一次", 1, throttle.rendered)
     }
 
     @Test
     fun progressOrBufferChanges_doNotTrigger() {
         val throttle = NotificationThrottle()
-        throttle.shouldRender(key())
-        repeat(50) { assertFalse(throttle.shouldRender(key())) }
+        throttle.render(key())
+        repeat(50) { assertFalse(throttle.render(key())) }
         assertEquals(1, throttle.rendered)
     }
 
     @Test
     fun eachSemanticChange_rendersOnce() {
         val throttle = NotificationThrottle()
-        assertTrue(throttle.shouldRender(key(song = "a")))
-        assertTrue(throttle.shouldRender(key(song = "b")))
-        assertTrue(throttle.shouldRender(key(song = "b", playing = false)))
-        assertTrue(throttle.shouldRender(key(song = "b", playing = false, artist = "另一位歌手")))
+        assertTrue(throttle.render(key(song = "a")))
+        assertTrue(throttle.render(key(song = "b")))
+        assertTrue(throttle.render(key(song = "b", playing = false)))
+        assertTrue(throttle.render(key(song = "b", playing = false, artist = "另一位歌手")))
         assertEquals(4, throttle.rendered)
     }
 
     @Test
     fun switchingBack_rerenders() {
         val throttle = NotificationThrottle()
-        assertTrue(throttle.shouldRender(key(song = "a")))
-        assertTrue(throttle.shouldRender(key(song = "b")))
-        assertTrue(throttle.shouldRender(key(song = "a")))
+        assertTrue(throttle.render(key(song = "a")))
+        assertTrue(throttle.render(key(song = "b")))
+        assertTrue(throttle.render(key(song = "a")))
         assertEquals(3, throttle.rendered)
     }
 
     @Test
     fun metadataChange_rerenders() {
         val throttle = NotificationThrottle()
-        assertTrue(throttle.shouldRender(key()))
+        assertTrue(throttle.render(key()))
         assertTrue(
-            throttle.shouldRender(
+            throttle.render(
                 NotificationThrottle.Key(
                     songId = "a",
                     isPlaying = true,
@@ -83,18 +91,18 @@ class NotificationThrottleTest {
     fun invalidate_forcesOneRerender() {
         // 异步封面到达走这条：指纹没变也要重建一次，之后恢复节流
         val throttle = NotificationThrottle()
-        throttle.shouldRender(key())
+        throttle.render(key())
         throttle.invalidate()
-        assertTrue(throttle.shouldRender(key()))
-        assertFalse(throttle.shouldRender(key()))
+        assertTrue(throttle.render(key()))
+        assertFalse(throttle.render(key()))
     }
 
     @Test
     fun reset_clearsState() {
         val throttle = NotificationThrottle()
-        throttle.shouldRender(key())
+        throttle.render(key())
         throttle.reset()
         assertEquals(0, throttle.rendered)
-        assertTrue(throttle.shouldRender(key()))
+        assertTrue(throttle.render(key()))
     }
 }

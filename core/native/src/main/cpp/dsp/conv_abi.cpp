@@ -155,9 +155,12 @@ struct yieyu_conv {
     std::atomic<unsigned> reset_generation{0};
     std::atomic<int> ever_loaded{0};
 
-    /* 音频线程独占的 ramp 状态 */
+    /* 音频线程独占的 ramp 状态（干声与湿声一起 ramp：
+     * 房间 dry 常为 0.6 甚至 0，只淡湿声会在开关瞬间干声阶跃爆点） */
     float wet_now = 0.0f;
+    float dry_now = 1.0f;
     float ramp_from = 0.0f;
+    float ramp_from_dry = 1.0f;
     int ramp_left = 0;
     unsigned seen_ramp_generation = 0;
     unsigned seen_reset_generation = 0;
@@ -363,9 +366,12 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
             } else {
                 c->fading_core.reset();
                 c->fade_pos = -1;
-                /* 首次装载/此前未出声：湿声从 0 淡入，避免冷启动爆点 */
+                /* 首次装载/此前未出声：湿声从 0 淡入、干声从 1 滑到
+                 * 房间值，避免冷启动爆点与音量阶跃 */
                 c->wet_now = 0.0f;
+                c->dry_now = 1.0f;
                 c->ramp_from = 0.0f;
+                c->ramp_from_dry = 1.0f;
                 c->ramp_left = c->ramp_total;
             }
             /* load 清掉残留淡出状态（条目 33：淡出中 load 关不掉）：
@@ -383,6 +389,7 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
             c->fading_core.reset();
             c->fade_pos = -1;
             c->wet_now = 0.0f;
+            c->dry_now = 1.0f;
             c->ramp_left = 0;
         }
 
@@ -390,6 +397,7 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
         if (ramp_gen != c->seen_ramp_generation) {
             c->seen_ramp_generation = ramp_gen;
             c->ramp_from = c->wet_now;
+            c->ramp_from_dry = c->dry_now;
             c->ramp_left = c->ramp_total;
         }
 
@@ -405,9 +413,10 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
             return frames;
         }
 
-        const float wet_target =
-            c->pending_disable.load() != 0 ? 0.0f : c->wet_gain.load();
-        const float dry = c->dry_gain.load();
+        const bool disabling = c->pending_disable.load() != 0;
+        const float wet_target = disabling ? 0.0f : c->wet_gain.load();
+        /* 淡出时干声滑回 1：淡完切直通不再阶跃（电话房 dry=0 最明显） */
+        const float dry_target = disabling ? 1.0f : c->dry_gain.load();
         const int chunk_samples =
             kScratchSamples - (kScratchSamples % channels);
 
@@ -432,13 +441,17 @@ extern "C" int yieyu_conv_process_i16(yieyu_conv *c, const int16_t *in, int16_t 
 
             for (int i = 0; i < chunk; ++i) {
                 float wet = wet_target;
+                float dry = dry_target;
                 if (c->ramp_left > 0) {
                     --c->ramp_left;
                     const float t =
                         1.0f - (float) c->ramp_left / (float) c->ramp_total;
                     wet = c->ramp_from + (wet_target - c->ramp_from) * t;
+                    dry = c->ramp_from_dry +
+                          (dry_target - c->ramp_from_dry) * t;
                 }
                 c->wet_now = wet;
+                c->dry_now = dry;
 
                 float wet_sample = (float) dst[i];
                 if (crossfading) {

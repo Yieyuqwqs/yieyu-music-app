@@ -229,6 +229,12 @@ class EarPresenceController @Inject constructor(
     private var lastPlayingAtMs = 0L
     private var wasPlaying = false
 
+    /** 最近一次观测到的耳机路由在位；null = 还没观测过（功能关着） */
+    private var lastRoutePresent: Boolean? = null
+
+    /** 本控制器刚下发了暂停：随之而来的停播下降沿不算用户手动暂停 */
+    private var expectSelfPause = false
+
     private val _state = MutableStateFlow(EarPresenceState())
     val state: StateFlow<EarPresenceState> = _state.asStateFlow()
 
@@ -254,10 +260,16 @@ class EarPresenceController @Inject constructor(
         scope.launch {
             player.state.collect { playback ->
                 val playing = playback.isPlaying || playback.playWhenReady
-                if (playing) {
+                playing.takeIf { it }?.let {
                     lastPlayingAtMs = SystemClock.elapsedRealtime()
-                    // 自动暂停期间用户自己按了播放：续播资格作废
-                    if (!wasPlaying && logic.autoPaused) logic.onManualPlay()
+                }
+                // 播放意图翻转才算用户干预信号（缓冲/焦点临时打断
+                // playWhenReady 不翻转，不会误报）：
+                // - 停→播：续播资格作废（他已经自己决定了）
+                // - 播→停：见 onPlayingStopped 的来源判定
+                when {
+                    playing && !wasPlaying -> logic.onManualPlay()
+                    !playing && wasPlaying -> onPlayingStopped()
                 }
                 wasPlaying = playing
                 publish()
@@ -293,15 +305,36 @@ class EarPresenceController @Inject constructor(
         tickJob = null
         runCatching { audioManager()?.unregisterAudioDeviceCallback(callback) }
         logic.reset()
+        lastRoutePresent = null
+        expectSelfPause = false
         _state.value = EarPresenceState()
+    }
+
+    /**
+     * 播→停下降沿的来源判定（状态本身分不清谁停的，只能靠路由相关性）：
+     * - 本控制器刚因耳机消失下发的暂停：不算手动，续播资格保留；
+     * - 耳机路由已消失时的停播：多半是系统 noisy 抢先暂停，
+     *   分不清就不猜，保留 noisy 宽限（功能本职）；
+     * - 路由还在就停了：用户手动暂停（或定时停播/焦点被永久抢走，
+     *   同样是「别擅自续播」的意图）→ [EarPresenceLogic.onManualPause]，
+     *   清资格并压掉紧随其后拔耳机时的 noisy 宽限误判。
+     */
+    private fun onPlayingStopped() {
+        when {
+            expectSelfPause -> expectSelfPause = false
+            lastRoutePresent == false -> Unit
+            else -> logic.onManualPause()
+        }
     }
 
     private fun observeRoute() {
         if (tickJob == null) return
+        val present = headsetPresentNow()
+        lastRoutePresent = present
         applyAction(
             logic.onRouteObserved(
                 nowMs = SystemClock.elapsedRealtime(),
-                present = headsetPresentNow(),
+                present = present,
                 isPlaying = isPlayingNow(),
                 msSincePlaying = msSincePlaying(),
             ),
@@ -313,7 +346,12 @@ class EarPresenceController @Inject constructor(
         when (action) {
             EarPresenceLogic.Action.NONE -> Unit
             EarPresenceLogic.Action.PAUSE -> {
-                if (isPlayingNow()) player.pause()
+                // 真下发了暂停才标记：已被 noisy 停掉时没有下降沿可等，
+                // 标记留着会误吃下一次用户手动暂停
+                isPlayingNow().takeIf { it }?.let {
+                    expectSelfPause = true
+                    player.pause()
+                }
                 _state.update { it.copy(lastEvent = "耳机已断开，已暂停") }
             }
             EarPresenceLogic.Action.RESUME -> {

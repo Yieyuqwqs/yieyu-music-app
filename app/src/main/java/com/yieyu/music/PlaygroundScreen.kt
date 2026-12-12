@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -426,55 +427,39 @@ private fun TimeMachinePage(
     val library by viewModel.librarySnapshot.collectAsStateWithLifecycle()
     val nowPlaying = rememberNowPlaying(viewModel.playbackState)
     val result = remember(library) { viewModel.timeMachine() }
+    val years = remember(library) { viewModel.timeMachineYears() }
     var openDecade by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedYear by rememberSaveable { mutableStateOf<Int?>(null) }
+    val yearSongs = remember(library, selectedYear) {
+        selectedYear?.let { viewModel.timeMachineSongsOfYear(it) } ?: emptyList()
+    }
 
+    // 年份详情与年代详情是同一张歌单列表，只差标题与数据来源
     val openGroup = result.groups.firstOrNull {
         (it.decade?.toString() ?: "unknown") == openDecade
     }
-    if (openGroup != null) {
-        BackHandler { openDecade = null }
-        Column(Modifier.fillMaxSize()) {
-            SimpleTopBar(
-                title = "${openGroup.label} · ${openGroup.songs.size} 首",
-                onBack = { openDecade = null },
-            ) {
-                TextButton(onClick = { viewModel.playAll(openGroup.songs) }) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                    Text("播放全部")
-                }
-            }
-            LazyColumn(
-                state = rememberRetainedLazyListState(
-                    "library:playground:era:${openGroup.label}",
-                    itemCount = openGroup.songs.size,
-                ),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                itemsIndexed(
-                    openGroup.songs,
-                    key = { index, song -> "${song.identityKey()}#$index" },
-                ) { _, song ->
-                    SongLine(
-                        song = song,
-                        highlighted = nowPlaying.highlighted(song),
-                        buffering = nowPlaying.buffering(song),
-                        onClick = { viewModel.playFrom(openGroup.songs, song) },
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        onOpenArtist = onOpenArtist,
-                        onOpenAlbum = onOpenAlbum,
-                        trailing = {
-                            Text(
-                                song.releaseYear?.toString() ?: "年份未知",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(end = 8.dp),
-                            )
-                        },
-                    )
-                }
-            }
+    val detail = when {
+        selectedYear != null -> Triple("$selectedYear 年", yearSongs, "year:$selectedYear")
+        openGroup != null -> Triple(openGroup.label, openGroup.songs, "era:${openGroup.label}")
+        else -> null
+    }
+    if (detail != null) {
+        val closeDetail = {
+            selectedYear = null
+            openDecade = null
         }
+        BackHandler { closeDetail() }
+        TimeMachineSongList(
+            title = detail.first,
+            songs = detail.second,
+            stateKey = detail.third,
+            nowPlaying = nowPlaying,
+            onBack = closeDetail,
+            onPlayAll = { viewModel.playAll(detail.second) },
+            onPlayFrom = { song -> viewModel.playFrom(detail.second, song) },
+            onOpenArtist = onOpenArtist,
+            onOpenAlbum = onOpenAlbum,
+        )
         return
     }
 
@@ -494,6 +479,33 @@ private fun TimeMachinePage(
         }
         if (result.poolCount == 0) {
             item { HintText("资料库里还没有歌。先收藏几首，再回来坐时光机。") }
+        }
+        if (years.isNotEmpty()) {
+            item { SectionLabel("按年份") }
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    modifier = Modifier.padding(vertical = 6.dp),
+                ) {
+                    items(years, key = { it.first }) { (year, count) ->
+                        Surface(
+                            onClick = { selectedYear = year },
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                        ) {
+                            Text(
+                                "$year · $count 首",
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(
+                                    horizontal = 14.dp, vertical = 8.dp,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            item { SectionLabel("按年代") }
         }
         items(result.groups, key = { it.decade?.toString() ?: "unknown" }) { group ->
             Surface(
@@ -534,6 +546,66 @@ private fun TimeMachinePage(
                         Icon(Icons.Filled.PlayArrow, contentDescription = "播放全部")
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 时光机详情歌单：某一年或某个年代共用，点歌以整组为队列播放 */
+@Composable
+private fun TimeMachineSongList(
+    title: String,
+    songs: List<Song>,
+    stateKey: String,
+    nowPlaying: NowPlaying,
+    onBack: () -> Unit,
+    onPlayAll: () -> Unit,
+    onPlayFrom: (Song) -> Unit,
+    onOpenArtist: (Song) -> Unit,
+    onOpenAlbum: (Song) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        SimpleTopBar(
+            title = "$title · ${songs.size} 首",
+            onBack = onBack,
+        ) {
+            TextButton(onClick = onPlayAll) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Text("播放全部")
+            }
+        }
+        if (songs.isEmpty()) {
+            HintText("这一组现在没有歌了，返回再挑一个年份或年代吧。")
+        }
+        LazyColumn(
+            state = rememberRetainedLazyListState(
+                "library:playground:$stateKey",
+                itemCount = songs.size,
+            ),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            itemsIndexed(
+                songs,
+                key = { index, song -> "${song.identityKey()}#$index" },
+            ) { _, song ->
+                SongLine(
+                    song = song,
+                    highlighted = nowPlaying.highlighted(song),
+                    buffering = nowPlaying.buffering(song),
+                    onClick = { onPlayFrom(song) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    onOpenArtist = onOpenArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    trailing = {
+                        Text(
+                            song.releaseYear?.toString() ?: "年份未知",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
+                    },
+                )
             }
         }
     }

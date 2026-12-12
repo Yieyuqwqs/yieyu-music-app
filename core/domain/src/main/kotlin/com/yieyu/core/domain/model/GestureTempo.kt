@@ -245,7 +245,8 @@ class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM)
  * - 耳机回来且 autoPaused、且在 [RESUME_WINDOW_MS] 内、且期间
  *   用户没手动播放/暂停过 → 续播；
  * - 用户手动干预（[onManualPlay]/[onManualPause]）清 autoPaused，
- *   之后耳机回来不擅自续播。
+ *   之后耳机回来不擅自续播；手动暂停还压掉紧随其后的 noisy 宽限
+ *   判定——先手动暂停、几秒内拔耳机，不许被误认成 noisy 而续播。
  */
 class EarPresenceLogic(
     private val debounceMs: Long = DEBOUNCE_MS,
@@ -265,10 +266,19 @@ class EarPresenceLogic(
     private var pendingSinceMs = 0L
     private var autoPausedAtMs = 0L
 
+    /**
+     * 用户刚手动暂停：下一次耳机消失时不许走 noisy 宽限
+     * （[NOISY_GRACE_MS] 内停播会被误认成系统抢先暂停）。
+     * 只压宽限、不压「消失时正在播」——手动暂停后又自己播起来、
+     * 播着拔耳机，照常自动暂停+续播。耳机消失判定后即消费。
+     */
+    private var manualPauseSuppress = false
+
     fun reset() {
         headsetPresent = null
         autoPaused = false
         pendingPresent = null
+        manualPauseSuppress = false
     }
 
     /**
@@ -327,8 +337,10 @@ class EarPresenceLogic(
         isPlaying: Boolean,
         msSincePlaying: Long,
     ): Action {
-        val wasPlaying = isPlaying || msSincePlaying <= NOISY_GRACE_MS
-        return wasPlaying.takeIf { it }?.let {
+        // 宽限只认系统 noisy：用户刚手动暂停过则不认（见 manualPauseSuppress）
+        val noisyGrace = !manualPauseSuppress && msSincePlaying <= NOISY_GRACE_MS
+        manualPauseSuppress = false
+        return (isPlaying || noisyGrace).takeIf { it }?.let {
             autoPaused = true
             autoPausedAtMs = nowMs
             Action.PAUSE
@@ -347,11 +359,17 @@ class EarPresenceLogic(
     /** 用户手动播放：自动续播资格作废（他已经自己决定了） */
     fun onManualPlay() {
         autoPaused = false
+        manualPauseSuppress = false
     }
 
-    /** 用户手动暂停：同上，耳机回来也不擅自续 */
+    /**
+     * 用户手动暂停：清续播资格，并压掉下一次耳机消失的 noisy 宽限。
+     * 调用方（控制器）只在「停播且耳机路由还在」时喂这个信号——
+     * 路由已消失时的停播分不清是手动还是 noisy，宁可保留宽限。
+     */
     fun onManualPause() {
         autoPaused = false
+        manualPauseSuppress = true
     }
 
     companion object {

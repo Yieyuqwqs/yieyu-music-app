@@ -174,6 +174,42 @@ class GestureTempoTest {
     }
 
     @Test
+    fun earPresence_manualPauseThenDisconnect_noNoisyGraceResume() {
+        // 先手动暂停、几秒内拔耳机：停播在 noisy 宽限内，
+        // 但手动暂停压掉宽限——不记续播资格，重连不擅自响
+        val logic = EarPresenceLogic()
+        logic.onRouteObserved(0L, present = true, isPlaying = true, msSincePlaying = 0L)
+        logic.onManualPause()
+        logic.onRouteObserved(1_000L, present = false, isPlaying = false, msSincePlaying = 500L)
+        assertEquals(
+            EarPresenceLogic.Action.NONE,
+            logic.tick(1_900L, isPlaying = false, msSincePlaying = 1_400L),
+        )
+        assertEquals(false, logic.autoPaused)
+        logic.onRouteObserved(5_000L, present = true, isPlaying = false, msSincePlaying = 4_500L)
+        assertEquals(
+            EarPresenceLogic.Action.NONE,
+            logic.tick(5_900L, isPlaying = false, msSincePlaying = 5_400L),
+        )
+    }
+
+    @Test
+    fun earPresence_manualPauseThenPlayAgain_disconnectStillAutoPauses() {
+        // 手动暂停的抑制只压 noisy 宽限：又自己播起来、播着拔耳机，
+        // 照常自动暂停并记续播资格
+        val logic = EarPresenceLogic()
+        logic.onRouteObserved(0L, present = true, isPlaying = true, msSincePlaying = 0L)
+        logic.onManualPause()
+        logic.onManualPlay()
+        logic.onRouteObserved(2_000L, present = false, isPlaying = true, msSincePlaying = 0L)
+        assertEquals(
+            EarPresenceLogic.Action.PAUSE,
+            logic.tick(2_900L, isPlaying = true, msSincePlaying = 0L),
+        )
+        assertTrue(logic.autoPaused)
+    }
+
+    @Test
     fun earPresence_flappingRoute_doesNotPause() {
         val logic = EarPresenceLogic()
         logic.onRouteObserved(0L, present = true, isPlaying = true, msSincePlaying = 0L)

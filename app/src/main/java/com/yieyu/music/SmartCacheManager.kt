@@ -36,7 +36,8 @@ import kotlinx.coroutines.withContext
 
 /**
  * 智能离线缓存引擎：常听歌（有效播放 ≥3 次）自动下载到
- * [OfflineAudioCache]，播放解析优先走本地文件（见 UrlResolver）。
+ * [OfflineAudioCache]；播放仍联网优先，本地文件只在联网解析
+ * 失败时兜底（见 UrlResolver 旧版口径，不优先本地）。
  *
  * 策略全部走 domain 纯逻辑 [SmartCachePolicy]：候选选择、网络判定
  * （仅 WiFi = 系统非计费标记）、超上限按最久没听淘汰。
@@ -186,7 +187,15 @@ class SmartCacheManager @Inject constructor(
                     nowMs = System.currentTimeMillis(),
                 )
                 val now = System.currentTimeMillis()
-                val candidates = SmartCachePolicy.candidates(snapshot, cachedKeys)
+                // 音质已达所选缓存档才算缓存完成；低于所选档的（如
+                // 调高缓存音质后的旧 STANDARD）重新进候选升级重缓存
+                val satisfiedKeys = store.entries.value
+                    .filter {
+                        SmartCachePolicy.preferCached(it.quality, settings.quality)
+                    }
+                    .map { it.identityKey }
+                    .toSet()
+                val candidates = SmartCachePolicy.candidates(snapshot, satisfiedKeys)
                     .filter { song ->
                         manual || (failedAt["${song.source.name}|${song.id}"]
                             ?.let { now - it >= FAILURE_BACKOFF_MS } ?: true)
@@ -214,6 +223,20 @@ class SmartCacheManager @Inject constructor(
                     if (error == null) {
                         done++
                         evictOverLimit(settings)
+                        // 平台只给低档时登记音质仍低于所选档：进 6 小时
+                        // 退避，自动轮次不反复重下同一首；手动「立即
+                        // 缓存」清退避后可再试升级
+                        val committed =
+                            store.entryForKey(song.source.name, song.id)
+                        if (committed == null ||
+                            !SmartCachePolicy.preferCached(
+                                committed.quality,
+                                settings.quality,
+                            )
+                        ) {
+                            failedAt["${song.source.name}|${song.id}"] =
+                                System.currentTimeMillis()
+                        }
                     } else {
                         lastError = error
                         failedAt["${song.source.name}|${song.id}"] =

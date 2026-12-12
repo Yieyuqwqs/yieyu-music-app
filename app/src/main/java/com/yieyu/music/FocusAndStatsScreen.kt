@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.AchievementsLogic
 import com.yieyu.core.domain.model.DataCategory
 import com.yieyu.core.domain.model.DataUsageLogic
+import com.yieyu.core.domain.model.DataUsageSnapshot
 import com.yieyu.core.domain.model.FocusLogic
 import com.yieyu.core.domain.model.FocusSoundMode
 import com.yieyu.core.domain.model.PersonalHrtfLogic
@@ -792,7 +793,7 @@ private fun PersonalHrtfSubsection(viewModel: FocusAndStatsViewModel) {
         "最大 ITD %.2f ms · 耳廓凹陷 %.1f kHz".format(
             PersonalHrtfLogic.itdMs(shownProfile, (Math.PI / 2).toFloat()),
             PersonalHrtfLogic.pinnaNotchHz(shownProfile) / 1000f,
-        ),
+        ) + if (shownProfile.isGeneric) " · 通用参数" else "",
     )
     SettingsNote(
         "量不准先选预设档位，再 A/B 对比个人/通用哪侧方位更稳、音色更自然，" +
@@ -900,9 +901,12 @@ private fun DataUsageSection(viewModel: FocusAndStatsViewModel) {
             else -> snapshot.entries
         }
     }
-    val totalBytes = entries.sumOf { it.bytes }
-    val meteredBytes = entries.sumOf { it.meteredBytes }
-    val savedBytes = entries.sumOf { it.savedBytesEstimate }
+    // 时段合计口径只此一处：把时段条目装回快照，用快照的合计属性，
+    // 不在界面层另抄三遍 sumOf（口径漂移时只改 domain 一处）
+    val periodTotals = DataUsageSnapshot(entries)
+    val totalBytes = periodTotals.totalBytes
+    val meteredBytes = periodTotals.totalMeteredBytes
+    val savedBytes = periodTotals.totalSavedBytesEstimate
 
     CapsuleSegmented(
         options = listOf("今日", "近 7 天", "本月", "全部"),

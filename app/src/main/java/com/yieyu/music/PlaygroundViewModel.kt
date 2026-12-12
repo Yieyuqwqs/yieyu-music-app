@@ -94,6 +94,13 @@ class PlaygroundViewModel @Inject constructor(
 
     fun timeMachine(): TimeMachine.Result = TimeMachine.groupByDecade(pool())
 
+    /** 有歌的年份 + 每年首数（新→旧），时光机年份选择器用 */
+    fun timeMachineYears(): List<Pair<Int, Int>> = TimeMachine.yearCounts(pool())
+
+    /** 某一年的歌，点年份进详情用 */
+    fun timeMachineSongsOfYear(year: Int): List<Song> =
+        TimeMachine.songsOfYear(pool(), year)
+
     // ---------------------------------------------------------- 双耳双歌
 
     /** 选歌带资料库池作这只耳朵的队列，播完自动续播 */

@@ -8,6 +8,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -85,6 +86,8 @@ data class MetronomeUiState(
     val volume: Float = 0.8f,
     val beatInBar: Int = -1,
     val beatPhase: Float = 0f,
+    /** 本轮点按测 BPM 已点的下数；测出 BPM 后直接写进 [bpm] */
+    val tapCount: Int = 0,
     val error: String? = null,
 )
 
@@ -344,10 +347,42 @@ class ProToolsViewModel @Inject constructor(
     @Volatile
     private var metronomeStopRequested = false
 
+    /** 滑杆手动改 BPM：作废未测完的点按序列，免得下一下点按把旧节奏带回来 */
     fun setMetronomeBpm(bpm: Float) {
+        tapTimesMs = emptyList()
+        applyMetronomeBpm(bpm, tapCount = 0)
+    }
+
+    private fun applyMetronomeBpm(bpm: Float, tapCount: Int) {
         val clamped = bpm.coerceIn(NativeMetronome.MIN_BPM, NativeMetronome.MAX_BPM)
-        _metronome.update { it.copy(bpm = clamped) }
+        _metronome.update { it.copy(bpm = clamped, tapCount = tapCount) }
         pushMetronomeParams()
+    }
+
+    private var tapTimesMs: List<Long> = emptyList()
+
+    /**
+     * 点按测 BPM：跟着节拍连点，满 3 下起把测得 BPM 实时设进节拍器
+     * （运行中也不跳拍，内核改参即可）。停顿超过可测间隔上限
+     * （[TunerLogic.tapTempoBpm] 只认 200–2000ms 间隔）视为新一轮，
+     * 只保留最近几下，节奏变了能跟上。
+     */
+    fun tapTempo(nowMs: Long = SystemClock.elapsedRealtime()) {
+        val continuing = tapTimesMs.lastOrNull()
+            ?.let { nowMs - it <= TAP_MAX_GAP_MS } == true
+        tapTimesMs = ((if (continuing) tapTimesMs else emptyList()) + nowMs)
+            .takeLast(TAP_KEEP)
+        val measured = TunerLogic.tapTempoBpm(tapTimesMs)
+        if (measured != null) {
+            applyMetronomeBpm(measured, tapCount = tapTimesMs.size)
+        } else {
+            _metronome.update { it.copy(tapCount = tapTimesMs.size) }
+        }
+    }
+
+    fun resetTapTempo() {
+        tapTimesMs = emptyList()
+        _metronome.update { it.copy(tapCount = 0) }
     }
 
     fun setMetronomeBeats(beatsPerBar: Int) {
@@ -393,7 +428,10 @@ class ProToolsViewModel @Inject constructor(
         metronomeCore?.stop()
         metronomeJob?.cancel()
         metronomeJob = null
-        _metronome.update { it.copy(running = false, beatInBar = -1, beatPhase = 0f) }
+        tapTimesMs = emptyList()
+        _metronome.update {
+            it.copy(running = false, beatInBar = -1, beatPhase = 0f, tapCount = 0)
+        }
     }
 
     /**
@@ -484,5 +522,11 @@ class ProToolsViewModel @Inject constructor(
         const val ANALYZER_INTERVAL_MS = 66L
         const val METRONOME_SAMPLE_RATE = 44_100
         const val METRONOME_CHUNK = 1024
+
+        /** 点按间隔超过它（=30 BPM 的一拍）视为停手，下一轮重新测 */
+        const val TAP_MAX_GAP_MS = 2_000L
+
+        /** 只拿最近几下算中位数，节奏漂移时跟得上 */
+        const val TAP_KEEP = 8
     }
 }

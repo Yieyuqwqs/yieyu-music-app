@@ -3,8 +3,8 @@ package com.yieyu.core.domain.model
 import com.yieyu.core.domain.repository.isLocalFile
 
 /**
- * 智能离线缓存：常听的歌自动下到 App 缓存目录，播放时优先走本地
- * 文件（断网也能播），空间上限与流量策略由用户控制。
+ * 智能离线缓存：常听的歌自动下到 App 缓存目录，联网解析失败
+ * 时用本地文件兜底（断网也能播），空间上限与流量策略由用户控制。
  *
  * 本文件是全部纯策略（候选选择/淘汰/网络判定/索引编解码），放
  * domain 是为了 JVM 单测能钉住边界；真正的下载与文件 IO 在
@@ -76,9 +76,11 @@ object SmartCachePolicy {
     const val MAX_PER_ROUND = 10
 
     /**
-     * 选本轮要缓存的候选：常听（次数达标）且还没缓存、不是本地文件，
-     * 按「次数 → 收听时长 → 最近」排序，与听歌统计榜单同口径。
-     * 已缓存的歌不在候选里（调用方负责刷新它们的 lastUsedAt）。
+     * 选本轮要缓存的候选：常听（次数达标）且不在 [cachedKeys]、
+     * 不是本地文件，按「次数 → 收听时长 → 最近」排序，与听歌
+     * 统计榜单同口径。调用方传「音质已达所选档」的键集（见
+     * [preferCached]），低于所选档的已缓存歌由此重新进候选升级；
+     * 全部已缓存键的 lastUsedAt 刷新也由调用方负责。
      */
     fun candidates(
         stats: ListeningStatsSnapshot,
@@ -143,9 +145,10 @@ object SmartCachePolicy {
     }
 
     /**
-     * 播放时能不能用这份缓存：缓存音质不低于用户所选音质时优先用
-     * （离线/省流）；低于所选时只作断网兜底（解析失败才回退），
-     * 不悄悄把用户选的 FLAC 降成 320k 还不标注。
+     * 这份缓存音质是否已达所选档：不低于所选时无需重缓存；低于
+     * 时重新进候选升级（如调高缓存音质后的旧 STANDARD）。只判定
+     * 缓存达标与否，不改变播放顺序——播放联网优先、解析失败才
+     * 用本地文件兜底并标注实际音质（UrlResolver 旧版口径）。
      */
     fun preferCached(cachedQuality: AudioQuality, requested: AudioQuality): Boolean =
         cachedQuality.ordinal >= requested.ordinal

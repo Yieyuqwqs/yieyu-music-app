@@ -78,7 +78,7 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                         )
                         Text(
                             text = "常听的歌（有效播放满 ${SmartCachePolicy.MIN_PLAY_COUNT} 次）" +
-                                "自动缓存到本机，播放优先走本地文件，断网也能播",
+                                "自动缓存到本机，断网或解析失败时用本地文件兜底",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -159,7 +159,8 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                     },
                 )
                 Text(
-                    text = "播放所选音质高于缓存时联网取高档，断网才用缓存兜底并标注实际音质",
+                    text = "调高缓存音质后，低于新档的已缓存歌会自动重新缓存升级；" +
+                        "播放所选音质高于缓存时联网取高档，断网才用缓存兜底并标注实际音质",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -63,6 +63,7 @@ import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
+import com.yieyu.core.domain.util.PinyinAnnotator
 import com.yieyu.core.ui.AccentSwatches
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSegmented
@@ -452,7 +453,7 @@ private fun LyricTypographySection(
     )
     SettingsToggleRow(
         title = "汉字拼音注音",
-        hint = "本地拼音表逐字注音（约 5000 常用字，不联网）；" +
+        hint = "本地拼音表逐字注音（${PinyinAnnotator.TABLE_SIZE} 常用字，不联网）；" +
             "多音字取常用读音，生僻字不注音，可能与语境不符",
         checked = settings.lyricPinyinEnabled,
         onChange = viewModel::setPinyinEnabled,

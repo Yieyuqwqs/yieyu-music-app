@@ -32,15 +32,11 @@ class NotificationThrottle {
     var rendered: Int = 0
         private set
 
-    /** @return true 表示需要重建 */
-    fun shouldRender(key: Key): Boolean {
-        if (key == lastKey) return false
-        lastKey = key
-        rendered++
-        return true
-    }
-
-    /** 只判断不提交：构建成功后才 commit，瞬时失败不会被缓存成永久降级 */
+    /**
+     * 只判断不提交：构建成功后才 [commit]，瞬时失败不会被缓存成永久降级。
+     * 这里刻意不提供「判断+提交」合一的快捷方法——通知构建可能失败，
+     * 合一写法会在构建前就把指纹记下，失败后同语义永远不再重试。
+     */
     fun needsRender(key: Key): Boolean = key != lastKey
 
     fun commit(key: Key) {

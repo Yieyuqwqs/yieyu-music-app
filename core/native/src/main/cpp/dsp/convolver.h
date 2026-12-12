@@ -8,8 +8,9 @@
 //   1. 接受 1 / 2 / 4 声道 IR。4 声道走真立体声矩阵（L→L, L→R, R→L, R→R）；
 //      2 声道不再"混成单声道"。
 //   2. IR 采样率与会话不同时先重采样（窗口 sinc，半径 24）。
-//   3. 归一化用老项目的参考量级：-49 dBFS / rms × 44100/rate × (4 声道减半)。
-//      上一版 0.1/rms 实测比老项目响 23 dB。
+//   3. 归一化用老项目的参考量级：-58 dBFS / rms × 44100/rate × (4 声道减半)。
+//      曾改到 -49（+9dB）：真实房间 IR 实测湿声单独就比干声响 +2~+4dB，
+//      再乘房间 wetGain 0.8~2.4 必然软限幅糊成一团，已回老标定。
 //   4. 长度上限 4 秒（再长内存与 CPU 都不值得）。
 //
 // 关键约束：
@@ -113,14 +114,20 @@ private:
 
 class ConvolverCore {
 public:
-    /** 外层块 256 帧、FFT 512 点（2× 块长，重叠相加）。44.1k 下多 5.8ms 延迟，听不出 */
-    static constexpr int kBlock = 256;
-    static constexpr int kFft = 512;
+    /** 外层块 512 帧、FFT 1024 点（2× 块长，重叠相加）。
+     *  老项目是非均匀分区（128/1024/8192 三档）+ 实数 FFT；移植成均匀
+     *  256 块 + 全复数谱后，4 秒立体声 IR 实测占桌面单核 35%、手机
+     *  音频线程必然欠载爆音。块长翻倍 + 只算半谱（实信号共轭对称）
+     *  把 MAC 砍到 1/4；湿声多 11.6ms 预延迟（干声不延迟），
+     *  对混响听感是自然的 pre-delay。 */
+    static constexpr int kBlock = 512;
+    static constexpr int kFft = 1024;
+    static constexpr int kBins = kFft / 2 + 1;  // 实信号只需半谱
     static constexpr int kMaxPartitions = 1024;
-    // 实时 MAC 预算：每块 flops ≈ paths*partitions*kFft*4，块率 = rate/kBlock，
-    // 即 paths*partitions*8*rate flops/s。192k 下 1024 分区 4 路径约 6.3 GFLOPS
-    // 必然爆实时线程；按预算截断分区（截尾）而不是整段拒绝或硬扛。
-    static constexpr long long kFlopBudget = 1200000000LL;
+    // 实时 MAC 预算：flops/s ≈ paths*partitions*kBins*8*rate/kBlock。
+    // 预算按手机大核留足余量（同线程还跑整条 DSP 链），超预算截尾
+    // 而不是整段拒绝或硬扛到欠载。
+    static constexpr long long kFlopBudget = 600000000LL;
 
     ConvolverCore()
         : acc_l_re_(kFft, 0.0f), acc_l_im_(kFft, 0.0f), acc_r_re_(kFft, 0.0f), acc_r_im_(kFft, 0.0f),
@@ -153,7 +160,7 @@ public:
      * 装载脉冲响应（与老项目 PartitionedConvolver / WaveImpulse 对齐）：
      *  1. 接受 1 / 2 / 4 声道，4 声道走真立体声矩阵。
      *  2. IR 采样率与会话不同时先重采样（窗口 sinc，半径 24）。
-     *  3. 归一化 -49 dBFS / rms × 44100/rate × (4 声道减半)。
+     *  3. 归一化 -58 dBFS / rms × 44100/rate × (4 声道减半)。
      *  4. 长度上限 4 秒——在拷贝/重采样之前就查，超限直接拒绝。
      *
      * 线程安全（真同步，不再靠 busy 旗标猜）：
@@ -197,8 +204,8 @@ public:
 
         const int tap_count = ir_channels == 4 ? 4 : 2;
         int partitions = (work_frames + kBlock - 1) / kBlock;
-        const long long mac_cap =
-            kFlopBudget / (8LL * (long long) sample_rate * (long long) tap_count);
+        const long long mac_cap = kFlopBudget * kBlock /
+            (8LL * kBins * (long long) sample_rate * (long long) tap_count);
         const int partition_cap = (int) std::min<long long>(kMaxPartitions, std::max<long long>(1, mac_cap));
         if (partitions > partition_cap) partitions = partition_cap;  // 截尾保实时
         if (partitions <= 0) return false;
@@ -209,10 +216,10 @@ public:
         for (size_t i = 0; i < total; ++i) power += (double) work[i] * (double) work[i];
         double rms = std::sqrt(power / (double) total);
         if (rms < 0.000125) rms = 0.000125;
-        /* 电平标定：-58 时密集 IR + 房间校准 wetGain(0.8~0.9) 湿声仅
-         * 约 -15dB（主机噪声 IR 实测），真机听感「卷积不起作用」；
-         * -49 湿声约 -6dB，混音软限幅兜底大 wetGain 不硬削。 */
-        const double scale = std::pow(10.0, -49.0 * 0.05) / rms * 44100.0 / (double) sample_rate *
+        /* 电平标定与老项目一致（-58）：房间校准 wetGain 正是按这个
+         * 标定配的。-49 时真实房间湿声单独 +2~+4dB（主机实测），
+         * 再乘 wetGain 必糊；合成 IR 的 wetGain 也是同口径校准。 */
+        const double scale = std::pow(10.0, -58.0 * 0.05) / rms * 44100.0 / (double) sample_rate *
                              (ir_channels == 4 ? 0.5 : 1.0);
 
         struct Tap { int in_ch; int out_ch; int ir_ch; };
@@ -228,39 +235,36 @@ public:
             if (!next->fft.init(kFft)) { delete next; return false; }
             next->partitions = partitions;
             next->paths.resize((size_t) tap_count);
+            std::vector<float> re((size_t) kFft), im((size_t) kFft);
             for (int t = 0; t < tap_count; ++t) {
                 Path &path = next->paths[(size_t) t];
                 path.in_ch = taps[t].in_ch;
                 path.out_ch = taps[t].out_ch;
-                path.h_re.assign((size_t) partitions, std::vector<float>((size_t) kFft, 0.0f));
-                path.h_im.assign((size_t) partitions, std::vector<float>((size_t) kFft, 0.0f));
+                path.h_re.assign((size_t) partitions * kBins, 0.0f);
+                path.h_im.assign((size_t) partitions * kBins, 0.0f);
                 for (int part = 0; part < partitions; ++part) {
                     const int start = part * kBlock;
                     const int count = std::min(kBlock, used_frames - start);
-                    std::vector<float> re((size_t) kFft, 0.0f);
-                    std::vector<float> im((size_t) kFft, 0.0f);
+                    std::fill(re.begin(), re.end(), 0.0f);
+                    std::fill(im.begin(), im.end(), 0.0f);
                     for (int i = 0; i < count; ++i) {
                         const size_t src = (size_t) (start + i) * (size_t) ir_channels +
                                            (size_t) taps[t].ir_ch;
                         re[(size_t) i] = (float) ((double) work[src] * scale);
                     }
                     next->fft.forward(re.data(), im.data());
-                    path.h_re[(size_t) part] = std::move(re);
-                    path.h_im[(size_t) part] = std::move(im);
+                    std::copy_n(re.begin(), kBins, path.h_re.begin() + (size_t) part * kBins);
+                    std::copy_n(im.begin(), kBins, path.h_im.begin() + (size_t) part * kBins);
                     if (part == 0) {
-                        for (int k = 0; k < kFft; ++k) {
-                            h_peak = std::max(h_peak, std::fabs(path.h_re[0][(size_t) k]));
+                        for (int k = 0; k < kBins; ++k) {
+                            h_peak = std::max(h_peak, std::fabs(re[(size_t) k]));
                         }
                     }
                 }
             }
-            next->x_re.assign(2, std::vector<std::vector<float>>());
-            next->x_im.assign(2, std::vector<std::vector<float>>());
             for (int ch = 0; ch < 2; ++ch) {
-                next->x_re[(size_t) ch].assign((size_t) partitions,
-                                               std::vector<float>((size_t) kFft, 0.0f));
-                next->x_im[(size_t) ch].assign((size_t) partitions,
-                                               std::vector<float>((size_t) kFft, 0.0f));
+                next->x_re[ch].assign((size_t) partitions * kBins, 0.0f);
+                next->x_im[ch].assign((size_t) partitions * kBins, 0.0f);
             }
         } catch (...) {
             delete next;  // 失败：旧核未动，ready 不变
@@ -362,8 +366,10 @@ private:
     struct Path {
         int in_ch = 0;
         int out_ch = 0;
-        std::vector<std::vector<float>> h_re;
-        std::vector<std::vector<float>> h_im;
+        // 扁平连续存储 [partitions][kBins]：热路径无指针追逐、可向量化，
+        // 装载也从上千次小分配变成每路径两次。
+        std::vector<float> h_re;
+        std::vector<float> h_im;
     };
 
     /** 一套完整卷积核：装载时建好、交换后不可变（x 历史仅音频线程写） */
@@ -371,8 +377,8 @@ private:
         FftRadix2 fft;
         std::vector<Path> paths;
         int partitions = 0;
-        std::vector<std::vector<std::vector<float>>> x_re;  // [2][partitions][kFft]
-        std::vector<std::vector<std::vector<float>>> x_im;
+        std::vector<float> x_re[2];  // [2][partitions][kBins] 扁平
+        std::vector<float> x_im[2];
     };
 
     static float to_float(int16_t v) { return (float) v / 32768.0f; }
@@ -402,6 +408,9 @@ private:
             return false;
         }
         const int radius = 24;
+        // 带限插值：降采样时截止随比例收窄，否则 IR 高频混叠成假反射
+        // （老项目 WaveImpulse 有 cutoff，移植时丢了）。
+        const double cutoff = std::min(1.0, (double) to_rate / (double) from_rate) * 0.95;
         for (int i = 0; i < out_frames; ++i) {
             const double center = (double) i * step;
             const int base = (int) std::floor(center);
@@ -412,8 +421,8 @@ private:
                     const int j = base + k;
                     if (j < 0 || j >= frames) continue;
                     const double x = center - (double) j;
-                    const double window = 0.5 + 0.5 * std::cos(M_PI * (double) k / (double) (radius + 1));
-                    const double w = sinc(x) * window;
+                    const double window = 0.5 + 0.5 * std::cos(M_PI * x / (double) radius);
+                    const double w = cutoff * sinc(x * cutoff) * window;
                     const float v = src[(size_t) j * (size_t) channels + (size_t) c];
                     acc += (double) (std::isfinite(v) ? v : 0.0f) * w;
                     weight_sum += w;
@@ -429,12 +438,8 @@ private:
     /** 仅音频线程调用（process 内） */
     void clear_audio_state(Kernel *kernel) {
         if (kernel != nullptr) {
-            for (auto &ring : kernel->x_re) {
-                for (auto &slot : ring) std::fill(slot.begin(), slot.end(), 0.0f);
-            }
-            for (auto &ring : kernel->x_im) {
-                for (auto &slot : ring) std::fill(slot.begin(), slot.end(), 0.0f);
-            }
+            for (auto &ring : kernel->x_re) std::fill(ring.begin(), ring.end(), 0.0f);
+            for (auto &ring : kernel->x_im) std::fill(ring.begin(), ring.end(), 0.0f);
         }
         std::fill(acc_l_re_.begin(), acc_l_re_.end(), 0.0f);
         std::fill(acc_l_im_.begin(), acc_l_im_.end(), 0.0f);
@@ -465,18 +470,22 @@ private:
 
     void process_block(Kernel &kernel) {
         const int partitions = kernel.partitions;
+        // 输入谱只存半谱；全谱工作缓冲复用 acc 的后半段镜像补齐
         for (int ch = 0; ch < 2; ++ch) {
             const std::vector<float> &source = ch == 0 ? in_l_ : in_r_;
-            const int slot = hist_pos_ % partitions;
-            std::vector<float> &rex = kernel.x_re[(size_t) ch][(size_t) slot];
-            std::vector<float> &imx = kernel.x_im[(size_t) ch][(size_t) slot];
+            std::vector<float> &rex = ch == 0 ? acc_l_re_ : acc_r_re_;
+            std::vector<float> &imx = ch == 0 ? acc_l_im_ : acc_r_im_;
             std::fill(rex.begin(), rex.end(), 0.0f);
             std::fill(imx.begin(), imx.end(), 0.0f);
             for (int i = 0; i < kBlock; ++i) rex[(size_t) i] = source[(size_t) i];
             kernel.fft.forward(rex.data(), imx.data());
+            float *dst_re = kernel.x_re[ch].data() + (size_t) (hist_pos_ % partitions) * kBins;
+            float *dst_im = kernel.x_im[ch].data() + (size_t) (hist_pos_ % partitions) * kBins;
+            std::copy_n(rex.begin(), kBins, dst_re);
+            std::copy_n(imx.begin(), kBins, dst_im);
             if (ch == 0) {
                 float peak = dbg_x_peak_.load(std::memory_order_relaxed);
-                for (int k = 0; k < kFft; ++k) peak = std::max(peak, std::fabs(rex[(size_t) k]));
+                for (int k = 0; k < kBins; ++k) peak = std::max(peak, std::fabs(rex[(size_t) k]));
                 dbg_x_peak_.store(peak, std::memory_order_relaxed);
             }
         }
@@ -487,30 +496,40 @@ private:
         std::fill(acc_r_im_.begin(), acc_r_im_.end(), 0.0f);
 
         for (const Path &path : kernel.paths) {
-            std::vector<float> &acc_re = path.out_ch == 0 ? acc_l_re_ : acc_r_re_;
-            std::vector<float> &acc_im = path.out_ch == 0 ? acc_l_im_ : acc_r_im_;
+            float *__restrict acc_re = (path.out_ch == 0 ? acc_l_re_ : acc_r_re_).data();
+            float *__restrict acc_im = (path.out_ch == 0 ? acc_l_im_ : acc_r_im_).data();
+            const float *x_re = kernel.x_re[path.in_ch].data();
+            const float *x_im = kernel.x_im[path.in_ch].data();
             for (int part = 0; part < partitions; ++part) {
                 int idx = hist_pos_ - part;
                 while (idx < 0) idx += partitions;
-                const std::vector<float> &xr = kernel.x_re[(size_t) path.in_ch][(size_t) idx];
-                const std::vector<float> &xi = kernel.x_im[(size_t) path.in_ch][(size_t) idx];
-                const std::vector<float> &hr = path.h_re[(size_t) part];
-                const std::vector<float> &hi = path.h_im[(size_t) part];
-                for (int k = 0; k < kFft; ++k) {
-                    acc_re[(size_t) k] += hr[(size_t) k] * xr[(size_t) k] - hi[(size_t) k] * xi[(size_t) k];
-                    acc_im[(size_t) k] += hr[(size_t) k] * xi[(size_t) k] + hi[(size_t) k] * xr[(size_t) k];
+                const float *__restrict xr = x_re + (size_t) idx * kBins;
+                const float *__restrict xi = x_im + (size_t) idx * kBins;
+                const float *__restrict hr = path.h_re.data() + (size_t) part * kBins;
+                const float *__restrict hi = path.h_im.data() + (size_t) part * kBins;
+                for (int k = 0; k < kBins; ++k) {
+                    acc_re[k] += hr[k] * xr[k] - hi[k] * xi[k];
+                    acc_im[k] += hr[k] * xi[k] + hi[k] * xr[k];
                 }
             }
         }
 
         {
             float peak = dbg_acc_peak_.load(std::memory_order_relaxed);
-            for (int k = 0; k < kFft; ++k) peak = std::max(peak, std::fabs(acc_l_re_[(size_t) k]));
+            for (int k = 0; k < kBins; ++k) peak = std::max(peak, std::fabs(acc_l_re_[(size_t) k]));
             dbg_acc_peak_.store(peak, std::memory_order_relaxed);
         }
 
-        kernel.fft.inverse(acc_l_re_.data(), acc_l_im_.data());
-        kernel.fft.inverse(acc_r_re_.data(), acc_r_im_.data());
+        // 半谱镜像成共轭全谱再逆变换（实信号的另一半不存也不算）
+        for (int ch = 0; ch < 2; ++ch) {
+            std::vector<float> &re = ch == 0 ? acc_l_re_ : acc_r_re_;
+            std::vector<float> &im = ch == 0 ? acc_l_im_ : acc_r_im_;
+            for (int k = 1; k < kFft / 2; ++k) {
+                re[(size_t) (kFft - k)] = re[(size_t) k];
+                im[(size_t) (kFft - k)] = -im[(size_t) k];
+            }
+            kernel.fft.inverse(re.data(), im.data());
+        }
 
         float peak = 0.0f;
         for (int i = 0; i < kBlock; ++i) {
