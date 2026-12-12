@@ -636,13 +636,6 @@ class ExoMusicPlayer @Inject constructor(
     /** 已试过 http 回退的歌（key 带代次语义：换队列时清空），防止失败后无限回退 */
     private val fallbackTried = mutableSetOf<String>()
 
-    /**
-     * 流级播放失败计数（直链拿到了但播不动：CDN 403/地区拦截在流上暴露）。
-     * 第一次多半是直链过期，同音质重解析即可；第二次还失败才跨平台换源，
-     * 免得一次网络抖动就把来源换掉。换队列清空、播通清该曲。
-     */
-    private val streamFailureCounts = mutableMapOf<String, Int>()
-
     /** 用户选的音质档位；省流量封顶只影响解析时用的档位，不改这个值 */
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
@@ -707,7 +700,7 @@ class ExoMusicPlayer @Inject constructor(
                 )
             }
             // 实际音质/来源/换源标注同属一条缓存条目，一次 peek 取齐：
-            // 预取/预热时已换源的歌，切到它时标注不能丢（更不能冒充原平台）
+            // 手动换源过的歌切到它时标注不能丢（更不能冒充原平台）
             val cached = urlResolver.peek(
                 UrlResolver.keyOf(keyOf(songs[index]), qualityFor(songs[index])),
             )
@@ -763,7 +756,6 @@ class ExoMusicPlayer @Inject constructor(
                             "playWhenReady=${exoPlayer.playWhenReady}",
                     )
                     consecutiveFailures = 0
-                    _state.value.currentSong?.let { streamFailureCounts.remove(keyOf(it)) }
                     updateState {
                         val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: it.durationMs
                         it.copy(isBuffering = false, durationMs = duration)
@@ -946,7 +938,6 @@ class ExoMusicPlayer @Inject constructor(
         // 降档记录只属于上一条队列，换队列重播不该还是降档版
         effectiveQuality.clear()
         fallbackTried.clear()
-        streamFailureCounts.clear()
         // 换队列前把上一首播客进度落盘（ticker 节流可能还没记到最新）
         recordPodcastProgress(
             _state.value.currentSong,
@@ -1006,8 +997,8 @@ class ExoMusicPlayer @Inject constructor(
         startPlaybackService()
         persist()
 
-        // 秒播快路径：本地文件 / 直链已在缓存（搜索预解析命中、刚播过、
-        // 智能离线缓存文件）时同步落地 prepare，不进解析协程——点击这一帧
+        // 秒播快路径：本地文件 / 直链已在缓存（刚播过）时同步落地
+        // prepare，不进解析协程——点击这一帧
         // 就开始读文件/拉流。上面的状态更新已乐观完成（currentSong 已切、
         // isBuffering=true、playWhenReady=true），UI 不等解析先反馈。
         val immediate = immediateFirstUrl(songs[index])
@@ -1039,8 +1030,8 @@ class ExoMusicPlayer @Inject constructor(
 
     /**
      * 首曲零等待地址：本地文件直通（SAF Uri 即直链，不联网不解析）；
-     * 网络曲查 UrlResolver 缓存（含智能离线缓存的 file: 条目，
-     * peek 内部已判过期与音质达标）。命中顺带把实际音质/来源写进
+     * 网络曲只查 UrlResolver 直链缓存（peek 不返回智能离线文件
+     * 顶替，离线只作联网解析失败兜底）。命中顺带把实际音质/来源写进
      * 状态（与 resolveCatching 命中时同一口径）。未命中返回 null，
      * 走正常异步解析——绝不在这里联网。
      */
@@ -1092,10 +1083,9 @@ class ExoMusicPlayer @Inject constructor(
                 "playWhenReady=$desiredPlayWhenReady",
         )
         if (first == null) {
-            // 首曲解析已穷尽通道链+降档+换源（且有总超时）：绝不
-            // prepare 懒解析地址再触发 warmUp→recover 把整链重跑
-            // 最多 7 遍——那正是「无限缓冲」的放大器。直接进
-            // recover 的收尾（自动跳下一首或显示通道明细+重试）。
+            // 首曲解析已失败：绝不 prepare 懒解析地址再触发
+            // warmUp→recover 把解析整链重跑——解析失败直接收尾
+            // （自动跳下一首或显示通道明细+重试），不重跑。
             exoPlayer.playWhenReady = desiredPlayWhenReady
             updateState { it.copy(isQualitySwitching = false) }
             // recover 是 suspend：快路径永不进这里（first 非空），
@@ -1135,21 +1125,16 @@ class ExoMusicPlayer @Inject constructor(
 
     /**
      * resolve 的包装：CancellationException 必须放行，不能吞掉结构化并发。
-     * [timeoutMs] 非空时作为本次解析总预算（自愈链传剩余预算对齐总封顶）。
+     * 不套解析总超时、不自动跨平台换源（UrlResolver 旧版默认口径）。
      * Error 也收成失败结果：解析层抛 LinkageError 之类不能炸掉
-     * 播放协程、更不能跳过自愈/换源收尾（OOM 类除外，原样上抛）。
+     * 播放协程、更不能跳过自愈收尾（OOM 类除外，原样上抛）。
      */
     private suspend fun resolveCatching(
         song: Song,
         quality: AudioQuality,
         force: Boolean = false,
-        timeoutMs: Long? = null,
     ): ResolveOutcome = try {
-        val resolved = if (timeoutMs == null) {
-            urlResolver.resolve(song, quality, force = force)
-        } else {
-            urlResolver.resolve(song, quality, force = force, timeoutMs = timeoutMs)
-        }
+        val resolved = urlResolver.resolve(song, quality, force = force)
         ResolveOutcome(resolved.also { cached ->
             if (_state.value.currentSong?.let { keyOf(it) } == keyOf(song)) {
                 updateState {
@@ -1263,7 +1248,7 @@ class ExoMusicPlayer @Inject constructor(
      * 列表可见投机预解析（搜索结果等）：只前 1~2 首、计费/省流量
      * 口径见 [PrefetchPolicy]。同一批候选 30 秒内不重复投机
      * （页面重组/返回会反复触发），两次投机至少间隔 800ms
-     * 防连搜刷解析通道；已在缓存（含离线文件）的跳过——
+     * 防连搜刷解析通道；已在直链缓存的跳过——
      * 点击时 immediateFirstUrl 直接命中，不必再打解析。
      * 预解析与真点击同 key single-flight：点下去正好接上在飞的
      * 那次解析，不重复打网络。失败静默（UrlResolver.prefetch 口径）。
@@ -1468,6 +1453,9 @@ class ExoMusicPlayer @Inject constructor(
             index,
             exoPlayer.currentPosition.coerceAtLeast(0L),
             playWhenReady = true,
+            // 离线兜底 file: 不进直链缓存，必须把地址直接带进重建，
+            // 否则懒解析 peek 未命中又打转回解析
+            currentResolvedUrl = outcome.cached.url,
         )
     }
 
@@ -1758,6 +1746,7 @@ class ExoMusicPlayer @Inject constructor(
             index,
             exoPlayer.currentPosition.coerceAtLeast(0L),
             exoPlayer.playWhenReady,
+            currentResolvedUrl = outcome.cached?.url,
         )
         updateState { it.copy(isQualitySwitching = false) }
     }
@@ -3293,7 +3282,12 @@ class ExoMusicPlayer @Inject constructor(
             "warmUp resolved=${outcome.cached != null} " +
                 "exoState=${exoPlayer.playbackState}",
         )
-        if (outcome.cached != null) {
+        if (outcome.cached != null && outcome.cached.url.startsWith("file:")) {
+            // 联网失败的离线兜底：file: 不进直链缓存，懒解析 peek
+            // 查不到，只 prepare 会 UrlNotReady→warmUp 打转。
+            // 直接带地址重建当前曲落地。
+            rebuildCurrent(resolvedUrl = outcome.cached.url)
+        } else if (outcome.cached != null) {
             // 非 IDLE 也 prepare（见 WarmUpPreparePolicy）：BUFFERING
             // 时不 prepare 会卡缓冲；READY/BUFFERING 下
             // 对已 prepared 的源是无操作，不打断正在播的流
@@ -3307,22 +3301,20 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /**
-     * 播放失败自愈：
-     * 1. 清缓存后先以**同音质** force 重解析一次（直链过期是最常见原因，
-     *    不该一上来就永久降档），
-     * 2. 还不行再逐档降音质（只影响这一首），
-     * 3. 到底了还不行 → 跳过；单曲循环/队列只有一首/暂停意图 → 只报错不跳不播。
-     * 全队列连续失败达到队列长度就停下，不能 wrap 着无限跳歌。
+     * 播放失败自愈（旧版口径）：
+     * 1. https 拉不动先回退原始 http 地址（[tryCleartextFallback]）；
+     * 2. 清缓存后**逐档降音质** force 重解析（只影响这一首）；
+     * 3. 降到底还不行 → 跳过这首；单曲循环/队列只有一首/暂停
+     *    意图 → 只报错不跳不播。全队列连续失败达到队列长度就
+     *    停下，不能 wrap 着无限跳歌。
+     * 不做同音质重试、不自动跨平台换源、不套自愈总预算封顶：
+     * 慢但能回的解析等它回来（各通道自带单请求预算）。
      *
-     * [resolveError] 非空 = 纯解析失败（通道链+降档+换源已穷尽且有
-     * 总超时）：跳过全部重解析直接收尾——以前这里同音质+逐档把整链
-     * 再跑最多 5 遍，是「无限缓冲」的放大器。[failureMessage] 是
-     * 流级失败的人读原因，仍走重解析自愈。
-     * 流级自愈本身也有总预算 [RECOVER_TIMEOUT_MS]，到点收尾报错；
-     * 每步解析只拿到剩余预算，单步不能把总封顶顶穿。
+     * [resolveError] 非空 = 纯解析失败（通道链已穷尽）：直接收尾
+     * 跳歌/报错，不再把解析整链重跑一遍。[failureMessage] 是流级
+     * 失败的人读原因，仍走上面的降档自愈。
      * 明确无链（试听/无版权/404 类，见 DefinitiveResolveFailure）
-     * 快速失败：同音质重解析内部已自动换源，再逐档降音质跑五遍
-     * 梯子也还是无链，直接收尾跳歌/报错，不白等。
+     * 快速失败：降档再解析也还是无链，直接收尾，不白等。
      */
     private suspend fun recoverFromFailure(
         error: PlaybackException?,
@@ -3335,7 +3327,6 @@ class ExoMusicPlayer @Inject constructor(
         val songKey = keyOf(song)
         val message = failureMessage ?: error?.message ?: "播放失败"
         var lastResolveError: String? = resolveError
-        val recoverStartedAt = System.currentTimeMillis()
 
         // 失败前先看一眼缓存条目：清缓存之后就查不到了
         val failedEntry = urlResolver.peek(UrlResolver.keyOf(songKey, qualityFor(song)))
@@ -3343,21 +3334,9 @@ class ExoMusicPlayer @Inject constructor(
 
         if (tryCleartextFallback(song, songKey, failedEntry)) return
 
-        // 自愈状态机：每步要么已重建收工（Handled）、要么代次/当前曲已变
-        // 静默收工（Aborted，绝不拿旧歌收尾报错）、要么带着最新错误继续下一步
-        when (val cross = tryCrossSourceRecovery(
-            song, songKey, error, failedEntry, gen, recoverStartedAt, lastResolveError,
-        )) {
-            RecoveryStep.Handled, RecoveryStep.Aborted -> return
-            is RecoveryStep.Continue -> lastResolveError = cross.lastResolveError
-        }
-
-        if (resolveError == null &&
-            System.currentTimeMillis() - recoverStartedAt <= RECOVER_TIMEOUT_MS
-        ) {
+        if (resolveError == null) {
             when (val ladder = runResolveLadder(
-                song, songKey, gen, wasEncrypted, message,
-                recoverStartedAt, lastResolveError,
+                song, songKey, gen, wasEncrypted, lastResolveError,
             )) {
                 RecoveryStep.Handled, RecoveryStep.Aborted -> return
                 is RecoveryStep.Continue -> lastResolveError = ladder.lastResolveError
@@ -3368,16 +3347,12 @@ class ExoMusicPlayer @Inject constructor(
         finishRecoveryFailure(song, message, lastResolveError, wasEncrypted)
     }
 
-    /** 自愈每一步的去向（见 [recoverFromFailure] 状态机说明） */
+    /** 自愈每一步的去向（见 [recoverFromFailure] 说明） */
     private sealed interface RecoveryStep {
         data object Handled : RecoveryStep
         data object Aborted : RecoveryStep
         data class Continue(val lastResolveError: String?) : RecoveryStep
     }
-
-    /** 自愈剩余预算：每步解析/换源只拿剩余量，总封顶真封得住 */
-    private fun recoverRemainingMs(recoverStartedAt: Long): Long =
-        RECOVER_TIMEOUT_MS - (System.currentTimeMillis() - recoverStartedAt)
 
     /**
      * https 直链拉不动：先回退 toHttps 前的 http 地址（不看明文开关），
@@ -3403,118 +3378,38 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /**
-     * 流级失败第二次：直链能拿到但播不动（CDN 403/地区拦截），
-     * 同音质重解析大概率还是同一条死链，改跨平台匹配同曲换源。
-     * 已经是换源在播的歌不再换（候选大概率还是同一个，会打转），
-     * 交给后面的降档/报错如实收尾。
+     * 清缓存后逐档降音质 force 重解析；明确无链快速失败停梯子
+     * （加密直链除外：降档真能拿到明文）。不做同音质重试、
+     * 不自动换源、不套总预算——旧版自愈就这条梯子。
      */
-    private suspend fun tryCrossSourceRecovery(
-        song: Song,
-        songKey: String,
-        error: PlaybackException?,
-        failedEntry: com.yieyu.core.player.playback.CachedUrl?,
-        gen: Long,
-        recoverStartedAt: Long,
-        lastResolveError: String?,
-    ): RecoveryStep {
-        if (error == null || failedEntry?.actualSource != song.source) {
-            return RecoveryStep.Continue(lastResolveError)
-        }
-        val failures = (streamFailureCounts[songKey] ?: 0) + 1
-        streamFailureCounts[songKey] = failures
-        if (failures < 2) return RecoveryStep.Continue(lastResolveError)
-        updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
-        val crossed = try {
-            urlResolver.resolveViaCrossSource(
-                song, qualityFor(song),
-                timeoutMs = recoverRemainingMs(recoverStartedAt).coerceAtLeast(1L),
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: VirtualMachineError) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        }
-        if (isReleased || gen != queueGen) return RecoveryStep.Aborted
-        if (_state.value.currentSong?.let { keyOf(it) } != songKey) {
-            return RecoveryStep.Aborted
-        }
-        if (crossed == null) return RecoveryStep.Continue(lastResolveError)
-        updateState {
-            it.copy(
-                actualQuality = crossed.actualQuality,
-                actualSource = crossed.actualSource,
-                sourceSwitchNote = crossed.sourceSwitchNote,
-            )
-        }
-        rebuildCurrent()
-        return RecoveryStep.Handled
-    }
-
-    /** 同音质重试一次，还不行逐档降音质；明确无链快速失败不跑梯子（加密直链除外） */
     private suspend fun runResolveLadder(
         song: Song,
         songKey: String,
         gen: Long,
         wasEncrypted: Boolean,
-        message: String,
-        recoverStartedAt: Long,
         initialResolveError: String?,
     ): RecoveryStep {
         var lastResolveError = initialResolveError
         urlResolver.invalidate(songKey, qualityFor(song))
-
-        // 同音质重试一次（内部解析失败已自动跨平台换源）
-        val sameQuality = qualityFor(song)
-        updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
-        val sameOutcome = resolveCatching(
-            song, sameQuality, force = true,
-            timeoutMs = recoverRemainingMs(recoverStartedAt).coerceAtLeast(1L),
-        )
-        lastResolveError = sameOutcome.error ?: lastResolveError
-        if (sameOutcome.cached != null) {
-            if (isReleased || gen != queueGen) return RecoveryStep.Aborted
-            if (_state.value.currentSong?.let { keyOf(it) } != songKey) {
-                return RecoveryStep.Aborted
-            }
-            rebuildCurrent()
-            return RecoveryStep.Handled
-        }
-
-        // 明确无链快速失败：换源已在上面这次解析里试过，
-        // 再逐档降音质跑梯子纯属白等，直接收尾。加密直链
-        // 例外——降档真能拿到明文，不许被快速失败砍掉。
-        val definitiveNoLink = !wasEncrypted &&
-            DefinitiveResolveFailure.isDefinitive(sameOutcome.error)
-        if (definitiveNoLink) {
-            logPlaybackWarn(
-                "recover definitive-no-link fast-fail platform=${song.source.name}",
-            )
-        }
-        while (!definitiveNoLink && !isReleased && gen == queueGen) {
-            // 自愈总预算：逐档重解析不能把缓冲拖成分钟级
-            if (recoverRemainingMs(recoverStartedAt) <= 0L) {
-                lastResolveError = "恢复超时（${RECOVER_TIMEOUT_MS / 1000} 秒），" +
-                    (lastResolveError ?: message)
-                break
-            }
+        while (!isReleased && gen == queueGen) {
             val next = degradeQuality(song) ?: break
+            // 降档后的键也清掉：旧的该档直链可能同样已过期/播不动，
+            // force 本就绕缓存读，这里清的是 DataSource peek 的旧条目
+            urlResolver.invalidate(songKey, next)
             updateState { it.copy(isBuffering = it.playWhenReady, error = null) }
-            val outcome = resolveCatching(
-                song, next, force = true,
-                timeoutMs = recoverRemainingMs(recoverStartedAt).coerceAtLeast(1L),
-            )
+            val outcome = resolveCatching(song, next, force = true)
             lastResolveError = outcome.error ?: lastResolveError
             if (outcome.cached != null) {
-                if (gen != queueGen) return RecoveryStep.Aborted
+                if (isReleased || gen != queueGen) return RecoveryStep.Aborted
                 if (_state.value.currentSong?.let { keyOf(it) } != songKey) {
                     return RecoveryStep.Aborted
                 }
-                rebuildCurrent()
+                // 离线兜底 file: 不进直链缓存，地址直接带进重建
+                rebuildCurrent(resolvedUrl = outcome.cached.url)
                 return RecoveryStep.Handled
             }
-            // 降到这一档才暴露明确无链：剩余档位同样无链，停梯子
+            // 这一档暴露明确无链：剩余档位同样无链，停梯子直接收尾。
+            // 加密直链例外——继续降档可能拿到明文。
             if (!wasEncrypted &&
                 DefinitiveResolveFailure.isDefinitive(outcome.error)
             ) {
@@ -3584,7 +3479,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     /** 按当前 Exo 下标/进度/意图重建队列（recover/切音质共用，不吃过期快照） */
-    private fun rebuildCurrent() {
+    private fun rebuildCurrent(resolvedUrl: String? = null) {
         val snapshot = _state.value
         val index = exoPlayer.currentMediaItemIndex
         if (index !in snapshot.queue.indices) return
@@ -3593,15 +3488,27 @@ class ExoMusicPlayer @Inject constructor(
             index,
             exoPlayer.currentPosition.coerceAtLeast(0L),
             exoPlayer.playWhenReady,
+            currentResolvedUrl = resolvedUrl,
         )
     }
 
-    private fun rebuild(queue: List<Song>, index: Int, positionMs: Long, playWhenReady: Boolean) {
+    private fun rebuild(
+        queue: List<Song>,
+        index: Int,
+        positionMs: Long,
+        playWhenReady: Boolean,
+        currentResolvedUrl: String? = null,
+    ) {
         if (isReleased || queue.isEmpty()) return
         val safeIndex = index.coerceIn(0, queue.lastIndex)
         queue.forEach { songRegistry[keyOf(it)] = it }
         exoPlayer.setMediaItems(
-            queue.mapIndexed { i, song -> toMediaItem(i, song) },
+            queue.mapIndexed { i, song ->
+                toMediaItem(
+                    i, song,
+                    resolvedUrl = if (i == safeIndex) currentResolvedUrl else null,
+                )
+            },
             safeIndex,
             positionMs.coerceAtLeast(0L),
         )
@@ -4279,7 +4186,14 @@ class ExoMusicPlayer @Inject constructor(
         val resolved = outcome.cached
         if (isReleased || userTouched || gen != queueGen) return
         exoPlayer.setMediaItems(
-            snapshot.queue.mapIndexed { i, song -> toMediaItem(i, song) },
+            snapshot.queue.mapIndexed { i, song ->
+                toMediaItem(
+                    i, song,
+                    // 离线兜底 file: 不进直链缓存，地址直接带上，
+                    // 否则 prepare 后懒解析 peek 未命中打转
+                    resolvedUrl = if (i == index) resolved?.url else null,
+                )
+            },
             index,
             position,
         )
@@ -4527,9 +4441,6 @@ class ExoMusicPlayer @Inject constructor(
         const val FADE_TICK_MS = 50L
         const val GAPLESS_NEAR_END_MS = 45_000L
         const val GAPLESS_RETRY_MS = 10_000L
-
-        /** 流级失败自愈总预算（同音质+逐档重解析封顶） */
-        const val RECOVER_TIMEOUT_MS = 40_000L
 
         /** 首部静音裁剪余量：位置距内容起点不足 500ms 就不跳了，免得跳过头/抖动 */
         const val HEAD_TRIM_MARGIN_MS = 500L

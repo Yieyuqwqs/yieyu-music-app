@@ -110,7 +110,7 @@ class UrlResolverTest {
     }
 
     @Test
-    fun resolve_originFails_autoCrossSourceWithLabel() = runBlocking {
+    fun resolve_originFails_explicitCrossSourceWithLabel() = runBlocking {
         val target = Song(
             id = "mid1", title = "晴天", artist = "周杰伦",
             durationMs = 269_000L, source = MusicPlatform.QQ,
@@ -124,7 +124,8 @@ class UrlResolverTest {
             },
             searchStub(),
         )
-        val cached = resolver.resolve(target, AudioQuality.HIGH)
+        // 默认不自动换源；显式 allowCrossSource=true 才换
+        val cached = resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
         // 换到了其他平台且如实标注，不冒充 QQ
         assertTrue(cached.actualSource != MusicPlatform.QQ)
         assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
@@ -146,7 +147,7 @@ class UrlResolverTest {
             searchStub(),
         )
         try {
-            resolver.resolve(target, AudioQuality.HIGH)
+            resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
             fail("应抛错")
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("QQ 试听拦截"))
@@ -200,15 +201,69 @@ class UrlResolverTest {
             flaky,
         )
         try {
-            resolver.resolve(target, AudioQuality.HIGH)
+            resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
             fail("第一轮搜索全失败应抛错")
         } catch (_: IllegalStateException) {
             // 预期
         }
         searchRounds = 1
-        val cached = resolver.resolve(target, AudioQuality.HIGH, force = true)
+        val cached = resolver.resolve(
+            target, AudioQuality.HIGH, force = true, allowCrossSource = true,
+        )
         assertTrue(cached.actualSource != MusicPlatform.QQ)
         assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
+    }
+
+    @Test
+    fun resolve_defaultDoesNotAutoCrossSource() = runBlocking {
+        // 旧版口径：原平台失败默认直接抛原错误，不搜其他平台
+        var searches = 0
+        val counting = object : MusicRepository {
+            override suspend fun search(
+                keyword: String,
+                page: Int,
+                pageSize: Int,
+                platform: MusicPlatform?,
+            ): List<Song> {
+                searches++
+                return searchStub().search(keyword, page, pageSize, platform)
+            }
+
+            override suspend fun getPlayUrl(
+                songId: String,
+                quality: AudioQuality,
+                source: MusicPlatform,
+            ): PlayUrl = throw IllegalStateException("stub")
+
+            override suspend fun getLyric(song: Song): Lyric = Lyric.EMPTY
+        }
+        val target = Song(
+            id = "mid1", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val resolver = UrlResolver(
+            PlayUrlProvider { song, _ ->
+                if (song.source == MusicPlatform.QQ) {
+                    throw IllegalStateException("QQ 试听拦截")
+                }
+                ResolvedSource("https://x/${song.source.name}.mp3")
+            },
+            counting,
+        )
+        try {
+            resolver.resolve(target, AudioQuality.HIGH)
+            fail("应抛原平台错误")
+        } catch (e: IllegalStateException) {
+            assertEquals("QQ 试听拦截", e.message)
+        }
+        assertEquals(0, searches)
+
+        // 手动换源入口保留：不先试原平台，直接匹配候选
+        val crossed = resolver.resolveViaCrossSource(target, AudioQuality.HIGH)
+        assertTrue(crossed != null)
+        assertTrue(crossed!!.actualSource != MusicPlatform.QQ)
+        assertTrue(crossed.sourceSwitchNote!!.contains("已换源"))
+        assertTrue(searches > 0)
     }
 
     @Test
@@ -283,7 +338,9 @@ class UrlResolverTest {
     }
 
     @Test
-    fun offlineCache_preferredWhenQualitySufficient() = runBlocking {
+    fun offlineCache_notPreferredOverOnline_peekDoesNotSubstitute() = runBlocking {
+        // 旧版口径：离线缓存音质达标也不优先于联网直链；
+        // peek 不返回离线文件顶替（否则播放器绕过联网直接播本地）
         var networkCalls = 0
         val cachedSong = song("42")
         val resolver = UrlResolver(
@@ -294,42 +351,44 @@ class UrlResolverTest {
             emptyRepository,
             offlineCacheWith(cachedSong, AudioQuality.HIGH),
         )
+        assertNull(resolver.peek(UrlResolver.keyOf("NETEASE|42", AudioQuality.HIGH)))
         val resolved = resolver.resolve(cachedSong, AudioQuality.HIGH)
-        assertEquals(0, networkCalls)
-        assertTrue(resolved.url.startsWith("file:"))
-        assertEquals(AudioQuality.HIGH, resolved.actualQuality)
-        assertTrue(resolved.sourceSwitchNote!!.contains("智能离线缓存"))
-        // peek（DataSource 路径）同样命中本地文件
-        val peeked = resolver.peek(UrlResolver.keyOf("NETEASE|42", AudioQuality.HIGH))
-        assertTrue(peeked!!.url.startsWith("file:"))
-        // 本地文件不按直链 TTL 过期
+        assertEquals(1, networkCalls)
+        assertEquals("https://x/42.mp3", resolved.url)
+
+        // 联网失败才用离线文件兜底，且不写进直链缓存：
+        // peek 仍为 null，下次播放仍先联网
+        val offline = UrlResolver(
+            PlayUrlProvider { _, _ -> throw IllegalStateException("无网络") },
+            emptyRepository,
+            offlineCacheWith(cachedSong, AudioQuality.HIGH),
+        )
+        val fallback = offline.resolve(cachedSong, AudioQuality.HIGH)
+        assertTrue(fallback.url.startsWith("file:"))
+        assertEquals(AudioQuality.HIGH, fallback.actualQuality)
+        assertTrue(fallback.sourceSwitchNote!!.contains("智能离线缓存"))
+        assertNull(offline.peek(UrlResolver.keyOf("NETEASE|42", AudioQuality.HIGH)))
+        // 本地文件条目本身不按直链 TTL 过期
         assertFalse(
-            resolver.isExpired(
-                peeked,
-                peeked.cachedAtMs + UrlResolver.SAFE_TTL_MS + 1,
+            offline.isExpired(
+                fallback,
+                fallback.cachedAtMs + UrlResolver.SAFE_TTL_MS + 1,
             ),
         )
     }
 
     @Test
-    fun resolve_totalTimeout_failsWithVisibleReason() = runBlocking {
-        // 通道卡死（慢网关/自定义源死等）必须在总预算内失败并给出
-        // 用户可见原因，绝不无限缓冲（2026-12-12 真机反馈）
+    fun resolve_noTotalTimeoutByDefault_waitsForSlowProvider() = runBlocking {
+        // 旧版口径：默认不套解析总超时封顶，慢但能回的通道等它回来，
+        // 不掐成「解析超时」（显式传 timeoutMs 才封顶，见下方用例）
         val resolver = UrlResolver(
             PlayUrlProvider { _, _ ->
-                delay(60_000)
-                ResolvedSource("https://x/never.mp3")
+                delay(400)
+                ResolvedSource("https://x/slow.mp3")
             },
         )
-        resolver.resolveTimeoutMs = 300
-        val startedAt = System.currentTimeMillis()
-        try {
-            resolver.resolve(song("slow"), AudioQuality.HIGH, allowCrossSource = false)
-            fail("应超时失败")
-        } catch (e: IllegalStateException) {
-            assertTrue(e.message!!.contains("解析超时"))
-        }
-        assertTrue(System.currentTimeMillis() - startedAt < 10_000)
+        val resolved = resolver.resolve(song("slow"), AudioQuality.HIGH)
+        assertEquals("https://x/slow.mp3", resolved.url)
     }
 
     @Test
@@ -341,7 +400,7 @@ class UrlResolverTest {
             emptyRepository,
             offlineCacheWith(cachedSong, AudioQuality.HIGH),
         )
-        // resolve 前 peek 不给低档缓存（DataSource 拿不到会走 warmUp→resolve 联网取高档）
+        // resolve 前 peek 不给离线缓存顶替（DataSource 拿不到会走 warmUp→resolve 联网取高档）
         assertNull(online.peek(UrlResolver.keyOf("NETEASE|43", AudioQuality.FLAC)))
         val resolved = online.resolve(cachedSong, AudioQuality.FLAC)
         assertEquals("https://x/43.flac", resolved.url)
@@ -365,6 +424,8 @@ class UrlResolverTest {
         )
         assertTrue(fallback.url.startsWith("file:"))
         assertEquals(AudioQuality.HIGH, fallback.actualQuality)
+        // 兜底不进直链缓存，下次仍先联网
+        assertNull(offline.peek(UrlResolver.keyOf("NETEASE|43", AudioQuality.FLAC)))
     }
 
     // ---------------------------------------------------------- 通道竞速
@@ -657,17 +718,6 @@ class UrlResolverTest {
             ResolveRace.CUSTOM_LANE_BUDGET_MS >=
                 CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS + ResolveRace.LANE_BUDGET_SLACK_MS,
         )
-        // 解析总超时必须容得下脚本跑满 + 网关兜底，否则总封顶先掐死
-        assertTrue(
-            UrlResolver.RESOLVE_TIMEOUT_MS >=
-                ResolveRace.CUSTOM_LANE_BUDGET_MS +
-                ResolveRace.GATEWAY_LANE_BUDGET_MS,
-        )
-        // 换源候选预算必须容得下最慢 lane（自定义）+ 宽限封顶
-        assertTrue(
-            UrlResolver.CROSS_CANDIDATE_BUDGET_MS >=
-                ResolveRace.CUSTOM_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS,
-        )
     }
 
     @Test
@@ -729,7 +779,7 @@ class UrlResolverTest {
             },
             searchStub(),
         )
-        val cached = resolver.resolve(target, AudioQuality.HIGH)
+        val cached = resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
         assertTrue(cached.actualSource != MusicPlatform.QQ)
         assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
     }
@@ -761,7 +811,7 @@ class UrlResolverTest {
 
     @Test
     fun resolve_perCallTimeoutBudgetEnforced() = runBlocking {
-        // 自愈链传剩余预算：单次解析不能顶穿总封顶
+        // 显式传 timeoutMs 才封顶（默认不套，见上方慢通道用例）
         val resolver = UrlResolver(
             PlayUrlProvider { _, _ ->
                 delay(60_000)

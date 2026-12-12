@@ -75,8 +75,8 @@ data class PlaybackState(
     val hqStretch: Boolean = false,
     /** 切歌淡入淡出时长 ms：0 = 关 */
     val crossfadeMs: Int = 0,
-    /** 无缝播放开关 */
-    val gaplessEnabled: Boolean = true,
+    /** 无缝播放开关（默认关：不预解析下一首，用户开了才预解析） */
+    val gaplessEnabled: Boolean = false,
     /** 响度均衡开关与目标（Integrated LUFS，-20..-12） */
     val loudnessEnabled: Boolean = false,
     val loudnessTargetDb: Float = -16f,

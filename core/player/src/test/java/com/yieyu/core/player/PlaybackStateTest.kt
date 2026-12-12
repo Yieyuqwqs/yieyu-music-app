@@ -21,6 +21,12 @@ class PlaybackStateTest {
     }
 
     @Test
+    fun gapless_defaultOff_noNextTrackPreResolve() {
+        // 旧版口径：无缝（预解析下一首）默认关，用户开了才预解析
+        assertFalse(PlaybackState().gaplessEnabled)
+    }
+
+    @Test
     fun singleLoop_doesNotWrap() {
         val last = PlaybackState(queue = queue, index = 2, playMode = PlayMode.SINGLE_LOOP)
         assertFalse(last.hasNext)

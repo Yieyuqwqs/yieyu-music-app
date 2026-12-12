@@ -2,9 +2,7 @@ package com.yieyu.music
 
 import android.content.Context
 import android.util.Log
-import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.PlayUrl
-import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.ResolvePlan
@@ -23,15 +21,21 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeout
 
 /**
  * 组装层：domain 的取地址能力 -> player 的 URL 解析入口。
  * 解析结果带请求头（UA/Referer 等），播放器据此防止直链 403。
  *
  * 多解析优先级在这里真生效：执行计划由 domain 的 [ResolvePlan]
- * 按用户排序生成（默认序网关旧路优先、用户排过序则尊重排序，
- * 自定义排网关前就先走自定义），任一阶段成功即用，全部失败
- * 把各通道原因汇总抛出。直连与自定义源由各自模块实现
+ * 生成，串行逐通道尝试、成功即停，永不并行竞速。默认序（用户
+ * 没排过）只走网关旧路，失败直接抛网关错误、不兜底；用户明确
+ * 排过序才按其顺序逐个试，全部失败把各通道原因汇总抛出；
+ * 网关被关掉则其余通道串行。直连与自定义源由各自模块实现
  * [ChannelPlayUrlProvider] 并 @IntoSet 注册后自动入链；
  * 未注册的通道跳过（如实标注在设置页，不假装能解析）。
  * 本地文件不走任何通道：id 里的 SAF Uri 直接就是播放地址。
@@ -75,57 +79,16 @@ abstract class AppModule {
             runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
         }
 
-        // 通道预算与底层 callTimeout 对齐（ResolveRace 单一事实源）：
-        // 直连单请求对齐 10 秒 callTimeout；自定义是多请求脚本，
-        // 预算对齐脚本总预算、不套单请求 callTimeout（沙箱自己钳
-        // 单请求超时并在取消时真关 socket），否则梯子多档会被掐死。
+        // 非网关通道的串行预算与底层 callTimeout 对齐（ResolveRace
+        // 单一事实源，预算本身已含余量）：直连单请求对齐 10 秒
+        // callTimeout；自定义是多请求脚本，预算对齐脚本总预算、
+        // 不套单请求 callTimeout（沙箱自己钳单请求超时并在取消时
+        // 真关 socket），否则梯子多档会被掐死。网关旧路不套预算：
+        // 等它跑完，慢响应不被封顶掐死（真机已验证）。
         private fun channelBudgetMs(channel: ResolveChannel): Long = when (channel) {
             ResolveChannel.DIRECT -> ResolveRace.DIRECT_LANE_BUDGET_MS
-            ResolveChannel.GATEWAY -> ResolveRace.GATEWAY_LANE_BUDGET_MS
             ResolveChannel.CUSTOM -> ResolveRace.CUSTOM_LANE_BUDGET_MS
-        }
-
-        private fun channelCallTimeoutMs(channel: ResolveChannel): Long? =
-            if (channel == ResolveChannel.CUSTOM) null
-            else ResolveRace.UNDERLYING_CALL_TIMEOUT_MS
-
-        /**
-         * 一个竞速阶段（网关前或网关后）：通道并行竞速，优先级用
-         * 用户排序的全局下标（阶段内相对序与设置一致）。全部失败
-         * 返回 null 并把明细追加进 [failures]，由调用方决定下一阶段；
-         * 取消原样上抛。
-         */
-        private suspend fun racePhase(
-            channels: List<ResolveChannel>,
-            order: List<ResolveChannel>,
-            channelProviders: Set<ChannelPlayUrlProvider>,
-            song: Song,
-            quality: AudioQuality,
-            failures: MutableList<String>,
-        ): PlayUrl? {
-            if (channels.isEmpty()) return null
-            val lanes = channels.map { channel ->
-                ResolveRace.Lane(
-                    channel.label,
-                    order.indexOf(channel),
-                    budgetMs = channelBudgetMs(channel),
-                    callTimeoutMs = channelCallTimeoutMs(channel),
-                ) {
-                    channelProviders.firstOrNull { it.channel == channel }
-                        ?.resolve(song, quality)
-                }
-            }
-            return try {
-                ResolveRace.race(
-                    lanes,
-                    requestedQuality = quality,
-                    qualityOf = { it.quality },
-                    encryptedOf = { it.encrypted },
-                )
-            } catch (e: ResolveRace.AllFailed) {
-                failures += e.failures
-                null
-            }
+            ResolveChannel.GATEWAY -> error("网关旧路不套通道预算")
         }
 
         @Provides
@@ -155,41 +118,61 @@ abstract class AppModule {
                     "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
                 )
             }
-            // 执行计划（ResolvePlan 纯函数）：默认序保持旧行为——
-            // 网关串行优先（最初能播版本的旧接口口径：POST 一档一档
-            // 试、无竞速预算；并行竞速+预算封顶曾让网关慢响应被掐死、
-            // 并行请求放大断连），失败后直连/自定义竞速兜底。用户
-            // 排过序则尊重排序：排在网关前的通道先竞速（把自定义
-            // 排第一就先走脚本、成功不打网关），全失败才走网关旧路，
-            // 再失败轮到网关后的通道。网关被关掉则其余通道直接竞速。
+            // 执行计划（ResolvePlan 纯函数）：串行逐通道尝试、成功
+            // 即停，永不并行竞速。默认序（用户没排过）计划里只有
+            // 网关一条旧路（最初能播版本的旧接口口径：POST 一档一档
+            // 试、无预算封顶等它跑完；并行竞速+预算封顶曾让网关慢
+            // 响应被掐死、并行请求放大断连），失败直接抛网关错误，
+            // 直连/自定义不兜底。用户明确排过序才按其顺序逐个试
+            // （自定义排第一就先走脚本、成功不打网关）；网关被关掉
+            // 则其余通道串行。本地网关/脚本与优先级 UI 语义不变，
+            // 变的只是这里不再竞速、不再默认兜底。
             val plan = ResolvePlan.of(order, disabled)
+            logInfo(
+                "resolve plan channels=" +
+                    plan.channels.joinToString(",") { it.name },
+            )
             val chainStartedAt = System.currentTimeMillis()
             val failures = mutableListOf<String>()
-            var gatewayFailure: Throwable? = null
-            val playUrl = racePhase(
-                plan.beforeGateway, order, channelProviders, song, quality, failures,
-            ) ?: if (plan.gatewayEnabled) {
+            var resolvedUrl: PlayUrl? = null
+            for (channel in plan.channels) {
                 try {
-                    // 传整首歌：解析要用歌自己的平台（song.source），不能用全局设置
-                    getPlayUrl(song, quality).getOrThrow()
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                    val resolved = when (channel) {
+                        // 传整首歌：解析要用歌自己的平台（song.source），
+                        // 不能用全局设置；网关旧路无预算、等它跑完
+                        ResolveChannel.GATEWAY ->
+                            getPlayUrl(song, quality).getOrThrow()
+                        else -> withTimeout(channelBudgetMs(channel)) {
+                            channelProviders.firstOrNull { it.channel == channel }
+                                ?.resolve(song, quality)
+                        }
+                    }
+                    if (resolved != null) {
+                        resolvedUrl = resolved
+                        break
+                    }
+                    failures += "${channel.label}：暂无可用解析"
+                } catch (e: TimeoutCancellationException) {
+                    // 通道预算超时 vs 整场被取消（切歌）：后者上下文已
+                    // inactive，原样上抛；前者只算这一通道失败、继续串行。
+                    // 只有网关一条路时超时也是网关错误，原样抛、不套汇总壳
+                    if (!currentCoroutineContext().isActive) throw e
+                    if (plan.channels == listOf(ResolveChannel.GATEWAY)) throw e
+                    failures += "${channel.label}：超时未返回"
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
-                    gatewayFailure = e
-                    failures += "${ResolveChannel.GATEWAY.label}：" +
+                    // 只有网关一条路（默认序，或其余通道都被关掉）：
+                    // 原样抛旧路的失败，文案与最初版本一致，不套汇总壳，
+                    // 也不再试任何兜底通道
+                    if (plan.channels == listOf(ResolveChannel.GATEWAY)) throw e
+                    // Error（如脚本引擎 LinkageError）也只算这一通道
+                    // 失败：记录原因后继续下一通道，不连带整条链
+                    failures += "${channel.label}：" +
                         (e.message ?: e.javaClass.simpleName)
-                    null
                 }
-            } else {
-                null
-            } ?: racePhase(
-                plan.afterGateway, order, channelProviders, song, quality, failures,
-            ) ?: run {
-                // 只有网关一条路且已失败：原样抛旧路的失败，
-                // 文案与最初版本一致，不套竞速汇总壳
-                if (enabled == listOf(ResolveChannel.GATEWAY)) {
-                    throw gatewayFailure ?: IllegalStateException("解析失败")
-                }
+            }
+            val playUrl = resolvedUrl ?: run {
                 logWarn(LogRedactor.redact(
                         "resolve all-failed platform=${song.source.name} " +
                             "quality=${quality.name} failures=${failures.joinToString(";")}",

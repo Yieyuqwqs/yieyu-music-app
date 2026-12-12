@@ -9,7 +9,6 @@ import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.usecase.CrossSourceFinder
 import com.yieyu.core.domain.util.LogRedactor
-import com.yieyu.core.domain.model.SmartCachePolicy
 import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
@@ -332,10 +331,9 @@ object ResolveRace {
  * 「这首歌在原平台明确没有可用直链」的失败判定（纯函数，单测守）。
  *
  * 用途：播放失败自愈链据此快速失败——试听拦截/无版权/下架/404
- * 这类歌级无链，逐档降音质再解析五遍也还是无链（各通道内部
- * 梯子早已把档位试完），白白把换源/跳歌拖成几十秒。判定命中
- * 就跳过同音质重试与降档梯子，直接进换源（解析层已自动换过
- * 的则直接收尾跳歌/报错）。
+ * 这类歌级无链，逐档降音质再解析也还是无链（各通道内部梯子
+ * 早已把档位试完），白白把跳歌拖成几十秒。判定命中就停降档
+ * 梯子，直接收尾跳歌/报错（不自动换源，旧版口径）。
  *
  * 判定口径宁漏勿误：只认歌级无链的明确文案。超时/网络/403
  * （直链过期重解析可能就好）、加密直链（降档能拿明文）、
@@ -366,8 +364,8 @@ object DefinitiveResolveFailure {
     private val CODE_404 = Regex("""(?<![0-9])404(?![0-9])""")
 
     /**
-     * 网关限流判定：自愈/换源据此停手——限流时同音质重试、
-     * 逐档降档、换候选都只会多打网关请求把限流打狠，
+     * 网关限流判定：自愈/手动换源据此停手——限流时逐档降档、
+     * 换候选都只会多打网关请求把限流打狠，
      * 退避冷却在网关层（ResolveClient），这里只负责不再连环试。
      */
     fun isRateLimited(message: String?): Boolean {
@@ -399,19 +397,18 @@ object DefinitiveResolveFailure {
  * 2. 播放器每次 open 都会问地址（含 seek/重试），必须 O(1) 命中，不能让它等网络。
  * 3. 同一首歌可能被「预取」和「正在播」同时请求，single-flight 保证只打一次网络。
  *
- * 跨平台换源也落在这里：原平台解析失败（地区受限/试听拦截/无直连，
- * 都表现为解析通道抛错）时，按同名+同歌手+时长接近去其他已接入平台
- * 匹配同曲（[CrossSourceFinder] + SongMatcher 严格判定），匹配上就用
- * 候选歌曲走同一条解析通道链取链，结果带 [CachedUrl.actualSource]
- * 与说明标注。放在解析层而不是播放器错误处理里，是因为首曲解析、
- * 自动切歌预热、失败自愈重试都汇到这里，一处实现全路径受益；
- * 预取不换源（只是优化，不值得为下一首提前搜五个平台）。
+ * 跨平台换源能力也落在这里，但**默认不自动触发**（旧版口径）：
+ * 只有调用方显式传 allowCrossSource=true、或用户手动换源走
+ * [resolveViaCrossSource] 时，才按同名+同歌手+时长接近去其他
+ * 已接入平台匹配同曲（[CrossSourceFinder] + SongMatcher 严格
+ * 判定），结果带 [CachedUrl.actualSource] 与说明标注，不冒充
+ * 原平台。首曲解析/切歌预热/失败自愈一律不自动换源。
  */
 @Singleton
 class UrlResolver @Inject constructor(
     private val provider: PlayUrlProvider,
     musicRepository: MusicRepository,
-    /** 智能离线缓存：常听歌的本地文件，解析时优先/兜底（见 resolve） */
+    /** 智能离线缓存：常听歌的本地文件，只作联网解析失败兜底（见 resolve） */
     private val offlineCache: OfflineAudioCache? = null,
 ) {
 
@@ -437,17 +434,13 @@ class UrlResolver @Inject constructor(
         },
     )
 
-    /** 总超时（单测可调小验证超时路径，生产恒为 [RESOLVE_TIMEOUT_MS]） */
-    internal var resolveTimeoutMs: Long = RESOLVE_TIMEOUT_MS
-
     private val crossSourceFinder = CrossSourceFinder { platform, keyword ->
         musicRepository.search(keyword, page = 1, pageSize = 20, platform = platform)
     }
 
     /**
-     * 换源查找结果缓存（songKey → 结果+时刻）：播放失败自愈会同音质重试
-     * +逐档降档，每档解析失败都触发换源查找的话，同一首歌要搜五遍
-     * 五个平台——既打网络又拖长失败恢复。缓存 10 分钟（含「没匹配到」
+     * 换源查找结果缓存（songKey → 结果+时刻）：手动换源反复触发时
+     * 同一首歌不必反复搜五个平台。缓存 10 分钟（含「没匹配到」
      * 的负结果），重试只复用候选逐个试解析，不重复搜索。
      */
     private val crossFindCache =
@@ -508,39 +501,23 @@ class UrlResolver @Inject constructor(
     @Synchronized
     fun backupUrlFor(url: String): String? = backupByUrl[url]
 
-    /** 只查缓存，给播放器的 DataSource 用（绝不阻塞、绝不联网） */
+    /**
+     * 只查直链缓存，给播放器的 DataSource 用（绝不阻塞、绝不联网）。
+     * 智能离线缓存不在这里顶替：peek 命中离线文件会让播放器绕过
+     * 联网解析直接播本地文件（旧版口径是联网直链优先）。离线文件
+     * 只由 [resolve] 在联网解析失败后作兜底返回，且不写进本缓存，
+     * 下次播放仍先联网。
+     */
     @Synchronized
     fun peek(key: String): CachedUrl? {
-        val hit = cache[key]
-        if (hit != null) {
-            if (isExpired(hit, System.currentTimeMillis())) {
-                cache.remove(key)
-                headersByUrl.remove(hit.url)
-                backupByUrl.remove(hit.url)
-                return offlinePeekLocked(key)
-            }
-            return hit
+        val hit = cache[key] ?: return null
+        if (isExpired(hit, System.currentTimeMillis())) {
+            cache.remove(key)
+            headersByUrl.remove(hit.url)
+            backupByUrl.remove(hit.url)
+            return null
         }
-        return offlinePeekLocked(key)
-    }
-
-    /**
-     * 离线缓存命中（peek 路径）：键形如 NETEASE|123|HIGH。
-     * 缓存音质不低于请求档才直接给本地文件；低档不给——
-     * DataSource 拿不到会走 warmUp→resolve，那边联网取高档、
-     * 失败再用低档缓存兜底，不悄悄降音质。
-     */
-    private fun offlinePeekLocked(key: String): CachedUrl? {
-        val store = offlineCache ?: return null
-        val parts = key.split('|')
-        if (parts.size < 3) return null
-        val requested = AudioQuality.entries.firstOrNull { it.name == parts.last() }
-            ?: return null
-        // id 本身可能含 |（哔哩多P 带 # 不带 |，但防御性地拼回中间段）
-        val songId = parts.subList(1, parts.size - 1).joinToString("|")
-        val entry = store.entryForKey(parts[0], songId) ?: return null
-        if (!SmartCachePolicy.preferCached(entry.quality, requested)) return null
-        return offlineCachedUrl(entry) ?: return null
+        return hit
     }
 
     /** 离线条目 → CachedUrl（文件不在了返回 null，不给假地址） */
@@ -563,39 +540,26 @@ class UrlResolver @Inject constructor(
     /**
      * 解析（命中缓存直接返回）。同一 key 并发只打一次网络。
      *
-     * [allowCrossSource]：原平台解析失败时是否自动跨平台换源。
-     * 正在播/切歌预热/失败自愈传 true；预取传 false。
-     * [timeoutMs]：本次解析总预算，默认 [resolveTimeoutMs]；
-     * 自愈链传剩余预算，让它的总封顶真封得住单次解析，
-     * 而不是每档都重新获得一整个解析超时。
+     * [allowCrossSource]：原平台解析失败时是否跨平台换源。
+     * **默认 false（旧版口径，不自动换源）**；只有显式手动换源
+     * 路径才传 true，正在播/切歌预热/失败自愈/预取一律不传。
+     * [timeoutMs]：显式传入才给本次解析套总预算；默认 null =
+     * 不套 withTimeout，等通道链自己返回/失败（旧版口径：
+     * 解析总超时封顶会把慢但能回的网关响应掐死）。各通道内部
+     * 自带的单请求/脚本预算不受影响。
+     * 智能离线缓存不优先于联网直链：先联网解析，失败才用离线
+     * 文件兜底（见下方 catch），断网常听歌照样能播。
      */
     suspend fun resolve(
         song: Song,
         quality: AudioQuality,
         force: Boolean = false,
-        allowCrossSource: Boolean = true,
-        timeoutMs: Long = resolveTimeoutMs,
+        allowCrossSource: Boolean = false,
+        timeoutMs: Long? = null,
     ): CachedUrl {
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
         val key = keyOf("${song.source.name}|${song.id}", quality)
         if (!force) peek(key)?.let { return it }
-        // 智能离线缓存音质达标时直接用本地文件。force（失败自愈重解析）
-        // 例外：force 的前提就是「上次拿到的播不动」，若上次正是这个
-        // 缓存文件（损坏/占位音频/加密流被缓存），再优先返回它会让
-        // 自愈链每一档都撞回同一个坏文件、永远绕不开。force 先联网，
-        // 联网失败仍有下面的离线兜底，不丢断网可播。
-        if (!force) {
-            offlineCache?.entryFor(song)
-                ?.takeIf { SmartCachePolicy.preferCached(it.quality, quality) }
-                ?.let { entry ->
-                    offlineCachedUrl(entry)?.let {
-                        logInfo("resolve offline-cache hit platform=${song.source.name} " +
-                                "quality=${quality.name} cachedQuality=${entry.quality.name}",
-                        )
-                        return it
-                    }
-                }
-        }
         val startedAt = System.currentTimeMillis()
         val genAtStart = clearGeneration
         val keyGenAtStart = keyGenerations[key] ?: 0L
@@ -604,18 +568,16 @@ class UrlResolver @Inject constructor(
             locks.getOrPut(key) { LockEntry() }.also { it.refs++ }
         }
         try {
-            // 解析总超时（含等 single-flight 锁 + 通道链 + 跨平台换源）：
-            // 通道链预算见 RESOLVE_TIMEOUT_MS 推导，这里再封顶换源段
-            // （并行搜五平台 + 最多 3 个候选并行走链），点歌最迟
-            // RESOLVE_TIMEOUT_MS 给出结果或带通道明细的失败，
-            // 不让「缓冲中」无限持续。超时转成普通失败异常上抛，
-            // 播放器据此显示原因+重试；父协程取消仍原样上抛。
-            return withTimeout(timeoutMs.coerceAtLeast(1L)) {
+            // 默认不套解析总超时（旧版口径）：等 single-flight 锁 +
+            // 通道链 +（显式允许时的）换源都等到自己返回/失败，
+            // 不把慢但能回的响应掐成「解析超时」。只有调用方显式
+            // 传了 timeoutMs 才封顶；超时转成普通失败异常上抛，
+            // 父协程取消仍原样上抛。
+            val locked: suspend () -> CachedUrl = {
             entry.mutex.withLock {
                 val hit = peek(key)
-                // force 时离线文件条目不算「刚刷新过」：peek 每次现造
-                // CachedUrl、cachedAtMs 恒为当前时刻，不排除 file: 会
-                // 把上面的 force 绕行又堵回去
+                // force 时 file: 条目不算「刚刷新过」：离线兜底不进
+                // 本缓存，但防御性排除，免得坏文件堵住 force 重解析
                 if (hit != null && (!force ||
                         (hit.cachedAtMs >= startedAt && !hit.url.startsWith("file:"))
                     )
@@ -652,10 +614,18 @@ class UrlResolver @Inject constructor(
                     // 联网解析失败先看离线缓存兜底（低档缓存也用，
                     // 实际音质如实标注）：断网时常听歌照样能播
                     offlineCache?.entryFor(song)?.let { entry ->
-                        offlineCachedUrl(entry)?.let { return@withLock it }
+                        offlineCachedUrl(entry)?.let {
+                            logInfo(
+                                "resolve offline-cache fallback platform=${song.source.name} " +
+                                    "quality=${quality.name} cachedQuality=${entry.quality.name}",
+                            )
+                            // 不写进直链缓存：下次播放仍先联网解析
+                            return@withLock it
+                        }
                     }
                     // 原平台解析失败（地区受限/试听拦截/无直连都汇到这里）：
-                    // 自动跨平台匹配同曲换源；换不到把原因并进原错误如实抛
+                    // 默认不自动换源直接抛原错误；显式允许时才跨平台
+                    // 匹配同曲换源，换不到把原因并进原错误如实抛
                     if (!allowCrossSource) throw e
                     crossSourceResolve(song, quality, e) ?: throw e
                 }
@@ -668,6 +638,11 @@ class UrlResolver @Inject constructor(
                 cached
             }
             }
+            return if (timeoutMs == null) {
+                locked()
+            } else {
+                withTimeout(timeoutMs.coerceAtLeast(1L)) { locked() }
+            }
         } catch (e: TimeoutCancellationException) {
             if (!currentCoroutineContext().isActive) throw e
             logWarn(
@@ -675,7 +650,7 @@ class UrlResolver @Inject constructor(
                     "quality=${quality.name} budgetMs=$timeoutMs",
             )
             throw IllegalStateException(
-                "解析超时（${timeoutMs / 1000} 秒内通道链与换源均未返回），" +
+                "解析超时（${(timeoutMs ?: 0L) / 1000} 秒内通道链与换源均未返回），" +
                     "检查网络后点重试",
                 e,
             )
@@ -688,20 +663,24 @@ class UrlResolver @Inject constructor(
     }
 
     /**
-     * 强制跨平台换源解析（不先试原平台）：直链拿到了但播放失败
-     * （CDN 403/地区拦截在流上才暴露）时，播放器自愈链最后一步用。
-     * 成功则写入原曲缓存键并返回；无可换候选/候选也失败返回 null。
+     * 强制跨平台换源解析（不先试原平台）：**手动换源**入口
+     * （用户在歌曲菜单主动换版本）。播放失败自愈不再自动调用它
+     * （旧版口径）。成功则写入原曲缓存键并返回；无可换候选/
+     * 候选也失败返回 null。
+     * [timeoutMs] 显式传入才套总预算，默认不套（同 [resolve]）。
      */
     suspend fun resolveViaCrossSource(
         song: Song,
         quality: AudioQuality,
-        timeoutMs: Long = resolveTimeoutMs,
+        timeoutMs: Long? = null,
     ): CachedUrl? {
-        // 同样封顶：流失败自愈的最后一步也不能无限缓冲；
-        // 自愈链传剩余预算，与它的总封顶对齐
         val cached = try {
-            withTimeout(timeoutMs.coerceAtLeast(1L)) {
+            if (timeoutMs == null) {
                 crossSourceResolve(song, quality, cause = null)
+            } else {
+                withTimeout(timeoutMs.coerceAtLeast(1L)) {
+                    crossSourceResolve(song, quality, cause = null)
+                }
             }
         } catch (e: TimeoutCancellationException) {
             if (!currentCoroutineContext().isActive) throw e
@@ -741,7 +720,7 @@ class UrlResolver @Inject constructor(
             // 搜索层抛 Error 也只是「这次没找到候选」，不连带整场解析
             return null
         }
-        // 自动换源最多试 3 个候选：再多就是拿播放恢复时间换成功率，不值
+        // 换源最多试 3 个候选：再多就是拿等待时间换成功率，不值
         val auto = found.candidates
             .filter { it.assessment.autoAcceptable }
             .take(MAX_AUTO_CROSS_TRIES)
@@ -752,9 +731,9 @@ class UrlResolver @Inject constructor(
         val tried = mutableListOf<String>()
         for (candidate in auto) {
             val resolved = try {
-                withTimeout(CROSS_CANDIDATE_BUDGET_MS) {
-                    provider.resolve(candidate.song, quality)
-                }
+                // 不套候选预算（旧版口径）：等候选通道链自己返回/
+                // 失败；调用方显式传的总预算由外层 withTimeout 封顶
+                provider.resolve(candidate.song, quality)
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
                 tried += "${candidate.song.source.label}：超时未返回"
@@ -798,7 +777,7 @@ class UrlResolver @Inject constructor(
         if (cause != null && found.searchedPlatforms.isNotEmpty()) {
             val summary = when {
                 auto.isEmpty() && found.candidates.isNotEmpty() ->
-                    "其他平台有疑似同曲但置信不足，未自动换源，可在歌曲菜单手动换源"
+                    "其他平台有疑似同曲但置信不足，未换源，可在歌曲菜单手动换源"
                 auto.isEmpty() ->
                     "已在${found.searchedPlatforms.joinToString("、") { it.label }}" +
                         "找过同名同歌手版本，未匹配到"
@@ -838,8 +817,7 @@ class UrlResolver @Inject constructor(
         for (song in songs.distinctBy { "${it.source.name}|${it.id}" }.take(PREFETCH_MAX)) {
             scope.launch {
                 try {
-                    // 预取不换源：为下一首提前搜五个平台不值得，
-                    // 真切到它解析失败时 resolve 会自动换
+                    // 预取不换源（默认即不自动换源，显式写明防漂移）
                     resolve(song, quality, allowCrossSource = false)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -905,24 +883,6 @@ class UrlResolver @Inject constructor(
         const val CAPACITY = 64
 
         /**
-         * 单次解析总超时：用户可见的硬封顶，超过即失败可见、
-         * 可重试，绝不无限缓冲。推导口径：容得下「自定义脚本
-         * 跑满总预算 + 网关旧路再试一遍」这条用户排了序时真实
-         * 存在的串行链（自定义排网关前时先脚本后网关，默认序
-         * 网关失败后自定义兜底同理），再加竞速宽限封顶与余量。
-         * 此前写死 28 秒比脚本总预算（30 秒）还短：通道预算对齐
-         * 了也会被这里先掐死，且掐死后连网关兜底都轮不到。
-         * 换源段（搜索 + 候选竞速）的理论最坏仍超过它，此时
-         * 总封顶截断换源段——宁可早失败早跳歌；被截断的请求走
-         * 可取消执行真关 socket，不占连接。常见失败（明确无链/
-         * 通道快速报错）远在封顶内完成，封顶只约束真挂死的链。
-         */
-        const val RESOLVE_TIMEOUT_MS =
-            ResolveRace.CUSTOM_LANE_BUDGET_MS +
-                ResolveRace.GATEWAY_LANE_BUDGET_MS +
-                ResolveRace.MAX_GRACE_MS + 300L
-
-        /**
          * 兜底 TTL：即使服务端说 30 分钟，也只信 5 分钟。
          * 依据是协议文档「直链寿命几十分钟且与请求者相关，禁止缓存超过 5 分钟」。
          */
@@ -930,18 +890,8 @@ class UrlResolver @Inject constructor(
 
         const val PREFETCH_MAX = 4
 
-        /** 自动换源单次最多尝试的候选数（上限防恢复链拖长） */
+        /** 换源单次最多尝试的候选数（上限防手动换源拖长） */
         const val MAX_AUTO_CROSS_TRIES = 3
-
-        /**
-         * 单个换源候选的解析预算，与候选内部通道链对齐推导：
-         * 最慢 lane（自定义脚本总预算）+ 降档宽限封顶 + 余量。
-         * 此前按网关 lane 推导：候选靠自定义源出链时，脚本还没
-         * 跑完就被候选预算掐死。候选并行跑，此预算只封单个候选；
-         * 串行多阶段（脚本+网关）仍受 [RESOLVE_TIMEOUT_MS] 总封顶。
-         */
-        const val CROSS_CANDIDATE_BUDGET_MS =
-            ResolveRace.CUSTOM_LANE_BUDGET_MS + ResolveRace.MAX_GRACE_MS + 300L
 
         /** 换源查找结果缓存：容量与 TTL（负结果也缓存，防反复搜） */
         const val CROSS_CACHE_CAPACITY = 32

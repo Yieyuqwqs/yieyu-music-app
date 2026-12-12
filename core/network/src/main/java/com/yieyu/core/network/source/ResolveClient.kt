@@ -14,8 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -67,12 +65,28 @@ data class ResolvedPlay(
  * 2. LX-Source：`GET {base}/api/v0/url/{pt}/{id}/{quality}`（`X-Request-Key` 或 `?key=`）
  */
 @Singleton
-class ResolveClient @Inject constructor(
+class ResolveClient internal constructor(
     private val client: OkHttpClient,
     private val json: Json,
     private val settings: RemoteApiSettings,
-    private val remoteConfig: RemoteConfigRepository,
+    // 远程覆盖只以函数注入：生产走 RemoteConfigRepository，
+    // 单测可直接给值，不必造 Android Context
+    private val remoteBaseUrlOverride: () -> String?,
+    private val remoteApiKeyOverride: () -> String?,
 ) {
+    @Inject
+    constructor(
+        client: OkHttpClient,
+        json: Json,
+        settings: RemoteApiSettings,
+        remoteConfig: RemoteConfigRepository,
+    ) : this(
+        client,
+        json,
+        settings,
+        remoteConfig::baseUrlOverride,
+        remoteConfig::apiKeyOverride,
+    )
 
     // 探测缓存：签名只存哈希（不把密钥明文留在内存里）。
     // 秒播：探测本身是一次完整网关往返（实测约 1.6–1.7 秒，IKUN 探测
@@ -85,18 +99,11 @@ class ResolveClient @Inject constructor(
     private var cachedSigHash: Int = 0
     private var cachedAtMs: Long = 0L
 
-    // 网关请求闸门（限流根因修）：旧版一次只打一个网关请求，后来
-    // 预解析/预取下一批/换源三候选并行/自愈梯子叠加，一首歌能
-    // 瞬时打出十几个请求，网关直接回「请求过于频繁」。现在全部
-    // 网关请求（探测+取链+下载+智能缓存共用本单例）过同一把锁
-    // 串行发出，相邻请求至少间隔 MIN_REQUEST_INTERVAL_MS；
-    // 撞上限流后进冷却期，冷却内直接失败不发请求，杜绝连环重试
-    // 把限流越打越狠。成功链缓存仍在 UrlResolver（5 分钟 TTL）。
-    private val gatewayMutex = Mutex()
-    private var lastGatewayRequestAtMs = 0L
-
-    @Volatile
-    private var rateLimitCooldownUntilMs = 0L
+    // 旧版口径：网关层没有闸门——无串行锁、无最小间隔、无限流
+    // 冷却。一次一请求靠上层（UrlResolver 串行优先/砍连环重试）
+    // 保证；本层再加锁只会让预取/换源排队堵住点歌，冷却更会把
+    // 一次限流放大成一段时间内所有歌都取不到链。限流答复如实
+    // 上抛、梯子立即停（见 resolveLadder），不在本层退避重试。
 
     // ---------------------------------------------------------------- 探测
 
@@ -230,20 +237,11 @@ class ResolveClient @Inject constructor(
             request(tier)
         } catch (e: Exception) {
             when {
-                // 限流：退避后只重试这一次（同一档同一请求）；
-                // 还限流就进冷却期停手，绝不降档/换源连环打。
-                (e as? SourceError)?.isRateLimited == true -> {
-                    delay(RATE_LIMIT_BACKOFF_MS)
-                    try {
-                        request(tier)
-                    } catch (again: Exception) {
-                        if ((again as? SourceError)?.isRateLimited == true) {
-                            rateLimitCooldownUntilMs =
-                                System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
-                        }
-                        throw again
-                    }
-                }
+                // 限流如实上抛：不退避重试、不降档连环打（旧版无此
+                // 逻辑）。注意限流文案可能带 503，必须先于瞬时判定，
+                // 否则会被误当瞬时断连再打一次。
+                (e as? SourceError)?.isRateLimited == true -> throw e
+                // 瞬时断连同档只重试一次（保留旧口径）
                 SourceProtocol.isTransientGatewayError(e) -> {
                     delay(TRANSIENT_RETRY_DELAY_MS)
                     request(tier)
@@ -273,8 +271,11 @@ class ResolveClient @Inject constructor(
                     )
                 }
                 if (e.code == 400) throw e
-                // 限流再降档只会多打请求把限流打狠：立即停梯子，
-                // 交上层走直连/自定义源（不打网关）或如实报错。
+                // 瞬时断连同档已重试一次仍断：网关/网络层面断了，
+                // 降档只会逐档连环打，停梯子如实上抛
+                if (SourceProtocol.isTransientGatewayError(e)) throw e
+                // 限流立即停梯子如实上抛，不降档连环打；交上层
+                // 走直连/自定义源（不打网关）或如实报错。
                 if (e.isRateLimited) throw e
                 lastError = e
                 continue
@@ -394,34 +395,25 @@ class ResolveClient @Inject constructor(
             }
         }
 
-        // 探测至多两轮：第一轮没定型且有探针撞上瞬时 IO（连接重置等）
-        // 就重试一次。瞬时失败说明不了网关类型——以前探针异常一律吞成
-        // null，一次重置就误报「既不是 IKUN 也不是 LX」；现在重试后仍
-        // 连不上就如实报 503，且不写缓存（旧缓存也不清，下次点歌还能
-        // 乐观复用），绝不把瞬时失败判成某种 kind 缓存下来。
-        repeat(DETECT_ATTEMPTS) { attempt ->
-            val round = probeOnce(base)
-            // 一边已定型就直接用，不因另一边瞬时失败多等一轮
-            if (round.kind != null) {
-                rememberKind(round.kind, sigHash)
-                return round.kind
-            }
-            // 探针被鉴权拒绝是确定性答复：网关在、密钥不对。以前这里
-            // 一律报「既不是 IKUN 也不是 LX」，用户填对了本地网关地址
-            // 只是 KEY 不对，却被告知地址类型不对，越查越偏。
-            round.authError?.let { throw it }
-            val transientFailure = round.transientFailure
-            if (!transientFailure) {
-                // 两边都是确定性答复且都不像：地址填错，不空转重试
-                throw SourceError(400, "这个地址既不是 IKUN 解析服务，也不是 LX-Source 网关")
-            }
-            // 还有下一轮就重试；最后一轮落到下面如实报连不上
-            if (attempt == DETECT_ATTEMPTS - 1) {
-                throw SourceError(503, "连不上解析服务（连接被重置或网络瞬时故障，已重试一次），稍后再试")
-            }
+        // 探测只跑一轮（旧版无探测、直发正式请求；现在也只在
+        // 响应形态对不上时才走到这里）：一轮内串行探针、命中即
+        // 定型。瞬时 IO 不再重试一轮——如实报 503 且不写缓存
+        // （旧缓存也不清，下次点歌还能乐观复用），绝不把瞬时
+        // 失败判成某种 kind 缓存下来。
+        val round = probeOnce(base)
+        if (round.kind != null) {
+            rememberKind(round.kind, sigHash)
+            return round.kind
         }
-        // repeat 内必然 return/throw，这里只是让编译器确认
-        throw SourceError(503, "连不上解析服务，稍后再试")
+        // 探针被鉴权拒绝是确定性答复：网关在、密钥不对。以前这里
+        // 一律报「既不是 IKUN 也不是 LX」，用户填对了本地网关地址
+        // 只是 KEY 不对，却被告知地址类型不对，越查越偏。
+        round.authError?.let { throw it }
+        if (round.transientFailure) {
+            throw SourceError(503, "连不上解析服务（连接被重置或网络瞬时故障），稍后再试")
+        }
+        // 两边都是确定性答复且都不像：地址填错，不空转重试
+        throw SourceError(400, "这个地址既不是 IKUN 解析服务，也不是 LX-Source 网关")
     }
 
     /** 单个探针的结果：拿到信封，或失败且标明是否瞬时 IO / 是否鉴权拒绝 */
@@ -449,8 +441,9 @@ class ResolveClient @Inject constructor(
      * POST /app/getUrl 到它身上轻则 404 白等、重则挂住；公网地址
      * 先探 IKUN（默认云端服务），没命中再探 LX，维持原口径。
      *
-     * 异常不吞成无信息 null：瞬时 IO 必须让 [detect] 知道才能决定
-     * 重试；鉴权拒绝（403）也要带出来如实报密钥问题，而不是误判
+     * 异常不吞成无信息 null：瞬时 IO 必须让 [detect] 知道才能如实
+     * 报连不上（只探一轮、不重试）；鉴权拒绝（403）也要带出来
+     * 如实报密钥问题，而不是误判
      * 成「地址类型不对」。
      */
     private suspend fun probeOnce(base: String): ProbeRound {
@@ -459,12 +452,8 @@ class ResolveClient @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // 限流不探第二个探针、不重试一轮：直接抛并进冷却
-            if ((e as? SourceError)?.isRateLimited == true) {
-                rateLimitCooldownUntilMs =
-                    System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
-                throw e
-            }
+            // 限流不探第二个探针：如实上抛，不进冷却、不重试
+            if ((e as? SourceError)?.isRateLimited == true) throw e
             ProbeResult(
                 body = null,
                 transientFailure = SourceProtocol.isTransientGatewayError(e),
@@ -551,7 +540,7 @@ class ResolveClient @Inject constructor(
         val configured = SourceProtocol.effectiveBaseUrl(
             userBaseUrl = settings.baseUrl(),
             userCustomized = settings.isCustomized(),
-            remoteOverride = remoteConfig.baseUrlOverride(),
+            remoteOverride = remoteBaseUrlOverride(),
         )
         val base = SourceProtocol.normalizeBase(configured)
         if (base.isBlank()) {
@@ -599,27 +588,10 @@ class ResolveClient @Inject constructor(
         return execute(request, "GET")
     }
 
-    private suspend fun execute(request: Request, method: String): JsonObject =
-        // 闸门串行：同一时刻只打一个网关请求（旧版口径），
-        // 预取/换源/自愈排队等，不再瞬时并发打爆网关限流。
-        gatewayMutex.withLock { executeLocked(request, method) }
-
-    private suspend fun executeLocked(request: Request, method: String): JsonObject {
-        // 冷却期内不发请求直接失败：上层换源/自愈再怎么重试，
-        // 网关这边零请求，限流有机会自己恢复。
-        val cooldownLeftMs = rateLimitCooldownUntilMs - System.currentTimeMillis()
-        if (cooldownLeftMs > 0) {
-            throw SourceError(
-                SourceProtocol.CODE_RATE_LIMITED,
-                "解析网关请求过于频繁，冷却中（约 ${cooldownLeftMs / 1000 + 1} 秒后可重试）",
-            )
-        }
-        // 相邻网关请求最小间隔：梯子逐档、队列预取都匀速发出
-        val sinceLastMs = System.currentTimeMillis() - lastGatewayRequestAtMs
-        if (lastGatewayRequestAtMs > 0 && sinceLastMs < MIN_REQUEST_INTERVAL_MS) {
-            delay(MIN_REQUEST_INTERVAL_MS - sinceLastMs)
-        }
-        lastGatewayRequestAtMs = System.currentTimeMillis()
+    // 无闸门直发（旧版口径）：不串行排队、不设最小间隔、无冷却。
+    // 一次一请求由上层保证；method 只作日志/排障标识保留签名。
+    @Suppress("UNUSED_PARAMETER")
+    private suspend fun execute(request: Request, method: String): JsonObject {
         var httpCode = 0
         val text = try {
             withContext(Dispatchers.IO) {
@@ -669,7 +641,7 @@ class ResolveClient @Inject constructor(
         val msg = root.str("message") ?: root.str("msg")
         val code = root.int("code")
         // 限流统一成 429：业务码/文案/HTTP 状态任一命中都算，
-        // 上层据此退避停手，不再降档换源连环打（见梯子/冷却闸门）
+        // 梯子据此立即停手如实上抛，不降档连环打（见 resolveLadder）
         val failedCode = code != null && !SourceProtocol.isSuccess(code)
         if (httpCode == SourceProtocol.CODE_RATE_LIMITED ||
             (failedCode && SourceProtocol.isRateLimited(code, msg))
@@ -694,7 +666,7 @@ class ResolveClient @Inject constructor(
     private fun apiKey(): String = SourceProtocol.effectiveApiKey(
         userApiKey = settings.apiKey(),
         userCustomized = settings.isCustomized(),
-        remoteOverride = remoteConfig.apiKeyOverride(),
+        remoteOverride = remoteApiKeyOverride(),
     ).trim()
 
     /**
@@ -722,19 +694,8 @@ class ResolveClient @Inject constructor(
 
     private companion object {
         const val DETECT_TTL_MS = 5 * 60 * 1000L
-        /** 探测轮数：首探 + 瞬时 IO 时重试一次（确定性答复不重试） */
-        const val DETECT_ATTEMPTS = 2
         /** 梯子同档瞬时断连重试前的间隔：给网关喘口气，不连打 */
         const val TRANSIENT_RETRY_DELAY_MS = 800L
-
-        /** 相邻网关请求最小间隔：串行之外再匀速，防逐档连打 */
-        const val MIN_REQUEST_INTERVAL_MS = 500L
-
-        /** 撞限流后退避多久再重试同档一次 */
-        const val RATE_LIMIT_BACKOFF_MS = 3_000L
-
-        /** 退避重试仍限流：冷却期时长，期内网关零请求 */
-        const val RATE_LIMIT_COOLDOWN_MS = 20_000L
         /** 单请求硬超时（探测/逐档各算一次；整链预算在 AppModule） */
         const val CALL_TIMEOUT_MS = 10_000L
         const val PROBE_BYTES = 1024L

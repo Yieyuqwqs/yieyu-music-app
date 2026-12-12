@@ -36,12 +36,15 @@ class RemoteApiSettingsImpl @Inject constructor(
     private val credentialPrefs: SharedPreferences? by lazy { openCredentialPrefs() }
 
     override fun baseUrl(): String {
-        // 与 isCustomized() 同一套判定（见 SourceProtocol.isCustomizedGateway）：
+        // 只看落盘地址本身算不算用户显式保存（见 storedGatewayCustomized）：
         // 用户显式保存的地址（含 http://127.0.0.1:1101 本地网关）原样生效，
         // 不回落云端；只有旧版出厂预填落盘的那份 127.0.0.1:1101（无显式
         // 标记、无配套密钥配置）才视为未自定义、回落云端默认。
+        // 注意不能用 isCustomized() 判定这里：只填了卡密/KEY 的用户
+        // isCustomized 为真（防远程覆盖），但落盘的旧预填本地地址
+        // 并不因此变成他在用的网关。
         val stored = prefs.getString(KEY_BASE_URL, null)
-        return if (stored != null && isCustomized()) {
+        return if (stored != null && storedGatewayCustomized()) {
             normalize(stored)
         } else {
             normalize(BuildConfig.MUSIC_API_BASE_URL)
@@ -88,7 +91,19 @@ class RemoteApiSettingsImpl @Inject constructor(
     override fun keyInQuery(): Boolean =
         prefs.getBoolean(KEY_IN_QUERY, BuildConfig.MUSIC_API_KEY_IN_QUERY)
 
-    override fun isCustomized(): Boolean = SourceProtocol.isCustomizedGateway(
+    /**
+     * 用户是否亲手配置过网关（远程配置据此决定能不能覆盖，见
+     * ResolveClient 的 effectiveBaseUrl/effectiveApiKey）：改过
+     * 地址、或只改了 KEY/卡密/密钥形态，任一成立远程都不许覆盖
+     * 用户的 URL 与 KEY——此前只认地址，只填 KEY 的用户会被远程
+     * 下发的 KEY 盖掉、卡密还会被发到远程换掉的地址上。
+     */
+    override fun isCustomized(): Boolean =
+        storedGatewayCustomized() || hasStoredCredentialConfig() ||
+            gatewayCardKey().isNotEmpty()
+
+    /** 落盘地址本身算不算用户显式保存的网关（旧预填本地地址的识别在此） */
+    private fun storedGatewayCustomized(): Boolean = SourceProtocol.isCustomizedGateway(
         storedBase = prefs.getString(KEY_BASE_URL, null),
         explicitSaved = prefs.getBoolean(KEY_BASE_URL_EXPLICIT, false),
         defaultBase = BuildConfig.MUSIC_API_BASE_URL,
@@ -100,13 +115,32 @@ class RemoteApiSettingsImpl @Inject constructor(
      * 旧版本已保存用户的补救信号（新版本靠 [KEY_BASE_URL_EXPLICIT] 标记，
      * 不需要猜）：同批落盘的密钥配置与出厂默认不同，说明用户是冲着
      * 这个网关配的——填了本地地址 + 自己的 KEY、改了 KEY_HEADER、
-     * 打开了 KEY_IN_QUERY、或开过明文开关，任一成立都算显式配置。
+     * 打开了 KEY_IN_QUERY、或开过明文开关，任一成立都算显式配置
+     * （卡密除外，理由见 hasStoredCredentialConfig）。
      * 出厂预填落盘的形态是四项全默认，不会误判。
      */
-    private fun hasExplicitCompanionConfig(): Boolean {
-        val storedKey = prefs.getString(KEY_API_KEY, null)?.let { cleanCredential(it) }
-        val defaultKey = cleanCredential(ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED))
-        if (!storedKey.isNullOrEmpty() && storedKey != defaultKey) return true
+    private fun hasExplicitCompanionConfig(): Boolean =
+        hasStoredCredentialConfig() || allowCleartext()
+
+    /**
+     * 用户亲手配过的凭据（明文 prefs 部分）：KEY 与出厂默认不同
+     * （含亲手清空——清空也是明确选择，不能被远程 KEY 填回去）、
+     * 改了 KEY_HEADER、或改了 KEY_IN_QUERY。设置页预填默认值点
+     * 保存落盘的是出厂值，全默认不误判。
+     *
+     * 网关卡密不在这里：它多半是冲云端 IKUN 填的，不能进旧预填
+     * 地址的配套补救、把旧落盘的 127.0.0.1:1101 误认成用户在用
+     * 的本地网关（见 baseUrl）。但它在 isCustomized 里单独挡
+     * 远程覆盖——远程换了地址，卡密就会被发到没配过的服务器上。
+     */
+    private fun hasStoredCredentialConfig(): Boolean {
+        if (prefs.contains(KEY_API_KEY)) {
+            val storedKey = cleanCredential(prefs.getString(KEY_API_KEY, null).orEmpty())
+            val defaultKey = cleanCredential(
+                ObfuscatedStrings.decode(BuildConfig.MUSIC_API_KEY_OBFUSCATED),
+            )
+            if (storedKey != defaultKey) return true
+        }
         val storedHeader = prefs.getString(KEY_HEADER, null)?.trim()
         if (!storedHeader.isNullOrEmpty() &&
             !storedHeader.equals(BuildConfig.MUSIC_API_KEY_HEADER.trim(), ignoreCase = true)
@@ -119,7 +153,7 @@ class RemoteApiSettingsImpl @Inject constructor(
         ) {
             return true
         }
-        return allowCleartext()
+        return false
     }
 
     override fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean) {
@@ -226,7 +260,11 @@ class RemoteApiSettingsImpl @Inject constructor(
         const val KEY_HEADER = "key_header"
         const val KEY_IN_QUERY = "key_in_query"
 
-        /** 公网明文 http 开关：默认关；本机/局域网 http 自动放行不看它（见 CleartextPolicy） */
+        /**
+         * 公网明文 http 开关：默认关。只管网关接口请求（CleartextGuard），
+         * 不管已取到直链的拉流（旧版口径，http 直链直接播）；
+         * 本机/局域网 http 自动放行不看它（见 CleartextPolicy）。
+         */
         const val KEY_ALLOW_CLEARTEXT = "allow_cleartext"
 
         /**

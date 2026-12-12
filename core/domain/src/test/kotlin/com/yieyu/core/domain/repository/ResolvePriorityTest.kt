@@ -8,8 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 解析通道顺序的持久化往返与本地歌曲短路判定：顺序读脏了也不能丢通道
- * （丢了就永远轮不到那个通道），本地 id 识别错了会把 content Uri 送去联网解析。
+ * 解析通道顺序的持久化往返、串行执行计划与本地歌曲短路判定：顺序读脏了
+ * 也不能丢通道（丢了就永远轮不到那个通道），默认序只走网关旧路不兜底，
+ * 本地 id 识别错了会把 content Uri 送去联网解析。
  */
 class ResolvePriorityTest {
 
@@ -62,75 +63,102 @@ class ResolvePriorityTest {
     }
 
     @Test
-    fun plan_defaultOrderKeepsGatewaySerialFirst() {
-        // 默认序旧路不回归：网关先串行走，直连/自定义只作竞速兜底
-        val plan = ResolvePlan.of(ResolveChannel.DEFAULT_ORDER, emptySet())
-        assertEquals(emptyList<ResolveChannel>(), plan.beforeGateway)
-        assertTrue(plan.gatewayEnabled)
+    fun plan_defaultOrderOnlyGatewayNoFallback() {
+        // 默认序（用户没排过）：只走网关旧路，直连/自定义不兜底，
+        // 失败由组装层直接抛网关错误——计划里就不能有别的通道
         assertEquals(
-            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
-            plan.afterGateway,
+            listOf(ResolveChannel.GATEWAY),
+            ResolvePlan.of(ResolveChannel.DEFAULT_ORDER, emptySet()).channels,
         )
-        // 默认序下关掉自定义：仍是网关优先、直连兜底
-        val noCustom = ResolvePlan.of(
-            ResolveChannel.DEFAULT_ORDER, setOf(ResolveChannel.CUSTOM),
-        )
-        assertEquals(emptyList<ResolveChannel>(), noCustom.beforeGateway)
-        assertEquals(listOf(ResolveChannel.DIRECT), noCustom.afterGateway)
+        // 默认序下关掉任一非网关通道：仍是只有网关，不冒出兜底
+        for (disabled in listOf(
+            setOf(ResolveChannel.CUSTOM),
+            setOf(ResolveChannel.DIRECT),
+            setOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
+        )) {
+            assertEquals(
+                listOf(ResolveChannel.GATEWAY),
+                ResolvePlan.of(ResolveChannel.DEFAULT_ORDER, disabled).channels,
+            )
+        }
     }
 
     @Test
-    fun plan_customFirstRunsBeforeGateway() {
-        // 用户把自定义排第一：先走脚本，网关只作后备，直连最后
-        val plan = ResolvePlan.of(
+    fun plan_userOrderRunsSeriallyInThatOrder() {
+        // 用户明确排过序：启用通道按用户序串行逐个试（含网关在
+        // 它被排到的位置），组装层成功即停、不并行竞速
+        assertEquals(
             listOf(
                 ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
             ),
-            emptySet(),
+            ResolvePlan.of(
+                listOf(
+                    ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+                ),
+                emptySet(),
+            ).channels,
         )
-        assertEquals(listOf(ResolveChannel.CUSTOM), plan.beforeGateway)
-        assertTrue(plan.gatewayEnabled)
-        assertEquals(listOf(ResolveChannel.DIRECT), plan.afterGateway)
-        // 自定义+直连都排网关前：两者先竞速（序即优先级），全败才网关
-        val both = ResolvePlan.of(
+        assertEquals(
             listOf(
                 ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
             ),
-            emptySet(),
+            ResolvePlan.of(
+                listOf(
+                    ResolveChannel.CUSTOM, ResolveChannel.DIRECT, ResolveChannel.GATEWAY,
+                ),
+                emptySet(),
+            ).channels,
         )
+        // 用户把网关排第一（非默认序）：网关先走，其余仍按序串行兜底，
+        // 与默认序的「只有网关」不同——排过序才有兜底
         assertEquals(
-            listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
-            both.beforeGateway,
-        )
-        assertEquals(emptyList<ResolveChannel>(), both.afterGateway)
-    }
-
-    @Test
-    fun plan_gatewayDisabledOrFirst() {
-        // 网关关掉：其余按用户序竞速，没有串行阶段
-        val noGateway = ResolvePlan.of(
-            listOf(
-                ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
-            ),
-            setOf(ResolveChannel.GATEWAY),
-        )
-        assertFalse(noGateway.gatewayEnabled)
-        assertEquals(
-            listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
-            noGateway.beforeGateway,
-        )
-        assertEquals(emptyList<ResolveChannel>(), noGateway.afterGateway)
-        // 用户把网关排第一：网关先走，其余兜底（与旧路同形）
-        val gatewayFirst = ResolvePlan.of(
             listOf(
                 ResolveChannel.GATEWAY, ResolveChannel.CUSTOM, ResolveChannel.DIRECT,
             ),
-            emptySet(),
+            ResolvePlan.of(
+                listOf(
+                    ResolveChannel.GATEWAY, ResolveChannel.CUSTOM, ResolveChannel.DIRECT,
+                ),
+                emptySet(),
+            ).channels,
         )
-        assertEquals(emptyList<ResolveChannel>(), gatewayFirst.beforeGateway)
+        // 排过序又关掉一个通道：跳过它，相对序不变
+        assertEquals(
+            listOf(ResolveChannel.CUSTOM, ResolveChannel.GATEWAY),
+            ResolvePlan.of(
+                listOf(
+                    ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+                ),
+                setOf(ResolveChannel.DIRECT),
+            ).channels,
+        )
+    }
+
+    @Test
+    fun plan_gatewayDisabledRunsRemainingSerially() {
+        // 网关被关掉：其余通道串行。默认序下即直连 → 自定义
+        assertEquals(
+            listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
+            ResolvePlan.of(
+                ResolveChannel.DEFAULT_ORDER, setOf(ResolveChannel.GATEWAY),
+            ).channels,
+        )
+        // 排过序且关网关：按用户序走剩下的
         assertEquals(
             listOf(ResolveChannel.CUSTOM, ResolveChannel.DIRECT),
-            gatewayFirst.afterGateway,
+            ResolvePlan.of(
+                listOf(
+                    ResolveChannel.CUSTOM, ResolveChannel.GATEWAY, ResolveChannel.DIRECT,
+                ),
+                setOf(ResolveChannel.GATEWAY),
+            ).channels,
+        )
+        // 全关掉：计划为空，组装层据此报「打开至少一个」
+        assertEquals(
+            emptyList<ResolveChannel>(),
+            ResolvePlan.of(
+                ResolveChannel.DEFAULT_ORDER, ResolveChannel.entries.toSet(),
+            ).channels,
         )
     }
 
