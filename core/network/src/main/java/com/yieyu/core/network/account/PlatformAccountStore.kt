@@ -110,7 +110,12 @@ class PlatformAccountStore @Inject constructor(
         ))
     }
 
-    /** 只更新昵称/附属标识，不动 cookie 与登录时间（探活回填） */
+    /**
+     * 只更新昵称/附属标识，不动 cookie 与登录时间（探活回填）。
+     * 调用方都是探活/带登录态请求成功后才调，所以一并清落盘的
+     * expired 标志：只改内存态不清标志，进程重启又读回 EXPIRED，
+     * 自愈路径是坏的（进设置页看一眼好了、重启又过期）。
+     */
     fun updateProfile(
         platform: MusicPlatform,
         nickname: String?,
@@ -119,6 +124,7 @@ class PlatformAccountStore @Inject constructor(
         if (cookie(platform) == null) return
         prefs?.edit()?.apply {
             if (nickname != null) putString(key(platform, "nickname"), nickname)
+            putBoolean(key(platform, "expired"), false)
             extras.forEach { (k, v) -> putString(key(platform, "x.$k"), v) }
             apply()
         }

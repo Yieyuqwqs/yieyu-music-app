@@ -42,9 +42,11 @@ class QqSearchProvider @Inject constructor(
                     null
                 }
             if (full != null) return full
-            // 登录态失效/接口异常：第一页降级回 smartbox 并标记过期引导重登，
+            // 全量搜索失败只降级 smartbox，绝不标记过期：搜索不是探活，
+            // 弱网/5xx/非 JSON 等瞬时失败与 musickey 真过期长得一模一样，
+            // 持久标记会把 cookie 完好的登录态关死、直连连请求都不发
+            // （原本能听变听不了）。真过期由直连 retcode=104009 如实报错。
             // 后续页如实空（smartbox 无分页，不能拿同一批冒充下一页）
-            accountStore.markExpired(platform)
             if (pageNo > 1) return PlatformSearchPage(emptyList(), 0)
         } else if (pageNo > 1) {
             // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
@@ -187,7 +189,7 @@ internal fun parseQqLyric(root: JsonObject): PlatformLyric? {
  * musicu 全量搜索解析（登录态）。结构：
  * req_0.data.body.song.list[]（mid/name/singer[]/album/interval），
  * 总数在 req_0.data.meta.sum 或 body.song.totalnum。
- * 接口拒绝（code 非 0）返回 null，调用方降级 smartbox 并标记过期。
+ * 接口拒绝（code 非 0）返回 null，调用方降级 smartbox（不标记过期）。
  */
 internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
     if ((root.int("code") ?: 0) != 0) return null

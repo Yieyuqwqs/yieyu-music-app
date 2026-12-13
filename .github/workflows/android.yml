@@ -158,15 +158,50 @@ jobs:
             "$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256 digest' || true
           done
 
-      - name: 上传 debug APK
+      # ABI 分包 + 直出 APK：artifact 名即带架构的 .apk 文件名，
+      # 资产列表里直接下单包、不用解 zip（夜雨拍板）
+      # （arm64 单包约 21MB，universal 兜底约 40MB，估算以实包为准）
+      - name: 上传 debug APK（arm64-v8a）
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: yieyu-apk-debug
-          compression-level: 0
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
           retention-days: 14
           if-no-files-found: warn
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+
+      - name: 上传 debug APK（armeabi-v7a）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+
+      - name: 上传 debug APK（x86_64）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-x86_64-debug.apk
+
+      - name: 上传 debug APK（universal 兜底）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-universal-debug.apk
 
       - name: 失败时的环境诊断
         if: failure()
@@ -371,18 +406,111 @@ jobs:
             fi
           done
 
-      - name: 上传 release APK
+      # ABI 分包 + 直出 APK（口径同 debug）：资产列表直接是 .apk。
+      # mapping.txt 含混淆前后对照，只能留在私有 CI artifact，
+      # 绝不随 APK 公开分发——单独一份私有 artifact。
+      - name: 上传 release APK（arm64-v8a）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+
+      - name: 上传 release APK（armeabi-v7a）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+
+      - name: 上传 release APK（x86_64）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/release/app-x86_64-release.apk
+
+      - name: 上传 release APK（universal 兜底）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/release/app-universal-release.apk
+
+      # mapping 单独留私有 artifact（zip 无所谓，不给人装）：
+      # 含混淆前后对照，绝不随 APK 进 Release 附件公开
+      - name: 上传 release mapping（私有，不公开）
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yieyu-apk-release
-          compression-level: 0
+          name: yieyu-release-mapping
           retention-days: 14
           if-no-files-found: warn
-          path: |
-            app/build/outputs/apk/release/*.apk
-            # mapping.txt 含混淆前后对照，只能留在私有 CI artifact，绝不随 APK 公开分发
-            app/build/outputs/mapping/release/mapping.txt
+          path: app/build/outputs/mapping/release/mapping.txt
+
+  # ---------------------------------------------------------------------------
+  # 直出 APK 附件（夜雨拍板：资产列表直接是 .apk、没有 .zip）：
+  # release 四包直挂滚动 prerelease「ci-latest」，同名 --clobber 覆盖，
+  # 永远只有最新一批、不堆旧包。安全口径三条：
+  # ① prerelease 不进 releases/latest，应用内更新检查不会把 CI 包
+  #    误判成正式升级（ci-latest 也解析不出语义版本，双保险）；
+  # ② 不升 versionName、不冒充正式版（1000-CI-Pass），标题与说明
+  #    明写 CI 包；正式版仍走 v* tag 人工发布；
+  # ③ contents 写权限只给这一个 job，且只在 push main 触发，
+  #    PR/tag 不发布。本 job 不 checkout、不跑仓库代码，只搬包。
+  # ---------------------------------------------------------------------------
+  publish-ci-apk:
+    needs: release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # 直出 artifact（archive:false）要用 download-artifact v8 取，
+      # 旧版会试图解 zip；pattern 只认 release 四包，debug 不进附件
+      - name: 取 release 四包（arm64/armeabi-v7a/x86_64/universal）
+        uses: actions/download-artifact@v8
+        with:
+          pattern: app-*-release.apk
+          merge-multiple: true
+          path: ci-apk
+
+      - name: 直挂滚动 prerelease（同名覆盖，只留最新一批）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          ls -lh ci-apk/
+          NOTES="CI 最新包（非正式版）：commit ${GITHUB_SHA}，run #${{ github.run_number }}。versionName 不变，正式版遵循 1000-CI-Pass 另行发布。按架构选包：arm64-v8a 多数手机 / armeabi-v7a 老设备 / x86_64 模拟器 / universal 认不出架构时兜底。"
+          # 覆盖策略：先删旧 release+标签再重建，标签指向本次
+          # commit、资产永远只有最新四包，不堆旧包（--clobber
+          # 同名覆盖是另一条路，但标签会停在旧 commit 上）
+          gh release delete ci-latest --repo "$GITHUB_REPOSITORY" \
+            --cleanup-tag --yes || true
+          gh release create ci-latest --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "CI 最新包（非正式版）" \
+            --notes "$NOTES" \
+            --prerelease \
+            ci-apk/app-arm64-v8a-release.apk \
+            ci-apk/app-armeabi-v7a-release.apk \
+            ci-apk/app-x86_64-release.apk \
+            ci-apk/app-universal-release.apk
 
   # ---------------------------------------------------------------------------
   # C/C++（JNI）只有真机能验：so 能不能加载、FFT 出不出数、软限幅对不对。

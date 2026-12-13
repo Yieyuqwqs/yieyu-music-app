@@ -274,6 +274,46 @@ def simulate_lyrics():
           abs(lyric.center_delta(4)) <= 0.5,
           f"纠回后 {lyric.center_delta(4):.2f}px")
 
+    # 逐字羽化扫光（坤音 mask 法镜像）：字号 66px（22sp×3 密度），
+    # 一词 4 字形各宽 66px，边界按进度扫过整词；每字形点亮比例
+    # 连续单调、相邻字形预亮溢出、首字半宽放宽尾字收窄
+    font_px, glyph_px, count = 66.0, 66.0, 4
+    halves = [logic.lyric_feather_half_width_px(font_px, 0.5, i, count)
+              for i in range(count)]
+    check("羽化半宽首字放宽尾字收窄（默认字号/14）",
+          halves[0] > halves[1] > halves[3]
+          and abs(halves[1] - font_px / 14.0) < 1e-9,
+          f"半宽 {[round(h, 2) for h in halves]}px")
+    worst_step = 0.0
+    prelit = 0.0
+    previous = [0.0] * count
+    for frame in range(121):
+        boundary = glyph_px * count * frame / 120.0
+        factors = [
+            logic.lyric_feather_factor(i * glyph_px, glyph_px, boundary, halves[i])
+            for i in range(count)
+        ]
+        worst_step = max(worst_step, max(
+            abs(f - prev) for f, prev in zip(factors, previous)))
+        previous = factors
+        # 边界恰到第 2 字形起始时它已微微预亮（羽化溢出非硬切）
+        if abs(boundary - glyph_px) < 1e-9:
+            prelit = factors[1]
+    check("扫光逐帧连续无硬切跳变", worst_step < 0.05,
+          f"最大帧间变化 {worst_step:.3f}")
+    check("相邻字形边界到达前羽化预亮", 0.0 < prelit < 0.05,
+          f"预亮比例 {prelit:.3f}")
+    check("字形簇不切碎（ZWJ/组合符/国旗/肤色）",
+          len(logic.lyric_graphemes("a👨‍👩‍👧b")) == 3
+          and len(logic.lyric_graphemes("éx")) == 2
+          and len(logic.lyric_graphemes("🇨🇳a")) == 2
+          and len(logic.lyric_graphemes("👍🏽!")) == 2)
+    # 行级级联：透明度/缩放/模糊延迟与锚点 ripple 同口径封顶 5 步
+    delays = [logic.lyric_ripple_delay_ms(d, 50, True) for d in range(9)]
+    check("行级级联延迟与 ripple 同口径封顶",
+          delays == [0, 50, 100, 150, 200, 250, 250, 250, 250],
+          f"延迟 {delays}ms")
+
 
 def _anchored(heights, index):
     column = VirtualAnchorColumn(heights)

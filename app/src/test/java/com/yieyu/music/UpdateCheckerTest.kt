@@ -1,6 +1,8 @@
 package com.yieyu.music
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,6 +44,62 @@ class UpdateCheckerTest {
         // 预发布/构建后缀不参与比较：1.0.2-beta 的核心版本仍高于 1.0.1
         assertTrue(UpdateChecker.isNewer("v1.0.2-beta.1", "1.0.1"))
         assertFalse(UpdateChecker.isNewer("v1.0.1+build42", "1.0.1"))
+    }
+
+    private val splitAssets = listOf(
+        ApkAsset("app-armeabi-v7a-release.apk", "https://example.invalid/v7"),
+        ApkAsset("app-universal-release.apk", "https://example.invalid/universal"),
+        ApkAsset("app-x86_64-release.apk", "https://example.invalid/x64"),
+        ApkAsset("app-arm64-v8a-release.apk", "https://example.invalid/arm64"),
+        ApkAsset("mapping.txt", "https://example.invalid/mapping"),
+    )
+
+    @Test
+    fun selectApkAsset_deviceAbiWinsInSupportedOrder() {
+        assertEquals(
+            "app-arm64-v8a-release.apk",
+            UpdateChecker.selectApkAsset(
+                splitAssets, listOf("arm64-v8a", "armeabi-v7a"),
+            )?.name,
+        )
+        assertEquals(
+            "app-armeabi-v7a-release.apk",
+            UpdateChecker.selectApkAsset(splitAssets, listOf("armeabi-v7a"))?.name,
+        )
+        assertEquals(
+            "app-x86_64-release.apk",
+            UpdateChecker.selectApkAsset(splitAssets, listOf("x86_64"))?.name,
+        )
+    }
+
+    @Test
+    fun selectApkAsset_unknownAbiFallsBackUniversalNeverWrongArch() {
+        assertEquals(
+            "app-universal-release.apk",
+            UpdateChecker.selectApkAsset(splitAssets, listOf("riscv64"))?.name,
+        )
+        assertEquals(
+            "app-universal-release.apk",
+            UpdateChecker.selectApkAsset(splitAssets, emptyList())?.name,
+        )
+        // 只有错架构包时宁可不选，也不拿错包凑数
+        assertNull(
+            UpdateChecker.selectApkAsset(
+                listOf(ApkAsset("app-x86_64-release.apk", "https://example.invalid/x")),
+                listOf("arm64-v8a"),
+            ),
+        )
+    }
+
+    @Test
+    fun selectApkAsset_legacyUniversalNameStillAccepted() {
+        assertEquals(
+            "app-release.apk",
+            UpdateChecker.selectApkAsset(
+                listOf(ApkAsset("app-release.apk", "https://example.invalid/legacy")),
+                listOf("arm64-v8a"),
+            )?.name,
+        )
     }
 
     @Test

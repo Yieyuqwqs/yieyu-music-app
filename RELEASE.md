@@ -134,6 +134,48 @@ base64 -w0 release.keystore
 用户自救路径是设置里把 BASE_URL 改到其它 host——所以网关域名
 最好预留一个备用域名。
 
+### ABI 分包（2026-12-13 夜雨拍板）
+
+universal 包里三套 native 库约占 27MB，单台设备只用得上一套，
+正式包涨到约 40MB。分包口径（`app/build.gradle.kts` 的 `splits.abi`
++ `androidComponents` 写 versionCode，debug/release 同口径）：
+
+| 包 | 产物名 | 估算体积（release） | versionCode |
+| --- | --- | --- | --- |
+| arm64-v8a | `app-arm64-v8a-release.apk` | 约 21MB | 基础码×10+2 |
+| armeabi-v7a | `app-armeabi-v7a-release.apk` | 约 20MB | 基础码×10+1 |
+| x86_64 | `app-x86_64-release.apk` | 约 21MB | 基础码×10+3 |
+| universal 兜底 | `app-universal-release.apk` | 约 40MB | 基础码×10 |
+
+体积是按上一 universal 包的 lib 构成拆算的**估算**，以 CI 实包为准。
+基础码仍是 CI 的 `github.run_number`；偏移只占个位，下一批最小码
+仍大于上一批最大码，同签名覆盖升级永不判降级；分包前已装的
+universal 包（码 = 旧基础码）被新包覆盖也只升不降。
+
+分发纪律：应用内更新检查按设备 `Build.SUPPORTED_ABIS` 顺序选包、
+选不到回退 universal、绝不选错架构。认不出架构的分发渠道给
+universal。GitHub Release 附件保留带架构的包名原样上传。
+
+### 直出 APK（2026-12-13 夜雨拍板：资产列表没有 .zip）
+
+两种“资产”分清：
+
+| 资产 | 直出 .apk | 做法 |
+| --- | --- | --- |
+| Actions artifact | ✅ | `upload-artifact@v7` 的 `archive: false` 单文件直出（v4 没有此能力，下载天生 zip）；artifact 名即 `app-<架构>-<debug\|release>.apk`，资产列表里直接下包 |
+| Release assets | ✅ | 滚动 prerelease `ci-latest` 直挂 4 个 release APK，附件列表直接是 .apk |
+
+下载位置：仓库 **Releases →「CI 最新包（非正式版）」**附件里四个
+.apk 按架构选；或 Actions 某次 run 的 Artifacts 列表，debug/release
+八个 .apk 直接下。两处都不用解 zip。mapping.txt 仍只在私有
+artifact（zip），绝不进 Release 附件。
+
+安全口径：`ci-latest` 是 prerelease，不进 `releases/latest`，
+应用内更新检查不会把 CI 包误判成正式升级；不升 versionName、
+标题明写非正式版，正式版仍遵循 1000-CI-Pass 走 `v*` tag。
+每次 push main 先删旧 `ci-latest`（含标签）再重建，附件永远只有
+最新四包、不堆旧包；`contents` 写权限只给发布 job，PR/tag 不触发。
+
 ### 真机验证点（release 包）
 
 1. 冷启动、播放、搜索、登录、歌词推送（Lyricon）、自定义源脚本、

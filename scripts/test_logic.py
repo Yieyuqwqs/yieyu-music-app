@@ -23,6 +23,7 @@ import math
 import random
 import re
 import sys
+import unicodedata
 import unittest
 from pathlib import Path
 from urllib.parse import quote, urljoin, urlparse
@@ -136,6 +137,65 @@ def lyric_anchor_offset_px(anchor_px, active_top_px, active_height_px):
 def lyric_ripple_delay_ms(distance, stagger_delay_ms, enabled):
     """lyricRippleDelayMs 镜像：远行延迟封顶 5 步（坤音 ripple）。"""
     return min(abs(distance), 5) * stagger_delay_ms if enabled else 0
+
+
+def lyric_feather_edge_factor(index, count):
+    """lyricFeatherEdgeFactor 镜像：首字形羽化放宽 1.5、尾字形收窄 0.5。"""
+    if count <= 1:
+        return 1.0
+    if index <= 0:
+        return 1.5
+    if index >= count - 1:
+        return 0.5
+    return 1.0
+
+
+def lyric_feather_half_width_px(font_px, feather_fraction, index, count):
+    """lyricFeatherHalfWidthPx 镜像：默认羽化半宽 = 字号/14 ≈ 0.071em，
+    用户羽化宽度百分比 50% 为基准档（fraction=0.5 时恰为 1/14em）。"""
+    fraction = min(max(feather_fraction, 0.0), 1.0)
+    return font_px / 14.0 * (fraction * 2.0) * lyric_feather_edge_factor(index, count)
+
+
+def lyric_feather_factor(start_px, width_px, boundary_px, half_width_px):
+    """lyricFeatherFactor 镜像：已唱边界对字形跨度的覆盖率，
+    边界在字形前后各扩半宽羽化，覆盖比例 smoothstep 渐变。
+    边界未到字形前半宽恒 0、越过字形后半宽恒 1；
+    单字形词唱到中点恰半亮，不整字跳变。"""
+    span = max(width_px, 0.0) + 2.0 * max(half_width_px, 0.0)
+    if span <= 0:
+        return 1.0 if boundary_px >= start_px else 0.0
+    t = min(max((boundary_px - start_px + half_width_px) / span, 0.0), 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def lyric_graphemes(text):
+    """字形簇切分镜像（数学口径）：组合符/变体选择符/肤色/ZWJ 链/
+    区域指示符对不切碎。Kotlin 侧用 BreakIterator，样本口径一致。"""
+    clusters = []
+    ri_pending = False
+    for ch in text:
+        code = ord(ch)
+        joins = (
+            bool(clusters)
+            and (
+                unicodedata.combining(ch) != 0
+                or unicodedata.category(ch) in ("Mn", "Mc", "Me")
+                or 0xFE00 <= code <= 0xFE0F          # 变体选择符
+                or 0x1F3FB <= code <= 0x1F3FF        # 肤色修饰
+                or code == 0x20E3                    # keycap
+                or code == 0x200D                    # ZWJ 本身并入前簇
+                or clusters[-1].endswith("\u200d")   # ZWJ 后的字形并入
+                or (ri_pending and 0x1F1E6 <= code <= 0x1F1FF)
+            )
+        )
+        if joins:
+            clusters[-1] += ch
+            ri_pending = False
+        else:
+            clusters.append(ch)
+            ri_pending = 0x1F1E6 <= code <= 0x1F1FF
+    return clusters
 
 
 # ------------------------------------------------------------ 明文策略镜像
@@ -1504,7 +1564,8 @@ class SelfGuardTest(unittest.TestCase):
         self.assertIn("random.Random(20261213)", src)
         imports = set(re.findall(r"(?m)^(?:import|from) ([a-z_]+)", src))
         self.assertLessEqual(imports, {"itertools", "math", "random", "re", "sys",
-                                       "unittest", "pathlib", "urllib", "gzip", "json"})
+                                       "unicodedata", "unittest", "pathlib",
+                                       "urllib", "gzip", "json"})
 
 class CrossLayerConsistencyTest(unittest.TestCase):
     """跨层成对常量：Kotlin 钳制与 C++ 内核必须同值，漂移即红。"""
@@ -2030,6 +2091,37 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
         # QQ sip 逐个试且拼接结果过形态校验，不拿 notaurl 冒充成功
         self.assertIn("isValidHttpUrl(sip + purl)", src)
 
+    def test_direct_backup_url_real_shapes(self):
+        src = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/source/DirectPlayResolver.kt")
+        # 2026-12-13 真实响应：酷狗 playInfo 的 backup_url 是数组
+        # （不是字符串），汽水每个 gear 带 backup_url。备用链读不到
+        # 时主链一抖就整首失败重解析，表现为直连不稳/听不了。
+        self.assertIn('root["backup_url"] as? JsonArray', src)
+        self.assertIn('item.str("backup_url")', src)
+
+    def test_qq_search_failure_does_not_poison_login(self):
+        # 搜索不是探活：瞬时失败（弱网/5xx/非JSON）不得持久标记过期，
+        # 否则 cookie 完好、直连却被 isLoggedIn 关死（原本能听变听不了）
+        search = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/source/QqSearchProvider.kt")
+        self.assertNotIn("markExpired", search)
+        # 探活确认存活后 updateProfile 必须清落盘 expired 标志，
+        # 否则重启又读回 EXPIRED，自愈路径是坏的
+        store = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/account/PlatformAccountStore.kt")
+        block = store[store.index("fun updateProfile"):]
+        block = block[:block.index("fun markExpired")]
+        self.assertIn('putBoolean(key(platform, "expired"), false)', block)
+        # 直连门槛认凭据本身（musickey+uin 在不在），不认派生登录态：
+        # 存量已被毒化成 EXPIRED 的用户凭据还在，照样发 vkey 自愈，
+        # 真过期服务端回 104009 如实报错，不靠本地标志预判
+        direct = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/source/DirectPlayResolver.kt")
+        qq = direct[direct.index("private suspend fun resolveQq"):]
+        qq = qq[:qq.index("private suspend fun qqVkey")]
+        self.assertNotIn("isLoggedIn", qq)
+
 
 class LyricCenterCoordinateGuardTest(unittest.TestCase):
     """坤音锚点法守卫：不再滚 LazyColumn（offset 坐标系沉底根源），
@@ -2073,6 +2165,216 @@ class LyricCenterCoordinateGuardTest(unittest.TestCase):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
         # 点选屏幕居中选项联动清偏移，存量 +50% 不再钉底装失灵
         self.assertIn("lyricCenterOffsetPercent = 0f", src[src.index("fun setCenterBasis"):src.index("fun resetCenterOffset")])
+
+
+class LyricFeatherGuardTest(unittest.TestCase):
+    """逐字羽化守卫（借坤音法）：字形簇切分 + 量宽累加 + 边界渐变窗口，
+    不再逐 UTF-16 字符整字硬切色；行级透明度/缩放/模糊级联延迟
+    与锚点 ripple 同口径，不叠第二层 stagger 位移。"""
+
+    def test_feather_window_math(self):
+        # 默认档（羽化宽度 50%）半宽 = 字号/14 ≈ 0.071em
+        self.assertAlmostEqual(
+            lyric_feather_half_width_px(28.0, 0.5, 1, 4), 2.0)
+        # 首字放宽 1.5 倍、尾字收窄 0.5 倍、单字形不放宽不收窄
+        self.assertAlmostEqual(
+            lyric_feather_half_width_px(28.0, 0.5, 0, 4), 3.0)
+        self.assertAlmostEqual(
+            lyric_feather_half_width_px(28.0, 0.5, 3, 4), 1.0)
+        self.assertAlmostEqual(
+            lyric_feather_half_width_px(28.0, 0.5, 0, 1), 2.0)
+        # 羽化关（fraction=0）半宽为 0，退回硬边
+        self.assertEqual(lyric_feather_half_width_px(28.0, 0.0, 1, 4), 0.0)
+        # 字形跨度 [50,78]、半宽 2：边界在中心半亮，窗外恒 0/1
+        self.assertAlmostEqual(lyric_feather_factor(50.0, 28.0, 64.0, 2.0), 0.5)
+        self.assertEqual(lyric_feather_factor(50.0, 28.0, 47.9, 2.0), 0.0)
+        self.assertEqual(lyric_feather_factor(50.0, 28.0, 80.1, 2.0), 1.0)
+        # 相邻字形在边界到达前半宽内微微预亮（羽化溢出），不是硬切
+        pre = lyric_feather_factor(78.0, 28.0, 78.0, 2.0)
+        self.assertTrue(0.0 < pre < 0.05)
+        # 边界扫过字形时点亮比例连续单调、无跳变（硬切会阶跃）
+        factors = [lyric_feather_factor(50.0, 28.0, 46.0 + step * 0.5, 2.0)
+                   for step in range(73)]
+        self.assertTrue(all(b >= a for a, b in zip(factors, factors[1:])))
+        self.assertLess(max(b - a for a, b in zip(factors, factors[1:])), 0.05)
+        # 羽化关（半宽 0）：覆盖率即边界在字形内的比例，中点半亮
+        self.assertAlmostEqual(lyric_feather_factor(50.0, 28.0, 64.0, 0.0), 0.5)
+        self.assertEqual(lyric_feather_factor(50.0, 28.0, 50.0, 0.0), 0.0)
+        self.assertEqual(lyric_feather_factor(50.0, 28.0, 78.0, 0.0), 1.0)
+
+    def test_grapheme_clusters_not_split(self):
+        self.assertEqual(lyric_graphemes("你好世界"),
+                         ["你", "好", "世", "界"])
+        self.assertEqual(len(lyric_graphemes("a👨‍👩‍👧b")), 3)   # ZWJ 家族
+        self.assertEqual(len(lyric_graphemes("éx")), 2)      # 组合重音
+        self.assertEqual(len(lyric_graphemes("🇨🇳a")), 2)     # 国旗对
+        self.assertEqual(len(lyric_graphemes("👍🏽!")), 2)     # 肤色修饰
+        self.assertEqual(lyric_graphemes(""), [])
+
+    def test_feather_wiring_measured_and_cached(self):
+        feather = src_of(
+            ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricFeather.kt")
+        self.assertIn("BreakIterator", feather)
+        self.assertIn("fun lyricGraphemes(", feather)
+        self.assertIn("fun lyricFeatherFactor(", feather)
+        self.assertIn("fun lyricFeatherHalfWidthPx(", feather)
+        # 半宽除数与镜像同值（字号/14），改一处另一处先红
+        self.assertIn("FEATHER_HALF_WIDTH_DIVISOR = 14f", feather)
+        self.assertIn("FEATHER_FIRST_FACTOR = 1.5f", feather)
+        self.assertIn("FEATHER_LAST_FACTOR = 0.5f", feather)
+        anim = src_of(
+            ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricAnimation.kt")
+        # 量宽走 TextMeasurer 且缓存：remember 键含词表/字号/字体，
+        # 不含 positionMs——逐帧只换色，不重测整行
+        self.assertIn("rememberTextMeasurer", anim)
+        self.assertIn("remember(words, fontSize, fontFamily", anim)
+        self.assertNotIn("remember(words, positionMs", anim)
+        # 不再逐 UTF-16 字符迭代上色（代理对/组合符会被切碎）
+        self.assertNotIn("word.text.forEachIndexed { charIndex, ch ->", anim)
+
+    def test_line_cascade_delay_same_ripple_calibre(self):
+        # 行级透明度/缩放级联延迟 = 锚点 ripple 同一函数同一参数，
+        # 两处歌词面一致；不再叠第二层 stagger 位移
+        for rel in ("core/ui/src/main/java/com/yieyu/core/ui/ImmersiveLyrics.kt",
+                    "feature/player/src/main/java/com/yieyu/feature/player/LyricWindow.kt"):
+            surface = src_of(ROOT / rel)
+            self.assertIn("delayMillis = lyricRippleDelayMs(", surface, rel)
+            self.assertNotIn("staggerOffset", surface, rel)
+        # 字体景深模糊保留（只模糊字体）：焦点层仍走 RenderEffect 梯度，
+        # 不照搬坤音纯透明度不用模糊
+        anim = src_of(
+            ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricAnimation.kt")
+        self.assertIn("depthBlurRadiusDp(", anim)
+        self.assertIn("createBlurEffect(", anim)
+        self.assertIn("delayMillis = lyricRippleDelayMs(", anim)
+
+
+class AbiSplitsGuardTest(unittest.TestCase):
+    """ABI 分包：splits 配置、versionCode 偏移、artifact 命名、更新选包。
+
+    口径（与 app/build.gradle.kts / UpdateChecker.kt 同步，改一处先红）：
+    - 三个 ABI 分包 + universal 兜底，debug/release 同口径；
+    - versionCode = 基础码*10 + ABI 偏移（universal 0 / armeabi-v7a 1 /
+      arm64-v8a 2 / x86_64 3）：同批可区分、下一批最小码仍大于上一批
+      最大码，覆盖升级永不判降级；
+    - CI artifact 直出带架构的 .apk，更新检查按设备 ABI 选包，
+      选不到回退 universal，绝不选错架构。
+    """
+
+    ABI_OFFSETS = {"armeabi-v7a": 1, "arm64-v8a": 2, "x86_64": 3}
+
+    def test_splits_config_and_version_code_offsets(self):
+        build = src_of(APP_BUILD_KTS)
+        self.assertIn("splits {", build)
+        self.assertIn("isEnable = true", build)
+        self.assertIn("reset()", build)
+        self.assertIn('include("arm64-v8a", "armeabi-v7a", "x86_64")', build)
+        self.assertIn("isUniversalApk = true", build)
+        for abi, offset in self.ABI_OFFSETS.items():
+            self.assertIn(f'"{abi}" to {offset}', build, abi)
+        self.assertIn("appVersionCode * 10 +", build)
+        # 偏移数学：同批四包互不相同；下一批 universal 仍大于上一批最大码
+        for base in (2, 100, 9999):
+            codes = [base * 10] + [base * 10 + o
+                                    for o in self.ABI_OFFSETS.values()]
+            self.assertEqual(len(set(codes)), 4)
+            self.assertGreater((base + 1) * 10, max(codes))
+            # arm64 包覆盖同批 universal 是升级不是降级
+            self.assertGreater(base * 10 + 2, base * 10)
+
+    def test_ci_artifacts_named_by_abi(self):
+        # 直出 APK 口径：archive:false 时 name 被忽略，artifact 名
+        # 即带架构的 .apk 文件名，资产列表直接下包不用解 zip
+        workflow = src_of(WORKFLOW_YML)
+        for kind in ("debug", "release"):
+            for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal"):
+                self.assertIn(
+                    f"app/build/outputs/apk/{kind}/app-{abi}-{kind}.apk",
+                    workflow)
+
+    def test_update_checker_selects_device_abi_then_universal(self):
+        checker = src_of(
+            ROOT / "app/src/main/java/com/yieyu/music/UpdateChecker.kt")
+        self.assertIn("Build.SUPPORTED_ABIS", checker)
+        self.assertIn("fun selectApkAsset(", checker)
+        self.assertIn('"universal"', checker)
+        # 镜像选包口径：设备 ABI 顺序优先、universal 兜底、错架构永不选
+        assets = ["app-armeabi-v7a-release.apk", "app-universal-release.apk",
+                  "app-x86_64-release.apk", "app-arm64-v8a-release.apk",
+                  "mapping.txt"]
+
+        def select(supported):
+            apks = [a for a in assets if a.endswith(".apk")]
+            for abi in supported:
+                hit = next((a for a in apks if abi in a), None)
+                if hit:
+                    return hit
+            return next((a for a in apks if "universal" in a), None)
+
+        self.assertEqual(select(["arm64-v8a", "armeabi-v7a"]),
+                         "app-arm64-v8a-release.apk")
+        self.assertEqual(select(["armeabi-v7a"]),
+                         "app-armeabi-v7a-release.apk")
+        self.assertEqual(select(["x86_64"]), "app-x86_64-release.apk")
+        self.assertEqual(select(["riscv64"]), "app-universal-release.apk")
+        self.assertEqual(select([]), "app-universal-release.apk")
+
+
+class DirectApkAssetsGuardTest(unittest.TestCase):
+    """资产直出 APK：artifact 不打包 zip、Release 附件直挂 .apk。
+
+    口径（夜雨拍板：资产列表直接是 .apk、没有 .zip）：
+    - Actions artifact：upload-artifact v7 起官方支持 archive:false
+      单文件直出（v4 没有，下载天生 zip）；8 个 APK 上传步全走直出，
+      artifact 名即文件名 app-<架构>-<debug|release>.apk。mapping.txt
+      是混淆对照、只留私有 artifact，绝不进 Release 附件。
+    - Release assets：滚动 prerelease 标签 ci-latest 直挂 4 个 release
+      APK，删旧重建覆盖不堆旧包；prerelease 不进
+      releases/latest，应用内更新检查不会把 CI 包误判正式升级；
+      不升 versionName、不冒充正式版（1000-CI-Pass）。
+    - contents 写权限只给发布 job，其余 job 只读；只在 push main
+      发布，PR/tag 不触发。
+    """
+
+    def test_apk_artifacts_uploaded_unarchived(self):
+        workflow = src_of(WORKFLOW_YML)
+        # 8 个 APK 步（debug/release × 三架构+universal）全直出
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@v7"), 8)
+        self.assertEqual(workflow.count("archive: false"), 8)
+        for kind in ("debug", "release"):
+            for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal"):
+                self.assertIn(
+                    f"app/build/outputs/apk/{kind}/app-{abi}-{kind}.apk",
+                    workflow)
+
+    def test_rolling_prerelease_direct_apk_assets(self):
+        workflow = src_of(WORKFLOW_YML)
+        self.assertIn("publish-ci-apk:", workflow)
+        self.assertIn("needs: release", workflow)
+        # 只在 push main 发布，PR 与正式 tag 不触发
+        self.assertIn(
+            "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            workflow)
+        # 滚动 prerelease：删旧重建、不堆旧包、不进 releases/latest
+        self.assertIn("ci-latest", workflow)
+        self.assertIn("--prerelease", workflow)
+        self.assertIn("--cleanup-tag", workflow)
+        for abi in ("arm64-v8a", "armeabi-v7a", "x86_64", "universal"):
+            self.assertIn(f"app-{abi}-release.apk", workflow)
+        # mapping 绝不随 APK 公开：发布步不许出现 mapping
+        publish = workflow.split("publish-ci-apk:", 1)[1]
+        self.assertNotIn("mapping", publish)
+
+    def test_contents_write_only_on_publish_job(self):
+        workflow = src_of(WORKFLOW_YML)
+        self.assertEqual(workflow.count("contents: write"), 1)
+        publish = workflow.split("publish-ci-apk:", 1)[1]
+        self.assertIn("contents: write", publish)
+        # 更新检查认 releases/latest，prerelease 天然被排除，双保险：
+        # ci-latest 也解析不出语义版本，isNewer 必为假
+        checker = src_of(
+            ROOT / "app/src/main/java/com/yieyu/music/UpdateChecker.kt")
+        self.assertIn("releases/latest", checker)
 
 
 if __name__ == "__main__":

@@ -97,9 +97,10 @@ class DirectPlayResolver @Inject constructor(
             ?: CookieHeaders.value(cookie, "qqmusic_key")
         val uin = accountStore.extra(MusicPlatform.QQ, "uin")
             ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
-        if (!accountStore.account(MusicPlatform.QQ).isLoggedIn ||
-            musickey.isNullOrBlank() || uin.isNullOrBlank()
-        ) {
+        // 门槛认凭据本身，不认派生登录态：expired 标志可能被瞬时
+        // 失败毒化（cookie 完好却标过期），凭据在就发 vkey 让服务端
+        // 判定，真过期回 104009 如实报错引导重登，不本地预判关死。
+        if (musickey.isNullOrBlank() || uin.isNullOrBlank()) {
             // 实测匿名 vkey 恒回 104009；如实引导登录，网关通道随后兜底
             throw SourceError(401, "QQ 直连播放需先登录（设置→平台账号），匿名取流被服务端拒绝")
         }
@@ -503,9 +504,14 @@ internal fun parseKugouPlayInfo(root: JsonObject): ResolvedPlay? {
     val bitRate = root.int("bitRate") ?: 128
     val https = SourceProtocol.toHttps(url)
     // backup_url 是同流备用 CDN 链，进 backupUrl（主链失败自动切）；
-    // 与 fallbackUrl（升级前明文原链、受明文开关管）是两回事，不互相充数
-    val backupHttps = root.str("backup_url")
-        ?.takeIf { SourceProtocol.isValidHttpUrl(it) }
+    // 与 fallbackUrl（升级前明文原链、受明文开关管）是两回事，不互相充数。
+    // 真实响应（2026-12-13 实测）backup_url 是数组形态，字符串形态
+    // 一并认；只按字符串读会把备用链整条丢掉，主链一抖就整首重解析。
+    val backupCandidates = (root["backup_url"] as? JsonArray)
+        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        ?: listOfNotNull(root.str("backup_url"))
+    val backupHttps = backupCandidates
+        .firstOrNull { SourceProtocol.isValidHttpUrl(it) }
         ?.let { SourceProtocol.toHttps(it) }
         ?.takeIf { it != https }
     return ResolvedPlay(
@@ -555,6 +561,10 @@ internal fun parseQishuiTrackPlayer(
             val meta = item["video_meta"] as? JsonObject
             QishuiGear(
                 url = url,
+                // gear 自带 backup_url 同流备用链（2026-12-13 实测每档都有），
+                // 不读则主链 CDN 一抖整首失败重解析
+                backupUrl = item.str("backup_url")
+                    ?.takeIf { SourceProtocol.isValidHttpUrl(it) && it != url },
                 quality = meta?.str("quality").orEmpty(),
                 bitrate = meta?.long("bitrate") ?: 0L,
             )
@@ -583,8 +593,14 @@ internal fun parseQishuiTrackPlayer(
             quality = if (chosen.bitrate >= 150_000) AudioQuality.HIGH else AudioQuality.STANDARD,
             expiresAtMs = expireAt?.times(1000L),
             encrypted = false,
+            backupUrl = chosen.backupUrl,
         ),
     )
 }
 
-private data class QishuiGear(val url: String, val quality: String, val bitrate: Long)
+private data class QishuiGear(
+    val url: String,
+    val backupUrl: String?,
+    val quality: String,
+    val bitrate: Long,
+)

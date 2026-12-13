@@ -1970,13 +1970,28 @@ private fun UpdateCheckSection(currentVersionName: String) {
             Button(onClick = {
                 runCatching {
                     context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(r.pageUrl)),
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(r.downloadUrl ?: r.pageUrl),
+                        ),
                     )
                 }.onFailure {
                     Toast.makeText(context, "打不开浏览器", Toast.LENGTH_LONG).show()
                 }
-            }) { Text("去发布页下载") }
-            SettingsNote("只跳转发布页，不自动下载安装；装哪个包由你自己决定。")
+            }) {
+                Text(
+                    when (r.assetName) {
+                        null -> "去发布页下载"
+                        else -> "下载适合本机架构的包"
+                    },
+                )
+            }
+            SettingsNote(
+                when (val assetName = r.assetName) {
+                    null -> "发布页没找到适合本机架构的包，去发布页自己核对架构再装；不自动下载安装。"
+                    else -> "已按本机架构选好 $assetName，只跳转下载，不自动安装。"
+                },
+            )
         }
         is UpdateCheckResult.UpToDate -> SettingsNote(
             "已是最新版本（GitHub 最新 ${r.latestTag}，当前 $currentVersionName）。",

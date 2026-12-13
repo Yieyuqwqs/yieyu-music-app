@@ -317,8 +317,17 @@ private fun LyricLineItem(
                 1f + 0.08f * settings.lyricAnimationIntensity
             else -> 1f
         },
-        // 无过冲 tween：弹簧回弹会让当前行放大后又缩回去，看着像回跳
-        animationSpec = tween(durationMillis = 320),
+        // 无过冲 tween：弹簧回弹会让当前行放大后又缩回去，看着像回跳；
+        // 级联延迟与锚点 ripple 同口径，远行晚出发不叠第二层位移
+        animationSpec = tween(
+            durationMillis = 320,
+            delayMillis = lyricRippleDelayMs(
+                distance = distance,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                enabled = settings.lyricAnimationEnabled &&
+                    settings.lyricStaggerScrollEnabled && !browsingClear,
+            ).toInt(),
+        ),
         label = "lyric-scale",
     )
     val alpha = animateFloatAsState(
@@ -331,6 +340,14 @@ private fun LyricLineItem(
                 settings.lyricAnimationEnabled -> 320
                 else -> 0
             },
+            // 透明度阶梯级联延迟与锚点 ripple 同口径；
+            // 浏览清晰拉满不延迟，找词不靠等
+            delayMillis = lyricRippleDelayMs(
+                distance = distance,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                enabled = settings.lyricAnimationEnabled &&
+                    settings.lyricStaggerScrollEnabled && !browsingClear,
+            ).toInt(),
         ),
         label = "lyric-alpha",
     )

@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration
+
 plugins {
     alias(libs.plugins.kover)
     alias(libs.plugins.android.application)
@@ -41,6 +43,18 @@ if (!hasReleaseSigning) {
 // 仍可经 VERSION_CODE / VERSION_NAME 环境变量或 -P 属性注入覆盖。
 val appVersionCode: Int = releaseProp("VERSION_CODE")?.toIntOrNull() ?: 2
 val appVersionName: String = releaseProp("VERSION_NAME") ?: "0.0.0.1"
+
+// ABI 分包的 versionCode 偏移：成品码 = appVersionCode * 10 + 偏移
+// （universal 无 ABI 过滤器、偏移 0）。偏移只占个位、批与批之间
+// 基础码 +1 就整体 +10，所以下一批最小码（universal）仍大于上一批
+// 最大码（x86_64），同签名覆盖升级永不判降级；同批 arm64 包覆盖
+// universal 包也是升级。分包前已分发的 universal 包码 = 旧基础码，
+// 新码整体放大十倍，同样只升不降。
+val abiVersionOffsets: Map<String, Int> = mapOf(
+    "armeabi-v7a" to 1,
+    "arm64-v8a" to 2,
+    "x86_64" to 3,
+)
 
 // TamperCheck 的预期签名指纹（SHA-256，逗号分隔可多值，轮换期并存）；
 // 未注入 = 不判签名（正式 keystore 就绪后由 CI secrets 注入，见 RELEASE.md）
@@ -101,6 +115,19 @@ android {
 
     buildFeatures { compose = true; aidl = true; buildConfig = true }
 
+    // ABI 分包（夜雨拍板）：universal 包里三套 .so 占 27MB、单机只用
+    // 一套，arm64 单包约 21MB（估算，CI 实包为准）。三架构分包 +
+    // universal 兜底（分发认不出架构时有得装），debug/release 同口径。
+    // 产物名自带架构：app-arm64-v8a-release.apk / app-universal-*.apk。
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
     // .so 不解压、直接 mmap 加载：配合 native 的 16KB 页对齐，
     // 也减小安装占用（minSdk 24 已支持 extractNativeLibs=false）
     packaging { jniLibs { useLegacyPackaging = false } }
@@ -109,6 +136,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+}
+
+// 每个 ABI 成品包写自己的 versionCode（偏移口径见 abiVersionOffsets）：
+// 不写则四包同码，商店/安装器分不清、跨包覆盖也判不出新旧。
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters
+                .singleOrNull { it.filterType == FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            output.versionCode.set(appVersionCode * 10 + (abiVersionOffsets[abi] ?: 0))
+        }
+    }
 }
 
 dependencies {

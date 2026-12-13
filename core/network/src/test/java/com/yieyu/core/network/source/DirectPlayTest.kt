@@ -149,9 +149,10 @@ class DirectPlayTest {
 
     @Test
     fun kugouPlayInfo_freeSong_urlAndQuality() {
+        // 真实响应 backup_url 是数组（2026-12-13 实测），不是字符串
         val root = obj(
             """{"status":1,"errcode":0,"bitRate":128,""" +
-                """"url":"http://fs.w.kugou.com/abc/song.mp3","backup_url":"http://x/y.mp3"}""",
+                """"url":"http://fs.w.kugou.com/abc/song.mp3","backup_url":["http://x/y.mp3"]}""",
         )
         val resolved = parseKugouPlayInfo(root)
         assertEquals("https://fs.w.kugou.com/abc/song.mp3", resolved?.url)
@@ -205,7 +206,8 @@ class DirectPlayTest {
 
     private fun qishuiRoot(trackMs: Long, videoSec: Double): String {
         val model = """{"status":10,"video_duration":$videoSec,"video_list":[""" +
-            """{"main_url":"https://cdn.example/high.m4a","video_meta":{"quality":"highest","bitrate":257707}},""" +
+            """{"main_url":"https://cdn.example/high.m4a","backup_url":"https://cdn2.example/high.m4a",""" +
+            """"video_meta":{"quality":"highest","bitrate":257707}},""" +
             """{"main_url":"https://cdn.example/mid.m4a","video_meta":{"quality":"higher","bitrate":129648}}]}"""
         val escaped = model.replace("\\", "\\\\").replace("\"", "\\\"")
         return """{"track":{"id":"1","duration":$trackMs},""" +
@@ -221,6 +223,8 @@ class DirectPlayTest {
         val resolved = (result as QishuiPlayResult.Full).resolved
         assertEquals("https://cdn.example/high.m4a", resolved.url)
         assertEquals(AudioQuality.HIGH, resolved.quality)
+        // gear 自带 backup_url 进 backupUrl，主链失败自动切备用 CDN
+        assertEquals("https://cdn2.example/high.m4a", resolved.backupUrl)
     }
 
     @Test

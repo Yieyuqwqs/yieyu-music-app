@@ -30,9 +30,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
@@ -43,6 +45,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 /**
  * 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。
@@ -52,11 +55,12 @@ import kotlin.math.sin
  * 同一时钟源。旧实现在这里再用 Animatable 外推一层
  * （target+260ms / 520ms，外推速度只有一半），稳态滞后约 260ms，
  * 是「歌词比进度条慢半拍」的根源，已删除。
- * 只有这个叶子读时钟逐帧重组；每个字符按自己的进度在暗/亮色之间 lerp。
+ * 只有这个叶子读时钟逐帧重组；每个字形按覆盖率在暗/亮色之间 lerp。
  *
  * 设置接线（读 tokens.settings，两处歌词面自动一致）：
- * - 羽化：开时字符进度过 [LyricTiming.featherProgress] 柔化点亮边缘，
- *   宽度 = lyricWordFeatherWidthPercent/100；关时硬边线性；
+ * - 羽化：字形簇切分 + 量宽累加定位，已唱边界开渐变窗口
+ *   （见 LyricFeather，半宽默认字号/14，首字放宽尾字收窄），
+ *   宽度 = lyricWordFeatherWidthPercent/100；关时覆盖率硬边；
  * - 波浪：开时按字块拆 FlowRow，唱到的字块 graphicsLayer 上浮再落回，
  *   不改布局尺寸、不触发整行重排；关时单 Text 原路径；
  * - 助唱：[backingRanges] 内的字符用 [backingColor] 上色（调用方按
@@ -85,11 +89,25 @@ fun WordByWordText(
         else -> 0f
     }
     val waveEnabled = settings.lyricAnimationEnabled && settings.lyricWordWaveEnabled
+    // 量宽缓存：键只有词表/字号/字体（量宽器随密度变），不含
+    // positionMs——播放逐帧只按进度换色，绝不每帧重测整行
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val fontSizePx = with(density) { fontSize.toPx() }
+    val layouts = remember(words, fontSize, fontFamily, measurer) {
+        measureLyricWords(
+            words = words,
+            measurer = measurer,
+            style = TextStyle(
+                fontSize = fontSize,
+                fontFamily = fontFamily,
+                fontWeight = FontWeight.SemiBold,
+            ),
+        )
+    }
     when {
         waveEnabled -> {
-            val density = LocalDensity.current
-            val amplitudePx = with(density) { fontSize.toPx() } * WAVE_AMPLITUDE_RATIO
-            var charOffset = 0
+            val amplitudePx = fontSizePx * WAVE_AMPLITUDE_RATIO
             FlowRow(
                 modifier = modifier,
                 horizontalArrangement = when (textAlign) {
@@ -99,26 +117,27 @@ fun WordByWordText(
                 },
                 verticalArrangement = Arrangement.Top,
             ) {
-                words.forEachIndexed { index, word ->
-                    val wordRange = charOffset until charOffset + word.text.length
-                    charOffset += word.text.length
+                layouts.forEachIndexed { index, layout ->
+                    val word = layout.word
                     val end = LyricTiming.wordEndMs(
                         startMs = word.startMs,
                         durationMs = word.durationMs,
                         nextStartMs = words.getOrNull(index + 1)?.startMs,
                     )
                     val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
-                    val backing = backingColor?.takeIf {
-                        backingRanges.any { range -> range overlaps wordRange }
-                    }
                     Text(
                         // 空格换不换行空格：拆字块排版时词间空格不被行尾修剪吃掉
-                        text = wordedText(
-                            words = listOf(word.copy(text = word.text.replace(' ', '\u00A0'))),
+                        text = annotatedLyricWords(
+                            layouts = listOf(layout),
+                            words = words,
                             positionMs = positionMs,
-                            active = backing ?: activeColor,
-                            dim = backing?.copy(alpha = dimColor.alpha) ?: dimColor,
-                            featherWidthFraction = featherFraction,
+                            active = activeColor,
+                            dim = dimColor,
+                            featherFraction = featherFraction,
+                            fontSizePx = fontSizePx,
+                            backingColor = backingColor,
+                            backingRanges = backingRanges,
+                            nonBreakingSpace = true,
                         ),
                         fontSize = fontSize,
                         lineHeight = lineHeight,
@@ -135,15 +154,17 @@ fun WordByWordText(
         }
         else -> {
             val text = remember(
-                words, positionMs, activeColor, dimColor,
-                featherFraction, backingColor, backingRanges,
+                layouts, positionMs, activeColor, dimColor,
+                featherFraction, fontSizePx, backingColor, backingRanges,
             ) {
-                wordedText(
+                annotatedLyricWords(
+                    layouts = layouts,
                     words = words,
                     positionMs = positionMs,
                     active = activeColor,
                     dim = dimColor,
-                    featherWidthFraction = featherFraction,
+                    featherFraction = featherFraction,
+                    fontSizePx = fontSizePx,
                     backingColor = backingColor,
                     backingRanges = backingRanges,
                 )
@@ -161,14 +182,12 @@ fun WordByWordText(
     }
 }
 
-private infix fun IntRange.overlaps(other: IntRange): Boolean =
-    first <= other.last && other.first <= last
-
 /**
- * 按字符进度插值上色：唱到的字符渐亮，未唱的保持暗色。
- * [featherWidthFraction] > 0 时进度先过羽化柔化（点亮边缘渐变带）；
- * [backingRanges]（全文字符下标）内的字符改用 [backingColor] 的
- * 亮/暗两档，助唱段与主唱段同进度、异色。
+ * 按字形覆盖率插值上色（等宽兜底版）：无量宽器时每字形
+ * 按 1 单位宽定位，羽化数学与量宽版（[annotatedLyricWords]）
+ * 同口径。沉浸歌词/歌词窗走量宽版，迷你播放器走本版。
+ * [backingRanges]（全文字符下标）内的字形改用 [backingColor]
+ * 的亮/暗两档，助唱段与主唱段同进度、异色。
  */
 fun wordedText(
     words: List<LyricWordUi>,
@@ -178,35 +197,77 @@ fun wordedText(
     featherWidthFraction: Float = 0f,
     backingColor: Color? = null,
     backingRanges: List<IntRange> = emptyList(),
+): AnnotatedString = annotatedLyricWords(
+    layouts = equalWidthLyricWords(words),
+    words = words,
+    positionMs = positionMs,
+    active = active,
+    dim = dim,
+    featherFraction = featherWidthFraction,
+    fontSizePx = 1f,
+    backingColor = backingColor,
+    backingRanges = backingRanges,
+)
+
+/**
+ * 量宽版逐字上色：已唱边界 = 词进度 × 词宽，在词内像素
+ * 坐标上移动；每字形按 [lyricFeatherFactor] 覆盖率在
+ * 未唱/已唱色之间插值，边界前后半宽内渐变不硬切。
+ * [words] 只为取下一词起始推本词结束（时长未知时兜底）。
+ */
+private fun annotatedLyricWords(
+    layouts: List<LyricWordLayout>,
+    words: List<LyricWordUi>,
+    positionMs: Long,
+    active: Color,
+    dim: Color,
+    featherFraction: Float,
+    fontSizePx: Float,
+    backingColor: Color?,
+    backingRanges: List<IntRange>,
+    nonBreakingSpace: Boolean = false,
 ): AnnotatedString = buildAnnotatedString {
-    var charOffset = 0
-    words.forEachIndexed { index, word ->
+    layouts.forEach { layout ->
+        val word = layout.word
+        val wordIndex = layout.wordIndex
         val end = LyricTiming.wordEndMs(
             startMs = word.startMs,
             durationMs = word.durationMs,
-            nextStartMs = words.getOrNull(index + 1)?.startMs,
+            nextStartMs = words.getOrNull(wordIndex + 1)?.startMs,
         )
         val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
-        word.text.forEachIndexed { charIndex, ch ->
+        val boundaryPx = progress * layout.widthPx
+        layout.graphemes.forEach { grapheme ->
             val backing = backingColor?.takeIf {
-                backingRanges.any { range -> charOffset in range }
+                backingRanges.any { range -> grapheme.globalStartOffset in range }
             }
-            val charProgress = LyricTiming.featherProgress(
-                LyricTiming.charProgress(progress, charIndex, word.text.length),
-                featherWidthFraction,
+            val factor = lyricFeatherFactor(
+                startPx = grapheme.startPx,
+                widthPx = grapheme.widthPx,
+                boundaryPx = boundaryPx,
+                halfWidthPx = lyricFeatherHalfWidthPx(
+                    fontSizePx = fontSizePx,
+                    featherFraction = featherFraction,
+                    indexInWord = grapheme.indexInWord,
+                    graphemeCount = grapheme.graphemeCount,
+                ),
             )
             withStyle(
                 SpanStyle(
                     color = lerp(
                         backing?.copy(alpha = dim.alpha) ?: dim,
                         backing ?: active,
-                        charProgress,
+                        factor,
                     ),
                 ),
             ) {
-                append(ch)
+                append(
+                    when {
+                        nonBreakingSpace -> grapheme.text.replace(' ', '\u00A0')
+                        else -> grapheme.text
+                    },
+                )
             }
-            charOffset++
         }
     }
 }
@@ -324,8 +385,9 @@ private object LyricEntrancePlayed {
  * - [holdRadius]（手动滚动浏览中）：lyricBrowseClearEnabled 开时
  *   半径清零全行清晰找词，停稳 3 秒恢复跟随后
  *   tween 回全梯度；关时手动滚动也保持梯度。当前行恒 0 不受影响；
- * - [instantRadius]（程序滚动跟随中）：半径直接落目标档，
- *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换，alpha/scale 仍平滑；
+ * - [instantRadius]（程序滚动跟随中）：等 ripple 级联延迟到点后
+ *   半径直接落目标档，与行位移/透明度同口径出发，
+ *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换；
  * - 真模糊走 RenderEffect（API 31+）；24~30 如实降级为透明度+缩放补偿。
  */
 @Composable
@@ -363,6 +425,18 @@ fun Modifier.lyricFocusLayer(
                 targetValue = target,
                 animationSpec = tween(durationMillis = 180),
             )
+            // 程序跟随中：等 ripple 级联延迟到点再落档，
+            // 与行位移/透明度同口径出发，不抢跑也不拖后
+            instantRadius && settings.lyricAnimationEnabled -> {
+                delay(
+                    lyricRippleDelayMs(
+                        distance = distance,
+                        staggerDelayMs = settings.lyricStaggerDelayMs,
+                        enabled = settings.lyricStaggerScrollEnabled,
+                    ),
+                )
+                radius.snapTo(target)
+            }
             instantRadius || !settings.lyricAnimationEnabled -> radius.snapTo(target)
             radius.value != target -> radius.animateTo(
                 targetValue = target,
@@ -375,6 +449,11 @@ fun Modifier.lyricFocusLayer(
                         else ->
                             (380 * settings.lyricAnimationIntensity).toInt().coerceIn(150, 480)
                     },
+                    delayMillis = lyricRippleDelayMs(
+                        distance = distance,
+                        staggerDelayMs = settings.lyricStaggerDelayMs,
+                        enabled = settings.lyricStaggerScrollEnabled,
+                    ).toInt(),
                 ),
             )
         }

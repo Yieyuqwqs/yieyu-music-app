@@ -44,6 +44,7 @@ import com.yieyu.core.ui.LyricTypeScale
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.activeLineIndex
 import com.yieyu.core.ui.lyricEntrance
+import com.yieyu.core.ui.lyricRippleDelayMs
 import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricTap
 import com.yieyu.core.ui.lyricTypeScale
@@ -252,7 +253,16 @@ private fun LyricWindowLineItem(
                 1f + 0.08f * settings.lyricAnimationIntensity
             else -> 1f
         },
-        animationSpec = tween(durationMillis = 320),
+        // 级联延迟与锚点 ripple 同口径，远行晚出发不叠第二层位移
+        animationSpec = tween(
+            durationMillis = 320,
+            delayMillis = lyricRippleDelayMs(
+                distance = distance,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                enabled = settings.lyricAnimationEnabled &&
+                    settings.lyricStaggerScrollEnabled && !browsingClear,
+            ).toInt(),
+        ),
         label = "lyric-window-scale",
     )
     val alpha = animateFloatAsState(
@@ -261,10 +271,18 @@ private fun LyricWindowLineItem(
             else -> LyricTiming.depthAlpha(distance)
         },
         animationSpec = tween(
-            when {
+            durationMillis = when {
                 settings.lyricAnimationEnabled -> 320
                 else -> 0
             },
+            // 透明度阶梯级联延迟与锚点 ripple 同口径；
+            // 浏览清晰拉满不延迟，找词不靠等
+            delayMillis = lyricRippleDelayMs(
+                distance = distance,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                enabled = settings.lyricAnimationEnabled &&
+                    settings.lyricStaggerScrollEnabled && !browsingClear,
+            ).toInt(),
         ),
         label = "lyric-window-alpha",
     )
