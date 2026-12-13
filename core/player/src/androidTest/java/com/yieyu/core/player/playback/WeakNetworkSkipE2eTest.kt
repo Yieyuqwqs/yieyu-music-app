@@ -57,7 +57,12 @@ class WeakNetworkSkipE2eTest {
             player = ExoPlayer.Builder(context)
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(
-                        HeaderAwareDataSources.create(context) { emptyMap() },
+                        // 具名传参：create 的尾随 lambda 会绑到末参 backupUrlFor，
+                        // headersFor 是第二参，必须具名（生产三处同口径）
+                        HeaderAwareDataSources.create(
+                            context = context,
+                            headersFor = { emptyMap() },
+                        ),
                     ),
                 )
                 .build()

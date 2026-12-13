@@ -967,6 +967,34 @@ class ConvolutionTest(unittest.TestCase):
         self.assertAlmostEqual(10 ** (9 / 20), 2.818, places=2)
 
 
+class NeonKernelsTest(unittest.TestCase):
+    """NEON intrinsics：卷积 MAC + 升频点积走 simd_kernels.h，标量兜底保留。
+
+    守三件事：①arm64 真用 NEON FMA（不是只写了个头文件没人用）；
+    ②非 NEON 平台（x86_64/无 NEON 的 arm32）有标量兜底不 SIGILL；
+    ③不许靠 -ffast-math 换速度（finite-math-only 会拆掉 NaN 净化承重墙）。
+    """
+
+    def test_simd_header_neon_and_scalar_fallback(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/dsp/simd_kernels.h")
+        self.assertIn("arm_neon.h", src)
+        self.assertIn("__ARM_NEON", src)          # 编译期分发，无运行时分支
+        self.assertIn("vfmaq_f32", src)           # arm64 FMA
+        self.assertIn("complex_mac", src)
+        self.assertIn("dot2", src)
+
+    def test_convolver_and_hires_wired(self):
+        conv = src_of(ROOT / "core/native/src/main/cpp/dsp/convolver.h")
+        self.assertIn("simd::complex_mac", conv)
+        hires = src_of(ROOT / "core/native/src/main/cpp/dsp/hires.h")
+        self.assertIn("simd::dot2", hires)
+
+    def test_no_fast_math(self):
+        cmake = src_of(ROOT / "core/native/src/main/cpp/CMakeLists.txt")
+        self.assertNotIn("fast-math", cmake)
+        self.assertNotIn("finite-math-only", cmake)
+
+
 class CiOrderTest(unittest.TestCase):
     """CI 顺序：先审计 → 再测试 → 后出包，两个出包作业都守。"""
 
@@ -1487,7 +1515,7 @@ class InventoryFloorTest(unittest.TestCase):
     def test_native_host_tests_exist(self):
         hosts = sorted(p.name for p in ROOT.glob("core/native/src/test/host/*_host_test.cpp"))
         self.assertEqual(hosts, ["expander_host_test.cpp", "lyric_center_host_test.cpp",
-                                 "tempo_key_host_test.cpp"])
+                                 "simd_kernels_host_test.cpp", "tempo_key_host_test.cpp"])
 
     def test_workflow_four_jobs(self):
         src = src_of(WORKFLOW_YML)

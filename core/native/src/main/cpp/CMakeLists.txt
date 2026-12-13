@@ -64,7 +64,9 @@ target_include_directories(yieyu_native PRIVATE
 
 # 卷积是全链最重的实时内核：Debug 的 -O0 下 4 秒 IR 直接欠载爆音，
 # 这一文件任何配置都 -O2（不影响其余文件的调试/覆盖率）。
-set_source_files_properties(dsp/conv_abi.cpp PROPERTIES
+# 升频同理：192k 输出逐样本 48 抽头点积（NEON 内核在 hires.h 内联），
+# -O0 下 intrinsics 的胶水开销同样会欠载。
+set_source_files_properties(dsp/conv_abi.cpp dsp/hires_abi.cpp PROPERTIES
         COMPILE_OPTIONS "-O2")
 
 target_compile_options(yieyu_native PRIVATE

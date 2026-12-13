@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+#include "simd_kernels.h"
+
 namespace yieyu {
 
 class FftRadix2 {
@@ -507,10 +509,8 @@ private:
                 const float *__restrict xi = x_im + (size_t) idx * kBins;
                 const float *__restrict hr = path.h_re.data() + (size_t) part * kBins;
                 const float *__restrict hi = path.h_im.data() + (size_t) part * kBins;
-                for (int k = 0; k < kBins; ++k) {
-                    acc_re[k] += hr[k] * xr[k] - hi[k] * xi[k];
-                    acc_im[k] += hr[k] * xi[k] + hi[k] * xr[k];
-                }
+                // 全链最重热循环：arm64 走 NEON FMA，其余标量兜底
+                simd::complex_mac(acc_re, acc_im, hr, hi, xr, xi, kBins);
             }
         }
 

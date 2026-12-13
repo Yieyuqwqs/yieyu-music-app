@@ -30,6 +30,8 @@
 #include <utility>
 #include <vector>
 
+#include "simd_kernels.h"
+
 namespace yieyu {
 
 class HiresCore {
@@ -210,8 +212,11 @@ private:
             }
             // 归一化到 DC 增益 1（亮度一致）；sum 太小说明构核出错，宁可不缩放也不放大
             const double inv = (std::fabs(sum) > 0.2) ? (1.0 / sum) : 1.0;
+            // 反序存核：emit 时历史窗口按时间升序是连续内存（环形至多两段），
+            // 反序核与之同向，点积才能走 NEON 向量载入；正序存则要逐点 gather，
+            // 归约型循环编译器又不敢重排，192k 下 48 抽头全是标量乘加。
             for (int j = 0; j < kTaps; ++j) {
-                kernel[(size_t) phase * kTaps + j] = (float) (tmp[(size_t) j] * inv);
+                kernel[(size_t) phase * kTaps + (kTaps - 1 - j)] = (float) (tmp[(size_t) j] * inv);
             }
         }
 
@@ -227,13 +232,12 @@ private:
 
         float acc_l = 0.0f;
         float acc_r = 0.0f;
-        // 环形缓冲直接递减取下标，热路径里不做取模（48 次取模在 192k 下很贵）
-        int slot = (int) (n0 & (long long) (hist_size_ - 1));
-        for (int j = 0; j < kTaps; ++j) {
-            acc_l += hist_l_[(size_t) slot] * coeff[j];
-            acc_r += hist_r_[(size_t) slot] * coeff[j];
-            slot = (slot - 1) & (hist_size_ - 1);
-        }
+        // 历史窗口 [n0-47, n0] 时间升序对应反序核；环形缓冲里至多跨一次
+        // 回绕，分两段连续点积（第二段长 0 时 dot2 直接返回），不拷贝不 gather。
+        const int start = (int) ((n0 - (kTaps - 1)) & (long long) (hist_size_ - 1));
+        const int first = std::min(kTaps, hist_size_ - start);
+        simd::dot2(hist_l_.data() + start, hist_r_.data() + start, coeff, first, &acc_l, &acc_r);
+        simd::dot2(hist_l_.data(), hist_r_.data(), coeff + first, kTaps - first, &acc_l, &acc_r);
 
         out[frame_index * channels_] = to_i16(acc_l);
         if (channels_ == 2) out[frame_index * channels_ + 1] = to_i16(acc_r);
