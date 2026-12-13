@@ -375,7 +375,7 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
         // 弹簧，峰值速度不再无上限整列飞掠
         val farDelta = deltaPx(
             targetIndexState.value, desiredCenterState.value,
-            estimatedItemPx, itemSpacingPx,
+            estimatedItemPx, itemSpacingState.value,
         )
         when {
             farDelta != null &&

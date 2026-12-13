@@ -76,11 +76,9 @@ class CustomSourceResolver(
             // 挑到只声明 lyric 的那条会拿错音质梯子。
             val declared = source.declaredSources
                 .firstOrNull { it.code == code && it.supportsMusicUrl }
+            // 梯子永不为空：没声明 qualitys 按请求档试，声明了
+            // 宿主不认识的自有词（如 999k）原样派发它自己的词。
             val ladder = LxProtocol.qualityLadder(quality, declared?.qualitys ?: emptyList())
-                // 声明的音质词一个都不认识（如只写 999k）时梯子为空：
-                // 按请求档试一次（与没声明 qualitys 的老脚本同待遇），
-                // 不能一声不吭跳过这个脚本还不记错误。
-                .ifEmpty { listOf(LxProtocol.qualityWord(quality)) }
             var sourceError: CustomSourceException? = null
             for (word in ladder) {
                 val remainingMs = deadlineMs - System.currentTimeMillis()

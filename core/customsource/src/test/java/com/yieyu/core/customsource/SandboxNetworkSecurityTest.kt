@@ -372,7 +372,7 @@ class CustomSourceResolverFallbackTest {
     }
 
     @Test
-    fun resolve_unrecognizedDeclaredQualityStillAttemptsRequested() = runBlocking {
+    fun resolve_unrecognizedDeclaredQualityAttemptsVerbatimWord() = runBlocking {
         val dir = Files.createTempDirectory("resolver-quality").toFile()
         try {
             val http = MockHttp { SandboxResponse(200, "OK", emptyMap(), "{}") }
@@ -381,7 +381,8 @@ class CustomSourceResolverFallbackTest {
                 scriptReturning("怪音质源", "'https://cdn.example.com/' + info.type + '.mp3'", "['999k']"),
             )
             val playUrl = CustomSourceResolver(store, http).resolve(song, AudioQuality.HIGH)!!
-            assertEquals("https://cdn.example.com/320k.mp3", playUrl.url)
+            // 自有词原样派发，不换宿主造的 320k；回报音质按请求档兜底
+            assertEquals("https://cdn.example.com/999k.mp3", playUrl.url)
             assertEquals(AudioQuality.HIGH, playUrl.quality)
         } finally {
             dir.deleteRecursively()
