@@ -498,7 +498,7 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-ci-apk:
     needs: release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && needs.release.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
