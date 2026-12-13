@@ -1913,13 +1913,27 @@ class R8WebpSizeRedLineTest(unittest.TestCase):
                           if p.suffix.lower() != ".webp"], [])
 
     def test_res_and_assets_byte_caps(self):
-        def total(rel):
+        def total(rel, skip=()):
             base = ROOT / rel
-            return sum(p.stat().st_size for p in base.rglob("*") if p.is_file())
+            return sum(p.stat().st_size for p in base.rglob("*")
+                       if p.is_file()
+                       and not set(p.relative_to(base).parts) & set(skip))
         self.assertLess(total("app/src/main/res"), 1024 * 1024)
         self.assertLess(total("core/player/src/main/res"), 256 * 1024)
-        # assets 现为许可证文本（IR 由 CI 取回不入库）；上限防整包塞大文件
-        self.assertLess(total("app/src/main/assets"), 512 * 1024)
+        # 入库 assets 只有许可证文本，上限防整包塞大文件。ir/ 例外单列：
+        # 13 个混响 wav 不入库、由 CI 在审计/测试前按 fetch-ir.sh 哈希清单
+        # 取回（约 6.5MB），混进 512K 上限必误杀（本地无 IR 绿、CI 红）。
+        # IR 改按清单封顶：wav 名必须全在清单内、总量不超 7MB，
+        # 既不误杀也不给借道塞文件留口子；本地没取 IR 时空集同样成立。
+        self.assertLess(total("app/src/main/assets", skip=("ir",)), 512 * 1024)
+        fetch = src_of(ROOT / "scripts/fetch-ir.sh")
+        block = fetch.split('MANIFEST="', 1)[1].split('"', 1)[0]
+        manifest = {line.split()[0] for line in block.splitlines() if line.split()}
+        self.assertEqual(len(manifest), 13)
+        ir_dir = ROOT / "app/src/main/assets/ir"
+        ir_files = {p.name: p.stat().st_size for p in ir_dir.glob("*") if p.is_file()}
+        self.assertLessEqual({n for n in ir_files if n.endswith(".wav")}, manifest)
+        self.assertLess(sum(ir_files.values()), 7 * 1024 * 1024)
 
     def test_r8_never_disabled_or_blanket_kept(self):
         for rel in ("app/proguard-rules.pro", "core/native/proguard-rules.pro",
