@@ -189,11 +189,14 @@ LossTransient(intendsPlay) ==  \* 来电等：暂停，打断前在播才武装�
     /\ lastDecision' = MakeDecision(FALSE, intendsPlay, FALSE,
                                     FALSE, FALSE, FALSE)
 
+\* 括号不可省：= 比 \/ 结合更紧，赋值右侧裸写析取会被解析为
+\* (isDucked' = isDucked) \/ intendsPlay，intendsPlay 为真时
+\* isDucked' 不受约束（TLC 反例 run 49077074472，DuckConsistency）
 CanDuck(intendsPlay) ==  \* 可压低的临时打断，按档位分流
     /\ RecordStep("CanDuck", intendsPlay)
     /\ UNCHANGED <<behavior, pauseOnNoisy>>
     /\ IF behavior = "DUCK"
-         THEN /\ isDucked' = isDucked \/ intendsPlay
+         THEN /\ isDucked' = (isDucked \/ intendsPlay)
               /\ UNCHANGED <<resumeOnGain, focusHeld, resumeCause>>
               /\ lastDecision' = Neutral(isDucked \/ intendsPlay)
          ELSE IF behavior = "PAUSE"

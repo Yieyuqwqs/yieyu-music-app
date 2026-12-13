@@ -91,13 +91,16 @@ cargo kani
 
 - `cargo test`：**已跑，23/23 通过**（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
   构建目录用 `CARGO_TARGET_DIR=/tmp/...`，不在仓库里留 target/）。
-- `cargo kani`：**未跑**——本机未安装 kani-verifier（`cargo kani` 报 no such command），
-  本轮未做安装（`cargo kani setup` 要下载 CBMC 与专用工具链，量级不小）。
-  harness 已按 Kani 官方 API 写（`#[kani::proof]` / `#[kani::unwind]` /
-  `kani::any` / `kani::assume` / `kani::assert!`，`cfg(kani)` 由 cargo-kani 注入、
-  无需加依赖），但**在真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作
-  已证明**。首次运行若求解超时，先调小长度界确认 harness 本身无误，再逐步调大；
-  若报 unwinding assertion，调大对应 `unwind`。
+- `cargo kani`：本机未安装 kani-verifier，只在 CI 云端跑
+  （`.github/workflows/formal.yml` 的 kani job，三 harness 并行分 job）。
+  首跑因断言误写成宏编译失败，已按官方函数 API 修。复跑
+  （run 49077074472）求解 22 分钟未完，日志卡在 memcmp unwinding：
+  来源是模型里切片前缀比较（固定 2/3 字节模式编译成 memcmp）与整段拷贝
+  （符号长度 memcpy）。已展开成显式逐字节比较/拷贝循环（固定模式语义全等），
+  **长度界 64/128/96、unwind、断言一条未动，证明口径不降**。
+  **在云端真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作已证明。**
+  若展开后仍求解爆炸，下一步选项（需拍板，不擅自做）：结构化符号输入
+  （定界符等价类字母表，需等价性论证）或降长度界（结论同步变弱，降多少写明）。
 - clippy / rustfmt 组件本机未装，未跑。
 
 ## 漂移风险与后续拆 lib 建议

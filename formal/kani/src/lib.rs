@@ -18,6 +18,11 @@
 //! - 迭代器搜索（`iter().position(...)`、`windows(3).position(...)`、计数 filter）
 //!   在模型里展开成显式循环：结果与边界相同，但 Kani 对符号长度切片上的迭代器
 //!   适配器展开极易爆炸。展开处均有注释标明原写法。
+//! - 切片前缀比较（原版 `bytes[index..]` 后接 starts_with 固定 2/3 字节模式）
+//!   与整段拷贝在模型里展开成显式逐字节比较/拷贝循环：固定模式下语义全等，
+//!   但切片比较编译成 memcmp、整段拷贝编译成 memcpy，符号下标+符号长度会让
+//!   求解器展开 libc 比较循环（云端实测 22 分钟未完，卡在 memcmp unwinding）。
+//!   展开后长度界与断言不变，证明口径不降。
 
 #[cfg(kani)]
 mod proofs;
@@ -38,7 +43,12 @@ mod proofs;
 /// 下标密集点（Kani 要覆盖的）：块注释 `j += 2`、转义 `j += 2` 都可越过 `n` 一格，
 /// 靠循环条件 `j < n` 与 `blank` 内部的 `k < n` 守卫兜底；三引号搜索 `k + 2 < n`。
 pub fn mask_source_model(input: &[u8], out: &mut [u8]) {
-    out.copy_from_slice(input);
+    // 原版 out = chars.clone()；展开成逐字节拷贝，避免符号长度 memcpy
+    let mut copy_at = 0usize;
+    while copy_at < input.len() {
+        out[copy_at] = input[copy_at];
+        copy_at += 1;
+    }
     let chars = input;
     let n = chars.len();
     let mut i = 0usize;
@@ -215,10 +225,24 @@ pub struct NestedCommentScan {
 /// 字节扫描核心。原版注释已说明按字节扫的理由（判据全 ASCII），模型与原版同为字节版，
 /// 这是三个模型里等价性最强的一个。
 ///
-/// 下标密集点：`bytes[index..].starts_with(...)` 靠循环条件 `index < len` 守卫；
-/// 三引号分支切 `bytes[index + 3..]` 靠 `starts_with(b"\"\"\"")` 保证 `index + 3 <= len`；
+/// 下标密集点：原版切片前缀比较靠循环条件 `index < len` 守卫，模型展开成
+/// 显式逐字节比较（starts2/starts3，语义与固定模式前缀比较全等）；
+/// 三引号分支切 `bytes[index + 3..]` 靠三引号匹配保证 `index + 3 <= len`；
 /// 字符串分支 `index = cursor + 1` 可越过 `len` 一至两格（转义在文件尾时 cursor 先
 /// 跳到 len 再 +1），靠下一轮循环条件退出、不再切片兜底。逐行保留，不「修」。
+/// 固定 2 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
+fn starts2(bytes: &[u8], index: usize, first: u8, second: u8) -> bool {
+    index + 1 < bytes.len() && bytes[index] == first && bytes[index + 1] == second
+}
+
+/// 固定 3 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
+fn starts3(bytes: &[u8], index: usize, byte: u8) -> bool {
+    index + 2 < bytes.len()
+        && bytes[index] == byte
+        && bytes[index + 1] == byte
+        && bytes[index + 2] == byte
+}
+
 pub fn nested_comment_scan_model(bytes: &[u8]) -> NestedCommentScan {
     let mut index = 0usize;
     let mut line = 1usize;
@@ -233,13 +257,13 @@ pub fn nested_comment_scan_model(bytes: &[u8]) -> NestedCommentScan {
             continue;
         }
         if depth > 0 {
-            if bytes[index..].starts_with(b"/*") {
+            if starts2(bytes, index, b'/', b'*') {
                 nested_reports += 1;
                 depth += 1;
                 index += 2;
                 continue;
             }
-            if bytes[index..].starts_with(b"*/") {
+            if starts2(bytes, index, b'*', b'/') {
                 depth -= 1;
                 index += 2;
                 continue;
@@ -247,7 +271,7 @@ pub fn nested_comment_scan_model(bytes: &[u8]) -> NestedCommentScan {
             index += 1;
             continue;
         }
-        if bytes[index..].starts_with(b"//") {
+        if starts2(bytes, index, b'/', b'/') {
             // 原版：bytes[index..].iter().position(|b| *b == b'\n').map(|o| index + o)
             let mut end: Option<usize> = None;
             let mut p = index;
@@ -264,13 +288,13 @@ pub fn nested_comment_scan_model(bytes: &[u8]) -> NestedCommentScan {
             };
             continue;
         }
-        if bytes[index..].starts_with(b"/*") {
+        if starts2(bytes, index, b'/', b'*') {
             depth = 1;
             open_line = line;
             index += 2;
             continue;
         }
-        if bytes[index..].starts_with(b"\"\"\"") {
+        if starts3(bytes, index, b'"') {
             // 原版：bytes[index + 3..].windows(3).position(|w| w == b"\"\"\"")
             //       .map(|offset| index + 3 + offset)
             // 展开成显式循环；注意原版 windows 要求剩余 ≥3 才有窗口，

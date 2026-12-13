@@ -2385,6 +2385,9 @@ class FormalVerificationGuardTest(unittest.TestCase):
       （exit 151），性质本身没被违反、是模型文件结构写错。
       守卫：等号行全文件只能有一行且必须是最后一行非空行；
       cfg 引用的每个 INVARIANT 都必须在模块结束符之前有定义。
+    - TLA+ 优先级（复跑 run 49077074472）：= 比析取结合更紧，
+      赋值右侧裸析取会被拆成 (x' = x) 或 y，DuckConsistency
+      反例真实存在。守卫：赋值右侧裸布尔运算必须加括号。
     - Kani：官方 API 是函数 kani::assert(cond, msg)，没有
       kani::assert! 宏；写成宏会展开到不存在的路径报 E0433。
       守卫：proofs.rs 不许出现 kani::assert!，断言全走函数调用，
@@ -2415,6 +2418,320 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertNotIn("kani::assert!", proofs)
         self.assertGreaterEqual(proofs.count("kani::assert("), 10)
         self.assertEqual(proofs.count("#[kani::proof]"), 3)
+
+    def test_kani_model_has_no_memcmp_paths(self):
+        # 复跑 run 49077074472：Kani 求解 22 分钟未完，日志卡在
+        # memcmp unwinding。来源是模型里的切片 starts_with（固定
+        # 2/3 字节模式编译成 memcmp，符号下标+符号长度让求解器
+        # 展开整条比较链）和 copy_from_slice（符号长度 memcpy）。
+        # 固定模式的 starts_with 与显式逐字节比较语义全等，展开
+        # 后证明口径不变（长度界/断言一条不动），只是不让求解器
+        # 去展开 libc 比较循环。守卫钉死展开形态，防改回去。
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        self.assertNotIn(".starts_with(", lib)
+        self.assertNotIn("copy_from_slice", lib)
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        # 长度界不许为加速擅自降低：64/128/96 与 unwind 原样在
+        for bound in ("[u8; 64]", "[u8; 128]", "[u8; 96]",
+                      "unwind(72)", "unwind(136)", "unwind(104)"):
+            self.assertIn(bound, proofs)
+        # 三 harness 并行分 job 跑：单 harness 求解爆炸不拖住
+        # 其余两条的结论，墙钟取最慢一条而非三条之和
+        workflow = src_of(ROOT / ".github/workflows/formal.yml")
+        self.assertIn("--harness", workflow)
+        for harness in ("mask_source_no_panic_and_preserves_newlines",
+                        "body_range_no_panic_and_in_bounds",
+                        "nested_comment_scan_no_panic_and_invariants"):
+            self.assertIn(harness, workflow)
+            self.assertIn(harness, proofs)
+
+    def test_tla_assignment_rhs_no_bare_boolean_ops(self):
+        # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取
+        # `isDucked' = isDucked \/ intendsPlay` 实际解析为
+        # `(isDucked' = isDucked) \/ intendsPlay`，intendsPlay
+        # 为真时整个析取恒真、isDucked' 不受约束。复跑
+        # run 49077074472 的 DuckConsistency 反例正是这么
+        # 来的（CanDuck(TRUE) 后 duckFactor=20、isDucked 仍
+        # 假），反例真实存在。守卫：带撇赋值行右侧在括号
+        # 深度 0 处不许出现裸 \/、/\、=>、<=>，布尔组合
+        # 必须用括号括起来；函数实参里的组合（深度>0）是
+        # 真析取/合取，不在此列。
+        tla = src_of(ROOT / "formal/tla/AudioFocus.tla")
+        offenders = []
+        for lineno, line in enumerate(tla.splitlines(), 1):
+            marker = line.find("' = ")
+            if marker < 0:
+                continue
+            rhs = line[marker + 4:]
+            depth = 0
+            i = 0
+            while i < len(rhs):
+                ch = rhs[i]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                elif depth == 0 and (
+                        rhs.startswith("\\/", i)
+                        or rhs.startswith("/\\", i)
+                        or rhs.startswith("=>", i)
+                        or rhs.startswith("<=>", i)):
+                    offenders.append((lineno, line.strip()))
+                    break
+                i += 1
+        self.assertEqual(offenders, [],
+                         "赋值右侧裸布尔运算会被 = 的优先级拆开，"
+                         "必须加括号")
+
+    def test_tla_canduck_three_way_correspondence(self):
+        # 复跑 run 49077074472 的 DuckConsistency 反例真实
+        # 存在：CanDuck(TRUE) 后 duckFactor=20、isDucked 仍
+        # 假、prev.intendsPlay=TRUE。根因是 TLA+ 运算符
+        # 优先级（见上一条守卫），不是 Kotlin 策略错：
+        # Kotlin intendsPlay 时置 isDucked=true，decision()
+        # 的 duckFactor 读定稿后的 isDucked；模型 198 行
+        # Neutral(isDucked \/ intendsPlay) 在函数实参里是
+        # 真析取，所以 duckFactor=20，而 196 行赋值右侧的
+        # 裸析取被 = 拆开、isDucked' 不受约束。修法是给
+        # 196 行右侧加括号，守卫把三处原文钉在一起，
+        # 任一处漂移先在这里红。
+        tla = src_of(ROOT / "formal/tla/AudioFocus.tla")
+        self.assertIn("isDucked' = (isDucked \\/ intendsPlay)", tla)
+        self.assertNotIn("isDucked' = isDucked \\/", tla)
+        self.assertIn("Neutral(isDucked \\/ intendsPlay)", tla)
+        self.assertIn(
+            "DuckConsistency == isDucked <=> "
+            "lastDecision.duckFactor = DuckPercent", tla)
+        policy = src_of(
+            ROOT / "core/player/src/main/java/com/yieyu/core/player/"
+                   "playback/AudioInterruptionPolicy.kt")
+        self.assertIn("if (intendsPlay) isDucked = true", policy)
+        self.assertIn("duckFactor = if (isDucked) DUCK_FACTOR else 1f",
+                      policy)
+
+    def test_tla_mirror_bfs_all_invariants_hold(self):
+        # TLA 模型的一次性 Python 镜像此前未入库，漂移无闸门。
+        # 这里把镜像穷举入库：转移关系与修正括号后的
+        # AudioFocus.tla 意图语义同构（任意入口/任意实参/
+        # 任意顺序的过近似环境），27 条不变量逐状态查
+        # （cfg 的第 28 条 TypeOK 由状态构造本身保证）。
+        # 状态数/转移数与 formal/tla/README 记录的
+        # 2022 / 56616 对齐，任一处漂移数字先变。
+        # 镜像为何没抓到 DuckConsistency 反例：镜像按意图
+        # 语义实现（nduck = duck or intends 是真析取），
+        # 没按 TLA 解析语义模拟 = 比 \/ 结合更紧的优先级；
+        # 镜像过不冒充 TLC 过，真证明以云端 TLC 为准，
+        # 优先级陷阱由上面的裸布尔运算守卫单独钉死。
+        def dec(ducked, pause=False, resume=False, req=False,
+                abandon=False, clear=False):
+            return (pause, resume, 20 if ducked else 100,
+                    req, abandon, clear)
+
+        def transitions(state):
+            beh, pon, duck, resume, held, cause = state[:6]
+            out = []
+
+            def emit(action, intends, nbeh, npon, nduck, nresume,
+                     nheld, ncause, decision):
+                prev = (beh, pon, duck, resume, held, cause, intends)
+                out.append((nbeh, npon, nduck, nresume, nheld,
+                            ncause, action, decision, prev))
+
+            if beh == "NONE":
+                emit("UserPlay", False, beh, pon, False, False,
+                     False, "None", dec(False, abandon=held))
+            else:
+                emit("UserPlay", False, beh, pon, duck, False,
+                     held, "None", dec(duck, req=not held))
+            emit("Granted", False, beh, pon, duck, resume, True,
+                 cause, dec(duck))
+            emit("Delayed", False, beh, pon, duck, True, held,
+                 "Delayed", dec(duck, pause=True))
+            emit("Failed", False, beh, pon, duck, False, False,
+                 "None", dec(duck, pause=True, clear=True))
+            for action in ("UserPause", "Stop"):
+                emit(action, False, beh, pon, False, False, False,
+                     "None", dec(False, abandon=held))
+            for intends in (False, True):
+                if not held and not resume and not duck:
+                    emit("Gain", intends, beh, pon, duck, resume,
+                         held, cause, dec(duck))
+                else:
+                    emit("Gain", intends, beh, pon, False, False,
+                         True, "None",
+                         dec(False, resume=resume and not duck))
+                emit("Loss", intends, beh, pon, False, False,
+                     False, "None",
+                     dec(False, pause=intends, clear=intends))
+                emit("LossTransient", intends, beh, pon, False,
+                     intends, held,
+                     "Transient" if intends else "None",
+                     dec(False, pause=intends))
+                if beh == "DUCK":
+                    nduck = duck or intends
+                    emit("CanDuck", intends, beh, pon, nduck,
+                         resume, held, cause, dec(nduck))
+                elif beh == "PAUSE":
+                    emit("CanDuck", intends, beh, pon, False,
+                         intends, held,
+                         "CanDuckPause" if intends else "None",
+                         dec(False, pause=intends))
+                else:
+                    emit("CanDuck", intends, beh, pon, duck,
+                         resume, held, cause, dec(duck))
+                if not pon or not intends:
+                    emit("Noisy", intends, beh, pon, duck, resume,
+                         held, cause, dec(duck))
+                else:
+                    emit("Noisy", intends, beh, pon, False, False,
+                         False, "None",
+                         dec(False, pause=True, abandon=held,
+                             clear=True))
+            for nbeh in ("PAUSE", "DUCK", "NONE"):
+                for npon in (False, True):
+                    for intends in (False, True):
+                        if nbeh == "NONE":
+                            emit("SettingsChanged", intends, nbeh,
+                                 npon, False, False, False, "None",
+                                 dec(False, abandon=held))
+                        elif beh == "NONE" and intends and not held:
+                            emit("SettingsChanged", intends, nbeh,
+                                 npon, duck, resume, held, cause,
+                                 dec(duck, req=True))
+                        elif duck and nbeh == "PAUSE":
+                            emit("SettingsChanged", intends, nbeh,
+                                 npon, False, intends, held,
+                                 "SettingsDuckToPause" if intends
+                                 else "None",
+                                 dec(False, pause=intends))
+                        else:
+                            emit("SettingsChanged", intends, nbeh,
+                                 npon, duck, resume, held, cause,
+                                 dec(duck))
+            return out
+
+        armed = {"Delayed", "Transient", "CanDuckPause",
+                 "SettingsDuckToPause"}
+
+        def violations(state):
+            beh, pon, duck, resume, held, cause, act, d, prev = state
+            pause, res, df, req, abandon, clear = d
+            pbeh, ppon, pduck, presume, pheld, pcause, pint = prev
+            checks = {
+                "DuckConsistency": duck == (df == 20),
+                "DuckedOnlyInDuckBehavior":
+                    not duck or beh == "DUCK",
+                "ResumeArmingConsistency":
+                    resume == (cause in armed),
+                "PauseResumeExclusive": not (pause and res),
+                "ResumeClearExclusive": not (res and clear),
+                "RequestAbandonExclusive": not (req and abandon),
+                "PauseRequestExclusive": not (pause and req),
+                "ClearImpliesPause": not clear or pause,
+                "NoUncausedResume": not res or (
+                    act == "Gain" and presume and not pduck
+                    and pcause in armed),
+                "ResumePostState": not res or (
+                    held and not resume and not duck
+                    and cause == "None"),
+                "RequestOnlyWhenNotNone":
+                    not req or (beh != "NONE" and not pheld),
+                "AbandonImpliesNotHeld": not abandon or not held,
+                "UserPauseReleasesFocus":
+                    act not in ("UserPause", "Stop") or (
+                        not held and not resume and not duck
+                        and cause == "None" and abandon == pheld),
+                "PermanentLossNeverResumes": act != "Loss" or (
+                    not held and not resume and not duck
+                    and cause == "None" and pause == pint
+                    and clear == pint and not res),
+                "NoisyNeverResumes":
+                    not (act == "Noisy" and ppon and pint) or (
+                        pause and clear and abandon == pheld
+                        and not held and not resume and not duck
+                        and cause == "None"),
+                "NoisyDisabledIsNeutral":
+                    not (act == "Noisy" and not (ppon and pint))
+                    or (beh == pbeh and pon == ppon
+                        and duck == pduck and resume == presume
+                        and held == pheld and not pause and not res
+                        and not req and not abandon and not clear),
+                "FailedNeverResumes": act != "Failed" or (
+                    pause and clear and not held and not resume
+                    and cause == "None"),
+                "DelayedArmsResume": act != "Delayed" or (
+                    pause and not clear and resume
+                    and cause == "Delayed"),
+                "UnexpectedGainIgnored":
+                    not (act == "Gain" and not pheld
+                         and not presume and not pduck)
+                    or (not held and not res and df == 100),
+                "ExpectedGainResumesExactlyWhenArmed":
+                    not (act == "Gain"
+                         and (pheld or presume or pduck))
+                    or (held and not duck and not resume
+                        and cause == "None"
+                        and res == (presume and not pduck)),
+                "TransientArmsOnlyWhenIntending":
+                    act != "LossTransient" or (
+                        resume == pint and pause == pint
+                        and not clear and not duck),
+                "CanDuckPauseArmsOnlyWhenIntending":
+                    not (act == "CanDuck" and pbeh == "PAUSE")
+                    or (resume == pint and pause == pint
+                        and not duck),
+                "CanDuckDuckOnlyLowersVolume":
+                    not (act == "CanDuck" and pbeh == "DUCK")
+                    or (duck == (pduck or pint) and not pause
+                        and not res),
+                "CanDuckNoneIsNeutral":
+                    not (act == "CanDuck" and pbeh == "NONE")
+                    or (beh == pbeh and duck == pduck
+                        and resume == presume and held == pheld),
+                "SettingsToNoneReleases":
+                    not (act == "SettingsChanged" and beh == "NONE")
+                    or (not held and not resume and not duck
+                        and not req and abandon == pheld),
+                "UserPlayInNoneReleases":
+                    not (act == "UserPlay" and beh == "NONE")
+                    or (not held and not duck and not req
+                        and abandon == pheld),
+                "UserPlayClearsArming":
+                    act != "UserPlay"
+                    or (not resume and cause == "None"),
+            }
+            return [name for name, ok in checks.items() if not ok]
+
+        inits = [
+            (beh, pon, False, False, False, "None", "Init",
+             dec(False),
+             (beh, pon, False, False, False, "None", False))
+            for beh in ("PAUSE", "DUCK", "NONE")
+            for pon in (False, True)
+        ]
+        seen = set(inits)
+        queue = list(inits)
+        transition_count = 0
+        bad = []
+        while queue:
+            state = queue.pop()
+            bad.extend(violations(state))
+            for nxt in transitions(state):
+                transition_count += 1
+                if nxt not in seen:
+                    seen.add(nxt)
+                    queue.append(nxt)
+        self.assertEqual(bad, [])
+        self.assertEqual(len(seen), 2022)
+        self.assertEqual(transition_count, 56616)
+        # 反例轨迹定点复核：DUCK 初始 -> CanDuck(TRUE) 后
+        # isDucked 与 duckFactor 同进同退（20 且已压低）
+        init_duck = [s for s in inits if s[0] == "DUCK"][0]
+        canduck = [t for t in transitions(init_duck)
+                   if t[6] == "CanDuck" and t[8][6]]
+        self.assertEqual(len(canduck), 1)
+        self.assertTrue(canduck[0][2])
+        self.assertEqual(canduck[0][7][2], 20)
 
     def test_cbmc_stays_required(self):
         workflow = src_of(ROOT / ".github/workflows/formal.yml")

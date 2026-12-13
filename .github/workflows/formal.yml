@@ -59,9 +59,18 @@ jobs:
           if-no-files-found: ignore
 
   kani:
-    name: Kani Rust 边界函数
+    name: Kani Rust 边界函数 (${{ matrix.harness }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      # 三 harness 并行：单条求解爆炸不拖住其余两条的结论，
+      # 墙钟取最慢一条。长度界/断言不因并行有任何削弱。
+      fail-fast: false
+      matrix:
+        harness:
+          - mask_source_no_panic_and_preserves_newlines
+          - body_range_no_panic_and_in_bounds
+          - nested_comment_scan_no_panic_and_invariants
     steps:
       - uses: actions/checkout@v4
       - name: 安装 Kani（钉版本，缓存 ~/.kani 与 cargo bin）
@@ -83,12 +92,12 @@ jobs:
         working-directory: formal/kani
         run: |
           set -o pipefail
-          cargo kani 2>&1 | tee /tmp/kani-report.txt
+          cargo kani --harness ${{ matrix.harness }} 2>&1 | tee /tmp/kani-report.txt
       - name: 上传证明报告
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: formal-kani-report
+          name: formal-kani-report-${{ matrix.harness }}
           path: /tmp/kani-report.txt
           if-no-files-found: ignore
 

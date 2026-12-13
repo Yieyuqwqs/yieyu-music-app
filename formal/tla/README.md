@@ -18,11 +18,25 @@ cd formal/tla
 java -jar /path/to/tla2tools.jar -config AudioFocus.cfg AudioFocus.tla
 ```
 
-> **验证状态（如实标注）**：本机无 Java，**TLC 尚未在本地跑过**，请在 CI 里跑
-> （例如加一个 job：装 JDK、下载 tla2tools.jar、执行上面命令，非零退出即红）。
-> 落笔前用一个一次性的 Python 镜像做了穷举自洽检查（脚本未入库，见下
-> 「已做的验证」），它证明的是模型逻辑自洽，**不替代 TLC 对 .tla 文件本身的检查**
-> ——TLA 语法/语义层面的笔误只有 TLC 能抓，CI 首次跑通前请勿把本文当已证。
+> **验证状态（如实标注）**：本机无 Java，TLC 只在 CI 云端跑
+> （`.github/workflows/formal.yml` 的 tla job）。
+> 首跑（run 49076775486）因不变量段前误放等号分隔行被 TLC 当模块结束符，
+> 28 条不变量全在模块外、exit 151，已修。复跑（run 49077074472）TLC
+> 真找到 `DuckConsistency` 反例，轨迹真实存在：State2 CanDuck(TRUE) 后
+> behavior=DUCK、lastDecision.duckFactor=20、isDucked=FALSE、
+> prev.intendsPlay=TRUE。根因是 **TLA+ 运算符优先级**：196 行
+> `isDucked' = isDucked \/ intendsPlay` 中 `=` 比 `\/` 结合更紧，
+> 实际解析为 `(isDucked' = isDucked) \/ intendsPlay`——intendsPlay
+> 为真时整个析取恒真，isDucked' 不受约束、可取 FALSE；而 198 行
+> `Neutral(isDucked \/ intendsPlay)` 在函数实参里是真析取，
+> duckFactor=20。于是 DuckConsistency 真被违反。上一轮「轨迹不可能/
+> 混读 prev」的结论是错的，现予纠正。修法：196 行右侧加括号
+> `isDucked' = (isDucked \/ intendsPlay)`，全文件同类优先级陷阱已扫
+> （赋值右侧裸 `\/`、`/\`、`=>`、`<=>` 仅此一处；函数实参、IF 条件、
+> 不变量定义里的组合经逐处核对解析口径无误），并入库守卫钉死括号形态。
+> Python 镜像穷举已入库为守卫（见下），2022 状态 / 56616 转移零违反，
+> 但镜像没抓到这条反例（原因见「已做的验证」）。**本地无 Java，
+> TLC 真证明待云端复跑全绿，在此之前不把本文当已证。**
 
 ## 抽离方法
 
@@ -136,9 +150,11 @@ java -jar /path/to/tla2tools.jar -config AudioFocus.cfg AudioFocus.tla
 - **时序/数值**：淡入淡出包络与 duck 增益相乘、系数平滑过程，未建模；
   `duckFactor` 只建模目标值（20/100）。
 
-## 已做的验证（Python 镜像穷举，TLC 待 CI）
+## 已做的验证（Python 镜像穷举已入库，TLC 待复跑全绿）
 
-落笔前写了一次性 Python 镜像（与 .tla 同转移关系，脚本放临时目录未入库），
+Python 镜像（与 .tla 同转移关系）已入库为
+`scripts/test_logic.py` 的 `FormalVerificationGuardTest`
+（镜像 BFS + 模型/Kotlin/不变量三处原文钉在一起防漂移），
 从全部初始状态 BFS 穷举：
 
 - 可达状态 **2022** 个（含幽灵变量），每状态 28 个环境动作，
@@ -149,9 +165,15 @@ java -jar /path/to/tla2tools.jar -config AudioFocus.cfg AudioFocus.tla
   放弃焦点（240）、清播放意图（180）均可达，四个武装来源均可达，
   13 种 `lastAction` 均可达——不变量不是靠「什么都发生不了」蒙混过关的。
 
-镜像与 .tla 是同一逻辑的两份手写实现，互为转写检查；但镜像过 ≠ .tla
-语法对。**CI 首次跑通 TLC 才是这份模型的正式验证**，跑通后请把本节
-更新为 TLC 的实际状态数/耗时。
+镜像为什么没抓到 DuckConsistency 反例：镜像按**意图语义**实现
+（Python `nduck = duck or intends`，赋值右侧的 `or` 就是真析取），
+没有按 **TLA 解析语义**实现——它从未模拟过 `=` 比 `\/` 结合更紧
+这条优先级规则，所以镜像里的 CanDuck 永远把 isDucked 与
+duckFactor 同步更新，2022 状态零违反是真的，但证明的是意图模型
+自洽，不是 .tla 文件按 TLC 解析后的语义。镜像过 ≠ .tla 语义对，
+这正是 run 49077074472 教的课；现已入库守卫扫描赋值右侧裸布尔
+运算，防同类陷阱再漏。**CI 跑通 TLC 才是这份模型的正式验证**，
+跑通后请把本节更新为 TLC 的实际状态数/耗时。
 
 ## 轨迹回放对拍建议（下一步）
 
