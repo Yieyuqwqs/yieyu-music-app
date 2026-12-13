@@ -33,8 +33,8 @@ import kotlinx.coroutines.withTimeout
  *
  * 多解析优先级在这里真生效：执行计划由 domain 的 [ResolvePlan]
  * 按歌的平台生成，串行逐通道尝试、成功即停，永不并行竞速。
- * 默认序只走旧单路（网关可用平台只走网关，网关不可用/加密的
- * 平台只走直连，见 [ResolvePlan]），失败直接抛该单路错误；
+ * 默认序能用的打头（有直连的直连第一、无直连的网关第一），
+ * 不行串行换网关/脚本（见 [ResolvePlan]）；
  * 用户明确排过序则按其顺序逐个试，全部失败把各通道原因汇总
  * 抛出。直连与自定义源由各自模块实现
  * [ChannelPlayUrlProvider] 并 @IntoSet 注册后自动入链；
@@ -119,10 +119,10 @@ abstract class AppModule {
                     "所有解析通道都被关掉了，去「第三方解析服务 → 解析优先级」打开至少一个",
                 )
             }
-            // 执行计划（ResolvePlan 纯函数，按歌的平台）：默认序只走
-            // 旧单路——网关可用平台只走网关旧路（POST 一档一档试、
-            // 无预算封顶等它跑完），直连/脚本不排队也不兜底；网关
-            // 不可用/加密的平台只走直连。用户排过序才按其顺序串行。
+            // 执行计划（ResolvePlan 纯函数，按歌的平台）：默认序
+            // 能用的打头——QQ/酷狗直连第一（原本能听的链），不行
+            // 串行换网关（旧路无预算封顶等它跑完）、再换脚本；
+            // 网易云/酷我网关第一、脚本兜底。用户排过序按其顺序。
             val plan = ResolvePlan.of(order, disabled, song.source)
             if (plan.channels.isEmpty()) {
                 throw IllegalStateException(

@@ -6,7 +6,7 @@ Python 做测试（本文件 + test_logic.py）、Rust 做安全审计。
 test_logic.py 测的是纯逻辑口径；本模拟器测的是「整条链跑起来」：
 
 A  网关端到端：本机起一个假的本地网关（真 HTTP 服务），按
-   ResolvePlan 默认单路发请求，网关回相对代理直链（终端回 200
+   ResolvePlan 默认链发请求，网关回相对代理直链（终端回 200
    播放器没收到那次的形态），客户端镜像归一后「播放器」真去
    拉 Range 字节，验 206 + ID3 头 + 只打一次请求（不逐档打梯子）
    + 全程耗时（秒播预算）。占位音频必须被拒、不许交给播放器。
@@ -52,7 +52,7 @@ def check(name, ok, detail=""):
 # ---------------------------------------------------------------- A 网关
 
 FAKE_MP3 = b"ID3\x04\x00\x00\x00\x00\x00\x00" + b"\xff\xfb\x90\x00" * 16384
-LX_CODE = {"NETEASE": "wy", "QQ": "tx", "KUGOU": "kg", "KUWO": "kw"}
+LX_CODE = {"NETEASE": "wy", "KUWO": "kw"}  # 默认网关打头的平台
 
 
 class MockGateway(BaseHTTPRequestHandler):
@@ -81,6 +81,16 @@ class MockGateway(BaseHTTPRequestHandler):
             self._send(200, json.dumps({"code": 200, "data": data}).encode())
         elif self.path.startswith("/api/v1/file/"):
             self._serve_audio()
+        elif self.path == "/redirect/audio.mp3":
+            # CDN 形态：302 跳到真节点（跨协议口径由拉流层策略守，
+            # 本地只能演同协议跳转 + Range 头随跳转保留）
+            self.send_response(302)
+            self.send_header("Location", "/api/v1/file/wy/song1.mp3")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/ignore-range/audio.mp3":
+            # 不认 Range 的节点：回 200 全量，播放器靠跳字节对齐
+            self._send(200, FAKE_MP3, "audio/mpeg")
         else:
             self._send(404, b'{"code":404}')
 
@@ -104,14 +114,14 @@ def http_get(url, headers=None):
 
 
 def simulate_gateway():
-    print("A 网关端到端（假本地网关真 HTTP + 默认单路 + 播放器拉字节）")
+    print("A 网关端到端（假本地网关真 HTTP + 默认链 + 播放器拉字节）")
     server = ThreadingHTTPServer(("127.0.0.1", 0), MockGateway)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     try:
         for platform, code in LX_CODE.items():
             plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), platform)
-            check(f"{platform} 默认只走网关单路", plan == ["GATEWAY"], f"plan={plan}")
+            check(f"{platform} 默认网关打头脚本兜底", plan == ["GATEWAY", "CUSTOM"], f"plan={plan}")
             before = len(MockGateway.requests)
             started = time.perf_counter()
             status, body = http_get(f"{base}/api/v0/url/{code}/song1/flac")
@@ -137,12 +147,36 @@ def simulate_gateway():
         check("占位音频解析后仍被拒（不洗白）",
               url is not None and logic.is_error_placeholder(url), f"url={url}")
 
+        # QQ/酷狗原本靠直连能听：默认直连打头，网关/脚本串行随后
+        for platform in ("QQ", "KUGOU"):
+            plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), platform)
+            check(f"{platform} 默认直连打头网关脚本随后",
+                  plan == ["DIRECT", "GATEWAY", "CUSTOM"], f"plan={plan}")
         # 网关无映射/加密的平台默认不打网关（能放的接着用原链）
         for platform in ("QISHUI", "BILIBILI", "JOOX"):
             plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), platform)
             check(f"{platform} 默认直连单路不打网关", plan == ["DIRECT"], f"plan={plan}")
         plan = logic.resolve_plan(logic.DEFAULT_ORDER, set(), "FANQIE")
         check("FANQIE 空计划如实未接入（不编造通道）", plan == [], f"plan={plan}")
+
+        # 拉流字节协议：302 跳转后 Range 仍生效、回 206 真字节
+        status, chunk = http_get(f"{base}/redirect/audio.mp3",
+                                 {"Range": "bytes=0-65535"})
+        check("拉流 302 跳转后 Range 拉到真字节",
+              status == 206 and chunk[:3] == b"ID3" and len(chunk) == 65536,
+              f"status={status} bytes={len(chunk)}")
+        # 节点不认 Range 回 200 全量：字节序完整，跳过偏移即对齐
+        status, full = http_get(f"{base}/ignore-range/audio.mp3",
+                                {"Range": "bytes=1000-"})
+        check("拉流节点忽略 Range 回 200 全量字节完整",
+              status == 200 and full == FAKE_MP3 and full[1000:1003] == FAKE_MP3[1000:1003],
+              f"status={status} bytes={len(full)}")
+        # 中段 Range（拖动进度）：206 + Content-Range 对齐偏移
+        status, chunk = http_get(f"{base}/api/v1/file/wy/song1.mp3",
+                                 {"Range": "bytes=1000-1999"})
+        check("拉流中段 Range 偏移对齐",
+              status == 206 and chunk == FAKE_MP3[1000:2000],
+              f"status={status} bytes={len(chunk)}")
     finally:
         server.shutdown()
 

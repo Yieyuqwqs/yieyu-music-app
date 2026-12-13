@@ -3,7 +3,7 @@
 
 分工：Python 做测试、Rust 做安全审计（scripts/selfcheck-rs）。
 覆盖口径（夜雨拍板：不能光测一个，全部问题都写进来让云端测）：
-解析计划单路 / 网关协议兼容（相对直链、占位、限流、密钥优先级、
+解析计划默认链 / 网关协议兼容（相对直链、占位、限流、密钥优先级、
 本机网关识别、音质梯子、信封探测）/ 明文策略 / 歌词居中数学与
 接线 / 底栏真透明 / 播放桥接（封面 Binder、重连退避、旧版拉流、
 自动下一首）/ 卷积 IR 与 EQ31 预设 / LX 歌单导入 / JS 沙箱 /
@@ -103,20 +103,17 @@ def supports(platform, channel):
 
 
 def resolve_plan(order, disabled, platform):
-    """ResolvePlan.of 的镜像：默认序只走旧单路，用户序尊重排序。"""
+    """ResolvePlan.of 的镜像：能用的打头、不能用换网关/脚本，用户序尊重。"""
     enabled = []
     for channel in order:
         if channel not in enabled and channel not in disabled and supports(platform, channel):
             enabled.append(channel)
-    if supports(platform, "GATEWAY") and platform != "QISHUI":
-        default_lane = "GATEWAY"
-    elif PLATFORMS[platform]["directPlay"]:
-        default_lane = "DIRECT"
-    else:
-        default_lane = None
-    if list(order) == DEFAULT_ORDER and default_lane is not None and default_lane in enabled:
-        return [default_lane]
-    return enabled
+    if list(order) != DEFAULT_ORDER:
+        return enabled
+    primary = "DIRECT" if PLATFORMS[platform]["directPlay"] else "GATEWAY"
+    rest = [c for c in ("GATEWAY", "DIRECT", "CUSTOM") if c != primary]
+    chain = [c for c in [primary] + rest if c in enabled]
+    return [c for c in chain if not (platform == "QISHUI" and c == "GATEWAY")]
 
 
 def landing_delta(item_offset_px, item_size_px, desired_center_px):
@@ -441,12 +438,14 @@ class ResolvePlanTest(unittest.TestCase):
         )
 
     def test_default_single_lane(self):
-        # 能听的旧链不动：网关有映射的只走网关，其余走原本能用的直连单路
+        # 能用的接着用、不能用的才换：有直连的直连打头（QQ/酷狗
+        # 原本能听），不行串行换网关、再换脚本；无直连的网关打头、
+        # 脚本兜底。脚本在默认序必须进计划，否则导入了也根本用不了。
         expected = {
-            "NETEASE": ["GATEWAY"],
-            "QQ": ["GATEWAY"],
-            "KUGOU": ["GATEWAY"],
-            "KUWO": ["GATEWAY"],
+            "NETEASE": ["GATEWAY", "CUSTOM"],
+            "QQ": ["DIRECT", "GATEWAY", "CUSTOM"],
+            "KUGOU": ["DIRECT", "GATEWAY", "CUSTOM"],
+            "KUWO": ["GATEWAY", "CUSTOM"],
             "QISHUI": ["DIRECT"],   # 网关链加密，不走网关
             "BILIBILI": ["DIRECT"],  # 网关无映射
             "JOOX": ["DIRECT"],
@@ -457,10 +456,18 @@ class ResolvePlanTest(unittest.TestCase):
                 self.assertEqual(resolve_plan(DEFAULT_ORDER, set(), platform), plan)
 
     def test_default_lane_disabled_falls_to_enabled(self):
-        # 用户明确关掉默认单路，其余能用且启用的才串行顶上
+        # 关掉打头通道，其余能用且启用的按默认链串行顶上
+        self.assertEqual(
+            resolve_plan(DEFAULT_ORDER, {"DIRECT"}, "QQ"),
+            ["GATEWAY", "CUSTOM"],
+        )
         self.assertEqual(
             resolve_plan(DEFAULT_ORDER, {"GATEWAY"}, "QQ"),
             ["DIRECT", "CUSTOM"],
+        )
+        self.assertEqual(
+            resolve_plan(DEFAULT_ORDER, {"GATEWAY"}, "NETEASE"),
+            ["CUSTOM"],
         )
         self.assertEqual(
             resolve_plan(DEFAULT_ORDER, {"GATEWAY", "DIRECT", "CUSTOM"}, "QQ"),
@@ -1166,9 +1173,9 @@ class SourceWiringTest(unittest.TestCase):
 
     def test_resolve_plan_source_semantics(self):
         src = RESOLVE_KT.read_text(encoding="utf-8")
-        self.assertIn("order == ResolveChannel.DEFAULT_ORDER", src)
-        self.assertIn("platform != MusicPlatform.QISHUI", src)
-        self.assertIn("ResolvePlan(listOf(defaultLane))", src)
+        self.assertIn("order != ResolveChannel.DEFAULT_ORDER", src)
+        self.assertIn("platform.directPlay", src)
+        self.assertIn("ResolveChannel.CUSTOM", src)
 
     def test_app_module_uses_resolve_plan(self):
         src = APP_MODULE_KT.read_text(encoding="utf-8")
@@ -1202,9 +1209,13 @@ class ExhaustiveResolvePlanTest(unittest.TestCase):
                 # 用户序：计划必须是启用序的子序列，绝不擅自重排/插队
                 self.assertEqual(plan, [c for c in order if c in plan])
             if order == DEFAULT_ORDER and plan and platform != "FANQIE":
-                lane = "GATEWAY" if supports(platform, "GATEWAY") and platform != "QISHUI" else "DIRECT"
-                if lane not in disabled:
-                    self.assertEqual(plan, [lane])  # 默认永远旧单路
+                primary = "DIRECT" if PLATFORMS[platform]["directPlay"] else "GATEWAY"
+                if primary not in disabled and supports(platform, primary):
+                    self.assertEqual(plan[0], primary)  # 能用的打头
+                if supports(platform, "CUSTOM") and "CUSTOM" not in disabled:
+                    self.assertIn("CUSTOM", plan)  # 脚本默认必须可用
+                if platform == "QISHUI":
+                    self.assertNotIn("GATEWAY", plan)  # 加密链不进计划
         self.assertEqual(checked, 8 * 16 * 8)
 
     def test_duplicate_order_entries_deduped(self):
@@ -1341,8 +1352,9 @@ class MutationSensitivityTest(unittest.TestCase):
     """变异敏感性：关键口径被改坏时断言必须能抓（防假绿）。"""
 
     def test_mutations_would_be_caught(self):
-        # 若默认序改回直连打头/多路，单路断言必红
-        self.assertNotEqual(resolve_plan(DEFAULT_ORDER, set(), "QQ"), ["DIRECT", "GATEWAY", "CUSTOM"])
+        # 若默认序改回网关单路，QQ 直连与脚本必被截走（真机翻车形态）
+        self.assertNotEqual(resolve_plan(DEFAULT_ORDER, set(), "QQ"), ["GATEWAY"])
+        self.assertIn("CUSTOM", resolve_plan(DEFAULT_ORDER, set(), "KUGOU"))
         # 若相对直链不再解析，终端200播放器没收到必复现
         self.assertIsNotNone(absolute_gateway_url("http://127.0.0.1:1101", "/api/v1/file/a.mp3"))
         # 若占位洗白，错误音频会被当真歌播

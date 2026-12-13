@@ -63,25 +63,32 @@ class ResolvePriorityTest {
     }
 
     @Test
-    fun plan_defaultOrderRestoresOldGatewaySingleLane() {
+    fun plan_defaultOrderDirectFirstScriptReachable() {
         val d = ResolveChannel.DEFAULT_ORDER
         fun plan(
             platform: MusicPlatform,
             disabled: Set<ResolveChannel> = emptySet(),
         ) = ResolvePlan.of(d, disabled, platform).channels
 
-        // 旧路语义：默认序下网关有映射的平台只走网关一条，
-        // 直连/脚本不排队、不成功即停截走网关，本机网关也不例外。
-        for (platform in listOf(
-            MusicPlatform.NETEASE,
-            MusicPlatform.QQ,
-            MusicPlatform.KUGOU,
-            MusicPlatform.KUWO,
-        )) {
-            assertEquals(listOf(ResolveChannel.GATEWAY), plan(platform))
+        // 能用的接着用：QQ/酷狗原本靠直连能听，默认直连打头，
+        // 不行串行换网关、再换脚本；脚本默认必须进计划，
+        // 只走网关单路时直连与导入的音源脚本根本轮不到。
+        for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {
+            assertEquals(
+                listOf(
+                    ResolveChannel.DIRECT, ResolveChannel.GATEWAY, ResolveChannel.CUSTOM,
+                ),
+                plan(platform),
+            )
         }
-        // 网关无映射或直链加密不可播的平台保留原本能用的直连单路，
-        // 不为了恢复旧路把能播的平台打回不可播。
+        // 无直连的网易云/酷我网关打头（旧路原样），脚本兜底
+        for (platform in listOf(MusicPlatform.NETEASE, MusicPlatform.KUWO)) {
+            assertEquals(
+                listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
+                plan(platform),
+            )
+        }
+        // 汽水网关链加密不可播，默认链不带网关；哔哩/JOOX 只直连
         for (platform in listOf(
             MusicPlatform.QISHUI,
             MusicPlatform.BILIBILI,
@@ -91,7 +98,11 @@ class ResolvePriorityTest {
         }
         assertEquals(emptyList<ResolveChannel>(), plan(MusicPlatform.FANQIE))
 
-        // 用户明确关掉默认单路后，其余启用且有实现的通道才串行顶上。
+        // 关掉打头通道，其余能用且启用的按默认链串行顶上
+        assertEquals(
+            listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
+            plan(MusicPlatform.QQ, setOf(ResolveChannel.DIRECT)),
+        )
         assertEquals(
             listOf(ResolveChannel.DIRECT, ResolveChannel.CUSTOM),
             plan(MusicPlatform.QQ, setOf(ResolveChannel.GATEWAY)),
@@ -101,7 +112,7 @@ class ResolvePriorityTest {
             plan(MusicPlatform.NETEASE, setOf(ResolveChannel.GATEWAY)),
         )
         assertEquals(
-            listOf(ResolveChannel.GATEWAY),
+            emptyList<ResolveChannel>(),
             plan(MusicPlatform.QISHUI, setOf(ResolveChannel.DIRECT)),
         )
     }

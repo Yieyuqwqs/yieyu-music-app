@@ -5,9 +5,8 @@ import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 
 /**
- * 解析通道：用户排过序时串行逐个尝试，任一成功即用、立即停，
- * 全部失败才报错（错误信息汇总各通道原因）。默认序是例外：
- * 只走旧单路，不拿其它通道排队兜底（见 [ResolvePlan]）。哪条通道
+ * 解析通道：串行逐个尝试，任一成功即用、立即停，全部失败才
+ * 报错（错误信息汇总各通道原因）。哪条通道
  * 对哪个平台真能用由平台能力标记决定，不能用的不进计划、
  * 不白打请求；永不并行竞速。
  *
@@ -65,19 +64,22 @@ fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (chan
  * 一次解析的通道执行计划（纯函数，组装层照此跑、单测守语义）：
  * [channels] 就是串行执行序，逐个尝试、成功即停，永不并行竞速。
  *
- * 顺序语义（恢复旧路，不再改能听的链）：
- * - 默认序（用户从没排过，或拖回默认序）：只走一条旧单路——
- *   网关有可用映射的平台（网易云/QQ/酷狗/酷我）只走网关，
- *   直连/脚本不排在前面、也不在后面兜底；失败直接抛网关错误。
- *   旧版能播靠的就是这条单路，后加的多通道串行会先等直连、
- *   或被「成功但播不出」的直链成功即停截走，网关永远轮不到。
- * - 网关无映射（哔哩/JOOX）或网关直链加密不可播（汽水）的平台，
- *   默认只走原本能用的直连单路，不为了恢复旧路把能播的打回去；
- *   番茄全无实现→空计划，组装层如实报未接入。
+ * 顺序语义（能用的接着用，不能用的才换下一条）：
+ * - 先按平台能力过滤：该平台没有实现的通道不进计划
+ *   （网易云/酷我无直连、哔哩/JOOX 无网关无脚本、番茄全无→空计划，
+ *   组装层如实报未接入，搜索/歌词不受解析计划影响）。
+ * - 默认序（用户从没排过，或拖回默认序）：该平台实测能用的打头——
+ *   有直连的平台直连第一（QQ 登录/酷狗免费/汽水/哔哩/JOOX，
+ *   这是它们原本能听的链，不许改成网关单路把直连截走），
+ *   无直连的网易云/酷我网关第一（旧路原样，成功即停、零额外请求）；
+ *   其余能用通道按网关→脚本串行随后（直连不行换网关，
+ *   网关不行换脚本），全部失败才汇总报错。脚本在默认序必须
+ *   进计划——只走单路时导入的音源脚本根本轮不到、等于用不了。
+ * - 汽水网关直链实测 CENC 加密不可播，默认链不带网关，
+ *   不白打一整条梯子再回直连；用户排过序则尊重其排序。
  * - 用户明确排过序（顺序 ≠ 默认序）：尊重排序，能用且启用的通道
- *   按用户序串行逐个试，成功即停。
- * - 默认单路被用户明确关掉：其余能用且启用的通道按默认序串行
- *   顶上；全关/全不能用→空计划。搜索/歌词不受解析计划影响。
+ *   按用户序串行逐个试，成功即停（想让脚本打头就拖它到第一）。
+ * - 关掉的通道一律跳过；全关/全不能用→空计划。
  */
 data class ResolvePlan(
     /** 串行执行序：逐个尝试、成功即停 */
@@ -91,18 +93,22 @@ data class ResolvePlan(
         ): ResolvePlan {
             val enabled = order.distinct()
                 .filter { it !in disabled && platform.supportsChannel(it) }
-            val defaultLane = when {
-                platform.supportsChannel(ResolveChannel.GATEWAY) &&
-                    platform != MusicPlatform.QISHUI -> ResolveChannel.GATEWAY
+            if (order != ResolveChannel.DEFAULT_ORDER) return ResolvePlan(enabled)
+            // 默认序：能用的打头，其余网关→直连→脚本串行随后；
+            // 汽水网关链加密不可播，默认链剔除（用户序不受此限）
+            val primary = when {
                 platform.directPlay -> ResolveChannel.DIRECT
-                else -> null
+                else -> ResolveChannel.GATEWAY
             }
-            return when {
-                order == ResolveChannel.DEFAULT_ORDER &&
-                    defaultLane != null && defaultLane in enabled ->
-                    ResolvePlan(listOf(defaultLane))
-                else -> ResolvePlan(enabled)
-            }
+            val rest = listOf(
+                ResolveChannel.GATEWAY, ResolveChannel.DIRECT, ResolveChannel.CUSTOM,
+            ).filter { it != primary }
+            val chain = (listOf(primary) + rest).filter { it in enabled }
+            return ResolvePlan(
+                chain.filterNot {
+                    platform == MusicPlatform.QISHUI && it == ResolveChannel.GATEWAY
+                },
+            )
         }
     }
 }
