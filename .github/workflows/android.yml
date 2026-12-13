@@ -99,6 +99,9 @@ jobs:
       - name: ② 测试（Python 全问题逻辑测试，不需要 JDK）
         run: python3 scripts/test_logic.py
 
+      - name: ②b 自测模拟（网关端到端/歌词居中逐帧/底栏透明合成）
+        run: python3 scripts/simulate.py
+
       - name: 构建环境
         id: setup
         uses: ./.github/actions/setup
@@ -242,6 +245,9 @@ jobs:
 
       - name: ② 测试（Python 全问题逻辑测试，不需要 JDK）
         run: python3 scripts/test_logic.py
+
+      - name: ②b 自测模拟（网关端到端/歌词居中逐帧/底栏透明合成）
+        run: python3 scripts/simulate.py
 
       - name: 构建环境
         id: setup

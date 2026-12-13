@@ -935,18 +935,22 @@ class CiOrderTest(unittest.TestCase):
         job = self._job(src_of(WORKFLOW_YML), "compile", "release")
         audit = job.index("sh scripts/preflight.sh")
         test = job.index("python3 scripts/test_logic.py")
+        simulate = job.index("python3 scripts/simulate.py")
         package = job.index("assembleDebug")
         self.assertLess(audit, test)
-        self.assertLess(test, package)
+        self.assertLess(test, simulate)
+        self.assertLess(simulate, package)
 
     def test_release_audit_test_package_order(self):
         job = self._job(src_of(WORKFLOW_YML), "release", "native")
         self.assertIn("needs: compile", job)
         audit = job.index("sh scripts/preflight.sh")
         test = job.index("python3 scripts/test_logic.py")
+        simulate = job.index("python3 scripts/simulate.py")
         package = job.index("assembleRelease")
         self.assertLess(audit, test)
-        self.assertLess(test, package)
+        self.assertLess(test, simulate)
+        self.assertLess(simulate, package)
         # release 必须取 IR（曾漏：正式包 13 个房间全缺、预设听不出差别）
         self.assertLess(job.index("sh scripts/fetch-ir.sh"), package)
 
