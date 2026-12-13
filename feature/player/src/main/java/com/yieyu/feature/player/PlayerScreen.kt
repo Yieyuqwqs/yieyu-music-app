@@ -2656,7 +2656,14 @@ private fun MoreSheet(
                     sublabel = state.playMode.label,
                     onClick = { onIntent(PlayerIntent.CyclePlayMode) },
                 )
-                PlaybackFeatureStatus(state)
+                PlaybackFeatureStatus(
+                    speed = state.speed,
+                    pitchSemitones = state.pitchSemitones,
+                    sleepAfterCurrent = state.sleepAfterCurrent,
+                    sleepRemainingMs = state.sleepRemainingMs,
+                    abLoopA = state.abLoopA,
+                    abLoopB = state.abLoopB,
+                )
                 PlaybackToolsSection(state = state, onIntent = onIntent)
                 PodcastSection(
                     state = state,
