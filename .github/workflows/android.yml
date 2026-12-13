@@ -223,11 +223,27 @@ jobs:
             **/build/outputs/logs/**
 
   # ---------------------------------------------------------------------------
-  # R8 release：只有 compile 过了才跑。
+  # 形式化验证门禁（2026-12-13 夜雨拍板：证明写了必须用，出包前必过）。
+  # 可复用工作流调用 formal.yml：TLA+ / Kani 十一 harness / CBMC 三条
+  # 不全绿，release 出不了包、publish-ci-apk 不发布。compile/test/native
+  # 与它并行先跑省墙钟，出包必须等它。权限只给 contents:read（被调用方
+  # 只能降权）；publish 的 contents:write 是独立 job，不受影响。
+  # 代价：出包墙钟等 Kani 求解（十一 harness 并行取最慢一条）。
+  # ---------------------------------------------------------------------------
+  formal:
+    name: 形式化验证门禁
+    uses: ./.github/workflows/formal.yml
+    with:
+      gate: true
+    permissions:
+      contents: read
+
+  # ---------------------------------------------------------------------------
+  # R8 release：compile 与形式化门禁都过了才跑。
   # 漏 keep 通常表现为运行时崩，所以每次推送都要真编一次——但不必挡快速反馈。
   # ---------------------------------------------------------------------------
   release:
-    needs: compile
+    needs: [compile, formal]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:

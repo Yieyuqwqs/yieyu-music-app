@@ -176,6 +176,16 @@ artifact（zip），绝不进 Release 附件。
 每次 push main 先删旧 `ci-latest`（含标签）再重建，附件永远只有
 最新四包、不堆旧包；`contents` 写权限只给发布 job，PR/tag 不触发。
 
+### 形式化验证门禁（2026-12-13 夜雨拍板：出包前必过）
+
+`android.yml` 的 `formal` job 以可复用工作流调用 `formal.yml`
+（TLA+ 音频焦点穷举 / Kani 十一 harness / CBMC 标量内核），
+`release` job `needs: [compile, formal]`：三条不全绿，release
+包出不来，`publish-ci-apk`（needs release）不发布 CI 最新包。
+compile/test/native 与门禁并行，墙钟代价是出包等 Kani 求解
+（十一 harness 并行取最慢一条）。形式化独立触发（手动/每夜/
+路径变更）保留；证明不进 APK。详见 `formal/README.md`。
+
 ### 真机验证点（release 包）
 
 1. 冷启动、播放、搜索、登录、歌词推送（Lyricon）、自定义源脚本、

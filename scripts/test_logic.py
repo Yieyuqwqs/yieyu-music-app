@@ -1041,7 +1041,7 @@ class CiOrderTest(unittest.TestCase):
 
     def test_release_audit_test_package_order(self):
         job = self._job(src_of(WORKFLOW_YML), "release", "native")
-        self.assertIn("needs: compile", job)
+        self.assertIn("needs: [compile, formal]", job)
         audit = job.index("sh scripts/preflight.sh")
         test = job.index("python3 scripts/test_logic.py")
         simulate = job.index("python3 scripts/simulate.py")
@@ -1062,6 +1062,26 @@ class CiOrderTest(unittest.TestCase):
         self.assertEqual(workflow.count("VERSION_CODE: ${{ github.run_number }}"), 2)
         build = src_of(APP_BUILD_KTS)
         self.assertIn("0.0.0.1", build)  # 1000-CI-Pass：不轻易升版本号
+
+    def test_formal_verification_gates_release_package(self):
+        formal = src_of(ROOT / ".github/workflows/formal.yml")
+        # 可复用调用 + 独立触发保留
+        self.assertIn("workflow_call:", formal)
+        self.assertIn("workflow_dispatch:", formal)
+        self.assertIn("schedule:", formal)
+        # 门禁组与独立跑分组：被调用时 github 上下文属调用方，
+        # 同 group 会互杀，靠 inputs.gate 区分
+        self.assertIn("inputs.gate", formal)
+        android = src_of(WORKFLOW_YML)
+        gate = self._job(android, "formal", "release")
+        self.assertIn("uses: ./.github/workflows/formal.yml", gate)
+        self.assertIn("gate: true", gate)
+        self.assertIn("contents: read", gate)
+        release = self._job(android, "release", "native")
+        self.assertIn("needs: [compile, formal]", release)
+        publish = self._job(android, "publish-ci-apk", "native")
+        self.assertIn("needs: release", publish)
+        self.assertIn("contents: write", publish)
 
     def test_rust_audit_and_python_test_roles(self):
         self.assertTrue((ROOT / "scripts/selfcheck-rs/src/main.rs").exists())

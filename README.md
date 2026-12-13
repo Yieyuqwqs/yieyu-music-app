@@ -243,7 +243,8 @@ gradle wrapper --gradle-version 8.11.1   # 仓库不含 wrapper jar
 sh scripts/preflight.sh                  # 结构/红线不变量 + 静态自检（纯文本检查，不能替代编译）
 sh scripts/selfcheck.sh --selftest    # 静态规则自测
 ```
-CI：`.github/workflows/android.yml` —— `compile` / `release` / `native`（仪器测试）/
-`test` 四个 job，共用 `.github/actions/setup`
+CI：`.github/workflows/android.yml` —— `compile` / `formal`（形式化验证门禁，
+可复用调用 `formal.yml`，三条不全绿不出 release 包）/ `release` / `native`（仪器测试）/
+`test` 五个 job，共用 `.github/actions/setup`
 （JDK17 + Gradle 8.11.1 + SDK35/NDK/CMake + 生成 wrapper）。
 APK 里**不打包任何 API Key**，只在构建时注入默认 baseUrl。详见 `BUILD.md`、`HANDOFF.md`。
