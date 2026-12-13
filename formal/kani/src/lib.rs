@@ -235,20 +235,6 @@ pub(crate) fn nested_string_cursor_abstract(bytes: &[u8], index: usize, _ch: u8)
     cursor
 }
 
-/// 固定 2 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
-/// O(1) 无循环，保持内联，不进模块化契约。
-fn starts2(bytes: &[u8], index: usize, first: u8, second: u8) -> bool {
-    index + 1 < bytes.len() && bytes[index] == first && bytes[index + 1] == second
-}
-
-/// 固定 3 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
-fn starts3(bytes: &[u8], index: usize, byte: u8) -> bool {
-    index + 2 < bytes.len()
-        && bytes[index] == byte
-        && bytes[index + 1] == byte
-        && bytes[index + 2] == byte
-}
-
 // ---------------------------------------------------------------------------
 // 模型 1：maskSource（main.rs:92-205）外层控制流，宏双实例化
 // ---------------------------------------------------------------------------
@@ -383,61 +369,80 @@ pub struct NestedCommentScan {
 /// 这是三个模型里等价性最强的一个。
 ///
 /// 下标密集点：原版切片前缀比较靠循环条件 `index < len` 守卫，模型展开成
-/// 显式逐字节比较（starts2/starts3，语义与固定模式前缀比较全等）；
+/// 显式逐字节比较（语义与固定模式前缀比较全等）；
 /// 三引号分支切 `bytes[index + 3..]` 靠三引号匹配保证 `index + 3 <= len`；
 /// 字符串分支 `index = cursor + 1` 可越过 `len` 一至两格（转义在文件尾时 cursor 先
 /// 跳到 len 再 +1），靠下一轮循环条件退出、不再切片兜底。逐行保留，不「修」。
+///
+/// 读提升（方案1加速，真实版/抽象版宏双实例化同改，单一源码防漂移）：
+/// 每轮开头只读 b0/b1/b2 三次、index+1/index+2 只算一次，四个前缀
+/// 比较全部复用提升字节。此前每轮最多 13 次符号下标读数组（每次是
+/// 96 选 1 mux + 64 位下标比较），是 nested 公式 251 万变量/2830 万
+/// 子句的第一大头（门禁跑 run 49083660928 求解 21 分钟未完）。
+/// b1/b2 越界时取哑值 0，靠 next/next2 < len 守卫不误判，与原
+/// starts2/starts3 的长度守卫逐字等价。find_newline 抽象 assume 里
+/// bytes[stop] 那次读保留：stop 是 nondet 契约返回、与本轮 index
+/// 无关，复用不了 b0/b1/b2；读次数 13→4 即含它在内。
 macro_rules! nested_comment_scan_impl {
     ($vis:vis $name:ident, $find:ident, $triple:ident, $count:ident, $cursor:ident) => {
         $vis fn $name(bytes: &[u8]) -> NestedCommentScan {
+            let len = bytes.len();
             let mut index = 0usize;
             let mut line = 1usize;
             let mut depth = 0i64;
             let mut open_line = 0usize;
             let mut nested_reports = 0usize;
-            while index < bytes.len() {
-                let ch = bytes[index];
-                if ch == b'\n' {
+            while index < len {
+                let b0 = bytes[index];
+                let next = index + 1;
+                let next2 = index + 2;
+                let b1 = bytes.get(next).copied().unwrap_or(0);
+                let b2 = bytes.get(next2).copied().unwrap_or(0);
+                let slash_slash = next < len && b0 == b'/' && b1 == b'/';
+                let slash_star = next < len && b0 == b'/' && b1 == b'*';
+                let star_slash = next < len && b0 == b'*' && b1 == b'/';
+                let triple_quote = next2 < len && b0 == b'"' && b1 == b'"' && b2 == b'"';
+                if b0 == b'\n' {
                     line += 1;
-                    index += 1;
+                    index = next;
                     continue;
                 }
                 if depth > 0 {
-                    if starts2(bytes, index, b'/', b'*') {
+                    if slash_star {
                         nested_reports += 1;
                         depth += 1;
-                        index += 2;
+                        index = next2;
                         continue;
                     }
-                    if starts2(bytes, index, b'*', b'/') {
+                    if star_slash {
                         depth -= 1;
-                        index += 2;
+                        index = next2;
                         continue;
                     }
-                    index += 1;
+                    index = next;
                     continue;
                 }
-                if starts2(bytes, index, b'/', b'/') {
+                if slash_slash {
                     index = $find(bytes, index);
                     continue;
                 }
-                if starts2(bytes, index, b'/', b'*') {
+                if slash_star {
                     depth = 1;
                     open_line = line;
-                    index += 2;
+                    index = next2;
                     continue;
                 }
-                if starts3(bytes, index, b'"') {
+                if triple_quote {
                     let segment_end = $triple(bytes, index);
                     line += $count(bytes, index, segment_end);
                     index = segment_end;
                     continue;
                 }
-                if ch == b'"' || ch == b'\'' {
-                    index = $cursor(bytes, index, ch) + 1;
+                if b0 == b'"' || b0 == b'\'' {
+                    index = $cursor(bytes, index, b0) + 1;
                     continue;
                 }
-                index += 1;
+                index = next;
             }
             NestedCommentScan {
                 depth,

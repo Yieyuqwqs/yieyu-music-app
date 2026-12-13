@@ -70,7 +70,8 @@ mask/nested 两主 harness 调的是抽象版外层（内层 nondet + assume 弱
 同轮 TLA+/CBMC/body_range 已绿）。根因不是界太大，是全字节符号输入的
 自由变量太多：每字节 8 bit、64/96 字节共 512/768 bit，而被测函数根本
 不区分绝大多数字节值。解法是等价类代表字母表，**长度界 64/96、unwind
-72/104、断言、harness 数一条不降**；body harness 已绿，保持全字节不动。
+72/104（nested 主 harness 后经方案1精确化为 unwind 97，界仍 96）、
+断言、harness 数一条不降**；body harness 已绿，保持全字节不动。
 
 **谓词集（逐处核对 `src/lib.rs` 两个模型）**：两函数区分字节的手段只有
 与常量的相等比较，出现的常量只有六个——`/`、`*`、`"`、`'`、`\`、换行：
@@ -78,8 +79,9 @@ mask/nested 两主 harness 调的是抽象版外层（内层 nondet + assume 弱
 - `mask_source_model`：行/块注释判 `/`+`/`、/`+`*`，块注释内判 `/`+`*`、
   `*`+`/`，行注释找换行，三引号判三个 `"`，字符串内判 `\`/`"`/换行，
   字符字面量内判 `\`/`'`/换行，`blank` 判输出字节是否为换行。
-- `nested_comment_scan_model`：判换行，`starts2` 判 `/*`、`*/`、`//`，
-  `starts3` 判 `"""`，字符串分支判 `"`/`'`、`\`、换行；唯一一处字节与
+- `nested_comment_scan_model`：判换行，前缀比较判 `/*`、`*/`、`//`、
+  `"""`（读提升复用 b0/b1/b2，见下「nested 方案1加速」），
+  字符串分支判 `"`/`'`、`\`、换行；唯一一处字节与
   字节比较是 `bytes[cursor] != ch`，而 `ch` 进入该分支时已被限定为
   `"` 或 `'` 之一，等价于与该常量的比较。
 
@@ -112,14 +114,15 @@ blank 的位置集合相同，未 blank 处输出等于各自输入、blank 处�
 96 次内含 4 个，BMC 按语法嵌套展开成乘积（约 5 万个循环体副本），
 这才是爆炸主因。夜雨拍板模块化证明、不等该轮：11 个内层循环全抽，
 字符串/字符字面量同形合并 `quoted_end`，实际 8 个函数。**主 harness
-长度界 64/96、unwind 72/104、断言一条不降**，等价类输入保留；
+长度界 64/96、unwind 72/104（nested 主 harness 后经方案1
+精确化为 unwind 97）、断言一条不降**，等价类输入保留；
 body_range 已绿不动。**不用 Kani 官方 function contracts**：0.68 里
 仍是实验特性，要叠 `-Z function-contracts` 与 `-Z stubbing`，实验
 特性的健全性 bug 会直接污染证明可信度。用手工稳定版：真实版
 `*_real` 保留逐行等价实现，独立 harness 证弱契约；抽象版
 `*_abstract` 同签名、nondet + assume 弱契约（仅 `#[cfg(kani)]`）；
 外层控制流用宏以函数名为参数双实例化，单一源码防漂移，不用函数指针。
-`starts2`/`starts3` 是 O(1) 无循环，保持内联。
+前缀比较是 O(1) 无循环，保持内联（nested 侧已读提升复用，见下节）。
 
 **弱契约表**（当前断言只需要范围 + 推进性，不需要内层精确语义；
 推进性下界不可省，它是主 harness unwind 有界与真实执行终止的根据）：
@@ -166,6 +169,42 @@ P(k)；外层其余代码不写 out。故真实终态满足 P(k)，即主 harnes
 强契约（首现位置等）需全称量词，留作将来加强选项。守卫
 （`scripts/test_logic.py` `test_kani_modular_contracts_no_bound_loss`）
 钉死 harness 清单、契约 assume 原文、界/unwind 不降、外层不写 out。
+
+### nested 方案1加速（读提升 + unwind 97 + kissat A/B，不降界）
+
+门禁跑 run 49083660928：TLA+/CBMC/mask 与 10/11 Kani harness 绿，
+nested 主 harness 21 分钟未完，SAT 实例 251 万变量/2830 万子句、
+逐 check 求解且单 check 耗时递增（1.4s→47s→81s）。根因不是界 96，
+是每轮公式密度：nested 每轮最多 13 次符号下标读数组（mask 只有
+2 次），每次读是 96 选 1 mux + 64 位下标比较 + 越界检查公式，
+是公式第一大头。夜雨拍板方案1、不等该轮，**界 96、断言、契约
+一条不降**：
+
+1. **读提升复用**：nested 外层每轮开头只读 b0/b1/b2 三次、
+   index+1/index+2 只算一次，四个前缀比较（`//`、`/*`、`*/`、
+   `"""`）全部复用提升字节，读次数 13→4。b1/b2 越界取哑值 0、
+   靠 next/next2 < len 守卫不误判，与原 starts2/starts3 长度守卫
+   逐字等价，语义不变。真实版/抽象版宏双实例化同改，单一源码
+   防漂移，差分 fuzz 与手推单测钉等价。find_newline 抽象 assume
+   里 `bytes[stop]` 那次读保留——stop 是 nondet 契约返回、与本轮
+   index 无关，复用不了 b0/b1/b2，13→4 已含它在内。
+2. **unwind 精确化 104→97**：index 每轮严格增、len≤96，主循环
+   迭代≤96，any_class_input 构造恰 96 次，Kani 口径最大迭代+1
+   =97 足够，unwinding assertion 兜底（展开不够报失败、不误报
+   通过）。界仍 96，口径零损失。
+3. **kissat solver A/B**：nested harness 单条加
+   `#[kani::solver(kissat)]`（Kani 0.68 官方属性），不全仓换。
+   换求解引擎不改变证明结论与口径，只是 SAT 求解器不同；
+   kissat 在部分实例上显著快于 CaDiCaL、但不可预测，故只做
+   单条 A/B 实测。**回滚条件**：云端门禁复跑中 kissat 比
+   CaDiCaL 更慢、报错或超时，撤掉该属性恢复默认求解器，
+   读提升与 unwind 97 保留（两者与求解器无关、口径零损失）。
+
+守卫（`scripts/test_logic.py`
+`test_kani_nested_scheme1_acceleration_no_bound_loss`）钉死读提升
+形态、unwind 97、solver 属性只在 nested 一条、界/断言不降。
+若方案1后仍超门禁预算，后手是状态变量 16 位收窄、再后是单步
+归纳 harness，降界仍需夜雨拍板。
 
 已知界外事项（写明，不藏）：`maskSource` 的块注释深度是 `i32`（模型逐行保留），
 嵌套层数 ≤ 长度/2，界内不可能溢出；但理论上 >2^31 层 `/*/*/*…`（>4GB 输入）
@@ -224,8 +263,13 @@ cargo kani
   钉界再写 i + 2 / i + 3（口径不变，i+2≤len 蕴含 i<len），
   lib.rs 抽象版 assume 改内在溢出安全表述（减法/严格小于，
   与原加法表述全等），守卫扫描 assume/assert 符号加法
-  钉死。本地无 kani-verifier，
-  proofs.rs 用替身在 /tmp 编译验证语法，真证明待云端复跑。
+  钉死。门禁跑（run 49083660928）TLA+/CBMC/mask 与
+  10/11 Kani harness 绿、nested 主 harness 21 分钟未完
+  （251 万变量/2830 万子句），夜雨拍板方案1加速不等该轮：
+  读提升复用（13→4）+ unwind 97 + kissat 单条 A/B，
+  已按「nested 方案1加速」节落地，界/断言/契约不降。
+  本地无 kani-verifier，
+  proofs.rs 用替身在 /tmp 编译验证语法，真证明待云端门禁复跑。
   **在云端真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作已证明。**
 - clippy / rustfmt 组件本机未装，未跑。
 

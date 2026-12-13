@@ -117,8 +117,16 @@ fn body_range_no_panic_and_in_bounds() {
 /// 不 panic/不越界/不溢出（含三引号切片 index+3、字符串 cursor 越尾等
 /// 下标点）；且深度永不为负、行号在 [1, len+1]、嵌套报告数 ≤ len、
 /// 未闭合时 open_line 是真实行号（≥1 且 ≤ 当前行号）。
+/// 方案1加速（界 96、断言、契约一条不降）：外层读提升复用
+/// （lib.rs nested 宏，读次数 13→4）；unwind 精确化 104→97
+/// （index 每轮严格增、len≤96，主循环迭代≤96，
+/// any_class_input 构造恰 96 次，Kani 口径最大迭代+1=97，
+/// unwinding assertion 兜底，展开不够会报而不是误报通过）；
+/// kissat solver A/B 只此一条（0.68 官方属性，换求解引擎不改
+/// 证明结论与口径；更慢或报错则撤，见 README 回滚条件）。
 #[kani::proof]
-#[kani::unwind(104)]
+#[kani::solver(kissat)]
+#[kani::unwind(97)]
 fn nested_comment_scan_no_panic_and_invariants() {
     let input: [u8; 96] = any_class_input();
     let len: usize = kani::any();

@@ -2558,9 +2558,12 @@ class FormalVerificationGuardTest(unittest.TestCase):
         macro_body = lib[lib.index("macro_rules! mask_source_impl"):
                          lib.index("mask_source_impl!(")]
         self.assertNotIn("out[", macro_body)
-        # 独立 harness 界/unwind：72 五处、104 五处、136 一处
-        self.assertGreaterEqual(proofs.count("unwind(72)"), 5)
-        self.assertGreaterEqual(proofs.count("unwind(104)"), 5)
+        # harness 界/unwind：72 五处、104 四处（nested 主
+        # harness 方案1精确化为 97，见方案1守卫）、97 一处、
+        # 136 一处，合计十一 harness
+        self.assertEqual(proofs.count("unwind(72)"), 5)
+        self.assertEqual(proofs.count("unwind(104)"), 4)
+        self.assertEqual(proofs.count("unwind(97)"), 1)
         self.assertEqual(proofs.count("unwind(136)"), 1)
         # 组合论证与边界写进 README，不许只报主 harness 绿
         for phrase in ("模块化证明", "归纳引理", "P(k)", "no-op",
@@ -2620,6 +2623,76 @@ class FormalVerificationGuardTest(unittest.TestCase):
                      "kani::assume(index < cursor"
                      " && cursor <= bytes.len() + 1)"):
             self.assertIn(safe, lib)
+
+    def test_kani_nested_scheme1_acceleration_no_bound_loss(self):
+        # 门禁跑 run 49083660928：TLA+/CBMC/mask 与 10/11
+        # Kani harness 绿，nested 主 harness 21 分钟未完，
+        # SAT 实例 251 万变量/2830 万子句、单 check 耗时
+        # 递增。根因是每轮公式密度：最多 13 次符号下标读
+        # 数组（mask 只有 2 次）。夜雨拍板方案1、不等该轮：
+        # 读提升复用（13→4，含 find_newline 抽象 assume 里
+        # bytes[stop] 一次——stop 是 nondet 返回、与本轮
+        # index 无关，无法复用 b0/b1/b2，保留并在此说明）、
+        # unwind 精确化 104→97（index 严格增、len≤96，
+        # 迭代≤96，Kani 口径最大迭代+1；界仍 96）、
+        # nested 单条 kissat solver A/B。界 96、断言、契约
+        # 一条不降。守卫钉死三件形态，防改回去、防 solver
+        # 扩散到其余 harness。
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        readme = src_of(ROOT / "formal/kani/README.md")
+        macro_body = lib[lib.index("macro_rules! nested_comment_scan_impl"):
+                         lib.index("nested_comment_scan_impl!(")]
+        # 读提升：每轮只读 b0/b1/b2 三次，index+1/+2 只算一次
+        for hoist in ("let b0 = bytes[index];",
+                      "let next = index + 1;",
+                      "let next2 = index + 2;",
+                      "let b1 = bytes.get(next).copied().unwrap_or(0);",
+                      "let b2 = bytes.get(next2).copied().unwrap_or(0);"):
+            self.assertIn(hoist, macro_body)
+        # 前缀比较全部复用提升字节，不许再调 starts2/starts3
+        # 重复读数组（函数本身随之删除，不留死代码）
+        self.assertNotIn("starts2(bytes", macro_body)
+        self.assertNotIn("starts3(bytes", macro_body)
+        self.assertNotIn("fn starts2(", lib)
+        self.assertNotIn("fn starts3(", lib)
+        for pair in ("let slash_slash = next < len && b0 == b'/'"
+                     " && b1 == b'/';",
+                     "let slash_star = next < len && b0 == b'/'"
+                     " && b1 == b'*';",
+                     "let star_slash = next < len && b0 == b'*'"
+                     " && b1 == b'/';",
+                     "let triple_quote = next2 < len && b0 == b'\"'"
+                     " && b1 == b'\"' && b2 == b'\"';"):
+            self.assertIn(pair, macro_body)
+        # find_newline 抽象 assume 的 bytes[stop] 保留：
+        # stop 与本轮 index 无关，复用不了，契约原文不许动
+        self.assertIn("stop == bytes.len() || bytes[stop] == b'\\n'",
+                      lib)
+        # unwind 精确化：nested 主 harness 97，其余不变
+        nested_harness = proofs[
+            proofs.index("fn nested_comment_scan_no_panic_and_invariants"):]
+        self.assertIn("#[kani::unwind(97)]\n"
+                      "fn nested_comment_scan_no_panic_and_invariants",
+                      proofs)
+        self.assertEqual(proofs.count("unwind(97)"), 1)
+        self.assertEqual(proofs.count("unwind(104)"), 4)
+        self.assertEqual(proofs.count("unwind(72)"), 5)
+        self.assertEqual(proofs.count("unwind(136)"), 1)
+        # 界与断言不降
+        self.assertIn("let input: [u8; 96] = any_class_input();", proofs)
+        self.assertIn("kani::assume(len <= 96);", nested_harness)
+        self.assertGreaterEqual(proofs.count("kani::assert("), 20)
+        self.assertEqual(proofs.count("#[kani::proof]"), 11)
+        # kissat A/B 只 nested 一条，不全仓换
+        self.assertEqual(proofs.count("#[kani::solver(kissat)]"), 1)
+        self.assertIn("#[kani::solver(kissat)]\n"
+                      "#[kani::unwind(97)]\n"
+                      "fn nested_comment_scan_no_panic_and_invariants",
+                      proofs)
+        # README 记录 A/B 口径与回滚条件
+        for phrase in ("读提升", "unwind 97", "kissat", "回滚"):
+            self.assertIn(phrase, readme)
 
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
         # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取
