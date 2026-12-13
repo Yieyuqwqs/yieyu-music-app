@@ -236,6 +236,68 @@ pub(crate) fn nested_string_cursor_abstract(bytes: &[u8], index: usize, _ch: u8)
 }
 
 // ---------------------------------------------------------------------------
+// nested 收窄内层（方案2）：真实版包装供差分 fuzz 钉等价，抽象版供
+// 主 harness。状态与契约返回收窄 u16，界内上界远小于 65535
+// （index≤98、line≤97、reports≤48，见 README「nested 方案2」），
+// 收窄算术与 64 位逐值相同。真实版与独立契约 harness 原类型不动，
+// mask 侧抽象版（usize）不动——收窄只动 nested 抽象外层这一条慢路。
+// ---------------------------------------------------------------------------
+
+pub(crate) fn find_newline_narrow_real(bytes: &[u8], from: u16) -> u16 {
+    find_newline_real(bytes, from as usize) as u16
+}
+
+pub(crate) fn triple_end_narrow_real(bytes: &[u8], i: u16) -> u16 {
+    triple_end_real(bytes, i as usize) as u16
+}
+
+pub(crate) fn count_newlines_narrow_real(bytes: &[u8], from: u16, to: u16) -> u16 {
+    count_newlines_real(bytes, from as usize, to as usize) as u16
+}
+
+pub(crate) fn nested_string_cursor_narrow_real(bytes: &[u8], index: u16, ch: u8) -> u16 {
+    nested_string_cursor_real(bytes, index as usize, ch) as u16
+}
+
+/// 收窄抽象契约与 usize 版弱契约逐条对应，只是 nondet 返回与
+/// assume 比较都在 u16 域：bytes.len()<=96 由抽象外层包装
+/// assume 钉死（nested_comment_scan_abstract），len as u16
+/// 不截断、len as u16 + 1 不溢出。stop 转 usize 读字节时
+/// stop<=len 保证在界内。
+#[cfg(kani)]
+pub(crate) fn find_newline_abstract_narrow(bytes: &[u8], from: u16) -> u16 {
+    let stop: u16 = kani::any();
+    kani::assume(from <= stop && stop <= bytes.len() as u16
+        && (stop as usize == bytes.len() || bytes[stop as usize] == b'\n'));
+    stop
+}
+
+#[cfg(kani)]
+pub(crate) fn triple_end_abstract_narrow(bytes: &[u8], i: u16) -> u16 {
+    let stop: u16 = kani::any();
+    kani::assume(i <= stop && stop - i >= 3 && stop <= bytes.len() as u16);
+    stop
+}
+
+#[cfg(kani)]
+pub(crate) fn count_newlines_abstract_narrow(_bytes: &[u8], from: u16, to: u16) -> u16 {
+    let c: u16 = kani::any();
+    kani::assume(c <= to - from);
+    c
+}
+
+#[cfg(kani)]
+pub(crate) fn nested_string_cursor_abstract_narrow(
+    bytes: &[u8],
+    index: u16,
+    _ch: u8,
+) -> u16 {
+    let cursor: u16 = kani::any();
+    kani::assume(index < cursor && cursor <= bytes.len() as u16 + 1);
+    cursor
+}
+
+// ---------------------------------------------------------------------------
 // 模型 1：maskSource（main.rs:92-205）外层控制流，宏双实例化
 // ---------------------------------------------------------------------------
 
@@ -383,21 +445,35 @@ pub struct NestedCommentScan {
 /// starts2/starts3 的长度守卫逐字等价。find_newline 抽象 assume 里
 /// bytes[stop] 那次读保留：stop 是 nondet 契约返回、与本轮 index
 /// 无关，复用不了 b0/b1/b2；读次数 13→4 即含它在内。
+///
+/// 状态收窄（方案2，宏参数化状态类型，单一源码三实例化）：
+/// 真实版 usize/i64 原样；收窄版 index/line/open_line/
+/// nested_reports 用 u16、depth 用 i16（保留符号，depth>=0
+/// 断言仍有意义，不用无符号偷掉性质）。界内（len<=96）上界
+/// index≤98、line≤97、open_line≤line、reports≤48、
+/// depth∈[0,48]，远小于 u16/i16 上限，收窄加减/比较与
+/// 64 位逐值相同，终态 as i64/usize 转回无损。收窄真实版
+/// 供差分 fuzz 钉等价，收窄抽象版供主 harness（包装入口
+/// assume bytes.len()<=96 钉抽象域，len as u16 不截断）。
+/// i16 depth 转换口径：初值 0、每嵌套 +1、每闭合 -1、
+/// 开注释置 1，与 i64 版同运算，界内不溢出，终态 as i64
+/// 符号扩展无损。
 macro_rules! nested_comment_scan_impl {
-    ($vis:vis $name:ident, $find:ident, $triple:ident, $count:ident, $cursor:ident) => {
+    ($vis:vis $name:ident, $find:ident, $triple:ident, $count:ident,
+     $cursor:ident, $idx:ty, $depth:ty) => {
         $vis fn $name(bytes: &[u8]) -> NestedCommentScan {
-            let len = bytes.len();
-            let mut index = 0usize;
-            let mut line = 1usize;
-            let mut depth = 0i64;
-            let mut open_line = 0usize;
-            let mut nested_reports = 0usize;
+            let len = bytes.len() as $idx;
+            let mut index: $idx = 0;
+            let mut line: $idx = 1;
+            let mut depth: $depth = 0;
+            let mut open_line: $idx = 0;
+            let mut nested_reports: $idx = 0;
             while index < len {
-                let b0 = bytes[index];
+                let b0 = bytes[index as usize];
                 let next = index + 1;
                 let next2 = index + 2;
-                let b1 = bytes.get(next).copied().unwrap_or(0);
-                let b2 = bytes.get(next2).copied().unwrap_or(0);
+                let b1 = bytes.get(next as usize).copied().unwrap_or(0);
+                let b2 = bytes.get(next2 as usize).copied().unwrap_or(0);
                 let slash_slash = next < len && b0 == b'/' && b1 == b'/';
                 let slash_star = next < len && b0 == b'/' && b1 == b'*';
                 let star_slash = next < len && b0 == b'*' && b1 == b'/';
@@ -445,10 +521,10 @@ macro_rules! nested_comment_scan_impl {
                 index = next;
             }
             NestedCommentScan {
-                depth,
-                line,
-                open_line,
-                nested_reports,
+                depth: depth as i64,
+                line: line as usize,
+                open_line: open_line as usize,
+                nested_reports: nested_reports as usize,
             }
         }
     };
@@ -457,15 +533,32 @@ macro_rules! nested_comment_scan_impl {
 nested_comment_scan_impl!(
     pub nested_comment_scan_model,
     find_newline_real, triple_end_real, count_newlines_real,
-    nested_string_cursor_real
+    nested_string_cursor_real, usize, i64
+);
+
+/// 收窄真实版：差分 fuzz 与真实版逐例对照钉 u16/i16 等价
+/// （界内 len<=96，见 README「nested 方案2」上界论证）。
+nested_comment_scan_impl!(
+    pub(crate) nested_comment_scan_narrow_real,
+    find_newline_narrow_real, triple_end_narrow_real, count_newlines_narrow_real,
+    nested_string_cursor_narrow_real, u16, i16
 );
 
 #[cfg(kani)]
 nested_comment_scan_impl!(
-    pub(crate) nested_comment_scan_abstract,
-    find_newline_abstract, triple_end_abstract, count_newlines_abstract,
-    nested_string_cursor_abstract
+    pub(crate) nested_comment_scan_abstract_narrow,
+    find_newline_abstract_narrow, triple_end_abstract_narrow, count_newlines_abstract_narrow,
+    nested_string_cursor_abstract_narrow, u16, i16
 );
+
+/// nested 抽象外层入口：assume 钉抽象域 bytes.len()<=96
+/// （主 harness 界本就是 96，证明声明是界内结论），收窄
+/// 状态与契约返回的 u16 转换在此域内不截断、不溢出。
+#[cfg(kani)]
+pub(crate) fn nested_comment_scan_abstract(bytes: &[u8]) -> NestedCommentScan {
+    kani::assume(bytes.len() <= 96);
+    nested_comment_scan_abstract_narrow(bytes)
+}
 
 // ---------------------------------------------------------------------------
 // 内层函数单测：期望值手推 + 差分 fuzz 钉抽函数等价
@@ -592,5 +685,42 @@ mod inner_tests {
                 assert!(1 <= cursor && cursor <= quoted.len() + 1);
             }
         }
+    }
+
+    /// 差分 fuzz：收窄版（u16/i16 状态 + 收窄真实内层）与
+    /// 真实版（usize/i64）在界内 len<=96 逐例全等，钉方案2
+    /// 收窄算术等价（可测部分；抽象 nondet 版靠契约组合
+    /// 论证，见 README）。同时断言上界论证的数值界。
+    #[test]
+    fn nested_narrow_differential_fuzz() {
+        const ALPHABET: &[u8] = b"/*\"'\\ab \n";
+        let mut rng = Lcg(0x9e3779b97f4a7c15);
+        for _ in 0..8000 {
+            let len = (rng.next() % 97) as usize;
+            let input: Vec<u8> = (0..len)
+                .map(|_| ALPHABET[(rng.next() as usize) % ALPHABET.len()])
+                .collect();
+            let want = nested_comment_scan_model(&input);
+            let got = nested_comment_scan_narrow_real(&input);
+            assert_eq!(got, want);
+            assert!(want.depth >= 0 && want.depth <= 48);
+            assert!(want.line >= 1 && want.line <= 97);
+            assert!(want.open_line <= want.line);
+            assert!(want.nested_reports <= 48);
+        }
+        // 极端嵌套：48 层 /* 恰占满 96 字节，depth 上界取等
+        let deep = b"/*".repeat(48);
+        assert_eq!(nested_comment_scan_narrow_real(&deep).depth, 48);
+        assert_eq!(
+            nested_comment_scan_narrow_real(&deep),
+            nested_comment_scan_model(&deep)
+        );
+        // 极端报告：深度内反复 /* 触发 nested_reports
+        let mut reports = b"/*".to_vec();
+        reports.extend_from_slice(&b"/*".repeat(47));
+        assert_eq!(
+            nested_comment_scan_narrow_real(&reports),
+            nested_comment_scan_model(&reports)
+        );
     }
 }

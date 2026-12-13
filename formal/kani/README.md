@@ -192,19 +192,64 @@ nested 主 harness 21 分钟未完，SAT 实例 251 万变量/2830 万子句、
    迭代≤96，any_class_input 构造恰 96 次，Kani 口径最大迭代+1
    =97 足够，unwinding assertion 兜底（展开不够报失败、不误报
    通过）。界仍 96，口径零损失。
-3. **kissat solver A/B**：nested harness 单条加
-   `#[kani::solver(kissat)]`（Kani 0.68 官方属性），不全仓换。
-   换求解引擎不改变证明结论与口径，只是 SAT 求解器不同；
-   kissat 在部分实例上显著快于 CaDiCaL、但不可预测，故只做
-   单条 A/B 实测。**回滚条件**：云端门禁复跑中 kissat 比
-   CaDiCaL 更慢、报错或超时，撤掉该属性恢复默认求解器，
-   读提升与 unwind 97 保留（两者与求解器无关、口径零损失）。
+3. **kissat solver A/B（已回滚）**：nested harness 单条加过
+   `#[kani::solver(kissat)]`（Kani 0.68 官方属性）做 A/B。
+   **回滚条件**：云端门禁复跑中 kissat 比 CaDiCaL 更慢、报错
+   或超时，撤掉该属性恢复默认求解器，读提升与 unwind 97
+   保留。云端实测触发回滚：kissat 是外部求解器，每 check
+   重写 CNF、无增量复用，单 check 60-137s，比 CaDiCaL
+   增量求解更慢，A/B 失败。已撤属性，读提升与 unwind 97
+   保留（两者与求解器无关、口径零损失），转方案2。
 
 守卫（`scripts/test_logic.py`
 `test_kani_nested_scheme1_acceleration_no_bound_loss`）钉死读提升
-形态、unwind 97、solver 属性只在 nested 一条、界/断言不降。
-若方案1后仍超门禁预算，后手是状态变量 16 位收窄、再后是单步
-归纳 harness，降界仍需夜雨拍板。
+形态、unwind 97、solver 属性已回滚不存在、界/断言不降。
+
+### nested 方案2加速（状态收窄 u16/i16，不降界）
+
+kissat 回滚后夜雨拍板立刻上方案2、不等该轮。nested 独慢的
+另一大头是 5 个 64 位状态变量每轮 phi 合并 + 约 10 处
+64 位加减/比较（每处独立溢出 check）+ 4 个 64 位 nondet
+契约返回。方案2把 nested **抽象版**状态与契约返回收窄到
+16 位，加法器/比较器/phi 宽度 64→16，该部分公式约砍 3/4；
+下标转 usize 读数组时高位恒零。**界 96、断言、契约一条
+不降**，真实版与独立契约 harness 原类型不动，mask 侧抽象版
+（usize）不动——收窄只动 nested 抽象外层这一条慢路。
+
+**收窄形态**：nested 外层宏参数化状态类型（`$idx`/`$depth`），
+单一源码三实例化防漂移——真实版 `usize`/`i64`、收窄真实版
+`u16`/`i16`（差分 fuzz 钉等价）、收窄抽象版 `u16`/`i16`
+（主 harness）。index/line/open_line/nested_reports 用 `u16`，
+depth 用 `i16`（保留符号，`depth>=0` 断言仍有意义，不用
+无符号偷掉性质）。4 个收窄抽象契约返回 `any::<u16>` +
+assume 范围（与 usize 版弱契约逐条对应，推进性下界保留），
+调用点转回状态类型赋值。抽象外层包装入口
+`nested_comment_scan_abstract` 先
+`kani::assume(bytes.len() <= 96)` 钉抽象域——主 harness 界
+本就是 96，证明声明是界内结论；在此域内 `len as u16`
+不截断、`len as u16 + 1` 不溢出、stop 转 usize 读字节
+在界内。
+
+**等价论证（上界）**：界内 len≤96，各变量真实上界远小于
+65535——index≤98（cursor 契约 ≤len+1，调用点再 +1）、
+line≤97（初值 1 + 每字节至多一行）、open_line≤line、
+reports≤48（每次 +1 伴随 index+=2）、depth∈[0,48]
+（每次 +1 伴随 index+=2 或由 1 起步，闭合 -1 不为负由
+depth>0 分支守卫）。收窄版加减/比较与 64 位版在这些范围
+内逐值相同、无溢出，终态 `depth as i64` 符号扩展、
+其余 `as usize` 零扩展转回无损。i16 depth 转换口径：初值
+0、开注释置 1、嵌套 +1、闭合 -1，与 i64 版同运算。
+差分 fuzz（`nested_narrow_differential_fuzz`，8000 例
+len≤96 + 48 层极端嵌套）钉收窄真实版与真实版逐例全等，
+是可测部分的经验证据；抽象 nondet 版靠契约组合论证传递，
+与模块化证明同一先例。**口径零损失**：结论仍是界 96 内
+不 panic/不越界/不溢出 + 原断言，收窄只是公式编码宽度。
+
+守卫（`scripts/test_logic.py`
+`test_kani_nested_scheme2_narrow_state_no_bound_loss`）钉死
+u16/i16 类型与三实例化、assume 原文、solver 属性不存在、
+界/断言不降、差分 fuzz 存在。若方案2后仍超门禁预算，
+后手是单步归纳 harness，降界仍需夜雨拍板。
 
 已知界外事项（写明，不藏）：`maskSource` 的块注释深度是 `i32`（模型逐行保留），
 嵌套层数 ≤ 长度/2，界内不可能溢出；但理论上 >2^31 层 `/*/*/*…`（>4GB 输入）
@@ -220,7 +265,7 @@ cd formal/kani
 cargo test
 ```
 
-25 个单测（23 集成 + 2 内层函数单元）：三组手推期望值的等价性用例 +
+26 个单测（23 集成 + 3 内层函数单元）：三组手推期望值的等价性用例 +
 内层函数手推期望与差分 fuzz（钉抽函数不改语义）+ 两组确定性伪随机 fuzz
 （4000 例定界符密集字母表 ≤128 字节、500 例任意字节 ≤512 字节，
 断言与 harness 相同的不变量）。fuzz 是经验证据、不是证明，作用是
@@ -237,7 +282,7 @@ cargo kani
 
 ## 验证状态（如实标注）
 
-- `cargo test`：**已跑，25/25 通过**（23 集成 + 2 内层单元）（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
+- `cargo test`：**已跑，26/26 通过**（23 集成 + 3 内层单元）（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
   构建目录用 `CARGO_TARGET_DIR=/tmp/...`，不在仓库里留 target/）。
 - `cargo kani`：本机未安装 kani-verifier，只在 CI 云端跑
   （`.github/workflows/formal.yml` 的 kani job，十一 harness 并行分 job：
@@ -268,6 +313,11 @@ cargo kani
   （251 万变量/2830 万子句），夜雨拍板方案1加速不等该轮：
   读提升复用（13→4）+ unwind 97 + kissat 单条 A/B，
   已按「nested 方案1加速」节落地，界/断言/契约不降。
+  kissat 云端实测 A/B 失败（外部求解器每 check 重写 CNF、
+  无增量复用，单 check 60-137s 更慢），已按回滚条件撤
+  solver 属性，读提升与 unwind 97 保留；夜雨拍板立刻上
+  方案2状态收窄 u16/i16 不等该轮，已按「nested 方案2
+  加速」节落地，界/断言/契约不降。
   本地无 kani-verifier，
   proofs.rs 用替身在 /tmp 编译验证语法，真证明待云端门禁复跑。
   **在云端真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作已证明。**

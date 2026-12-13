@@ -121,11 +121,13 @@ fn body_range_no_panic_and_in_bounds() {
 /// （lib.rs nested 宏，读次数 13→4）；unwind 精确化 104→97
 /// （index 每轮严格增、len≤96，主循环迭代≤96，
 /// any_class_input 构造恰 96 次，Kani 口径最大迭代+1=97，
-/// unwinding assertion 兜底，展开不够会报而不是误报通过）；
-/// kissat solver A/B 只此一条（0.68 官方属性，换求解引擎不改
-/// 证明结论与口径；更慢或报错则撤，见 README 回滚条件）。
+/// unwinding assertion 兜底，展开不够会报而不是误报通过）。
+/// kissat solver A/B 云端实测失败已回滚（外部求解器每 check
+/// 重写 CNF、无增量复用，单 check 60-137s 比 CaDiCaL 更慢，
+/// 见 README）。方案2：抽象外层状态收窄 u16/i16、契约返回
+/// any::<u16>（lib.rs nested_comment_scan_abstract assume
+/// bytes.len()<=96 钉抽象域），界/断言/契约一条不降。
 #[kani::proof]
-#[kani::solver(kissat)]
 #[kani::unwind(97)]
 fn nested_comment_scan_no_panic_and_invariants() {
     let input: [u8; 96] = any_class_input();

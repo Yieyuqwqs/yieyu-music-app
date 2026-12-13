@@ -2644,11 +2644,13 @@ class FormalVerificationGuardTest(unittest.TestCase):
         macro_body = lib[lib.index("macro_rules! nested_comment_scan_impl"):
                          lib.index("nested_comment_scan_impl!(")]
         # 读提升：每轮只读 b0/b1/b2 三次，index+1/+2 只算一次
-        for hoist in ("let b0 = bytes[index];",
+        for hoist in ("let b0 = bytes[index as usize];",
                       "let next = index + 1;",
                       "let next2 = index + 2;",
-                      "let b1 = bytes.get(next).copied().unwrap_or(0);",
-                      "let b2 = bytes.get(next2).copied().unwrap_or(0);"):
+                      "let b1 = bytes.get(next as usize)"
+                      ".copied().unwrap_or(0);",
+                      "let b2 = bytes.get(next2 as usize)"
+                      ".copied().unwrap_or(0);"):
             self.assertIn(hoist, macro_body)
         # 前缀比较全部复用提升字节，不许再调 starts2/starts3
         # 重复读数组（函数本身随之删除，不留死代码）
@@ -2684,14 +2686,104 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertIn("kani::assume(len <= 96);", nested_harness)
         self.assertGreaterEqual(proofs.count("kani::assert("), 20)
         self.assertEqual(proofs.count("#[kani::proof]"), 11)
-        # kissat A/B 只 nested 一条，不全仓换
-        self.assertEqual(proofs.count("#[kani::solver(kissat)]"), 1)
-        self.assertIn("#[kani::solver(kissat)]\n"
-                      "#[kani::unwind(97)]\n"
+        # kissat A/B 云端实测失败已回滚（每 check 重写 CNF
+        # 无增量复用，单 check 60-137s 更慢）：solver 属性
+        # 不存在，读提升与 unwind 97 保留（方案2守卫同钉）
+        self.assertNotIn("#[kani::solver", proofs)
+        self.assertIn("#[kani::unwind(97)]\n"
                       "fn nested_comment_scan_no_panic_and_invariants",
                       proofs)
         # README 记录 A/B 口径与回滚条件
         for phrase in ("读提升", "unwind 97", "kissat", "回滚"):
+            self.assertIn(phrase, readme)
+
+    def test_kani_nested_scheme2_narrow_state_no_bound_loss(self):
+        # 方案1云端实测：kissat 外部求解器每 check 重写
+        # CNF、无增量复用，单 check 60-137s，比 CaDiCaL
+        # 增量更慢，A/B 失败。按 README 回滚条件撤
+        # #[kani::solver(kissat)]，读提升与 unwind 97
+        # 保留；夜雨拍板立刻上方案2、不等该轮：nested
+        # 抽象版状态 index/line/open_line/nested_reports
+        # 收窄 u16、depth 收窄 i16（保留符号，depth>=0
+        # 断言仍有意义），4 个抽象契约返回 any::<u16>
+        # + assume 范围后转 usize；抽象版 assume
+        # bytes.len()<=96 钉抽象域。真实版与独立契约
+        # harness 不动原类型。界 96、断言、契约一条不降。
+        # 等价论证：界内 index<=98、line<=97、
+        # open_line<=line、reports<=48、depth∈[0,48]，
+        # 收窄算术与 64 位逐值相同，终态转回无损。
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        readme = src_of(ROOT / "formal/kani/README.md")
+        # kissat 已回滚：solver 属性全仓不存在
+        self.assertNotIn("#[kani::solver", proofs)
+        self.assertNotIn("#[kani::solver", lib)
+        # 宏参数化状态类型：真实版 usize/i64、收窄版
+        # u16/i16 单一源码双实例化，防漂移
+        macro_body = lib[lib.index("macro_rules! nested_comment_scan_impl"):
+                         lib.index("nested_comment_scan_impl!(")]
+        self.assertIn("$idx:ty", macro_body)
+        self.assertIn("$depth:ty", macro_body)
+        self.assertIn("let len = bytes.len() as $idx;", macro_body)
+        self.assertIn("depth: depth as i64", macro_body)
+        self.assertIn("line: line as usize", macro_body)
+        for instantiation in (
+                "pub nested_comment_scan_model,\n"
+                "    find_newline_real, triple_end_real,"
+                " count_newlines_real,\n"
+                "    nested_string_cursor_real, usize, i64",
+                "nested_comment_scan_narrow_real,\n"
+                "    find_newline_narrow_real, triple_end_narrow_real,"
+                " count_newlines_narrow_real,\n"
+                "    nested_string_cursor_narrow_real, u16, i16",
+                "nested_comment_scan_abstract_narrow,\n"
+                "    find_newline_abstract_narrow,"
+                " triple_end_abstract_narrow,"
+                " count_newlines_abstract_narrow,\n"
+                "    nested_string_cursor_abstract_narrow, u16, i16"):
+            self.assertIn(instantiation, lib)
+        # 抽象版 assume 钉抽象域，包装入口原文钉死
+        self.assertIn(
+            "pub(crate) fn nested_comment_scan_abstract"
+            "(bytes: &[u8]) -> NestedCommentScan {\n"
+            "    kani::assume(bytes.len() <= 96);\n"
+            "    nested_comment_scan_abstract_narrow(bytes)\n"
+            "}", lib)
+        # 4 个收窄抽象契约：any::<u16> + assume 范围原文
+        for contract in (
+                "let stop: u16 = kani::any();\n"
+                "    kani::assume(from <= stop"
+                " && stop <= bytes.len() as u16",
+                "let stop: u16 = kani::any();\n"
+                "    kani::assume(i <= stop && stop - i >= 3"
+                " && stop <= bytes.len() as u16);",
+                "let c: u16 = kani::any();\n"
+                "    kani::assume(c <= to - from);",
+                "let cursor: u16 = kani::any();\n"
+                "    kani::assume(index < cursor"
+                " && cursor <= bytes.len() as u16 + 1);"):
+            self.assertIn(contract, lib)
+        self.assertEqual(lib.count("kani::any::<u16>()")
+                         + lib.count(": u16 = kani::any()"), 4)
+        # 真实版与独立契约 harness 原类型不动
+        self.assertIn("pub(crate) fn find_newline_real"
+                      "(bytes: &[u8], from: usize) -> usize", lib)
+        self.assertIn("pub struct NestedCommentScan", lib)
+        self.assertIn("pub depth: i64", lib)
+        # 界/断言/unwind 不降，harness 数不变
+        self.assertIn("#[kani::unwind(97)]\n"
+                      "fn nested_comment_scan_no_panic_and_invariants",
+                      proofs)
+        self.assertIn("let input: [u8; 96] = any_class_input();", proofs)
+        self.assertGreaterEqual(proofs.count("kani::assert("), 20)
+        self.assertEqual(proofs.count("#[kani::proof]"), 11)
+        # 差分 fuzz 钉收窄等价（可测部分）
+        self.assertIn("nested_narrow_differential_fuzz", lib)
+        self.assertIn("nested_comment_scan_narrow_real(&input)", lib)
+        # README 记录等价论证与 kissat 回滚
+        for phrase in ("方案2", "u16", "i16", "index≤98",
+                       "line≤97", "reports≤48", "depth∈[0,48]",
+                       "kissat", "回滚", "CNF"):
             self.assertIn(phrase, readme)
 
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
