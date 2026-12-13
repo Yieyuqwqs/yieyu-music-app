@@ -202,6 +202,9 @@ fn find_newline_contract() {
 }
 
 /// block_comment_end 契约：requires i + 2 ≤ n；ensures i + 2 ≤ j ≤ n + 1。
+/// 先 assume(i < len) 钉界再写 i + 2：符号 i 未钉界时加法在
+/// assume 过滤前先求值，i 近 usize::MAX 时溢出检查本身可达
+/// （run 49082388191 assertion.1），口径不变（i+2≤len 蕴含 i<len）。
 #[kani::proof]
 #[kani::unwind(72)]
 fn block_comment_end_contract() {
@@ -209,12 +212,14 @@ fn block_comment_end_contract() {
     let len: usize = kani::any();
     kani::assume(len <= 64);
     let i: usize = kani::any();
+    kani::assume(i < len);
     kani::assume(i + 2 <= len);
     let j = block_comment_end_real(&input[..len], i);
     kani::assert(i + 2 <= j && j <= len + 1, "block end advances in bounds");
 }
 
 /// triple_end 契约：requires i + 3 ≤ n；ensures i + 3 ≤ stop ≤ n。
+/// 钉界顺序同 block_comment_end_contract，先 i < len 再 i + 3。
 #[kani::proof]
 #[kani::unwind(104)]
 fn triple_end_contract() {
@@ -222,6 +227,7 @@ fn triple_end_contract() {
     let len: usize = kani::any();
     kani::assume(len <= 96);
     let i: usize = kani::any();
+    kani::assume(i < len);
     kani::assume(i + 3 <= len);
     let stop = triple_end_real(&input[..len], i);
     kani::assert(i + 3 <= stop && stop <= len, "triple end advances in bounds");

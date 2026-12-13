@@ -200,21 +200,24 @@ pub(crate) fn find_newline_abstract(bytes: &[u8], from: usize) -> usize {
 #[cfg(kani)]
 pub(crate) fn block_comment_end_abstract(bytes: &[u8], i: usize) -> usize {
     let j: usize = kani::any();
-    kani::assume(i + 2 <= j && j <= bytes.len() + 1);
+    // 内在溢出安全表述：i + 2 <= j 与 i <= j && j - i >= 2 全等，
+    // 后者不依赖调用方把 i 钉在界内（符号加法在 assume 过滤前
+    // 先求值，见 proofs.rs block_comment_end_contract 注释）。
+    kani::assume(i <= j && j - i >= 2 && j <= bytes.len() + 1);
     j
 }
 
 #[cfg(kani)]
 pub(crate) fn triple_end_abstract(bytes: &[u8], i: usize) -> usize {
     let stop: usize = kani::any();
-    kani::assume(i + 3 <= stop && stop <= bytes.len());
+    kani::assume(i <= stop && stop - i >= 3 && stop <= bytes.len());
     stop
 }
 
 #[cfg(kani)]
 pub(crate) fn quoted_end_abstract(bytes: &[u8], i: usize, _quote: u8) -> usize {
     let j: usize = kani::any();
-    kani::assume(i + 1 <= j && j <= bytes.len() + 1);
+    kani::assume(i < j && j <= bytes.len() + 1);
     j
 }
 
@@ -228,7 +231,7 @@ pub(crate) fn count_newlines_abstract(_bytes: &[u8], from: usize, to: usize) -> 
 #[cfg(kani)]
 pub(crate) fn nested_string_cursor_abstract(bytes: &[u8], index: usize, _ch: u8) -> usize {
     let cursor: usize = kani::any();
-    kani::assume(index + 1 <= cursor && cursor <= bytes.len() + 1);
+    kani::assume(index < cursor && cursor <= bytes.len() + 1);
     cursor
 }
 

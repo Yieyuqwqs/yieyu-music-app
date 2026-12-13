@@ -2522,11 +2522,13 @@ class FormalVerificationGuardTest(unittest.TestCase):
         # 弱契约 assume 原文钉死，推进性下界不可省
         for contract in (
                 "kani::assume(from <= stop && stop <= bytes.len()",
-                "kani::assume(i + 2 <= j && j <= bytes.len() + 1)",
-                "kani::assume(i + 3 <= stop && stop <= bytes.len())",
-                "kani::assume(i + 1 <= j && j <= bytes.len() + 1)",
+                "kani::assume(i <= j && j - i >= 2"
+                " && j <= bytes.len() + 1)",
+                "kani::assume(i <= stop && stop - i >= 3"
+                " && stop <= bytes.len())",
+                "kani::assume(i < j && j <= bytes.len() + 1)",
                 "kani::assume(c <= to - from)",
-                "kani::assume(index + 1 <= cursor"
+                "kani::assume(index < cursor"
                 " && cursor <= bytes.len() + 1)"):
             self.assertIn(contract, lib)
         # blank/copy 抽象 no-op + 主 harness out==input 起步
@@ -2544,6 +2546,60 @@ class FormalVerificationGuardTest(unittest.TestCase):
         for phrase in ("模块化证明", "归纳引理", "P(k)", "no-op",
                        "口径零损失", "不证精确屏蔽"):
             self.assertIn(phrase, readme)
+
+    def test_kani_assume_addition_overflow_safe(self):
+        # 模块化复跑 run 49082388191：mask 主 harness 与 8 契约
+        # 中 6 条绿，block_comment_end / triple_end 两契约
+        # assertion.1 失败。两契约断言数学上为真，根因在
+        # requires 表述：`kani::assume(i + 2 <= len)` 里符号 i
+        # 未被任何前置 assume 约束，加法在 assume 过滤生效前
+        # 先求值，i 取 usize::MAX 附近时溢出检查本身可达
+        # （本地等价复现：overflow-checks 下 i=MAX-1 时
+        # i+2 panic）。修法：先 assume(i < len) 把 i 钉进界内
+        # （len 已被 assume ≤64/96），再 assume(i + 2 <= len)，
+        # 口径不变（i+2≤len 本就蕴含 i<len）。守卫扫描
+        # proofs.rs 每个 harness：assume/assert 里对符号变量
+        # 做加法前，该变量必须已有界 assume 在前；lib.rs
+        # 抽象版 assume 改内在溢出安全表述（减法/严格小于，
+        # 不依赖调用方界），同类陷阱一并钉死。
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        offenders = []
+        bounded = set()
+        for lineno, line in enumerate(proofs.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("fn ") and stripped.endswith("{"):
+                bounded = set()
+            for var in ("i", "index", "len", "from", "to",
+                        "brace_at"):
+                for bound in (f"kani::assume({var} < len)",
+                              f"kani::assume({var} <= len)",
+                              f"kani::assume({var} <="):
+                    if bound in line:
+                        bounded.add(var)
+            if "kani::assume(" in line or "kani::assert(" in line:
+                for var in ("i", "index", "len"):
+                    if f"{var} +" in line and var not in bounded:
+                        offenders.append((lineno, stripped))
+        self.assertEqual(
+            offenders, [],
+            "assume/assert 里对未钉界的符号变量做加法，"
+            "溢出检查在 assume 过滤前可达，先 assume 钉界")
+        # 两契约的钉界顺序原文钉死
+        for pair in ("kani::assume(i < len);\n"
+                     "    kani::assume(i + 2 <= len);",
+                     "kani::assume(i < len);\n"
+                     "    kani::assume(i + 3 <= len);"):
+            self.assertIn(pair, proofs)
+        # lib.rs 抽象版 assume 内在溢出安全：不许符号加法
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        for trap in ("kani::assume(i +", "kani::assume(index +"):
+            self.assertNotIn(trap, lib)
+        for safe in ("kani::assume(i <= j && j - i >= 2",
+                     "kani::assume(i <= stop && stop - i >= 3",
+                     "kani::assume(i < j && j <= bytes.len() + 1)",
+                     "kani::assume(index < cursor"
+                     " && cursor <= bytes.len() + 1)"):
+            self.assertIn(safe, lib)
 
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
         # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取

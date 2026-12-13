@@ -214,7 +214,17 @@ cargo kani
   守卫钉死）；等价类复跑仍卡 blank unwinding（9 分钟以上，
   展开乘积未动），夜雨拍板不等该轮、直接上模块化证明，已按
   「模块化证明」节落地（8 内层函数抽取 + 独立契约 harness +
-  抽象外层 + 组合论证，界/断言不降）。本地无 kani-verifier，
+  抽象外层 + 组合论证，界/断言不降）。模块化复跑
+  （run 49082388191）：TLA+/CBMC 绿，mask 主 harness 绿
+  （模块化生效），8 契约 6 绿，block_comment_end /
+  triple_end 两契约 assertion.1 失败——断言数学上为真，
+  根因是 requires 表述 `kani::assume(i + 2 <= len)` 里符号
+  i 未钉界、加法在 assume 过滤前先求值，i 近 usize::MAX
+  时溢出检查本身可达。已修：两 harness 先 assume(i < len)
+  钉界再写 i + 2 / i + 3（口径不变，i+2≤len 蕴含 i<len），
+  lib.rs 抽象版 assume 改内在溢出安全表述（减法/严格小于，
+  与原加法表述全等），守卫扫描 assume/assert 符号加法
+  钉死。本地无 kani-verifier，
   proofs.rs 用替身在 /tmp 编译验证语法，真证明待云端复跑。
   **在云端真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作已证明。**
 - clippy / rustfmt 组件本机未装，未跑。
