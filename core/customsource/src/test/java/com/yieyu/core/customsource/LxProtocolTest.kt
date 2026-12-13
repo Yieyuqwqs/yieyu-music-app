@@ -78,6 +78,57 @@ class LxProtocolTest {
         assertTrue(declared.all { it.supportsMusicUrl })
     }
 
+
+    @Test
+    fun qualityLadder_declaredWordsVerbatimMasterAtmosHires() {
+        val declared = listOf(
+            "master", "atmos_plus", "atmos", "hires",
+            "flac24bit", "flac", "320k", "128k",
+        )
+        assertEquals(declared, LxProtocol.qualityLadder(AudioQuality.MASTER, declared))
+        assertEquals(
+            listOf("flac24bit", "flac", "320k", "128k"),
+            LxProtocol.qualityLadder(AudioQuality.FLAC_24BIT, declared),
+        )
+        assertEquals("master", LxProtocol.qualityWord(AudioQuality.MASTER))
+        assertEquals(
+            AudioQuality.MASTER,
+            LxProtocol.qualityOf("atmos_plus", AudioQuality.STANDARD),
+        )
+    }
+
+    @Test
+    fun resolveReturnedUrl_relativeAgainstScriptGateway() {
+        val base = "http://127.0.0.1:1101/api/v0/url/wy/12345/flac"
+        assertEquals(
+            "http://127.0.0.1:1101/api/v1/file/abc.mp3",
+            LxProtocol.resolveReturnedUrl("/api/v1/file/abc.mp3", base),
+        )
+        assertEquals(
+            "http://cdn.example.com/a.mp3",
+            LxProtocol.resolveReturnedUrl("//cdn.example.com/a.mp3", base),
+        )
+        assertEquals(
+            "https://cdn.example.com/a.mp3",
+            LxProtocol.resolveReturnedUrl("https://cdn.example.com/a.mp3", base),
+        )
+        for (bad in listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://user:pass@cdn.example.com/a.mp3",
+            "/er/error.mp3",
+            "not a url",
+            "",
+        )) {
+            try {
+                LxProtocol.resolveReturnedUrl(bad, base)
+                fail("应拒绝：$bad")
+            } catch (e: CustomSourceException) {
+                // 预期
+            }
+        }
+    }
+
     @Test
     fun validatePlayUrl_rejectsNonHttpAndPlaceholders() {
         assertEquals(

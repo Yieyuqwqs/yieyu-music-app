@@ -6,6 +6,7 @@ import com.yieyu.core.customsource.CustomSourceStore
 import com.yieyu.core.customsource.OkHttpSandboxExecutor
 import com.yieyu.core.customsource.SandboxHttpExecutor
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
+import com.yieyu.core.domain.repository.ScriptContentProvider
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import dagger.Module
 import dagger.Provides
@@ -55,6 +56,11 @@ object CustomSourceModule {
     @Provides
     @IntoSet
     fun provideCustomChannel(resolver: CustomSourceResolver): ChannelPlayUrlProvider = resolver
+
+    /** lyric/pic 动作注册进歌词链兜底集合，未装脚本时返回 null 跳过 */
+    @Provides
+    @IntoSet
+    fun provideScriptContent(resolver: CustomSourceResolver): ScriptContentProvider = resolver
 }
 
 /**

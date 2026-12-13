@@ -8,6 +8,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
+import com.yieyu.core.domain.repository.ScriptContentProvider
 import com.yieyu.core.domain.usecase.CrossSourceFinder
 import com.yieyu.core.network.model.LyricResponseEntity
 import com.yieyu.core.network.model.toDomain
@@ -23,6 +24,7 @@ class MusicRepositoryImpl @Inject constructor(
     private val api: MusicApiService,
     private val lyricParser: LyricParser,
     private val sourceSettings: MusicSourceSettings,
+    private val scriptProviders: Set<ScriptContentProvider> = emptySet(),
 ) : MusicRepository {
 
     override suspend fun search(
@@ -115,8 +117,27 @@ class MusicRepositoryImpl @Inject constructor(
             Result.failure(e)
         }
         own.getOrNull()?.takeIf { it.lines.isNotEmpty() }?.let { return it }
+        // 脚本 lyric 动作：按歌自己的 id 取词，比跨平台同曲匹配更直接，
+        // 排在跨平台之前；脚本没声明/没给出就继续原兜底链
+        scriptLyric(song)?.let { return it }
         crossPlatformLyric(song)?.let { return it }
         return own.getOrThrow()
+    }
+
+
+    private suspend fun scriptLyric(song: Song): Lyric? {
+        for (provider in scriptProviders) {
+            val raw = try {
+                provider.lyric(song)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            val parsed = lyricParser.parse(raw)
+            if (parsed.lines.isNotEmpty()) return parsed
+        }
+        return null
     }
 
     private suspend fun crossPlatformLyric(song: Song): Lyric? {

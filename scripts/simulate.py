@@ -315,10 +315,42 @@ def simulate_bottom_bar():
           glassy != wallpaper[0], f"{wallpaper[0]} → {glassy}")
 
 
+
+# ------------------------------------------------------------- D 脚本拉流
+
+def simulate_script_streaming():
+    print("D 脚本拉流（落雪协议派发 + 相对直链解析 + 真拉字节）")
+    declared = ["master", "atmos_plus", "atmos", "hires",
+                "flac24bit", "flac", "320k", "128k"]
+    ladder = logic.lx_quality_ladder("MASTER", declared)
+    check("脚本声明音质原样透传不压扁", ladder == declared, f"ladder={ladder}")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MockGateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        # 脚本 handler 形态：GET {U}url/wy/{id}/{quality}，回 {code,data}
+        request_url = f"{base}/api/v0/url/wy/song1/{ladder[0]}"
+        _, body = http_get(request_url)
+        returned = json.loads(body)["data"]  # 相对代理路径
+        url = logic.lx_resolve_returned(returned, request_url)
+        status, chunk = http_get(url, {"Range": "bytes=0-65535"})
+        check("脚本相对直链解析后拉到真字节",
+              url == f"{base}/api/v1/file/wy/song1.mp3"
+              and status == 206 and chunk[:3] == b"ID3",
+              f"returned={returned} url={url} pull={status}")
+        for bad in ("/er/error.mp3", "javascript:alert(1)",
+                    "https://user:pass@cdn.example.com/a.mp3"):
+            check(f"脚本危险交回仍被拒 {bad[:24]}",
+                  logic.lx_resolve_returned(bad, request_url) is None)
+    finally:
+        server.shutdown()
+
+
 def main():
     simulate_gateway()
     simulate_lyrics()
     simulate_bottom_bar()
+    simulate_script_streaming()
     print(f"simulate: {'ALL PASS' if not FAILURES else f'{len(FAILURES)} FAIL: {FAILURES}'}")
     return 1 if FAILURES else 0
 

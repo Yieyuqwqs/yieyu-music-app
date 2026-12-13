@@ -121,6 +121,16 @@ class QuickJsSandbox(
     // 对不对），失败文案靠它们点名断点，而不是笼统「没有声明」
     @Volatile private var handlerRegistered = false
     @Volatile private var sendShapeError: String? = null
+    // 脚本 inited 里自报的失败（status=false 的 msg）：探活文案点名它，
+    // 比如本地网关没开时脚本探活失败，不再笼统报「没有声明」
+    @Volatile private var initStatusMessage: String? = null
+    /**
+     * 脚本最后一次请求的地址：它交回相对代理路径时按这个基准解析
+     * （与网关通道同一口径）。基准本身过过请求准入策略，解析出的
+     * 绝对地址再过形态校验+元数据封禁，安全边界不放松。
+     */
+    @Volatile var lastRequestUrl: String? = null
+        private set
     @Volatile private var updateAlert: ScriptUpdateAlert? = null
     // 后台请求/定时器回调里未捕获的错误：只记录供超时文案点名，
     // 绝不直接判 musicUrl 失败——handler 的 Promise 才是权威结果，
@@ -171,8 +181,14 @@ class QuickJsSandbox(
         }
     }
 
-    /** 跑 shim + 脚本顶层，等 inited 声明；语法/运行时错误原样抛给调用方展示 */
-    suspend fun initialize(): SandboxInitOutcome {
+    /**
+     * 跑 shim + 脚本顶层，等 inited 声明；语法/运行时错误原样抛给调用方展示。
+     * [requireDeclared] 导入探活为 true（必须拿到能力声明才算合格）；
+     * 解析时为 false——声明导入时已存下，脚本顶层探活（比如请求本地
+     * 网关）一时失败不该把整条脚本通道判死，handler 注册了就派发，
+     * 成败由 handler 自己的结果说了算。
+     */
+    suspend fun initialize(requireDeclared: Boolean = true): SandboxInitOutcome {
         if (!initStarted.compareAndSet(false, true)) {
             throw CustomSourceException("脚本沙箱会话只能初始化一次")
         }
@@ -195,7 +211,9 @@ class QuickJsSandbox(
             awaitInited(deadlineMs)
             if (closed.get()) throw CustomSourceException("脚本沙箱已关闭")
             val declared = LxProtocol.parseDeclaredSources(initedData)
-            if (declared.none { it.supportsMusicUrl }) {
+            if (declared.none { it.supportsMusicUrl } &&
+                (requireDeclared || !handlerRegistered)
+            ) {
                 throw CustomSourceException(initFailureMessage(declared))
             }
             initialized = true
@@ -226,6 +244,9 @@ class QuickJsSandbox(
      */
     private fun initFailureMessage(declared: List<DeclaredSource>): String {
         val reason = when {
+            initStatusMessage != null ->
+                "脚本自报初始化失败：$initStatusMessage" +
+                    "（依赖本地网关的脚本先确认网关开着）"
             sendShapeError != null -> "脚本 send 的数据形态不对：$sendShapeError"
             initedData == null && !handlerRegistered ->
                 "脚本顶层跑完了，但既没注册 lx.on('request') 也没发送 inited" +
@@ -247,12 +268,20 @@ class QuickJsSandbox(
     }
 
     /** 派发一次 musicUrl 并等脚本交回直链（未校验，校验在 LxProtocol） */
-    suspend fun dispatchMusicUrl(envelopeJson: String): String {
+    suspend fun dispatchMusicUrl(envelopeJson: String): String =
+        dispatchAction(envelopeJson, "musicUrl")
+
+    /**
+     * 派发一次动作（musicUrl/lyric/pic）并等脚本交回字符串结果：
+     * lyric 的对象形态（{lyric,tlyric}）由 shim 序列化成 JSON 字符串，
+     * 宿主再拆。会话仍只派发一次，限额与超时同 musicUrl。
+     */
+    suspend fun dispatchAction(envelopeJson: String, action: String): String {
         if (!initialized) {
-            throw CustomSourceException("脚本沙箱尚未初始化完成，不能派发 musicUrl")
+            throw CustomSourceException("脚本沙箱尚未初始化完成，不能派发 $action")
         }
         if (!dispatchStarted.compareAndSet(false, true)) {
-            throw CustomSourceException("脚本沙箱会话只能派发一次 musicUrl")
+            throw CustomSourceException("脚本沙箱会话只能派发一次动作")
         }
         // RESOLVE_TIMEOUT 是派发总预算（含派发 evaluate 本身的排队/执行）
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
@@ -265,7 +294,7 @@ class QuickJsSandbox(
             throw CustomSourceException("自定义源「${meta.name}」：${error.take(500)}")
         }
         return (result["value"] as? JsonPrimitive)?.contentOrNull
-            ?: throw CustomSourceException("自定义源没有返回播放地址")
+            ?: throw CustomSourceException("自定义源没有返回 $action 结果")
     }
 
     /** 在派发总预算内等脚本交回结果；预算耗尽与等待超时同一种文案 */
@@ -464,13 +493,27 @@ class QuickJsSandbox(
         when {
             data == null ->
                 sendShapeError = "inited 的 data 不是对象（应为 { sources: {...} }）"
-            data["sources"] !is JsonObject ->
+            data["sources"] !is JsonObject -> {
                 sendShapeError = "inited 里缺少 sources 对象（应为 { sources: { wy: {...} } }）"
+                val status = (data["status"] as? JsonPrimitive)?.contentOrNull
+                if (status == "false") {
+                    initStatusMessage =
+                        (data["msg"] as? JsonPrimitive)?.contentOrNull?.take(300)
+                            ?: "脚本未给出原因"
+                }
+            }
             else -> {
                 // 后发的 inited 是脚本对声明的修正，以最新一份为准；
                 // 以前首份获胜，先发空声明再补发的脚本会被误杀
                 initedData = data
                 sendShapeError = null
+                val status = (data["status"] as? JsonPrimitive)?.contentOrNull
+                initStatusMessage = if (status == "false") {
+                    (data["msg"] as? JsonPrimitive)?.contentOrNull?.take(300)
+                        ?: "脚本未给出原因"
+                } else {
+                    null
+                }
             }
         }
     }
@@ -528,8 +571,10 @@ class QuickJsSandbox(
      */
     private suspend fun executeAndDeliver(id: Long, payload: JsonObject) {
         try {
+            val request = parseRequest(payload)
+            lastRequestUrl = request.url
             val response = requestSemaphore.withPermit {
-                http.execute(parseRequest(payload))
+                http.execute(request)
             }
             deliver(id, responsePayload(response))
         } catch (e: CancellationException) {
@@ -747,7 +792,7 @@ class QuickJsSandbox(
         // 宿主桥入参上限：声明/结果本就很小，请求体上限 512KB 的
         // base64 约 700KB，2MB 之外必是脚本在灌数据
         const val MAX_SEND_CHARS = 256 * 1024
-        const val MAX_RESULT_CHARS = 64 * 1024
+        const val MAX_RESULT_CHARS = 512 * 1024 // lyric 对象形态可达数百 KB，仍封顶防灌数据
         const val MAX_REQUEST_CHARS = 2 * 1024 * 1024
         const val MAX_REQUEST_HEADERS = 100
 

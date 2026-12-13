@@ -21,10 +21,13 @@ import kotlinx.serialization.json.putJsonObject
  * - `lx.on(lx.EVENT_NAMES.request, handler)` 收 `{ action, source, info }`，
  *   musicUrl 时 info = `{ type: 音质词, musicInfo: {...} }`，handler 返回
  *   Promise<string>（直链）或直接返回字符串
- * - 平台码 wy/tx/kg/kw/mg，音质词 128k/320k/flac/flac24bit
+ * - 平台码 wy/tx/kg/kw/mg，音质词 128k/320k/flac/flac24bit/hires/
+ *   atmos/atmos_plus/master（脚本声明什么词就原样用什么词派发，
+ *   不压扁、不替脚本降档——它自己的服务端认它声明的词）
  *
- * 本层只接 musicUrl：lyric/pic 声明会被记录但不调用（歌词/封面走客户端
- * 直连，见 core:network），不假装支持。
+ * musicUrl/lyric/pic 三个动作都接：歌词走脚本兜底（本平台无词时），
+ * 封面同理。安全边界不在动作面收紧，在网络面：脚本只能经沙箱
+ * 发受限 http/https 请求，交回的地址过形态校验+元数据封禁。
  */
 object LxProtocol {
 
@@ -42,21 +45,26 @@ object LxProtocol {
         AudioQuality.STANDARD -> "128k"
         AudioQuality.HIGH -> "320k"
         AudioQuality.FLAC -> "flac"
-        AudioQuality.FLAC_24BIT, AudioQuality.MASTER -> "flac24bit"
+        AudioQuality.FLAC_24BIT -> "flac24bit"
+        AudioQuality.MASTER -> "master"
     }
 
     /**
-     * 音质词归一：脚本声明里大小写、别名写法五花八门（FLAC24 / hires /
-     * 320），不归一就会被梯子当未知词丢掉、明明声明了却一次都不试。
-     * 认不出的返回 null。
+     * 音质词归一：只归一拼写变体（FLAC24 / 320 / atmos-plus），
+     * hires/atmos/master 是脚本服务端真实存在的独立档位，
+     * 压成 flac24bit 等于替脚本把拉流档位砍掉。认不出的返回 null。
      */
     fun normalizeQualityWord(word: String): String? =
-        when (word.trim().lowercase().replace("-", "").replace("_", "").replace(" ", "")) {
+        when (word.trim().lowercase().replace("-", "_").replace(" ", "")) {
             "128k", "128" -> "128k"
             "192k", "192" -> "192k"
             "320k", "320" -> "320k"
             "flac" -> "flac"
-            "flac24bit", "flac24", "24bit", "hires", "master" -> "flac24bit"
+            "flac24bit", "flac24", "24bit" -> "flac24bit"
+            "hires", "hi_res" -> "hires"
+            "atmos" -> "atmos"
+            "atmos_plus", "atmosplus" -> "atmos_plus"
+            "master" -> "master"
             else -> null
         }
 
@@ -66,11 +74,15 @@ object LxProtocol {
             "128k" -> AudioQuality.STANDARD
             "192k", "320k" -> AudioQuality.HIGH
             "flac" -> AudioQuality.FLAC
-            "flac24bit" -> AudioQuality.FLAC_24BIT
+            "flac24bit", "hires" -> AudioQuality.FLAC_24BIT
+            "atmos", "atmos_plus", "master" -> AudioQuality.MASTER
             else -> fallback
         }
 
-    private val QUALITY_RANK = mapOf("128k" to 0, "192k" to 1, "320k" to 2, "flac" to 3, "flac24bit" to 4)
+    private val QUALITY_RANK = mapOf(
+        "128k" to 0, "192k" to 1, "320k" to 2, "flac" to 3, "flac24bit" to 4,
+        "hires" to 5, "atmos" to 6, "atmos_plus" to 7, "master" to 8,
+    )
 
     /**
      * 给某脚本的音质尝试梯子：从请求档往下，只试脚本声明过的档。
@@ -80,16 +92,22 @@ object LxProtocol {
      */
     fun qualityLadder(requested: AudioQuality, declared: List<String>): List<String> {
         val want = qualityWord(requested)
-        val known = declared.mapNotNull { normalizeQualityWord(it) }.distinct()
+        // 声明词原样派发，排序看归一后的档位；认不出的词不进梯子
+        val known = declared.distinct()
+            .mapNotNull { word -> normalizeQualityWord(word)?.let { word to it } }
         if (known.isEmpty()) return listOf(want)
         val wantRank = QUALITY_RANK[want] ?: 2
         val usable = known
-            .filter { (QUALITY_RANK[it] ?: -1) in 0..wantRank }
-            .sortedByDescending { QUALITY_RANK[it] }
+            .filter { (QUALITY_RANK[it.second] ?: -1) in 0..wantRank }
+            .sortedByDescending { QUALITY_RANK[it.second] }
+            .map { it.first }
         // 声明的档全比请求高（比如只要 flac24bit）：也给它一次机会用最低声明档，
         // 总比直接放弃强；实际音质按尝试的词回报，不冒充请求档。
         return usable.ifEmpty {
-            listOf(known.minByOrNull { QUALITY_RANK[it] ?: Int.MAX_VALUE } ?: want)
+            listOf(
+                known.minByOrNull { QUALITY_RANK[it.second] ?: Int.MAX_VALUE }?.first
+                    ?: want,
+            )
         }
     }
 
@@ -144,10 +162,15 @@ object LxProtocol {
         return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
     }
 
-    /** 一次 musicUrl 派发的请求信封（宿主 → 脚本 handler） */
-    fun requestEnvelopeJson(song: Song, code: String, qualityWord: String): String =
+    /** 一次动作派发的请求信封（宿主 → 脚本 handler） */
+    fun requestEnvelopeJson(
+        song: Song,
+        code: String,
+        qualityWord: String,
+        action: String = "musicUrl",
+    ): String =
         buildJsonObject {
-            put("action", "musicUrl")
+            put("action", action)
             put("source", code)
             putJsonObject("info") {
                 put("type", qualityWord)
@@ -174,8 +197,10 @@ object LxProtocol {
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),
                 actions = stringList(obj["actions"]).map { canonicalAction(it) }.distinct(),
                 // 落雪拼写是 qualitys；少数脚本写 qualities，两个都认，qualitys 优先
+                // 声明词原样保留（只去空白/小写）：派发时用脚本自己的词，
+                // 归一只用于梯子排序，服务端认的是声明词本身
                 qualitys = stringList(obj["qualitys"]).ifEmpty { stringList(obj["qualities"]) }
-                    .mapNotNull { normalizeQualityWord(it) ?: it.trim().lowercase() }
+                    .map { it.trim().lowercase() }
                     .distinct(),
             )
             val existing = byCode[code]
@@ -242,6 +267,32 @@ object LxProtocol {
             throw CustomSourceException("自定义源返回的是错误占位音频")
         }
         return url
+    }
+
+
+    /**
+     * 脚本交回的地址解析：本地网关形态的脚本常交回相对代理路径
+     * （/api/v1/file/...），与网关通道同一口径——按脚本自己最后
+     * 一次请求的基准解析成绝对地址再过 [validatePlayUrl]。
+     * 这不放宽安全边界：解析出的绝对地址脚本本来就能直接交回，
+     * 形态校验与元数据封禁（调用方 validateReturnedUrl）照常全过；
+     * javascript:/file:/userinfo/占位音频在解析后仍被拒。
+     */
+    fun resolveReturnedUrl(raw: String?, baseUrl: String?): String {
+        val url = raw?.trim().orEmpty()
+        if (url.isEmpty()) throw CustomSourceException("自定义源没有返回播放地址")
+        if (url.any { it.isWhitespace() || it.isISOControl() } || '\\' in url) {
+            throw CustomSourceException("自定义源返回的播放地址不合法")
+        }
+        val absolute = when {
+            url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true) -> url
+            baseUrl.isNullOrBlank() -> url
+            else -> runCatching {
+                java.net.URI(baseUrl).resolve(url).toString()
+            }.getOrDefault(url)
+        }
+        return validatePlayUrl(absolute)
     }
 
     /** authority → host；端口存在时必须合法，IPv6 必须带方括号且闭合 */

@@ -352,6 +352,43 @@ def ladder_first_batch(ladder, last_plain_ordinal):
     return [top]
 
 
+
+# LxProtocol 脚本音质词：声明原样透传（master/atmos/hires 不压扁），只按阶梯排序
+LX_QUALITY_RANK = {"128k": 0, "192k": 1, "320k": 2, "flac": 3, "flac24bit": 4,
+                   "hires": 5, "atmos": 6, "atmos_plus": 7, "master": 8}
+LX_REQUEST_WORD = {"STANDARD": "128k", "HIGH": "320k", "FLAC": "flac",
+                   "FLAC_24BIT": "flac24bit", "MASTER": "master"}
+
+
+def lx_quality_ladder(requested, declared):
+    want = LX_REQUEST_WORD[requested]
+    known = [w for w in dict.fromkeys(x.strip().lower() for x in declared)
+             if w in LX_QUALITY_RANK]
+    if not known:
+        return [want]
+    cap = LX_QUALITY_RANK[want]
+    usable = sorted((w for w in known if LX_QUALITY_RANK[w] <= cap),
+                    key=lambda w: -LX_QUALITY_RANK[w])
+    return usable or [min(known, key=lambda w: LX_QUALITY_RANK[w])]
+
+
+def lx_resolve_returned(raw, base):
+    """脚本交回相对直链按它自己最后请求的网关基准解析；危险形态仍拒。"""
+    from urllib.parse import urljoin, urlparse
+    url = (raw or "").strip()
+    if not url or any(c.isspace() for c in url) or "\\" in url:
+        return None
+    joined = urljoin(base or "", url)
+    parsed = urlparse(joined)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    if "/er/error.mp3" in joined or "/err/error.mp3" in joined:
+        return None
+    return joined
+
+
 MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 
@@ -1039,6 +1076,64 @@ class SandboxSecurityTest(unittest.TestCase):
         models = find_src("RESOLVE_TIMEOUT_MS = CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS",
                           "core/customsource/src/main/java/**/*.kt")
         self.assertIsNotNone(models)
+
+
+
+class ScriptStreamingTest(unittest.TestCase):
+    """脚本拉流完整接入：相对直链、音质原样、lyric/pic、探活不误杀。"""
+
+    DECLARED = ["master", "atmos_plus", "atmos", "hires",
+                "flac24bit", "flac", "320k", "128k"]
+
+    def test_quality_words_verbatim_not_collapsed(self):
+        self.assertEqual(lx_quality_ladder("MASTER", self.DECLARED), self.DECLARED)
+        self.assertEqual(lx_quality_ladder("FLAC_24BIT", self.DECLARED),
+                         ["flac24bit", "flac", "320k", "128k"])
+        self.assertEqual(lx_quality_ladder("STANDARD", self.DECLARED), ["128k"])
+        proto = src_of(find_src("object LxProtocol",
+                                "core/customsource/src/main/java/**/*.kt"))
+        for word in ("master", "atmos_plus", "atmos", "hires"):
+            self.assertIn(f'"{word}"', proto)
+        self.assertIn('AudioQuality.MASTER -> "master"', proto)
+
+    def test_relative_returned_url_resolved_against_script_gateway(self):
+        base = "http://127.0.0.1:1101/api/v0/url/wy/12345/flac"
+        self.assertEqual(
+            lx_resolve_returned("/api/v1/file/abc.mp3", base),
+            "http://127.0.0.1:1101/api/v1/file/abc.mp3")
+        self.assertEqual(
+            lx_resolve_returned("//cdn.example.com/a.mp3", base),
+            "http://cdn.example.com/a.mp3")
+        for bad in ("javascript:alert(1)", "file:///etc/passwd",
+                    "https://user:pass@cdn.example.com/a.mp3",
+                    "/er/error.mp3", "not a url", ""):
+            self.assertIsNone(lx_resolve_returned(bad, base), bad)
+        proto = src_of(find_src("object LxProtocol",
+                                "core/customsource/src/main/java/**/*.kt"))
+        self.assertIn("fun resolveReturnedUrl", proto)
+        resolver = src_of(find_src("class CustomSourceResolver",
+                                   "core/customsource/src/main/java/**/*.kt"))
+        self.assertIn("lastRequestUrl", resolver)
+        # 解析后仍过元数据封禁，安全边界不因相对解析放松
+        self.assertIn("validateReturnedUrl", resolver)
+
+    def test_lyric_and_pic_actions_wired(self):
+        resolver = src_of(find_src("class CustomSourceResolver",
+                                   "core/customsource/src/main/java/**/*.kt"))
+        self.assertIn("ScriptContentProvider", resolver)
+        self.assertIn('"lyric"', resolver)
+        self.assertIn('"pic"', resolver)
+        repo = src_of(ROOT / "core/network/src/main/java/com/yieyu/core"
+                      "/network/MusicRepositoryImpl.kt")
+        self.assertIn("scriptProviders", repo)
+
+    def test_resolve_init_probe_failure_not_fatal(self):
+        sandbox = src_of(find_src("class QuickJsSandbox",
+                                  "core/customsource/src/main/java/**/*.kt"))
+        self.assertIn("requireDeclared", sandbox)
+        resolver = src_of(find_src("class CustomSourceResolver",
+                                   "core/customsource/src/main/java/**/*.kt"))
+        self.assertIn("requireDeclared = false", resolver)
 
 
 class LyricWiringTest(unittest.TestCase):

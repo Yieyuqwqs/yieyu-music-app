@@ -124,6 +124,18 @@ interface ChannelPlayUrlProvider {
     suspend fun resolve(song: Song, quality: AudioQuality): PlayUrl?
 }
 
+
+/**
+ * JS 自定义音源的歌词/封面动作（落雪 lyric/pic）：脚本声明了就真调用，
+ * 不只记录。返回 null = 没有启用且声明该动作的脚本，或脚本试了没给出；
+ * 歌词返回 LRC 原文（或逐字原文），封面返回图片地址。
+ * 实现以 Hilt @IntoSet 注册，歌词链在本平台无词时用它兜底。
+ */
+interface ScriptContentProvider {
+    suspend fun lyric(song: Song): String?
+    suspend fun pic(song: Song): String?
+}
+
 /** 本地歌曲 id 前缀：id = "local:" + SAF content Uri 字符串，解析层短路直达文件 */
 const val LOCAL_SONG_ID_PREFIX = "local:"
 

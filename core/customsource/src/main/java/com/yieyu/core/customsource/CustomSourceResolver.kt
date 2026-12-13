@@ -5,6 +5,11 @@ import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.domain.repository.ScriptContentProvider
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -22,8 +27,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 校验后再过 [SandboxHttpPolicy.validateReturnedUrl] 目标封禁，组装成
  * 与网关同形态的 [PlayUrl]，走现有播放链，不另开后门。
  *
- * lyric/pic 不在本通道：脚本声明了也只记录不调用（歌词/封面走客户端
- * 直连，见 LxProtocol），不假装支持。
+ * lyric/pic 同样真调用（[ScriptContentProvider]）：歌词链在本平台
+ * 无词时用脚本兜底，封面同理；声明了不用等于没接。
  *
  * 总预算：[SandboxLimits.RESOLVE_TIMEOUT_MS] 是「一次解析」的总超时，
  * 不是每个脚本×每个音质各一份——旧实现梯子每档重跑一遍脚本、每档
@@ -33,7 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class CustomSourceResolver(
     private val store: CustomSourceStore,
     private val http: SandboxHttpExecutor,
-) : ChannelPlayUrlProvider {
+) : ChannelPlayUrlProvider, ScriptContentProvider {
 
     override val channel: ResolveChannel = ResolveChannel.CUSTOM
 
@@ -164,7 +169,7 @@ class CustomSourceResolver(
         val sandbox = QuickJsSandbox(script, source.meta, http)
         try {
             try {
-                sandbox.initialize()
+                sandbox.initialize(requireDeclared = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CustomSourceException) {
@@ -183,13 +188,99 @@ class CustomSourceResolver(
                 val timedOut = e.message?.contains("超时") == true
                 throw AttemptFailure(e, retryLowerQuality = !timedOut)
             }
-            // 形态校验（scheme/host/占位音频）+ 目标封禁（元数据端点）：
-            // 返回的直链与脚本自己发的请求同一把锁，不能让播放器替它
-            // 去连沙箱不许连的地址。校验失败降档可能拿到正常直链。
-            return@withContext SandboxHttpPolicy.validateReturnedUrl(LxProtocol.validatePlayUrl(raw))
+            // 相对代理路径按脚本最后请求的网关基准解析（与网关通道
+            // 同一口径），再过形态校验（scheme/host/占位音频）+ 目标
+            // 封禁（元数据端点）：返回的直链与脚本自己发的请求同一把
+            // 锁，不能让播放器替它去连沙箱不许连的地址。
+            return@withContext SandboxHttpPolicy.validateReturnedUrl(
+                LxProtocol.resolveReturnedUrl(raw, sandbox.lastRequestUrl),
+            )
         } finally {
             sandbox.close()
         }
+    }
+
+
+    override suspend fun lyric(song: Song): String? =
+        runContentAction(song, "lyric") { raw, _ -> parseLyricResult(raw) }
+
+    override suspend fun pic(song: Song): String? =
+        runContentAction(song, "pic") { raw, base ->
+            SandboxHttpPolicy.validateReturnedUrl(
+                LxProtocol.resolveReturnedUrl(raw, base),
+            )
+        }
+
+    /** lyric 结果两种形态：LRC 字符串，或 {lyric, tlyric, ...} 对象 */
+    private fun parseLyricResult(raw: String): String? {
+        val text = raw.trim()
+        if (!text.startsWith("{")) return text.takeIf { it.isNotBlank() }
+        val obj = runCatching {
+            Json.parseToJsonElement(text) as? JsonObject
+        }.getOrNull() ?: return text.takeIf { it.isNotBlank() }
+        return listOf("lyric", "lrc", "lxlyric")
+            .firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            }
+    }
+
+    /**
+     * lyric/pic 串行试脚本：声明该动作且启用的才进，成功即停；
+     * 全部失败返回 null 让上层继续自己的兜底链，不抛错堵路。
+     * 总预算与 musicUrl 同一份，探活失败不判死（声明导入时已存）。
+     */
+    private suspend fun runContentAction(
+        song: Song,
+        action: String,
+        transform: (raw: String, baseUrl: String?) -> String?,
+    ): String? {
+        val code = LxProtocol.codeOf(song.source) ?: return null
+        val candidates = store.sources.value.filter { source ->
+            source.enabled && source.declaredSources.any {
+                it.code == code && action in it.actions
+            }
+        }
+        val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
+        for (source in candidates) {
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0) break
+            val script = runCatching { store.readScript(source.id) }.getOrNull()
+                ?: continue
+            val result = withTimeoutOrNull(remainingMs) {
+                try {
+                    Result.success(withContext(Dispatchers.Default) {
+                        val sandbox = QuickJsSandbox(script, source.meta, http)
+                        try {
+                            sandbox.initialize(requireDeclared = false)
+                            val raw = sandbox.dispatchAction(
+                                LxProtocol.requestEnvelopeJson(
+                                    song, code, qualityWord = "128k", action = action,
+                                ),
+                                action,
+                            )
+                            transform(raw, sandbox.lastRequestUrl)
+                        } finally {
+                            sandbox.close()
+                        }
+                    })
+                } catch (e: CancellationException) {
+                    // 超时由 withTimeoutOrNull 转 null，外部取消原样上抛，
+                    // 不能被 runCatching 吞掉再误判成调用方取消
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            val value = result?.getOrNull()
+            if (!value.isNullOrBlank()) {
+                recordErrorQuietly(source.id, null)
+                return value
+            }
+            result?.exceptionOrNull()?.let { error ->
+                recordErrorQuietly(source.id, error.message)
+            }
+        }
+        return null
     }
 
     /**

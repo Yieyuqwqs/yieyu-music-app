@@ -849,10 +849,13 @@ internal object LxShim {
         return;
       }
       Promise.resolve(outcome).then(function (value) {
-        var url = typeof value === 'string' ? value
-          : (value && typeof value.url === 'string' ? value.url : null);
-        if (url) sendResult({ ok: true, value: url });
-        else sendResult({ ok: false, error: '脚本没有返回播放地址' });
+        // musicUrl 交回字符串或 {url}；lyric 交回字符串或 {lyric,tlyric}
+        // 对象——对象整体序列化给宿主拆，不在这里替脚本砍字段
+        var text = typeof value === 'string' ? value
+          : (value && typeof value.url === 'string' ? value.url
+          : (value && typeof value === 'object' ? JSON.stringify(value) : null));
+        if (text) sendResult({ ok: true, value: text });
+        else sendResult({ ok: false, error: '脚本没有返回结果' });
       }, function (e) {
         sendResult({ ok: false, error: safeText(e) });
       });
