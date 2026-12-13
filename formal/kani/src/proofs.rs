@@ -3,7 +3,7 @@
 //! 每个 harness 把输入做成符号字节数组 + 符号长度（长度界定见各 harness），
 //! 证明模型在该长度界内对**任意字节内容**（含未闭合字符串/注释、文件尾转义、
 //! 任意嵌套等畸形源码）不 panic、不越界、不算术溢出，并满足写明的输出不变量。
-//! Kani 默认检查 panic/越界/溢出/未定义行为，`kani::assert!` 是额外性质。
+//! Kani 默认检查 panic/越界/溢出/未定义行为，`kani::assert` 是额外性质。
 //!
 //! 长度界是证明结论的一部分：界外长度不在结论内（靠同一循环结构 + 单测/fuzz 兜底，
 //! 见 README）。界取 64~128：mask 模型嵌套循环 + blank 最重，取 64；
@@ -27,12 +27,12 @@ fn mask_source_no_panic_and_preserves_newlines() {
     mask_source_model(&input[..len], &mut out[..len]);
     let mut k = 0;
     while k < len {
-        kani::assert!(
+        kani::assert(
             out[k] == input[k] || out[k] == b' ',
             "masked byte is either original or space"
         );
         if input[k] == b'\n' {
-            kani::assert!(out[k] == b'\n', "newline is never masked");
+            kani::assert(out[k] == b'\n', "newline is never masked");
         }
         k += 1;
     }
@@ -50,9 +50,9 @@ fn body_range_no_panic_and_in_bounds() {
     let brace_at: usize = kani::any();
     kani::assume(brace_at <= len);
     let (start, end) = body_range_model(&input[..len], brace_at);
-    kani::assert!(start == brace_at, "start is brace_at");
-    kani::assert!(start <= end && end <= len, "range within input");
-    kani::assert!(
+    kani::assert(start == brace_at, "start is brace_at");
+    kani::assert(start <= end && end <= len, "range within input");
+    kani::assert(
         end == len || (end > 0 && input[end - 1] == b'}'),
         "early end lands just past a closing brace"
     );
@@ -69,11 +69,11 @@ fn nested_comment_scan_no_panic_and_invariants() {
     let len: usize = kani::any();
     kani::assume(len <= 96);
     let scan = nested_comment_scan_model(&input[..len]);
-    kani::assert!(scan.depth >= 0, "comment depth never negative");
-    kani::assert!(scan.line >= 1 && scan.line <= len + 1, "line within input");
-    kani::assert!(scan.nested_reports <= len, "reports bounded by input");
-    kani::assert!(scan.open_line <= scan.line, "open_line not in the future");
+    kani::assert(scan.depth >= 0, "comment depth never negative");
+    kani::assert(scan.line >= 1 && scan.line <= len + 1, "line within input");
+    kani::assert(scan.nested_reports <= len, "reports bounded by input");
+    kani::assert(scan.open_line <= scan.line, "open_line not in the future");
     if scan.depth > 0 {
-        kani::assert!(scan.open_line >= 1, "unclosed comment has an open line");
+        kani::assert(scan.open_line >= 1, "unclosed comment has an open line");
     }
 }

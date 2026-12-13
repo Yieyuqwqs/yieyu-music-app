@@ -2377,6 +2377,50 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
         self.assertIn("releases/latest", checker)
 
 
+class FormalVerificationGuardTest(unittest.TestCase):
+    """形式化验证首次云端真跑（run 49076775486）两条失败的回归闸门。
+
+    - TLA+：模块结束符是一整行等号，它后面的定义不属于模块。
+      不变量段前误放等号分隔行，TLC 就报 cfg 引用的 TypeOK 不存在
+      （exit 151），性质本身没被违反、是模型文件结构写错。
+      守卫：等号行全文件只能有一行且必须是最后一行非空行；
+      cfg 引用的每个 INVARIANT 都必须在模块结束符之前有定义。
+    - Kani：官方 API 是函数 kani::assert(cond, msg)，没有
+      kani::assert! 宏；写成宏会展开到不存在的路径报 E0433。
+      守卫：proofs.rs 不许出现 kani::assert!，断言全走函数调用，
+      三个 harness 一个不少（不许删 harness、不许把断言改空）。
+    - CBMC 已云端 success：REQUIRE_CBMC 钉死不许降级冒充。
+    """
+
+    def test_tla_invariants_defined_before_module_end(self):
+        tla = src_of(ROOT / "formal/tla/AudioFocus.tla")
+        cfg = src_of(ROOT / "formal/tla/AudioFocus.cfg")
+        lines = tla.splitlines()
+        end_rows = [i for i, line in enumerate(lines)
+                    if line.strip() and set(line.strip()) == {"="}]
+        self.assertEqual(len(end_rows), 1,
+                         "TLA 模块结束符只能有一行且在文件末尾")
+        last_nonempty = max(i for i, line in enumerate(lines) if line.strip())
+        self.assertEqual(end_rows[0], last_nonempty)
+        body = "\n".join(lines[:end_rows[0]])
+        invariants = [line.split()[1] for line in cfg.splitlines()
+                      if line.startswith("INVARIANT ")]
+        self.assertEqual(len(invariants), 28)
+        for name in invariants:
+            self.assertIn(f"\n{name} ==", body,
+                          f"cfg 引用的不变量 {name} 必须在模块内定义")
+
+    def test_kani_assert_is_function_not_macro(self):
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        self.assertNotIn("kani::assert!", proofs)
+        self.assertGreaterEqual(proofs.count("kani::assert("), 10)
+        self.assertEqual(proofs.count("#[kani::proof]"), 3)
+
+    def test_cbmc_stays_required(self):
+        workflow = src_of(ROOT / ".github/workflows/formal.yml")
+        self.assertIn("REQUIRE_CBMC: '1'", workflow)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
