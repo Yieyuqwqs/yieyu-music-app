@@ -124,7 +124,7 @@ private val LICENSE_ENTRIES = listOf(
         "语言与协程/序列化运行时",
     ),
     LicenseEntry(
-        "OkHttp / Retrofit",
+        "OkHttp",
         "Apache License 2.0",
         "Apache-2.0.txt",
         "网络请求",

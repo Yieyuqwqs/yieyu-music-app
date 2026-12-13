@@ -90,7 +90,10 @@ fun ImmersiveLyrics(
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
-    val wordColors = settings.lyricWordColors(tokens.accent, tokens.onBackground, highlight)
+    // 换行重组时不重算词色：只随令牌/高亮覆盖变化
+    val wordColors = remember(tokens, highlight) {
+        settings.lyricWordColors(tokens.accent, tokens.onBackground, highlight)
+    }
     val activeColor = wordColors.sung
     val baseColor = tokens.onBackground
     val lyricFontFamily = rememberLyricFontFamily(settings)
@@ -219,7 +222,7 @@ fun ImmersiveLyrics(
                 horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(itemSpacingDp),
             ) {
-                item(key = INTERLUDE_PRELUDE_KEY) {
+                item(key = INTERLUDE_PRELUDE_KEY, contentType = "prelude") {
                     Box(
                         Modifier.fillMaxWidth().height(22.dp)
                             .padding(start = 24.dp),
@@ -238,7 +241,11 @@ fun ImmersiveLyrics(
                         }
                     }
                 }
-                itemsIndexed(sortedLines, key = { index, line -> "${line.timeMs}#$index" }) { index, line ->
+                itemsIndexed(
+                    sortedLines,
+                    key = { index, line -> "${line.timeMs}#$index" },
+                    contentType = { _, _ -> "lyricLine" },
+                ) { index, line ->
                     Column(horizontalAlignment = Alignment.Start) {
                         val isActive = index == activeIndex
                         val currentOnLineClick by rememberUpdatedState(onLineClick)

@@ -23,6 +23,9 @@ extern "C" yieyu_vocoder *yieyu_vocoder_create(int sample_rate, int channels) {
     return v;
 }
 extern "C" void yieyu_vocoder_destroy(yieyu_vocoder *v) { delete v; }
+extern "C" int yieyu_vocoder_channels(const yieyu_vocoder *v) {
+    return v != nullptr ? v->core.channels() : 0;
+}
 extern "C" int yieyu_vocoder_set_speed_pitch(yieyu_vocoder *v, float speed,
                                              float pitch_ratio) {
     return (v != nullptr && v->core.setSpeedPitch(speed, pitch_ratio)) ? 1 : 0;

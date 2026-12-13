@@ -183,7 +183,10 @@ Java_com_yieyu_core_nativebridge_NativeMetronome_nativeRender(
         jint frames) {
     auto *m = (yieyu_metronome *) (intptr_t) handle;
     if (m == nullptr || out == nullptr || frames <= 0) return 0;
-    if (env->GetArrayLength(out) < frames || env->ExceptionCheck()) return 0;
+    // 内核按配置声道写 frames*channels 个样本，容量须按样本数查（int64 防溢出）
+    if (env->GetArrayLength(out) <
+            (int64_t) frames * yieyu_metronome_channels(m) ||
+        env->ExceptionCheck()) return 0;
     jshort *buffer = env->GetShortArrayElements(out, nullptr);
     if (buffer == nullptr) return 0;
     int rendered = 0;

@@ -17,6 +17,9 @@ typedef struct yieyu_vocoder yieyu_vocoder;
 yieyu_vocoder *yieyu_vocoder_create(int sample_rate, int channels);
 void yieyu_vocoder_destroy(yieyu_vocoder *v);
 
+/** 创建时的声道数（JNI 校验 push/pull 声道一致用）；NULL 返回 0 */
+int yieyu_vocoder_channels(const yieyu_vocoder *v);
+
 /**
  * speed 0.5..2.0、pitch_ratio 2^(-6/12)..2^(+6/12)；有限值钳制，
  * 非有限整组拒绝保持旧值；两者都距 1 不足 0.001 时吸附直通。

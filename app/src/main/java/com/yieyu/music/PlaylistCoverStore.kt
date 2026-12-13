@@ -14,6 +14,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -57,7 +58,9 @@ class PlaylistCoverStore @Inject constructor(
 
     /**
      * 按裁剪框切出正方形、缩到输出边长存盘，返回 file:// 路径；
-     * 失败返回 null。同一歌单的旧封面文件顺手清掉，不留孤儿。
+     * 失败返回 null。这里**不删旧封面**：新路径还没记进歌单时
+     * 删旧文件，一旦保存被取消，歌单就指着已删的旧封面。
+     * 调用方提交新路径后再调 [deleteStaleCovers] 清理。
      */
     suspend fun saveCropped(
         playlistId: String,
@@ -66,6 +69,7 @@ class PlaylistCoverStore @Inject constructor(
     ): String? = withContext(Dispatchers.IO) {
         var cropped: Bitmap? = null
         var scaled: Bitmap? = null
+        var newFile: File? = null
         try {
             val left = square.left.coerceIn(0, (source.width - 1).coerceAtLeast(0))
             val top = square.top.coerceIn(0, (source.height - 1).coerceAtLeast(0))
@@ -87,7 +91,7 @@ class PlaylistCoverStore @Inject constructor(
             val file = File(
                 dir,
                 "cover_${sanitizeId(playlistId)}_${System.currentTimeMillis()}.jpg",
-            )
+            ).also { newFile = it }
             val written = FileOutputStream(file).use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
             }
@@ -95,15 +99,12 @@ class PlaylistCoverStore @Inject constructor(
                 file.delete()
                 return@withContext null
             }
-            // 清掉这个歌单之前的封面文件（只留刚写的这张）
-            dir.listFiles()
-                ?.filter {
-                    it.name.startsWith("cover_${sanitizeId(playlistId)}_") &&
-                        it.absolutePath != file.absolutePath
-                }
-                ?.forEach { it.delete() }
+            // 提交门：已取消就删刚写的新文件、旧封面原样保留，
+            // 不让歌单指向一个从未提交过的新路径
+            ensureActive()
             Uri.fromFile(file).toString()
         } catch (e: CancellationException) {
+            newFile?.delete()
             throw e
         } catch (e: Exception) {
             null
@@ -112,6 +113,22 @@ class PlaylistCoverStore @Inject constructor(
         } finally {
             if (scaled !== cropped) scaled?.recycle()
             cropped?.recycle()
+        }
+    }
+
+    /**
+     * 清掉该歌单除 [keepPath] 外的旧封面文件。只能在新路径已记进
+     * 歌单之后调用（见 [saveCropped] 的提交顺序说明）。
+     */
+    suspend fun deleteStaleCovers(playlistId: String, keepPath: String) {
+        withContext(Dispatchers.IO) {
+            val keep = File(Uri.parse(keepPath).path ?: return@withContext)
+            dir.listFiles()
+                ?.filter {
+                    it.name.startsWith("cover_${sanitizeId(playlistId)}_") &&
+                        it.absolutePath != keep.absolutePath
+                }
+                ?.forEach { it.delete() }
         }
     }
 

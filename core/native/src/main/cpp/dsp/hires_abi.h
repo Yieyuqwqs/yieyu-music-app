@@ -16,6 +16,7 @@ typedef struct yieyu_hires yieyu_hires;
 /** 输入/输出采样率 8k..384k；声道 1..2；输出==输入时返回 NULL（没有意义） */
 yieyu_hires *yieyu_hires_create(int in_rate, int channels, int out_rate);
 void yieyu_hires_destroy(yieyu_hires *h);
+/** 清空历史环（seek/切歌；任意线程，只置标志，下一块 process 生效） */
 void yieyu_hires_reset(yieyu_hires *h);
 
 /** 创建时的声道数（JNI 校验 DirectByteBuffer 容量用）；NULL 返回 0 */

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  仅测试 APK 的清单（androidTest 源集，不进生产包）。
+
+  WeakNetworkSkipE2eTest 的假 HTTP 服务器在 http://127.0.0.1 上。
+  生产 App 靠 app 清单的 usesCleartextTraffic=true + NSC 放行明文，
+  但库模块的 connectedDebugAndroidTest 跑的是独立测试 APK，
+  不继承 app 清单；库清单也没有明文放行。targetSdk>=28 默认
+  拦截明文，且 API 37 之前回环地址没有隐式豁免，于是
+  DefaultHttpDataSource 对每个假服务器请求都抛
+  CleartextNotPermittedException，好歌永远到不了 READY。
+  这里只给测试 APK 放行，生产口径一字不动。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application android:usesCleartextTraffic="true" />
+</manifest>

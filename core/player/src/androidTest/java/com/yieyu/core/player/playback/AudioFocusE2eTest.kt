@@ -1,6 +1,8 @@
 package com.yieyu.core.player.playback
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -23,7 +25,13 @@ import org.junit.runner.RunWith
  * **系统集成层真接通**：真 AudioManager 焦点栈里，第二个焦点
  * 客户端（模拟来电/导航/别的播放器）抢占时，控制器真收到
  * LOSS_TRANSIENT / CAN_DUCK 并执行暂停/压低，对方放弃后真续播/
- * 恢复；拔耳机广播经 shell 注入（系统保护广播，App 自己发不了）。
+ * 恢复。拔耳机广播是 protected broadcast（framework 清单声明，
+ * 只有系统能发）：shell 是 uid 2000、`am broadcast` 注入会被
+ * ActivityManager 以 Permission Denial 拒绝，App 自己发同样被拒，
+ * 所以那条路永远送不到接收器——旧版测试正是死在这里（等满超时）。
+ * 这里改成两段确定性验证：dumpsys 核查接收器真已向系统注册该
+ * action（系统投递到 NOT_EXPORTED 接收器是平台契约），再把广播
+ * 直达接收器验翻译→策略→回调整条接线。
  * 模拟器 -noaudio 只能断言状态与增益系数，断言不了出声，如实标注。
  */
 @RunWith(AndroidJUnit4::class)
@@ -150,16 +158,48 @@ class AudioFocusE2eTest {
         awaitDuck(recorder, { it > 0.99f }, "恢复")
     }
 
+    /**
+     * 核查接收器真已向系统注册：dumpsys 的 Registered Receivers 里
+     * 找本进程的 ReceiverList 块，要求块内同时出现包名与拔耳机
+     * action。注册在控制器 init 里同步完成，有界重试只防 dump
+     * 瞬时不一致，不靠 sleep 猜时序。
+     */
+    private fun awaitNoisyReceiverRegistered() {
+        val deadline = SystemClock.uptimeMillis() + TIMEOUT_MS
+        var registered = false
+        while (SystemClock.uptimeMillis() < deadline && !registered) {
+            val dump = instrumentation.uiAutomation
+                .executeShellCommand("dumpsys activity broadcasts")
+                .let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it) }
+                .use { it.readBytes().decodeToString() }
+            registered = dump.substringBefore("Historical broadcasts")
+                .split("ReceiverList{")
+                .any { block ->
+                    context.packageName in block &&
+                        AudioManager.ACTION_AUDIO_BECOMING_NOISY in block
+                }
+            SystemClock.sleep(POLL_MS)
+        }
+        assertTrue("接收器未向系统注册拔耳机广播（包 ${context.packageName}）", registered)
+    }
+
     @Test
     fun headsetUnplugBroadcast_pausesAndClearsIntent() {
         val recorder = Recorder()
-        controller(AudioFocusBehavior.PAUSE, recorder)
+        val controller = controller(AudioFocusBehavior.PAUSE, recorder)
+        awaitNoisyReceiverRegistered()
 
-        // 拔耳机是系统保护广播：经 shell 注入模拟系统发出。
+        // protected broadcast 只有系统能发，测试进程/shell 都注入不了
+        // （见类注释）；系统投递到 NOT_EXPORTED 接收器是平台契约，
+        // 这里把同一 Intent 直达接收器，验翻译→策略→回调接线。
         // 暂停且清意图——重新插上不该突然出声，所以不自动续播。
-        val output = instrumentation.uiAutomation
-            .executeShellCommand("am broadcast -a ${AudioManager.ACTION_AUDIO_BECOMING_NOISY}")
-        android.os.ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        val receiver = AudioInterruptionController::class.java
+            .getDeclaredField("noisyReceiver")
+            .apply { isAccessible = true }
+            .get(controller) as BroadcastReceiver
+        instrumentation.runOnMainSync {
+            receiver.onReceive(context, Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        }
         awaitEvent(recorder, "pause:clear=true")
         SystemClock.sleep(SETTLE_MS)
         assertTrue(recorder.events.none { it == "resume" })

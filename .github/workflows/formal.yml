@@ -1,0 +1,120 @@
+name: Formal Verification
+
+# 形式化验证独立流水线：不进 android.yml、不挡出包、不进 APK。
+# 三条精准打击（评估见 formal/README.md）：
+#   tla   音频焦点状态机 TLA+/TLC 穷举
+#   kani  Rust 审计纯边界函数 Kani 模型检查（等价移植 crate，见 formal/kani/README.md）
+#   cbmc  NEON 内核标量同构路径 CBMC 有界检查（NEON 本体证不了，见 formal/cbmc/README.md）
+# 触发：手动 + 每夜 + 相关路径变更。跑稳前红了只报警，不设为必过检查。
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每夜 03:17 CST（19:17 UTC）跑一遍，避开整点排队
+    - cron: "17 19 * * *"
+  push:
+    branches: [ main ]
+    paths:
+      - 'formal/**'
+      - '.github/workflows/formal.yml'
+      - 'core/player/src/main/java/com/yieyu/core/player/playback/AudioInterruptionPolicy.kt'
+      - 'scripts/selfcheck-rs/**'
+      - 'core/native/src/main/cpp/dsp/simd_kernels.h'
+
+concurrency:
+  group: formal-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tla:
+    name: TLA+ 音频焦点状态机
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: 下载 tla2tools（钉版本）
+        run: |
+          curl -fsSL -o /tmp/tla2tools.jar \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          java -jar /tmp/tla2tools.jar -help | head -5
+      - name: TLC 穷举检查
+        working-directory: formal/tla
+        run: |
+          set -o pipefail
+          java -XX:+UseParallelGC -jar /tmp/tla2tools.jar \
+            -workers auto -config AudioFocus.cfg AudioFocus.tla 2>&1 | tee /tmp/tla-report.txt
+      - name: 上传证明报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formal-tla-report
+          path: /tmp/tla-report.txt
+          if-no-files-found: ignore
+
+  kani:
+    name: Kani Rust 边界函数
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 Kani（钉版本，缓存 ~/.kani 与 cargo bin）
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani-driver
+          key: kani-0.68.0-${{ runner.os }}
+      - name: Kani setup（缓存未命中才装）
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-kani" ]; then
+            cargo install --locked kani-verifier --version 0.68.0
+            cargo kani setup
+          fi
+          cargo kani --version
+      - name: Kani 证明
+        working-directory: formal/kani
+        run: |
+          set -o pipefail
+          cargo kani 2>&1 | tee /tmp/kani-report.txt
+      - name: 上传证明报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formal-kani-report
+          path: /tmp/kani-report.txt
+          if-no-files-found: ignore
+
+  cbmc:
+    name: CBMC 标量内核边界
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 CBMC
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cbmc
+          cbmc --version
+      - name: CBMC 有界检查
+        working-directory: formal/cbmc
+        env:
+          # CI 必须真跑 CBMC，无 cbmc 直接失败，不许降级自检冒充证明
+          REQUIRE_CBMC: '1'
+        run: |
+          set -o pipefail
+          sh run.sh 2>&1 | tee /tmp/cbmc-report.txt
+      - name: 上传证明报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: formal-cbmc-report
+          path: /tmp/cbmc-report.txt
+          if-no-files-found: ignore

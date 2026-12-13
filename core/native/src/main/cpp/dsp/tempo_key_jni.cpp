@@ -58,7 +58,11 @@ Java_com_yieyu_core_nativebridge_NativeTempoKey_nativeFeed(
         JNIEnv *env, jobject /*thiz*/, jlong handle, jobject input,
         jint offsetBytes, jint lengthBytes, jint channels) {
     yieyu_tempo_key *core = tempo_key_of(handle);
-    if (core == nullptr || channels <= 0 || lengthBytes <= 0) return 0;
+    // 声道上限与 create 配置一致（1..8）：先挡住 channels*2 的 int 溢出，
+    // 与配置是否一致由内核 feed 校验（不一致返回 0）
+    if (core == nullptr || channels <= 0 || channels > 8 || lengthBytes <= 0) {
+        return 0;
+    }
     const int frame_bytes = (int) channels * 2;
     if (lengthBytes % frame_bytes != 0) return 0;
     const uint8_t *in_bytes = nullptr;

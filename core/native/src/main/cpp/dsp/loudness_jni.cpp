@@ -53,7 +53,10 @@ Java_com_yieyu_core_nativebridge_NativeLoudness_nativeFeed(
         JNIEnv *env, jobject /*thiz*/, jlong handle, jobject input,
         jint lengthBytes, jint channels) {
     yieyu_loudness *meter = loudness_of(handle);
-    if (meter == nullptr || channels <= 0 || lengthBytes <= 0) return 0;
+    // 声道须与 create 配置一致（1..8）：不一致整块拒绝，也挡住
+    // channels*2 在 int 里溢出
+    if (meter == nullptr || channels != yieyu_loudness_channels(meter) ||
+        lengthBytes <= 0) return 0;
     const int frame_bytes = (int) channels * 2;
     if (lengthBytes % frame_bytes != 0) return 0;
     const uint8_t *in_bytes = nullptr;

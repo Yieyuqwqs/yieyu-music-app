@@ -34,17 +34,22 @@ object UpdateChecker {
     const val RELEASES_PAGE =
         "https://github.com/Yieyuqwqs/yieyu-music-app/releases"
 
+    /** 发布 JSON（含更新说明）上限：限长读，不整份吞进内存 */
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
+
     suspend fun check(currentVersionName: String): UpdateCheckResult =
         withContext(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
             try {
-                val connection = (URL(LATEST_RELEASE_API).openConnection()
+                connection = (URL(LATEST_RELEASE_API).openConnection()
                     as HttpURLConnection).apply {
                     connectTimeout = 10_000
                     readTimeout = 10_000
                     setRequestProperty("Accept", "application/vnd.github+json")
                     setRequestProperty("User-Agent", "YieYuMusic-UpdateCheck")
                 }
-                val code = connection.responseCode
+                val conn = checkNotNull(connection)
+                val code = conn.responseCode
                 if (code == 404) {
                     return@withContext UpdateCheckResult.Failed(
                         "GitHub 上还没有发布版本（releases 为空）",
@@ -55,7 +60,12 @@ object UpdateChecker {
                         "检查失败：GitHub 回 HTTP $code",
                     )
                 }
-                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                val body = conn.inputStream.use {
+                    it.readBytesCapped(
+                        MAX_RESPONSE_BYTES,
+                        "发布信息过大（超过 ${MAX_RESPONSE_BYTES / 1024}KB）",
+                    ).decodeToString()
+                }
                 val json = JSONObject(body)
                 val tag = json.optString("tag_name").trim()
                 if (tag.isEmpty()) {
@@ -79,6 +89,10 @@ object UpdateChecker {
                 UpdateCheckResult.Failed(
                     "检查失败：${e.message ?: e.javaClass.simpleName}（网络不通时稍后再试）",
                 )
+            } finally {
+                // 错误码/异常路径不读 body，不主动断开会把连接
+                // 挂在 keep-alive 池里等超时
+                connection?.disconnect()
             }
         }
 

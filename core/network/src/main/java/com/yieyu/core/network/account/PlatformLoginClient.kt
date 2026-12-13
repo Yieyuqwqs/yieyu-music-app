@@ -903,8 +903,14 @@ class PlatformLoginClient @Inject constructor(
         }
         try {
             client.newCall(builder.build()).execute().use { response ->
-                val bytes = response.body?.bytes()?.take(MAX_BODY_BYTES)?.toByteArray()
-                    ?: ByteArray(0)
+                // 限长读：只向流要上限字节数就停（gzip 解压后同样受限），
+                // 不能先 bytes() 整包进内存再截断——超大响应会先把内存打爆
+                val bytes = response.body?.source()?.let { source ->
+                    source.request(MAX_BODY_BYTES.toLong())
+                    source.buffer.readByteArray(
+                        minOf(source.buffer.size, MAX_BODY_BYTES.toLong()),
+                    )
+                } ?: ByteArray(0)
                 RawResponse(
                     code = response.code,
                     headers = response.headers.toMultimap(),

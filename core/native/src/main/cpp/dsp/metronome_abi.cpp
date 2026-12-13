@@ -23,6 +23,9 @@ extern "C" yieyu_metronome *yieyu_metronome_create(int sample_rate,
 }
 
 extern "C" void yieyu_metronome_destroy(yieyu_metronome *m) { delete m; }
+extern "C" int yieyu_metronome_channels(const yieyu_metronome *m) {
+    return m != nullptr ? m->core.channels() : 0;
+}
 
 extern "C" int yieyu_metronome_set_bpm(yieyu_metronome *m, float bpm) {
     return (m != nullptr && m->core.setBpm(bpm)) ? 1 : 0;

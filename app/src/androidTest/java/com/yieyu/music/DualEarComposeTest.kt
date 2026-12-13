@@ -63,12 +63,16 @@ class DualEarComposeTest {
 
         fun next(side: EarSide) {
             events += "next:${side.name}"
-            update(side) {
-                it.copy(
-                    song = it.song?.copy(id = it.song.id + "+", title = it.song.title + "·下一首"),
-                    queueIndex = it.queueIndex + 1,
-                    positionMs = 0L,
-                )
+            // let 绑定当前歌再 copy：不依赖 safe-call 参数内对
+            // 同一可空属性的 smart cast（那种写法编译存疑）
+            update(side) { ear ->
+                ear.song?.let { song ->
+                    ear.copy(
+                        song = song.copy(id = song.id + "+", title = song.title + "·下一首"),
+                        queueIndex = ear.queueIndex + 1,
+                        positionMs = 0L,
+                    )
+                } ?: ear
             }
         }
 

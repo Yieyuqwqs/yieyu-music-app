@@ -71,8 +71,6 @@ android {
 
 dependencies {
     api(project(":core:domain"))
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.serialization)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     // 用户库（收藏 / 最近播放 / 自建歌单）落盘：DataStore 天然串行化写入，比 SharedPreferences 的 apply() 更适合"边点边写"

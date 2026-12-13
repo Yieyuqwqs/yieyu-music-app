@@ -1,0 +1,128 @@
+# formal/kani — selfcheck-rs 纯文本扫描逻辑的 Kani 证明 harness
+
+## 这是什么 / 证的是什么
+
+`scripts/selfcheck-rs` 是审计工具：它把仓库里任意源码（包括写坏的、畸形的）读进来做
+词法级扫描。审计工具自己先崩掉（panic/越界/溢出），所有规则就都查不成了。
+本 crate 用 [Kani](https://model-checking.github.io/kani/)（Rust 的有界模型检查器）
+证明其中三个下标密集的纯扫描函数在**任意字节内容**下不 panic、不越界、不算术溢出，
+并满足各自的输出不变量——未闭合字符串/注释、文件尾转义、任意嵌套、孤零零的定界符
+全都在符号输入的覆盖内，不是抽样。
+
+**证的不是被审计代码安全。** 它不证明 yieyu-music-app 的 Kotlin/C++ 代码没有 bug，
+不证明 selfcheck 的规则判得对不对（漏报/误报是规则语义问题，Kani 管不着），
+也不证明正则、文件 IO、跨文件符号表那部分——那些不是纯函数，Kani 证不了。
+一句话：证的是「审计工具吃畸形源码不崩」，仅此而已，但这条恰好是其余一切检查的地基。
+
+## 为什么是等价模型，而不是直接证 main.rs
+
+selfcheck-rs 目前是单文件 `src/main.rs`（HEAD `1f8febe` 时 5376 行），没有 lib 目标，
+Kani harness 无从 import 它的函数。拆 lib 是正解（见下「后续拆 lib 建议」），但 main.rs
+正在做另一轮优化，此时拆库必然冲突。所以本轮把三个函数**逐行等价移植**成独立小 crate
+里的字节版模型，harness 证模型。模型与原函数的对应关系靠逐行移植 + 手推期望值的单测
+维持——这意味着证明结论到原函数之间隔着一层「移植等价性」的人工论证，见「漂移风险」。
+
+| 模型（`src/lib.rs`） | 来源（`scripts/selfcheck-rs/src/main.rs` @ `1f8febe`） | 移植差异 |
+|---|---|---|
+| `mask_source_model` | `maskSource`（92–205 行） | char 下标 → 字节下标；`out = chars.clone()` → 调用方等长 buffer |
+| `body_range_model` | `bodyOf`（3747–3762 行） | 返回 `(start, end)` 区间而非 `&str` 切片；原版已是字节扫描 |
+| `nested_comment_scan_model` | `checkKotlinNestedComment` 扫描核心（3015–3111 行） | 去掉路径判断与 `Problem` 构造，报告改计数；原版已是字节扫描 |
+
+共同的等价性边界：
+
+- **ASCII 上逐字节等价。** 定界符全是 ASCII。`maskSource` 原版按 char 扫，含多字节
+  字符的字符串/注释内部，原版一个 char 屏蔽成一个空格、模型逐字节屏蔽，输出长度
+  语义不同（单测 `mask_non_ascii_inside_string_is_bytewise` 钉住模型语义）。
+  下标守卫的形状完全相同，所以「不崩」的结论可迁移，「输出逐字相同」只对 ASCII 成立。
+- 迭代器搜索（`iter().position(...)`、`windows(3).position(...)`、filter 计数）
+  展开成显式循环：结果与边界相同，但 Kani 对符号长度切片上的迭代器适配器极易爆炸。
+  展开处在代码里逐处注释了原写法。
+- 前置条件显式化：`mask_source_model` 要求 out 与 input 等长（原版由 clone 保证）；
+  `body_range_model` 要求 `brace_at <= len`（原版四个调用点的 brace 都来自
+  `find('{')`，天然满足；原版在 `brace_at > len` 时会在切片处 panic，模型不复刻
+  这个 panic，只把契约写进 harness 的 `kani::assume`）。原版切片还要求 char 边界，
+  字节模型不建模：`end` 或是 len、或是 ASCII `}` 的下一格，`brace_at` 是边界则
+  `end` 也是。
+
+## 每个 harness 证什么（`src/proofs.rs`）
+
+符号输入 = 符号字节数组 + 符号长度。长度界是证明结论的一部分，界外不在结论内。
+
+| harness | 长度界 | 性质 |
+|---|---|---|
+| `mask_source_no_panic_and_preserves_newlines` | ≤64 | 不 panic/越界/溢出；输出逐字节 ∈ {原字节, 空格}；换行永不被屏蔽（行列号不变） |
+| `body_range_no_panic_and_in_bounds` | ≤128，另符号化 `brace_at ≤ len` | 不 panic/溢出；`start == brace_at ≤ end ≤ len`；提前结束时 `end` 前一字节是 `}` |
+| `nested_comment_scan_no_panic_and_invariants` | ≤96 | 不 panic/越界/溢出（含 `index + 3` 切片、字符串 cursor 越尾）；深度 ≥0；行号 ∈ [1, len+1]；报告数 ≤ len；未闭合时 `open_line` 是真实行号 |
+
+界取 64~128 的理由：mask 模型嵌套循环 + blank 最重取 64，body 区间单层扫描取 128，
+嵌套注释居中取 96。`#[kani::unwind(N)]` 给足循环展开（界 + 余量）；展开不够时 Kani
+报 unwinding assertion 而不是误报通过。想加强结论就调大界、看求解器时间能不能接受——
+有界证明的界调大，结论严格变强，没有别的代价，除了跑得慢甚至跑不完。
+
+已知界外事项（写明，不藏）：`maskSource` 的块注释深度是 `i32`（模型逐行保留），
+嵌套层数 ≤ 长度/2，界内不可能溢出；但理论上 >2^31 层 `/*/*/*…`（>4GB 输入）
+在原版和模型里都会溢出。真实源码文件到不了这个量级，要根治把原版改 `i64`
+（`bodyOf`/嵌套注释扫描本来就是 `i64`），改完同步模型即可。
+
+## 怎么跑
+
+普通单测（无外部依赖，离线可跑；debug 溢出检查开着）：
+
+```sh
+cd formal/kani
+cargo test
+```
+
+23 个单测：三组手推期望值的等价性用例 + 两组确定性伪随机 fuzz
+（4000 例定界符密集字母表 ≤128 字节、500 例任意字节 ≤512 字节，
+断言与 harness 相同的不变量）。fuzz 是经验证据、不是证明，作用是
+在没有 Kani 的机器上也能先抓回归，并覆盖 Kani 长度界之外的输入。
+
+Kani 证明（需先装 Kani，本机当前未装，见下「验证状态」）：
+
+```sh
+cargo install --locked kani-verifier
+cargo kani setup
+cd formal/kani
+cargo kani
+```
+
+## 验证状态（如实标注）
+
+- `cargo test`：**已跑，23/23 通过**（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
+  构建目录用 `CARGO_TARGET_DIR=/tmp/...`，不在仓库里留 target/）。
+- `cargo kani`：**未跑**——本机未安装 kani-verifier（`cargo kani` 报 no such command），
+  本轮未做安装（`cargo kani setup` 要下载 CBMC 与专用工具链，量级不小）。
+  harness 已按 Kani 官方 API 写（`#[kani::proof]` / `#[kani::unwind]` /
+  `kani::any` / `kani::assume` / `kani::assert!`，`cfg(kani)` 由 cargo-kani 注入、
+  无需加依赖），但**在真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作
+  已证明**。首次运行若求解超时，先调小长度界确认 harness 本身无误，再逐步调大；
+  若报 unwinding assertion，调大对应 `unwind`。
+- clippy / rustfmt 组件本机未装，未跑。
+
+## 漂移风险与后续拆 lib 建议
+
+等价移植最大的风险是**漂移**：main.rs 改了 `maskSource`/`bodyOf`/
+`checkKotlinNestedComment`，模型没跟上，证明就证了个寂寞——而且不会有任何
+编译错误提醒。当前缓解措施只有三条，都是人工的：
+
+1. 每个模型函数头注释写明来源函数名、行号与移植时的 HEAD（`1f8febe`）；
+2. 单测期望值按原函数语义手推、不拿模型输出回填，模型改错会被单测抓；
+   但原函数改了、模型没改，单测抓不到；
+3. 改 main.rs 这三个函数时，同步改模型——靠人记。
+
+根治办法是等 main.rs 优化告一段落之后拆 lib，届时本 crate 的模型整体删除、
+harness 直接证真函数，漂移风险归零。建议的最小拆法（不动规则逻辑，只搬家）：
+
+- `scripts/selfcheck-rs/src/lib.rs`：只放纯函数层——`maskSource`、`maskComments`、
+  `bodyOf`、`checkKotlinNestedComment` 的扫描核心、`checkBraceBalance` 等
+  「喂文本、返回结果」的函数；`main.rs` 只留 IO、规则编排与 selftest 入口，
+  通过 `use selfcheck::...` 调用。
+- 本 crate 改为依赖该 lib（path dependency），`src/proofs.rs` 的 harness
+  直接调真函数；字节/char 差异、迭代器展开等移植差异随之消失，
+  长度界与不变量原样保留。
+- 拆的时候顺手把 `maskSource` 的 `depth: i32` 改 `i64`，消掉上面那个界外溢出点；
+  改前先想清楚这算不算行为变化（>4GB 输入从 panic 变正常扫完，是修复不是回归）。
+
+在拆 lib 之前，每次动 main.rs 上述三个函数，请把本目录当作它的影子一起改；
+评审时看到 main.rs 这三处有 diff 而 `formal/kani/` 没有，就该拦下来问一句。

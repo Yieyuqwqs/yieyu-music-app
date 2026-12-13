@@ -113,9 +113,21 @@ class LocalMusicViewModel @Inject constructor(
                 runCatching { scanTree(treeUri) }
             }
             result.onSuccess { scanned ->
-                // 与单文件打开加进来的歌合并：扫描结果为准，目录外的保留
+                // 扫描结果为准：本目录下没再扫到的歌就是已消失，重扫即移除；
+                // 目录外的（单文件打开/别的目录）保留。扫描歌的 uri 形如
+                // <treeUri>/document/<docId>，据此前缀区分来源。
+                // 扫满上限是截断不是全量，分不清消失与没扫到，此时不清理。
+                val treePrefix = treeUri.toString().trimEnd('/') + "/document/"
                 val scannedUris = scanned.map { it.uri }.toSet()
-                val kept = _state.value.songs.filter { it.uri !in scannedUris }
+                val truncated = scanned.size >= MAX_SONGS
+                val kept = _state.value.songs.filter { song ->
+                    song.uri !in scannedUris &&
+                        (truncated || !song.uri.startsWith(treePrefix))
+                }
+                val removed = _state.value.songs.count { song ->
+                    !truncated && song.uri.startsWith(treePrefix) &&
+                        song.uri !in scannedUris
+                }
                 val merged = (scanned + kept)
                     .sortedBy { it.title.lowercase() }
                 saveSongs(merged)
@@ -123,7 +135,10 @@ class LocalMusicViewModel @Inject constructor(
                     it.copy(
                         songs = merged,
                         scanning = false,
-                        message = "扫描完成：目录里找到 ${scanned.size} 首音频",
+                        message = "扫描完成：目录里找到 ${scanned.size} 首音频" +
+                            removed.takeIf { count -> count > 0 }
+                                ?.let { count -> "，已移除目录里消失的 $count 首" }
+                                .orEmpty(),
                     )
                 }
             }.onFailure { e ->

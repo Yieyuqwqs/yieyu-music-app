@@ -169,7 +169,7 @@ fun LyricWindow(
             ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            item(key = INTERLUDE_PRELUDE_KEY) {
+            item(key = INTERLUDE_PRELUDE_KEY, contentType = "prelude") {
                 Box(
                     Modifier.fillMaxWidth().height(18.dp),
                     contentAlignment = Alignment.Center,
@@ -187,7 +187,11 @@ fun LyricWindow(
                     }
                 }
             }
-            itemsIndexed(lines, key = { index, line -> "$index|${line.timeMs}" }) { index, line ->
+            itemsIndexed(
+                lines,
+                key = { index, line -> "$index|${line.timeMs}" },
+                contentType = { _, _ -> "lyricLine" },
+            ) { index, line ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     val currentOnLineClick by rememberUpdatedState(onLineClick)
                     val currentDoubleTap by rememberUpdatedState(doubleTapToggle)

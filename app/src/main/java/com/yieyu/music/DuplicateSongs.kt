@@ -239,13 +239,20 @@ class DuplicateSongsViewModel @Inject constructor(
         val downloadIds = unkept.mapNotNull { it.downloadTaskId }
         val localItems = unkept.filter { it.downloadTaskId == null }
         viewModelScope.launch {
-            val deletedDownloads = withContext(Dispatchers.IO) {
-                if (downloadIds.isEmpty()) 0
-                else runCatching { downloads.deleteDownloadFiles(downloadIds) }
-                    .getOrDefault(0)
+            // 逐份删：批量接口只回总数，说不清哪份失败；失败的必须
+            // 留在组里等重试，不能跟着成功的份一起从界面消失
+            val deletedDownloadKeys = withContext(Dispatchers.IO) {
+                unkept.mapNotNull { item ->
+                    val taskId = item.downloadTaskId ?: return@mapNotNull null
+                    item.key.takeIf {
+                        runCatching { downloads.deleteDownloadFiles(listOf(taskId)) }
+                            .getOrDefault(0) > 0
+                    }
+                }.toSet()
             }
+            val deletedDownloads = deletedDownloadKeys.size
             localItems.forEach(onRemoveLocal)
-            val removedKeys = unkept.map { it.key }.toSet()
+            val removedKeys = localItems.map { it.key }.toSet() + deletedDownloadKeys
             _state.update { current ->
                 current.copy(
                     groups = current.groups
@@ -253,7 +260,7 @@ class DuplicateSongsViewModel @Inject constructor(
                         ?.filter { it.size >= 2 },
                     keepKeys = current.keepKeys - removedKeys,
                     message = buildString {
-                        append("已处理 ${unkept.size} 份重复：")
+                        append("已处理 ${removedKeys.size} 份重复：")
                         if (downloadIds.isNotEmpty()) {
                             append("删除下载文件 $deletedDownloads 份")
                             if (deletedDownloads < downloadIds.size) {

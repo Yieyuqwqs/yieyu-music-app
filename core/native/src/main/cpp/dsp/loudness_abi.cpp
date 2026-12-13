@@ -30,6 +30,9 @@ extern "C" yieyu_loudness *yieyu_loudness_create(int sample_rate, int channels) 
 }
 
 extern "C" void yieyu_loudness_destroy(yieyu_loudness *meter) { delete meter; }
+extern "C" int yieyu_loudness_channels(const yieyu_loudness *meter) {
+    return meter != nullptr ? meter->core.channels() : 0;
+}
 
 extern "C" void yieyu_loudness_reset(yieyu_loudness *meter) {
     if (meter != nullptr) meter->core.request_reset();

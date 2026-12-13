@@ -336,6 +336,9 @@ class DownloadManager @Inject constructor(
     private fun claimNext(): DownloadTask? {
         var claimed: DownloadTask? = null
         _tasks.update { list ->
+            // CAS 竞争失败时 update 会重跑 lambda：每轮先清残留，
+            // 否则首轮领到的任务在次轮已不在队首、却仍被当作领取成功返回
+            claimed = null
             val index = list.indexOfFirst { it.state == DownloadState.QUEUED }
             if (index < 0) {
                 list
@@ -614,9 +617,26 @@ class DownloadManager @Inject constructor(
         _tasks.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
+    /**
+     * 代次+RUNNING 判定与写入同在一次 CAS 更新里：先查 isCurrent 再写，
+     * 中间被暂停/删除/重新领取时旧循环的进度与 DONE 会盖掉新状态。
+     * 判定读 lambda 入参的列表本身，不读 _tasks.value（重跑时是旧快照）。
+     */
     private fun updateIfCurrent(id: String, generation: Int, transform: (DownloadTask) -> DownloadTask) {
-        if (!isCurrent(id, generation)) return
-        update(id, transform)
+        _tasks.update { list ->
+            val generationCurrent =
+                synchronized(generations) { generations[id] == generation }
+            when {
+                !generationCurrent -> list
+                else -> list.map { task ->
+                    when {
+                        task.id == id &&
+                            task.state == DownloadState.RUNNING -> transform(task)
+                        else -> task
+                    }
+                }
+            }
+        }
     }
 
     private fun fail(id: String, message: String) {
@@ -631,8 +651,12 @@ class DownloadManager @Inject constructor(
     }
 
     private fun fail(id: String, generation: Int, message: String) {
-        if (!isCurrent(id, generation)) return
-        fail(id, message)
+        // 与 updateIfCurrent 同一原子判定：旧循环的失败不能把
+        // 已暂停后重新排队（QUEUED）的新一轮标成 FAILED
+        updateIfCurrent(id, generation) {
+            it.copy(state = DownloadState.FAILED, error = message)
+        }
+        store.saveTasks(_tasks.value)
     }
 
     private companion object {

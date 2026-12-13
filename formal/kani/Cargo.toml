@@ -1,0 +1,23 @@
+# 独立形式化验证 crate：只建模 scripts/selfcheck-rs 里处理外部文本的纯边界逻辑，
+# 不依赖 selfcheck 本体（它目前是单文件 main.rs，无 lib 可引），也无任何外部依赖。
+# 空 [workspace] 让本 crate 不被上层（将来若有的）workspace 收编，保持独立可跑。
+[workspace]
+
+[package]
+name = "selfcheck-formal-kani"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Kani proof harnesses for equivalent models of selfcheck-rs pure text-scanning functions"
+
+[lib]
+path = "src/lib.rs"
+
+# `kani` cfg 由 cargo-kani 注入；声明 check-cfg 免得普通 cargo test 报 unexpected_cfgs。
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+# 单测要在 debug 下开溢出检查（默认值），这样下标/算术溢出在普通 cargo test 里就会 panic 暴露，
+# 与 Kani 要证的性质同向。写死在这里防以后有人改 profile 时悄悄关掉。
+[profile.dev]
+overflow-checks = true

@@ -74,6 +74,9 @@ class OnlinePlaylistViewModel @Inject constructor(
     private var loadMoreJob: Job? = null
     private var saveJob: Job? = null
 
+    /** saving 期间到来的 load 请求（换歌单 id/手动重试）：存完补拉，不丢弃 */
+    private var pendingLoad = false
+
     /** 已从接口拉到的原始条数（分页 offset 用它，去重后的列表长度会让 offset 错位） */
     private var fetchedCount: Int = 0
 
@@ -84,7 +87,10 @@ class OnlinePlaylistViewModel @Inject constructor(
     }
 
     fun load() {
-        if (_state.value.saving) return
+        // 保存中不能打断补页（fetchedCount 共用），但请求要记住：
+        // singleTop 换 id 时丢弃这次 load 会让新歌单永远停在旧内容
+        pendingLoad = _state.value.saving
+        if (pendingLoad) return
         val id = playlistId
         loadJob?.cancel()
         loadMoreJob?.cancel()
@@ -270,6 +276,9 @@ class OnlinePlaylistViewModel @Inject constructor(
                 showMessage("保存失败：${e.message ?: "未知错误"}")
             } finally {
                 _state.update { it.copy(saving = false) }
+                // 补拉 saving 期间被挡下的 load（读此刻的 playlistId，
+                // 换 id 的请求自然拉新歌单）；load() 会清掉 pending 标志
+                if (pendingLoad) load()
             }
         }
     }

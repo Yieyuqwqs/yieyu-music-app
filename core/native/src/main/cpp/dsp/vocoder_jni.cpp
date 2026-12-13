@@ -70,13 +70,16 @@ Java_com_yieyu_core_nativebridge_NativeVocoder_nativeLatencyFrames(
 }
 
 /* push/pull 的 offset 与帧数都以「帧」计，字节换算乘声道在 Kotlin 侧
- * 已校验整帧，这里按样本数 = frames × channels 校验容量。 */
+ * 已校验整帧，这里按样本数 = frames × channels 校验容量。声道须与
+ * create 配置一致：内核按配置声道读写，传错声道会越界，整块拒绝。 */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeVocoder_nativePush(
         JNIEnv *env, jclass, jlong handle, jobject input,
         jint inputOffsetSamples, jint sampleCount, jint channels) {
     auto *v = (yieyu_vocoder *) (intptr_t) handle;
-    if (v == nullptr || sampleCount <= 0 || channels <= 0 ||
+    // 短路保证取模时 channels == 配置声道（1..8），不除零
+    if (v == nullptr || sampleCount <= 0 ||
+        channels != yieyu_vocoder_channels(v) ||
         sampleCount % channels != 0) {
         return 0;
     }
@@ -96,7 +99,8 @@ Java_com_yieyu_core_nativebridge_NativeVocoder_nativePull(
         JNIEnv *env, jclass, jlong handle, jobject output,
         jint outputOffsetSamples, jint maxSampleCount, jint channels) {
     auto *v = (yieyu_vocoder *) (intptr_t) handle;
-    if (v == nullptr || maxSampleCount <= 0 || channels <= 0 ||
+    if (v == nullptr || maxSampleCount <= 0 ||
+        channels != yieyu_vocoder_channels(v) ||
         maxSampleCount % channels != 0) {
         return 0;
     }

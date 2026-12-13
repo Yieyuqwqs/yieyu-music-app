@@ -93,6 +93,11 @@ class HiResRecorderViewModel @Inject constructor(
     @Volatile
     private var pauseRequested = false
 
+    /** 录音会话代次：旧线程的收尾只能动自己那一代的状态/字段 */
+    @Volatile
+    private var sessionGeneration = 0L
+
+    @Volatile
     private var audioRecord: AudioRecord? = null
 
     init {
@@ -131,12 +136,16 @@ class HiResRecorderViewModel @Inject constructor(
                 message = null,
             )
         }
-        recordingThread = Thread({ recordLoop(format) }, "hires-recorder")
-            .apply { start() }
+        val generation = ++sessionGeneration
+        recordingThread = Thread(
+            { recordLoop(format, generation) },
+            "hires-recorder",
+        ).apply { start() }
     }
 
     fun togglePause() {
-        if (!_state.value.isRecording) return
+        // 停止收尾中不许再暂停/继续：继续会把已停的 AudioRecord 重新拉起
+        if (!_state.value.isRecording || stopRequested) return
         pauseRequested = !pauseRequested
         val recorder = audioRecord
         runCatching {
@@ -149,10 +158,16 @@ class HiResRecorderViewModel @Inject constructor(
         if (!_state.value.isRecording) return
         stopRequested = true
         pauseRequested = false
+        // 先停 AudioRecord 解开阻塞中的 read（同暂停路径），
+        // 否则录音线程可能一直卡在 read 里退不出来
+        runCatching { audioRecord?.stop() }
         val thread = recordingThread
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { thread?.join(3_000L) }
-            recordingThread = null
+            // 等线程真死才放行下一次录音：超时就清 isRecording 的话，
+            // 新会话重置 stopRequested 后旧线程会跟着继续录——双录。
+            // 收尾再慢也只是界面多停一会儿「录制中」，不拿双录换。
+            withContext(Dispatchers.IO) { thread?.join() }
+            recordingThread = recordingThread.takeUnless { it === thread }
             _state.update {
                 it.copy(
                     isRecording = false,
@@ -163,6 +178,14 @@ class HiResRecorderViewModel @Inject constructor(
             }
             refreshList()
         }
+    }
+
+    /** 只有当前代次的录音线程能写界面状态，旧线程收尾不串台 */
+    private fun updateSessionState(
+        generation: Long,
+        transform: (HiResRecorderState) -> HiResRecorderState,
+    ) {
+        if (generation == sessionGeneration) _state.update(transform)
     }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
@@ -244,7 +267,7 @@ class HiResRecorderViewModel @Inject constructor(
      * 任何失败都停录并把原因写进 message，半成品文件删掉不冒充成品
      * （录了超过 1 秒的保留并回填头——那是真录到的内容）。
      */
-    private fun recordLoop(format: RecordingFormat) {
+    private fun recordLoop(format: RecordingFormat, generation: Long) {
         var recorder: AudioRecord? = null
         var outputFile: File? = null
         var framesWritten = 0L
@@ -257,7 +280,7 @@ class HiResRecorderViewModel @Inject constructor(
             recorder = created.first
             channels = created.second
             audioRecord = recorder
-            _state.update { it.copy(channels = channels) }
+            updateSessionState(generation) { it.copy(channels = channels) }
 
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
                 .format(Date())
@@ -282,7 +305,8 @@ class HiResRecorderViewModel @Inject constructor(
                     null
                 }
                 val wavBytes = ByteArray(samples.size * 2)
-                while (!stopRequested) {
+                // 代次被新会话取代（旧线程迟迟不退）时立刻收尾，不与新会话双录
+                while (!stopRequested && generation == sessionGeneration) {
                     if (pauseRequested) {
                         // 暂停等待（录音线程，非主线程）
                         java.util.concurrent.locks.LockSupport
@@ -291,8 +315,10 @@ class HiResRecorderViewModel @Inject constructor(
                     }
                     val read = recorder.read(samples, 0, samples.size)
                     if (read < 0) {
-                        // 暂停时 stop() 会让阻塞中的 read 返回错误码，不是真失败
-                        if (pauseRequested || stopRequested) continue
+                        // 暂停/停止时 stop() 会让阻塞中的 read 返回错误码，不是真失败
+                        if (pauseRequested || stopRequested ||
+                            generation != sessionGeneration
+                        ) continue
                         throw IllegalStateException("麦克风读取失败（错误码 $read）")
                     }
                     if (read == 0) continue
@@ -311,7 +337,7 @@ class HiResRecorderViewModel @Inject constructor(
                     }
                     framesWritten += frames
                     val level = RecorderAudio.levelOf(samples, frames * channels)
-                    _state.update { current ->
+                    updateSessionState(generation) { current ->
                         current.copy(
                             elapsedMs = framesWritten * 1000L /
                                 RecorderAudio.SAMPLE_RATE,
@@ -326,7 +352,7 @@ class HiResRecorderViewModel @Inject constructor(
             }
             // 回填文件头（WAV 尺寸 / FLAC 总样本），列表时长才读得准
             patchHeader(file, format, framesWritten, channels)
-            _state.update {
+            updateSessionState(generation) {
                 it.copy(
                     message = "已保存 ${file.name}（" +
                         RecorderAudio.formatElapsed(
@@ -339,7 +365,7 @@ class HiResRecorderViewModel @Inject constructor(
             if (file != null && framesWritten > RecorderAudio.SAMPLE_RATE) {
                 // 录了超过 1 秒才失败：保留已录内容并回填头，如实说明
                 runCatching { patchHeader(file, format, framesWritten, channels) }
-                _state.update {
+                updateSessionState(generation) {
                     it.copy(
                         message = "录音中断（${e.message ?: "未知错误"}），" +
                             "已录部分保存在 ${file.name}",
@@ -347,15 +373,16 @@ class HiResRecorderViewModel @Inject constructor(
                 }
             } else {
                 file?.delete()
-                _state.update {
+                updateSessionState(generation) {
                     it.copy(message = "录音失败：${e.message ?: "未知错误"}")
                 }
             }
         } finally {
             runCatching { recorder?.stop() }
             runCatching { recorder?.release() }
-            audioRecord = null
-            if (!stopRequested) {
+            // 只清自己那台：新会话已接管字段时旧线程不能把它抹掉
+            audioRecord = audioRecord.takeUnless { it === recorder }
+            if (!stopRequested && generation == sessionGeneration) {
                 // 线程自己失败退出：同步状态，别让界面以为还在录
                 _state.update {
                     it.copy(isRecording = false, isPaused = false)
@@ -441,6 +468,7 @@ class HiResRecorderViewModel @Inject constructor(
     override fun onCleared() {
         stopRequested = true
         pauseRequested = false
+        runCatching { audioRecord?.stop() }
         super.onCleared()
     }
 

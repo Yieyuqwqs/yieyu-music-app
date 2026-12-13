@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** 最近一次续播的记录：依据逐首可见，界面展示「为什么续这些」 */
@@ -69,6 +71,12 @@ class SmartRadioController @Inject constructor(
 
     /** 已触发过的「种子+队列长度」，防剩余窗口内每秒重复触发 */
     private var lastTriggerMark: String? = null
+
+    /**
+     * 构建+入队串行化：手动连点与自动触发并发构建时，
+     * 两批会读到同一份 extendedKeys 把同一批歌续两遍。
+     */
+    private val extendMutex = Mutex()
 
     fun start() {
         if (started) return
@@ -122,10 +130,21 @@ class SmartRadioController @Inject constructor(
             val mark = "done|${seed.source.name}|${seed.id}|${state.queue.size}"
             if (mark == lastTriggerMark) return
             lastTriggerMark = mark
-            val result = buildFor(seed)
-            val first = result.tracks.firstOrNull() ?: return
-            player.play(first.song, result.tracks.map { it.song })
-            recordExtension(seed, result, automatic = true)
+            extendMutex.withLock {
+                val result = buildFor(seed)
+                // 构建是挂起的：期间用户可能已切歌/重播，旧种子的结果
+                // 不能抢播；仍停在原种子且队列已播完才接上
+                val now = player.state.value
+                val stillSeed = now.currentSong?.let {
+                    it.source == seed.source && it.id == seed.id
+                } == true
+                result.tracks.firstOrNull()
+                    ?.takeIf { stillSeed && now.isCompleted }
+                    ?.let { first ->
+                        player.play(first.song, result.tracks.map { it.song })
+                        recordExtension(seed, result, automatic = true)
+                    }
+            }
             return
         }
         if (state.playMode != PlayMode.LIST_LOOP) return
@@ -144,7 +163,9 @@ class SmartRadioController @Inject constructor(
     /** 预览：按当前歌算一批候选（不入队），界面展示依据 */
     suspend fun preview(): SmartRadioResult? {
         val seed = player.state.value.currentSong ?: return null
-        return buildFor(seed)
+        // 与续播共用同一把锁：buildFor 要读 extendedKeys，
+        // 不能与 recordExtension 的写入并发迭代同一个集合
+        return extendMutex.withLock { buildFor(seed) }
     }
 
     /** 手动立即续播：按当前歌挑一批追加队尾，返回结果（可能为空，如实展示） */
@@ -153,14 +174,31 @@ class SmartRadioController @Inject constructor(
         return extend(seed, automatic = false)
     }
 
-    private suspend fun extend(seed: Song, automatic: Boolean): SmartRadioResult {
-        val result = buildFor(seed)
-        if (result.tracks.isNotEmpty()) {
+    private suspend fun extend(seed: Song, automatic: Boolean): SmartRadioResult =
+        extendMutex.withLock {
+            val built = buildFor(seed)
+            // 构建挂起期间用户可能已切歌：旧种子的续播不再入队，
+            // 如实返回空批而不是把歌塞进新队列
+            val now = player.state.value
+            val stillSeed = now.currentSong?.let {
+                it.source == seed.source && it.id == seed.id
+            } == true
+            // 入队前按此刻的队列+已续播再去重：构建期间用户手动
+            // 入队的同曲不能被续播再塞一遍
+            val taken = now.queue.map { it.source.name to it.id }.toSet() +
+                extendedKeys
+            val fresh = built.tracks.filterNot {
+                (it.song.source.name to it.song.id) in taken
+            }
+            val result = built.copy(
+                tracks = if (stillSeed) fresh else emptyList(),
+            )
             result.tracks.forEach { player.enqueue(it.song) }
-            recordExtension(seed, result, automatic)
+            result.tracks.firstOrNull()?.let {
+                recordExtension(seed, result, automatic)
+            }
+            result
         }
-        return result
-    }
 
     private fun recordExtension(
         seed: Song,

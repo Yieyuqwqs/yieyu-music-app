@@ -41,6 +41,8 @@ void yieyu_waveform_destroy(yieyu_waveform *wave);
 void yieyu_waveform_reset(yieyu_waveform *wave);
 int yieyu_waveform_bucket_count(const yieyu_waveform *wave);
 int64_t yieyu_waveform_total_frames(const yieyu_waveform *wave);
+/** 创建时的声道数（JNI 校验 feed 声道一致用）；NULL 返回 0 */
+int yieyu_waveform_channels(const yieyu_waveform *wave);
 
 /**
  * 喂一块交错 PCM16。start_frame 是第一帧的绝对帧位置。
@@ -88,6 +90,8 @@ yieyu_silence *yieyu_silence_create(int64_t total_frames, int sample_rate,
 void yieyu_silence_destroy(yieyu_silence *silence);
 void yieyu_silence_reset(yieyu_silence *silence);
 int64_t yieyu_silence_total_frames(const yieyu_silence *silence);
+/** 创建时的声道数（JNI 校验 feed 声道一致用）；NULL 返回 0 */
+int yieyu_silence_channels(const yieyu_silence *silence);
 
 /** 阈值/门限可后改，格峰值都留着，改完重新 snapshot 即可，不用重喂。 */
 void yieyu_silence_set_threshold_dbfs(yieyu_silence *silence, float threshold_dbfs);

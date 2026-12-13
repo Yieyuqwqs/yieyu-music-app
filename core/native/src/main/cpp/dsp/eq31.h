@@ -38,6 +38,8 @@
 #include <cstring>
 #include <new>
 
+#include "simd_kernels.h"
+
 namespace yieyu {
 
 // ---------------------------------------------------------------------------
@@ -92,21 +94,18 @@ struct Coef {
 // 一条完整链路（10 段或 31 段），两条链路可以同时存在并交叉淡变
 struct Chain {
     int bands = 0;
-    const float* freq = nullptr;
     float q = kThirdOctaveQ;
 
     // 预计算：每个频点的 sin(w0)、cos(w0)、alpha 基
+    // （重叠估算的 cos/sin(ω0) 就是 cosW/sinW，不另存一份）
     float sinW[kMaxBands];
     float cosW[kMaxBands];
     float alpha[kMaxBands];
-    // 各中心频点的 cos/sin(ω0) 与 cos/sin(2ω0)：只给重叠估算用（每段中心点数固定，不随参数变）
-    float cosI[kMaxBands];
-    float sinI[kMaxBands];
+    // 各中心频点的 cos/sin(2ω0)：只给重叠估算用（每段中心点数固定，不随参数变）
     float cos2I[kMaxBands];
     float sin2I[kMaxBands];
 
     Coef coef[kMaxBands];
-    float coefGain[kMaxBands];   // 算系数时用的增益（判断要不要重算）
     float gain[kMaxBands];       // 当前（平滑后的）增益 dB
     float target[kMaxBands];     // 目标增益 dB
 
@@ -120,7 +119,6 @@ struct Chain {
 
     void setup(int bandCount, const float* freqs, float bandQ, int rate) {
         bands = bandCount;
-        freq = freqs;
         q = bandQ;
         resetStates();
         for (int b = 0; b < bands; ++b) {
@@ -129,8 +127,6 @@ struct Chain {
             sinW[b] = static_cast<float>(sw);
             cosW[b] = static_cast<float>(std::cos(w0));
             alpha[b] = static_cast<float>(sw / (2.0 * static_cast<double>(bandQ)));
-            cosI[b] = static_cast<float>(std::cos(w0));
-            sinI[b] = static_cast<float>(sw);
             cos2I[b] = static_cast<float>(std::cos(2.0 * w0));
             sin2I[b] = static_cast<float>(std::sin(2.0 * w0));
             gain[b] = 0.f;
@@ -177,7 +173,6 @@ struct Chain {
         c.b2 = (1.f - al * a) * inv;
         c.a1 = c.b1;
         c.a2 = (1.f - al / a) * inv;
-        coefGain[b] = g;
     }
 
     // 一拍（kChunk 帧）的增益平滑 + 分节盘点
@@ -223,11 +218,18 @@ struct Chain {
         resetStates();
     }
 
+    // 状态卫生：denormal 冲洗（静音后状态会掉到 1e-30 量级，ARM 上那是
+    // 慢路径）+ 非有限值兜底（宁可这一段归零，也不把 NaN 扩散到后面）
+    static float flushState(float v) {
+        if (v < 1e-18f && v > -1e-18f) v = 0.f;
+        if (!(v > -1.f && v < 1.f)) v = std::isfinite(v) ? v : 0.f;
+        return v;
+    }
+
     // 就地处理 n 帧（n <= kChunk），ch 为声道下标
     void processChunk(float* buf, int n, int ch) {
         float* s1c = s1[ch];
         float* s2c = s2[ch];
-        const float denorm = 1e-18f;
         for (int k = 0; k < liveCount; ++k) {
             const int b = liveIdx[k];
             const Coef c = coef[b];
@@ -240,14 +242,23 @@ struct Chain {
                 v2 = c.b2 * x - c.a2 * y;
                 buf[i] = y;
             }
-            // denormal 冲洗（静音后状态会掉到 1e-30 量级，ARM 上那是慢路径）
-            if (v1 < denorm && v1 > -denorm) v1 = 0.f;
-            if (v2 < denorm && v2 > -denorm) v2 = 0.f;
-            // 非有限值兜底：宁可这一段归零，也不把 NaN 扩散到后面的环绕/头追
-            if (!(v1 > -1.f && v1 < 1.f)) v1 = std::isfinite(v1) ? v1 : 0.f;
-            if (!(v2 > -1.f && v2 < 1.f)) v2 = std::isfinite(v2) ? v2 : 0.f;
-            s1c[b] = v1;
-            s2c[b] = v2;
+            s1c[b] = flushState(v1);
+            s2c[b] = flushState(v2);
+        }
+    }
+
+    // 双声道配对版：同系数、状态独立，NEON 一条指令算两声道
+    // （见 simd_kernels.h biquad_pair）。ch 与 ch+1 必须都已配置。
+    void processChunkPair(float* bufA, float* bufB, int n, int ch) {
+        for (int k = 0; k < liveCount; ++k) {
+            const int b = liveIdx[k];
+            const Coef c = coef[b];
+            float state[4] = {s1[ch][b], s2[ch][b], s1[ch + 1][b], s2[ch + 1][b]};
+            simd::biquad_pair(bufA, bufB, n, c.b0, c.b1, c.b2, c.a1, c.a2, state);
+            s1[ch][b] = flushState(state[0]);
+            s2[ch][b] = flushState(state[1]);
+            s1[ch + 1][b] = flushState(state[2]);
+            s2[ch + 1][b] = flushState(state[3]);
         }
     }
 };
@@ -397,8 +408,8 @@ public:
 private:
     /** 某个 biquad 在第 i 个中心频点上的幅度响应（dB），用预先算好的 cos/sin */
     static float magDbAt(const Coef& c, const Chain& ch, int i) {
-        const float c1 = ch.cosI[i];
-        const float s1 = ch.sinI[i];
+        const float c1 = ch.cosW[i];
+        const float s1 = ch.sinW[i];
         const float c2 = ch.cos2I[i];
         const float s2 = ch.sin2I[i];
         const float re = c.b0 + c.b1 * c1 + c.b2 * c2;
@@ -454,7 +465,6 @@ private:
             }
         }
         const float trimDb = estimate > 6.f ? 6.f - estimate : 0.f;
-        trimTargetDb_ = trimDb;
         trimTarget_ = std::pow(10.f, trimDb / 20.f);
         trimDb_.store(trimDb, std::memory_order_relaxed);
     }
@@ -523,11 +533,42 @@ private:
         return x < 0.f ? -y : y;
     }
 
+    // 干湿混合 + 软限幅回写一个声道（wet 权重逐样本推进，w0/dw 全声道一致）
+    void mixChannel(float* d, const float* wetBuf, int n, float w0, float dw,
+                    bool flat) {
+        float w = w0;
+        for (int i = 0; i < n; ++i) {
+            const float dry = d[i];
+            float out = dry + (wetBuf[i] - dry) * w;
+            w += dw;
+            if (flat) {
+                out = dry;  // 平坦逐字节透传（连乘法误差都不引入）
+            } else if (!std::isfinite(out)) {
+                out = 0.f;
+            } else {
+                out = softLimit(out);
+            }
+            d[i] = out;
+        }
+    }
+
     void applyChunk(float* const* data, int pos, int n, int channels) {
         const float w0 = wet_;
         const float dw = (wetNext_ - wet_) / static_cast<float>(n);
         const bool flat = !xfading_ && cur_->liveCount == 0 && trim_ == 1.f;
-        for (int ch = 0; ch < channels; ++ch) {
+        int ch = 0;
+        // 声道成对走配对内核（立体声是常态：31 段全活时这是整链大头）；
+        // 交叉淡变期间要跑两条链，退回逐声道（30ms 瞬态，不值得配对化）。
+        for (; ch + 1 < channels && !xfading_; ch += 2) {
+            float* dA = data[ch] + pos;
+            float* dB = data[ch + 1] + pos;
+            for (int i = 0; i < n; ++i) scratch_[i] = dA[i] * trim_;
+            for (int i = 0; i < n; ++i) scratchB_[i] = dB[i] * trim_;
+            cur_->processChunkPair(scratch_, scratchB_, n, ch);
+            mixChannel(dA, scratch_, n, w0, dw, flat);
+            mixChannel(dB, scratchB_, n, w0, dw, flat);
+        }
+        for (; ch < channels; ++ch) {
             float* d = data[ch] + pos;
             for (int i = 0; i < n; ++i) scratch_[i] = d[i] * trim_;
             cur_->processChunk(scratch_, n, ch);
@@ -537,20 +578,7 @@ private:
                 const float x = xf_;
                 for (int i = 0; i < n; ++i) scratch_[i] += (scratchB_[i] - scratch_[i]) * x;
             }
-            float w = w0;
-            for (int i = 0; i < n; ++i) {
-                const float dry = d[i];
-                float out = dry + (scratch_[i] - dry) * w;
-                w += dw;
-                if (flat) {
-                    out = dry;  // 平坦逐字节透传（连乘法误差都不引入）
-                } else if (!std::isfinite(out)) {
-                    out = 0.f;
-                } else {
-                    out = softLimit(out);
-                }
-                d[i] = out;
-            }
+            mixChannel(d, scratch_, n, w0, dw, flat);
         }
     }
 
@@ -580,7 +608,6 @@ private:
 
     // 自动预衰减的哈希（目标增益没变就不重算）
     std::uint32_t trimHash_ = 0;
-    float trimTargetDb_ = 0.f;
 
     std::atomic<float> gain10_[kTenBands];
     std::atomic<float> gain31_[kMaxBands];

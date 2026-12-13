@@ -15,7 +15,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -33,6 +35,16 @@ import org.junit.runner.RunWith
  * 只喂数据、不改解析/拉流冻结层。断言的是容错契约：弱网只缓冲
  * 不假死、切到好歌能就绪、断流报错后切歌能恢复、连环快切不崩
  * 不串歌。模拟器 -noaudio 断言就绪/缓冲推进，不断言出声。
+ *
+ * 两个确定性前提（旧版失败根因，勿回退）：
+ * - 假服务器是 http://127.0.0.1 明文，靠 androidTest 清单的
+ *   usesCleartextTraffic 放行（库测试 APK 不继承 app 清单的
+ *   明文口径，targetSdk>=28 默认拦截且回环无豁免）；
+ * - /broken 首请求给一截就断、续传 Range 请求回 416：ExoPlayer
+ *   对渐进式媒体会按已加载偏移续传重试、做出样本进度还会重置
+ *   错误计数，只断流不断续传路，报错与否取决于提取器分块时序，
+ *   不是确定性契约。416 是 position-out-of-range，默认策略
+ *   判不可重试，诚实报错这条路才钉得住。
  */
 @RunWith(AndroidJUnit4::class)
 class WeakNetworkSkipE2eTest {
@@ -110,49 +122,83 @@ class WeakNetworkSkipE2eTest {
         assertTrue("$label 超时，最后状态 $snap 错误 $errors", predicate(snap))
     }
 
+    /** 等假服务器真收到某路径的第 [atLeast] 个请求（状态等待，不靠 sleep 猜） */
+    private fun awaitHit(path: String, atLeast: Int) {
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline && server.hits(path) < atLeast) {
+            Thread.sleep(POLL_MS)
+        }
+        assertTrue(
+            "假服务器没收到 $path 第 $atLeast 个请求，实际 ${server.hits(path)}，错误 $errors",
+            server.hits(path) >= atLeast,
+        )
+    }
+
     @Test
     fun slowNetwork_buffersThenSkipToGoodSong_becomesReady() {
         play("/slow.wav")
-        // 弱网：进入缓冲而不是假死/报错，切歌前不该就绪
-        await("弱网缓冲", TIMEOUT_MS) { it.state == Media3Player.STATE_BUFFERING }
+        // 弱网：请求真到了服务器、首块已喂但慢滴不完——停在缓冲、
+        // 不报错、不假装就绪（只看 BUFFERING 在 prepare 后立刻成立，
+        // 证明不了真连上，所以带上服务器命中计数）
+        awaitHit("/slow.wav", atLeast = 1)
+        await("弱网缓冲", TIMEOUT_MS) {
+            it.state == Media3Player.STATE_BUFFERING &&
+                it.uri?.endsWith("/slow.wav") == true
+        }
+        assertTrue("弱网缓冲期不该报错，实际 $errors", errors.isEmpty())
 
         play("/good.wav")
         await("切好歌就绪", TIMEOUT_MS) {
             it.state == Media3Player.STATE_READY && it.bufferedMs > 0L &&
                 it.uri?.endsWith("/good.wav") == true
         }
+        assertTrue("切好歌后不该报错，实际 $errors", errors.isEmpty())
     }
 
     @Test
     fun brokenStream_errorsThenSkipToGoodSong_recovers() {
         play("/broken.wav")
-        // 中途断流：加载重试耗尽后诚实报错，不无限转圈
+        // 中途断流 + 续传 416：不可重试，诚实报错，不无限转圈
         await("断流报错", ERROR_TIMEOUT_MS) { errors.isNotEmpty() }
+        assertTrue(
+            "断流应走过续传重试，/broken 命中 ${server.hits("/broken.wav")}",
+            server.hits("/broken.wav") >= 2,
+        )
+        val errorCount = errors.size
 
         play("/good.wav")
         await("报错后切歌恢复", TIMEOUT_MS) {
             it.state == Media3Player.STATE_READY && it.uri?.endsWith("/good.wav") == true
         }
+        assertEquals("恢复后不该新增错误", errorCount, errors.size)
     }
 
     @Test
     fun rapidSkips_endOnLastSongWithoutStaleState() {
+        // 每切一首等服务器真收到请求再切下一首：快切压力在，
+        // 时序由命中计数钉住，不靠固定 sleep 猜加载进度
         listOf("/slow.wav", "/good.wav", "/slow.wav", "/good.wav").forEach { path ->
+            val baseline = server.hits(path)
             play(path)
-            Thread.sleep(RAPID_SKIP_MS)
+            awaitHit(path, atLeast = baseline + 1)
         }
         await("连环快切落点", TIMEOUT_MS) {
             it.state == Media3Player.STATE_READY && it.uri?.endsWith("/good.wav") == true
         }
         assertEquals(server.url("/good.wav"), snapshot().uri)
+        assertTrue("连环快切不该报错，实际 $errors", errors.isEmpty())
     }
 
     /** 假音频服务器：同端口按路径分慢滴 / 断流 / 正常三档 */
     private class FakeAudioServer(private val wav: ByteArray) {
         private val socket = ServerSocket(0)
         @Volatile private var running = true
+        private val hitCounters = ConcurrentHashMap<String, AtomicInteger>()
 
         fun url(path: String): String = "http://127.0.0.1:${socket.localPort}$path"
+
+        /** 某路径已收到的请求数（测试等状态用，不靠 sleep 猜） */
+        fun hits(path: String): Int = hitCounters[path]?.get() ?: 0
 
         fun start() {
             thread(isDaemon = true, name = "fake-audio-server") {
@@ -179,23 +225,35 @@ class WeakNetworkSkipE2eTest {
                     .takeWhile { it.isNotEmpty() }
                     .joinToString("\n")
                 val path = requestLine.split(" ").getOrNull(1).orEmpty()
-                val rangeStart = RANGE_REGEX.find(headers)?.groupValues?.get(1)?.toInt() ?: 0
+                hitCounters.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
+                // 续传偏移钳进文件范围：分块写一律按剩余字节钳制，
+                // 近 EOF 时 write(off+len>size) 会抛错把响应写坏
+                val rangeStart = (RANGE_REGEX.find(headers)?.groupValues?.get(1)?.toInt() ?: 0)
+                    .coerceIn(0, wav.size)
+                val remaining = wav.size - rangeStart
                 val out = conn.getOutputStream()
-                when (path) {
-                    "/slow.wav" -> {
+                when {
+                    // 断流后的续传请求：文件尾巴已经没了，416 判死。
+                    // 默认重试策略把 416 当 position-out-of-range
+                    // 不可重试，报错路径确定，不靠提取器分块时序
+                    path == "/broken.wav" && rangeStart >= BROKEN_CHUNK -> {
+                        out.write(rangeNotSatisfiable(wav.size))
+                        out.flush()
+                    }
+                    path == "/slow.wav" -> {
                         out.write(headers(wav.size, rangeStart))
-                        out.write(wav, rangeStart, SLOW_FIRST_CHUNK)
+                        out.write(wav, rangeStart, minOf(SLOW_FIRST_CHUNK, remaining))
                         out.flush()
                         Thread.sleep(SLOW_DRIP_MS)
                     }
-                    "/broken.wav" -> {
+                    path == "/broken.wav" -> {
                         out.write(headers(wav.size, rangeStart))
-                        out.write(wav, rangeStart, BROKEN_CHUNK)
+                        out.write(wav, rangeStart, minOf(BROKEN_CHUNK, remaining))
                         out.flush()
                     }
                     else -> {
                         out.write(headers(wav.size, rangeStart))
-                        out.write(wav, rangeStart, wav.size - rangeStart)
+                        out.write(wav, rangeStart, remaining)
                         out.flush()
                     }
                 }
@@ -217,6 +275,12 @@ class WeakNetworkSkipE2eTest {
                 "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
         }
 
+        private fun rangeNotSatisfiable(total: Int): ByteArray =
+            ("HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                "Content-Range: bytes */$total\r\n" +
+                "Content-Length: 0\r\n" +
+                "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+
         private companion object {
             val RANGE_REGEX = Regex("(?i)range:\\s*bytes=(\\d+)-")
             const val SLOW_FIRST_CHUNK = 8_192
@@ -229,7 +293,6 @@ class WeakNetworkSkipE2eTest {
         const val POLL_MS = 100L
         const val TIMEOUT_MS = 15_000L
         const val ERROR_TIMEOUT_MS = 30_000L
-        const val RAPID_SKIP_MS = 300L
 
         /** 5 秒 22050Hz 单声道静音 WAV：真字节、真容器，提取器认得 */
         fun wavBytes(): ByteArray {

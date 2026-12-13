@@ -508,9 +508,6 @@ object SourceProtocol {
         else -> null
     }
 
-    /** 客户端搜索是否接通（完整或降级都算） */
-    fun supportsClientSearch(platform: MusicPlatform): Boolean = platform.searchable
-
     fun noSearchMessage(platform: MusicPlatform): String =
         "${platform.label}未接入：没有可用的匿名公开搜索接口（实测确认），" +
             "解析服务也没有这个平台的映射"
@@ -554,7 +551,6 @@ class SourceError(
     cause: Throwable? = null,
 ) : Exception(message, cause) {
     val isUnauthorized: Boolean get() = code == CODE_UNAUTHORIZED
-    val isNotFound: Boolean get() = code == 404
     val isRateLimited: Boolean get() = SourceProtocol.isRateLimited(code, message)
 
     private companion object {

@@ -213,9 +213,13 @@ public:
             was_enabled_ = true;
         }
 
+        // 目标参数整块只读一次原子快照：逐帧读 13 个 atomic 是纯浪费，
+        // 推子变化晚一块（<=~21ms）生效，8ms 平滑本身就盖住了这个粒度。
+        Params targets;
+        params(&targets);
         for (int f = 0; f < frames; ++f) {
             // 参数平滑逐帧推进（整组同速，段间相对关系不漂移）
-            smoothParams();
+            smoothParams(targets);
 
             // 1) 分频：每声道出四段
             float band[kMaxChannels][kBands];
@@ -240,13 +244,16 @@ public:
                 float &env = envelope_[b];
                 const float alpha = peak > env ? attack_[b] : release_[b];
                 env += (peak - env) * alpha;
-                const float env_db = 20.0f * std::log10(env + 1e-9f);
+                // 20*log10(x) == 6.0206*log2(x)：log2f 比 log10f 便宜，
+                // 每帧每段都要算，4 段 x 48k 就是 19 万次/秒的差。
+                const float env_db = 6.0205999f * std::log2(env + 1e-9f);
                 const float reduction =
                     gainReductionDb(env_db, threshold_[b], ratio_[b]);
                 // 衰减量平滑：包络已滤过一层，这里再压一层防泵动
                 reduction_db_[b] += (reduction - reduction_db_[b]) * gain_alpha_;
-                band_gain[b] =
-                    std::pow(10.0f, (gain_db_[b] - reduction_db_[b]) / 20.0f);
+                // 10^(db/20) == 2^(db*log2(10)/20)，同理换 exp2f。
+                band_gain[b] = std::exp2((gain_db_[b] - reduction_db_[b]) *
+                                         0.16609640f);
             }
 
             // 3) 合成 + 激励 + 软限幅
@@ -386,20 +393,14 @@ private:
         }
         exciter_ = exciter_target_.load(std::memory_order_relaxed);
     }
-    void smoothParams() {
+    void smoothParams(const Params &targets) {
         for (int b = 0; b < kBands; ++b) {
-            gain_db_[b] += (gain_target_[b].load(std::memory_order_relaxed) -
-                            gain_db_[b]) * param_alpha_;
-            threshold_[b] +=
-                (threshold_target_[b].load(std::memory_order_relaxed) -
-                 threshold_[b]) * param_alpha_;
-            ratio_[b] += (ratio_target_[b].load(std::memory_order_relaxed) -
-                          ratio_[b]) * param_alpha_;
+            gain_db_[b] += (targets.gain_db[b] - gain_db_[b]) * param_alpha_;
+            threshold_[b] += (targets.threshold_db[b] - threshold_[b]) * param_alpha_;
+            ratio_[b] += (targets.ratio[b] - ratio_[b]) * param_alpha_;
         }
-        exciter_ += (exciter_target_.load(std::memory_order_relaxed) -
-                     exciter_) * param_alpha_;
-        if (exciter_ < 1e-4f &&
-            exciter_target_.load(std::memory_order_relaxed) == 0.0f) {
+        exciter_ += (targets.exciter - exciter_) * param_alpha_;
+        if (exciter_ < 1e-4f && targets.exciter == 0.0f) {
             exciter_ = 0.0f;  // 真归零，激励支路整段跳过
         }
     }

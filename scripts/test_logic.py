@@ -7,7 +7,9 @@
 本机网关识别、音质梯子、信封探测）/ 明文策略 / 歌词居中数学与
 接线 / 底栏真透明 / 播放桥接（封面 Binder、重连退避、旧版拉流、
 自动下一首）/ 卷积 IR 与 EQ31 预设 / LX 歌单导入 / JS 沙箱 /
-主题字体红线 / CI 构建与签名版本 / Kotlin 单测库存。
+主题字体红线 / CI 构建与签名版本 / Kotlin 单测库存 /
+地狱级契约（内存池上限 / NEON 分发尾巴 / 重组热点锚点 /
+R8-WebP-体积红线 / E2E 三场景深度 / 安检门禁自守卫）。
 本脚本不冒充真机结果：纯逻辑用与 Kotlin 同口径的镜像跑断言，
 集成层用源码接线断言——源码改了口径而镜像没跟上，这里先红，
 免得白等一轮 CI 才发现。Kotlin 单测仍是权威口径，本脚本是
@@ -1245,8 +1247,8 @@ class BridgeAndR8GuardTest(unittest.TestCase):
 
     def test_proguard_keep_list(self):
         src = src_of(ROOT / "app/proguard-rules.pro")
-        for rule in ("-keep class kotlin.Unit { *; }",
-                     "-keep class com.dokar.quickjs.** { *; }",
+        # kotlin.Unit keep 由 SandboxSecurityTest 守两份 rules，此处不重复
+        for rule in ("-keep class com.dokar.quickjs.** { *; }",
                      "-keep class com.yieyu.core.nativebridge.** { *; }",
                      "-keep class io.github.proify.lyricon.** { *; }"):
             self.assertIn(rule, src)
@@ -1791,6 +1793,213 @@ class ComposeE2eWiringTest(unittest.TestCase):
         # 双耳 Compose 测试随 app 仪器测试跑，路径过滤含 app
         self.assertIn(":app:connectedDebugAndroidTest", workflow)
         self.assertIn("*app/*", workflow)
+
+
+class MemoryPoolContractTest(unittest.TestCase):
+    """维度1 内存池契约：thread_local 复用缓冲必须有界、稳态零分配。
+
+    池子只增不减 = 缓慢泄漏；全局单缓冲 = 音频/UI 线程互踩。
+    锚点任一被摘（上限/修剪/thread_local），这里先红。
+    """
+
+    def test_native_bridge_pool_bounded_and_trimmed(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/native_bridge.cpp")
+        self.assertIn("thread_local std::vector<int16_t> t_pcm;", src)
+        self.assertIn("thread_local std::vector<float> t_bins;", src)
+        self.assertIn("kMaxRetained = 1 << 18", src)      # 保留上限
+        self.assertIn("kMaxArraySamples = 1 << 20", src)  # 单次样本上限
+        self.assertIn("buffer.capacity() > kMaxRetained", src)
+        self.assertIn("std::vector<T>().swap(buffer)", src)  # 超限真释放
+        self.assertIsNone(re.search(r"std::vector<[^>]+>\s+g_pcm\b", src))  # 全局单缓冲旧形态不许回来（注释提及不算）
+
+    def test_fft_pool_preallocated_capped(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/fft_spectrum.cpp")
+        self.assertIn("thread_local std::vector<float> g_re;", src)
+        self.assertIn("thread_local std::vector<float> g_im;", src)
+        self.assertIn("kMaxFftSize = 8192", src)
+        self.assertIn("g_re.reserve(static_cast<size_t>(kMaxFftSize))", src)
+
+    def test_tuner_scratch_thread_local(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/dsp/pro_tools_jni.cpp")
+        self.assertIn("thread_local std::vector<float> scratch;", src)
+
+    def test_pool_growth_never_throws_across_jni(self):
+        # bad_alloc 穿透 JNI/extern "C" = 直接崩进程，扩容必须 try/catch
+        bridge = src_of(ROOT / "core/native/src/main/cpp/native_bridge.cpp")
+        self.assertIn("catch (...)", bridge)
+        fft = src_of(ROOT / "core/native/src/main/cpp/fft_spectrum.cpp")
+        self.assertIn("catch (...)", fft)
+
+
+class NeonDispatchContractTest(unittest.TestCase):
+    """维度1 NEON 分发契约（补 NeonKernelsTest 未守的尾巴与边界）。"""
+
+    def test_scalar_tail_loops_survive(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/dsp/simd_kernels.h")
+        self.assertIn("#define YIEYU_SIMD_NEON 0", src)   # 非 NEON 档存在
+        self.assertIn("for (; k < n; ++k)", src)          # 标量尾巴
+        self.assertIn("acc_re[k] += hr[k] * xr[k]", src)
+        self.assertIn("*acc_a += a[k] * coeff[k]", src)
+        self.assertIn("vmlaq_f32", src)   # arm32 无 FMA 走 MLA
+
+    def test_intrinsics_confined_to_simd_header(self):
+        offenders = []
+        for path in ROOT.glob("core/native/src/main/cpp/**/*"):
+            if path.suffix not in (".cpp", ".h", ".c"):
+                continue
+            if "arm_neon.h" in src_of(path) and path.name != "simd_kernels.h":
+                offenders.append(str(path.relative_to(ROOT)))
+        self.assertEqual(offenders, [])
+
+    def test_no_forced_neon_build_flags(self):
+        cmake = src_of(ROOT / "core/native/src/main/cpp/CMakeLists.txt")
+        self.assertIsNone(re.search(r"-m(?:arch|fpu)=[^\s\"']*(?:neon|armv8)", cmake))
+
+    def test_steamaudio_neon_has_sse2_fallback(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/dsp/hrtf.cpp")
+        self.assertIn("IPL_SIMDLEVEL_NEON", src)
+        self.assertIn("IPL_SIMDLEVEL_SSE2", src)
+        self.assertLess(src.index("__aarch64__"), src.index("IPL_SIMDLEVEL_NEON"))
+
+
+class RecompositionHotspotTest(unittest.TestCase):
+    """维度2 重组热点锚点：逐帧时钟只许惊动叶子，不许整页重组。
+
+    歌词/迷你条靠 derivedStateOf 把逐帧 position 压成换行事件；
+    全仓只许 collectAsStateWithLifecycle（裸 collectAsState 在
+    后台继续收集 = 白耗电 + 无谓重组）。
+    """
+
+    def test_no_bare_collect_as_state_in_ui(self):
+        offenders = []
+        lifecycle = 0
+        for glob in ("app/src/main/java/**/*.kt", "feature/**/src/main/**/*.kt",
+                     "core/ui/src/main/java/**/*.kt"):
+            for path in ROOT.glob(glob):
+                src = src_of(path)
+                lifecycle += src.count("collectAsStateWithLifecycle")
+                if re.search(r"\.collectAsState\s*\(", src) or "import androidx.compose.runtime.collectAsState\n" in src:
+                    offenders.append(str(path.relative_to(ROOT)))
+        self.assertEqual(offenders, [])
+        self.assertGreaterEqual(lifecycle, 150)
+
+    def test_lyric_hot_leaves_use_derived_state(self):
+        mini = src_of(ROOT / "feature/player/src/main/java/com/yieyu/feature/player/MiniPlayer.kt")
+        self.assertIn("derivedStateOf { selectMiniLyricLine(lines, positionState.value) }", mini)
+        immersive = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/ImmersiveLyrics.kt")
+        self.assertIn("@Immutable", immersive)
+        self.assertIn("derivedStateOf", immersive)
+        window = src_of(ROOT / "feature/player/src/main/java/com/yieyu/feature/player/LyricWindow.kt")
+        self.assertIn("derivedStateOf", window)
+
+    def test_long_lists_have_stable_keys(self):
+        library = src_of(ROOT / "app/src/main/java/com/yieyu/music/LibraryScreen.kt")
+        self.assertGreaterEqual(library.count("key = {"), 3)
+        self.assertIn("identityKey()", library)
+
+
+class R8WebpSizeRedLineTest(unittest.TestCase):
+    """维度3 体积红线：WebP-only 资源、res/assets 字节上限、R8 不许关。
+
+    APK 总体积门禁不在 workflow 里（本仓脚本范围外，已上报）；
+    这里守住进包内容的源头上限，涨体积必须先过这道闸并说明。
+    """
+
+    def test_res_images_webp_only(self):
+        images = [p for p in ROOT.glob("**/src/main/res/**/*")
+                  if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif")]
+        self.assertGreaterEqual(len([p for p in images if p.suffix == ".webp"]), 15)
+        self.assertEqual([str(p.relative_to(ROOT)) for p in images
+                          if p.suffix.lower() != ".webp"], [])
+
+    def test_res_and_assets_byte_caps(self):
+        def total(rel):
+            base = ROOT / rel
+            return sum(p.stat().st_size for p in base.rglob("*") if p.is_file())
+        self.assertLess(total("app/src/main/res"), 1024 * 1024)
+        self.assertLess(total("core/player/src/main/res"), 256 * 1024)
+        # assets 现为许可证文本（IR 由 CI 取回不入库）；上限防整包塞大文件
+        self.assertLess(total("app/src/main/assets"), 512 * 1024)
+
+    def test_r8_never_disabled_or_blanket_kept(self):
+        for rel in ("app/proguard-rules.pro", "core/native/proguard-rules.pro",
+                    "core/customsource/consumer-rules.pro"):
+            src = src_of(ROOT / rel)
+            for banned in ("-dontshrink", "-dontobfuscate", "-dontoptimize"):
+                self.assertNotIn(banned, src, rel)
+            self.assertIsNone(
+                re.search(r"-keep\s+class\s+(?:\*\*|com\.yieyu\.\*\*)\s*\{\s*\*;\s*\}", src), rel)
+        build = src_of(APP_BUILD_KTS)
+        self.assertIn("useLegacyPackaging = false", build)  # .so 不解压双份占地
+
+    def test_keep_count_ceiling(self):
+        # keep 只许逐项对应真实入口；条数暴涨 = 有人开始全保，先红再说
+        src = src_of(ROOT / "app/proguard-rules.pro")
+        keeps = len(re.findall(r"(?m)^-keep", src))
+        self.assertLessEqual(keeps, 40)
+        self.assertGreaterEqual(keeps, 20)
+
+
+class E2eScenarioDepthTest(unittest.TestCase):
+    """三场景 E2E 深度守卫（补 ComposeE2eWiringTest 的接线之外）：
+    每场景用例数下限、无 @Ignore 静默跳过、断言不是空转。"""
+
+    SCENARIOS = (
+        "app/src/androidTest/java/com/yieyu/music/DualEarComposeTest.kt",
+        "core/player/src/androidTest/java/com/yieyu/core/player/playback/AudioFocusE2eTest.kt",
+        "core/player/src/androidTest/java/com/yieyu/core/player/playback/WeakNetworkSkipE2eTest.kt",
+    )
+
+    def test_each_scenario_has_cases_and_assertions(self):
+        for rel in self.SCENARIOS:
+            src = src_of(ROOT / rel)
+            self.assertGreaterEqual(src.count("@Test"), 3, rel)
+            self.assertNotIn("@Ignore", src, rel)
+            self.assertGreaterEqual(src.count("assert"), 4, rel)
+
+    def test_player_instrumented_runner(self):
+        # app 半边由 ComposeE2eWiringTest 守，此处只补 core/player
+        self.assertIn(
+            'testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"',
+            src_of(ROOT / "core/player/build.gradle.kts"))
+
+
+class AuditGateSelfGuardTest(unittest.TestCase):
+    """安检门禁自守卫：新规则必须真接线、基线只许减、审计不进包。
+
+    规则写了没接进 run() = 假的安全性（本仓踩过）；每条新规则的
+    函数名必须在 main.rs 出现至少 3 次（定义 + run 接线 + selftest）。
+    """
+
+    def test_hell_gate_rules_wired_and_selftested(self):
+        src = src_of(ROOT / "scripts/selfcheck-rs/src/main.rs")
+        for fn in ("checkStaticContextLeak", "checkCoroutineScopeLeak",
+                   "checkUnreleasedResource", "checkStaticBareCollection",
+                   "checkVolatileRmw", "checkMainThreadIo",
+                   "checkNeonFallback", "checkR8KeepWall",
+                   "checkAuditNotInPackage"):
+            self.assertGreaterEqual(src.count(fn), 3, fn)
+        self.assertGreaterEqual(src.count("expect!("), 190)
+
+    def test_baselines_only_shrink(self):
+        src = src_of(ROOT / "scripts/selfcheck-rs/src/main.rs")
+        for const in ("STATIC_COLLECTION_BASELINE", "VOLATILE_RMW_BASELINE"):
+            block = src[src.index(const):]
+            block = block[:block.index("];")]
+            entries = re.findall(r'\(\s*"[^"]+",\s*"[^"]+"', block)
+            self.assertLessEqual(len(entries), 1, const)
+
+    def test_audit_tools_not_in_package_sources(self):
+        for rel in ("app/build.gradle.kts", "settings.gradle.kts",
+                    "core/native/src/main/cpp/CMakeLists.txt",
+                    "gradle/libs.versions.toml"):
+            src = src_of(ROOT / rel)
+            for token in ("selfcheck", "test_logic", "simulate.py", "chaquopy"):
+                self.assertNotIn(token, src, f"{rel}:{token}")
+        stray = [str(p.relative_to(ROOT)) for p in ROOT.glob("**/src/main/**/*")
+                 if p.suffix in (".py", ".rs") and "build" not in p.parts]
+        self.assertEqual(stray, [])
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])

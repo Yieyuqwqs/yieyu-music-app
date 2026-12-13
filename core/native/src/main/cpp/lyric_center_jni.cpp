@@ -59,11 +59,12 @@ Java_com_yieyu_core_nativebridge_NativeLyricCenter_nativeEstimatedDeltaPx(
 JNIEXPORT jfloat JNICALL
 Java_com_yieyu_core_nativebridge_NativeLyricCenter_nativeEstimatedItemPx(
     JNIEnv *env, jobject, jintArray sizes, jfloat fallback_px) {
-    const jsize count = env->GetArrayLength(sizes);
+    // sizes 为 null 时不碰 JNI 数组 API，走内核 fallback（已净化非有限值）
+    const jsize count = sizes == nullptr ? 0 : env->GetArrayLength(sizes);
     // 可见行数很少，栈缓冲足够；超限只取前 64（中位数口径不变）
     int32_t buffer[64];
     const jsize take = count < 64 ? count : 64;
-    env->GetIntArrayRegion(sizes, 0, take, buffer);
+    if (take > 0) env->GetIntArrayRegion(sizes, 0, take, buffer);
     return estimated_item_px(buffer, take, fallback_px);
 }
 

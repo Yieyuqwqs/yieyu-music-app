@@ -29,6 +29,7 @@ import javax.inject.Inject
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -308,68 +309,75 @@ class PracticeHearingViewModel @Inject constructor(
         val file = recordingFile()
         file.parentFile?.mkdirs()
         val scorer = SingingScorer()
+        var totalSamples = 0L
         var failure: String? = null
         try {
             RandomAccessFile(file, "rw").use { wav ->
                 wav.setLength(0)
                 wav.write(ByteArray(44)) // WAV 头占位，结束时回填
-                recorder.startRecording()
-                val frame = FloatArray(frameSize)
-                val hopBuffer = ShortArray(hop)
-                val writeBuffer = ByteArray(hop * 2)
-                var filled = 0
-                var totalSamples = 0L
-                var hopCount = 0
-                while (!stopRequested &&
-                    totalSamples < sampleRate.toLong() * MAX_RECORD_SECONDS
-                ) {
-                    val read = recorder.read(hopBuffer, 0, hop)
-                    if (read <= 0) {
-                        if (read < 0) failure = "录音读取出错（$read）"
-                        break
-                    }
-                    for (i in 0 until read) {
-                        val s = hopBuffer[i].toInt()
-                        writeBuffer[i * 2] = (s and 0xFF).toByte()
-                        writeBuffer[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
-                    }
-                    wav.write(writeBuffer, 0, read * 2)
-                    // 滑动窗：左移一个 hop，新采样补尾
-                    System.arraycopy(frame, hop, frame, 0, frameSize - hop)
-                    for (i in 0 until read) {
-                        frame[frameSize - hop + i] = hopBuffer[i] / 32768f
-                    }
-                    filled += read
-                    totalSamples += read
-                    hopCount++
-                    if (filled >= frameSize) {
-                        val atSeconds = totalSamples.toFloat() / sampleRate
-                        val pitch = PitchDetection.detect(frame, sampleRate)
-                        scorer.add(pitch, atSeconds)
-                        if (hopCount % 4 == 0) {
-                            val result = if (hopCount % 20 == 0) {
-                                scorer.result()
-                            } else {
-                                null
-                            }
-                            withContext(Dispatchers.Main) {
-                                _state.update {
-                                    it.copy(
-                                        recordElapsedSeconds = atSeconds,
-                                        currentNote = pitch.noteName,
-                                        currentCentsOff = pitch.centsOff,
-                                        liveScore = result?.totalScore
-                                            ?: it.liveScore,
-                                        curve = result?.curve ?: it.curve,
-                                    )
+                try {
+                    recorder.startRecording()
+                    val frame = FloatArray(frameSize)
+                    val hopBuffer = ShortArray(hop)
+                    val writeBuffer = ByteArray(hop * 2)
+                    var filled = 0
+                    var hopCount = 0
+                    while (!stopRequested &&
+                        totalSamples < sampleRate.toLong() * MAX_RECORD_SECONDS
+                    ) {
+                        val read = recorder.read(hopBuffer, 0, hop)
+                        if (read <= 0) {
+                            if (read < 0) failure = "录音读取出错（$read）"
+                            break
+                        }
+                        for (i in 0 until read) {
+                            val s = hopBuffer[i].toInt()
+                            writeBuffer[i * 2] = (s and 0xFF).toByte()
+                            writeBuffer[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                        }
+                        wav.write(writeBuffer, 0, read * 2)
+                        // 滑动窗：左移一个 hop，新采样补尾
+                        System.arraycopy(frame, hop, frame, 0, frameSize - hop)
+                        for (i in 0 until read) {
+                            frame[frameSize - hop + i] = hopBuffer[i] / 32768f
+                        }
+                        filled += read
+                        totalSamples += read
+                        hopCount++
+                        if (filled >= frameSize) {
+                            val atSeconds = totalSamples.toFloat() / sampleRate
+                            val pitch = PitchDetection.detect(frame, sampleRate)
+                            scorer.add(pitch, atSeconds)
+                            if (hopCount % 4 == 0) {
+                                val result = if (hopCount % 20 == 0) {
+                                    scorer.result()
+                                } else {
+                                    null
+                                }
+                                withContext(Dispatchers.Main) {
+                                    _state.update {
+                                        it.copy(
+                                            recordElapsedSeconds = atSeconds,
+                                            currentNote = pitch.noteName,
+                                            currentCentsOff = pitch.centsOff,
+                                            liveScore = result?.totalScore
+                                                ?: it.liveScore,
+                                            curve = result?.curve ?: it.curve,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                } finally {
+                    // 取消/异常也回填 WAV 头：占位 44 字节零头 + PCM
+                    // 是播不了的坏文件，已录的部分不该陪葬
+                    runCatching { recorder.stop() }
+                    runCatching { writeWavHeader(wav, sampleRate, totalSamples * 2) }
                 }
-                runCatching { recorder.stop() }
-                writeWavHeader(wav, sampleRate, totalSamples * 2)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             failure = "录音失败：${e.message ?: "未知错误"}"
         } finally {

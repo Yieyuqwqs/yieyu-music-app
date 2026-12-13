@@ -4,14 +4,13 @@
 #include <math.h>
 
 /*
- * 增益净化（审查条目 13）：
- * NaN / ±Inf 增益一律回退为 1.0（不改样本），绝不能让 NaN 流进 float->int16
- * 转换（那是 UB），也不能让 0 * Inf = NaN 把整块打成未定义值。
- * 有限的 0 / 负增益是合法的数学增益（静音 / 反相），在这一层保留原义；
- * 会话层对 <=0 的增益另有回退策略（见 audio_session.cpp）。
+ * 增益契约（与会话层 audio_session.cpp / audio_engine.h 同一口径）：
+ * 只有有限正增益才真正乘样本；0 / 负数 / NaN / ±Inf 一律回退为 1.0
+ * （不改样本）——增益算错时宁可原样出声，也不整块静音/反相，更不能让
+ * NaN 流进 float->int16 转换（那是 UB）。静音请走音量通路，不要传 0。
  */
 static int gain_is_usable(float gain) {
-    return isfinite(gain) && gain != 1.0f;
+    return isfinite(gain) && gain > 0.0f && gain != 1.0f;
 }
 
 /* 转换前兜底：NaN -> 0，越界钳到 int16 范围，之后才允许转 int16 */

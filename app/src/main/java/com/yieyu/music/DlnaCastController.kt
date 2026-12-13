@@ -330,6 +330,10 @@ class DlnaCastController @Inject constructor(
                         },
                 )
             }
+            // 重投全失败但旧会话还留在电视上（点播/续播/换渲染器失败）：
+            // 旧轮询已被代次作废，不恢复的话远程状态冻结、播完也不再续播。
+            // 续播失败时 EndDetector 已闩锁，恢复轮询只刷新状态不重复跳曲。
+            _state.value.renderer?.let { startPolling(gen) }
         }
         return false
     }

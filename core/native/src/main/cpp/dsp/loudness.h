@@ -53,6 +53,8 @@
 #include <cstring>
 #include <limits>
 
+#include "simd_kernels.h"
+
 namespace yieyu {
 
 /** snapshot 的输出（C ABI 层有同构的 C struct，见 loudness_abi.h） */
@@ -278,24 +280,30 @@ private:
                         ? 1.0 : std::sin(pi * d) / (pi * d);
                 const double x = (d + kTpTaps / 2.0) / kTpTaps; /* 0..1 */
                 const double window = 0.5 - 0.5 * std::cos(2.0 * pi * x);
-                tp_coeff_[phase][tap] = sinc * window;
+                tp_coeff_[phase][tap] = (float) (sinc * window);
                 sum += tp_coeff_[phase][tap];
             }
-            for (int tap = 0; tap < kTpTaps; ++tap) tp_coeff_[phase][tap] /= sum;
+            // 系数 double 设计、float 存储/运算：真峰值误差预算 0.05dB，
+            // float 点积的舍入 ~1e-6 相对量（~1e-5 dB），不在一个量级。
+            for (int tap = 0; tap < kTpTaps; ++tap) {
+                tp_coeff_[phase][tap] = (float) (tp_coeff_[phase][tap] / sum);
+            }
         }
     }
 
     void update_true_peak(int channel, double x) {
-        double *hist = tp_hist_[channel];
-        std::memmove(hist, hist + 1, (kTpTaps - 1) * sizeof(double));
-        hist[kTpTaps - 1] = x;
+        float *hist = tp_hist_[channel];
+        const int pos = tp_pos_[channel];
+        hist[pos] = hist[pos + 32] = (float) x;
+        tp_pos_[channel] = (pos + 1) & 31;
         true_peak_ = std::max(true_peak_, std::fabs(x));
+        // 窗口 [pos+9, pos+32] 即最近 24 个样本（时间升序，与抽头同序）；
+        // 旧实现每样本 memmove 23 个 double + 3x24 double 串行乘加，
+        // 常驻分析里这是大头。float 点积走 simd::dot（NEON/部分和）。
+        const float *window = hist + pos + 9;
         for (int phase = 0; phase < kTpPhases; ++phase) {
-            double v = 0.0;
-            for (int tap = 0; tap < kTpTaps; ++tap) {
-                v += tp_coeff_[phase][tap] * hist[tap];
-            }
-            true_peak_ = std::max(true_peak_, std::fabs(v));
+            const float v = simd::dot(tp_coeff_[phase], window, kTpTaps);
+            true_peak_ = std::max(true_peak_, (double) std::fabs(v));
         }
     }
 
@@ -394,6 +402,7 @@ private:
             shelf_[channel].clear();
             highpass_[channel].clear();
             std::memset(tp_hist_[channel], 0, sizeof(tp_hist_[channel]));
+            tp_pos_[channel] = 0;
         }
         std::memset(ring_, 0, sizeof(ring_));
         subblocks_done_ = 0;
@@ -461,8 +470,11 @@ private:
     // ---- feed 线程独占状态 ---------------------------------------------------
     Biquad shelf_[kMaxChannels];
     Biquad highpass_[kMaxChannels];
-    double tp_coeff_[kTpPhases][kTpTaps] = {};
-    double tp_hist_[kMaxChannels][kTpTaps] = {};
+    float tp_coeff_[kTpPhases][kTpTaps] = {};
+    // 镜像环：每样本在 pos 与 pos+32 各写一份，24 抽头窗口恒连续
+    // （hist+pos+9 .. pos+32），点积不用分段、不用 memmove 移位。
+    float tp_hist_[kMaxChannels][64] = {};
+    int tp_pos_[kMaxChannels] = {};
     double ring_[kShortTermSubblocks] = {}; /* 1ms 子块能量环 */
     uint64_t subblocks_done_ = 0;
     double momentary_energy_ = 0.0;

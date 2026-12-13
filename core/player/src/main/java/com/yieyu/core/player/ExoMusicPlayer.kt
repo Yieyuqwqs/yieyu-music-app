@@ -2506,7 +2506,9 @@ class ExoMusicPlayer @Inject constructor(
 
     /** 音效参数改动统一落盘：setter 下发 native 的同时写偏好，重启按此恢复 */
     private fun persistEffectOptions(transform: (AudioEffectOptions) -> AudioEffectOptions) {
-        effectOptions = transform(effectOptions).normalized()
+        // 以持久层最新值为基底（同 persistFeatureOptions）：备份 OVERWRITE
+        // 恢复是直写偏好的，用播放器缓存整表覆盖会把刚恢复的音效抹回旧值
+        effectOptions = transform(audioEffectSettings.options()).normalized()
         audioEffectSettings.update(effectOptions)
     }
 

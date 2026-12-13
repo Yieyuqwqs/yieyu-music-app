@@ -2586,6 +2586,40 @@ fn run(files: &[SourceFile]) -> Vec<Problem> {
         problems.extend(checkShellGrepAlternation());
         problems.extend(checkConvDebugConsistency(files));
         problems.extend(checkMainThreadBlocking(files));
+        problems.extend(checkStaticContextLeak(files));
+        problems.extend(checkCoroutineScopeLeak(files));
+        problems.extend(checkUnreleasedResource(files));
+        problems.extend(checkStaticBareCollection(files));
+        problems.extend(checkVolatileRmw(files));
+        problems.extend(checkMainThreadIo(files));
+        problems.extend(checkNeonFallback(files));
+        // 规则 66/67 读 loadRepo 不收的文件（.pro/.kts/.toml），必须自己读盘
+        let gate_files: Vec<SourceText> = [
+            "app/proguard-rules.pro",
+            "core/native/proguard-rules.pro",
+            "core/customsource/consumer-rules.pro",
+            "app/build.gradle.kts",
+            "settings.gradle.kts",
+            "core/native/src/main/cpp/CMakeLists.txt",
+            "gradle/libs.versions.toml",
+            "app/src/main/AndroidManifest.xml",
+        ]
+        .into_iter()
+        .filter(|path| exists_sync(path))
+        .map(|path| SourceText { path: path.to_owned(), text: read_file_sync(path) })
+        .collect();
+        problems.extend(checkR8KeepWall(&gate_files));
+        let mut package_files = gate_files.clone();
+        if let Ok(out) = exec_sync_result(
+            "find . -path '*/src/main/*' \\( -name '*.py' -o -name '*.rs' \\) -not -path '*/build/*' -print",
+        ) {
+            package_files.extend(
+                out.split('\n')
+                    .filter(|x| !x.is_empty())
+                    .map(|x| SourceText { path: x.to_owned(), text: String::new() }),
+            );
+        }
+        problems.extend(checkAuditNotInPackage(&package_files));
         problems.extend(checkUnbufferedDispatch(files));
         problems.extend(checkForbiddenApi(files));
         problems.extend(checkIrAssets(None));
@@ -4313,6 +4347,631 @@ fn checkSettingsSheetStyle(sources: &[SourceText]) -> Vec<Problem> {
     problems
 }
 
+
+// ---------------------------------------------------------------------------
+// 规则 59-67：地狱级安检门禁（内存泄漏 / 并发 / NEON / R8 / 不进包）
+//
+// 共同口径（先探针扫全仓、再定规则，避免误报把门禁训练成摆设）：
+// - 生命周期所有者分两类：进程级（@Singleton / object / companion）
+//   本来就活到进程死，作用域与系统回调注册在那里是设计不是泄漏；
+//   非进程级所有者必须拿得出显式释放（cancel / unregister / use）。
+// - vendored 第三方（io/github/proify/lyricon）不按本仓口径判
+//   配对类规则：改它等于改上游，升级时整段被覆盖；但 GlobalScope
+//   这类无条件泄漏形态对 vendored 同样判。
+// - 每条都留 selfcheck-allow: <规则名> 豁免口，理由写在标记旁，
+//   豁免是显式决策不是沉默放行。
+// ---------------------------------------------------------------------------
+
+fn is_main_kt(path: &str) -> bool {
+    path.ends_with(".kt") && path.contains("src/main/")
+}
+
+fn is_vendored(path: &str) -> bool {
+    path.contains("io/github/proify/")
+}
+
+fn line_of(text: &str, pos: usize) -> usize {
+    text[..pos].matches('\n').count() + 1
+}
+
+/// 豁免标记在注释里，脱敏文本看不到，必须回原文同行/上三行找。
+fn allow_near(original: &str, line_idx: usize, marker: &str) -> bool {
+    original
+        .split('\n')
+        .enumerate()
+        .filter(|(i, _)| *i <= line_idx && line_idx - *i <= 3)
+        .any(|(_, l)| l.contains(marker))
+}
+
+/// 每个字节位置之前的花括号深度（脱敏文本上数，字符串/注释不干扰）。
+fn brace_depths(masked: &str) -> Vec<i32> {
+    let mut depths = Vec::with_capacity(masked.len() + 1);
+    let mut depth = 0i32;
+    for b in masked.bytes() {
+        depths.push(depth);
+        depth += match b {
+            b'{' => 1,
+            b'}' => -1,
+            _ => 0,
+        };
+    }
+    depths.push(depth);
+    depths
+}
+
+struct ObjectBody {
+    start: usize,
+    end: usize,
+    /// body 内部（开括号之后）的深度：直接成员的声明位置深度等于它。
+    depth: i32,
+}
+
+/// object / companion object 的 body 范围。直接成员 = 进程级静态持有，
+/// 函数内局部变量深度更深，不在此列——这是 59/62 两条规则的判据根基。
+fn object_bodies(masked: &str, depths: &[i32]) -> Vec<ObjectBody> {
+    let mut out = Vec::new();
+    for m in regex(r"(?:companion\s+object|object)\b[^{]*\{").find_iter(masked) {
+        let open = m.end() - 1;
+        let mut depth = 0i32;
+        let mut end = masked.len();
+        for (i, b) in masked.bytes().enumerate().skip(open) {
+            depth += match b {
+                b'{' => 1,
+                b'}' => -1,
+                _ => 0,
+            };
+            if depth == 0 {
+                end = i;
+                break;
+            }
+        }
+        out.push(ObjectBody {
+            start: open,
+            end,
+            depth: depths[open] + 1,
+        });
+    }
+    out
+}
+
+fn direct_member<'a>(bodies: &'a [ObjectBody], depths: &[i32], pos: usize) -> Option<&'a ObjectBody> {
+    bodies
+        .iter()
+        .filter(|b| pos > b.start && pos < b.end && depths[pos] == b.depth)
+        .min_by_key(|b| b.end - b.start)
+}
+
+// 规则 59：静态持有 Context/Activity/View/Fragment。
+// object/companion 的直接成员活到进程死，攥着 Activity 就是整棵
+// View 树 + 窗口泄漏（旋转一次漏一个）。applicationContext 与
+// WeakReference 是合法形态，显式放行；其余一律报。
+fn checkStaticContextLeak(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let prop_re = regex(
+        r"\b(?:lateinit\s+)?(?:var|val)\s+(\w+)\s*:\s*(WeakReference\s*<\s*)?(Context|Activity|View|Fragment)\b",
+    );
+    for file in files.iter().filter(|f| is_main_kt(&f.path)) {
+        let depths = brace_depths(&file.masked);
+        let bodies = object_bodies(&file.masked, &depths);
+        for cap in prop_re.captures_iter(&file.masked) {
+            let m = cap.get(0).unwrap();
+            let line_idx = line_of(&file.masked, m.start()) - 1;
+            let line = file.masked.split('\n').nth(line_idx).unwrap_or("");
+            let exempt = cap.get(2).is_some()
+                || line.contains("@ApplicationContext")
+                || line.contains("applicationContext")
+                || regex(&format!(r"\b{}\s*=\s*[^\n]*applicationContext", &cap[1]))
+                    .is_match(&file.masked)
+                || line.contains("get()")
+                || allow_near(&file.original, line_idx, "selfcheck-allow: static-context");
+            if direct_member(&bodies, &depths, m.start()).is_some() && !exempt {
+                problems.push(problem(
+                    "static-context-leak",
+                    &file.path,
+                    line_idx + 1,
+                    format!(
+                        "object/companion 直接成员 {} 静态持有 {}：进程级攥着界面上下文必漏，改 applicationContext 或 WeakReference",
+                        &cap[1], &cap[3]
+                    ),
+                ));
+            }
+        }
+    }
+    problems
+}
+
+// 规则 60：协程作用域泄漏。
+// GlobalScope 无条件禁（无父 Job、无人能取消）；裸 CoroutineScope
+// 只许出现在进程级所有者（@Singleton/object）或拿得出 <名>.cancel()
+// 的地方，挂在调用方 Job 下的（currentCoroutineContext）是结构化
+// 并发不是泄漏。匿名 CoroutineScope(...).launch 是最典型的
+// fire-and-forget：连句柄都不留，collect 一挂就是一辈子。
+fn checkCoroutineScopeLeak(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let named_re = regex(r"\b(?:val|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*CoroutineScope\(((?:[^()]|\([^()]*\))*)\)");
+    let assigned_re = regex(r"(?m)^[ \t]*(\w+)\s*=\s*CoroutineScope\(((?:[^()]|\([^()]*\))*)\)");
+    let anon_re = regex(r"(?m)^[ \t]*CoroutineScope\(((?:[^()]|\([^()]*\))*)\)\s*\.\s*(?:launch|async)\b");
+    for file in files.iter().filter(|f| is_main_kt(&f.path)) {
+        for m in regex(r"\bGlobalScope\s*\.\s*(?:launch|async)\b").find_iter(&file.masked) {
+            problems.push(problem(
+                "coroutine-scope-leak",
+                &file.path,
+                line_of(&file.masked, m.start()),
+                "GlobalScope 无父 Job 无人能取消：挂到生命周期作用域（viewModelScope/单例 scope）",
+            ));
+        }
+        let process_owner = is_vendored(&file.path) || file.masked.contains("@Singleton");
+        if process_owner {
+            continue;
+        }
+        let depths = brace_depths(&file.masked);
+        let bodies = object_bodies(&file.masked, &depths);
+        let in_object = |pos: usize| bodies.iter().any(|b| pos > b.start && pos < b.end);
+        let owned = |name: &str, args: &str, pos: usize| {
+            args.contains("currentCoroutineContext")
+                || in_object(pos)
+                || file.masked.contains(&format!("{name}.cancel("))
+                || file.masked.contains(&format!("{name}?.cancel("))
+        };
+        for cap in named_re.captures_iter(&file.masked).chain(assigned_re.captures_iter(&file.masked)) {
+            let m = cap.get(0).unwrap();
+            let line_idx = line_of(&file.masked, m.start()) - 1;
+            if !owned(&cap[1], &cap[2], m.start())
+                && !allow_near(&file.original, line_idx, "selfcheck-allow: coroutine-scope")
+            {
+                problems.push(problem(
+                    "coroutine-scope-leak",
+                    &file.path,
+                    line_idx + 1,
+                    format!(
+                        "裸 CoroutineScope 赋给 {} 但全文件没有 {}.cancel()、所有者也不是单例/object：作用域活得比界面久就是泄漏",
+                        &cap[1], &cap[1]
+                    ),
+                ));
+            }
+        }
+        for cap in anon_re.captures_iter(&file.masked) {
+            let m = cap.get(0).unwrap();
+            let line_idx = line_of(&file.masked, m.start()) - 1;
+            if !cap[1].contains("currentCoroutineContext")
+                && !in_object(m.start())
+                && !allow_near(&file.original, line_idx, "selfcheck-allow: coroutine-scope")
+            {
+                problems.push(problem(
+                    "coroutine-scope-leak",
+                    &file.path,
+                    line_idx + 1,
+                    "匿名 CoroutineScope(...).launch 连句柄都不留：无法取消的 fire-and-forget",
+                ));
+            }
+        }
+    }
+    problems
+}
+
+// 规则 61：未释放资源（注册配对 + 赋值资源变量）。
+// 注册类：register* 必须在同文件拿得出对应的 unregister*/remove*，
+// 进程级所有者（@Singleton）注册系统回调是设计（活到进程死），放行；
+// registerReceiver(null, ...) 是粘性广播查询、根本没注册，放行。
+// 资源类：openInputStream/query/MediaMetadataRetriever/FileInputStream
+// 赋给变量后，变量必须被 use/close/release，链式 ?.use 同行/续行放行。
+fn checkUnreleasedResource(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let families: [(&str, &str, &str); 5] = [
+        (r"\bregisterReceiver\s*\(\s*([A-Za-z_][\w.]*)", "unregisterReceiver", "广播接收器"),
+        (r"\bregisterListener\s*\(", "unregisterListener", "传感器监听"),
+        (r"\bregister(?:Default)?NetworkCallback\s*\(", "unregisterNetworkCallback", "网络回调"),
+        (r"\bregisterContentObserver\s*\(", "unregisterContentObserver", "内容观察者"),
+        (r"\bregisterAudioDeviceCallback\s*\(", "unregisterAudioDeviceCallback", "音频设备回调"),
+    ];
+    let resource_re = regex(
+        r"\b(?:val|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*[^\n]*(?:openInputStream\s*\(|contentResolver\.query\s*\(|MediaMetadataRetriever\s*\(|FileInputStream\s*\()",
+    );
+    let try_re = regex(r"\b(?:val|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*try\s*\{");
+    for file in files.iter().filter(|f| is_main_kt(&f.path) && !is_vendored(&f.path)) {
+        let singleton = file.masked.contains("@Singleton");
+        for (pat, release, label) in &families {
+            for cap in regex(pat).captures_iter(&file.masked) {
+                let sticky_query = cap.get(1).map(|g| g.as_str()) == Some("null");
+                if !singleton && !sticky_query && !file.masked.contains(release) {
+                    problems.push(problem(
+                        "unreleased-resource",
+                        &file.path,
+                        line_of(&file.masked, cap.get(0).unwrap().start()),
+                        format!("{label}注册了但同文件没有 {release}：所有者死了回调还被系统攥着"),
+                    ));
+                }
+            }
+        }
+        let lines: Vec<&str> = file.masked.split('\n').collect();
+        let mut assigned: Vec<(String, usize)> = resource_re
+            .captures_iter(&file.masked)
+            .map(|cap| (cap[1].to_string(), line_of(&file.masked, cap.get(0).unwrap().start()) - 1))
+            .collect();
+        for cap in try_re.captures_iter(&file.masked) {
+            let line_idx = line_of(&file.masked, cap.get(0).unwrap().start()) - 1;
+            let opens = lines
+                .iter()
+                .skip(line_idx + 1)
+                .take(2)
+                .any(|l| l.contains("openInputStream(") || l.contains("contentResolver.query("));
+            if opens {
+                assigned.push((cap[1].to_string(), line_idx));
+            }
+        }
+        for (name, line_idx) in assigned {
+            let chained_use = lines.iter().skip(line_idx).take(4).enumerate().any(|(off, l)| {
+                let t = l.trim_start();
+                l.contains(".use") && (off == 0 || t.starts_with('.') || t.starts_with("?."))
+            });
+            let released = regex(&format!(r"\b{name}\s*\??\.\s*(?:use|close|release)\b"))
+                .is_match(&file.masked);
+            if !chained_use
+                && !released
+                && !allow_near(&file.original, line_idx, "selfcheck-allow: unreleased-resource")
+            {
+                problems.push(problem(
+                    "unreleased-resource",
+                    &file.path,
+                    line_idx + 1,
+                    format!("资源赋给 {name} 后全文件没有 {name}.use/close/release：流/Cursor/retriever 泄漏"),
+                ));
+            }
+        }
+    }
+    problems
+}
+
+// 规则 62：静态裸可变集合跨线程。
+// object/companion 直接成员的 HashMap/mutableMapOf 等是进程级共享
+// 状态，任何线程都能摸：没有同步就是并发改表（丢数据/死循环/扩容
+// 竞态）。Concurrent*/CopyOnWrite/Collections.synchronized* 初始化
+// 不在此列；body 内有 @Synchronized/synchronized/Mutex 守卫放行。
+// 基线登记：ReverbIr.cache 现仓唯一真阳性（单调用方、主线程路径
+// 今日安全），修法 ConcurrentHashMap 或 @Synchronized read，
+// 修完删登记——登记只许减不许增（Python 闸门盯着条数）。
+const STATIC_COLLECTION_BASELINE: &[(&str, &str)] = &[(
+    "core/player/src/main/java/com/yieyu/core/player/ReverbIr.kt",
+    "cache",
+)];
+
+fn checkStaticBareCollection(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let prop_re = regex(
+        r"\b(?:var|val)\s+(\w+)\s*(?::[^=\n]+)?=\s*(?:mutableMapOf|mutableListOf|mutableSetOf|hashMapOf|hashSetOf|HashMap|LinkedHashMap|HashSet|LinkedHashSet|ArrayList|ArrayDeque)\b",
+    );
+    for file in files.iter().filter(|f| is_main_kt(&f.path)) {
+        let depths = brace_depths(&file.masked);
+        let bodies = object_bodies(&file.masked, &depths);
+        for cap in prop_re.captures_iter(&file.masked) {
+            let m = cap.get(0).unwrap();
+            let body = match direct_member(&bodies, &depths, m.start()) {
+                Some(b) => b,
+                None => continue,
+            };
+            let body_text = &file.masked[body.start..body.end];
+            let guarded = body_text.contains("@Synchronized")
+                || body_text.contains("synchronized(")
+                || body_text.contains("Mutex");
+            let baselined = STATIC_COLLECTION_BASELINE
+                .iter()
+                .any(|(path, name)| file.path.ends_with(path) && &cap[1] == *name);
+            let line_idx = line_of(&file.masked, m.start()) - 1;
+            if !guarded
+                && !baselined
+                && !allow_near(&file.original, line_idx, "selfcheck-allow: static-collection")
+            {
+                problems.push(problem(
+                    "static-bare-collection",
+                    &file.path,
+                    line_idx + 1,
+                    format!(
+                        "静态裸可变集合 {} 无同步守卫：跨线程改表必竞态，改 Concurrent* 或 @Synchronized 收口",
+                        &cap[1]
+                    ),
+                ));
+            }
+        }
+    }
+    problems
+}
+
+// 规则 63：@Volatile 非原子读改写。
+// volatile 只保可见性不保原子性：+=/翻转/自引用赋值是读-改-写
+// 三步，两个线程交错就丢更新。generation++ 是单写者世代号惯用法
+// （现仓多处、丢一次只多失效一代），不在此列——诚实边界写在这里，
+// 累加器/开关翻转必须走 Atomic* 或 synchronized。
+// 基线登记：HiResRecorder.pauseRequested 翻转是 UI 单写者、录音
+// 线程只读，今日安全；改 AtomicBoolean 后删登记，只许减不许增。
+const VOLATILE_RMW_BASELINE: &[(&str, &str)] = &[(
+    "app/src/main/java/com/yieyu/music/HiResRecorder.kt",
+    "pauseRequested",
+)];
+
+fn checkVolatileRmw(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let decl_re = regex(r"@Volatile\s+(?:private\s+|internal\s+|public\s+)?var\s+(\w+)");
+    for file in files.iter().filter(|f| is_main_kt(&f.path)) {
+        let names: Vec<String> = decl_re
+            .captures_iter(&file.masked)
+            .map(|cap| cap[1].to_string())
+            .collect();
+        for name in names {
+            let rmw_re = regex(&format!(
+                r"\b{name}\s*(?:\+=|-=|\*=|/=)|\b{name}\s*=\s*!{name}\b|\b{name}\s*=\s*{name}\s*[+\-*/]"
+            ));
+            for m in rmw_re.find_iter(&file.masked) {
+                let line_idx = line_of(&file.masked, m.start()) - 1;
+                let baselined = VOLATILE_RMW_BASELINE
+                    .iter()
+                    .any(|(path, n)| file.path.ends_with(path) && name == *n);
+                if !baselined
+                    && !allow_near(&file.original, line_idx, "selfcheck-allow: volatile-rmw")
+                {
+                    problems.push(problem(
+                        "volatile-rmw",
+                        &file.path,
+                        line_idx + 1,
+                        format!("@Volatile {name} 被读改写：volatile 不保原子性，改 Atomic* 或 synchronized"),
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+// 规则 64：主线程阻塞 IO（规则 26 的延伸）。
+// Dispatchers.Main / LaunchedEffect 窗口内直接 readBytes/readText/
+// BitmapFactory.decode/openInputStream/OkHttp execute 就是掉帧源头；
+// 窗口内先切 Dispatchers.IO/Default 的是正确形态，放行。
+fn checkMainThreadIo(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let io_re = regex(
+        r"\.readBytes\(\)|\.readText\(\)|BitmapFactory\.decode\w*\s*\(|openInputStream\s*\(|\.execute\(\)",
+    );
+    for file in files.iter().filter(|f| is_main_kt(&f.path)) {
+        let lines: Vec<&str> = file.masked.split('\n').collect();
+        let mut reported: HashSet<usize> = HashSet::new();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.contains("Dispatchers.Main") && !regex(r"\bLaunchedEffect\s*\(").is_match(line) {
+                continue;
+            }
+            let mut switched = false;
+            for (j, next) in lines.iter().enumerate().skip(i).take(13) {
+                switched = switched
+                    || next.contains("Dispatchers.IO")
+                    || next.contains("Dispatchers.Default");
+                if io_re.is_match(next)
+                    && !switched
+                    && reported.insert(j)
+                    && !allow_near(&file.original, j, "selfcheck-allow: main-thread-io")
+                {
+                    problems.push(problem(
+                        "main-thread-io",
+                        &file.path,
+                        j + 1,
+                        "主线程窗口内直接阻塞 IO：先 withContext(Dispatchers.IO) 再读，界面线程只收结果",
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+// 规则 65：NEON fallback 守卫。
+// NEON 只在 ARM 合法：arm_neon.h 必须挂在 __ARM_NEON 条件里、
+// intrinsics 所在文件必须有分发守卫、Steam Audio 的 NEON 档必须
+// 有 SSE2 兜底、simd_kernels.h 的标量尾巴不许被删（非 NEON 设备
+// 靠它活命）、CMake 不许全局 -march/-mfpu 强开 NEON（arm32/x86
+// 构建会 SIGILL 或直接编不过）。
+fn checkNeonFallback(files: &[SourceFile]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let intrinsic_re = regex(
+        r"\b(?:vld1q|vst1q|vfmaq|vfmsq|vmlaq|vmlsq|vaddq|vdupq|vpadd|vget_low|vget_high|vaddvq)_\w+\s*\(|float32x4_t",
+    );
+    for file in files {
+        if file.path.ends_with("CMakeLists.txt")
+            && regex(r#"-m(?:arch|fpu)=[^\s"']*(?:neon|armv8)"#).is_match(&file.original)
+        {
+            problems.push(problem(
+                "neon-fallback",
+                &file.path,
+                0,
+                "CMake 全局强开 NEON/armv8：分发只许编译期宏（__ARM_NEON），不许构建旗标一刀切",
+            ));
+        }
+        if !regex(r"\.(?:cpp|h|c)$").is_match(&file.path) || !file.path.contains("src/main/") {
+            continue;
+        }
+        let lines: Vec<&str> = file.original.split('\n').collect();
+        for (i, line) in lines.iter().enumerate() {
+            if line.contains("#include <arm_neon.h>") {
+                let guarded = lines
+                    .iter()
+                    .skip(i.saturating_sub(3))
+                    .take(3)
+                    .any(|l| l.contains("#if") && (l.contains("__ARM_NEON") || l.contains("__aarch64__")));
+                if !guarded {
+                    problems.push(problem(
+                        "neon-fallback",
+                        &file.path,
+                        i + 1,
+                        "arm_neon.h 未挂在 __ARM_NEON 条件里：x86/无 NEON 设备直接编不过或 SIGILL",
+                    ));
+                }
+            }
+        }
+        if intrinsic_re.is_match(&file.original)
+            && !file.original.contains("__ARM_NEON")
+            && !file.original.contains("YIEYU_SIMD_NEON")
+        {
+            problems.push(problem(
+                "neon-fallback",
+                &file.path,
+                0,
+                "用了 NEON intrinsics 但文件里没有 __ARM_NEON/YIEYU_SIMD_NEON 分发守卫",
+            ));
+        }
+        if file.original.contains("IPL_SIMDLEVEL_NEON")
+            && !(file.original.contains("IPL_SIMDLEVEL_SSE2") && file.original.contains("__aarch64__"))
+        {
+            problems.push(problem(
+                "neon-fallback",
+                &file.path,
+                0,
+                "Steam Audio 选了 NEON 档但没有 __aarch64__ 守卫 + SSE2 兜底",
+            ));
+        }
+        if file.path.ends_with("dsp/simd_kernels.h") {
+            for anchor in [
+                "#define YIEYU_SIMD_NEON 0",
+                "acc_re[k] += hr[k] * xr[k]",
+                "*acc_a += a[k] * coeff[k]",
+                "complex_mac",
+                "dot2",
+            ] {
+                if !file.original.contains(anchor) {
+                    problems.push(problem(
+                        "neon-fallback",
+                        &file.path,
+                        0,
+                        format!("simd_kernels.h 标量兜底锚点 {anchor} 没了：非 NEON 设备无路可走"),
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
+// 规则 66：R8 keep 承重墙。
+// keep 清单逐项对应真实反射/JNI/跨进程入口（见 proguard 注释），
+// 删一条就是 release 专属崩溃（debug 全绿最难查）；反过来
+// -keep class com.yieyu.** 全保或 -dontobfuscate 等于把混淆关掉，
+// 同样报。纯函数喂文本，selftest 注入变异验证。
+fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let required: [(&str, &[&str]); 3] = [
+        (
+            "app/proguard-rules.pro",
+            &[
+                "-keep class com.yieyu.core.nativebridge.** { *; }",
+                "-keepclasseswithmembernames,includedescriptorclasses class *",
+                "-keepclassmembers enum com.yieyu.**",
+                "-keep class com.yieyu.music.CrashActivity { *; }",
+                "-keep class io.github.proify.lyricon.** { *; }",
+                "-keep class com.dokar.quickjs.** { *; }",
+                "-keep class kotlin.Unit { *; }",
+                "-keep interface androidx.media3.session.** { *; }",
+                "public static final ** CREATOR;",
+                "-keep class **$Stub { *; }",
+                "-keep class * extends androidx.lifecycle.ViewModel",
+                "-keep @kotlinx.serialization.Serializable class com.yieyu.** { *; }",
+                "-assumenosideeffects class android.util.Log",
+                "-keepattributes LineNumberTable",
+            ],
+        ),
+        (
+            "core/native/proguard-rules.pro",
+            &[
+                "-keep class com.yieyu.core.nativebridge.** { *; }",
+                "-keepclasseswithmembernames,includedescriptorclasses class *",
+            ],
+        ),
+        (
+            "core/customsource/consumer-rules.pro",
+            &[
+                "-keep class kotlin.Unit { *; }",
+                "-keepclasseswithmembernames,includedescriptorclasses class *",
+                "-keep class com.dokar.quickjs.** { *; }",
+            ],
+        ),
+    ];
+    for (suffix, tokens) in &required {
+        match sources.iter().find(|s| s.path.ends_with(suffix)) {
+            None => problems.push(problem(
+                "r8-keep-wall",
+                suffix,
+                0,
+                "R8 规则文件不见了：keep 承重墙整面拆除",
+            )),
+            Some(src) => {
+                for token in *tokens {
+                    if !src.text.contains(token) {
+                        problems.push(problem(
+                            "r8-keep-wall",
+                            &src.path,
+                            0,
+                            format!("承重 keep 没了：{token}（删它就是 release 专属崩溃）"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for src in sources {
+        for banned in ["-dontshrink", "-dontobfuscate", "-dontoptimize"] {
+            if src.text.contains(banned) {
+                problems.push(problem(
+                    "r8-keep-wall",
+                    &src.path,
+                    0,
+                    format!("{banned} 等于关掉 R8：体积与防泄露一起没"),
+                ));
+            }
+        }
+        if regex(r"-keep\s+class\s+(?:\*\*|com\.yieyu\.\*\*)\s*\{\s*\*;\s*\}").is_match(&src.text) {
+            problems.push(problem(
+                "r8-keep-wall",
+                &src.path,
+                0,
+                "全域 -keep 等于不混淆：keep 只许逐项对应真实入口",
+            ));
+        }
+    }
+    problems
+}
+
+// 规则 67：Rust/Python 审计只在云端，绝不进安装包。
+// 构建文件（gradle/CMake/版本目录/Manifest）不许引用审计脚本或
+// 引入 Python/Rust 运行时；src/main 下不许出现 .py/.rs 文件。
+// fetch-*.sh 取资产是构建前动作、不进包，不在此列。
+fn checkAuditNotInPackage(sources: &[SourceText]) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    for src in sources {
+        if src.path.contains("src/main/")
+            && (src.path.ends_with(".py") || src.path.ends_with(".rs"))
+        {
+            problems.push(problem(
+                "audit-not-in-package",
+                &src.path,
+                0,
+                "src/main 下出现 .py/.rs：审计工具只在云端，绝不进安装包",
+            ));
+        }
+        let build_file = src.path.ends_with("build.gradle.kts")
+            || src.path.ends_with("settings.gradle.kts")
+            || src.path.ends_with("CMakeLists.txt")
+            || src.path.ends_with("libs.versions.toml")
+            || src.path.ends_with("AndroidManifest.xml");
+        if build_file {
+            for token in ["selfcheck", "test_logic", "simulate.py", "chaquopy", "cargo build", "rustc"] {
+                if src.text.contains(token) {
+                    problems.push(problem(
+                        "audit-not-in-package",
+                        &src.path,
+                        0,
+                        format!("构建文件引用了 {token}：Rust/Python 只在云端安检，不许进包或成运行时依赖"),
+                    ));
+                }
+            }
+        }
+    }
+    problems
+}
+
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
@@ -5296,6 +5955,194 @@ fn selftest() -> i32 {
     ]),
     0,
   );
+
+
+  // 规则 59：静态持有 Context
+  expect!("规则59 object 攥 Activity 必须报", checkStaticContextLeak(&[
+    fixture("app/src/main/java/a/Holder.kt", "package a\nobject Holder {\n    var activity: Activity? = null\n}\n"),
+  ]));
+  expect!("规则59 companion 攥 Context 必须报", checkStaticContextLeak(&[
+    fixture("app/src/main/java/a/Holder.kt", "package a\nclass Holder {\n    companion object {\n        lateinit var ctx: Context\n    }\n}\n"),
+  ]));
+  expect!("规则59 WeakReference 放行", checkStaticContextLeak(&[
+    fixture("app/src/main/java/a/Holder.kt", "package a\nobject Holder {\n    var activity: WeakReference<Activity>? = null\n}\n"),
+  ]), 0);
+  expect!("规则59 applicationContext 放行", checkStaticContextLeak(&[
+    fixture("app/src/main/java/a/Holder.kt", "package a\nobject Holder {\n    lateinit var ctx: Context\n    fun init(c: Context) { ctx = c.applicationContext }\n}\n"),
+  ]), 0);
+  expect!("规则59 普通类字段不报", checkStaticContextLeak(&[
+    fixture("app/src/main/java/a/Holder.kt", "package a\nclass Holder {\n    var activity: Activity? = null\n}\n"),
+  ]), 0);
+  expect!("规则59 函数内局部变量不报", checkStaticContextLeak(&[
+    fixture("app/src/main/java/a/Holder.kt", "package a\nobject Holder {\n    fun find(c: Context): Activity? {\n        var current: Context? = c\n        return current as? Activity\n    }\n}\n"),
+  ]), 0);
+
+  // 规则 60：协程作用域泄漏
+  expect!("规则60 GlobalScope 必须报", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun go() { GlobalScope.launch { } }\n}\n"),
+  ]));
+  expect!("规则60 裸 scope 无 cancel 必须报", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)\n    fun go() { scope.launch { } }\n}\n"),
+  ]));
+  expect!("规则60 匿名 launch 必须报", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun go() {\n        CoroutineScope(SupervisorJob() + Dispatchers.Main).launch { }\n    }\n}\n"),
+  ]));
+  expect!("规则60 有 cancel 放行", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)\n    fun close() { scope.cancel() }\n}\n"),
+  ]), 0);
+  expect!("规则60 单例 scope 放行", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\n@Singleton\nclass A {\n    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)\n}\n"),
+  ]), 0);
+  expect!("规则60 object scope 放行", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nobject A {\n    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)\n}\n"),
+  ]), 0);
+  expect!("规则60 挂调用方 Job 放行", checkCoroutineScopeLeak(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    suspend fun go() {\n        val scope = CoroutineScope(currentCoroutineContext() + SupervisorJob())\n        scope.launch { }\n    }\n}\n"),
+  ]), 0);
+
+  // 规则 61：未释放资源
+  expect!("规则61 注册不注销必须报", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun start(ctx: Context) { ctx.registerReceiver(receiver, filter) }\n}\n"),
+  ]));
+  expect!("规则61 注册注销配对放行", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun start(ctx: Context) { ctx.registerReceiver(receiver, filter) }\n    fun stop(ctx: Context) { ctx.unregisterReceiver(receiver) }\n}\n"),
+  ]), 0);
+  expect!("规则61 粘性广播查询放行", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun q(ctx: Context) = ctx.registerReceiver(null, filter)\n}\n"),
+  ]), 0);
+  expect!("规则61 流赋值不关必须报", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun read(ctx: Context, uri: Uri) {\n        val input = ctx.contentResolver.openInputStream(uri)\n        input?.readBytes()\n    }\n}\n"),
+  ]));
+  expect!("规则61 流 use 放行", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun read(ctx: Context, uri: Uri) {\n        val input = ctx.contentResolver.openInputStream(uri)\n        input?.use { it.readBytes() }\n    }\n}\n"),
+  ]), 0);
+  expect!("规则61 链式 use 放行", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun read(ctx: Context, uri: Uri) {\n        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }\n    }\n}\n"),
+  ]), 0);
+  expect!("规则61 retriever 不 release 必须报", checkUnreleasedResource(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun meta() {\n        val retriever = MediaMetadataRetriever()\n        retriever.setDataSource(path)\n    }\n}\n"),
+  ]));
+
+  // 规则 62：静态裸集合
+  expect!("规则62 object 裸 HashMap 必须报", checkStaticBareCollection(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nobject A {\n    private val cache = HashMap<Int, ByteArray>()\n    fun get(k: Int) = cache[k]\n}\n"),
+  ]));
+  expect!("规则62 Synchronized 守卫放行", checkStaticBareCollection(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nobject A {\n    private val cache = HashMap<Int, ByteArray>()\n    @Synchronized fun get(k: Int) = cache[k]\n}\n"),
+  ]), 0);
+  expect!("规则62 Concurrent 放行", checkStaticBareCollection(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nobject A {\n    private val cache = ConcurrentHashMap<Int, ByteArray>()\n}\n"),
+  ]), 0);
+  expect!("规则62 函数内局部集合不报", checkStaticBareCollection(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nobject A {\n    fun build(): Map<Int, Int> {\n        val map = HashMap<Int, Int>()\n        return map\n    }\n}\n"),
+  ]), 0);
+
+  // 规则 63：volatile 读改写
+  expect!("规则63 volatile 累加必须报", checkVolatileRmw(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    @Volatile private var total = 0L\n    fun add(n: Long) { total += n }\n}\n"),
+  ]));
+  expect!("规则63 volatile 翻转必须报", checkVolatileRmw(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    @Volatile\n    private var paused = false\n    fun toggle() { paused = !paused }\n}\n"),
+  ]));
+  expect!("规则63 generation++ 放行", checkVolatileRmw(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    @Volatile private var generation = 0\n    fun bump() { generation++ }\n}\n"),
+  ]), 0);
+  expect!("规则63 volatile 纯赋值放行", checkVolatileRmw(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    @Volatile private var ready = false\n    fun mark() { ready = true }\n}\n"),
+  ]), 0);
+
+  // 规则 64：主线程 IO
+  expect!("规则64 Main 窗口读文件必须报", checkMainThreadIo(&[
+    fixture("app/src/main/java/a/A.kt", "package a\nclass A {\n    fun go() {\n        scope.launch(Dispatchers.Main) {\n            val bytes = file.readBytes()\n        }\n    }\n}\n"),
+  ]));
+  expect!("规则64 LaunchedEffect 直读必须报", checkMainThreadIo(&[
+    fixture("app/src/main/java/a/A.kt", "package a\n@Composable fun A() {\n    LaunchedEffect(Unit) {\n        val text = file.readText()\n    }\n}\n"),
+  ]));
+  expect!("规则64 先切 IO 放行", checkMainThreadIo(&[
+    fixture("app/src/main/java/a/A.kt", "package a\n@Composable fun A() {\n    LaunchedEffect(Unit) {\n        val text = withContext(Dispatchers.IO) { file.readText() }\n    }\n}\n"),
+  ]), 0);
+
+  // 规则 65：NEON fallback
+  expect!("规则65 arm_neon 无守卫必须报", checkNeonFallback(&[
+    fixture("core/native/src/main/cpp/dsp/x.h", "#include <arm_neon.h>\ninline float f(float32x4_t v) { return 0; }\n"),
+  ]));
+  expect!("规则65 intrinsics 无守卫必须报", checkNeonFallback(&[
+    fixture("core/native/src/main/cpp/dsp/x.h", "inline float f(const float* a) { return vld1q_f32(a)[0]; }\n"),
+  ]));
+  expect!("规则65 SteamAudio NEON 无兜底必须报", checkNeonFallback(&[
+    fixture("core/native/src/main/cpp/dsp/x.cpp", "settings.simdLevel = IPL_SIMDLEVEL_NEON;\n"),
+  ]));
+  expect!("规则65 CMake 强开 NEON 必须报", checkNeonFallback(&[
+    fixture("core/native/src/main/cpp/CMakeLists.txt", "add_compile_options(-mfpu=neon)\n"),
+  ]));
+  expect!("规则65 simd_kernels 标量尾巴被删必须报", checkNeonFallback(&[
+    fixture("core/native/src/main/cpp/dsp/simd_kernels.h", "#if defined(__ARM_NEON)\n#include <arm_neon.h>\n#define YIEYU_SIMD_NEON 1\n#else\n#define YIEYU_SIMD_NEON 0\n#endif\nvoid complex_mac() {}\nvoid dot2() {}\n"),
+  ]));
+  expect!("规则65 守卫齐全放行", checkNeonFallback(&[
+    fixture("core/native/src/main/cpp/dsp/x.h", "#if defined(__ARM_NEON)\n#include <arm_neon.h>\n#define YIEYU_SIMD_NEON 1\n#else\n#define YIEYU_SIMD_NEON 0\n#endif\n"),
+    fixture("core/native/src/main/cpp/dsp/y.cpp", "#if defined(__aarch64__) || defined(__arm__)\nsettings.simdLevel = IPL_SIMDLEVEL_NEON;\n#else\nsettings.simdLevel = IPL_SIMDLEVEL_SSE2;\n#endif\n"),
+  ]), 0);
+
+  // 规则 66：R8 keep 承重墙
+  fn r8_ok() -> Vec<SourceText> {
+    vec![
+      source_text("app/proguard-rules.pro", concat!(
+        "-keep class com.yieyu.core.nativebridge.** { *; }\n",
+        "-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }\n",
+        "-keepclassmembers enum com.yieyu.** { <fields>; }\n",
+        "-keep class com.yieyu.music.CrashActivity { *; }\n",
+        "-keep class io.github.proify.lyricon.** { *; }\n",
+        "-keep class com.dokar.quickjs.** { *; }\n",
+        "-keep class kotlin.Unit { *; }\n",
+        "-keep interface androidx.media3.session.** { *; }\n",
+        "-keepclassmembers class * implements android.os.Parcelable { public static final ** CREATOR; }\n",
+        "-keep class **$Stub { *; }\n",
+        "-keep class * extends androidx.lifecycle.ViewModel { <init>(...); }\n",
+        "-keep @kotlinx.serialization.Serializable class com.yieyu.** { *; }\n",
+        "-assumenosideeffects class android.util.Log { public static int d(...); }\n",
+        "-keepattributes LineNumberTable\n",
+      )),
+      source_text("core/native/proguard-rules.pro", concat!(
+        "-keep class com.yieyu.core.nativebridge.** { *; }\n",
+        "-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }\n",
+      )),
+      source_text("core/customsource/consumer-rules.pro", concat!(
+        "-keep class kotlin.Unit { *; }\n",
+        "-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }\n",
+        "-keep class com.dokar.quickjs.** { *; }\n",
+      )),
+    ]
+  }
+  expect!("规则66 keep 齐全放行", checkR8KeepWall(&r8_ok()), 0);
+  expect!("规则66 删 kotlin.Unit keep 必须报", checkR8KeepWall(&{
+    let mut v = r8_ok();
+    v[0].text = v[0].text.replace("-keep class kotlin.Unit { *; }\n", "");
+    v
+  }));
+  expect!("规则66 全域 keep 必须报", checkR8KeepWall(&{
+    let mut v = r8_ok();
+    v[0].text.push_str("-keep class com.yieyu.** { *; }\n");
+    v
+  }));
+  expect!("规则66 dontobfuscate 必须报", checkR8KeepWall(&{
+    let mut v = r8_ok();
+    v[0].text.push_str("-dontobfuscate\n");
+    v
+  }));
+  expect!("规则66 规则文件缺失必须报", checkR8KeepWall(&r8_ok()[..2]));
+
+  // 规则 67：审计不进包
+  expect!("规则67 构建引用 selfcheck 必须报", checkAuditNotInPackage(&[
+    source_text("app/build.gradle.kts", "tasks.register(\"x\") { commandLine(\"sh\", \"scripts/selfcheck.sh\") }"),
+  ]));
+  expect!("规则67 src/main 出现 py 必须报", checkAuditNotInPackage(&[
+    source_text("app/src/main/assets/tool.py", "print(1)"),
+  ]));
+  expect!("规则67 干净构建放行", checkAuditNotInPackage(&[
+    source_text("app/build.gradle.kts", "android { namespace = \"com.yieyu.music\" }"),
+    source_text("core/native/src/main/cpp/CMakeLists.txt", "# 由 scripts/fetch-steamaudio.sh 在构建前取"),
+  ]), 0);
+
 
   println!("—— 规则自测 ——");
   let mut failed = 0;

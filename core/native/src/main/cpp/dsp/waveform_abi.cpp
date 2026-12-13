@@ -4,6 +4,7 @@
  */
 #include "waveform_abi.h"
 
+#include <limits>
 #include <memory>
 
 #include "waveform.h"
@@ -27,7 +28,12 @@ yieyu_waveform *yieyu_waveform_create(int64_t total_frames, int bucket_count,
 
 yieyu_waveform *yieyu_waveform_create_ms(int64_t duration_ms, int sample_rate,
                                          int bucket_count, int channels) {
-    if (duration_ms <= 0 || sample_rate < 8000 || sample_rate > 768000) return nullptr;
+    // 短路顺序保证做除法时 sample_rate 已在 8k..768k；duration 过大时
+    // duration*sample_rate 会溢出 int64，先挡
+    if (duration_ms <= 0 || sample_rate < 8000 || sample_rate > 768000 ||
+        duration_ms > std::numeric_limits<int64_t>::max() / sample_rate) {
+        return nullptr;
+    }
     const int64_t total_frames = duration_ms * sample_rate / 1000;
     return yieyu_waveform_create(total_frames, bucket_count, channels);
 }
@@ -44,6 +50,10 @@ int yieyu_waveform_bucket_count(const yieyu_waveform *wave) {
 
 int64_t yieyu_waveform_total_frames(const yieyu_waveform *wave) {
     return wave == nullptr ? 0 : wave->core.total_frames();
+}
+
+int yieyu_waveform_channels(const yieyu_waveform *wave) {
+    return wave == nullptr ? 0 : wave->core.channels();
 }
 
 int64_t yieyu_waveform_feed_i16(yieyu_waveform *wave, const int16_t *in,
@@ -80,6 +90,10 @@ void yieyu_silence_reset(yieyu_silence *silence) {
 
 int64_t yieyu_silence_total_frames(const yieyu_silence *silence) {
     return silence == nullptr ? 0 : silence->core.total_frames();
+}
+
+int yieyu_silence_channels(const yieyu_silence *silence) {
+    return silence == nullptr ? 0 : silence->core.channels();
 }
 
 void yieyu_silence_set_threshold_dbfs(yieyu_silence *silence, float threshold_dbfs) {
@@ -138,13 +152,16 @@ static inline yieyu_silence *silence_of(jlong handle) {
     return reinterpret_cast<yieyu_silence *>(static_cast<intptr_t>(handle));
 }
 
-/* 两个门面的 feed 形状一致：帧数由字节数/帧宽推出，Kotlin 侧已校验整帧。 */
+/* 两个门面的 feed 形状一致：帧数由字节数/帧宽推出。声道须与 create
+ * 配置一致（内核按配置声道读样本，传错会越界），且须整帧；短路保证
+ * 算 channels*2 时 channels 已等于配置声道（1..8），不溢出不除零。 */
 template <typename Handle, typename Feed>
-static jint feed_buffer(JNIEnv *env, Handle *handle, jobject buffer, jint offset,
-                        jint length_bytes, jlong start_frame, int channels,
-                        Feed feed) {
+static jint feed_buffer(JNIEnv *env, Handle *handle, int expected_channels,
+                        jobject buffer, jint offset, jint length_bytes,
+                        jlong start_frame, int channels, Feed feed) {
     const uint8_t *addr = nullptr;
-    if (handle == nullptr || channels <= 0 ||
+    if (handle == nullptr || channels != expected_channels ||
+        length_bytes % (channels * 2) != 0 ||
         !direct_range_ok(env, buffer, offset, length_bytes, &addr)) {
         return 0;
     }
@@ -178,8 +195,10 @@ JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeWaveform_nativeFeed(
         JNIEnv *env, jobject, jlong handle, jobject buffer, jint offset,
         jint length_bytes, jlong start_frame, jint channels) {
-    return feed_buffer(env, wave_of(handle), buffer, offset, length_bytes,
-                       start_frame, channels, yieyu_waveform_feed_i16);
+    yieyu_waveform *wave = wave_of(handle);
+    return feed_buffer(env, wave, yieyu_waveform_channels(wave), buffer, offset,
+                       length_bytes, start_frame, channels,
+                       yieyu_waveform_feed_i16);
 }
 
 JNIEXPORT jfloat JNICALL
@@ -233,8 +252,10 @@ JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeSilence_nativeFeed(
         JNIEnv *env, jobject, jlong handle, jobject buffer, jint offset,
         jint length_bytes, jlong start_frame, jint channels) {
-    return feed_buffer(env, silence_of(handle), buffer, offset, length_bytes,
-                       start_frame, channels, yieyu_silence_feed_i16);
+    yieyu_silence *silence = silence_of(handle);
+    return feed_buffer(env, silence, yieyu_silence_channels(silence), buffer,
+                       offset, length_bytes, start_frame, channels,
+                       yieyu_silence_feed_i16);
 }
 
 JNIEXPORT void JNICALL

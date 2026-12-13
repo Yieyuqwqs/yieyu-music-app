@@ -39,6 +39,9 @@ typedef struct yieyu_loudness_snapshot {
 yieyu_loudness *yieyu_loudness_create(int sample_rate, int channels);
 void yieyu_loudness_destroy(yieyu_loudness *meter);
 
+/** 创建时的声道数（JNI 校验 feed 声道一致用）；NULL 返回 0 */
+int yieyu_loudness_channels(const yieyu_loudness *meter);
+
 /** 请求清零（换歌/seek 时调用）；语义见上方线程契约 */
 void yieyu_loudness_reset(yieyu_loudness *meter);
 

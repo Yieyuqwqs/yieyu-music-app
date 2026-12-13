@@ -30,8 +30,9 @@
 
 namespace yieyu {
 
-/** total_frames 上限：保证 frame*cells 不溢出 int64（cells 上限见下）。 */
-inline constexpr int64_t kWaveformMaxTotalFrames = int64_t{1} << 42;
+/** total_frames 上限：cells 上限 2^22（静音），frame*cells 与 cell*total
+ * 都 < 2^41 * 2^22 = 2^63，不溢出 int64。 */
+inline constexpr int64_t kWaveformMaxTotalFrames = int64_t{1} << 41;
 inline constexpr int kWaveformMaxChannels = 8;
 inline constexpr int kWaveformMaxBuckets = 8192;
 /** 每桶的格数：覆盖率分辨率 1/16 桶，240 桶时格栅约 8KB。 */
@@ -88,12 +89,17 @@ public:
     int64_t feed_i16(const int16_t *in, int64_t start_frame, int64_t frame_count) {
         if (in == nullptr || frame_count <= 0 || cells_ == 0) return 0;
         // 先裁到 [0, total)：用差值判界，start+count 溢出也不会误判。
+        // skip 不直接取 -start_frame（start=INT64_MIN 时溢出）：正负相加
+        // frame_count+start_frame 恒在 int64 内，据此判是否整段在 0 之前。
         int64_t skip = 0;
         if (start_frame < 0) {
-            skip = std::min(frame_count, -start_frame);
+            skip = frame_count + start_frame <= 0 ? frame_count : -start_frame;
             start_frame += skip;
             frame_count -= skip;
         }
+        // frame_count 耗尽时 start 仍可为极负，先挡再算 total-start 防溢出；
+        // skip 超总帧上限的缓冲不可能真实存在，拒绝也防 skip*channels 溢出。
+        if (frame_count <= 0 || skip > kWaveformMaxTotalFrames) return 0;
         frame_count = std::min(frame_count, total_frames_ - start_frame);
         if (frame_count <= 0) return 0;
         const int16_t *samples = in + skip * channels_;
@@ -129,7 +135,7 @@ public:
     /** 格 c 的起始帧（c == cells 时返回 total_frames）。 */
     int64_t cell_begin(int64_t cell) const {
         if (cell >= cells_) return total_frames_;
-        // ceil(cell * total / cells)，cell*total < 2^22 * 2^42 不溢出
+        // ceil(cell * total / cells)，cell*total < 2^22 * 2^41 不溢出 int64
         return (cell * total_frames_ + cells_ - 1) / cells_;
     }
 
@@ -187,6 +193,7 @@ public:
     }
 
     int bucket_count() const { return buckets_; }
+    int channels() const { return grid_.channels(); }
     int64_t total_frames() const { return grid_.total_frames(); }
     float coverage() const { return grid_.coverage(); }
 
@@ -257,7 +264,9 @@ public:
                    int window_ms) {
         if (sample_rate < 8000 || sample_rate > 768000) return false;
         if (window_ms < 1 || window_ms > 1000) return false;
-        if (min_silence_ms < 0 || confirm_ms < 0) return false;
+        // total 先卡在格栅上限内，后面 total+window/cells 换算才不溢出
+        if (min_silence_ms < 0 || confirm_ms < 0 || total_frames < 1 ||
+            total_frames > kWaveformMaxTotalFrames) return false;
         int64_t window_frames = std::max<int64_t>(
                 1, static_cast<int64_t>(sample_rate) * window_ms / 1000);
         // 超长曲目自动加宽窗封顶格数，边界误差随之变大但内存有界。
@@ -299,6 +308,7 @@ public:
         }
     }
 
+    int channels() const { return grid_.channels(); }
     int64_t total_frames() const { return grid_.total_frames(); }
     float coverage() const { return grid_.coverage(); }
 

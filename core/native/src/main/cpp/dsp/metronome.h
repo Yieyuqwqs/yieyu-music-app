@@ -54,6 +54,9 @@ public:
     }
     float bpm() const { return bpm_.load(std::memory_order_relaxed); }
 
+    /** 配置声道数（JNI 容量校验 frames*channels 用） */
+    int channels() const { return channels_; }
+
     /** 每小节拍数 1..12；accent_mask 第 i 位=第 i 拍重音（默认只重第一拍） */
     bool setBeatsPerBar(int beats, int accent_mask) {
         if (beats < 1 || beats > kMaxBeatsPerBar) return false;

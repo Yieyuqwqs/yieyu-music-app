@@ -453,8 +453,9 @@ object MusicAlarmPlayer {
     private var fadeJob: Job? = null
     private var watchJob: Job? = null
 
+    /** 上次成功开播时刻；null = 没有进行中的闹钟轮次（去重窗口未开） */
     @Volatile
-    private var startedAtElapsedMs: Long = 0L
+    private var startedAtElapsedMs: Long? = null
 
     fun start(
         context: Context,
@@ -462,9 +463,9 @@ object MusicAlarmPlayer {
         library: LibraryRepository,
     ): AlarmStartOutcome {
         val now = SystemClock.elapsedRealtime()
-        if (fadeJob?.isActive == true &&
-            now - startedAtElapsedMs < DEDUPE_WINDOW_MS
-        ) {
+        // 去重只看开播时间窗，不看 fadeJob 是否活着：fade=0（或很短）时
+        // 渐强协程立刻结束，靠它存活去重会让后到的服务/全屏页重复开播
+        if (startedAtElapsedMs?.let { now - it < DEDUPE_WINDOW_MS } == true) {
             return AlarmStartOutcome()
         }
         MusicAlarmStore.init(context)
@@ -577,6 +578,8 @@ object MusicAlarmPlayer {
         fadeJob = null
         watchJob?.cancel()
         watchJob = null
+        // 本轮已由用户终结：关掉去重窗口，贪睡到点/下一次闹钟不被误挡
+        startedAtElapsedMs = null
         player.setAlarmFadeFactor(1f)
         player.pause()
     }
@@ -587,6 +590,7 @@ object MusicAlarmPlayer {
         fadeJob = null
         watchJob?.cancel()
         watchJob = null
+        startedAtElapsedMs = null
         player.setAlarmFadeFactor(1f)
     }
 

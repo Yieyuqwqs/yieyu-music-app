@@ -37,6 +37,8 @@
 #include <cstring>
 #include <new>
 
+#include "simd_kernels.h"
+
 namespace yieyu {
 namespace vinyl {
 
@@ -124,11 +126,9 @@ struct Up2 {
         for (int i = 0; i < n; ++i) {
             for (int k = kHalfTaps - 1; k > 0; --k) h[k] = h[k - 1];
             h[0] = x[i];
+            // 偶/奇两相共用同一段历史：dot2 一次载入喂两路（NEON/部分和）
             float e = 0.f, o = 0.f;
-            for (int k = 0; k < kHalfTaps; ++k) {
-                e += hb.e[k] * h[k];
-                o += hb.o[k] * h[k];
-            }
+            simd::dot2(hb.e, hb.o, h, kHalfTaps, &e, &o);
             out[2 * i] = e * 2.f;      // 零插值要补 2 倍增益
             out[2 * i + 1] = o * 2.f;
         }
@@ -157,8 +157,8 @@ struct Down2 {
             }
             he[0] = even;
             ho[0] = odd;
-            float acc = 0.f;
-            for (int k = 0; k < kHalfTaps; ++k) acc += hb.e[k] * he[k] + hb.o[k] * ho[k];
+            const float acc = simd::dot(hb.e, he, kHalfTaps) +
+                              simd::dot(hb.o, ho, kHalfTaps);
             out[m] = acc;
         }
     }
@@ -170,10 +170,8 @@ struct Down2 {
 struct Biquad {
     float b0 = 0.f, b1 = 0.f, b2 = 0.f, a1 = 0.f, a2 = 0.f;
     float x1 = 0.f, x2 = 0.f, y1 = 0.f, y2 = 0.f;
-    bool lowpass = true;
 
     void setup(bool lp, double freq, double q, double rate) {
-        lowpass = lp;
         const double w0 = 2.0 * kPi * freq / rate;
         const double al = std::sin(w0) / (2.0 * q);
         const double c = std::cos(w0);
@@ -380,8 +378,10 @@ private:
         const float a = smoothAmount_;
         tubeGain_ = std::pow(10.f, a);                                   // 1 .. 10
         tubeBias_ = std::max(0.09f, std::min(0.35f, 0.6f / tubeGain_));  // 偏置随驱动联动
-        const float tb = std::tanh(tubeGain_ * tubeBias_);
-        tubeNorm_ = tubeGain_ * (1.f - tb * tb);
+        // tanh(g*b) 是每 chunk 的常数：缓存下来，shape/antideriv 在
+        // 4x 过采样率上逐样本调用，不能每样本重算一遍 tanh。
+        tubeDc_ = std::tanh(tubeGain_ * tubeBias_);
+        tubeNorm_ = tubeGain_ * (1.f - tubeDc_ * tubeDc_);
         if (!(tubeNorm_ > 1e-4f)) tubeNorm_ = 1e-4f;
         tubeMakeup_ = std::pow(10.f, 0.4f * a * a / 20.f);
         const float hissDb = -86.f + 40.f * a;
@@ -401,17 +401,15 @@ private:
     // y = (tanh(g(x+b)) - tanh(gb)) / k，小信号增益归一
     float shape(float x) const {
         const float t = std::tanh(tubeGain_ * (x + tubeBias_));
-        const float dc = std::tanh(tubeGain_ * tubeBias_);
-        return (t - dc) / tubeNorm_;
+        return (t - tubeDc_) / tubeNorm_;
     }
 
     // 反导数：F(x) = [ln cosh(g(x+b))/g - tanh(gb)·x] / k
     float antideriv(float x) const {
-        const float dc = std::tanh(tubeGain_ * tubeBias_);
         const float v = tubeGain_ * (x + tubeBias_);
         const float av = std::fabs(v);
         const float lncosh = av + std::log1p(std::exp(-2.f * av)) - 0.6931472f;
-        return (lncosh / tubeGain_ - dc * x) / tubeNorm_;
+        return (lncosh / tubeGain_ - tubeDc_ * x) / tubeNorm_;
     }
 
     // 一阶 ADAA：y = (F(x) - F(x_prev)) / (x - x_prev)
@@ -473,14 +471,17 @@ private:
                 p3 += w3; if (p3 > 2.0 * kPi) p3 -= 2.0 * kPi;
                 dr += (static_cast<double>(rnd(ch)) - 0.5) * 1e-4;
                 dr *= 0.9995;
-                double dl = baseDelay_ + A1 * std::sin(p1) + A3 * std::sin(p3 + 0.7)
-                            + A2 * std::sin(p2) + dr * A1;
+                // 相位用 double 累积防长时漂移，sin 本身 float 精度足够：
+                // dl 误差 ~A1*1e-7 样本，远低于 Lagrange 插值误差。
+                double dl = baseDelay_ + A1 * std::sin((float) p1) +
+                            A3 * std::sin((float) (p3 + 0.7)) +
+                            A2 * std::sin((float) p2) + dr * A1;
                 // Lagrange 读 [pos-2, pos+3]：dl 须 >=4 不读未来、<=len-8 不读已覆盖
                 if (!(dl >= 4.0)) dl = 4.0;
                 if (dl > static_cast<double>(kDelayLen - 8)) dl = static_cast<double>(kDelayLen - 8);
                 buf[w] = d[i];
                 const float y = lagrange6(buf, kDelayLen, static_cast<double>(w) - dl);
-                d[i] = y * static_cast<float>(1.0 + 0.023 * a * std::sin(p1 + 1.3));
+                d[i] = y * static_cast<float>(1.0 + 0.023 * a * std::sin((float) (p1 + 1.3)));
                 w = (w + 1) & kDelayMask;
             }
             delayW_[ch] = w; wowPhase_[ch] = p1; flutPhase_[ch] = p2;
@@ -614,6 +615,7 @@ private:
     float smoothAmount_ = 0.f;
     float tubeGain_ = 1.f;
     float tubeBias_ = 0.35f;
+    float tubeDc_ = 0.33637554f;  // tanh(1*0.35)，updateDerived 每 chunk 刷新
     float tubeNorm_ = 1.f;
     float tubeMakeup_ = 1.f;
     float hissGain_ = 0.f;

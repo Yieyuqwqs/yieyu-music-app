@@ -188,7 +188,13 @@ class NoiseMixController @Inject constructor(
             runCatching { track.stop() }
             runCatching { track.release() }
             synchronized(this) {
-                if (thread === Thread.currentThread()) thread = null
+                if (thread === Thread.currentThread()) {
+                    thread = null
+                    // 退出竞态复查：淡出/静默退出途中用户重新打开时，
+                    // ensureThread 看到本线程还活着会直接返回；
+                    // 不在这里补拉新线程，底噪就静默死到下次状态变化
+                    if (threadWanted) ensureThread()
+                }
             }
         }
     }

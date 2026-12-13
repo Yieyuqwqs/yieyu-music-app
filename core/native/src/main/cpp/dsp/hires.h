@@ -23,6 +23,7 @@
 #define YIEYU_HIRES_H
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -36,7 +37,7 @@ namespace yieyu {
 
 class HiresCore {
 public:
-    static const int kTaps = 48;
+    static constexpr int kTaps = 48;
 
     bool configure(int in_rate, int channels, int out_rate) {
         if (channels < 1 || channels > 2) return false;
@@ -83,21 +84,15 @@ public:
         hist_l_ = std::move(hist_l);
         hist_r_ = std::move(hist_r);
         hist_size_ = hist_size;
-        reset();
+        clear_state();
+        reset_pending_.store(false, std::memory_order_relaxed);
         configured_ = true;
         return true;
     }
 
-    void reset() {
-        std::fill(hist_l_.begin(), hist_l_.end(), 0.0f);
-        std::fill(hist_r_.begin(), hist_r_.end(), 0.0f);
-        write_ = 0;
-        total_ = 0;
-        // 先攒够 kTaps 个样本再开始输出：保证第一块就有完整的历史窗口
-        next_pos_ = (double) kTaps;
-        last_rejected_ = false;
-        last_needed_ = 0;
-    }
+    /** 任意线程可调：只置标志，音频线程在下一块 process 开头真正清状态
+     * （与 crossfeed/expander 等内核同一做法，避免与 process 并发踩历史环） */
+    void reset() { reset_pending_.store(true, std::memory_order_release); }
 
     bool ready() const { return configured_; }
     int in_rate() const { return in_rate_; }
@@ -137,6 +132,9 @@ public:
     int process_i16(const int16_t *in, int in_frames, int16_t *out, int out_capacity_frames) {
         if (!configured_ || in == nullptr || out == nullptr) return 0;
         if (in_frames <= 0 || out_capacity_frames < 0) return 0;
+        // 延迟 reset 先落地再算容量：pending 依赖 total_/next_pos_，
+        // 用清零前状态算会误拒/误放
+        if (reset_pending_.exchange(false, std::memory_order_acq_rel)) clear_state();
         // 容量不足整块拒绝、不消费输入：原先中途 return 会丢弃剩余输入，
         // 且下一块继续写历史会覆盖尚未输出的窗口。调用方查
         // last_block_rejected()/last_needed_frames() 扩容后重喂同一块。
@@ -174,6 +172,18 @@ public:
     unsigned long long produced_total() const { return produced_total_; }
 
 private:
+    /** 真正清状态：只在 configure 与音频线程 process 开头调用 */
+    void clear_state() {
+        std::fill(hist_l_.begin(), hist_l_.end(), 0.0f);
+        std::fill(hist_r_.begin(), hist_r_.end(), 0.0f);
+        write_ = 0;
+        total_ = 0;
+        // 先攒够 kTaps 个样本再开始输出：保证第一块就有完整的历史窗口
+        next_pos_ = (double) kTaps;
+        last_rejected_ = false;
+        last_needed_ = 0;
+    }
+
     static bool build_kernel(int l, int in_rate, int out_rate, std::vector<float> &kernel) {
         const size_t count = (size_t) l * (size_t) kTaps;
         try {
@@ -267,6 +277,7 @@ private:
     long long total_ = 0;
     double next_pos_ = 0.0;
     unsigned long long produced_total_ = 0;
+    std::atomic<bool> reset_pending_{false};
     bool last_rejected_ = false;
     int last_needed_ = 0;
 };
