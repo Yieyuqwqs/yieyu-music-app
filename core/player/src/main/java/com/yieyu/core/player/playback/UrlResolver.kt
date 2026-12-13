@@ -111,11 +111,22 @@ object ResolveRace {
     /** 预算高出 callTimeout 的余量：让在飞请求自己超时报真实原因 */
     const val LANE_BUDGET_SLACK_MS = 500L
 
-    /** 平台直连通道预算：单请求为主，对齐 callTimeout + 余量 */
-    const val DIRECT_LANE_BUDGET_MS = UNDERLYING_CALL_TIMEOUT_MS + LANE_BUDGET_SLACK_MS
+    /**
+     * 平台直连通道预算：哔哩 pagelist→playurl、酷狗 playInfo→wwwapi
+     * 都是两跳串行请求，每跳 callTimeout 10 秒；预算只给一跳时
+     * 两跳各 6 秒（各自正常）也会被通道预算掐死、本可成功的直连
+     * 被截走。预算容两跳 + 余量。
+     */
+    const val DIRECT_LANE_BUDGET_MS =
+        2 * UNDERLYING_CALL_TIMEOUT_MS + LANE_BUDGET_SLACK_MS
 
-    /** 解析网关通道预算：梯子多档串行，须高于单请求 callTimeout */
-    const val GATEWAY_LANE_BUDGET_MS = 12_000L
+    /**
+     * 解析网关通道预算：梯子多档串行（单步实测约 1.2–1.7 秒、
+     * 单请求 callTimeout 10 秒封顶慢滴），总预算封顶防网关慢失败
+     * 把后面的脚本堵到分钟级；20 秒够梯子正常走完多档，
+     * 又不让秒播等一台挂死的网关。
+     */
+    const val GATEWAY_LANE_BUDGET_MS = 20_000L
 
     /**
      * 自定义音源通道预算：与脚本总预算（全部脚本 × 音质梯子，

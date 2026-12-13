@@ -468,21 +468,27 @@ internal fun parseQqVkey(root: JsonObject, tiers: List<QqTier>): QqVkeyBatch {
             root.int("code"),
         )
     val retcode = data.int("retcode")
-    val sip = ((data["sip"] as? JsonArray)?.firstOrNull()
-        as? kotlinx.serialization.json.JsonPrimitive)?.content
-        ?.takeIf { it.isNotBlank() }
+    // sip 是可用域名列表：逐个试，首项为空/形态不对不判整批无链
+    val sips = ((data["sip"] as? JsonArray)
+        ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+        .orEmpty())
+        .filter { it.isNotBlank() }
     val infos = ((data["midurlinfo"] as? JsonArray)?.mapNotNull { it as? JsonObject })
         .orEmpty()
     val urlByTier = HashMap<QqTier, String>()
     infos.forEachIndexed { index, info ->
         val purl = info.str("purl")?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
-        if (sip == null) return@forEachIndexed
+        // 拼接结果必须真的是 http(s) 直链：notaurl+purl 这类形态
+        // 冒充成功会截走网关/脚本后续通道
+        val url = sips.firstNotNullOfOrNull { sip ->
+            (sip + purl).takeIf { SourceProtocol.isValidHttpUrl(sip + purl) }
+        } ?: return@forEachIndexed
         val named = info.str("filename") ?: purl
         val tier = tiers.firstOrNull { named.startsWith(it.prefix) }
             ?: tiers.getOrNull(index)
             ?: return@forEachIndexed
         // 同档多条只留第一条（服务端优先序）
-        if (tier !in urlByTier) urlByTier[tier] = sip + purl
+        if (tier !in urlByTier) urlByTier[tier] = url
     }
     return QqVkeyBatch(
         entries = tiers.map { QqVkeyEntry(it, urlByTier[it]) },

@@ -197,6 +197,19 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
      * 外推步长是行距（行高 + Arrangement 间距）不是行高：间距不算进去，
      * 远距离 seek 时偏差按每行一个间距系统性低估，弹簧追半天追不上。
      */
+    /**
+     * item 的视觉 offset（列表视口坐标）：visibleItemsInfo.offset
+     * 以 contentPadding 起点为原点（viewportStartOffset =
+     * -beforeContentPadding），视觉位置 = offset - viewportStartOffset。
+     * 此前三处测量都拿原始 offset 当视口坐标，当前行系统性沉底
+     * 恰好一个 contentPadding 量（≥半个视口，压在列表底边），
+     * 落点复查用同一套错坐标还盖章通过——居中改多少轮都不对
+     * 的根因。坐标转换只此一处，三处测量共用。
+     */
+    private fun visualOffsetPx(
+        item: androidx.compose.foundation.lazy.LazyListItemInfo,
+    ): Int = item.offset - listState.layoutInfo.viewportStartOffset
+
     private fun deltaPx(
         targetIndex: Int,
         desiredCenterPx: Float,
@@ -209,12 +222,13 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
         return anchor?.let {
             val estimatePx =
                 estimatedItemPxNative(visible, estimatedItemPx) + itemSpacingPx
+            val anchorOffsetPx = visualOffsetPx(it)
             when {
                 NativeLyricCenter.isAvailable -> NativeLyricCenter.estimatedDeltaPx(
-                    targetIndex, it.index, it.offset, it.size,
+                    targetIndex, it.index, anchorOffsetPx, it.size,
                     estimatePx, desiredCenterPx,
                 )
-                else -> it.offset + it.size / 2f +
+                else -> anchorOffsetPx + it.size / 2f +
                     (targetIndex - it.index) * estimatePx - desiredCenterPx
             }
         }
@@ -268,7 +282,7 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
         desiredCenterPx: Float,
     ): Float? = listState.layoutInfo.visibleItemsInfo
         .firstOrNull { it.index == targetIndex }
-        ?.let { lyricLandingDeltaPx(it.offset, it.size, desiredCenterPx) }
+        ?.let { lyricLandingDeltaPx(visualOffsetPx(it), it.size, desiredCenterPx) }
 
     /**
      * 精确吸附到中心：不在可见区先粗落点进布局，再按实测偏差
@@ -296,7 +310,7 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                     )
                 }
                 else -> {
-                    val delta = item.offset + item.size / 2f - desiredCenterPx
+                    val delta = visualOffsetPx(item) + item.size / 2f - desiredCenterPx
                     programmatic { listState.scrollBy(delta) }
                     return
                 }
@@ -354,6 +368,28 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
         val capMs = (scrollDurationMs * 4f).coerceAtLeast(MIN_SPRING_CAP_MS)
         var elapsedMs = 0f
         var lastFrameNanos = withFrameNanos { it }
+        // 程序滚动标志整段运行只置一次：逐帧 true→false 翻转
+        // snapshot state 会让整列可见行每帧两次重组、模糊 effect
+        // 反复重启，弹簧本身丝滑也读成僵硬
+        // 远距离 seek/拖远返回：偏差超一屏先粗落点到邻近再
+        // 弹簧，峰值速度不再无上限整列飞掠
+        val farDelta = deltaPx(
+            targetIndexState.value, desiredCenterState.value,
+            estimatedItemPx, itemSpacingPx,
+        )
+        when {
+            farDelta != null &&
+                abs(farDelta) > contentPaddingState.value * 1.5f -> {
+                snapToCenter(
+                    targetIndexState.value, desiredCenterState.value,
+                    contentPaddingState.value, estimatedItemPx,
+                )
+                velocityPxPerSec = 0f
+            }
+            else -> Unit
+        }
+        programmaticScroll = true
+        try {
         while (elapsedMs < capMs) {
             val frameNanos = withFrameNanos { it }
             val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f)
@@ -377,7 +413,7 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
             ) ?: continue
             when {
                 NativeLyricCenter.settled(delta, velocityPxPerSec) -> {
-                    programmatic { listState.scrollBy(delta) }
+                    listState.scrollBy(delta)
                     velocityPxPerSec = 0f
                     return true
                 }
@@ -388,10 +424,15 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                         dtSec,
                         omega,
                     )
-                    programmatic { listState.scrollBy(step) }
+                    listState.scrollBy(step)
                     velocityPxPerSec = velocity
                 }
             }
+        }
+        } finally {
+            programmaticScroll = false
+            programmaticGraceUntilMs =
+                System.currentTimeMillis() + PROGRAMMATIC_GRACE_MS
         }
         snapToCenter(
             targetIndex = targetIndexState.value,
@@ -433,8 +474,10 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                 attemptedTargetIndex = targetIndex
                 val total = listState.layoutInfo.totalItemsCount
                 when {
-                    targetIndex < 0 ||
-                        (total > 0 && targetIndex >= total) -> true
+                    // total==0：无歌词时 LazyColumn 未挂载，
+                    // 对未挂载 listState 调 scrollToItem 会崩
+                    total == 0 || targetIndex < 0 ||
+                        targetIndex >= total -> true
                     // 落点复查没过：精确吸附纠偏，不再走弹簧慢慢追
                     rechecks > 0 -> {
                         snapToCenter(
@@ -501,8 +544,8 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                             // 复查期间已换行：新请求已在 collect 队列，
                             // 交给下一轮弹簧自然跟随，不吸附跳过去
                             targetIndex != attemptedTargetIndex -> true
-                            targetIndex < 0 ||
-                                (total > 0 && targetIndex >= total) -> true
+                            total == 0 || targetIndex < 0 ||
+                                targetIndex >= total -> true
                             else -> !lyricLandingNeedsRecheck(
                                 measuredLandingDeltaPx(
                                     targetIndex,
@@ -519,7 +562,9 @@ class LyricCenterState internal constructor(val listState: LazyListState) {
                         verified == true ||
                             rechecks >= MAX_LANDING_RECHECKS -> return
                         verified == false -> rechecks++
-                        else -> Unit
+                        // 手动接管打断：清复查计数，停稳回位走弹簧
+                        // 丝滑滑回，不走吸附瞬间跳一下
+                        else -> rechecks = 0
                     }
                 }
             }
@@ -581,11 +626,17 @@ fun rememberLyricCenterState(
                     center.fingerDown = true
                     center.fingerDownAtMs = System.currentTimeMillis()
                 }
-                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                is DragInteraction.Stop -> {
                     center.fingerDown = false
                     center.fingerDownAtMs = 0L
                     center.manualPauseUntilMs =
                         System.currentTimeMillis() + MANUAL_PAUSE_MS
+                }
+                // Cancel 多为横滑翻页/手势被系统接管，不是用户
+                // 在浏览歌词：不起 3 秒暂停误伤回页跟随
+                is DragInteraction.Cancel -> {
+                    center.fingerDown = false
+                    center.fingerDownAtMs = 0L
                 }
                 else -> Unit
             }

@@ -149,11 +149,20 @@ class LyricAppearanceViewModel @Inject constructor(
 
     // ---- 当前行位置 ----
 
+    // 点选屏幕居中选项联动清偏移：存量 +50% 偏移不清，选了
+    // 基于屏幕当前行仍钉在最底下，看着像设置失灵
     fun setCenterBasis(basis: LyricCenterBasis) =
-        update { it.copy(lyricCenterBasis = basis) }
+        update {
+            it.copy(lyricCenterBasis = basis, lyricCenterOffsetPercent = 0f)
+        }
 
     fun setCenterReference(reference: LyricCenterReference) =
-        update { it.copy(lyricCenterReference = reference) }
+        update {
+            it.copy(
+                lyricCenterReference = reference,
+                lyricCenterOffsetPercent = 0f,
+            )
+        }
 
     /**
      * 一键回屏幕正中心：参照/基准/偏移三项原子对齐。

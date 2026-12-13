@@ -90,16 +90,16 @@ abstract class AppModule {
             runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
         }
 
-        // 非网关通道的串行预算与底层 callTimeout 对齐（ResolveRace
-        // 单一事实源，预算本身已含余量）：直连单请求对齐 10 秒
-        // callTimeout；自定义是多请求脚本，预算对齐脚本总预算、
-        // 不套单请求 callTimeout（沙箱自己钳单请求超时并在取消时
-        // 真关 socket），否则梯子多档会被掐死。网关旧路不套预算：
-        // 等它跑完，慢响应不被封顶掐死（真机已验证）。
+        // 每条通道都有总预算（ResolveRace 单一事实源，预算本身已含
+        // 余量）：直连容两跳串行请求；网关梯子多档串行给 20 秒
+        // 封顶——此前网关不套预算，网关慢失败时后面的脚本被堵到
+        // 分钟级、秒播无从谈起；自定义是多请求脚本，预算对齐脚本
+        // 总预算、不套单请求 callTimeout（沙箱自己钳单请求超时并
+        // 在取消时真关 socket），否则梯子多档会被掐死。
         private fun channelBudgetMs(channel: ResolveChannel): Long = when (channel) {
             ResolveChannel.DIRECT -> ResolveRace.DIRECT_LANE_BUDGET_MS
             ResolveChannel.CUSTOM -> ResolveRace.CUSTOM_LANE_BUDGET_MS
-            ResolveChannel.GATEWAY -> error("网关旧路不套通道预算")
+            ResolveChannel.GATEWAY -> ResolveRace.GATEWAY_LANE_BUDGET_MS
         }
 
         @Provides
@@ -151,23 +151,40 @@ abstract class AppModule {
             val chainStartedAt = System.currentTimeMillis()
             val failures = mutableListOf<String>()
             var resolvedUrl: PlayUrl? = null
+            // 加密链只作全计划兜底：网关回 ekey 的链可能真加密解不开，
+            // 当普通成功立即停链会把后面脚本/直连的明文链截走。
+            // 先记下、继续串行试其余通道，全程无明文才用它试播
+            // （ekey 有时只是误报、文件其实明文，所以不直接拒绝）。
+            var encryptedFallback: PlayUrl? = null
             for (channel in plan.channels) {
                 try {
-                    val resolved = when (channel) {
-                        // 传整首歌：解析要用歌自己的平台（song.source），
-                        // 不能用全局设置；网关旧路无预算、等它跑完
-                        ResolveChannel.GATEWAY ->
-                            getPlayUrl(song, quality).getOrThrow()
-                        else -> withTimeout(channelBudgetMs(channel)) {
-                            channelProviders.firstOrNull { it.channel == channel }
+                    val resolved = withTimeout(channelBudgetMs(channel)) {
+                        when (channel) {
+                            // 传整首歌：解析要用歌自己的平台（song.source），
+                            // 不能用全局设置
+                            ResolveChannel.GATEWAY ->
+                                getPlayUrl(song, quality).getOrThrow()
+                            else -> channelProviders
+                                .firstOrNull { it.channel == channel }
                                 ?.resolve(song, quality)
                         }
                     }
-                    if (resolved != null) {
-                        resolvedUrl = resolved
+                    // 空链/已过期链不算成功：形式上返回了、播必然失败，
+                    // 继续下一通道而不是截走后面的明文机会
+                    val usable = resolved?.takeIf {
+                        it.url.isNotBlank() &&
+                            (it.expiresAt == null ||
+                                it.expiresAt > System.currentTimeMillis())
+                    }
+                    if (usable != null && !usable.encrypted) {
+                        resolvedUrl = usable
                         break
                     }
-                    failures += "${channel.label}：暂无可用解析"
+                    if (usable != null && encryptedFallback == null) {
+                        encryptedFallback = usable
+                    }
+                    failures += "${channel.label}：" +
+                        if (usable != null) "只有加密直链" else "暂无可用解析"
                 } catch (e: TimeoutCancellationException) {
                     // 通道预算超时 vs 整场被取消（切歌）：后者上下文已
                     // inactive，原样上抛；前者只算这一通道失败、继续串行。
@@ -186,7 +203,7 @@ abstract class AppModule {
                         (e.message ?: e.javaClass.simpleName)
                 }
             }
-            val playUrl = resolvedUrl ?: run {
+            val playUrl = resolvedUrl ?: encryptedFallback ?: run {
                 logWarn(LogRedactor.redact(
                         "resolve all-failed platform=${song.source.name} " +
                             "quality=${quality.name} failures=${failures.joinToString(";")}",

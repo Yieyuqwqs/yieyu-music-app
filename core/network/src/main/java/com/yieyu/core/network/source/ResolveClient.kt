@@ -173,7 +173,11 @@ class ResolveClient internal constructor(
             ResolveKind.IKUN
         }
         return try {
-            resolveByKind(kind, platform, songId, quality)
+            resolveByKind(kind, platform, songId, quality).also {
+                // 乐观直发成功即定型写缓存：此前只在重探后才写，
+                // 地址形态猜错时每首歌都先打错协议再重探
+                rememberKind(kind, sigHash)
+            }
         } catch (e: WrongResolveKind) {
             // 服务端换了类型而缓存还是旧的：重新探测，类型真变了才
             // 用新类型重试一次；没变就把原始失败如实抛，不空转
@@ -270,7 +274,12 @@ class ResolveClient internal constructor(
                         e.cause,
                     )
                 }
-                if (e.code == 400) throw e
+                // 400 多为这一档 quality 词不被网关支持：降档继续试，
+                // 不把整条梯子判死（平台不支持/id 空的 400 在进梯子前已抛）
+                if (e.code == 400) {
+                    lastError = e
+                    continue
+                }
                 // 瞬时断连同档已重试一次仍断：网关/网络层面断了，
                 // 降档只会逐档连环打，停梯子如实上抛
                 if (SourceProtocol.isTransientGatewayError(e)) throw e
@@ -607,11 +616,15 @@ class ResolveClient internal constructor(
         var httpCode = 0
         val text = try {
             withContext(Dispatchers.IO) {
-                // 可取消执行：切歌取消时真关 socket。
-                // 不再套 10 秒 callTimeout：最初版本用的是客户端
-                // connect12/read20/write20 秒口径，网关慢响应
-                // （移动网络下单步可达数秒）不该被总时长一刀切。
-                client.executeCancellable(request) { response ->
+                // 可取消执行：切歌取消时真关 socket。单请求 callTimeout
+                // 封顶：read 超时只是字节间隔，慢滴响应（间隔 <20 秒）
+                // 永不超时，一档就能把整条链挂死；10 秒够移动网络
+                // 单步往返（实测约 1.2–1.7 秒），梯子总时长另有
+                // 通道预算封顶（见 AppModule）。
+                client.newBuilder()
+                    .callTimeout(CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build()
+                    .executeCancellable(request) { response ->
                     httpCode = response.code
                     // 限长读：解析响应就是一小段 JSON，超限的一律当坏响应，
                     // 不能让一台坏服务用几百 MB 把内存顶爆。
@@ -648,7 +661,11 @@ class ResolveClient internal constructor(
             if (httpCode == SourceProtocol.CODE_RATE_LIMITED) {
                 throw SourceError(httpCode, "解析网关请求过于频繁，请稍后再试")
             }
-            throw SourceError(502, "解析服务返回的不是 JSON（地址填错或被反代改写）")
+            // 非 JSON 多为认错后端（LX 网关对 IKUN 路径回 HTML 404）：
+            // 触发重新探测换协议，而不是整条梯子打错协议打满
+            throw WrongResolveKind(
+                SourceError(502, "解析服务返回的不是 JSON（地址填错或被反代改写）"),
+            )
         }
         val msg = root.str("message") ?: root.str("msg")
         val code = root.int("code")
@@ -666,10 +683,20 @@ class ResolveClient internal constructor(
         // 只在「确实失败」时才按鉴权错误处理，避免成功响应里带鉴权字样被误杀。
         val failed = code != null && !SourceProtocol.isSuccess(code)
         val authFailed = code == SourceProtocol.CODE_UNAUTHORIZED || code == 401 ||
+            httpCode == SourceProtocol.CODE_UNAUTHORIZED || httpCode == 401 ||
             (failed && root.bool("valid") != true &&
                 msg?.contains("密钥") == true)
         if (authFailed) {
             throw SourceError(SourceProtocol.CODE_UNAUTHORIZED, msg ?: "解析服务拒绝了请求（鉴权失败）")
+        }
+        // HTTP 层失败且业务码没说成功：按 HTTP 状态分类上抛。
+        // 此前只认业务码，HTTP 403/400 无 code 时变 502 逐档打满梯子。
+        if (httpCode >= 400 && !SourceProtocol.isSuccess(code)) {
+            throw SourceError(
+                normalizeCode(httpCode),
+                msg?.lineSequence()?.first()?.take(160)
+                    ?: "解析服务 HTTP $httpCode",
+            )
         }
         return root
     }

@@ -465,14 +465,16 @@ object SourceProtocol {
 
     /**
      * LX-Source 信封特征：源清单的 source 对象，或解析响应的
-     * data/ext/msg 组合且没有 IKUN 的 message/url/ekey。
+     * data/ext 字段且没有 IKUN 的 message/url/ekey。msg 两边都用，
+     * 只带 msg 的失败响应不能判成 LX（IKUN 无版权失败就是这形态，
+     * 误判会触发无谓重探、把原始失败原因换掉）。
      * 用途：缓存的服务类型过期后乐观直发，响应形态对不上就立刻
      * 重新探测，而不是把整条降档梯子串行试完才发现认错了后端。
      */
     fun looksLikeLxEnvelope(root: JsonObject): Boolean =
         root["source"] is JsonObject ||
             (!looksLikeIkunEnvelope(root) &&
-                (root["data"] != null || root["ext"] != null || root["msg"] != null))
+                (root["data"] != null || root["ext"] != null))
 
     /**
      * 一轮探测的定型判定：IKUN 信封命中优先（与串行探测时一致），

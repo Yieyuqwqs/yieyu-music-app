@@ -92,10 +92,17 @@ object LxProtocol {
      */
     fun qualityLadder(requested: AudioQuality, declared: List<String>): List<String> {
         val want = qualityWord(requested)
-        // 声明词原样派发，排序看归一后的档位；认不出的词不进梯子
-        val known = declared.distinct()
+        // 声明词原样派发（大小写不改，服务端可能敏感），排序看归一
+        // 后的档位；同档异写（320k/320）只留第一个，不重跑脚本。
+        // 认不出的词排在已知梯子之后也试：脚本声明 jymaster/sky
+        // 这类自有词时，派发宿主造的词永远对不上它自己的服务端。
+        val known = declared
             .mapNotNull { word -> normalizeQualityWord(word)?.let { word to it } }
-        if (known.isEmpty()) return listOf(want)
+            .distinctBy { it.second }
+        val unknown = declared
+            .filter { normalizeQualityWord(it) == null }
+            .distinct()
+        if (known.isEmpty()) return unknown.ifEmpty { listOf(want) }
         val wantRank = QUALITY_RANK[want] ?: 2
         val usable = known
             .filter { (QUALITY_RANK[it.second] ?: -1) in 0..wantRank }
@@ -103,12 +110,13 @@ object LxProtocol {
             .map { it.first }
         // 声明的档全比请求高（比如只要 flac24bit）：也给它一次机会用最低声明档，
         // 总比直接放弃强；实际音质按尝试的词回报，不冒充请求档。
-        return usable.ifEmpty {
+        val ladder = usable.ifEmpty {
             listOf(
                 known.minByOrNull { QUALITY_RANK[it.second] ?: Int.MAX_VALUE }?.first
                     ?: want,
             )
         }
+        return ladder + unknown
     }
 
     /**
@@ -162,7 +170,13 @@ object LxProtocol {
         return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
     }
 
-    /** 一次动作派发的请求信封（宿主 → 脚本 handler） */
+    /**
+     * 一次动作派发的请求信封（宿主 → 脚本 handler）。
+     * musicUrl 的 info = {type, musicInfo}；lyric/pic 按落雪约定
+     * info 就是 musicInfo 本身——两种读法都给：字段平铺在 info 上、
+     * 同时嵌一份 musicInfo，handler 取 info.songmid 或
+     * info.musicInfo.songmid 都能拿到，不因信封形态对不上取不到词。
+     */
     fun requestEnvelopeJson(
         song: Song,
         code: String,
@@ -175,6 +189,11 @@ object LxProtocol {
             putJsonObject("info") {
                 put("type", qualityWord)
                 put("musicInfo", musicInfoJson(song, code))
+                if (action != "musicUrl") {
+                    musicInfoJson(song, code).forEach { (key, value) ->
+                        put(key, value)
+                    }
+                }
             }
         }.toString()
 
@@ -197,10 +216,10 @@ object LxProtocol {
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),
                 actions = stringList(obj["actions"]).map { canonicalAction(it) }.distinct(),
                 // 落雪拼写是 qualitys；少数脚本写 qualities，两个都认，qualitys 优先
-                // 声明词原样保留（只去空白/小写）：派发时用脚本自己的词，
-                // 归一只用于梯子排序，服务端认的是声明词本身
+                // 声明词原样保留（只去空白、不改大小写）：派发时用脚本
+                // 自己的词，归一只用于梯子排序，服务端认的是声明词本身
                 qualitys = stringList(obj["qualitys"]).ifEmpty { stringList(obj["qualities"]) }
-                    .map { it.trim().lowercase() }
+                    .map { it.trim() }
                     .distinct(),
             )
             val existing = byCode[code]

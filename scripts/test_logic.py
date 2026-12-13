@@ -1693,9 +1693,10 @@ class P0WiringTest(unittest.TestCase):
         self.assertIn("MusicPlatform.QISHUI -> MusicPlatform.QISHUI.apiValue",
                       src_of(SOURCE_PROTOCOL_KT))
 
-    def test_gateway_lane_no_budget_wrap(self):
+    def test_gateway_lane_has_total_budget(self):
+        # 网关慢失败不能把后面的脚本堵到分钟级：通道总预算封顶
         src = src_of(APP_MODULE_KT)
-        self.assertIn("网关旧路不套通道预算", src)
+        self.assertIn("GATEWAY_LANE_BUDGET_MS", src)
         self.assertIn("for (channel in plan.channels)", src)
 
     def test_signature_unskippable_once_vector(self):
@@ -2013,6 +2014,78 @@ class AuditGateSelfGuardTest(unittest.TestCase):
         stray = [str(p.relative_to(ROOT)) for p in ROOT.glob("**/src/main/**/*")
                  if p.suffix in (".py", ".rs") and "build" not in p.parts]
         self.assertEqual(stray, [])
+
+
+class ResolveRootCauseGuardTest(unittest.TestCase):
+    """歌曲解析老出问题的根因守卫（2026-12-13 三路审计）。
+
+    钉的是结构契约不是文案：加密链不截走后续通道、每条通道有
+    总预算、信封不误判、脚本音质词原样、成功直链校验。
+    """
+
+    def test_encrypted_gateway_does_not_cut_off_later_channels(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
+        # 加密链先记兜底、继续串行试明文通道，全失败才用加密链
+        self.assertIn("encryptedFallback", src)
+        self.assertIn("usable.encrypted", src)
+
+    def test_every_channel_has_total_budget(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
+        self.assertNotIn("网关旧路不套通道预算", src)
+        self.assertIn("GATEWAY_LANE_BUDGET_MS", src)
+        resolver = src_of(
+            ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
+        # 直连多跳串行（哔哩 pagelist→playurl）：预算须容两跳
+        self.assertIn("2 * UNDERLYING_CALL_TIMEOUT_MS", resolver)
+
+    def test_gateway_single_request_call_timeout(self):
+        src = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
+        self.assertIn("callTimeout(CALL_TIMEOUT_MS", src)
+        # 乐观直发成功要写探测缓存，认错后端不整梯子打错协议
+        self.assertIn("rememberKind(kind, sigHash)", src)
+
+    def test_envelope_msg_only_is_not_lx(self):
+        src = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/source/SourceProtocol.kt")
+        block = src[src.index("fun looksLikeLxEnvelope"):]
+        block = block[:block.index("fun detectKind")]
+        self.assertNotIn('root["msg"]', block)
+
+    def test_script_quality_words_verbatim_and_unknown_tried(self):
+        src = src_of(
+            ROOT / "core/customsource/src/main/java/com/yieyu/core/customsource/LxProtocol.kt")
+        # 声明词不小写化：服务端大小写敏感时原样派发
+        self.assertNotIn(".map { it.trim().lowercase() }", src)
+        # lyric/pic 信封 info 带 musicInfo 字段本身（落雪约定）
+        self.assertIn('put("musicInfo", musicInfoJson(song, code))', src)
+
+    def test_direct_success_url_validated(self):
+        src = src_of(
+            ROOT / "core/network/src/main/java/com/yieyu/core/network/source/DirectPlayResolver.kt")
+        # QQ sip 逐个试且拼接结果过形态校验，不拿 notaurl 冒充成功
+        self.assertIn("isValidHttpUrl(sip + purl)", src)
+
+
+class LyricCenterCoordinateGuardTest(unittest.TestCase):
+    """歌词沉底根因守卫：visibleItemsInfo.offset 以 contentPadding
+    起点为原点（viewportStartOffset=-padding），视觉位置必须换算，
+    否则当前行系统性沉底一个 padding 量、复查还盖章通过。"""
+
+    def test_visual_offset_conversion_single_point(self):
+        src = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricCenter.kt")
+        self.assertIn("viewportStartOffset", src)
+        # 三处测量（外推/落点复查/吸附）都走同一换算，不各加一份 padding
+        self.assertGreaterEqual(src.count("visualOffsetPx("), 3)
+
+    def test_empty_lyrics_no_scroll_on_unmounted_list(self):
+        src = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricCenter.kt")
+        self.assertIn("total == 0", src)
+
+    def test_center_selectors_reset_offset(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
+        # 点选屏幕居中选项联动清偏移，存量 +50% 不再钉底装失灵
+        self.assertIn("lyricCenterOffsetPercent = 0f", src[src.index("fun setCenterBasis"):src.index("fun resetCenterOffset")])
 
 
 if __name__ == "__main__":

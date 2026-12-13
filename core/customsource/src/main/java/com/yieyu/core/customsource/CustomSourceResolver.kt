@@ -196,7 +196,7 @@ class CustomSourceResolver(
                 LxProtocol.resolveReturnedUrl(raw, sandbox.lastRequestUrl),
             )
         } finally {
-            sandbox.close()
+            closeDetached(sandbox)
         }
     }
 
@@ -260,7 +260,7 @@ class CustomSourceResolver(
                             )
                             transform(raw, sandbox.lastRequestUrl)
                         } finally {
-                            sandbox.close()
+                            closeDetached(sandbox)
                         }
                     })
                 } catch (e: CancellationException) {
@@ -281,6 +281,18 @@ class CustomSourceResolver(
             }
         }
         return null
+    }
+
+    /**
+     * 关沙箱走后台线程：close 同步等 native 关完（最坏 2 秒），
+     * 留在预算协程里会让总预算在 close 期间到期、取消异常取代
+     * 已拿到的直链——终端回了数据、播放器没收到。引擎门在 close
+     * 完成前仍被占着，后续脚本照常排队，隔离不打折。
+     */
+    private fun closeDetached(sandbox: QuickJsSandbox) {
+        Thread { runCatching { sandbox.close() } }
+            .apply { isDaemon = true }
+            .start()
     }
 
     /**
