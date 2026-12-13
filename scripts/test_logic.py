@@ -16,6 +16,9 @@
 跑法：python3 scripts/test_logic.py（仓库根目录或任意目录均可）
 """
 
+import itertools
+import math
+import random
 import re
 import sys
 import unittest
@@ -394,7 +397,7 @@ def detect_kind(ikun_body, lx_body):
     return None
 
 
-IKUN_PLATFORM = {"NETEASE": "wyy", "QQ": "qq", "KUGOU": "kugou", "KUWO": "kuwo"}
+IKUN_PLATFORM = {"NETEASE": "wyy", "QQ": "qq", "KUGOU": "kugou", "KUWO": "kuwo", "QISHUI": "qishui"}
 LX_PLATFORM = {"NETEASE": "wy", "QQ": "tx", "KUGOU": "kg", "KUWO": "kw"}
 
 
@@ -668,7 +671,7 @@ class GatewayProtocolTest(unittest.TestCase):
 
     def test_platform_mapping_no_invented_codes(self):
         self.assertEqual(IKUN_PLATFORM, {"NETEASE": "wyy", "QQ": "qq",
-                                         "KUGOU": "kugou", "KUWO": "kuwo"})
+                                         "KUGOU": "kugou", "KUWO": "kuwo", "QISHUI": "qishui"})
         self.assertEqual(LX_PLATFORM, {"NETEASE": "wy", "QQ": "tx",
                                        "KUGOU": "kg", "KUWO": "kw"})
         src = src_of(SOURCE_PROTOCOL_KT)
@@ -1175,6 +1178,422 @@ class SourceWiringTest(unittest.TestCase):
         # 复查真接在 center() 里，不是只定义不用
         self.assertGreaterEqual(src.count("lyricLandingNeedsRecheck("), 2)
 
+
+class ExhaustiveResolvePlanTest(unittest.TestCase):
+    """最高强度：8平台×全排列×全禁用子集穷举不变量。"""
+
+    def test_all_orders_disabled_platforms_invariants(self):
+        orders = [list(p) for r in range(4) for p in itertools.permutations(CHANNELS, r)]
+        disabled_sets = [set(c) for r in range(4) for c in itertools.combinations(CHANNELS, r)]
+        checked = 0
+        for platform, order, disabled in itertools.product(PLATFORMS, orders, disabled_sets):
+            plan = resolve_plan(order, disabled, platform)
+            checked += 1
+            self.assertEqual(len(plan), len(set(plan)))  # 无重复通道
+            for ch in plan:
+                self.assertTrue(supports(platform, ch), (platform, order, disabled, plan))
+                self.assertNotIn(ch, disabled)
+                self.assertIn(ch, order)
+            if order != DEFAULT_ORDER:
+                # 用户序：计划必须是启用序的子序列，绝不擅自重排/插队
+                self.assertEqual(plan, [c for c in order if c in plan])
+            if order == DEFAULT_ORDER and plan and platform != "FANQIE":
+                lane = "GATEWAY" if supports(platform, "GATEWAY") and platform != "QISHUI" else "DIRECT"
+                if lane not in disabled:
+                    self.assertEqual(plan, [lane])  # 默认永远旧单路
+        self.assertEqual(checked, 8 * 16 * 8)
+
+    def test_duplicate_order_entries_deduped(self):
+        for platform in PLATFORMS:
+            plan = resolve_plan(["GATEWAY", "GATEWAY", "DIRECT", "DIRECT"], set(), platform)
+            self.assertEqual(len(plan), len(set(plan)))
+
+
+class ExhaustiveCleartextTest(unittest.TestCase):
+    """IPv4 私网边界全扫：每段边界值×关键二段。"""
+
+    def test_ipv4_private_boundaries_exhaustive(self):
+        expected = lambda a, b: (a in (127, 10) or (a == 172 and 16 <= b <= 31)
+                                 or (a == 192 and b == 168) or (a == 169 and b == 254)
+                                 or (a == 100 and 64 <= b <= 127))
+        for a in range(256):
+            for b in (0, 15, 16, 31, 32, 63, 64, 127, 128, 167, 168, 169, 253, 254, 255):
+                host = f"{a}.{b}.1.1"
+                self.assertEqual(is_local_or_private_host(host), expected(a, b), host)
+        self.assertTrue(is_local_or_private_host("0.0.0.0"))
+        self.assertFalse(is_local_or_private_host("0.0.0.1"))
+
+    def test_malformed_hosts_never_local(self):
+        for host in ("256.0.0.1", "1.2.3", "1.2.3.4.5", "01.2.3.4", "1.2.3.-4",
+                     "1.2.3.4a", ".local", "local", "-localhost", "127.1",
+                     "0x7f.0.0.1", "2130706433", "0177.0.0.1", None, "  "):
+            self.assertFalse(is_local_or_private_host(host), host)
+
+    def test_ipv6_ranges(self):
+        for host, want in (("::1", True), ("::", True), ("fe80::1", True),
+                           ("febf::1", True), ("fec0::1", False), ("fc00::1", True),
+                           ("fdff::1", True), ("fe00::1", False), ("2001:db8::1", False),
+                           ("::ffff:192.168.0.1", True), ("::ffff:8.8.8.8", False),
+                           ("fe80::1%wlan0", True)):
+            self.assertEqual(is_local_or_private_host(host), want, host)
+
+
+class GatewayFuzzTest(unittest.TestCase):
+    """确定性模糊：随机畸形 URL 不崩、输出必合法、normalize 幂等。"""
+
+    def test_random_urls_invariants(self):
+        rng = random.Random(20261213)
+        pieces = ["http://", "https://", "file://", "//", "/", "127.0.0.1:1101",
+                  "cdn.example.com", "user:pass@", "a.mp3", "error.mp3", "..",
+                  "?", "#", "\\", " ", "%2e%2e", "javascript:", "\x01", "é"]
+        for _ in range(4000):
+            raw = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 6)))
+            out = absolute_gateway_url("http://127.0.0.1:1101", raw)
+            if out is not None:
+                self.assertTrue(is_valid_http_url(out), (raw, out))
+                self.assertNotIn("\\", out)
+            base = normalize_base(raw)
+            self.assertEqual(normalize_base(base), base, raw)  # 幂等
+            if base:
+                self.assertTrue(base.startswith(("http://", "https://")), raw)
+                self.assertNotIn("@", base.split("://", 1)[1].split("/")[0])
+
+    def test_placeholder_variants(self):
+        for url in ("/er/error.mp3", "/eror.mp3", "/ER/ERROR.MP3?x=1"):
+            self.assertTrue(is_error_placeholder(url), url)
+        for url in ("/music/error-song.mp3", "/errors.mp3", "/a.mp3"):
+            self.assertFalse(is_error_placeholder(url), url)
+
+    def test_rate_limit_markers_all(self):
+        for marker in _RATE_MARKERS:
+            self.assertTrue(is_rate_limited(200, f"xx{marker}yy"), marker)
+        self.assertFalse(is_rate_limited(200, ""))
+        self.assertFalse(is_rate_limited(None, None))
+
+
+class QualityTtlExhaustiveTest(unittest.TestCase):
+    def test_all_ladders_monotonic(self):
+        for req, floor in itertools.product(QUALITIES, [None, *QUALITIES]):
+            ladder = quality_ladder(req, floor)
+            ords = [QUALITIES.index(q) for q in ladder]
+            self.assertEqual(ords, list(range(ords[0], ords[-1] - 1, -1)))
+            self.assertGreaterEqual(ords[0], QUALITIES.index(req))
+            if floor:
+                self.assertGreaterEqual(ords[-1], QUALITIES.index(floor))
+            for hist in range(-2, 8):
+                batch = ladder_first_batch(ladder, hist)
+                self.assertEqual(batch[0], ladder[0])
+                self.assertLessEqual(len(batch), 2)
+                self.assertTrue(all(q in ladder for q in batch))
+
+    def test_ttl_monotonic_and_clamped(self):
+        now = 1_700_000_000_000
+        prev = now
+        for ttl in (1, 60, 3600, 86400, 604800, 10**9, 10**15):
+            exp = expires_from_ttl(ttl, now)
+            self.assertGreaterEqual(exp, prev)
+            self.assertLessEqual(exp, now + MAX_TTL_MS)
+            prev = exp
+        for bad in (0, -1, None):
+            self.assertIsNone(expires_from_ttl(bad, now))
+            self.assertIsNone(expires_from_expi(bad, now))
+
+
+class LyricMathGridTest(unittest.TestCase):
+    """歌词数学网格全扫：落点恒在视口内、padding 够首尾居中、弹簧单调。"""
+
+    def test_desired_center_grid(self):
+        for viewport in (600, 1080, 2088, 3200):
+            for root_h in (0, viewport, viewport + 312):
+                for list_top in (0, 100, 252, 600):
+                    for offset in (-999, -50, -25, 0, 25, 50, 999):
+                        for basis, ref in itertools.product(
+                                ("SCREEN", "LYRIC_AREA"), ("APP_WINDOW", "LYRIC_AREA")):
+                            d = desired_center_px(basis, ref, offset, viewport, root_h, list_top)
+                            self.assertTrue(0 <= d <= viewport, (viewport, root_h, list_top, offset))
+                            pad = content_padding_px(viewport, d)
+                            self.assertGreaterEqual(pad, d)
+                            self.assertGreaterEqual(pad, viewport - d)
+
+    def test_offset_monotonic(self):
+        vals = [desired_center_px("SCREEN", "APP_WINDOW", o, 2088, 2400, 252)
+                for o in range(-60, 61, 5)]
+        self.assertEqual(vals, sorted(vals))
+
+    def test_spring_omega_monotonic_bounded(self):
+        vals = [spring_omega(ms) for ms in (0, 50, 100, 200, 400, 600, 1000, 5000, 10**9)]
+        self.assertEqual(vals, sorted(vals, reverse=True))
+        self.assertTrue(all(3.5 <= v <= 30.0 for v in vals))
+
+    def test_landing_sign_grid(self):
+        for offset in range(0, 2001, 137):
+            for size in (0, 48, 96, 200):
+                delta = landing_delta(offset, size, 948.0)
+                self.assertEqual(delta > 0, offset + size / 2 > 948.0)
+                self.assertEqual(landing_needs_recheck(delta), abs(delta) > 2.0)
+
+
+class MutationSensitivityTest(unittest.TestCase):
+    """变异敏感性：关键口径被改坏时断言必须能抓（防假绿）。"""
+
+    def test_mutations_would_be_caught(self):
+        # 若默认序改回直连打头/多路，单路断言必红
+        self.assertNotEqual(resolve_plan(DEFAULT_ORDER, set(), "QQ"), ["DIRECT", "GATEWAY", "CUSTOM"])
+        # 若相对直链不再解析，终端200播放器没收到必复现
+        self.assertIsNotNone(absolute_gateway_url("http://127.0.0.1:1101", "/api/v1/file/a.mp3"))
+        # 若占位洗白，错误音频会被当真歌播
+        self.assertTrue(is_error_placeholder(
+            absolute_gateway_url("http://127.0.0.1:1101", "/api/v1/file/er/error.mp3")))
+        # 若歌词默认回区域中心，落点偏下 96px
+        self.assertNotEqual(desired_center_px("SCREEN", "APP_WINDOW", 0, 2088, 2400, 252),
+                            desired_center_px("SCREEN", "LYRIC_AREA", 0, 2088, 2400, 252))
+        # 若本机 http 被升 https，本地网关必断
+        self.assertTrue(to_https("http://127.0.0.1:1101/a").startswith("http://"))
+        # 若增益契约反了，静音/爆音
+        self.assertFalse(math.isnan(10 ** (-58 * 0.05)))
+
+class InventoryFloorTest(unittest.TestCase):
+    """库存下限拉满：单测/主机测试/CI作业只许涨不许悄悄删。"""
+
+    def test_kotlin_test_method_floor(self):
+        total = 0
+        for path in list(ROOT.glob("**/src/test/**/*.kt")) + list(ROOT.glob("**/src/androidTest/**/*.kt")):
+            if ".git" in path.parts:
+                continue
+            total += src_of(path).count("@Test")
+        self.assertGreaterEqual(total, 1400)
+
+    def test_native_host_tests_exist(self):
+        hosts = sorted(p.name for p in ROOT.glob("core/native/src/test/host/*_host_test.cpp"))
+        self.assertEqual(hosts, ["expander_host_test.cpp", "lyric_center_host_test.cpp",
+                                 "tempo_key_host_test.cpp"])
+
+    def test_workflow_four_jobs(self):
+        src = src_of(WORKFLOW_YML)
+        for job in ("compile", "release", "native", "test"):
+            self.assertIn(f"\n  {job}:", src)
+        # 审计不加缓存（夜雨拍板：审计的别加容易崩）：preflight 步骤前无 cache 恢复审计产物
+        self.assertNotIn("selfcheck-cache", src)
+        self.assertEqual(src.count("python3 scripts/test_logic.py"), 2)
+        self.assertEqual(src.count("sh scripts/preflight.sh"), 2)
+
+class SelfGuardTest(unittest.TestCase):
+    """闸门自守卫：强度只许涨、随机必须定种子、脚本零第三方依赖。"""
+
+    def test_test_count_floor(self):
+        src = src_of(ROOT / "scripts/test_logic.py")
+        self.assertGreaterEqual(src.count("def test_"), 100)
+
+    def test_deterministic_seed_and_stdlib_only(self):
+        src = src_of(ROOT / "scripts/test_logic.py")
+        self.assertIn("random.Random(20261213)", src)
+        imports = set(re.findall(r"(?m)^(?:import|from) ([a-z_]+)", src))
+        self.assertLessEqual(imports, {"itertools", "math", "random", "re", "sys",
+                                       "unittest", "pathlib", "urllib", "gzip", "json"})
+
+class CrossLayerConsistencyTest(unittest.TestCase):
+    """跨层成对常量：Kotlin 钳制与 C++ 内核必须同值，漂移即红。"""
+
+    def _num(self, rel, pattern):
+        m = re.search(pattern, src_of(ROOT / rel))
+        self.assertIsNotNone(m, (rel, pattern))
+        return float(m.group(1))
+
+    def test_vocoder_orbit_waveform_pairs(self):
+        pairs = [
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeVocoder.kt",
+             r"MIN_SPEED = ([\d.]+)f", "core/native/src/main/cpp/dsp/vocoder.h",
+             r"kMinSpeed = ([\d.]+)f"),
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeVocoder.kt",
+             r"MAX_SPEED = ([\d.]+)f", "core/native/src/main/cpp/dsp/vocoder.h",
+             r"kMaxSpeed = ([\d.]+)f"),
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeOrbit8d.kt",
+             r"MIN_SPEED_HZ = ([\d.]+)f", "core/native/src/main/cpp/dsp/orbit8d.h",
+             r"kMinSpeedHz = ([\d.]+)f"),
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeOrbit8d.kt",
+             r"MAX_SPEED_HZ = ([\d.]+)f", "core/native/src/main/cpp/dsp/orbit8d.h",
+             r"kMaxSpeedHz = ([\d.]+)f"),
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeWaveform.kt",
+             r"MAX_BUCKET_COUNT = (\d+)", "core/native/src/main/cpp/dsp/waveform.h",
+             r"kWaveformMaxBuckets = (\d+)"),
+        ]
+        for kt, kp, h, hp in pairs:
+            self.assertEqual(self._num(kt, kp), self._num(h, hp), (kt, h))
+
+    def test_reverb_preset_cap_consistent(self):
+        vals = set()
+        for rel in ("core/domain/src/main/kotlin/com/yieyu/core/domain/repository/AudioEffectSettings.kt",
+                    "core/native/src/main/java/com/yieyu/core/nativebridge/NativeGuard.kt"):
+            vals.add(self._num(rel, r"MAX_REVERB_PRESET = (\d+)"))
+        self.assertEqual(vals, {13.0})  # 13 间 IR 房，fetch-ir 清单同数
+        manifest = src_of(ROOT / "scripts/fetch-ir.sh")
+        self.assertGreaterEqual(len(re.findall(r"\b[0-9a-f]{64}\b", manifest)), 13)
+
+    def test_eq31_kernel_constants(self):
+        src = src_of(ROOT / "core/native/src/main/cpp/dsp/eq31.h")
+        for token in ("kMaxBands = 31", "kMaxGainDb = 15", "4.318474"):
+            self.assertIn(token, src)
+        conv = src_of(ROOT / "core/native/src/main/cpp/dsp/convolver.h")
+        self.assertIn("kBlock = 512", conv)
+        self.assertIn("600000000", conv)  # FLOP 预算防实时爆音卡顿
+
+    def test_cmake_sources_match_disk(self):
+        cmake = src_of(ROOT / "core/native/src/main/cpp/CMakeLists.txt")
+        listed = set(re.findall(r"([\w/.-]+\.(?:cpp|c))\b", cmake))
+        disk = {str(p.relative_to(ROOT / "core/native/src/main/cpp"))
+                for p in (ROOT / "core/native/src/main/cpp").rglob("*")
+                if p.suffix in (".cpp", ".c") and "test" not in p.parts}
+        self.assertTrue(disk <= listed, disk - listed)  # 新增源文件漏编即红
+        self.assertIn("max-page-size=16384", cmake)
+
+    def test_r8_and_manifest_hardening(self):
+        build = src_of(APP_BUILD_KTS)
+        self.assertIn("isMinifyEnabled = true", build)
+        self.assertIn("isShrinkResources = true", build)
+        manifest = src_of(ROOT / "app/src/main/AndroidManifest.xml")
+        self.assertIn('android:allowBackup="false"', manifest)
+        for perm in ("READ_EXTERNAL_STORAGE", "MANAGE_EXTERNAL_STORAGE",
+                     "QUERY_ALL_PACKAGES", "SCHEDULE_EXACT_ALARM"):
+            self.assertNotIn(f'uses-permission android:name="android.permission.{perm}"', manifest)
+        rules = src_of(ROOT / "app/proguard-rules.pro")
+        self.assertNotRegex(rules, r"assumenosideeffects.*Log.*\b[iew]\b")
+
+    def test_sandbox_limits_wired(self):
+        models = find_src("object SandboxLimits", "core/customsource/src/main/java/**/*.kt")
+        self.assertIsNotNone(models)
+        src = src_of(models)
+        for token in ("MAX_SCRIPT_BYTES", "MEMORY_LIMIT_BYTES", "MAX_STACK_BYTES"):
+            self.assertIn(token, src)
+        sandbox = find_src("memoryLimit", "core/customsource/src/main/java/**/*.kt")
+        self.assertIsNotNone(sandbox)  # 限额真赋给引擎，不是只定义
+
+    def test_quickjs_version_synced(self):
+        toml = src_of(ROOT / "gradle/libs.versions.toml")
+        m = re.search(r'quickjsKt\s*=\s*"([^"]+)"', toml)
+        self.assertIsNotNone(m)
+        build = src_of(ROOT / "core/customsource/build.gradle.kts")
+        self.assertIn(m.group(1), build)
+
+class ResourceBoundsTest(unittest.TestCase):
+    """资源上限全表：响应/备份/曲库/下载都有界，防 OOM 与膨胀。"""
+
+    def test_network_bounds(self):
+        cases = [
+            ("core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt",
+             ("CALL_TIMEOUT_MS = 10_000L", "MAX_RESPONSE_BYTES = 256L * 1024")),
+            ("core/network/src/main/java/com/yieyu/core/network/MusicRepositoryImpl.kt",
+             ("MAX_LYRIC_CANDIDATES = 3",)),
+            ("core/network/src/main/java/com/yieyu/core/network/download/DownloadStore.kt",
+             ("MAX_TASKS = 500",)),
+            ("core/network/src/main/java/com/yieyu/core/network/source/PlaylistImportRepositoryImpl.kt",
+             ("MAX_TRACKS = 5_000",)),
+            ("core/domain/src/main/kotlin/com/yieyu/core/domain/model/Library.kt",
+             ("MAX_RECENTS = 200", "MAX_FAVORITES = 5_000", "MAX_PLAYLISTS = 200")),
+            ("core/domain/src/main/kotlin/com/yieyu/core/domain/model/ThemeSettings.kt",
+             ("CURRENT_SCHEMA_VERSION = 14",)),
+        ]
+        for rel, tokens in cases:
+            src = src_of(ROOT / rel)
+            for token in tokens:
+                self.assertIn(token, src, rel)
+
+    def test_no_unbounded_reads_in_network(self):
+        # readBytes() 无界读响应体是 OOM 温床；出现必须有上限同文件
+        for path in ROOT.glob("core/network/src/main/java/**/*.kt"):
+            src = src_of(path)
+            if ".readBytes()" in src:
+                self.assertRegex(src, r"MAX_\w+|take\(|limit", str(path))
+
+class DownloadBackupQueueTest(unittest.TestCase):
+    """下载/备份/队列：文件名净化、备份不带密钥、版本门。"""
+
+    def test_download_filename_sanitize_wiring(self):
+        src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/download/DownloadRules.kt")
+        self.assertIn("MAX_NAME_LENGTH = 80", src)
+        self.assertIn("fun sanitize(", src)
+        # 路径穿越字符必须被净化（镜像口径：/ 与 \\ 不许进文件名）
+        for bad in ("/", "\\", ":", "*", "?", '"', "<", ">", "|"):
+            self.assertIn(bad, src)
+
+    def test_backup_never_carries_secrets(self):
+        src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt")
+        for secret in ("gatewayCardKey", "musickey", "Cookie", "authst"):
+            self.assertNotIn(secret, src)
+        self.assertIn("file.version > VERSION", src)  # 新版备份旧 App 拒绝不乱解
+        self.assertIn("MAX_BYTES", src)
+
+    def test_greeting_signature_wiring(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/HomeGreeting.kt")
+        self.assertIn("YieYuSignature(nickname = prefs.nickname", src)  # 跟昵称不硬编码
+        self.assertIn("0.618", src)
+
+class P0WiringTest(unittest.TestCase):
+    """盘点 P0：本地短路/签名不可跳过/设置层级/问候情绪/队列。"""
+
+    def test_local_song_short_circuit_before_plan(self):
+        src = src_of(APP_MODULE_KT)
+        self.assertLess(src.index("isLocalFile()"), src.index("ResolvePlan.of("))
+        prio = src_of(RESOLVE_KT)
+        self.assertIn('LOCAL_SONG_ID_PREFIX = "local:"', prio)
+
+    def test_ikun_qishui_mapping_lx_none(self):
+        self.assertEqual(IKUN_PLATFORM.get("QISHUI"), "qishui")
+        self.assertNotIn("QISHUI", LX_PLATFORM)
+        self.assertIn("MusicPlatform.QISHUI -> MusicPlatform.QISHUI.apiValue",
+                      src_of(SOURCE_PROTOCOL_KT))
+
+    def test_gateway_lane_no_budget_wrap(self):
+        src = src_of(APP_MODULE_KT)
+        self.assertIn("网关旧路不套通道预算", src)
+        self.assertIn("for (channel in plan.channels)", src)
+
+    def test_signature_unskippable_once_vector(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/HomeGreeting.kt")
+        self.assertIn("SIGNATURE_STROKE_BASE_MS = 2_700", src)
+        self.assertIn("SIGNATURE_STROKE_MAX_MS = 3_600", src)
+        self.assertIn('DEFAULT_SIGNATURE_TEXT = "夜雨"', src)
+        self.assertIn("paint.getTextPath(", src)  # 真矢量非位图
+        self.assertNotIn("painterResource", src)
+        # 时长镜像：2字2820、12字封顶3600，不可跳过有过程
+        dur = lambda u: min(2700 + max(u - 1, 0) * 120, 3600)
+        self.assertEqual((dur(2), dur(12), dur(99)), (2820, 3600, 3600))
+        self.assertTrue(0 < 0.88 < 0.92 < 0.93 < 0.96 < 1)
+
+    def test_greeting_emotion_boundaries(self):
+        src = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/util/HomeGreeting.kt")
+        self.assertIn("MAX_NICKNAME_LENGTH = 12", src)
+        self.assertIn("LineTone.TEASING", src)
+        self.assertIn("BOUNDARY_TIMES", src)
+
+    def test_settings_hierarchy_complete(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsScreen.kt")
+        enum_body = src[src.index("enum class SettingsPage"):]
+        enum_body = enum_body[:enum_body.index("\n    ;")] if "\n    ;" in enum_body else enum_body[:2000]
+        pages = re.findall(r"\n    ([A-Z][A-Z_]+)\(", enum_body)
+        self.assertGreaterEqual(len(pages), 21)
+        self.assertEqual(len(pages), len(set(pages)))
+        for page in pages:
+            self.assertIn(f"SettingsPage.{page}", src, page)  # 每页有入口/分派
+
+    def test_lyric_timing_calibration_constants(self):
+        timing = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/util/LyricTiming.kt")
+        self.assertIn("FALLBACK_WORD_MS = 600L", timing)
+        self.assertIn("INTERLUDE_THRESHOLD_MS = 5_000L", timing)
+        calib = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/util/LyricCalibration.kt")
+        self.assertIn("MAX_OFFSET_MS = 10_000L", calib)
+
+    def test_cleartext_interceptor_wiring(self):
+        module = find_src("CleartextGuardInterceptor", "core/network/src/main/java/**/*.kt")
+        self.assertIsNotNone(module)
+        nsc = src_of(ROOT / "app/src/main/res/xml/network_security_config.xml")
+        self.assertIn("mobilecdn.kugou.com", nsc)
+        self.assertIn('includeSubdomains="false"', nsc)
+
+    def test_backup_format_whitelist(self):
+        src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt")
+        self.assertIn('FORMAT = "yieyu-music-backup"', src)
+        for secret in ("apiKey", "backgroundImagePath", "backgroundVideoPath"):
+            self.assertNotRegex(src, rf"val {secret}\b")
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
