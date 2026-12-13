@@ -181,112 +181,104 @@ def simulate_gateway():
         server.shutdown()
 
 
-# ------------------------------------------------------------- B1 歌词居中
+# ------------------------------------------------------------- B1 歌词锚点
 
 ROOT_H, LIST_TOP, VIEWPORT = 2400, 252, 2088  # 真机截图数值
-DESIRED = logic.desired_center_px("SCREEN", "APP_WINDOW", 0, VIEWPORT, ROOT_H, LIST_TOP)
-PADDING = logic.content_padding_px(VIEWPORT, DESIRED)
-OMEGA = logic.spring_omega(600)
-FRAME = 1 / 60
+ANCHOR = logic.desired_center_px("SCREEN", "APP_WINDOW", 0, VIEWPORT, ROOT_H, LIST_TOP)
+SPACING = 18
 
 
-def spring_step(delta, velocity, dt, omega):
-    """lyric_center.h spring_step 镜像：临界阻尼解析解，不过冲。"""
-    dt = min(max(dt, 0.0), 0.05)
-    w = max(omega, 0.1)
-    raw_e_dot = -velocity
-    e_dot0 = (max(raw_e_dot, -w * delta) if delta > 0
-              else min(raw_e_dot, -w * delta) if delta < 0 else 0.0)
-    decay = math.exp(-w * dt)
-    coeff = e_dot0 + w * delta
-    next_delta = (delta + coeff * dt) * decay
-    next_e_dot = (e_dot0 - w * coeff * dt) * decay
-    return delta - next_delta, -next_e_dot
-
-
-class VirtualLyricList:
-    """虚拟 LazyColumn：行高可变（含译文高行），scroll 为列表滚动量。"""
+class VirtualAnchorColumn:
+    """虚拟锚点列（坤音法）：tops 累加，每行 Animatable 目标
+    tops[i] + (锚点 - 当前行中心)，ripple 延迟后 tween 到位；
+    browse 偏移叠加在绘制层，停稳后动画回 0。"""
 
     def __init__(self, heights):
-        self.heights = heights
-        self.tops = []
-        acc = PADDING
-        for height in heights:
-            self.tops.append(acc)
-            acc += height
-        self.scroll = 0.0
-        self.velocity = 0.0
+        self.heights = list(heights)
+        self.positions = [0.0] * len(heights)  # 每行 Animatable 当前值
+        self.browse = 0.0
+        self.follow = 0
+        self.snap_to(0)
 
-    def delta(self, index):
-        offset = self.tops[index] - self.scroll
-        return logic.landing_delta(offset, self.heights[index], DESIRED)
+    @property
+    def tops(self):
+        return logic.lyric_line_tops_px(self.heights, SPACING)
 
-    def spring_frame(self, index):
-        step, self.velocity = spring_step(self.delta(index), self.velocity, FRAME, OMEGA)
-        self.scroll += step
+    def targets(self, active):
+        tops = self.tops
+        offset = logic.lyric_anchor_offset_px(ANCHOR, tops[active], self.heights[active])
+        return [top + offset for top in tops]
 
-    def center(self, index, max_frames=600):
-        """弹簧跟随 + 落点复查（偏出 2px 精确吸附纠偏，最多 3 次）。"""
-        rechecks = 0
-        for _ in range(max_frames):
-            self.spring_frame(index)
-            if abs(self.delta(index)) <= 0.5 and abs(self.velocity) <= 12:
-                break
-        while logic.landing_needs_recheck(self.delta(index)) and rechecks < 3:
-            self.scroll += self.delta(index)
-            self.velocity = 0.0
-            rechecks += 1
-        return self.delta(index)
+    def snap_to(self, active):
+        self.follow = active
+        self.positions = self.targets(active)
+
+    def animate_frames(self, active, duration_ms=600, stagger_ms=50):
+        """逐帧 tween（FastOutSlowIn 近似 smoothstep）+ ripple 延迟。"""
+        starts = list(self.positions)
+        targets = self.targets(active)
+        frame_ms = 1000 / 60
+        total_ms = duration_ms + logic.lyric_ripple_delay_ms(99, stagger_ms, True)
+        overshoot = False
+        for frame in range(int(total_ms / frame_ms) + 2):
+            t_ms = frame * frame_ms
+            for i in range(len(self.heights)):
+                delay = logic.lyric_ripple_delay_ms(i - active, stagger_ms, True)
+                t = min(max((t_ms - delay) / duration_ms, 0.0), 1.0)
+                eased = t * t * (3 - 2 * t)
+                self.positions[i] = starts[i] + (targets[i] - starts[i]) * eased
+                if (targets[i] - starts[i]) * (self.positions[i] - targets[i]) > 0.5:
+                    overshoot = True
+        self.follow = active
+        return overshoot
+
+    def center_delta(self, index):
+        visual_top = self.positions[index] + self.browse
+        return visual_top + self.heights[index] / 2 - ANCHOR
 
 
 def simulate_lyrics():
-    print("B1 歌词居中逐帧模拟（虚拟列表 + C++ 弹簧镜像 + 落点复查）")
-    check("目标中心 = 屏幕正中心换算值", DESIRED == 948.0,
-          f"desired={DESIRED:.0f}px（根高{ROOT_H} 列表顶{LIST_TOP}）")
+    print("B1 歌词锚点逐帧模拟（每行 Animatable + ripple，坤音法）")
+    check("锚点 = 屏幕正中心换算值", ANCHOR == 948.0,
+          f"anchor={ANCHOR:.0f}px（根高{ROOT_H} 列表顶{LIST_TOP}）")
     heights = [72, 72, 120, 72, 96, 72, 144, 72, 72, 120, 72, 72]  # 含译文高行
-    lyric = VirtualLyricList(heights)
-    lyric.scroll = lyric.tops[0] + heights[0] / 2 - DESIRED  # 首帧精确落位
+    lyric = VirtualAnchorColumn(heights)
     worst = 0.0
     overshoot = False
     for index in range(len(heights)):
-        sign_before = math.copysign(1, lyric.delta(index)) if lyric.delta(index) else 0
-        for _ in range(180):  # 每句 3 秒，逐帧跟随
-            lyric.spring_frame(index)
-            delta = lyric.delta(index)
-            overshoot |= bool(sign_before and delta and math.copysign(1, delta) != sign_before
-                              and abs(delta) > 0.5)
-        worst = max(worst, abs(lyric.center(index)))
-    check("整首逐句落屏幕正中心（偏差 ≤2px）", worst <= 2.0, f"最差 {worst:.2f}px")
-    check("弹簧不过冲不回跳", not overshoot)
-    check("首行/末行靠半屏 padding 可居中",
-          abs(VirtualLyricList(heights).center(0)) <= 2.0
-          and abs(VirtualLyricList(heights).center(len(heights) - 1)) <= 2.0,
-          f"padding={PADDING:.0f}px")
+        overshoot |= lyric.animate_frames(index)
+        worst = max(worst, abs(lyric.center_delta(index)))
+    check("整首逐句落屏幕正中心（偏差 ≤0.5px 整像素）", worst <= 0.5,
+          f"最差 {worst:.2f}px")
+    check("每行 tween 不过冲不回跳", not overshoot)
+    check("首行/末行构造上可锚定（不靠半屏 padding）",
+          abs(VirtualAnchorColumn(heights).center_delta(0)) <= 0.5
+          and abs(_anchored(heights, len(heights) - 1)) <= 0.5)
 
-    # 手动拖拽打断：拖走 600px，停稳后续跑同一请求回中心（控制器不死）
-    lyric = VirtualLyricList(heights)
-    lyric.center(5)
-    lyric.scroll -= 600  # 用户把歌词拖下去
-    dragged = lyric.delta(5)
-    landed = lyric.center(5)  # 手动暂停期过后同一请求续跑
-    check("拖拽打断后停稳续跑回中心（不沉底）",
-          abs(dragged) > 500 and abs(landed) <= 2.0,
-          f"拖后偏差 {dragged:.0f}px → 续跑后 {landed:.2f}px")
+    # 手动拖拽：browse 叠加拖走 600px，停稳动画回 0 落锚点
+    lyric = VirtualAnchorColumn(heights)
+    lyric.snap_to(5)
+    lyric.browse = 600
+    dragged = lyric.center_delta(5)
+    lyric.browse = 0.0  # 停稳 3 秒后 browse animateTo(0) 到位
+    check("拖拽浏览后停稳回锚点（不沉底）",
+          abs(dragged) > 500 and abs(lyric.center_delta(5)) <= 0.5,
+          f"拖后偏差 {dragged:.0f}px → 回位后 {lyric.center_delta(5):.2f}px")
 
-    # 布局中途变化：当前行长高（译文展开），落点复查纠回
-    lyric = VirtualLyricList(heights)
-    lyric.center(4)
+    # 布局中途变化：当前行长高（译文展开），tops 重算目标自动纠回
+    lyric = VirtualAnchorColumn(heights)
+    lyric.snap_to(4)
     lyric.heights[4] += 48
-    lyric.tops = []
-    acc = PADDING
-    for height in lyric.heights:
-        lyric.tops.append(acc)
-        acc += height
-    drifted = lyric.delta(4)
-    landed = lyric.center(4)
-    check("布局变化后落点复查纠回中心",
-          abs(drifted) > 2.0 and abs(landed) <= 2.0,
-          f"漂移 {drifted:.0f}px → 复查后 {landed:.2f}px")
+    lyric.animate_frames(4)
+    check("行高变化后锚点目标自动纠回中心",
+          abs(lyric.center_delta(4)) <= 0.5,
+          f"纠回后 {lyric.center_delta(4):.2f}px")
+
+
+def _anchored(heights, index):
+    column = VirtualAnchorColumn(heights)
+    column.snap_to(index)
+    return column.center_delta(index)
 
 
 # ------------------------------------------------------------- B2 底栏透明

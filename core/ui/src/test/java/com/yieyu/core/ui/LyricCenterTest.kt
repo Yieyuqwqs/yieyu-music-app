@@ -1,42 +1,48 @@
 package com.yieyu.core.ui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 歌词居中 Kotlin 侧只剩下标映射与交错位移；
- * 居中/弹簧纯数学在 C++（lyric_center.h），
+ * 歌词锚点定位纯数学（坤音每行 Animatable 法）：
+ * tops 累加、偏移 = 锚点 - 当前行中心、ripple 延迟封顶。
+ * 锚点位置本身（屏幕正中心换算）在 C++ lyric_center.h，
  * 由 core/native/src/test/host/lyric_center_host_test.cpp 钉住。
  */
 class LyricCenterTest {
 
     @Test
-    fun lazyIndex_preludeItemShiftsLines() {
-        assertEquals(0, lyricLazyIndex(activeIndex = -1, hasPreludeItem = true))
-        assertEquals(6, lyricLazyIndex(activeIndex = 5, hasPreludeItem = true))
-        assertEquals(5, lyricLazyIndex(activeIndex = 5, hasPreludeItem = false))
+    fun lineTops_accumulateHeightsAndSpacing() {
+        val tops = lyricLineTopsPx(listOf(72f, 72f, 120f, 72f), 18f)
+        assertEquals(listOf(0f, 90f, 180f, 318f), tops.toList())
+        assertEquals(0, lyricLineTopsPx(emptyList(), 18f).size)
     }
 
     @Test
-    fun landingRecheck_measuredDeltaMustBeWithinTolerance() {
-        // 落点复查只认实测：目标行中心对齐目标中心才算完成；
-        // 不可见（null）或偏出容差都必须再居中，不能完成即沉底。
-        assertEquals(0f, lyricLandingDeltaPx(900, 96, 948f), 0.001f)
-        assertFalse(lyricLandingNeedsRecheck(0f))
-        assertFalse(lyricLandingNeedsRecheck(2f))
-        assertFalse(lyricLandingNeedsRecheck(-2f))
-        assertTrue(lyricLandingNeedsRecheck(2.1f))
-        assertTrue(lyricLandingNeedsRecheck(-120f))
-        assertTrue(lyricLandingNeedsRecheck(null))
+    fun anchorOffset_activeCenterLandsOnAnchor() {
+        val heights = listOf(72f, 72f, 120f, 72f)
+        val tops = lyricLineTopsPx(heights, 18f)
+        // 首/中/末行都构造上落锚点（整像素误差 ≤0.5），不靠内边距
+        heights.indices.forEach { index ->
+            val offset = lyricAnchorOffsetPx(948f, tops[index], heights[index])
+            val center = tops[index] + offset + heights[index] / 2f
+            assertTrue(
+                "第 $index 行中心 $center 应在锚点 948",
+                kotlin.math.abs(center - 948f) <= 0.5f,
+            )
+        }
+        // rint 整像素：偏移本身是整数值，文字不发虚
+        val offset = lyricAnchorOffsetPx(948.4f, tops[2], heights[2])
+        assertEquals(offset, kotlin.math.floor(offset), 0.001f)
     }
 
     @Test
-    fun staggerStartOffset_neverSnapsBackToFullAmplitude() {
-        assertEquals(28f, lyricStaggerStartOffset(4f, 28f, 1), 0.001f)
-        assertEquals(40f, lyricStaggerStartOffset(40f, 28f, 1), 0.001f)
-        assertEquals(-28f, lyricStaggerStartOffset(-4f, 28f, -1), 0.001f)
-        assertEquals(0f, lyricStaggerStartOffset(10f, 28f, 0), 0.001f)
+    fun rippleDelay_growsWithDistanceAndCaps() {
+        assertEquals(0L, lyricRippleDelayMs(0, 50, enabled = true))
+        assertEquals(150L, lyricRippleDelayMs(3, 50, enabled = true))
+        assertEquals(150L, lyricRippleDelayMs(-3, 50, enabled = true))
+        assertEquals(250L, lyricRippleDelayMs(99, 50, enabled = true))
+        assertEquals(0L, lyricRippleDelayMs(3, 50, enabled = false))
     }
 }

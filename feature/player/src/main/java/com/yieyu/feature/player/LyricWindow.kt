@@ -4,19 +4,18 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,8 +33,8 @@ import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.util.DuetVoice
 import com.yieyu.core.domain.util.LyricTiming
-import com.yieyu.core.ui.INTERLUDE_PRELUDE_KEY
 import com.yieyu.core.ui.InterludeDots
+import com.yieyu.core.ui.LyricAnchorColumn
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.LyricDisplayState
 import com.yieyu.core.ui.LyricFuriganaText
@@ -44,10 +43,8 @@ import com.yieyu.core.ui.LyricOriginalText
 import com.yieyu.core.ui.LyricTypeScale
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.activeLineIndex
-import com.yieyu.core.ui.lyricContentPaddingPx
 import com.yieyu.core.ui.lyricEntrance
 import com.yieyu.core.ui.lyricFocusLayer
-import com.yieyu.core.ui.lyricLazyIndex
 import com.yieyu.core.ui.lyricTap
 import com.yieyu.core.ui.lyricTypeScale
 import com.yieyu.core.ui.lyricWordColors
@@ -55,9 +52,7 @@ import com.yieyu.core.ui.lyricWindowCenterPx
 import com.yieyu.core.ui.rememberBackingSegments
 import com.yieyu.core.ui.rememberFurigana
 import com.yieyu.core.ui.rememberLyricDisplay
-import com.yieyu.core.ui.rememberLyricCenterState
 import com.yieyu.core.ui.rememberLyricFontFamily
-import com.yieyu.core.ui.rememberLyricStaggerOffset
 import com.yieyu.core.ui.rememberPinyinLine
 
 /**
@@ -69,8 +64,8 @@ import com.yieyu.core.ui.rememberPinyinLine
  * 浏览清晰开关清零或保持梯度）、原词/翻译/罗马音顺序与开关、
  * 振假名上/下注音、助唱异色+标记、逐字羽化/波浪、交错滚动、
  * 间奏呼吸点、点行 seek、双击切播放/暂停（可关）、
- * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。当前行对齐窗口中心
- * 加偏移百分比（与沉浸歌词共用 [rememberLyricCenterState]），
+ * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。当前行锚定窗口中心
+ * 加偏移百分比（与沉浸歌词共用锚点列，每行 Animatable），
  * 手动滚离停稳几秒后自动跟随回来。
  */
 @Composable
@@ -135,41 +130,35 @@ fun LyricWindow(
     // 前奏/间奏槽位恒高，见沉浸歌词同口径：只改透明度不推行
     val doubleTapToggle = onDoubleTapToggle
         ?.takeIf { display.doubleTapToggleEnabled }
-    // 当前行对齐窗口中心 + 偏移%（按窗口高）。旧实现滚到「上一行
-    // 顶对齐」，当前行落点等于上一行高度：带译文/换行时直接掉出
-    // 78dp 窗口；52dp 内边距又让首行中心最低只能到 52dp+，
-    // 窗口中心 39dp 永远够不着。
+    // 当前行锚定窗口中心 + 偏移%（按窗口高）：锚点偏移 =
+    // 锚点 - 当前行中心，首/末行同样可锚定，不靠内边距够中心。
     val density = LocalDensity.current
     val viewportPx = with(density) { height.toPx() }
     val desiredCenterPx = lyricWindowCenterPx(
         viewportPx = viewportPx,
         offsetPercent = settings.lyricCenterOffsetPercent,
     )
-    val contentPaddingPx = lyricContentPaddingPx(viewportPx, desiredCenterPx)
-    val center = rememberLyricCenterState(
-        linesKey = lyricKey,
-        targetIndex = lyricLazyIndex(activeIndex, hasPreludeItem = true),
-        viewportPx = viewportPx,
-        desiredCenterPx = desiredCenterPx,
-        contentPaddingPx = contentPaddingPx,
-        estimatedItemPx = with(density) { 36.dp.toPx() },
-        animationEnabled = settings.lyricAnimationEnabled,
-        scrollDurationMs = settings.lyricScrollDurationMs,
-    )
-    val browsingClear = center.manualScrolling && settings.lyricBrowseClearEnabled
+    var manualScrolling by remember(lyricKey) { mutableStateOf(false) }
+    val browsingClear = manualScrolling && settings.lyricBrowseClearEnabled
 
     Box(modifier = modifier.fillMaxWidth().height(height)) {
-        LazyColumn(
-            state = center.listState,
+        LyricAnchorColumn(
+            linesKey = lyricKey,
+            lineCount = lines.size,
+            activeIndex = activeIndex,
+            anchorPx = desiredCenterPx,
+            viewportPx = viewportPx,
+            estimatedLinePx = with(density) { 36.dp.toPx() },
+            preludeHeightPx = with(density) { 18.dp.toPx() },
+            itemSpacingPx = 0f,
+            animationEnabled = settings.lyricAnimationEnabled,
+            scrollDurationMs = settings.lyricScrollDurationMs,
+            staggerEnabled = settings.lyricStaggerScrollEnabled,
+            staggerDelayMs = settings.lyricStaggerDelayMs,
             modifier = Modifier.fillMaxWidth().height(height)
                 .lyricEntrance(lyricKey, surface = "window"),
-            // 上下内边距给足，首/末行也能滚到窗口目标中心
-            contentPadding = PaddingValues(
-                vertical = with(density) { contentPaddingPx.toDp() },
-            ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            item(key = INTERLUDE_PRELUDE_KEY, contentType = "prelude") {
+            onManualScrollingChanged = { manualScrolling = it },
+            preludeContent = {
                 Box(
                     Modifier.fillMaxWidth().height(18.dp),
                     contentAlignment = Alignment.Center,
@@ -186,56 +175,51 @@ fun LyricWindow(
                         InterludeDots(color = tokens.accent)
                     }
                 }
-            }
-            itemsIndexed(
-                lines,
-                key = { index, line -> "$index|${line.timeMs}" },
-                contentType = { _, _ -> "lyricLine" },
-            ) { index, line ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val currentOnLineClick by rememberUpdatedState(onLineClick)
-                    val currentDoubleTap by rememberUpdatedState(doubleTapToggle)
-                    LyricWindowLineItem(
-                        line = line,
-                        displayText = display.displayText(index, line.text),
-                        display = display,
-                        voice = display.voiceAt(index),
-                        isActive = index == activeIndex,
-                        activeIndex = activeIndex,
-                        distance = kotlin.math.abs(index - activeIndex),
-                        positionState = positionState,
-                        typeScale = typeScale,
-                        fontFamily = lyricFontFamily,
-                        holdRadius = center.manualScrolling,
-                        instantRadius = center.programmaticScrolling,
-                        browsingClear = browsingClear,
-                        onSeek = onLineClick?.let {
-                            remember(line.timeMs) {
-                                { currentOnLineClick?.invoke(line.timeMs) }
-                            }
-                        },
-                        onDoubleTapToggle = doubleTapToggle?.let {
-                            remember { { currentDoubleTap?.invoke() } }
-                        },
-                    )
-                    // 间奏呼吸点不占布局高（同沉浸歌词）：恒高槽位
-                    // 并入 item 高会让歌词块系统性偏上半个槽位；
-                    // 零高溢出绘制，只淡入淡出不推行
-                    Box(
-                        Modifier.fillMaxWidth().height(0.dp),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        val dotsAlpha by animateFloatAsState(
-                            targetValue = when {
-                                showInterlude && index == activeIndex -> 1f
-                                else -> 0f
-                            },
-                            animationSpec = tween(300),
-                            label = "window-interlude-dots",
-                        )
-                        Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                            InterludeDots(color = tokens.accent)
+            },
+        ) { index, manual, programmatic ->
+            val line = lines[index]
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val currentOnLineClick by rememberUpdatedState(onLineClick)
+                val currentDoubleTap by rememberUpdatedState(doubleTapToggle)
+                LyricWindowLineItem(
+                    line = line,
+                    displayText = display.displayText(index, line.text),
+                    display = display,
+                    voice = display.voiceAt(index),
+                    isActive = index == activeIndex,
+                    distance = kotlin.math.abs(index - activeIndex),
+                    positionState = positionState,
+                    typeScale = typeScale,
+                    fontFamily = lyricFontFamily,
+                    holdRadius = manual,
+                    instantRadius = programmatic,
+                    browsingClear = browsingClear,
+                    onSeek = onLineClick?.let {
+                        remember(line.timeMs) {
+                            { currentOnLineClick?.invoke(line.timeMs) }
                         }
+                    },
+                    onDoubleTapToggle = doubleTapToggle?.let {
+                        remember { { currentDoubleTap?.invoke() } }
+                    },
+                )
+                // 间奏呼吸点不占布局高（同沉浸歌词）：恒高槽位
+                // 并入行高会让锚点对齐的行中心偏上半个槽位；
+                // 零高溢出绘制，只淡入淡出不推行
+                Box(
+                    Modifier.fillMaxWidth().height(0.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    val dotsAlpha by animateFloatAsState(
+                        targetValue = when {
+                            showInterlude && index == activeIndex -> 1f
+                            else -> 0f
+                        },
+                        animationSpec = tween(300),
+                        label = "window-interlude-dots",
+                    )
+                    Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
+                        InterludeDots(color = tokens.accent)
                     }
                 }
             }
@@ -250,7 +234,6 @@ private fun LyricWindowLineItem(
     display: LyricDisplayState,
     voice: DuetVoice,
     isActive: Boolean,
-    activeIndex: Int,
     distance: Int,
     positionState: State<Long>,
     typeScale: LyricTypeScale,
@@ -263,7 +246,6 @@ private fun LyricWindowLineItem(
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
-    val density = LocalDensity.current
     val scale = animateFloatAsState(
         targetValue = when {
             isActive && settings.lyricAnimationEnabled ->
@@ -286,16 +268,7 @@ private fun LyricWindowLineItem(
         ),
         label = "lyric-window-alpha",
     )
-    val staggerOffset = rememberLyricStaggerOffset(
-        activeIndex = activeIndex,
-        distance = distance,
-        enabled = settings.lyricAnimationEnabled &&
-            settings.lyricStaggerScrollEnabled && !holdRadius,
-        staggerDelayMs = settings.lyricStaggerDelayMs,
-        scrollDurationMs = settings.lyricScrollDurationMs,
-        amplitudePx = with(density) { 8.dp.toPx() } *
-            settings.lyricAnimationIntensity,
-    )
+    // 交错感由锚点列 ripple 延迟承担，行内不再叠加位移
     val wordColors = settings.lyricWordColors(
         tokens.accent, tokens.onBackground, unsungDimAlpha = 0.5f,
     )
@@ -329,14 +302,13 @@ private fun LyricWindowLineItem(
         modifier = Modifier
             .fillMaxWidth()
             .lyricTap(onSeek = onSeek, onDoubleTapToggle = onDoubleTapToggle)
-            // 焦点层（模糊+alpha+缩放+交错位移一个 graphicsLayer）放 padding 外层
+            // 焦点层（模糊+alpha+缩放一个 graphicsLayer）放 padding 外层
             .lyricFocusLayer(
                 distance = distance,
                 alpha = alpha,
                 scale = scale,
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
-                staggerOffset = staggerOffset,
             )
             .padding(
                 start = when (voice) {

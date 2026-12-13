@@ -18,7 +18,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,9 +42,7 @@ import com.yieyu.core.domain.util.LyricTiming
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sign
 import kotlin.math.sin
-import kotlinx.coroutines.delay
 
 /**
  * 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。
@@ -306,77 +303,16 @@ private object LyricEntrancePlayed {
 }
 
 /**
- * 交错滚动的行级位移：换行时每行先按滚动方向偏移一小段，
- * 延迟 [distance] × staggerDelayMs（封顶 [STAGGER_MAX_STEPS] 步）
- * 后再 tween 落回 0——整列滚动照常同步，行与行之间依次跟上，
- * 形成错落。关掉（或动效总开关关/手动浏览中由调用方传 false）
- * 时恒 0、与整列同步。只走 graphicsLayer translationY，不重排。
- */
-@Composable
-fun rememberLyricStaggerOffset(
-    activeIndex: Int,
-    distance: Int,
-    enabled: Boolean,
-    staggerDelayMs: Int,
-    scrollDurationMs: Int,
-    amplitudePx: Float,
-): State<Float> {
-    val offset = remember { Animatable(0f) }
-    var previousIndex by remember { mutableIntStateOf(activeIndex) }
-    LaunchedEffect(activeIndex, enabled) {
-        val direction = (activeIndex - previousIndex).sign
-        previousIndex = activeIndex
-        when {
-            // 当前行不参与错落：它先被甩开再爬回中心，看着就是
-            // 居中后又掉下去；错落只给邻行，当前行落点纹丝不动
-            !enabled || direction == 0 || distance == 0 ->
-                offset.animateTo(0f, tween(durationMillis = 220))
-            else -> {
-                // 起始位移与当前值连续：快歌换行间隔短于错落动画时，
-                // 旧实现每行把已爬回大半的位移 snap 回满幅，邻行
-                // 每行向下跳一截；现在只补到满幅、不回跳
-                // 补到满幅也走动画不 snap：瞬间跳 14dp 是僵硬感来源之一
-                offset.animateTo(
-                    lyricStaggerStartOffset(offset.value, amplitudePx, direction),
-                    tween(durationMillis = 140),
-                )
-                delay(distance.coerceIn(0, STAGGER_MAX_STEPS) * staggerDelayMs.toLong())
-                offset.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = scrollDurationMs.coerceAtLeast(0)),
-                )
-            }
-        }
-    }
-    return offset.asState()
-}
-
-/**
- * 交错位移的起始值：朝滚动方向补到满幅，但不越过当前值回跳——
- * 上一轮错落还没爬回 0 就换行时，从当前位移继续，避免邻行
- * 每行 snap 回满幅上下跳。方向反转（seek 回退）时当前值在
- * 反侧，直接落到新方向满幅。
- */
-fun lyricStaggerStartOffset(
-    currentPx: Float,
-    amplitudePx: Float,
-    direction: Int,
-): Float = when {
-    direction > 0 -> maxOf(currentPx, amplitudePx)
-    direction < 0 -> minOf(currentPx, -amplitudePx)
-    else -> 0f
-}
-
-/**
- * 歌词焦点层：景深模糊 + 透明度 + 缩放 + 交错位移合并在一个
+ * 歌词焦点层：景深模糊 + 透明度 + 缩放合并在一个
  * graphicsLayer 里（旧实现模糊一层、alpha/scale 又一层，每行两个离屏层）。
  *
  * 梯度（LyricTiming 分档）：当前行 blur=0/alpha=1/缩放略放大，
  * 邻行约 2.8dp/0.5，d2 约 5.5dp/0.35，d3 约 8dp，
  * 距离达到 lyricBlurDistanceLines 封顶 maxDp/0.25。
  * 换行时半径 Animatable 过渡（新当前行糊→清更快、旧行清→糊稍慢），
- * alpha/scale/交错位移由调用方以 State 传入，
+ * alpha/scale 由调用方以 State 传入，
  * 全部只在 graphicsLayer 阶段读取，不重组行内容。
+ * 行位置与交错 ripple 在锚点列（LyricCenter），不在这里叠加。
  *
  * 帧预算：
  * - 半径量化到固定档位 [BLUR_TIERS_DP]，RenderEffect 全局按档缓存复用，
@@ -399,7 +335,6 @@ fun Modifier.lyricFocusLayer(
     scale: State<Float>,
     holdRadius: Boolean = false,
     instantRadius: Boolean = false,
-    staggerOffset: State<Float>? = null,
 ): Modifier {
     val settings = LocalYieYuTokens.current.settings
     val enabled = settings.lyricAnimationEnabled && settings.lyricDepthBlurEnabled
@@ -463,7 +398,6 @@ fun Modifier.lyricFocusLayer(
         this.alpha = layerAlpha
         scaleX = layerScale
         scaleY = layerScale
-        translationY = staggerOffset?.value ?: 0f
     }
 }
 
@@ -504,9 +438,6 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffectForTier(
 
 /** 波浪上浮幅度（相对字号）：看得见起伏又不撞上一行 */
 private const val WAVE_AMPLITUDE_RATIO = 0.22f
-
-/** 交错延迟封顶步数：远行不无限等，整列节奏不拖沓 */
-private const val STAGGER_MAX_STEPS = 8
 
 private const val LOW_API_ALPHA_DROP = 0.45f
 private const val LOW_API_SCALE_DROP = 0.04f

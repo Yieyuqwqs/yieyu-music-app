@@ -118,14 +118,24 @@ def resolve_plan(order, disabled, platform):
     return [c for c in chain if not (platform == "QISHUI" and c == "GATEWAY")]
 
 
-def landing_delta(item_offset_px, item_size_px, desired_center_px):
-    """lyricLandingDeltaPx 镜像：正=偏下，负=偏上。"""
-    return item_offset_px + item_size_px / 2.0 - desired_center_px
+def lyric_line_tops_px(heights, spacing_px):
+    """lyricLineTopsPx 镜像：按每行实测高累加 tops[]（坤音锚点法）。"""
+    tops, acc = [], 0.0
+    for height in heights:
+        tops.append(acc)
+        acc += height + spacing_px
+    return tops
 
 
-def landing_needs_recheck(measured_delta_px, tolerance_px=2.0):
-    """lyricLandingNeedsRecheck 镜像：不可见（None）必复查。"""
-    return measured_delta_px is None or abs(measured_delta_px) > tolerance_px
+def lyric_anchor_offset_px(anchor_px, active_top_px, active_height_px):
+    """lyricAnchorOffsetPx 镜像：偏移 = 锚点 - 当前行中心，rint 整像素。"""
+    import math
+    return float(round(anchor_px - (active_top_px + active_height_px / 2.0)))
+
+
+def lyric_ripple_delay_ms(distance, stagger_delay_ms, enabled):
+    """lyricRippleDelayMs 镜像：远行延迟封顶 5 步（坤音 ripple）。"""
+    return min(abs(distance), 5) * stagger_delay_ms if enabled else 0
 
 
 # ------------------------------------------------------------ 明文策略镜像
@@ -455,20 +465,6 @@ def desired_center_px(basis, reference, offset_percent, viewport, root_h, list_t
     return _clamp(ref + _clamp(offset_percent, -50, 50) / 100 * basis_h, 0, viewport)
 
 
-def content_padding_px(viewport, desired):
-    return max(desired, viewport - desired, 0)
-
-
-def spring_omega(scroll_duration_ms):
-    return _clamp(5200 / max(scroll_duration_ms, 100), 3.5, 30.0)
-
-
-def lyric_lazy_index(active_index, has_prelude):
-    if active_index < 0:
-        return 0
-    return active_index + 1 if has_prelude else active_index
-
-
 class ResolvePlanTest(unittest.TestCase):
     def test_eight_platforms_read_from_source(self):
         self.assertEqual(
@@ -536,31 +532,6 @@ class ResolvePlanTest(unittest.TestCase):
         order = ["GATEWAY", "CUSTOM", "DIRECT"]
         self.assertEqual(resolve_plan(order, set(), "BILIBILI"), ["DIRECT"])
         self.assertEqual(resolve_plan(order, set(), "FANQIE"), [])
-
-
-class LyricLandingTest(unittest.TestCase):
-    def test_delta(self):
-        self.assertEqual(landing_delta(900, 96, 948.0), 0.0)
-        self.assertGreater(landing_delta(1000, 96, 948.0), 0)   # 偏下
-        self.assertLess(landing_delta(800, 96, 948.0), 0)       # 偏上
-
-    def test_recheck_tolerance(self):
-        self.assertFalse(landing_needs_recheck(0.0))
-        self.assertFalse(landing_needs_recheck(2.0))
-        self.assertFalse(landing_needs_recheck(-2.0))
-        self.assertTrue(landing_needs_recheck(2.1))
-        self.assertTrue(landing_needs_recheck(-120.0))
-        self.assertTrue(landing_needs_recheck(None))  # 不可见必复查
-
-    def test_recheck_loop_converges_and_is_bounded(self):
-        # 模拟 center() 复查：偏出容差就吸附纠偏，最多 3 次防死循环
-        for start_delta in (300.0, -300.0, 50.0, None):
-            delta, attempts = start_delta, 0
-            while landing_needs_recheck(delta) and attempts < 3:
-                attempts += 1
-                delta = 0.0 if delta is None else delta * 0.1  # 吸附后残差
-            self.assertLessEqual(attempts, 3)
-            self.assertFalse(landing_needs_recheck(delta))
 
 
 class GatewayProtocolTest(unittest.TestCase):
@@ -760,7 +731,7 @@ class CleartextPolicyTest(unittest.TestCase):
 
 
 class LyricCenterMathTest(unittest.TestCase):
-    """歌词居中：默认屏幕正中心，偏移语义陷阱，半屏 padding。"""
+    """歌词锚点：默认屏幕正中心，偏移语义陷阱，每行构造落锚点。"""
 
     def test_default_is_screen_center(self):
         # 根高 2400、列表顶 252、视口 2088 → 目标 948 = 屏幕正中心换算
@@ -780,20 +751,12 @@ class LyricCenterMathTest(unittest.TestCase):
         self.assertEqual(
             desired_center_px("SCREEN", "APP_WINDOW", 999, 2088, 2400, 252), 2088)
 
-    def test_content_padding_half_screen(self):
-        self.assertEqual(content_padding_px(2088, 948), 1140)
-        self.assertEqual(content_padding_px(2000, 1000), 1000)
-        self.assertGreaterEqual(content_padding_px(2000, 0), 2000)
-
-    def test_spring_omega_bounds(self):
-        self.assertAlmostEqual(spring_omega(600), 5200 / 600)
-        self.assertEqual(spring_omega(10), 30.0)
-        self.assertEqual(spring_omega(100000), 3.5)
-
-    def test_lazy_index_prelude(self):
-        self.assertEqual(lyric_lazy_index(0, True), 1)
-        self.assertEqual(lyric_lazy_index(5, False), 5)
-        self.assertEqual(lyric_lazy_index(-1, True), 0)
+    def test_anchor_every_line_lands_on_anchor(self):
+        heights = [72, 72, 120, 72, 144]
+        tops = lyric_line_tops_px(heights, 18)
+        for i, h in enumerate(heights):
+            off = lyric_anchor_offset_px(948, tops[i], h)
+            self.assertLessEqual(abs(tops[i] + off + h / 2 - 948), 0.5)
 
     def test_cpp_header_constants(self):
         src = src_of(LYRIC_CENTER_H)
@@ -1180,12 +1143,14 @@ class ScriptStreamingTest(unittest.TestCase):
 class LyricWiringTest(unittest.TestCase):
     """歌词集成层：单控制器、呼吸点零高、迁移三项回正、无回位按钮。"""
 
-    def test_old_follow_deleted_single_controller(self):
+    def test_old_follow_deleted_anchor_per_line(self):
         self.assertFalse(
             (ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricFollow.kt").exists())
         src = src_of(LYRIC_KT)
-        self.assertIn("只有一个控制器协程", src)
+        # 坤音锚点法：每行一个 Animatable，不滚列表测偏差纠偏
+        self.assertIn("每行一个 Animatable", src)
         self.assertIn("无回位按钮", src)
+        self.assertNotIn("scrollBy", src)
 
     def test_breathing_dots_zero_height(self):
         path = ROOT / "core/ui/src/main/java/com/yieyu/core/ui/ImmersiveLyrics.kt"
@@ -1317,13 +1282,15 @@ class SourceWiringTest(unittest.TestCase):
         src = APP_MODULE_KT.read_text(encoding="utf-8")
         self.assertIn("ResolvePlan.of(order, disabled, song.source)", src)
 
-    def test_lyric_landing_source_semantics(self):
+    def test_lyric_anchor_source_semantics(self):
         src = LYRIC_KT.read_text(encoding="utf-8")
-        self.assertIn("itemOffsetPx + itemSizePx / 2f - desiredCenterPx", src)
-        self.assertIn("measuredDeltaPx == null || abs(measuredDeltaPx) > tolerancePx", src)
-        self.assertIn("LANDING_TOLERANCE_PX = 2f", src)
-        # 复查真接在 center() 里，不是只定义不用
-        self.assertGreaterEqual(src.count("lyricLandingNeedsRecheck("), 2)
+        # 偏移 = 锚点 - 当前行中心，rint 整像素；目标 = tops[i] + 偏移
+        self.assertIn("anchorPx - (activeTopPx + activeHeightPx / 2f)", src)
+        self.assertIn("Math.rint(", src)
+        self.assertIn("val targetY = tops[slot] + anchorOffset", src)
+        # 每行 Animatable 真接 animateTo，不是只定义不用
+        self.assertGreaterEqual(src.count("anim.animateTo("), 1)
+        self.assertIn("lyricRippleDelayMs(", src)
 
 
 class ExhaustiveResolvePlanTest(unittest.TestCase):
@@ -1451,7 +1418,7 @@ class QualityTtlExhaustiveTest(unittest.TestCase):
 
 
 class LyricMathGridTest(unittest.TestCase):
-    """歌词数学网格全扫：落点恒在视口内、padding 够首尾居中、弹簧单调。"""
+    """歌词数学网格全扫：锚点恒在视口内、每行构造落锚点、ripple 有界。"""
 
     def test_desired_center_grid(self):
         for viewport in (600, 1080, 2088, 3200):
@@ -1462,26 +1429,22 @@ class LyricMathGridTest(unittest.TestCase):
                                 ("SCREEN", "LYRIC_AREA"), ("APP_WINDOW", "LYRIC_AREA")):
                             d = desired_center_px(basis, ref, offset, viewport, root_h, list_top)
                             self.assertTrue(0 <= d <= viewport, (viewport, root_h, list_top, offset))
-                            pad = content_padding_px(viewport, d)
-                            self.assertGreaterEqual(pad, d)
-                            self.assertGreaterEqual(pad, viewport - d)
 
     def test_offset_monotonic(self):
         vals = [desired_center_px("SCREEN", "APP_WINDOW", o, 2088, 2400, 252)
                 for o in range(-60, 61, 5)]
         self.assertEqual(vals, sorted(vals))
 
-    def test_spring_omega_monotonic_bounded(self):
-        vals = [spring_omega(ms) for ms in (0, 50, 100, 200, 400, 600, 1000, 5000, 10**9)]
-        self.assertEqual(vals, sorted(vals, reverse=True))
-        self.assertTrue(all(3.5 <= v <= 30.0 for v in vals))
-
-    def test_landing_sign_grid(self):
-        for offset in range(0, 2001, 137):
-            for size in (0, 48, 96, 200):
-                delta = landing_delta(offset, size, 948.0)
-                self.assertEqual(delta > 0, offset + size / 2 > 948.0)
-                self.assertEqual(landing_needs_recheck(delta), abs(delta) > 2.0)
+    def test_anchor_grid_and_ripple_bounded(self):
+        heights = [48, 72, 96, 120, 200, 72]
+        tops = lyric_line_tops_px(heights, 12)
+        for anchor in (0, 300, 948, 2088):
+            for i, h in enumerate(heights):
+                off = lyric_anchor_offset_px(anchor, tops[i], h)
+                self.assertLessEqual(abs(tops[i] + off + h / 2 - anchor), 0.5)
+        delays = [lyric_ripple_delay_ms(d, 50, True) for d in range(0, 30)]
+        self.assertEqual(delays, sorted(delays))
+        self.assertLessEqual(max(delays), 250)
 
 
 class MutationSensitivityTest(unittest.TestCase):
@@ -2069,19 +2032,42 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
 
 
 class LyricCenterCoordinateGuardTest(unittest.TestCase):
-    """歌词沉底根因守卫：visibleItemsInfo.offset 以 contentPadding
-    起点为原点（viewportStartOffset=-padding），视觉位置必须换算，
-    否则当前行系统性沉底一个 padding 量、复查还盖章通过。"""
+    """坤音锚点法守卫：不再滚 LazyColumn（offset 坐标系沉底根源），
+    每行一个 Animatable，目标 = tops[i] + (锚点 - 当前行中心)。"""
 
-    def test_visual_offset_conversion_single_point(self):
-        src = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricCenter.kt")
-        self.assertIn("viewportStartOffset", src)
-        # 三处测量（外推/落点复查/吸附）都走同一换算，不各加一份 padding
-        self.assertGreaterEqual(src.count("visualOffsetPx("), 3)
+    def test_anchor_math_mirror(self):
+        heights = [72, 72, 120, 72]
+        tops = lyric_line_tops_px(heights, 18)
+        self.assertEqual(tops, [0, 90, 180, 318])
+        offset = lyric_anchor_offset_px(948, tops[2], heights[2])
+        # 当前行视觉中心恰落锚点（整像素误差 ≤0.5）
+        self.assertLessEqual(abs(tops[2] + offset + heights[2] / 2 - 948), 0.5)
+        # 首/末行同样可锚定，不靠半屏 padding
+        for i in (0, 3):
+            off = lyric_anchor_offset_px(948, tops[i], heights[i])
+            self.assertLessEqual(abs(tops[i] + off + heights[i] / 2 - 948), 0.5)
 
-    def test_empty_lyrics_no_scroll_on_unmounted_list(self):
+    def test_ripple_delay_capped(self):
+        self.assertEqual(lyric_ripple_delay_ms(0, 50, True), 0)
+        self.assertEqual(lyric_ripple_delay_ms(3, 50, True), 150)
+        self.assertEqual(lyric_ripple_delay_ms(99, 50, True), 250)
+        self.assertEqual(lyric_ripple_delay_ms(3, 50, False), 0)
+
+    def test_per_line_animatable_anchor_wiring(self):
         src = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricCenter.kt")
-        self.assertIn("total == 0", src)
+        self.assertIn("fun LyricAnchorColumn(", src)
+        self.assertIn("Animatable(", src)
+        self.assertIn("animateTo(", src)
+        self.assertIn("lyricAnchorOffsetPx(", src)
+        self.assertIn("lyricLineTopsPx(", src)
+        # 滚动居中整项删除：不再有 LazyListState 坐标换算
+        self.assertNotIn("viewportStartOffset", src)
+        self.assertNotIn("LazyListState", src)
+        for rel in ("core/ui/src/main/java/com/yieyu/core/ui/ImmersiveLyrics.kt",
+                    "feature/player/src/main/java/com/yieyu/feature/player/LyricWindow.kt"):
+            surface = src_of(ROOT / rel)
+            self.assertIn("LyricAnchorColumn(", surface)
+            self.assertNotIn("LazyColumn(", surface)
 
     def test_center_selectors_reset_offset(self):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
