@@ -90,16 +90,17 @@ abstract class AppModule {
             runCatching { Log.w(LogRedactor.PLAYBACK_LOG_TAG, message) }
         }
 
-        // 每条通道都有总预算（ResolveRace 单一事实源，预算本身已含
-        // 余量）：直连容两跳串行请求；网关梯子多档串行给 20 秒
-        // 封顶——此前网关不套预算，网关慢失败时后面的脚本被堵到
-        // 分钟级、秒播无从谈起；自定义是多请求脚本，预算对齐脚本
-        // 总预算、不套单请求 callTimeout（沙箱自己钳单请求超时并
-        // 在取消时真关 socket），否则梯子多档会被掐死。
-        private fun channelBudgetMs(channel: ResolveChannel): Long = when (channel) {
+        // 通道总预算（ResolveRace 单一事实源，预算本身已含余量）：
+        // 直连容两跳串行请求；自定义是多请求脚本，预算对齐脚本
+        // 总预算。网关恢复旧口径（2026-12-13 夜雨拍板）：不套
+        // 通道预算、不封顶，等它一档一档试完——最初能播的版本
+        // 就是这么走的，后加的 20 秒封顶会在网关慢响应时把梯子
+        // 掐死在能出链的那一档之前。脚本兜底排在网关真跑完
+        // 失败之后，串行顺序不变。null = 不封顶。
+        private fun channelBudgetMs(channel: ResolveChannel): Long? = when (channel) {
             ResolveChannel.DIRECT -> ResolveRace.DIRECT_LANE_BUDGET_MS
             ResolveChannel.CUSTOM -> ResolveRace.CUSTOM_LANE_BUDGET_MS
-            ResolveChannel.GATEWAY -> ResolveRace.GATEWAY_LANE_BUDGET_MS
+            ResolveChannel.GATEWAY -> null
         }
 
         @Provides
@@ -158,10 +159,10 @@ abstract class AppModule {
             var encryptedFallback: PlayUrl? = null
             for (channel in plan.channels) {
                 try {
-                    val resolved = withTimeout(channelBudgetMs(channel)) {
+                    val runChannel: suspend () -> PlayUrl? = {
                         when (channel) {
                             // 传整首歌：解析要用歌自己的平台（song.source），
-                            // 不能用全局设置
+                            // 不能用全局设置；网关旧路不套预算、等它跑完
                             ResolveChannel.GATEWAY ->
                                 getPlayUrl(song, quality).getOrThrow()
                             else -> channelProviders
@@ -169,6 +170,9 @@ abstract class AppModule {
                                 ?.resolve(song, quality)
                         }
                     }
+                    val resolved = channelBudgetMs(channel)
+                        ?.let { budget -> withTimeout(budget) { runChannel() } }
+                        ?: runChannel()
                     // 空链/已过期链不算成功：形式上返回了、播必然失败，
                     // 继续下一通道而不是截走后面的明文机会
                     val usable = resolved?.takeIf {

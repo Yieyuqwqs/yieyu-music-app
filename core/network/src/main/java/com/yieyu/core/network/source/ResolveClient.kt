@@ -616,15 +616,12 @@ class ResolveClient internal constructor(
         var httpCode = 0
         val text = try {
             withContext(Dispatchers.IO) {
-                // 可取消执行：切歌取消时真关 socket。单请求 callTimeout
-                // 封顶：read 超时只是字节间隔，慢滴响应（间隔 <20 秒）
-                // 永不超时，一档就能把整条链挂死；10 秒够移动网络
-                // 单步往返（实测约 1.2–1.7 秒），梯子总时长另有
-                // 通道预算封顶（见 AppModule）。
-                client.newBuilder()
-                    .callTimeout(CALL_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    .build()
-                    .executeCancellable(request) { response ->
+                // 可取消执行：切歌取消时真关 socket。网关恢复旧口径
+                // （2026-12-13 夜雨拍板）：不套单请求 callTimeout，
+                // 用客户端 connect12/read20/write20 秒口径等它回完，
+                // 慢响应不被总时长一刀切——最初能播的版本就是这样，
+                // 后加的 10 秒封顶会把慢档掐死、整条梯子判失败。
+                client.executeCancellable(request) { response ->
                     httpCode = response.code
                     // 限长读：解析响应就是一小段 JSON，超限的一律当坏响应，
                     // 不能让一台坏服务用几百 MB 把内存顶爆。
@@ -735,7 +732,7 @@ class ResolveClient internal constructor(
         const val DETECT_TTL_MS = 5 * 60 * 1000L
         /** 梯子同档瞬时断连重试前的间隔：给网关喘口气，不连打 */
         const val TRANSIENT_RETRY_DELAY_MS = 800L
-        /** 单请求硬超时（探测/逐档各算一次；整链预算在 AppModule） */
+        /** 直链连通性自检的单请求硬超时（只管设置页自检，不管取链梯子） */
         const val CALL_TIMEOUT_MS = 10_000L
         const val PROBE_BYTES = 1024L
         const val READ_CHUNK = 16L * 1024

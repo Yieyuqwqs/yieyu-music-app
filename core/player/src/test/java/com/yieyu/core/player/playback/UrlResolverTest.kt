@@ -709,10 +709,8 @@ class UrlResolverTest {
             ResolveRace.DIRECT_LANE_BUDGET_MS >=
                 ResolveRace.UNDERLYING_CALL_TIMEOUT_MS + ResolveRace.LANE_BUDGET_SLACK_MS,
         )
-        assertTrue(
-            ResolveRace.GATEWAY_LANE_BUDGET_MS >
-                ResolveRace.UNDERLYING_CALL_TIMEOUT_MS,
-        )
+        // 网关旧口径不封顶（2026-12-13 夜雨拍板）：没有网关通道
+        // 预算常数，等它一档一档试完；这里只钉直连/自定义两条
         // 自定义通道预算必须容得下脚本总预算（梯子多档不被通道掐死）
         assertTrue(
             ResolveRace.CUSTOM_LANE_BUDGET_MS >=

@@ -121,14 +121,6 @@ object ResolveRace {
         2 * UNDERLYING_CALL_TIMEOUT_MS + LANE_BUDGET_SLACK_MS
 
     /**
-     * 解析网关通道预算：梯子多档串行（单步实测约 1.2–1.7 秒、
-     * 单请求 callTimeout 10 秒封顶慢滴），总预算封顶防网关慢失败
-     * 把后面的脚本堵到分钟级；20 秒够梯子正常走完多档，
-     * 又不让秒播等一台挂死的网关。
-     */
-    const val GATEWAY_LANE_BUDGET_MS = 20_000L
-
-    /**
      * 自定义音源通道预算：与脚本总预算（全部脚本 × 音质梯子，
      * domain 的 [CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS] 单一事实源）对齐
      * 再加余量。此前按单请求 callTimeout 给约 10.5 秒，梯子多档时

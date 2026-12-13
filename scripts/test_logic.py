@@ -1756,10 +1756,13 @@ class P0WiringTest(unittest.TestCase):
         self.assertIn("MusicPlatform.QISHUI -> MusicPlatform.QISHUI.apiValue",
                       src_of(SOURCE_PROTOCOL_KT))
 
-    def test_gateway_lane_has_total_budget(self):
-        # 网关慢失败不能把后面的脚本堵到分钟级：通道总预算封顶
+    def test_gateway_lane_uncapped_old_path(self):
+        # 网关旧口径（2026-12-13 夜雨拍板）：不套通道预算、不封顶，
+        # 等它一档一档试完；脚本兜底排在网关真跑完失败之后。
+        # 每次恢复旧口径真机就能播，这条链路是对的，不许再加封顶。
         src = src_of(APP_MODULE_KT)
-        self.assertIn("GATEWAY_LANE_BUDGET_MS", src)
+        self.assertNotIn("GATEWAY_LANE_BUDGET_MS", src)
+        self.assertIn("ResolveChannel.GATEWAY -> null", src)
         self.assertIn("for (channel in plan.channels)", src)
 
     def test_signature_unskippable_once_vector(self):
@@ -2082,8 +2085,8 @@ class AuditGateSelfGuardTest(unittest.TestCase):
 class ResolveRootCauseGuardTest(unittest.TestCase):
     """歌曲解析老出问题的根因守卫（2026-12-13 三路审计）。
 
-    钉的是结构契约不是文案：加密链不截走后续通道、每条通道有
-    总预算、信封不误判、脚本音质词原样、成功直链校验。
+    钉的是结构契约不是文案：加密链不截走后续通道、网关旧口径
+    不封顶、信封不误判、脚本音质词原样、成功直链校验。
     """
 
     def test_encrypted_gateway_does_not_cut_off_later_channels(self):
@@ -2092,19 +2095,24 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
         self.assertIn("encryptedFallback", src)
         self.assertIn("usable.encrypted", src)
 
-    def test_every_channel_has_total_budget(self):
+    def test_gateway_uncapped_direct_custom_budgeted(self):
+        # 网关旧口径不封顶（夜雨拍板）；直连/自定义仍有通道预算，
+        # 直连多跳串行（哔哩 pagelist→playurl）：预算须容两跳
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
-        self.assertNotIn("网关旧路不套通道预算", src)
-        self.assertIn("GATEWAY_LANE_BUDGET_MS", src)
+        self.assertIn("ResolveChannel.GATEWAY -> null", src)
+        self.assertNotIn("GATEWAY_LANE_BUDGET_MS", src)
         resolver = src_of(
             ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
-        # 直连多跳串行（哔哩 pagelist→playurl）：预算须容两跳
+        self.assertNotIn("GATEWAY_LANE_BUDGET_MS", resolver)
         self.assertIn("2 * UNDERLYING_CALL_TIMEOUT_MS", resolver)
 
-    def test_gateway_single_request_call_timeout(self):
+    def test_gateway_ladder_no_call_timeout(self):
+        # 取链梯子不套单请求 callTimeout（旧口径等它回完）；
+        # callTimeout 只剩设置页直链自检那一处
         src = src_of(
             ROOT / "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
-        self.assertIn("callTimeout(CALL_TIMEOUT_MS", src)
+        self.assertEqual(src.count("callTimeout(CALL_TIMEOUT_MS"), 1)
+        self.assertIn("client.executeCancellable(request)", src)
         # 乐观直发成功要写探测缓存，认错后端不整梯子打错协议
         self.assertIn("rememberKind(kind, sigHash)", src)
 
