@@ -109,6 +109,7 @@ enum class SettingsPage(val title: String, val titleEn: String) {
     BACKUP("备份与恢复", "Backup & restore"),
     ADVANCED("高级设置", "Advanced"),
     ABOUT("关于", "About"),
+    FORMAL_REPORT("形式化验证报告", "Formal verification report"),
 }
 
 private fun groupTitleEn(zh: String): String = when (zh) {
@@ -281,8 +282,14 @@ private val SETTINGS_GROUPS: List<SettingsGroup> = listOf(
             ),
             SettingsEntry(
                 SettingsPage.ABOUT,
-                "版本更新、隐私政策、开源许可与崩溃日志",
-                "关于 版本 更新 公告 隐私 许可 开源 崩溃 日志 分享",
+                "版本更新、隐私政策、开源许可、形式化验证报告与崩溃日志",
+                "关于 版本 更新 公告 隐私 许可 开源 形式化 验证 报告 TLA Kani CBMC 崩溃 日志 分享",
+                Icons.Filled.Info,
+            ),
+            SettingsEntry(
+                SettingsPage.FORMAL_REPORT,
+                "出包前必过门禁的三条证明大纲，离线可看",
+                "形式化 验证 报告 证明 TLA Kani CBMC 门禁 大纲 离线",
                 Icons.Filled.Info,
             ),
         ),

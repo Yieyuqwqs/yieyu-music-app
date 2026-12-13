@@ -2538,7 +2538,7 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertIn("mask_source_abstract", lib)
         self.assertIn("nested_comment_scan_abstract", lib)
         self.assertIn("mask_source_abstract(", proofs)
-        self.assertIn("nested_comment_scan_abstract(", proofs)
+        self.assertIn("nested_step_abstract_narrow(", proofs)
         # 弱契约 assume 原文钉死，推进性下界不可省
         for contract in (
                 "kani::assume(from <= stop && stop <= bytes.len()",
@@ -2641,8 +2641,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         readme = src_of(ROOT / "formal/kani/README.md")
-        macro_body = lib[lib.index("macro_rules! nested_comment_scan_impl"):
-                         lib.index("nested_comment_scan_impl!(")]
+        macro_body = lib[lib.index("macro_rules! nested_step_impl"):
+                         lib.index("nested_step_impl!(")]
         # 读提升：每轮只读 b0/b1/b2 三次，index+1/+2 只算一次
         for hoist in ("let b0 = bytes[index as usize];",
                       "let next = index + 1;",
@@ -2720,27 +2720,29 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertNotIn("#[kani::solver", lib)
         # 宏参数化状态类型：真实版 usize/i64、收窄版
         # u16/i16 单一源码双实例化，防漂移
-        macro_body = lib[lib.index("macro_rules! nested_comment_scan_impl"):
-                         lib.index("nested_comment_scan_impl!(")]
+        macro_body = lib[lib.index("macro_rules! nested_step_impl"):
+                         lib.index("nested_step_impl!(")]
         self.assertIn("$idx:ty", macro_body)
         self.assertIn("$depth:ty", macro_body)
         self.assertIn("let len = bytes.len() as $idx;", macro_body)
-        self.assertIn("depth: depth as i64", macro_body)
-        self.assertIn("line: line as usize", macro_body)
+        self.assertIn("depth: state.depth as i64", lib)
+        self.assertIn("line: state.line as usize", lib)
         for instantiation in (
-                "pub nested_comment_scan_model,\n"
+                "pub(crate) nested_step_real,\n"
                 "    find_newline_real, triple_end_real,"
                 " count_newlines_real,\n"
                 "    nested_string_cursor_real, usize, i64",
-                "nested_comment_scan_narrow_real,\n"
+                "pub(crate) nested_step_narrow_real,\n"
                 "    find_newline_narrow_real, triple_end_narrow_real,"
                 " count_newlines_narrow_real,\n"
                 "    nested_string_cursor_narrow_real, u16, i16",
-                "nested_comment_scan_abstract_narrow,\n"
+                "pub(crate) nested_step_abstract_narrow,\n"
                 "    find_newline_abstract_narrow,"
                 " triple_end_abstract_narrow,"
                 " count_newlines_abstract_narrow,\n"
-                "    nested_string_cursor_abstract_narrow, u16, i16"):
+                "    nested_string_cursor_abstract_narrow, u16, i16",
+                "pub nested_comment_scan_model,\n"
+                "    nested_step_real, usize, i64"):
             self.assertIn(instantiation, lib)
         # 抽象版 assume 钉抽象域，包装入口原文钉死
         self.assertIn(
@@ -2784,6 +2786,72 @@ class FormalVerificationGuardTest(unittest.TestCase):
         for phrase in ("方案2", "u16", "i16", "index≤98",
                        "line≤97", "reports≤48", "depth∈[0,48]",
                        "kissat", "回滚", "CNF"):
+            self.assertIn(phrase, readme)
+
+    def test_kani_nested_scheme3_induction_no_bound_loss(self):
+        # 方案2云端实测：公式 251 万→81 万变量、2830 万→
+        # 734 万子句，单 check 大多秒级，但 nested 主
+        # harness 40 分钟仍未完、60 分钟超时风险。夜雨
+        # 拍板方案三单步归纳、连报告页一起推：nested 主
+        # harness 改证一步转移保持不变式 + index 严格
+        # 推进，96 步靠归纳组合论证，公式从 96 轮塌到
+        # 1 轮。界 96、断言口径一条不降，harness 名与
+        # matrix 不变，其余十 harness 不动。守卫钉死
+        # 不变式原文（i32 域表述防符号加法溢出）、单步
+        # 形态、终态断言保留、报告页守卫保持绿。
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        readme = src_of(ROOT / "formal/kani/README.md")
+        # 单步函数抽取：状态结构体 + 宏单步三实例化
+        self.assertIn("pub struct NestedStepState<I, D>", lib)
+        self.assertIn("macro_rules! nested_step_impl", lib)
+        for step in ("nested_step_real", "nested_step_narrow_real",
+                     "nested_step_abstract_narrow"):
+            self.assertIn(step, lib)
+        self.assertIn("nested_step_abstract_narrow(&input[..len], state)",
+                      proofs)
+        # 不变式原文钉死（i32 域，符号字段加法不溢出）
+        for invariant in (
+                "(state.index as i32) <= (len as i32) + 2",
+                "state.line >= 1",
+                "(state.line as i32) <= (len as i32) + 1",
+                "(state.line as i32) <= (state.index as i32) + 1",
+                "state.depth >= 0",
+                "2 * (state.depth as i32) <= (state.index as i32)",
+                "state.open_line <= state.line",
+                "state.depth == 0 || state.open_line >= 1",
+                "2 * (state.nested_reports as i32)"
+                " <= (state.index as i32)",
+                "state.nested_reports <= len"):
+            self.assertIn(invariant, proofs)
+        self.assertIn("kani::assume(nested_invariant(len as u16, state)"
+                      " && state.index < len as u16);", proofs)
+        self.assertIn("kani::assert(nested_invariant(len as u16, next),",
+                      proofs)
+        self.assertIn("kani::assert(next.index > state.index,", proofs)
+        # 终态断言口径保留（由不变式推出，逐条显式断言）
+        for assertion in (
+                'kani::assert(next.depth >= 0,'
+                ' "comment depth never negative");',
+                "kani::assert(next.line >= 1"
+                " && (next.line as usize) <= len + 1,",
+                "kani::assert((next.nested_reports as usize) <= len,",
+                "kani::assert(next.open_line <= next.line,",
+                "kani::assert(next.open_line >= 1,"):
+            self.assertIn(assertion, proofs)
+        # 界/unwind/harness 数不降，solver 属性不存在
+        self.assertIn("#[kani::unwind(97)]\n"
+                      "fn nested_comment_scan_no_panic_and_invariants",
+                      proofs)
+        self.assertIn("let input: [u8; 96] = any_class_input();", proofs)
+        self.assertIn("kani::assume(len <= 96);", proofs)
+        self.assertEqual(proofs.count("#[kani::proof]"), 11)
+        self.assertNotIn("#[kani::solver", proofs)
+        # 差分 fuzz 钉单步抽取等价
+        self.assertIn("nested_step_differential_fuzz", lib)
+        # README 方案三节：归纳论证 + 信任转移诚实声明
+        for phrase in ("方案3", "单步归纳", "不变式", "信任转移",
+                       "81 万变量", "734 万子句"):
             self.assertIn(phrase, readme)
 
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
@@ -3077,6 +3145,42 @@ class FormalVerificationGuardTest(unittest.TestCase):
     def test_cbmc_stays_required(self):
         workflow = src_of(ROOT / ".github/workflows/formal.yml")
         self.assertIn("REQUIRE_CBMC: '1'", workflow)
+
+    def test_formal_report_outline_in_app_offline(self):
+        # 夜雨拍板：报告精简成中文大纲写进安装包，离线也能看。
+        # 入口在关于页，内容硬编码，不联网、不塞模型文件/验证工具。
+        screen = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsScreen.kt")
+        self.assertIn('FORMAL_REPORT("形式化验证报告"', screen)
+        self.assertIn("SettingsPage.FORMAL_REPORT", screen)
+        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        self.assertIn("SettingsPage.FORMAL_REPORT -> FormalReportPage()", sub)
+        self.assertIn("onNavigate(SettingsPage.FORMAL_REPORT)", sub)
+        report = src_of(
+            ROOT / "app/src/main/java/com/yieyu/music/FormalReportSettings.kt")
+        for phrase in (
+            "出包前必过门禁",
+            "三条证明全绿才出包",
+            "TLA+ 音频焦点状态机",
+            "28 条不变量",
+            "2022",
+            "56616",
+            "括号优先级",
+            "Kani Rust 边界函数",
+            "十一 harness",
+            "等价类",
+            "模块化契约",
+            "assume 溢出",
+            "CBMC NEON 标量同构内核",
+            "NEON 本体证不了",
+            "证明边界",
+            "真机验收",
+            "不进安装包",
+            "离线可看",
+        ):
+            self.assertIn(phrase, report, phrase)
+        for forbidden in ("OkHttp", "HttpURLConnection", "URL(",
+                          "assets.open", "http://", "https://"):
+            self.assertNotIn(forbidden, report, forbidden)
 
 
 if __name__ == "__main__":

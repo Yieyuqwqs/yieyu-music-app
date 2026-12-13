@@ -144,6 +144,7 @@ internal fun SettingsPageContent(
         SettingsPage.BACKUP -> BackupSettingsPage(viewModel)
         SettingsPage.ADVANCED -> AdvancedPage(state, onNavigate)
         SettingsPage.ABOUT -> AboutPage(state, onNavigate)
+        SettingsPage.FORMAL_REPORT -> FormalReportPage()
     }
 }
 
@@ -2033,6 +2034,12 @@ private fun AboutPage(state: SettingsUiState, onNavigate: (SettingsPage) -> Unit
             title = "公告",
             reason = "当前没有公告（远程配置下发公告时会显示在这里）。",
         )
+    }
+
+    SettingsSectionTitle("形式化验证")
+    SettingsNote("出包前必过门禁：TLA+、Kani、CBMC 三条证明全绿才出包。")
+    TextButton(onClick = { onNavigate(SettingsPage.FORMAL_REPORT) }) {
+        Text("查看形式化验证报告（离线可看）")
     }
 
     // 隐私/许可/崩溃日志（LegalSettings.kt）：与实现逐条对齐的真实内容

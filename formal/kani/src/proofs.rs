@@ -29,8 +29,8 @@
 use crate::{
     blank_real, block_comment_end_real, body_range_model, copy_out_real,
     count_newlines_real, find_newline_real, mask_source_abstract,
-    nested_comment_scan_abstract, nested_string_cursor_real, quoted_end_real,
-    triple_end_real,
+    nested_step_abstract_narrow, nested_string_cursor_real, quoted_end_real,
+    triple_end_real, NestedStepState,
 };
 
 /// 等价类代表字节：mask / nested 两模型区分字节的相等谓词只有
@@ -113,33 +113,63 @@ fn body_range_no_panic_and_in_bounds() {
     );
 }
 
-/// checkKotlinNestedComment 扫描模型（抽象版外层）：任意 ≤96 字节输入
-/// 不 panic/不越界/不溢出（含三引号切片 index+3、字符串 cursor 越尾等
-/// 下标点）；且深度永不为负、行号在 [1, len+1]、嵌套报告数 ≤ len、
-/// 未闭合时 open_line 是真实行号（≥1 且 ≤ 当前行号）。
-/// 方案1加速（界 96、断言、契约一条不降）：外层读提升复用
-/// （lib.rs nested 宏，读次数 13→4）；unwind 精确化 104→97
-/// （index 每轮严格增、len≤96，主循环迭代≤96，
-/// any_class_input 构造恰 96 次，Kani 口径最大迭代+1=97，
-/// unwinding assertion 兜底，展开不够会报而不是误报通过）。
-/// kissat solver A/B 云端实测失败已回滚（外部求解器每 check
-/// 重写 CNF、无增量复用，单 check 60-137s 比 CaDiCaL 更慢，
-/// 见 README）。方案2：抽象外层状态收窄 u16/i16、契约返回
-/// any::<u16>（lib.rs nested_comment_scan_abstract assume
-/// bytes.len()<=96 钉抽象域），界/断言/契约一条不降。
+/// nested 单步归纳不变式（方案3）：任意满足不变式且
+/// index<len 的状态，单步后仍满足不变式且 index 严格
+/// 推进；初始状态满足不变式、终态断言由不变式推出，
+/// 96 步结论靠归纳组合（README「nested 方案3」闭合表）。
+/// 全部比较在 i32 域表述：符号字段取 u16/i16 极值时
+/// 加法在 assume 过滤前先求值，i32 域不溢出。
+fn nested_invariant(len: u16, state: NestedStepState<u16, i16>) -> bool {
+    (state.index as i32) <= (len as i32) + 2
+        && state.line >= 1
+        && (state.line as i32) <= (len as i32) + 1
+        && (state.line as i32) <= (state.index as i32) + 1
+        && state.depth >= 0
+        && 2 * (state.depth as i32) <= (state.index as i32)
+        && state.open_line <= state.line
+        && (state.depth == 0 || state.open_line >= 1)
+        && 2 * (state.nested_reports as i32) <= (state.index as i32)
+        && state.nested_reports <= len
+}
+
+/// checkKotlinNestedComment 扫描模型（单步归纳，方案3）：
+/// 任意 ≤96 字节等价类输入、任意满足不变式且 index<len
+/// 的符号状态，执行一步抽象单步（内层 nondet 契约返回）
+/// 不 panic/不越界/不溢出，一步后不变式保持、index
+/// 严格推进，且终态断言口径逐条成立（深度永不为负、
+/// 行号 [1, len+1]、报告数 ≤ len、open_line 不在未来、
+/// 未闭合时 open_line≥1）。全展开 96 轮公式方案1/2
+/// 实测仍超时风险（251 万→81 万变量），归纳把公式
+/// 塌到 1 轮；界 96、断言、契约一条不降，harness 名
+/// 不变。unwind 97 只剩 any_class_input 构造 96 次。
 #[kani::proof]
 #[kani::unwind(97)]
 fn nested_comment_scan_no_panic_and_invariants() {
     let input: [u8; 96] = any_class_input();
     let len: usize = kani::any();
     kani::assume(len <= 96);
-    let scan = nested_comment_scan_abstract(&input[..len]);
-    kani::assert(scan.depth >= 0, "comment depth never negative");
-    kani::assert(scan.line >= 1 && scan.line <= len + 1, "line within input");
-    kani::assert(scan.nested_reports <= len, "reports bounded by input");
-    kani::assert(scan.open_line <= scan.line, "open_line not in the future");
-    if scan.depth > 0 {
-        kani::assert(scan.open_line >= 1, "unclosed comment has an open line");
+    let state = NestedStepState::<u16, i16> {
+        index: kani::any(),
+        line: kani::any(),
+        depth: kani::any(),
+        open_line: kani::any(),
+        nested_reports: kani::any(),
+    };
+    kani::assume(nested_invariant(len as u16, state) && state.index < len as u16);
+    let next = nested_step_abstract_narrow(&input[..len], state);
+    kani::assert(nested_invariant(len as u16, next),
+        "one step preserves the invariant");
+    kani::assert(next.index > state.index, "index strictly advances");
+    kani::assert(next.depth >= 0, "comment depth never negative");
+    kani::assert(next.line >= 1 && (next.line as usize) <= len + 1,
+        "line within input");
+    kani::assert((next.nested_reports as usize) <= len,
+        "reports bounded by input");
+    kani::assert(next.open_line <= next.line,
+        "open_line not in the future");
+    if next.depth > 0 {
+        kani::assert(next.open_line >= 1,
+            "unclosed comment has an open line");
     }
 }
 

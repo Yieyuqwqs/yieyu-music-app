@@ -458,73 +458,114 @@ pub struct NestedCommentScan {
 /// i16 depth 转换口径：初值 0、每嵌套 +1、每闭合 -1、
 /// 开注释置 1，与 i64 版同运算，界内不溢出，终态 as i64
 /// 符号扩展无损。
-macro_rules! nested_comment_scan_impl {
+/// nested 扫描单步状态（方案3单步归纳）：外层循环体抽成
+/// 单步函数，扫描 = 初始状态反复单步到 index>=len。
+/// 真实版 usize/i64、收窄版 u16/i16，宏参数化状态类型，
+/// 单一源码三实例化防漂移（真实/收窄真实/收窄抽象）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NestedStepState<I, D> {
+    pub index: I,
+    pub line: I,
+    pub depth: D,
+    pub open_line: I,
+    pub nested_reports: I,
+}
+
+/// 单步转移：前置 index < len（扫描循环条件 / 归纳 harness
+/// assume 保证）。分支顺序与原循环体逐字相同，读提升
+/// b0/b1/b2 复用（方案1），只是 continue 改为返回新状态。
+macro_rules! nested_step_impl {
     ($vis:vis $name:ident, $find:ident, $triple:ident, $count:ident,
      $cursor:ident, $idx:ty, $depth:ty) => {
+        $vis fn $name(
+            bytes: &[u8],
+            mut state: NestedStepState<$idx, $depth>,
+        ) -> NestedStepState<$idx, $depth> {
+            let len = bytes.len() as $idx;
+            let index = state.index;
+            let b0 = bytes[index as usize];
+            let next = index + 1;
+            let next2 = index + 2;
+            let b1 = bytes.get(next as usize).copied().unwrap_or(0);
+            let b2 = bytes.get(next2 as usize).copied().unwrap_or(0);
+            let slash_slash = next < len && b0 == b'/' && b1 == b'/';
+            let slash_star = next < len && b0 == b'/' && b1 == b'*';
+            let star_slash = next < len && b0 == b'*' && b1 == b'/';
+            let triple_quote = next2 < len && b0 == b'"' && b1 == b'"' && b2 == b'"';
+            if b0 == b'\n' {
+                state.line += 1;
+                state.index = next;
+            } else if state.depth > 0 {
+                if slash_star {
+                    state.nested_reports += 1;
+                    state.depth += 1;
+                    state.index = next2;
+                } else if star_slash {
+                    state.depth -= 1;
+                    state.index = next2;
+                } else {
+                    state.index = next;
+                }
+            } else if slash_slash {
+                state.index = $find(bytes, index);
+            } else if slash_star {
+                state.depth = 1;
+                state.open_line = state.line;
+                state.index = next2;
+            } else if triple_quote {
+                let segment_end = $triple(bytes, index);
+                state.line += $count(bytes, index, segment_end);
+                state.index = segment_end;
+            } else if b0 == b'"' || b0 == b'\'' {
+                state.index = $cursor(bytes, index, b0) + 1;
+            } else {
+                state.index = next;
+            }
+            state
+        }
+    };
+}
+
+nested_step_impl!(
+    pub(crate) nested_step_real,
+    find_newline_real, triple_end_real, count_newlines_real,
+    nested_string_cursor_real, usize, i64
+);
+
+nested_step_impl!(
+    pub(crate) nested_step_narrow_real,
+    find_newline_narrow_real, triple_end_narrow_real, count_newlines_narrow_real,
+    nested_string_cursor_narrow_real, u16, i16
+);
+
+#[cfg(kani)]
+nested_step_impl!(
+    pub(crate) nested_step_abstract_narrow,
+    find_newline_abstract_narrow, triple_end_abstract_narrow, count_newlines_abstract_narrow,
+    nested_string_cursor_abstract_narrow, u16, i16
+);
+
+/// 扫描 = 初始状态（index 0、line 1、depth 0、open_line 0、
+/// reports 0）反复单步到 index>=len，终态转回 i64/usize。
+macro_rules! nested_comment_scan_impl {
+    ($vis:vis $name:ident, $step:ident, $idx:ty, $depth:ty) => {
         $vis fn $name(bytes: &[u8]) -> NestedCommentScan {
             let len = bytes.len() as $idx;
-            let mut index: $idx = 0;
-            let mut line: $idx = 1;
-            let mut depth: $depth = 0;
-            let mut open_line: $idx = 0;
-            let mut nested_reports: $idx = 0;
-            while index < len {
-                let b0 = bytes[index as usize];
-                let next = index + 1;
-                let next2 = index + 2;
-                let b1 = bytes.get(next as usize).copied().unwrap_or(0);
-                let b2 = bytes.get(next2 as usize).copied().unwrap_or(0);
-                let slash_slash = next < len && b0 == b'/' && b1 == b'/';
-                let slash_star = next < len && b0 == b'/' && b1 == b'*';
-                let star_slash = next < len && b0 == b'*' && b1 == b'/';
-                let triple_quote = next2 < len && b0 == b'"' && b1 == b'"' && b2 == b'"';
-                if b0 == b'\n' {
-                    line += 1;
-                    index = next;
-                    continue;
-                }
-                if depth > 0 {
-                    if slash_star {
-                        nested_reports += 1;
-                        depth += 1;
-                        index = next2;
-                        continue;
-                    }
-                    if star_slash {
-                        depth -= 1;
-                        index = next2;
-                        continue;
-                    }
-                    index = next;
-                    continue;
-                }
-                if slash_slash {
-                    index = $find(bytes, index);
-                    continue;
-                }
-                if slash_star {
-                    depth = 1;
-                    open_line = line;
-                    index = next2;
-                    continue;
-                }
-                if triple_quote {
-                    let segment_end = $triple(bytes, index);
-                    line += $count(bytes, index, segment_end);
-                    index = segment_end;
-                    continue;
-                }
-                if b0 == b'"' || b0 == b'\'' {
-                    index = $cursor(bytes, index, b0) + 1;
-                    continue;
-                }
-                index = next;
+            let mut state = NestedStepState::<$idx, $depth> {
+                index: 0,
+                line: 1,
+                depth: 0,
+                open_line: 0,
+                nested_reports: 0,
+            };
+            while state.index < len {
+                state = $step(bytes, state);
             }
             NestedCommentScan {
-                depth: depth as i64,
-                line: line as usize,
-                open_line: open_line as usize,
-                nested_reports: nested_reports as usize,
+                depth: state.depth as i64,
+                line: state.line as usize,
+                open_line: state.open_line as usize,
+                nested_reports: state.nested_reports as usize,
             }
         }
     };
@@ -532,28 +573,28 @@ macro_rules! nested_comment_scan_impl {
 
 nested_comment_scan_impl!(
     pub nested_comment_scan_model,
-    find_newline_real, triple_end_real, count_newlines_real,
-    nested_string_cursor_real, usize, i64
+    nested_step_real, usize, i64
 );
 
 /// 收窄真实版：差分 fuzz 与真实版逐例对照钉 u16/i16 等价
 /// （界内 len<=96，见 README「nested 方案2」上界论证）。
 nested_comment_scan_impl!(
     pub(crate) nested_comment_scan_narrow_real,
-    find_newline_narrow_real, triple_end_narrow_real, count_newlines_narrow_real,
-    nested_string_cursor_narrow_real, u16, i16
+    nested_step_narrow_real, u16, i16
 );
 
 #[cfg(kani)]
 nested_comment_scan_impl!(
     pub(crate) nested_comment_scan_abstract_narrow,
-    find_newline_abstract_narrow, triple_end_abstract_narrow, count_newlines_abstract_narrow,
-    nested_string_cursor_abstract_narrow, u16, i16
+    nested_step_abstract_narrow, u16, i16
 );
 
 /// nested 抽象外层入口：assume 钉抽象域 bytes.len()<=96
 /// （主 harness 界本就是 96，证明声明是界内结论），收窄
 /// 状态与契约返回的 u16 转换在此域内不截断、不溢出。
+/// 方案3后主 harness 改单步归纳直接调
+/// nested_step_abstract_narrow，本入口保留作全展开组合
+/// 参照（归纳组合论证的对象就是它展开的循环）。
 #[cfg(kani)]
 pub(crate) fn nested_comment_scan_abstract(bytes: &[u8]) -> NestedCommentScan {
     kani::assume(bytes.len() <= 96);
@@ -722,5 +763,54 @@ mod inner_tests {
             nested_comment_scan_narrow_real(&reports),
             nested_comment_scan_model(&reports)
         );
+    }
+
+    /// 差分 fuzz：单步抽取等价（方案3）。收窄单步从初始
+    /// 状态反复迭代到 index>=len，终态与扫描模型逐例全等；
+    /// 每步断言归纳不变式（proofs.rs nested_invariant
+    /// 同口径）与 index 严格推进——可测部分的经验证据，
+    /// 抽象 nondet 单步靠契约 + 归纳组合论证传递。
+    #[test]
+    fn nested_step_differential_fuzz() {
+        const ALPHABET: &[u8] = b"/*\"'\\ab \n";
+        let mut rng = Lcg(0x51ab3c9d77e1f204);
+        for _ in 0..8000 {
+            let len = (rng.next() % 97) as usize;
+            let input: Vec<u8> = (0..len)
+                .map(|_| ALPHABET[(rng.next() as usize) % ALPHABET.len()])
+                .collect();
+            let mut state = NestedStepState::<u16, i16> {
+                index: 0,
+                line: 1,
+                depth: 0,
+                open_line: 0,
+                nested_reports: 0,
+            };
+            let n = len as i32;
+            let invariant = |st: NestedStepState<u16, i16>| {
+                (st.index as i32) <= n + 2
+                    && st.line >= 1
+                    && (st.line as i32) <= n + 1
+                    && (st.line as i32) <= (st.index as i32) + 1
+                    && st.depth >= 0
+                    && 2 * (st.depth as i32) <= (st.index as i32)
+                    && st.open_line <= st.line
+                    && (st.depth == 0 || st.open_line >= 1)
+                    && 2 * (st.nested_reports as i32) <= (st.index as i32)
+                    && (st.nested_reports as i32) <= n
+            };
+            assert!(invariant(state));
+            while (state.index as usize) < len {
+                let next = nested_step_narrow_real(&input, state);
+                assert!(next.index > state.index);
+                assert!(invariant(next));
+                state = next;
+            }
+            let want = nested_comment_scan_model(&input);
+            assert_eq!(state.depth as i64, want.depth);
+            assert_eq!(state.line as usize, want.line);
+            assert_eq!(state.open_line as usize, want.open_line);
+            assert_eq!(state.nested_reports as usize, want.nested_reports);
+        }
     }
 }

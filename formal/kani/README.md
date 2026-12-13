@@ -251,6 +251,68 @@ u16/i16 类型与三实例化、assume 原文、solver 属性不存在、
 界/断言不降、差分 fuzz 存在。若方案2后仍超门禁预算，
 后手是单步归纳 harness，降界仍需夜雨拍板。
 
+### nested 方案3加速（单步归纳，不降界）
+
+方案2云端实测：公式从 251 万变量/2830 万子句降到
+81 万变量/734 万子句，单 check 大多秒级，但 nested
+主 harness 40 分钟仍未完、60 分钟超时风险。夜雨拍板
+方案三单步归纳、连报告页一起推，不等该轮。**界 96、
+断言口径、契约一条不降**，harness 名
+`nested_comment_scan_no_panic_and_invariants` 与 matrix
+不变，其余十 harness 不动。
+
+**单步抽取**：nested 外层循环体抽成单步函数
+`nested_step_*`（状态结构体 `NestedStepState`，真实/
+收窄真实/收窄抽象三实例化，u16/i16 与读提升口径
+与方案1/2 一致），扫描 = 初始状态（index 0、line 1、
+depth 0、open_line 0、reports 0）反复单步到
+index>=len。差分 fuzz（`nested_step_differential_fuzz`，
+8000 例）钉单步迭代终态与扫描模型逐例全等、每步
+不变式与 index 严格推进。
+
+**不变式**（len≤96，i32 域表述防符号加法溢出）：
+index≤len+2、line∈[1,len+1]、line≤index+1、depth≥0、
+2·depth≤index、open_line≤line、depth>0→open_line≥1、
+2·reports≤index、reports≤len。初始状态逐条满足
+（len=0 时 line=1≤len+1）。终态断言由不变式直接
+推出：depth≥0、line∈[1,len+1]、reports≤len、
+open_line≤line、depth>0→open_line≥1，与原全展开
+harness 断言逐条相同，harness 里仍逐条显式断言。
+
+**不变式闭合表**（单步各分支，index<len 前提下）：
+换行 line+1/index+1，line≤index+1 与 index<len 给
+line+1≤len+1；depth>0 嵌套 reports+1/depth+1/
+index+2（slash_star 守卫 next<len 给 index+2≤len），
+2·depth≤index 与 2·reports≤index 同步 +2 保持，
+reports+1≤len 由 2·reports≤index 与 index+1<len
+推出；depth>0 闭合 depth-1（分支守卫 depth>0 保
+≥0）/index+2；depth>0 其余 index+1；行注释
+index=find_newline 契约 stop∈[index,len] 且
+bytes[stop] 为换行或 stop=len，b0='/' 非换行给
+stop>index；开注释 depth=1/open_line=line/index+2，
+2≤index+2 与 open_line∈[1,line] 由 line≥1；
+三引号 segment_end∈[index+3,len]、
+line+=count 且 count≤segment_end-index，line≤index+1
+给 line'≤segment_end+1≤len+1；字符串
+index=cursor+1 且 cursor∈(index,len+1] 给
+index'≤len+2 且严格推进；其余 index+1。各分支
+index 严格增且 ≤len+2，终止性由此给出，迭代
+≤96 步。归纳组合：初始满足不变式，每步保持，
+故任意步数后（含终态）不变式成立，终态断言
+成立；单步不 panic/不越界/不溢出由 harness 对
+任意满足不变式的符号状态证明，覆盖真实执行每一步。
+
+**信任转移诚实声明**：结论强度不变，但信任从
+「求解器展开 96 轮」转移一部分到「人工归纳组合
+论证」（初始满足、闭合表、终态推出、终止性），
+与模块化契约、blank/copy 归纳引理 P(k) 同类，
+不是裸 assume 不变式——不变式是 assert 证明的，
+不是当前提白拿的。守卫
+（`test_kani_nested_scheme3_induction_no_bound_loss`）
+钉死不变式原文、单步形态、界/断言不降。公式从
+96 轮塌到 1 轮，unwind 97 只剩 any_class_input
+构造 96 次。
+
 已知界外事项（写明，不藏）：`maskSource` 的块注释深度是 `i32`（模型逐行保留），
 嵌套层数 ≤ 长度/2，界内不可能溢出；但理论上 >2^31 层 `/*/*/*…`（>4GB 输入）
 在原版和模型里都会溢出。真实源码文件到不了这个量级，要根治把原版改 `i64`
@@ -265,7 +327,7 @@ cd formal/kani
 cargo test
 ```
 
-26 个单测（23 集成 + 3 内层函数单元）：三组手推期望值的等价性用例 +
+27 个单测（23 集成 + 4 内层函数单元）：三组手推期望值的等价性用例 +
 内层函数手推期望与差分 fuzz（钉抽函数不改语义）+ 两组确定性伪随机 fuzz
 （4000 例定界符密集字母表 ≤128 字节、500 例任意字节 ≤512 字节，
 断言与 harness 相同的不变量）。fuzz 是经验证据、不是证明，作用是
@@ -282,7 +344,7 @@ cargo kani
 
 ## 验证状态（如实标注）
 
-- `cargo test`：**已跑，26/26 通过**（23 集成 + 3 内层单元）（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
+- `cargo test`：**已跑，27/27 通过**（23 集成 + 4 内层单元）（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
   构建目录用 `CARGO_TARGET_DIR=/tmp/...`，不在仓库里留 target/）。
 - `cargo kani`：本机未安装 kani-verifier，只在 CI 云端跑
   （`.github/workflows/formal.yml` 的 kani job，十一 harness 并行分 job：
@@ -317,7 +379,11 @@ cargo kani
   无增量复用，单 check 60-137s 更慢），已按回滚条件撤
   solver 属性，读提升与 unwind 97 保留；夜雨拍板立刻上
   方案2状态收窄 u16/i16 不等该轮，已按「nested 方案2
-  加速」节落地，界/断言/契约不降。
+  加速」节落地，界/断言/契约不降。方案2云端实测
+  公式 251 万→81 万变量、2830 万→734 万子句，
+  nested 40 分钟仍未完，夜雨拍板方案三单步归纳
+  连报告页一起推，已按「nested 方案3加速」节落地，
+  界/断言/契约不降，真证明待云端门禁复跑。
   本地无 kani-verifier，
   proofs.rs 用替身在 /tmp 编译验证语法，真证明待云端门禁复跑。
   **在云端真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作已证明。**
