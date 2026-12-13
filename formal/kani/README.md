@@ -54,6 +54,10 @@ Kani harness 无从 import 它的函数。拆 lib 是正解（见下「后续拆
 | `mask_source_no_panic_and_preserves_newlines` | ≤64 | 不 panic/越界/溢出；输出逐字节 ∈ {原字节, 空格}；换行永不被屏蔽（行列号不变） |
 | `body_range_no_panic_and_in_bounds` | ≤128，另符号化 `brace_at ≤ len` | 不 panic/溢出；`start == brace_at ≤ end ≤ len`；提前结束时 `end` 前一字节是 `}` |
 | `nested_comment_scan_no_panic_and_invariants` | ≤96 | 不 panic/越界/溢出（含 `index + 3` 切片、字符串 cursor 越尾）；深度 ≥0；行号 ∈ [1, len+1]；报告数 ≤ len；未闭合时 `open_line` 是真实行号 |
+| 8 个 `*_contract` 独立契约 harness | 64/96（见模块化证明节） | 真实版内层函数弱契约：范围 + 推进性 + blank/copy 帧条件，全字节符号输入 |
+
+mask/nested 两主 harness 调的是抽象版外层（内层 nondet + assume 弱契约），
+真实版性质经下节组合论证传递；body harness 直接证真实版。
 
 界取 64~128 的理由：mask 模型嵌套循环 + blank 最重取 64，body 区间单层扫描取 128，
 嵌套注释居中取 96。`#[kani::unwind(N)]` 给足循环展开（界 + 余量）；展开不够时 Kani
@@ -101,6 +105,68 @@ blank 的位置集合相同，未 blank 处输出等于各自输入、blank 处�
 的字节字面量——模型新增谓词常量（如哪天判 `#`）守卫先红，逼等价类
 论证同步更新，不许悄悄失效。
 
+### 模块化证明（内层契约 + 抽象外层，不降界）
+
+等价类复跑仍卡在 blank unwinding（9 分钟以上）：等价类只减自由变量，
+不减展开副本数——mask 外层 64 次展开内含 7 个内层循环、nested 外层
+96 次内含 4 个，BMC 按语法嵌套展开成乘积（约 5 万个循环体副本），
+这才是爆炸主因。夜雨拍板模块化证明、不等该轮：11 个内层循环全抽，
+字符串/字符字面量同形合并 `quoted_end`，实际 8 个函数。**主 harness
+长度界 64/96、unwind 72/104、断言一条不降**，等价类输入保留；
+body_range 已绿不动。**不用 Kani 官方 function contracts**：0.68 里
+仍是实验特性，要叠 `-Z function-contracts` 与 `-Z stubbing`，实验
+特性的健全性 bug 会直接污染证明可信度。用手工稳定版：真实版
+`*_real` 保留逐行等价实现，独立 harness 证弱契约；抽象版
+`*_abstract` 同签名、nondet + assume 弱契约（仅 `#[cfg(kani)]`）；
+外层控制流用宏以函数名为参数双实例化，单一源码防漂移，不用函数指针。
+`starts2`/`starts3` 是 O(1) 无循环，保持内联。
+
+**弱契约表**（当前断言只需要范围 + 推进性，不需要内层精确语义；
+推进性下界不可省，它是主 harness unwind 有界与真实执行终止的根据）：
+
+| 函数 | requires（调用点 discharge） | ensures | 独立 harness 界 |
+|---|---|---|---|
+| `copy_out` | out 与 input 等长（harness 等长构造） | ∀k `out[k] == input[k]` | len≤64, unwind 72 |
+| `blank` | 无（任意 from/to，内部守卫） | `[from, min(to,n))` 内非换行→空格，其余不变 | len≤64, from/to≤65, unwind 72 |
+| `find_newline` | `from ≤ n` | `from ≤ stop ≤ n ∧ (stop == n ∨ bytes[stop] == '\n')` | n≤96, unwind 104 |
+| `block_comment_end` | `i + 2 ≤ n`（`next == Some(b'*')` 保证） | `i + 2 ≤ j ≤ n + 1` | n≤64, unwind 72 |
+| `triple_end` | `i + 3 ≤ n`（三引号匹配保证） | `i + 3 ≤ stop ≤ n` | n≤96, unwind 104 |
+| `quoted_end` | `i < n ∧ quote ∈ {'"', '\''}` | `i + 1 ≤ j ≤ n + 1` | n≤64, unwind 72 |
+| `count_newlines` | `from ≤ to ≤ n`（segment_end ≥ index 由 triple 契约保证） | `c ≤ to - from` | n≤96, unwind 104 |
+| `nested_string_cursor` | `index < n ∧ ch ∈ {'"', '\''}` | `index + 1 ≤ cursor ≤ n + 1` | n≤96, unwind 104 |
+
+独立 harness 全字节符号输入（单层循环，连等价类论证都不需要），
+全称后置（copy/blank 帧条件）用顺序断言循环表达，与内层循环串行、
+不产生乘积。抽象后主 harness 只剩单层外循环 + 每轮 O(1) nondet
+返回，与已绿的 body_range 同量级；每个独立 harness 也是单层 ≤96 循环。
+
+**组合论证（Hoare 式传递）**：独立 harness 证 ∀ 满足 requires 的
+输入（界内）：内层真实版不 panic/不溢出 ∧ ensures 成立。主 harness
+证 ∀ 满足 ensures 的 nondet 返回序列：抽象外层不 panic ∧ 输出断言
+∧ unwind 内终止（推进性保证每轮下标严格增）。真实执行的每次内层
+返回都满足 ensures，故真实执行是主 harness 覆盖的抽象执行之一，
+性质传递到真实版。界覆盖：mask 内层 ≤64、nested 内层 ≤96、共用
+函数（find_newline/triple_end）≤96 覆盖 mask 的 64。调用点 requires
+逐处由分支条件 discharge（上表括号内）。
+
+**blank/copy 归纳引理**：外层从不读 out、也不直接写 out（只经
+copy/blank 调用，守卫扫描宏体钉死），blank 效果不影响控制流。
+抽象版 blank/copy 取 no-op，主 harness 从 out == input 起步。
+引理：定义 P(k) := `out[k] ∈ {input[k], ' '} ∧ (input[k] == '\n'
+→ out[k] == '\n')`。copy 后 out == input，P(k) 全成立；每次真实
+blank 只把 `[from, min(to,n))` 内非换行写成空格、其余不动，保持
+P(k)；外层其余代码不写 out。故真实终态满足 P(k)，即主 harness
+断言。no-op 不是偷工，是 P 的一个模型 + 引理覆盖全部真实写效果；
+**不许只报主 harness 绿**，copy/blank 独立契约与本引理是结论的一半。
+
+**口径零损失声明**：相对此前声明（界内不 panic/不越界/不溢出 +
+现有输出断言），模块化证明结论强度不变——弱契约正是当前断言所
+需要的全部内层事实。边界同样写明：**不证精确屏蔽范围**（blank 的
+精确位置集合、扫描的精确终点不在弱契约内，那本来就没声称过）；
+强契约（首现位置等）需全称量词，留作将来加强选项。守卫
+（`scripts/test_logic.py` `test_kani_modular_contracts_no_bound_loss`）
+钉死 harness 清单、契约 assume 原文、界/unwind 不降、外层不写 out。
+
 已知界外事项（写明，不藏）：`maskSource` 的块注释深度是 `i32`（模型逐行保留），
 嵌套层数 ≤ 长度/2，界内不可能溢出；但理论上 >2^31 层 `/*/*/*…`（>4GB 输入）
 在原版和模型里都会溢出。真实源码文件到不了这个量级，要根治把原版改 `i64`
@@ -115,7 +181,8 @@ cd formal/kani
 cargo test
 ```
 
-23 个单测：三组手推期望值的等价性用例 + 两组确定性伪随机 fuzz
+25 个单测（23 集成 + 2 内层函数单元）：三组手推期望值的等价性用例 +
+内层函数手推期望与差分 fuzz（钉抽函数不改语义）+ 两组确定性伪随机 fuzz
 （4000 例定界符密集字母表 ≤128 字节、500 例任意字节 ≤512 字节，
 断言与 harness 相同的不变量）。fuzz 是经验证据、不是证明，作用是
 在没有 Kani 的机器上也能先抓回归，并覆盖 Kani 长度界之外的输入。
@@ -131,10 +198,11 @@ cargo kani
 
 ## 验证状态（如实标注）
 
-- `cargo test`：**已跑，23/23 通过**（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
+- `cargo test`：**已跑，25/25 通过**（23 集成 + 2 内层单元）（cargo 1.100.1，`~/.cargo/bin`，不在默认 PATH；
   构建目录用 `CARGO_TARGET_DIR=/tmp/...`，不在仓库里留 target/）。
 - `cargo kani`：本机未安装 kani-verifier，只在 CI 云端跑
-  （`.github/workflows/formal.yml` 的 kani job，三 harness 并行分 job）。
+  （`.github/workflows/formal.yml` 的 kani job，十一 harness 并行分 job：
+  3 主 + 8 独立契约，fail-fast 关闭）。
   首跑因断言误写成宏编译失败，已按官方函数 API 修。复跑
   （run 49077074472）求解 22 分钟未完，日志卡在 memcmp unwinding：
   来源是模型里切片前缀比较（固定 2/3 字节模式编译成 memcmp）与整段拷贝
@@ -143,7 +211,11 @@ cargo kani
   再复跑（run 49079827256）：TLA+、CBMC、body_range 三条已绿，
   mask/nested 两 harness 展开后仍求解 10 分钟以上未完。夜雨拍板
   等价类结构化输入、不降界，已按上节论证落地（代表字母表 +
-  守卫钉死）。本地无 kani-verifier，真证明待云端复跑。
+  守卫钉死）；等价类复跑仍卡 blank unwinding（9 分钟以上，
+  展开乘积未动），夜雨拍板不等该轮、直接上模块化证明，已按
+  「模块化证明」节落地（8 内层函数抽取 + 独立契约 harness +
+  抽象外层 + 组合论证，界/断言不降）。本地无 kani-verifier，
+  proofs.rs 用替身在 /tmp 编译验证语法，真证明待云端复跑。
   **在云端真正跑出 VERIFICATION SUCCESSFUL 之前，不要把上表性质当作已证明。**
 - clippy / rustfmt 组件本机未装，未跑。
 

@@ -63,14 +63,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
-      # 三 harness 并行：单条求解爆炸不拖住其余两条的结论，
-      # 墙钟取最慢一条。长度界/断言不因并行有任何削弱。
+      # 十一 harness 并行（3 主 + 8 独立契约）：单条求解爆炸
+      # 不拖住其余结论，墙钟取最慢一条。界/断言不因并行削弱。
       fail-fast: false
       matrix:
         harness:
           - mask_source_no_panic_and_preserves_newlines
           - body_range_no_panic_and_in_bounds
           - nested_comment_scan_no_panic_and_invariants
+          - copy_out_contract
+          - blank_contract
+          - find_newline_contract
+          - block_comment_end_contract
+          - triple_end_contract
+          - quoted_end_contract
+          - count_newlines_contract
+          - nested_string_cursor_contract
     steps:
       - uses: actions/checkout@v4
       - name: 安装 Kani（钉版本，缓存 ~/.kani 与 cargo bin）

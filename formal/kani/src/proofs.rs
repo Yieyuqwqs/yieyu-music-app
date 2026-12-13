@@ -5,20 +5,33 @@
 //! 任意嵌套等畸形源码）不 panic、不越界、不算术溢出，并满足写明的输出不变量。
 //! Kani 默认检查 panic/越界/溢出/未定义行为，`kani::assert` 是额外性质。
 //!
-//! mask / nested 两 harness 的符号字节走等价类代表字母表（见
+//! mask / nested 两主 harness 的符号字节走等价类代表字母表（见
 //! `any_class_byte` 与 README「等价类结构化输入」）：两被测函数只用
 //! 相等谓词区分字节，谓词集之外的字节行为完全相同，代表元覆盖全部
 //! 等价类即覆盖全部字节内容，长度界/unwind/断言一条不降。body
 //! harness 已云端绿，保持全字节符号输入不动。
 //!
+//! 模块化证明：主 harness 调抽象版外层（内层 nondet + assume 弱契约），
+//! 8 个 `*_contract` 独立 harness 对真实版内层函数证弱契约（全字节
+//! 符号输入，单层循环）。组合论证见 README「模块化证明」：真实执行
+//! 的每次内层返回都满足契约 ensures，故真实执行是主 harness 覆盖的
+//! 抽象执行之一。mask 主 harness 从 out == input 起步，blank/copy
+//! 抽象 no-op 靠归纳引理 P(k) 组合，不许只报主 harness 绿。
+//!
 //! 长度界是证明结论的一部分：界外长度不在结论内（靠同一循环结构 + 单测/fuzz 兜底，
 //! 见 README）。界取 64~128：mask 模型嵌套循环 + blank 最重，取 64；
-//! body 区间是单层扫描，取 128；嵌套注释扫描居中，取 96。
+//! body 区间是单层扫描，取 128；嵌套注释扫描居中，取 96。独立契约
+//! harness 界与调用方模型一致（mask 侧 64、nested 侧 96、共用 96 覆盖 64）。
 //! `#[kani::unwind(N)]` 给每个循环的展开上界，N = 长度界 + 余量
 //! （转义 `j += 2` 越过尾部一格、断言循环等），展开不够时 Kani 会报
 //! unwinding assertion 而不是误报通过，所以宁可给足。
 
-use crate::{body_range_model, mask_source_model, nested_comment_scan_model};
+use crate::{
+    blank_real, block_comment_end_real, body_range_model, copy_out_real,
+    count_newlines_real, find_newline_real, mask_source_abstract,
+    nested_comment_scan_abstract, nested_string_cursor_real, quoted_end_real,
+    triple_end_real,
+};
 
 /// 等价类代表字节：mask / nested 两模型区分字节的相等谓词只有
 /// `/`、`*`、`"`、`'`、`\`、换行六个（逐处核对见 README），
@@ -55,17 +68,18 @@ fn any_class_input<const N: usize>() -> [u8; N] {
     input
 }
 
-/// maskSource 模型：任意 ≤64 字节输入不 panic/不越界/不溢出；
+/// maskSource 模型（抽象版外层）：任意 ≤64 字节输入不 panic/不越界/不溢出；
 /// 且输出逐字节要么与输入相同、要么是空格（只屏蔽不改写），换行永不被屏蔽
-/// （行列号不变是 maskSource 的核心契约）。
+/// （行列号不变是 maskSource 的核心契约）。out == input 起步 +
+/// blank/copy 抽象 no-op，断言经归纳引理 P(k) 传递到真实版（见 README）。
 #[kani::proof]
 #[kani::unwind(72)]
 fn mask_source_no_panic_and_preserves_newlines() {
     let input: [u8; 64] = any_class_input();
     let len: usize = kani::any();
     kani::assume(len <= 64);
-    let mut out = [0u8; 64];
-    mask_source_model(&input[..len], &mut out[..len]);
+    let mut out = input;
+    mask_source_abstract(&input[..len], &mut out[..len]);
     let mut k = 0;
     while k < len {
         kani::assert(
@@ -99,9 +113,9 @@ fn body_range_no_panic_and_in_bounds() {
     );
 }
 
-/// checkKotlinNestedComment 扫描模型：任意 ≤96 字节输入不 panic/不越界/不溢出
-/// （含三引号切片 index+3、字符串 cursor 越尾等下标点）；
-/// 且深度永不为负、行号在 [1, len+1]、嵌套报告数 ≤ len、
+/// checkKotlinNestedComment 扫描模型（抽象版外层）：任意 ≤96 字节输入
+/// 不 panic/不越界/不溢出（含三引号切片 index+3、字符串 cursor 越尾等
+/// 下标点）；且深度永不为负、行号在 [1, len+1]、嵌套报告数 ≤ len、
 /// 未闭合时 open_line 是真实行号（≥1 且 ≤ 当前行号）。
 #[kani::proof]
 #[kani::unwind(104)]
@@ -109,7 +123,7 @@ fn nested_comment_scan_no_panic_and_invariants() {
     let input: [u8; 96] = any_class_input();
     let len: usize = kani::any();
     kani::assume(len <= 96);
-    let scan = nested_comment_scan_model(&input[..len]);
+    let scan = nested_comment_scan_abstract(&input[..len]);
     kani::assert(scan.depth >= 0, "comment depth never negative");
     kani::assert(scan.line >= 1 && scan.line <= len + 1, "line within input");
     kani::assert(scan.nested_reports <= len, "reports bounded by input");
@@ -117,4 +131,147 @@ fn nested_comment_scan_no_panic_and_invariants() {
     if scan.depth > 0 {
         kani::assert(scan.open_line >= 1, "unclosed comment has an open line");
     }
+}
+
+// ---------------------------------------------------------------------------
+// 独立契约 harness：真实版内层函数，全字节符号输入，单层循环。
+// 全称后置用顺序断言循环表达（与内层循环串行，不产生乘积）。
+// ---------------------------------------------------------------------------
+
+/// copy_out 契约：requires 等长；ensures ∀k out[k] == input[k]。
+#[kani::proof]
+#[kani::unwind(72)]
+fn copy_out_contract() {
+    let input: [u8; 64] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 64);
+    let mut out = [0u8; 64];
+    copy_out_real(&input[..len], &mut out[..len]);
+    let mut k = 0;
+    while k < len {
+        kani::assert(out[k] == input[k], "copy preserves every byte");
+        k += 1;
+    }
+}
+
+/// blank 契约：requires 无（任意 from/to ≤ 65 覆盖越界截断）；
+/// ensures [from, min(to, n)) 内非换行→空格、其余不变、换行永不被屏蔽。
+#[kani::proof]
+#[kani::unwind(72)]
+fn blank_contract() {
+    let input: [u8; 64] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 64);
+    let from: usize = kani::any();
+    kani::assume(from <= 65);
+    let to: usize = kani::any();
+    kani::assume(to <= 65);
+    let mut out = input;
+    blank_real(&mut out[..len], from, to);
+    let mut k = 0;
+    while k < len {
+        let in_range = k >= from && k < to;
+        kani::assert(
+            (in_range && input[k] != b'\n' && out[k] == b' ')
+                || ((!in_range || input[k] == b'\n') && out[k] == input[k]),
+            "blank writes space exactly on non-newlines in range"
+        );
+        if input[k] == b'\n' {
+            kani::assert(out[k] == b'\n', "blank never eats newline");
+        }
+        k += 1;
+    }
+}
+
+/// find_newline 契约：requires from ≤ n；
+/// ensures from ≤ stop ≤ n ∧ (stop == n ∨ bytes[stop] == '\n')。
+#[kani::proof]
+#[kani::unwind(104)]
+fn find_newline_contract() {
+    let input: [u8; 96] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 96);
+    let from: usize = kani::any();
+    kani::assume(from <= len);
+    let stop = find_newline_real(&input[..len], from);
+    kani::assert(from <= stop && stop <= len, "stop within input");
+    kani::assert(
+        stop == len || input[stop] == b'\n',
+        "stop is end or a newline"
+    );
+}
+
+/// block_comment_end 契约：requires i + 2 ≤ n；ensures i + 2 ≤ j ≤ n + 1。
+#[kani::proof]
+#[kani::unwind(72)]
+fn block_comment_end_contract() {
+    let input: [u8; 64] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 64);
+    let i: usize = kani::any();
+    kani::assume(i + 2 <= len);
+    let j = block_comment_end_real(&input[..len], i);
+    kani::assert(i + 2 <= j && j <= len + 1, "block end advances in bounds");
+}
+
+/// triple_end 契约：requires i + 3 ≤ n；ensures i + 3 ≤ stop ≤ n。
+#[kani::proof]
+#[kani::unwind(104)]
+fn triple_end_contract() {
+    let input: [u8; 96] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 96);
+    let i: usize = kani::any();
+    kani::assume(i + 3 <= len);
+    let stop = triple_end_real(&input[..len], i);
+    kani::assert(i + 3 <= stop && stop <= len, "triple end advances in bounds");
+}
+
+/// quoted_end 契约：requires i < n ∧ quote ∈ {'"', '\''}；
+/// ensures i + 1 ≤ j ≤ n + 1。
+#[kani::proof]
+#[kani::unwind(72)]
+fn quoted_end_contract() {
+    let input: [u8; 64] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 64);
+    let i: usize = kani::any();
+    kani::assume(i < len);
+    let quote: u8 = kani::any();
+    kani::assume(quote == b'"' || quote == b'\'');
+    let j = quoted_end_real(&input[..len], i, quote);
+    kani::assert(i + 1 <= j && j <= len + 1, "quoted end advances in bounds");
+}
+
+/// count_newlines 契约：requires from ≤ to ≤ n；ensures c ≤ to - from。
+#[kani::proof]
+#[kani::unwind(104)]
+fn count_newlines_contract() {
+    let input: [u8; 96] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 96);
+    let from: usize = kani::any();
+    let to: usize = kani::any();
+    kani::assume(from <= to && to <= len);
+    let c = count_newlines_real(&input[..len], from, to);
+    kani::assert(c <= to - from, "newline count bounded by segment");
+}
+
+/// nested_string_cursor 契约：requires index < n ∧ ch ∈ {'"', '\''}；
+/// ensures index + 1 ≤ cursor ≤ n + 1。
+#[kani::proof]
+#[kani::unwind(104)]
+fn nested_string_cursor_contract() {
+    let input: [u8; 96] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= 96);
+    let index: usize = kani::any();
+    kani::assume(index < len);
+    let ch: u8 = kani::any();
+    kani::assume(ch == b'"' || ch == b'\'');
+    let cursor = nested_string_cursor_real(&input[..len], index, ch);
+    kani::assert(
+        index + 1 <= cursor && cursor <= len + 1,
+        "cursor advances in bounds"
+    );
 }

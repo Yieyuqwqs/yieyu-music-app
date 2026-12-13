@@ -2416,8 +2416,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
     def test_kani_assert_is_function_not_macro(self):
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         self.assertNotIn("kani::assert!", proofs)
-        self.assertGreaterEqual(proofs.count("kani::assert("), 10)
-        self.assertEqual(proofs.count("#[kani::proof]"), 3)
+        self.assertGreaterEqual(proofs.count("kani::assert("), 20)
+        self.assertEqual(proofs.count("#[kani::proof]"), 11)
 
     def test_kani_model_has_no_memcmp_paths(self):
         # 复跑 run 49077074472：Kani 求解 22 分钟未完，日志卡在
@@ -2441,7 +2441,13 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertIn("--harness", workflow)
         for harness in ("mask_source_no_panic_and_preserves_newlines",
                         "body_range_no_panic_and_in_bounds",
-                        "nested_comment_scan_no_panic_and_invariants"):
+                        "nested_comment_scan_no_panic_and_invariants",
+                        "copy_out_contract", "blank_contract",
+                        "find_newline_contract",
+                        "block_comment_end_contract",
+                        "triple_end_contract", "quoted_end_contract",
+                        "count_newlines_contract",
+                        "nested_string_cursor_contract"):
             self.assertIn(harness, workflow)
             self.assertIn(harness, proofs)
 
@@ -2455,8 +2461,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
         # 一条不降；lib.rs 新增字节字面量谓词必须先红，
         # 逼等价类论证同步更新（body 的 { } 不在此列）。
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
-        self.assertNotIn("[u8; 64] = kani::any()", proofs)
-        self.assertNotIn("[u8; 96] = kani::any()", proofs)
+        # 主 harness 等价类输入；独立契约 harness 单层循环可用
+        # 全字节符号输入（见模块化证明守卫），不在此禁。
         self.assertIn("[u8; 128] = kani::any()", proofs)
         self.assertIn("let input: [u8; 64] = any_class_input();", proofs)
         self.assertIn("let input: [u8; 96] = any_class_input();", proofs)
@@ -2467,8 +2473,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
         for bound in ("len <= 64", "len <= 96", "unwind(72)",
                       "unwind(104)"):
             self.assertIn(bound, proofs)
-        self.assertEqual(proofs.count("#[kani::proof]"), 3)
-        self.assertGreaterEqual(proofs.count("kani::assert("), 10)
+        self.assertEqual(proofs.count("#[kani::proof]"), 11)
+        self.assertGreaterEqual(proofs.count("kani::assert("), 20)
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         literals = set()
         at = 0
@@ -2485,6 +2491,59 @@ class FormalVerificationGuardTest(unittest.TestCase):
             literals, set("/*\"'\\\n {}"),
             "lib.rs 出现等价类论证之外的字节谓词，"
             "先更新等价类再改模型")
+
+    def test_kani_modular_contracts_no_bound_loss(self):
+        # 等价类复跑仍卡 blank unwinding：展开副本是乘积关系，
+        # 等价类只减自由变量、不减副本数。夜雨拍板模块化证明：
+        # 11 个内层循环抽成 8 函数，独立 harness 证弱契约，
+        # 主 harness nondet+assume 替代内联展开，界/断言不降。
+        # 不用官方 function contracts（0.68 实验特性）。
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        workflow = src_of(ROOT / ".github/workflows/formal.yml")
+        readme = src_of(ROOT / "formal/kani/README.md")
+        inner = ("copy_out", "blank", "find_newline",
+                 "block_comment_end", "triple_end", "quoted_end",
+                 "count_newlines", "nested_string_cursor")
+        for name in inner:
+            self.assertIn(f"fn {name}_real(", lib)
+            self.assertIn(f"fn {name}_abstract(", lib)
+            self.assertIn(f"fn {name}_contract(", proofs)
+            self.assertIn(f"- {name}_contract", workflow)
+        self.assertIn("fail-fast: false", workflow)
+        # 宏双实例化：同一外层源码，真实版与抽象版各一份
+        for macro in ("macro_rules! mask_source_impl",
+                      "macro_rules! nested_comment_scan_impl"):
+            self.assertIn(macro, lib)
+        self.assertIn("mask_source_abstract", lib)
+        self.assertIn("nested_comment_scan_abstract", lib)
+        self.assertIn("mask_source_abstract(", proofs)
+        self.assertIn("nested_comment_scan_abstract(", proofs)
+        # 弱契约 assume 原文钉死，推进性下界不可省
+        for contract in (
+                "kani::assume(from <= stop && stop <= bytes.len()",
+                "kani::assume(i + 2 <= j && j <= bytes.len() + 1)",
+                "kani::assume(i + 3 <= stop && stop <= bytes.len())",
+                "kani::assume(i + 1 <= j && j <= bytes.len() + 1)",
+                "kani::assume(c <= to - from)",
+                "kani::assume(index + 1 <= cursor"
+                " && cursor <= bytes.len() + 1)"):
+            self.assertIn(contract, lib)
+        # blank/copy 抽象 no-op + 主 harness out==input 起步
+        self.assertIn("let mut out = input;", proofs)
+        # 外层宏体不许直接写 out（只经 copy/blank 调用），
+        # 归纳引理 P(k) 才成立
+        macro_body = lib[lib.index("macro_rules! mask_source_impl"):
+                         lib.index("mask_source_impl!(")]
+        self.assertNotIn("out[", macro_body)
+        # 独立 harness 界/unwind：72 五处、104 五处、136 一处
+        self.assertGreaterEqual(proofs.count("unwind(72)"), 5)
+        self.assertGreaterEqual(proofs.count("unwind(104)"), 5)
+        self.assertEqual(proofs.count("unwind(136)"), 1)
+        # 组合论证与边界写进 README，不许只报主 harness 绿
+        for phrase in ("模块化证明", "归纳引理", "P(k)", "no-op",
+                       "口径零损失", "不证精确屏蔽"):
+            self.assertIn(phrase, readme)
 
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
         # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取

@@ -23,12 +23,231 @@
 //!   但切片比较编译成 memcmp、整段拷贝编译成 memcpy，符号下标+符号长度会让
 //!   求解器展开 libc 比较循环（云端实测 22 分钟未完，卡在 memcmp unwinding）。
 //!   展开后长度界与断言不变，证明口径不降。
+//! - 模块化证明：11 个内层循环抽成 8 个函数（字符串/字符字面量同形合并
+//!   `quoted_end`）。真实版 `*_real` 保留逐行等价实现，独立 harness 证其
+//!   弱契约（范围 + 推进性，见 proofs.rs 与 README「模块化证明」）；抽象版
+//!   `*_abstract` 同签名、nondet + assume 弱契约，仅 `#[cfg(kani)]`，供主
+//!   harness 替代内联展开，拆掉外层×内层的乘积展开。外层控制流用宏以
+//!   内层函数名为参数双实例化（真实版供单测、抽象版供主 harness），单一
+//!   源码防漂移。不用 Kani 官方 function contracts（0.68 实验特性）。
+//!   `blank`/`copy_out` 抽象版为 no-op：主 harness 从 out == input 起步，
+//!   组合靠 README 的归纳引理 P(k)，不是偷工。
 
 #[cfg(kani)]
 mod proofs;
 
 // ---------------------------------------------------------------------------
-// 模型 1：maskSource（main.rs:92-205）
+// 内层函数真实版：逐行等价实现，独立 harness 证弱契约
+// ---------------------------------------------------------------------------
+
+/// 整段拷贝（原版 `out = chars.clone()`，展开成逐字节拷贝避免符号长度 memcpy）。
+/// requires：`out.len() == input.len()`（原版由 clone 保证）。
+/// ensures：∀k `out[k] == input[k]`。
+pub(crate) fn copy_out_real(input: &[u8], out: &mut [u8]) {
+    let mut copy_at = 0usize;
+    while copy_at < input.len() {
+        out[copy_at] = input[copy_at];
+        copy_at += 1;
+    }
+}
+
+/// 把 `[from, to)` 内非换行字节替换成空格，越界部分靠 `k < n` 守卫截断。
+/// requires：无（任意 from/to，内部守卫）。
+/// ensures：`[from, min(to, n))` 内非换行→空格，其余位置不变。
+pub(crate) fn blank_real(out: &mut [u8], from: usize, to: usize) {
+    let n = out.len();
+    let mut k = from;
+    while k < to && k < n {
+        if out[k] != b'\n' {
+            out[k] = b' ';
+        }
+        k += 1;
+    }
+}
+
+/// 行注释找换行（原版 `bytes[from..].iter().position(|b| *b == b'\n')`）。
+/// requires：`from <= bytes.len()`。
+/// ensures：`from <= stop <= n ∧ (stop == n ∨ bytes[stop] == '\n')`。
+pub(crate) fn find_newline_real(bytes: &[u8], from: usize) -> usize {
+    let mut p = from;
+    while p < bytes.len() && bytes[p] != b'\n' {
+        p += 1;
+    }
+    p
+}
+
+/// 块注释扫描（Kotlin 嵌套，depth i32 与原版一致：嵌套层数 ≤ n/2，
+/// 界内不溢出；>2^31 层需 >4GB 输入，属已知边界，见 README）。
+/// requires：`i + 2 <= bytes.len()`（调用点 `next == Some(b'*')` 保证）。
+/// ensures：`i + 2 <= j <= n + 1`（`j += 2` 可越过尾部一格）。
+pub(crate) fn block_comment_end_real(bytes: &[u8], i: usize) -> usize {
+    let n = bytes.len();
+    let mut depth = 1i32;
+    let mut j = i + 2;
+    while j < n && depth > 0 {
+        if bytes[j] == b'/' && j + 1 < n && bytes[j + 1] == b'*' {
+            depth += 1;
+            j += 2;
+        } else if bytes[j] == b'*' && j + 1 < n && bytes[j + 1] == b'/' {
+            depth -= 1;
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
+    j
+}
+
+/// 三引号原始字符串搜索（原版 `bytes[i + 3..].windows(3).position(...)`，
+/// 闭合三引号必须完整落在界内，循环条件 `k + 2 < n` 与之等价）。
+/// requires：`i + 3 <= bytes.len()`（调用点三引号匹配保证）。
+/// ensures：`i + 3 <= stop <= n`（闭合时 stop = 闭合处 + 3，未闭合 stop = n）。
+pub(crate) fn triple_end_real(bytes: &[u8], i: usize) -> usize {
+    let n = bytes.len();
+    let mut k = i + 3;
+    while k + 2 < n {
+        if bytes[k] == b'"' && bytes[k + 1] == b'"' && bytes[k + 2] == b'"' {
+            return k + 3;
+        }
+        k += 1;
+    }
+    n
+}
+
+/// 普通字符串/字符字面量扫描（两分支同形，quote 区分）。
+/// requires：`i < bytes.len() ∧ quote ∈ {'"', '\''}`。
+/// ensures：`i + 1 <= j <= n + 1`（尾部转义 `j += 2` 可越过尾部一格；
+/// 未闭合遇换行停在换行处，不吞整份文件）。
+pub(crate) fn quoted_end_real(bytes: &[u8], i: usize, quote: u8) -> usize {
+    let n = bytes.len();
+    let mut j = i + 1;
+    while j < n {
+        if bytes[j] == b'\\' {
+            j += 2;
+            continue;
+        }
+        if bytes[j] == quote {
+            j += 1;
+            break;
+        }
+        if bytes[j] == b'\n' {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
+/// 段内换行计数（原版 `bytes[from..to].iter().filter(|b| **b == b'\n').count()`）。
+/// requires：`from <= to <= bytes.len()`。
+/// ensures：`c <= to - from`。
+pub(crate) fn count_newlines_real(bytes: &[u8], from: usize, to: usize) -> usize {
+    let mut c = 0usize;
+    let mut p = from;
+    while p < to {
+        if bytes[p] == b'\n' {
+            c += 1;
+        }
+        p += 1;
+    }
+    c
+}
+
+/// nested 字符串分支 cursor 扫描（与 mask 的 quoted_end 形状不同，逐行保留：
+/// 转义只多跳一格、换行检查在转义跳格之后）。
+/// requires：`index < bytes.len() ∧ ch ∈ {'"', '\''}`。
+/// ensures：`index + 1 <= cursor <= n + 1`（调用点再 `index = cursor + 1`
+/// 可越过 len 一至两格，靠下一轮循环条件退出兜底）。
+pub(crate) fn nested_string_cursor_real(bytes: &[u8], index: usize, ch: u8) -> usize {
+    let mut cursor = index + 1;
+    while cursor < bytes.len() && bytes[cursor] != ch {
+        if bytes[cursor] == b'\\' {
+            cursor += 1;
+        }
+        if cursor < bytes.len() && bytes[cursor] == b'\n' {
+            break;
+        }
+        cursor += 1;
+    }
+    cursor
+}
+
+// ---------------------------------------------------------------------------
+// 内层函数抽象版（仅 Kani）：同签名，nondet + assume 弱契约。
+// 主 harness 用它们替代内联展开；契约的真实性由独立 harness 对真实版证明，
+// 组合论证见 README「模块化证明」。推进性下界不可省——它是主 harness
+// unwind 有界与真实执行终止的根据。
+// ---------------------------------------------------------------------------
+
+/// no-op：主 harness 从 out == input 起步，copy 后 P(k) 成立
+/// （见 README 归纳引理）；真实拷贝的契约由 copy_out_contract 证明。
+#[cfg(kani)]
+pub(crate) fn copy_out_abstract(_input: &[u8], _out: &mut [u8]) {}
+
+/// no-op：P(k) 的一个模型。真实 blank 只把范围内非换行写成空格、
+/// 保持 P(k)，引理覆盖全部真实写效果（见 README）。
+#[cfg(kani)]
+pub(crate) fn blank_abstract(_out: &mut [u8], _from: usize, _to: usize) {}
+
+#[cfg(kani)]
+pub(crate) fn find_newline_abstract(bytes: &[u8], from: usize) -> usize {
+    let stop: usize = kani::any();
+    kani::assume(from <= stop && stop <= bytes.len()
+        && (stop == bytes.len() || bytes[stop] == b'\n'));
+    stop
+}
+
+#[cfg(kani)]
+pub(crate) fn block_comment_end_abstract(bytes: &[u8], i: usize) -> usize {
+    let j: usize = kani::any();
+    kani::assume(i + 2 <= j && j <= bytes.len() + 1);
+    j
+}
+
+#[cfg(kani)]
+pub(crate) fn triple_end_abstract(bytes: &[u8], i: usize) -> usize {
+    let stop: usize = kani::any();
+    kani::assume(i + 3 <= stop && stop <= bytes.len());
+    stop
+}
+
+#[cfg(kani)]
+pub(crate) fn quoted_end_abstract(bytes: &[u8], i: usize, _quote: u8) -> usize {
+    let j: usize = kani::any();
+    kani::assume(i + 1 <= j && j <= bytes.len() + 1);
+    j
+}
+
+#[cfg(kani)]
+pub(crate) fn count_newlines_abstract(_bytes: &[u8], from: usize, to: usize) -> usize {
+    let c: usize = kani::any();
+    kani::assume(c <= to - from);
+    c
+}
+
+#[cfg(kani)]
+pub(crate) fn nested_string_cursor_abstract(bytes: &[u8], index: usize, _ch: u8) -> usize {
+    let cursor: usize = kani::any();
+    kani::assume(index + 1 <= cursor && cursor <= bytes.len() + 1);
+    cursor
+}
+
+/// 固定 2 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
+/// O(1) 无循环，保持内联，不进模块化契约。
+fn starts2(bytes: &[u8], index: usize, first: u8, second: u8) -> bool {
+    index + 1 < bytes.len() && bytes[index] == first && bytes[index + 1] == second
+}
+
+/// 固定 3 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
+fn starts3(bytes: &[u8], index: usize, byte: u8) -> bool {
+    index + 2 < bytes.len()
+        && bytes[index] == byte
+        && bytes[index + 1] == byte
+        && bytes[index + 2] == byte
+}
+
+// ---------------------------------------------------------------------------
+// 模型 1：maskSource（main.rs:92-205）外层控制流，宏双实例化
 // ---------------------------------------------------------------------------
 
 /// 等价移植 `maskSource(text: &str) -> String`：把字符串/字符字面量/行注释/块注释
@@ -39,134 +258,69 @@ mod proofs;
 ///
 /// 前置条件：`out.len() == input.len()`（原版由 clone 保证）。不满足时拷贝会 panic，
 /// 这是调用方契约，不是被证性质的一部分；harness 与单测都按等长构造。
+/// 抽象版另要求调用前 out == input（主 harness 构造保证，见 README 引理）。
 ///
 /// 下标密集点（Kani 要覆盖的）：块注释 `j += 2`、转义 `j += 2` 都可越过 `n` 一格，
 /// 靠循环条件 `j < n` 与 `blank` 内部的 `k < n` 守卫兜底；三引号搜索 `k + 2 < n`。
-pub fn mask_source_model(input: &[u8], out: &mut [u8]) {
-    // 原版 out = chars.clone()；展开成逐字节拷贝，避免符号长度 memcpy
-    let mut copy_at = 0usize;
-    while copy_at < input.len() {
-        out[copy_at] = input[copy_at];
-        copy_at += 1;
-    }
-    let chars = input;
-    let n = chars.len();
-    let mut i = 0usize;
-    fn blank(out: &mut [u8], from: usize, to: usize) {
-        let n = out.len();
-        let mut k = from;
-        while k < to && k < n {
-            if out[k] != b'\n' {
-                out[k] = b' ';
-            }
-            k += 1;
-        }
-    }
-    while i < n {
-        let c = chars[i];
-        let next = if i + 1 < n { Some(chars[i + 1]) } else { None };
-        // 行注释
-        if c == b'/' && next == Some(b'/') {
-            // 原版：chars[i..].iter().position(|&ch| ch == '\n').map(|p| i + p)
-            let mut end: Option<usize> = None;
-            let mut p = i;
-            while p < n {
-                if chars[p] == b'\n' {
-                    end = Some(p);
-                    break;
-                }
-                p += 1;
-            }
-            let stop = end.unwrap_or(n);
-            blank(out, i, stop);
-            i = stop;
-            continue;
-        }
-        // 块注释（Kotlin 支持嵌套）。depth 用 i32 与原版一致：
-        // 嵌套层数 ≤ n/2，长度有界时不可能溢出；无界长度下理论上 >2^31 层嵌套会溢出，
-        // 那需要 >4GB 的 "/*/*/*…" 输入，属已知边界，见 README。
-        if c == b'/' && next == Some(b'*') {
-            let mut depth = 1i32;
-            let mut j = i + 2;
-            while j < n && depth > 0 {
-                if chars[j] == b'/' && j + 1 < n && chars[j + 1] == b'*' {
-                    depth += 1;
-                    j += 2;
-                } else if chars[j] == b'*' && j + 1 < n && chars[j + 1] == b'/' {
-                    depth -= 1;
-                    j += 2;
-                } else {
-                    j += 1;
-                }
-            }
-            blank(out, i, j);
-            i = j;
-            continue;
-        }
-        // 三引号原始字符串
-        if c == b'"' && i + 2 < n && chars[i + 1] == b'"' && chars[i + 2] == b'"' {
-            let mut end: Option<usize> = None;
-            let mut k = i + 3;
-            while k + 2 < n {
-                if chars[k] == b'"' && chars[k + 1] == b'"' && chars[k + 2] == b'"' {
-                    end = Some(k);
-                    break;
-                }
-                k += 1;
-            }
-            let stop = match end {
-                Some(e) => e + 3,
-                None => n,
-            };
-            blank(out, i, stop);
-            i = stop;
-            continue;
-        }
-        // 普通字符串（整体屏蔽，含 ${...}）
-        if c == b'"' {
-            let mut j = i + 1;
-            while j < n {
-                if chars[j] == b'\\' {
-                    j += 2;
+/// 外层不直接写 out（只经 copy/blank 调用），归纳引理 P(k) 才成立，守卫钉死。
+macro_rules! mask_source_impl {
+    ($vis:vis $name:ident, $copy:ident, $blank:ident, $find:ident,
+     $block:ident, $triple:ident, $quoted:ident) => {
+        $vis fn $name(input: &[u8], out: &mut [u8]) {
+            $copy(input, out);
+            let chars = input;
+            let n = chars.len();
+            let mut i = 0usize;
+            while i < n {
+                let c = chars[i];
+                let next = if i + 1 < n { Some(chars[i + 1]) } else { None };
+                // 行注释：stop > i（stop == i 时 bytes[stop] 是 '/' 不是换行，
+                // 或 stop == n > i），推进性由 find_newline 契约保证
+                if c == b'/' && next == Some(b'/') {
+                    let stop = $find(chars, i);
+                    $blank(out, i, stop);
+                    i = stop;
                     continue;
                 }
-                if chars[j] == b'"' {
-                    j += 1;
-                    break;
-                }
-                if chars[j] == b'\n' {
-                    break; // 未闭合，别把整份文件吞掉
-                }
-                j += 1;
-            }
-            blank(out, i, j);
-            i = j;
-            continue;
-        }
-        // 字符字面量
-        if c == b'\'' {
-            let mut j = i + 1;
-            while j < n {
-                if chars[j] == b'\\' {
-                    j += 2;
+                // 块注释（Kotlin 支持嵌套）
+                if c == b'/' && next == Some(b'*') {
+                    let j = $block(chars, i);
+                    $blank(out, i, j);
+                    i = j;
                     continue;
                 }
-                if chars[j] == b'\'' {
-                    j += 1;
-                    break;
+                // 三引号原始字符串
+                if c == b'"' && i + 2 < n && chars[i + 1] == b'"' && chars[i + 2] == b'"' {
+                    let stop = $triple(chars, i);
+                    $blank(out, i, stop);
+                    i = stop;
+                    continue;
                 }
-                if chars[j] == b'\n' {
-                    break;
+                // 普通字符串（整体屏蔽，含 ${...}）与字符字面量同形
+                if c == b'"' || c == b'\'' {
+                    let j = $quoted(chars, i, c);
+                    $blank(out, i, j);
+                    i = j;
+                    continue;
                 }
-                j += 1;
+                i += 1;
             }
-            blank(out, i, j);
-            i = j;
-            continue;
         }
-        i += 1;
-    }
+    };
 }
+
+mask_source_impl!(
+    pub mask_source_model,
+    copy_out_real, blank_real, find_newline_real,
+    block_comment_end_real, triple_end_real, quoted_end_real
+);
+
+#[cfg(kani)]
+mask_source_impl!(
+    pub(crate) mask_source_abstract,
+    copy_out_abstract, blank_abstract, find_newline_abstract,
+    block_comment_end_abstract, triple_end_abstract, quoted_end_abstract
+);
 
 // ---------------------------------------------------------------------------
 // 模型 2：bodyOf（main.rs:3747-3762）
@@ -205,7 +359,7 @@ pub fn body_range_model(bytes: &[u8], brace_at: usize) -> (usize, usize) {
 }
 
 // ---------------------------------------------------------------------------
-// 模型 3：checkKotlinNestedComment 扫描核心（main.rs:3015-3111）
+// 模型 3：checkKotlinNestedComment 扫描核心（main.rs:3015-3111）外层，宏双实例化
 // ---------------------------------------------------------------------------
 
 /// `checkKotlinNestedComment` 去掉路径判断与 `Problem` 构造后的扫描结果。
@@ -230,119 +384,205 @@ pub struct NestedCommentScan {
 /// 三引号分支切 `bytes[index + 3..]` 靠三引号匹配保证 `index + 3 <= len`；
 /// 字符串分支 `index = cursor + 1` 可越过 `len` 一至两格（转义在文件尾时 cursor 先
 /// 跳到 len 再 +1），靠下一轮循环条件退出、不再切片兜底。逐行保留，不「修」。
-/// 固定 2 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
-fn starts2(bytes: &[u8], index: usize, first: u8, second: u8) -> bool {
-    index + 1 < bytes.len() && bytes[index] == first && bytes[index + 1] == second
-}
-
-/// 固定 3 字节模式前缀比较的显式展开（原版切片 starts_with，见文件头说明）。
-fn starts3(bytes: &[u8], index: usize, byte: u8) -> bool {
-    index + 2 < bytes.len()
-        && bytes[index] == byte
-        && bytes[index + 1] == byte
-        && bytes[index + 2] == byte
-}
-
-pub fn nested_comment_scan_model(bytes: &[u8]) -> NestedCommentScan {
-    let mut index = 0usize;
-    let mut line = 1usize;
-    let mut depth = 0i64;
-    let mut open_line = 0usize;
-    let mut nested_reports = 0usize;
-    while index < bytes.len() {
-        let ch = bytes[index];
-        if ch == b'\n' {
-            line += 1;
-            index += 1;
-            continue;
-        }
-        if depth > 0 {
-            if starts2(bytes, index, b'/', b'*') {
-                nested_reports += 1;
-                depth += 1;
-                index += 2;
-                continue;
-            }
-            if starts2(bytes, index, b'*', b'/') {
-                depth -= 1;
-                index += 2;
-                continue;
-            }
-            index += 1;
-            continue;
-        }
-        if starts2(bytes, index, b'/', b'/') {
-            // 原版：bytes[index..].iter().position(|b| *b == b'\n').map(|o| index + o)
-            let mut end: Option<usize> = None;
-            let mut p = index;
-            while p < bytes.len() {
-                if bytes[p] == b'\n' {
-                    end = Some(p);
-                    break;
-                }
-                p += 1;
-            }
-            index = match end {
-                Some(end) => end,
-                None => bytes.len(),
-            };
-            continue;
-        }
-        if starts2(bytes, index, b'/', b'*') {
-            depth = 1;
-            open_line = line;
-            index += 2;
-            continue;
-        }
-        if starts3(bytes, index, b'"') {
-            // 原版：bytes[index + 3..].windows(3).position(|w| w == b"\"\"\"")
-            //       .map(|offset| index + 3 + offset)
-            // 展开成显式循环；注意原版 windows 要求剩余 ≥3 才有窗口，
-            // 即闭合三引号必须完整落在界内，循环条件 k + 2 < len 与之等价。
-            let mut end: Option<usize> = None;
-            let mut k = index + 3;
-            while k + 2 < bytes.len() {
-                if bytes[k] == b'"' && bytes[k + 1] == b'"' && bytes[k + 2] == b'"' {
-                    end = Some(k);
-                    break;
-                }
-                k += 1;
-            }
-            let segment_end = match end {
-                Some(end) => end + 3,
-                None => bytes.len(),
-            };
-            // 原版：line += bytes[index..segment_end].iter().filter(|b| **b == b'\n').count()
-            let mut p = index;
-            while p < segment_end {
-                if bytes[p] == b'\n' {
+macro_rules! nested_comment_scan_impl {
+    ($vis:vis $name:ident, $find:ident, $triple:ident, $count:ident, $cursor:ident) => {
+        $vis fn $name(bytes: &[u8]) -> NestedCommentScan {
+            let mut index = 0usize;
+            let mut line = 1usize;
+            let mut depth = 0i64;
+            let mut open_line = 0usize;
+            let mut nested_reports = 0usize;
+            while index < bytes.len() {
+                let ch = bytes[index];
+                if ch == b'\n' {
                     line += 1;
+                    index += 1;
+                    continue;
                 }
-                p += 1;
+                if depth > 0 {
+                    if starts2(bytes, index, b'/', b'*') {
+                        nested_reports += 1;
+                        depth += 1;
+                        index += 2;
+                        continue;
+                    }
+                    if starts2(bytes, index, b'*', b'/') {
+                        depth -= 1;
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    continue;
+                }
+                if starts2(bytes, index, b'/', b'/') {
+                    index = $find(bytes, index);
+                    continue;
+                }
+                if starts2(bytes, index, b'/', b'*') {
+                    depth = 1;
+                    open_line = line;
+                    index += 2;
+                    continue;
+                }
+                if starts3(bytes, index, b'"') {
+                    let segment_end = $triple(bytes, index);
+                    line += $count(bytes, index, segment_end);
+                    index = segment_end;
+                    continue;
+                }
+                if ch == b'"' || ch == b'\'' {
+                    index = $cursor(bytes, index, ch) + 1;
+                    continue;
+                }
+                index += 1;
             }
-            index = segment_end;
-            continue;
-        }
-        if ch == b'"' || ch == b'\'' {
-            let mut cursor = index + 1;
-            while cursor < bytes.len() && bytes[cursor] != ch {
-                if bytes[cursor] == b'\\' {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && bytes[cursor] == b'\n' {
-                    break;
-                }
-                cursor += 1;
+            NestedCommentScan {
+                depth,
+                line,
+                open_line,
+                nested_reports,
             }
-            index = cursor + 1;
-            continue;
         }
-        index += 1;
+    };
+}
+
+nested_comment_scan_impl!(
+    pub nested_comment_scan_model,
+    find_newline_real, triple_end_real, count_newlines_real,
+    nested_string_cursor_real
+);
+
+#[cfg(kani)]
+nested_comment_scan_impl!(
+    pub(crate) nested_comment_scan_abstract,
+    find_newline_abstract, triple_end_abstract, count_newlines_abstract,
+    nested_string_cursor_abstract
+);
+
+// ---------------------------------------------------------------------------
+// 内层函数单测：期望值手推 + 差分 fuzz 钉抽函数等价
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod inner_tests {
+    use super::*;
+
+    #[test]
+    fn inner_functions_hand_derived() {
+        let mut out = [0u8; 5];
+        copy_out_real(b"ab\ncd", &mut out);
+        assert_eq!(&out, b"ab\ncd");
+        blank_real(&mut out, 1, 99);
+        assert_eq!(&out, b"a \n  ");
+        blank_real(&mut out, 4, 2);
+        assert_eq!(&out, b"a \n  ");
+
+        assert_eq!(find_newline_real(b"ab\ncd", 0), 2);
+        assert_eq!(find_newline_real(b"abcd", 1), 4);
+        assert_eq!(find_newline_real(b"ab\n", 3), 3);
+
+        assert_eq!(block_comment_end_real(b"/* x */ y", 0), 7);
+        assert_eq!(block_comment_end_real(b"/* /* */ */", 0), 11);
+        assert_eq!(block_comment_end_real(b"/* x", 0), 4);
+        assert_eq!(block_comment_end_real(b"/*/", 0), 3);
+
+        assert_eq!(triple_end_real(b"\"\"\"ab\"\"\"c", 0), 8);
+        assert_eq!(triple_end_real(b"\"\"\"ab", 0), 5);
+        assert_eq!(triple_end_real(b"\"\"\"\"\"\"", 0), 6);
+
+        assert_eq!(quoted_end_real(b"\"a\\\"b\" c", 0, b'"'), 6);
+        assert_eq!(quoted_end_real(b"\"abc\ndef", 0, b'"'), 4);
+        assert_eq!(quoted_end_real(b"'\\'' x", 0, b'\''), 4);
+        assert_eq!(quoted_end_real(b"\"\\", 0, b'"'), 3);
+
+        assert_eq!(count_newlines_real(b"a\nb\nc", 0, 5), 2);
+        assert_eq!(count_newlines_real(b"a\nb", 2, 2), 0);
+
+        assert_eq!(nested_string_cursor_real(b"\"ab\" x", 0, b'"'), 3);
+        assert_eq!(nested_string_cursor_real(b"\"a\\\"b\"", 0, b'"'), 5);
+        assert_eq!(nested_string_cursor_real(b"\"ab\ncd", 0, b'"'), 3);
+        // 尾部转义：cursor 跳到 n 后再 +1，越过尾部一格（契约上界 n + 1）
+        assert_eq!(nested_string_cursor_real(b"\"\\", 0, b'"'), 3);
     }
-    NestedCommentScan {
-        depth,
-        line,
-        open_line,
-        nested_reports,
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    /// 差分 fuzz：内层函数与朴素参照实现逐例对照，钉抽函数不改语义；
+    /// 同时断言弱契约的 ensures 在任意畸形输入上成立（经验证据，非证明）。
+    #[test]
+    fn inner_functions_differential_fuzz() {
+        const ALPHABET: &[u8] = b"/*\"'\\ab \n";
+        let mut rng = Lcg(0x243f6a8885a308d3);
+        for _ in 0..4000 {
+            let len = (rng.next() % 65) as usize;
+            let input: Vec<u8> = (0..len)
+                .map(|_| ALPHABET[(rng.next() as usize) % ALPHABET.len()])
+                .collect();
+            let n = input.len();
+
+            let mut out = vec![0u8; n];
+            copy_out_real(&input, &mut out);
+            assert_eq!(out, input);
+            let from = (rng.next() as usize) % (n + 2);
+            let to = (rng.next() as usize) % (n + 2);
+            let mut blanked = input.clone();
+            blank_real(&mut blanked, from, to);
+            for k in 0..n {
+                let want = match (k >= from && k < to, input[k]) {
+                    (true, b'\n') => b'\n',
+                    (true, _) => b' ',
+                    (false, b) => b,
+                };
+                assert_eq!(blanked[k], want);
+            }
+
+            let start = (rng.next() as usize) % (n + 1);
+            let stop = find_newline_real(&input, start);
+            assert!(start <= stop && stop <= n);
+            assert!(stop == n || input[stop] == b'\n');
+            assert!(input[start..stop].iter().all(|&b| b != b'\n'));
+
+            let c = count_newlines_real(&input, start, n);
+            assert_eq!(
+                c,
+                input[start..n].iter().filter(|&&b| b == b'\n').count()
+            );
+            assert!(c <= n - start);
+        }
+        // 定界符前缀输入：block/triple/quoted/cursor 的 requires 由构造满足
+        for _ in 0..4000 {
+            let tail_len = (rng.next() % 61) as usize;
+            let tail: Vec<u8> = (0..tail_len)
+                .map(|_| ALPHABET[(rng.next() as usize) % ALPHABET.len()])
+                .collect();
+            let mut block = b"/*".to_vec();
+            block.extend_from_slice(&tail);
+            let j = block_comment_end_real(&block, 0);
+            assert!(2 <= j && j <= block.len() + 1);
+
+            let mut triple = b"\"\"\"".to_vec();
+            triple.extend_from_slice(&tail);
+            let stop = triple_end_real(&triple, 0);
+            assert!(3 <= stop && stop <= triple.len());
+
+            for quote in [b'"', b'\''] {
+                let mut quoted = vec![quote];
+                quoted.extend_from_slice(&tail);
+                let j = quoted_end_real(&quoted, 0, quote);
+                assert!(1 <= j && j <= quoted.len() + 1);
+                let cursor = nested_string_cursor_real(&quoted, 0, quote);
+                assert!(1 <= cursor && cursor <= quoted.len() + 1);
+            }
+        }
     }
 }
