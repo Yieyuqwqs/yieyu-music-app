@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.ResolvePlan
+import com.yieyu.core.domain.repository.ScriptContentProvider
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
@@ -56,6 +57,15 @@ abstract class AppModule {
      */
     @Multibinds
     abstract fun channelProviders(): Set<@JvmSuppressWildcards ChannelPlayUrlProvider>
+
+    /**
+     * 自定义源 lyric/pic 动作往这个集合里注册（歌词链兜底）；
+     * 没人注册时是空集。声明与注入两处统一抑制通配，理由同上：
+     * 裸写 Set<ScriptContentProvider> 会变成 Set<? extends …>，
+     * 与 @IntoSet 贡献的精确绑定对不上，Hilt 报 MissingBinding。
+     */
+    @Multibinds
+    abstract fun scriptContentProviders(): Set<@JvmSuppressWildcards ScriptContentProvider>
 
     /** app 层杂项设置（语言/界面/桌面歌词/字体清单）的备份端口 */
     @Binds

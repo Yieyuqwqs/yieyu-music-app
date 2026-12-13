@@ -1126,6 +1126,16 @@ class ScriptStreamingTest(unittest.TestCase):
         repo = src_of(ROOT / "core/network/src/main/java/com/yieyu/core"
                       "/network/MusicRepositoryImpl.kt")
         self.assertIn("scriptProviders", repo)
+        # Hilt MissingBinding 防回归：Kotlin 协变 Set 裸写是
+        # Set<? extends …>，与 Dagger @IntoSet 的精确
+        # Set<ScriptContentProvider> 对不上；注入处必须抑制通配，
+        # 且 AppModule 须 @Multibinds 声明（无人注册时空集也成立），
+        # 与 ChannelPlayUrlProvider 同口径。
+        self.assertIn("Set<@JvmSuppressWildcards ScriptContentProvider>", repo)
+        app_module = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
+        self.assertIn(
+            "abstract fun scriptContentProviders(): "
+            "Set<@JvmSuppressWildcards ScriptContentProvider>", app_module)
 
     def test_resolve_init_probe_failure_not_fatal(self):
         sandbox = src_of(find_src("class QuickJsSandbox",

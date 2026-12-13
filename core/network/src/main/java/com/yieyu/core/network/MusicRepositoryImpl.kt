@@ -24,7 +24,10 @@ class MusicRepositoryImpl @Inject constructor(
     private val api: MusicApiService,
     private val lyricParser: LyricParser,
     private val sourceSettings: MusicSourceSettings,
-    private val scriptProviders: Set<ScriptContentProvider> = emptySet(),
+    // @JvmSuppressWildcards 不能省：Kotlin 协变 Set 裸写在 JVM 签名里是
+    // Set<? extends …>，与 Dagger @IntoSet 的精确 Set<ScriptContentProvider>
+    // 对不上，Hilt 报 MissingBinding（与 ChannelPlayUrlProvider 同口径）
+    private val scriptProviders: Set<@JvmSuppressWildcards ScriptContentProvider> = emptySet(),
 ) : MusicRepository {
 
     override suspend fun search(
