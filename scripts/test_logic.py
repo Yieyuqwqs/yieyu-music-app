@@ -1716,6 +1716,54 @@ class P0WiringTest(unittest.TestCase):
         for secret in ("apiKey", "backgroundImagePath", "backgroundVideoPath"):
             self.assertNotRegex(src, rf"val {secret}\b")
 
+class ComposeE2eWiringTest(unittest.TestCase):
+    """三核心场景 E2E 接线守卫（双耳 / 耳机焦点 / 弱网切歌）。
+
+    分工：Compose UI 测试在 app androidTest（官方 ui-test-junit4），
+    焦点与弱网是系统/拉流集成层，放 core:player androidTest 跟现有
+    模拟器作业一起跑；本类只守接线不冒充运行结果——testTag、依赖、
+    CI 触发路径任一被摘掉，这里先红，免得云端静默不测。
+    """
+
+    def test_dual_ear_compose_test_wired(self):
+        test = src_of(ROOT / "app/src/androidTest/java/com/yieyu/music/DualEarComposeTest.kt")
+        self.assertIn("createComposeRule", test)
+        self.assertIn("EarCard", test)
+        screen = src_of(ROOT / "app/src/main/java/com/yieyu/music/PlaygroundScreen.kt")
+        for tag in ("dualEarToggle-", "dualEarNext-", "dualEarVolume-", "dualEarProgress-"):
+            self.assertIn(tag, screen, tag)
+            self.assertIn(tag, test, tag)
+
+    def test_focus_and_weak_network_instrumented_wired(self):
+        focus = src_of(
+            ROOT / "core/player/src/androidTest/java/com/yieyu/core/player/"
+                   "playback/AudioFocusE2eTest.kt")
+        self.assertIn("AudioInterruptionController", focus)
+        self.assertIn("ACTION_AUDIO_BECOMING_NOISY", focus)
+        weak = src_of(
+            ROOT / "core/player/src/androidTest/java/com/yieyu/core/player/"
+                   "playback/WeakNetworkSkipE2eTest.kt")
+        self.assertIn("HeaderAwareDataSources.create", weak)
+        self.assertIn("ServerSocket", weak)
+
+    def test_compose_test_deps_and_runner(self):
+        catalog = src_of(ROOT / "gradle/libs.versions.toml")
+        self.assertIn("androidx-compose-ui-test-junit4", catalog)
+        self.assertIn("androidx-compose-ui-test-manifest", catalog)
+        app_build = src_of(APP_BUILD_KTS)
+        self.assertIn("testInstrumentationRunner", app_build)
+        self.assertIn("androidTestImplementation(libs.androidx.compose.ui.test.junit4)", app_build)
+        self.assertIn("debugImplementation(libs.androidx.compose.ui.test.manifest)", app_build)
+
+    def test_ci_runs_instrumented_scenarios(self):
+        workflow = src_of(WORKFLOW_YML)
+        # 焦点/弱网随 core:player 仪器测试进现有模拟器作业（改 core/player 必触发）
+        self.assertIn(":core:player:connectedDebugAndroidTest", workflow)
+        self.assertIn("*core/player/*", workflow)
+        # 双耳 Compose 测试随 app 仪器测试跑，路径过滤含 app
+        self.assertIn(":app:connectedDebugAndroidTest", workflow)
+        self.assertIn("*app/*", workflow)
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

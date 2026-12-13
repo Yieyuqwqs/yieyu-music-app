@@ -457,7 +457,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :core:native:connectedDebugAndroidTest :core:player:connectedDebugAndroidTest --stacktrace
+          script: ./gradlew :core:native:connectedDebugAndroidTest :core:player:connectedDebugAndroidTest :app:connectedDebugAndroidTest --stacktrace
 
       - name: 模拟器没起来就重试一次（清空 AVD 数据再启）
         id: emu-retry
@@ -471,7 +471,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 1200
           emulator-options: -no-snapshot -wipe-data -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: ./gradlew :core:native:connectedDebugAndroidTest :core:player:connectedDebugAndroidTest --stacktrace
+          script: ./gradlew :core:native:connectedDebugAndroidTest :core:player:connectedDebugAndroidTest :app:connectedDebugAndroidTest --stacktrace
 
       - name: 上传仪器测试报告
         if: always() && steps.need.outputs.needed == 'true'

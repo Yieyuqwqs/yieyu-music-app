@@ -426,13 +426,15 @@ class CustomSourceResolverFallbackTest {
             }
             val store = CustomSourceStore(dir, http)
             store.importScript(scriptReturning("好源", "'https://cdn.example.com/good.mp3'", "['128k']"))
-            // 坏源顶层靠请求拿配置才声明；探活时配置通、解析时配置挂
+            // 坏源靠请求拿配置才注册 handler+声明；探活时配置通、解析时配置挂。
+            // 解析探活不判死的前提是 handler 已注册——这里 handler 也没注册，
+            // 初始化真失败，且不该逐档重试。
             store.importScript(
                 """
                 /** @name 配置源 */
-                lx.on('request', () => Promise.resolve('https://cdn.example.com/bad.mp3'))
                 lx.request('https://api.example.com/config', (err, resp) => {
                   if (err) return
+                  lx.on('request', () => Promise.resolve('https://cdn.example.com/bad.mp3'))
                   lx.send('inited', { sources: { wy: {
                     name: 'wy', type: 'music', actions: ['musicUrl'],
                     qualitys: ['128k', '320k', 'flac'] } } })

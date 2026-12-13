@@ -52,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -667,7 +668,7 @@ private fun DualEarPage(
                 Button(
                     onClick = { viewModel.dualPlayBoth() },
                     enabled = dual.active,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("dualEarPlayBoth"),
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Text("两耳一起播")
@@ -675,7 +676,7 @@ private fun DualEarPage(
                 OutlinedButton(
                     onClick = { viewModel.dualPauseBoth() },
                     enabled = dual.active,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("dualEarPauseBoth"),
                 ) {
                     Icon(Icons.Filled.Pause, contentDescription = null)
                     Text("两耳暂停")
@@ -690,7 +691,7 @@ private fun DualEarPage(
                 OutlinedButton(
                     onClick = { viewModel.dualSwap() },
                     enabled = dual.active,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("dualEarSwap"),
                 ) {
                     Icon(Icons.Filled.SwapHoriz, contentDescription = null)
                     Text("左右互换")
@@ -724,7 +725,7 @@ private fun DualEarPage(
 }
 
 @Composable
-private fun EarCard(
+internal fun EarCard(
     side: EarSide,
     state: EarState,
     onPick: () -> Unit,
@@ -747,7 +748,10 @@ private fun EarCard(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onPick) {
+                TextButton(
+                    onClick = onPick,
+                    modifier = Modifier.testTag("dualEarPick-${side.name}"),
+                ) {
                     Text(if (state.song == null) "选一首" else "换一首")
                 }
             }
@@ -782,7 +786,10 @@ private fun EarCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    IconButton(onClick = onToggle) {
+                    IconButton(
+                        onClick = onToggle,
+                        modifier = Modifier.testTag("dualEarToggle-${side.name}"),
+                    ) {
                         Icon(
                             imageVector = if (state.isPlaying) {
                                 Icons.Filled.Pause
@@ -795,6 +802,7 @@ private fun EarCard(
                     IconButton(
                         onClick = onNext,
                         enabled = state.queueSize > 1,
+                        modifier = Modifier.testTag("dualEarNext-${side.name}"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.SkipNext,
@@ -835,6 +843,7 @@ private fun EarCard(
                 }
                 Slider(
                     value = progress,
+                    modifier = Modifier.testTag("dualEarProgress-${side.name}"),
                     onValueChange = { dragValue = it },
                     onValueChangeFinished = {
                         if (dragValue >= 0f) onSeek((dragValue * duration).toLong())
@@ -882,7 +891,7 @@ private fun EarCard(
                     value = state.volume,
                     onValueChange = onVolume,
                     valueRange = DualEarLogic.MIN_VOLUME..DualEarLogic.MAX_VOLUME,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).testTag("dualEarVolume-${side.name}"),
                 )
                 Text(
                     "${(state.volume * 100).toInt()}%",

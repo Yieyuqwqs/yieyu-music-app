@@ -157,7 +157,8 @@ class LxProtocolAuditTest {
         assertEquals(2, declared.size)
         val wy = declared.first { it.code == "wy" }
         assertTrue("同码两份应保留能出 musicUrl 的那份", wy.supportsMusicUrl)
-        assertEquals(listOf("flac24bit", "flac"), wy.qualitys)
+        // 声明词原样保留（只小写）：派发用脚本自己的词，不压扁 hires
+        assertEquals(listOf("flac24", "hires", "flac"), wy.qualitys)
         assertTrue(declared.first { it.code == "tx" }.supportsMusicUrl)
     }
 
@@ -168,8 +169,9 @@ class LxProtocolAuditTest {
             listOf("320k"),
             LxProtocol.qualityLadder(AudioQuality.HIGH, listOf("hiresx", "unknown")),
         )
+        // hires 是 flac24bit 之上的独立档：只声明它时原样试它，不压扁
         assertEquals(
-            listOf("flac24bit"),
+            listOf("hires"),
             LxProtocol.qualityLadder(AudioQuality.FLAC_24BIT, listOf("hires")),
         )
     }
