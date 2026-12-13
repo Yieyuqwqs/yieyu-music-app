@@ -422,7 +422,7 @@ def looks_like_ikun(root):
 def looks_like_lx(root):
     return isinstance(root.get("source"), dict) or (
         not looks_like_ikun(root)
-        and any(k in root for k in ("data", "ext", "msg")))
+        and any(k in root for k in ("data", "ext")))
 
 
 def detect_kind(ikun_body, lx_body):
@@ -713,6 +713,7 @@ class GatewayProtocolTest(unittest.TestCase):
         self.assertEqual(detect_kind({"code": 404}, {"source": {"wy": {}}}), "LX_SOURCE")
         self.assertIsNone(detect_kind({"code": 404}, {"code": 404}))
         self.assertTrue(looks_like_lx({"code": 0, "data": "/api/v1/file/a.mp3"}))
+        self.assertFalse(looks_like_lx({"code": 500, "msg": "fail"}))
         self.assertFalse(looks_like_ikun({"source": {}, "url": "x"}))
 
     def test_platform_mapping_no_invented_codes(self):

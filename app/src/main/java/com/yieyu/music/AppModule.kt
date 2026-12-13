@@ -173,8 +173,8 @@ abstract class AppModule {
                     // 继续下一通道而不是截走后面的明文机会
                     val usable = resolved?.takeIf {
                         it.url.isNotBlank() &&
-                            (it.expiresAt == null ||
-                                it.expiresAt > System.currentTimeMillis())
+                            (it.expiresAt ?: Long.MAX_VALUE) >
+                            System.currentTimeMillis()
                     }
                     if (usable != null && !usable.encrypted) {
                         resolvedUrl = usable

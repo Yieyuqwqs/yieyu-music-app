@@ -262,16 +262,18 @@ class SourceMapperTest {
         val ikunErr = obj("""{"code":500,"message":"WyServerError"}""")
         val lxOk = obj("""{"code":0,"data":"https://x/a.mp3","ext":{"qual":"flac"}}""")
         val lxList = obj("""{"code":0,"source":{"wy":{}}}""")
-        val lxErr = obj("""{"code":500,"msg":"fail"}""")
+        // msg 两边都用：只带 msg 的失败响应不判成任一后端
+        // （IKUN 无版权失败就是这形态，误判 LX 会触发无谓重探）
+        val msgOnlyErr = obj("""{"code":500,"msg":"fail"}""")
         assertTrue(SourceProtocol.looksLikeIkunEnvelope(ikunOk))
         assertTrue(SourceProtocol.looksLikeIkunEnvelope(ikunErr))
         assertFalse(SourceProtocol.looksLikeLxEnvelope(ikunOk))
         assertFalse(SourceProtocol.looksLikeLxEnvelope(ikunErr))
         assertTrue(SourceProtocol.looksLikeLxEnvelope(lxOk))
         assertTrue(SourceProtocol.looksLikeLxEnvelope(lxList))
-        assertTrue(SourceProtocol.looksLikeLxEnvelope(lxErr))
+        assertFalse(SourceProtocol.looksLikeLxEnvelope(msgOnlyErr))
         assertFalse(SourceProtocol.looksLikeIkunEnvelope(lxOk))
-        assertFalse(SourceProtocol.looksLikeIkunEnvelope(lxErr))
+        assertFalse(SourceProtocol.looksLikeIkunEnvelope(msgOnlyErr))
         // 两边都不像的极简响应：不误判成认错后端，走正常错误路径
         val bare = obj("""{"code":500}""")
         assertFalse(SourceProtocol.looksLikeIkunEnvelope(bare))
@@ -566,13 +568,13 @@ class SourceMapperTest {
     fun detectKind_nullWhenNeitherProbeMatches() {
         val ikunErr = obj("""{"code":500,"message":"WyServerError"}""")
         val lxList = obj("""{"code":0,"source":{"wy":{}}}""")
-        val lxErr = obj("""{"code":500,"msg":"fail"}""")
-        assertEquals(ResolveKind.IKUN, SourceProtocol.detectKind(ikunErr, lxErr))
-        assertEquals(ResolveKind.LX_SOURCE, SourceProtocol.detectKind(lxErr, lxList))
+        val msgOnlyErr = obj("""{"code":500,"msg":"fail"}""")
+        assertEquals(ResolveKind.IKUN, SourceProtocol.detectKind(ikunErr, msgOnlyErr))
+        assertEquals(ResolveKind.LX_SOURCE, SourceProtocol.detectKind(msgOnlyErr, lxList))
         // 两边都命中仍优先 IKUN（与串行探测时一致）
         assertEquals(ResolveKind.IKUN, SourceProtocol.detectKind(ikunErr, lxList))
         // 探针瞬时失败（body 为 null）不误判成某种类型
-        assertEquals(null, SourceProtocol.detectKind(null, lxErr))
+        assertEquals(null, SourceProtocol.detectKind(null, msgOnlyErr))
         assertEquals(null, SourceProtocol.detectKind(null, null))
         // 一边已命中时另一边失败不影响定型
         assertEquals(ResolveKind.IKUN, SourceProtocol.detectKind(ikunErr, null))
