@@ -1,13 +1,13 @@
 name: Formal Verification
 
-# 形式化验证流水线：不进 APK，但已是出包前必过门禁（2026-12-13 夜雨拍板）。
+# 形式化验证流水线：不进 APK，正式版出包前必过门禁（2026-12-13 夜雨拍板）。
 # 三条精准打击（评估见 formal/README.md）：
 #   tla   音频焦点状态机 TLA+/TLC 穷举
 #   kani  Rust 审计纯边界函数 Kani 模型检查（等价移植 crate，见 formal/kani/README.md）
 #   cbmc  NEON 内核标量同构路径 CBMC 有界检查（NEON 本体证不了，见 formal/cbmc/README.md）
-# 触发：android.yml 以可复用工作流调用（release needs formal，三条不全绿
-# 出不了包、CI 最新包不发布）+ 手动 + 每夜 + 相关路径变更独立跑。
-# 代价：出包墙钟要等 Kani 求解（十一 harness 并行，取最慢一条）。
+# 触发：android.yml 仅在正式版 tag v* 推送时以可复用工作流调用
+# （release needs formal，三条不全绿出不了正式包）；测试版 main
+# 推送不跑（微调不等 Kani 求解）；手动 + 每夜独立跑保留。
 
 on:
   workflow_call:
@@ -21,18 +21,10 @@ on:
   schedule:
     # 每夜 03:17 CST（19:17 UTC）跑一遍，避开整点排队
     - cron: "17 19 * * *"
-  push:
-    branches: [ main ]
-    paths:
-      - 'formal/**'
-      - '.github/workflows/formal.yml'
-      - 'core/player/src/main/java/com/yieyu/core/player/playback/AudioInterruptionPolicy.kt'
-      - 'scripts/selfcheck-rs/**'
-      - 'core/native/src/main/cpp/dsp/simd_kernels.h'
 
 # 被调用时 github 上下文属调用方（官方口径）：门禁调用与独立跑
 # 若同 group 会互相取消。靠 inputs.gate 分组——门禁组、手动组、
-# 每夜组、路径组互不误杀；同组新跑取消旧跑（旧提交的证明无意义）。
+# 每夜组互不误杀；同组新跑取消旧跑（旧提交的证明无意义）。
 concurrency:
   group: formal-${{ inputs.gate && 'gate' || github.event_name }}-${{ github.ref }}
   cancel-in-progress: true

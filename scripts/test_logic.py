@@ -1064,11 +1064,15 @@ class CiOrderTest(unittest.TestCase):
         self.assertIn("0.0.0.1", build)  # 1000-CI-Pass：不轻易升版本号
 
     def test_formal_verification_gates_release_package(self):
+        # 夜雨拍板（2026-12-13 晚）：形式化太慢，微调不跑；
+        # 只有正式版（tag v*）跑门禁，测试版（main 推送）不跑。
         formal = src_of(ROOT / ".github/workflows/formal.yml")
-        # 可复用调用 + 独立触发保留
+        # 可复用调用 + 手动 + 每夜保留；独立 push paths 触发移除
         self.assertIn("workflow_call:", formal)
         self.assertIn("workflow_dispatch:", formal)
         self.assertIn("schedule:", formal)
+        on_block = formal.split("concurrency:")[0]
+        self.assertNotIn("\n  push:", on_block)
         # 门禁组与独立跑分组：被调用时 github 上下文属调用方，
         # 同 group 会互杀，靠 inputs.gate 区分
         self.assertIn("inputs.gate", formal)
@@ -1077,11 +1081,25 @@ class CiOrderTest(unittest.TestCase):
         self.assertIn("uses: ./.github/workflows/formal.yml", gate)
         self.assertIn("gate: true", gate)
         self.assertIn("contents: read", gate)
+        # 门禁仅正式版 tag v* 推送时运行，main 微调 skipped
+        self.assertIn(
+            "if: github.event_name == 'push' && "
+            "startsWith(github.ref, 'refs/tags/v')", gate)
         release = self._job(android, "release", "native")
         self.assertIn("needs: [compile, formal]", release)
+        # needs 被 skipped 时默认连带 skipped；always() + result
+        # 表达式放行：compile 成功且 formal 成功或 skipped 才出包，
+        # tag 推送 formal 失败/取消时 release 不出包
+        self.assertIn(
+            "if: always() && needs.compile.result == 'success' && "
+            "(needs.formal.result == 'success' || "
+            "needs.formal.result == 'skipped')", release)
         publish = self._job(android, "publish-ci-apk", "native")
         self.assertIn("needs: release", publish)
         self.assertIn("contents: write", publish)
+        self.assertIn(
+            "if: github.event_name == 'push' && "
+            "github.ref == 'refs/heads/main'", publish)
 
     def test_rust_audit_and_python_test_roles(self):
         self.assertTrue((ROOT / "scripts/selfcheck-rs/src/main.rs").exists())
@@ -3158,8 +3176,9 @@ class FormalVerificationGuardTest(unittest.TestCase):
         report = src_of(
             ROOT / "app/src/main/java/com/yieyu/music/FormalReportSettings.kt")
         for phrase in (
-            "出包前必过门禁",
-            "三条证明全绿才出包",
+            "正式版出包前必过门禁",
+            "测试版不跑",
+            "三条证明全绿才出正式包",
             "TLA+ 音频焦点状态机",
             "28 条不变量",
             "2022",

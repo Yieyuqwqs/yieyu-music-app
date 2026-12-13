@@ -223,15 +223,17 @@ jobs:
             **/build/outputs/logs/**
 
   # ---------------------------------------------------------------------------
-  # 形式化验证门禁（2026-12-13 夜雨拍板：证明写了必须用，出包前必过）。
-  # 可复用工作流调用 formal.yml：TLA+ / Kani 十一 harness / CBMC 三条
-  # 不全绿，release 出不了包、publish-ci-apk 不发布。compile/test/native
-  # 与它并行先跑省墙钟，出包必须等它。权限只给 contents:read（被调用方
-  # 只能降权）；publish 的 contents:write 是独立 job，不受影响。
-  # 代价：出包墙钟等 Kani 求解（十一 harness 并行取最慢一条）。
+  # 形式化验证门禁（2026-12-13 夜雨拍板：只有正式版跑，测试版不跑）。
+  # 正式版 = tag v* 推送：可复用工作流调用 formal.yml，TLA+ / Kani
+  # 十一 harness / CBMC 三条不全绿，release 出不了正式包。
+  # 测试版 = main 推送 CI 包：formal skipped，release 照常出包
+  # （微调不等 Kani 求解）。手动 + 每夜独立跑保留在 formal.yml。
+  # 权限只给 contents:read（被调用方只能降权）；publish 的
+  # contents:write 是独立 job，不受影响。
   # ---------------------------------------------------------------------------
   formal:
     name: 形式化验证门禁
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/formal.yml
     with:
       gate: true
@@ -239,11 +241,16 @@ jobs:
       contents: read
 
   # ---------------------------------------------------------------------------
-  # R8 release：compile 与形式化门禁都过了才跑。
-  # 漏 keep 通常表现为运行时崩，所以每次推送都要真编一次——但不必挡快速反馈。
+  # R8 release：compile 过了就跑；正式版 tag 还要形式化门禁全绿。
+  # needs 被 skipped 时默认连带 skipped，故 always() + result 表达式
+  # 放行：compile 成功且 formal 成功或 skipped（测试版）才出包；
+  # tag 推送 formal 失败/取消时 formal.result 非 success/skipped，
+  # release 不出包。漏 keep 通常表现为运行时崩，所以每次推送都要
+  # 真编一次——但不必挡快速反馈。
   # ---------------------------------------------------------------------------
   release:
     needs: [compile, formal]
+    if: always() && needs.compile.result == 'success' && (needs.formal.result == 'success' || needs.formal.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:

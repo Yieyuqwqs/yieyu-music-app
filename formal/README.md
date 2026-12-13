@@ -1,11 +1,12 @@
 # 形式化验证（Formal Verification）
 
-CI：`.github/workflows/formal.yml`。**出包前必过门禁**（2026-12-13 夜雨拍板）：
-`android.yml` 以可复用工作流调用它，`release` job `needs: [compile, formal]`——
-三条不全绿，release 包出不来、CI 最新包（publish-ci-apk）不发布。
-compile/test/native 与门禁并行先跑省墙钟，出包必须等门禁；
-代价是出包墙钟要等 Kani 求解（十一 harness 并行，取最慢一条）。
-独立触发保留：手动 + 每夜 + 相关路径变更仍可单独跑。
+CI：`.github/workflows/formal.yml`。**正式版出包前必过门禁**
+（2026-12-13 夜雨拍板，晚间修订口径）：形式化太慢，微调不跑——
+只有正式版（tag `v*` 推送）`android.yml` 才以可复用工作流调用它，
+`release` job `needs: [compile, formal]`，三条不全绿正式包出不来；
+测试版（main 推送 CI 包）formal skipped、release 照常出包，
+`publish-ci-apk` 仅 main 推送不变。独立触发保留手动 + 每夜，
+相关路径变更的 push 触发已移除。
 **不进 APK**（与 Rust 审计 / Python 测试同口径，端侧零增重）。
 
 ## 三条精准打击
