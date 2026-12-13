@@ -1098,8 +1098,11 @@ class CiOrderTest(unittest.TestCase):
         publish = self._job(android, "publish-ci-apk", "native")
         self.assertIn("needs: release", publish)
         self.assertIn("contents: write", publish)
+        # 发布步同样要 always() 放行：formal 在 main 上 skipped，
+        # 不带 always() 会被连带 skipped、包出不来（run 602/604 实证）
         self.assertIn(
-            "if: github.event_name == 'push' && "
+            "if: always() && needs.release.result == 'success' && "
+            "github.event_name == 'push' && "
             "github.ref == 'refs/heads/main'", publish)
 
     def test_rust_audit_and_python_test_roles(self):
@@ -2413,9 +2416,11 @@ class DirectApkAssetsGuardTest(unittest.TestCase):
         workflow = src_of(WORKFLOW_YML)
         self.assertIn("publish-ci-apk:", workflow)
         self.assertIn("needs: release", workflow)
-        # 只在 push main 发布，PR 与正式 tag 不触发
+        # 只在 push main 且 release 成功时发布，PR 与正式 tag 不触发；
+        # always() 防 formal skipped 连带跳过发布（run 602/604 实证）
         self.assertIn(
-            "if: github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            "if: always() && needs.release.result == 'success' && "
+            "github.event_name == 'push' && github.ref == 'refs/heads/main'",
             workflow)
         # 滚动 prerelease：删旧重建、不堆旧包、不进 releases/latest
         self.assertIn("ci-latest", workflow)
