@@ -242,6 +242,17 @@ if command -v node >/dev/null 2>&1 && [ -f tools/status.mjs ]; then
   fi
 fi
 
+# ---------- 防改卷（2026-12-13 夜雨拍板）：守卫断言只许涨不许跌 ----------
+# 谁为了绿灯删测试/删断言，这里先红；下限在 scripts/guard_floor.json，
+# 下调下限需夜雨拍板。python3 不在时跳过（CI 审计步必有 python3）。
+if command -v python3 >/dev/null 2>&1; then
+  if python3 scripts/check_guard_integrity.py; then
+    ok "防改卷（守卫断言未删减）"
+  else
+    fail "防改卷未通过（守卫断言被删减，见上）"
+  fi
+fi
+
 sh scripts/check_impl.sh || FAILED=1
 
 # ---------- 静态自检（Rust）：字符串模板 / 重复声明 / 括号 等"白等一轮 CI"的错误 ----------

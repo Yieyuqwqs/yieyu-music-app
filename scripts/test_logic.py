@@ -19,6 +19,7 @@ R8-WebP-体积红线 / E2E 三场景深度 / 安检门禁自守卫）。
 """
 
 import itertools
+import json
 import math
 import random
 import re
@@ -1596,6 +1597,21 @@ class SelfGuardTest(unittest.TestCase):
     def test_test_count_floor(self):
         src = src_of(ROOT / "scripts/test_logic.py")
         self.assertGreaterEqual(src.count("def test_"), 100)
+
+    def test_guard_integrity_anti_tamper_wired(self):
+        # 防改卷（2026-12-13 夜雨拍板）：守卫断言被删减 CI 必须红。
+        # 检查器与下限清单独立于本文件，经 preflight 审计步在两个
+        # 出包 job 都跑；拆掉任何一处接线，这里先红。
+        checker = src_of(ROOT / "scripts/check_guard_integrity.py")
+        self.assertIn("guard_floor.json", checker)
+        floor = json.loads(src_of(ROOT / "scripts/guard_floor.json"))
+        self.assertEqual(
+            set(floor),
+            {"python_tests", "python_asserts",
+             "kotlin_tests", "kotlin_asserts"},
+        )
+        preflight = src_of(ROOT / "scripts/preflight.sh")
+        self.assertIn("python3 scripts/check_guard_integrity.py", preflight)
 
     def test_deterministic_seed_and_stdlib_only(self):
         src = src_of(ROOT / "scripts/test_logic.py")
