@@ -5,6 +5,12 @@
 //! 任意嵌套等畸形源码）不 panic、不越界、不算术溢出，并满足写明的输出不变量。
 //! Kani 默认检查 panic/越界/溢出/未定义行为，`kani::assert` 是额外性质。
 //!
+//! mask / nested 两 harness 的符号字节走等价类代表字母表（见
+//! `any_class_byte` 与 README「等价类结构化输入」）：两被测函数只用
+//! 相等谓词区分字节，谓词集之外的字节行为完全相同，代表元覆盖全部
+//! 等价类即覆盖全部字节内容，长度界/unwind/断言一条不降。body
+//! harness 已云端绿，保持全字节符号输入不动。
+//!
 //! 长度界是证明结论的一部分：界外长度不在结论内（靠同一循环结构 + 单测/fuzz 兜底，
 //! 见 README）。界取 64~128：mask 模型嵌套循环 + blank 最重，取 64；
 //! body 区间是单层扫描，取 128；嵌套注释扫描居中，取 96。
@@ -14,13 +20,48 @@
 
 use crate::{body_range_model, mask_source_model, nested_comment_scan_model};
 
+/// 等价类代表字节：mask / nested 两模型区分字节的相等谓词只有
+/// `/`、`*`、`"`、`'`、`\`、换行六个（逐处核对见 README），
+/// 其余 250 个字节值在两函数里行为完全相同，归为「普通字节」
+/// 一类，代表元取 `a`（不在谓词集内、不是空格也不是换行）。
+/// 三个符号布尔编码 8 种组合覆盖 7 个等价类，最后一组重复
+/// 普通类——每类都可达、不引入新类；每字节自由变量从 8 bit
+/// 降到 3 bit，长度界与断言不变。
+fn any_class_byte() -> u8 {
+    match (
+        kani::any::<bool>(),
+        kani::any::<bool>(),
+        kani::any::<bool>(),
+    ) {
+        (false, false, false) => b'a',
+        (false, false, true) => b'/',
+        (false, true, false) => b'*',
+        (false, true, true) => b'"',
+        (true, false, false) => b'\'',
+        (true, false, true) => b'\\',
+        (true, true, false) => b'\n',
+        (true, true, true) => b'a',
+    }
+}
+
+/// 等价类符号输入数组：逐字节独立取类，任意等价类序列可达。
+fn any_class_input<const N: usize>() -> [u8; N] {
+    let mut input = [b'a'; N];
+    let mut k = 0;
+    while k < N {
+        input[k] = any_class_byte();
+        k += 1;
+    }
+    input
+}
+
 /// maskSource 模型：任意 ≤64 字节输入不 panic/不越界/不溢出；
 /// 且输出逐字节要么与输入相同、要么是空格（只屏蔽不改写），换行永不被屏蔽
 /// （行列号不变是 maskSource 的核心契约）。
 #[kani::proof]
 #[kani::unwind(72)]
 fn mask_source_no_panic_and_preserves_newlines() {
-    let input: [u8; 64] = kani::any();
+    let input: [u8; 64] = any_class_input();
     let len: usize = kani::any();
     kani::assume(len <= 64);
     let mut out = [0u8; 64];
@@ -65,7 +106,7 @@ fn body_range_no_panic_and_in_bounds() {
 #[kani::proof]
 #[kani::unwind(104)]
 fn nested_comment_scan_no_panic_and_invariants() {
-    let input: [u8; 96] = kani::any();
+    let input: [u8; 96] = any_class_input();
     let len: usize = kani::any();
     kani::assume(len <= 96);
     let scan = nested_comment_scan_model(&input[..len]);

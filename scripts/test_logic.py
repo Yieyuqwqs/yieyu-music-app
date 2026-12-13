@@ -2445,6 +2445,47 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(harness, workflow)
             self.assertIn(harness, proofs)
 
+    def test_kani_equivalence_class_input_no_bound_loss(self):
+        # 复跑 run 49079827256：逐字节展开后 mask/nested 两
+        # harness 仍求解 10 分钟以上。夜雨拍板等价类结构化
+        # 输入、不降界：两被测函数只用相等谓词区分字节，
+        # 谓词集 {/ * " ' \\ 换行} 之外全是「普通字节」一类，
+        # 代表元 a。守卫钉死：两 harness 不许改回全字节符号
+        # 输入、代表元一个不少、界/unwind/断言/harness 数
+        # 一条不降；lib.rs 新增字节字面量谓词必须先红，
+        # 逼等价类论证同步更新（body 的 { } 不在此列）。
+        proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
+        self.assertNotIn("[u8; 64] = kani::any()", proofs)
+        self.assertNotIn("[u8; 96] = kani::any()", proofs)
+        self.assertIn("[u8; 128] = kani::any()", proofs)
+        self.assertIn("let input: [u8; 64] = any_class_input();", proofs)
+        self.assertIn("let input: [u8; 96] = any_class_input();", proofs)
+        for rep in ("b'a'", "b'/'", "b'*'", 'b\'"\'', "b'\\''",
+                    "b'\\\\'", "b'\\n'"):
+            self.assertIn(f"=> {rep}", proofs,
+                          f"等价类代表元 {rep} 不许少")
+        for bound in ("len <= 64", "len <= 96", "unwind(72)",
+                      "unwind(104)"):
+            self.assertIn(bound, proofs)
+        self.assertEqual(proofs.count("#[kani::proof]"), 3)
+        self.assertGreaterEqual(proofs.count("kani::assert("), 10)
+        lib = src_of(ROOT / "formal/kani/src/lib.rs")
+        literals = set()
+        at = 0
+        while True:
+            at = lib.find("b'", at)
+            if at < 0:
+                break
+            esc = {"n": "\n", "\\": "\\", "'": "'"}
+            ch = lib[at + 2]
+            literals.add(esc.get(lib[at + 3], "?")
+                         if ch == "\\" else ch)
+            at += 2
+        self.assertLessEqual(
+            literals, set("/*\"'\\\n {}"),
+            "lib.rs 出现等价类论证之外的字节谓词，"
+            "先更新等价类再改模型")
+
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
         # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取
         # `isDucked' = isDucked \/ intendsPlay` 实际解析为
