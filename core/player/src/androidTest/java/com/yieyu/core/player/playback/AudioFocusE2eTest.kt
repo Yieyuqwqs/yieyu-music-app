@@ -39,7 +39,7 @@ class AudioFocusE2eTest {
     private class Recorder : AudioInterruptionController.Callbacks {
         val events = CopyOnWriteArrayList<String>()
         @Volatile var intendsPlay = true
-        @Volatile var duckFactor = 1f
+        @Volatile var currentDuckFactor = 1f
 
         override fun intendsPlay(): Boolean = intendsPlay
 
@@ -52,7 +52,7 @@ class AudioFocusE2eTest {
         }
 
         override fun setDuckFactor(factor: Float) {
-            duckFactor = factor
+            currentDuckFactor = factor
             events += "duck:$factor"
         }
     }
@@ -113,10 +113,10 @@ class AudioFocusE2eTest {
 
     private fun awaitDuck(recorder: Recorder, predicate: (Float) -> Boolean, label: String) {
         val deadline = SystemClock.uptimeMillis() + TIMEOUT_MS
-        while (SystemClock.uptimeMillis() < deadline && !predicate(recorder.duckFactor)) {
+        while (SystemClock.uptimeMillis() < deadline && !predicate(recorder.currentDuckFactor)) {
             SystemClock.sleep(POLL_MS)
         }
-        assertTrue("duck 未$label，实际 ${recorder.duckFactor}", predicate(recorder.duckFactor))
+        assertTrue("duck 未$label，实际 ${recorder.currentDuckFactor}", predicate(recorder.currentDuckFactor))
     }
 
     @Test
