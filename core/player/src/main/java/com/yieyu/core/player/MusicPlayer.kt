@@ -4,6 +4,7 @@ import java.io.IOException
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionInfo
 import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.model.MonoMode
 import com.yieyu.core.domain.model.PodcastBookmark
@@ -258,7 +259,19 @@ data class ResolvedSource(
      * 计划：流失败直接收尾判定，不整计划重走同一条坏链。
      */
     val attempt: ResolveAttempt? = null,
-)
+    /**
+     * 加密信息（scheme + ekey 值）透传：只内存进直链缓存，不落盘
+     * 不进日志；有它必有 [encrypted]=true。本版不解密，播放口径
+     * 不变（先试播，失败文案说明可能需解密）。
+     */
+    val encryption: EncryptionInfo? = null,
+) {
+    init {
+        require(encryption == null || encrypted) {
+            "有 EncryptionInfo 时 encrypted 必须为 true"
+        }
+    }
+}
 
 /**
  * 缓存里还没有这首歌的直链时抛出。

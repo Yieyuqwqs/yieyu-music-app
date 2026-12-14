@@ -77,6 +77,7 @@ import com.yieyu.core.player.data.TempoKeyCache
 import com.yieyu.core.player.playback.AudioInterruptionController
 import com.yieyu.core.player.playback.PlaybackFeatureMath
 import com.yieyu.core.player.playback.PrefetchPolicy
+import com.yieyu.core.player.playback.SeekPresentationGate
 import com.yieyu.core.player.playback.DefinitiveResolveFailure
 import com.yieyu.core.player.playback.UrlResolver
 import com.yieyu.core.player.service.PlaybackServiceStarter
@@ -547,7 +548,13 @@ class ExoMusicPlayer @Inject constructor(
      * 类型放宽为 [Player] 后 PlaybackService 的 Builder(this, player)
      * 接口不变，服务类型/浏览树那一路不用跟这里耦合。
      */
-    private val sessionPlayer = CarLyricMetadataPlayer(exoPlayer)
+    private val sessionPlayer = CarLyricMetadataPlayer(
+        exoPlayer,
+        onSeekRequest = { targetMs -> seekTo(targetMs) },
+        presentedPositionMs = { owner, sampledMs ->
+            presentedPositionMs(owner, sampledMs)
+        },
+    )
 
     /** 只给 MediaSessionService 用，UI 层永远拿不到 ExoPlayer */
     internal val player: Player get() = sessionPlayer
@@ -707,6 +714,30 @@ class ExoMusicPlayer @Inject constructor(
     /** 逐 tick 进度独立流：只有进度叶子节点收集，不驱动整页重组 */
     private val _positionMs = MutableStateFlow(0L)
     override val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
+    /**
+     * Seek 防回跳呈现门：引擎单一持有。曲内 seek（用户/外部遥控/
+     * A-B/静音裁剪/恢复）全部经 [seekInternal] 登记，进度采样经
+     * [presentedPositionMs] 过门呈现——seek 落地前采样还是旧位置，
+     * 原样写回进度流就是拖完回跳。解析/拉流不经这里。
+     */
+    private val seekGate = SeekPresentationGate()
+
+    /** 进度流唯一写点：散落直写已收口到这里，白名单即此一处 */
+    private fun publishPosition(positionMs: Long) {
+        _positionMs.value = positionMs.coerceAtLeast(0L)
+    }
+
+    /** 门的 owner：与 MediaItem mediaId 同形（下标|平台|id），同曲两份不串 */
+    private fun seekOwner(index: Int, song: Song?): String? =
+        song?.let { "$index|${keyOf(it)}" }
+
+    private fun currentSeekOwner(): String? =
+        seekOwner(_state.value.index, _state.value.currentSong)
+
+    /** 采样过门呈现（tick/会话 getCurrentPosition/落盘共用同一口径） */
+    private fun presentedPositionMs(owner: String?, sampledMs: Long): Long =
+        seekGate.present(owner, sampledMs.coerceAtLeast(0L), SystemClock.elapsedRealtime())
 
     /** 波形独立流：1Hz 且覆盖变化才更新，只有进度条叶子收集 */
     private val _waveform = MutableStateFlow(WaveformState.EMPTY)
@@ -1057,7 +1088,7 @@ class ExoMusicPlayer @Inject constructor(
                 // 重新对齐，下一圈别再靠安全网兜底
                 applyPlayMode(snapshot.playMode)
                 logPlayback("ended replayCurrent mode=${snapshot.playMode.name}")
-                exoPlayer.seekToDefaultPosition()
+                seekInternal(0L, resetAnalysis = false)
                 startPlayback()
                 return true
             }
@@ -1070,6 +1101,8 @@ class ExoMusicPlayer @Inject constructor(
                 )
                 // 不取消在飞 warmUp：它解析的正是要推进到的这首，
                 // 取消只会让 seek 后再撞一次 UrlNotReady 重走一遍
+                // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+                seekGate.clear()
                 exoPlayer.seekTo(target, 0L)
                 // transition 会再同步一遍；先同步免得界面在曲尾多停一帧
                 updateState {
@@ -1270,7 +1303,8 @@ class ExoMusicPlayer @Inject constructor(
                 podcastChapters = emptyList(),
             )
         }
-        _positionMs.value = pendingSeekMs ?: 0L
+        seekGate.clear()
+        publishPosition(pendingSeekMs ?: 0L)
         refreshPodcastStateForCurrent()
         startPlaybackService()
         persist()
@@ -1347,14 +1381,22 @@ class ExoMusicPlayer @Inject constructor(
         first: CachedUrlRef?,
         firstError: String?,
     ) {
+        val startPositionMs = pendingSeekMs ?: 0L
         exoPlayer.setMediaItems(
             songs.mapIndexed { i, song ->
                 toMediaItem(i, song, resolvedUrl = if (i == index) first?.url else null)
             },
             index,
-            pendingSeekMs ?: 0L,
+            startPositionMs,
         )
         pendingSeekMs = null
+        // 起始位置（恢复/续播 seek）登记门控：落地前采样还是旧队列位置
+        seekGate.begin(
+            seekOwner(index, songs.getOrNull(index)),
+            startPositionMs,
+            SystemClock.elapsedRealtime(),
+        )
+        publishPosition(startPositionMs)
         applyPlayMode(_state.value.playMode)
         logPlayback(
             "prepare firstResolved=${first != null} " +
@@ -1391,7 +1433,7 @@ class ExoMusicPlayer @Inject constructor(
             it.copy(
                 playWhenReady = desiredPlayWhenReady,
                 isBuffering = desiredPlayWhenReady,
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                positionMs = startPositionMs,
                 // 解析窗口内切的音质已按新档位落地，切换指示到此结束
                 isQualitySwitching = false,
             )
@@ -1634,7 +1676,7 @@ class ExoMusicPlayer @Inject constructor(
                 actualQuality = null,
             )
         }
-        _positionMs.value = 0L
+        publishPosition(0L)
         // 整队重建而不是 removeMediaItem 当前项：Exo 自动推进到哪首受 repeat/shuffle
         // 影响不确定，重建的目标下标是确定的，懒解析走既有 warmUp 自愈。
         rebuild(newQueue, target, 0L, wantPlay)
@@ -1812,7 +1854,7 @@ class ExoMusicPlayer @Inject constructor(
         }
 
         if (exoPlayer.playbackState == Player.STATE_ENDED) {
-            exoPlayer.seekToDefaultPosition()
+            seekInternal(0L, resetAnalysis = false)
         }
         if (exoPlayer.playbackState == Player.STATE_IDLE) {
             exoPlayer.prepare()
@@ -1870,6 +1912,8 @@ class ExoMusicPlayer @Inject constructor(
             return
         }
         abandonRecoveryForManualMove()
+        // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+        seekGate.clear()
         exoPlayer.seekTo(index, 0L)
         updateState {
             it.copy(
@@ -1922,6 +1966,8 @@ class ExoMusicPlayer @Inject constructor(
         applyPlayMode(_state.value.playMode)
         if (!exoPlayer.hasNextMediaItem()) return
         abandonRecoveryForManualMove()
+        // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+        seekGate.clear()
         exoPlayer.seekToNextMediaItem()
         startPlayback()
         prefetchAhead()
@@ -1941,13 +1987,20 @@ class ExoMusicPlayer @Inject constructor(
         abandonRecoveryForManualMove()
         when {
             exoPlayer.currentPosition > RESTART_THRESHOLD_MS -> seekInternal(0L)
-            exoPlayer.hasPreviousMediaItem() -> exoPlayer.seekToPreviousMediaItem()
+            exoPlayer.hasPreviousMediaItem() -> {
+                seekGate.clear()
+                exoPlayer.seekToPreviousMediaItem()
+            }
             else -> seekInternal(0L)
         }
-        // 同曲重播没有 transition，手动同步进度/完成态
+        // 同曲重播没有 transition，手动同步进度/完成态（过门呈现，
+        // seek 未落地时采样还是旧位置，写进去就是回跳）
         updateState {
             it.copy(
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                positionMs = presentedPositionMs(
+                    currentSeekOwner(),
+                    exoPlayer.currentPosition,
+                ),
                 isCompleted = false,
                 error = null,
             )
@@ -1971,6 +2024,10 @@ class ExoMusicPlayer @Inject constructor(
             spectrumProcessor.setWaveformTarget(duration, targetMs)
         }
         if (resetAnalysis) spectrumProcessor.resetAnalysis()
+        // 登记防回跳门并立即呈现目标：落地前 tick/会话采样还是旧
+        // 位置，过门后只呈现目标，落进容差/超时才交还采样
+        seekGate.begin(currentSeekOwner(), targetMs, SystemClock.elapsedRealtime())
+        publishPosition(targetMs)
         exoPlayer.seekTo(targetMs)
     }
 
@@ -2300,8 +2357,10 @@ class ExoMusicPlayer @Inject constructor(
         hiresProcessor.targetRate = next
         if (!isReleased) {
             // 触发一次管道重建：seek 到当前位置，AudioSink 会重新 configure
-            val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-            exoPlayer.seekTo(position)
+            seekInternal(
+                exoPlayer.currentPosition.coerceAtLeast(0L),
+                resetAnalysis = false,
+            )
         }
     }
 
@@ -2369,7 +2428,10 @@ class ExoMusicPlayer @Inject constructor(
             rebuildCurrent()
         } else {
             // seek 到当前位置触发管道重建：旁路处理器的 configure(NOT_SET) 才生效
-            exoPlayer.seekTo(exoPlayer.currentPosition.coerceAtLeast(0L))
+            seekInternal(
+                exoPlayer.currentPosition.coerceAtLeast(0L),
+                resetAnalysis = false,
+            )
         }
     }
 
@@ -3528,7 +3590,8 @@ class ExoMusicPlayer @Inject constructor(
                 hrtfPendingRestore = it.hrtfPendingRestore,
             )
         }
-        _positionMs.value = 0L
+        seekGate.clear()
+        publishPosition(0L)
         _waveform.value = WaveformState.EMPTY
         spectrumProcessor.setWaveformTarget(0L, 0L, reset = true)
         spectrumProcessor.resetAnalysis()
@@ -3543,6 +3606,7 @@ class ExoMusicPlayer @Inject constructor(
     override fun release() {
         if (isReleased) return
         persist()
+        seekGate.clear()
         isReleased = true
         queueGen++
         qualityGen++
@@ -3686,6 +3750,8 @@ class ExoMusicPlayer @Inject constructor(
                 exoPlayer.playbackState == Player.STATE_ENDED) &&
             (desiredPlayWhenReady || exoPlayer.playWhenReady)
         ) {
+            // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+            seekGate.clear()
             exoPlayer.seekTo(landedIndex, 0L)
             syncStateToQueueIndex(landedIndex)
             startPlayback()
@@ -3865,8 +3931,12 @@ class ExoMusicPlayer @Inject constructor(
         // （单曲循环已在 canSkip 排除，这里只剩列表循环/随机）
         applyPlayMode(snapshot.playMode)
         if (exoPlayer.hasNextMediaItem()) {
+            // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+            seekGate.clear()
             exoPlayer.seekToNextMediaItem()
         } else {
+            // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+            seekGate.clear()
             exoPlayer.seekTo(0, 0L)
         }
         // 首曲解析失败路径没 prepare 过（STATE_IDLE）：跳歌前先 prepare，
@@ -3910,6 +3980,12 @@ class ExoMusicPlayer @Inject constructor(
             positionMs.coerceAtLeast(0L),
         )
         applyPlayMode(_state.value.playMode)
+        seekGate.begin(
+            seekOwner(safeIndex, queue[safeIndex]),
+            positionMs.coerceAtLeast(0L),
+            SystemClock.elapsedRealtime(),
+        )
+        publishPosition(positionMs)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = playWhenReady
         desiredPlayWhenReady = playWhenReady
@@ -3955,7 +4031,6 @@ class ExoMusicPlayer @Inject constructor(
             ?: return
         if (exoPlayer.currentPosition >= resumeMs - 1_000L) return
         seekInternal(resumeMs, resetAnalysis = false)
-        _positionMs.value = resumeMs
     }
 
     // ---------------------------------------------------------------- 播放功能运行时
@@ -4196,7 +4271,6 @@ class ExoMusicPlayer @Inject constructor(
         if (!playing || abLoopKey != songKey) return false
         if (positionMs < abB || positionMs > abB + AB_TRIGGER_WINDOW_MS) return false
         seekInternal(abA, resetAnalysis = false)
-        _positionMs.value = abA
         return true
     }
 
@@ -4232,7 +4306,6 @@ class ExoMusicPlayer @Inject constructor(
         ) {
             headTrimmedKey = songKey
             seekInternal(headEnd, resetAnalysis = false)
-            _positionMs.value = headEnd
             return true
         }
         val tailStart = trim.tailStartMs
@@ -4254,11 +4327,12 @@ class ExoMusicPlayer @Inject constructor(
                 headTrimmedKey = songKey
                 val target = headEnd?.takeIf { it > 0L } ?: 0L
                 seekInternal(target, resetAnalysis = false)
-                _positionMs.value = target
                 // 下一圈尾部还要能再触发
                 tailTrimmedKey = null
             }
             exoPlayer.hasNextMediaItem() -> {
+                // 切曲 seek 清防回跳门：新曲采样不被旧曲 seek 目标钉住
+                seekGate.clear()
                 exoPlayer.seekToNextMediaItem()
                 startPlayback()
                 prefetchAhead()
@@ -4414,7 +4488,7 @@ class ExoMusicPlayer @Inject constructor(
         val position = if (queuePending || exoPlayer.playbackState == Player.STATE_IDLE) {
             snapshot.positionMs
         } else {
-            exoPlayer.currentPosition.coerceAtLeast(0L)
+            presentedPositionMs(currentSeekOwner(), exoPlayer.currentPosition)
         }
         val toSave = PlaybackSnapshot(
             queue = snapshot.queue,
@@ -4588,7 +4662,12 @@ class ExoMusicPlayer @Inject constructor(
             podcastMode = featureOptions.podcastMode,
             podcastSkipSilence = featureOptions.podcastSkipSilence,
         )
-        _positionMs.value = position
+        seekGate.begin(
+            seekOwner(index, current),
+            position,
+            SystemClock.elapsedRealtime(),
+        )
+        publishPosition(position)
         refreshPodcastStateForCurrent()
 
         // 冷启动解析走全候选序列（原平台→离线→跨平台尾部），
@@ -4812,12 +4891,16 @@ class ExoMusicPlayer @Inject constructor(
 
     private fun tickProgress() {
         if (isReleased || queuePending || exoPlayer.mediaItemCount <= 0) return
-        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
+        // 采样过防回跳门：seek 落地前呈现目标，不把旧位置写回进度流
+        val position = presentedPositionMs(
+            currentSeekOwner(),
+            exoPlayer.currentPosition,
+        )
         val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: _state.value.durationMs
         // 逐 tick 只写独立进度流：收集 state 的整页不再跟着进度重组。
         // 暂停态也同步（通知栏 seek 后 UI 不能停在旧位置）。
         if (_positionMs.value != position) {
-            _positionMs.value = position
+            publishPosition(position)
         }
         // duration 是事件级数据（拿到真实时长才变），变了才进 state；
         // 顺带把事件级 positionMs 快照刷新到当前值，避免快照长期过期。
@@ -4922,7 +5005,7 @@ class ExoMusicPlayer @Inject constructor(
         // 没变的 update 不碰流，避免拿过期快照把 tick 进度打回去
         val after = _state.value.positionMs
         if (after != before) {
-            _positionMs.value = after
+            publishPosition(after)
         }
     }
 

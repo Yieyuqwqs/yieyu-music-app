@@ -1,6 +1,8 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionInfo
+import com.yieyu.core.domain.model.EncryptionScheme
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.repository.normalizeMusicId
@@ -52,7 +54,20 @@ data class ResolvedPlay(
     val backupUrl: String? = null,
     /** 直链需要的请求头（如哔哩 dash 音频流的 Referer，缺了 CDN 回 403） */
     val headers: Map<String, String> = emptyMap(),
-)
+    /**
+     * 加密信息（scheme + ekey 值）：网关回报形态合法的 ekey 时保留
+     * 透传（此前值在网关层被丢、只剩 [encrypted] 布尔）。只内存，
+     * 不落盘不进日志；有它必有 encrypted=true。ekey 形态坏时为
+     * null 但 encrypted 照常 true，不静默降明文。
+     */
+    val encryption: EncryptionInfo? = null,
+) {
+    init {
+        require(encryption == null || encrypted) {
+            "有 EncryptionInfo 时 encrypted 必须为 true"
+        }
+    }
+}
 
 /**
  * 「id → 直链」的客户端。**只做解析，不做搜索**。
@@ -214,7 +229,7 @@ class ResolveClient internal constructor(
         if (musicId.isEmpty()) throw SourceError(400, "这首歌没有可用的 ${platform.label} id")
 
         return resolveLadder(platform, quality) { tier ->
-            requestIkun(platformCode, musicId, tier.qualityWord, tier)
+            requestIkun(platform, platformCode, musicId, tier.qualityWord, tier)
         }
     }
 
@@ -304,6 +319,7 @@ class ResolveClient internal constructor(
     }
 
     private suspend fun requestIkun(
+        platform: MusicPlatform,
         platformCode: String,
         musicId: String,
         qualityWord: String,
@@ -349,6 +365,18 @@ class ResolveClient internal constructor(
             ),
             encrypted = SourceProtocol.hasEkey(ekey),
             fallbackUrl = url.takeIf { it != https },
+            // ekey 值保留透传（统一校验：形态坏返回 null，但上面
+            // encrypted 照常 true 走加密兜底，不静默降明文）。
+            // QQ 的 ekey 按 qmc2 归类是协议推断，真实样本未实证；
+            // 其余平台方案未明，如实 UNSPECIFIED 不冒充。
+            encryption = EncryptionInfo.create(
+                if (platform == MusicPlatform.QQ) {
+                    EncryptionScheme.QMC2
+                } else {
+                    EncryptionScheme.UNSPECIFIED
+                },
+                ekey,
+            ),
         )
     }
 

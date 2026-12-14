@@ -3836,6 +3836,171 @@ class AuditFixGuardTest(unittest.TestCase):
         self.assertIn("source = MusicPlatform.NETEASE", repo)
 
 
+class SeekGateMirror:
+    """SeekPresentationGate 的 Python 镜像（同口径：容差/超时/owner/代次）"""
+
+    TOLERANCE_MS = 1500
+    TIMEOUT_MS = 3000
+
+    def __init__(self):
+        self.generation = 0
+        self.pending = None  # (generation, owner, target, deadline)
+
+    def begin(self, owner, target, now):
+        self.generation += 1
+        self.pending = (self.generation, owner, target, now + self.TIMEOUT_MS)
+        return self.generation
+
+    def present(self, owner, sampled, now):
+        if self.pending is None:
+            return sampled
+        _, pending_owner, target, deadline = self.pending
+        if owner != pending_owner or now >= deadline or \
+                abs(sampled - target) <= self.TOLERANCE_MS:
+            self.pending = None
+            return sampled
+        return target
+
+    def invalidate(self, generation):
+        if self.pending is not None and self.pending[0] == generation:
+            self.pending = None
+
+    def clear(self):
+        self.pending = None
+
+
+class SeekEkeySandboxGuardTest(unittest.TestCase):
+    """2026-12-14 MPDL 结构吸收三件：Seek 防回跳门 / JS 沙箱硬化 /
+    QQ ekey 协议扩展。镜像跑门逻辑，接线断言钉结构（学结构不抄代码）。
+    ekey fixture 均为形态构造，真实样本未实证（见 Kotlin 测试注释）。
+    """
+
+    def _src(self, rel):
+        return src_of(ROOT / rel)
+
+    def test_seek_gate_mirror(self):
+        gate = SeekGateMirror()
+        self.assertEqual(gate.present("0|wy|1", 5000, 1000), 5000)
+        gate.begin("0|wy|1", 60000, 1000)
+        # seek 未落地时旧采样不许呈现（回跳根源）
+        self.assertEqual(gate.present("0|wy|1", 10000, 1250), 60000)
+        # 落进容差交还采样
+        self.assertEqual(gate.present("0|wy|1", 58500, 1500), 58500)
+        self.assertEqual(gate.present("0|wy|1", 70000, 1750), 70000)
+        # 超时交还
+        gate.begin("0|wy|1", 60000, 1000)
+        self.assertEqual(gate.present("0|wy|1", 10000, 3999), 60000)
+        self.assertEqual(gate.present("0|wy|1", 10000, 4000), 10000)
+        # 换歌（owner 变）交还
+        gate.begin("0|wy|1", 60000, 1000)
+        self.assertEqual(gate.present("1|wy|2", 0, 1250), 0)
+        # 旧代次失效通知不清新门
+        first = gate.begin("0|wy|1", 60000, 1000)
+        second = gate.begin("0|wy|1", 20000, 1100)
+        self.assertEqual(second, first + 1)
+        gate.invalidate(first)
+        self.assertEqual(gate.present("0|wy|1", 55000, 1250), 20000)
+        gate.invalidate(second)
+        self.assertEqual(gate.present("0|wy|1", 55000, 1500), 55000)
+
+    def test_seek_gate_wiring(self):
+        gate = self._src("core/player/src/main/java/com/yieyu/core/player/"
+                         "playback/SeekPresentationGate.kt")
+        for anchor in ("class SeekPresentationGate", "fun begin(",
+                       "fun present(", "fun invalidate(", "fun clear(",
+                       "TOLERANCE_MS", "TIMEOUT_MS"):
+            self.assertIn(anchor, gate)
+        exo = self._src("core/player/src/main/java/com/yieyu/core/player/"
+                        "ExoMusicPlayer.kt")
+        # 引擎单一持有；内部 seek 唯一下发点 seekInternal 过门
+        self.assertIn("private val seekGate = SeekPresentationGate()", exo)
+        seek_internal = exo[exo.index("private fun seekInternal"):]
+        seek_internal = seek_internal[:seek_internal.index("override fun seekTo")]
+        self.assertIn("seekGate.begin", seek_internal)
+        self.assertIn("publishPosition", seek_internal)
+        # _positionMs 直写只剩 publishPosition 一处（白名单收口）
+        self.assertEqual(exo.count("_positionMs.value ="), 1)
+        self.assertIn("private fun publishPosition", exo)
+        # tick 采样过门呈现，不再把旧位置写回进度流
+        tick = exo[exo.index("private fun tickProgress"):]
+        tick = tick[:tick.index("private fun stuckAtEndTicker")]
+        self.assertIn("presentedPositionMs", tick)
+        # 会话层外部遥控转交引擎门控，不绕过
+        car = self._src("core/player/src/main/java/com/yieyu/core/player/"
+                        "CarLyricMetadataPlayer.kt")
+        self.assertIn("override fun seekTo(positionMs: Long)", car)
+        self.assertIn("override fun seekTo(mediaItemIndex: Int, positionMs: Long)", car)
+        self.assertIn("override fun getCurrentPosition(): Long", car)
+        self.assertIn("onSeekRequest", car)
+        self.assertIn("presentedPositionMs", car)
+
+    def test_shim_hardening_wiring(self):
+        shim = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                         "customsource/LxShim.kt")
+        # intrinsics 捕获进闭包：JSON/Object 只在捕获行出现
+        self.assertIn("var jsonParse = JSON.parse", shim)
+        self.assertIn("var jsonStringify = JSON.stringify", shim)
+        self.assertEqual(shim.count("JSON."), 2)
+        self.assertIn("var objectFreeze = Object.freeze", shim)
+        # lx 本体冻结
+        self.assertIn("objectFreeze(lx)", shim)
+        # updateAlert 只许一次（shim 侧 + 宿主侧双门）
+        self.assertIn("updateAlertSent", shim)
+        sandbox = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                            "customsource/QuickJsSandbox.kt")
+        self.assertIn("if (updateAlert == null)", sandbox)
+        self.assertIn("LxProtocol.sanitizeUpdateUrl", sandbox)
+        # musicUrl 结果白名单透传三字段
+        for field in ("qmc2_ekey", "expires_in"):
+            self.assertIn(field, shim)
+
+    def test_ekey_passthrough_chain(self):
+        models = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                           "domain/model/Models.kt")
+        self.assertIn("data class EncryptionInfo", models)
+        self.assertIn("enum class EncryptionScheme", models)
+        self.assertIn("val encryption: EncryptionInfo? = null", models)
+        resolve_client = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/source/"
+            "ResolveClient.kt")
+        # 网关 IKUN 保留 ekey 值（不再只剩布尔）
+        self.assertIn("encryption = EncryptionInfo.create", resolve_client)
+        entities = self._src("core/network/src/main/java/com/yieyu/core/"
+                             "network/model/Entities.kt")
+        # ekey 只内存：实体层 @Transient 不进序列化
+        self.assertIn("@Transient", entities)
+        self.assertIn("val encryption: EncryptionInfo? = null", entities)
+        mapper = self._src("core/network/src/main/java/com/yieyu/core/"
+                           "network/model/EntityMapper.kt")
+        self.assertIn("encryption = encryption", mapper)
+        direct = self._src("core/network/src/main/java/com/yieyu/core/"
+                           "network/source/DirectPlayResolver.kt")
+        self.assertIn("encryption = resolved.encryption", direct)
+        custom = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                           "customsource/CustomSourceResolver.kt")
+        # 脚本加密结果走 encryptedFallback 同口径（encrypted=true 不截停）
+        self.assertIn("encrypted = outcome.encryption != null", custom)
+        self.assertIn("encryption = outcome.encryption", custom)
+        app_module = self._src("app/src/main/java/com/yieyu/music/AppModule.kt")
+        self.assertIn("encryption = playUrl.encryption", app_module)
+        music_player = self._src("core/player/src/main/java/com/yieyu/core/"
+                                 "player/MusicPlayer.kt")
+        self.assertIn("val encryption: EncryptionInfo? = null", music_player)
+        url_resolver = self._src("core/player/src/main/java/com/yieyu/core/"
+                                 "player/playback/UrlResolver.kt")
+        self.assertIn("val encryption: EncryptionInfo? = null", url_resolver)
+        # 主解析 + 跨平台候选两处透传进 CachedUrl（只内存 LRU）
+        self.assertGreaterEqual(
+            url_resolver.count("encryption = resolved.encryption"), 2)
+        cached_block = url_resolver[url_resolver.index("data class CachedUrl"):]
+        cached_block = cached_block[:cached_block.index("\n) {")]
+        self.assertNotIn("Serializable", cached_block)
+        redactor = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                             "domain/util/LogRedactor.kt")
+        self.assertIn("ekey", redactor)
+        self.assertIn("qmc2_ekey", redactor)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

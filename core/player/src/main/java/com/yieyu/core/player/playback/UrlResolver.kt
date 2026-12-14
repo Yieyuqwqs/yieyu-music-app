@@ -2,6 +2,7 @@ package com.yieyu.core.player.playback
 
 import android.util.Log
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionInfo
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 import com.yieyu.core.domain.repository.MusicPlatform
@@ -56,7 +57,19 @@ data class CachedUrl(
     val sourceSwitchNote: String? = null,
     /** 出链尝试身份（通道 × 请求档）：流失败续走计划用，见 ResolvedSource.attempt */
     val attempt: ResolveAttempt? = null,
-)
+    /**
+     * 加密信息（ekey 值）：只住内存 LRU，随直链 TTL 一起过期淘汰，
+     * 绝不落盘（本缓存无持久化）、绝不进日志。有它必有
+     * [encrypted]=true。
+     */
+    val encryption: EncryptionInfo? = null,
+) {
+    init {
+        require(encryption == null || encrypted) {
+            "有 EncryptionInfo 时 encrypted 必须为 true"
+        }
+    }
+}
 
 /**
  * 多通道并行竞速：所有通道同时跑，先到先得，败者取消。
@@ -613,6 +626,7 @@ class UrlResolver @Inject constructor(
                         headers = resolved.headers,
                         expiresAtMs = resolved.expiresAtMs,
                         encrypted = resolved.encrypted,
+                        encryption = resolved.encryption,
                         fallbackUrl = resolved.fallbackUrl,
                         actualQuality = resolved.actualQuality,
                         backupUrl = resolved.backupUrl,
@@ -831,6 +845,7 @@ class UrlResolver @Inject constructor(
                 headers = resolved.headers,
                 expiresAtMs = resolved.expiresAtMs,
                 encrypted = resolved.encrypted,
+                encryption = resolved.encryption,
                 fallbackUrl = resolved.fallbackUrl,
                 actualQuality = resolved.actualQuality,
                 backupUrl = resolved.backupUrl,

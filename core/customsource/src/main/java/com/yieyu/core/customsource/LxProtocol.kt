@@ -1,14 +1,18 @@
 package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionInfo
+import com.yieyu.core.domain.model.EncryptionScheme
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.normalizeMusicId
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
@@ -244,6 +248,78 @@ object LxProtocol {
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.take(64) }
             ?.filter { it.isNotEmpty() }
             ?: emptyList()
+
+    /** updateAlert 的 updateUrl 上限：展示文案不是数据通道 */
+    private const val MAX_UPDATE_URL_CHARS = 2_048
+
+    /**
+     * updateAlert 的 updateUrl 校验：只认带 host 的 http/https、
+     * 无 userinfo、无空白/控制符/反斜杠、长度封顶。不合格返回空串
+     * （只丢链接、保留 log 文案）：链接是给用户看的，javascript:/
+     * file:/钓鱼式 userinfo 形态绝不进展示层，更不自动打开。
+     */
+    fun sanitizeUpdateUrl(raw: String?): String {
+        val url = raw?.trim().orEmpty()
+        if (url.isEmpty() || url.length > MAX_UPDATE_URL_CHARS) return ""
+        if (url.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return ""
+        val schemeEnd = url.indexOf("://")
+        if (schemeEnd <= 0) return ""
+        val scheme = url.substring(0, schemeEnd).lowercase()
+        if (scheme != "http" && scheme != "https") return ""
+        val authority = url.substring(schemeEnd + 3)
+            .substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isBlank() || '@' in authority) return ""
+        val host = parseAuthorityHost(authority) ?: return ""
+        return if (host.isBlank()) "" else url
+    }
+
+    /** 脚本 musicUrl 结果（白名单解析后）：直链 + 可选加密信息/有效期 */
+    data class ScriptMusicUrl(
+        val url: String,
+        val encryption: EncryptionInfo? = null,
+        val expiresInSec: Long? = null,
+    )
+
+    /** expires_in 上限（秒）：直链寿命以分钟计，30 天已是宽容封顶 */
+    private const val MAX_EXPIRES_IN_SEC = 30L * 24 * 3600
+
+    /**
+     * 解析脚本 musicUrl 结果，两种形态：
+     * - 纯字符串：直链本身（老脚本兼容，恒明文口径）；
+     * - 对象：白名单只取 {url, qmc2_ekey, expires_in}，其余字段
+     *   一律不透传（脚本塞的 cookie/headers 进不了播放链）。
+     *
+     * 统一校验：qmc2_ekey 出现就必须形态合法（[EncryptionInfo.create]
+     * 同一口径：≤4KB、Base64 字符集），expires_in 出现就必须是
+     * 1..30 天的整数秒。任一校验不过**整份拒绝**——绝不把加密链
+     * 静默降成明文链去截停明文通道（那正是旧行为的病根：ekey 被
+     * 丢掉、encrypted=false，加密链以明文身份先胜出）。
+     */
+    fun parseMusicUrlResult(raw: String): ScriptMusicUrl {
+        val text = raw.trim()
+        if (!text.startsWith("{")) return ScriptMusicUrl(url = text)
+        val obj = runCatching {
+            Json.parseToJsonElement(text) as? JsonObject
+        }.getOrNull() ?: throw CustomSourceException("自定义源返回的结果不是合法对象")
+        val url = (obj["url"] as? JsonPrimitive)?.contentOrNull
+            ?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw CustomSourceException("自定义源返回的对象里没有 url 直链")
+        val encryption = obj["qmc2_ekey"]?.let { field ->
+            val ekey = (field as? JsonPrimitive)?.contentOrNull
+            EncryptionInfo.create(EncryptionScheme.QMC2, ekey)
+                ?: throw CustomSourceException(
+                    "自定义源返回的 qmc2_ekey 不合法（形态/长度校验不过），整份结果已拒绝",
+                )
+        }
+        val expiresInSec = obj["expires_in"]?.let { field ->
+            val seconds = (field as? JsonPrimitive)?.longOrNull
+            seconds?.takeIf { it in 1..MAX_EXPIRES_IN_SEC }
+                ?: throw CustomSourceException(
+                    "自定义源返回的 expires_in 不合法（应为 1..$MAX_EXPIRES_IN_SEC 的整数秒），整份结果已拒绝",
+                )
+        }
+        return ScriptMusicUrl(url = url, encryption = encryption, expiresInSec = expiresInSec)
+    }
 
     private val PLAY_URL = Regex("""^(https?)://([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$""", RegexOption.IGNORE_CASE)
     private const val MAX_PLAY_URL_CHARS = 16 * 1024

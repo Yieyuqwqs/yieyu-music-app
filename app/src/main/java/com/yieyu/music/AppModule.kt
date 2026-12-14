@@ -305,6 +305,7 @@ abstract class AppModule {
                     headers = playUrl.headers,
                     expiresAtMs = playUrl.expiresAt,
                     encrypted = playUrl.encrypted,
+                    encryption = playUrl.encryption,
                     fallbackUrl = playUrl.fallbackUrl,
                     backupUrl = playUrl.backupUrl,
                     actualQuality = playUrl.quality,

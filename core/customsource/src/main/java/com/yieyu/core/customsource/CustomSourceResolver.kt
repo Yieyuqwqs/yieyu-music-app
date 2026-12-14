@@ -1,6 +1,7 @@
 package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionInfo
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
@@ -55,6 +56,12 @@ class CustomSourceResolver(
                 is SourceOutcome.Success -> return PlayUrl(
                     url = outcome.url,
                     quality = LxProtocol.qualityOf(outcome.qualityWord, quality),
+                    expiresAt = outcome.expiresAtMs,
+                    // 加密结果走 encryptedFallback 同口径：组装层先
+                    // 记下继续试明文通道，全程无明文才用它试播，
+                    // 不再以明文身份截停明文通道
+                    encrypted = outcome.encryption != null,
+                    encryption = outcome.encryption,
                 )
                 is SourceOutcome.Failed -> {
                     failures += "「${source.meta.name}」${outcome.error.message}"
@@ -90,13 +97,21 @@ class CustomSourceResolver(
             is SourceOutcome.Success -> PlayUrl(
                 url = outcome.url,
                 quality = LxProtocol.qualityOf(outcome.qualityWord, quality),
+                expiresAt = outcome.expiresAtMs,
+                encrypted = outcome.encryption != null,
+                encryption = outcome.encryption,
             )
             is SourceOutcome.Failed -> throw outcome.error
         }
     }
 
     private sealed interface SourceOutcome {
-        data class Success(val url: String, val qualityWord: String) : SourceOutcome
+        data class Success(
+            val url: String,
+            val qualityWord: String,
+            val encryption: EncryptionInfo? = null,
+            val expiresAtMs: Long? = null,
+        ) : SourceOutcome
         data class Failed(
             val error: CustomSourceException,
             val budgetExhausted: Boolean = false,
@@ -158,9 +173,16 @@ class CustomSourceResolver(
                 recordErrorQuietly(source.id, error.message)
                 return SourceOutcome.Failed(error, budgetExhausted = true)
             }
-            attempt.onSuccess { url ->
+            attempt.onSuccess { result ->
                 recordErrorQuietly(source.id, null)
-                return SourceOutcome.Success(url, word)
+                return SourceOutcome.Success(
+                    url = result.url,
+                    qualityWord = word,
+                    encryption = result.encryption,
+                    expiresAtMs = result.expiresInSec?.let {
+                        System.currentTimeMillis() + it * 1000L
+                    },
+                )
             }
             val failure = attempt.exceptionOrNull() as AttemptFailure
             sourceError = failure.error
@@ -180,7 +202,9 @@ class CustomSourceResolver(
         val retryLowerQuality: Boolean,
     ) : Exception(error.message)
 
-    private suspend fun runCatchingAttempt(block: suspend () -> String): Result<String> =
+    private suspend fun runCatchingAttempt(
+        block: suspend () -> LxProtocol.ScriptMusicUrl,
+    ): Result<LxProtocol.ScriptMusicUrl> =
         try {
             Result.success(block())
         } catch (e: CancellationException) {
@@ -208,7 +232,7 @@ class CustomSourceResolver(
         song: Song,
         code: String,
         qualityWord: String,
-    ): String = withContext(Dispatchers.Default) {
+    ): LxProtocol.ScriptMusicUrl = withContext(Dispatchers.Default) {
         // 播放解析协程跑在 Main（ExoMusicPlayer scope）：沙箱 close()
         // 是同步等 native 关完（最坏 CLOSE_TIMEOUT 2 秒），留在调用
         // 线程就是冻 Main、连带堵住 prepare/playWhenReady 与状态回调。
@@ -236,12 +260,17 @@ class CustomSourceResolver(
                 val timedOut = e.message?.contains("超时") == true
                 throw AttemptFailure(e, retryLowerQuality = !timedOut)
             }
-            // 相对代理路径按脚本最后请求的网关基准解析（与网关通道
-            // 同一口径），再过形态校验（scheme/host/占位音频）+ 目标
-            // 封禁（元数据端点）：返回的直链与脚本自己发的请求同一把
-            // 锁，不能让播放器替它去连沙箱不许连的地址。
-            return@withContext SandboxHttpPolicy.validateReturnedUrl(
-                LxProtocol.resolveReturnedUrl(raw, sandbox.lastRequestUrl),
+            // 白名单解析（纯字符串兼容；对象只取 url/qmc2_ekey/
+            // expires_in，坏 ekey/expires 整份拒绝不降明文），再对
+            // url 部分做相对代理路径解析（与网关通道同一口径）+
+            // 形态校验（scheme/host/占位音频）+ 目标封禁（元数据
+            // 端点）：返回的直链与脚本自己发的请求同一把锁，不能让
+            // 播放器替它去连沙箱不许连的地址。
+            val parsed = LxProtocol.parseMusicUrlResult(raw)
+            return@withContext parsed.copy(
+                url = SandboxHttpPolicy.validateReturnedUrl(
+                    LxProtocol.resolveReturnedUrl(parsed.url, sandbox.lastRequestUrl),
+                ),
             )
         } finally {
             closeDetached(sandbox)

@@ -1,6 +1,7 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionScheme
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import java.net.SocketException
@@ -157,6 +158,41 @@ class ResolveClientTest {
             .resolve(MusicPlatform.QISHUI, "123", AudioQuality.MASTER)
         assertTrue(resolved.encrypted)
         assertEquals(1, gateway.requests.size)
+    }
+
+    @Test
+    fun ikunQqEkey_valueRetainedAsEncryptionInfo(): Unit = runBlocking {
+        // QQ 网关链带 ekey：值要保留进 EncryptionInfo 透传（此前只剩
+        // encrypted 布尔，值在网关层就被丢掉）。ekey 为形态 fixture
+        // （Base64 形态真实、内容非真实密钥），真实样本未实证。
+        // 梯子：全档加密才兜底返回，请求档 128k 只有一档。
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":200,"url":"https://cdn.example.com/a.mflac","ekey":"aGVsbG8rd29ybGQ=","quality":"128k"}""",
+            )
+        }
+        val resolved = client(FakeSettings("https://c.wwwweb.top"), gateway)
+            .resolve(MusicPlatform.QQ, "0039MnYb0qxYhV", AudioQuality.STANDARD)
+        assertTrue(resolved.encrypted)
+        assertEquals(EncryptionScheme.QMC2, resolved.encryption?.scheme)
+        assertEquals("aGVsbG8rd29ybGQ=", resolved.encryption?.ekey)
+    }
+
+    @Test
+    fun ikunMalformedEkey_stillEncryptedWithoutInfo(): Unit = runBlocking {
+        // ekey 形态坏（非 Base64）也不静默降明文：encrypted 照常为
+        // true 走加密兜底口径，只是没有可保留的 EncryptionInfo。
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":200,"url":"https://cdn.example.com/a.mflac","ekey":"not base64!","quality":"128k"}""",
+            )
+        }
+        val resolved = client(FakeSettings("https://c.wwwweb.top"), gateway)
+            .resolve(MusicPlatform.QQ, "0039MnYb0qxYhV", AudioQuality.STANDARD)
+        assertTrue(resolved.encrypted)
+        assertEquals(null, resolved.encryption)
     }
 
     @Test

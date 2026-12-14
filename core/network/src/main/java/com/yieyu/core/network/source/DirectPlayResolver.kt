@@ -75,6 +75,7 @@ class DirectPlayResolver @Inject constructor(
                 expiresAt = resolved.expiresAtMs,
                 headers = resolved.headers,
                 encrypted = resolved.encrypted,
+                encryption = resolved.encryption,
                 fallbackUrl = resolved.fallbackUrl,
                 backupUrl = resolved.backupUrl,
             )

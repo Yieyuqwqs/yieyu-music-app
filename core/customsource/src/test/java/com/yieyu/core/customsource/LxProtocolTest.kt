@@ -1,6 +1,7 @@
 package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.EncryptionScheme
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import kotlinx.serialization.json.Json
@@ -246,5 +247,105 @@ class ScriptHeaderTest {
         val meta = ScriptHeader.parseMeta(script, "兜底名")
         assertEquals("真正的音源名", meta.name)
         assertEquals("2.0.0", meta.version)
+    }
+
+    // ---- musicUrl 结果白名单 {url,qmc2_ekey,expires_in} ----
+    // ekey fixture 为形态构造（Base64 字符集/长度形态真实，内容非真实
+    // 密钥）：本地无真实 QQ ekey 样本，未实证，见 EncryptionInfoTest。
+
+    @Test
+    fun parseMusicUrlResult_plainStringCompat() {
+        val result = LxProtocol.parseMusicUrlResult("https://cdn.example.com/a.mp3")
+        assertEquals("https://cdn.example.com/a.mp3", result.url)
+        assertEquals(null, result.encryption)
+        assertEquals(null, result.expiresInSec)
+    }
+
+    @Test
+    fun parseMusicUrlResult_whitelistObject() {
+        val result = LxProtocol.parseMusicUrlResult(
+            "{\"url\":\"https://cdn.example.com/a.mflac\"," +
+                "\"qmc2_ekey\":\"aGVsbG8rd29ybGQ=\",\"expires_in\":3600," +
+                "\"cookie\":\"should-not-pass\"}",
+        )
+        assertEquals("https://cdn.example.com/a.mflac", result.url)
+        assertEquals(EncryptionScheme.QMC2, result.encryption?.scheme)
+        assertEquals("aGVsbG8rd29ybGQ=", result.encryption?.ekey)
+        assertEquals(3600L, result.expiresInSec)
+    }
+
+    @Test
+    fun parseMusicUrlResult_badEkeyRejectsWholeResult() {
+        // ekey 校验不过整份拒绝：不静默降成明文链截停明文通道
+        for (raw in listOf(
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"not base64!\"}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":123}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"" +
+                "A".repeat(4097) + "\"}",
+        )) {
+            try {
+                LxProtocol.parseMusicUrlResult(raw)
+                fail("坏 ekey 应整份拒绝: $raw")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.contains("ekey"))
+            }
+        }
+    }
+
+    @Test
+    fun parseMusicUrlResult_badExpiresRejectsWholeResult() {
+        for (raw in listOf(
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":-5}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":\"soon\"}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":999999999}",
+        )) {
+            try {
+                LxProtocol.parseMusicUrlResult(raw)
+                fail("坏 expires_in 应整份拒绝: $raw")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.contains("expires_in"))
+            }
+        }
+    }
+
+    @Test
+    fun parseMusicUrlResult_missingUrlRejected() {
+        try {
+            LxProtocol.parseMusicUrlResult("{\"qmc2_ekey\":\"aGVsbG8=\"}")
+            fail("缺 url 应拒绝")
+        } catch (e: CustomSourceException) {
+            assertTrue(e.message!!.isNotBlank())
+        }
+    }
+
+    // ---- updateAlert 的 updateUrl 格式/长度校验 ----
+
+    @Test
+    fun sanitizeUpdateUrl_acceptsHttpAndHttps() {
+        assertEquals(
+            "https://example.com/source.js",
+            LxProtocol.sanitizeUpdateUrl(" https://example.com/source.js "),
+        )
+        assertEquals(
+            "http://example.com/a?b=1",
+            LxProtocol.sanitizeUpdateUrl("http://example.com/a?b=1"),
+        )
+        assertEquals("", LxProtocol.sanitizeUpdateUrl(null))
+        assertEquals("", LxProtocol.sanitizeUpdateUrl("  "))
+    }
+
+    @Test
+    fun sanitizeUpdateUrl_rejectsBadShapes() {
+        for (bad in listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://user:pass@example.com/a.js",
+            "https://exa mple.com/a.js",
+            "https:///no-host",
+            "example.com/no-scheme.js",
+            "https://example.com/" + "a".repeat(2048),
+        )) {
+            assertEquals("应拒绝: $bad", "", LxProtocol.sanitizeUpdateUrl(bad))
+        }
     }
 }

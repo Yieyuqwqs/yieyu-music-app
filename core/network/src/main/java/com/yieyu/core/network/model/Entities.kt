@@ -1,6 +1,8 @@
 package com.yieyu.core.network.model
 
+import com.yieyu.core.domain.model.EncryptionInfo
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class ArtistEntity(
@@ -54,6 +56,12 @@ data class PlayUrlResponseEntity(
     val encrypted: Boolean = false,
     val fallbackUrl: String? = null,
     val backupUrl: String? = null,
+    /**
+     * 加密信息（ekey 值）：@Transient 只内存透传，绝不进序列化/
+     * 落盘——实体其余字段可序列化，这一份密钥材料不行。
+     */
+    @Transient
+    val encryption: EncryptionInfo? = null,
 )
 
 @Serializable
