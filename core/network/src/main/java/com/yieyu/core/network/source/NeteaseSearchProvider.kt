@@ -1,5 +1,10 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.model.AlbumSummary
+import com.yieyu.core.domain.model.ArtistSummary
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import javax.inject.Inject
@@ -12,6 +17,27 @@ class NeteaseSearchProvider @Inject constructor(
 ) : PlatformSearchProvider {
 
     override val platform: MusicPlatform = MusicPlatform.NETEASE
+
+    /** 网易云四类搜索同一公开接口（type=1/10/100/1000 实测匿名可得） */
+    override val supportedSearchKinds: Set<SearchKind> = SearchKind.entries.toSet()
+
+    override suspend fun searchAlbums(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): CatalogSearchPage<AlbumSummary> = api.searchAlbums(keyword, page, pageSize)
+
+    override suspend fun searchArtists(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): CatalogSearchPage<ArtistSummary> = api.searchArtists(keyword, page, pageSize)
+
+    override suspend fun searchPlaylists(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): CatalogSearchPage<OnlinePlaylist> = api.searchPlaylists(keyword, page, pageSize)
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage =
         api.search(keyword, page, pageSize).toPlatformPage()
@@ -38,6 +64,7 @@ class NeteaseSearchProvider @Inject constructor(
                     cover = song.cover,
                     durationMs = song.durationMs,
                     releaseYear = song.releaseYear,
+                    tags = song.tags,
                 )
             },
             total = result.total,

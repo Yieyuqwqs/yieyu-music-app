@@ -1,5 +1,8 @@
 package com.yieyu.feature.search
 
+import com.yieyu.core.domain.model.AlbumSummary
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import org.junit.Assert.assertEquals
@@ -355,6 +358,131 @@ class SearchReducerTest {
 
     private fun searchingState(keyword: String): SearchUiState =
         reduce(initial.copy(keyword = keyword), SearchIntent.Submit)
+
+
+    @Test
+    fun kindChanged_unsupportedKindIgnored() {
+        val next = reduce(initial, SearchIntent.KindChanged(SearchKind.ALBUM))
+        assertEquals(SearchKind.SONG, next.kind)
+        assertFalse(next.isSearching)
+    }
+
+    @Test
+    fun kindChanged_withKeywordStartsCatalogSearch() {
+        val state = initial.copy(
+            keyword = "周杰伦",
+            supportedKinds = SearchKind.entries.toSet(),
+        )
+        val next = reduce(state, SearchIntent.KindChanged(SearchKind.ALBUM))
+        assertEquals(SearchKind.ALBUM, next.kind)
+        assertTrue(next.isSearching)
+        assertEquals("周杰伦", next.searchedKeyword)
+    }
+
+    @Test
+    fun catalogResultArrived_mergesAndDedups() {
+        val state = initial.copy(
+            keyword = "周杰伦",
+            searchedKeyword = "周杰伦",
+            kind = SearchKind.ALBUM,
+            supportedKinds = SearchKind.entries.toSet(),
+            isSearching = true,
+            requestId = 7L,
+        )
+        val entry = CatalogEntry.Album(AlbumSummary(id = "18909", name = "Partners 拍档"))
+        val first = reduce(
+            state,
+            SearchIntent.CatalogResultArrived(
+                entries = listOf(entry),
+                page = 1,
+                hasMore = true,
+                requestId = 7L,
+                keyword = "周杰伦",
+                platform = state.platform,
+                kind = SearchKind.ALBUM,
+            ),
+        )
+        assertEquals(1, first.catalogEntries.size)
+        assertTrue(first.canLoadMore)
+        val second = reduce(
+            first.copy(isLoadingMore = true),
+            SearchIntent.CatalogResultArrived(
+                entries = listOf(entry),
+                page = 2,
+                hasMore = true,
+                requestId = 7L,
+                keyword = "周杰伦",
+                platform = state.platform,
+                kind = SearchKind.ALBUM,
+            ),
+        )
+        assertEquals(1, second.catalogEntries.size)
+        assertFalse(second.canLoadMore)
+    }
+
+    @Test
+    fun catalogResultArrived_staleKindDropped() {
+        val state = initial.copy(
+            searchedKeyword = "周杰伦",
+            kind = SearchKind.SONG,
+            requestId = 3L,
+        )
+        val next = reduce(
+            state,
+            SearchIntent.CatalogResultArrived(
+                entries = listOf(
+                    CatalogEntry.Album(AlbumSummary(id = "1", name = "甲")),
+                ),
+                page = 1,
+                hasMore = false,
+                requestId = 3L,
+                keyword = "周杰伦",
+                platform = state.platform,
+                kind = SearchKind.ALBUM,
+            ),
+        )
+        assertTrue(next.catalogEntries.isEmpty())
+    }
+
+    @Test
+    fun kindChanged_afterSongs_clearsOldSongsBeforeCatalogArrives() {
+        val state = initial.copy(
+            keyword = "周杰伦",
+            searchedKeyword = "周杰伦",
+            supportedKinds = SearchKind.entries.toSet(),
+            songs = listOf(song("1"), song("2")),
+            page = 2,
+            canLoadMore = true,
+            hasSearched = true,
+        )
+        val next = reduce(state, SearchIntent.KindChanged(SearchKind.ALBUM))
+        assertEquals(SearchKind.ALBUM, next.kind)
+        assertTrue(next.isSearching)
+        // 旧 songs 立刻清掉：目录结果回来前不被旧列表挡住
+        assertTrue(next.songs.isEmpty())
+        assertTrue(next.catalogEntries.isEmpty())
+        assertFalse(next.canLoadMore)
+        val arrived = reduce(
+            next,
+            SearchIntent.CatalogResultArrived(
+                entries = listOf(
+                    CatalogEntry.Album(AlbumSummary(id = "18909", name = "叶惠美")),
+                ),
+                page = 1,
+                hasMore = false,
+                requestId = next.requestId,
+                keyword = "周杰伦",
+                platform = next.platform,
+                kind = SearchKind.ALBUM,
+            ),
+        )
+        assertEquals(1, arrived.catalogEntries.size)
+        assertTrue(arrived.songs.isEmpty())
+        // 切回歌曲：目录结果同样清掉，歌曲结果到达不带旧目录
+        val back = reduce(arrived, SearchIntent.KindChanged(SearchKind.SONG))
+        assertTrue(back.catalogEntries.isEmpty())
+        assertTrue(back.songs.isEmpty())
+    }
 
     private fun result(
         state: SearchUiState,

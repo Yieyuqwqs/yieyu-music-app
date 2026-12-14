@@ -108,7 +108,7 @@ internal fun parseKuwoSearch(text: String): PlatformSearchPage {
             durationMs = (field("DURATION")?.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 1000L,
         )
     }.distinctBy { it.id }
-    return PlatformSearchPage(songs, maxOf(total, songs.size))
+    return PlatformSearchPage(songs, total.coerceAtLeast(0))
 }
 
 internal fun cleanKuwoText(raw: String): String = raw

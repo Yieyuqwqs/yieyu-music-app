@@ -41,6 +41,12 @@ data class Song(
      * 绝不按歌名/歌手猜年份。合法范围见 TimeMachine.YEAR_RANGE。
      */
     val releaseYear: Int? = null,
+    /**
+     * 平台搜索给的版权/付费标记（如网易云 fee=1 的「VIP」），随歌透传展示，
+     * 不参与判重、不决定能不能播（能不能播由解析通道实测）。平台不给为空，
+     * 不根据歌名猜标记。
+     */
+    val tags: List<String> = emptyList(),
 )
 
 /** 音质档位：apiValue 会原样作为 quality 参数传给自建 API */

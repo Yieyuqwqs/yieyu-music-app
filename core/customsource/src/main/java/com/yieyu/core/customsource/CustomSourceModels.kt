@@ -109,6 +109,23 @@ data class ScriptUpdateAlert(
     val updateUrl: String = "",
 )
 
+/**
+ * 脚本探活健康评分（诊断路径手动触发，见 ScriptHealthProbe）：
+ * 只展示给用户看，绝不参与脚本排序/解析决策——用户排的顺序
+ * 永远说了算，评分低也不会被自动降级或禁用。
+ */
+data class ScriptHealth(
+    /** 0..100 */
+    val score: Int,
+    /** 健康/可用/可疑/不可用 */
+    val grade: String,
+    /** 评分依据一句话（状态码/音频头/大小时长/耗时） */
+    val detail: String,
+    val checkedAtMs: Long,
+    /** 探活时用的样本音质档标签 */
+    val qualityLabel: String = "",
+)
+
 /** 一份已导入的自定义源（脚本正文单独存文件，这里只带索引信息） */
 data class CustomSource(
     val id: String,
@@ -127,6 +144,8 @@ data class CustomSource(
      * 这个字段时为空，导入去重时按脚本文件现算。
      */
     val scriptHash: String = "",
+    /** 最近一次手动探活评分；从没探过为 null（不编造健康状态） */
+    val health: ScriptHealth? = null,
 ) {
     /** 声明里能出 musicUrl 的平台码集合 */
     val musicUrlCodes: Set<String>

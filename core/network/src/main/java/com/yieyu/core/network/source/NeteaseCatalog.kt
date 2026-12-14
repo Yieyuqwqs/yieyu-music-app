@@ -1,5 +1,10 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.model.AlbumSummary
+import com.yieyu.core.domain.model.ArtistSummary
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.repository.MusicPlatform
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -298,3 +303,112 @@ private fun formatYear(epochMs: Long): String? {
 
 // JSON 取值扩展（str/int/long）复用 ResolveClient.kt 里已有的 internal 版本：
 // 同包再写一份会构成重载歧义，编译直接失败。
+
+// ---------------------------------------------------------- 目录搜索解析
+//
+// /api/search/get 的 type=10/100/1000（专辑/歌手/歌单），2026-12-14
+// 实抓真实响应核对形态（scripts/fixtures/netease_search_type*.json）：
+// 专辑类不给 hasMore，只有 albumCount；歌手/歌单给 hasMore + 总数。
+// hasNext 一律按 total 推导（page*pageSize<total），三类口径一致，
+// 不依赖某类独有的 hasMore 字段。
+
+private fun <T> catalogPage(
+    items: List<T>,
+    total: Int,
+    page: Int,
+    pageSize: Int,
+): CatalogSearchPage<T> = CatalogSearchPage(
+    items = items,
+    // total 是绝对总数，0 = 平台没给（未知），不拿本页条数冒充
+    total = total.coerceAtLeast(0),
+    // 总数已知按总数推导；未知退回满页估法，不截断分页
+    hasNext = items.isNotEmpty() && (when {
+        total > 0 -> page.toLong() * pageSize < total
+        else -> items.size >= pageSize
+    }),
+)
+
+internal fun parseAlbumSearch(
+    body: JsonObject,
+    page: Int,
+    pageSize: Int,
+): CatalogSearchPage<AlbumSummary> {
+    val result = body["result"] as? JsonObject ?: return CatalogSearchPage()
+    val array = result["albums"] as? JsonArray ?: return CatalogSearchPage()
+    val items = array.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("id")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val artist = item["artist"] as? JsonObject
+        AlbumSummary(
+            id = id,
+            name = name,
+            coverUrl = item.str("picUrl")?.takeIf { it.isNotBlank() }
+                ?.let { SourceProtocol.toHttps(it) },
+            publishYear = item.long("publishTime")?.let { formatYear(it) },
+            artist = artist?.str("name")?.takeIf { it.isNotBlank() },
+            artistId = artist?.str("id")?.takeIf { it.isNotBlank() && it != "0" },
+            songCount = (item.int("size") ?: 0).coerceAtLeast(0),
+            source = MusicPlatform.NETEASE,
+        )
+    }.distinctBy { it.id }
+    return catalogPage(items, result.int("albumCount") ?: 0, page, pageSize)
+}
+
+internal fun parseArtistSearch(
+    body: JsonObject,
+    page: Int,
+    pageSize: Int,
+): CatalogSearchPage<ArtistSummary> {
+    val result = body["result"] as? JsonObject ?: return CatalogSearchPage()
+    val array = result["artists"] as? JsonArray ?: return CatalogSearchPage()
+    val items = array.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("id")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        ArtistSummary(
+            id = id,
+            name = name,
+            avatarUrl = item.str("picUrl")?.takeIf { it.isNotBlank() }
+                ?.let { SourceProtocol.toHttps(it) },
+            albumCount = (item.int("albumSize") ?: 0).coerceAtLeast(0),
+            songCount = (item.int("musicSize") ?: 0).coerceAtLeast(0),
+            aliases = (item["alias"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.filter { it.isNotBlank() }
+                .orEmpty(),
+            source = MusicPlatform.NETEASE,
+        )
+    }.distinctBy { it.id }
+    return catalogPage(items, result.int("artistCount") ?: 0, page, pageSize)
+}
+
+internal fun parsePlaylistSearch(
+    body: JsonObject,
+    page: Int,
+    pageSize: Int,
+): CatalogSearchPage<OnlinePlaylist> {
+    val result = body["result"] as? JsonObject ?: return CatalogSearchPage()
+    val array = result["playlists"] as? JsonArray ?: return CatalogSearchPage()
+    val items = array.mapNotNull { element ->
+        val item = element as? JsonObject ?: return@mapNotNull null
+        val id = item.str("id")?.takeIf { it.isNotBlank() && it != "0" }
+            ?: return@mapNotNull null
+        val name = item.str("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        OnlinePlaylist(
+            id = id,
+            name = name,
+            coverUrl = item.str("coverImgUrl")?.takeIf { it.isNotBlank() }
+                ?.let { SourceProtocol.toHttps(it) },
+            description = item.str("description")?.takeIf { it.isNotBlank() },
+            trackCount = (item.int("trackCount") ?: 0).coerceAtLeast(0),
+            playCount = (item.long("playCount") ?: 0L).coerceAtLeast(0L),
+            creator = (item["creator"] as? JsonObject)?.str("nickname")
+                ?.takeIf { it.isNotBlank() },
+            source = MusicPlatform.NETEASE,
+        )
+    }.distinctBy { it.id }
+    return catalogPage(items, result.int("playlistCount") ?: 0, page, pageSize)
+}

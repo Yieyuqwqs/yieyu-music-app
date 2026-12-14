@@ -5,8 +5,12 @@ import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
+import com.yieyu.core.domain.repository.FailurePolicy
+import com.yieyu.core.domain.repository.FailureStep
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.ResolveAttempt
+import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import com.yieyu.core.player.ResolvedSource
@@ -215,8 +219,8 @@ class UrlResolverTest {
     }
 
     @Test
-    fun resolve_originalOnlyScopeDoesNotCrossSource() = runBlocking {
-        // 预取段口径：只走原平台，失败直接抛原错误，不搜其他平台
+    fun resolve_prefetchScopeDoesNotCrossSource() = runBlocking {
+        // 预取口径：只走基础尝试，失败直接抛原错误，不搜其他平台
         var searches = 0
         val counting = object : MusicRepository {
             override suspend fun search(
@@ -252,7 +256,7 @@ class UrlResolverTest {
         )
         try {
             resolver.resolve(
-                target, AudioQuality.HIGH, scope = CandidateScope.ORIGINAL_ONLY,
+                target, AudioQuality.HIGH, scope = CandidateScope.PREFETCH,
             )
             fail("应抛原平台错误")
         } catch (e: IllegalStateException) {
@@ -305,7 +309,7 @@ class UrlResolverTest {
                     durationMs = 269_000L, source = MusicPlatform.QQ,
                 ),
                 AudioQuality.HIGH,
-                scope = CandidateScope.ORIGINAL_ONLY,
+                scope = CandidateScope.PREFETCH,
             )
             fail("应抛错")
         } catch (_: IllegalStateException) {
@@ -426,7 +430,7 @@ class UrlResolverTest {
         val fallback = offline.resolve(
             cachedSong,
             AudioQuality.FLAC,
-            scope = CandidateScope.ORIGINAL_ONLY,
+            scope = CandidateScope.PREFETCH,
         )
         assertTrue(fallback.url.startsWith("file:"))
         assertEquals(AudioQuality.HIGH, fallback.actualQuality)
@@ -871,7 +875,7 @@ class UrlResolverTest {
         try {
             resolver.resolve(
                 song("slow2"), AudioQuality.HIGH,
-                scope = CandidateScope.ORIGINAL_ONLY, timeoutMs = 200L,
+                scope = CandidateScope.PREFETCH, timeoutMs = 200L,
             )
             fail("应超时失败")
         } catch (e: IllegalStateException) {
@@ -880,4 +884,152 @@ class UrlResolverTest {
         assertTrue(System.currentTimeMillis() - startedAt < 10_000)
     }
 
+    @Test
+    fun resolve_switchServiceOff_noCrossTail() = runBlocking {
+        // 失败三步「换服务」关：原平台失败直接报错，不走跨平台尾部
+        val tried = mutableListOf<MusicPlatform>()
+        val target = Song(
+            id = "mid10", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val provider = object : PlayUrlProvider {
+            override suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource {
+                tried += song.source
+                throw IllegalStateException("无链")
+            }
+
+            override fun failurePolicy(): FailurePolicy =
+                FailurePolicy(disabled = setOf(FailureStep.SWITCH_SERVICE))
+        }
+        val resolver = UrlResolver(provider, searchStub())
+        try {
+            resolver.resolve(target, AudioQuality.HIGH)
+            fail("换服务关时原平台失败应直接抛错")
+        } catch (_: IllegalStateException) {
+            // 预期：停在当前歌报错，不假播、不换源
+        }
+        assertEquals(listOf(MusicPlatform.QQ), tried)
+    }
+
+    @Test
+    fun resolve_rateLimited_noCrossTail() = runBlocking {
+        // 原计划撞限流停手后不进跨平台尾部：尾部照打网关只会把限流打狠
+        var searches = 0
+        val counting = object : MusicRepository {
+            override suspend fun search(
+                keyword: String,
+                page: Int,
+                pageSize: Int,
+                platform: MusicPlatform?,
+            ): List<Song> {
+                searches++
+                return searchStub().search(keyword, page, pageSize, platform)
+            }
+
+            override suspend fun getPlayUrl(
+                songId: String,
+                quality: AudioQuality,
+                source: MusicPlatform,
+            ): PlayUrl = throw IllegalStateException("stub")
+
+            override suspend fun getLyric(song: Song): Lyric = Lyric.EMPTY
+        }
+        val target = Song(
+            id = "mid11", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                throw IllegalStateException("解析网关请求过于频繁，稍后再试")
+            },
+            counting,
+        )
+        try {
+            resolver.resolve(target, AudioQuality.HIGH)
+            fail("限流应如实抛错")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("过于频繁"))
+        }
+        assertEquals(0, searches)
+    }
+
+    @Test
+    fun resolve_crossCandidateAttemptNotStoredUnderOriginKey() = runBlocking {
+        // 候选 attempt 身份只属于候选自己的键；原曲键条目 attempt 置空，
+        // 流失败不会拿候选身份去砍原计划
+        val attempt = ResolveAttempt(ResolveChannel.GATEWAY, AudioQuality.HIGH)
+        val target = Song(
+            id = "mid12", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val provider = object : PlayUrlProvider {
+            override suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource =
+                resolvePlan(song, quality, null)
+
+            override suspend fun resolvePlan(
+                song: Song,
+                quality: AudioQuality,
+                resumeAfter: ResolveAttempt?,
+            ): ResolvedSource {
+                if (song.source == MusicPlatform.QQ) {
+                    throw IllegalStateException("QQ 试听拦截")
+                }
+                return ResolvedSource(
+                    url = "https://x/${song.source.name}.mp3",
+                    attempt = attempt,
+                )
+            }
+        }
+        val resolver = UrlResolver(provider, searchStub())
+        val cached = resolver.resolve(target, AudioQuality.HIGH)
+        assertTrue(cached.actualSource != MusicPlatform.QQ)
+        assertNull(cached.attempt)
+        val originEntry = resolver.peek(
+            UrlResolver.keyOf("QQ|mid12", AudioQuality.HIGH),
+        )
+        assertNull(originEntry?.attempt)
+        // 候选自己的键保留 attempt 身份
+        val candidateEntry = resolver.peek(
+            UrlResolver.keyOf(
+                "${cached.actualSource!!.name}|cand-${cached.actualSource!!.name}",
+                AudioQuality.HIGH,
+            ),
+        )
+        assertEquals(attempt, candidateEntry?.attempt)
+    }
+
+    @Test
+    fun prefetch_basicAttemptOnly() = runBlocking {
+        // 预取只走基础尝试：不走满计划、不进跨平台尾部
+        var basicCalls = 0
+        var planCalls = 0
+        val provider = object : PlayUrlProvider {
+            override suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource =
+                resolvePlan(song, quality, null)
+
+            override suspend fun resolvePlan(
+                song: Song,
+                quality: AudioQuality,
+                resumeAfter: ResolveAttempt?,
+            ): ResolvedSource {
+                planCalls++
+                return ResolvedSource("https://x/plan.mp3")
+            }
+
+            override suspend fun resolveBasic(
+                song: Song,
+                quality: AudioQuality,
+            ): ResolvedSource {
+                basicCalls++
+                return ResolvedSource("https://x/basic.mp3")
+            }
+        }
+        val resolver = UrlResolver(provider, searchStub())
+        val cached = resolver.resolve(
+            song("pf1"), AudioQuality.HIGH, scope = CandidateScope.PREFETCH,
+        )
+        assertEquals("https://x/basic.mp3", cached.url)
+        assertEquals(1, basicCalls)
+        assertEquals(0, planCalls)
+    }
 }

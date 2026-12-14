@@ -41,8 +41,13 @@ enum class CarLyricMode(val label: String) {
  * 新增一项的判断标准：**关掉它，用户会明显感觉不对**。凑数的开关只会让设置页变废。
  */
 data class PlaybackOptions(
-    /** 一首歌彻底取不到链时，自动跳下一首（队列只有一首 / 单曲循环时不跳） */
+    /**
+     * 旧字段镜像：真值在 [failurePolicy] 的跳歌步，normalized() 同步。
+     * 保留字段名是为备份格式兼容；新代码读 failurePolicy，不要再写它。
+     */
     val autoSkipOnError: Boolean = true,
+    /** 失败三步策略（换服务/降质/跳歌可排序可开关，见 FailurePolicy） */
+    val failurePolicy: FailurePolicy = FailurePolicy.DEFAULT,
     /** 其他应用播放时：共同播放 / 暂停播放 / 压低音量 */
     val audioFocus: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
     /**
@@ -123,6 +128,8 @@ data class PlaybackOptions(
 
     /** 钳制全部数值：持久化被写脏 / NaN 时回退安全值，绝不把非法值喂给播放器 */
     fun normalized(): PlaybackOptions = copy(
+        failurePolicy = failurePolicy.normalized(),
+        autoSkipOnError = failurePolicy.normalized().skipEnabled,
         speed = if (speed.isFinite()) speed.coerceIn(0.5f, 2f) else 1f,
         pitchSemitones = pitchSemitones.coerceIn(-6, 6),
         crossfadeMs = crossfadeMs.coerceIn(0, 12_000),

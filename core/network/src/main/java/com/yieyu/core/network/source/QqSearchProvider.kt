@@ -55,7 +55,7 @@ class QqSearchProvider @Inject constructor(
         val root = smartbox(keyword)
             ?: throw SourceError(502, "QQ音乐联想接口返回的不是 JSON")
         val songs = parseQqSmartboxSongs(root)
-        return PlatformSearchPage(songs, songs.size)
+        return PlatformSearchPage(songs, total = 0, hasMore = false)
     }
 
     /** 登录态全量搜索；拿不到 musickey/接口拒绝时返回 null（调用方降级） */
@@ -64,7 +64,9 @@ class QqSearchProvider @Inject constructor(
         page: Int,
         pageSize: Int,
     ): PlatformSearchPage? {
-        val cookie = accountStore.cookie(platform) ?: return null
+        val cookie = accountStore.cookieForPurpose(
+            platform, com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
+        ) ?: return null
         val musickey = com.yieyu.core.network.account.CookieHeaders
             .value(cookie, "qm_keyst")
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "qqmusic_key")
@@ -223,6 +225,6 @@ internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
     }.distinctBy { it.id }
     val total = (data["meta"] as? JsonObject)?.int("sum")
         ?: song.int("totalnum")
-        ?: songs.size
-    return PlatformSearchPage(songs, total.coerceAtLeast(songs.size))
+        ?: 0
+    return PlatformSearchPage(songs, total.coerceAtLeast(0))
 }

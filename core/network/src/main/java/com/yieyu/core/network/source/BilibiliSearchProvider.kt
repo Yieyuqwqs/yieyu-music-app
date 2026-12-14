@@ -105,7 +105,7 @@ internal fun parseBilibiliSearch(root: JsonObject): PlatformSearchPage {
             altId = item.str("aid")?.takeIf { it != "0" },
         )
     }.distinctBy { it.id }
-    val total = (data.int("numResults") ?: songs.size).coerceAtLeast(songs.size)
+    val total = (data.int("numResults") ?: 0).coerceAtLeast(0)
     return PlatformSearchPage(songs, total)
 }
 

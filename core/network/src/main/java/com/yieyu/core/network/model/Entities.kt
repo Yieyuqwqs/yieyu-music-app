@@ -24,6 +24,10 @@ data class SongEntity(
     val durationMs: Long = 0L,
     /** 附属接口的第二种 id，透传到 Song.platformAltId，别在实体层丢掉 */
     val altId: String? = null,
+    /** 专辑发行年份，透传到 Song.releaseYear（此前在实体层被丢） */
+    val releaseYear: Int? = null,
+    /** 版权/付费标记，透传到 Song.tags */
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable
@@ -31,7 +35,10 @@ data class SearchResponseEntity(
     val code: Int = 0,
     val message: String? = null,
     val songs: List<SongEntity> = emptyList(),
+    /** 绝对总数，0 = 平台没给（未知）；与 PlatformSearchPage 同口径 */
     val total: Int = 0,
+    /** provider 明确声明的下一页有无；null = 上层按 total/满页推导 */
+    val hasMore: Boolean? = null,
 )
 
 @Serializable

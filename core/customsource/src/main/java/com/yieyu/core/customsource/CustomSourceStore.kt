@@ -365,6 +365,21 @@ class CustomSourceStore(
      * 落盘失败只保留内存值，绝不抛错盖掉调用方正在处理的真失败
      * （解析成功后清错误失败，更不能把成功变成失败）。
      */
+    /** 记录探活评分（只展示不改排序）；落盘失败保留内存值不抛 */
+    suspend fun recordHealth(id: String, health: ScriptHealth) {
+        val capped = health.copy(
+            score = health.score.coerceIn(0, 100),
+            grade = health.grade.take(16),
+            // 落盘口脱敏：完整签名直链不进 detail（异常 message 常带 URL）
+            detail = sanitizeHealthDetail(health.detail)
+                .take(SandboxLimits.MAX_UPDATE_ALERT_CHARS),
+            qualityLabel = health.qualityLabel.take(32),
+        )
+        mutate(bestEffort = true) { current ->
+            current.map { if (it.id == id) it.copy(health = capped) else it }
+        }
+    }
+
     suspend fun recordError(id: String, message: String?) {
         val capped = message?.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS)
         mutate(bestEffort = true) { current ->
@@ -568,6 +583,15 @@ class CustomSourceStore(
                 })
             }
         }
+        source.health?.let { health ->
+            putJsonObject("health") {
+                put("score", health.score)
+                put("grade", health.grade)
+                put("detail", health.detail)
+                put("checkedAtMs", health.checkedAtMs)
+                put("qualityLabel", health.qualityLabel)
+            }
+        }
         source.updateAlert?.let { alert ->
             putJsonObject("updateAlert") {
                 put("log", alert.log)
@@ -613,6 +637,18 @@ class CustomSourceStore(
             lastError = obj.str("lastError")?.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS),
             importedAtMs = (obj["importedAtMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
             scriptHash = obj.str("scriptHash").orEmpty().take(64),
+            health = (obj["health"] as? JsonObject)?.let { healthObj ->
+                ScriptHealth(
+                    score = ((healthObj["score"] as? JsonPrimitive)?.contentOrNull
+                        ?.toIntOrNull() ?: 0).coerceIn(0, 100),
+                    grade = healthObj.str("grade").orEmpty().take(16),
+                    detail = healthObj.str("detail").orEmpty()
+                        .take(SandboxLimits.MAX_UPDATE_ALERT_CHARS),
+                    checkedAtMs = (healthObj["checkedAtMs"] as? JsonPrimitive)
+                        ?.longOrNull ?: 0L,
+                    qualityLabel = healthObj.str("qualityLabel").orEmpty().take(32),
+                )
+            },
         )
     }
 

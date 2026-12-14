@@ -36,7 +36,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.customsource.CustomSource
 import com.yieyu.core.customsource.CustomSourceException
+import com.yieyu.core.customsource.CustomSourceResolver
 import com.yieyu.core.customsource.CustomSourceStore
+import com.yieyu.core.customsource.ScriptHealth
+import com.yieyu.core.customsource.ScriptHealthProber
+import com.yieyu.core.customsource.sanitizeHealthDetail
+import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.customsource.SandboxLimits
 import com.yieyu.core.customsource.ScriptHeader
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -63,6 +70,14 @@ import kotlinx.coroutines.withContext
  * 一进页面就抛 IllegalStateException 崩溃（真机已复现）。滚动交给宿主。
  */
 
+/** 落雪码 → 探活样本平台（与 LxProtocol.codeOf 互逆） */
+private val PROBE_PLATFORMS = mapOf(
+    "wy" to MusicPlatform.NETEASE,
+    "tx" to MusicPlatform.QQ,
+    "kg" to MusicPlatform.KUGOU,
+    "kw" to MusicPlatform.KUWO,
+)
+
 data class CustomSourceUiState(
     val busy: Boolean = false,
     val message: String? = null,
@@ -71,6 +86,9 @@ data class CustomSourceUiState(
 @HiltViewModel
 class CustomSourceViewModel @Inject constructor(
     private val store: CustomSourceStore,
+    private val resolver: CustomSourceResolver,
+    private val healthProber: ScriptHealthProber,
+    private val musicRepository: MusicRepository,
 ) : ViewModel() {
 
     val sources: StateFlow<List<CustomSource>> = store.sources
@@ -133,6 +151,42 @@ class CustomSourceViewModel @Inject constructor(
     fun delete(id: String) = runLightweight { store.delete(id); "已删除" }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    /**
+     * 手动探活（诊断路径，串行占互斥门，不进播放热路径）：
+     * 按脚本声明的第一个平台搜样本歌 → 只让这个脚本解析 →
+     * 对直链 Range 读头评分 → 落盘展示。评分只展示，
+     * 不改脚本顺序、不自动启用/禁用。
+     */
+    fun probeHealth(source: CustomSource) = runTask {
+        val platform = source.musicUrlCodes.firstNotNullOfOrNull { code ->
+            PROBE_PLATFORMS[code]
+        } ?: throw CustomSourceException(
+            "「${source.meta.name}」没有声明可探活的平台（wy/tx/kg/kw）",
+        )
+        val sample = musicRepository.search("夜航星", page = 1, pageSize = 1, platform = platform)
+            .firstOrNull()
+            ?: throw CustomSourceException("${platform.label}没搜到探活样本歌，稍后再试")
+        val quality = AudioQuality.HIGH
+        val health = try {
+            val resolved = resolver.resolveSingleSource(source.id, sample, quality)
+            healthProber.probe(resolved.url, sample, quality)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ScriptHealth(
+                score = 0,
+                grade = "不可用",
+                detail = sanitizeHealthDetail(
+                    "样本歌解析失败：${e.message ?: e.javaClass.simpleName}",
+                ),
+                checkedAtMs = System.currentTimeMillis(),
+                qualityLabel = quality.label,
+            )
+        }
+        store.recordHealth(source.id, health)
+        "「${source.meta.name}」探活 ${health.score} 分（${health.grade}）：${health.detail}"
+    }
 
     /** 成功文案带脚本名与声明平台：用户能确认装上的是哪一份、能解析哪家 */
     private fun importedMessage(source: CustomSource, from: String? = null): String {
@@ -353,6 +407,7 @@ fun CustomSourceSettingsPage(
                     canMoveUp = index > 0,
                     onEnabledChange = { viewModel.setEnabled(source.id, it) },
                     onMoveUp = { viewModel.moveUp(source.id) },
+                    onProbe = { viewModel.probeHealth(source) },
                     onUpdate = { viewModel.update(source.id) },
                     onDelete = { deleteTarget = source },
                 )
@@ -409,6 +464,7 @@ private fun CustomSourceCard(
     canMoveUp: Boolean,
     onEnabledChange: (Boolean) -> Unit,
     onMoveUp: () -> Unit,
+    onProbe: () -> Unit,
     onUpdate: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -470,6 +526,14 @@ private fun CustomSourceCard(
                     )
                 }
             }
+            source.health?.let { health ->
+                Text(
+                    "探活 ${health.score} 分 · ${health.grade}（${health.qualityLabel}）：" +
+                        health.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             source.lastError?.let { error ->
                 Text(
                     "最近失败：$error",
@@ -479,6 +543,7 @@ private fun CustomSourceCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onMoveUp, enabled = canMoveUp) { Text("上移") }
+                TextButton(onClick = onProbe, enabled = !busy) { Text("探活") }
                 if (source.originUrl.isNotBlank()) {
                     TextButton(onClick = onUpdate, enabled = !busy) { Text("更新") }
                 }

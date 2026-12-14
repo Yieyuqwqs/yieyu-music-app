@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.yieyu.core.domain.repository.CredentialPurpose
+import com.yieyu.core.domain.repository.CredentialUse
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlatformAccount
 import com.yieyu.core.domain.repository.PlatformAccountState
@@ -76,6 +78,45 @@ class PlatformAccountStore @Inject constructor(
     private val _accounts = MutableStateFlow(loadAll())
     val accounts: StateFlow<Map<MusicPlatform, PlatformAccount>> = _accounts.asStateFlow()
 
+    private val _credentialUses = MutableStateFlow(loadCredentialUses())
+    val credentialUses: StateFlow<Map<MusicPlatform, CredentialUse>> =
+        _credentialUses.asStateFlow()
+
+    /** 用途开关：未设置过双开（现状）；退出登录不清它（用户偏好不是凭据） */
+    fun credentialUse(platform: MusicPlatform): CredentialUse =
+        _credentialUses.value[platform] ?: CredentialUse()
+
+    fun setCredentialUse(platform: MusicPlatform, use: CredentialUse) {
+        prefs?.edit()?.apply {
+            putBoolean(key(platform, "use.sync"), use.allowSyncPlaylists)
+            putBoolean(key(platform, "use.resolve"), use.allowResolve)
+            apply()
+        }
+        _credentialUses.value = _credentialUses.value + (platform to use)
+    }
+
+    /**
+     * 按用途取 cookie：用途被用户关掉就当没有登录态（匿名走），
+     * 这是解析/同步两条路共用的唯一门控点，不许各调用方自己记。
+     */
+    fun cookieForPurpose(platform: MusicPlatform, purpose: CredentialPurpose): String? =
+        when {
+            credentialUse(platform).allows(purpose) -> cookie(platform)
+            else -> null
+        }
+
+    private fun loadCredentialUses(): Map<MusicPlatform, CredentialUse> =
+        MusicPlatform.entries.associateWith { platform ->
+            CredentialUse(
+                allowSyncPlaylists = prefs?.getBoolean(
+                    key(platform, "use.sync"), true,
+                ) ?: true,
+                allowResolve = prefs?.getBoolean(
+                    key(platform, "use.resolve"), true,
+                ) ?: true,
+            )
+        }
+
     fun account(platform: MusicPlatform): PlatformAccount =
         _accounts.value[platform] ?: PlatformAccount(platform)
 
@@ -144,8 +185,12 @@ class PlatformAccountStore @Inject constructor(
 
     fun clear(platform: MusicPlatform) {
         prefs?.edit()?.apply {
+            // 用途开关是用户偏好不是凭据，退出登录保留（重登不用重设）
             prefs.all.keys
-                .filter { it.startsWith("${platform.apiValue}.") }
+                .filter {
+                    it.startsWith("${platform.apiValue}.") &&
+                        !it.startsWith("${platform.apiValue}.use.")
+                }
                 .forEach { remove(it) }
             apply()
         }
@@ -156,13 +201,17 @@ class PlatformAccountStore @Inject constructor(
      * 白名单注入判定：https + host 命中某平台自有域名后缀 + 该平台已登录
      * （过期态不发，免得拿死 cookie 触发风控）才返回 Cookie 头值。
      */
-    fun cookieHeaderFor(host: String, scheme: String): String? {
+    fun cookieHeaderFor(
+        host: String,
+        scheme: String,
+        purpose: CredentialPurpose,
+    ): String? {
         if (!scheme.equals("https", ignoreCase = true)) return null
         val normalized = host.lowercase()
         for ((platform, suffixes) in COOKIE_HOST_SUFFIXES) {
             if (suffixes.none { normalized == it || normalized.endsWith(".$it") }) continue
             if (account(platform).state != PlatformAccountState.LOGGED_IN) return null
-            return cookie(platform)
+            return cookieForPurpose(platform, purpose)
         }
         return null
     }

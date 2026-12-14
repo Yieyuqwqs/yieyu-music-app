@@ -81,6 +81,7 @@ import androidx.compose.foundation.clickable
 import androidx.hilt.navigation.compose.hiltViewModel
 import dagger.hilt.android.EntryPointAccessors
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.yieyu.core.domain.repository.FailureStep
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.tr
@@ -900,6 +901,9 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsSectionTitle("解析优先级")
     ResolvePrioritySection()
 
+    SettingsSectionTitle("播放失败时怎么办")
+    FailurePolicySection(state, viewModel)
+
     SettingsSectionTitle("JS 自定义音源")
     CustomSourceSectionGuard()
 
@@ -924,6 +928,42 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
 }
 
 // ---------------------------------------------------------------- 音乐库与存储
+
+/**
+ * 失败三步小节（入口骨架，视觉细节待预览确认后协调者再调）：
+ * 大分区「账号与音源」→ 子页「第三方解析服务」→ 本小节。
+ * 三步可上移排序、可开关，点了立刻落盘（SettingsViewModel.onFailurePolicy），
+ * 下一首解析按新策略展开一维计划；跳歌关时停在当前歌报错不假播。
+ */
+@Composable
+private fun FailurePolicySection(state: SettingsUiState, viewModel: SettingsViewModel) {
+    val policy = state.failurePolicy.normalized()
+    SettingsNote(
+        "一首歌取不到链/播不动时按下面顺序处理：排前面的先展开，" +
+            "跳歌排在它后面的步不执行；跳歌关掉则停在当前歌报错。",
+    )
+    policy.order.forEachIndexed { index, step ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                SettingsToggleRow(
+                    title = "${index + 1}. ${step.label}",
+                    hint = step.hint,
+                    checked = step !in policy.disabled,
+                    onChange = { enabled ->
+                        viewModel.onFailurePolicy(policy.withEnabled(step, enabled))
+                    },
+                )
+            }
+            TextButton(
+                onClick = { viewModel.onFailurePolicy(policy.moveUp(step)) },
+                enabled = index > 0,
+            ) { Text("上移") }
+        }
+    }
+}
 
 /**
  * 自定义源小节的入口兜底：注入/类加载异常只降级这一小节并给重试，

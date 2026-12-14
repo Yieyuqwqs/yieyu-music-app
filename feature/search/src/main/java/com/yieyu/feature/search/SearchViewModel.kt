@@ -2,6 +2,7 @@ package com.yieyu.feature.search
 
 import androidx.lifecycle.viewModelScope
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.FavoriteRepository
@@ -92,7 +93,8 @@ class SearchViewModel @Inject constructor(
                 loadSuggestions(intent.value)
             }
 
-            is SearchIntent.Submit, is SearchIntent.Retry, is SearchIntent.HistoryClicked -> {
+            is SearchIntent.Submit, is SearchIntent.Retry, is SearchIntent.HistoryClicked,
+            is SearchIntent.KindChanged -> {
                 if (after.requestId != before.requestId && after.isSearching) {
                     startSearch(
                         page = 1,
@@ -123,12 +125,19 @@ class SearchViewModel @Inject constructor(
     override suspend fun process(intent: SearchIntent) {
         try {
             when (intent) {
-                SearchIntent.LoadPlatform ->
-                    dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
+                SearchIntent.LoadPlatform -> {
+                    val platform = sourceSettings.platform()
+                    dispatch(
+                        SearchIntent.PlatformLoaded(platform, searchMusic.kinds(platform)),
+                    )
+                }
 
                 is SearchIntent.ApplyPlatform -> {
                     sourceSettings.update(currentState().platform)
-                    dispatch(SearchIntent.PlatformLoaded(sourceSettings.platform()))
+                    val platform = sourceSettings.platform()
+                    dispatch(
+                        SearchIntent.PlatformLoaded(platform, searchMusic.kinds(platform)),
+                    )
                     sendEffect(SearchEffect.ShowMessage("已切换到${currentState().platform.label}"))
                     // 换源后立刻用新平台重搜：否则用户切了平台还看着上一份（或空白）结果
                     if (currentState().keyword.isNotBlank()) dispatch(SearchIntent.Submit)
@@ -284,12 +293,17 @@ class SearchViewModel @Inject constructor(
 
     private fun startSearch(page: Int, keyword: String, platform: MusicPlatform, requestId: Long) {
         if (keyword.isBlank()) return
+        val kind = currentState().kind
+        if (kind != SearchKind.SONG) {
+            startCatalogSearch(page, keyword, platform, requestId, kind)
+            return
+        }
         // 单一搜索 Job：新请求取消旧的，旧请求即使不响应取消，
         // 结果也会被 Reducer 的代次校验丢弃
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             val result = try {
-                searchMusic(keyword, page, PAGE_SIZE, platform)
+                searchMusic.page(keyword, page, PAGE_SIZE, platform)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -297,12 +311,13 @@ class SearchViewModel @Inject constructor(
             }
             ensureActive()
             result
-                .onSuccess { songs ->
+                .onSuccess { songPage ->
+                    val songs = songPage.songs
                     dispatch(
                         SearchIntent.ResultArrived(
                             songs = songs,
                             page = page,
-                            hasMore = songs.size >= PAGE_SIZE,
+                            hasMore = songPage.hasMore,
                             requestId = requestId,
                             keyword = keyword,
                             platform = platform,
@@ -342,6 +357,63 @@ class SearchViewModel @Inject constructor(
                                 ),
                             )
                         }
+                    }
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    dispatch(
+                        SearchIntent.Failed(
+                            message = error.message ?: "搜索失败",
+                            requestId = requestId,
+                            page = page,
+                        ),
+                    )
+                    if (page == 1 && currentState().requestId == requestId) {
+                        sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
+                    }
+                }
+        }
+    }
+
+    /**
+     * 目录搜索（歌手/专辑/歌单）：与歌曲搜索共用同一个 searchJob 与代次，
+     * 切类型/改词取消在途请求；失败走同一条 Failed（首屏留旧结果、
+     * 加载更多停自动重试），不连环重试打接口。
+     */
+    private fun startCatalogSearch(
+        page: Int,
+        keyword: String,
+        platform: MusicPlatform,
+        requestId: Long,
+        kind: SearchKind,
+    ) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            val result = try {
+                searchMusic.catalog(keyword, kind, page, PAGE_SIZE, platform)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            ensureActive()
+            result
+                .onSuccess { catalogPage ->
+                    dispatch(
+                        SearchIntent.CatalogResultArrived(
+                            entries = catalogPage.items,
+                            page = page,
+                            hasMore = catalogPage.hasNext,
+                            requestId = requestId,
+                            keyword = keyword,
+                            platform = platform,
+                            kind = kind,
+                        ),
+                    )
+                    if (page == 1 && catalogPage.items.isEmpty() &&
+                        currentState().requestId == requestId
+                    ) {
+                        sendEffect(SearchEffect.ShowMessage("没有找到结果"))
                     }
                 }
                 .onFailure { error ->

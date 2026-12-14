@@ -586,77 +586,22 @@ class OkHttpSandboxExecutor(
      * DNS 包装查解析结果（rebinding），network 拦截器留作纵深防御
      * （它在建连后跑，挡不住连接本身，但能挡住任何漏过手动校验的路）。
      */
-    private fun hopClient(remainingMs: Long): OkHttpClient {
-        val delegateDns = client.dns
-        return client.newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .cookieJar(CookieJar.NO_COOKIES)
-            .authenticator(Authenticator.NONE)
-            .proxyAuthenticator(Authenticator.NONE)
-            .cache(null)
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> =
-                    delegateDns.lookup(hostname).also { addresses ->
-                        SandboxHttpPolicy.checkResolvedAddresses(hostname, addresses)
-                    }
-            })
-            .addNetworkInterceptor { chain ->
-                SandboxHttpPolicy.validate(
-                    SandboxRequest(url = chain.request().url.toString()),
-                    allowCleartext(),
-                )
-                chain.proceed(chain.request())
-            }
-            .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
-            .connectTimeout(minOf(remainingMs, 10_000L), TimeUnit.MILLISECONDS)
-            .readTimeout(remainingMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(remainingMs, TimeUnit.MILLISECONDS)
-            .build()
-    }
+    private fun hopClient(remainingMs: Long): OkHttpClient =
+        client.sandboxHardened(remainingMs, allowCleartext)
 
     /**
-     * 阻塞 execute + 协程取消联动：调用方超时取消时必须真断连接，
-     * 否则 IO 线程与连接会挂到 callTimeout 才释放，几次取消就把
-     * 解析通道的并发吃光。响应体读取也在取消联动范围内。
+     * 沙箱口径的取消联动执行：原始异常映射成脚本可读的
+     * [CustomSourceException]（超时/失败分开报），取消原样传导。
      */
     private suspend fun <T> executeCancellable(call: Call, block: (Response) -> T): T =
-        withContext(Dispatchers.IO) {
-            // 取消联动只能走 CancellableContinuation.invokeOnCancellation：
-            // Job.invokeOnCompletion 默认只在 Job 最终完成时触发，而阻塞
-            // execute 不返回 Job 就不完成，取消永远传不到 socket
-            // （带 onCancelling 的重载是 coroutines 内部 API，不能用）。
-            // 这里在 IO 线程上同步跑阻塞 execute，continuation 的取消
-            // 回调从取消方线程触发 call.cancel() 断连接，execute 随即
-            // 抛 IOException；continuation 已取消时结果直接丢弃，
-            // 挂起点以 CancellationException 恢复。
-            suspendCancellableCoroutine { continuation ->
-                continuation.invokeOnCancellation { call.cancel() }
-                // 已取消时结果/错误一律丢弃，挂起点以 CancellationException
-                // 恢复；「是否还活着」只在这两个出口判一次。
-                fun resumeIfActive(result: T) {
-                    if (continuation.isActive) continuation.resume(result)
-                }
-                fun resumeErrorIfActive(error: Throwable) {
-                    if (continuation.isActive) continuation.resumeWithException(error)
-                }
-                try {
-                    resumeIfActive(call.execute().use(block))
-                } catch (e: CustomSourceException) {
-                    resumeErrorIfActive(e)
-                } catch (e: IOException) {
-                    resumeErrorIfActive(
-                        when (e) {
-                            is InterruptedIOException -> CustomSourceException(
-                                "脚本请求超时：${e.message ?: "网络超时"}",
-                            )
-                            else -> CustomSourceException(
-                                "脚本请求失败：${e.message ?: "网络错误"}",
-                            )
-                        },
-                    )
-                }
-            }
+        try {
+            executeCallCancellable(call, block)
+        } catch (e: CustomSourceException) {
+            throw e
+        } catch (e: InterruptedIOException) {
+            throw CustomSourceException("脚本请求超时：${e.message ?: "网络超时"}")
+        } catch (e: IOException) {
+            throw CustomSourceException("脚本请求失败：${e.message ?: "网络错误"}")
         }
 
     private fun responseTooLarge(maxResponseBytes: Long): CustomSourceException =
@@ -735,5 +680,83 @@ class OkHttpSandboxExecutor(
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    }
+}
+
+/**
+ * 沙箱同款硬化客户端（脚本请求与脚本探活共用同一把锁）：
+ * 不自动跟重定向（逐跳手动校验）、NO_COOKIES、无 authenticator、
+ * 无 cache、DNS 解析结果过封禁校验（防 rebinding：名字无害、
+ * 解析到元数据 IP 也拦，查的正是接下来要连的那组地址）、
+ * network 拦截器纵深防御、超时按剩余预算收口。
+ * [allowCleartext] 由宿主决定（探活的返回直链与
+ * [SandboxHttpPolicy.validateReturnedUrl] 同口径放行明文，
+ * 明文守卫在播放层不在这里）。
+ */
+internal fun OkHttpClient.sandboxHardened(
+    remainingMs: Long,
+    allowCleartext: () -> Boolean,
+): OkHttpClient {
+    val delegateDns = dns
+    return newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .cookieJar(CookieJar.NO_COOKIES)
+        .authenticator(Authenticator.NONE)
+        .proxyAuthenticator(Authenticator.NONE)
+        .cache(null)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                delegateDns.lookup(hostname).also { addresses ->
+                    SandboxHttpPolicy.checkResolvedAddresses(hostname, addresses)
+                }
+        })
+        .addNetworkInterceptor { chain ->
+            SandboxHttpPolicy.validate(
+                SandboxRequest(url = chain.request().url.toString()),
+                allowCleartext(),
+            )
+            chain.proceed(chain.request())
+        }
+        .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
+        .connectTimeout(minOf(remainingMs, 10_000L), TimeUnit.MILLISECONDS)
+        .readTimeout(remainingMs, TimeUnit.MILLISECONDS)
+        .writeTimeout(remainingMs, TimeUnit.MILLISECONDS)
+        .build()
+}
+
+/**
+ * 阻塞 execute + 协程取消联动（沙箱请求与探活共用）：调用方
+ * 取消时必须真断连接，否则 IO 线程与连接挂到 callTimeout 才
+ * 释放。响应体读取（[block]）也在取消联动范围内。
+ * 原始异常原样上抛，映射口径由调用方决定。
+ */
+internal suspend fun <T> executeCallCancellable(
+    call: Call,
+    block: (Response) -> T,
+): T = withContext(Dispatchers.IO) {
+    // 取消联动只能走 CancellableContinuation.invokeOnCancellation：
+    // Job.invokeOnCompletion 默认只在 Job 最终完成时触发，而阻塞
+    // execute 不返回 Job 就不完成，取消永远传不到 socket
+    // （带 onCancelling 的重载是 coroutines 内部 API，不能用）。
+    // 这里在 IO 线程上同步跑阻塞 execute，continuation 的取消
+    // 回调从取消方线程触发 call.cancel() 断连接，execute 随即
+    // 抛 IOException；continuation 已取消时结果直接丢弃，
+    // 挂起点以 CancellationException 恢复。
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        // 已取消时结果/错误一律丢弃，挂起点以 CancellationException
+        // 恢复；「是否还活着」只在这两个出口判一次。
+        fun resumeIfActive(result: T) {
+            if (continuation.isActive) continuation.resume(result)
+        }
+        fun resumeErrorIfActive(error: Throwable) {
+            if (continuation.isActive) continuation.resumeWithException(error)
+        }
+        try {
+            resumeIfActive(call.execute().use(block))
+        } catch (e: Throwable) {
+            resumeErrorIfActive(e)
+        }
     }
 }

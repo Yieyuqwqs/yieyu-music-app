@@ -1,6 +1,8 @@
 package com.yieyu.core.network.account
 
 import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.repository.CredentialPurpose
+import com.yieyu.core.domain.repository.CredentialUse
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlatformAccount
 import com.yieyu.core.domain.repository.PlatformAccountRepository
@@ -56,6 +58,15 @@ class PlatformLoginClient @Inject constructor(
         .build()
 
     override val accounts: StateFlow<Map<MusicPlatform, PlatformAccount>> = store.accounts
+
+    override val credentialUses: StateFlow<Map<MusicPlatform, CredentialUse>> =
+        store.credentialUses
+
+    override fun credentialUse(platform: MusicPlatform): CredentialUse =
+        store.credentialUse(platform)
+
+    override fun setCredentialUse(platform: MusicPlatform, use: CredentialUse) =
+        store.setCredentialUse(platform, use)
 
     // ---------------------------------------------------------------- 跳转登录
 
@@ -626,8 +637,11 @@ class PlatformLoginClient @Inject constructor(
         if (!store.account(platform).isLoggedIn) {
             throw PlatformLoginException("还没登录${platform.label}")
         }
-        return store.cookie(platform)
-            ?: throw PlatformLoginException("还没登录${platform.label}")
+        // 同步歌单只用被允许同步的凭据：用途关掉如实报错，不偷偷用
+        return store.cookieForPurpose(platform, CredentialPurpose.SYNC_PLAYLISTS)
+            ?: throw PlatformLoginException(
+                "${platform.label}凭据用途「仅同步歌单」已关（设置→平台账号），打开后才能同步",
+            )
     }
 
     /**
@@ -794,8 +808,7 @@ class PlatformLoginClient @Inject constructor(
     }
 
     private suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
-        val cookie = store.cookie(MusicPlatform.NETEASE)
-            ?: throw PlatformLoginException("还没登录网易云")
+        val cookie = loggedInCookie(MusicPlatform.NETEASE)
         var uid = store.extra(MusicPlatform.NETEASE, "uid")
         if (uid.isNullOrBlank()) {
             refreshAccount(MusicPlatform.NETEASE)
@@ -1011,6 +1024,7 @@ internal fun parseNeteaseMyPlaylists(root: JsonObject): List<OnlinePlaylist> {
             trackCount = item.int("trackCount") ?: 0,
             playCount = item.long("playCount") ?: 0L,
             creator = (item["creator"] as? JsonObject)?.str("nickname"),
+            source = MusicPlatform.NETEASE,
         )
     }
 }
@@ -1030,6 +1044,7 @@ internal fun parseQqMyPlaylists(root: JsonObject?): List<OnlinePlaylist> {
             coverUrl = (item.str("picurl") ?: item.str("logo"))
                 ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             trackCount = item.int("songnum") ?: item.int("song_cnt") ?: 0,
+            source = MusicPlatform.QQ,
         )
     }
 }
@@ -1053,6 +1068,7 @@ internal fun parseQqProfilePlaylists(root: JsonObject?): List<OnlinePlaylist> {
                 ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             trackCount = item.int("songnum") ?: item.int("song_cnt") ?: 0,
             creator = item.str("nickname")?.takeIf { it.isNotBlank() },
+            source = MusicPlatform.QQ,
         )
     }
 }
@@ -1077,6 +1093,7 @@ internal fun parseKugouMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
             coverUrl = item.str("pic")?.takeIf { it.isNotBlank() }
                 ?.replace("{size}", "240")?.let { SourceProtocol.toHttps(it) },
             trackCount = item.int("count") ?: item.int("songcount") ?: 0,
+            source = MusicPlatform.KUGOU,
         )
     }
 }
@@ -1107,6 +1124,7 @@ internal fun parseKuwoMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
             coverUrl = (item.str("img") ?: item.str("pic"))
                 ?.takeIf { it.isNotBlank() }?.let { SourceProtocol.toHttps(it) },
             trackCount = item.int("musicNum") ?: item.int("total") ?: 0,
+            source = MusicPlatform.KUWO,
         )
     }
 }
@@ -1133,6 +1151,7 @@ private fun parseBilibiliFavFolderItems(root: JsonObject?): List<OnlinePlaylist>
             trackCount = item.int("media_count") ?: 0,
             creator = (item["upper"] as? JsonObject)?.str("name")
                 ?.takeIf { it.isNotBlank() },
+            source = MusicPlatform.BILIBILI,
         )
     }
 }

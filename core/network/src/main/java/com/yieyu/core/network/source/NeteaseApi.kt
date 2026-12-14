@@ -28,6 +28,8 @@ data class NeteaseSong(
     val releaseYear: Int? = null,
     /** 全部歌手引用（id+名）：歌手页派生合作/相似歌手用，搜索接口不给 id 时只有名 */
     val artistRefs: List<NeteaseArtistRef> = emptyList(),
+    /** 版权/付费标记（fee 映射，见 parseSearch）；接口没给为空 */
+    val tags: List<String> = emptyList(),
 )
 
 /** 歌手引用（id 可空：老接口/搜索结果只给名字） */
@@ -101,6 +103,60 @@ class NeteaseApi @Inject constructor(
         val page = parseSearch(body)
         if (page.songs.isEmpty()) return page
         return page.copy(songs = fillCovers(page.songs))
+    }
+
+    /**
+     * 目录搜索（专辑 type=10 / 歌手 type=100 / 歌单 type=1000）：
+     * 与歌曲搜索同一公开接口、同一匿名口径，2026-12-14 实测三类均 200
+     * 有结果。失败抛 [SourceError]（与歌曲搜索一致，不返回假空页）。
+     */
+    suspend fun searchAlbums(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): com.yieyu.core.domain.model.CatalogSearchPage<
+        com.yieyu.core.domain.model.AlbumSummary,
+        > {
+        val (kw, size, offset) = searchWindow(keyword, page, pageSize)
+        val body = get("/api/search/get?s=${encode(kw)}&type=10&limit=$size&offset=$offset")
+            ?: throw SourceError(502, "网易云专辑搜索返回的不是 JSON")
+        return parseAlbumSearch(body, page.coerceIn(1, 10_000), size)
+    }
+
+    suspend fun searchArtists(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): com.yieyu.core.domain.model.CatalogSearchPage<
+        com.yieyu.core.domain.model.ArtistSummary,
+        > {
+        val (kw, size, offset) = searchWindow(keyword, page, pageSize)
+        val body = get("/api/search/get?s=${encode(kw)}&type=100&limit=$size&offset=$offset")
+            ?: throw SourceError(502, "网易云歌手搜索返回的不是 JSON")
+        return parseArtistSearch(body, page.coerceIn(1, 10_000), size)
+    }
+
+    suspend fun searchPlaylists(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): com.yieyu.core.domain.model.CatalogSearchPage<
+        com.yieyu.core.domain.model.OnlinePlaylist,
+        > {
+        val (kw, size, offset) = searchWindow(keyword, page, pageSize)
+        val body = get("/api/search/get?s=${encode(kw)}&type=1000&limit=$size&offset=$offset")
+            ?: throw SourceError(502, "网易云歌单搜索返回的不是 JSON")
+        return parsePlaylistSearch(body, page.coerceIn(1, 10_000), size)
+    }
+
+    /** 搜索窗口钳制（与歌曲搜索同口径，防 offset 溢出）；空词直接失败 */
+    private fun searchWindow(keyword: String, page: Int, pageSize: Int): Triple<String, Int, Long> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) throw SourceError(400, "搜索关键词是空的")
+        val size = pageSize.coerceIn(1, 100)
+        val offset = ((page.coerceIn(1, 10_000) - 1).toLong() * size)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+        return Triple(kw, size, offset)
     }
 
     suspend fun suggest(keyword: String): List<String> {
@@ -339,9 +395,17 @@ internal fun parseSearch(body: JsonObject): NeteasePage {
             durationMs = ((item["duration"] as? JsonPrimitive)?.longOrNull ?: 0L).coerceAtLeast(0L),
             releaseYear = (album?.get("publishTime") as? JsonPrimitive)?.longOrNull
                 ?.let { yearOfEpochMs(it) },
+            // fee：1=VIP 曲、4=付费专辑、8=低音质免费高音质付费（平台口径）；
+            // 只透传标记展示，能不能播由解析通道实测，不据此拦截
+            tags = when ((item["fee"] as? JsonPrimitive)?.intOrNull) {
+                1 -> listOf("VIP")
+                4 -> listOf("付费专辑")
+                8 -> listOf("VIP音质")
+                else -> emptyList()
+            },
         )
     }.distinctBy { it.id }
-    val total = ((result["songCount"] as? JsonPrimitive)?.intOrNull ?: songs.size)
+    val total = ((result["songCount"] as? JsonPrimitive)?.intOrNull ?: 0).coerceAtLeast(0)
         .coerceAtLeast(songs.size)
     return NeteasePage(songs, total)
 }

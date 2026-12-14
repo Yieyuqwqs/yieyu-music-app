@@ -51,76 +51,126 @@ class CustomSourceResolver(
         // 看不出排在前面的脚本为什么没出链，排查无从下手。
         val failures = mutableListOf<String>()
         for (source in candidates) {
-            val script = try {
-                store.readScript(source.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 读脚本 IO 失败只废这一个脚本，不能拖死整个通道的回退
-                val error = CustomSourceException(
-                    "自定义源「${source.meta.name}」的脚本文件读不出：" +
-                        (e.message ?: e.javaClass.simpleName),
+            when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
+                is SourceOutcome.Success -> return PlayUrl(
+                    url = outcome.url,
+                    quality = LxProtocol.qualityOf(outcome.qualityWord, quality),
                 )
-                failures += error.message.orEmpty()
-                recordErrorQuietly(source.id, error.message)
-                continue
+                is SourceOutcome.Failed -> {
+                    failures += "「${source.meta.name}」${outcome.error.message}"
+                    // 总预算耗尽：再试别的脚本也没有时间，直接汇总
+                    if (outcome.budgetExhausted) {
+                        throw CustomSourceException(failures.joinToString("；"))
+                    }
+                }
             }
-            if (script == null) {
-                val error = CustomSourceException("自定义源「${source.meta.name}」的脚本文件丢失")
-                failures += error.message.orEmpty()
-                recordErrorQuietly(source.id, error.message)
-                continue
-            }
-            // 同一平台码可能声明两次（WY/wy 大小写变体归一后同码）：
-            // 必须挑声明了 musicUrl 的那条，它的 qualitys 才作数，
-            // 挑到只声明 lyric 的那条会拿错音质梯子。
-            val declared = source.declaredSources
-                .firstOrNull { it.code == code && it.supportsMusicUrl }
-            // 梯子永不为空：没声明 qualitys 按请求档试，声明了
-            // 宿主不认识的自有词（如 999k）原样派发它自己的词。
-            val ladder = LxProtocol.qualityLadder(quality, declared?.qualitys ?: emptyList())
-            var sourceError: CustomSourceException? = null
-            for (word in ladder) {
-                val remainingMs = deadlineMs - System.currentTimeMillis()
-                if (remainingMs <= 0) {
-                    sourceError = CustomSourceException(
-                        "自定义源解析超时（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
-                    )
-                    break
-                }
-                val attempt = withTimeoutOrNull(remainingMs) {
-                    runCatchingAttempt { runScript(source, script, song, code, word) }
-                }
-                if (attempt == null) {
-                    // 总预算在这一档里耗尽：再试别的脚本/音质也没有时间，
-                    // 直接汇总失败（外层调用方的取消不走这里，会原样抛出）。
-                    sourceError = CustomSourceException(
-                        "自定义源「${source.meta.name}」解析超时" +
-                            "（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
-                    )
-                    recordErrorQuietly(source.id, sourceError.message)
-                    failures += sourceError.message.orEmpty()
-                    throw CustomSourceException(failures.joinToString("；"))
-                }
-                attempt.onSuccess { url ->
-                    recordErrorQuietly(source.id, null)
-                    return PlayUrl(
-                        url = url,
-                        quality = LxProtocol.qualityOf(word, quality),
-                    )
-                }
-                val failure = attempt.exceptionOrNull() as AttemptFailure
-                sourceError = failure.error
-                recordErrorQuietly(source.id, failure.error.message)
-                // 初始化失败/超时与音质档无关：降档重跑同一脚本只会
-                // 把同样的失败再演一遍、把后面脚本的时间吃掉。
-                if (!failure.retryLowerQuality) break
-            }
-            sourceError?.let { failures += "「${source.meta.name}」${it.message}" }
             if (System.currentTimeMillis() >= deadlineMs) break
         }
         throw CustomSourceException(
             failures.ifEmpty { listOf("自定义源解析失败") }.joinToString("；"),
+        )
+    }
+
+    /**
+     * 诊断入口：只让指定脚本解析这首歌（设置页手动探活/排查用，
+     * 不进播放热路径）。未启用的脚本也能探——探完再决定开不开；
+     * 失败原样抛，不汇总别的脚本。顺序/启用状态都不被它改动。
+     */
+    suspend fun resolveSingleSource(
+        sourceId: String,
+        song: Song,
+        quality: AudioQuality,
+    ): PlayUrl {
+        val source = store.sources.value.firstOrNull { it.id == sourceId }
+            ?: throw CustomSourceException("自定义源不存在（可能已被删除）")
+        val code = LxProtocol.codeOf(song.source)
+            ?: throw CustomSourceException("${song.source.label}没有落雪平台码，脚本帮不上忙")
+        val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
+        return when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
+            is SourceOutcome.Success -> PlayUrl(
+                url = outcome.url,
+                quality = LxProtocol.qualityOf(outcome.qualityWord, quality),
+            )
+            is SourceOutcome.Failed -> throw outcome.error
+        }
+    }
+
+    private sealed interface SourceOutcome {
+        data class Success(val url: String, val qualityWord: String) : SourceOutcome
+        data class Failed(
+            val error: CustomSourceException,
+            val budgetExhausted: Boolean = false,
+        ) : SourceOutcome
+    }
+
+    /** 单个脚本的一次解析：读脚本 → 音质梯子逐档试，成功即停 */
+    private suspend fun trySource(
+        source: CustomSource,
+        song: Song,
+        code: String,
+        quality: AudioQuality,
+        deadlineMs: Long,
+    ): SourceOutcome {
+        val script = try {
+            store.readScript(source.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 读脚本 IO 失败只废这一个脚本，不能拖死整个通道的回退
+            val error = CustomSourceException(
+                "自定义源「${source.meta.name}」的脚本文件读不出：" +
+                    (e.message ?: e.javaClass.simpleName),
+            )
+            recordErrorQuietly(source.id, error.message)
+            return SourceOutcome.Failed(error)
+        }
+        if (script == null) {
+            val error = CustomSourceException("自定义源「${source.meta.name}」的脚本文件丢失")
+            recordErrorQuietly(source.id, error.message)
+            return SourceOutcome.Failed(error)
+        }
+        // 同一平台码可能声明两次（WY/wy 大小写变体归一后同码）：
+        // 必须挑声明了 musicUrl 的那条，它的 qualitys 才作数，
+        // 挑到只声明 lyric 的那条会拿错音质梯子。
+        val declared = source.declaredSources
+            .firstOrNull { it.code == code && it.supportsMusicUrl }
+        // 梯子永不为空：没声明 qualitys 按请求档试，声明了
+        // 宿主不认识的自有词（如 999k）原样派发它自己的词。
+        val ladder = LxProtocol.qualityLadder(quality, declared?.qualitys ?: emptyList())
+        var sourceError: CustomSourceException? = null
+        for (word in ladder) {
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0) {
+                sourceError = CustomSourceException(
+                    "自定义源解析超时（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
+                )
+                break
+            }
+            val attempt = withTimeoutOrNull(remainingMs) {
+                runCatchingAttempt { runScript(source, script, song, code, word) }
+            }
+            if (attempt == null) {
+                // 总预算在这一档里耗尽（外层取消不走这里，会原样抛出）
+                val error = CustomSourceException(
+                    "自定义源「${source.meta.name}」解析超时" +
+                        "（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
+                )
+                recordErrorQuietly(source.id, error.message)
+                return SourceOutcome.Failed(error, budgetExhausted = true)
+            }
+            attempt.onSuccess { url ->
+                recordErrorQuietly(source.id, null)
+                return SourceOutcome.Success(url, word)
+            }
+            val failure = attempt.exceptionOrNull() as AttemptFailure
+            sourceError = failure.error
+            recordErrorQuietly(source.id, failure.error.message)
+            // 初始化失败/超时与音质档无关：降档重跑同一脚本只会
+            // 把同样的失败再演一遍、把后面脚本的时间吃掉。
+            if (!failure.retryLowerQuality) break
+        }
+        return SourceOutcome.Failed(
+            sourceError ?: CustomSourceException("自定义源解析失败"),
         )
     }
 

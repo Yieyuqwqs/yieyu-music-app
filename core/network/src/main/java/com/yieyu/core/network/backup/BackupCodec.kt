@@ -21,6 +21,8 @@ import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.ExtraAppSettings
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.repository.FailurePolicy
+import com.yieyu.core.domain.repository.FailureStep
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.network.library.LibraryCodec
 import com.yieyu.core.network.persistence.SongDto
@@ -140,6 +142,8 @@ internal object BackupCodec {
                     hearingCapDb = it.hearingCapDb,
                     podcastMode = it.podcastMode,
                     podcastSkipSilence = it.podcastSkipSilence,
+                    failureStepOrder = it.failurePolicy.orderToRaw(),
+                    failureStepDisabled = it.failurePolicy.disabledToRaw(),
                 )
             },
             audioEffects = audioEffects.normalized().let {
@@ -427,6 +431,13 @@ internal object BackupCodec {
                     // 旧备份没有播客字段：默认关 + 跳静音开
                     podcastMode = it.podcastMode ?: false,
                     podcastSkipSilence = it.podcastSkipSilence ?: true,
+                    // 旧备份没有失败策略字段：旧 autoSkip 关 = 跳歌步关
+                    failurePolicy = when {
+                        it.failureStepOrder != null || it.failureStepDisabled != null ->
+                            FailurePolicy.parse(it.failureStepOrder, it.failureStepDisabled)
+                        it.autoSkipOnError -> FailurePolicy.DEFAULT
+                        else -> FailurePolicy(disabled = setOf(FailureStep.SKIP_SONG))
+                    },
                 ).normalized()
             },
             audioEffects = payload.audioEffects?.let {
@@ -798,6 +809,9 @@ internal data class PlaybackDto(
     /** 播客模式；同上可空排末尾，旧备份校验和不受影响 */
     val podcastMode: Boolean? = null,
     val podcastSkipSilence: Boolean? = null,
+    /** 失败三步顺序/开关；同上可空排末尾，旧备份校验和不受影响 */
+    val failureStepOrder: String? = null,
+    val failureStepDisabled: String? = null,
 )
 
 @Serializable

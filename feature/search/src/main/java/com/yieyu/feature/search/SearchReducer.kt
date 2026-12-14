@@ -1,5 +1,6 @@
 package com.yieyu.feature.search
 
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.mvi.Reducer
 
@@ -30,6 +31,7 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                     isLoadingMore = false,
                     hasSearched = false,
                     songs = emptyList(),
+                    catalogEntries = emptyList(),
                     page = 0,
                     canLoadMore = false,
                     loadMoreFailed = false,
@@ -44,7 +46,8 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                 // hasSearched 置 false，联想重新可用。
                 else -> current.copy(
                     keyword = value,
-                    isStale = current.songs.isNotEmpty(),
+                    isStale = current.songs.isNotEmpty() ||
+                        current.catalogEntries.isNotEmpty(),
                     requestId = current.requestId + 1,
                     isSearching = false,
                     isLoadingMore = false,
@@ -118,8 +121,71 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                     isStale = false,
                     hasSearched = true,
                     songs = merged,
+                    // 与目录结果互斥：旧目录不残留挡新歌曲
+                    catalogEntries = emptyList(),
                     page = intent.page,
                     // 整页都是重复歌时再翻也只是重复，停掉自动加载
+                    canLoadMore = intent.hasMore && added > 0,
+                    loadMoreFailed = false,
+                    error = null,
+                )
+            }
+        }
+
+        is SearchIntent.KindChanged -> {
+            val keyword = current.keyword.trim()
+            when {
+                intent.kind == current.kind -> current
+                intent.kind !in current.supportedKinds -> current
+                keyword.isEmpty() -> current.copy(
+                    kind = intent.kind,
+                    catalogEntries = emptyList(),
+                    songs = emptyList(),
+                    hasSearched = false,
+                    page = 0,
+                    canLoadMore = false,
+                    loadMoreFailed = false,
+                    isStale = false,
+                    error = null,
+                )
+                // 切类型先清旧类结果再搜：旧 songs 留着会挡住目录
+                // 结果（渲染按 kind 分发也救不了状态里的残留分页）
+                else -> current.copy(
+                    kind = intent.kind,
+                    songs = emptyList(),
+                    catalogEntries = emptyList(),
+                    page = 0,
+                    canLoadMore = false,
+                    loadMoreFailed = false,
+                    isStale = false,
+                ).startSearch(keyword)
+            }
+        }
+
+        is SearchIntent.CatalogResultArrived -> {
+            if (intent.requestId != current.requestId ||
+                intent.keyword != current.searchedKeyword ||
+                intent.platform != current.platform ||
+                intent.kind != current.kind
+            ) {
+                current
+            } else {
+                val merged = if (intent.page <= 1) {
+                    intent.entries.distinctBy { it.id }
+                } else {
+                    (current.catalogEntries + intent.entries).distinctBy { it.id }
+                }
+                val added = merged.size -
+                    if (intent.page <= 1) 0 else current.catalogEntries.size
+                current.copy(
+                    isSearching = false,
+                    isLoadingMore = false,
+                    isStale = false,
+                    hasSearched = true,
+                    catalogEntries = merged,
+                    // 与歌曲结果互斥：旧 songs 不残留挡目录
+                    songs = emptyList(),
+                    page = intent.page,
                     canLoadMore = intent.hasMore && added > 0,
                     loadMoreFailed = false,
                     error = null,
@@ -168,7 +234,9 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         is SearchIntent.DismissPlatformDialog -> current.copy(showPlatformDialog = false)
 
         is SearchIntent.PlatformLoaded ->
-            if (intent.platform == current.platform) {
+            if (intent.platform == current.platform &&
+                intent.supportedKinds == current.supportedKinds
+            ) {
                 current
             } else if (current.isSearching || current.isLoadingMore || current.hasSearched) {
                 // 启动时平台还没读回来用户就搜了：旧平台的结果/在途请求作废，
@@ -176,6 +244,9 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                 // 这条不自动重搜，留着置灰结果反而误导，所以整份清掉。
                 current.copy(
                     platform = intent.platform,
+                    supportedKinds = intent.supportedKinds,
+                    kind = current.kind.takeIf { it in intent.supportedKinds }
+                        ?: SearchKind.SONG,
                     searchedKeyword = "",
                     isStale = false,
                     requestId = current.requestId + 1,
@@ -183,13 +254,19 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                     isLoadingMore = false,
                     hasSearched = false,
                     songs = emptyList(),
+                    catalogEntries = emptyList(),
                     page = 0,
                     canLoadMore = false,
                     loadMoreFailed = false,
                     error = null,
                 )
             } else {
-                current.copy(platform = intent.platform)
+                current.copy(
+                    platform = intent.platform,
+                    supportedKinds = intent.supportedKinds,
+                    kind = current.kind.takeIf { it in intent.supportedKinds }
+                        ?: SearchKind.SONG,
+                )
             }
 
         is SearchIntent.SuggestionsLoaded ->
@@ -214,6 +291,7 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                     isSearching = false,
                     isLoadingMore = false,
                     songs = emptyList(),
+                    catalogEntries = emptyList(),
                     hasSearched = false,
                     page = 0,
                     canLoadMore = false,
@@ -227,7 +305,8 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                 // 重搜的 Submit 会把它换成当前词并开新代次。
                 current.copy(
                     showPlatformDialog = false,
-                    isStale = current.songs.isNotEmpty(),
+                    isStale = current.songs.isNotEmpty() ||
+                        current.catalogEntries.isNotEmpty(),
                     requestId = current.requestId + 1,
                     isSearching = false,
                     isLoadingMore = false,
@@ -263,7 +342,8 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         searchedKeyword = keyword,
         // 旧结果保留置灰等新结果替换，不先清列表转圈；
         // 重搜同一个词且结果本来有效时不置灰
-        isStale = songs.isNotEmpty() && (isStale || searchedKeyword != keyword),
+        isStale = (songs.isNotEmpty() || catalogEntries.isNotEmpty()) &&
+            (isStale || searchedKeyword != keyword),
         requestId = requestId + 1,
         isSearching = true,
         isLoadingMore = false,

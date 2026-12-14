@@ -2,6 +2,10 @@ package com.yieyu.core.network
 
 import com.yieyu.core.domain.lyric.LyricParser
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.SearchKind
+import com.yieyu.core.domain.model.SongPage
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
@@ -47,6 +51,59 @@ class MusicRepositoryImpl @Inject constructor(
         return response.songs.map { it.toDomain(source) }
             .filter { it.id.isNotBlank() }
             .distinctBy { it.source to it.id }
+    }
+
+    override suspend fun searchPage(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+        platform: MusicPlatform?,
+    ): SongPage {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) throw ApiException(400, "搜索关键词是空的")
+        val source = platform ?: sourceSettings.platform()
+        val size = pageSize.coerceIn(1, 100)
+        val safePage = page.coerceAtLeast(1)
+        val response = api.search(kw, safePage, size, source)
+        if (!isSuccess(response.code)) {
+            throw ApiException(response.code, response.message ?: "搜索失败")
+        }
+        val songs = response.songs.map { it.toDomain(source) }
+            .filter { it.id.isNotBlank() }
+            .distinctBy { it.source to it.id }
+        // hasMore 口径：provider 明确声明优先（汽水无总数）；
+        // 否则按平台绝对总数推导；total 没给（0=未知）退回满页
+        // 估法，不能把「不知道总数」当「到底了」截断分页
+        val explicitHasMore = response.hasMore
+        val hasMore = when {
+            songs.isEmpty() -> false
+            explicitHasMore != null -> explicitHasMore
+            response.total > 0 -> safePage.toLong() * size < response.total
+            else -> songs.size >= size
+        }
+        return SongPage(songs = songs, hasMore = hasMore)
+    }
+
+    override fun searchKinds(platform: MusicPlatform): Set<SearchKind> =
+        api.searchKinds(platform)
+
+    override suspend fun searchCatalog(
+        keyword: String,
+        kind: SearchKind,
+        page: Int,
+        pageSize: Int,
+        platform: MusicPlatform?,
+    ): CatalogSearchPage<CatalogEntry> {
+        val kw = keyword.trim()
+        if (kw.isEmpty() || kind == SearchKind.SONG) return CatalogSearchPage()
+        val source = platform ?: sourceSettings.platform()
+        return try {
+            api.searchCatalog(kw, kind, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), source)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: com.yieyu.core.network.source.SourceError) {
+            throw ApiException(e.code, e.message)
+        }
     }
 
     override suspend fun searchByLyric(

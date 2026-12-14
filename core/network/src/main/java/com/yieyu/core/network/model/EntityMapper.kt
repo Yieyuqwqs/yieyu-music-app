@@ -22,6 +22,8 @@ fun SongEntity.toDomain(source: MusicPlatform = MusicPlatform.NETEASE): Song = S
     durationMs = durationMs.coerceAtLeast(0L),
     source = source,
     platformAltId = altId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+    releaseYear = releaseYear,
+    tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
 )
 
 fun PlayUrlResponseEntity.toDomain(quality: AudioQuality): PlayUrl {

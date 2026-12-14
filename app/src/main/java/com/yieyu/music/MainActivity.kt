@@ -487,6 +487,11 @@ private fun MusicAppRoot(
                     },
                     onOpenArtist = ::openArtist,
                     onOpenAlbum = ::openAlbum,
+                    onOpenPlaylist = { playlist ->
+                        navController.navigate(AppRoute.Playlist.route(playlist.id)) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
                             }
             }

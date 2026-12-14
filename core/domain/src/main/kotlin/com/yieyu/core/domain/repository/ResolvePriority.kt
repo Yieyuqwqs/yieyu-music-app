@@ -16,10 +16,21 @@ import com.yieyu.core.domain.model.Song
  * - [GATEWAY]：第三方解析服务（BASE_URL 网关，现行默认通道）
  * - [CUSTOM]：JS 自定义音源脚本（自定义源模块同上注册；未就绪时跳过）
  */
-enum class ResolveChannel(val label: String) {
+enum class ResolveChannel(
+    val label: String,
+    /**
+     * 通道内部自带降档梯子：一次调用从请求档逐档往下试完
+     * （网关 ResolveClient.resolveLadder、脚本 CustomSourceResolver
+     * 的音质梯子）。计划展开音质维度时这类通道只出现一次
+     * （请求档），否则计划与通道内梯子重复打同一档、请求放大。
+     * 直连按单档取链（QQ 三档是同一次请求的文件名档位选择，
+     * 不是逐档请求），计划里逐档保留。
+     */
+    val internalLadder: Boolean = false,
+) {
     DIRECT("平台直连"),
-    GATEWAY("解析网关"),
-    CUSTOM("自定义音源"),
+    GATEWAY("解析网关", internalLadder = true),
+    CUSTOM("自定义音源", internalLadder = true),
     ;
 
     companion object {

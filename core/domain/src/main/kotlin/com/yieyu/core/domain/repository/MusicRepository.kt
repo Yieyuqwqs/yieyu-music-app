@@ -1,6 +1,10 @@
 package com.yieyu.core.domain.repository
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.SearchKind
+import com.yieyu.core.domain.model.SongPage
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
@@ -67,4 +71,35 @@ interface MusicRepository {
      * 拿不到返回空列表，界面如实不展示，绝不编造热词。
      */
     suspend fun hotKeywords(): List<String> = emptyList()
+
+    /**
+     * 带分页信息的歌曲搜索：[SongPage.hasMore] 按平台报的总数推导。
+     * 默认实现退回 [search] 用「本页满不满」估（老实现/假实现兼容）；
+     * 真实现覆写走总数口径——总数恰为整页倍数时旧估法会多打一页
+     * 空请求，去重后不满页又误判到底。
+     */
+    suspend fun searchPage(
+        keyword: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+        platform: MusicPlatform? = null,
+    ): SongPage {
+        val songs = search(keyword, page, pageSize, platform)
+        return SongPage(songs = songs, hasMore = songs.size >= pageSize)
+    }
+
+    /** 该平台支持的搜索类型；UI 只展示声明过的类型 */
+    fun searchKinds(platform: MusicPlatform): Set<SearchKind> = setOf(SearchKind.SONG)
+
+    /**
+     * 目录搜索（歌手/专辑/歌单）。平台未声明该类型返回空页；
+     * 真失败抛异常，不拿空页冒充无结果。
+     */
+    suspend fun searchCatalog(
+        keyword: String,
+        kind: SearchKind,
+        page: Int = 1,
+        pageSize: Int = 30,
+        platform: MusicPlatform? = null,
+    ): CatalogSearchPage<CatalogEntry> = CatalogSearchPage()
 }

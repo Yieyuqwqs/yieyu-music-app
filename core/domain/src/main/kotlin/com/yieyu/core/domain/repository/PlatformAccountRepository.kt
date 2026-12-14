@@ -34,6 +34,41 @@ fun MusicPlatform.loginCapability(): PlatformLoginCapability = when (this) {
 
 enum class PlatformAccountState { LOGGED_OUT, LOGGED_IN, EXPIRED }
 
+/**
+ * 登录凭据的用途（2026-12-14 夜雨拍板吸收 MPDL 凭据用途分离）：
+ * 每平台两个开关，用户决定登录态能被拿去干什么。
+ * - [SYNC_PLAYLISTS] 仅同步歌单：个人歌单拉取/导入，以及搜索完整度
+ *   这类账号元数据（QQ 全量搜索）；关掉后同步入口如实报错。
+ * - [RESOLVE] 用于解析：直连通道拿登录态取播放直链（QQ musickey、
+ *   酷狗 VIP、汽水完整版、哔哩 Hi-Res、JOOX）；关掉后直连按匿名走，
+ *   解析序列其余通道（网关/脚本）本就拿不到 cookie，不受影响。
+ * 账号探活（昵称/过期标记）是登录态维护本身，不归任一用途门控。
+ */
+enum class CredentialPurpose { SYNC_PLAYLISTS, RESOLVE }
+
+/**
+ * 「用于解析」用途对这个平台是否真有消费方：只有直连解析通道
+ * （[MusicPlatform.directPlay]）拿登录态取链。网易云/酷我无直连，
+ * 解析走网关/脚本（本就拿不到 cookie），开关拨动无任何效果——
+ * 设置页据此不展示可拨开关、明确标注不适用，不留假开关。
+ */
+val MusicPlatform.resolveCredentialApplicable: Boolean get() = directPlay
+
+/**
+ * 一平台的凭据用途开关。默认双开 = 现状：登录态此前已用于直连解析
+ * 且真机验证过（QQ 直连等），新开关只给用户关的权利，
+ * 不悄悄改变已验证行为；用户关掉哪项，哪项立刻按匿名/不可用走。
+ */
+data class CredentialUse(
+    val allowSyncPlaylists: Boolean = true,
+    val allowResolve: Boolean = true,
+) {
+    fun allows(purpose: CredentialPurpose): Boolean = when (purpose) {
+        CredentialPurpose.SYNC_PLAYLISTS -> allowSyncPlaylists
+        CredentialPurpose.RESOLVE -> allowResolve
+    }
+}
+
 data class PlatformAccount(
     val platform: MusicPlatform,
     val state: PlatformAccountState = PlatformAccountState.LOGGED_OUT,
@@ -117,4 +152,13 @@ interface PlatformAccountRepository {
      * 点开走既有歌单导入链路拉曲目（导入本机后可直接播）。
      */
     suspend fun myPlaylists(platform: MusicPlatform): List<OnlinePlaylist>
+
+    /** 该平台凭据用途开关（未设置过 = 双开现状，见 [CredentialUse]） */
+    fun credentialUse(platform: MusicPlatform): CredentialUse
+
+    /** 全部平台用途开关（设置页观察用，未设置的平台也在表里） */
+    val credentialUses: StateFlow<Map<MusicPlatform, CredentialUse>>
+
+    /** 改用途开关并落盘；只影响之后请求，不动已登录状态本身 */
+    fun setCredentialUse(platform: MusicPlatform, use: CredentialUse)
 }

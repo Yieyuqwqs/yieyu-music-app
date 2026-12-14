@@ -4,6 +4,7 @@ import android.content.Context
 import com.yieyu.core.customsource.CustomSourceResolver
 import com.yieyu.core.customsource.CustomSourceStore
 import com.yieyu.core.customsource.OkHttpSandboxExecutor
+import com.yieyu.core.customsource.ScriptHealthProber
 import com.yieyu.core.customsource.SandboxHttpExecutor
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ScriptContentProvider
@@ -51,6 +52,12 @@ object CustomSourceModule {
         store: CustomSourceStore,
         http: SandboxHttpExecutor,
     ): CustomSourceResolver = CustomSourceResolver(store, http)
+
+    /** 探活执行器：诊断路径专用，复用共享客户端（明文守卫同一把锁） */
+    @Provides
+    @Singleton
+    fun provideScriptHealthProber(client: OkHttpClient): ScriptHealthProber =
+        ScriptHealthProber(client)
 
     /** 注册进解析通道集合：组装层按用户排序调用，未装脚本时 resolve 返回 null 跳过 */
     @Provides

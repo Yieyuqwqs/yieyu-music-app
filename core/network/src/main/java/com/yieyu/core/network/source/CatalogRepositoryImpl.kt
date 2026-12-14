@@ -297,6 +297,7 @@ class CatalogRepositoryImpl @Inject constructor(
         trackCount = trackCount,
         playCount = playCount,
         creator = creator,
+        source = MusicPlatform.NETEASE,
     )
 
     private fun NeteaseSong.toDomain(): Song = Song(

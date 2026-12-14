@@ -46,7 +46,10 @@ class JooxSearchProvider @Inject constructor(
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
         val size = pageSize.coerceIn(1, 100)
         val sin = (page.coerceAtLeast(1) - 1) * size
-        val country = jooxCountry(accountStore.cookie(MusicPlatform.JOOX))
+        val country = jooxCountry(accountStore.cookieForPurpose(
+            MusicPlatform.JOOX,
+            com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
+        ))
         val text = http.getText(
             "https://api.joox.com/web-fcgi-bin/web_search" +
                 "?country=$country&lang=${jooxLang(country)}" +
@@ -153,8 +156,8 @@ internal fun parseJooxSearch(
         )
     }
     val songs = items.mapNotNull { parseJooxSong(it) }.distinctBy { it.id }
-    val total = root.int("sum") ?: root.int("total") ?: songs.size
-    return PlatformSearchPage(songs, maxOf(total, songs.size))
+    val total = root.int("sum") ?: root.int("total") ?: 0
+    return PlatformSearchPage(songs, total.coerceAtLeast(0))
 }
 
 private fun parseJooxSong(item: JsonObject): PlatformSong? {

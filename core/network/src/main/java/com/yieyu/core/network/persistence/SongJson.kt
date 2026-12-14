@@ -27,6 +27,8 @@ internal data class SongDto(
     val platformAltId: String? = null,
     // 老数据没有：默认 null，时光机如实归「年份未知」（见 Song.releaseYear）
     val releaseYear: Int? = null,
+    // 老数据没有：默认空（见 Song.tags）
+    val tags: List<String> = emptyList(),
 )
 
 internal fun Song.toDto(): SongDto = SongDto(
@@ -41,6 +43,7 @@ internal fun Song.toDto(): SongDto = SongDto(
     source = source.apiValue,
     platformAltId = platformAltId,
     releaseYear = releaseYear,
+    tags = tags,
 )
 
 /** 脏数据（id 为空等）返回 null，由调用方过滤，而不是在这里抛异常 */
@@ -58,6 +61,7 @@ internal fun SongDto.toDomainOrNull(): Song? {
         source = platformOf(source),
         platformAltId = platformAltId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
         releaseYear = releaseYear?.takeIf { it in 1900..2100 },
+        tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4),
     )
 }
 

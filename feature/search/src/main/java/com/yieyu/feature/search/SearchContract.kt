@@ -1,6 +1,8 @@
 package com.yieyu.feature.search
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongPart
 import com.yieyu.core.domain.repository.MusicPlatform
@@ -46,6 +48,12 @@ data class SearchUiState(
     /** 已收藏歌曲的「平台:id」复合键集合，供歌曲操作菜单显示收藏态 */
     val favoriteKeys: Set<String> = emptySet(),
     val platform: MusicPlatform = MusicPlatform.NETEASE,
+    /** 当前搜索类型；平台不支持的类型不展示、不发请求 */
+    val kind: SearchKind = SearchKind.SONG,
+    /** 当前平台声明支持的搜索类型（数据层能力声明，UI 只渲染这些） */
+    val supportedKinds: Set<SearchKind> = setOf(SearchKind.SONG),
+    /** 目录类（歌手/专辑/歌单）结果；与 [songs] 按 [kind] 二选一展示 */
+    val catalogEntries: List<CatalogEntry> = emptyList(),
     val showPlatformDialog: Boolean = false,
     /** 搜索联想 */
     val suggestions: List<String> = emptyList(),
@@ -53,9 +61,17 @@ data class SearchUiState(
     val hotKeywords: List<String> = emptyList(),
 ) : UiState {
 
-    val showHistory: Boolean get() = history.isNotEmpty() && songs.isEmpty()
-    val showHotKeywords: Boolean get() = hotKeywords.isNotEmpty() && songs.isEmpty()
-    val showEmpty: Boolean get() = hasSearched && songs.isEmpty() && !isSearching && error == null
+    /** 当前 kind 的结果是否为空（另一类的残留不算当前类有结果） */
+    val currentKindEmpty: Boolean
+        get() = if (kind == SearchKind.SONG) songs.isEmpty()
+        else catalogEntries.isEmpty()
+    val showHistory: Boolean
+        get() = history.isNotEmpty() && currentKindEmpty
+    val showHotKeywords: Boolean
+        get() = hotKeywords.isNotEmpty() && currentKindEmpty
+    val showEmpty: Boolean
+        get() = hasSearched && currentKindEmpty &&
+            !isSearching && error == null
 }
 
 sealed interface SearchIntent : MviIntent {
@@ -90,12 +106,28 @@ sealed interface SearchIntent : MviIntent {
     data object LoadPlatform : SearchIntent
     data object OpenPlatformDialog : SearchIntent
     data object DismissPlatformDialog : SearchIntent
-    data class PlatformLoaded(val platform: MusicPlatform) : SearchIntent
+    data class PlatformLoaded(
+        val platform: MusicPlatform,
+        val supportedKinds: Set<SearchKind> = setOf(SearchKind.SONG),
+    ) : SearchIntent
     data class PlatformChanged(val platform: MusicPlatform) : SearchIntent
     data object ApplyPlatform : SearchIntent
 
     /** [keyword] 是发起联想时的词，与当前输入对不上说明是旧联想，直接丢弃 */
     data class SuggestionsLoaded(val items: List<String>, val keyword: String) : SearchIntent
+
+    /** 切换搜索类型（歌曲/歌手/专辑/歌单）；有关键词时立即按新类型重搜 */
+    data class KindChanged(val kind: SearchKind) : SearchIntent
+
+    data class CatalogResultArrived(
+        val entries: List<CatalogEntry>,
+        val page: Int,
+        val hasMore: Boolean,
+        val requestId: Long,
+        val keyword: String,
+        val platform: MusicPlatform,
+        val kind: SearchKind,
+    ) : SearchIntent
 
     // ---- 歌曲操作菜单（长按 / ⋯）----
     data class PlayNext(val song: Song) : SearchIntent

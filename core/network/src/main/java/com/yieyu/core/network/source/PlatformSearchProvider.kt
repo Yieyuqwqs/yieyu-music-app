@@ -1,6 +1,12 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.model.AlbumSummary
+import com.yieyu.core.domain.model.ArtistSummary
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.repository.CredentialPurpose
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.network.account.PlatformAccountStore
 import java.io.IOException
@@ -39,11 +45,26 @@ data class PlatformSong(
     val altId: String? = null,
     /** 专辑发行年份；目前只有网易云搜索/详情给，其余平台如实 null */
     val releaseYear: Int? = null,
+    /** 平台给的版权/付费标记（如网易云 fee 的 VIP），透传到 Song.tags */
+    val tags: List<String> = emptyList(),
 ) {
     val artist: String get() = artists.joinToString("/")
 }
 
-data class PlatformSearchPage(val songs: List<PlatformSong>, val total: Int)
+/**
+ * 一页搜索结果。分页语义单一口径：
+ * - [total] 是平台报的**绝对总数**；平台没给总数时为 0（未知），
+ *   不许拿本页条数/合成相对数冒充——上层按绝对总数算 hasMore，
+ *   相对数会把分页截断在半路。
+ * - [hasMore] 非空 = provider 明确知道还有没有下一页（如汽水
+ *   无总数无游标、靠歌单批次推进），上层优先信它；为空时上层
+ *   按 total 推导，total 未知再退回满页估法。
+ */
+data class PlatformSearchPage(
+    val songs: List<PlatformSong>,
+    val total: Int,
+    val hasMore: Boolean? = null,
+)
 
 /** 歌词原文（三条时间轴各自独立，交给上层用解析器对齐） */
 data class PlatformLyric(
@@ -72,7 +93,35 @@ data class PlatformLyric(
 interface PlatformSearchProvider {
     val platform: MusicPlatform
 
+    /**
+     * 本平台支持的搜索类型。默认只有歌曲；有真目录搜索接口的平台
+     * （目前网易云 type=10/100/1000 实测匿名可得）覆写声明，
+     * UI 只展示声明过的类型，不对不支持的平台发目录搜索请求。
+     */
+    val supportedSearchKinds: Set<SearchKind> get() = setOf(SearchKind.SONG)
+
     suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage
+
+    /** 专辑搜索；未声明 [SearchKind.ALBUM] 的平台不覆写，返回空页 */
+    suspend fun searchAlbums(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): CatalogSearchPage<AlbumSummary> = CatalogSearchPage()
+
+    /** 歌手搜索；未声明 [SearchKind.ARTIST] 的平台不覆写，返回空页 */
+    suspend fun searchArtists(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): CatalogSearchPage<ArtistSummary> = CatalogSearchPage()
+
+    /** 歌单搜索；未声明 [SearchKind.PLAYLIST] 的平台不覆写，返回空页 */
+    suspend fun searchPlaylists(
+        keyword: String,
+        page: Int,
+        pageSize: Int,
+    ): CatalogSearchPage<OnlinePlaylist> = CatalogSearchPage()
 
     /**
      * 按歌词片段搜。默认退回关键词搜索（多数平台没有歌词搜索接口，
@@ -100,6 +149,13 @@ class PlatformHttp(
     client: OkHttpClient,
     private val json: Json,
     private val accountStore: PlatformAccountStore? = null,
+    /**
+     * 本实例请求拿登录 cookie 的用途：直连解析 RESOLVE，
+     * 搜索/歌单/元数据 SYNC_PLAYLISTS（默认）。用途被用户关掉时
+     * cookie 不注入、请求按匿名走（见 PlatformAccountStore）。
+     */
+    private val credentialPurpose: CredentialPurpose =
+        CredentialPurpose.SYNC_PLAYLISTS,
 ) {
     /**
      * 关掉 OkHttp 自动重定向、手动跟：登录 cookie 必须每一跳按目标 host
@@ -146,7 +202,7 @@ class PlatformHttp(
                 currentHeaders.forEach { (k, v) -> builder.header(k, v) }
                 // 登录 cookie：仅 https + 平台自有域名白名单（见 PlatformAccountStore）
                 val parsed = builder.build().url
-                accountStore?.cookieHeaderFor(parsed.host, parsed.scheme)
+                accountStore?.cookieHeaderFor(parsed.host, parsed.scheme, credentialPurpose)
                     ?.let { builder.header("Cookie", it) }
                 if (currentBody == null) {
                     builder.get()

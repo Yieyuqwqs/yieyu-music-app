@@ -40,8 +40,10 @@ class QishuiSearchProvider @Inject constructor(
             val songs = parseQishuiSearchAllTracks(root)
             if (songs.isNotEmpty()) {
                 val distinct = songs.distinctBy { it.id }.take(pageSize.coerceIn(1, 100))
-                // search/all 不给总数/游标；多报一页让上层能继续翻（第 2 页走歌单展开）
-                return PlatformSearchPage(distinct, distinct.size + pageSize.coerceIn(1, 100))
+                // search/all 不给总数/游标：total 如实未知（0），
+                // 明确声明还有下一页（第 2 页走歌单展开），
+                // 不合成相对 total 冒充绝对总数截断分页
+                return PlatformSearchPage(distinct, total = 0, hasMore = true)
             }
             // 直搜无结果时落到歌单展开兜底，不直接判空
         }
@@ -68,9 +70,12 @@ class QishuiSearchProvider @Inject constructor(
         }
         val distinct = songs.distinctBy { it.id }.take(pageSize.coerceIn(1, 100))
         val hasMorePlaylists = playlists.size > page.coerceAtLeast(1) * PLAYLISTS_PER_PAGE
+        // 还有没有下一批歌单 provider 自己知道：显式声明，
+        // total 未知不合成（旧合成值在第 2 页起被绝对口径截断）
         return PlatformSearchPage(
             songs = distinct,
-            total = distinct.size + if (hasMorePlaylists) pageSize else 0,
+            total = 0,
+            hasMore = hasMorePlaylists,
         )
     }
 

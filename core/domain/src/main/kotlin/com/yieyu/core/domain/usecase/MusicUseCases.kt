@@ -3,7 +3,11 @@ package com.yieyu.core.domain.usecase
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Lyric
 import com.yieyu.core.domain.model.PlayUrl
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.SongPage
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
 import com.yieyu.core.domain.util.safeResult
@@ -21,6 +25,34 @@ class SearchMusicUseCase @Inject constructor(
         val trimmed = keyword.trim()
         if (trimmed.isEmpty()) return Result.success(emptyList())
         return safeResult { repository.search(trimmed, page, pageSize, platform) }
+    }
+
+    /** 带 hasMore（按平台总数推导）的分页版，搜索页加载更多用这个 */
+    suspend fun page(
+        keyword: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+        platform: MusicPlatform? = null,
+    ): Result<SongPage> {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return Result.success(SongPage())
+        return safeResult { repository.searchPage(trimmed, page, pageSize, platform) }
+    }
+
+    fun kinds(platform: MusicPlatform): Set<SearchKind> = repository.searchKinds(platform)
+
+    suspend fun catalog(
+        keyword: String,
+        kind: SearchKind,
+        page: Int = 1,
+        pageSize: Int = 30,
+        platform: MusicPlatform? = null,
+    ): Result<CatalogSearchPage<CatalogEntry>> {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) return Result.success(CatalogSearchPage())
+        return safeResult {
+            repository.searchCatalog(trimmed, kind, page, pageSize, platform)
+        }
     }
 }
 

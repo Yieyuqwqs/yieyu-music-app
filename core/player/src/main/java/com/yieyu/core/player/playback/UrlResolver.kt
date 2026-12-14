@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicRepository
+import com.yieyu.core.domain.repository.ResolveAttempt
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.usecase.CrossSourceFinder
 import com.yieyu.core.domain.util.LogRedactor
@@ -53,6 +54,8 @@ data class CachedUrl(
     val actualSource: MusicPlatform? = null,
     /** 换源说明（原平台为何没播成、换到了哪）；没换源为 null */
     val sourceSwitchNote: String? = null,
+    /** 出链尝试身份（通道 × 请求档）：流失败续走计划用，见 ResolvedSource.attempt */
+    val attempt: ResolveAttempt? = null,
 )
 
 /**
@@ -391,8 +394,8 @@ object DefinitiveResolveFailure {
     }
 }
 
-/** 一次解析走多长的候选序列：播放全序列，预取只原平台段 */
-enum class CandidateScope { FULL, ORIGINAL_ONLY }
+/** 一次解析走多长的候选序列：播放全序列，预取只基础尝试 */
+enum class CandidateScope { FULL, PREFETCH }
 
 /**
  * 播放地址缓存：LRU + TTL + single-flight。
@@ -409,9 +412,9 @@ enum class CandidateScope { FULL, ORIGINAL_ONLY }
  * （同名+同歌手+时长接近，[CrossSourceFinder] 严格判定，最多
  * 试 [MAX_AUTO_CROSS_TRIES] 个、串行、撞限流停、同一首只走
  * 一遍尾部）。跨平台结果带 [CachedUrl.actualSource] 与说明
- * 如实标注，不冒充原平台。预取只走原平台段
- * （[CandidateScope.ORIGINAL_ONLY]），不拿优化动作放大网关
- * 请求；用户手动换源走 [resolveViaCrossSource] 直达尾部。
+ * 如实标注，不冒充原平台。预取只走基础尝试
+ * （[CandidateScope.PREFETCH]：首选通道 × 请求档），不拿优化
+ * 动作放大网关请求；用户手动换源走 [resolveViaCrossSource] 直达尾部。
  */
 @Singleton
 class UrlResolver @Inject constructor(
@@ -553,8 +556,9 @@ class UrlResolver @Inject constructor(
      * 解析（命中缓存直接返回）。同一 key 并发只打一次网络。
      *
      * [scope]：候选序列长度。默认 [CandidateScope.FULL] 全序列
-     * （原平台 → 离线 → 跨平台尾部）；预取传
-     * [CandidateScope.ORIGINAL_ONLY] 只走原平台段。
+     * （原平台计划 → 离线 → 跨平台尾部）；预取传
+     * [CandidateScope.PREFETCH] 只走基础尝试（首选通道 × 请求档，
+     * 不展开计划、不走尾部），优化动作不放大请求。
      * [timeoutMs]：显式传入才给本次解析套总预算；默认 null =
      * 不套 withTimeout，等通道链自己返回/失败（旧版口径：
      * 解析总超时封顶会把慢但能回的网关响应掐死）。各通道内部
@@ -568,6 +572,7 @@ class UrlResolver @Inject constructor(
         force: Boolean = false,
         scope: CandidateScope = CandidateScope.FULL,
         timeoutMs: Long? = null,
+        resumeAfter: ResolveAttempt? = null,
     ): CachedUrl {
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
         val key = keyOf("${song.source.name}|${song.id}", quality)
@@ -598,7 +603,11 @@ class UrlResolver @Inject constructor(
                     return@withLock hit
                 }
                 val cached = try {
-                    val resolved: ResolvedSource = provider.resolve(song, quality)
+                    val resolved: ResolvedSource = when (scope) {
+                        CandidateScope.PREFETCH -> provider.resolveBasic(song, quality)
+                        CandidateScope.FULL ->
+                            provider.resolvePlan(song, quality, resumeAfter)
+                    }
                     CachedUrl(
                         url = resolved.url,
                         headers = resolved.headers,
@@ -608,6 +617,7 @@ class UrlResolver @Inject constructor(
                         actualQuality = resolved.actualQuality,
                         backupUrl = resolved.backupUrl,
                         actualSource = song.source,
+                        attempt = resolved.attempt,
                     ).also { resetCrossTail("${song.source.name}|${song.id}") }
                 } catch (e: CancellationException) {
                     throw e
@@ -639,11 +649,16 @@ class UrlResolver @Inject constructor(
                     // 同一首只走一遍）；预取段
                     // 到此为止抛原错误。尾部也全失败把原因并进
                     // 原错误如实抛，全失败不假播由播放器收尾。
-                    when (scope) {
-                        CandidateScope.ORIGINAL_ONLY -> throw e
-                        CandidateScope.FULL ->
-                            crossSourceResolve(song, quality, e, claimTail = true)
-                                ?: throw e
+                    // 跨平台尾部是「换服务」步的一部分：该步关掉或排在
+                    // 跳歌后面时不走尾部（手动换源入口不受影响）
+                    when {
+                        scope == CandidateScope.PREFETCH -> throw e
+                        // 撞限流停手后不进跨平台尾部：尾部候选照样打
+                        // 网关，只会把限流打狠（离线兜底在上面已试过）
+                        DefinitiveResolveFailure.isRateLimited(e.message) -> throw e
+                        !provider.failurePolicy().switchServiceActive -> throw e
+                        else -> crossSourceResolve(song, quality, e, claimTail = true)
+                            ?: throw e
                     }
                 }
                 // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
@@ -788,7 +803,7 @@ class UrlResolver @Inject constructor(
             val resolved = try {
                 // 不套候选预算（旧版口径）：等候选通道链自己返回/
                 // 失败；调用方显式传的总预算由外层 withTimeout 封顶
-                provider.resolve(candidate.song, quality)
+                provider.resolvePlan(candidate.song, quality, resumeAfter = null)
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
                 tried += "${candidate.song.source.label}：超时未返回"
@@ -821,13 +836,18 @@ class UrlResolver @Inject constructor(
                 backupUrl = resolved.backupUrl,
                 actualSource = candidate.song.source,
                 sourceSwitchNote = note,
+                attempt = resolved.attempt,
             )
-            // 候选自己的键也存一份：之后直接播候选版本不用再解析
+            // 候选自己的键也存一份（带 attempt 身份）：之后直接播
+            // 候选版本不用再解析，流失败按候选自己的计划续走
             put(
                 keyOf("${candidate.song.source.name}|${candidate.song.id}", quality),
                 cached.copy(sourceSwitchNote = null),
             )
-            return cached
+            // 回原曲键的条目 attempt 置空：候选身份不属于原曲计划，
+            // 流失败不拿它去 resumeAfter 砍原计划剩余尝试；
+            // 无 attempt 的失败由播放器直接收尾判定（不重走坏链）
+            return cached.copy(attempt = null)
         }
         if (cause != null && found.searchedPlatforms.isNotEmpty()) {
             val summary = when {
@@ -873,8 +893,8 @@ class UrlResolver @Inject constructor(
         for (song in songs.distinctBy { "${it.source.name}|${it.id}" }.take(PREFETCH_MAX)) {
             scope.launch {
                 try {
-                    // 预取只走原平台段：优化动作不放大跨平台请求
-                    resolve(song, quality, scope = CandidateScope.ORIGINAL_ONLY)
+                    // 预取只走基础尝试：优化动作不放大请求量
+                    resolve(song, quality, scope = CandidateScope.PREFETCH)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: VirtualMachineError) {

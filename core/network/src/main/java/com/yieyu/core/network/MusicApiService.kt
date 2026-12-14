@@ -1,5 +1,8 @@
 package com.yieyu.core.network
 
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.network.model.LyricResponseEntity
@@ -52,4 +55,19 @@ interface MusicApiService {
 
     /** 网易云热搜词（匿名公开接口）；拿不到返回空列表 */
     suspend fun hotKeywords(): List<String> = emptyList()
+
+    /** 该平台支持的搜索类型（UI 只展示这些）；默认只有歌曲 */
+    fun searchKinds(platform: MusicPlatform): Set<SearchKind> = setOf(SearchKind.SONG)
+
+    /**
+     * 目录搜索（歌手/专辑/歌单）。平台未声明该类型时返回空页，
+     * 不发请求；真失败抛异常由上层转文案，不返回假空页冒充无结果。
+     */
+    suspend fun searchCatalog(
+        keyword: String,
+        kind: SearchKind,
+        page: Int,
+        pageSize: Int,
+        platform: MusicPlatform,
+    ): CatalogSearchPage<CatalogEntry> = CatalogSearchPage()
 }

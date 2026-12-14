@@ -17,6 +17,8 @@ data class OnlinePlaylist(
     val trackCount: Int = 0,
     val playCount: Long = 0L,
     val creator: String? = null,
+    /** 歌单来自哪个平台：构造点必须传真实来源，不给默认平台冒充 */
+    val source: com.yieyu.core.domain.repository.MusicPlatform,
 )
 
 /** 榜单条目（榜单本身也是一个歌单，id 可以直接喂给 [OnlinePlaylist] 那条链路） */
@@ -33,6 +35,10 @@ data class AlbumSummary(
     val name: String,
     val coverUrl: String? = null,
     val publishYear: String? = null,
+    /** 专辑搜索给的歌手名/id 与曲目数；歌手页网格不给时保持空/0 */
+    val artist: String? = null,
+    val artistId: String? = null,
+    val songCount: Int = 0,
     val source: com.yieyu.core.domain.repository.MusicPlatform =
         com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
@@ -63,6 +69,10 @@ data class ArtistSummary(
     val avatarUrl: String? = null,
     /** 与当前歌手的关系说明（如「合作 3 首」），如实标注来源，不冒充平台推荐 */
     val relation: String? = null,
+    /** 歌手搜索给的专辑数/歌曲数/别名；平台不给保持 0/空 */
+    val albumCount: Int = 0,
+    val songCount: Int = 0,
+    val aliases: List<String> = emptyList(),
     val source: com.yieyu.core.domain.repository.MusicPlatform =
         com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
@@ -109,4 +119,45 @@ data class ArtistDetail(
 data class SongPage(
     val songs: List<Song> = emptyList(),
     val hasMore: Boolean = false,
+)
+
+/**
+ * 搜索类型（结构吸收自参考包的 SearchType 四分法）。
+ * 每平台声明自己支持哪几类（PlatformSearchProvider.supportedSearchKinds），
+ * 不支持的不展示入口、不发请求，不拿歌曲结果冒充专辑/歌手/歌单。
+ */
+enum class SearchKind(val label: String) {
+    SONG("歌曲"),
+    ARTIST("歌手"),
+    ALBUM("专辑"),
+    PLAYLIST("歌单"),
+}
+
+/** 目录类搜索结果条目：三类各带自己的摘要模型，UI 按类型渲染/跳转 */
+sealed interface CatalogEntry {
+    val id: String
+
+    data class Album(val summary: AlbumSummary) : CatalogEntry {
+        override val id: String get() = summary.id
+    }
+
+    data class Artist(val summary: ArtistSummary) : CatalogEntry {
+        override val id: String get() = summary.id.orEmpty()
+    }
+
+    data class Playlist(val summary: OnlinePlaylist) : CatalogEntry {
+        override val id: String get() = summary.id
+    }
+}
+
+/**
+ * 一页目录搜索结果。[total] 是平台报的绝对总数，0 = 没给（未知）；
+ * [hasNext] 由数据层推导：总数已知按总数（部分平台不给 hasMore
+ * 字段，UI 不拿「本页满不满」猜——总数恰为整页倍数时会多打一页
+ * 空请求），总数未知才退回满页估法，不把未知当到底截断。
+ */
+data class CatalogSearchPage<T>(
+    val items: List<T> = emptyList(),
+    val total: Int = 0,
+    val hasNext: Boolean = false,
 )

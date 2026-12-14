@@ -1,6 +1,9 @@
 package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.CatalogSearchPage
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.network.MusicApiService
@@ -65,6 +68,7 @@ class MusicApiServiceImpl @Inject constructor(
                 code = 0,
                 songs = result.songs.map { it.toEntity() },
                 total = result.total,
+                hasMore = result.hasMore,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -100,6 +104,7 @@ class MusicApiServiceImpl @Inject constructor(
                 code = 0,
                 songs = result.songs.map { it.toEntity() },
                 total = result.total,
+                hasMore = result.hasMore,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -109,6 +114,40 @@ class MusicApiServiceImpl @Inject constructor(
             SearchResponseEntity(code = 502, message = e.message ?: "歌词搜索失败")
         }
     }
+
+    override fun searchKinds(platform: MusicPlatform): Set<SearchKind> =
+        providers[platform]?.supportedSearchKinds ?: setOf(SearchKind.SONG)
+
+    override suspend fun searchCatalog(
+        keyword: String,
+        kind: SearchKind,
+        page: Int,
+        pageSize: Int,
+        platform: MusicPlatform,
+    ): CatalogSearchPage<CatalogEntry> {
+        val provider = providers[platform] ?: return CatalogSearchPage()
+        // 未声明的类型不发请求：能力声明是唯一口径，UI 漏展示也不会误打
+        if (kind !in provider.supportedSearchKinds || keyword.isBlank()) {
+            return CatalogSearchPage()
+        }
+        if (!remoteConfig.searchEnabled(platform)) {
+            throw SourceError(503, "${platform.label}搜索已被远程配置临时关闭，稍后再试")
+        }
+        return when (kind) {
+            SearchKind.SONG -> CatalogSearchPage()
+            SearchKind.ALBUM -> provider.searchAlbums(keyword, page, pageSize)
+                .mapEntries { CatalogEntry.Album(it) }
+            SearchKind.ARTIST -> provider.searchArtists(keyword, page, pageSize)
+                .mapEntries { CatalogEntry.Artist(it) }
+            SearchKind.PLAYLIST -> provider.searchPlaylists(keyword, page, pageSize)
+                .mapEntries { CatalogEntry.Playlist(it) }
+        }
+    }
+
+    private fun <T> CatalogSearchPage<T>.mapEntries(
+        wrap: (T) -> CatalogEntry,
+    ): CatalogSearchPage<CatalogEntry> =
+        CatalogSearchPage(items.map(wrap), total, hasNext)
 
     override suspend fun suggestions(keyword: String, platform: MusicPlatform): List<String> {
         if (keyword.isBlank() || !remoteConfig.searchEnabled(platform)) return emptyList()
@@ -220,5 +259,7 @@ class MusicApiServiceImpl @Inject constructor(
         },
         durationMs = durationMs,
         altId = altId,
+        releaseYear = releaseYear,
+        tags = tags,
     )
 }

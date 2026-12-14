@@ -4,6 +4,7 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
+import com.yieyu.core.domain.repository.CredentialPurpose
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.network.account.CookieHeaders
@@ -59,7 +60,10 @@ class DirectPlayResolver @Inject constructor(
     private val accountStore: PlatformAccountStore,
 ) : ChannelPlayUrlProvider {
 
-    private val http = PlatformHttp(client, json, accountStore)
+    private val http = PlatformHttp(
+        client, json, accountStore,
+        credentialPurpose = CredentialPurpose.RESOLVE,
+    )
 
     override val channel: ResolveChannel = ResolveChannel.DIRECT
 
@@ -92,7 +96,7 @@ class DirectPlayResolver @Inject constructor(
     private suspend fun resolveQq(song: Song, quality: AudioQuality): ResolvedPlay {
         val mid = song.id.trim()
         if (mid.isEmpty()) throw SourceError(400, "这首歌没有 QQ songmid")
-        val cookie = accountStore.cookie(MusicPlatform.QQ)
+        val cookie = accountStore.cookieForPurpose(MusicPlatform.QQ, CredentialPurpose.RESOLVE)
         val musickey = CookieHeaders.value(cookie, "qm_keyst")
             ?: CookieHeaders.value(cookie, "qqmusic_key")
         val uin = accountStore.extra(MusicPlatform.QQ, "uin")
@@ -102,7 +106,14 @@ class DirectPlayResolver @Inject constructor(
         // 判定，真过期回 104009 如实报错引导重登，不本地预判关死。
         if (musickey.isNullOrBlank() || uin.isNullOrBlank()) {
             // 实测匿名 vkey 恒回 104009；如实引导登录，网关通道随后兜底
-            throw SourceError(401, "QQ 直连播放需先登录（设置→平台账号），匿名取流被服务端拒绝")
+            throw SourceError(
+                401,
+                if (!accountStore.credentialUse(MusicPlatform.QQ).allowResolve) {
+                    "QQ 凭据用途「用于解析」已关（设置→平台账号），直连按匿名被服务端拒绝"
+                } else {
+                    "QQ 直连播放需先登录（设置→平台账号），匿名取流被服务端拒绝"
+                },
+            )
         }
         // 秒播：三档文件名合并进一次 vkey 请求（songmid/songtype/
         // filename 三个数组逐项对应，midurlinfo 逐项回 purl），
@@ -153,7 +164,9 @@ class DirectPlayResolver @Inject constructor(
     private suspend fun resolveKugou(song: Song, quality: AudioQuality): ResolvedPlay {
         val hash = song.id.trim().lowercase()
         if (hash.isEmpty()) throw SourceError(400, "这首歌没有酷狗 hash")
-        val loggedIn = accountStore.account(MusicPlatform.KUGOU).isLoggedIn
+        // 用途「用于解析」关掉时按匿名走：不发 wwwapi 登录权益请求
+        val loggedIn = accountStore.account(MusicPlatform.KUGOU).isLoggedIn &&
+            accountStore.credentialUse(MusicPlatform.KUGOU).allowResolve
         // encode_album_audio_id 的来源是随歌保存的 alt id（搜索/
         // 歌单的 album_audio_id）；缺失/占位/脏形态判不可用，
         // 不发空值 wwwapi 请求，正确降级 playInfo（见 KugouWwwapi）
@@ -227,7 +240,7 @@ class DirectPlayResolver @Inject constructor(
         song: Song,
         encodeAlbumAudioId: String,
     ): KugouSongInfoResult = try {
-        val cookie = accountStore.cookie(MusicPlatform.KUGOU)
+        val cookie = accountStore.cookieForPurpose(MusicPlatform.KUGOU, CredentialPurpose.RESOLVE)
         val root = http.getJsonObject(
             KugouWwwapi.signedUrl(
                 encodeAlbumAudioId = encodeAlbumAudioId,
@@ -331,9 +344,14 @@ class DirectPlayResolver @Inject constructor(
             is QishuiPlayResult.Full -> result.resolved
             is QishuiPlayResult.PreviewOnly -> throw SourceError(
                 403,
-                if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn) {
+                if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn &&
+                    accountStore.credentialUse(MusicPlatform.QISHUI).allowResolve
+                ) {
                     "汽水这首已登录仍只有 ${result.previewSeconds} 秒试听" +
                         "（可能需会员，或登录已过期请重新扫码）"
+                } else if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn) {
+                    "汽水这首只有 ${result.previewSeconds} 秒试听" +
+                        "（凭据用途「用于解析」已关，打开后登录态才参与取链）"
                 } else {
                     "汽水这首匿名只有 ${result.previewSeconds} 秒试听，完整版需登录汽水账号"
                 },
@@ -348,7 +366,7 @@ class DirectPlayResolver @Inject constructor(
     private suspend fun resolveJoox(song: Song, quality: AudioQuality): ResolvedPlay {
         val songId = song.id.trim()
         if (songId.isEmpty()) throw SourceError(400, "这首歌没有 JOOX songid")
-        val cookie = accountStore.cookie(MusicPlatform.JOOX)
+        val cookie = accountStore.cookieForPurpose(MusicPlatform.JOOX, CredentialPurpose.RESOLVE)
         val country = jooxCountry(cookie)
         // cookie 由 PlatformHttp 白名单只发 https://api.joox.com（joox.com 后缀），
         // wmid 参数同域；地区受限 code=-2 在解析里明确报错，不装无直链
@@ -362,7 +380,8 @@ class DirectPlayResolver @Inject constructor(
             json = json,
             requested = quality,
             country = country,
-            loggedIn = accountStore.account(MusicPlatform.JOOX).isLoggedIn,
+            loggedIn = accountStore.account(MusicPlatform.JOOX).isLoggedIn &&
+                accountStore.credentialUse(MusicPlatform.JOOX).allowResolve,
         )
     }
 

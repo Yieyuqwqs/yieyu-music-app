@@ -51,6 +51,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.repository.CredentialUse
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlatformAccount
@@ -62,6 +63,7 @@ import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
 import com.yieyu.core.domain.repository.loginCapability
+import com.yieyu.core.domain.repository.resolveCredentialApplicable
 import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
@@ -106,6 +108,14 @@ class PlatformAccountsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val accounts: StateFlow<Map<MusicPlatform, PlatformAccount>> = accountsRepo.accounts
+
+    val credentialUses: StateFlow<Map<MusicPlatform, CredentialUse>> =
+        accountsRepo.credentialUses
+
+    /** 凭据用途开关：立刻落盘，之后请求按新用途走（默认双开=现状） */
+    fun setCredentialUse(platform: MusicPlatform, use: CredentialUse) {
+        accountsRepo.setCredentialUse(platform, use)
+    }
 
     private val _state = MutableStateFlow(PlatformAccountsUiState())
     val state: StateFlow<PlatformAccountsUiState> = _state.asStateFlow()
@@ -340,6 +350,7 @@ fun PlatformAccountsSection(
     viewModel: PlatformAccountsViewModel = hiltViewModel(),
 ) {
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val credentialUses by viewModel.credentialUses.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -381,6 +392,10 @@ fun PlatformAccountsSection(
                         null
                     },
                     loadingPlaylists = state.loadingPlaylists,
+                    credentialUse = credentialUses[platform] ?: CredentialUse(),
+                    onCredentialUse = { use ->
+                        viewModel.setCredentialUse(platform, use)
+                    },
                 )
             }
             state.myPlaylists?.let { playlists ->
@@ -425,7 +440,7 @@ fun PlatformAccountsSection(
             Text(
                 text = "登录在各平台官方页面完成，本 App 不接触、不保存你的密码。" +
                     "登录状态（Cookie）只加密保存在本机，不上传、不进备份、不写日志；" +
-                    "退出登录即彻底删除。登录仅用于读取你自己的歌单与提升搜索完整度。",
+                    "退出登录即彻底删除。登录用途由每平台「仅同步歌单/用于解析」开关决定，默认双开。",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.onBackgroundVariant,
@@ -503,6 +518,8 @@ private fun PlatformAccountRow(
     onLogout: () -> Unit,
     onMyPlaylists: (() -> Unit)?,
     loadingPlaylists: Boolean,
+    credentialUse: CredentialUse,
+    onCredentialUse: (CredentialUse) -> Unit,
 ) {
     val capability = platform.loginCapability()
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -546,6 +563,57 @@ private fun PlatformAccountRow(
                     TextButton(onClick = onQrLogin, enabled = !busy) { Text("扫码登录") }
                 }
             }
+        }
+        // 凭据用途分离（骨架，视觉待预览）：登录后才有意义，未登录不展示假开关
+        if (account.isLoggedIn) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        onCredentialUse(
+                            credentialUse.copy(
+                                allowSyncPlaylists = !credentialUse.allowSyncPlaylists,
+                            ),
+                        )
+                    },
+                ) {
+                    Text(
+                        "仅同步歌单：" +
+                            if (credentialUse.allowSyncPlaylists) "开" else "关",
+                    )
+                }
+                // 无直连解析的平台（网易云/酷我）「用于解析」没有
+                // 消费方：不给可拨的假开关，明确标注不适用
+                if (platform.resolveCredentialApplicable) {
+                    TextButton(
+                        onClick = {
+                            onCredentialUse(
+                                credentialUse.copy(
+                                    allowResolve = !credentialUse.allowResolve,
+                                ),
+                            )
+                        },
+                    ) {
+                        Text(
+                            "用于解析：" +
+                                if (credentialUse.allowResolve) "开" else "关",
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "用于解析：不适用（无直连解析）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text(
+                text = "关掉「用于解析」后直连按匿名取链（无直连的平台不适用）；" +
+                    "关掉「仅同步歌单」后个人歌单与搜索完整度不再用登录态。" +
+                    "默认双开，与此前行为一致。",
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

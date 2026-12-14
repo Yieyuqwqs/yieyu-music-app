@@ -12,6 +12,7 @@ import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.DownloadRulesSettings
+import com.yieyu.core.domain.repository.FailurePolicy
 import com.yieyu.core.domain.repository.FavoriteRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.MusicSourceSettings
@@ -65,6 +66,8 @@ data class SettingsUiState(
     val favorites: Int = 0,
     /** 播放设置：失败自动跳过 / 音频焦点 / 启动自动播放 */
     val autoSkipOnError: Boolean = true,
+    /** 失败三步策略（换服务/降质/跳歌顺序与开关，解析子页小节编辑） */
+    val failurePolicy: FailurePolicy = FailurePolicy.DEFAULT,
     val audioFocusBehavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
     val pauseOnNoisy: Boolean = true,
     val autoPlayOnStart: Boolean = false,
@@ -155,6 +158,7 @@ class SettingsViewModel @Inject constructor(
         remoteOverrideApiKey = remoteConfig.apiKeyOverride() != null,
         favorites = favorites.favorites().size,
         autoSkipOnError = playbackSettings.options().autoSkipOnError,
+        failurePolicy = playbackSettings.options().failurePolicy,
         audioFocusBehavior = playbackSettings.options().audioFocus,
         pauseOnNoisy = playbackSettings.options().pauseOnNoisy,
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
@@ -288,7 +292,19 @@ class SettingsViewModel @Inject constructor(
 
     /** 三个开关都是**点了就生效**，不需要「应用」按钮：改开关本来就是要立刻感觉到 */
     fun onAutoSkipOnError(value: Boolean) {
-        savePlaybackOptions(playbackSettings.options().copy(autoSkipOnError = value))
+        // 与失败三步的跳歌步同一开关：两处入口写同一份策略
+        onFailurePolicy(
+            playbackSettings.options().failurePolicy.withEnabled(
+                com.yieyu.core.domain.repository.FailureStep.SKIP_SONG, value,
+            ),
+        )
+    }
+
+    /** 失败三步排序/开关：点了立刻落盘，下一首解析按新策略走 */
+    fun onFailurePolicy(policy: FailurePolicy) {
+        savePlaybackOptions(
+            playbackSettings.options().copy(failurePolicy = policy.normalized()),
+        )
     }
 
     /** 声音打断策略走播放器 setter：持久化 + 立即生效（正在播也当场切换） */

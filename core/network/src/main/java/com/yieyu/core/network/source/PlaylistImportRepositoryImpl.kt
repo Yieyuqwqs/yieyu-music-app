@@ -110,7 +110,10 @@ class PlaylistImportRepositoryImpl @Inject constructor(
     }
 
     private suspend fun fetchKugouCloudList(id: String): ImportedPlaylist {
-        val cookie = accountStore.cookie(MusicPlatform.KUGOU)
+        val cookie = accountStore.cookieForPurpose(
+            MusicPlatform.KUGOU,
+            com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
+        )
         val userid = accountStore.extra(MusicPlatform.KUGOU, "userid")
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "userid")
         val token = com.yieyu.core.network.account.CookieHeaders.value(cookie, "token")

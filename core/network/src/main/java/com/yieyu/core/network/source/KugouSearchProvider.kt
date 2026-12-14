@@ -110,7 +110,7 @@ internal fun parseKugouSearch(root: JsonObject): PlatformSearchPage {
             altId = item.str("album_audio_id")?.takeIf { it != "0" },
         )
     }.distinctBy { it.id }
-    val total = (data.int("total") ?: songs.size).coerceAtLeast(songs.size)
+    val total = (data.int("total") ?: 0).coerceAtLeast(0)
     return PlatformSearchPage(songs, total)
 }
 

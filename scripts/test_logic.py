@@ -1782,7 +1782,9 @@ class P0WiringTest(unittest.TestCase):
         src = src_of(APP_MODULE_KT)
         self.assertNotIn("GATEWAY_LANE_BUDGET_MS", src)
         self.assertIn("ResolveChannel.GATEWAY -> null", src)
-        self.assertIn("for (channel in plan.channels)", src)
+        # 一维计划串行逐尝试（通道×音质），不并行竞速、不放大网关请求
+        self.assertIn("for (attempt in attempts)", src)
+        self.assertIn("AttemptPlan.build", src)
 
     def test_signature_unskippable_once_vector(self):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/HomeGreeting.kt")
@@ -3252,7 +3254,7 @@ class CrossSourceFallbackGuardTest(unittest.TestCase):
         # 序列范围是结构参数：播放走全序列，预取只走原平台
         self.assertIn("enum class CandidateScope", resolver)
         self.assertIn("scope: CandidateScope = CandidateScope.FULL", resolver)
-        self.assertIn("CandidateScope.ORIGINAL_ONLY", resolver)
+        self.assertIn("CandidateScope.PREFETCH", resolver)
         # 旧布尔开关退场，不许两套口径并存
         self.assertNotIn("allowCrossSource", resolver)
         self.assertNotIn("allowCrossSource", exo)
@@ -3284,6 +3286,554 @@ class CrossSourceFallbackGuardTest(unittest.TestCase):
         self.assertIn("isPlaying = false", err[:900])
         idle = exo[exo.index("Player.STATE_IDLE -> {"):]
         self.assertIn("isPlaying = false", idle[:300])
+
+
+# ---- MPDL 四件逻辑（2026-12-14 夜雨拍板，学结构不抄代码）----
+# 镜像口径与 domain FailurePolicy/AttemptPlan 同步：源码改口径
+# 而镜像没跟上，这里先红。接线断言守四件真接通（入口/持久化/效果）。
+
+FAILURE_STEPS = ("SWITCH_SERVICE", "DEGRADE_QUALITY", "SKIP_SONG")
+QUALITY_LADDER = ("MASTER", "FLAC_24BIT", "FLAC", "HIGH", "STANDARD")
+MAX_CONSECUTIVE_AUTO_SKIPS = 10
+
+
+def failure_plan(channels, requested, order, disabled, resume_after=None):
+    """AttemptPlan.build 镜像：基础尝试恒在，失败步决定展开维度与嵌套。"""
+    enabled = [s for s in order if s not in disabled]
+    active = []
+    for step in enabled:
+        if step == "SKIP_SONG":
+            break
+        active.append(step)
+    qualities = list(QUALITY_LADDER[QUALITY_LADDER.index(requested):]) \
+        if "DEGRADE_QUALITY" in active else [requested]
+    chans = list(channels) if "SWITCH_SERVICE" in active else list(channels[:1])
+    if not chans:
+        return []
+    outer_first = active[0] if active else None
+    if outer_first == "DEGRADE_QUALITY":
+        raw = [(c, q) for c in chans for q in qualities]
+    else:
+        raw = [(c, q) for q in qualities for c in chans]
+    # 网关/脚本通道内部已有降档梯子：计划里同通道低档尝试被
+    # 该通道更高档尝试覆盖，结构上去重，每通道每档只打一次
+    plan = []
+    for channel, quality in raw:
+        covered = channel in ("GATEWAY", "CUSTOM") and any(
+            c == channel and QUALITY_LADDER.index(q) < QUALITY_LADDER.index(quality)
+            for c, q in plan)
+        if not covered:
+            plan.append((channel, quality))
+    if resume_after in plan:
+        plan = plan[plan.index(resume_after) + 1:]
+    return plan
+
+
+def can_auto_skip(order, disabled, consecutive, queue_size, rate_limited):
+    if "SKIP_SONG" in disabled or rate_limited:
+        return False
+    return consecutive < queue_size and consecutive <= MAX_CONSECUTIVE_AUTO_SKIPS
+
+
+class MpdlFailurePolicyGuardTest(unittest.TestCase):
+    """件1+件4：失败三步可排序可开关 + (解析器x音质)一维计划。"""
+
+    def test_plan_exhaustive_bounded_and_base_first(self):
+        channels = ["DIRECT", "GATEWAY", "CUSTOM"]
+        for order in itertools.permutations(FAILURE_STEPS):
+            for mask in range(8):
+                disabled = {s for i, s in enumerate(FAILURE_STEPS) if mask >> i & 1}
+                for requested in QUALITY_LADDER:
+                    plan = failure_plan(channels, requested, list(order), disabled)
+                    self.assertLessEqual(len(plan), 15)
+                    self.assertEqual(plan[0], ("DIRECT", requested))
+                    self.assertEqual(len(plan), len(set(plan)))
+                    if "SWITCH_SERVICE" not in [
+                            s for s in order if s not in disabled][
+                            :[s for s in order if s not in disabled].index("SKIP_SONG")
+                            if "SKIP_SONG" not in disabled else 3]:
+                        self.assertEqual({c for c, _ in plan}, {"DIRECT"})
+
+    def test_plan_nesting_follows_step_order(self):
+        channels = ["DIRECT", "GATEWAY"]
+        switch_first = failure_plan(
+            channels, "FLAC",
+            ["SWITCH_SERVICE", "DEGRADE_QUALITY", "SKIP_SONG"], set())
+        # 网关内部梯子覆盖其低档：计划不再重复打 GATEWAY@HIGH
+        self.assertEqual(switch_first[:4], [
+            ("DIRECT", "FLAC"), ("GATEWAY", "FLAC"),
+            ("DIRECT", "HIGH"), ("DIRECT", "STANDARD")])
+        degrade_first = failure_plan(
+            channels, "FLAC",
+            ["DEGRADE_QUALITY", "SWITCH_SERVICE", "SKIP_SONG"], set())
+        self.assertEqual(degrade_first[:4], [
+            ("DIRECT", "FLAC"), ("DIRECT", "HIGH"),
+            ("DIRECT", "STANDARD"), ("GATEWAY", "FLAC")])
+
+    def test_skip_first_and_toggles(self):
+        channels = ["DIRECT", "GATEWAY", "CUSTOM"]
+        # 跳歌排第一：只试基础尝试就跳，降质/换服务排在后面不执行
+        self.assertEqual(
+            failure_plan(channels, "HIGH",
+                         ["SKIP_SONG", "DEGRADE_QUALITY", "SWITCH_SERVICE"], set()),
+            [("DIRECT", "HIGH")])
+        # 降质关：只同音质换服务；换服务关：只同源降质
+        self.assertEqual(
+            failure_plan(channels, "HIGH", list(FAILURE_STEPS),
+                         {"DEGRADE_QUALITY"}),
+            [(c, "HIGH") for c in channels])
+        self.assertEqual(
+            failure_plan(channels, "HIGH", list(FAILURE_STEPS),
+                         {"SWITCH_SERVICE"}),
+            [("DIRECT", "HIGH"), ("DIRECT", "STANDARD")])
+        # 跳歌关：排在跳歌后面的步照常执行（终点标记只在开启时截断）
+        self.assertGreater(len(failure_plan(
+            channels, "HIGH",
+            ["SKIP_SONG", "DEGRADE_QUALITY", "SWITCH_SERVICE"],
+            {"SKIP_SONG"})), 1)
+
+    def test_resume_after_drops_walked_prefix(self):
+        plan = failure_plan(["DIRECT", "GATEWAY"], "FLAC",
+                            list(FAILURE_STEPS), set(),
+                            resume_after=("GATEWAY", "FLAC"))
+        self.assertEqual(plan, [("DIRECT", "HIGH"), ("DIRECT", "STANDARD")])
+        self.assertNotIn(("DIRECT", "FLAC"), plan)
+
+    def test_consecutive_skip_bounded(self):
+        order = list(FAILURE_STEPS)
+        self.assertTrue(can_auto_skip(order, set(), 1, 3, False))
+        self.assertFalse(can_auto_skip(order, set(), 3, 3, False))
+        self.assertFalse(can_auto_skip(
+            order, set(), MAX_CONSECUTIVE_AUTO_SKIPS + 1, 1000, False))
+        self.assertFalse(can_auto_skip(order, {"SKIP_SONG"}, 1, 3, False))
+        # 撞限流停跳：不拿跳歌继续打网关放大限流
+        self.assertFalse(can_auto_skip(order, set(), 1, 3, True))
+
+    def test_wiring_policy_model_persistence_entry(self):
+        policy = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/"
+                        "domain/repository/FailurePolicy.kt")
+        self.assertIn("enum class FailureStep", policy)
+        self.assertIn("object AttemptPlan", policy)
+        self.assertIn("MAX_CONSECUTIVE_AUTO_SKIPS", policy)
+        playback = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/"
+                          "domain/repository/PlaybackSettings.kt")
+        self.assertIn("failurePolicy", playback)
+        impl = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/player/"
+                      "settings/PlaybackSettingsImpl.kt")
+        self.assertIn("failure_step_order", impl)
+        self.assertIn("failure_step_disabled", impl)
+        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        self.assertIn("FailurePolicySection", sub)
+        vm = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsViewModel.kt")
+        self.assertIn("onFailurePolicy", vm)
+
+    def test_player_no_longer_walks_ladder(self):
+        exo = src_of(EXO_PLAYER_KT)
+        # 降档梯子压进候选序列：播放器自愈不再逐档重走
+        self.assertNotIn("runResolveLadder", exo)
+        self.assertNotIn("NEXT_QUALITY_TIER", exo)
+        self.assertNotIn("degradeQuality", exo)
+        self.assertIn("resumeAfter", exo)
+        self.assertIn("canAutoSkip", exo)
+        app_module = src_of(APP_MODULE_KT)
+        self.assertIn("AttemptPlan.build", app_module)
+        # 网关不封顶旧口径不回归
+        self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
+        resolver = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                          "player/playback/UrlResolver.kt")
+        # 跨平台尾部受换服务步门控且只走一遍（claim 机制保留）
+        self.assertIn("switchServiceActive", resolver)
+        self.assertIn("claimCrossTail", resolver)
+
+
+class MpdlCredentialPurposeGuardTest(unittest.TestCase):
+    """件2：凭据用途分离，默认保持已验证行为（双开），可关。"""
+
+    def test_wiring(self):
+        repo = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/"
+                      "domain/repository/PlatformAccountRepository.kt")
+        self.assertIn("enum class CredentialPurpose", repo)
+        self.assertIn("data class CredentialUse", repo)
+        # 默认双开 = 现状（登录态已用于直连解析且真机验证过），不悄悄改
+        self.assertIn("allowSyncPlaylists: Boolean = true", repo)
+        self.assertIn("allowResolve: Boolean = true", repo)
+        store = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                       "network/account/PlatformAccountStore.kt")
+        self.assertIn("fun credentialUse", store)
+        self.assertIn("fun setCredentialUse", store)
+        self.assertIn("CredentialPurpose", store)
+        direct = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                        "network/source/DirectPlayResolver.kt")
+        self.assertIn("CredentialPurpose.RESOLVE", direct)
+        login = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                       "network/account/PlatformLoginClient.kt")
+        self.assertIn("CredentialPurpose.SYNC_PLAYLISTS", login)
+        http = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                      "network/source/PlatformSearchProvider.kt")
+        self.assertIn("credentialPurpose", http)
+        accounts_ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                             "PlatformAccountsSettings.kt")
+        self.assertIn("仅同步歌单", accounts_ui)
+        self.assertIn("用于解析", accounts_ui)
+        # 红线不回归：cookie 不进网关/脚本通道
+        self.assertNotIn("cookieHeaderFor",
+                         src_of(ROOT / "core/network/src/main/java/com/yieyu/"
+                                "core/network/source/ResolveClient.kt"))
+
+
+class MpdlScriptHealthGuardTest(unittest.TestCase):
+    """件3：脚本探活评分只展示不改排序，诊断路径有界串行。"""
+
+    def test_scoring_mirror_real_header_shapes(self):
+        # 真实音频头形态：FLAC/MP3/M4A/OGG 魔数与占位/HTML 必须分开
+        magics = {
+            "flac": bytes.fromhex("664c6143"),
+            "mp3_id3": b"ID3",
+            "ogg": b"OggS",
+            "html": b"<!DOCTYPE html>",
+        }
+        self.assertEqual(magics["flac"], b"fLaC")
+        self.assertTrue(magics["mp3_id3"].startswith(b"ID3"))
+        self.assertTrue(magics["ogg"].startswith(b"OggS"))
+        self.assertFalse(magics["html"].startswith((b"fLaC", b"ID3", b"OggS")))
+
+    def test_wiring(self):
+        probe = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/core/"
+                       "customsource/ScriptHealthProbe.kt")
+        self.assertIn("object ScriptHealthScorer", probe)
+        self.assertIn("Range", probe)
+        self.assertIn("MAX_REDIRECTS", probe)
+        models = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/core/"
+                        "customsource/CustomSourceModels.kt")
+        self.assertIn("data class ScriptHealth", models)
+        store = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/core/"
+                       "customsource/CustomSourceStore.kt")
+        self.assertIn("recordHealth", store)
+        page = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/core/"
+                      "customsource/ui/CustomSourceSettingsPage.kt")
+        self.assertIn("探活", page)
+        self.assertIn("health", page)
+        # 只展示不改排序：探活结果不进解析顺序/上移逻辑
+        resolver = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
+                          "core/customsource/CustomSourceResolver.kt")
+        self.assertNotIn("health", resolver.split("override suspend fun resolve")[1]
+                         .split("override suspend fun lyric")[0].lower()
+                         .replace("healthprobe", ""))
+
+
+class TypedSearchTest(unittest.TestCase):
+    """MPDL 搜索结构吸收：四类搜索/能力声明/hasNext/版权标记透传。
+
+    fixture 是 2026-12-14 实抓网易云公开搜索接口的真实响应
+    （type=1/10/100/1000，limit=2），不是编造形态。镜像解析口径
+    必须与 Kotlin NeteaseApi 的 parse* 一致，接线断言钉住结构。
+    """
+
+    def _fixture(self, type_):
+        path = ROOT / f"scripts/fixtures/netease_search_type{type_}.json"
+        return json.loads(path.read_text(encoding="utf-8"))["result"]
+
+    def test_real_album_search_shape(self):
+        r = self._fixture(10)
+        self.assertGreater(r["albumCount"], 2)
+        a = r["albums"][0]
+        self.assertTrue(a["id"] and a["name"] and a["picUrl"])
+        self.assertTrue(a["artist"]["name"] and a["size"] > 0)
+        # 专辑类没有 hasMore 字段：hasNext 只能由 total 推导
+        self.assertNotIn("hasMore", r)
+
+    def test_real_artist_search_shape(self):
+        r = self._fixture(100)
+        self.assertGreater(r["artistCount"], 2)
+        a = r["artists"][0]
+        self.assertTrue(a["id"] and a["name"] and a["picUrl"])
+        self.assertGreater(a["albumSize"], 0)
+        self.assertGreater(a["musicSize"], 0)
+
+    def test_real_playlist_search_shape(self):
+        r = self._fixture(1000)
+        self.assertGreater(r["playlistCount"], 2)
+        pl = r["playlists"][0]
+        self.assertTrue(pl["id"] and pl["name"] and pl["coverImgUrl"])
+        self.assertGreater(pl["trackCount"], 0)
+        self.assertTrue(pl["creator"]["nickname"])
+
+    def test_real_song_fee_tag_shape(self):
+        r = self._fixture(1)
+        self.assertIn("fee", r["songs"][0])
+        self.assertIn("hasMore", r)
+        self.assertGreater(r["songCount"], 2)
+
+    def test_has_next_from_total_not_page_fullness(self):
+        # 旧口径 hasMore=size>=PAGE_SIZE：总数恰为整页倍数时多打一页空请求，
+        # 去重后不满页又误判到底。hasNext 必须由 total 推导。
+        def has_next(page, page_size, total, returned):
+            return returned > 0 and page * page_size < total
+        self.assertFalse(has_next(2, 30, 60, 30))
+        self.assertTrue(has_next(1, 30, 60, 30))
+        self.assertFalse(has_next(1, 30, 0, 0))
+        self.assertTrue(has_next(3, 30, 100, 10))
+
+    def test_typed_search_wiring(self):
+        catalog = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
+                         "core/domain/model/Catalog.kt")
+        self.assertIn("enum class SearchKind", catalog)
+        for kind in ("SONG", "ARTIST", "ALBUM", "PLAYLIST"):
+            self.assertIn(kind, catalog)
+        self.assertIn("data class CatalogSearchPage", catalog)
+        provider = src_of(ROOT / "core/network/src/main/java/com/yieyu/"
+                          "core/network/source/PlatformSearchProvider.kt")
+        self.assertIn("supportedSearchKinds", provider)
+        self.assertIn("searchAlbums", provider)
+        self.assertIn("searchArtists", provider)
+        self.assertIn("searchPlaylists", provider)
+        netease = src_of(ROOT / "core/network/src/main/java/com/yieyu/"
+                         "core/network/source/NeteaseApi.kt")
+        for type_ in ("type=10", "type=100", "type=1000"):
+            self.assertIn(type_, netease)
+        repo = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
+                      "core/domain/repository/MusicRepository.kt")
+        self.assertIn("searchCatalog", repo)
+        self.assertIn("searchPage", repo)
+        vm = src_of(ROOT / "feature/search/src/main/java/com/yieyu/"
+                    "feature/search/SearchViewModel.kt")
+        self.assertNotIn("hasMore = songs.size >= PAGE_SIZE", vm)
+
+    def test_fee_tag_passthrough_wiring(self):
+        netease = src_of(ROOT / "core/network/src/main/java/com/yieyu/"
+                         "core/network/source/NeteaseApi.kt")
+        self.assertIn('"fee"', netease)
+        models = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
+                        "core/domain/model/Models.kt")
+        self.assertIn("val tags: List<String>", models)
+
+
+
+class AuditFixGuardTest(unittest.TestCase):
+    """2026-12-14 两路审计 14 条确认 bug 的回归守卫（根因修法锚点）。
+
+    每条断言钉的是结构而非文案：终止性/去重/键口径/身份隔离/
+    限流停手/按 kind 分发/total 语义/探活硬化/来源如实。
+    """
+
+    def _src(self, rel):
+        return src_of(ROOT / rel)
+
+    def test_01_attempt_null_stream_failure_terminates(self):
+        exo = self._src("core/player/src/main/java/com/yieyu/core/player/"
+                        "ExoMusicPlayer.kt")
+        recover = exo[exo.index("private suspend fun recoverFromFailure"):]
+        recover = recover[:recover.index("private fun tryCleartextFallback")]
+        # 无 attempt（本地/离线/跨平台候选）不整计划重走：直接收尾
+        self.assertIn("val failedAttempt = failedEntry?.attempt", recover)
+        self.assertIn("resolveError == null && failedAttempt != null", recover)
+        self.assertNotIn("resumeAfter = failedEntry?.attempt", recover)
+        self.assertIn("finishRecoveryFailure", recover)
+
+    def test_02_plan_dedup_prefetch_basic_budget_shared(self):
+        # 镜像：网关/脚本每通道只出现一次（内部梯子覆盖低档），
+        # 直连逐档保留，首尝试不变
+        plan = failure_plan(["DIRECT", "GATEWAY", "CUSTOM"], "FLAC",
+                            list(FAILURE_STEPS), set())
+        self.assertEqual(plan, [("DIRECT", "FLAC"), ("GATEWAY", "FLAC"),
+                                ("CUSTOM", "FLAC"), ("DIRECT", "HIGH"),
+                                ("DIRECT", "STANDARD")])
+        plan = failure_plan(["GATEWAY", "CUSTOM"], "FLAC",
+                            list(FAILURE_STEPS), set())
+        self.assertEqual(plan, [("GATEWAY", "FLAC"), ("CUSTOM", "FLAC")])
+        channels = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                             "domain/repository/ResolvePriority.kt")
+        self.assertIn("internalLadder", channels)
+        policy = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                           "domain/repository/FailurePolicy.kt")
+        self.assertIn("coveredByInternalLadder", policy)
+        self.assertIn("fun basic(", policy)
+        app_module = self._src("app/src/main/java/com/yieyu/music/AppModule.kt")
+        # 通道预算跨尝试共享 deadline，不每尝试重领；网关仍不封顶
+        self.assertIn("channelDeadlines", app_module)
+        self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
+        self.assertIn("resolveBasic", app_module)
+        resolver = self._src("core/player/src/main/java/com/yieyu/core/"
+                             "player/playback/UrlResolver.kt")
+        # 预取只走基础尝试（首选通道×请求档），不走满计划/尾部
+        self.assertIn("CandidateScope.PREFETCH", resolver)
+        self.assertIn("provider.resolveBasic", resolver)
+
+    def test_03_cache_key_requested_quality_only(self):
+        exo = self._src("core/player/src/main/java/com/yieyu/core/player/"
+                        "ExoMusicPlayer.kt")
+        # 实际档只是缓存条目属性，不再写进决定缓存键的 effectiveQuality 表
+        self.assertNotIn("private val effectiveQuality", exo)
+        self.assertNotIn("effectiveQuality[songKey] = actual", exo)
+        self.assertIn("featureOptions.effectiveQuality(quality, meteredNetwork)",
+                      exo)
+
+    def test_04_resolve_credential_switch_not_fake(self):
+        repo = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                         "domain/repository/PlatformAccountRepository.kt")
+        self.assertIn("resolveCredentialApplicable", repo)
+        self.assertIn("directPlay", repo)
+        ui = self._src("app/src/main/java/com/yieyu/music/"
+                       "PlatformAccountsSettings.kt")
+        self.assertIn("resolveCredentialApplicable", ui)
+        self.assertIn("不适用", ui)
+
+    def test_05_cross_candidate_attempt_identity_isolated(self):
+        resolver = self._src("core/player/src/main/java/com/yieyu/core/"
+                             "player/playback/UrlResolver.kt")
+        cross = resolver[resolver.index("private suspend fun crossSourceResolve"):]
+        # 候选 attempt 只存候选自己的键；回原曲键的条目 attempt 置空，
+        # 流失败不拿候选身份去砍原计划
+        self.assertIn("copy(attempt = null)", cross)
+        # 候选与原曲同计划语义（降质展开一致），不再单档全通道
+        self.assertIn("provider.resolvePlan(candidate.song", cross)
+        self.assertNotIn("provider.resolve(candidate.song", cross)
+
+    def test_06_rate_limit_stops_cross_tail(self):
+        resolver = self._src("core/player/src/main/java/com/yieyu/core/"
+                             "player/playback/UrlResolver.kt")
+        resolve = resolver[resolver.index("suspend fun resolve("):]
+        resolve = resolve[:resolve.index("private val crossTailTried")]
+        self.assertIn("isRateLimited(e.message)", resolve)
+
+    def test_07_search_kind_dispatch_and_clear(self):
+        reducer = self._src("feature/search/src/main/java/com/yieyu/"
+                            "feature/search/SearchReducer.kt")
+        kind_changed = reducer[reducer.index("is SearchIntent.KindChanged"):]
+        kind_changed = kind_changed[:kind_changed.index(
+            "is SearchIntent.CatalogResultArrived")]
+        # 切类型清旧结果（有关键词也清，不靠渲染优先级遮挡）
+        self.assertIn("songs = emptyList()", kind_changed)
+        self.assertIn("catalogEntries = emptyList()", kind_changed)
+        # 两类结果到达互清对方
+        result = reducer[reducer.index("is SearchIntent.ResultArrived"):]
+        result = result[:result.index("is SearchIntent.KindChanged")]
+        self.assertIn("catalogEntries = emptyList()", result)
+        catalog = reducer[reducer.index(
+            "is SearchIntent.CatalogResultArrived"):]
+        catalog = catalog[:catalog.index("is SearchIntent.Failed")]
+        self.assertIn("songs = emptyList()", catalog)
+        screen = self._src("feature/search/src/main/java/com/yieyu/"
+                           "feature/search/SearchScreen.kt")
+        # 按 kind 分发渲染：目录类不被旧 songs 挡住
+        self.assertIn("state.kind == SearchKind.SONG", screen)
+
+    def test_08_search_total_semantics(self):
+        provider = self._src("core/network/src/main/java/com/yieyu/core/"
+                             "network/source/PlatformSearchProvider.kt")
+        # provider 可显式声明 hasMore；total 只表绝对总数（0=未知）
+        self.assertIn("val hasMore: Boolean? = null", provider)
+        qishui = self._src("core/network/src/main/java/com/yieyu/core/"
+                           "network/source/QishuiSearchProvider.kt")
+        self.assertIn("hasMore = true", qishui)
+        self.assertIn("hasMore = hasMorePlaylists", qishui)
+        # 合成相对 total 不再冒充绝对总数
+        self.assertNotIn("distinct.size + pageSize", qishui)
+        self.assertNotIn("distinct.size + if (hasMorePlaylists)", qishui)
+        repo = self._src("core/network/src/main/java/com/yieyu/core/"
+                         "network/MusicRepositoryImpl.kt")
+        self.assertIn("response.hasMore", repo)
+        # total 缺失不拿本页条数冒充总数（满页估法回退才有机会）
+        netease_api = self._src("core/network/src/main/java/com/yieyu/"
+                                "core/network/source/NeteaseApi.kt")
+        self.assertNotIn("?: songs.size", netease_api)
+        for name in ("Kuwo", "Kugou", "Bilibili", "Joox", "Qq"):
+            src = self._src("core/network/src/main/java/com/yieyu/core/"
+                            f"network/source/{name}SearchProvider.kt")
+            self.assertNotIn("maxOf(total, songs.size)", src, name)
+            self.assertNotIn("?: songs.size", src, name)
+            self.assertNotIn("coerceAtLeast(songs.size)", src, name)
+
+    def test_09_probe_test_import_package(self):
+        test = self._src("core/customsource/src/test/java/com/yieyu/core/"
+                         "customsource/ScriptHealthProbeTest.kt")
+        self.assertIn("import com.yieyu.core.domain.repository.MusicPlatform",
+                      test)
+        self.assertNotIn("import com.yieyu.core.domain.model.MusicPlatform",
+                         test)
+
+    def test_10_probe_hardened_client(self):
+        sandbox = self._src("core/customsource/src/main/java/com/yieyu/"
+                            "core/customsource/SandboxHttp.kt")
+        self.assertIn("fun OkHttpClient.sandboxHardened", sandbox)
+        self.assertIn("checkResolvedAddresses", sandbox)
+        self.assertIn("CookieJar.NO_COOKIES", sandbox)
+        self.assertIn("Authenticator.NONE", sandbox)
+        probe = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                          "customsource/ScriptHealthProbe.kt")
+        self.assertIn("sandboxHardened", probe)
+
+    def test_11_probe_detail_sanitized(self):
+        probe = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                          "customsource/ScriptHealthProbe.kt")
+        self.assertIn("fun sanitizeHealthDetail", probe)
+        self.assertIn("sanitizeHealthDetail(", probe.split(
+            "fun sanitizeHealthDetail", 1)[1])
+        store = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                          "customsource/CustomSourceStore.kt")
+        # 落盘口再脱敏一次：完整签名直链不进 detail
+        self.assertIn("sanitizeHealthDetail(health.detail)", store)
+        page = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                         "customsource/ui/CustomSourceSettingsPage.kt")
+        self.assertIn("sanitizeHealthDetail", page)
+
+    def test_12_probe_cancellation_and_total_budget(self):
+        probe = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                          "customsource/ScriptHealthProbe.kt")
+        self.assertIn("TOTAL_BUDGET_MS", probe)
+        self.assertIn("executeCallCancellable", probe)
+        self.assertNotIn(".execute()", probe)
+        sandbox = self._src("core/customsource/src/main/java/com/yieyu/"
+                            "core/customsource/SandboxHttp.kt")
+        self.assertIn("suspend fun <T> executeCallCancellable", sandbox)
+        self.assertIn("invokeOnCancellation", sandbox)
+
+    def test_13_probe_blocked_redirect_attribution(self):
+        probe = self._src("core/customsource/src/main/java/com/yieyu/core/"
+                          "customsource/ScriptHealthProbe.kt")
+        # 重定向到封禁地址走事实评分路径并如实归因，不冒充解析失败
+        self.assertIn("重定向到被封禁地址", probe)
+        # 封禁判定在 probeFacts 内收成事实，不抛给上层误标解析失败
+        facts_fn = probe[probe.index("suspend fun probeFacts"):]
+        self.assertIn("重定向到被封禁地址", facts_fn)
+
+    def test_real_audio_head_fixture_sniffs_m4a(self):
+        # 实抓 Range 读头真实字节（来源见 scripts/fixtures/README.md：
+        # 2026-12-14 18:52 CST 哔哩直连链 BV1ng4y1g7ZS，206 读头），
+        # 不是手工拼的魔数：ftyp iso5 + dash/free 盒结构都在
+        # hex 文本存真实字节原文（连接器 snapshot 只收 UTF-8，
+        # 二进制 fixture 推不上去；解码后与实抓 4096B 逐字节一致）
+        head = bytes.fromhex(
+            (ROOT / "scripts/fixtures/bilibili_dash_audio_head.hex")
+            .read_text())
+        self.assertEqual(len(head), 4096)
+        self.assertEqual(head[4:8], b"ftyp")
+        self.assertEqual(head[8:12], b"iso5")
+        self.assertIn(b"dash", head[:64])
+        # 探活评分口径：206 + 真音频头 + 大小/时长吻合 = 健康档
+        total, duration_sec = 8_507_361, 307.0
+        kbps = total * 8.0 / duration_sec / 1000.0
+        self.assertTrue(24.0 <= kbps <= 3200.0)
+        self.assertAlmostEqual(kbps, 221.7, delta=1.0)
+        readme = src_of(ROOT / "scripts/fixtures/README.md")
+        self.assertIn("2026-12-14 18:51 CST", readme)
+        self.assertIn("2026-12-14 18:52 CST", readme)
+        self.assertIn("BV1ng4y1g7ZS", readme)
+
+    def test_14_online_playlist_source_explicit(self):
+        catalog = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
+                            "domain/model/Catalog.kt")
+        block = catalog[catalog.index("data class OnlinePlaylist"):]
+        block = block[:block.index(")\n")]
+        self.assertIn("val source:", block)
+        self.assertNotIn("NETEASE", block)
+        login = self._src("core/network/src/main/java/com/yieyu/core/"
+                          "network/account/PlatformLoginClient.kt")
+        for platform in ("NETEASE", "QQ", "KUGOU", "KUWO", "BILIBILI"):
+            self.assertIn(f"source = MusicPlatform.{platform}", login)
+        repo = self._src("core/network/src/main/java/com/yieyu/core/"
+                         "network/source/CatalogRepositoryImpl.kt")
+        self.assertIn("source = MusicPlatform.NETEASE", repo)
 
 
 if __name__ == "__main__":

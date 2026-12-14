@@ -68,6 +68,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.CatalogEntry
+import com.yieyu.core.domain.model.OnlinePlaylist
+import com.yieyu.core.domain.model.SearchKind
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.tr
@@ -86,6 +89,7 @@ fun SearchRoute(
     onOpenDiscover: () -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
+    onOpenPlaylist: (OnlinePlaylist) -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -108,6 +112,7 @@ fun SearchRoute(
         onOpenDiscover = onOpenDiscover,
         onOpenArtist = onOpenArtist,
         onOpenAlbum = onOpenAlbum,
+        onOpenPlaylist = onOpenPlaylist,
         downloadQuality = downloadQuality,
         onLoadParts = viewModel::loadParts,
         onLoadCrossSource = viewModel::loadCrossSource,
@@ -123,6 +128,7 @@ fun SearchScreen(
     onOpenDiscover: () -> Unit = {},
     onOpenArtist: (Song) -> Unit = {},
     onOpenAlbum: (Song) -> Unit = {},
+    onOpenPlaylist: (OnlinePlaylist) -> Unit = {},
     downloadQuality: AudioQuality? = null,
     /** 菜单「选择分P」拉列表（哔哩多P）；null 不给入口 */
     onLoadParts: (suspend (Song) -> List<com.yieyu.core.domain.model.SongPart>)? = null,
@@ -167,7 +173,8 @@ fun SearchScreen(
     }
 
     // 滚动位置按语义键保留：进详情/切 Tab 返回不回顶部（见 rememberRetainedLazyListState）
-    val listState = rememberRetainedLazyListState("search:results", itemCount = state.songs.size + 1)
+    val listState = rememberRetainedLazyListState("search:results", itemCount = (if (state.kind == SearchKind.SONG) state.songs.size
+            else state.catalogEntries.size) + 1)
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
 
@@ -193,7 +200,8 @@ fun SearchScreen(
                 stale = s.isStale,
                 failed = s.loadMoreFailed,
                 page = s.page,
-                songCount = s.songs.size,
+                songCount = if (s.kind == SearchKind.SONG) s.songs.size
+                        else s.catalogEntries.size,
             )
         }
             .distinctUntilChanged()
@@ -209,7 +217,7 @@ fun SearchScreen(
     // 新搜索提交时把旧列表滚回顶部（结果回来直接从头看）；
     // 只在 isSearching 的那一刻触发，从别的页面返回不丢滚动位置
     LaunchedEffect(state.searchedKeyword, state.platform) {
-        if (state.isSearching && state.songs.isNotEmpty()) {
+        if (state.isSearching && !state.currentKindEmpty) {
             listState.scrollToItem(0)
         }
     }
@@ -313,7 +321,7 @@ fun SearchScreen(
             )
 
             // 新搜索在途且旧结果还在：顶部细进度条，列表置灰保留，不清屏转圈
-            if (state.isSearching && state.songs.isNotEmpty()) {
+            if (state.isSearching && !state.currentKindEmpty) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -336,6 +344,28 @@ fun SearchScreen(
                                 onIntent(SearchIntent.HistoryClicked(suggestion))
                             },
                             label = { Text(suggestion, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+                Spacer(Modifier.size(8.dp))
+            }
+
+            // 搜索类型（最小骨架，视觉待预览确认）：只展示当前平台声明
+            // 支持的类型；单类型平台不占一行
+            if (state.supportedKinds.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        SearchKind.entries.filter { it in state.supportedKinds },
+                        key = { it.name },
+                    ) { kind ->
+                        CapsuleChip(
+                            selected = kind == state.kind,
+                            onClick = { onIntent(SearchIntent.KindChanged(kind)) },
+                            label = { Text(kind.label, maxLines = 1) },
                         )
                     }
                 }
@@ -445,7 +475,10 @@ fun SearchScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    state.songs.isNotEmpty() -> {
+                    // 按 kind 分发：目录类结果不被旧 songs 挡住，
+                    // 歌曲类也不被旧目录挡住
+                    state.kind == SearchKind.SONG &&
+                        state.songs.isNotEmpty() -> {
                         // 改词/新搜索时旧结果置灰，动画过渡不跳变；
                         // alpha 在 graphicsLayer 里读，动画帧只重绘不重组整列
                         // （旧实现 Modifier.alpha 在组合阶段读，逐帧重组 LazyColumn）
@@ -485,6 +518,70 @@ fun SearchScreen(
                                     onOpenActions = { openActions(song) },
                                     onOpenArtist = onOpenArtist,
                                     onOpenAlbum = onOpenAlbum,
+                                )
+                            }
+                            item(contentType = "footer") {
+                                Footer(
+                                    state = state,
+                                    onLoadMore = { onIntent(SearchIntent.LoadMore) },
+                                    onRetryLoadMore = {
+                                        onIntent(SearchIntent.LoadMoreRetry)
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    state.kind != SearchKind.SONG &&
+                        state.catalogEntries.isNotEmpty() -> {
+                        val catalogAlpha = animateFloatAsState(
+                            targetValue = if (state.isStale) 0.45f else 1f,
+                            label = "staleCatalogAlpha",
+                        )
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = catalogAlpha.value },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(
+                                state.catalogEntries,
+                                key = { "${state.kind.name}:${it.id}" },
+                                contentType = { "catalog" },
+                            ) { entry ->
+                                CatalogEntryCard(
+                                    entry = entry,
+                                    onClick = {
+                                        dismissKeyboard()
+                                        when (entry) {
+                                            is CatalogEntry.Album -> onOpenAlbum(
+                                                Song(
+                                                    id = "",
+                                                    title = "",
+                                                    artist = entry.summary.artist.orEmpty(),
+                                                    album = entry.summary.name,
+                                                    albumId = entry.summary.id,
+                                                    artistId = entry.summary.artistId,
+                                                    coverUrl = entry.summary.coverUrl,
+                                                    source = entry.summary.source,
+                                                ),
+                                            )
+                                            is CatalogEntry.Artist -> onOpenArtist(
+                                                Song(
+                                                    id = "",
+                                                    title = "",
+                                                    artist = entry.summary.name,
+                                                    artistId = entry.summary.id,
+                                                    coverUrl = entry.summary.avatarUrl,
+                                                    source = entry.summary.source,
+                                                ),
+                                            )
+                                            is CatalogEntry.Playlist ->
+                                                onOpenPlaylist(entry.summary)
+                                        }
+                                    },
                                 )
                             }
                             item(contentType = "footer") {
@@ -685,6 +782,14 @@ private fun SongCard(
                     // 每行一份 marquee 动画+文本重排，滚动时叠加掉帧
                     modifier = if (isActive) Modifier.basicMarquee() else Modifier,
                 )
+                if (song.tags.isNotEmpty()) {
+                    Text(
+                        text = song.tags.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
                 com.yieyu.core.ui.ArtistAlbumText(
                     song = song,
                     onOpenArtist = onOpenArtist,
@@ -716,6 +821,78 @@ private fun SongCard(
                     contentDescription = "更多操作：${song.title}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+/** 目录搜索结果行（最小骨架）：封面 + 名称 + 平台给的计数信息 */
+@Composable
+private fun CatalogEntryCard(entry: CatalogEntry, onClick: () -> Unit) {
+    val (title, subtitle, cover) = when (entry) {
+        is CatalogEntry.Album -> Triple(
+            entry.summary.name,
+            listOfNotNull(
+                entry.summary.artist,
+                entry.summary.publishYear,
+                entry.summary.songCount.takeIf { it > 0 }?.let { "$it 首" },
+            ).joinToString(" · "),
+            entry.summary.coverUrl,
+        )
+        is CatalogEntry.Artist -> Triple(
+            entry.summary.name,
+            listOfNotNull(
+                entry.summary.aliases.firstOrNull(),
+                entry.summary.songCount.takeIf { it > 0 }?.let { "$it 首歌" },
+                entry.summary.albumCount.takeIf { it > 0 }?.let { "$it 张专辑" },
+            ).joinToString(" · "),
+            entry.summary.avatarUrl,
+        )
+        is CatalogEntry.Playlist -> Triple(
+            entry.summary.name,
+            listOfNotNull(
+                entry.summary.creator,
+                entry.summary.trackCount.takeIf { it > 0 }?.let { "$it 首" },
+            ).joinToString(" · "),
+            entry.summary.coverUrl,
+        )
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .highlightCombinedClickable(shape = shape, onClick = onClick, onLongClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverImage(
+                model = cover,
+                contentDescription = null,
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(10.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

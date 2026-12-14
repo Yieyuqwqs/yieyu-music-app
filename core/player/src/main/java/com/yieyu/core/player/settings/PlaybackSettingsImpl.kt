@@ -4,6 +4,8 @@ import android.content.Context
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
+import com.yieyu.core.domain.repository.FailurePolicy
+import com.yieyu.core.domain.repository.FailureStep
 import com.yieyu.core.domain.repository.PlaybackOptions
 import com.yieyu.core.domain.repository.PlaybackSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -25,7 +27,7 @@ class PlaybackSettingsImpl @Inject constructor(
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     override fun options(): PlaybackOptions = PlaybackOptions(
-        autoSkipOnError = prefs.getBoolean(KEY_AUTO_SKIP, true),
+        failurePolicy = storedFailurePolicy(),
         audioFocus = runCatching {
             AudioFocusBehavior.valueOf(prefs.getString(KEY_AUDIO_FOCUS, null) ?: AUDIO_FOCUS_DEFAULT)
         }.getOrDefault(AudioFocusBehavior.PAUSE),
@@ -59,6 +61,8 @@ class PlaybackSettingsImpl @Inject constructor(
         val safe = options.normalized()
         prefs.edit()
             .putBoolean(KEY_AUTO_SKIP, safe.autoSkipOnError)
+            .putString(KEY_FAILURE_ORDER, safe.failurePolicy.orderToRaw())
+            .putString(KEY_FAILURE_DISABLED, safe.failurePolicy.disabledToRaw())
             .putString(KEY_AUDIO_FOCUS, safe.audioFocus.name)
             .putBoolean(KEY_PAUSE_ON_NOISY, safe.pauseOnNoisy)
             .putBoolean(KEY_AUTO_PLAY, safe.autoPlayOnStart)
@@ -80,9 +84,30 @@ class PlaybackSettingsImpl @Inject constructor(
             .apply()
     }
 
+    /**
+     * 失败策略落盘读法：新键在就认新键；只有旧 auto_skip 键的存量
+     * 用户，旧开关关 = 跳歌步关（其余步默认序全开），不悄悄改行为。
+     */
+    private fun storedFailurePolicy(): FailurePolicy {
+        val orderRaw = prefs.getString(KEY_FAILURE_ORDER, null)
+        val disabledRaw = prefs.getString(KEY_FAILURE_DISABLED, null)
+        // 结构边界：新键从没写过才走旧键迁移，写过以新键为准
+        if (orderRaw == null && disabledRaw == null) {
+            return FailurePolicy(
+                disabled = when {
+                    prefs.getBoolean(KEY_AUTO_SKIP, true) -> emptySet()
+                    else -> setOf(FailureStep.SKIP_SONG)
+                },
+            )
+        }
+        return FailurePolicy.parse(orderRaw, disabledRaw)
+    }
+
     private companion object {
         const val PREFS = "playback_options"
         const val KEY_AUTO_SKIP = "auto_skip_on_error"
+        const val KEY_FAILURE_ORDER = "failure_step_order"
+        const val KEY_FAILURE_DISABLED = "failure_step_disabled"
         const val KEY_AUDIO_FOCUS = "audio_focus"
         const val KEY_PAUSE_ON_NOISY = "pause_on_noisy"
         const val KEY_AUTO_PLAY = "auto_play_on_start"

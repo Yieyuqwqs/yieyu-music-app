@@ -10,6 +10,9 @@ import com.yieyu.core.domain.model.PodcastBookmark
 import com.yieyu.core.domain.model.PodcastChapter
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
+import com.yieyu.core.domain.repository.FailurePolicy
+import com.yieyu.core.domain.repository.ResolveAttempt
+import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.player.audio.BitPerfectState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -248,6 +251,13 @@ data class ResolvedSource(
      * 没有备用链就 null，不要拿 fallbackUrl 充数。
      */
     val backupUrl: String? = null,
+    /**
+     * 出链的尝试身份（通道 × 请求档，见 AttemptPlan）：流级失败时
+     * 播放器据此续走计划剩余部分，已走过的尝试不重打。为 null
+     * （本地文件/离线缓存/跨平台候选/替身）表示这条链不属于原曲
+     * 计划：流失败直接收尾判定，不整计划重走同一条坏链。
+     */
+    val attempt: ResolveAttempt? = null,
 )
 
 /**
@@ -261,6 +271,31 @@ class UrlNotReadyException(val songId: String) : IOException("播放地址未就
 
 fun interface PlayUrlProvider {
     suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource
+
+    /** 当前失败三步策略（组装层读设置覆写；替身默认全开默认序） */
+    fun failurePolicy(): FailurePolicy = FailurePolicy.DEFAULT
+
+    /**
+     * 一维计划解析：(通道 × 音质) 计划一次走完（见 AttemptPlan）。
+     * [resumeAfter] 非空 = 流级失败续走，只走该尝试之后的剩余计划。
+     * 默认实现退化为单次 [resolve]（替身/简单来源），组装层覆写真计划。
+     */
+    suspend fun resolvePlan(
+        song: Song,
+        quality: AudioQuality,
+        resumeAfter: ResolveAttempt?,
+    ): ResolvedSource = resolve(song, quality)
+
+    /**
+     * 基础尝试解析（预取专用）：只走首选通道 × 请求档一次，
+     * 不展开失败步、不走跨平台尾部——预取是优化动作，
+     * 不能把一次预取放大成整条计划的请求量。组装层覆写；
+     * 默认退化为单次 [resolve]（替身/简单来源）。
+     */
+    suspend fun resolveBasic(
+        song: Song,
+        quality: AudioQuality,
+    ): ResolvedSource = resolve(song, quality)
 }
 
 /**
