@@ -13,7 +13,6 @@ assert 数）。形式化证明的界与断言由 formal 门禁自身守卫，
 """
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -45,8 +44,19 @@ def count_settings_search_entries():
     if not index.exists():
         return {"settings_search_entries": 0}
     src = index.read_text(encoding="utf-8")
-    return {"settings_search_entries":
-            len(re.findall(r'SettingsSearchEntry\(\s*id = "', src))}
+    # 无正则扫描：SettingsSearchEntry( 后（可隔空白）id = " 才算一条
+    count, pos = 0, 0
+    while True:
+        at = src.find("SettingsSearchEntry(", pos)
+        if at < 0:
+            break
+        i = at + len("SettingsSearchEntry(")
+        while i < len(src) and src[i] in " \t\r\n":
+            i += 1
+        if src.startswith('id = "', i):
+            count += 1
+        pos = at + len("SettingsSearchEntry(")
+    return {"settings_search_entries": count}
 
 
 def main():

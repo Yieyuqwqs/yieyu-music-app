@@ -66,29 +66,41 @@ class ArtworkCache(
      * 不为一张注定嵌不进 MediaItem 的大图白读几 MB 磁盘。
      */
     fun peek(url: String?, limitBytes: Int = maxBytes): ByteArray? {
-        if (url.isNullOrBlank()) return null
-        val file = fileFor(url)
-        if (!file.isFile) return null
-        if (file.length() <= 0L || file.length() > minOf(maxBytes, limitBytes)) return null
+        val file = validCacheFile(url, minOf(maxBytes, limitBytes)) ?: return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (!looksLikeImage(bytes)) {
-            // 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍。
-            // 删除前确认文件没被并发 ensure 换成新文件，避免误删刚写好的封面。
-            val lengthBefore = file.length()
-            val modifiedBefore = file.lastModified()
-            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore &&
-                !leases.isLeased(file.name)
-            ) {
-                runCatching { file.delete() }
+        return bytes.takeIf { looksLikeImage(it) }
+            ?.also { touchForLru(file) }
+            ?: run {
+                deleteBadFile(file)
+                null
             }
-            return null
-        }
-        // mtime 只为 LRU 淘汰：一天更新一次足够，别每次 peek 都写元数据
+    }
+
+    /** 缓存文件存在且大小在限内才算候选（peek/peekFile 同口径） */
+    private fun validCacheFile(url: String?, limitBytes: Int): File? =
+        url?.takeIf { it.isNotBlank() }
+            ?.let { fileFor(it) }
+            ?.takeIf { it.isFile && it.length() in 1..limitBytes.toLong() }
+
+    /**
+     * 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍。
+     * 删除前确认文件没被并发 ensure 换成新文件，避免误删刚写好的封面。
+     */
+    private fun deleteBadFile(file: File) {
+        val lengthBefore = file.length()
+        val modifiedBefore = file.lastModified()
+        file.takeIf {
+            it.length() == lengthBefore &&
+                it.lastModified() == modifiedBefore &&
+                !leases.isLeased(it.name)
+        }?.let { runCatching { it.delete() } }
+    }
+
+    /** mtime 只为 LRU 淘汰：一天更新一次足够，别每次 peek 都写元数据 */
+    private fun touchForLru(file: File) {
         val now = System.currentTimeMillis()
-        if (now - file.lastModified() > MTIME_REFRESH_MS) {
-            runCatching { file.setLastModified(now) }
-        }
-        return bytes
+        file.takeIf { now - it.lastModified() > MTIME_REFRESH_MS }
+            ?.let { runCatching { it.setLastModified(now) } }
     }
 
     /**
@@ -97,10 +109,7 @@ class ArtworkCache(
      * 坏文件与 [peek] 同口径删除。
      */
     fun peekFile(url: String?): File? {
-        if (url.isNullOrBlank()) return null
-        val file = fileFor(url)
-        if (!file.isFile) return null
-        if (file.length() <= 0L || file.length() > maxBytes) return null
+        val file = validCacheFile(url, maxBytes) ?: return null
         val head = runCatching {
             file.inputStream().use { input ->
                 val buf = ByteArray(12)
@@ -113,21 +122,12 @@ class ArtworkCache(
                 buf.copyOf(read)
             }
         }.getOrNull() ?: return null
-        if (!looksLikeImage(head)) {
-            val lengthBefore = file.length()
-            val modifiedBefore = file.lastModified()
-            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore &&
-                !leases.isLeased(file.name)
-            ) {
-                runCatching { file.delete() }
+        return file.takeIf { looksLikeImage(head) }
+            ?.also { touchForLru(it) }
+            ?: run {
+                deleteBadFile(file)
+                null
             }
-            return null
-        }
-        val now = System.currentTimeMillis()
-        if (now - file.lastModified() > MTIME_REFRESH_MS) {
-            runCatching { file.setLastModified(now) }
-        }
-        return file
     }
 
     /** 保证缓存里有这张图并返回文件（显示方按文件/URI 解码原图，不经字节传递） */
@@ -189,11 +189,11 @@ class ArtworkCache(
      * 封面展示中持有租约：文件在才给。持有期间 clear/LRU 淘汰
      * 不删这张图（pending-delete），切歌/stop 时 close。
      */
-    fun acquire(url: String?): CacheLeases.Lease? {
-        if (url.isNullOrBlank()) return null
-        val file = fileFor(url)
-        return if (file.isFile) leases.acquire(file.name) else null
-    }
+    fun acquire(url: String?): CacheLeases.Lease? =
+        url?.takeIf { it.isNotBlank() }
+            ?.let { fileFor(it) }
+            ?.takeIf { it.isFile }
+            ?.let { leases.acquire(it.name) }
 
     /** 缓存文件路径（测试与诊断用） */
     fun fileFor(url: String): File = File(dir, keyOf(url) + SUFFIX)
@@ -217,15 +217,16 @@ class ArtworkCache(
         val keepName = keepUrl?.takeIf { it.isNotBlank() }?.let { fileFor(it).name }
         val now = System.currentTimeMillis()
         runCatching {
-            dir.listFiles()?.forEach { file ->
-                if (!file.isFile || file.name == keepName) return@forEach
-                if (file.name.endsWith(".tmp") && now - file.lastModified() < 60_000L) {
-                    return@forEach
+            dir.listFiles()
+                ?.filter { it.isFile && it.name != keepName }
+                ?.filterNot {
+                    it.name.endsWith(".tmp") && now - it.lastModified() < 60_000L
                 }
-                leases.deleteWhenUnleased(file.name) {
-                    runCatching { file.delete() }
+                ?.forEach { file ->
+                    leases.deleteWhenUnleased(file.name) {
+                        runCatching { file.delete() }
+                    }
                 }
-            }
         }
         negativeCache.clear()
     }
@@ -248,10 +249,10 @@ class ArtworkCache(
                     StandardCopyOption.ATOMIC_MOVE,
                 )
             } catch (_: Exception) {
-                if (!tmp.renameTo(target)) tmp.delete()
+                tmp.takeIf { !it.renameTo(target) }?.delete()
             }
             // 新一代封面已落盘：旧 pending-delete 作废，不删新图
-            if (target.isFile) leases.cancelPending(target.name)
+            target.takeIf { it.isFile }?.let { leases.cancelPending(it.name) }
         }
     }
 

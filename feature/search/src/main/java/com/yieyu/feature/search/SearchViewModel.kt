@@ -294,7 +294,7 @@ class SearchViewModel @Inject constructor(
     private fun startSearch(page: Int, keyword: String, platform: MusicPlatform, requestId: Long) {
         if (keyword.isBlank()) return
         val kind = currentState().kind
-        if (kind != SearchKind.SONG) {
+        if (kind.isCatalog) {
             startCatalogSearch(page, keyword, platform, requestId, kind)
             return
         }

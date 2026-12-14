@@ -52,7 +52,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.yieyu.core.domain.model.OnlinePlaylist
 import com.yieyu.core.domain.repository.CredentialUse
-import com.yieyu.core.domain.repository.ResolverDescriptors
 import com.yieyu.core.domain.repository.LibraryRepository
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlatformAccount
@@ -64,7 +63,6 @@ import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
 import com.yieyu.core.domain.repository.loginCapability
-import com.yieyu.core.domain.repository.resolveCredentialApplicable
 import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
@@ -569,31 +567,11 @@ private fun PlatformAccountRow(
         // 登录后才有意义，未登录不展示假开关；无直连解析的平台
         // 「用于解析」置灰明示不适用，不给可拨的假开关
         if (account.isLoggedIn) {
-            ResolverSettingsFields(
-                descriptor = ResolverDescriptors.account(platform),
-                values = mapOf(
-                    "allowSyncPlaylists" to credentialUse.allowSyncPlaylists.toString(),
-                    "allowResolve" to credentialUse.allowResolve.toString(),
-                ),
-                onValueChange = { key, value ->
-                    onCredentialUse(
-                        when (key) {
-                            "allowSyncPlaylists" -> credentialUse.copy(
-                                allowSyncPlaylists = value == "true",
-                            )
-                            else -> credentialUse.copy(allowResolve = value == "true")
-                        },
-                    )
-                },
-                fieldNotes = mapOf(
-                    "allowSyncPlaylists" to "关掉后个人歌单与搜索完整度不再用登录态",
-                    "allowResolve" to "关掉后直连按匿名取链（无直连的平台不适用）",
-                ),
-                disabledReasons = if (platform.resolveCredentialApplicable) {
-                    emptyMap()
-                } else {
-                    mapOf("allowResolve" to "不适用（无直连解析）")
-                },
+            CredentialUseFields(
+                platform = platform,
+                loggedIn = true,
+                credentialUse = credentialUse,
+                onCredentialUse = onCredentialUse,
             )
             Text(
                 text = "默认双开，与此前行为一致。凭据只发平台自有域名，" +

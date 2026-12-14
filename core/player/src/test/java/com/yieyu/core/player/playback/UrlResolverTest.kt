@@ -1031,5 +1031,80 @@ class UrlResolverTest {
         assertEquals("https://x/basic.mp3", cached.url)
         assertEquals(1, basicCalls)
         assertEquals(0, planCalls)
+        // 明文基础尝试照常钉缓存：正式播放直接命中不重打
+        assertEquals(
+            "https://x/basic.mp3",
+            resolver.peek(UrlResolver.keyOf("NETEASE|pf1", AudioQuality.HIGH))?.url,
+        )
+    }
+
+    @Test
+    fun prefetch_encryptedNotPinned_formalPlayRunsFullPlan() = runBlocking {
+        // 预取基础尝试只打了首选通道：拿到加密链就钉死缓存，
+        // 正式播放会 peek 命中跳过全计划，明文通道永远轮不到。
+        var basicCalls = 0
+        var planCalls = 0
+        val provider = object : PlayUrlProvider {
+            override suspend fun resolve(song: Song, quality: AudioQuality): ResolvedSource =
+                resolvePlan(song, quality, null)
+
+            override suspend fun resolvePlan(
+                song: Song,
+                quality: AudioQuality,
+                resumeAfter: ResolveAttempt?,
+            ): ResolvedSource {
+                planCalls++
+                return ResolvedSource("https://x/plain.mp3")
+            }
+
+            override suspend fun resolveBasic(
+                song: Song,
+                quality: AudioQuality,
+            ): ResolvedSource {
+                basicCalls++
+                return ResolvedSource(
+                    "https://x/enc.mflac",
+                    expiresAtMs = System.currentTimeMillis() + 600_000L,
+                    encrypted = true,
+                )
+            }
+        }
+        val resolver = UrlResolver(provider, searchStub())
+        val prefetched = resolver.resolve(
+            song("pf-enc"), AudioQuality.HIGH, scope = CandidateScope.PREFETCH,
+        )
+        assertTrue(prefetched.encrypted)
+        assertEquals(1, basicCalls)
+        assertNull(
+            resolver.peek(UrlResolver.keyOf("NETEASE|pf-enc", AudioQuality.HIGH)),
+        )
+        // 正式播放跑全计划拿到明文，并钉明文缓存
+        val played = resolver.resolve(song("pf-enc"), AudioQuality.HIGH)
+        assertEquals(1, planCalls)
+        assertEquals("https://x/plain.mp3", played.url)
+        assertFalse(played.encrypted)
+        assertEquals(
+            "https://x/plain.mp3",
+            resolver.peek(UrlResolver.keyOf("NETEASE|pf-enc", AudioQuality.HIGH))?.url,
+        )
+    }
+
+    @Test
+    fun expiredEncryptedFallback_notCached() = runBlocking {
+        // 加密兜底在计划走完时可能已过期：过期链不进缓存，
+        // 下次播放重新解析，不拿死链顶替。
+        val provider = PlayUrlProvider { _, _ ->
+            ResolvedSource(
+                "https://x/enc.mflac",
+                expiresAtMs = System.currentTimeMillis() - 1_000L,
+                encrypted = true,
+            )
+        }
+        val resolver = UrlResolver(provider, searchStub())
+        resolver.resolve(song("exp-enc"), AudioQuality.HIGH)
+        assertNull(
+            resolver.peek(UrlResolver.keyOf("NETEASE|exp-enc", AudioQuality.HIGH)),
+        )
+        assertEquals(0, resolver.size())
     }
 }

@@ -56,13 +56,13 @@ class SeekPresentationGate {
         val current = pending ?: return sampledMs
         val landed = abs(sampledMs - current.targetMs) <= TOLERANCE_MS
         val handedBack = owner != current.owner || nowMs >= current.deadlineMs || landed
-        if (handedBack) pending = null
-        return if (handedBack) sampledMs else current.targetMs
+        pending = current.takeUnless { handedBack }
+        return sampledMs.takeIf { handedBack } ?: current.targetMs
     }
 
     /** 只失效同代次的门；旧代次通知对新 seek 无效 */
     fun invalidate(generation: Long) {
-        if (pending?.generation == generation) pending = null
+        pending = pending?.takeUnless { it.generation == generation }
     }
 
     /** 无条件交还（停播/释放/换队列时） */

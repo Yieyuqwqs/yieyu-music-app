@@ -61,10 +61,13 @@ data class SearchUiState(
     val hotKeywords: List<String> = emptyList(),
 ) : UiState {
 
+    /** 当前 kind 的结果条数（另一类的残留不算当前类有结果） */
+    val currentResultCount: Int
+        get() = catalogEntries.size.takeIf { kind.isCatalog } ?: songs.size
+
     /** 当前 kind 的结果是否为空（另一类的残留不算当前类有结果） */
     val currentKindEmpty: Boolean
-        get() = if (kind == SearchKind.SONG) songs.isEmpty()
-        else catalogEntries.isEmpty()
+        get() = currentResultCount == 0
     val showHistory: Boolean
         get() = history.isNotEmpty() && currentKindEmpty
     val showHotKeywords: Boolean

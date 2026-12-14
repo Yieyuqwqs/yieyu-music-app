@@ -126,11 +126,11 @@ data class SongPage(
  * 每平台声明自己支持哪几类（PlatformSearchProvider.supportedSearchKinds），
  * 不支持的不展示入口、不发请求，不拿歌曲结果冒充专辑/歌手/歌单。
  */
-enum class SearchKind(val label: String) {
-    SONG("歌曲"),
-    ARTIST("歌手"),
-    ALBUM("专辑"),
-    PLAYLIST("歌单"),
+enum class SearchKind(val label: String, val isCatalog: Boolean) {
+    SONG("歌曲", isCatalog = false),
+    ARTIST("歌手", isCatalog = true),
+    ALBUM("专辑", isCatalog = true),
+    PLAYLIST("歌单", isCatalog = true),
 }
 
 /** 目录类搜索结果条目：三类各带自己的摘要模型，UI 按类型渲染/跳转 */

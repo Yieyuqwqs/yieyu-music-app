@@ -67,19 +67,8 @@ class CacheLeases {
      * pending-delete 返回 false，归零时执行。同键重复登记只留
      * 最新一份（旧令指向的可能已是上一代文件）。
      */
-    fun deleteWhenUnleased(key: String, action: () -> Unit): Boolean {
-        val runNow = synchronized(this) {
-            if (count(key) == 0) {
-                true
-            } else {
-                pending.removeAll { it.singleKey == key }
-                pending += Pending(setOf(key), key, action)
-                false
-            }
-        }
-        if (runNow) action()
-        return runNow
-    }
+    fun deleteWhenUnleased(key: String, action: () -> Unit): Boolean =
+        enqueueOrRun(setOf(key), key, action)
 
     /**
      * 等 [keys] 全部归零后执行 [action]（迁移后删旧目录：旧目录
@@ -87,16 +76,29 @@ class CacheLeases {
      * 多键等待不被单键重获取取消——新位置的同名条目用的是
      * 带目录作用域的新键，与旧目录删除令无关。
      */
-    fun runWhenUnleased(keys: Set<String>, action: () -> Unit): Boolean {
+    fun runWhenUnleased(keys: Set<String>, action: () -> Unit): Boolean =
+        enqueueOrRun(keys, null, action)
+
+    /**
+     * 单键/多键共用入队口径：全无租约锁外立刻执行；有租约挂
+     * pending。单键重复登记只留最新一份（旧令指向的可能已是
+     * 上一代文件），多键等待不被单键重获取取消。
+     */
+    private fun enqueueOrRun(
+        keys: Set<String>,
+        singleKey: String?,
+        action: () -> Unit,
+    ): Boolean {
         val runNow = synchronized(this) {
-            if (keys.all { count(it) == 0 }) {
-                true
-            } else {
-                pending += Pending(keys, null, action)
-                false
+            val ready = keys.all { count(it) == 0 }
+            pending.removeAll {
+                !ready && singleKey != null && it.singleKey == singleKey
             }
+            pending += listOf(Pending(keys, singleKey, action))
+                .filterNot { ready }
+            ready
         }
-        if (runNow) action()
+        listOf(action).filter { runNow }.forEach { it() }
         return runNow
     }
 
@@ -109,7 +111,8 @@ class CacheLeases {
     /** 释放一份计数，返回因此变为可执行的 pending 动作 */
     private fun releaseLocked(key: String): List<() -> Unit> {
         val next = ((counts[key] ?: 0) - 1).coerceAtLeast(0)
-        if (next == 0) counts.remove(key) else counts[key] = next
+        next.takeIf { it > 0 }?.let { counts[key] = it }
+            ?: counts.remove(key)
         val ready = pending.filter { entry ->
             entry.keys.all { (counts[it] ?: 0) == 0 }
         }

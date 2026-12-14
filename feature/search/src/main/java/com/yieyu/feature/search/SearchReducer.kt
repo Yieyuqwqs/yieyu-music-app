@@ -109,12 +109,9 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                 // 过期结果：丢弃，且不动 isSearching——那是新请求的状态
                 current
             } else {
-                val merged = if (intent.page <= 1) {
-                    intent.songs.distinctBy { it.identityKey() }
-                } else {
-                    (current.songs + intent.songs).distinctBy { it.identityKey() }
-                }
-                val added = merged.size - if (intent.page <= 1) 0 else current.songs.size
+                val (merged, added) = mergePage(
+                    current.songs, intent.songs, intent.page,
+                ) { it.identityKey() }
                 current.copy(
                     isSearching = false,
                     isLoadingMore = false,
@@ -170,13 +167,9 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
             ) {
                 current
             } else {
-                val merged = if (intent.page <= 1) {
-                    intent.entries.distinctBy { it.id }
-                } else {
-                    (current.catalogEntries + intent.entries).distinctBy { it.id }
-                }
-                val added = merged.size -
-                    if (intent.page <= 1) 0 else current.catalogEntries.size
+                val (merged, added) = mergePage(
+                    current.catalogEntries, intent.entries, intent.page,
+                ) { it.id }
                 current.copy(
                     isSearching = false,
                     isLoadingMore = false,
@@ -354,6 +347,22 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         error = null,
         suggestions = emptyList(),
     )
+
+    /**
+     * 分页合并（歌曲/目录共用）：首屏只留新页，翻页拼旧列表后按
+     * 身份键去重；added 是合并后净增条数（整页重复时为 0，
+     * 调用方据此停自动加载）。
+     */
+    private fun <T, K> mergePage(
+        current: List<T>,
+        incoming: List<T>,
+        page: Int,
+        key: (T) -> K,
+    ): Pair<List<T>, Int> {
+        val kept = current.filter { page > 1 }
+        val merged = (kept + incoming).distinctBy(key)
+        return merged to merged.size - kept.size
+    }
 
     /** 同一首歌的身份是「平台 + id」，只按 id 会把跨平台同 id 的歌误去重 */
     private fun Song.identityKey(): String = "${source.name}:$id"

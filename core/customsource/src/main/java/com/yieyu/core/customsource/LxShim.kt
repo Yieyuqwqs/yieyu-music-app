@@ -49,8 +49,18 @@ internal object LxShim {
     var jsonStringify = JSON.stringify;
     var objectKeys = Object.keys;
     var objectDefineProperty = Object.defineProperty;
-    var objectFreeze = Object.freeze;
     var objectHasOwn = Object.prototype.hasOwnProperty;
+    // 锁键不锁形：既有键不可写不可配置（猴子补丁劫持不了），
+    // 对象保持可扩展——严格模式脚本往 lx/子对象挂自己的缓存/
+    // 辅助函数是常见写法，整形冻结会让它顶层 TypeError 整份误杀
+    function lockKeys(obj) {
+      objectKeys(obj).forEach(function (key) {
+        objectDefineProperty(obj, key, {
+          writable: false, configurable: false
+        });
+      });
+      return obj;
+    }
     var arrayIsArray = Array.isArray;
     var arrayMap = Array.prototype.map;
     var arraySlice = Array.prototype.slice;
@@ -813,7 +823,7 @@ internal object LxShim {
 
     // ---- lx 主对象 ----
     var lx = {
-      EVENT_NAMES: objectFreeze({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' }),
+      EVENT_NAMES: lockKeys({ request: 'request', inited: 'inited', updateAlert: 'updateAlert' }),
       env: 'mobile',
       version: '1.0.0',
       currentScriptInfo: __LX_SCRIPT_INFO_JSON__,
@@ -878,15 +888,12 @@ internal object LxShim {
         }
       }
     };
-    // 冻结 lx 本体（含 utils 子对象与 currentScriptInfo）：脚本
-    // 猴子补丁 lx.request/lx.send 劫持不了后续派发；globalThis.lx
-    // 本身也锁成不可写，换不掉整个对象。EVENT_NAMES 构造时已冻结。
-    objectFreeze(lx.utils.crypto);
-    objectFreeze(lx.utils.buffer);
-    objectFreeze(lx.utils.zlib);
-    objectFreeze(lx.utils);
-    objectFreeze(lx.currentScriptInfo);
-    objectFreeze(lx);
+    // 锁 lx 本体既有键（含 utils 子对象与 currentScriptInfo）：
+    // 脚本猴子补丁 lx.request/lx.send 劫持不了后续派发；
+    // globalThis.lx 本身也锁成不可写，换不掉整个对象。
+    // 对象保持可扩展，脚本挂自己的属性不被误杀。
+    [lx.utils.crypto, lx.utils.buffer, lx.utils.zlib, lx.utils,
+      lx.currentScriptInfo, lx].forEach(lockKeys);
     objectDefineProperty(globalThis, 'lx', { value: lx });
     globalThis.window = globalThis;
     globalThis.global = globalThis;
@@ -913,8 +920,9 @@ internal object LxShim {
       promiseResolve(outcome).then(function (value) {
         // musicUrl 交回字符串（纯直链兼容）或对象：对象走白名单
         // 只透传 {url, qmc2_ekey, expires_in} 三字段，脚本塞的
-        // cookie/headers 等一律砍掉，宿主再统一校验（坏 ekey 整份
-        // 拒绝，不静默降明文）。lyric/pic 维持旧口径：{url} 取 url
+        // cookie/headers 等一律砍掉，宿主单点归一（缺席等价
+        // ekey 明文、坏 ekey 标加密保留 url、expires 无效丢字段，
+        // 永不整份拒绝）。lyric/pic 维持旧口径：{url} 取 url
         // 字符串（pic），其余对象整体序列化给宿主拆（lyric）。
         var text;
         if (typeof value === 'string') {

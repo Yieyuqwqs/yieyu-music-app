@@ -423,6 +423,56 @@ internal fun DirectResolverDetail(
     }
 }
 
+/**
+ * 凭据用途门控表（账号详情与平台账号页共用一处口径）：
+ * 未登录双开关都置灰；已登录但平台无直连解析时只有「用于解析」
+ * 置灰明示不适用，不给可拨的假开关。
+ */
+internal fun credentialDisabledReasons(
+    platform: MusicPlatform,
+    loggedIn: Boolean,
+): Map<String, String> = listOf(
+    Triple("allowSyncPlaylists", !loggedIn, "未登录，先去「平台账号登录」登录"),
+    Triple("allowResolve", !loggedIn, "未登录，先去「平台账号登录」登录"),
+    Triple(
+        "allowResolve",
+        loggedIn && !platform.resolveCredentialApplicable,
+        "不适用（${platform.label}无直连解析）",
+    ),
+).filter { it.second }.associate { it.first to it.third }
+
+/** 凭据用途双开关：声明式渲染，值走凭据用途原存储，两处入口共用 */
+@Composable
+internal fun CredentialUseFields(
+    platform: MusicPlatform,
+    loggedIn: Boolean,
+    credentialUse: CredentialUse,
+    onCredentialUse: (CredentialUse) -> Unit,
+) {
+    ResolverSettingsFields(
+        descriptor = ResolverDescriptors.account(platform),
+        values = mapOf(
+            "allowSyncPlaylists" to credentialUse.allowSyncPlaylists.toString(),
+            "allowResolve" to credentialUse.allowResolve.toString(),
+        ),
+        onValueChange = { key, value ->
+            onCredentialUse(
+                when (key) {
+                    "allowSyncPlaylists" ->
+                        credentialUse.copy(allowSyncPlaylists = value == "true")
+                    else -> credentialUse.copy(allowResolve = value == "true")
+                },
+            )
+        },
+        fieldNotes = mapOf(
+            "allowSyncPlaylists" to "关掉后个人歌单与搜索完整度不再用登录态",
+            "allowResolve" to "关掉后直连按匿名取链（无直连的平台不适用）；" +
+                "凭据只发平台自有域名",
+        ),
+        disabledReasons = credentialDisabledReasons(platform, loggedIn),
+    )
+}
+
 /** 账号详情：与网关共用 ResolverSettingsFields，值走凭据用途原存储 */
 @Composable
 internal fun AccountResolverDetail(
@@ -433,36 +483,13 @@ internal fun AccountResolverDetail(
     onBack: () -> Unit,
 ) {
     val descriptor = ResolverDescriptors.account(platform)
-    val disabled = buildMap {
-        if (!loggedIn) {
-            put("allowSyncPlaylists", "未登录，先去「平台账号登录」登录")
-            put("allowResolve", "未登录，先去「平台账号登录」登录")
-        } else if (!platform.resolveCredentialApplicable) {
-            put("allowResolve", "不适用（${platform.label}无直连解析）")
-        }
-    }
     ResolverDetailScaffold(descriptor = descriptor, badge = null, onBack = onBack) {
         SettingsSectionTitle("凭据用途")
-        ResolverSettingsFields(
-            descriptor = descriptor,
-            values = mapOf(
-                "allowSyncPlaylists" to credentialUse.allowSyncPlaylists.toString(),
-                "allowResolve" to credentialUse.allowResolve.toString(),
-            ),
-            onValueChange = { key, value ->
-                onCredentialUse(
-                    when (key) {
-                        "allowSyncPlaylists" ->
-                            credentialUse.copy(allowSyncPlaylists = value == "true")
-                        else -> credentialUse.copy(allowResolve = value == "true")
-                    },
-                )
-            },
-            fieldNotes = mapOf(
-                "allowSyncPlaylists" to "关掉后个人歌单与搜索完整度不再用登录态",
-                "allowResolve" to "关掉后直连按匿名取链；凭据只发平台自有域名",
-            ),
-            disabledReasons = disabled,
+        CredentialUseFields(
+            platform = platform,
+            loggedIn = loggedIn,
+            credentialUse = credentialUse,
+            onCredentialUse = onCredentialUse,
         )
         SettingsNote("默认双开，与此前行为一致；登录/退出在「平台账号登录」里。")
     }

@@ -309,7 +309,13 @@ abstract class AppModule {
                         }
                     }
                 }
-                val playUrl = resolvedUrl ?: encryptedFallback ?: run {
+                // 加密兜底用时复验：记下它之后整条计划还要串行
+                // 走完（网关不封顶，等待窗口真实存在），交付时已
+                // 过期的兜底不交付、不进缓存，按全失败如实收尾
+                val usableFallback = encryptedFallback?.takeIf {
+                    (it.expiresAt ?: Long.MAX_VALUE) > System.currentTimeMillis()
+                }
+                val playUrl = resolvedUrl ?: usableFallback ?: run {
                     logWarn(LogRedactor.redact(
                             "resolve all-failed platform=${song.source.name} " +
                                 "quality=${quality.name} failures=${failures.joinToString(";")}",

@@ -7,6 +7,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -257,6 +258,7 @@ class ScriptHeaderTest {
     fun parseMusicUrlResult_plainStringCompat() {
         val result = LxProtocol.parseMusicUrlResult("https://cdn.example.com/a.mp3")
         assertEquals("https://cdn.example.com/a.mp3", result.url)
+        assertFalse(result.encrypted)
         assertEquals(null, result.encryption)
         assertEquals(null, result.expiresInSec)
     }
@@ -269,69 +271,96 @@ class ScriptHeaderTest {
                 "\"cookie\":\"should-not-pass\"}",
         )
         assertEquals("https://cdn.example.com/a.mflac", result.url)
+        assertTrue(result.encrypted)
         assertEquals(EncryptionScheme.QMC2, result.encryption?.scheme)
         assertEquals("aGVsbG8rd29ybGQ=", result.encryption?.ekey)
         assertEquals(3600L, result.expiresInSec)
     }
 
     @Test
-    fun parseMusicUrlResult_badEkeyRejectsWholeResult() {
-        // ekey 校验不过整份拒绝：不静默降成明文链截停明文通道
+    fun parseMusicUrlResult_absentEquivalentEkeyIsPlaintext() {
+        // 脚本没加密时 ekey 字段的缺席等价形态：空串/null/false/"null"
+        // 都是「没有 ekey」，url 照常明文通过，绝不陪葬整份拒绝
+        // （7f5375e 白名单回归：脚本能解析放不出来）。
         for (raw in listOf(
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"not base64!\"}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":123}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"" +
-                "A".repeat(4097) + "\"}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"\"}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"  \"}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":null}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":false}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"null\"}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"NULL\"}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\"}",
         )) {
-            try {
-                LxProtocol.parseMusicUrlResult(raw)
-                fail("坏 ekey 应整份拒绝: $raw")
-            } catch (e: CustomSourceException) {
-                assertTrue(e.message!!.contains("ekey"))
-            }
+            val result = LxProtocol.parseMusicUrlResult(raw)
+            assertEquals("https://cdn.example.com/a.mp3", result.url)
+            assertFalse("缺席等价 ekey 应明文: $raw", result.encrypted)
+            assertEquals(null, result.encryption)
         }
     }
 
     @Test
-    fun parseMusicUrlResult_badExpiresRejectsWholeResult() {
+    fun parseMusicUrlResult_badNonEmptyEkeyKeepsUrlAsEncrypted() {
+        // 非空坏 ekey 对齐网关 IKUN 口径：encrypted=true、
+        // encryption=null，url 保留走加密兜底——不整份拒绝，
+        // 也不静默降明文截停明文通道。
         for (raw in listOf(
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":-5}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":\"soon\"}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":999999999}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"not base64!\"}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":123}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":true}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":{}}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":[]}",
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"" +
+                "A".repeat(4097) + "\"}",
         )) {
-            try {
-                LxProtocol.parseMusicUrlResult(raw)
-                fail("坏 expires_in 应整份拒绝: $raw")
-            } catch (e: CustomSourceException) {
-                assertTrue(e.message!!.contains("expires_in"))
-            }
+            val result = LxProtocol.parseMusicUrlResult(raw)
+            assertEquals("https://cdn.example.com/a.mflac", result.url)
+            assertTrue("非空坏 ekey 应标加密: $raw", result.encrypted)
+            assertEquals(null, result.encryption)
+        }
+    }
+
+    @Test
+    fun parseMusicUrlResult_expiresInNormalizedOrDroppedNeverRejected() {
+        // expires_in 是附属信息：字符串数字归一，无效只丢字段，
+        // 永不让 url 陪葬（'3600'/0/null 都是真实脚本形态）。
+        val cases = listOf(
+            "\"3600\"" to 3600L,
+            "3600" to 3600L,
+            "\" 3600 \"" to 3600L,
+            "0" to null,
+            "-5" to null,
+            "null" to null,
+            "false" to null,
+            "\"soon\"" to null,
+            "\"0\"" to null,
+            "999999999" to null,
+            "3600.5" to null,
+            "true" to null,
+            "{}" to null,
+        )
+        for ((field, expected) in cases) {
+            val result = LxProtocol.parseMusicUrlResult(
+                "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":$field}",
+            )
+            assertEquals("https://cdn.example.com/a.mp3", result.url)
+            assertEquals("expires_in=$field", expected, result.expiresInSec)
+            assertFalse(result.encrypted)
         }
     }
 
     @Test
     fun parseMusicUrlResult_missingUrlRejected() {
-        try {
-            LxProtocol.parseMusicUrlResult("{\"qmc2_ekey\":\"aGVsbG8=\"}")
-            fail("缺 url 应拒绝")
-        } catch (e: CustomSourceException) {
-            assertTrue(e.message!!.isNotBlank())
-        }
-    }
-
-    @Test
-    fun parseMusicUrlResult_wrongJsonTypesRejected() {
-        // JSON 类型是白名单契约的一部分：contentOrNull 会把数字/布尔
-        // 字符串化（123→"123"、true→"true"，恰好都是 Base64 字符集），
-        // 只看内容会让非字符串 ekey 冒充合法密钥；expires_in 反之
-        // 只认数字、不认字符串形态的秒数。
         for (raw in listOf(
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":true}",
+            "{\"qmc2_ekey\":\"aGVsbG8=\"}",
             "{\"url\":123}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":\"3600\"}",
+            "{\"url\":true}",
+            "{\"url\":null}",
+            "{\"url\":\"  \"}",
+            "{\"url\":{}}",
         )) {
             try {
                 LxProtocol.parseMusicUrlResult(raw)
-                fail("字段 JSON 类型不对 应整份拒绝: $raw")
+                fail("缺合法 url 应拒绝: $raw")
             } catch (e: CustomSourceException) {
                 assertTrue(e.message!!.isNotBlank())
             }

@@ -675,10 +675,16 @@ class UrlResolver @Inject constructor(
                             ?: throw e
                     }
                 }
-                // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
-                if (genAtStart == clearGeneration &&
-                    keyGenAtStart == (keyGenerations[key] ?: 0L)
-                ) {
+                // 缓存门单点：解析期间被 invalidate/clearAll 的结果
+                // 不能写回复活；预取基础尝试只打了首选通道，拿到
+                // 的加密链不钉死缓存（正式播放仍跑全计划找明文，
+                // 明文预取照常钉）；交付时已过期的链不进缓存。
+                // 不进缓存的结果照常给调用方用、照常登记请求头。
+                val cacheable = genAtStart == clearGeneration &&
+                    keyGenAtStart == (keyGenerations[key] ?: 0L) &&
+                    (scope != CandidateScope.PREFETCH || !cached.encrypted) &&
+                    !isExpired(cached, System.currentTimeMillis())
+                if (cacheable) {
                     put(key, cached)
                 } else if (cached.headers.isNotEmpty()) {
                     // 不写缓存也要登记请求头：调用方拿到的是裸 URL
