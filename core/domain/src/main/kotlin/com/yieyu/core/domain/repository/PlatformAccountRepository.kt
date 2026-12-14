@@ -69,6 +69,16 @@ data class CredentialUse(
     }
 }
 
+/**
+ * 账号候选能不能进解析序列（单点派生，禁止各处手写
+ * `isLoggedIn && allowResolve`）：已登录 && 用途允许解析 &&
+ * 该平台有直连解析实现。计划生成（账号候选入列）与直连执行
+ * （登录权益路径）共用这一处判定，口径永远一致。
+ */
+fun canResolve(account: PlatformAccount?, use: CredentialUse): Boolean =
+    account != null && account.isLoggedIn && use.allowResolve &&
+        account.platform.directPlay
+
 data class PlatformAccount(
     val platform: MusicPlatform,
     val state: PlatformAccountState = PlatformAccountState.LOGGED_OUT,

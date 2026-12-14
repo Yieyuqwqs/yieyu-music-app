@@ -71,7 +71,7 @@ class QqSearchProvider @Inject constructor(
             .value(cookie, "qm_keyst")
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "qqmusic_key")
             ?: return null
-        val uin = accountStore.extra(platform, "uin")
+        val uin = accountStore.extra(platform, "uin", com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS)
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "uin")
                 ?.removePrefix("o")
             ?: return null

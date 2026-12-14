@@ -27,7 +27,7 @@ import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.repository.ArtworkSource
 import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.AudioEffectSettings
-import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.model.DataCategory
 import com.yieyu.core.domain.model.HeadTrackingLogic
 import com.yieyu.core.domain.model.PersonalHrtfProfile
@@ -285,6 +285,7 @@ class ExoMusicPlayer @Inject constructor(
     private val playbackSettings: PlaybackSettings,
     private val audioEffectSettings: AudioEffectSettings,
     private val artworkCache: ArtworkCache,
+    private val offlineAudioCache: OfflineAudioCache,
     private val artworkSource: ArtworkSource,
     private val serviceStarter: PlaybackServiceStarter,
     private val dataUsage: DataUsageRepository,
@@ -568,6 +569,16 @@ class ExoMusicPlayer @Inject constructor(
      */
     private var envelopeVolume = 1f
     private var duckFactor = 1f
+
+    /**
+     * 当前曲缓存租约：离线文件（智能缓存命中/兜底播）与封面
+     * （通知栏/锁屏/播放页展示）各一份。持有期间淘汰/清缓存
+     * 不删对应文件（pending-delete），切歌换租约、stop/release
+     * 归还。只护当前曲，不为队列里每首占租约。
+     */
+    private var offlineLease: com.yieyu.core.player.cache.CacheLeases.Lease? = null
+    private var artworkLease: com.yieyu.core.player.cache.CacheLeases.Lease? = null
+    private var leaseSongKey: String? = null
     private var alarmFadeFactor = 1f
 
     private fun applyVolume() {
@@ -601,8 +612,7 @@ class ExoMusicPlayer @Inject constructor(
      */
     private val interruptionController = AudioInterruptionController(
         context = appContext,
-        initialBehavior = featureOptions.audioFocus,
-        initialPauseOnNoisy = featureOptions.pauseOnNoisy,
+        initialConfig = featureOptions.audioFocusConfig,
         callbacks = object : AudioInterruptionController.Callbacks {
             override fun intendsPlay(): Boolean =
                 _state.value.playWhenReady || desiredPlayWhenReady
@@ -911,6 +921,7 @@ class ExoMusicPlayer @Inject constructor(
                 )
             }
             onTrackTransition(songs[index], reason)
+            refreshCacheLeases(songs[index])
             prefetchAhead()
             warmArtwork()
             // 自动推进到一首懒解析还没就绪的歌：预加载期的 UrlNotReady
@@ -965,6 +976,7 @@ class ExoMusicPlayer @Inject constructor(
                             "playWhenReady=${exoPlayer.playWhenReady}",
                     )
                     consecutiveFailures = 0
+                    _state.value.currentSong?.let { refreshCacheLeases(it) }
                     updateState {
                         val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: it.durationMs
                         it.copy(isBuffering = false, durationMs = duration)
@@ -1204,14 +1216,42 @@ class ExoMusicPlayer @Inject constructor(
     private fun applyAudioFocusBehavior() {
         if (isReleased) return
         val options = playbackSettings.options()
-        interruptionController.onSettingsChanged(options.audioFocus, options.pauseOnNoisy)
+        interruptionController.onSettingsChanged(options.audioFocusConfig)
     }
 
-    /** 声音打断策略：持久化 + 立即生效，不用等下一次起播 */
-    override fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) {
+    /**
+     * 刷新当前曲缓存租约（切歌与 READY 时调：离线文件/封面可能
+     * 在切歌后才落盘命中）。同曲重复刷新不换租约；换曲先拿新
+     * 再放旧，中间不出现无租约窗口。拿不到（没缓存）为 null，
+     * 不硬占。
+     */
+    private fun refreshCacheLeases(song: Song) {
+        val key = keyOf(song)
+        if (key == leaseSongKey && offlineLease != null && artworkLease != null) return
+        val newOffline = offlineAudioCache.acquire(song)
+        val newArtwork = artworkCache.acquire(song.coverUrl)
+        offlineLease?.close()
+        artworkLease?.close()
+        offlineLease = newOffline
+        artworkLease = newArtwork
+        leaseSongKey = key
+    }
+
+    /** 归还当前曲租约（stop/release）：pending-delete 随之落盘 */
+    private fun releaseCacheLeases() {
+        offlineLease?.close()
+        artworkLease?.close()
+        offlineLease = null
+        artworkLease = null
+        leaseSongKey = null
+    }
+
+    /** 声音打断配置：持久化 + 立即生效，不用等下一次起播 */
+    override fun setAudioFocusConfig(config: AudioFocusConfig) {
         if (isReleased) return
-        persistFeatureOptions { it.copy(audioFocus = behavior, pauseOnNoisy = pauseOnNoisy) }
-        interruptionController.onSettingsChanged(behavior, pauseOnNoisy)
+        val normalized = config.normalized()
+        persistFeatureOptions { it.copy(audioFocusConfig = normalized) }
+        interruptionController.onSettingsChanged(normalized)
     }
 
     // ---------------------------------------------------------------- 队列
@@ -3521,6 +3561,7 @@ class ExoMusicPlayer @Inject constructor(
         desiredPlayWhenReady = false
         interruptionPausedWithIntent = false
         interruptionController.onStop()
+        releaseCacheLeases()
         consecutiveFailures = 0
         if (!isReleased) {
             exoPlayer.stop()
@@ -3616,6 +3657,7 @@ class ExoMusicPlayer @Inject constructor(
         sleepJob?.cancel()
         fadeInJob?.cancel()
         interruptionController.release()
+        releaseCacheLeases()
         // 先停传感器线程，再放播放器：否则传感器可能往已释放的会话下发姿态
         headTracker.stop()
         meteredNetworkMonitor.release()

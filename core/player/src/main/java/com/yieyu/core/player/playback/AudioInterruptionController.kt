@@ -11,7 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
-import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.AudioFocusConfig
 
 /**
  * [AudioInterruptionPolicy] 的 Android 执行层：把系统焦点事件与
@@ -27,15 +27,16 @@ import com.yieyu.core.domain.repository.AudioFocusBehavior
  * - `setAcceptsDelayedFocusGain(true)`：通话中点播放先停住，
  *   通话结束系统回调 GAIN 再自动续播，而不是直接失败装死；
  * - 压低/恢复音量走平滑过渡（约 250ms），且只动 duck 这一条增益线，
- *   与淡入淡出包络相乘，互不覆盖；
+ *   与淡入淡出包络相乘，互不覆盖；压低目标由 AudioFocusConfig 的
+ *   用户百分比映射（Policy 只给压低/不压两态，状态机不感知数值），
+ *   压低中改百分比从当前值平滑滑到新目标；
  * - 执行暂停/恢复时置 [isApplyingDecision]，播放器的
  *   onPlayWhenReadyChanged 靠它区分「打断导致的暂停」和「用户暂停」，
  *   否则自动续播约定会被自己的暂停取消掉。
  */
 class AudioInterruptionController(
     context: Context,
-    initialBehavior: AudioFocusBehavior,
-    initialPauseOnNoisy: Boolean,
+    initialConfig: AudioFocusConfig,
     private val callbacks: Callbacks,
 ) {
 
@@ -61,7 +62,11 @@ class AudioInterruptionController(
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val handler = Handler(Looper.getMainLooper())
-    private val policy = AudioInterruptionPolicy(initialBehavior, initialPauseOnNoisy)
+    private val policy =
+        AudioInterruptionPolicy(initialConfig.behavior, initialConfig.pauseOnNoisy)
+
+    /** 当前打断配置（duck 映射读它；设置变更时整体替换） */
+    private var config: AudioFocusConfig = initialConfig.normalized()
 
     /** 正在执行策略的暂停/恢复：播放器监听靠它避免把打断暂停当用户暂停 */
     var isApplyingDecision: Boolean = false
@@ -139,11 +144,21 @@ class AudioInterruptionController(
         if (!released) apply(policy.onStop())
     }
 
-    /** 设置变更即时生效（不打扰无关的当前播放状态） */
-    fun onSettingsChanged(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) {
-        if (!released) {
-            apply(policy.onSettingsChanged(behavior, pauseOnNoisy, callbacks.intendsPlay()))
-        }
+    /**
+     * 设置变更即时生效（不打扰无关的当前播放状态）。只改 duck
+     * 百分比且正在压低时，Policy 决策仍是压低态，映射后目标
+     * 变了，animateDuckTo 从当前值平滑滑过去，不阶跃。
+     */
+    fun onSettingsChanged(config: AudioFocusConfig) {
+        if (released) return
+        this.config = config.normalized()
+        apply(
+            policy.onSettingsChanged(
+                this.config.behavior,
+                this.config.pauseOnNoisy,
+                callbacks.intendsPlay(),
+            ),
+        )
     }
 
     fun release() {
@@ -159,7 +174,7 @@ class AudioInterruptionController(
         if (released) return
         if (decision.abandonFocus) abandonFocus()
         if (decision.requestFocus) requestFocus()
-        animateDuckTo(decision.duckFactor)
+        animateDuckTo(config.mapDuckTarget(decision.duckFactor))
         if (decision.pause || decision.resume) {
             isApplyingDecision = true
             try {

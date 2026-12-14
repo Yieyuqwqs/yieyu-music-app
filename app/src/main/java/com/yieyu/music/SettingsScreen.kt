@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -51,6 +54,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -326,6 +331,10 @@ fun SettingsRoute(
     }
     val page = SettingsPage.entries.firstOrNull { it.name == pageName }
     var query by rememberSaveable { mutableStateOf("") }
+    // 搜索跳转目标：条目锚点 + 页内二级落点 + 序号（连点同条目重新滚动）
+    var anchorId by rememberSaveable { mutableStateOf<String?>(null) }
+    var anchorRoute by rememberSaveable { mutableStateOf<String?>(null) }
+    var anchorTick by rememberSaveable { mutableStateOf(0) }
     var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
     var showDeleteDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
 
@@ -333,6 +342,8 @@ fun SettingsRoute(
     // 返回层级由设置决定：先回列表（默认）或直接退出设置页（系统返回接管）
     BackHandler(enabled = page != null && appPrefs.settingsBackToList) {
         pageName = null
+        anchorId = null
+        anchorRoute = null
     }
 
     if (page == null) {
@@ -340,10 +351,21 @@ fun SettingsRoute(
             query = query,
             onQueryChange = { query = it },
             message = state.message?.takeIf { state.messageAnchor == null },
-            onOpen = { pageName = it.name },
+            onOpen = { pageName = it.name; anchorId = null; anchorRoute = null },
+            onOpenEntry = { entry ->
+                pageName = entry.page.name
+                anchorId = entry.id
+                anchorRoute = entry.route
+                anchorTick++
+            },
         )
     } else {
-        SettingsSubPageScaffold(title = tr(page.title, page.titleEn), onBack = { pageName = null }) {
+        SettingsSubPageScaffold(title = tr(page.title, page.titleEn), onBack = { pageName = null; anchorId = null; anchorRoute = null }) {
+          CompositionLocalProvider(
+            LocalSettingsAnchorTarget provides anchorId?.let {
+                SettingsAnchorTarget(id = it, route = anchorRoute, tick = anchorTick)
+            },
+          ) {
             SettingsPageContent(
                 page = page,
                 state = state,
@@ -352,6 +374,7 @@ fun SettingsRoute(
                 onClearCacheRequest = { showClearCacheConfirm = true },
                 onDeleteDownloadsRequest = { showDeleteDownloadsConfirm = true },
             )
+          }
         }
     }
 
@@ -430,6 +453,7 @@ private fun SettingsList(
     onQueryChange: (String) -> Unit,
     message: String?,
     onOpen: (SettingsPage) -> Unit,
+    onOpenEntry: (SettingsSearchEntry) -> Unit,
 ) {
     val tokens = LocalYieYuTokens.current
     val keyword = query.trim()
@@ -514,7 +538,28 @@ private fun SettingsList(
             }
         }
 
-        if (filteredGroups.isEmpty()) {
+        // 条目级全文搜索结果：标题 + 面包屑 + 命中片段，点按直达条目锚点
+        val hits = if (keyword.isEmpty()) emptyList() else SettingsSearch.search(keyword)
+        if (hits.isNotEmpty()) {
+            item(key = "search-hits-title") {
+                Text(
+                    text = tr("设置条目", "Settings items"),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.accent,
+                    modifier = Modifier.padding(top = YieYuLayout.spaceLg, bottom = 4.dp),
+                )
+            }
+            item(key = "search-hits") {
+                SettingsCard {
+                    hits.forEach { hit ->
+                        SettingsSearchHitRow(hit = hit, onClick = { onOpenEntry(hit.entry) })
+                    }
+                }
+            }
+        }
+
+        if (filteredGroups.isEmpty() && hits.isEmpty()) {
             item {
                 Text(
                     text = "没有找到「$keyword」相关的设置，换个关键词试试",
@@ -591,6 +636,82 @@ private fun SettingsList(
     }
 }
 
+/**
+ * 搜索结果行：条目标题 + 面包屑「分组 › 页面 › 小节」+ 命中片段；
+ * 条件条目标注需先开的开关，密钥条目标注只搜名称（值永不进索引）。
+ */
+@Composable
+private fun SettingsSearchHitRow(hit: SettingsSearchHit, onClick: () -> Unit) {
+    val tokens = LocalYieYuTokens.current
+    val entry = hit.entry
+    HighlightContainer(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+    ) { active ->
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .heightIn(min = YieYuLayout.rowMinHeight)
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = tr(entry.title, entry.titleEn),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.onBackground,
+                )
+                Text(
+                    text = entry.breadcrumb,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.accent,
+                )
+                Text(
+                    text = hit.snippet,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (active) {
+                        true -> tokens.onBackground
+                        false -> tokens.onBackgroundVariant
+                    },
+                )
+                entry.requiresSwitch?.let { required ->
+                    SettingsSearchChip("需先$required")
+                }
+                if (entry.secret) {
+                    SettingsSearchChip("密钥条目 · 只搜名称，不搜值")
+                }
+            }
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = when (active) {
+                    true -> tokens.accent
+                    false -> tokens.onBackgroundVariant
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSearchChip(text: String) {
+    val tokens = LocalYieYuTokens.current
+    Box(
+        modifier = Modifier
+            .background(tokens.glassTint.copy(alpha = 0.35f), YieYuShapes.pill)
+            .border(1.dp, tokens.glassBorder, YieYuShapes.pill)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.onBackgroundVariant,
+        )
+    }
+}
+
 @Composable
 private fun SettingsSubPageScaffold(
     title: String,
@@ -639,15 +760,17 @@ private fun SettingsSubPageScaffold(
 // ---------------------------------------------------------------------------
 
 @Composable
-internal fun SettingsSectionTitle(text: String) {
+internal fun SettingsSectionTitle(text: String, anchorId: String? = null) {
     val tokens = LocalYieYuTokens.current
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Medium,
-        color = tokens.onBackground,
-        modifier = Modifier.padding(top = YieYuLayout.spaceSm),
-    )
+    Anchored(anchorId) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
+            color = tokens.onBackground,
+            modifier = Modifier.padding(top = YieYuLayout.spaceSm),
+        )
+    }
 }
 
 @Composable
@@ -684,10 +807,14 @@ internal fun SettingsToggleRow(
     hint: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    anchorId: String? = null,
 ) {
     val tokens = LocalYieYuTokens.current
+    Anchored(anchorId) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            .alpha(when (enabled) { true -> 1f; false -> 0.45f }),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -698,7 +825,12 @@ internal fun SettingsToggleRow(
                 color = tokens.onBackgroundVariant,
             )
         }
-        CapsuleSwitch(checked = checked, onCheckedChange = onChange)
+        CapsuleSwitch(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+        )
+    }
     }
 }
 

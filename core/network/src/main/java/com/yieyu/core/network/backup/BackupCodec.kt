@@ -5,6 +5,7 @@ import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.EqCurves
 import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.CoverStyle
+import com.yieyu.core.domain.model.LyricAnchorBasis
 import com.yieyu.core.domain.model.LyricCenterBasis
 import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
@@ -16,6 +17,7 @@ import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.domain.repository.AudioEffectOptions
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.repository.BackupException
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.BackupRepository
@@ -124,7 +126,7 @@ internal object BackupCodec {
             playback = playback.normalized().let {
                 PlaybackDto(
                     autoSkipOnError = it.autoSkipOnError,
-                    audioFocus = it.audioFocus.name,
+                    audioFocus = it.audioFocusConfig.behavior.name,
                     autoPlayOnStart = it.autoPlayOnStart,
                     speed = it.speed,
                     pitchSemitones = it.pitchSemitones,
@@ -137,7 +139,11 @@ internal object BackupCodec {
                     carLyricMode = it.carLyricMode.name,
                     dataSaverEnabled = it.dataSaverEnabled,
                     dataSaverQuality = it.dataSaverQuality.name,
-                    pauseOnNoisy = it.pauseOnNoisy,
+                    pauseOnNoisy = it.audioFocusConfig.pauseOnNoisy,
+                    // 默认值不写：与旧备份同形，缺席解码回默认 20%
+                    duckPercent = it.audioFocusConfig.duckPercent.takeIf { percent ->
+                        percent != AudioFocusConfig.DEFAULT_DUCK_PERCENT
+                    },
                     hearingCapEnabled = it.hearingCapEnabled,
                     hearingCapDb = it.hearingCapDb,
                     podcastMode = it.podcastMode,
@@ -287,6 +293,11 @@ internal object BackupCodec {
                         .takeIf { v ->
                             v != ThemeSettings.DEFAULT_LYRIC_CENTER_OFFSET_PERCENT
                         },
+                    // 默认原文中心不写：旧备份缺键即默认，零迁移
+                    lyricAnchorBasis = it.lyricAnchorBasis.name
+                        .takeIf { name ->
+                            name != LyricAnchorBasis.ORIGINAL_CENTER.name
+                        },
                     lyricWordFeatherEnabled =
                         it.lyricWordFeatherEnabled.takeIf { v -> !v },
                     lyricWordFeatherWidthPercent =
@@ -407,8 +418,16 @@ internal object BackupCodec {
             playback = payload.playback?.let {
                 PlaybackOptions(
                     autoSkipOnError = it.autoSkipOnError,
-                    audioFocus = runCatching { AudioFocusBehavior.valueOf(it.audioFocus) }
-                        .getOrDefault(AudioFocusBehavior.PAUSE),
+                    audioFocusConfig = AudioFocusConfig(
+                        behavior = runCatching {
+                            AudioFocusBehavior.valueOf(it.audioFocus)
+                        }.getOrDefault(AudioFocusBehavior.PAUSE),
+                        // 旧备份没有此字段：按默认开（耳机拔出暂停）
+                        pauseOnNoisy = it.pauseOnNoisy ?: true,
+                        // 旧备份没有 duck 百分比：默认 20%（旧固定系数）
+                        duckPercent = it.duckPercent
+                            ?: AudioFocusConfig.DEFAULT_DUCK_PERCENT,
+                    ),
                     autoPlayOnStart = it.autoPlayOnStart,
                     speed = it.speed,
                     pitchSemitones = it.pitchSemitones,
@@ -423,8 +442,6 @@ internal object BackupCodec {
                     dataSaverEnabled = it.dataSaverEnabled,
                     dataSaverQuality = runCatching { AudioQuality.valueOf(it.dataSaverQuality) }
                         .getOrDefault(AudioQuality.STANDARD),
-                    // 旧备份没有此字段：按默认开（耳机拔出暂停）
-                    pauseOnNoisy = it.pauseOnNoisy ?: true,
                     // 旧备份没有听力保护字段：默认关
                     hearingCapEnabled = it.hearingCapEnabled ?: false,
                     hearingCapDb = it.hearingCapDb ?: -6f,
@@ -584,6 +601,8 @@ internal object BackupCodec {
                         LyricCenterReference.fromName(it.lyricCenterReference),
                     lyricCenterOffsetPercent = it.lyricCenterOffsetPercent
                         ?: ThemeSettings.DEFAULT_LYRIC_CENTER_OFFSET_PERCENT,
+                    lyricAnchorBasis =
+                        LyricAnchorBasis.fromName(it.lyricAnchorBasis),
                     lyricWordFeatherEnabled =
                         it.lyricWordFeatherEnabled ?: true,
                     lyricWordFeatherWidthPercent =
@@ -812,6 +831,8 @@ internal data class PlaybackDto(
     /** 失败三步顺序/开关；同上可空排末尾，旧备份校验和不受影响 */
     val failureStepOrder: String? = null,
     val failureStepDisabled: String? = null,
+    /** duck 目标音量百分比；同上可空排末尾，旧备份缺席回默认 20 */
+    val duckPercent: Int? = null,
 )
 
 @Serializable
@@ -871,6 +892,7 @@ internal data class ThemeDto(
     val lyricCenterBasis: String? = null,
     val lyricCenterReference: String? = null,
     val lyricCenterOffsetPercent: Float? = null,
+    val lyricAnchorBasis: String? = null,
     val lyricWordFeatherEnabled: Boolean? = null,
     val lyricWordFeatherWidthPercent: Float? = null,
     val lyricWordWaveEnabled: Boolean? = null,
@@ -1049,6 +1071,8 @@ internal data class ExtraDto(
     val musicAlarmSongText: String? = null,
     val lyricCalibrationText: String? = null,
     val recorderFormat: String? = null,
+    /** 智能缓存存应用专属空间；同上可空排末尾，旧备份缺席不覆盖本机 */
+    val smartCacheStoreInFilesDir: Boolean? = null,
 ) {
     fun toDomain(): ExtraAppSettings = ExtraAppSettings(
         language = language?.take(16),
@@ -1155,6 +1179,7 @@ internal data class ExtraDto(
             com.yieyu.core.domain.util.RecordingFormat.entries
                 .any { it.name == name }
         },
+        smartCacheStoreInFilesDir = smartCacheStoreInFilesDir,
     )
 
     /**
@@ -1306,6 +1331,7 @@ internal data class ExtraDto(
             musicAlarmSongText = settings.musicAlarmSongText,
             lyricCalibrationText = settings.lyricCalibrationText,
             recorderFormat = settings.recorderFormat,
+            smartCacheStoreInFilesDir = settings.smartCacheStoreInFilesDir,
         )
     }
 }

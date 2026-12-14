@@ -110,6 +110,32 @@ internal fun SmartCacheSection(manager: SmartCacheManager) {
                 )
 
                 Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "存到应用专属空间",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "开：存 filesDir，系统清缓存/空间不足时不被删，" +
+                                "占用计入应用数据；关：存缓存目录，可被系统清理。" +
+                                "切换会迁移已有缓存，失败保留原位置；" +
+                                "智能离线不计入设置页可清理缓存合计，单独在这里管理",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = settings.storeInFilesDir,
+                        onCheckedChange = { inFilesDir ->
+                            manager.updateSettings {
+                                it.copy(storeInFilesDir = inFilesDir)
+                            }
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
                 Text("空间上限", style = MaterialTheme.typography.labelMedium)
                 CapsuleSegmented(
                     options = SmartCacheSettings.LIMIT_OPTIONS_MB.map {

@@ -10,7 +10,7 @@ import androidx.media3.session.SessionToken
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongAudioFeatures
-import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.player.service.PlaybackService
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -402,8 +402,8 @@ class SessionMusicPlayer @Inject constructor(
     override fun setIslandLyric(json: String?, songKey: String?) =
         engine.setIslandLyric(json, songKey)
 
-    override fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) =
-        engine.setAudioFocusBehavior(behavior, pauseOnNoisy)
+    override fun setAudioFocusConfig(config: AudioFocusConfig) =
+        engine.setAudioFocusConfig(config)
 
     override fun setDataSaver(enabled: Boolean, quality: AudioQuality) =
         engine.setDataSaver(enabled, quality)

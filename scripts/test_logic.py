@@ -199,6 +199,29 @@ def lyric_graphemes(text):
     return clusters
 
 
+
+def lyric_center_in_block_px(basis, block_height_px, original_center_px):
+    """lyricCenterInBlockPx 镜像：原文中心口径认子块中心，未上报/整块口径回退块中心。"""
+    if basis == "ORIGINAL_CENTER" and original_center_px is not None:
+        return original_center_px
+    return block_height_px / 2.0
+
+
+def lyric_browse_return_compensation_px(old_anchor_offset_px, new_anchor_offset_px):
+    """lyricBrowseReturnCompensationPx 镜像：回位补偿 = 旧偏移 - 新偏移。"""
+    return old_anchor_offset_px - new_anchor_offset_px
+
+
+def lyric_residual_after_follow_px(previous_position_px, new_target_px):
+    """lyricResidualAfterFollowPx 镜像：换行残差 = 旧位置 - 新目标，位置连续。"""
+    return previous_position_px - new_target_px
+
+
+def lyric_line_position_px(target_px, residual_px, browse_px):
+    """lyricLinePositionPx 镜像：位置 = 目标 + 残差 + browse。"""
+    return target_px + residual_px + browse_px
+
+
 # ------------------------------------------------------------ 明文策略镜像
 # CleartextPolicy.isLocalOrPrivateHost：只认字面形态，防 192.168.evil.com
 
@@ -1382,17 +1405,22 @@ class SourceWiringTest(unittest.TestCase):
 
     def test_app_module_uses_resolve_plan(self):
         src = APP_MODULE_KT.read_text(encoding="utf-8")
-        self.assertIn("ResolvePlan.of(order, disabled, song.source)", src)
+        # 计划按歌的平台生成；账号候选入列由 canResolve 单点派生
+        self.assertIn("ResolvePlan.of(", src)
+        self.assertIn("order, disabled, song.source,", src)
+        self.assertIn("accountCanResolve = canResolve(", src)
 
     def test_lyric_anchor_source_semantics(self):
         src = LYRIC_KT.read_text(encoding="utf-8")
-        # 偏移 = 锚点 - 当前行中心，rint 整像素；目标 = tops[i] + 偏移
-        self.assertIn("anchorPx - (activeTopPx + activeHeightPx / 2f)", src)
-        self.assertIn("Math.rint(", src)
+        math = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/lyric/LyricAnchorMath.kt")
+        # 偏移 = 锚点 - (行顶 + 对齐点块内偏移)，rint 整像素（domain 纯数学）
+        self.assertIn("anchorPx - (followTopPx + centerInBlockPx)", math)
+        self.assertIn("Math.rint(", math)
         self.assertIn("val targetY = tops[slot] + anchorOffset", src)
-        # 每行 Animatable 真接 animateTo，不是只定义不用
-        self.assertGreaterEqual(src.count("anim.animateTo("), 1)
+        # 每行 Animatable 只动画残差真接 animateTo，不是只定义不用
+        self.assertGreaterEqual(src.count("current.animateTo("), 1)
         self.assertIn("lyricRippleDelayMs(", src)
+        self.assertIn("lyricResidualAfterFollowPx(", src)
 
 
 class ExhaustiveResolvePlanTest(unittest.TestCase):
@@ -1611,7 +1639,8 @@ class SelfGuardTest(unittest.TestCase):
         self.assertEqual(
             set(floor),
             {"python_tests", "python_asserts",
-             "kotlin_tests", "kotlin_asserts"},
+             "kotlin_tests", "kotlin_asserts",
+             "settings_search_entries"},
         )
         preflight = src_of(ROOT / "scripts/preflight.sh")
         self.assertIn("python3 scripts/check_guard_integrity.py", preflight)
@@ -1723,7 +1752,7 @@ class ResourceBoundsTest(unittest.TestCase):
             ("core/domain/src/main/kotlin/com/yieyu/core/domain/model/Library.kt",
              ("MAX_RECENTS = 200", "MAX_FAVORITES = 5_000", "MAX_PLAYLISTS = 200")),
             ("core/domain/src/main/kotlin/com/yieyu/core/domain/model/ThemeSettings.kt",
-             ("CURRENT_SCHEMA_VERSION = 14",)),
+             ("CURRENT_SCHEMA_VERSION = 15",)),
         ]
         for rel, tokens in cases:
             src = src_of(ROOT / rel)
@@ -2279,8 +2308,9 @@ class LyricFeatherGuardTest(unittest.TestCase):
         self.assertEqual(lyric_graphemes(""), [])
 
     def test_feather_wiring_measured_and_cached(self):
+        # 羽化纯数学下沉 domain 四面共用，量宽布局仍在 core/ui
         feather = src_of(
-            ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricFeather.kt")
+            ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/lyric/LyricFeatherMath.kt")
         self.assertIn("BreakIterator", feather)
         self.assertIn("fun lyricGraphemes(", feather)
         self.assertIn("fun lyricFeatherFactor(", feather)
@@ -3953,6 +3983,13 @@ class SeekEkeySandboxGuardTest(unittest.TestCase):
         # musicUrl 结果白名单透传三字段
         for field in ("qmc2_ekey", "expires_in"):
             self.assertIn(field, shim)
+        # 白名单字段先判 JSON 类型再取内容：contentOrNull 会把
+        # qmc2_ekey:123 字符串化成 "123"（全是 Base64 字符集）放行，
+        # 类型门（isString）丢了这里先红（CI run #611 单测红根因）
+        protocol = self._src("core/customsource/src/main/java/com/yieyu/"
+                             "core/customsource/LxProtocol.kt")
+        self.assertIn("takeIf { it.isString }", protocol)
+        self.assertIn("takeIf { !it.isString }", protocol)
 
     def test_ekey_passthrough_chain(self):
         models = self._src("core/domain/src/main/kotlin/com/yieyu/core/"
@@ -3999,6 +4036,792 @@ class SeekEkeySandboxGuardTest(unittest.TestCase):
                              "domain/util/LogRedactor.kt")
         self.assertIn("ekey", redactor)
         self.assertIn("qmc2_ekey", redactor)
+
+
+# ------------------------------------------------------------ 解析器声明式镜像
+# ResolverDescriptor / ResolverCandidate / ResolverOrder / canResolve 的
+# Python 镜像：候选序列的通道序必须与既有 resolve_plan 金标逐格一致
+# （网关位置零变化），账号候选只在已登录&&allowResolve&&有直连时占
+# 直连槽位入列，用途关/未登录回落 direct-anon，槽位恒一个候选、
+# 不放大请求。
+
+API_VALUES = {
+    "NETEASE": "netease", "QQ": "qq", "KUGOU": "kugou", "KUWO": "kuwo",
+    "JOOX": "joox", "FANQIE": "fanqie", "QISHUI": "qishui",
+    "BILIBILI": "bilibili",
+}
+
+SLOT_IDS = {"DIRECT": "direct-anon", "GATEWAY": "gateway", "CUSTOM": "script"}
+
+
+def can_resolve_mirror(platform, logged_in, allow_resolve):
+    return bool(logged_in and allow_resolve
+                and PLATFORMS[platform]["directPlay"])
+
+
+def candidate_ids(order, disabled, platform, logged_in, allow_resolve,
+                  script_id=None):
+    ids = []
+    for channel in resolve_plan(order, disabled, platform):
+        if channel == "DIRECT":
+            kind = ("account" if can_resolve_mirror(platform, logged_in,
+                                                   allow_resolve)
+                    else "direct-anon")
+            ids.append(f"{kind}:{API_VALUES[platform]}")
+        elif channel == "GATEWAY":
+            ids.append("gateway")
+        else:
+            ids.append(f"script:{script_id}" if script_id else "script")
+    return ids
+
+
+def parse_resolver_order(raw):
+    """旧三通道名与新 resolver id 都认，归一成完整通道序。"""
+    by_token = {}
+    for channel, slot in SLOT_IDS.items():
+        by_token[channel] = channel
+        by_token[slot] = channel
+    by_token["account"] = "DIRECT"
+    out = []
+    for token in (raw or "").split(","):
+        token = token.strip()
+        channel = by_token.get(token) or by_token.get(token.split(":")[0])
+        if channel and channel not in out:
+            out.append(channel)
+    return out + [c for c in DEFAULT_ORDER if c not in out]
+
+
+GATEWAY_SETTINGS = [
+    # key, type, required, required_for_platforms
+    ("baseUrl", "URI", False, ()),
+    ("allowCleartext", "BOOLEAN", False, ()),
+    ("apiKey", "SECRET", False, ()),
+    ("gatewayCardKey", "SECRET", False, ("QQ", "KUGOU")),
+    ("keyHeader", "TEXT", False, ()),
+    ("keyInQuery", "BOOLEAN", False, ()),
+]
+
+
+def missing_required_mirror(settings, values, platform):
+    return [key for key, _t, required, required_for in settings
+            if (required or platform in required_for)
+            and not (values.get(key) or "").strip()]
+
+
+class ResolverDescriptorGuardTest(unittest.TestCase):
+    """解析器声明式 + 账号直连入序列显式化 + 凭据门控收口。"""
+
+    ORDERS = [
+        list(DEFAULT_ORDER),
+        ["CUSTOM", "GATEWAY", "DIRECT"],
+        ["GATEWAY", "CUSTOM", "DIRECT"],
+        ["CUSTOM", "DIRECT", "GATEWAY"],
+    ]
+
+    def test_candidate_table_channels_never_move(self):
+        # 每平台×登录态×allowResolve×用户序：通道序与金标 resolve_plan
+        # 逐格一致（网关位置/不封顶路径零变化），账号入列只换直连槽位 id
+        for platform in PLATFORMS:
+            for logged_in in (False, True):
+                for allow in (False, True):
+                    for order in self.ORDERS:
+                        ids = candidate_ids(order, set(), platform,
+                                            logged_in, allow)
+                        channels = resolve_plan(order, set(), platform)
+                        self.assertEqual(len(channels), len(ids))
+                        for channel, rid in zip(channels, ids):
+                            if channel == "GATEWAY":
+                                self.assertEqual("gateway", rid)
+                            elif channel == "CUSTOM":
+                                self.assertEqual("script", rid)
+                            else:
+                                self.assertTrue(
+                                    rid.startswith(("account:",
+                                                    "direct-anon:")))
+                        account_in = any(r.startswith("account:")
+                                         for r in ids)
+                        expect_account = (
+                            can_resolve_mirror(platform, logged_in, allow)
+                            and "DIRECT" in channels)
+                        self.assertEqual(expect_account, account_in,
+                                         f"{platform} {logged_in} {allow} "
+                                         f"{order} -> {ids}")
+
+    def test_candidate_explicit_sequences(self):
+        d = list(DEFAULT_ORDER)
+        # QQ 已登录+用途开：账号候选占直连槽打头，网关/脚本随后不变
+        self.assertEqual(
+            ["account:qq", "gateway", "script"],
+            candidate_ids(d, set(), "QQ", True, True))
+        # 用途关：账号不入列，回落匿名直连，序列其余不动
+        self.assertEqual(
+            ["direct-anon:qq", "gateway", "script"],
+            candidate_ids(d, set(), "QQ", True, False))
+        self.assertEqual(
+            ["direct-anon:qq", "gateway", "script"],
+            candidate_ids(d, set(), "QQ", False, True))
+        # 网易云无直连：登录也不造账号候选，网关恒打头（《山丘》路径）
+        self.assertEqual(
+            ["gateway", "script"],
+            candidate_ids(d, set(), "NETEASE", True, True))
+        # 汽水默认链只有直连槽；哔哩/JOOX 同理
+        self.assertEqual(["account:qishui"],
+                         candidate_ids(d, set(), "QISHUI", True, True))
+        self.assertEqual(["direct-anon:bilibili"],
+                         candidate_ids(d, set(), "BILIBILI", True, False))
+        # 用户序尊重：脚本打头时账号候选跟直连槽走，不抢位
+        self.assertEqual(
+            ["script:s1", "gateway", "account:qq"],
+            candidate_ids(["CUSTOM", "GATEWAY", "DIRECT"], set(), "QQ",
+                          True, True, script_id="s1"))
+        # 番茄全无：空序列不假播
+        self.assertEqual([], candidate_ids(d, set(), "FANQIE", True, True))
+
+    def test_missing_required_card_key(self):
+        empty = {}
+        # 卡密空 × QQ/酷狗警告，× 网易云/酷我不警告
+        self.assertEqual(["gatewayCardKey"],
+                         missing_required_mirror(GATEWAY_SETTINGS, empty,
+                                                 "QQ"))
+        self.assertEqual(["gatewayCardKey"],
+                         missing_required_mirror(GATEWAY_SETTINGS, empty,
+                                                 "KUGOU"))
+        self.assertEqual([], missing_required_mirror(GATEWAY_SETTINGS,
+                                                     empty, "NETEASE"))
+        self.assertEqual([], missing_required_mirror(GATEWAY_SETTINGS,
+                                                     empty, "KUWO"))
+        # 填了卡密（或调用方传 authst 有效值=API_KEY 回退）不再警告
+        self.assertEqual([], missing_required_mirror(
+            GATEWAY_SETTINGS, {"gatewayCardKey": "x"}, "QQ"))
+        self.assertEqual(["gatewayCardKey"], missing_required_mirror(
+            GATEWAY_SETTINGS, {"gatewayCardKey": "  "}, "QQ"))
+
+    def test_order_migration_old_and_new(self):
+        # 旧备份/旧持久化三通道名可读
+        self.assertEqual(["CUSTOM", "DIRECT", "GATEWAY"],
+                         parse_resolver_order("CUSTOM,DIRECT,GATEWAY"))
+        # 新 id 序可读
+        self.assertEqual(["CUSTOM", "GATEWAY", "DIRECT"],
+                         parse_resolver_order("script,gateway,direct-anon"))
+        # 具体 id 归一到槽位（account/script:<id> 不丢序）
+        self.assertEqual(["DIRECT", "GATEWAY", "CUSTOM"],
+                         parse_resolver_order(
+                             "account:qq,gateway,script:abc123"))
+        # 脏数据补齐完整排列，不丢通道
+        self.assertEqual(list(DEFAULT_ORDER), parse_resolver_order(None))
+        self.assertEqual(["GATEWAY", "DIRECT", "CUSTOM"],
+                         parse_resolver_order("gateway,垃圾,gateway"))
+
+    def test_wiring_descriptor_and_meta_single_source(self):
+        desc_path = (ROOT / "core/domain/src/main/kotlin/com/yieyu/core/"
+                     "domain/repository/ResolverDescriptor.kt")
+        self.assertTrue(desc_path.exists(), "domain 应有 ResolverDescriptor")
+        desc = src_of(desc_path)
+        for symbol in ("data class ResolverDescriptor",
+                       "data class SettingDef", "enum class SettingType",
+                       "fun missingRequired", "object ResolverDescriptors",
+                       "object ResolverIds"):
+            self.assertIn(symbol, desc)
+        # 网关六字段声明齐全，卡密 requiredForPlatforms={QQ,KUGOU}
+        for key, _t, _r, _f in GATEWAY_SETTINGS:
+            self.assertIn(f'"{key}"', desc)
+        self.assertIn("MusicPlatform.QQ, MusicPlatform.KUGOU", desc)
+        # 平台支持面由能力标记派生，不再手写平台列表
+        self.assertIn("filter { it.resolvable }", desc)
+        self.assertIn("filter { it.directPlay }", desc)
+        self.assertIn("filter { it.scriptResolvable }", desc)
+        # 账号描述符 settings=凭据用途双开关
+        self.assertIn('"allowSyncPlaylists"', desc)
+        self.assertIn('"allowResolve"', desc)
+        settings_ui = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                             "SettingsSubPages.kt")
+        self.assertIn("ResolverDescriptors.forChannel", settings_ui)
+        self.assertNotIn('listOf("qq", "kugou"', settings_ui)
+        self.assertNotIn('listOf("QQ音乐", "酷狗"', settings_ui)
+        self.assertNotIn('"wy 网易云"', settings_ui)
+
+    def test_wiring_plan_and_attempt_resolver_id(self):
+        priority = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
+                          "core/domain/repository/ResolvePriority.kt")
+        self.assertIn("data class ResolverCandidate", priority)
+        self.assertIn("accountCanResolve", priority)
+        self.assertIn("object ResolverOrder", priority)
+        failure = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/"
+                         "core/domain/repository/FailurePolicy.kt")
+        self.assertIn("val resolverId: String", failure)
+        app_module = src_of(APP_MODULE_KT)
+        # 账号候选入列由 canResolve 单点派生；网关不封顶金标不动
+        self.assertIn("canResolve(", app_module)
+        self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
+        self.assertIn("plan.candidates", app_module)
+        # 排序持久化写新 id、读旧名（迁移）
+        prefs = src_of(APP_PREFS_KT)
+        self.assertIn("ResolverOrder.toRaw", prefs)
+        self.assertIn("ResolverOrder.parse", prefs)
+        extra = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                       "ExtraAppSettingsStoreImpl.kt")
+        self.assertIn("ResolverOrder.toIdList", extra)
+        self.assertIn("ResolverOrder.parseList", extra)
+
+    def test_wiring_credential_gating_closed(self):
+        repo = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/"
+                      "domain/repository/PlatformAccountRepository.kt")
+        self.assertIn("fun canResolve(", repo)
+        store = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                       "network/account/PlatformAccountStore.kt")
+        # cookie() 收私有，探活走专用方法；extra() 必带 purpose
+        self.assertIn("private fun cookie(", store)
+        self.assertIn("fun cookieForProbe(", store)
+        self.assertIn("fun extraForProbe(", store)
+        self.assertIn("purpose: CredentialPurpose", store)
+        self.assertIn("fun canResolve(", store)
+        # 全仓 .cookie( 只许在 store 内部；探活方法只许登录客户端用
+        for path in sorted(ROOT.glob("**/src/main/**/*.kt")):
+            if ".git" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if path.name != "PlatformAccountStore.kt":
+                self.assertNotIn(".cookie(", text, str(path))
+            if path.name not in ("PlatformAccountStore.kt",
+                                 "PlatformLoginClient.kt"):
+                self.assertNotIn("cookieForProbe", text, str(path))
+                self.assertNotIn("extraForProbe", text, str(path))
+            # extra() 调用必带 CredentialPurpose（同行或紧邻行）
+            for i, line in enumerate(text.splitlines()):
+                if ".extra(" in line and "fun extra" not in line:
+                    window = "\n".join(text.splitlines()[i:i + 3])
+                    self.assertIn("CredentialPurpose.", window,
+                                  f"{path}:{i + 1} {line.strip()}")
+        direct = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                        "network/source/DirectPlayResolver.kt")
+        # 三处手写重复收口到 canResolve 单点
+        self.assertGreaterEqual(direct.count("accountStore.canResolve("), 3)
+        self.assertNotIn("isLoggedIn &&", direct)
+
+    def test_wiring_script_descriptor_from_inited(self):
+        models = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
+                        "core/customsource/CustomSourceModels.kt")
+        self.assertIn("fun CustomSource.toResolverDescriptor", models)
+        self.assertIn("declaredSources", models.split(
+            "toResolverDescriptor")[1])
+
+
+class CacheLeaseAndDuckGuardTest(unittest.TestCase):
+    """缓存租约 + 智能缓存迁移 + duck 可调（2026-12-14 批）。
+
+    镜像口径与 Kotlin 同构：租约引用计数/pending-delete/重获
+    取消 pending、迁移复制→校验→原子切换→旧目录租约归零后删、
+    失败保留旧目录、duck 百分比钳制与平滑过渡。真实临时文件
+    真字节跑，不用假数据；接线断言钉住 Kotlin 侧入口。
+    """
+
+    # ---- 租约镜像（CacheLeases.kt 同口径） ----
+    class Leases:
+        def __init__(self):
+            self.counts = {}
+            self.pending = []  # (frozenset(keys), action, single_key_or_None)
+
+        def acquire(self, key):
+            self.counts[key] = self.counts.get(key, 0) + 1
+            # 重新用上 = 取消该键的单键 pending-delete
+            self.pending = [p for p in self.pending if p[2] != key]
+            outer = self
+
+            class Lease:
+                closed = False
+
+                def close(self):
+                    if self.closed:
+                        return
+                    self.closed = True
+                    outer._release(key)
+
+            return Lease()
+
+        def _release(self, key):
+            self.counts[key] = max(0, self.counts.get(key, 0) - 1)
+            ready = [p for p in self.pending
+                     if all(self.counts.get(k, 0) == 0 for k in p[0])]
+            self.pending = [p for p in self.pending if p not in ready]
+            for _, action, _ in ready:
+                action()
+
+        def count(self, key):
+            return self.counts.get(key, 0)
+
+        def delete_when_unleased(self, key, action):
+            if self.count(key) == 0:
+                action()
+                return True
+            self.pending = [p for p in self.pending if p[2] != key]
+            self.pending.append((frozenset([key]), action, key))
+            return False
+
+        def run_when_unleased(self, keys, action):
+            if all(self.count(k) == 0 for k in keys):
+                action()
+                return True
+            self.pending.append((frozenset(keys), action, None))
+            return False
+
+        def cancel_pending(self, key):
+            self.pending = [p for p in self.pending if p[2] != key]
+
+    def _temp_entry(self, size=8192):
+        import tempfile
+        from pathlib import Path as _P
+        path = _P(tempfile.mkdtemp()) / "entry.audio"
+        path.write_bytes(bytes(i % 251 for i in range(size)))
+        return path
+
+    def test_lease_evictWhilePlaying_pendingDeleteOnRelease(self):
+        path = self._temp_entry()
+        leases = self.Leases()
+        lease = leases.acquire("NETEASE|1")
+        self.assertFalse(leases.delete_when_unleased(
+            "NETEASE|1", path.unlink))
+        self.assertTrue(path.is_file())
+        self.assertEqual(8192, path.stat().st_size)
+        lease.close()
+        self.assertFalse(path.exists())
+
+    def test_lease_countNeverNegativeAndReacquireCancels(self):
+        path = self._temp_entry()
+        leases = self.Leases()
+        lease = leases.acquire("k")
+        lease.close()
+        lease.close()
+        self.assertEqual(0, leases.count("k"))
+        playing = leases.acquire("k")
+        self.assertFalse(leases.delete_when_unleased("k", path.unlink))
+        replay = leases.acquire("k")  # 重获取消 pending
+        playing.close()
+        replay.close()
+        self.assertTrue(path.is_file())
+
+    def test_lease_oldDirWaitsForEveryKey(self):
+        import shutil
+        import tempfile
+        from pathlib import Path as _P
+        old = _P(tempfile.mkdtemp())
+        (old / "a.audio").write_bytes(b"x" * 1024)
+        leases = self.Leases()
+        a = leases.acquire("old|a")
+        b = leases.acquire("old|b")
+        self.assertFalse(leases.run_when_unleased(
+            {"old|a", "old|b"}, lambda: shutil.rmtree(old)))
+        a.close()
+        self.assertTrue(old.is_dir())
+        b.close()
+        self.assertFalse(old.exists())
+
+    # ---- 迁移镜像（OfflineAudioCache.migrateTo 同口径） ----
+    def _seed_store(self, root, entries):
+        from pathlib import Path as _P
+        store = _P(root) / "smart_audio_cache"
+        store.mkdir(parents=True)
+        lines = []
+        for key, size in entries.items():
+            (store / f"{key}.audio").write_bytes(
+                bytes(i % 251 for i in range(size)))
+            lines.append(f"{key}\t{size}")
+        (store / "index.txt").write_text("\n".join(lines))
+        return store
+
+    def _migrate(self, src, dst, copier=None, persist=lambda v: True):
+        """复制→校验大小/索引→持久化标记→切换→删旧；失败留旧。"""
+        import shutil
+        from pathlib import Path as _P
+        src, dst = _P(src), _P(dst)
+        index = {}
+        for line in (src / "index.txt").read_text().splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2 and parts[1].isdigit():
+                index[parts[0]] = int(parts[1])
+        try:
+            dst.mkdir(parents=True, exist_ok=True)
+            for key, size in index.items():
+                target = dst / f"{key}.audio"
+                tmp = dst / f"{key}.audio.migrating"
+                (copier or shutil.copyfile)(src / f"{key}.audio", tmp)
+                if tmp.stat().st_size != size:
+                    raise OSError("size mismatch")
+                tmp.replace(target)
+            (dst / "index.txt").write_text(
+                "\n".join(f"{k}\t{v}" for k, v in index.items()))
+            # 校验目标索引与源一致才切换
+            back = {}
+            for line in (dst / "index.txt").read_text().splitlines():
+                k, v = line.split("\t")
+                back[k] = int(v)
+            if back != index:
+                raise OSError("index mismatch")
+            # 孤儿清理：不在索引里的文件不留在新目录
+            keep = {f"{k}.audio" for k in index} | {"index.txt"}
+            for child in dst.iterdir():
+                if child.name not in keep:
+                    child.unlink()
+            if not persist(True):
+                raise OSError("persist failed")
+        except OSError:
+            return False  # 旧目录原样保留可播
+        return True
+
+    def test_migration_success_targetStaleAndOrphan(self):
+        import tempfile
+        from pathlib import Path as _P
+        cache_root, files_root = tempfile.mkdtemp(), tempfile.mkdtemp()
+        src = self._seed_store(cache_root, {"a": 8192, "b": 4096})
+        dst = _P(files_root) / "smart_audio_cache"
+        dst.mkdir(parents=True)
+        (dst / "a.audio").write_bytes(b"stale")
+        (dst / "orphan.audio").write_bytes(b"orphan")
+        self.assertTrue(self._migrate(src, dst))
+        self.assertEqual(8192, (dst / "a.audio").stat().st_size)
+        self.assertEqual(4096, (dst / "b.audio").stat().st_size)
+        self.assertFalse((dst / "orphan.audio").exists())
+
+    def test_migration_interruptAndCorruptIndex_keepOldPlayable(self):
+        import shutil
+        import tempfile
+        from pathlib import Path as _P
+        cache_root, files_root = tempfile.mkdtemp(), tempfile.mkdtemp()
+        src = self._seed_store(cache_root, {"a": 8192, "b": 4096})
+        with open(src / "index.txt", "a") as fh:
+            fh.write("\n坏行\t两列")
+        calls = {"n": 0}
+
+        def flaky(a, b):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("interrupted")
+            shutil.copyfile(a, b)
+
+        dst = _P(files_root) / "smart_audio_cache"
+        self.assertFalse(self._migrate(src, dst, copier=flaky))
+        # 旧目录两首都在、字节完整 = 仍可播
+        self.assertEqual(8192, (src / "a.audio").stat().st_size)
+        self.assertEqual(4096, (src / "b.audio").stat().st_size)
+        # 中断后重试（坏索引行被跳过）成功
+        self.assertTrue(self._migrate(src, dst))
+        self.assertEqual(8192, (dst / "a.audio").stat().st_size)
+
+    # ---- duck 映射镜像（AudioFocusConfig + Controller 平滑） ----
+    def test_duck_percentClampAndMapping(self):
+        def clamp(p):
+            return min(80, max(5, p))
+
+        def map_target(policy_factor, percent):
+            if policy_factor >= 1.0 or policy_factor != policy_factor:
+                return 1.0
+            return clamp(percent) / 100.0
+
+        self.assertEqual(20, clamp(20))
+        self.assertEqual(5, clamp(0))
+        self.assertEqual(80, clamp(999))
+        self.assertAlmostEqual(0.2, map_target(0.2, 20))
+        self.assertAlmostEqual(0.35, map_target(0.2, 35))
+        self.assertAlmostEqual(1.0, map_target(1.0, 35))
+        self.assertAlmostEqual(1.0, map_target(float("nan"), 35))
+
+    def test_duck_switchWhileDucked_smoothTransition(self):
+        # Controller animateDuckTo 同口径：250ms 线性、25ms 一步，
+        # 压低中改百分比从当前值平滑滑到新目标，不阶跃
+        start, target, steps = 0.2, 0.5, 10
+        values = [start + (target - start) * (i / steps)
+                  for i in range(steps + 1)]
+        self.assertAlmostEqual(0.2, values[0])
+        self.assertAlmostEqual(0.5, values[-1])
+        deltas = [b - a for a, b in zip(values, values[1:])]
+        self.assertTrue(all(0 < d <= 0.031 for d in deltas))
+
+    # ---- 接线断言 ----
+    def test_wiring_leaseHeldByPlayerAndCaches(self):
+        leases = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                        "player/cache/CacheLeases.kt")
+        self.assertIn("fun acquire(key: String): Lease", leases)
+        self.assertIn("fun deleteWhenUnleased", leases)
+        self.assertIn("fun runWhenUnleased", leases)
+        offline = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                         "player/OfflineAudioCache.kt")
+        self.assertIn("fun acquire(song: Song)", offline)
+        self.assertIn("deleteWhenUnleased", offline)
+        self.assertIn("fun migrateTo(storeInFilesDir: Boolean)", offline)
+        artwork = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                         "player/artwork/ArtworkCache.kt")
+        self.assertIn("fun acquire(url: String?)", artwork)
+        exo = src_of(EXO_PLAYER_KT)
+        self.assertIn("offlineAudioCache.acquire", exo)
+        self.assertIn("artworkCache.acquire", exo)
+        # 冻结拉流层不引入流媒体磁盘缓存
+        self.assertNotIn("CacheDataSource", exo)
+        self.assertNotIn("SimpleCache", exo)
+
+    def test_wiring_smartCacheLocationSwitchAndStatsText(self):
+        section = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                         "SmartCacheSection.kt")
+        self.assertIn("storeInFilesDir", section)
+        self.assertIn("应用专属空间", section)
+        manager = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                         "SmartCacheManager.kt")
+        self.assertIn("migrateTo", manager)
+        settings = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                          "SettingsSubPages.kt")
+        self.assertIn("不计入可清理缓存合计", settings)
+        cache_manager = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                               "CacheManager.kt")
+        self.assertIn("currentDir()", cache_manager)
+
+    def test_wiring_duckConfigObjectEndToEnd(self):
+        domain = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/"
+                        "domain/repository/PlaybackSettings.kt")
+        self.assertIn("data class AudioFocusConfig", domain)
+        self.assertIn("val audioFocusConfig: AudioFocusConfig", domain)
+        self.assertIn("fun mapDuckTarget", domain)
+        # Policy/TLA 状态机不动：固定系数仍在 Policy，映射在 Controller
+        policy = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                        "player/playback/AudioInterruptionPolicy.kt")
+        self.assertIn("const val DUCK_FACTOR = 0.2f", policy)
+        controller = src_of(ROOT / "core/player/src/main/java/com/yieyu/"
+                            "core/player/playback/"
+                            "AudioInterruptionController.kt")
+        self.assertIn("AudioFocusConfig", controller)
+        self.assertIn("mapDuckTarget", controller)
+        self.assertIn("fun onSettingsChanged(config: AudioFocusConfig",
+                      controller)
+        impl = src_of(ROOT / "core/player/src/main/java/com/yieyu/core/"
+                      "player/settings/PlaybackSettingsImpl.kt")
+        self.assertIn("duck_percent", impl)
+        backup = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                        "network/backup/BackupCodec.kt")
+        self.assertIn("duckPercent", backup)
+        self.assertIn("smartCacheStoreInFilesDir", backup)
+        settings = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                          "SettingsSubPages.kt")
+        self.assertIn("压低到", settings)
+        self.assertIn("CapsuleSlider", settings)
+        vm = src_of(ROOT / "app/src/main/java/com/yieyu/music/"
+                    "SettingsViewModel.kt")
+        self.assertIn("onDuckPercent", vm)
+        self.assertIn("setAudioFocusConfig", vm)
+
+
+
+class LyricAnchorInvariantTest(unittest.TestCase):
+    """锚点三不变量 + Effects 收口守卫（2026-12-14 批）。"""
+
+    def test_browse_return_compensation_math_mirror(self):
+        browse, old_off, new_off, top = 137.0, -420.0, -588.0, 900.0
+        before = lyric_line_position_px(top + old_off, 0.0, browse)
+        compensated = browse + lyric_browse_return_compensation_px(old_off, new_off)
+        after = lyric_line_position_px(top + new_off, 0.0, compensated)
+        self.assertEqual(before, after)
+        self.assertEqual(168.0, lyric_browse_return_compensation_px(old_off, new_off))
+        # 残差换行连续 + 修正平移：残差不变，位置与终点同移 delta
+        self.assertEqual(68.0, lyric_residual_after_follow_px(512.0, 444.0))
+        self.assertEqual(
+            -18.0,
+            lyric_line_position_px(582.0, 42.0, 0.0)
+            - lyric_line_position_px(600.0, 42.0, 0.0),
+        )
+
+    def test_original_center_anchor_math_mirror(self):
+        self.assertEqual(30.0, lyric_center_in_block_px("ORIGINAL_CENTER", 120.0, 30.0))
+        self.assertEqual(60.0, lyric_center_in_block_px("BLOCK_CENTER", 120.0, 30.0))
+        self.assertEqual(60.0, lyric_center_in_block_px("ORIGINAL_CENTER", 120.0, None))
+
+    def test_anchor_column_single_motion_wiring(self):
+        src = src_of(LYRIC_KT)
+        # 回位单段运动：补偿后单 tween 回 0，不再双运动回跳
+        self.assertIn("lyricBrowseReturnCompensationPx(", src)
+        # 行 effect 键只认 followSlot，target 经 rememberUpdatedState 平移
+        self.assertIn("LaunchedEffect(safeFollow)", src)
+        self.assertNotIn("LaunchedEffect(targetY", src)
+        self.assertIn("rememberUpdatedState(targetY)", src)
+        # 原文子块中心上报通道
+        self.assertIn("originalCenterModifier", src)
+        self.assertIn("lyricCenterInBlockPx(", src)
+
+    def test_surfaces_read_lyric_effects_only(self):
+        for rel in (
+            "core/ui/src/main/java/com/yieyu/core/ui/ImmersiveLyrics.kt",
+            "feature/player/src/main/java/com/yieyu/feature/player/LyricWindow.kt",
+            "feature/player/src/main/java/com/yieyu/feature/player/MiniPlayer.kt",
+        ):
+            src = src_of(ROOT / rel)
+            self.assertIn("lyricEffects()", src, rel)
+        mini = src_of(MINI_PLAYER_KT)
+        # 迷你条补羽化 + 用户选色（不再写死 onGlass 两色无羽化）
+        self.assertIn("featherWidthFraction = effects.featherFraction", mini)
+        self.assertIn("lyricWordColors(", mini)
+
+    def test_desktop_lyric_grapheme_feather_shared_math(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/DesktopLyricService.kt")
+        # 字形簇共用 domain 羽化数学，逐 UTF-16 切 span 的旧路删除
+        self.assertIn("lyricGraphemes(", src)
+        self.assertIn("lyricFeatherFactor(", src)
+        self.assertNotIn("word.text.forEachIndexed", src)
+        # 桌面颜色存储保留独立（style 两色不被主题逐字色覆盖）
+        self.assertIn("style.highlightArgb", src)
+        self.assertIn("style.textArgb", src)
+
+    def test_settings_preview_true_gradient_feather_anchor(self):
+        src = src_of(ROOT / "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
+        # 预览画真梯度/真羽化/锚点示意，不是固定 alpha + 硬切半行
+        self.assertIn("depthAlpha(", src)
+        self.assertIn("wordedText(", src)
+        self.assertIn("锚点", src)
+        # 子开关随总开关置灰；滑杆恒显口径保留
+        self.assertIn("enabled = motionOn", src)
+        # 羽化标签量纲：百分比是强度，半宽约字号百分比写明
+        self.assertNotIn("% 字号", src)
+        self.assertIn("半宽", src)
+        # 锚点口径选项入口（原文中心默认/整块中心可选）
+        self.assertIn("LyricAnchorBasis", src)
+
+    def test_wave_height_placeholder_and_dead_native_api_gone(self):
+        display = src_of(ROOT / "core/ui/src/main/java/com/yieyu/core/ui/LyricDisplay.kt")
+        # 波浪行高恒定：量高恒占位（纯文本实测高），只改 translationY
+        self.assertIn("恒占位", display)
+        native = src_of(
+            ROOT / "core/native/src/main/java/com/yieyu/core/nativebridge/NativeLyricCenter.kt")
+        for dead in ("contentPaddingPx", "estimatedDeltaPx", "estimatedItemPx",
+                     "coarseScrollOffsetPx", "springOmega", "springStep",
+                     "manualActive"):
+            self.assertNotIn(dead, native, dead)
+        self.assertIn("desiredCenterPx", native)
+        self.assertIn("windowCenterPx", native)
+
+class SettingsSearchIndexGuardTest(unittest.TestCase):
+    """设置条目级全文搜索 + 解析器声明式渲染守卫。
+
+    注册表 id 与源码锚点集合对账：注册了没落点（搜到跳不过去）、
+    落了锚点没注册（死锚点）都红。动态锚点（网关字段/解析器卡片
+    由描述符与通道枚举生成）按生成规则展开后对账，不靠手写清单。
+    条目数地板在 guard_floor.json，只涨不跌。
+    """
+
+    INDEX_KT = ROOT / "app/src/main/java/com/yieyu/music/SettingsSearchIndex.kt"
+    ANCHOR_KT = ROOT / "app/src/main/java/com/yieyu/music/SettingsAnchor.kt"
+    RESOLVER_UI_KT = ROOT / "app/src/main/java/com/yieyu/music/ResolverSettingsUi.kt"
+    DESCRIPTOR_KT = (ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain"
+                     "/repository/ResolverDescriptor.kt")
+
+    def registry_ids(self):
+        src = src_of(self.INDEX_KT)
+        return re.findall(r'SettingsSearchEntry\(\s*id = "([^"]+)"', src)
+
+    def literal_anchor_ids(self):
+        ids = set()
+        for path in sorted(ROOT.glob("app/src/main/java/**/*.kt")):
+            src = path.read_text(encoding="utf-8")
+            # 含 $ 的是模板动态锚点（描述符字段），由 dynamic 展开对账
+            ids.update(i for i in re.findall(r'anchorId = "([^"]+)"', src)
+                       if "$" not in i)
+            ids.update(i for i in re.findall(r'SettingsAnchor\("([^"]+)"\)', src)
+                       if "$" not in i)
+        return ids
+
+    def dynamic_anchor_ids(self):
+        # 网关字段锚点由 SettingDef.key 生成：resolver.gateway.<key>
+        desc = src_of(self.DESCRIPTOR_KT)
+        gateway = desc[desc.index("val gateway"):desc.index("val direct")]
+        keys = re.findall(r'key = "([^"]+)"', gateway)
+        ids = {"resolver.gateway." + key for key in keys}
+        # 解析器卡片锚点由通道枚举生成：resolver.card.<channel 小写>
+        ids.update("resolver.card." + ch.lower() for ch in CHANNELS)
+        return ids
+
+    def test_registry_ids_unique_and_floor_only_rises(self):
+        ids = self.registry_ids()
+        self.assertEqual(len(ids), len(set(ids)), "注册表 id 重复")
+        floor = json.loads(src_of(ROOT / "scripts/guard_floor.json"))
+        self.assertIn("settings_search_entries", floor)
+        self.assertGreaterEqual(len(ids), floor["settings_search_entries"])
+        self.assertGreaterEqual(floor["settings_search_entries"], 57)
+
+    def test_every_registry_entry_has_anchor_and_no_dead_anchor(self):
+        registry = set(self.registry_ids())
+        anchors = self.literal_anchor_ids() | self.dynamic_anchor_ids()
+        self.assertEqual(registry - anchors, set(),
+                         "注册了但源码没落点，搜到也跳不过去")
+        self.assertEqual(self.literal_anchor_ids() - registry, set(),
+                         "源码有锚点但没注册，死锚点")
+
+    def test_high_frequency_pages_covered(self):
+        ids = self.registry_ids()
+        for prefix in ("playback.", "lyric.", "theme.", "cache.", "resolver."):
+            self.assertTrue(any(i.startswith(prefix) for i in ids), prefix)
+
+    def test_secret_entries_index_name_only_never_value(self):
+        src = src_of(self.INDEX_KT)
+        # 密钥条目必须标 secret；注册表不许出现任何值字段
+        self.assertGreaterEqual(src.count("secret = true"), 2)
+        for banned in ("apiKeyValue", "cardKeyValue", "state.apiKey",
+                       "state.gatewayCardKey"):
+            self.assertNotIn(banned, src, banned)
+        # 搜索 UI 不读密钥值
+        screen = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsScreen.kt")
+        self.assertNotIn("state.apiKey", screen)
+        self.assertNotIn("state.gatewayCardKey", screen)
+
+    def test_search_engine_no_regex_normalizes_and_ranks(self):
+        src = src_of(self.INDEX_KT)
+        self.assertNotIn("Regex", src, "搜索分词不许用正则")
+        self.assertIn("0xFEE0", src, "全角转半角")
+        self.assertIn("lowercase", src, "大小写规范化")
+        # 排序口径：标题 > 选项 > 说明 > 关键词，权重递减写死在引擎里
+        weights = [int(w) for w in re.findall(r"weight = (\d+)", src)]
+        self.assertEqual(weights, sorted(weights, reverse=True))
+        self.assertGreaterEqual(len(weights), 4)
+
+    def test_anchor_highlight_is_glass_fade_not_bold_or_solid(self):
+        src = src_of(self.ANCHOR_KT)
+        self.assertIn("BringIntoViewRequester", src)
+        self.assertIn("bringIntoView", src)
+        self.assertIn("glassTint", src, "玻璃高亮")
+        self.assertNotIn("FontWeight.Bold", src, "不用粗体标高亮")
+        self.assertNotIn("Color.White", src, "不用实心白框")
+
+    def test_conditional_entries_declare_required_switch(self):
+        src = src_of(self.INDEX_KT)
+        # 条件隐藏/置灰条目要标注需先开的开关（歌词动效子项等）
+        self.assertGreaterEqual(src.count("requiresSwitch ="), 6)
+
+    def test_resolver_detail_renders_from_setting_def(self):
+        src = src_of(self.RESOLVER_UI_KT)
+        for token in ("SettingDef", "SettingType.TEXT", "SettingType.SECRET",
+                      "SettingType.URI", "SettingType.BOOLEAN",
+                      "missingRequired", "ResolverDescriptors"):
+            self.assertIn(token, src, token)
+        # 平台/音质标注来自描述符，不手写平台清单
+        self.assertIn("descriptor.platforms", src)
+        self.assertIn("descriptor.qualities", src)
+
+    def test_gateway_handwritten_fields_retired(self):
+        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        for label in ('label = "BASE_URL', 'label = "API_KEY',
+                      'label = "网关卡密', 'label = "KEY_HEADER'):
+            self.assertNotIn(label, sub, "旧手写字段渲染未退役: " + label)
+        # 值读写仍走现有存储口径（ViewModel setter 不丢）
+        for setter in ("viewModel::onBaseUrl", "viewModel::onApiKey",
+                       "viewModel::onGatewayCardKey", "viewModel::onKeyHeader"):
+            self.assertIn(setter, sub + src_of(self.RESOLVER_UI_KT), setter)
+
+    def test_account_detail_shares_renderer(self):
+        accounts = src_of(
+            ROOT / "app/src/main/java/com/yieyu/music/PlatformAccountsSettings.kt")
+        self.assertIn("ResolverSettingsFields(", accounts,
+                      "账号凭据用途应共用声明式渲染器")
+        self.assertNotIn('"仅同步歌单：" +', accounts, "旧手写开关未退役")
+
+    def test_gateway_card_key_missing_badge_for_qq_kugou(self):
+        src = src_of(self.RESOLVER_UI_KT)
+        self.assertIn("MusicPlatform.QQ", src)
+        self.assertIn("MusicPlatform.KUGOU", src)
+        self.assertIn("缺", src)
+        # 有效值口径：卡密留空回退 API_KEY，不误报
+        self.assertIn("ifBlank", src)
 
 
 if __name__ == "__main__":

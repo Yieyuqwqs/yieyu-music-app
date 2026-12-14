@@ -9,7 +9,7 @@ import com.yieyu.core.domain.model.TapSensitivity
 import com.yieyu.core.domain.repository.DataUsageRepository
 import com.yieyu.core.domain.repository.ExtraAppSettings
 import com.yieyu.core.domain.repository.ExtraAppSettingsStore
-import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.domain.repository.ResolverOrder
 import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.FontStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -59,8 +59,9 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             islandLyricEnabled = prefs.islandLyricEnabled,
             hapticsEnabled = haptics,
             cacheLimitMb = prefs.cacheLimitMb,
-            resolveOrder = prefs.resolveOrder.map { it.name },
-            resolveDisabled = prefs.resolveDisabled.map { it.name },
+            // 备份写新 id 序；旧备份的枚举名恢复时由 ResolverOrder 迁移
+            resolveOrder = ResolverOrder.toIdList(prefs.resolveOrder),
+            resolveDisabled = ResolverOrder.toIdList(prefs.resolveDisabled.toList()),
             localMinDurationSec = prefs.localMinDurationSec,
             localLosslessOnly = prefs.localLosslessOnly,
             desktopLyricEnabled = desktop.enabled,
@@ -105,6 +106,7 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             smartCacheNetworkPolicy =
                 smartCache.settings.value.networkPolicy.name,
             smartCacheQuality = smartCache.settings.value.quality.name,
+            smartCacheStoreInFilesDir = smartCache.settings.value.storeInFilesDir,
             musicAlarmEnabled = alarmSettings.enabled,
             musicAlarmHour = alarmSettings.hour,
             musicAlarmMinute = alarmSettings.minute,
@@ -206,11 +208,10 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                     ?: current.islandLyricEnabled,
                 cacheLimitMb = settings.cacheLimitMb?.coerceAtLeast(0)
                     ?: current.cacheLimitMb,
-                resolveOrder = settings.resolveOrder
-                    ?.let { ResolveChannel.parseOrder(it.joinToString(",")) }
+                resolveOrder = ResolverOrder.parseList(settings.resolveOrder)
                     ?: current.resolveOrder,
                 resolveDisabled = settings.resolveDisabled
-                    ?.mapNotNull { ResolveChannel.fromName(it) }
+                    ?.mapNotNull { ResolverOrder.channelOfToken(it) }
                     ?.toSet()
                     ?: current.resolveDisabled,
                 localMinDurationSec = settings.localMinDurationSec?.coerceAtLeast(0)
@@ -328,7 +329,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         if (settings.smartCacheEnabled != null ||
             settings.smartCacheLimitMb != null ||
             settings.smartCacheNetworkPolicy != null ||
-            settings.smartCacheQuality != null
+            settings.smartCacheQuality != null ||
+            settings.smartCacheStoreInFilesDir != null
         ) {
             smartCache.updateSettings { current ->
                 com.yieyu.core.domain.model.SmartCacheSettings.sanitize(
@@ -348,6 +350,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                                 com.yieyu.core.domain.model.AudioQuality
                                     .entries.firstOrNull { it.name == name }
                             } ?: current.quality,
+                        storeInFilesDir = settings.smartCacheStoreInFilesDir
+                            ?: current.storeInFilesDir,
                     ),
                 )
             }

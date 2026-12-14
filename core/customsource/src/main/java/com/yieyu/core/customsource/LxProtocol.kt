@@ -289,7 +289,12 @@ object LxProtocol {
      * - 对象：白名单只取 {url, qmc2_ekey, expires_in}，其余字段
      *   一律不透传（脚本塞的 cookie/headers 进不了播放链）。
      *
-     * 统一校验：qmc2_ekey 出现就必须形态合法（[EncryptionInfo.create]
+     * 统一校验：字段的 JSON 类型本身就是白名单契约的一部分——
+     * url/qmc2_ekey 必须是字符串、expires_in 必须是数字，先判类型
+     * 再取内容。contentOrNull 会把数字/布尔也字符串化（123 → "123"，
+     * 恰好全是 Base64 字符集），只看内容会让 qmc2_ekey:123 冒充
+     * 合法 ekey 放行；longOrNull 同理会认字符串形态的 "3600"。
+     * qmc2_ekey 出现就必须形态合法（[EncryptionInfo.create]
      * 同一口径：≤4KB、Base64 字符集），expires_in 出现就必须是
      * 1..30 天的整数秒。任一校验不过**整份拒绝**——绝不把加密链
      * 静默降成明文链去截停明文通道（那正是旧行为的病根：ekey 被
@@ -301,18 +306,18 @@ object LxProtocol {
         val obj = runCatching {
             Json.parseToJsonElement(text) as? JsonObject
         }.getOrNull() ?: throw CustomSourceException("自定义源返回的结果不是合法对象")
-        val url = (obj["url"] as? JsonPrimitive)?.contentOrNull
+        val url = obj.stringField("url")
             ?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw CustomSourceException("自定义源返回的对象里没有 url 直链")
-        val encryption = obj["qmc2_ekey"]?.let { field ->
-            val ekey = (field as? JsonPrimitive)?.contentOrNull
-            EncryptionInfo.create(EncryptionScheme.QMC2, ekey)
+        val encryption = obj["qmc2_ekey"]?.let {
+            EncryptionInfo.create(EncryptionScheme.QMC2, obj.stringField("qmc2_ekey"))
                 ?: throw CustomSourceException(
                     "自定义源返回的 qmc2_ekey 不合法（形态/长度校验不过），整份结果已拒绝",
                 )
         }
         val expiresInSec = obj["expires_in"]?.let { field ->
-            val seconds = (field as? JsonPrimitive)?.longOrNull
+            val seconds = (field as? JsonPrimitive)
+                ?.takeIf { !it.isString }?.longOrNull
             seconds?.takeIf { it in 1..MAX_EXPIRES_IN_SEC }
                 ?: throw CustomSourceException(
                     "自定义源返回的 expires_in 不合法（应为 1..$MAX_EXPIRES_IN_SEC 的整数秒），整份结果已拒绝",
@@ -320,6 +325,10 @@ object LxProtocol {
         }
         return ScriptMusicUrl(url = url, encryption = encryption, expiresInSec = expiresInSec)
     }
+
+    /** 白名单字符串字段：非 JSON 字符串（数字/布尔/null/对象）一律当没有 */
+    private fun JsonObject.stringField(name: String): String? =
+        (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
     private val PLAY_URL = Regex("""^(https?)://([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$""", RegexOption.IGNORE_CASE)
     private const val MAX_PLAY_URL_CHARS = 16 * 1024

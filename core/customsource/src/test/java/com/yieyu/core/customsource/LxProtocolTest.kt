@@ -318,6 +318,26 @@ class ScriptHeaderTest {
         }
     }
 
+    @Test
+    fun parseMusicUrlResult_wrongJsonTypesRejected() {
+        // JSON 类型是白名单契约的一部分：contentOrNull 会把数字/布尔
+        // 字符串化（123→"123"、true→"true"，恰好都是 Base64 字符集），
+        // 只看内容会让非字符串 ekey 冒充合法密钥；expires_in 反之
+        // 只认数字、不认字符串形态的秒数。
+        for (raw in listOf(
+            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":true}",
+            "{\"url\":123}",
+            "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":\"3600\"}",
+        )) {
+            try {
+                LxProtocol.parseMusicUrlResult(raw)
+                fail("字段 JSON 类型不对 应整份拒绝: $raw")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.isNotBlank())
+            }
+        }
+    }
+
     // ---- updateAlert 的 updateUrl 格式/长度校验 ----
 
     @Test

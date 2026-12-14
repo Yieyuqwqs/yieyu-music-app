@@ -1,6 +1,9 @@
 package com.yieyu.core.ui
 
 import androidx.compose.ui.graphics.Color
+import com.yieyu.core.domain.lyric.lyricFeatherFactor
+import com.yieyu.core.domain.lyric.lyricFeatherHalfWidthPx
+import com.yieyu.core.domain.lyric.lyricGraphemes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

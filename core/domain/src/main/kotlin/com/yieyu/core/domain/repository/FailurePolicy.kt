@@ -125,10 +125,16 @@ data class FailurePolicy(
     }
 }
 
-/** 一次解析尝试：某个解析通道 × 某个音质档（计划的一维元素） */
+/**
+ * 一次解析尝试：某个解析器 × 某个音质档（计划的一维元素）。
+ * [resolverId] 是具体解析器身份（account:<platform>/gateway/
+ * script:<id>/direct-anon:<platform>，见 ResolverIds）；缺省为
+ * 通道槽位 id，供不关心具体身份的旧构造点用，计划生成恒填具体 id。
+ */
 data class ResolveAttempt(
     val channel: ResolveChannel,
     val quality: AudioQuality,
+    val resolverId: String = channel.slotId,
 )
 
 /** 请求档往下的音质梯子（含请求档本身，到底 STANDARD） */
@@ -154,13 +160,14 @@ fun AudioQuality.ladderFrom(): List<AudioQuality> =
  */
 object AttemptPlan {
 
-    /** 基础尝试（预取用）：首选通道 × 请求档，只此一次不展开失败步 */
+    /** 基础尝试（预取用）：首选候选 × 请求档，只此一次不展开失败步 */
     fun basic(
-        channels: List<ResolveChannel>,
+        candidates: List<ResolverCandidate>,
         requestedQuality: AudioQuality,
     ): List<ResolveAttempt> =
-        channels.firstOrNull()?.let { listOf(ResolveAttempt(it, requestedQuality)) }
-            ?: emptyList()
+        candidates.firstOrNull()?.let {
+            listOf(ResolveAttempt(it.channel, requestedQuality, it.resolverId))
+        } ?: emptyList()
 
     /**
      * 该尝试是否已被计划里同通道的更高档尝试覆盖：通道内部梯子
@@ -171,32 +178,36 @@ object AttemptPlan {
         attempt: ResolveAttempt,
         planned: List<ResolveAttempt>,
     ): Boolean = attempt.channel.internalLadder && planned.any {
-        it.channel == attempt.channel &&
+        it.resolverId == attempt.resolverId &&
             it.quality.ordinal > attempt.quality.ordinal
     }
 
     fun build(
-        channels: List<ResolveChannel>,
+        candidates: List<ResolverCandidate>,
         requestedQuality: AudioQuality,
         policy: FailurePolicy,
         resumeAfter: ResolveAttempt? = null,
     ): List<ResolveAttempt> {
-        // 结构边界：没有可用通道就没有计划，组装层如实报未接入/全关
-        if (channels.isEmpty()) return emptyList()
+        // 结构边界：没有可用候选就没有计划，组装层如实报未接入/全关
+        if (candidates.isEmpty()) return emptyList()
         val qualities = when {
             policy.degradeQualityActive -> requestedQuality.ladderFrom()
             else -> listOf(requestedQuality)
         }
-        val effectiveChannels = when {
-            policy.switchServiceActive -> channels
-            else -> channels.take(1)
+        val effective = when {
+            policy.switchServiceActive -> candidates
+            else -> candidates.take(1)
         }
         val expanded = when (policy.activeResolveSteps.firstOrNull()) {
-            FailureStep.DEGRADE_QUALITY -> effectiveChannels.flatMap { channel ->
-                qualities.map { quality -> ResolveAttempt(channel, quality) }
+            FailureStep.DEGRADE_QUALITY -> effective.flatMap { candidate ->
+                qualities.map { quality ->
+                    ResolveAttempt(candidate.channel, quality, candidate.resolverId)
+                }
             }
             else -> qualities.flatMap { quality ->
-                effectiveChannels.map { channel -> ResolveAttempt(channel, quality) }
+                effective.map { candidate ->
+                    ResolveAttempt(candidate.channel, quality, candidate.resolverId)
+                }
             }
         }
         val plan = expanded.fold(mutableListOf<ResolveAttempt>()) { planned, attempt ->

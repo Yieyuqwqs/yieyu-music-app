@@ -9,7 +9,7 @@ import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.model.MonoMode
 import com.yieyu.core.domain.model.PodcastBookmark
 import com.yieyu.core.domain.model.PodcastChapter
-import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.FailurePolicy
 import com.yieyu.core.domain.repository.ResolveAttempt
@@ -688,10 +688,11 @@ interface MusicPlayer {
     fun setIslandLyric(json: String?, songKey: String?) = Unit
 
     /**
-     * 声音打断策略三档（暂停续播 / 压低音量 / 共同播放）+ 耳机拔出暂停。
-     * 持久化且立即生效；默认空实现给 fake/替身。
+     * 声音打断配置（策略三档 / 耳机拔出暂停 / duck 目标音量）。
+     * 持久化且立即生效，压低中改百分比平滑滑到新目标；
+     * 默认空实现给 fake/替身。
      */
-    fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) = Unit
+    fun setAudioFocusConfig(config: AudioFocusConfig) = Unit
 
     /**
      * 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，

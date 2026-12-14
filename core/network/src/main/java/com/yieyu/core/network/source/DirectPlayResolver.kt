@@ -100,7 +100,9 @@ class DirectPlayResolver @Inject constructor(
         val cookie = accountStore.cookieForPurpose(MusicPlatform.QQ, CredentialPurpose.RESOLVE)
         val musickey = CookieHeaders.value(cookie, "qm_keyst")
             ?: CookieHeaders.value(cookie, "qqmusic_key")
-        val uin = accountStore.extra(MusicPlatform.QQ, "uin")
+        val uin = accountStore.extra(
+            MusicPlatform.QQ, "uin", CredentialPurpose.RESOLVE,
+        )
             ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
         // 门槛认凭据本身，不认派生登录态：expired 标志可能被瞬时
         // 失败毒化（cookie 完好却标过期），凭据在就发 vkey 让服务端
@@ -166,8 +168,7 @@ class DirectPlayResolver @Inject constructor(
         val hash = song.id.trim().lowercase()
         if (hash.isEmpty()) throw SourceError(400, "这首歌没有酷狗 hash")
         // 用途「用于解析」关掉时按匿名走：不发 wwwapi 登录权益请求
-        val loggedIn = accountStore.account(MusicPlatform.KUGOU).isLoggedIn &&
-            accountStore.credentialUse(MusicPlatform.KUGOU).allowResolve
+        val loggedIn = accountStore.canResolve(MusicPlatform.KUGOU)
         // encode_album_audio_id 的来源是随歌保存的 alt id（搜索/
         // 歌单的 album_audio_id）；缺失/占位/脏形态判不可用，
         // 不发空值 wwwapi 请求，正确降级 playInfo（见 KugouWwwapi）
@@ -248,7 +249,10 @@ class DirectPlayResolver @Inject constructor(
                 dfid = CookieHeaders.value(cookie, "dfid") ?: "-",
                 token = CookieHeaders.value(cookie, "token") ?: "",
                 userid = CookieHeaders.value(cookie, "userid")
-                    ?: accountStore.extra(MusicPlatform.KUGOU, "userid")
+                    ?: accountStore.extra(
+                        MusicPlatform.KUGOU, "userid",
+                        CredentialPurpose.RESOLVE,
+                    )
                     ?: "0",
             ),
             MusicPlatform.KUGOU.label,
@@ -345,9 +349,7 @@ class DirectPlayResolver @Inject constructor(
             is QishuiPlayResult.Full -> result.resolved
             is QishuiPlayResult.PreviewOnly -> throw SourceError(
                 403,
-                if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn &&
-                    accountStore.credentialUse(MusicPlatform.QISHUI).allowResolve
-                ) {
+                if (accountStore.canResolve(MusicPlatform.QISHUI)) {
                     "汽水这首已登录仍只有 ${result.previewSeconds} 秒试听" +
                         "（可能需会员，或登录已过期请重新扫码）"
                 } else if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn) {
@@ -381,8 +383,7 @@ class DirectPlayResolver @Inject constructor(
             json = json,
             requested = quality,
             country = country,
-            loggedIn = accountStore.account(MusicPlatform.JOOX).isLoggedIn &&
-                accountStore.credentialUse(MusicPlatform.JOOX).allowResolve,
+            loggedIn = accountStore.canResolve(MusicPlatform.JOOX),
         )
     }
 

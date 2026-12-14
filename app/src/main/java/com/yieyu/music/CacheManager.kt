@@ -16,9 +16,10 @@ import javax.inject.Singleton
  * 设置页的缓存占用分类。口径写在明处，不凑数：
  * - [playbackBytes]：流式播放本身没有磁盘媒体缓存，恒为 0；
  *   播放链接缓存只在内存里（[cachedUrlCount] 条），不占磁盘。
- * - [smartBytes]：智能离线缓存（常听歌本地文件）。它有自己的上限
- *   淘汰与清理入口（下载页智能缓存板块），通用清缓存不碰它，
- *   也不计入「可清理缓存合计」。
+ * - [smartBytes]：智能离线缓存（常听歌本地文件，位置见
+ *   [smartInFilesDir]）。它有自己的上限淘汰与清理入口（下载页
+ *   智能缓存板块），通用清缓存不碰它，也不计入「可清理缓存
+ *   合计」——单独展示、单独管理，合计只算通用可清理部分。
  * - [coverBytes]：通知栏封面缓存（cacheDir/artwork）+ Coil 图片磁盘缓存。
  * - [downloadBytes]：用户 SAF 下载目录里与任务对得上的文件真实大小。
  *   它不是缓存——清理缓存绝不碰它，删除走单独确认的入口。
@@ -27,6 +28,8 @@ import javax.inject.Singleton
 data class CacheUsage(
     val playbackBytes: Long = 0L,
     val smartBytes: Long = 0L,
+    /** 智能离线是否存应用专属空间（filesDir，系统清缓存不删） */
+    val smartInFilesDir: Boolean = false,
     val coverBytes: Long = 0L,
     val downloadBytes: Long = 0L,
     val otherBytes: Long = 0L,
@@ -49,7 +52,8 @@ data class CacheUsage(
  * 2. 正在播放的封面保留（删了通知栏立刻没图）；
  * 3. 1 分钟内动过的文件跳过（可能正在写，删了会写出半截文件）；
  * 4. 只删 cacheDir / externalCacheDir 里的东西，filesDir（主题背景、
- *    崩溃日志、用户数据）一概不碰。
+ *    崩溃日志、用户数据、存专属空间的智能离线）一概不碰；
+ *    cacheDir 里的智能离线目录同样整目录保护。
  */
 @Singleton
 class CacheManager @Inject constructor(
@@ -59,6 +63,7 @@ class CacheManager @Inject constructor(
     private val urlResolver: UrlResolver,
     private val artworkCache: ArtworkCache,
     private val player: MusicPlayer,
+    private val offlineAudioCache: OfflineAudioCache,
 ) {
 
     /** 同步统计（文件遍历 + SAF 查询），调用方放 IO 线程 */
@@ -66,14 +71,21 @@ class CacheManager @Inject constructor(
         val downloadUsage = catching { downloads.downloadFilesUsage() }.getOrNull()
         val artworkBytes = artworkCache.sizeBytes()
         val coilBytes = imageLoaderHolder.diskCacheSizeBytes()
-        val smartBytes = dirSize(File(context.cacheDir, OfflineAudioCache.DIR_NAME))
+        // 智能离线位置以 store 为准（cacheDir/filesDir 二选一），
+        // 统计认当前目录，不按固定路径猜
+        val smartInFilesDir = offlineAudioCache.storeInFilesDir.value
+        val smartBytes = dirSize(offlineAudioCache.currentDir())
         val cacheTotal = dirSize(context.cacheDir) + dirSize(context.externalCacheDir)
         // Coil 默认磁盘缓存在 cacheDir/image_cache，已含在 cacheTotal 里；
-        // other = 总量减去封面与智能缓存，减出负数说明口径对不上，钳到 0 不报假数
-        val other = (cacheTotal - artworkBytes - coilBytes - smartBytes).coerceAtLeast(0L)
+        // 智能离线在 filesDir 时不在 cacheTotal 内，不能再减一次；
+        // other 减出负数说明口径对不上，钳到 0 不报假数
+        val smartInCacheTotal = if (smartInFilesDir) 0L else smartBytes
+        val other =
+            (cacheTotal - artworkBytes - coilBytes - smartInCacheTotal).coerceAtLeast(0L)
         return CacheUsage(
             playbackBytes = 0L,
             smartBytes = smartBytes,
+            smartInFilesDir = smartInFilesDir,
             coverBytes = artworkBytes + coilBytes,
             downloadBytes = downloadUsage?.bytes ?: 0L,
             otherBytes = other,

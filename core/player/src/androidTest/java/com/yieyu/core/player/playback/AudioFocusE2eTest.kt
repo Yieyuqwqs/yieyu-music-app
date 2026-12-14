@@ -85,7 +85,11 @@ class AudioFocusE2eTest {
     ): AudioInterruptionController {
         lateinit var created: AudioInterruptionController
         instrumentation.runOnMainSync {
-            created = AudioInterruptionController(context, behavior, true, recorder)
+            created = AudioInterruptionController(
+                context,
+                com.yieyu.core.domain.repository.AudioFocusConfig(behavior = behavior),
+                recorder,
+            )
             created.onUserPlay()
         }
         controllers += created

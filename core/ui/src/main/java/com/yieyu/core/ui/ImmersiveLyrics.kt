@@ -34,8 +34,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yieyu.core.domain.lyric.lyricRippleDelayMs
+import com.yieyu.core.domain.model.LyricEffects
 import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLineKind
+import com.yieyu.core.domain.model.lyricEffects
 import com.yieyu.core.domain.util.DuetVoice
 import com.yieyu.core.domain.util.LyricTiming
 
@@ -87,9 +90,11 @@ fun ImmersiveLyrics(
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
-    // 换行重组时不重算词色：只随令牌/高亮覆盖变化
-    val wordColors = remember(tokens, highlight) {
-        settings.lyricWordColors(tokens.accent, tokens.onBackground, highlight)
+    // 动效只读 LyricEffects 唯一派生；settings 仍管字号/居中/显示开关
+    val effects = settings.lyricEffects()
+    // 换行重组时不重算词色：只随动效/令牌/高亮覆盖变化
+    val wordColors = remember(effects, tokens.accent, tokens.onBackground, highlight) {
+        effects.lyricWordColors(tokens.accent, tokens.onBackground, highlight)
     }
     val activeColor = wordColors.sung
     val baseColor = tokens.onBackground
@@ -157,7 +162,7 @@ fun ImmersiveLyrics(
         val itemSpacingDp = (12.5f * settings.lyricLineSpacing).dp
         // 手动浏览状态由锚点列回报：浏览清晰（模糊清零/透明拉满）用
         var manualScrolling by remember(linesKey) { mutableStateOf(false) }
-        val browsingClear = manualScrolling && settings.lyricBrowseClearEnabled
+        val browsingClear = manualScrolling && effects.browseClearEnabled
 
         when {
             sortedLines.isEmpty() -> {
@@ -204,12 +209,9 @@ fun ImmersiveLyrics(
                 estimatedLinePx = with(density) { 64.dp.toPx() },
                 preludeHeightPx = with(density) { 22.dp.toPx() },
                 itemSpacingPx = with(density) { itemSpacingDp.toPx() },
-                animationEnabled = settings.lyricAnimationEnabled,
-                scrollDurationMs = settings.lyricScrollDurationMs,
-                staggerEnabled = settings.lyricStaggerScrollEnabled,
-                staggerDelayMs = settings.lyricStaggerDelayMs,
+                effects = effects,
                 modifier = Modifier.fillMaxSize()
-                    .lyricEntrance(linesKey, surface = "immersive"),
+                    .lyricEntrance(linesKey, effects, surface = "immersive"),
                 onManualScrollingChanged = { manualScrolling = it },
                 preludeContent = {
                     Box(
@@ -226,11 +228,11 @@ fun ImmersiveLyrics(
                             label = "prelude-dots",
                         )
                         Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
-                            InterludeDots(color = activeColor)
+                            InterludeDots(color = activeColor, effects = effects)
                         }
                     }
                 },
-            ) { index, manual, programmatic ->
+            ) { index, manual, programmatic, originalCenterModifier ->
                 val line = sortedLines[index]
                 Column(horizontalAlignment = Alignment.Start) {
                     val isActive = index == activeIndex
@@ -252,6 +254,8 @@ fun ImmersiveLyrics(
                         holdRadius = manual,
                         instantRadius = programmatic,
                         browsingClear = browsingClear,
+                        effects = effects,
+                        originalCenterModifier = originalCenterModifier,
                         onSeek = onLineClick?.let {
                             remember(line.timeMs) {
                                 { currentOnLineClick?.invoke(line.timeMs) }
@@ -278,7 +282,7 @@ fun ImmersiveLyrics(
                             label = "interlude-dots",
                         )
                         Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                            InterludeDots(color = activeColor)
+                            InterludeDots(color = activeColor, effects = effects)
                         }
                     }
                 }
@@ -304,17 +308,18 @@ private fun LyricLineItem(
     holdRadius: Boolean,
     instantRadius: Boolean,
     browsingClear: Boolean,
+    effects: LyricEffects,
+    originalCenterModifier: Modifier,
     onSeek: (() -> Unit)?,
     onDoubleTapToggle: (() -> Unit)?,
 ) {
-    val settings = LocalYieYuTokens.current.settings
     // Apple Music 焦点梯度：当前行缩放约 1.08、alpha=1；邻行 0.5、d2=0.35、远行 0.25。
     // alpha/scale 以 State 传给焦点层，只在 graphicsLayer 阶段读，不重组行内容。
     // 浏览清晰中 alpha 全行拉满，找词时不靠猜。
     val scale = animateFloatAsState(
         targetValue = when {
-            isActive && settings.lyricAnimationEnabled ->
-                1f + 0.08f * settings.lyricAnimationIntensity
+            isActive && effects.animationEnabled ->
+                1f + 0.08f * effects.intensity
             else -> 1f
         },
         // 无过冲 tween：弹簧回弹会让当前行放大后又缩回去，看着像回跳；
@@ -323,9 +328,8 @@ private fun LyricLineItem(
             durationMillis = 320,
             delayMillis = lyricRippleDelayMs(
                 distance = distance,
-                staggerDelayMs = settings.lyricStaggerDelayMs,
-                enabled = settings.lyricAnimationEnabled &&
-                    settings.lyricStaggerScrollEnabled && !browsingClear,
+                staggerDelayMs = effects.staggerDelayMs,
+                enabled = effects.rippleEnabled && !browsingClear,
             ).toInt(),
         ),
         label = "lyric-scale",
@@ -337,16 +341,15 @@ private fun LyricLineItem(
         },
         animationSpec = tween(
             durationMillis = when {
-                settings.lyricAnimationEnabled -> 320
+                effects.animationEnabled -> 320
                 else -> 0
             },
             // 透明度阶梯级联延迟与锚点 ripple 同口径；
             // 浏览清晰拉满不延迟，找词不靠等
             delayMillis = lyricRippleDelayMs(
                 distance = distance,
-                staggerDelayMs = settings.lyricStaggerDelayMs,
-                enabled = settings.lyricAnimationEnabled &&
-                    settings.lyricStaggerScrollEnabled && !browsingClear,
+                staggerDelayMs = effects.staggerDelayMs,
+                enabled = effects.rippleEnabled && !browsingClear,
             ).toInt(),
         ),
         label = "lyric-alpha",
@@ -389,6 +392,7 @@ private fun LyricLineItem(
                 distance = distance,
                 alpha = alpha,
                 scale = scale,
+                effects = effects,
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
             )
@@ -405,6 +409,11 @@ private fun LyricLineItem(
                 bottom = 4.dp,
             ),
     ) {
+        // 锚点对齐原文子块中心：原文优先，原词关时对齐首个
+        // 实际渲染的行种（用户正在读的那行），不上报整块中心
+        val anchorKind = display.lineKinds
+            .firstOrNull { it == LyricLineKind.ORIGINAL }
+            ?: display.lineKinds.first()
         // 原词/翻译/罗马音按用户顺序渲染，关掉的种类不在表里；
         // 全关时策略表兜底原词，不留空白行
         display.lineKinds.forEach { kind ->
@@ -452,6 +461,7 @@ private fun LyricLineItem(
                         isActive = isActive,
                         words = line.words,
                         positionState = positionState,
+                        effects = effects,
                         activeColor = currentColor,
                         dimColor = unsungColor,
                         plainColor = when {
@@ -466,6 +476,10 @@ private fun LyricLineItem(
                         textAlign = textAlign,
                         // 字重恒定：切换字重会改字宽/换行、行高跟着跳
                         fontWeight = FontWeight.SemiBold,
+                        modifier = when {
+                            kind == anchorKind -> originalCenterModifier
+                            else -> Modifier
+                        },
                     )
                     when (display.furiganaMode) {
                         LyricFuriganaMode.BELOW -> furigana?.let { annotation ->
@@ -499,7 +513,12 @@ private fun LyricLineItem(
                         fontFamily = fontFamily,
                         color = currentColor.copy(alpha = translationAlpha),
                         textAlign = textAlign,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 2.dp).then(
+                            when {
+                                kind == anchorKind -> originalCenterModifier
+                                else -> Modifier
+                            },
+                        ),
                     )
                 }
                 // 音译槽位同理恒高：有音译的行恒占一行，只淡入淡出
@@ -519,7 +538,12 @@ private fun LyricLineItem(
                         fontFamily = fontFamily,
                         color = baseColor.copy(alpha = romaAlpha),
                         textAlign = textAlign,
-                        modifier = Modifier.padding(top = 1.dp),
+                        modifier = Modifier.padding(top = 1.dp).then(
+                            when {
+                                kind == anchorKind -> originalCenterModifier
+                                else -> Modifier
+                            },
+                        ),
                     )
                 }
             }

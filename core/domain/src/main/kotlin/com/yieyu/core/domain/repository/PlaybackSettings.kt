@@ -9,13 +9,59 @@ import com.yieyu.core.domain.model.AudioQuality
  * - [NONE] 共同播放：不请求音频焦点，和别的 App 一起响；
  * - [PAUSE] 暂停播放：抢焦点；被临时打断（来电/导航）暂停、焦点回来自动续播，
  *   被永久抢走（别的播放器开播）暂停且不自动续播；
- * - [DUCK] 压低音量：可压低的临时打断（导航提示音这类）只把音量压到约 20%
- *   继续播、提示结束恢复；不可压低的临时打断（来电）仍暂停并在结束后自动续播。
+ * - [DUCK] 压低音量：可压低的临时打断（导航提示音这类）只把音量压到
+ *   用户设定的百分比（[AudioFocusConfig.duckPercent]，默认 20%）继续播、
+ *   提示结束恢复；不可压低的临时打断（来电）仍暂停并在结束后自动续播。
  */
 enum class AudioFocusBehavior(val label: String) {
     NONE("共同播放"),
     PAUSE("暂停播放"),
     DUCK("压低音量"),
+}
+
+/**
+ * 声音打断配置（行为 + 耳机拔出 + duck 目标音量收成一个对象，
+ * 设置模型/持久化/备份/ViewModel/播放器参数传递全走它，不再
+ * 三个参数到处传）。
+ *
+ * duck 百分比只在 Controller 层把 Policy 的压低目标映射成
+ * 用户值：Policy/TLA 状态机只认「压低/不压低」两态，28 条
+ * 不变量不因音量数值变化而动。默认 20% 与旧固定系数同口径，
+ * 存量用户听感不变；范围 5%–80%（再低等于静音、再高压不住
+ * 导航语音，都不是 duck 的本意）。
+ */
+data class AudioFocusConfig(
+    val behavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
+    /**
+     * 耳机拔出 / 蓝牙断开（AUDIO_BECOMING_NOISY）时自动暂停。
+     * 默认开：不暂停的话声音会突然从外放窜出来。重新插上不自动出声，
+     * 避免耳机没戴好就响。与焦点策略独立（共同播放时也生效）。
+     */
+    val pauseOnNoisy: Boolean = true,
+    /** DUCK 档压低到的音量百分比（5–80，默认 20） */
+    val duckPercent: Int = DEFAULT_DUCK_PERCENT,
+) {
+    /** 钳制后的压低系数；脏值不经 normalized 也喂不出界 */
+    val duckFactor: Float
+        get() = duckPercent.coerceIn(MIN_DUCK_PERCENT, MAX_DUCK_PERCENT) / 100f
+
+    fun normalized(): AudioFocusConfig = copy(
+        duckPercent = duckPercent.coerceIn(MIN_DUCK_PERCENT, MAX_DUCK_PERCENT),
+    )
+
+    /**
+     * Policy 目标系数 → 实际下发系数：压低态（<1）映射成用户
+     * 百分比，未压低（1）与脏输入原样不压——改百分比不能把
+     * 正常播放的音量压下去。
+     */
+    fun mapDuckTarget(policyFactor: Float): Float =
+        if (policyFactor.isFinite() && policyFactor < 1f) duckFactor else 1f
+
+    companion object {
+        const val MIN_DUCK_PERCENT = 5
+        const val MAX_DUCK_PERCENT = 80
+        const val DEFAULT_DUCK_PERCENT = 20
+    }
 }
 
 /**
@@ -48,14 +94,8 @@ data class PlaybackOptions(
     val autoSkipOnError: Boolean = true,
     /** 失败三步策略（换服务/降质/跳歌可排序可开关，见 FailurePolicy） */
     val failurePolicy: FailurePolicy = FailurePolicy.DEFAULT,
-    /** 其他应用播放时：共同播放 / 暂停播放 / 压低音量 */
-    val audioFocus: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
-    /**
-     * 耳机拔出 / 蓝牙断开（AUDIO_BECOMING_NOISY）时自动暂停。
-     * 默认开：不暂停的话声音会突然从外放窜出来。重新插上不自动出声，
-     * 避免耳机没戴好就响。与焦点策略独立（共同播放时也生效）。
-     */
-    val pauseOnNoisy: Boolean = true,
+    /** 声音打断配置：其他应用出声时行为 / 耳机拔出暂停 / duck 目标音量 */
+    val audioFocusConfig: AudioFocusConfig = AudioFocusConfig(),
     /** 冷启动后，如果上次有队列，自动接着播 */
     val autoPlayOnStart: Boolean = false,
     /** 倍速（保调，Media3 Sonic）：0.5-2.0 */
@@ -128,6 +168,7 @@ data class PlaybackOptions(
 
     /** 钳制全部数值：持久化被写脏 / NaN 时回退安全值，绝不把非法值喂给播放器 */
     fun normalized(): PlaybackOptions = copy(
+        audioFocusConfig = audioFocusConfig.normalized(),
         failurePolicy = failurePolicy.normalized(),
         autoSkipOnError = failurePolicy.normalized().skipEnabled,
         speed = if (speed.isFinite()) speed.coerceIn(0.5f, 2f) else 1f,

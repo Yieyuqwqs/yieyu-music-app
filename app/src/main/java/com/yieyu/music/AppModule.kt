@@ -2,17 +2,21 @@ package com.yieyu.music
 
 import android.content.Context
 import android.util.Log
-import com.yieyu.core.domain.model.PlayUrl
+import com.yieyu.core.customsource.CustomSourceStore
+import com.yieyu.core.customsource.LxProtocol
 import com.yieyu.core.domain.model.AudioQuality
+import com.yieyu.core.domain.model.PlayUrl
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.AttemptPlan
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.FailurePolicy
+import com.yieyu.core.domain.repository.PlatformAccountRepository
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.domain.repository.ResolveAttempt
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.ResolvePlan
 import com.yieyu.core.domain.repository.ScriptContentProvider
+import com.yieyu.core.domain.repository.canResolve
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
@@ -121,6 +125,8 @@ abstract class AppModule {
             getPlayUrl: GetPlayUrlUseCase,
             channelProviders: Set<@JvmSuppressWildcards ChannelPlayUrlProvider>,
             playbackSettings: PlaybackSettings,
+            accountRepository: PlatformAccountRepository,
+            customSourceStore: CustomSourceStore,
         ): PlayUrlProvider = object : PlayUrlProvider {
 
             override fun failurePolicy(): FailurePolicy =
@@ -171,8 +177,22 @@ abstract class AppModule {
                     )
                 }
                 // 通道序（ResolvePlan 纯函数，按歌的平台）：默认序能用的打头，
-                // 用户排过序按其顺序。失败步在此之上展开音质维度成一维计划。
-                val plan = ResolvePlan.of(order, disabled, song.source)
+                // 用户排过序按其顺序。账号候选入列由 canResolve 单点派生
+                // （已登录 && allowResolve && 有直连），占直连槽位、不多打
+                // 请求；脚本槽位带首个启用且声明该平台的脚本 id。
+                // 失败步在此之上展开音质维度成一维计划。
+                val plan = ResolvePlan.of(
+                    order, disabled, song.source,
+                    accountCanResolve = canResolve(
+                        accountRepository.accounts.value[song.source],
+                        accountRepository.credentialUse(song.source),
+                    ),
+                    scriptId = LxProtocol.codeOf(song.source)?.let { code ->
+                        customSourceStore.sources.value.firstOrNull {
+                            it.enabled && code in it.musicUrlCodes
+                        }?.id
+                    },
+                )
                 if (plan.channels.isEmpty()) {
                     throw IllegalStateException(
                         if (song.source.searchable) {
@@ -185,14 +205,16 @@ abstract class AppModule {
                 }
                 val attempts = when (mode) {
                     ResolveExecuteMode.PLAN -> AttemptPlan.build(
-                        channels = plan.channels,
+                        candidates = plan.candidates,
                         requestedQuality = quality,
                         policy = failurePolicy(),
                         resumeAfter = resumeAfter,
                     )
-                    ResolveExecuteMode.CHANNELS ->
-                        plan.channels.map { ResolveAttempt(it, quality) }
-                    ResolveExecuteMode.BASIC -> AttemptPlan.basic(plan.channels, quality)
+                    ResolveExecuteMode.CHANNELS -> plan.candidates.map {
+                        ResolveAttempt(it.channel, quality, it.resolverId)
+                    }
+                    ResolveExecuteMode.BASIC ->
+                        AttemptPlan.basic(plan.candidates, quality)
                 }
                 if (attempts.isEmpty()) {
                     // 流失败续走时计划已走完：如实失败，播放器收尾跳歌/报错
@@ -202,7 +224,7 @@ abstract class AppModule {
                 }
                 logInfo(
                     "resolve plan attempts=" + attempts.joinToString(",") {
-                        "${it.channel.name}@${it.quality.name}"
+                        "${it.resolverId}@${it.quality.name}"
                     },
                 )
                 val chainStartedAt = System.currentTimeMillis()

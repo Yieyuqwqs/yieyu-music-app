@@ -13,6 +13,7 @@ assert 数）。形式化证明的界与断言由 formal 门禁自身守卫，
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -38,9 +39,20 @@ def count_kotlin_tests():
     return {"kotlin_tests": tests, "kotlin_asserts": asserts}
 
 
+def count_settings_search_entries():
+    """设置搜索注册表条目数：地板只涨，删条目先在这里红。"""
+    index = ROOT / "app/src/main/java/com/yieyu/music/SettingsSearchIndex.kt"
+    if not index.exists():
+        return {"settings_search_entries": 0}
+    src = index.read_text(encoding="utf-8")
+    return {"settings_search_entries":
+            len(re.findall(r'SettingsSearchEntry\(\s*id = "', src))}
+
+
 def main():
     floor = json.loads(FLOOR_PATH.read_text(encoding="utf-8"))
-    actual = {**count_python_guard(), **count_kotlin_tests()}
+    actual = {**count_python_guard(), **count_kotlin_tests(),
+              **count_settings_search_entries()}
     failures = [
         f"{key}: 实际 {actual[key]} < 下限 {floor[key]}（断言/测试被删减？）"
         for key in sorted(floor)

@@ -541,7 +541,7 @@ class PlatformLoginClient @Inject constructor(
     // ---------------------------------------------------------------- 探活 / 歌单
 
     override suspend fun refreshAccount(platform: MusicPlatform): PlatformAccount {
-        val cookie = store.cookie(platform) ?: return store.account(platform)
+        val cookie = store.cookieForProbe(platform) ?: return store.account(platform)
         try {
             when (platform) {
                 MusicPlatform.NETEASE -> {
@@ -587,7 +587,7 @@ class PlatformLoginClient @Inject constructor(
                     }
                 }
                 MusicPlatform.QQ -> {
-                    val uin = store.extra(platform, "uin")
+                    val uin = store.extraForProbe(platform, "uin")
                         ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
                     if (!uin.isNullOrBlank()) {
                         val root = getJson(
@@ -652,7 +652,9 @@ class PlatformLoginClient @Inject constructor(
      */
     private suspend fun qqMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.QQ)
-        val uin = store.extra(MusicPlatform.QQ, "uin")
+        val uin = store.extra(
+            MusicPlatform.QQ, "uin", CredentialPurpose.SYNC_PLAYLISTS,
+        )
             ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
             ?: throw PlatformLoginException("没拿到 QQ 账号 id，登录可能已过期，请重新登录")
         val headers = mapOf("Referer" to "https://y.qq.com/", "Cookie" to cookie)
@@ -691,7 +693,9 @@ class PlatformLoginClient @Inject constructor(
      */
     private suspend fun kugouMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.KUGOU)
-        val userid = store.extra(MusicPlatform.KUGOU, "userid")
+        val userid = store.extra(
+            MusicPlatform.KUGOU, "userid", CredentialPurpose.SYNC_PLAYLISTS,
+        )
             ?: CookieHeaders.value(cookie, "userid")
         val token = CookieHeaders.value(cookie, "token")
         if (userid.isNullOrBlank() || token.isNullOrBlank()) {
@@ -749,7 +753,9 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun bilibiliMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.BILIBILI)
         val headers = mapOf("Referer" to "https://space.bilibili.com/", "Cookie" to cookie)
-        var mid = store.extra(MusicPlatform.BILIBILI, "mid")
+        var mid = store.extra(
+            MusicPlatform.BILIBILI, "mid", CredentialPurpose.SYNC_PLAYLISTS,
+        )
         if (mid.isNullOrBlank()) {
             val nav = getJson(
                 "https://api.bilibili.com/x/web-interface/nav",
@@ -809,10 +815,15 @@ class PlatformLoginClient @Inject constructor(
 
     private suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.NETEASE)
-        var uid = store.extra(MusicPlatform.NETEASE, "uid")
+        var uid = store.extra(
+            MusicPlatform.NETEASE, "uid", CredentialPurpose.SYNC_PLAYLISTS,
+        )
         if (uid.isNullOrBlank()) {
             refreshAccount(MusicPlatform.NETEASE)
-            uid = store.extra(MusicPlatform.NETEASE, "uid")
+            uid = store.extra(
+                MusicPlatform.NETEASE, "uid",
+                CredentialPurpose.SYNC_PLAYLISTS,
+            )
         }
         if (uid.isNullOrBlank()) {
             throw PlatformLoginException("没拿到网易云账号 id，登录可能已过期，请重新登录")

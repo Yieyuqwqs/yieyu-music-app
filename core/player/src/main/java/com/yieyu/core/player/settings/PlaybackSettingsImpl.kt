@@ -3,6 +3,7 @@ package com.yieyu.core.player.settings
 import android.content.Context
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.AudioFocusBehavior
+import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.FailurePolicy
 import com.yieyu.core.domain.repository.FailureStep
@@ -28,10 +29,18 @@ class PlaybackSettingsImpl @Inject constructor(
 
     override fun options(): PlaybackOptions = PlaybackOptions(
         failurePolicy = storedFailurePolicy(),
-        audioFocus = runCatching {
-            AudioFocusBehavior.valueOf(prefs.getString(KEY_AUDIO_FOCUS, null) ?: AUDIO_FOCUS_DEFAULT)
-        }.getOrDefault(AudioFocusBehavior.PAUSE),
-        pauseOnNoisy = prefs.getBoolean(KEY_PAUSE_ON_NOISY, true),
+        audioFocusConfig = AudioFocusConfig(
+            behavior = runCatching {
+                AudioFocusBehavior.valueOf(
+                    prefs.getString(KEY_AUDIO_FOCUS, null) ?: AUDIO_FOCUS_DEFAULT,
+                )
+            }.getOrDefault(AudioFocusBehavior.PAUSE),
+            pauseOnNoisy = prefs.getBoolean(KEY_PAUSE_ON_NOISY, true),
+            duckPercent = prefs.getInt(
+                KEY_DUCK_PERCENT,
+                AudioFocusConfig.DEFAULT_DUCK_PERCENT,
+            ),
+        ),
         autoPlayOnStart = prefs.getBoolean(KEY_AUTO_PLAY, false),
         speed = prefs.getFloat(KEY_SPEED, 1f),
         pitchSemitones = prefs.getInt(KEY_PITCH, 0),
@@ -63,8 +72,9 @@ class PlaybackSettingsImpl @Inject constructor(
             .putBoolean(KEY_AUTO_SKIP, safe.autoSkipOnError)
             .putString(KEY_FAILURE_ORDER, safe.failurePolicy.orderToRaw())
             .putString(KEY_FAILURE_DISABLED, safe.failurePolicy.disabledToRaw())
-            .putString(KEY_AUDIO_FOCUS, safe.audioFocus.name)
-            .putBoolean(KEY_PAUSE_ON_NOISY, safe.pauseOnNoisy)
+            .putString(KEY_AUDIO_FOCUS, safe.audioFocusConfig.behavior.name)
+            .putBoolean(KEY_PAUSE_ON_NOISY, safe.audioFocusConfig.pauseOnNoisy)
+            .putInt(KEY_DUCK_PERCENT, safe.audioFocusConfig.duckPercent)
             .putBoolean(KEY_AUTO_PLAY, safe.autoPlayOnStart)
             .putFloat(KEY_SPEED, safe.speed)
             .putInt(KEY_PITCH, safe.pitchSemitones)
@@ -110,6 +120,7 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_FAILURE_DISABLED = "failure_step_disabled"
         const val KEY_AUDIO_FOCUS = "audio_focus"
         const val KEY_PAUSE_ON_NOISY = "pause_on_noisy"
+        const val KEY_DUCK_PERCENT = "duck_percent"
         const val KEY_AUTO_PLAY = "auto_play_on_start"
         const val KEY_SPEED = "speed"
         const val KEY_PITCH = "pitch_semitones"

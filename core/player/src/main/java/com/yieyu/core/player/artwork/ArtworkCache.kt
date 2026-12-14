@@ -1,6 +1,7 @@
 package com.yieyu.core.player.artwork
 
 import com.yieyu.core.domain.repository.ArtworkSource
+import com.yieyu.core.player.cache.CacheLeases
 import java.io.File
 import java.security.MessageDigest
 import java.nio.file.Files
@@ -49,6 +50,13 @@ class ArtworkCache(
     private val keyLocks = ConcurrentHashMap<String, KeyLock>()
     private val downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
 
+    /**
+     * 展示租约：当前曲封面展示中持有，清缓存/LRU 淘汰不抽图——
+     * 清理撞上已租约文件挂 pending-delete，展示结束（切歌/stop）
+     * 释放后才删。租约键 = 缓存文件名。
+     */
+    private val leases = CacheLeases()
+
     /** 负缓存：坏图/超大/拉不到的 URL 短期内不重下，免得每次预取都打一遍网络 */
     private val negativeCache = ConcurrentHashMap<String, Long>()
 
@@ -68,7 +76,9 @@ class ArtworkCache(
             // 删除前确认文件没被并发 ensure 换成新文件，避免误删刚写好的封面。
             val lengthBefore = file.length()
             val modifiedBefore = file.lastModified()
-            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore) {
+            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore &&
+                !leases.isLeased(file.name)
+            ) {
                 runCatching { file.delete() }
             }
             return null
@@ -106,7 +116,9 @@ class ArtworkCache(
         if (!looksLikeImage(head)) {
             val lengthBefore = file.length()
             val modifiedBefore = file.lastModified()
-            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore) {
+            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore &&
+                !leases.isLeased(file.name)
+            ) {
                 runCatching { file.delete() }
             }
             return null
@@ -173,6 +185,16 @@ class ArtworkCache(
         }
     }
 
+    /**
+     * 封面展示中持有租约：文件在才给。持有期间 clear/LRU 淘汰
+     * 不删这张图（pending-delete），切歌/stop 时 close。
+     */
+    fun acquire(url: String?): CacheLeases.Lease? {
+        if (url.isNullOrBlank()) return null
+        val file = fileFor(url)
+        return if (file.isFile) leases.acquire(file.name) else null
+    }
+
     /** 缓存文件路径（测试与诊断用） */
     fun fileFor(url: String): File = File(dir, keyOf(url) + SUFFIX)
 
@@ -187,6 +209,8 @@ class ArtworkCache(
     /**
      * 清空封面缓存，但保留 [keepUrl] 对应的那张（正在播放的封面：
      * 删了通知栏/锁屏下一次重绘就没图，还要重新下载）。
+     * 展示租约持有的文件挂 pending-delete，释放后才删（keepUrl
+     * 之外的展示方——小部件/锁屏——同样不被抽图）。
      * 正在写入的 tmp（1 分钟内动过）也不碰，避免和 ensure 的原子写打架。
      */
     fun clearExcept(keepUrl: String?) {
@@ -198,7 +222,9 @@ class ArtworkCache(
                 if (file.name.endsWith(".tmp") && now - file.lastModified() < 60_000L) {
                     return@forEach
                 }
-                runCatching { file.delete() }
+                leases.deleteWhenUnleased(file.name) {
+                    runCatching { file.delete() }
+                }
             }
         }
         negativeCache.clear()
@@ -224,22 +250,33 @@ class ArtworkCache(
             } catch (_: Exception) {
                 if (!tmp.renameTo(target)) tmp.delete()
             }
+            // 新一代封面已落盘：旧 pending-delete 作废，不删新图
+            if (target.isFile) leases.cancelPending(target.name)
         }
     }
 
-    /** 按数量 + 总字节双裁剪（120 张 x 8MB 上限是 960MB，不能只看数量），顺带清过期 tmp */
+    /**
+     * 按数量 + 总字节双裁剪（120 张 x 8MB 上限是 960MB，不能只看
+     * 数量），顺带清过期 tmp。最旧的未租约文件先淘汰，展示中
+     * 的封面计入配额但不删——配额靠删次旧的达成，实在全被
+     * 租约占住时暂时超限，等展示结束下一轮再裁。
+     */
     private fun prune() {
         runCatching {
             val now = System.currentTimeMillis()
             dir.listFiles()?.filter {
                 it.isFile && it.name.endsWith(".tmp") && now - it.lastModified() > TMP_MAX_AGE_MS
             }?.forEach { runCatching { it.delete() } }
-            val files = cachedFiles().sortedByDescending { it.lastModified() }
-            var totalBytes = 0L
-            files.forEachIndexed { index, file ->
-                totalBytes += file.length()
-                if (index >= maxFiles || totalBytes > MAX_TOTAL_BYTES) {
-                    runCatching { file.delete() }
+            val files = cachedFiles().sortedBy { it.lastModified() }
+            var count = files.size
+            var totalBytes = files.sumOf { it.length() }
+            for (file in files) {
+                if (count <= maxFiles && totalBytes <= MAX_TOTAL_BYTES) break
+                if (leases.isLeased(file.name)) continue
+                val size = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    count--
+                    totalBytes -= size
                 }
             }
         }

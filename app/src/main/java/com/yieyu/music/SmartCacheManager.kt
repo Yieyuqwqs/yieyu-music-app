@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -114,13 +115,18 @@ class SmartCacheManager @Inject constructor(
 
     fun updateSettings(transform: (SmartCacheSettings) -> SmartCacheSettings) {
         val next = SmartCacheSettings.sanitize(transform(_settings.value))
-        _settings.value = next
+        // 位置真值在 store：迁移成功前设置镜像保持旧位置，
+        // 开关不先翻过去骗人；其余设置立即生效
+        _settings.value = next.copy(storeInFilesDir = store.storeInFilesDir.value)
         prefs.edit()
             .putBoolean(KEY_ENABLED, next.enabled)
             .putInt(KEY_LIMIT_MB, next.limitMb)
             .putString(KEY_NETWORK_POLICY, next.networkPolicy.name)
             .putString(KEY_QUALITY, next.quality.name)
             .apply()
+        if (next.storeInFilesDir != store.storeInFilesDir.value) {
+            migrateLocation(next.storeInFilesDir)
+        }
         // 上限调小立刻淘汰到新上限（不等下一轮）
         scope.launch {
             val evicted = evictOverLimit(next)
@@ -131,6 +137,30 @@ class SmartCacheManager @Inject constructor(
             }
         }
         scheduleRound()
+    }
+
+    /**
+     * 存储位置迁移：与缓存轮次同锁串行（迁移中不下载、不淘汰），
+     * IO 线程复制校验；成功才翻设置镜像，失败保留旧位置并如实报。
+     */
+    private fun migrateLocation(targetInFilesDir: Boolean) {
+        scope.launch {
+            roundMutex.withLock {
+                _status.value = _status.value.copy(
+                    message = if (targetInFilesDir) {
+                        "正在把智能缓存迁移到应用专属空间…"
+                    } else {
+                        "正在把智能缓存迁移回缓存目录…"
+                    },
+                )
+                val result = store.migrateTo(targetInFilesDir)
+                _settings.value = _settings.value.copy(
+                    storeInFilesDir = store.storeInFilesDir.value,
+                )
+                _status.value = _status.value.copy(message = result.message)
+            }
+            scheduleRound()
+        }
     }
 
     /** 手动立即缓存：不受自动开关限制，但网络策略照样生效（不偷跑流量） */
@@ -410,6 +440,8 @@ class SmartCacheManager @Inject constructor(
             quality = AudioQuality.entries.firstOrNull {
                 it.name == prefs.getString(KEY_QUALITY, null)
             } ?: AudioQuality.HIGH,
+            // 位置以 store 的持久化标记为准（单一事实来源）
+            storeInFilesDir = store.storeInFilesDir.value,
         ),
     )
 

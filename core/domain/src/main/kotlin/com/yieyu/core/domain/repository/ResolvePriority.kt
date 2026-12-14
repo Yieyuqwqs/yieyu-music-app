@@ -33,22 +33,103 @@ enum class ResolveChannel(
     CUSTOM("自定义音源", internalLadder = true),
     ;
 
+    /**
+     * 通道在排序持久化里的槽位 id（新 id 序）：直连槽位恒写
+     * direct-anon——账号候选入列时占的就是这个槽位，排序是
+     * 平台无关的用户偏好，不随登录态漂移（见 [ResolverOrder]）。
+     */
+    val slotId: String
+        get() = when (this) {
+            DIRECT -> ResolverIds.DIRECT_ANON
+            GATEWAY -> ResolverIds.GATEWAY
+            CUSTOM -> ResolverIds.SCRIPT
+        }
+
     companion object {
         fun fromName(name: String?): ResolveChannel? =
             entries.firstOrNull { it.name == name }
 
-        /** 持久化字符串（逗号分隔枚举名）→ 完整顺序：缺项按默认序补齐、重复去重 */
-        fun parseOrder(raw: String?): List<ResolveChannel> {
-            val parsed = raw.orEmpty().split(',')
-                .mapNotNull { fromName(it.trim()) }
-                .distinct()
-            return parsed + entries.filter { it !in parsed }
-        }
+        /**
+         * 持久化字符串 → 完整顺序：新 id 序与旧三通道枚举名都认
+         * （迁移口径见 [ResolverOrder.parse]），缺项补齐、重复去重。
+         */
+        fun parseOrder(raw: String?): List<ResolveChannel> =
+            ResolverOrder.parse(raw)
 
         /** 默认序（用户从没排过）：直连/网关/自定义 */
         val DEFAULT_ORDER: List<ResolveChannel> get() = entries
     }
 }
+
+/**
+ * 解析顺序的持久化形态与迁移：新写 resolver 槽位 id 序
+ * （direct-anon/gateway/script），旧三通道枚举名
+ * （DIRECT/GATEWAY/CUSTOM，含旧备份）照样可读；具体 id
+ * （account:qq/script:<id>）归一到所属槽位，不丢序。
+ * 认不出的 token 忽略、缺项按默认序补齐——顺序读脏了也不能
+ * 丢通道，丢了就永远轮不到那个解析器。
+ */
+object ResolverOrder {
+
+    /** 一个 token（旧枚举名/槽位 id/具体 id）→ 通道；认不出为 null */
+    fun channelOfToken(token: String): ResolveChannel? =
+        ResolveChannel.fromName(token) ?: ResolverIds.channelOf(token)
+
+    fun parse(raw: String?): List<ResolveChannel> =
+        complete(raw.orEmpty().split(',').map { it.trim() })
+
+    /** 备份形态（字符串列表）：旧备份是枚举名、新备份是槽位 id，都认 */
+    fun parseList(raw: List<String>?): List<ResolveChannel>? =
+        raw?.let { complete(it.map { token -> token.trim() }) }
+
+    private fun complete(tokens: List<String>): List<ResolveChannel> {
+        val parsed = tokens.mapNotNull { channelOfToken(it) }.distinct()
+        return parsed + ResolveChannel.entries.filter { it !in parsed }
+    }
+
+    /** 写出新 id 序（逗号分隔槽位 id） */
+    fun toRaw(order: List<ResolveChannel>): String =
+        toIdList(order).joinToString(",")
+
+    /** 写出新 id 序（备份列表形态） */
+    fun toIdList(order: List<ResolveChannel>): List<String> =
+        order.distinct().map { it.slotId }
+}
+
+/**
+ * 计划里的一个解析候选：具体解析器 id × 执行通道。
+ *
+ * 直连槽位恒一个候选——已登录且凭据用途允许解析时是
+ * `account:<platform>`，否则 `direct-anon:<platform>`；执行层
+ * 仍走现有 DirectPlayResolver 一次调用（不拆匿名/账号二期再做），
+ * 账号入列只显式化身份、不多打一次请求。脚本槽位 id 带首个
+ * 启用且声明该平台的脚本 id（执行仍在通道内串行试全部脚本），
+ * 无脚本时为聚合 id `script`。
+ */
+data class ResolverCandidate(
+    val resolverId: String,
+    val channel: ResolveChannel,
+)
+
+/** 通道在某平台/登录态下的具体候选（纯函数，计划生成唯一入口） */
+fun ResolveChannel.candidate(
+    platform: MusicPlatform,
+    accountCanResolve: Boolean = false,
+    scriptId: String? = null,
+): ResolverCandidate = ResolverCandidate(
+    resolverId = when (this) {
+        ResolveChannel.DIRECT ->
+            if (accountCanResolve && platform.directPlay) {
+                ResolverIds.account(platform)
+            } else {
+                ResolverIds.directAnon(platform)
+            }
+        ResolveChannel.GATEWAY -> ResolverIds.GATEWAY
+        ResolveChannel.CUSTOM ->
+            scriptId?.let { ResolverIds.script(it) } ?: ResolverIds.SCRIPT
+    },
+    channel = this,
+)
 
 /**
  * 自定义音源一次解析（全部脚本 × 音质梯子）的总预算，单一事实源：
@@ -93,31 +174,51 @@ fun MusicPlatform.supportsChannel(channel: ResolveChannel): Boolean = when (chan
  * - 关掉的通道一律跳过；全关/全不能用→空计划。
  */
 data class ResolvePlan(
-    /** 串行执行序：逐个尝试、成功即停 */
-    val channels: List<ResolveChannel>,
+    /** 串行执行序：逐个候选尝试、成功即停 */
+    val candidates: List<ResolverCandidate>,
 ) {
+    /** 候选的通道序（执行层口径，与旧计划逐格一致） */
+    val channels: List<ResolveChannel> get() = candidates.map { it.channel }
+
     companion object {
+        /**
+         * [accountCanResolve] 由 canResolve 单点派生（已登录 &&
+         * allowResolve && 有直连）：为真时账号候选占直连槽位入列，
+         * 为假回落匿名直连；通道序两种情况完全一致，网关位置
+         * 与不封顶语义零变化。[scriptId] 为首个启用且声明该
+         * 平台的脚本 id（组装层给），只显式化脚本槽位身份。
+         */
         fun of(
             order: List<ResolveChannel>,
             disabled: Set<ResolveChannel>,
             platform: MusicPlatform,
+            accountCanResolve: Boolean = false,
+            scriptId: String? = null,
         ): ResolvePlan {
             val enabled = order.distinct()
                 .filter { it !in disabled && platform.supportsChannel(it) }
-            if (order != ResolveChannel.DEFAULT_ORDER) return ResolvePlan(enabled)
-            // 默认序：能用的打头，其余网关→直连→脚本串行随后；
-            // 汽水网关链加密不可播，默认链剔除（用户序不受此限）
-            val primary = when {
-                platform.directPlay -> ResolveChannel.DIRECT
-                else -> ResolveChannel.GATEWAY
+            val channels = if (order != ResolveChannel.DEFAULT_ORDER) {
+                enabled
+            } else {
+                // 默认序：能用的打头，其余网关→直连→脚本串行随后；
+                // 汽水网关链加密不可播，默认链剔除（用户序不受此限）
+                val primary = when {
+                    platform.directPlay -> ResolveChannel.DIRECT
+                    else -> ResolveChannel.GATEWAY
+                }
+                val rest = listOf(
+                    ResolveChannel.GATEWAY,
+                    ResolveChannel.DIRECT,
+                    ResolveChannel.CUSTOM,
+                ).filter { it != primary }
+                (listOf(primary) + rest).filter { it in enabled }.filterNot {
+                    platform == MusicPlatform.QISHUI &&
+                        it == ResolveChannel.GATEWAY
+                }
             }
-            val rest = listOf(
-                ResolveChannel.GATEWAY, ResolveChannel.DIRECT, ResolveChannel.CUSTOM,
-            ).filter { it != primary }
-            val chain = (listOf(primary) + rest).filter { it in enabled }
             return ResolvePlan(
-                chain.filterNot {
-                    platform == MusicPlatform.QISHUI && it == ResolveChannel.GATEWAY
+                channels.map {
+                    it.candidate(platform, accountCanResolve, scriptId)
                 },
             )
         }

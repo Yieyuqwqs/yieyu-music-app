@@ -125,6 +125,8 @@ data class ExtraAppSettings(
     val lyricCalibrationText: String? = null,
     /** Hi-Res 录音格式偏好（RecordingFormat 枚举名；录音文件不进备份） */
     val recorderFormat: String? = null,
+    /** 智能缓存存应用专属空间（filesDir）；旧备份缺席为 null，导入不覆盖本机位置 */
+    val smartCacheStoreInFilesDir: Boolean? = null,
 ) {
     companion object {
         /** 房间档案上限（与 RoomIrViewModel.MAX_PROFILES 一致） */

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.yieyu.core.domain.model.FavoriteSortMode
 import com.yieyu.core.domain.repository.ResolveChannel
+import com.yieyu.core.domain.repository.ResolverOrder
 import com.yieyu.core.ui.AppLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,10 +81,11 @@ object AppPrefs {
             lyriconEnabled = p.getBoolean(KEY_LYRICON, false),
             islandLyricEnabled = p.getBoolean(KEY_ISLAND, false),
             cacheLimitMb = p.getInt(KEY_CACHE_LIMIT_MB, 0).coerceAtLeast(0),
-            resolveOrder = ResolveChannel.parseOrder(p.getString(KEY_RESOLVE_ORDER, null)),
+            // 排序持久化新 id 序、旧三通道名可读（ResolverOrder 迁移）
+            resolveOrder = ResolverOrder.parse(p.getString(KEY_RESOLVE_ORDER, null)),
             resolveDisabled = p.getString(KEY_RESOLVE_DISABLED, null)
                 .orEmpty().split(',')
-                .mapNotNull { ResolveChannel.fromName(it.trim()) }
+                .mapNotNull { ResolverOrder.channelOfToken(it.trim()) }
                 .toSet(),
             localMinDurationSec = p.getInt(KEY_LOCAL_MIN_SEC, 0).coerceAtLeast(0),
             localLosslessOnly = p.getBoolean(KEY_LOCAL_LOSSLESS_ONLY, false),
@@ -109,8 +111,11 @@ object AppPrefs {
             putBoolean(KEY_LYRICON, next.lyriconEnabled)
             putBoolean(KEY_ISLAND, next.islandLyricEnabled)
             putInt(KEY_CACHE_LIMIT_MB, next.cacheLimitMb)
-            putString(KEY_RESOLVE_ORDER, next.resolveOrder.joinToString(",") { it.name })
-            putString(KEY_RESOLVE_DISABLED, next.resolveDisabled.joinToString(",") { it.name })
+            putString(KEY_RESOLVE_ORDER, ResolverOrder.toRaw(next.resolveOrder))
+            putString(
+                KEY_RESOLVE_DISABLED,
+                ResolverOrder.toRaw(next.resolveDisabled.toList()),
+            )
             putInt(KEY_LOCAL_MIN_SEC, next.localMinDurationSec)
             putBoolean(KEY_LOCAL_LOSSLESS_ONLY, next.localLosslessOnly)
             putString(KEY_FAVORITE_SORT, next.favoriteSortMode.name)
@@ -125,10 +130,10 @@ object AppPrefs {
     fun resolveChain(context: Context): Pair<List<ResolveChannel>, Set<ResolveChannel>> {
         val p = context.applicationContext
             .getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        val order = ResolveChannel.parseOrder(p.getString(KEY_RESOLVE_ORDER, null))
+        val order = ResolverOrder.parse(p.getString(KEY_RESOLVE_ORDER, null))
         val disabled = p.getString(KEY_RESOLVE_DISABLED, null)
             .orEmpty().split(',')
-            .mapNotNull { ResolveChannel.fromName(it.trim()) }
+            .mapNotNull { ResolverOrder.channelOfToken(it.trim()) }
             .toSet()
         return order to disabled
     }
