@@ -6,10 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 收听统计状态机：有效播放门槛、检查点、切歌/暂停/播完结算、重播重新计数、
- * 倍速折算与冻结封顶。这里错了不崩溃，只是榜单悄悄算错，所以逐条钉住。
- */
+/** 收听统计状态机：有效播放门槛、检查点、切歌/暂停/播完结算、重播重新计数、倍速折算与冻结封顶。这里错了不崩溃，
+ * 只是榜单悄悄算错，所以逐条钉住。 */
 class StatsSessionTrackerTest {
 
     private fun song(id: String, source: MusicPlatform = MusicPlatform.NETEASE) =

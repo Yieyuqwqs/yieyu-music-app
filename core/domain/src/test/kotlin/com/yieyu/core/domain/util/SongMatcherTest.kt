@@ -199,4 +199,30 @@ class SongMatcherTest {
         assertEquals(MusicPlatform.KUWO, ranked[0].song.source)
         assertEquals(MusicPlatform.KUGOU, ranked[1].song.source)
     }
+
+    @Test
+    fun durationHighCap_minMaxTable() {
+        // HIGH 上限 = min(max(3s, 1.5%), 5s) 边界表
+        fun confidence(baseMs: Long, diffMs: Long): MatchConfidence? =
+            SongMatcher.assess(
+                song("歌", "歌手", durationMs = baseMs),
+                song(
+                    "歌", "歌手", durationMs = baseMs + diffMs,
+                    source = MusicPlatform.KUWO, id = "2",
+                ),
+            )?.confidence
+        // 短歌：3s 地板
+        assertEquals(MatchConfidence.HIGH, confidence(100_000L, 3_000L))
+        assertEquals(MatchConfidence.MEDIUM, confidence(100_000L, 3_001L))
+        // 中长：1.5%（240s -> 3.6s）
+        assertEquals(MatchConfidence.HIGH, confidence(240_000L, 3_600L))
+        assertEquals(MatchConfidence.MEDIUM, confidence(240_000L, 3_601L))
+        // 长歌：5s 封顶，1.5% 的 9s 不再算 HIGH（旧口径会放行）
+        assertEquals(MatchConfidence.HIGH, confidence(600_000L, 5_000L))
+        assertEquals(MatchConfidence.MEDIUM, confidence(600_000L, 5_001L))
+        assertEquals(MatchConfidence.MEDIUM, confidence(600_000L, 9_000L))
+        // 弱容差不变：600s 的 3% = 18s 内 MEDIUM，超出否决
+        assertEquals(MatchConfidence.MEDIUM, confidence(600_000L, 18_000L))
+        assertNull(confidence(600_000L, 18_001L))
+    }
 }

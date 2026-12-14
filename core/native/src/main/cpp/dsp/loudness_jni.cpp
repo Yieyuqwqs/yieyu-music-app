@@ -1,10 +1,4 @@
-/*
- * 响度测量的 JNI 薄壳（内核 loudness.h / C ABI loudness_abi.h）。
- *
- * 只做三件事：jlong 还原会话指针、校验 DirectByteBuffer 后把地址交给
- * C ABI、把 snapshot struct 拆进 Kotlin 的 DoubleArray/LongArray。
- * 样本不经过 Kotlin 数组；feed 路径零分配。
- */
+/* 响度测量的 JNI 薄壳（内核 loudness.h / C ABI loudness_abi.h）。 */
 #include <jni.h>
 
 #include <cstdint>
@@ -69,13 +63,7 @@ Java_com_yieyu_core_nativebridge_NativeLoudness_nativeFeed(
     }
 }
 
-/*
- * snapshot 拆包契约（与 NativeLoudness.kt 的下标常量一一对应）：
- *   doubles[0..5] = momentary / shortTerm / integrated LUFS,
- *                   truePeak dBTP, samplePeak dBFS, durationSeconds
- *   longs[0..1]   = frames, gatedBlocks
- * 数组长度不足直接返回 false，不写一半。
- */
+/* snapshot 拆包契约（与 NativeLoudness.kt 的下标常量一一对应）。 */
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_yieyu_core_nativebridge_NativeLoudness_nativeSnapshot(
         JNIEnv *env, jobject /*thiz*/, jlong handle,

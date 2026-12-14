@@ -7,10 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * 环绕声的 C ABI（内核见 surround.h，纯 C++17）。
- * 和 eq31 / vinyl 一样：内核不碰 JNI，这一层只做参数转发与交错 PCM16 进出。
- */
+/** 环绕声的 C ABI（内核见 surround.h，纯 C++17）。和 eq31 / vinyl 一样：内核不碰 JNI，
+ * 这一层只做参数转发与交错 PCM16 进出。 */
 typedef struct yieyu_surround yieyu_surround;
 
 /** 采样率 8k..192k，声道 1..8；失败返回 NULL */

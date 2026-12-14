@@ -1,8 +1,5 @@
-/**
- * 高质量变调/变速（相位声码器）的 C ABI 实现。
- * 内核（dsp/vocoder.h）直接吃交错 PCM16，这一层只负责对象生命周期
- * 与参数转发，不做任何 DSP。
- */
+/** 高质量变调/变速（相位声码器）的 C ABI 实现。内核（dsp/vocoder.h）直接吃交错 PCM16，
+ * 这一层只负责对象生命周期与参数转发，不做任何 DSP。 */
 #include "vocoder_abi.h"
 
 #include "vocoder.h"

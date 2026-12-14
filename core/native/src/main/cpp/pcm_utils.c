@@ -3,12 +3,8 @@
 
 #include <math.h>
 
-/*
- * 增益契约（与会话层 audio_session.cpp / audio_engine.h 同一口径）：
- * 只有有限正增益才真正乘样本；0 / 负数 / NaN / ±Inf 一律回退为 1.0
- * （不改样本）——增益算错时宁可原样出声，也不整块静音/反相，更不能让
- * NaN 流进 float->int16 转换（那是 UB）。静音请走音量通路，不要传 0。
- */
+/* 增益契约（与会话层 audio_session.cpp / audio_engine.h 同一口径）：
+ * 只有有限正增益才真正乘样本。 */
 static int gain_is_usable(float gain) {
     return isfinite(gain) && gain > 0.0f && gain != 1.0f;
 }
@@ -31,13 +27,8 @@ void yieyu_apply_gain(int16_t *pcm, int sample_count, float gain) {
     }
 }
 
-/**
- * 带「软膝」的增益：0.8 满量程以内保持精确线性，超过后按有理曲线压缩。
- *
- * 旧的硬钳位在 gain > 1 时会把波形直接削平 —— 听感是刺耳的失真。
- * 这里用 Pade 近似的 tanh（不需要 libm 的 tanh，单样本只有几次乘除），
- * 既能明显抬高音量，又不会切出方波。
- */
+/** 带「软膝」的增益：0.8 满量程以内保持精确线性，超过后按有理曲线压缩。旧的硬钳位在 gain > 1 时会
+ * 把波形直接削平 —— 听感是刺耳的失真。 */
 void yieyu_apply_gain_soft(int16_t *pcm, int sample_count, float gain) {
     const float knee = 0.8f;          /* 0.8 之前完全线性 */
     const float headroom = 1.0f - knee;

@@ -13,31 +13,8 @@
 #include "convolver.h"
 #include "wav_reader.h"
 
-/**
- * 卷积混响 abi 层同步（审查条目 5/21/26/27/29/33）：
- *
- * 旧实现两个内核 cores[2] + 非原子 active/fade/wet 参数，load 在调用线程
- * 直接改 active/fade_pos 并 reset 旧核，音频线程同时读同一批字段 ——
- * BusyGuard 只挡内核内部向量，挡不住 abi 层状态竞态。
- *
- * 新设计：
- * - 内核以 shared_ptr 快照发布：active_core（正在出声）/ pending_core
- *   （load 建好的新房间）。load 在 session/abi 之外把新内核完整建好
- *   （configure+load_ir），成功才原子发布到 pending；失败旧 IR 原样保留。
- * - 音频线程在块首原子取走 pending，开始与旧核 150ms 交叉淡化；
- *   旧核靠 shared_ptr 引用计数延迟回收，淡化结束/无引用后才析构。
- * - 参数（wet/dry/wet_gain/pending_disable/enabled_target）全部原子；
- *   ramp/fade 进度只由音频线程写，参数变化通过 generation 计数通知它
- *   从当前 wet_now 重新起 ramp，不再由 UI 线程直接改 ramp 字段。
- * - scratch 在 create 时预分配到最大块，process 分块处理、零分配。
- * - channels 只接受 1..2（内核是立体声卷积；>2 以前被钳成 2 导致
- *   声道错位，现 create 直接失败，上层回退算法混响）。
- * - 非整帧尾部样本直通拷贝。
- *
- * 线程约定：load/set_* 可在任意控制线程调用（load 内部互斥串行化）；
- * process 只应由单个音频线程调用；destroy 时不得有并发 process
- * （会话层用 shared_ptr 快照保证这一点）。
- */
+/** 卷积混响 abi 层同步（审查条目 5/21/26/27/29/33）：
+ * 旧实现两个内核 cores[2] + 非原子 active/fade/wet 参数。 */
 namespace {
 
 constexpr int kMaxIrSeconds = 4;
@@ -61,11 +38,8 @@ uint16_t read_u16le(const uint8_t *p) {
     return (uint16_t) ((uint16_t) p[0] | ((uint16_t) p[1] << 8));
 }
 
-/**
- * 装载前预检（条目 21）：只扫 RIFF chunk 头，不分配样本缓冲，
- * 先查格式/声道/采样率/时长，超限直接拒绝，避免大文件先吃内存
- * 再在内核里因时长被拒。返回 true 表示值得继续 parse_wav。
- */
+/** 装载前预检（条目 21）：只扫 RIFF chunk 头，不分配样本缓冲，先查格式/声道/采样率/时长，超限直接拒绝，
+ * 避免大文件先吃内存再在内核里因时长被拒。返回 true 表示值得继续 parse_wav。 */
 bool wav_precheck(const uint8_t *bytes, int size) {
     if (bytes == nullptr || size < 44 || size > kMaxWavBytes) return false;
     if (std::memcmp(bytes, "RIFF", 4) != 0 ||
@@ -311,9 +285,8 @@ extern "C" void yieyu_conv_reset(yieyu_conv *c) {
 
 extern "C" void yieyu_conv_debug(yieyu_conv *c, int *out, int count) {
     if (c == nullptr || out == nullptr || count <= 0) return;
-    /* 与 yieyu_conv_ready 一致：刚 load 的新房间还在 pending（等音频线程
-     * 块首取走交叉淡化），debug 应报这份已装载 IR 的分区/探针，
-     * 而不是尚在出声的旧核（首次装载时旧核是空核，分区恒为 0）。 */
+    /* 与 yieyu_conv_ready 一致：刚 load 的新房间还在 pending（等音频线程块首取走交叉淡化），
+     * debug 应报这份已装载 IR 的分区/探针。 */
     auto holder = std::atomic_load_explicit(&c->pending_core,
                                             std::memory_order_acquire);
     if (!holder) {

@@ -3,18 +3,8 @@ package com.yieyu.core.domain.util
 import com.yieyu.core.domain.model.ListeningStatsLogic
 import com.yieyu.core.domain.model.Song
 
-/**
- * 把播放状态流折算成「一段收听」的纯状态机。
- *
- * 为什么单独抽出来：统计记录点要接现有播放状态变化，但绝不能每 tick 写盘。
- * 这里只做内存累计，产出 [Flush] 事件的时机只有三种：
- * 1. 有效播放门槛刚被跨过（次数立刻落盘，进程被杀也不丢这次计数）；
- * 2. 累计未结算时长达到 [CHECKPOINT_MS]（长听一首歌时定期落盘）；
- * 3. 切歌 / 暂停 / 播完 / 停止（结算尾巴）。
- *
- * 收听时长按墙钟 × 倍速折算（2 倍速听 30 秒墙钟 = 听了 60 秒内容），
- * 单个 tick 的增量有上限，系统休眠/进程冻结回来不会把一夜算成听歌时长。
- */
+/** 把播放状态流折算成「一段收听」的纯状态机。为什么单独抽出来：统计记录点要接现有播放状态变化，
+ * 但绝不能每 tick 写盘。 */
 class StatsSessionTracker {
 
     /** 一次需要落盘的结算 */
@@ -37,13 +27,7 @@ class StatsSessionTracker {
     private var pendingMs: Long = 0L
     private var effectiveCounted: Boolean = false
 
-    /**
-     * 喂一个状态采样。调用方以约 1 秒的节拍调用（或状态变化时立刻调用），
-     * 返回需要落盘的结算列表（通常为空）。
-     *
-     * [positionMs] 只用来识别「单曲循环重播 / 拖回开头」：进度大幅回跳
-     * 视为新的一次收听，有效播放可以重新计数。
-     */
+    /** 喂一个状态采样。调用方以约 1 秒的节拍调用（或状态变化时立刻调用），返回需要落盘的结算列表（通常为空）。 */
     fun onSample(
         nowMs: Long,
         currentSong: Song?,

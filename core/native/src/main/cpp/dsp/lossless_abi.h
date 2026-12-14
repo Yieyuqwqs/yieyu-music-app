@@ -7,16 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * 假无损检测的 C ABI（内核见 lossless.h，四层证据算法）。
- * 约定同其它模块：内核纯 C++，这一层只做参数转发。
- *
- * 线程契约：
- *  - feed_i16 在音频线程调用，只累积（预分配、零锁），喂处理前的原始输入；
- *  - report 在非音频线程调用，只读带谱快照做判决；
- *  - reset 任意线程可调，下一块 feed 开头生效（切歌时调）；
- *  - destroy 前须保证没有并发 feed/report（Kotlin 侧 NativeHandleGuard 保证）。
- */
+/** 假无损检测的 C ABI（内核见 lossless.h，四层证据算法）。约定同其它模块：内核纯 C++，
+ * 这一层只做参数转发。 */
 typedef struct yieyu_lossless yieyu_lossless;
 
 typedef enum yieyu_lossless_verdict {
@@ -43,10 +35,8 @@ void yieyu_lossless_reset(yieyu_lossless *h);
 /** 创建时的采样率；NULL 返回 0 */
 int yieyu_lossless_sample_rate(yieyu_lossless *h);
 
-/**
- * 音频线程喂交错 PCM16，channels 1（单声道）或 2（立体声，逐声道分析取最大）。
- * @return 消费的帧数；参数非法返回 0。
- */
+/** 音频线程喂交错 PCM16，channels 1（单声道）或 2（立体声，逐声道分析取最大）。@return 消费的帧数；
+ * 参数非法返回 0。 */
 int yieyu_lossless_feed_i16(yieyu_lossless *h, const int16_t *pcm, int frames, int channels);
 
 /** 非音频线程取判决。@return verdict（同 out->verdict）；h/out 为 NULL 返回 UNKNOWN */

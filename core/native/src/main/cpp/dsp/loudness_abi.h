@@ -7,18 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * EBU R128 / BS.1770 响度测量的 C ABI（内核见 loudness.h，JNI 只是薄壳）。
- *
- * 线程契约：
- * - feed_i16：音频线程、调用须串行（单生产者）；零分配、零锁，
- *   只做 K-weighting 滤波 + 能量累积 + 真峰值插值；
- * - get_snapshot：任意非音频线程，可与 feed 并发；对数与两段门限
- *   计算都在这里做；
- * - reset：任意线程，只置标志，下一次 feed 真正清状态，
- *   期间 snapshot 报空；
- * - create/destroy：不得与上述并发（会话建/关时调用）。
- */
+/** EBU R128 / BS.1770 响度测量的 C ABI（内核见 loudness.h，
+ * JNI 只是薄壳）。 */
 
 typedef struct yieyu_loudness yieyu_loudness;
 
@@ -45,11 +35,8 @@ int yieyu_loudness_channels(const yieyu_loudness *meter);
 /** 请求清零（换歌/seek 时调用）；语义见上方线程契约 */
 void yieyu_loudness_reset(yieyu_loudness *meter);
 
-/**
- * 喂一块交错 PCM16（只测量，不改样本）。
- * @param frame_count 帧数（不是样本总数）
- * @return 实际消费的帧数；参数非法返回 0
- */
+/** 喂一块交错 PCM16 只测量不改样本（frame_count 是帧数非样本总数）；
+ * 参数非法返回 0。 */
 int yieyu_loudness_feed_i16(yieyu_loudness *meter, const int16_t *in, int frame_count);
 
 /** 取快照写入 out。成功返回 1，参数非法返回 0（out 不动）。 */

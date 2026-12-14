@@ -1,20 +1,4 @@
-// ---------------------------------------------------------------------------
 // 头追空间音频（HRTF 双耳渲染）内核：C++17，纯 DSP，不碰 JNI。
-//
-// 来源：老项目 `android/sound-effects/src/main/cpp/hrtf_jni.cpp`（作者自有代码），
-//       那里把 Steam Audio 的调用直接写在 JNI 函数体里；这里按本项目约定拆开：
-//       内核类 + C ABI（hrtf_abi.cpp）+ JNI 胶水（native_bridge.cpp）。
-//
-// 做法（和老项目一致）：
-//   左/右声道各当作一只 ±30° 的虚拟音箱 → 一阶 Ambisonics（4 通道）
-//   → 按头部朝向旋转整个声场 → HRTF 解码成双耳。
-// 效果就是"转头时声音留在原地"（不是跟着脑袋走）。
-//
-// 帧长：Steam Audio 要求固定帧长，所以内部固定 256 帧一块，
-//       与卷积混响同一套「攒够一块再算」的流水方式（代价 256 帧延迟 ≈ 5.8ms）。
-//
-// 没有链上 SDK 时：configure() 直接返回 false，**不伪造任何 HRTF 效果**。
-// ---------------------------------------------------------------------------
 #ifndef YIEYU_HRTF_H
 #define YIEYU_HRTF_H
 
@@ -51,11 +35,8 @@ public:
     bool enabled() const { return enabled_.load(std::memory_order_acquire) != 0; }
     bool ready() const { return ready_.load(std::memory_order_acquire); }
 
-    /**
-     * 头部朝向：9 个数 = right(3) + up(3) + ahead(3)，与 Steam Audio 监听者坐标系一致。
-     * 非法值（NaN/过大）直接忽略，保留上一次的姿态——姿态错了会把声音甩到背后。
-     * 单写者（UI/传感器线程）调用，渲染线程读原子快照。
-     */
+    /** 头部朝向：9 个数 = right(3) + up(3) + ahead(3)，
+     * 与 Steam Audio 监听者坐标系一致。 */
     void set_listener(const float values[9]);
     /** 当前姿态供诊断用：返回内部快照缓冲（每次调用刷新，非稳定存储） */
     const float *listener() const;

@@ -1,6 +1,5 @@
-// 歌词居中纯数学 JNI 出口（数学本体见 lyric_center.h）。
-// 弹簧单步逐帧调用：结果打包进 jlong（高 32 位滚动量、低 32 位新速度
-// 的 float 位模式），零分配、零数组。
+// 歌词居中纯数学 JNI 出口（数学本体见 lyric_center.h）。弹簧单步逐帧调用：
+// 结果打包进 jlong（高 32 位滚动量、低 32 位新速度的 float 位模式），零分配、零数组。
 #include <jni.h>
 
 #include <cstdint>

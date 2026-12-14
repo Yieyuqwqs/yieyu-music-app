@@ -1,13 +1,5 @@
-// 歌词居中纯数学（C++，无 Android/JNI 依赖，主机可测）。
-//
-// 夜雨拍板：居中/弹簧计算用 C++ 纯数学算，Kotlin 只负责读布局、
-// 执行滚动。全部函数无状态、无分配、确定性：
-// - 目标中心：参照（屏幕正中心/歌词区域中心）× 偏移基准 × 偏移%，
-//   默认 = 屏幕正中心；
-// - 偏差：可见行实测或最近可见行外推；
-// - 弹簧：临界阻尼解析解，初速钳在不过冲界内，误差单调收敛到 0，
-//   速度由调用方跨句保留，换行不从零加速（不僵硬、不回跳、不攒残差）；
-// - 手动暂停判定：时间驱动，手指状态丢失自动过期，不靠布尔闩锁。
+// 歌词居中纯数学（C++，无 Android/JNI 依赖，主机可测）。夜雨拍板：居中/弹簧计算用 C++ 纯数学算，
+// Kotlin 只负责读布局、执行滚动。
 #pragma once
 
 #include <algorithm>
@@ -29,9 +21,8 @@ inline float finite_or(float value, float fallback) {
     return std::isfinite(value) ? value : fallback;
 }
 
-// NaN 值落到 lo（安全端），±Inf 按方向钳到两端；hi 非有限或小于 lo
-// 时退到 lo，结果恒在 [lo, max(hi, lo)] 内（std::min/max 本身会吞掉
-// NaN 原样返回，所以 NaN 必须先显式落点）
+// NaN 值落到 lo安全端，±Inf 按方向钳到两端；hi 非有限或小于 lo 时退到 lo，
+// 结果恒在 [lo, maxhi, lo] 内std::min/max 本身会吞掉 NaN 原样返回。
 inline float clamp(float value, float lo, float hi) {
     const float hi_safe = std::max(finite_or(hi, lo), lo);
     const float v = value == value ? value : lo;
@@ -150,9 +141,8 @@ struct SpringStep {
 // 初速钳在不过冲界内，e 单调收敛到 0、永不越过中心弹回来。
 inline SpringStep spring_step(float delta_px, float velocity_px_per_sec,
                               float dt_sec, float omega) {
-    // 非有限/极端入参先净化钳制：delta/velocity NaN 落 0（不动），
-    // omega NaN 落下限、过大钳住防 w*delta 溢出成 Inf 再乘 0 变 NaN。
-    // ±2^24 px 远超任何歌词列表高/滚动速度，正常路径逐位不变。
+    // 非有限/极端入参先净化钳制：delta/velocity NaN 落 0（不动）， omega NaN 落下限、
+    // 过大钳住防 w*delta 溢出成 Inf 再乘 0 变 NaN。
     constexpr float kMaxDeltaPx = 16777216.0f;
     const float delta =
         clamp(finite_or(delta_px, 0.0f), -kMaxDeltaPx, kMaxDeltaPx);
@@ -178,10 +168,8 @@ inline bool settled(float delta_px, float velocity_px_per_sec) {
            std::fabs(velocity_px_per_sec) <= kSettleVelocityPxPerSec;
 }
 
-// 手动浏览是否仍暂停跟随（时间驱动）：
-// 手指按住且（在滚或按下未满暂停时长）→ 暂停；
-// 按下超时且没滚 = DragInteraction 丢失，自动过期恢复居中；
-// 松手暂停期未到 / 惯性滚动中 → 暂停；程序滚动不算手动。
+// 手动浏览是否仍暂停跟随（时间驱动）：手指按住且（在滚或按下未满暂停时长）→ 暂停；
+// 按下超时且没滚 = DragInteraction 丢失，自动过期恢复居中；松手暂停期未到 / 惯性滚动中 → 暂停；程序滚动不算手动。
 inline bool manual_active(int64_t now_ms, int64_t finger_down_at_ms,
                           int64_t manual_pause_until_ms, bool scroll_in_progress,
                           bool programmatic_scroll,

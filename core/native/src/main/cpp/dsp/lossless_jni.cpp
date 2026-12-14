@@ -1,9 +1,5 @@
-/**
- * 假无损检测的 JNI 薄壳。
- *
- * 只做类型转换和参数转发，一行 DSP 逻辑都没有——
- * 内核在 lossless.h，C ABI 在 lossless_abi.h。
- */
+/** 假无损检测的 JNI 薄壳。只做类型转换和参数转发，一行 DSP 逻辑都没有——内核在 lossless.h，
+ * C ABI 在 lossless_abi.h。 */
 #include <jni.h>
 
 #include "lossless_abi.h"
@@ -57,10 +53,8 @@ Java_com_yieyu_core_nativebridge_NativeLossless_nativeFeed(JNIEnv *env, jclass,
     }
 }
 
-/**
- * 非音频线程：把报告写进 out[0..4] =
- * [cutoff_hz, drop_db, confidence, verdict, analyzed_seconds]，返回 verdict。
- */
+/** 非音频线程：把报告写进 out[0..4] =[cutoff_hz, drop_db, confidence
+ * , verdict, analyzed_seconds]，返回 verdict。 */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeLossless_nativeReport(JNIEnv *env, jclass,
                                                              jlong handle, jfloatArray out) {

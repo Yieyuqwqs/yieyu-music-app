@@ -8,14 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 波形 + 静音内核的仪器测试（C++ 内核 + C ABI + JNI 整条链路）。
- * 数值细节（乱序一致性、门限、阈值）在主机 g++ 测试里已覆盖，
- * 这里验证的是：句柄能建、DirectByteBuffer 通路对、未知/已知语义不串。
- *
- * 合成信号：8kHz 立体声 10 秒，首 1.2s 静音、尾 1.5s 静音，
- * 中段恒定幅度 16384（峰值应为 0.5）。
- */
+/** 波形 + 静音内核的仪器测试（C++ 内核 + C ABI + JNI 整条链路）。 */
 class NativeWaveformTest {
 
     private val sampleRate = 8_000

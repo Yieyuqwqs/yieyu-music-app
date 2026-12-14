@@ -128,9 +128,8 @@ class MoodRadioTest {
         fun track(id: String, artist: String) = MoodTrack(
             song(id, artist), features(), 0.5f, "",
         )
-        // A 占 3/5 恰好可零连排（A B A C A）；旧测试数据 A×3+B×1
-        // 占比过半，数学上不可能不连排，故补一首 C 构成可排情形，
-        // 断言强度不变。
+        // A 占 3/5 恰好可零连排（A B A C A）；旧测试数据 A×3+B×1 占比过半，数学上不可能不连排，
+        // 故补一首 C 构成可排情形，断言强度不变。
         val spread = MoodRadio.spreadArtists(
             listOf(
                 track("1", "A"), track("2", "A"),

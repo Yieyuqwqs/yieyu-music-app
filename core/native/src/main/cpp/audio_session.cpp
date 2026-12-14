@@ -1,30 +1,4 @@
-/*
- * 会话式音频处理（P3）。
- *
- * ## 同步设计（审查条目 4/21/26/33）
- * 旧实现内核指针/enabled/ring/timing 全是非原子裸字段：播放中调参、
- * 换歌销毁、load_ir 失败 destroy 正在被音频线程读的 conv，都会
- * UAF/double-free。新设计三条线：
- *
- * 1. 会话本体：全局注册表（指针 -> shared_ptr）持有强引用。每个入口
- *    先按指针值查表拿到 shared_ptr 副本再解引用；destroy 只摘表 +
- *    标记 dead + 清空快照，正在执行的 process 靠引用计数把会话和
- *    内核活到用完为止（延迟回收），之后的新调用查表失败直接返回。
- *    double-destroy 也安全（第二次查表不到）。
- * 2. 效果内核：shared_ptr 快照原子发布（atomic_load/store）。
- *    控制线程（set_* /load_ir）由 control_mutex 串行化，音频线程
- *    从不取这把锁，只原子读快照与参数；新内核建好配置完才发布，
- *    load_ir 失败保留旧 IR。参数本身是原子量或内核内部原子量。
- * 3. 环形缓冲真 SPSC：生产者（音频线程）写 atomic 样本后 release
- *    发布 written 计数；消费者（analyze）acquire 读计数、拷贝窗口、
- *    复查是否被生产者套圈，套圈就丢弃这一帧。timing 全部原子。
- *
- * 线程约定：process 单生产者（一条音频线程）；analyze 可在
- * UI/分析线程；set_* /load_ir/destroy 可在任意控制线程并发调用。
- *
- * ## 抽头不吃声音的硬保证
- * apply_gain = 0 且无效果启用时只有 memcpy，不存在改动样本的路径。
- */
+/* 会话式音频处理（P3）。 */
 #include "audio_engine.h"
 #include "conv_abi.h"
 #include "analyzer.h"
@@ -33,6 +7,7 @@
 #include "headphone_eq_abi.h"
 #include "eq31_abi.h"
 #include "expander_abi.h"
+#include "air_abi.h"
 #include "hrtf_abi.h"
 #include "lossless_abi.h"
 #include "multiband_abi.h"
@@ -77,6 +52,7 @@ using LoudnessHolder = Holder<yieyu_loudness, yieyu_loudness_destroy>;
 using LosslessHolder = Holder<yieyu_lossless, yieyu_lossless_destroy>;
 using MultibandHolder = Holder<yieyu_multiband, yieyu_multiband_destroy>;
 using ExpanderHolder = Holder<yieyu_expander, yieyu_expander_destroy>;
+using AirHolder = Holder<yieyu_air, yieyu_air_destroy>;
 using HeadphoneEqHolder = Holder<yieyu_headphone_eq, yieyu_headphone_eq_destroy>;
 using CrossfeedHolder = Holder<yieyu_crossfeed, yieyu_crossfeed_destroy>;
 using Orbit8dHolder = Holder<yieyu_orbit8d, yieyu_orbit8d_destroy>;
@@ -141,6 +117,8 @@ struct yieyu_session {
     std::shared_ptr<MultibandHolder> multiband;
     /* 扩展器首次启用才建（同多段压缩的按需建内核纪律） */
     std::shared_ptr<ExpanderHolder> expander;
+    /* 空气感首次启用才建，建后常驻（关掉淡出后逐字节直通） */
+    std::shared_ptr<AirHolder> air;
     /* 房间校正 EQ：第二个 EQ31 实例，首次启用才建、建后常驻 */
     std::shared_ptr<EqHolder> room_eq;
     /* 第二波：耳机校正/Crossfeed 首次启用才建，建后常驻（淡出后逐字节直通） */
@@ -163,6 +141,8 @@ struct yieyu_session {
     std::atomic<int> vocal_latched{0};
     std::atomic<int> multiband_enabled{0};
     std::atomic<int> expander_enabled{0};
+    std::atomic<int> air_enabled{0};
+    std::atomic<int> air_latched{0};
     std::atomic<int> room_eq_latched{0};
     std::atomic<int> headphone_latched{0};
     std::atomic<int> crossfeed_latched{0};
@@ -287,6 +267,8 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     session->vocal_latched.store(0);
     session->multiband_enabled.store(0);
     session->expander_enabled.store(0);
+    session->air_enabled.store(0);
+    session->air_latched.store(0);
     session->room_eq_latched.store(0);
     session->headphone_latched.store(0);
     session->crossfeed_latched.store(0);
@@ -303,6 +285,7 @@ extern "C" void yieyu_session_destroy(yieyu_session *raw) {
     store_snapshot(session->lossless, std::shared_ptr<LosslessHolder>());
     store_snapshot(session->multiband, std::shared_ptr<MultibandHolder>());
     store_snapshot(session->expander, std::shared_ptr<ExpanderHolder>());
+    store_snapshot(session->air, std::shared_ptr<AirHolder>());
     store_snapshot(session->room_eq, std::shared_ptr<EqHolder>());
     store_snapshot(session->headphone_eq, std::shared_ptr<HeadphoneEqHolder>());
     store_snapshot(session->crossfeed, std::shared_ptr<CrossfeedHolder>());
@@ -383,9 +366,8 @@ extern "C" int yieyu_process_block(yieyu_session *raw,
                 yieyu_eq31_process_i16(eq->p, out, out, sample_count);
             }
         }
-        /* 扩展器在 EQ 后、多段压缩前：先扩展再压缩（向下先压底噪、
-         * 向上峰值由多段压缩限幅兜底，取舍见 audio_engine.h）。
-         * 关闭时完全不调用（逐字节直通）。 */
+        /* 扩展器在 EQ 后、多段压缩前：先扩展再压缩（向下先压底噪、向上峰值由多段压缩限幅兜底，
+         * 取舍见 audio_engine.h）。关闭时完全不调用（逐字节直通）。 */
         if (session->expander_enabled.load() != 0) {
             if (auto expander = load_snapshot(session->expander)) {
                 yieyu_expander_process_i16(expander->p, out, out,
@@ -398,6 +380,14 @@ extern "C" int yieyu_process_block(yieyu_session *raw,
             if (auto multiband = load_snapshot(session->multiband)) {
                 yieyu_multiband_process_i16(multiband->p, out, out,
                                             sample_count);
+            }
+        }
+
+        /* 空气感在多段压缩后、混响前：谐波先生成再喂空间效果；启用过常驻调用，
+         * 关掉后内核淡出到逐字节直通，开关无硬切咔哒。 */
+        if (session->air_latched.load() != 0) {
+            if (auto air = load_snapshot(session->air)) {
+                yieyu_air_process_i16(air->p, out, out, sample_count);
             }
         }
 
@@ -433,16 +423,14 @@ extern "C" int yieyu_process_block(yieyu_session *raw,
                 yieyu_hrtf_process_i16(hrtf->p, out, out, sample_count);
             }
         }
-        /* 8D 旋转在环绕/HRTF 后、耳机端修正前：它自己完成空间化，
-         * 之后只剩串音/校正这类耳机端修正。启用过常驻，关掉后
-         * 强度平滑归零逐字节直通。 */
+        /* 8D 旋转在环绕/HRTF 后、耳机端修正前：它自己完成空间化，之后只剩串音/校正这类耳机端修正。启用过常驻，
+         * 关掉后强度平滑归零逐字节直通。 */
         if (session->orbit8d_latched.load() != 0) {
             if (auto orbit8d = load_snapshot(session->orbit8d)) {
                 yieyu_orbit8d_process_i16(orbit8d->p, out, out, sample_count);
             }
         }
-        /* 耳机端修正放链尾：Crossfeed 收窄低频声像，耳机校正最后
-         * 校正频响。启用过即常驻调用，关掉后内核淡出到逐字节直通，
+        /* 耳机端修正放链尾：Crossfeed 收窄低频声像，耳机校正最后校正频响。启用过即常驻调用，关掉后内核淡出到逐字节直通，
          * 开关切换只有平滑过渡、没有硬切咔哒。 */
         if (session->crossfeed_latched.load() != 0) {
             if (auto crossfeed = load_snapshot(session->crossfeed)) {
@@ -813,9 +801,8 @@ extern "C" int yieyu_session_load_ir(yieyu_session *raw,
     const int preset = session->reverb_preset.load();
     auto conv = load_snapshot(session->conv);
     if (!conv) {
-        /* session 外建好 + 装载成功才发布；失败不留半成品（条目 4/21）。
-         * channels>2 时 conv_create 返回 NULL（立体声卷积不支持多声道，
-         * 不再钳成 2 声道错位），上层回退算法混响。 */
+        /* session 外建好 + 装载成功才发布；失败不留半成品（条目 4/21）。channels>2 时
+         * conv_create 返回 NULL（立体声卷积不支持多声道，不再钳成 2 声道错位），上层回退算法混响。 */
         yieyu_conv *created =
             yieyu_conv_create(session->sample_rate, session->channels);
         if (created == nullptr) return 0;
@@ -1263,6 +1250,44 @@ extern "C" int yieyu_session_set_expander(yieyu_session *raw, int enabled,
 extern "C" int yieyu_session_expander_enabled(yieyu_session *raw) {
     auto session = acquire(raw);
     return (session && session->expander_enabled.load() != 0) ? 1 : 0;
+}
+
+extern "C" int yieyu_session_set_air(yieyu_session *raw, int enabled,
+                                     float amount) {
+    if (!std::isfinite(amount)) return 0;
+    const float safe_amount = clamp_finite(amount, 0.0f, 1.0f, 0.5f);
+    auto session = acquire(raw);
+    if (!session) return 0;
+    std::lock_guard<std::mutex> lock(session->control_mutex);
+    if (session->dead.load() != 0) return 0;
+
+    auto air = load_snapshot(session->air);
+    if (!air) {
+        if (enabled == 0) return 1; /* 从未启用就关：不建内核，零成本 */
+        yieyu_air *created =
+            yieyu_air_create(session->sample_rate, session->channels);
+        if (created == nullptr) return 0; /* 建不起来如实失败，不假开 */
+        try {
+            air = std::make_shared<AirHolder>(created);
+        } catch (...) {
+            yieyu_air_destroy(created);
+            return 0;
+        }
+        if (yieyu_air_set_params(air->p, 1, safe_amount) == 0) return 0;
+        store_snapshot(session->air, air);
+        session->air_latched.store(1);
+        session->air_enabled.store(1);
+        return 1;
+    }
+    if (yieyu_air_set_params(air->p, enabled, safe_amount) == 0) return 0;
+    if (enabled != 0) session->air_latched.store(1);
+    session->air_enabled.store(enabled != 0 ? 1 : 0);
+    return 1;
+}
+
+extern "C" int yieyu_session_air_enabled(yieyu_session *raw) {
+    auto session = acquire(raw);
+    return (session && session->air_enabled.load() != 0) ? 1 : 0;
 }
 
 extern "C" int yieyu_session_set_room_eq(yieyu_session *raw, int enabled,

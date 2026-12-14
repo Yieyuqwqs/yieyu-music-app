@@ -1,47 +1,4 @@
-// ---------------------------------------------------------------------------
 // EBU R128 / ITU-R BS.1770 响度测量内核（纯 C++17，头文件实现）。
-//
-// 测什么：
-//   - Momentary LUFS：400ms 矩形滑窗
-//   - Short-term LUFS：3s 矩形滑窗
-//   - Integrated LUFS：400ms 块、75% 重叠（100ms 步进），两段门限
-//     （绝对门限 -70 LUFS + 相对门限 -10 LU，BS.1770-4 起的算法）
-//   - True Peak dBTP：4x 过采样插值后的峰值（BS.1770 Annex 2 的思路）
-//   - 样本峰值 dBFS、已喂帧数/时长（给上层做增益决策与诊断）
-//
-// 线程模型（这是本内核最重要的契约）：
-//   - feed_i16 只在音频线程调用、且调用必须串行（单生产者）。它只做
-//     K-weighting 滤波 + 能量累积 + 真峰值插值：零分配、零锁、零系统调用，
-//     全部缓冲在 configure 时定死。
-//   - snapshot 在任意非音频线程调用：log10、门限扫描等"贵"计算都在这里。
-//     与 feed 并发安全：feed 把结果发布到原子字段，发布区用 seqlock 保护
-//     （序号奇偶 + fence），snapshot 读到不一致就重试（有界，见 snapshot()）。
-//   - reset 只置一个待处理标志，由下一次 feed 在音频线程真正清状态；
-//     标志置起后 snapshot 立即报空，不会把上一首歌的响度喂给增益控制。
-//   - configure / 析构不得与 feed/snapshot 并发（建会话/关会话时调用）。
-//
-// 流式近似（与离线两遍扫描的差异，刻意为之并在此注明）：
-//   1. Integrated 的相对门限需要"全曲"信息，流式下不可能预知。本实现把
-//      每个通过绝对门限的 400ms 块按块响度落进 0.1 LU 宽的能量直方图
-//      （-70..+20 LUFS，共 900 格，内存恒定、不随曲长增长）。snapshot 时
-//      先由直方图算绝对门限后的平均，再以其 -10 LU 为相对门限二次求和。
-//      近似只来自直方图分格：恰好压在相对门限 ±0.05 LU 内的块按格中心
-//      整格计入/排除。除此之外与离线算法等价——块长恒定，所以格内能量
-//      和除以块数就是精确的能量平均，不存在"对 dB 取平均"的错误。
-//      副作用：Integrated 是"截至当前"的门限响度，曲子播完时即全曲值；
-//      播放中途它会随新块加入而漂移（增益控制应慢速跟随，见报告建议）。
-//   2. Momentary/Short-term 以 1ms 子块为滑窗粒度（环形缓冲 3000 格，
-//      与采样率无关地恒定内存），snapshot 时把当前未满 1ms 的子块也计入，
-//      窗口实际为 400ms/3s + 不足 1ms。曲首不足窗口时按已喂时长平均
-//      （不补零），这样增益控制在开头几百毫秒就有可用估计；代价是与
-//      严格按 EBU 显示规范（补零/等满窗）的表头读数在开头略有差异。
-//   3. Integrated 在喂满第一个 400ms 块之前为 -inf（没有块可门限），
-//      这是规范语义而非故障；上层在此之前应退回 Short-term/Momentary。
-//   4. True Peak 插值有 12 个样本的群延迟：流的最后 12 个样本只计样本
-//      峰值、不计样本间峰值；开头按零历史处理。24 抽头/相位 Hann 窗
-//      sinc 在 0.4*fs 以下误差 <0.05dB，逼近奈奎斯特（0.45*fs）时
-//      约低估 0.4dB——这是 4x 过采样的固有边界，不是实现缺陷。
-// ---------------------------------------------------------------------------
 #ifndef YIEYU_LOUDNESS_H
 #define YIEYU_LOUDNESS_H
 
@@ -96,11 +53,8 @@ public:
     /** 请求清零（任意线程）：下一次 feed 生效；snapshot 立即报空。 */
     void request_reset() { reset_pending_.store(1, std::memory_order_release); }
 
-    /**
-     * 音频线程喂一块交错 PCM16。零分配、零锁。
-     * @param frames 帧数（不是样本总数）
-     * @return 实际消费的帧数；未配置/参数非法返回 0
-     */
+    /** 音频线程喂一块交错 PCM16。零分配、零锁。@param frames 帧数（不是样本总数）@return 实际消费的帧数；
+     * 未配置/参数非法返回 0； */
     int feed_i16(const int16_t *in, int frames) {
         if (!configured_ || in == nullptr || frames <= 0) return 0;
         if (reset_pending_.exchange(0, std::memory_order_acq_rel) != 0) {
@@ -125,13 +79,8 @@ public:
         return frames;
     }
 
-    /**
-     * 非音频线程取快照：全部对数与门限计算都在这里。
-     * 与 feed 并发时靠 seqlock 保证读到的是一致的一代数据；
-     * 实时播放下发布区只有几十纳秒，重试几乎不会发生。离线全速喂入
-     * （一块喂几分钟）时发布频繁，重试有界封顶，封顶后接受最后一读
-     * （至多混入相邻一代的块，误差远小于直方图分格本身）。
-     */
+    /** 非音频线程取快照：全部对数与门限计算都在这里。与 feed 并发时靠 seqlock 保证读到的是一致的一代数据；
+     * 实时播放下发布区只有几十纳秒，重试几乎不会发生。 */
     LoudnessSnapshot snapshot() const {
         LoudnessSnapshot out;
         if (!configured_ || reset_pending_.load(std::memory_order_acquire) != 0) {
@@ -206,26 +155,15 @@ private:
         HistBin() : count(0), energy_bits(0) {}
     };
 
-    /**
-     * 声道权重 G_i（BS.1770：L/R/C=1.0，环绕=1.41 即 +1.5dB，LFE 不计）。
-     * 超过 2 声道时按 L,R,C,LFE,Ls,Rs,... 的常见交错顺序假设；
-     * 本播放器实际只喂 1~2 声道，多声道只是不崩的兜底语义。
-     */
+    /** 声道权重 G_i（BS.1770：L/R/C=1.0，环绕=1.41 即 +1.5dB，LFE 不计）。 */
     static double channel_weight(int channel) {
         static constexpr double kWeights[kMaxChannels] = {
                 1.0, 1.0, 1.0, 0.0, 1.41, 1.41, 1.0, 1.0};
         return kWeights[channel];
     }
 
-    /**
-     * K-weighting 两级 biquad，系数按采样率由模拟原型公式现算
-     * （BS.1770 给的 48k 表只是这组公式在 48k 的特例，写死它会在
-     * 44.1k/96k 引入系统性偏差）。公式同 libebur128 的推导：
-     *   第一级：高频搁架（f0=1681.97Hz，G=+3.9998dB，Q=0.70718），
-     *           模拟头部的声学效应；
-     *   第二级：RLB 高通（f0=38.135Hz，Q=0.50033），低频滚降。
-     * 顺序与规范一致（先搁架后高通或反之在 LTI 下等价，这里按规范图）。
-     */
+    /** K-weighting 两级 biquad，系数按采样率由模拟原型公式现算（BS.1770 给的 48k 表
+     * 只是这组公式在 48k 的特例，写死它会在 44.1k/96k 引入系统性偏差）。 */
     void design_k_weighting(int sample_rate) {
         const double pi = std::acos(-1.0);
         Biquad shelf;
@@ -263,11 +201,8 @@ private:
         }
     }
 
-    /**
-     * 4x 插值核：Hann 窗 sinc，每相位归一化到 DC=1。
-     * 窗口样本偏移 -11..+12（区间 [0,1] 两侧各留 12 个样本的支撑），
-     * 因此评估的是 12 个样本之前的那个区间——群延迟 12 样本。
-     */
+    /** 4x 插值核：Hann 窗 sinc，每相位归一化到 DC=1。窗口样本偏移 -11..+12（区间 [0,
+     * 1] 两侧各留 12 个样本的支撑），因此评估的是 12 个样本之前的那个区间——群延迟 12 样本。 */
     void design_true_peak() {
         const double pi = std::acos(-1.0);
         for (int phase = 0; phase < kTpPhases; ++phase) {
@@ -298,8 +233,7 @@ private:
         tp_pos_[channel] = (pos + 1) & 31;
         true_peak_ = std::max(true_peak_, std::fabs(x));
         // 窗口 [pos+9, pos+32] 即最近 24 个样本（时间升序，与抽头同序）；
-        // 旧实现每样本 memmove 23 个 double + 3x24 double 串行乘加，
-        // 常驻分析里这是大头。float 点积走 simd::dot（NEON/部分和）。
+        // 旧实现每样本 memmove 23 个 double + 3x24 double 串行乘加，常驻分析里这是大头。
         const float *window = hist + pos + 9;
         for (int phase = 0; phase < kTpPhases; ++phase) {
             const float v = simd::dot(tp_coeff_[phase], window, kTpTaps);
@@ -347,11 +281,8 @@ private:
         publish_end();
     }
 
-    /**
-     * 两段门限的第二段（snapshot 线程）：直方图里全部块先算绝对门限后
-     * 平均，其 -10 LU 为相对门限，再只对格中心高于门限的格求和。
-     * @return 门限后块的 mean_z 之和；块数经 out_blocks 带出
-     */
+    /** 两段门限的第二段（snapshot 线程）：直方图里全部块先算绝对门限后平均，其 -10 LU 为相对门限，
+     * 再只对格中心高于门限的格求和。 */
     double integrated_gated_energy(uint64_t *out_blocks) const {
         double abs_energy = 0.0;
         uint64_t abs_blocks = 0;

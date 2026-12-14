@@ -9,30 +9,7 @@ import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
-/**
- * 歌单分享码：把自建歌单编码成一段可复制/可扫码的文本，本地生成、
- * 本地解析，不经过任何服务器。
- *
- * 格式：`YIEYU-PL1:` + base64url(deflate(明文))，明文是行式结构：
- * ```
- * 歌单名
- * 平台代码<TAB>歌曲id<TAB>歌名<TAB>歌手<TAB>专辑<TAB>时长ms<TAB>歌手id<TAB>专辑id
- * ...
- * #CRC32十六进制
- * ```
- * 设计取舍（都写在明处）：
- * - 只带歌曲**引用**（平台+id+歌名/歌手/时长），不带封面 URL（太长，
- *   二维码装不下）和播放直链（直链有寿命、禁止分发）。导入后封面
- *   为空，播放时按平台+id 解析；原平台播不了走既有跨平台换源，
- *   实际来源界面如实标注（UrlResolver.sourceSwitchNote）。
- * - 本地文件歌曲不进分享码（id 是本机 Uri，别人拿了也播不了），
- *   编码时跳过并计数，UI 如实告诉用户跳过了几首。
- * - 校验和防截断/改字：粘贴时少复制一截会被拒绝，而不是导入半个歌单。
- * - base64url 手写实现：java.util.Base64 在 Android 要 API 26+，
- *   本项目 minSdk 24；手写 40 行换全版本可用，且可单测。
- * - 二维码容量有限：[QR_MAX_CHARS] 以上只给文本码，UI 明说装不下，
- *   不生成扫不出的密密麻麻二维码假装能扫。
- */
+/** 歌单分享码：把自建歌单编码成一段可复制/可扫码的文本，本地生成、本地解析，不经过任何服务器。 */
 object PlaylistShareCodec {
 
     const val PREFIX = "YIEYU-PL1:"
@@ -105,10 +82,8 @@ object PlaylistShareCodec {
         )
     }
 
-    /**
-     * 从任意文本里找分享码并解码（分享文案里夹着码也能认）。
-     * 不是分享码/校验不过/结构残缺返回 null，调用方据此走其他导入路径。
-     */
+    /** 从任意文本里找分享码并解码（分享文案里夹着码也能认）。不是分享码/校验不过/结构残缺返回 null，
+     * 调用方据此走其他导入路径。 */
     fun decode(text: String): Decoded? {
         val start = text.indexOf(PREFIX)
         if (start < 0) return null

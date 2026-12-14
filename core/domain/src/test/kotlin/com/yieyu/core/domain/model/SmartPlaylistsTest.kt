@@ -6,10 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 智能歌单纯逻辑：并集去重顺序、最近常听的排序/窗口回退、无统计时退回最近播放。
- * 这里错了用户看到的是重复歌、空列表或顺序莫名其妙，不会报错。
- */
+/** 智能歌单纯逻辑：并集去重顺序、最近常听的排序/窗口回退、无统计时退回最近播放。这里错了用户看到的是重复歌、
+ * 空列表或顺序莫名其妙，不会报错。 */
 class SmartPlaylistsTest {
 
     private fun song(id: String, source: MusicPlatform = MusicPlatform.NETEASE) =

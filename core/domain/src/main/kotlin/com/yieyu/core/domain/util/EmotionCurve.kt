@@ -3,21 +3,8 @@ package com.yieyu.core.domain.util
 import com.yieyu.core.domain.model.LyricLine
 import kotlin.math.abs
 
-/**
- * 歌词情绪曲线的输入构建（纯逻辑，可单测）：把整首歌切成等时段，
- * 每段算 valence（效价 -1..1）/ arousal（唤醒 0..1）/ energy
- * （音频能量 0..1，-1 未知），交给 C++ 内核融合平滑找高潮
- * （dsp/emotion_curve.h）。这里只负责「歌词说了什么」，融合口径
- * 不在这里重复实现。
- *
- * 词典口径（如实标注：这是关键词启发式，不是语义理解）：
- * - 中英双语情绪词表，每词带效价与唤醒权重；段内命中取加权平均，
- *   否定词（不/没/never 等）紧邻时效价翻转一半；
- * - 无命中段效价向 0 收、唤醒取基线，再由歌词密度（字/秒）与
- *   感叹/重复标点抬唤醒——副歌通常唱得密、喊得响，这条是真信号；
- * - energy 来自波形峰值桶（播放时实测），没播到的段为 -1 未知，
- *   内核只用唤醒度并报覆盖率，界面如实标注，不编能量。
- */
+/** 歌词情绪曲线的输入构建（纯逻辑，可单测）：把整首歌切成等时段，每段算 valence（效价 -1..1）/
+ * arousal（唤醒 0..1）/ energy （音频能量 0..1，-1 未知）。 */
 object EmotionCurve {
 
     /** 默认分段数：约每段 8-12 秒（4 分钟歌），曲线够细又不抖 */
@@ -46,11 +33,8 @@ object EmotionCurve {
         val energy: FloatArray get() = FloatArray(segments.size) { segments[it].energy }
     }
 
-    /**
-     * 构建分段输入。[waveformPeaks] 每桶 0..1、-1 未知（WaveformState
-     * 口径），空数组 = 无波形。时长未知/歌词为空时仍按时长分段，
-     * 效价全中性——界面应先看 lyricCoverage 再决定画不画。
-     */
+    /** 构建分段输入。[waveformPeaks] 每桶 0..1、-1 未知（WaveformState 口径），
+     * 空数组 = 无波形。 */
     fun buildInputs(
         lines: List<LyricLine>,
         durationMs: Long,
@@ -64,7 +48,8 @@ object EmotionCurve {
         var lyricSegments = 0
         val segments = (0 until count).map { index ->
             val start = index * segmentMs
-            val end = if (index == count - 1) duration else (index + 1) * segmentMs
+            val end = listOf((index + 1) * segmentMs, duration)
+                [(index == count - 1).asBit()]
             val inSegment = sorted.filter { it.timeMs in start until end }
             if (inSegment.isNotEmpty()) lyricSegments++
             val score = scoreLines(inSegment, (end - start) / 1000f)
@@ -117,18 +102,16 @@ object EmotionCurve {
             chars += line.text.count { !it.isWhitespace() }
             exclaims += line.text.count { it == '!' || it == '！' }
         }
-        val density = if (seconds > 0f) chars / seconds else 0f
+        val density = (chars / seconds).takeIf { seconds > 0f } ?: 0f
         // 歌词密度唤醒：2 字/秒抒情慢歌基线，8 字/秒以上副歌快唱拉满
         val densityArousal = ((density - 2f) / 6f).coerceIn(0f, 1f) * 0.45f
         val exclaimArousal = (exclaims * 0.06f).coerceAtMost(0.18f)
-        val keywordArousal = if (hits > 0) arousalSum / hits else BASE_AROUSAL
+        val keywordArousal = (arousalSum / hits.coerceAtLeast(1))
+            .takeIf { hits > 0 } ?: BASE_AROUSAL
         val arousal = (keywordArousal * 0.65f + densityArousal + exclaimArousal +
             BASE_AROUSAL * 0.2f).coerceIn(0f, 1f)
-        val valence = if (hits > 0) {
-            (valenceSum / hits).coerceIn(-1f, 1f)
-        } else {
-            0f
-        }
+        val valence = (valenceSum / hits.coerceAtLeast(1)).coerceIn(-1f, 1f)
+            .takeIf { hits > 0 } ?: 0f
         return LineScore(valence, arousal, hits)
     }
 
@@ -145,14 +128,17 @@ object EmotionCurve {
                     index >= neg.length &&
                         lower.substring(index - neg.length, index) == neg
                 }
-                valenceSum += if (negated) -weight.valence * 0.5f else weight.valence
+                valenceSum += weight.valence * listOf(1f, -0.5f)[negated.asBit()]
                 arousalSum += weight.arousal
                 hits++
                 index = lower.indexOf(word, index + word.length)
             }
         }
-        if (hits == 0) return LineScore(0f, BASE_AROUSAL, 0)
-        return LineScore(valenceSum / hits, arousalSum / hits, hits)
+        return LineScore(
+            valenceSum / hits.coerceAtLeast(1),
+            arousalSum / hits.coerceAtLeast(1),
+            hits,
+        ).takeIf { hits > 0 } ?: LineScore(0f, BASE_AROUSAL, 0)
     }
 
     private const val BASE_AROUSAL = 0.35f
@@ -161,10 +147,8 @@ object EmotionCurve {
 
     private val NEGATIONS = listOf("不", "没", "别", "无", "not ", "never ", "no ")
 
-    /**
-     * 情绪词表：效价 -1（极低沉）..1（极明亮），唤醒 0..1。
-     * 只收指向明确的词，宁缺毋滥——中性词进表只会把曲线拉平。
-     */
+    /** 情绪词表：效价 -1（极低沉）..1（极明亮），唤醒 0..1。只收指向明确的词，
+     * 宁缺毋滥——中性词进表只会把曲线拉平。 */
     private val LEXICON: List<Pair<String, Weight>> = listOf(
         // 明亮 / 高唤醒
         "快乐" to Weight(0.9f, 0.8f), "开心" to Weight(0.9f, 0.75f),

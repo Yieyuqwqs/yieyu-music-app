@@ -1,6 +1,4 @@
-/**
- * 8D 旋转的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。
- */
+/** 8D 旋转的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。 */
 #include "orbit8d_abi.h"
 
 #include "orbit8d.h"

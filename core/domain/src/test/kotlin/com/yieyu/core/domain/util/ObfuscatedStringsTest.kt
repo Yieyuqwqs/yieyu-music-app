@@ -6,11 +6,8 @@ import org.junit.Test
 
 class ObfuscatedStringsTest {
 
-    /**
-     * 测试向量钉住算法：Kotlin / C++(security_jni.cpp) / Gradle 编码
-     * 三处实现任何一处漂移，这里或真机签名先红。
-     * "yieyu" 编码为 c8a6280b44（构建期脚本同算法生成）。
-     */
+    /** 测试向量钉住算法：Kotlin / C++(security_jni.cpp) / Gradle 编码三处实现任何一处漂移，
+     * 这里或真机签名先红。"yieyu" 编码为 c8a6280b44（构建期脚本同算法生成）。 */
     @Test
     fun decode_testVector() {
         assertEquals("yieyu", ObfuscatedStrings.decode("c8a6280b44"))
@@ -19,11 +16,8 @@ class ObfuscatedStringsTest {
         assertEquals("", ObfuscatedStrings.decode("abc"))
     }
 
-    /**
-     * 盐的明文不进源码（含测试）：只钉 SHA-256，解错一位就对不上。
-     * 酷狗签名是 MD5(盐+参数+盐)，盐错了服务端直接拒——这条测试
-     * 等于把「真机才发现签名全挂」提前到 CI。
-     */
+    /** 盐的明文不进源码（含测试）：只钉 SHA-256，解错一位就对不上。酷狗签名是 MD5(盐+参数+盐)，
+     * 盐错了服务端直接拒——这条测试等于把「真机才发现签名全挂」提前到 CI。 */
     @Test
     fun salts_decodeToKnownDigests() {
         assertEquals(

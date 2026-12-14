@@ -1,15 +1,7 @@
 package com.yieyu.core.domain.util
 
-/**
- * DLNA / UPnP AV 投屏的纯协议层（可单测）：SSDP 发现报文、设备描述
- * XML 解析、AVTransport SOAP 报文与 DIDL-Lite 元数据拼装、SOAP
- * 错误提取。网络收发（UDP 组播 / HTTP）在 app 层 DlnaClient，
- * 这里只做字符串进、字符串出，不碰 socket。
- *
- * 如实边界：渲染器是自己去拉播放直链的，带自定义请求头（防盗链）
- * 的直链它带不上，可能被源站拒；本地文件（content://）它更够不着。
- * 这两类在 UI 层先说清，失败也把渲染器回的错误原样报出来，不假装成功。
- */
+/** DLNA / UPnP AV 投屏的纯协议层（可单测）：SSDP 发现报文、设备描述 XML 解析、
+ * AVTransport SOAP 报文与 DIDL-Lite 元数据拼装、SOAP 错误提取。 */
 object DlnaProtocol {
 
     const val SSDP_ADDRESS = "239.255.255.250"
@@ -63,19 +55,15 @@ object DlnaProtocol {
         val manufacturer: String? = null,
     )
 
-    /**
-     * 解析设备描述 XML：friendlyName + 各 service 的 controlURL。
-     * controlURL 可能是相对路径，按 URLBase（有则用）或描述 URL 本身解析。
-     * 解析不出名字时用 host 兜底，不编造设备名。
-     */
+    /** 解析设备描述 XML：friendlyName + 各 service 的 controlURL。
+     * controlURL 可能是相对路径，按 URLBase（有则用）或描述 URL 本身解析。 */
     fun parseDescription(xml: String, descriptionUrl: String): Renderer {
         val base = tagText(xml, "URLBase")?.takeIf { it.isNotBlank() } ?: descriptionUrl
         var avTransport: String? = null
         var rendering: String? = null
         // 逐个 <service>…</service> 块看 serviceType 与 controlURL 配对，
         // 不能全局找第一个 controlURL——顺序不保证，会把别的服务的端点认错
-        Regex("(?is)<service\\b[^>]*>(.*?)</service>").findAll(xml).forEach { match ->
-            val block = match.groupValues[1]
+        serviceBlocks(xml).forEach { block ->
             val type = tagText(block, "serviceType") ?: return@forEach
             val control = tagText(block, "controlURL")?.takeIf { it.isNotBlank() }
                 ?: return@forEach
@@ -106,13 +94,15 @@ object DlnaProtocol {
         val schemeEnd = base.indexOf("://")
         if (schemeEnd < 0) return cleanRef
         val authorityEnd = base.indexOf('/', schemeEnd + 3)
-        val origin = if (authorityEnd < 0) base else base.substring(0, authorityEnd)
+        val origin = authorityEnd.takeIf { it >= 0 }
+            ?.let { base.substring(0, it) } ?: base
         if (cleanRef.startsWith("//")) {
             return base.substring(0, schemeEnd) + ":" + cleanRef
         }
         if (cleanRef.startsWith("/")) return origin + cleanRef
         // 相对路径：拼到 base 所在目录
-        val path = if (authorityEnd < 0) "/" else base.substring(authorityEnd)
+        val path = authorityEnd.takeIf { it >= 0 }
+            ?.let { base.substring(it) } ?: "/"
         val dir = path.substringBeforeLast('/', "") + "/"
         return origin + dir + cleanRef
     }
@@ -183,11 +173,7 @@ object DlnaProtocol {
             "</s:Envelope>"
     }
 
-    /**
-     * DIDL-Lite 元数据：渲染器靠它显示歌名/歌手，并按 protocolInfo
-     * 判断格式能不能播。res 的 protocolInfo 必须如实写 MIME，
-     * 写错（比如 FLAC 写成 mp3）不少电视会直接拒播。
-     */
+    /** DIDL-Lite 元数据：渲染器靠它显示歌名/歌手，并按 protocolInfo 判断格式能不能播。 */
     fun didlMetadata(
         title: String,
         artist: String,
@@ -244,10 +230,8 @@ object DlnaProtocol {
         return "%d:%02d:%02d".format(h, m, s)
     }
 
-    /**
-     * 从 SOAP Fault 里提取人能看懂的错误（UPnP errorCode + 描述，
-     * 没有就 faultstring）。提取不到返回 null，调用方用 HTTP 状态兜底。
-     */
+    /** 从 SOAP Fault 里提取人能看懂的错误（UPnP errorCode + 描述，
+     * 没有就 faultstring）。提取不到返回 null，调用方用 HTTP 状态兜底。 */
     fun parseSoapFault(xml: String): String? {
         if (!xml.contains("Fault", ignoreCase = true)) return null
         val code = tagText(xml, "errorCode")
@@ -283,13 +267,74 @@ object DlnaProtocol {
         .replace("&amp;", "&")
         .trim()
 
-    /** 取第一个 <tag>文本</tag>（容忍命名空间前缀与属性） */
+    /** 取第一个 <tag>文本</tag>（容忍命名空间前缀与属性，大小写不敏感） */
     private fun tagText(xml: String, tag: String): String? {
-        val regex = Regex(
-            "(?is)<(?:[A-Za-z0-9_-]+:)?$tag\\b[^>]*>(.*?)</(?:[A-Za-z0-9_-]+:)?$tag>",
-        )
-        val value = regex.find(xml)?.groupValues?.getOrNull(1) ?: return null
+        val value = tagContent(xml, tag) ?: return null
         return unescapeXml(value).takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * 逐个 <service…>…</service> 块的内文：开标签名后须是词边界
+     * （<services> 不算），属性段止于第一个 >，内文止于第一个闭标签。
+     */
+    private fun serviceBlocks(xml: String): List<String> =
+        TextScan.collect(xml) { index ->
+            val afterName = index + "<service".length
+            val tagEnd = xml.indexOf('>', afterName)
+            val close = TextScan.indexOfIgnoreCase(
+                xml, "</service>", maxOf(tagEnd + 1, 0),
+            )
+            val valid = TextScan.startsWithIgnoreCase(xml, index, "<service") &&
+                TextScan.isBoundary(xml, afterName) && tagEnd >= 0 && close >= 0
+            val contentStart = (tagEnd + 1).coerceIn(0, xml.length)
+            (close + "</service>".length to
+                xml.substring(contentStart, close.coerceIn(contentStart, xml.length)))
+                .takeIf { valid }
+        }.map { it.second }
+
+    /**
+     * 第一个 <[前缀:]tag …>内文</[前缀:]tag> 的内文：前缀为字母数字下划线
+     * 连字符段加冒号，开标签名后须是词边界，内文止于第一个对应闭标签
+     * （闭标签不带属性、> 紧跟标签名）。大小写不敏感。
+     */
+    private fun tagContent(xml: String, tag: String): String? =
+        TextScan.occurrences(xml, "<")
+            .firstNotNullOfOrNull { tagContentAt(xml, it, tag) }
+
+    private fun tagContentAt(xml: String, open: Int, tag: String): String? {
+        val nameStart = prefixedNameStart(xml, open + 1, tag) ?: return null
+        val afterName = nameStart + tag.length
+        if (!TextScan.isBoundary(xml, afterName)) return null
+        val tagEnd = xml.indexOf('>', afterName)
+        if (tagEnd < 0) return null
+        return TextScan.occurrences(xml, "</")
+            .filter { it > tagEnd }
+            .firstOrNull { close ->
+                val closeNameStart = prefixedNameStart(xml, close + 2, tag)
+                closeNameStart != null &&
+                    xml.startsWith(">", closeNameStart + tag.length)
+            }
+            ?.let { xml.substring(tagEnd + 1, it) }
+    }
+
+    /**
+     * [start] 处是 [tag] 本身或 前缀:tag 时返回 tag 起始下标，否则 null。
+     * 前缀段贪婪但不含冒号：a:b:tag 这类双冒号形态不认（与原口径一致）。
+     */
+    private fun prefixedNameStart(xml: String, start: Int, tag: String): Int? {
+        // 带前缀先试（services:service 里标签名是冒号后那段），不成立再试裸名
+        val prefixEnd = TextScan.runEnd(xml, start) {
+            TextScan.isAlnum(it) || it == '_' || it == '-'
+        }
+        val tagStart = prefixEnd + 1
+        val prefixed = prefixEnd > start && prefixEnd < xml.length &&
+            xml[prefixEnd] == ':' &&
+            TextScan.startsWithIgnoreCase(xml, tagStart, tag)
+        return when {
+            prefixed -> tagStart
+            TextScan.startsWithIgnoreCase(xml, start, tag) -> start
+            else -> null
+        }
     }
 
     // ---- 远程状态查询（队列连续投屏的轮询判定靠它） ----
@@ -355,10 +400,8 @@ object DlnaProtocol {
         trackUri = tagText(xml, "TrackURI"),
     )
 
-    /**
-     * UPnP 时间 `H:MM:SS`（可带小数秒）→ ms。
-     * `NOT_IMPLEMENTED`/空/格式不对返回 -1（未知），绝不编 0 冒充进度。
-     */
+    /** UPnP 时间 `H:MM:SS`（可带小数秒）→ ms。`NOT_IMPLEMENTED`/空/格式不对返回 -1（未知），
+     * 绝不编 0 冒充进度。 */
     fun parseUpnpTime(raw: String?): Long {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty() || text.equals("NOT_IMPLEMENTED", ignoreCase = true)) {

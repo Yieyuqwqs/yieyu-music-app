@@ -15,11 +15,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/**
- * MVI 基类契约：dispatch 先同步 reduce 再异步 process、shouldProcess 守卫
- * 能挡住副作用、onDispatch 拿到 reduce 前后快照、Effect 无收集者时丢弃
- * 不攒着过期 Toast、有收集者时广播。
- */
+/** MVI 基类契约：dispatch 先同步 reduce 再异步 process、
+ * shouldProcess 守卫能挡住副作用、onDispatch 拿到 reduce 前后快照。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MviViewModelTest {
 
@@ -101,10 +98,8 @@ class MviViewModelTest {
         val vm = TestViewModel()
         val effects = mutableListOf<Effect>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effect.collect { effects += it } }
-        // Effect 是 replay=0 的热流：收集者必须先真正订阅上，否则按设计
-        // 直接丢弃（见 effect_withoutCollectorIsDroppedNotReplayed）。
-        // backgroundScope.launch 在 Standard 调度器下只是排队，runCurrent
-        // 并不保证订阅已建立，故收集协程用 Unconfined 让订阅同步发生。
+        // Effect 是 replay=0 的热流：收集者必须先真正订阅上，
+        // 否则按设计直接丢弃（见 effect_withoutCollectorIsDroppedNotReplayed）。
         runCurrent()
         vm.dispatch(Intent.Emit)
         advanceUntilIdle()

@@ -1,7 +1,5 @@
-/**
- * 动态范围扩展器的 JNI 薄壳。只做类型转换和参数转发，
- * 内核在 expander.h，C ABI 在 expander_abi.h。
- */
+/** 动态范围扩展器的 JNI 薄壳。只做类型转换和参数转发，内核在 expander.h，
+ * C ABI 在 expander_abi.h。 */
 #include <jni.h>
 
 #include "expander_abi.h"

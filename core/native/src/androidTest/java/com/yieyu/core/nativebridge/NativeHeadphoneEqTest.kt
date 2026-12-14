@@ -13,14 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 耳机校正 EQ 的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- *
- * 期望值来自 AutoEq 曲线表的主机数值验证（48k 正弦稳态增益）：
- * HD 600（id 12）全强度 1kHz 约 -6.70dB（前置 -6.3dB + 滤波器叠加），
- * 强度 50% 约 -3.35dB（dB 域一半）。断言另含：目录与 native 一致、
- * 关闭/强度 0 逐字节直通、非法参数拒绝。
- */
+/** 耳机校正 EQ 的仪器测试：C++ 内核 + C ABI + JNI 整条链。 */
 class NativeHeadphoneEqTest {
 
     private val sampleRate = 48_000

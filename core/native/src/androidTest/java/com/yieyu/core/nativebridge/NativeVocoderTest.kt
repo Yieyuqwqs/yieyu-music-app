@@ -12,11 +12,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 高质量变调/变速（相位声码器）的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- * 断言：中性逐字节直通、±6 半音基频正确移动且时长不变、
- * 2x/0.5x 时长正确且音高保持、reset 后尾巴不串。
- */
+/** 高质量变调/变速（相位声码器）的仪器测试：C++ 内核 + C ABI + JNI 整条链。断言：中性逐字节直通、
+ * ±6 半音基频正确移动且时长不变、 2x/0.5x 时长正确且音高保持、reset 后尾巴不串。 */
 class NativeVocoderTest {
 
     private val sampleRate = 48_000

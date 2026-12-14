@@ -1,16 +1,4 @@
 // WAV 解析（纯 C++17）：把脉冲响应 wav 读成浮点交错数组。
-//
-// 为什么要自己写：IR 是构建时下载的第三方 wav，格式不完全一致
-// （16/24/32 位整型、float32 都出现过），交给 Android 的 MediaCodec 太重，
-// 也不该在音频路径上引入编解码器。
-//
-// 只支持 WAV 的事实标准子集：
-//   · RIFF/WAVE，PCM(1) / IEEE float(3) / EXTENSIBLE(0xFFFE，子格式须为 1/3）
-//   · 8/16/24/32 位整型，32 位浮点
-//   · 不处理压缩格式（ADPCM 等）——遇到就明确返回失败，让调用方回退
-//
-// 健壮性：所有偏移/长度用 int64 计算，chunk_size 必须 <= 剩余字节，
-// pos 严格单调推进；fmt 长度与格式白名单逐项校验；float 样本清洗非有限值。
 
 #ifndef YIEYU_WAV_READER_H
 #define YIEYU_WAV_READER_H
@@ -38,11 +26,8 @@ inline uint16_t read_u16(const uint8_t *p) {
     return (uint16_t) ((uint16_t) p[0] | ((uint16_t) p[1] << 8));
 }
 
-/**
- * 解析 WAV。
- * @param bytes 文件内容；@param size 字节数
- * @return 成功返回 true（失败时 out 被清空，调用方必须回退）
- */
+/** 解析 WAV。@param bytes 文件内容；@param size 字节数@return 成功返回
+ * true（失败时 out 被清空，调用方必须回退）； */
 inline bool parse_wav(const uint8_t *bytes, int size, WavData *out) {
     if (out == nullptr) return false;
     out->samples.clear();

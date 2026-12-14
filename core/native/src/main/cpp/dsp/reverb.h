@@ -1,16 +1,4 @@
 // 混响内核（FDN 风格：并联梳状 + 串联全通，纯 C++17，无 JNI 依赖）。
-//
-// 为什么先做算法混响而不是卷积：
-//   · 真卷积要 IR 资产（每个房间一段脉冲响应），我们不往仓库塞二进制
-//   · 程序化 IR + 分区 FFT + 重叠相加，链路长、盲写风险高
-//   · 先把接口和界面固定住，将来换卷积内核时不用动上层
-// 详见 PLAN.md「P2 逐项进度与拆分」。
-//
-// 硬约束（与 eq31 / vinyl / surround 同一套）：
-//   · 关闭时逐字节直通（关掉还在残响 = bug）
-//   · 反馈系数恒 < 1，任何参数下都不会自激
-//   · 输出钳在 ±1 并做 NaN 兜底
-//   · 参数平滑（50ms），切换房间不会咔哒
 
 #ifndef YIEYU_REVERB_H
 #define YIEYU_REVERB_H
@@ -94,11 +82,8 @@ public:
     void set_preset(int preset) noexcept {
         if (preset < 0) preset = kOff;
         preset_.store(preset);
-        /*
-         * 13 个 IR 房间里只有前 5 个有对应的算法参数。没装 IR 时
-         * （老机型 / 构建没取到资产）不能让 6..13 变成"静音的关"——
-         * 那会看起来像开关坏了。统一用大厅的参数兜底，界面仍如实标"算法内核"。
-         */
+        /* 13 个 IR 房间里只有前 5 个有对应的算法参数。没装 IR 时（老机型 / 构建没取到资产）不能让 6
+         * ..13 变成"静音的关"——那会看起来像开关坏了。统一用大厅的参数兜底，界面仍如实标"算法内核"。 */
         const int effective = preset > kMax ? kHall : preset;
         switch (effective) {
             case kPhone:  room_.store(0.30f); damp_.store(0.70f); wet_.store(0.18f); break;

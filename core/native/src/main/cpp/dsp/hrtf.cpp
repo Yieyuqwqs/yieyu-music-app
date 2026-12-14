@@ -92,7 +92,6 @@ bool HrtfCore::configure(int sample_rate, int channels) {
     if (channels != 2) return false;       // 双耳渲染只有立体声有意义
     // 在本地新 Impl 上完整建好再交换：中途失败逐项释放、旧配置原样保留；
     // 重复 configure 不再覆盖指针泄漏旧对象。
-    // 前提：configure 不与 process 并发（set_enabled/set_listener/reset 可并发）。
     Impl *next = new (std::nothrow) Impl();
     if (next == nullptr) return false;
     const auto fail = [next]() {

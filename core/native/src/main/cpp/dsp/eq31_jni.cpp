@@ -1,20 +1,12 @@
-/*
- * 31 段均衡器的 JNI 薄壳。
- *
- * 这一层只做三件事：把 jlong 还原成会话指针、把 FloatArray 拷成参数、
- * 把 DirectByteBuffer 的地址交给 C ABI。样本本身不经过 Kotlin 数组。
- */
+/* 31 段均衡器的 JNI 薄壳。这一层只做三件事：把 jlong 还原成会话指针、把 FloatArray 拷成参数、
+ * 把 DirectByteBuffer 的地址交给 C ABI。样本本身不经过 Kotlin 数组。 */
 #include <jni.h>
 
 #include <cstdint>
 #include <cstring>
 
-/*
- * DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
- * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。
- * offset/length 单位为字节；要求 0<=offset、length>=0、
- * offset+length<=capacity（int64 防溢出）、地址 2 字节对齐（int16）。
- */
+/* DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
+ * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。 */
 static bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
                             int64_t length, const uint8_t **out_addr) {
     if (buffer == nullptr || offset < 0 || length < 0) return false;

@@ -10,17 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 卷积混响的仪器测试：WAV 解析 + 分区块 FFT 卷积 + 会话接入。
- *
- * 不依赖下载来的 IR 资产 —— 测试自己造 wav，这样 CI 里没有 IR 也能验证正确性。
- *
- * 关键四条：
- * 1. 单点脉冲 IR（1.0 在第一个样本）= 恒等：输出应等于输入（延时 0）
- * 2. 关闭时逐字节直通
- * 3. 损坏的 wav 必须明确失败（不是"装上了但没效果"）
- * 4. 输出不越界
- */
+/** 卷积混响的仪器测试：WAV 解析 + 分区块 FFT 卷积 + 会话接入。不依赖下载来的 IR 资产 ——
+ * 测试自己造 wav，这样 CI 里没有 IR 也能验证正确性。 */
 class NativeConvolverTest {
 
     private val sampleRate = 44_100
@@ -117,10 +108,8 @@ class NativeConvolverTest {
             }
             val inPeak = peak(input)
             val outPeak = peak(result)
-            // 单点脉冲只有 1 个样本的能量，按 -58dBFS 参考归一化后本来就该**明显小于**原声，
-            // 所以这里只钉"链子通没通"（非零且不超过原声），响度校准由
-            // denseIrLoudness_matchesInput 那条测。历史上这条断言写的是 > inPeak/4，
-            // 那是按旧的 0.1/rms 归一化写的，正是"响 23dB"的元凶。
+            // 单点脉冲只有 1 个样本的能量，按 -58dBFS 参考归一化后本来就该明显小于原声，
+            // 所以这里只钉"链子通没通"（非零且不超过原声），响度校准由 denseIrLoudness_matchesInput 那条测。
             assertTrue("卷积输出为零（$outPeak）→ 链子没通", outPeak > 0)
             assertTrue("单点脉冲不该比原声更响（$outPeak / $inPeak）", outPeak <= inPeak)
 
@@ -176,10 +165,8 @@ class NativeConvolverTest {
             assertEquals("混响预设应已设置（接线问题？）", 3, session.reverbPreset)
 
 
-            // 先喂一整块声音。
-            // 这里必须用**左右同相**的信号：卷积是按单声道下混驱动的，
-            // 若喂 ±12000 逐样本交替（左右完全反相），下混正好是 0，
-            // 湿声会恒为零——这是个把"DSP 正确"误判成"DSP 坏了"的经典陷阱。
+            // 先喂一整块声音。这里必须用左右同相的信号：卷积是按单声道下混驱动的，若喂 ±12000 逐样本交替（左右完全反相），
+            // 下混正好是 0，湿声会恒为零——这是个把"DSP 正确"误判成"DSP 坏了"的经典陷阱。
             val frames = 4096
             val shorts = ShortArray(frames * 2) { i ->
                 (Math.sin(2.0 * Math.PI * 440.0 * (i / 2) / sampleRate) * 12000.0).toInt().toShort()
@@ -261,9 +248,8 @@ class NativeConvolverTest {
 
     @Test
     fun denseIrLoudness_matchesInput() {
-        // 这条钉"归一化量级"：真实房间 IR 的能量是密的，
-        // 装进去之后湿声整体响度应当和原声同一量级（老项目 -58dBFS 参考 + 240% 效果音量）。
-        // 历史 bug：旧归一化 0.1/rms 让湿声比原声**响 23dB**，听感是糊了一层白噪。
+        // 这条钉"归一化量级"：真实房间 IR 的能量是密的，装进去之后湿声整体响度应当和原声同一量级（老项目 -
+        // 58dBFS 参考 + 240% 效果音量）。
         NativeAudioSession(sampleRate, 2).use { session ->
             // 1 秒指数衰减的噪声 IR（模拟真实房间）。噪声先算好，别在循环里重复生成
             val frames = sampleRate
@@ -341,15 +327,8 @@ class NativeConvolverTest {
 
 @Test
     fun roomSwitch_crossfadesInsteadOfCutting() {
-        /*
-         * 这条钉的是用户报的"来回切换它有噪音"：
-         * 以前换房间 = 新 IR 装到同一个内核里 + wet_now 直接归零，
-         * 旧房间的尾巴从满音量瞬间消失，听感是一声"咔"。
-         * 现在的契约：换房间时两个内核并行 150ms 余弦交叉淡化，
-         * 因此
-         *   1. 输出里不能出现"台阶"（相邻样本差不能突然比切换前大很多）
-         *   2. 切换过程中不能掉到静音（干声与湿声都不该有空洞）
-         */
+        /* 这条钉的是用户报的"来回切换它有噪音"：以前换房间 = 新 IR 装到同一个内核里 + wet_now 直接归零，
+         * 旧房间的尾巴从满音量瞬间消失，听感是一声"咔"。 */
         NativeAudioSession(sampleRate, 2).use { session ->
             fun irA(): ByteArray = wav(
                 FloatArray(2048) { i -> (Math.exp(-6.0 * i / 2048) * 0.5).toFloat() },
@@ -432,11 +411,8 @@ class NativeConvolverTest {
 
 @Test
     fun turningReverbOff_fadesInsteadOfCutting() {
-        /*
-         * 关混响和换房间是同一个病根：湿声被一刀切断。
-         * 契约：关的时候先淡到 0（30ms），淡完 reverbPreset 才变 0，
-         * 输出里不许出现台阶、也不许掉到静音。
-         */
+        /* 关混响和换房间是同一个病根：湿声被一刀切断。契约：关的时候先淡到 0（30ms），淡完 reverbPreset 才变 0，
+         * 输出里不许出现台阶、也不许掉到静音。 */
         NativeAudioSession(sampleRate, 2).use { session ->
             assertTrue(session.loadIr(wav(FloatArray(2048) { i -> (Math.exp(-5.0 * i / 2048) * 0.5).toFloat() })))
             session.setReverb(preset = 4, wet = 1.0f)

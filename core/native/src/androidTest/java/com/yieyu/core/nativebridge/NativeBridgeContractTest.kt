@@ -10,10 +10,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/**
- * 桥接契约仪器测试：非法参数必须在 Kotlin 侧被拒（不进 JNI、不崩、不静默错读）。
- * 以前 offset/length/字节序都不校验，传错就是 native 越界或大端被按小端解释。
- */
+/** 桥接契约仪器测试：非法参数必须在 Kotlin 侧被拒（不进 JNI、不崩、
+ * 不静默错读）。以前 offset/length/字节序都不校验，传错就是 native 越界或大端被按小端解释。 */
 class NativeBridgeContractTest {
 
     private val sampleRate = 44_100

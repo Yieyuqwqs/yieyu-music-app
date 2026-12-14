@@ -7,13 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 31 段均衡器的仪器测试。
- *
- * 验证的是 C++ 内核 + C ABI + 交错/平面转换这一整条链路，纯 JVM 测不到。
- * 重点不在"滤波器公式对不对"（那是内核作者已经调过的），
- * 而在：**旁路是否真的一个样本都不改**、**增益是否真的生效**、**跨块状态是否连续**。
- */
+/** 31 段均衡器的仪器测试。验证的是 C++ 内核 + C ABI + 交错/平面转换这一整条链路，
+ * 纯 JVM 测不到。 */
 class NativeEq31Test {
 
     private val sampleRate = 44_100

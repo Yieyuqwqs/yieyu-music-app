@@ -14,14 +14,8 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-/**
- * 资料库可视化的全部纯逻辑：封面墙 / 时间线回放 / 歌手关系图 /
- * 心情日历 / 歌单封面裁剪。放 domain 是为了能在纯 JVM 上单测，
- * 界面只负责画，不在这里之外再算一份。
- *
- * 共同口径：只用真实数据（收藏、歌单、最近播放、听歌统计、日记），
- * 没有的数据如实为空，绝不为了画面好看编造条目。
- */
+/** 资料库可视化的全部纯逻辑：封面墙 / 时间线回放 / 歌手关系图 /心情日历 / 歌单封面裁剪。放
+ * domain 是为了能在纯 JVM 上单测，界面只负责画，不在这里之外再算一份。 */
 
 // ---------------------------------------------------------------- 封面墙
 
@@ -92,73 +86,57 @@ object TimelineReplay {
         val listenedMs: Long? = null,
     )
 
-    /**
-     * 时间线事件（旧 → 新）。
-     *
-     * 数据边界如实：最近播放只保留最近 [LibrarySnapshot.MAX_RECENTS] 条且
-     * 同曲只留最近一次，统计按歌聚合只留 lastPlayedAt——所以时间线上
-     * 每首歌只出现一次，位置是它最近一次被听的时刻，不是逐次播放流水。
-     * 两份数据按「平台+id」合并，取更晚的时刻。
-     */
+    /** 时间线事件（旧 → 新）。 */
     fun events(
         recents: List<PlayRecord>,
         stats: ListeningStatsSnapshot,
     ): List<Event> {
-        val byKey = LinkedHashMap<Pair<MusicPlatform, String>, Event>()
-        for (stat in stats.songs) {
-            if (stat.lastPlayedAt <= 0L || stat.song.id.isBlank()) continue
-            byKey[stat.song.source to stat.song.id] = Event(
-                song = stat.song,
-                atMs = stat.lastPlayedAt,
-                playCount = stat.playCount.takeIf { it > 0 },
-                listenedMs = stat.listenedMs.takeIf { it > 0L },
-            )
-        }
-        for (record in recents) {
-            if (record.playedAt <= 0L || record.song.id.isBlank()) continue
-            val key = record.song.source to record.song.id
-            val old = byKey[key]
-            byKey[key] = Event(
-                song = record.song,
-                atMs = maxOf(record.playedAt, old?.atMs ?: 0L),
-                playCount = old?.playCount,
-                listenedMs = old?.listenedMs,
-            )
-        }
-        return byKey.values.sortedBy { it.atMs }
+        val byKey = stats.songs
+            .filter { it.lastPlayedAt > 0L && it.song.id.isNotBlank() }
+            .associate { stat ->
+                (stat.song.source to stat.song.id) to Event(
+                    song = stat.song,
+                    atMs = stat.lastPlayedAt,
+                    playCount = stat.playCount.takeIf { it > 0 },
+                    listenedMs = stat.listenedMs.takeIf { it > 0L },
+                )
+            }
+        val merged = recents
+            .filter { it.playedAt > 0L && it.song.id.isNotBlank() }
+            .fold(byKey.toMutableMap()) { acc, record ->
+                val key = record.song.source to record.song.id
+                val old = acc[key]
+                acc[key] = Event(
+                    song = record.song,
+                    atMs = maxOf(record.playedAt, old?.atMs ?: 0L),
+                    playCount = old?.playCount,
+                    listenedMs = old?.listenedMs,
+                )
+                acc
+            }
+        return merged.values.sortedBy { it.atMs }
     }
 
     /** 拖动进度 0..1 对应的事件下标；空列表返回 -1 */
-    fun indexAtFraction(events: List<Event>, fraction: Float): Int {
-        if (events.isEmpty()) return -1
-        val clamped = fraction.coerceIn(0f, 1f)
-        return (clamped * (events.size - 1)).toInt()
-            .coerceIn(0, events.size - 1)
-    }
+    fun indexAtFraction(events: List<Event>, fraction: Float): Int =
+        (fraction.coerceIn(0f, 1f) * (events.size - 1)).toInt()
+            .coerceIn(0, (events.size - 1).coerceAtLeast(0))
+            .takeIf { events.isNotEmpty() } ?: -1
 
     /** 事件在时间轴上的位置 0..1（按真实时刻分布，不是等距） */
-    fun fractionOf(events: List<Event>, index: Int): Float {
-        if (events.size <= 1 || index !in events.indices) return 0f
-        val span = events.last().atMs - events.first().atMs
-        if (span <= 0L) return index.toFloat() / (events.size - 1)
-        return ((events[index].atMs - events.first().atMs).toDouble() / span)
-            .toFloat().coerceIn(0f, 1f)
-    }
+    fun fractionOf(events: List<Event>, index: Int): Float =
+        events.getOrNull(index)?.takeIf { events.size > 1 }?.let { event ->
+            val span = events.last().atMs - events.first().atMs
+            ((event.atMs - events.first().atMs).toDouble() / span)
+                .toFloat().coerceIn(0f, 1f)
+                .takeIf { span > 0L }
+                ?: index.toFloat() / (events.size - 1)
+        } ?: 0f
 
     /** 离目标时刻最近的事件下标（拖动时间轴时吸附）；空列表返回 -1 */
-    fun nearestIndex(events: List<Event>, atMs: Long): Int {
-        if (events.isEmpty()) return -1
-        var best = 0
-        var bestDiff = Long.MAX_VALUE
-        for ((index, event) in events.withIndex()) {
-            val diff = kotlin.math.abs(event.atMs - atMs)
-            if (diff < bestDiff) {
-                bestDiff = diff
-                best = index
-            }
-        }
-        return best
-    }
+    fun nearestIndex(events: List<Event>, atMs: Long): Int =
+        events.indices.minByOrNull { kotlin.math.abs(events[it].atMs - atMs) }
+            ?: -1
 }
 
 // ------------------------------------------------------------ 歌手关系图
@@ -197,13 +175,8 @@ object ArtistRelationGraph {
 
     const val MAX_NODES = 14
 
-    /**
-     * 从资料库歌曲派生关系：同一首歌里的歌手 = 合作边；
-     * 出现在同一张专辑（专辑 id 优先、无 id 用「平台+专辑名」）里的
-     * 不同歌手 = 同专辑边。歌手名来自展示串按「/、&」拆（与相似歌手
-     * 派生同口径，歌手名本身带分隔符时可能拆错——已知取舍，界面明说）。
-     * 只保留出现次数最高的一批节点，图才看得清；孤立节点（无边）不画。
-     */
+    /** 从资料库歌曲派生关系：同一首歌里的歌手 = 合作边；出现在同一张专辑（专辑 id 优先、
+     * 无 id 用「平台+专辑名」）里的不同歌手 = 同专辑边。 */
     fun fromSongs(songs: List<Song>, maxNodes: Int = MAX_NODES): Graph {
         val appearances = LinkedHashMap<String, Node>()
         val collaboration = LinkedHashMap<Pair<String, String>, Int>()
@@ -270,10 +243,8 @@ object ArtistRelationGraph {
         )
     }
 
-    /**
-     * 歌手页关系图：中心是本人，周围是相似歌手派生出的合作歌手
-     * （复用 [SimilarArtists] 的真实合作数据，relation 文案原样保留）。
-     */
+    /** 歌手页关系图：中心是本人，周围是相似歌手派生出的合作歌手（复用 [SimilarArtists] 的真实合作数据，
+     * relation 文案原样保留）。 */
     fun fromSimilar(
         centerName: String,
         centerId: String?,
@@ -308,11 +279,8 @@ object ArtistRelationGraph {
     fun cooperationCount(relation: String?): Int =
         relation?.filter { it.isDigit() }?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 
-    /**
-     * 确定性布局（归一化坐标 0..1）：出现最多者居中，其余按权重
-     * 顺时针排在圆环上。同一份数据永远同一张图，不用力导向模拟
-     * ——省电、不抖、位置可单测。
-     */
+    /** 确定性布局（归一化坐标 0..1）：出现最多者居中，其余按权重顺时针排在圆环上。同一份数据永远同一张图，
+     * 不用力导向模拟——省电、不抖、位置可单测。 */
     fun layout(graph: Graph): Map<String, Pair<Float, Float>> {
         if (graph.nodes.isEmpty()) return emptyMap()
         val sorted = graph.nodes.sortedWith(
@@ -345,7 +313,7 @@ object ArtistRelationGraph {
     }
 
     private fun edgeKey(a: String, b: String): Pair<String, String> =
-        if (a <= b) a to b else b to a
+        minOf(a, b) to maxOf(a, b)
 }
 
 // -------------------------------------------------------------- 心情日历
@@ -365,11 +333,8 @@ object MoodCalendar {
             get() = entry != null || (stat != null && (stat.listenedMs > 0L || stat.playCount > 0))
     }
 
-    /**
-     * 把月历格子（调用方按本地时区算好的 dayStart，补位为 null）与
-     * 日记/统计合并。强度按当月最大值归一——只表达「这个月里哪天听得多」，
-     * 不跨月比较、不把听歌量翻译成心情好坏。
-     */
+    /** 把月历格子（调用方按本地时区算好的 dayStart，补位为 null）与日记/统计合并。强度按当月最大值归
+     * 一——只表达「这个月里哪天听得多」，不跨月比较、不把听歌量翻译成心情好坏。 */
     fun cells(
         gridDayStarts: List<Long?>,
         entries: List<DiaryEntry>,
@@ -400,11 +365,8 @@ object MoodCalendar {
         }
     }
 
-    /**
-     * 心情句的效价粗估（-1..1）：复用歌词情绪词典对用户自己写的话
-     * 做关键词打分。没有命中词返回 null——宁可不标，也不猜心情；
-     * 界面必须标注这是关键词粗估，不是情绪识别。
-     */
+    /** 心情句的效价粗估（-1..1）：复用歌词情绪词典对用户自己写的话做关键词打分。没有命中词返回 null——宁可不标，
+     * 也不猜心情；界面必须标注这是关键词粗估，不是情绪识别。 */
     fun noteValence(note: String): Float? {
         val text = note.trim()
         if (text.isEmpty()) return null
@@ -443,11 +405,8 @@ object PlaylistCoverCrop {
         return sample
     }
 
-    /**
-     * 正方形裁剪框：[zoom] 1 = 取满短边，越大取越小一块；
-     * [panX]/[panY] 是裁剪中心相对图片中心的偏移（以可移动范围为 1，
-     * 超出自动钳制，框永远在图内）。
-     */
+    /** 正方形裁剪框：[zoom] 1 = 取满短边，越大取越小一块；[panX]/[panY] 是裁剪中心相对图片
+     * 中心的偏移（以可移动范围为 1，超出自动钳制，框永远在图内）。 */
     fun square(
         srcWidth: Int,
         srcHeight: Int,

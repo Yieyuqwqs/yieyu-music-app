@@ -9,15 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 味精（vinyl）的仪器测试：C++ 内核 + C ABI + 交错/平面转换整条链。
- *
- * 重点只有四条——这几条错了，真机上就是"开了没效果"或"开了有电流声"：
- * 1. 关闭时逐字节直通（不能偷偷改样本）
- * 2. 打开后确实改了声音（否则等于没接线）
- * 3. 输出不出界、不含 NaN（NaN 会变成刺耳的爆音）
- * 4. 参数不变时结果可复现（同一输入两次结果一致，便于回归）
- */
+/** 味精（vinyl）的仪器测试：C++ 内核 + C ABI + 交错/平面转换整条链。 */
 class NativeVinylTest {
 
     private val sampleRate = 44_100

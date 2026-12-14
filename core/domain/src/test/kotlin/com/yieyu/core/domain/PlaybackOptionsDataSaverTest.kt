@@ -85,4 +85,15 @@ class PlaybackOptionsDataSaverTest {
         // 合法值原样保留，归一化幂等
         assertEquals(low, low.normalized())
     }
+
+    @Test
+    fun duckVolumePercent_defaultAndClamp() {
+        assertEquals(20, PlaybackOptions().duckVolumePercent)
+        assertEquals(0, PlaybackOptions(duckVolumePercent = -5)
+            .normalized().duckVolumePercent)
+        assertEquals(35, PlaybackOptions(duckVolumePercent = 35)
+            .normalized().duckVolumePercent)
+        assertEquals(100, PlaybackOptions(duckVolumePercent = 150)
+            .normalized().duckVolumePercent)
+    }
 }

@@ -1,24 +1,4 @@
-// ---------------------------------------------------------------------------
 // 本地插值升频（Hi-Res）：多相 Blackman 窗 sinc 重采样。
-//
-// 来源：老项目 `android/sound-effects/.../hires_jni.cpp`（作者自有代码），
-//       移植为纯 C++17 内核；接口按本项目约定拆出（hires_abi.h）。
-//
-// 为什么自己做：
-//   系统的 AudioTrack 只做廉价线性插值。把 44.1k 直接标成 192k 输出，
-//   结果只是"采样率标签变了"，听感不但没提升，高频还容易镜像折叠。
-//   这里用**多相 sinc**把补零插值后的信号真正滤波到新采样率，
-//   等效于"先理想插值、再抗镜像低通"。
-//
-// 结构：
-//   1. 化简比例 L/M（如 192000/44100 = 640/147）；
-//   2. 预生成 L 个相位的 48 抽头核（sinc × Blackman，每相位归一化到 DC=1）；
-//   3. 逐输出样本：按相位取核，对历史 48 点做乘加 —— 每声道 48 次乘加。
-//
-// 约束：
-//   - process 热路径不分配内存（历史缓冲与核表都在 configure 时建好）；
-//   - 固定 48 抽头延迟（96k/192k 下分别约 0.5ms/0.25ms，可忽略）。
-// ---------------------------------------------------------------------------
 #ifndef YIEYU_HIRES_H
 #define YIEYU_HIRES_H
 
@@ -62,10 +42,8 @@ public:
         // 先在本地建好再提交：失败保留旧配置，不留半成品
         std::vector<float> kernel;
         if (!build_kernel(l, in_rate, out_rate, kernel)) return false;
-        // 历史环必须容纳整个核跨度：emit 时窗口为 [n0-47, n0]，且条件
-        // next_pos+kTaps<=total 保证 n0<=total-48，即最旧样本距最新约
-        // 94~95 个样本。原环长 56 会读到已被覆盖的新样本（波形失真）。
-        // 128（2 的幂，mask 取模）留 33 样本余量；对齐/延迟不变。
+        // 历史环必须容纳整个核跨度：emit 时窗口为 [n0-47, n0]，
+        // 且条件 next_pos+kTaps<=total 保证 n0<=total-48，即最旧样本距最新约 94~95 个样本。
         const int hist_size = 128;
         std::vector<float> hist_l, hist_r;
         try {
@@ -122,13 +100,8 @@ public:
     /** 上一块拒绝时所需的输出容量 */
     int last_needed_frames() const { return last_needed_; }
 
-    /**
-     * @param in 交错 PCM16
-     * @param in_frames 输入帧数
-     * @param out 交错 PCM16 输出缓冲（容量由 max_output_frames 决定）
-     * @param out_capacity_frames 输出缓冲可容纳的帧数
-     * @return 实际写出的帧数
-     */
+    /** @param in 交错 PCM16 @param in_frames 输入帧数@param out 交错
+     * PCM16 输出缓冲（容量由 max_output_frames 决定）@param out_capacity_frames 输出缓冲可容纳的帧数@return 实际写出的帧数； */
     int process_i16(const int16_t *in, int in_frames, int16_t *out, int out_capacity_frames) {
         if (!configured_ || in == nullptr || out == nullptr) return 0;
         if (in_frames <= 0 || out_capacity_frames < 0) return 0;
@@ -136,8 +109,7 @@ public:
         // 用清零前状态算会误拒/误放
         if (reset_pending_.exchange(false, std::memory_order_acq_rel)) clear_state();
         // 容量不足整块拒绝、不消费输入：原先中途 return 会丢弃剩余输入，
-        // 且下一块继续写历史会覆盖尚未输出的窗口。调用方查
-        // last_block_rejected()/last_needed_frames() 扩容后重喂同一块。
+        // 且下一块继续写历史会覆盖尚未输出的窗口。
         const int needed = pending_output_frames(in_frames);
         if (needed > out_capacity_frames) {
             last_rejected_ = true;
@@ -191,15 +163,11 @@ private:
         } catch (...) {
             return false;
         }
-        // 降采样抗混叠：核截止须随比例缩放。原核截止在输入奈奎斯特，
-        // 96k->48k 时 24k 以上内容直接折叠回带内。cut=min(1,0.92*out/in)：
-        // 升采样 cut=1 与原核逐位一致；降采样把过渡带压到输出奈奎斯特以内。
+        // 降采样抗混叠：核截止须随比例缩放。原核截止在输入奈奎斯特， 96k->48k 时 24k 以上内容直接折叠回
+        // 带内。
         const double cut = std::min(1.0, 0.92 * (double) out_rate / (double) in_rate);
-        // sinc 峰值必须落在窗中心：h[j] = sinc(j + frac - D) × Blackman(j)
-        //
-        // ⚠️ 曾经写成 sinc(j + frac)（单边半截核）：那是一组"半个 sinc"，
-        // 某些相位的直流增益≈0，归一化时被放大两万倍，输出直接爆掉
-        // （CI 里"过零 85212、峰值 6084"就是这个错，用 tools/hires-check.mjs 复现并定死的）。
+        // sinc 峰值必须落在窗中心：h[j] = sinc(j + frac - D) × Blackman(j)；
+        // ⚠️ 曾经写成 sinc(j + frac)（单边半截核）：那是一组"半个 sinc"。
         const double center = (double) (kTaps - 1) / 2.0;
         std::vector<double> tmp;
         try {
@@ -222,9 +190,8 @@ private:
             }
             // 归一化到 DC 增益 1（亮度一致）；sum 太小说明构核出错，宁可不缩放也不放大
             const double inv = (std::fabs(sum) > 0.2) ? (1.0 / sum) : 1.0;
-            // 反序存核：emit 时历史窗口按时间升序是连续内存（环形至多两段），
-            // 反序核与之同向，点积才能走 NEON 向量载入；正序存则要逐点 gather，
-            // 归约型循环编译器又不敢重排，192k 下 48 抽头全是标量乘加。
+            // 反序存核：emit 时历史窗口按时间升序是连续内存（环形至多两段），反序核与之同向，点积才能走 NEON 向量载入；
+            // 正序存则要逐点 gather，归约型循环编译器又不敢重排，192k 下 48 抽头全是标量乘加。
             for (int j = 0; j < kTaps; ++j) {
                 kernel[(size_t) phase * kTaps + (kTaps - 1 - j)] = (float) (tmp[(size_t) j] * inv);
             }

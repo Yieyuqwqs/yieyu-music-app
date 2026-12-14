@@ -1,21 +1,13 @@
-/**
- * 修复内核（去削波 + 降噪）的 JNI 薄壳。
- *
- * 只做类型转换和参数转发，一行 DSP 逻辑都没有——
- * 内核在 restore.h，C ABI 在 restore_abi.h。
- */
+/** 修复内核（去削波 + 降噪）的 JNI 薄壳。只做类型转换和参数转发，一行 DSP 逻辑都没有——内核在 restore.h，
+ * C ABI 在 restore_abi.h。 */
 #include <jni.h>
 
 #include "restore_abi.h"
 
 #include <cstdint>
 
-/*
- * DirectByteBuffer 校验（与 vocal_jni 同一契约）：以 Kotlin 传的
- * offset/length 为准，不看 position/limit；JNI 层自己查容量/偏移/对齐，
- * 防越界读写。offset/length 单位为字节；要求 0<=offset、length>=0、
- * offset+length<=capacity（int64 防溢出）、地址 2 字节对齐（int16）。
- */
+/* DirectByteBuffer 校验（与 vocal_jni 同一契约）：
+ * 以 Kotlin 传的 offset/length 为准，不看 position/limit；JNI 层自己查容量/偏移/对齐，防越界读写。 */
 static bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
                             int64_t length, const uint8_t **out_addr) {
     if (buffer == nullptr || offset < 0 || length < 0) return false;

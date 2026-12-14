@@ -3,43 +3,14 @@ package com.yieyu.core.domain.util
 import com.yieyu.core.domain.model.ListeningStatsSnapshot
 import com.yieyu.core.domain.model.SongPlayStat
 
-/**
- * 首页/发现页问候语：纯函数选文案，本地文案库，零联网、零轮询。
- *
- * 时段边界（本地时间）：深夜 0–5、清晨 5–8、早上 8–11、中午 11–13、
- * 下午 13–17、傍晚 17–19、晚上 19–24。
- *
- * 选文案的种子是「日期 + 时段 + 星期」：同一天同一时段内恒定（不跳变），
- * 跨时段/跨天自然换一句；星期特色文案（周一/周五/周末）与时段文案混排加权，
- * 不是每周同一天都念同一句。文案分温暖与搞怪两类混排，搞怪只占小部分。
- *
- * 个性化只用本地真实统计（[GreetingHabits.derive]）：有数据才提，
- * 没数据就用文案自带的副标题，绝不编造「你最近常听…」。
- *
- * ## 文案库规范（情绪边界，新增/改写文案必须遵守）
- * 语气总则：温柔、幽默、不冒犯。像个熟人，不像客服，也不像段子手。
- * - 不预设用户的感情状态、性别、年龄、职业；不拿用户的情绪开玩笑。
- * - 每条文案按 [LineTone] 分级，选文案时按最近听歌情绪结构性过滤，
- *   不是靠文案自觉：
- *   - 深夜 + 最近常听嗨歌（[GreetingMood.UPLIFTING]）：不出现 TENDER/TEASING
- *     （emo/伤感/想哭/睡不着/想起谁）文案——人家正嗨，别泼冷水，只走搞怪/温暖。
- *   - 最近常听悲伤歌（[GreetingMood.SAD]）：不出现 TEASING 调侃文案
- *     （「别掉小珍珠」「想起谁了」这类），只像默默递纸巾的知己：
- *     陪着、点到为止，不追问、不嘲笑、不强行打气。
- *   - 情绪判不准（UNKNOWN）时不猜：深夜 emo 文案可少量轮换，
- *     但常听文案绝不声称用户心情如何。
- * - 常听文案只陈述真实统计（歌名/次数/歌手），情绪判定保守
- *   （见 [GreetingHabits.derive]），宁可不提，不可编造。
- */
+/** 首页/发现页问候语：纯函数选文案，本地文案库，零联网、零轮询。时段边界（本地时间）：深夜 0–5、清晨 5–8、
+ * 早上 8–11、中午 11–13、下午 13–17、傍晚 17–19、晚上 19–24。 */
 enum class GreetingPeriod {
     LATE_NIGHT, DAWN, MORNING, NOON, AFTERNOON, DUSK, EVENING,
 }
 
-/**
- * 饭点细分（与 [GreetingPeriod] 叠加，不冲突）：早饭 6:30–8:30、早饭后 8:30–10:30、
- * 午饭 11:30–13:00、午饭后 13:00–14:30（犯困）、晚饭 17:30–19:30、晚饭后 19:30–21:00（散步）。
- * 饭点文案与时段/星期文案混排加权轮换，不是到点必念饭。
- */
+/** 饭点细分（与 [GreetingPeriod] 叠加，不冲突）：早饭 6:30–8:30、早饭后 8:30–10:30、
+ * 午饭 11:30–13:00、午饭后 13:00–14:30（犯困）。 */
 enum class MealMoment {
     NONE, BREAKFAST, AFTER_BREAKFAST, LUNCH, AFTER_LUNCH, DINNER, AFTER_DINNER,
 }
@@ -62,22 +33,13 @@ data class GreetingPrefs(
     fun normalized(): GreetingPrefs = copy(nickname = HomeGreeting.sanitizeNickname(nickname))
 }
 
-/**
- * 最近常听的情绪倾向。只分三档：嗨 / 悲伤 / 判不准。
- * 判定保守（标题强关键词 + 播放次数加权 + 占绝对多数才成立），
- * 判不准就是 [UNKNOWN]，文案不猜用户心情。
- */
+/** 最近常听的情绪倾向。只分三档：嗨 / 悲伤 / 判不准。判定保守（标题强关键词 + 播放次数加权 + 占绝对多数才成立），
+ * 判不准就是 [UNKNOWN]，文案不猜用户心情。 */
 enum class GreetingMood {
     UNKNOWN, UPLIFTING, SAD,
 }
 
-/**
- * 从本地统计派生的轻量习惯。全部是「有才有」：
- * [streakDays] 连续听歌天数（<3 不提）、[recentTopArtist] 近 30 天常听歌手
- * （有效播放 ≥3 次才算）、[listenedRecently] 最近 2 小时内听过（深夜文案用）、
- * [recentTopSongTitle]/[recentTopSongPlays] 近 30 天听得最多的一首（≥3 遍才算）、
- * [recentMood] 近 30 天常听情绪倾向（判不准为 UNKNOWN）。
- */
+/** 从本地统计派生的轻量习惯。 */
 data class GreetingHabits(
     val streakDays: Int = 0,
     val recentTopArtist: String? = null,
@@ -98,11 +60,8 @@ data class GreetingHabits(
         private const val TOP_ARTIST_WINDOW_MS = 30L * 24 * 60 * 60 * 1000
         private const val RECENT_WINDOW_MS = 2L * 60 * 60 * 1000
 
-        /**
-         * @param recentDayStarts 本地时区最近若干天的 00:00（今天在前、逐日往前），
-         *   由调用方用 Calendar 算（夏令时日不是 24 小时，不能拿固定毫秒推）。
-         * @param lastPlayedAtMs 最近一次播放时间（最近播放列表首条），无记录传 0。
-         */
+        /** @param recentDayStarts 本地时区最近若干天的 00:00（今天在前、逐日往前），
+         * 由调用方用 Calendar 算（夏令时日不是 24 小时，不能拿固定毫秒推）。 */
         fun derive(
             stats: ListeningStatsSnapshot,
             recentDayStarts: List<Long>,
@@ -113,26 +72,26 @@ data class GreetingHabits(
                 .filter { it.playCount > 0 || it.listenedMs > 0L }
                 .mapTo(HashSet()) { it.dayStartMs }
             // 今天还没听不算断：从昨天起数；今天听了就从今天起数
-            var index = if (recentDayStarts.firstOrNull() in listenedDays) 0 else 1
-            var streak = 0
-            while (index < recentDayStarts.size && recentDayStarts[index] in listenedDays) {
-                streak++
-                index++
-            }
+            val startIndex =
+                (recentDayStarts.firstOrNull() !in listenedDays).asBit()
+            val streak = recentDayStarts.drop(startIndex)
+                .takeWhile { it in listenedDays }.size
 
             val since = nowMs - TOP_ARTIST_WINDOW_MS
-            val byArtist = HashMap<String, Pair<Int, Long>>()
-            for (stat in stats.songs) {
-                if (stat.playCount <= 0 || stat.lastPlayedAt < since) continue
-                val names = stat.song.artist.split('/')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() && it != "未知歌手" }
-                    .distinct()
-                for (name in names) {
-                    val old = byArtist[name] ?: (0 to 0L)
-                    byArtist[name] = (old.first + stat.playCount) to (old.second + stat.listenedMs)
+            val byArtist = stats.songs
+                .filter { it.playCount > 0 && it.lastPlayedAt >= since }
+                .flatMap { stat ->
+                    stat.song.artist.split('/')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && it != "未知歌手" }
+                        .distinct()
+                        .map { name -> name to stat }
                 }
-            }
+                .groupBy { it.first }
+                .mapValues { (_, entries) ->
+                    entries.sumOf { it.second.playCount } to
+                        entries.sumOf { it.second.listenedMs }
+                }
             val topArtist = byArtist.entries
                 .filter { it.value.first >= TOP_ARTIST_MIN_PLAYS }
                 .sortedWith(
@@ -162,12 +121,8 @@ data class GreetingHabits(
             )
         }
 
-        /**
-         * 情绪倾向：本地没有音频情绪分析，用歌名/专辑名的强关键词保守判定，
-         * 按播放次数加权。成立条件：能判定的播放 ≥3 次且占绝对多数（≥2 倍于另一边），
-         * 否则 UNKNOWN。关键词只收指向明确的（「雨」「夜」这种中性词不收），
-         * 一首歌两边都命中（如「快乐分手」）视为判不准，不计入。
-         */
+        /** 情绪倾向：本地没有音频情绪分析，用歌名/专辑名的强关键词保守判定，按播放次数加权。成立条件：
+         * 能判定的播放 ≥3 次且占绝对多数（≥2 倍于另一边），否则 UNKNOWN。 */
         private fun deriveMood(
             recentSongs: List<SongPlayStat>,
         ): GreetingMood {
@@ -189,11 +144,8 @@ data class GreetingHabits(
             }
         }
 
-        /**
-         * 单首歌的情绪分类（与 [deriveMood] 同一套保守关键词）：
-         * 两边都命中或都不命中一律 UNKNOWN。推荐选歌的情绪边界也用它，
-         * 保证「常听情绪」和「推荐歌曲情绪」是同一把尺子。
-         */
+        /** 单首歌的情绪分类（与 [deriveMood] 同一套保守关键词）：
+         * 两边都命中或都不命中一律 UNKNOWN。推荐选歌的情绪边界也用它，保证「常听情绪」和「推荐歌曲情绪」是同一把尺子。 */
         internal fun classifyMood(title: String, album: String?): GreetingMood {
             val text = (title + " " + album.orEmpty()).lowercase()
             val sad = SAD_KEYWORDS.any { it in text }
@@ -252,7 +204,7 @@ object HomeGreeting {
 
     /** 昵称清洗：去首尾空白、内部空白（含换行）压成一个空格、限长。空串 = 不显示 */
     fun sanitizeNickname(raw: String?): String {
-        val collapsed = raw.orEmpty().replace(Regex("\\s+"), " ").trim()
+        val collapsed = TextScan.collapseSpaces(raw.orEmpty()).trim()
         if (collapsed.isEmpty()) return ""
         val sb = StringBuilder()
         var count = 0
@@ -266,13 +218,7 @@ object HomeGreeting {
         return sb.toString().trim()
     }
 
-    /**
-     * 选一句问候。
-     *
-     * @param weekday 1=周一 … 7=周日
-     * @param epochDay 本地日期的纪元天数（种子；同一天恒定，跨天换）
-     * @param fallbackTitle 关掉问候时显示的简洁标题（调用方按页面给）
-     */
+    /** 选一句问候。 */
     fun pick(
         enabled: Boolean,
         hour: Int,
@@ -316,7 +262,7 @@ object HomeGreeting {
 
         val name = sanitizeNickname(nickname)
         val title = when {
-            name.isEmpty() -> if (english) line.en else line.zh
+            name.isEmpty() -> listOf(line.zh, line.en)[english.asBit()]
             english -> line.enNamed.replace(NAME, name)
             else -> line.zhNamed.replace(NAME, name)
         }
@@ -338,7 +284,7 @@ object HomeGreeting {
                 )
             }
         }
-        val genericSub = if (english) line.enSub else line.zhSub
+        val genericSub = listOf(line.zhSub, line.enSub)[english.asBit()]
         // 习惯副标题与自带副标题轮换（自带占两份）：有数据也不是天天汇报
         val subCandidates = habitSubs + genericSub + genericSub
         val subtitle = subCandidates[
@@ -359,18 +305,12 @@ object HomeGreeting {
 
     private const val NAME = "{name}"
 
-    /**
-     * 文案语气分级，情绪边界过滤的依据（规则见文件头）：
-     * [WARM] 温暖日常；[PLAYFUL] 搞怪但无害（不拿用户开玩笑）；
-     * [TEASING] 带点调侃（常听悲伤歌时禁用）；
-     * [TENDER] emo/递纸巾类（深夜听嗨歌时禁用）。
-     */
+    /** 文案语气分级，情绪边界过滤的依据（规则见文件头）：[WARM] 温暖日常；[PLAYFUL] 搞怪但无害（不拿用户开玩笑）；
+     * [TEASING] 带点调侃（常听悲伤歌时禁用）。 */
     private enum class LineTone { WARM, PLAYFUL, TEASING, TENDER }
 
-    /**
-     * 一条文案：中英标题各有带昵称/不带昵称两种语序（昵称位置逐条排，
-     * 不是无脑拼接），副标题中英各一。[tone] 语气分级，搞怪类占小部分。
-     */
+    /** 一条文案：中英标题各有带昵称/不带昵称两种语序（昵称位置逐条排，不是无脑拼接），副标题中英各一。[tone] 语气分级，
+     * 搞怪类占小部分。 */
     private data class Line(
         val zh: String,
         val zhNamed: String,
@@ -381,12 +321,7 @@ object HomeGreeting {
         val tone: LineTone = LineTone.WARM,
     )
 
-    /**
-     * 常听/情绪文案路：只用真实统计生成，最多两条进池（情绪一条 +
-     * 常听歌/歌手一条），权重一份，不刷屏。语气按情绪走：
-     * 悲伤→递纸巾的知己（TENDER，不调侃、不追问）；
-     * 嗨→搞怪（PLAYFUL）；判不准→只陈述次数，不猜心情。
-     */
+    /** 常听/情绪文案路：只用真实统计生成，最多两条进池（情绪一条 +常听歌/歌手一条），权重一份，不刷屏。 */
     private fun habitLines(habits: GreetingHabits): List<Line> = buildList {
         when (habits.recentMood) {
             GreetingMood.SAD -> add(
@@ -406,7 +341,7 @@ object HomeGreeting {
         }
         val topTitle = habits.recentTopSongTitle?.takeIf { it.isNotBlank() }
         if (topTitle != null && habits.recentTopSongPlays >= 3) {
-            val shown = if (topTitle.length > 16) topTitle.take(16) + "…" else topTitle
+            val shown = topTitle.ellipsize(16)
             val plays = habits.recentTopSongPlays
             val (zhSub, enSub) = when (habits.recentMood) {
                 GreetingMood.SAD ->

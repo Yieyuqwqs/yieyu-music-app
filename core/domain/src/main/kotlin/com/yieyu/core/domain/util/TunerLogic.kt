@@ -4,11 +4,8 @@ import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/**
- * 调音器纯逻辑（可单测）：Hz ↔ 音名/音分换算、常用乐器弦目标、
- * 节拍器拍号/重音模式。音高检测本身在 C++ YIN 内核
- * （dsp/tuner.h），这里只做乐理换算，不重复检测。
- */
+/** 调音器纯逻辑（可单测）：Hz ↔ 音名/音分换算、常用乐器弦目标、
+ * 节拍器拍号/重音模式。音高检测本身在 C++ YIN 内核（dsp/tuner.h），这里只做乐理换算，不重复检测。 */
 object TunerLogic {
 
     val NOTE_NAMES = listOf(
@@ -94,10 +91,8 @@ object TunerLogic {
         ),
     )
 
-    /**
-     * 在乐器弦里找与实测 Hz 最接近的目标弦（自动认弦）；
-     * 差超过 3 个半音不认（不是这把乐器的弦，如实不匹配）。
-     */
+    /** 在乐器弦里找与实测 Hz 最接近的目标弦（自动认弦）；差超过 3 个半音不认（不是这把乐器的弦，
+     * 如实不匹配）。 */
     fun nearestString(
         instrument: Instrument,
         hz: Float,

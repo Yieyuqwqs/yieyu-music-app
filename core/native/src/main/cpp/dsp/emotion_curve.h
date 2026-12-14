@@ -1,20 +1,5 @@
-// ---------------------------------------------------------------------------
-// 歌词情绪曲线融合内核（纯 C++17，无状态）：把每段的
-//   valence 效价 -1..1（歌词关键词词典打分，Kotlin 侧）
-//   arousal 唤醒 0..1（关键词强度 + 歌词密度，Kotlin 侧）
-//   energy  音频能量 0..1（波形峰值桶均值；-1 = 还没播到，未知）
-// 融合成整首的情绪走势：
-//   intensity 情绪强度 = 0.55·arousal + 0.45·energy（能量未知段
-//     先用已知段线性插值补齐，整首未知则只用 arousal——如实降级，
-//     不编能量）；BPM 只做整体唤醒基线微调（快歌整体抬一点），
-//     不改变曲线形状，避免「BPM 高=高潮」的假推断；
-//   mood 情绪色彩 = valence（正=明亮，负=低沉）；
-//   两条曲线各做两次 [1,2,1]/4 平滑（段间不跳变）；
-//   高潮段 = intensity ≥ max(0.68, 均值+0.16) 的连续段，
-//     相邻高潮段合并，每段报峰值段下标供 UI 标注/点按跳播。
-// 全部是确定性数值运算，主机可复算验证；词典在 Kotlin 侧可单测，
-// 融合口径在这里一处定义，UI 不各算各的。
-// ---------------------------------------------------------------------------
+// 歌词情绪曲线融合内核纯 C++17，无状态：把每段的 valence 效价 -1..1歌词关键词词典打分，
+// Kotlin 侧 arousal 唤醒 0..1关键词强度 + 歌词密度。
 
 #ifndef YIEYU_EMOTION_CURVE_H
 #define YIEYU_EMOTION_CURVE_H
@@ -60,10 +45,8 @@ inline void smooth121(std::vector<float> &values) {
     values.swap(next);
 }
 
-/**
- * @param valence/arousal/energy 等长数组，count>=2 才有曲线意义；
- *        energy<0 表示该段能量未知。bpm<=0 表示未知。
- */
+/** @param valence/arousal/energy 等长数组，count>=2 才有曲线意义；
+ * energy<0 表示该段能量未知。bpm<=0 表示未知。 */
 inline CurveResult computeCurve(const float *valence, const float *arousal,
                                 const float *energy, int count, float bpm) {
     CurveResult result;
@@ -82,9 +65,8 @@ inline CurveResult computeCurve(const float *valence, const float *arousal,
     }
     result.energy_coverage = (float) known / (float) count;
     if (known > 0) {
-        // 只在已知段之间插值；首尾之外的未知段保持未知（只用
-        // arousal）——把最后测到的能量平推到没播到的高潮段，
-        // 会把真高潮压没，那是编数据不是分析。
+        // 只在已知段之间插值；首尾之外的未知段保持未知（只用 arousal）——把最后测到的能量平推到没播到的高潮段，会把真高潮压没，
+        // 那是编数据不是分析。
         int first = 0;
         while (filled[(size_t) first] < 0.0f) ++first;
         int prev = first;

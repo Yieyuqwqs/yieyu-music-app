@@ -9,12 +9,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 会话式处理（C 侧 audio_session.cpp）的仪器测试。
- *
- * 这些断言只能在真机/模拟器上跑——它们验证的是 C 代码本身：
- * 环形缓冲、FFT 落点、"不碰样本"的硬保证、以及统计（静音检测）。
- */
+/** 会话式处理（C 侧 audio_session.cpp）的仪器测试。这些断言只能在真机/模拟器上跑——它们验
+ * 证的是 C 代码本身：环形缓冲、FFT 落点、"不碰样本"的硬保证、以及统计（静音检测）。 */
 class NativeAudioSessionTest {
 
     private val sampleRate = 44_100

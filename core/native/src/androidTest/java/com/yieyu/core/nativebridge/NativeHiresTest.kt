@@ -9,14 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 升频内核的仪器测试（C++ 侧多相 sinc）。
- *
- * 三条把"看起来升了频但其实没升"挡住：
- * 1. 输出帧数比例必须对得上（44.1k → 96k ≈ 2.177 倍）
- * 2. 1kHz 正弦升频后**仍必须是 1kHz**（过零率对得上；频率没变才叫重采样）
- * 3. 输出不出界；目标率等于源率时明确不可用（不假装升频）
- */
+/** 升频内核的仪器测试（C++ 侧多相 sinc）。 */
 class NativeHiresTest {
 
     private val frameBytes = 4 // PCM16 立体声

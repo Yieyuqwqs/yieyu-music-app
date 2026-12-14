@@ -7,9 +7,7 @@
 extern "C" {
 #endif
 
-/**
- * 节拍器的 C ABI（内核见 metronome.h）：样本级排程的咔哒声合成。
- */
+/** 节拍器的 C ABI（内核见 metronome.h）：样本级排程的咔哒声合成。 */
 typedef struct yieyu_metronome yieyu_metronome;
 
 /** 采样率 8k..192k，声道 1..2；失败返回 NULL。默认 120BPM 4/4。 */

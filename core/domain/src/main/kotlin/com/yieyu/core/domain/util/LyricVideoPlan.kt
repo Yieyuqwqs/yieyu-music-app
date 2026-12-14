@@ -2,16 +2,8 @@ package com.yieyu.core.domain.util
 
 import com.yieyu.core.domain.model.LyricLine
 
-/**
- * 歌词视频的片段规划（纯逻辑，编码在 feature 层用 MediaCodec 执行）。
- *
- * 用户选起始行 + 时长档位，这里算出实际片段：起止时间、帧数、
- * 每帧该显示哪一行。时长钳制到歌词/歌曲真实范围——选了 60 秒但
- * 歌只剩 20 秒就如实只做 20 秒，UI 显示实际时长，不假装。
- *
- * 视频无声：本机没有这首歌的音频文件可混流（在线直链不落盘），
- * 只有封面 + 歌词滚动画面，UI 必须写明，不冒充带声音的 MV。
- */
+/** 歌词视频的片段规划（纯逻辑，编码在 feature 层用 MediaCodec 执行）。用户选起始行 + 时长档位，
+ * 这里算出实际片段：起止时间、帧数、每帧该显示哪一行。 */
 data class LyricVideoSegment(
     /** 片段在歌曲中的起始位置（毫秒，= 起始行时间） */
     val startMs: Long,
@@ -49,11 +41,8 @@ object LyricVideoPlan {
     /** 片段最短时长：短于这个不值得生成，UI 直接禁用 */
     const val MIN_DURATION_MS = 3_000L
 
-    /**
-     * 规划片段。[startLineIndex] 起始行，[durationSec] 档位（0=到结尾），
-     * [songDurationMs] 歌曲总时长（0=未知，只按歌词末行钳制）。
-     * 规划不出来（无歌词/起始行越界/剩余太短）返回 null，UI 如实禁用并说明。
-     */
+    /** 规划片段。[startLineIndex] 起始行，[durationSec] 档位（0=到结尾），
+     * [songDurationMs] 歌曲总时长（0=未知，只按歌词末行钳制）。 */
     fun plan(
         lines: List<LyricLine>,
         startLineIndex: Int,

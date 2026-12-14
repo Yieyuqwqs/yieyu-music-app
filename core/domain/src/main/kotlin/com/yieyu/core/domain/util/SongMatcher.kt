@@ -3,24 +3,8 @@ package com.yieyu.core.domain.util
 import com.yieyu.core.domain.model.Song
 import kotlin.math.abs
 
-/**
- * 跨平台同曲匹配（纯函数，无网络）：判断两个平台的条目是不是**同一首歌的同一版本**。
- *
- * 原则：宁可不换源，也不能换错歌。判定分三档：
- * - [MatchConfidence.HIGH]：歌名核心一致 + 歌手有交集 + 版本标记一致 +
- *   时长接近（±3s 或 1.5%）——自动换源直接用；
- * - [MatchConfidence.MEDIUM]：歌名/歌手对得上，但有一项没法校验或略有出入
- *   （缺时长、歌手未知、版本后缀单边存在、时长差稍大）——手动换源列表里
- *   明示后由用户选；其中只有「仅缺时长」一种允许自动换源（番茄分享导入
- *   的曲目没有时长，不放行就永远播不了，标注里会如实说明未校验时长）；
- * - 不匹配（返回 null）：歌名核心不同、同名但歌手无交集（同名异曲）、
- *   Live/Remix/伴奏等版本标记单边存在、时长差过大。
- *
- * 版本后缀谨慎处理：Remaster/重制版视为同一录音（忽略）；Live、Remix、
- * DJ、伴奏、翻唱、不插电、加速/减速等是**不同录音**，单边出现即不匹配；
- * 「深情版/烟嗓版」这类自由后缀单边出现只降到 MEDIUM（可能是同一录音
- * 换了个标题，也可能不是，交给用户在手动列表里判断）。
- */
+/** 跨平台同曲匹配（纯函数，无网络）：判断两个平台的条目是不是同一首歌的同一版本。原则：宁可不换源，
+ * 也不能换错歌。 */
 enum class MatchConfidence(val label: String) {
     HIGH("高置信"),
     MEDIUM("中置信"),
@@ -31,7 +15,7 @@ enum class MatchDowngrade(val label: String) {
     /** 一方缺时长，没法用时长校验（其余都对得上） */
     MISSING_DURATION("未校验时长"),
 
-    /** 时长差在 3–6s（或 1.5%–3%）：可能同曲不同剪辑 */
+    /** 时长差超出 HIGH 上限但在弱容差内：可能同曲不同剪辑 */
     DURATION_GAP("时长略有出入"),
 
     /** 一方歌手未知/群星，没法用歌手校验 */
@@ -48,11 +32,8 @@ data class MatchAssessment(
     /** 两边都有时长时的差值 ms；缺时长为 null */
     val durationDiffMs: Long? = null,
 ) {
-    /**
-     * 能否在播放失败时**自动**换到这个候选：
-     * HIGH 可以；MEDIUM 只放行「仅缺时长」（歌名+歌手+版本全对，
-     * 只是没时长可校验）。其余 MEDIUM 必须用户手动选。
-     */
+    /** 能否在播放失败时自动换到这个候选：HIGH 可以；MEDIUM 只放行「仅缺时长」（歌名+歌手+版本全对，
+     * 只是没时长可校验）。其余 MEDIUM 必须用户手动选。 */
     val autoAcceptable: Boolean
         get() = confidence == MatchConfidence.HIGH ||
             downgrades == listOf(MatchDowngrade.MISSING_DURATION)
@@ -74,19 +55,18 @@ data class CrossSourceCandidate(
 
 object SongMatcher {
 
-    /** 时长强容差：±3s 或 1.5%，取大者 */
+    /** 时长强容差（HIGH 上限）：min(max(3s, 1.5%), 5s)。长歌按 1.5% 放宽到 9s+
+     * 会把不同剪辑误判同曲，5s 封顶收紧。 */
     private const val STRONG_DIFF_MS = 3_000L
     private const val STRONG_RATIO = 0.015
+    private const val STRONG_DIFF_CAP_MS = 5_000L
 
     /** 时长弱容差：±6s 或 3%，取大者；超出即判不同曲 */
     private const val WEAK_DIFF_MS = 6_000L
     private const val WEAK_RATIO = 0.03
 
-    /**
-     * 判断 [candidate] 是否与 [target] 同曲；不同曲返回 null。
-     * 同平台同 id 不是「换源候选」，也返回 null（调用方按平台过滤，
-     * 这里再兜一层，免得手动列表里出现自己）。
-     */
+    /** 判断 [candidate] 是否与 [target] 同曲；不同曲返回 null。同平台同 id 不是「换源候选」，
+     * 也返回 null（调用方按平台过滤，这里再兜一层，免得手动列表里出现自己）。 */
     fun assess(target: Song, candidate: Song): MatchAssessment? {
         if (target.source == candidate.source && target.id == candidate.id) return null
 
@@ -117,7 +97,7 @@ object SongMatcher {
             durationDiffMs = diff
             val base = maxOf(target.durationMs, candidate.durationMs).toDouble()
             when {
-                diff <= maxOf(STRONG_DIFF_MS, (base * STRONG_RATIO).toLong()) -> Unit
+                diff <= minOf(STRONG_DIFF_CAP_MS, maxOf(STRONG_DIFF_MS, (base * STRONG_RATIO).toLong())) -> Unit
                 diff <= maxOf(WEAK_DIFF_MS, (base * WEAK_RATIO).toLong()) ->
                     downgrades += MatchDowngrade.DURATION_GAP
                 else -> return null
@@ -137,11 +117,8 @@ object SongMatcher {
         )
     }
 
-    /**
-     * 从一批搜索结果里挑同曲候选并排序：HIGH 在前，
-     * 同档按时长差小者优先；同平台同 id 去重（保留先出现的一份）。
-     * 排序是稳定的：调用方先按平台优先序排好的输入，同档保持平台序。
-     */
+    /** 从一批搜索结果里挑同曲候选并排序：HIGH 在前，同档按时长差小者优先；
+     * 同平台同 id 去重（保留先出现的一份）。排序是稳定的：调用方先按平台优先序排好的输入，同档保持平台序。 */
     fun rank(target: Song, candidates: List<Song>): List<CrossSourceCandidate> =
         candidates
             .distinctBy { "${it.source.name}|${it.id}" }
@@ -186,10 +163,6 @@ object SongMatcher {
         "完整版", "原版", "official", "mv", "音频", "audio",
     )
 
-    private val BRACKET_REGEX = Regex("""[（(\[【]([^）)\]】]*)[）)\]】]""")
-    private val FEAT_REGEX = Regex(
-        """(?i)\b(?:feat\.?|ft\.?|featuring)\s+(.+)$""",
-    )
 
     private fun parseTitle(raw: String): ParsedTitle {
         var text = raw.trim()
@@ -198,13 +171,13 @@ object SongMatcher {
         // 括号段逐个分类：版本标记 / 自由后缀 / feat / 原唱 / 忽略词
         val tags = mutableSetOf<String>()
         val qualifiers = mutableSetOf<String>()
-        text = BRACKET_REGEX.replace(text) { match ->
-            val inner = match.groupValues[1].trim()
+        text = replaceBracketSegments(text) { innerRaw ->
+            val inner = innerRaw.trim()
             val lower = inner.lowercase()
-            val feat = FEAT_REGEX.find(inner)
+            val feat = featTail(inner)
             when {
                 feat != null -> {
-                    featured += parseArtists(feat.groupValues[1])
+                    featured += parseArtists(feat.second)
                     ""
                 }
                 // 「原唱 张惠妹」这类括号是歌手信息不是版本，歌手进交集校验
@@ -234,9 +207,9 @@ object SongMatcher {
         }
 
         // 括号外的尾巴：裸 feat. 与「歌名 - Live」形态的裸版本段
-        FEAT_REGEX.find(text)?.let { feat ->
-            featured += parseArtists(feat.groupValues[1])
-            text = text.substring(0, feat.range.first)
+        featTail(text)?.let { feat ->
+            featured += parseArtists(feat.second)
+            text = text.substring(0, feat.first)
         }
         if (text.contains('-')) {
             val tail = text.substringAfterLast('-').trim().lowercase()
@@ -266,7 +239,7 @@ object SongMatcher {
             .split('/', '、', '&', ',', '，', ';', '；', '+')
             .map { part ->
                 // 「甲 feat. 乙」在歌手栏里也常见，拆开分别算
-                part.split(Regex("""(?i)\b(?:feat\.?|ft\.?|featuring)\b"""))
+                splitOnFeatWord(part)
             }
             .flatten()
             .map { normalize(it) }
@@ -274,14 +247,90 @@ object SongMatcher {
             .toSet()
     }
 
+    /**
+     * 括号段逐个替换：开括号（（/[/【任一，内文不含任一闭括号，闭括号任一
+     * （不要求配对，与原口径一致）。无闭括号的开括号原样保留。
+     */
+    private fun replaceBracketSegments(
+        text: String,
+        replacement: (String) -> String,
+    ): String = TextScan.splice(text) { index ->
+        val close = TextScan.runEnd(text, index + 1) { it !in "）)】]" }
+        val valid = text[index] in "（(【[" && close in (index + 1)..<text.length
+        // replacement 有副作用（记版本标记/feat 歌手），只在真命中时调用
+        if (valid) close + 1 to replacement(text.substring(index + 1, close)) else null
+    }
+
+    /**
+     * feat 尾巴：词边界处的 feat/ft/featuring（可带点）+ 空白 + 余下整段到行尾，
+     * 返回 (feat 起始下标, 歌手段)。余下段不跨行、且必须抵达文末（文末可带
+     * 一个行终止符），与原 `$` 口径一致。
+     */
+    private fun featTail(text: String): Pair<Int, String>? {
+        val contentEnd = when {
+            text.endsWith("\r\n") -> text.length - 2
+            text.isNotEmpty() && TextScan.isLineTerminator(text.last()) -> text.length - 1
+            else -> text.length
+        }
+        return (0 until contentEnd).firstNotNullOfOrNull { index ->
+            featWordEnds(text, index)
+                .takeIf { TextScan.isBoundary(text, index) }
+                ?.firstNotNullOfOrNull { wordEnd ->
+                    val artistStart = TextScan.skipSpaces(text, wordEnd)
+                    val reachesEnd = artistStart > wordEnd &&
+                        artistStart < contentEnd &&
+                        (artistStart until contentEnd).none {
+                            TextScan.isLineTerminator(text[it])
+                        }
+                    (index to text.substring(minOf(artistStart, contentEnd), contentEnd))
+                        .takeIf { reachesEnd }
+                }
+        }
+    }
+
+    /**
+     * 在 [start] 处按原交替顺序试 feat/ft/featuring（大小写不敏感，可带尾点），
+     * 返回各候选词尾下标。featuring 会先被 feat 截成候选、失败后才轮到整词，
+     * 与原交替回退同序；带点候选排在不带点之前（点是贪婪可选）。
+     */
+    private fun featWordEnds(text: String, start: Int): List<Int> =
+        listOf("feat", "ft", "featuring")
+            .filter { TextScan.startsWithIgnoreCase(text, start, it) }
+            .flatMap { word ->
+                val afterWord = start + word.length
+                if (afterWord < text.length && text[afterWord] == '.') {
+                    listOf(afterWord + 1, afterWord)
+                } else {
+                    listOf(afterWord)
+                }
+            }
+
+    /**
+     * 按 feat 词切分歌手串：词前须是词边界、词后（不含尾点时）须是词边界。
+     * 带点时点后是空白不构成边界，原口径回退为只切词本身、点留给后段
+     * （归一化会去掉），这里同口径：切点只在词尾不带点且其后为边界时成立，
+     * 或词尾带点且点后为词字符时连点一起切。
+     */
+    private fun splitOnFeatWord(part: String): List<String> {
+        val cuts = TextScan.collect(part) { index ->
+            featCutEnd(part, index).takeIf {
+                it > index && TextScan.isBoundary(part, index)
+            }?.let { it to it }
+        }
+        val bounds = listOf(0) + cuts.flatMap { listOf(it.first, it.second) } +
+            listOf(part.length)
+        return bounds.chunked(2).map { (from, to) -> part.substring(from, to) }
+    }
+
+    /** feat 词在 [start] 处可作切点的结束下标（见 [splitOnFeatWord]），不可切返回 -1 */
+    private fun featCutEnd(text: String, start: Int): Int =
+        featWordEnds(text, start).firstOrNull { TextScan.isBoundary(text, it) } ?: -1
+
     private val UNKNOWN_ARTISTS = setOf(
         "未知歌手", "未知", "群星", "variousartists", "various", "佚名", "网络歌手",
     )
 
-    /**
-     * 文本归一化：全角转半角、转小写、去掉空白与标点。
-     * 只做等价变换，不做繁简/同音等猜测——猜错就是换错歌。
-     */
+    /** 文本归一化：全角转半角、转小写、去掉空白与标点。只做等价变换，不做繁简/同音等猜测——猜错就是换错歌。 */
     internal fun normalize(raw: String): String {
         val builder = StringBuilder(raw.length)
         for (ch in raw) {

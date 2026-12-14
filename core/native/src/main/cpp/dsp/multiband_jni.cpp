@@ -1,7 +1,5 @@
-/**
- * 四段压缩 + 激励器的 JNI 薄壳。只做类型转换和参数转发，
- * 内核在 multiband.h，C ABI 在 multiband_abi.h。
- */
+/** 四段压缩 + 激励器的 JNI 薄壳。只做类型转换和参数转发，内核在 multiband.h，
+ * C ABI 在 multiband_abi.h。 */
 #include <jni.h>
 
 #include "multiband_abi.h"

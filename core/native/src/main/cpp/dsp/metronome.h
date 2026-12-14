@@ -1,15 +1,4 @@
-// ---------------------------------------------------------------------------
 // 节拍器内核（纯 C++17）：样本级精确的咔哒声合成 + 拍号/重音调度。
-//
-// 为什么在 C++ 里逐样本排程而不是 Kotlin 定时器触发播放：
-// Handler/协程 delay 的抖动是毫秒级，120BPM 下听得出忽快忽慢；
-// 这里把「下一拍在第几个样本」写进渲染流，AudioTrack 连续拉取
-// PCM，拍点误差为 0 样本。改 BPM 时按已走比例缩放剩余间隔，
-// 不跳拍、不吞拍。重音拍 2000Hz、普通拍 1200Hz 正弦短促衰减
-// （约 30ms），与机械节拍器的木鱼声同理：起音陡、尾巴短，
-// 不糊拍点。beatPhase/beatInBar 供 UI 闪拍点（渲染线程写、
-// UI 线程读，原子量）。
-// ---------------------------------------------------------------------------
 
 #ifndef YIEYU_METRONOME_H
 #define YIEYU_METRONOME_H
@@ -90,10 +79,8 @@ public:
         return total_beats_.load(std::memory_order_relaxed);
     }
 
-    /**
-     * 渲染一块交错 PCM16（单/双声道同信号）。未运行输出全零。
-     * 单渲染线程调用，零分配零锁。@return 渲染帧数。
-     */
+    /** 渲染一块交错 PCM16（单/双声道同信号）。未运行输出全零。单渲染线程调用，
+     * 零分配零锁。@return 渲染帧数。 */
     int render_i16(int16_t *out, int frames) {
         if (out == nullptr || frames <= 0 || channels_ < 1) return 0;
         if (start_pending_.exchange(false, std::memory_order_acq_rel)) {

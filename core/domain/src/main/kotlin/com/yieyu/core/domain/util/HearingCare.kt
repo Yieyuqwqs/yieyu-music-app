@@ -5,14 +5,8 @@ import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/**
- * 听力保护 + 听力测试个人 EQ 的纯逻辑（可单测）。
- *
- * 口径如实：手机没有校准过的声压级，这里的一切 dB 都是相对满幅
- * （dBFS）/相对值，不是临床听力图、更不是医疗诊断。个人 EQ 的
- * 作用是「哪个频段要开更大声才听见，就给那个频段多补一点」，
- * 用半增益规则（补阈值差的一半）避免过补刺耳。
- */
+/** 听力保护 + 听力测试个人 EQ 的纯逻辑（可单测）。口径如实：手机没有校准过的声压级，
+ * 这里的一切 dB 都是相对满幅（dBFS）/相对值，不是临床听力图、更不是医疗诊断。 */
 object HearingCare {
 
     /** 输出上限可调范围（相对满幅 dB，0 = 不封顶的满幅） */
@@ -21,18 +15,15 @@ object HearingCare {
     const val CAP_DEFAULT_DB = -6f
 
     fun dbToGain(db: Float): Float =
-        if (db.isFinite()) 10f.pow(db / 20f) else 1f
+        10f.pow(db.finiteOr(0f) / 20f)
 
-    /**
-     * 听力保护封顶：总增益（主增益 × 响度增益）不得超过上限。
-     * 只压不抬：用户增益低于上限时原样通过。关时原样返回。
-     * 这是增益链的唯一下发点调用的纯函数，重启/切歌都绕不过。
-     */
+    /** 听力保护封顶：总增益（主增益 × 响度增益）不得超过上限。只压不抬：
+     * 用户增益低于上限时原样通过。关时原样返回。这是增益链的唯一下发点调用的纯函数，重启/切歌都绕不过。 */
     fun cappedTotalGain(totalGain: Float, capEnabled: Boolean, capDb: Float): Float {
-        if (!totalGain.isFinite()) return 1f
-        if (!capEnabled) return totalGain
         val cap = dbToGain(capDb.coerceIn(CAP_MIN_DB, CAP_MAX_DB))
         return minOf(totalGain, cap)
+            .takeIf { capEnabled && totalGain.isFinite() }
+            ?: totalGain.finiteOr(1f)
     }
 
     /** 系统媒体音量占比的提醒线：超过此值界面提醒（非强制，系统音量归用户） */
@@ -55,10 +46,8 @@ object HearingCare {
     fun toneGain(levelDb: Float): Float =
         dbToGain(levelDb.coerceIn(-70f, TONE_MAX_DB))
 
-    /**
-     * 纯音包络：首尾各 [fadeFraction] 淡入淡出（余弦），中间平坦。
-     * 没有包络的纯音开关瞬间有咔哒声，还会让用户误判「听到了」。
-     */
+    /** 纯音包络：首尾各 [fadeFraction] 淡入淡出（余弦），中间平坦。没有包络的纯音开关瞬间有咔哒声，
+     * 还会让用户误判「听到了」。 */
     fun toneEnvelope(position01: Float, fadeFraction: Float = 0.15f): Float {
         val p = position01.coerceIn(0f, 1f)
         val fade = fadeFraction.coerceIn(0.01f, 0.5f)
@@ -73,12 +62,8 @@ object HearingCare {
         }
     }
 
-    /**
-     * 一次听力测试的状态机（上升法）：每个频率从小声开始，
-     * 用户说「没听到」就 +5dB 再放，说「听到了」记下该电平为
-     * 阈值、进下一频率。放到硬上限还没听到，记为上限并标记
-     * [Threshold.atLimit]（真实阈值可能更高，如实标注）。
-     */
+    /** 一次听力测试的状态机（上升法）：每个频率从小声开始，用户说「没听到」就 +5dB 再放，说「听到了」记下该电平为阈值、
+     * 进下一频率。 */
     class HearingTestSession(
         val frequenciesHz: List<Int> = TEST_FREQUENCIES_HZ,
     ) {
@@ -106,10 +91,7 @@ object HearingCare {
 
         val thresholds: List<Threshold> get() = results.toList()
 
-        /**
-         * 回答当前纯音。返回 true = 状态已推进（换电平/换频率/结束），
-         * 测试已结束时返回 false。
-         */
+        /** 回答当前纯音。返回 true = 状态已推进（换电平/换频率/结束），测试已结束时返回 false。 */
         fun answer(heard: Boolean): Boolean {
             val freq = currentFrequencyHz ?: return false
             if (heard) {
@@ -142,16 +124,7 @@ object HearingCare {
     /** 个人 EQ 单段最大补偿 dB（再高就刺耳/削波，不给） */
     const val PERSONAL_EQ_MAX_BOOST_DB = 12f
 
-    /**
-     * 阈值 → 31 段个人 EQ 增益（dB，恒 31 个）。
-     *
-     * 规则：以最敏感频率的阈值为基准，各频段补偿 = 阈值差 × 0.5
-     * （半增益规则），钳 0..+12dB；测试频点之间按 log 频率线性
-     * 插值，测试范围外（<250 / >8000）保持边缘值渐入到 0 的一半，
-     * 不给没测过的极低/极高频乱加增益。阈值全平 → 全 0（平坦，
-     * 如实，不硬凑曲线）。最后整体下移一部分，让曲线
-     * 有升有降、总电平不暴涨（防削波）。
-     */
+    /** 阈值 → 31 段个人 EQ 增益（dB，恒 31 个）。 */
     fun personalEqGainsDb(
         thresholds: List<HearingTestSession.Threshold>,
     ): FloatArray {
@@ -210,22 +183,16 @@ object HearingCare {
     fun thresholdsSummary(
         thresholds: List<HearingTestSession.Threshold>,
     ): String = thresholds.joinToString(" · ") { t ->
-        val freq = if (t.frequencyHz >= 1000) {
-            "${t.frequencyHz / 1000}kHz"
-        } else {
-            "${t.frequencyHz}Hz"
-        }
+        val freq = "${t.frequencyHz / 1000}kHz"
+            .takeIf { t.frequencyHz >= 1000 } ?: "${t.frequencyHz}Hz"
         "$freq ${t.levelDb.roundToInt()}dB" +
-            if (t.atLimit) "（上限未听见）" else ""
+            "（上限未听见）".takeIf { t.atLimit }.orEmpty()
     }
 
     /** 两组阈值的最大差（dB）：差太小说明听力均衡，EQ 接近平坦 */
     fun thresholdSpreadDb(
         thresholds: List<HearingTestSession.Threshold>,
-    ): Float {
-        if (thresholds.size < 2) return 0f
-        return abs(
-            thresholds.maxOf { it.levelDb } - thresholds.minOf { it.levelDb },
-        )
-    }
+    ): Float = thresholds.takeIf { it.size >= 2 }?.let { present ->
+        abs(present.maxOf { it.levelDb } - present.minOf { it.levelDb })
+    } ?: 0f
 }

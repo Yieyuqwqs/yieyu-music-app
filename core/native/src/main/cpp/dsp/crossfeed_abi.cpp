@@ -1,6 +1,4 @@
-/**
- * Crossfeed 的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。
- */
+/** Crossfeed 的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。 */
 #include "crossfeed_abi.h"
 
 #include "crossfeed.h"

@@ -1,7 +1,5 @@
-/**
- * 四段压缩 + 激励器的 C ABI 实现。内核（dsp/multiband.h）直接吃交错
- * PCM16，这一层只负责对象生命周期与参数转发，不做任何 DSP。
- */
+/** 四段压缩 + 激励器的 C ABI 实现。内核（dsp/multiband.h）直接吃交错 PCM16，
+ * 这一层只负责对象生命周期与参数转发，不做任何 DSP。 */
 #include "multiband_abi.h"
 
 #include "multiband.h"

@@ -7,12 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * 模拟黑胶 / 胆机的 C ABI（内核见 vinyl.h，纯 C++17）。
- *
- * 和 eq31 一样的分层：内核不碰 JNI，这一层只负责
- * 「交错 PCM16 ↔ 平面 float」的搬运与参数转发。
- */
+/** 模拟黑胶 / 胆机的 C ABI（内核见 vinyl.h，纯 C++17）。和 eq31 一样的分层：内核不碰 JNI，
+ * 这一层只负责「交错 PCM16 ↔ 平面 float」的搬运与参数转发。 */
 typedef struct yieyu_vinyl yieyu_vinyl;
 
 /** 采样率 8k..768k，声道 1..8；失败返回 NULL */
@@ -29,11 +25,8 @@ void yieyu_vinyl_set_lpf(yieyu_vinyl *v, int on);      /**< 16kHz 低通（蓝�
 void yieyu_vinyl_set_enabled(yieyu_vinyl *v, int on);  /**< 关 = 逐字节直通 */
 void yieyu_vinyl_reset(yieyu_vinyl *v);
 
-/**
- * 处理一块交错 PCM16。
- * @param sample_count 样本总数（= 帧数 × 声道数）
- * @return 处理的帧数；关闭状态只做一次 memcpy
- */
+/** 处理一块交错 PCM16。@param sample_count 样本总数（= 帧数 × 声道数）@return 处理的帧数；
+ * 关闭状态只做一次 memcpy； */
 int yieyu_vinyl_process_i16(yieyu_vinyl *v, const int16_t *in, int16_t *out, int sample_count);
 
 #ifdef __cplusplus

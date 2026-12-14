@@ -4,12 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 防篡改降级判定：只有「非 debug + 签名确凿不符」才摘凭据头。
- * 注入框架（LSPosed/Xposed/Frida）/调试器是软信号，根本不进
- * 判定函数——Lyricon 歌词推送要求用户装 LSPosed，拿注入特征
- * 降级会让玩机用户解析全灭（2026-12-12「放不了歌」真机报告）。
- */
+/** 防篡改降级判定：只有「非 debug + 签名确凿不符」才摘凭据头。 */
 class SecurityStateTest {
 
     @Test

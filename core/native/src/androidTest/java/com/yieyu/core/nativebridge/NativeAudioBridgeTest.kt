@@ -141,10 +141,8 @@ class NativeAudioBridgeTest {
         }
     }
 
-    // ---------- 逐字歌词（yrc）----------
-    //
-    // 这几个用例只能在仪器测试里跑：解析逻辑在 C 里，纯 JVM 测不到。
-    // CI 的 native job 会在 x86_64 模拟器上执行它们。
+    // ---------- 逐字歌词（yrc）----------；这几个用例只能在仪器测试里跑：解析逻辑在 C 里，
+    // 纯 JVM 测不到。CI 的 native job 会在 x86_64 模拟器上执行它们。
 
     @Test
     fun yrc_parsesWordTimings() {

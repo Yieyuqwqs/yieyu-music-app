@@ -7,11 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * 耳机校正 EQ 的 C ABI（内核见 headphone_eq.h，曲线表见
- * headphone_profiles.h，数据来源 AutoEq / MIT，见 NOTICE-autoeq.txt）。
- * 约定同其它模块：内核不碰 JNI，这一层只做参数转发与交错 PCM16 进出。
- */
+/** 耳机校正 EQ 的 C ABI（内核见 headphone_eq.h，曲线表见 headphone_profiles.h，
+ * 数据来源 AutoEq / MIT，见 NOTICE-autoeq.txt）。 */
 typedef struct yieyu_headphone_eq yieyu_headphone_eq;
 
 /** 内置型号数（曲线表长度；UI 据此校验目录是否与 native 一致） */
@@ -36,12 +33,7 @@ float yieyu_headphone_eq_strength(const yieyu_headphone_eq *eq);
 /** 清空滤波状态（seek/切歌时调；任意线程，只置标志） */
 void yieyu_headphone_eq_reset(yieyu_headphone_eq *eq);
 
-/**
- * 处理一块交错 PCM16，in == out（就地）与 in != out 均可。
- * @param sample_count 样本总数（= 帧数 × 声道数；非整帧尾巴原样透传）
- * @return 处理的帧数；参数非法返回 0。关闭/强度 0 且过渡完成时逐字节直通。
- * 单音频线程调用，零分配零锁，零延迟。
- */
+/** 处理一块交错 PCM16，in == out（就地）与 in != out 均可。 */
 int yieyu_headphone_eq_process_i16(yieyu_headphone_eq *eq, const int16_t *in,
                                    int16_t *out, int sample_count);
 

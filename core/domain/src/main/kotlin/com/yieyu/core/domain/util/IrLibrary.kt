@@ -8,32 +8,8 @@ import kotlin.math.log10
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * 音乐厅卷积 IR 库的纯逻辑（可单测）：合成场馆 IR 参数化生成 +
- * 用户导入 IR 的 WAV 解析校验与归一化。
- *
- * 合成 IR 是**模型生成、非实测采样**（界面必须如实标注）：
- * 早期反射 = 一串离散反射脉冲（延迟/增益/声像按场馆参数生成），
- * 晚期混响 = 指数衰减的去相关立体声噪声，经随时间下移的低通
- * （空气吸收/墙面阻尼：高频衰减快于低频）与 90Hz 高通（去隆隆声）
- * 整形。衰减包络 exp(-6.9078·t/RT60)，t=RT60 时恰 -60dB。
- * 生成是确定性的（固定种子 PRNG）：同一场馆每次生成的 IR 逐样本
- * 一致，试听切换不跳变，也不需要把合成 IR 存成文件占空间。
- *
- * 导入 IR：WAV 解析校验与 native wav_reader.h 同一口径
- * （PCM 8/16/24/32 位、float32、EXTENSIBLE 子格式 1/3；
- * 声道只收 1/2/4 —— 卷积内核的真立体声矩阵只支持这三种），
- * 时长上限 4 秒（与卷积内核一致，超限在解码分配前按文件头拒绝），
- * 文件上限 16MB。校验通过后解码、峰值归一化到 -1dBFS、
- * 重编码为 16 位 WAV 存储：存下来的文件电平统一，
- * 且把 float/24 位等格式收敛成内核必吃的格式。
- * 峰值低于 -50dBFS 的文件判定为近乎静音拒绝——把噪声底
- * 放大几十 dB 当 IR 只会糊成一片，不假装导入成功。
- *
- * 播放侧归一化另有卷积内核的 RMS 电平标定（-49dBFS 参考，
- * 见 convolver.h），合成与导入 IR 走同一条装载路径、同一标定，
- * 切换试听时响度可比。
- */
+/** 音乐厅卷积 IR 库的纯逻辑（可单测）：合成场馆 IR 参数化生成 +用户导入 IR 的 WAV 解析校验与
+ * 归一化。 */
 object IrLibrary {
 
     /** 导入文件大小上限（字节）：4 秒 float 立体声约 1.4MB，16MB 已很宽裕 */
@@ -54,13 +30,7 @@ object IrLibrary {
     /** 合成 IR 的生成采样率（卷积内核会按会话采样率重采样） */
     const val SYNTH_SAMPLE_RATE = 44_100
 
-    /**
-     * 一个合成场馆的参数。全部是声学模型参数、不是采样数据：
-     * [rt60Seconds] 混响时间，[preDelayMs] 直达声到首个反射的间隔
-     * （场馆越大越长），[earlyCount]/[earlySpacingMs] 早期反射密度，
-     * [dampingStartHz]→[dampingEndHz] 晚期混响低通截止随时间的下移
-     * （高频先衰减），[dry]/[wetGain] 与内置房间同口径的校准干湿量。
-     */
+    /** 一个合成场馆的参数。 */
     data class SynthVenue(
         val id: String,
         val label: String,
@@ -131,11 +101,8 @@ object IrLibrary {
     fun venue(id: String?): SynthVenue? =
         SYNTH_VENUES.firstOrNull { it.id == id }
 
-    /**
-     * 生成合成场馆的立体声 IR（交错 float，峰值归一化到 [TARGET_PEAK]）。
-     * 时长 = min(3.9s, RT60×1.02 + 预延迟)，不超卷积内核 4 秒上限。
-     * 确定性：同场馆同采样率逐样本一致。
-     */
+    /** 生成合成场馆的立体声 IR（交错 float，峰值归一化到 [TARGET_PEAK]）。时长 = min(
+     * 3.9s, RT60×1.02 + 预延迟)，不超卷积内核 4 秒上限。确定性：同场馆同采样率逐样本一致。 */
     fun generateStereo(
         venue: SynthVenue,
         sampleRate: Int = SYNTH_SAMPLE_RATE,
@@ -266,11 +233,7 @@ object IrLibrary {
         putAscii(36, "data")
         putU32(40, dataBytes)
         for (i in samples.indices) {
-            val v = if (samples[i].isFinite()) {
-                samples[i].coerceIn(-1f, 1f)
-            } else {
-                0f
-            }
+            val v = samples[i].finiteCoerceIn(-1f, 1f, 0f)
             val s = (v * 32767f).roundToInt().coerceIn(-32768, 32767)
             out[44 + i * 2] = (s and 0xFF).toByte()
             out[44 + i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
@@ -308,11 +271,8 @@ object IrLibrary {
         data class Failure(val error: ImportError) : ImportResult
     }
 
-    /**
-     * 解析校验 + 归一化一个用户导入的 IR 文件。
-     * 时长/格式在解码分配前按 chunk 头判定（大文件不先吃内存）；
-     * 全部偏移用 Long 计算，声明长度超过实际字节直接拒绝。
-     */
+    /** 解析校验 + 归一化一个用户导入的 IR 文件。时长/格式在解码分配前按 chunk 头判定（大文件不先吃内存）；
+     * 全部偏移用 Long 计算，声明长度超过实际字节直接拒绝。 */
     fun parseAndNormalize(bytes: ByteArray): ImportResult {
         if (bytes.size > MAX_IMPORT_BYTES) {
             return ImportResult.Failure(ImportError.TOO_LARGE)
@@ -446,7 +406,7 @@ object IrLibrary {
                 format == 3 -> {
                     val bits32 = bytes.u32(offset.toLong()).toInt()
                     val f = Float.fromBits(bits32)
-                    if (f.isFinite()) f else 0f
+                    f.finiteOr(0f)
                 }
                 bits == 8 -> ((bytes[offset].toInt() and 0xFF) - 128) / 128f
                 bits == 16 -> bytes.i16(offset) / 32768f
@@ -484,18 +444,10 @@ object IrLibrary {
     }
 
     private fun normalizePeakInPlace(samples: FloatArray, targetPeak: Float) {
-        var peak = 0f
-        for (v in samples) {
-            if (v.isFinite() && abs(v) > peak) peak = abs(v)
-        }
-        if (peak <= 0f) return
-        val gain = targetPeak / peak
+        val peak = samples.maxOfOrNull { abs(it.finiteOr(0f)) } ?: 0f
+        val gain = (targetPeak / peak).takeIf { peak > 0f } ?: return
         for (i in samples.indices) {
-            samples[i] = if (samples[i].isFinite()) {
-                samples[i] * gain
-            } else {
-                0f
-            }
+            samples[i] = samples[i].finiteOr(0f) * gain
         }
     }
 
@@ -535,7 +487,7 @@ object IrLibrary {
 
     /** 确定性 PRNG（xorshift64*）：同种子同序列，合成 IR 可复现 */
     private class XorShift64(seed: Long) {
-        private var state: Long = if (seed != 0L) seed else 0x2545F4914F6CDD1DL
+        private var state: Long = seed.takeIf { it != 0L } ?: 0x2545F4914F6CDD1DL
 
         fun nextFloat(): Float {
             var x = state
@@ -552,8 +504,5 @@ object IrLibrary {
 
 /** 幅度转 dB（IrLibrary / RoomCorrection 共用）；非有限或非正幅度按 -120dB 底噪计 */
 internal fun amplitudeToDb(amplitude: Float): Float =
-    if (amplitude.isFinite() && amplitude > 0f) {
-        (20.0 * log10(amplitude.toDouble())).toFloat()
-    } else {
-        -120f
-    }
+    (20.0 * log10(amplitude.toDouble())).toFloat()
+        .takeIf { amplitude.isFinite() && amplitude > 0f } ?: -120f

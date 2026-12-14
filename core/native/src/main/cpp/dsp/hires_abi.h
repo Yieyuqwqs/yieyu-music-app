@@ -7,10 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * 升频（Hi-Res）的 C ABI（内核见 hires.h）。
- * 约定同其它模块：内核纯 C++，这一层只做参数转发与交错 PCM16 进出。
- */
+/** 升频（Hi-Res）的 C ABI（内核见 hires.h）。约定同其它模块：内核纯 C++，
+ * 这一层只做参数转发与交错 PCM16 进出。 */
 typedef struct yieyu_hires yieyu_hires;
 
 /** 输入/输出采样率 8k..384k；声道 1..2；输出==输入时返回 NULL（没有意义） */

@@ -1,17 +1,7 @@
 package com.yieyu.core.domain.util
 
-/**
- * 汉字拼音注音（本地表，不联网）。
- *
- * 数据来源：Unicode Unihan 数据库 kMandarin 读音 + kFrequency 常用字集
- * （共 5089 字，覆盖日常歌词绝大多数字；生僻字不在表内，如实不注音）。
- * 多音字只取 Unihan 的首选读音，可能与具体语境不符——UI 文案要写明。
- * 数据按 Unicode License v3 使用，见 https://www.unicode.org/license.txt
- *
- * 内存：表以压缩字符串常量存放（字表 + 音节字典 + 两字符编码的索引），
- * 首次开启拼音时才解析成 HashMap（约 5089 条），关着开关零占用；
- * 解析后常驻（几百 KB 内），不随歌词行数增长。
- */
+/** 汉字拼音注音（本地表，不联网）。数据来源：Unicode Unihan 数据库 kMandarin 读音 +
+ * kFrequency 常用字集（共 5089 字，覆盖日常歌词绝大多数字；生僻字不在表内，如实不注音）。 */
 object PinyinAnnotator {
 
     /** 表内字数（UI 如实标注覆盖范围用） */
@@ -37,11 +27,8 @@ object PinyinAnnotator {
 
     fun isHan(char: Char): Boolean = char in '\u4E00'..'\u9FFF'
 
-    /**
-     * 整行注音：汉字逐字拼音以空格分隔，非汉字原样保留在原位；
-     * 表外汉字保留原字（看得出没注上，而不是给一个错音）。
-     * 整行没有可注的汉字时返回 null，UI 不占一行。
-     */
+    /** 整行注音：汉字逐字拼音以空格分隔，非汉字原样保留在原位；表外汉字保留原字（看得出没注上，
+     * 而不是给一个错音）。整行没有可注的汉字时返回 null，UI 不占一行。 */
     fun annotateLine(text: String): String? {
         var annotated = false
         val parts = ArrayList<String>(text.length)

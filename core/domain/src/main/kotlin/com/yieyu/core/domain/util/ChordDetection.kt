@@ -3,17 +3,8 @@ package com.yieyu.core.domain.util
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * 和弦估计（纯逻辑）：输入 C++ 内核短时色度（12 维，0=C..11=B，
- * 半衰期约 0.35s，见 tempo_key.h 的 short chroma），与和弦模板做
- * 余弦相似度匹配。估计在 Kotlin 侧而不是内核里，是为了可单测、
- * 模板可调，且 2Hz 调用成本可忽略（96 个候选 × 12 维）。
- *
- * 诚实语义：色度能量太低（静音/前奏未起）、最佳匹配太弱、或与
- * 次优拉不开间隔时返回未知，界面如实显示「未识别」，不编和弦。
- * 这是基于色度的粗估计：转位、挂留、复杂延伸音可能判成近亲和弦，
- * 置信度会如实偏低。
- */
+/** 和弦估计（纯逻辑）：输入 C++ 内核短时色度（12 维，0=C..11=B，半衰期约 0.35s，
+ * 见 tempo_key.h 的 short chroma），与和弦模板做余弦相似度匹配。 */
 object ChordDetection {
 
     enum class Quality(val suffix: String, val label: String) {
@@ -65,10 +56,8 @@ object ChordDetection {
     /** 最佳余弦相似度下限：低于此判不了 */
     const val MIN_SIMILARITY = 0.62f
 
-    /**
-     * 从 12 维色度估计和弦。[chroma] 任意非负尺度（内部归一）；
-     * 长度不足 12 / 含 NaN / 能量太低返回 null（未知）。
-     */
+    /** 从 12 维色度估计和弦。[chroma] 任意非负尺度（内部归一）；
+     * 长度不足 12 / 含 NaN / 能量太低返回 null（未知）。 */
     fun estimate(chroma: FloatArray): Chord? {
         if (chroma.size < 12) return null
         var energy = 0f
@@ -116,12 +105,8 @@ object ChordDetection {
     }
 }
 
-/**
- * 和弦显示平滑：新和弦要连续出现 [confirmations] 次才切换显示，
- * 避免逐帧抖动在两个近亲和弦之间跳；未知（null）连续出现
- * [unknownConfirmations] 次才清掉显示（乐句间隙不闪断）。
- * 调用方按固定节拍（如 2Hz）喂估计结果。
- */
+/** 和弦显示平滑：新和弦要连续出现 [confirmations] 次才切换显示，避免逐帧抖动在两个近亲和弦之间跳；
+ * 未知（null）连续出现[unknownConfirmations] 次才清掉显示（乐句间隙不闪断）。 */
 class ChordTracker(
     private val confirmations: Int = 2,
     private val unknownConfirmations: Int = 3,

@@ -10,29 +10,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/**
- * 房间声学修正的纯逻辑（可单测）：对数扫频测量信号生成 +
- * 录音反卷积频响估计 + 校正曲线整形。
- *
- * 测量协议（[generateMeasurementSignal] 的时间结构）：
- *   [0.4s 静音（测噪声底）][6s 对数扫频 20Hz→20kHz][0.8s 尾巴静音]
- * 扬声器播放、手机麦克风录制后，[analyze] 用谱除法反卷积
- * H(f) = Y(f)·conj(X(f)) / (|X(f)|² + ε) 估计系统频响
- * （X = 参考扫频，Y = 录音；扬声器→房间→麦克风的延迟只影响
- * 相位、不影响幅度谱，所以不需要对齐延迟）。频响按 1/3 倍频程
- * 31 段（与 EQ31 内核同一组中心频率）做功率平均，校正曲线 =
- * 相对中频参考的反曲线，经平滑、极端频段衰减权重与限幅整形。
- *
- * 口径如实（界面必须同步标注）：
- * - 手机麦克风未经校准、扬声器与麦克风位置都会影响结果，
- *   这是**近似**修正，不是专业测量（无校准麦克风/无多次平均）；
- * - 20Hz 以下与 16kHz 以上手机扬声器/麦克风都不可靠，校正权重
- *   主动衰减到近零，不拿噪声生成假曲线；
- * - 测量无效（削波/太安静/信噪比差/录音太短）直接报错，
- *   绝不生成看似合理实则编造的曲线；
- * - 校正限幅：提升最多 +6dB、衰减最多 -12dB（压峰比填谷安全），
- *   叠加 EQ31 内核自带的 headroom 预衰减，防过度增益爆音。
- */
+/** 房间声学修正的纯逻辑（可单测）：对数扫频测量信号生成 +录音反卷积频响估计 + 校正曲线整形。 */
 object RoomCorrection {
 
     /** ISO 266 三分之一倍频程中心频率（与 eq31.h 的 31 段逐值一致） */
@@ -63,10 +41,7 @@ object RoomCorrection {
     /** 削波样本占比上限：超过即判定测量无效（频响已被谐波污染） */
     const val MAX_CLIPPED_RATIO = 0.001f
 
-    /**
-     * 一次测量的信号规格。生成与分析必须用同一份规格，
-     * 参考扫频由规格确定性再生，不需要把播放样本传回来。
-     */
+    /** 一次测量的信号规格。生成与分析必须用同一份规格，参考扫频由规格确定性再生，不需要把播放样本传回来。 */
     data class SweepSpec(
         val sampleRate: Int = 44_100,
         val preSilenceSeconds: Float = 0.4f,
@@ -92,11 +67,8 @@ object RoomCorrection {
             get() = totalFrames.toFloat() / sampleRate
     }
 
-    /**
-     * 生成测量信号（单声道 float，-1..1）：静音 + 对数扫频 + 静音。
-     * 对数扫频每个倍频程停留时间相同，低频段能量足够测房间模式；
-     * 扫频首尾 30ms 余弦淡入淡出防咔哒声污染录音。
-     */
+    /** 生成测量信号（单声道 float，-1..1）：静音 + 对数扫频 + 静音。对数扫频每个倍频程停留时间相同，
+     * 低频段能量足够测房间模式；扫频首尾 30ms 余弦淡入淡出防咔哒声污染录音。 */
     fun generateMeasurementSignal(spec: SweepSpec = SweepSpec()): FloatArray {
         val out = FloatArray(spec.totalFrames)
         val f1 = spec.startHz.toDouble()
@@ -105,11 +77,7 @@ object RoomCorrection {
         val ratio = f2 / f1
         val logRatio = ln(ratio)
         val fadeFrames = (0.03f * spec.sampleRate).roundToInt().coerceAtLeast(1)
-        val amplitude = if (spec.amplitude.isFinite()) {
-            spec.amplitude.coerceIn(0.01f, 0.9f)
-        } else {
-            SWEEP_AMPLITUDE
-        }
+        val amplitude = spec.amplitude.finiteCoerceIn(0.01f, 0.9f, SWEEP_AMPLITUDE)
         for (n in 0 until spec.sweepFrames) {
             val t = n.toDouble() / spec.sampleRate
             // 对数扫频相位：φ(t) = 2π·f1·T/ln(f2/f1)·((f2/f1)^(t/T) - 1)
@@ -168,12 +136,8 @@ object RoomCorrection {
         ) : AnalysisResult
     }
 
-    /**
-     * 分析一段录音（单声道 float -1..1，采样率须与 [spec] 一致）。
-     * 在后台线程调用：FFT 尺寸约 2^19，耗时百毫秒级，不碰音频线程。
-     * 录音比协议长时截到协议长度 + 0.5s（多录的尾巴不参与反卷积，
-     * 免得停止录音的按键声污染频响）。
-     */
+    /** 分析一段录音（单声道 float -1..1，采样率须与 [spec] 一致）。在后台线程调用：FFT 尺寸约 2^19，
+     * 耗时百毫秒级，不碰音频线程。 */
     fun analyze(
         recorded: FloatArray,
         spec: SweepSpec = SweepSpec(),
@@ -183,17 +147,13 @@ object RoomCorrection {
             (spec.sweepFrames * 9 / 10)
         val usable = minOf(recorded.size, spec.totalFrames + rate / 2)
 
-        var peak = 0f
-        var clipped = 0
-        for (i in 0 until usable) {
-            val v = recorded[i]
-            if (!v.isFinite()) continue
-            val a = abs(v)
-            if (a > peak) peak = a
-            if (a >= 0.999f) clipped++
-        }
+        val magnitudes = (0 until usable)
+            .map { abs(recorded[it].finiteOr(0f)) }
+        val peak = magnitudes.maxOrNull() ?: 0f
+        val clipped = magnitudes.count { it >= 0.999f }
         val peakDb = amplitudeToDb(peak)
-        val clippedRatio = if (usable > 0) clipped.toFloat() / usable else 0f
+        val clippedRatio = (clipped.toFloat() / usable.coerceAtLeast(1))
+            .takeIf { usable > 0 } ?: 0f
 
         // 噪声底：协议前段静音的前 0.25s（扬声器延迟再大也不会提前出声）
         val noiseFrames = minOf(usable, rate / 4)
@@ -237,11 +197,8 @@ object RoomCorrection {
         )
     }
 
-    /**
-     * 谱除法反卷积 → 31 段频响（dB，相对值）。
-     * ε 正则化取参考谱最大功率的 1e-7：扫频带内 |X|² 最小处
-     * （高频端）仍远大于 ε，不扭曲频响；带外 bin 不参与分段平均。
-     */
+    /** 谱除法反卷积 → 31 段频响（dB，相对值）。ε 正则化取参考谱最大功率的 1e-7：
+     * 扫频带内 |X|² 最小处（高频端）仍远大于 ε，不扭曲频响；带外 bin 不参与分段平均。 */
     private fun estimateResponseDb(
         recorded: FloatArray,
         usable: Int,
@@ -257,8 +214,7 @@ object RoomCorrection {
         val yIm = DoubleArray(size)
         for (i in reference.indices) xRe[i] = reference[i].toDouble()
         for (i in 0 until usable) {
-            val v = recorded[i]
-            yRe[i] = if (v.isFinite()) v.toDouble() else 0.0
+            yRe[i] = recorded[i].finiteOr(0f).toDouble()
         }
         fft(xRe, xIm)
         fft(yRe, yIm)
@@ -297,17 +253,8 @@ object RoomCorrection {
         }
     }
 
-    /**
-     * 频响 → 校正曲线（纯函数）：
-     * 1. 参考电平 = 100Hz..4kHz 各段中位数（中频最可信，
-     *    不被低频房间峰或高频滚降带偏）；
-     * 2. 原始校正 = -(频响 - 参考)；
-     * 3. 三点平滑 [0.25, 0.5, 0.25]：房间峰谷窄而深，
-     *    逐段全额反打只会在相邻位置制造新峰谷；
-     * 4. 极端频段权重衰减（见 [bandWeight]）；
-     * 5. 限幅 +6/-12dB。
-     * 输入段数不对或含非有限值时回全 0（平坦），不编造曲线。
-     */
+    /** 频响 → 校正曲线（纯函数）：参考电平 = 100Hz..4kHz 各段中位数（中频最可信，不被低频房间峰或高频滚降带偏）；
+     * 原始校正 = -(频响 - 参考)；三点平滑 [0.25, 0.5, 0.25]。 */
     fun correctionFromResponse(responseDb: List<Float>): List<Float> {
         if (responseDb.size != BAND_COUNT ||
             responseDb.any { !it.isFinite() }
@@ -331,11 +278,8 @@ object RoomCorrection {
         }
     }
 
-    /**
-     * 各段校正权重：手机扬声器 50Hz 以下几乎不出声、麦克风
-     * 16kHz 以上响应陡降，这两端测到的多半是噪声与滚降，
-     * 全额校正只会把增益浪费在听不见/测不准的地方。
-     */
+    /** 各段校正权重：手机扬声器 50Hz 以下几乎不出声、麦克风 16kHz 以上响应陡降，这两端测到的多半是噪声与滚降，
+     * 全额校正只会把增益浪费在听不见/测不准的地方。 */
     private fun bandWeight(index: Int): Float =
         when (BAND_FREQUENCIES_HZ[index]) {
             20f, 25f -> 0f
@@ -348,17 +292,11 @@ object RoomCorrection {
         }
 
     private fun rms(samples: FloatArray, from: Int, until: Int): Float {
-        if (until <= from) return 0f
-        var sum = 0.0
-        var count = 0
-        for (i in from until minOf(until, samples.size)) {
-            val v = samples[i]
-            if (v.isFinite()) {
-                sum += v.toDouble() * v
-                count++
-            }
-        }
-        return if (count == 0) 0f else sqrt(sum / count).toFloat()
+        val values = (from until minOf(until, samples.size))
+            .map { samples[it] }.filter { it.isFinite() }
+        val sum = values.sumOf { it.toDouble() * it }
+        return sqrt(sum / values.size.coerceAtLeast(1)).toFloat()
+            .takeIf { values.isNotEmpty() } ?: 0f
     }
 
     /** 迭代基-2 FFT（原地，double 精度；size 须为 2 的幂） */

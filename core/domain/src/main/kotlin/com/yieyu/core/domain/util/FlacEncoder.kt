@@ -4,22 +4,8 @@ import java.io.OutputStream
 import kotlin.math.floor
 import kotlin.math.log2
 
-/**
- * 纯 Kotlin FLAC 编码器（录音机用）：固定预测器（0–4 阶自选）+
- * Rice 编码，逐帧独立、流式写入，内存只占一个块。
- *
- * 为什么自研：Android 系统没有保证可用的 FLAC 编码器入口
- * （MediaCodec 的 audio/flac 编码器机型覆盖不全、容器组装无文档），
- * 拿不准的路径会产出播不了的文件。FLAC 格式本身是公开规范，
- * 固定预测子集实现可控且可单测（CRC/帧头/残差编码都有向量钉住）。
- *
- * 取舍如实：没有 LPC 与声道间预测，压缩率不如专业编码器
- * （语音/音乐约 WAV 的 45–70%），但逐样本无损、任何播放器可解。
- * 静音/恒定块走 constant 子帧，噪声类不可压块自动退 verbatim，
- * 保证最坏体积也只比 WAV 大帧头开销。
- *
- * 只支持 16bit、1–2 声道（录音机规格）；采样率任意正值。
- */
+/** 纯 Kotlin FLAC 编码器（录音机用）：固定预测器（0–4 阶自选）+ Rice 编码，逐帧独立、流式写入，
+ * 内存只占一个块。 */
 class FlacEncoder(
     private val output: OutputStream,
     private val sampleRate: Int,
@@ -109,18 +95,14 @@ class FlacEncoder(
         /** STREAMINFO 里总样本字段的文件偏移（回填用） */
         const val TOTAL_SAMPLES_OFFSET = 4 + 4 + 10
 
-        /**
-         * 把 [totalSamples] 回填进已写好的文件头字节区（36bit 字段，
-         * 与采样率/声道/位深共用 8 字节打包区，只改低 36 位）。
-         * 调用方用 RandomAccessFile 读出该 8 字节、改完写回。
-         */
+        /** 把 [totalSamples] 回填进已写好的文件头字节区（36bit 字段，与采样率/声道/位深共用 8 字节打包区，
+         * 只改低 36 位）。调用方用 RandomAccessFile 读出该 8 字节、改完写回。 */
         fun patchPackedField(packed: ByteArray, totalSamples: Long): ByteArray {
             require(packed.size == 8)
             var value = 0L
             for (byte in packed) value = (value shl 8) or (byte.toLong() and 0xFF)
-            // 保留高 28 位（采样率/声道/位深），只换低 36 位总样本。
-            // 注意不能写 (0xFFFF_FFFFL shl 36).inv()：32 位全 1 左移 36
-            // 溢出后取反恰好只剩低 36 位，会把采样率等字段清零。
+            // 保留高 28 位（采样率/声道/位深），只换低 36 位总样本。注意不能写 (0xFFFF_FFFFL
+            // shl 36).inv()：32 位全 1 左移 36 溢出后取反恰好只剩低 36 位，会把采样率等字段清零。
             value = (value and (-1L shl 36)) or
                 (totalSamples and ((1L shl 36) - 1))
             return ByteArray(8) { i -> (value ushr (56 - 8 * i)).toByte() }

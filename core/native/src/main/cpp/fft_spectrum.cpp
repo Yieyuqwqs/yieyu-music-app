@@ -8,13 +8,8 @@ namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
 
-/**
- * 实时安全的复用缓冲。
- *
- * 旧实现每次调用都 new 两个 std::vector（1024 点 = 8KB），
- * 而这条路径每秒被音频线程调用约 20~40 次；malloc 在音频线程上可能造成爆音/抖动。
- * 改成 thread_local + 按需扩容后，稳态下**零分配**。
- */
+/** 实时安全的复用缓冲。旧实现每次调用都 new 两个 std::vector（1024 点 = 8KB），
+ * 而这条路径每秒被音频线程调用约 20~40 次；malloc 在音频线程上可能造成爆音/抖动。 */
 thread_local std::vector<float> g_re;
 thread_local std::vector<float> g_im;
 

@@ -14,15 +14,8 @@
 
 namespace {
 
-/**
- * 复用缓冲。
- *
- * 两个「旧实现的问题」在这里修掉：
- * 1. 原来是**全局**单一缓冲（g_pcm / bins），音频线程与 UI 线程并发调用会互相踩；
- *    改成 thread_local 后每个线程各有一份。
- * 2. 原来是 resize 后仍可能分配；这里用 thread_local + 只在需要时增长，
- *    稳态下音频回调里不再进 malloc。
- */
+/** 复用缓冲。两个「旧实现的问题」在这里修掉：原来是全局单一缓冲（g_pcm / bins），
+ * 音频线程与 UI 线程并发调用会互相踩；改成 thread_local 后每个线程各有一份。 */
 thread_local std::vector<int16_t> t_pcm;
 thread_local std::vector<float> t_bins;
 
@@ -48,11 +41,7 @@ void trim_buffer(std::vector<T> &buffer) {
     }
 }
 
-/*
- * 读 ShortArray 前段。先查 length<=数组实际长度（旧实现 length>pcm.size
- * 时 GetShortArrayRegion 挂 pending exception 后仍继续 FFT/增益/Set 回写），
- * 任何 JNI 异常都立即停手返回 false，异常保持挂起由 JVM 抛出。
- */
+/* 读 ShortArray 前段。 */
 bool read_region(JNIEnv *env, jshortArray array, jint length) {
     if (array == nullptr || length <= 0 || length > kMaxArraySamples) return false;
     const jsize array_length = env->GetArrayLength(array);
@@ -63,11 +52,8 @@ bool read_region(JNIEnv *env, jshortArray array, jint length) {
     return !env->ExceptionCheck();
 }
 
-/*
- * DirectByteBuffer 校验（条目 3）：Kotlin 传的 offset/length 为准，
- * 不看 position/limit。查 0<=offset、length>=0、offset+length<=capacity
- * （int64 防溢出）、int16 对齐。output 同样查容量足够。
- */
+/* DirectByteBuffer 校验（条目 3）：Kotlin 传的 offset/length 为准，
+ * 不看 position/limit。 */
 bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
                      int64_t length, const uint8_t **out_addr) {
     if (buffer == nullptr || offset < 0 || length < 0) return false;
@@ -184,11 +170,7 @@ Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseLrc(
     const int truncated = result.truncated;
     env->ReleaseStringUTFChars(raw, chars);
 
-    /*
-     * 截断契约（条目 18）：有截断时在末尾多发一条 "\x01TRUNCATED" 标记。
-     * 现有 Kotlin 解析对它 mapNotNull 丢弃（分隔符在下标 0），向后兼容；
-     * Kotlin 批次可据此提示"歌词不完整"。
-     */
+    /* 截断契约（条目 18）：有截断时在末尾多发一条 "\x01TRUNCATED" 标记。 */
     const int total = count + (truncated != 0 ? 1 : 0);
     jobjectArray array = env->NewObjectArray(total, stringClass, nullptr);
     env->DeleteLocalRef(stringClass);
@@ -216,15 +198,7 @@ Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseLrc(
     return array;
 }
 
-/**
- * 逐字歌词（yrc）解析。
- *
- * 返回 String[]，每条是「一个字的片段」，字段用 0x01 分隔：
- *   行开始ms ␁ 整行文本 ␁ 字开始ms ␁ 字时长ms ␁ 字文本
- *
- * 为什么把字段拼成字符串而不是用结构体数组：现有 LRC 桥就是这么做的，
- * 保持一致；而且 JNI 里构造对象数组比传一段扁平字符串更容易出错。
- */
+/** 逐字歌词（yrc）解析。 */
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseYrc(
         JNIEnv *env, jobject /*thiz*/, jstring raw) {
@@ -285,15 +259,8 @@ Java_com_yieyu_core_nativebridge_LyricBridge_nativeParseYrc(
     return array;
 }
 
-// ---------------------------------------------------------------------------
-// 会话式处理（audio_session.cpp）
-//
-// 音频线程调 nativeProcessBlock：一次 JNI，可选增益 + 环形缓冲 + 统计。
-// UI 线程调 nativeAnalyze：一次 JNI，FFT + 分带。
-//
-// 缓冲区用 DirectByteBuffer + GetDirectBufferAddress，不走 GetShortArrayElements，
-// 因此没有数组拷贝。
-// ---------------------------------------------------------------------------
+// 会话式处理（audio_session.cpp）；音频线程调 nativeProcessBlock：一次 JNI，
+// 可选增益 + 环形缓冲 + 统计。
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeCreate(
@@ -453,12 +420,8 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeTiming(
     const double avg_ns = timing.blocks > 0
                           ? (double) timing.total_ns / (double) timing.blocks
                           : 0.0;
-    /*
-     * 协议变更（条目 41）：时间字段单位改微秒。Float 传纳秒超过 2^24
-     * （约 16.7ms）就开始量化丢精度；微秒下 2^24 ≈ 16.7 秒，诊断足够。
-     * Kotlin 侧 timing() 需同步：last/avg/max/budget 按微秒读（或 *1000
-     * 还原纳秒）。blocks/over_budget 仍是计数。
-     */
+    /* 协议变更（条目 41）：时间字段单位改微秒。Float 传纳秒超过 2^24 （约 16.7ms）就开始量化丢精度；
+     * 微秒下 2^24 ≈ 16.7 秒，诊断足够。 */
     float values[6];
     values[0] = (float) timing.blocks;
     values[1] = (float) ((double) timing.last_ns / 1000.0);
@@ -777,6 +740,15 @@ Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetExpander(
             (yieyu_session *) (intptr_t) handle,
             enabled == JNI_TRUE ? 1 : 0, (int) mode, (float) thresholdDb,
             (float) ratio, (float) attackMs, (float) releaseMs);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_yieyu_core_nativebridge_NativeAudioSession_nativeSetAir(
+        JNIEnv *, jobject /*thiz*/, jlong handle, jboolean enabled,
+        jfloat amount) {
+    return (jint) yieyu_session_set_air(
+            (yieyu_session *) (intptr_t) handle,
+            enabled == JNI_TRUE ? 1 : 0, (float) amount);
 }
 
 extern "C" JNIEXPORT jint JNICALL

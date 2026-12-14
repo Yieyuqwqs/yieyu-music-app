@@ -1,24 +1,4 @@
-// ---------------------------------------------------------------------------
 // 分区 FFT 卷积混响内核（纯 C++17，无 JNI 依赖）。
-//
-// 迁移来源：老项目 `android/sound-effects/.../PartitionedConvolver.java`
-//          + `WaveImpulse.java`（作者自有代码，已成品验证）。
-//
-// 对齐老项目的四件事（上一版缺的正是在这里，详见 AUDIO-PARITY.md）：
-//   1. 接受 1 / 2 / 4 声道 IR。4 声道走真立体声矩阵（L→L, L→R, R→L, R→R）；
-//      2 声道不再"混成单声道"。
-//   2. IR 采样率与会话不同时先重采样（窗口 sinc，半径 24）。
-//   3. 归一化用老项目的参考量级：-58 dBFS / rms × 44100/rate × (4 声道减半)。
-//      曾改到 -49（+9dB）：真实房间 IR 实测湿声单独就比干声响 +2~+4dB，
-//      再乘房间 wetGain 0.8~2.4 必然软限幅糊成一团，已回老标定。
-//   4. 长度上限 4 秒（再长内存与 CPU 都不值得）。
-//
-// 关键约束：
-//   · 关闭时逐字节直通（一个样本都不改，也不产生延迟）
-//   · IR 没装载成功时 ready()=false，调用方必须回退算法混响（不假装成功）
-//   · 输出钳在 ±1，NaN 兜底；累加用 float，绝不整型溢出
-//   · 干湿混合由 ABI 层做（conv_abi.cpp），这样 wet 才真的控制得了混响量
-// ---------------------------------------------------------------------------
 
 #ifndef YIEYU_CONVOLVER_H
 #define YIEYU_CONVOLVER_H
@@ -116,19 +96,13 @@ private:
 
 class ConvolverCore {
 public:
-    /** 外层块 512 帧、FFT 1024 点（2× 块长，重叠相加）。
-     *  老项目是非均匀分区（128/1024/8192 三档）+ 实数 FFT；移植成均匀
-     *  256 块 + 全复数谱后，4 秒立体声 IR 实测占桌面单核 35%、手机
-     *  音频线程必然欠载爆音。块长翻倍 + 只算半谱（实信号共轭对称）
-     *  把 MAC 砍到 1/4；湿声多 11.6ms 预延迟（干声不延迟），
-     *  对混响听感是自然的 pre-delay。 */
+    /** 外层块 512 帧、FFT 1024 点（2× 块长，重叠相加）。 */
     static constexpr int kBlock = 512;
     static constexpr int kFft = 1024;
     static constexpr int kBins = kFft / 2 + 1;  // 实信号只需半谱
     static constexpr int kMaxPartitions = 1024;
-    // 实时 MAC 预算：flops/s ≈ paths*partitions*kBins*8*rate/kBlock。
-    // 预算按手机大核留足余量（同线程还跑整条 DSP 链），超预算截尾
-    // 而不是整段拒绝或硬扛到欠载。
+    // 实时 MAC 预算：flops/s ≈ paths*partitions*kBins*8*rate/
+    // kBlock。预算按手机大核留足余量（同线程还跑整条 DSP 链），超预算截尾而不是整段拒绝或硬扛到欠载。
     static constexpr long long kFlopBudget = 600000000LL;
 
     ConvolverCore()
@@ -158,19 +132,8 @@ public:
         return true;
     }
 
-    /**
-     * 装载脉冲响应（与老项目 PartitionedConvolver / WaveImpulse 对齐）：
-     *  1. 接受 1 / 2 / 4 声道，4 声道走真立体声矩阵。
-     *  2. IR 采样率与会话不同时先重采样（窗口 sinc，半径 24）。
-     *  3. 归一化 -58 dBFS / rms × 44100/rate × (4 声道减半)。
-     *  4. 长度上限 4 秒——在拷贝/重采样之前就查，超限直接拒绝。
-     *
-     * 线程安全（真同步，不再靠 busy 旗标猜）：
-     *  新核在本地完整建好后原子交换 current_；旧核进 retired_ 列表，
-     *  等音频线程的 hazard 指针不再指向它才回收。装载失败旧 IR 原样保留、
-     *  ready() 不变。process 只读 hazard 保护下的核，永不碰半成品。
-     *  分区数受 MAC 预算限制（见 kFlopBudget），超预算截尾而非拒绝。
-     */
+    /** 装载脉冲响应（与老项目 PartitionedConvolver / WaveImpulse 对齐）：
+     * 接受 1 / 2 / 4 声道，4 声道走真立体声矩阵。 */
     bool load_ir(const float *ir, int frames, int ir_channels, int ir_sample_rate = 0) {
         if (ir == nullptr || frames <= 0) return false;
         if (ir_channels != 1 && ir_channels != 2 && ir_channels != 4) return false;
@@ -218,9 +181,8 @@ public:
         for (size_t i = 0; i < total; ++i) power += (double) work[i] * (double) work[i];
         double rms = std::sqrt(power / (double) total);
         if (rms < 0.000125) rms = 0.000125;
-        /* 电平标定与老项目一致（-58）：房间校准 wetGain 正是按这个
-         * 标定配的。-49 时真实房间湿声单独 +2~+4dB（主机实测），
-         * 再乘 wetGain 必糊；合成 IR 的 wetGain 也是同口径校准。 */
+        /* 电平标定与老项目一致（-58）：房间校准 wetGain 正是按这个标定配的。-49 时真实房间湿声单独 +
+         * 2~+4dB（主机实测），再乘 wetGain 必糊；合成 IR 的 wetGain 也是同口径校准。 */
         const double scale = std::pow(10.0, -58.0 * 0.05) / rms * 44100.0 / (double) sample_rate *
                              (ir_channels == 4 ? 0.5 : 1.0);
 

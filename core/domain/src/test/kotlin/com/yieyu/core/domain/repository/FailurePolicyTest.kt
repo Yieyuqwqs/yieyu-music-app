@@ -6,10 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 失败三步 + 一维计划（MPDL 结构）：排序决定嵌套、开关决定展开维度、
- * 跳歌是终点标记、连续失败有界。数字都从实现推导，不心算。
- */
+/** 失败三步 + 一维计划（MPDL 结构）：排序决定嵌套、开关决定展开维度、跳歌是终点标记、连续失败有界。数字都从实现推导，
+ * 不心算。 */
 class FailurePolicyTest {
 
     private val channels = listOf(

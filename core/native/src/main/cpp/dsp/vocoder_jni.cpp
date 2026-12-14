@@ -1,7 +1,5 @@
-/**
- * 高质量变调/变速（相位声码器）的 JNI 薄壳。只做类型转换和参数转发，
- * 内核在 vocoder.h，C ABI 在 vocoder_abi.h。
- */
+/** 高质量变调/变速（相位声码器）的 JNI 薄壳。只做类型转换和参数转发，内核在 vocoder.h，
+ * C ABI 在 vocoder_abi.h。 */
 #include <jni.h>
 
 #include "vocoder_abi.h"
@@ -69,9 +67,8 @@ Java_com_yieyu_core_nativebridge_NativeVocoder_nativeLatencyFrames(
         (yieyu_vocoder *) (intptr_t) handle);
 }
 
-/* push/pull 的 offset 与帧数都以「帧」计，字节换算乘声道在 Kotlin 侧
- * 已校验整帧，这里按样本数 = frames × channels 校验容量。声道须与
- * create 配置一致：内核按配置声道读写，传错声道会越界，整块拒绝。 */
+/* push/pull 的 offset 与帧数都以「帧」计，字节换算乘声道在 Kotlin 侧已校验整帧，
+ * 这里按样本数 = frames × channels 校验容量。 */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeVocoder_nativePush(
         JNIEnv *env, jclass, jlong handle, jobject input,

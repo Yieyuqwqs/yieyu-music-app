@@ -10,10 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 下载音质可选档位必须与解析服务实际支持对齐：
- * 给假档位（点了必失败还不说明）比不给更糟。
- */
+/** 下载音质可选档位必须与解析服务实际支持对齐：给假档位（点了必失败还不说明）比不给更糟。 */
 class DownloadQualityOptionsTest {
 
     @Test

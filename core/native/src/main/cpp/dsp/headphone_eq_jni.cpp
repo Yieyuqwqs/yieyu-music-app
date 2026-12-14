@@ -1,7 +1,5 @@
-/**
- * 耳机校正 EQ 的 JNI 薄壳：类型转换 + 参数转发，零 DSP 逻辑。
- * 内核在 headphone_eq.h，C ABI 在 headphone_eq_abi.h。
- */
+/** 耳机校正 EQ 的 JNI 薄壳：类型转换 + 参数转发，零 DSP 逻辑。内核在 headphone_eq.h，
+ * C ABI 在 headphone_eq_abi.h。 */
 #include <jni.h>
 
 #include "headphone_eq_abi.h"

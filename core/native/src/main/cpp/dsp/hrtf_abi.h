@@ -7,11 +7,8 @@
 extern "C" {
 #endif
 
-/**
- * 头追空间音频的 C ABI（内核见 hrtf.h）。
- * 与 eq31 / vinyl / surround / conv 同一套约定：
- * 内核纯 C++，这一层只做参数转发与交错 PCM16 进出，不碰 JNI。
- */
+/** 头追空间音频的 C ABI（内核见 hrtf.h）。与 eq31 / vinyl / surround /
+ * conv 同一套约定：内核纯 C++，这一层只做参数转发与交错 PCM16 进出，不碰 JNI。 */
 typedef struct yieyu_hrtf yieyu_hrtf;
 
 /** 仅立体声、采样率 8k..192k；没有 Steam Audio SDK 时返回 NULL（不伪造效果） */

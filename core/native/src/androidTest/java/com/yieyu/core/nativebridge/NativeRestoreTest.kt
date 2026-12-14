@@ -13,15 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 修复内核（去削波 + 降噪）的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- *
- * 期望值来自主机数值验证（g++ 直接编 restore.h 跑合成信号）：
- * 两项都关时延迟 2048 帧逐字节直通；440Hz 正弦 1.4 倍过载削波后
- * 修复误差约为削波误差的 0.37 倍；恒定嘶声强度 1 压低约 19dB
- * 且 1kHz 正弦只动 0.03dB；静音前奏后嘶声同样压低约 20dB
- * （重播种路径）；持续音 20 秒不被学成噪声吃掉。
- */
+/** 修复内核（去削波 + 降噪）的仪器测试：C++ 内核 + C ABI + JNI 整条链。 */
 class NativeRestoreTest {
 
     private val sampleRate = 44_100

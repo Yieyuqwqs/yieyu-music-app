@@ -1,21 +1,13 @@
-/**
- * 味精（vinyl）的 JNI 薄壳。
- *
- * 只做类型转换和参数转发，一行 DSP 逻辑都没有——
- * 内核在 vinyl.h，C ABI 在 vinyl_abi.h，这样纯 JVM / 仪器测试都能覆盖。
- */
+/** 味精（vinyl）的 JNI 薄壳。只做类型转换和参数转发，一行 DSP 逻辑都没有——内核在 vinyl.h，
+ * C ABI 在 vinyl_abi.h，这样纯 JVM / 仪器测试都能覆盖。 */
 #include <jni.h>
 
 #include "vinyl_abi.h"
 
 #include <cstdint>
 
-/*
- * DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
- * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。
- * offset/length 单位为字节；要求 0<=offset、length>=0、
- * offset+length<=capacity（int64 防溢出）、地址 2 字节对齐（int16）。
- */
+/* DirectByteBuffer 校验（条目 3）：契约是 Kotlin 传的 offset/length 为准，
+ * 不看 position/limit；JNI 层必须自己查容量/偏移/对齐，防越界读写。 */
 static bool direct_range_ok(JNIEnv *env, jobject buffer, int64_t offset,
                             int64_t length, const uint8_t **out_addr) {
     if (buffer == nullptr || offset < 0 || length < 0) return false;

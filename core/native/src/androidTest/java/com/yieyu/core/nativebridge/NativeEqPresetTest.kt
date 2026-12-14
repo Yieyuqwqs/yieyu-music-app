@@ -6,16 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 10 组 31 段原生曲线的仪器测试（唯一真相在 `dsp/eq31_presets.h`）。
- *
- * 这里断言的都是"错了会静默失效"的地方：
- * 1. 组数 = 9，每组正好 31 段（少一个值，后面所有段全部错位，声音会怪但不会报错）
- * 2. 所有值在 ±12dB 内（超出这个范围的窄带容易啸叫）
- * 3. 平坦组全 0（它是 A/B 对比的基准）
- * 4. 除平坦外每组都真的不为 0，且两两不同（否则"换了没差别"）
- * 5. 非法组号返回 null，不能拿全 0 冒充一条真曲线
- */
+/** 10 组 31 段原生曲线的仪器测试（唯一真相在 `dsp/eq31_presets.h`）。 */
 class NativeEqPresetTest {
 
     private val bands = NativeAudioBridge.EQ_PRESET_BANDS

@@ -1,6 +1,4 @@
-/**
- * 耳机校正 EQ 的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。
- */
+/** 耳机校正 EQ 的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。 */
 #include "headphone_eq_abi.h"
 
 #include "headphone_eq.h"

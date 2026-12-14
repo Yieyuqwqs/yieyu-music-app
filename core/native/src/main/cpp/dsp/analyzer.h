@@ -1,19 +1,4 @@
-// ---------------------------------------------------------------------------
 // 专业频谱/相位分析仪的测量内核（纯 C++17，无 JNI 依赖）。
-//
-// 频谱柱复用会话已有的 FFT 抽头（yieyu_analyze_bins），这里只补
-// 相位/电平这一半：对一窗立体声样本算
-//   · 左右峰值 / RMS（dBFS，静音钳到 -120，不报 -inf 给 UI）
-//   · 相关系数 correlation（+1 同相单声道，0 无关，-1 反相——
-//     单声道兼容性的核心指标，负值说明折叠单声道会抵消）
-//   · 声像平衡 balance（-1 全左 .. +1 全右，按 RMS 能量）
-//   · 中/侧比 midSideDb（正=中置为主，负=侧信号压过中置）
-//   · 波峰因数 crestDb（峰值/RMS，动态余量参考）
-//   · 李萨如（goniometer）散点：x=侧、y=中，抽稀到定点数，
-//     45° 旋转后竖线=单声道、横线=反相、圆=无关立体声。
-// 全部是窗内统计，无状态、无分配；调用方（会话 analyze 线程）
-// 节流到 ~15fps，音频线程只往环里写样本，不跑这里。
-// ---------------------------------------------------------------------------
 
 #ifndef YIEYU_ANALYZER_H
 #define YIEYU_ANALYZER_H
@@ -48,11 +33,8 @@ inline float toDb(double linear) {
     return (float) std::max(-120.0, std::min(0.0, db));
 }
 
-/**
- * 对交错 PCM16 窗口算相位/电平统计。
- * channels=1 时右声道镜像左声道（相关恒 1、平衡 0，如实是单声道）；
- * channels>2 只取前两声道。frames<=0 返回全默认（valid=false）。
- */
+/** 对交错 PCM16 窗口算相位/电平统计。channels=1 时右声道镜像左声道（相关恒 1、平衡 0，如实是单声道）；
+ * channels>2 只取前两声道。frames<=0 返回全默认（valid=false）。 */
 inline StereoStats analyzeStereo(const int16_t *interleaved, int frames,
                                  int channels) {
     StereoStats stats;
@@ -109,11 +91,8 @@ inline StereoStats analyzeStereo(const int16_t *interleaved, int frames,
     return stats;
 }
 
-/**
- * 李萨如散点：从窗口均匀抽稀出至多 max_points 个 (x=侧, y=中) 点，
- * 坐标 -1..1（45° 旋转的 M/S 坐标，竖线=单声道）。
- * @return 实际写入点数（out_xy 长度须 >= 2*max_points）
- */
+/** 李萨如散点：从窗口均匀抽稀出至多 max_points 个 (x=侧, y=中) 点，
+ * 坐标 -1..1（45° 旋转的 M/S 坐标，竖线=单声道）。 */
 inline int goniometerPoints(const int16_t *interleaved, int frames,
                             int channels, float *out_xy, int max_points) {
     if (interleaved == nullptr || out_xy == nullptr || frames <= 0 ||

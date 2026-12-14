@@ -27,6 +27,7 @@ add_library(yieyu_native SHARED
         dsp/waveform_abi.cpp
         dsp/multiband_abi.cpp
         dsp/expander_abi.cpp
+        dsp/air_abi.cpp
         dsp/vocoder_abi.cpp
         dsp/headphone_eq_abi.cpp
         dsp/crossfeed_abi.cpp
@@ -43,12 +44,14 @@ add_library(yieyu_native SHARED
         dsp/lossless_jni.cpp
         dsp/multiband_jni.cpp
         dsp/expander_jni.cpp
+        dsp/air_jni.cpp
         dsp/vocoder_jni.cpp
         dsp/headphone_eq_jni.cpp
         dsp/crossfeed_jni.cpp
         dsp/restore_jni.cpp
         dsp/tempo_key_jni.cpp
         dsp/pro_tools_jni.cpp
+        dsp/stem_jni.cpp
 
         dsp/phonon_smoke.cpp
         native_bridge.cpp
@@ -59,6 +62,9 @@ add_library(yieyu_native SHARED
 target_include_directories(yieyu_native PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/dsp
+        # ONNX Runtime C API 头（vendored，见 third_party/ort/NOTICE.md）；
+        # 运行时 dlopen 内置 libonnxruntime.so，不链接其 JNI 胶水库
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ort
         ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # include/ 里放的是构建前取回来的第三方头（phonon.h 等），没取到就是空目录
 
@@ -115,7 +121,7 @@ else()
 endif()
 
 find_library(log-lib log)
-target_link_libraries(yieyu_native PRIVATE ${log-lib})
+target_link_libraries(yieyu_native PRIVATE ${log-lib} dl)
 
 # 16KB 页大小（Android 15+ 设备 / Google Play 2025-11 起强制）：
 # ELF LOAD 段按 16KB 对齐，4KB 页设备上同样能加载。只对 64 位 ABI

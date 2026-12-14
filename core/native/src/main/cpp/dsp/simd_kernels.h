@@ -1,26 +1,5 @@
-// ---------------------------------------------------------------------------
-// 热路径 SIMD 内核：卷积复数 MAC + 升频双声道点积 + 单点积（半带 FIR /
-// 响度真峰值）+ 双声道同系数 biquad（EQ31 立体声配对）（纯 C++17，无 JNI）。
-//
-// 为什么手写 intrinsics 而不是裸汇编：
-//   编译器 -O2 已自动向量化逐元素循环（卷积 MAC 本就吃 NEON），但升频的
-//   点积是归约型循环——没有快速数学许可时编译器不敢重排浮点加法顺序，
-//   一直是标量一条条算。intrinsics 把归约顺序写死在代码里（4 路部分和），
-//   拿到向量 FMA 的收益，又保留类型检查与标量兜底对照；裸汇编多拿的那
-//   一截不值得三 ABI 三份维护 + 音频线程崩了没法查。
-//   也不开 -ffast-math：finite-math-only 会把 NaN 净化检查优化成恒假，
-//   那是承重墙（见 pcm_utils.c / convolver.h 的 isfinite 兜底）。
-//
-// 分发是编译期的，运行时零分支：
-//   arm64-v8a        NEON + FMA（ARMv8 基线必带，无需运行时探测）
-//   armeabi-v7a      仅当构建开了 NEON（__ARM_NEON）才走向量路，
-//                    默认构建无此宏 → 标量兜底，老设备不 SIGILL
-//   x86_64 / 宿主机  标量兜底（模拟器与主机测试；MAC 仍被编译器向量化）
-//
-// 数值口径：向量归约改变浮点求和顺序，与标量版差 ~1e-6 量级、
-// to_i16 后至多 1 LSB，听感与标定（-58dB 等）不受影响；
-// 主机测试以容差对拍标量参考，不假装逐位一致。
-// ---------------------------------------------------------------------------
+// 热路径 SIMD 内核：卷积复数 MAC + 升频双声道点积 + 单点积（半带 FIR /响度真峰值）+ 双
+// 声道同系数 biquad（EQ31 立体声配对）（纯 C++17，无 JNI）。
 
 #ifndef YIEYU_SIMD_KERNELS_H
 #define YIEYU_SIMD_KERNELS_H
@@ -87,12 +66,8 @@ inline float32x2_t mul_sub2(float32x2_t acc, float32x2_t a, float32x2_t b) {
 }  // namespace detail
 #endif  // YIEYU_SIMD_NEON
 
-/**
- * 复数乘加累积（卷积分区 MAC 热循环）：
- *   acc_re[k] += hr[k]*xr[k] - hi[k]*xi[k]
- *   acc_im[k] += hr[k]*xi[k] + hi[k]*xr[k]
- * 六个数组互不重叠（调用方 acc 与 h/x 是不同缓冲），n 任意（含 0）。
- */
+/** 复数乘加累积（卷积分区 MAC 热循环）：acc_re[k] += hr[k]*xr[k] - hi[k]*
+ * xi[k] acc_im[k] += hr[k]*xi[k] + hi[k]*xr[k] 六个数组互不重叠（调用方 acc 与 h/x 是不同缓冲），n 任意（含 0）。 */
 inline void complex_mac(float *__restrict acc_re, float *__restrict acc_im,
                         const float *__restrict hr, const float *__restrict hi,
                         const float *__restrict xr, const float *__restrict xi, int n) {
@@ -117,11 +92,8 @@ inline void complex_mac(float *__restrict acc_re, float *__restrict acc_im,
     }
 }
 
-/**
- * 双声道同核点积（升频多相 FIR）：*acc_a += Σ a[k]*coeff[k]，
- * *acc_b += Σ b[k]*coeff[k]。coeff 只载一次喂两声道；n 任意（含 0，
- * 升频环形历史分两段调用时段长不定）。a/b/coeff 互不重叠。
- */
+/** 双声道同核点积（升频多相 FIR）：*acc_a += Σ a[k]*coeff[k]，
+ * *acc_b += Σ b[k]*coeff[k]。 */
 inline void dot2(const float *__restrict a, const float *__restrict b,
                  const float *__restrict coeff, int n,
                  float *__restrict acc_a, float *__restrict acc_b) {
@@ -148,9 +120,8 @@ inline void dot2(const float *__restrict a, const float *__restrict b,
     *acc_a += detail::hsum(vaddq_f32(sum_a0, sum_a1));
     *acc_b += detail::hsum(vaddq_f32(sum_b0, sum_b1));
 #else
-    // 标量兜底也写死 4 路部分和：单累加器是浮点加法延迟链（每步等上一步），
-    // 部分和把链拆成 4 条独立链，x86/老 ARM 上都快一截；求和顺序变化的
-    // 舍入差与向量版同量级（~1e-7），容差对拍口径不变。
+    // 标量兜底也写死 4 路部分和：单累加器是浮点加法延迟链（每步等上一步），部分和把链拆成 4 条独立链，
+    // x86/老 ARM 上都快一截；求和顺序变化的舍入差与向量版同量级（~1e-7），容差对拍口径不变。
     float sa0 = 0.0f, sa1 = 0.0f, sa2 = 0.0f, sa3 = 0.0f;
     float sb0 = 0.0f, sb1 = 0.0f, sb2 = 0.0f, sb3 = 0.0f;
     for (; k + 4 <= n; k += 4) {
@@ -172,10 +143,8 @@ inline void dot2(const float *__restrict a, const float *__restrict b,
     }
 }
 
-/**
- * 单点积 Σ a[k]*b[k]（半带 FIR 16 抽头、真峰值插值 24 抽头）。
- * a/b 互不重叠，n 任意（含 0）。归约顺序同 dot2 口径。
- */
+/** 单点积 Σ a[k]*b[k]（半带 FIR 16 抽头、真峰值插值 24 抽头）。a/b 互不重叠，
+ * n 任意（含 0）。归约顺序同 dot2 口径。 */
 inline float dot(const float *__restrict a, const float *__restrict b, int n) {
     int k = 0;
     float acc = 0.0f;
@@ -204,16 +173,8 @@ inline float dot(const float *__restrict a, const float *__restrict b, int n) {
     return acc;
 }
 
-/**
- * 双声道同系数 biquad（转置直接 II 型，EQ31 立体声配对）：
- *   y = b0*x + s1;  s1 = b1*x - a1*y + s2;  s2 = b2*x - a2*y
- * 两声道共用一组系数、状态独立。IIR 逐样本递推无法沿时间向量化，
- * 但左右声道彼此独立——NEON 用 float32x2 一条指令算两声道，
- * 标量兜底把两条递推链交错写，靠指令级并行藏 FMA 延迟
- * （每声道运算顺序与逐声道标量版逐项一致，舍入差只来自 FMA 融合）。
- * buf_a/buf_b 就地处理、互不重叠，n 任意（含 0，状态不变）；
- * state = {s1_a, s2_a, s1_b, s2_b}，进出同布局。
- */
+/** 双声道同系数 biquad（转置直接 II 型，EQ31 立体声配对）：
+ * y = b0*x + s1;  s1 = b1*x - a1*y + s2;  s2 = b2*x - a2*y 两声道共用一组系数、状态独立。 */
 inline void biquad_pair(float *__restrict buf_a, float *__restrict buf_b, int n,
                         float b0, float b1, float b2, float a1, float a2,
                         float state[4]) {

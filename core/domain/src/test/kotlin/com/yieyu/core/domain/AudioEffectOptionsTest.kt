@@ -6,10 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 音效参数归一化：持久化被写脏时回退安全值，绝不把 NaN/越界喂给 native。
- * 这里错了不报错、只是声音怪或静音，所以逐项钉住。
- */
+/** 音效参数归一化：持久化被写脏时回退安全值，绝不把 NaN/越界喂给 native。这里错了不报错、只是声音怪或静音，
+ * 所以逐项钉住。 */
 class AudioEffectOptionsTest {
 
     @Test
@@ -23,6 +21,9 @@ class AudioEffectOptionsTest {
         assertEquals(false, options.vinylEnabled)
         assertEquals(0, options.hiresTarget)
         assertEquals(false, options.hrtfWanted)
+        // 空气感默认关，强度默认一半（关时滑杆灰掉但值保留）
+        assertEquals(false, options.airEnabled)
+        assertEquals(0.5f, options.airAmount, 0.001f)
         // null = 从没存过，播放器据此从旧快照迁移，不能被归一化成 1.0 抹掉信号
         assertNull(options.masterGain)
     }
@@ -140,6 +141,7 @@ class AudioEffectOptionsTest {
             channelBalance = 5f,
             monoMode = 99,
             headTrackingSensitivity = Float.NaN,
+            airAmount = Float.NaN,
         ).normalized()
         assertEquals(1, options.expanderMode)
         assertEquals(0f, options.expanderThresholdDb, 0.001f)
@@ -163,6 +165,9 @@ class AudioEffectOptionsTest {
         assertEquals(1f, options.channelBalance, 0.001f)
         assertEquals(3, options.monoMode)
         assertEquals(1f, options.headTrackingSensitivity, 0.001f)
+        assertEquals(0.5f, options.airAmount, 0.001f)
+        assertEquals(1f, AudioEffectOptions(airAmount = 9f).normalized().airAmount, 0.001f)
+        assertEquals(0f, AudioEffectOptions(airAmount = -9f).normalized().airAmount, 0.001f)
     }
 
     @Test

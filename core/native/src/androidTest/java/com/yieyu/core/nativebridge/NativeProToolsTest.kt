@@ -13,13 +13,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 专业工具批仪器测试：8D / DJ 数学 / 调音器 YIN / 节拍器 /
- * 情绪曲线 / 相位分析，C++ 内核 + JNI 整条链。
- * 期望值来自主机数值验证（g++ 编译同一批头文件复算）：
- * 8D 0.5Hz 满强度右四分之一周期 R/L RMS 比 >1.3；
- * YIN 41.2–987.8Hz 误差 <1 音分量级；节拍器 120BPM 2 秒恰 4 拍。
- */
+/** 专业工具批仪器测试：8D / DJ 数学 / 调音器 YIN / 节拍器 /情绪曲线 / 相位分析，
+ * C++ 内核 + JNI 整条链。 */
 class NativeProToolsTest {
 
     private val sampleRate = 44_100

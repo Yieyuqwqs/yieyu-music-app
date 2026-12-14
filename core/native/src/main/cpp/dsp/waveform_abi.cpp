@@ -1,7 +1,5 @@
-/*
- * 波形 + 静音的 C ABI 实现与 JNI 薄壳（同 eq31 的分层：内核 waveform.h
- * 纯 C++，这里只做句柄搬运；JNI 段仅 Android 编译，主机测试可直接链本文件）。
- */
+/* 波形 + 静音的 C ABI 实现与 JNI 薄壳（同 eq31 的分层：内核 waveform.h 纯 C++，
+ * 这里只做句柄搬运；JNI 段仅 Android 编译，主机测试可直接链本文件）。 */
 #include "waveform_abi.h"
 
 #include <limits>
@@ -152,9 +150,7 @@ static inline yieyu_silence *silence_of(jlong handle) {
     return reinterpret_cast<yieyu_silence *>(static_cast<intptr_t>(handle));
 }
 
-/* 两个门面的 feed 形状一致：帧数由字节数/帧宽推出。声道须与 create
- * 配置一致（内核按配置声道读样本，传错会越界），且须整帧；短路保证
- * 算 channels*2 时 channels 已等于配置声道（1..8），不溢出不除零。 */
+/* 两个门面的 feed 形状一致：帧数由字节数/帧宽推出。 */
 template <typename Handle, typename Feed>
 static jint feed_buffer(JNIEnv *env, Handle *handle, int expected_channels,
                         jobject buffer, jint offset, jint length_bytes,

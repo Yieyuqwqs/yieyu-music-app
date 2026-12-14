@@ -9,11 +9,8 @@
 
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
 
-/*
- * 带钳制的十进制累积：累积前查界，value 永不超过 cap，
- * 因此任意长的数字串都不会 signed overflow（UB）。
- * 返回消费的数字个数；*out 为钳制后的值，*clamped 标记是否钳过。
- */
+/* 带钳制的十进制累积：累积前查界，value 永不超过 cap，因此任意长的数字串都不会 signed
+ * overflow（UB）。返回消费的数字个数；*out 为钳制后的值，*clamped 标记是否钳过。 */
 static int read_clamped(const char **cursor, const char *end, long cap,
                         long *out, int *clamped) {
     const char *p = *cursor;
@@ -36,10 +33,8 @@ static int read_clamped(const char **cursor, const char *end, long cap,
     return digits;
 }
 
-/*
- * UTF-8 安全拷贝：最多写 capacity-1 字节；若截断点落在多字节字符中间，
- * 回退到该字符的起始字节之前，绝不输出半个字符。返回实际写入字节数。
- */
+/* UTF-8 安全拷贝：最多写 capacity-1 字节；若截断点落在多字节字符中间，回退到该字符的起始字节之前，
+ * 绝不输出半个字符。返回实际写入字节数。 */
 static size_t copy_utf8_trunc(char *dst, size_t capacity, const char *src,
                               size_t len, int *truncated) {
     size_t n;
@@ -118,11 +113,7 @@ static int parse_timestamp(const char *p, const char *end, long *out_ms,
     return 1;
 }
 
-/*
- * [offset:±ms] 只认独立标签行（条目 30）：整行（去首尾空白）恰好是该标签。
- * 正文里出现的 "[offset:..." 是歌词文本，不当标签；畸形的 offset 行不挡
- * 后面的合法 offset；第一个合法值生效。值钳制到 ±1 小时。
- */
+/* [offset:±ms] 只认独立标签行（条目 30）：整行（去首尾空白）恰好是该标签。 */
 static long parse_offset_ms(const char *raw) {
     static const char kTag[] = "[offset:";
     const size_t tag_len = sizeof(kTag) - 1;
@@ -258,14 +249,8 @@ int yieyu_parse_lrc(const char *raw, yieyu_lrc_result *out) {
     return out->count;
 }
 
-/* ------------------------------------------------------------------------- */
-/* 逐字歌词（网易云 yrc）                                                      */
-/*                                                                            */
-/* yrc 是同一个字段里混两种行：                                                 */
-/*   {"t":-250,"c":[{"tx":"制作人: "}]}   ← JSON 元信息，丢掉                       */
-/*   [0,10250](0,1700,0)作(1700,1700,0)词  ← [行开始,行时长](字开始,字时长,保留)字    */
-/* 解析完按"字块"铺平输出，每个字块都带完整行文本，Kotlin 侧只做字段切分。          */
-/* ------------------------------------------------------------------------- */
+/* 逐字歌词（网易云 yrc）；yrc 是同一个字段里混两种行：{"t":-250,"c":[{"tx":"制作
+ * 人: "}]}   ← JSON 元信息。 */
 
 typedef struct {
     long start_ms;

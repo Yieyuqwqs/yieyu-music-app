@@ -12,12 +12,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 动态范围扩展器的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- * 断言：关闭逐字节直通、向下扩展阈值下按比率压低/阈值上不变、
- * 向上扩展阈值上抬高且不削波、静音不爆。
- * （主机数值验证见 test/host/expander_host_test.cpp）
- */
+/** 动态范围扩展器的仪器测试：C++ 内核 + C ABI + JNI 整条链。断言：关闭逐字节直通、
+ * 向下扩展阈值下按比率压低/阈值上不变、向上扩展阈值上抬高且不削波、静音不爆。 */
 class NativeExpanderTest {
 
     private val sampleRate = 48_000

@@ -6,10 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 列表多选纯逻辑 + 歌单封面派生：选中集只存身份键，列表刷新后失效项自动剔除，
- * 批量操作顺序与用户看到的一致；自定义封面优先于首曲封面。
- */
+/** 列表多选纯逻辑 + 歌单封面派生：选中集只存身份键，列表刷新后失效项自动剔除，批量操作顺序与用户看到的一致；
+ * 自定义封面优先于首曲封面。 */
 class SongSelectionTest {
 
     private fun song(id: String, source: MusicPlatform = MusicPlatform.NETEASE) =

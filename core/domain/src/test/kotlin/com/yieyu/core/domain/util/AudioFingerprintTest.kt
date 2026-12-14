@@ -8,14 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 音频指纹单测：合成音乐（和弦垫+旋律+贝斯+踩镲噪声，有起音衰减包络）
- * 验证同源不同码率式退化的匹配与异曲区分。
- *
- * 期望区间来自主机 numpy 原型（镜像同一算法）实测：同源 MP3 式退化
- * 相似度约 0.83、严苛退化约 0.76、0.3s 偏移约 0.96；异曲约 0.51、
- * 同调同节奏不同旋律约 0.65。断言只卡阈值两侧留足余量，不卡具体数值。
- */
+/** 音频指纹单测：合成音乐（和弦垫+旋律+贝斯+踩镲噪声，有起音衰减包络）验证同源不同码率式退化的匹配与异曲区分
+ * 。 */
 class AudioFingerprintTest {
 
     private val sampleRate = AudioFingerprint.SAMPLE_RATE

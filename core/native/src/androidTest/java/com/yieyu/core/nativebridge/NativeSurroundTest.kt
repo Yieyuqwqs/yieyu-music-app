@@ -8,15 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 环绕声的仪器测试（C++ 内核 + C ABI + JNI 整条链）。
- *
- * 四条底线，错了在真机上就是"开了没效果"或"开到最大破音"：
- * 1. mode=0 必须逐字节直通（关掉还在染色就是 bug）
- * 2. 声场模式对"左右不同的信号"必须真的改变输出
- * 3. 单声道素材必须旁路（没有声道差，硬加宽只会变成相位怪声）
- * 4. 满刻度输入下输出不得越界（越界就是爆音）
- */
+/** 环绕声的仪器测试（C++ 内核 + C ABI + JNI 整条链）。 */
 class NativeSurroundTest {
 
     private val sampleRate = 44_100

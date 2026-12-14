@@ -1,22 +1,5 @@
-// ---------------------------------------------------------------------------
-// 波形峰值 + 首尾静音检测内核（纯 C++17，无 JNI、无平台依赖）。
-//
-// 两件事共用同一个数据结构 PeakGrid：一排等宽的"格"，每格只记两样东西 ——
-// 格内出现过的最大 |样本|，和"这格到底测没测过"。区别只在格宽：
-//   - 波形：每桶（bucket）切 16 格，snapshot 时桶峰值 = 格峰值的 max，
-//     桶覆盖率 = 已测格数 / 16；
-//   - 静音：每格一个时间窗（默认 10ms），snapshot 时沿格扫描首尾静音段。
-//
-// 为什么是格而不是"每桶一个峰值 + 一个已填帧数"：
-//   流式播放是渐进填充、seek 后还会乱序/重复填充同一段。格 + 覆盖位图让
-//   feed 天然幂等（同格取 max、覆盖位只置不清），重复喂同一段不会把覆盖率
-//   刷高，也不需要区间合并那套状态机。没测过的格与"测过且为零"严格区分：
-//   未播放区域在 snapshot 里是"未知"（-1），绝不拿 0 冒充静音画假波形。
-//
-// 线程模型：feed 在音频线程（单写者），snapshot 可在 UI 线程并发读。
-// 格峰值与覆盖位都是 relaxed 原子量，snapshot 不拿锁、不分配；
-// feed 零分配、零锁，只做 abs/max 与一次原子或。
-// ---------------------------------------------------------------------------
+// 波形峰值 + 首尾静音检测内核（纯 C++17，无 JNI、无平台依赖）。两件事共用同一个数据结构 PeakGrid：
+// 一排等宽的"格"，每格只记两样东西 ——格内出现过的最大 |样本|，和"这格到底测没测过"。
 #ifndef YIEYU_WAVEFORM_H
 #define YIEYU_WAVEFORM_H
 
@@ -45,10 +28,8 @@ static_assert(std::atomic<uint16_t>::is_always_lock_free,
 static_assert(sizeof(std::atomic<uint16_t>) == sizeof(uint16_t),
               "cell peak storage must stay 2 bytes");
 
-/**
- * 等宽峰值格栅。帧 f 落入格 floor(f * cells / total)；
- * 格 c 覆盖的帧区间是 [ceil(c*total/cells), ceil((c+1)*total/cells))。
- */
+/** 等宽峰值格栅。帧 f 落入格 floor(f * cells / total)；
+ * 格 c 覆盖的帧区间是 ceil(c*total/cells), ceil((c+1)*total/cells))。 */
 class PeakGrid {
 public:
     bool configure(int64_t total_frames, int64_t cells, int channels) {
@@ -81,16 +62,11 @@ public:
         for (auto &word : covered_) word.store(0, std::memory_order_relaxed);
     }
 
-    /**
-     * 喂一段交错 PCM16，start_frame 是这段第一帧在整曲中的绝对帧位置。
-     * 越界部分裁掉（start_frame 可为负、尾部可超出总长），返回实际接受的帧数。
-     * 乱序、重叠、重复喂都安全：同格取 max。
-     */
+    /** 喂一段交错 PCM16，start_frame 是这段第一帧在整曲中的绝对帧位置。越界部分裁掉（start_
+     * frame 可为负、尾部可超出总长），返回实际接受的帧数。乱序、重叠、重复喂都安全：同格取 max。 */
     int64_t feed_i16(const int16_t *in, int64_t start_frame, int64_t frame_count) {
         if (in == nullptr || frame_count <= 0 || cells_ == 0) return 0;
-        // 先裁到 [0, total)：用差值判界，start+count 溢出也不会误判。
-        // skip 不直接取 -start_frame（start=INT64_MIN 时溢出）：正负相加
-        // frame_count+start_frame 恒在 int64 内，据此判是否整段在 0 之前。
+        // 先裁到 0, total)：用差值判界，start+count 溢出也不会误判。
         int64_t skip = 0;
         if (start_frame < 0) {
             skip = frame_count + start_frame <= 0 ? frame_count : -start_frame;
@@ -197,11 +173,8 @@ public:
     int64_t total_frames() const { return grid_.total_frames(); }
     float coverage() const { return grid_.coverage(); }
 
-    /**
-     * 写出每桶峰值（0..1，未测过任何一格的桶为 -1 表示未知）与每桶覆盖率
-     * （out_bucket_coverage 可为 nullptr）。返回全局覆盖率 0..1。
-     * 调用方保证两个数组容量 >= bucket_count（C ABI 层已校验）。
-     */
+    /** 写出每桶峰值（0..1，未测过任何一格的桶为 -1 表示未知）与每桶覆盖率（out_bucket_
+     * coverage 可为 nullptr）。 */
     float snapshot(float *out_peaks, float *out_bucket_coverage) const {
         const int64_t cells = grid_.cells();
         for (int bucket = 0; bucket < buckets_; ++bucket) {
@@ -240,23 +213,7 @@ struct SilenceResult {
     float coverage = 0.0f;
 };
 
-/**
- * 首尾静音检测：每格一个时间窗（默认 10ms），格峰值 <= 阈值即静音格。
- *
- * 两道门限，防的误判不同：
- *   - min_silence：首/尾静音段短于它就不建议裁剪（正常歌曲的短前奏间隙、
- *     尾奏呼吸不该被剪掉），结果直接回 0 / total；
- *   - confirm：内容必须持续响过它才算"内容开始/结束"，静音段里孤立的
- *     爆点/咳嗽（短于 confirm）不会提前终止首部静音，尾部同理。
- *
- * 只给检测结果，不做跳过——跳过逻辑由播放器接。边界误差 < 一个窗，
- * 且方向保守：head 向上取整到格界之前（最多留一个窗的静音）、
- * tail 同理，不会剪进内容里。
- *
- * 未知语义：head 只有在从第 0 帧起连续测到第一段持续内容（或测满全曲）
- * 时才已知；seek 到中间先喂中间段，head/tail 都保持 -1，绝不猜。
- * 全曲无持续内容（全静音/只有爆点）且测满时 head=total、tail=0。
- */
+/** 首尾静音检测：每格一个时间窗（默认 10ms），格峰值 <= 阈值即静音格。 */
 class SilenceCore {
 public:
     bool configure(int64_t total_frames, int sample_rate, int channels,
@@ -328,12 +285,8 @@ private:
         return grid_.cell_peak(cell) <= threshold_amp_ ? Cell::kSilent : Cell::kLoud;
     }
 
-    /**
-     * 从一端向内找第一段"持续响"的格段，返回其靠外一侧的帧边界。
-     * direction=+1 从头扫（返回段首帧），-1 从尾扫（返回段尾帧）。
-     * 扫到未知格且还没确认内容、或爆点段被未知格截断 -> -1（未知）；
-     * 扫满全曲仍无持续内容 -> 返回对端边界（head=total / tail=0）。
-     */
+    /** 从一端向内找第一段"持续响"的格段，返回其靠外一侧的帧边界。direction=+1 从头扫（返回段首帧），
+     * -1 从尾扫（返回段尾帧）。 */
     int64_t scan_from(int direction) const {
         const int64_t cells = grid_.cells();
         int64_t i = direction > 0 ? 0 : cells - 1;

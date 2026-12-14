@@ -5,10 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 双敲检测单测：合成加速度波形验证「真双敲触发、走路/放桌子不触发」。
- * 采样 10ms 一帧，重力 (0,0,9.81)，敲击冲量加在 z 轴。
- */
+/** 双敲检测单测：合成加速度波形验证「真双敲触发、走路/放桌子不触发」。采样 10ms 一帧，重力 (0,0,9.81)，
+ * 敲击冲量加在 z 轴。 */
 class TapSkipTest {
 
     private class Feeder(

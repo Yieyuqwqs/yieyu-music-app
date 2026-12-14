@@ -1,9 +1,5 @@
-/**
- * 修复内核（去削波 + 降噪）的 C ABI 实现。
- *
- * 内核（dsp/restore.h）直接吃交错 PCM16，这一层只负责对象生命周期
- * 与参数转发，不做任何 DSP。
- */
+/** 修复内核（去削波 + 降噪）的 C ABI 实现。内核（dsp/restore.h）直接吃交错 PCM16，
+ * 这一层只负责对象生命周期与参数转发，不做任何 DSP。 */
 #include "restore_abi.h"
 
 #include "restore.h"

@@ -5,11 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 平台能力诚实标注的契约：搜索等级 / 直连 / 登录方式 / 能力文案必须互相一致，
- * 不许出现「文案说能播、标志位说不能」或「未接入却给登录按钮」的假入口。
- * 能力事实本身以实测为准（见 MusicPlatform 注释），这里钉的是一致性不变量。
- */
+/** 平台能力诚实标注的契约：搜索等级 / 直连 / 登录方式 / 能力文案必须互相一致，不许出现「文案说能播、
+ * 标志位说不能」或「未接入却给登录按钮」的假入口。 */
 class PlatformCapabilityTest {
 
     @Test

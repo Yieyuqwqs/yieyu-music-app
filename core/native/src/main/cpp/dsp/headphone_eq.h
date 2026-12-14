@@ -1,28 +1,4 @@
-// ---------------------------------------------------------------------------
 // 耳机校正 EQ 内核（纯 C++17，无 JNI 依赖）。
-//
-// 做什么：把内置耳机型号的 AutoEq 参数 EQ（曲线表见 headphone_profiles.h，
-// 来源与许可证见仓库根 NOTICE-autoeq.txt）以 10 个 RBJ biquad 级联施加到
-// 信号上，校正到 AutoEq 的 Harman 目标。强度 0..1 线性缩放全部增益
-// （含前置增益）：100% 是原样曲线，50% 是 dB 域一半，0% 是平坦。
-//
-// 结构（沿用 eq31 的纪律，不另发明一套）：
-//   · 两条链路交叉淡变：换型号时新链从零状态、零增益起步，30ms 淡入，
-//     旧链同时淡出——型号切换没有系数跳变，也没有状态倾倒的咔哒声；
-//   · 增益在 dB 域一阶平滑（30ms），系数只在增益真的变了的那一拍
-//     （32 帧粒度）重算，稳态零重算；
-//   · 转置直接 II 型 biquad，denormal 冲洗，非有限值兜底，
-//     输出软限幅（|x|<=0.9 线性，之上指数膝逼近 ±1）；
-//   · 关闭且淡出完成、或强度归零且增益已吸附到 0：逐字节直通
-//     （memcpy，一个乘法都不做），状态清零待下次启用；
-//   · Fc >= 0.48*采样率的滤波器增益目标归零（低采样率下高频段
-//     如实不校正，不把系数算到奈奎斯特之外去）。
-//
-// 线程与实时性：configure 只在创建线程调用；process 单音频线程调用；
-// enabled / profile / strength / reset 经 atomic 跨线程传递，无锁；
-// 全部状态是定长成员数组，process 内零分配、零锁、零系统调用。
-// 延迟：0（最小相位 biquad 级联，无额外延迟线）。
-// ---------------------------------------------------------------------------
 
 #ifndef YIEYU_HEADPHONE_EQ_H
 #define YIEYU_HEADPHONE_EQ_H
@@ -90,12 +66,7 @@ public:
     int channels() const { return channels_; }
     int sampleRate() const { return sample_rate_; }
 
-    /**
-     * 处理一块交错 PCM16，in == out（就地）与 in != out 均可。
-     * @param sample_count 样本总数（= 帧数 × 声道数；非整帧尾巴原样透传）
-     * @return 处理的帧数；参数非法返回 0（调用方回退）
-     * 关闭/强度 0 且过渡完成时逐字节直通。单音频线程调用，零分配零锁。
-     */
+    /** 处理一块交错 PCM16，in == out（就地）与 in != out 均可。 */
     int process_i16(const int16_t *in, int16_t *out, int sample_count) {
         if (in == nullptr || out == nullptr || sample_count <= 0 || channels_ < 1) {
             return 0;

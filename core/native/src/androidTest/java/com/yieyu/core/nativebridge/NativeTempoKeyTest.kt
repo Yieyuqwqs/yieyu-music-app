@@ -9,11 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * BPM + 调性检测的仪器测试：验证 C++ 内核 + C ABI + JNI 整条链路。
- * 算法数值本身由主机测试 tempo_key_host_test.cpp 覆盖（合成节拍/音阶），
- * 这里只验真机 so 能加载、feed/snapshot/pulse 通路通、未知语义不串。
- */
+/** BPM + 调性检测的仪器测试：验证 C++ 内核 + C ABI + JNI 整条链路。 */
 class NativeTempoKeyTest {
 
     private val sampleRate = 44_100

@@ -4,12 +4,8 @@
 
 #include "loudness.h"
 
-/*
- * 这一层只做会话对象的生死与参数转发：内核 loudness.h 已是
- * 交错 PCM16 进、struct 出，不需要额外的搬运缓冲。
- * create 用 new(nothrow) 真正构造（内核含 std::atomic 成员，
- * calloc 清零不构造是 eq31_abi 踩过的坑，这里不重蹈）。
- */
+/* 这一层只做会话对象的生死与参数转发：内核 loudness.h 已是交错 PCM16 进、struct 出，
+ * 不需要额外的搬运缓冲。 */
 struct yieyu_loudness {
     yieyu::LoudnessCore core;
 };

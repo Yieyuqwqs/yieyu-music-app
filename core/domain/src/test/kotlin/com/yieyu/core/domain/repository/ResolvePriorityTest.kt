@@ -7,11 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 解析通道顺序的持久化往返、串行执行计划与本地歌曲短路判定：顺序读脏了
- * 也不能丢通道（丢了就永远轮不到那个通道），默认序按平台能用的先走，
- * 本地 id 识别错了会把 content Uri 送去联网解析。
- */
+/** 解析通道顺序的持久化往返、串行执行计划与本地歌曲短路判定：顺序读脏了也不能丢通道（丢了就永远轮不到那个通道），
+ * 默认序按平台能用的先走，本地 id 识别错了会把 content Uri 送去联网解析。 */
 class ResolvePriorityTest {
 
     @Test
@@ -70,8 +67,7 @@ class ResolvePriorityTest {
             disabled: Set<ResolveChannel> = emptySet(),
         ) = ResolvePlan.of(d, disabled, platform).channels
 
-        // 能用的接着用：QQ/酷狗原本靠直连能听，默认直连打头，
-        // 不行串行换网关、再换脚本；脚本默认必须进计划，
+        // 能用的接着用：QQ/酷狗原本靠直连能听，默认直连打头，不行串行换网关、再换脚本；脚本默认必须进计划，
         // 只走网关单路时直连与导入的音源脚本根本轮不到。
         for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {
             assertEquals(
@@ -163,6 +159,36 @@ class ResolvePriorityTest {
                 ResolveChannel.DEFAULT_ORDER,
                 ResolveChannel.entries.toSet(),
                 MusicPlatform.NETEASE,
+            ).channels,
+        )
+    }
+
+    @Test
+    fun plan_thirdPartyOffKeepsOnlyDirect() {
+        // 总开关关：网关/脚本不参与，个人账号直连不受影响
+        assertEquals(
+            listOf(ResolveChannel.DIRECT),
+            ResolvePlan.of(
+                ResolveChannel.DEFAULT_ORDER, emptySet(), MusicPlatform.QQ,
+                thirdPartyEnabled = false,
+            ).channels,
+        )
+        assertEquals(
+            emptyList<ResolveChannel>(),
+            ResolvePlan.of(
+                ResolveChannel.DEFAULT_ORDER, emptySet(), MusicPlatform.NETEASE,
+                thirdPartyEnabled = false,
+            ).channels,
+        )
+        // 用户序下同样只剩直连，相对序不乱
+        assertEquals(
+            listOf(ResolveChannel.DIRECT),
+            ResolvePlan.of(
+                listOf(
+                    ResolveChannel.CUSTOM, ResolveChannel.DIRECT,
+                    ResolveChannel.GATEWAY,
+                ),
+                emptySet(), MusicPlatform.KUGOU, thirdPartyEnabled = false,
             ).channels,
         )
     }

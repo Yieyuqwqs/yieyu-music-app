@@ -1,12 +1,5 @@
-// 防泄露 native 出口：字符串还原 + ptrace/注入特征扫描。
-//
-// 诚实边界：这里的东西全都能被 Frida hook 掉返回值，.so 也能被
-// 静态分析。它的作用只是抬高成本——还原算法与特征关键词不出现在
-// dex 里，批量扒取脚本看不到；决心足够的人照样能过。客户端保密
-// 的真正防线是「包里不放秘密」，见 RELEASE.md。
-//
-// decode 必须与 core:domain 的 ObfuscatedStrings 逐字节一致
-// （xorshift32 密钥流 XOR），测试向量钉在 ObfuscatedStringsTest。
+// 防泄露 native 出口：字符串还原 + ptrace/注入特征扫描。诚实边界：
+// 这里的东西全都能被 Frida hook 掉返回值，.so 也能被静态分析。
 
 #include <jni.h>
 

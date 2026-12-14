@@ -1,16 +1,7 @@
 package com.yieyu.core.domain.util
 
-/**
- * 粘贴/分享进来的文本 → 导入目标的纯解析（歌单链接走既有
- * [PlaylistImportLinkParser]，这里只补「分享单曲」这一类）。
- *
- * 番茄分享的真实形态（2026-12-12 公开实测，见数据层
- * ShareImportRepositoryImpl 注释）：
- * `【音乐《歌名》—歌手】点击链接免费听👉https://m.novelfm.com/s/<短码>/ €口令€ …`
- * 短链 302 到 `m.changdunovel.com/ug-ssr/pages/music-share?book_id=…&share_id=…`，
- * SSR 页里有歌名/歌手/专辑/封面。分享文案里的《歌名》—歌手是页面
- * 拉取失败时的兜底元数据（用户粘贴的原文，不是编的），但优先以页面为准。
- */
+/** 粘贴/分享进来的文本 → 导入目标的纯解析（歌单链接走既有[PlaylistImportLinkParser]，
+ * 这里只补「分享单曲」这一类）。 */
 sealed interface ShareImportLink {
 
     /** 番茄单曲分享：[url] 是要拉的公开分享页，文案元数据可为 null */
@@ -32,18 +23,13 @@ object ShareImportLinkParser {
     /** 番茄分享落地页域名 */
     const val FANQIE_PAGE_HOST = "changdunovel.com"
 
-    private val URL_REGEX = Regex("""https?://[^\s<>"'，。；、）】]+""")
-
-    /** 【音乐《歌名》—歌手】：破折号可能是 — / - / –，歌手可缺 */
-    private val SHARE_TEXT_REGEX = Regex("""【音乐《(.+?)》\s*[—\-–]\s*([^】]+)】""")
-    private val SHARE_TEXT_TITLE_ONLY_REGEX = Regex("""【音乐《(.+?)》】""")
 
     fun parse(raw: String): ShareImportLink {
         val text = raw.trim()
         if (text.isEmpty()) return ShareImportLink.NotShareSong
 
         val (textTitle, textArtist) = parseShareText(text)
-        val url = URL_REGEX.find(text)?.value?.trimEnd('.', ',', ')', ']', '}')
+        val url = TextScan.firstHttpUrl(text)?.trimEnd('.', ',', ')', ']', '}')
             ?: return ShareImportLink.NotShareSong
         val host = PlaylistImportLinkParser.hostOf(url.lowercase()) ?: return ShareImportLink.NotShareSong
 
@@ -56,17 +42,56 @@ object ShareImportLinkParser {
         )
     }
 
-    /** 分享文案里的歌名/歌手；没有文案返回 (null, null) */
+    /**
+     * 分享文案里的歌名/歌手；没有文案返回 (null, null)。
+     * 形态【音乐《歌名》—歌手】：破折号可能是 — / - / –，歌手可缺。
+     * 歌名取最短能让余下成立的一段（可含》），不跨行；歌手止于第一个】。
+     */
     fun parseShareText(text: String): Pair<String?, String?> {
-        SHARE_TEXT_REGEX.find(text)?.let { match ->
-            val title = match.groupValues[1].trim().takeIf { it.isNotEmpty() }
-            val artist = match.groupValues[2].trim().takeIf { it.isNotEmpty() }
-            return title to artist
+        shareTextWithArtist(text)?.let { (title, artist) ->
+            return title.trim().takeIf { it.isNotEmpty() } to
+                artist.trim().takeIf { it.isNotEmpty() }
         }
-        val title = SHARE_TEXT_TITLE_ONLY_REGEX.find(text)
-            ?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        val title = shareTextTitleOnly(text)?.trim()?.takeIf { it.isNotEmpty() }
         return title to null
     }
+
+    private fun shareTextWithArtist(text: String): Pair<String, String>? =
+        TextScan.occurrences(text, SHARE_PREFIX).firstNotNullOfOrNull { prefix ->
+            val titleStart = prefix + SHARE_PREFIX.length
+            val titleEnds = (titleStart + 1 until text.length)
+                .takeWhile { !TextScan.isLineTerminator(text[it - 1]) }
+                .filter { text[it] == '》' }
+            titleEnds.firstNotNullOfOrNull { titleEnd ->
+                artistAfterDash(text, titleEnd + 1)
+                    ?.let { text.substring(titleStart, titleEnd) to it }
+            }
+        }
+
+    /** 》之后：空白* 破折号 空白* 歌手】，成立返回歌手原文，否则 null */
+    private fun artistAfterDash(text: String, start: Int): String? {
+        val dash = TextScan.skipSpaces(text, start)
+        if (dash >= text.length || text[dash] !in "—-–") return null
+        val artistStart = TextScan.skipSpaces(text, dash + 1)
+        val close = text.indexOf('】', artistStart)
+        return when {
+            close > artistStart -> text.substring(artistStart, close)
+            // 破折号后只有空白就收尾：原口径回退一格空白作歌手（trim 后为空）
+            close == artistStart && artistStart > dash + 1 -> " "
+            else -> null
+        }
+    }
+
+    private fun shareTextTitleOnly(text: String): String? =
+        TextScan.occurrences(text, SHARE_PREFIX).firstNotNullOfOrNull { prefix ->
+            val titleStart = prefix + SHARE_PREFIX.length
+            (titleStart + 1 until text.length - 1)
+                .takeWhile { !TextScan.isLineTerminator(text[it - 1]) }
+                .firstOrNull { text[it] == '》' && text[it + 1] == '】' }
+                ?.let { text.substring(titleStart, it) }
+        }
+
+    private const val SHARE_PREFIX = "【音乐《"
 
     /** 数据层拉分享页前的域名白名单校验（粘贴/分享进来的 URL 不能乱拉） */
     fun isFanqieHost(host: String?): Boolean =

@@ -1,7 +1,5 @@
-/**
- * 动态范围扩展器的 C ABI 实现。内核（dsp/expander.h）直接吃交错
- * PCM16，这一层只负责对象生命周期与参数转发，不做任何 DSP。
- */
+/** 动态范围扩展器的 C ABI 实现。内核（dsp/expander.h）直接吃交错 PCM16，
+ * 这一层只负责对象生命周期与参数转发，不做任何 DSP。 */
 #include "expander_abi.h"
 
 #include "expander.h"

@@ -1,7 +1,5 @@
-/**
- * Crossfeed 的 JNI 薄壳：类型转换 + 参数转发，零 DSP 逻辑。
- * 内核在 crossfeed.h，C ABI 在 crossfeed_abi.h。
- */
+/** Crossfeed 的 JNI 薄壳：类型转换 + 参数转发，零 DSP 逻辑。内核在 crossfeed.h，
+ * C ABI 在 crossfeed_abi.h。 */
 #include <jni.h>
 
 #include "crossfeed_abi.h"

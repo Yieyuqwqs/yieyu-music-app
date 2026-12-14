@@ -11,14 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * EBU R128 响度测量的仪器测试：验证 C++ 内核 + C ABI + JNI 整条链路。
- *
- * 校准锚点：立体声 1kHz 正弦、峰值 -20dBFS 时
- *   LUFS = -0.691 + 10log10(2 * (0.1^2/2) * |H_K(1kHz)|^2)
- *        = -0.691 - 20 + 0.70 ≈ -19.99
- * （-0.691 是 BS.1770 校准常数，+0.70dB 是 K-weighting 在 1kHz 的增益。）
- */
+/** EBU R128 响度测量的仪器测试：验证 C++ 内核 + C ABI + JNI 整条链路。 */
 class NativeLoudnessTest {
 
     private val sampleRate = 48_000
@@ -133,9 +126,8 @@ class NativeLoudnessTest {
 
     @Test
     fun relativeGate_excludesQuietSection() {
-        // 4s @-20 LUFS + 4s @-50 LUFS：无门限平均约 -23，
-        // 相对门限（-10 LU）应剔除安静段，integrated 回到约 -20
-        // （过渡块仍在门限内，拉低约 0.16 LU，是规范行为）
+        // 4s @-20 LUFS + 4s @-50 LUFS：无门限平均约 -23，相对门限（-10 LU）应剔除安静段，
+        // integrated 回到约 -20 （过渡块仍在门限内，拉低约 0.16 LU，是规范行为）
         val meter = NativeLoudness(sampleRate, channels)
         try {
             feedAll(meter, toneBytes(4.0, 1000.0, -20.0))

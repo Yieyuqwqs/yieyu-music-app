@@ -13,11 +13,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 四段压缩 + 激励器的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- * 断言：关闭逐字节直通、平坦预设幅频近似透明、阈值上压缩显著、
- * 阈值下不压、激励生成三次谐波、软限幅不顶满量程、预设表可读。
- */
+/** 四段压缩 + 激励器的仪器测试：C++ 内核 + C ABI + JNI 整条链。断言：关闭逐字节直通、平坦预设幅频近似透明、
+ * 阈值上压缩显著、阈值下不压、激励生成三次谐波、软限幅不顶满量程、预设表可读。 */
 class NativeMultibandTest {
 
     private val sampleRate = 48_000

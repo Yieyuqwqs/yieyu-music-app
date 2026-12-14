@@ -78,9 +78,8 @@ class FocusSessionTest {
     fun codec_roundTripAndSkipsBadLines() {
         val records = listOf(record(0, 25), record(1, 45, completed = false))
         val decoded = FocusLogic.decode(FocusLogic.encode(records) + "\n坏行\n1,2,3")
-        // encode/decode 经 sanitize 按 endedAtMs 升序（旧→新）落盘，
-        // 超上限淘汰最旧靠这个顺序；往返后是时间序而非入参序。
-        // 全字段相等断言，比逐字段更严。
+        // encode/decode 经 sanitize 按 endedAtMs 升序（旧→新）落盘，超上限淘汰最旧靠这个顺序；
+        // 往返后是时间序而非入参序。全字段相等断言，比逐字段更严。
         assertEquals(listOf(records[1], records[0]), decoded)
         assertTrue(FocusLogic.decode(null).isEmpty())
         assertTrue(FocusLogic.decode("").isEmpty())

@@ -13,17 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 人声消除 / 伴奏 + 人声增强的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- *
- * 合成信号把三件事分开摆：440Hz 中置“人声”、1320Hz side“伴奏”
- * （L=+s、R=-s）、55Hz 中置低频。断言：
- * 1. 伴奏模式人声频段显著下降，side 与低频保留；
- * 2. 增强模式人声频段上升，side 不动；
- * 3. 原唱直通 / 强度 0 在固定延迟后逐字节一致；
- * 4. 单声道如实直通且 canSeparate=false；
- * 5. 就地处理与 in!=out 结果一致。
- */
+/** 人声消除 / 伴奏 + 人声增强的仪器测试：C++ 内核 + C ABI + JNI 整条链。 */
 class NativeVocalTest {
 
     private val sampleRate = 44_100

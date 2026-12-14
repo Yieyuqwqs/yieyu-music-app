@@ -8,13 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 用户均衡曲线的校验与存档编解码（纯 JVM，不用起模拟器）。
- *
- * 这里测的都是"错了不报错、只是声音怪"的地方：
- * 段数少一个会整段错位、存档里一条坏记录不该带走全部曲线、
- * 同名保存要后者覆盖前者、名字为空/超长得被拦下来。
- */
+/** 用户均衡曲线的校验与存档编解码（纯 JVM，不用起模拟器）。这里测的都是"错了不报错、只是声音怪"的地方：
+ * 段数少一个会整段错位、存档里一条坏记录不该带走全部曲线、同名保存要后者覆盖前者、名字为空/超长得被拦下来。 */
 class EqPresetCodecTest {
 
     private fun gains(value: Float = 0f): List<Float> = List(EqCurves.BANDS) { value }

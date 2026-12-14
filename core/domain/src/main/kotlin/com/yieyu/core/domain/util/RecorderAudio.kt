@@ -3,10 +3,8 @@ package com.yieyu.core.domain.util
 import kotlin.math.log10
 import kotlin.math.sqrt
 
-/**
- * 高清录音机的纯逻辑：WAV 头、电平表、文件命名/时长折算。
- * 采集与写盘在 app 层（AudioRecord），这里只放可单测的数学与格式。
- */
+/** 高清录音机的纯逻辑：WAV 头、电平表、文件命名/时长折算。采集与写盘在 app 层（AudioRecord），
+ * 这里只放可单测的数学与格式。 */
 object RecorderAudio {
 
     /** 录音采样率：48kHz（多数手机麦克风原生率，避免 HAL 重采样） */
@@ -16,10 +14,8 @@ object RecorderAudio {
     /** 电平表下限 dBFS：低于此按静音画 */
     const val METER_FLOOR_DB = -60f
 
-    /**
-     * 一块 PCM16 的峰值/RMS 电平（dBFS）。
-     * 峰值到 -1dB 以上算接近削波，界面标红提醒离远点/小声点。
-     */
+    /** 一块 PCM16 的峰值/RMS 电平（dBFS）。峰值到 -1dB 以上算接近削波，
+     * 界面标红提醒离远点/小声点。 */
     data class Level(val peakDb: Float, val rmsDb: Float) {
         val clipping: Boolean get() = peakDb >= -1f
 
@@ -57,10 +53,8 @@ object RecorderAudio {
     fun decayPeak(heldDb: Float, currentDb: Float, decayDbPerTick: Float = 1.5f): Float =
         maxOf(currentDb, heldDb - decayDbPerTick).coerceAtLeast(METER_FLOOR_DB)
 
-    /**
-     * WAV（RIFF PCM16）44 字节头。dataSize 先写 0 占位，
-     * 录完用 [patchWavSizes] 回填——流式写盘时总长未知。
-     */
+    /** WAV（RIFF PCM16）44 字节头。dataSize 先写 0 占位，
+     * 录完用 [patchWavSizes] 回填——流式写盘时总长未知。 */
     fun wavHeader(sampleRate: Int, channels: Int, dataBytes: Long): ByteArray {
         val header = ByteArray(44)
         fun ascii(offset: Int, text: String) {
@@ -116,10 +110,8 @@ object RecorderAudio {
         return dataBytes * 1000L / byteRate
     }
 
-    /**
-     * 从 FLAC 头解析时长：STREAMINFO 的采样率 + 总样本数。
-     * 总样本为 0（录制中未回填/异常中断）返回 null，界面不编造时长。
-     */
+    /** 从 FLAC 头解析时长：STREAMINFO 的采样率 + 总样本数。总样本为 0（录制中未回填/异常中断）返回 null，
+     * 界面不编造时长。 */
     fun flacDurationMs(header: ByteArray): Long? {
         if (header.size < 4 + 4 + FlacEncoder.STREAMINFO_SIZE) return null
         if (String(header, 0, 4, Charsets.US_ASCII) != "fLaC") return null

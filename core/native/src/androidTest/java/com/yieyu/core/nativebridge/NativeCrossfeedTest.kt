@@ -11,14 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Crossfeed 的仪器测试：C++ 内核 + C ABI + JNI 整条链。
- *
- * 期望值来自主机数值验证：44.1k 串音延迟 12 样本（0.272ms）；
- * 直流反相（纯侧信号）满强度稳态剩 30%（1-2k，k=0.35）；
- * 左声道 100Hz 正弦满强度时右/左幅度比约 0.51。
- * 另含：关/中置/单声道逐字节直通、非法参数拒绝。
- */
+/** Crossfeed 的仪器测试：C++ 内核 + C ABI + JNI 整条链。 */
 class NativeCrossfeedTest {
 
     private val sampleRate = 44_100

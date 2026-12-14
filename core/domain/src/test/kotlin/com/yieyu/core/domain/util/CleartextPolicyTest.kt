@@ -4,14 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 明文策略真值表（纯函数，不碰 Android）。
- *
- * 口径：https 永不拦；本机/局域网 http 自动放行（本地网关
- * 127.0.0.1:1101 填了就该能连，不用开开关）；公网 http 默认拦，
- * 用户打开「允许明文 http」才放行。这条逻辑一旦反过来，表现是
- * "https 全失败"或"http 悄悄放行"——前者当场发现，后者永远发现不了。
- */
+/** 明文策略真值表（纯函数，不碰 Android）。 */
 class CleartextPolicyTest {
 
     @Test

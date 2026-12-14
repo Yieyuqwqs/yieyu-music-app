@@ -1,6 +1,4 @@
-/**
- * 节拍器的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。
- */
+/** 节拍器的 C ABI 实现：对象生命周期 + 参数转发，不做 DSP。 */
 #include "metronome_abi.h"
 
 #include "metronome.h"

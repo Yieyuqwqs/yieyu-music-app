@@ -6,12 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * 音译合并（网易云 romalrc）：和译文同一套对齐规则，但**必须独立合并**。
- *
- * 为什么单独测：仓库层原来是"没有译文就直接 return"，加音译时最容易
- * 顺手把音译也一起 return 掉——表现为"日韩曲有音译歌词却永远不显示"。
- */
+/** 音译合并（网易云 romalrc）：和译文同一套对齐规则，但必须独立合并。 */
 class LyricRomaTest {
 
     private fun lyric(vararg pairs: Pair<Long, String>) =

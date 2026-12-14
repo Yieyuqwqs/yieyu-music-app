@@ -11,23 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 单向数据流：
- * dispatch(Intent) -> Reducer 同步收敛 State（UI 立刻响应）
- *                  -> process(Intent) 异步副作用，需要再收敛时 dispatch 新 Intent
- *
- * 两个防竞态的钩子（默认不改变旧行为）：
- * - [shouldProcess]：Reducer 拒绝的 Intent（防重入守卫命中）可以不进 [process]，
- *   否则守卫只是改了状态，请求照样发出去。
- * - [onDispatch]：在 dispatch 线程上同步拿到 reduce 前后的状态，
- *   需要「按当时的状态快照启动/取消任务」的子类在这里捕获参数，
- *   而不是等 [process] 的协程跑起来再读 currentState()——那时状态可能已经是下一轮的了。
- *
- * Effect 语义：[MutableSharedFlow] replay=0。没有收集者时发出的 Effect 直接丢弃，
- * 不会像 BUFFERED Channel 那样攒着、切回页面时集中弹一串过期 Toast；
- * 多个收集者是广播（每个都收到），不是分流。缓冲满（收集者太慢）时 [sendEffect]
- * 返回 false，调用方能知道这条丢了，而不是静默消失。
- */
+/** 单向数据流：dispatch(Intent) -> Reducer 同步收敛 State（UI 立刻响应）-
+ * > process(Intent) 异步副作用，需要再收敛时 dispatch 新 Intent。 */
 abstract class MviViewModel<S : UiState, I : MviIntent, E : MviEffect>(
     initialState: S,
 ) : ViewModel() {

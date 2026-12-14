@@ -1,7 +1,5 @@
-/*
- * BPM + 调性检测的 JNI 薄壳（内核 tempo_key.h / C ABI tempo_key_abi.h）。
- * 只做句柄还原、DirectByteBuffer 校验与 snapshot 拆包，一行 DSP 都没有。
- */
+/* BPM + 调性检测的 JNI 薄壳（内核 tempo_key.h / C ABI tempo_key_
+ * abi.h）。 */
 #include <jni.h>
 
 #include <cstdint>
@@ -78,13 +76,7 @@ Java_com_yieyu_core_nativebridge_NativeTempoKey_nativeFeed(
     }
 }
 
-/*
- * snapshot 拆包契约（与 NativeTempoKey.kt 的下标一一对应）：
- *   floats[0..8] = bpm, bpmConfidence, keyPc, keyMinor, keyConfidence,
- *                  energy, analyzedSeconds, pulseStrength, pulseAgeSeconds
- *   longs[0]     = onsetCount
- * 数组长度不足直接返回 false，不写一半。
- */
+/* snapshot 拆包契约（与 NativeTempoKey.kt 的下标一一对应）。 */
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_yieyu_core_nativebridge_NativeTempoKey_nativeSnapshot(
         JNIEnv *env, jobject /*thiz*/, jlong handle,

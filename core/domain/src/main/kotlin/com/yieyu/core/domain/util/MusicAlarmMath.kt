@@ -2,24 +2,13 @@ package com.yieyu.core.domain.util
 
 import com.yieyu.core.domain.model.Song
 
-/**
- * 音乐闹钟的纯逻辑（可单测）：下一次触发是几天后、音量渐强曲线。
- *
- * 时间的「日历」部分（时区/夏令时）交给 app 层用 Calendar 落地，
- * 这里只算相对天数，避免在纯逻辑里重造时区规则。
- * 星期约定：1=周一 … 7=周日；repeatMask 的 bit0=周一 … bit6=周日，
- * mask=0 表示一次性（今天还没到就今天，过了就明天）。
- */
+/** 音乐闹钟的纯逻辑（可单测）：下一次触发是几天后、音量渐强曲线。时间的「日历」部分（时区/夏令时）交给 app
+ * 层用 Calendar 落地，这里只算相对天数，避免在纯逻辑里重造时区规则。 */
 object MusicAlarmMath {
 
     const val MAX_FADE_SECONDS = 600
 
-    /**
-     * 下一次触发距今天数（0=今天）。
-     * @param nowMinuteOfDay 当前时刻的分钟数 0..1439（秒级精度由调用方
-     *   处理：恰好在闹钟分钟内设闹钟时，调用方应把 nowMinuteOfDay
-     *   按「已过」传，即分钟相同也算过了，见 [nextTriggerDaysAheadExact]）
-     */
+    /** 下一次触发距今天数（0=今天）。 */
     fun nextTriggerDaysAhead(
         nowMinuteOfDay: Int,
         nowDayOfWeek: Int,
@@ -39,11 +28,8 @@ object MusicAlarmMath {
         return 1
     }
 
-    /**
-     * 秒级精确版：闹钟时刻（HH:MM:00）<= 现在（含秒）就算今天已过。
-     * 设置页在 07:00:30 设 07:00 闹钟，应排到明天/下一个重复日，
-     * 而不是立刻响。
-     */
+    /** 秒级精确版：闹钟时刻（HH:MM:00）<= 现在（含秒）就算今天已过。设置页在 07:00:30 设 07:00 闹钟，
+     * 应排到明天/下一个重复日，而不是立刻响。 */
     fun nextTriggerDaysAheadExact(
         nowMinuteOfDay: Int,
         nowSecondOfMinute: Int,
@@ -62,11 +48,8 @@ object MusicAlarmMath {
         return nextTriggerDaysAhead(effectiveNow, nowDayOfWeek, hour, minute, repeatMask)
     }
 
-    /**
-     * 渐强音量因子 0..1：smoothstep 曲线（起步慢、中间快、收尾慢），
-     * 比线性更接近人耳对响度的感受，刚响时不会「啪」地窜出来。
-     * duration<=0 = 不渐强，直接 1。
-     */
+    /** 渐强音量因子 0..1：smoothstep 曲线（起步慢、中间快、收尾慢），比线性更接近人耳对响度的感受，
+     * 刚响时不会「啪」地窜出来。duration<=0 = 不渐强，直接 1。 */
     fun fadeFactor(elapsedMs: Long, durationMs: Long): Float {
         if (durationMs <= 0L) return 1f
         if (elapsedMs <= 0L) return 0f
@@ -93,12 +76,7 @@ object MusicAlarmMath {
     /** 闹钟到点播什么：当前队列（旧行为）/ 指定单曲 / 指定歌单 */
     enum class AlarmSourceKind { QUEUE, SONG, PLAYLIST }
 
-    /**
-     * 到点实际要播的队列计划。[startIndex] 是首曲下标；
-     * [fallbackNote] 非空 = 指定来源失效、已回退，调用方必须如实
-     * 通知用户（不静默换歌、更不静默无声）；[queue] 为空 = 没得播，
-     * [fallbackNote] 即报错原因。
-     */
+    /** 到点实际要播的队列计划。 */
     data class AlarmQueuePlan(
         val queue: List<Song>,
         val startIndex: Int,
@@ -109,15 +87,8 @@ object MusicAlarmMath {
     fun isUsableDesignated(song: Song?): Boolean =
         song != null && song.id.isNotBlank() && song.title.isNotBlank()
 
-    /**
-     * 组装闹钟队列（纯逻辑）：
-     * - SONG：指定曲排首，后面接当前队列（去重）作失效回退尾巴——
-     *   指定曲解析失败时播放器自动跳过/闹钟看守切到下一首，不会无声；
-     * - PLAYLIST：整张歌单从第一首播，歌单内失效曲靠同样的跳过机制；
-     * - 指定来源失效（快照坏/歌单被删或已空）→ 回退当前队列当前位置，
-     *   并给出 [AlarmQueuePlan.fallbackNote]；
-     * - QUEUE / 回退：保持当前队列与当前下标（调用方 seek 到开头续播）。
-     */
+    /** 组装闹钟队列（纯逻辑）：SONG：指定曲排首，后面接当前队列（去重）作失效回退尾巴——指定曲解析失败时播放器
+     * 自动跳过/闹钟看守切到下一首，不会无声；PLAYLIST：整张歌单从第一首播。 */
     fun resolveAlarmQueue(
         kind: AlarmSourceKind,
         designatedSong: Song?,
@@ -185,10 +156,8 @@ object MusicAlarmMath {
     fun clampSnoozeMaxCount(maxCount: Int): Int =
         maxCount.coerceIn(0, MAX_SNOOZE_COUNT_LIMIT)
 
-    /**
-     * 一次贪睡的裁决。[allowed]=false 时 [reason] 是给用户看的人话；
-     * 允许时 [triggerAtMs] 是重排时刻、[nextCount] 是贪睡后的累计次数。
-     */
+    /** 一次贪睡的裁决。[allowed]=false 时 [reason] 是给用户看的人话；
+     * 允许时 [triggerAtMs] 是重排时刻、[nextCount] 是贪睡后的累计次数。 */
     data class SnoozePlan(
         val allowed: Boolean,
         val triggerAtMs: Long,

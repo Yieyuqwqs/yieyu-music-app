@@ -6,21 +6,8 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * 练歌模式的音高检测与打分（纯逻辑，零 Android 依赖，可单测）。
- *
- * 检测：归一化自相关（NSDF 思路的简化版）+ 抛物线插值细化周期，
- * 人声基频范围 65..1200Hz。帧长 2048@44.1k 约 46ms，逐帧 O(n·lag)
- * 约 60 万次乘加，录音线程上远低于实时预算，不掉帧、不占主线程。
- *
- * 打分口径（如实标注，不冒充与原唱旋律对比——本地没有原唱旋律轨）：
- * - 音准分：发声帧偏离最近半音的音分（cents）加权，0 音分满分、
- *   50 音分（两音正中间）零分；
- * - 稳定分：相邻发声帧音高跳变的抖动（颤音幅度内不扣分）；
- * - 发声占比只展示不进总分（间奏/换气不该扣分）。
- * 总分 = 音准 70% + 稳定 30%。发声帧太少时总分为 null（数据不足，
- * 不编分）。
- */
+/** 练歌模式的音高检测与打分（纯逻辑，零 Android 依赖，可单测）。检测：
+ * 归一化自相关（NSDF 思路的简化版）+ 抛物线插值细化周期，人声基频范围 65..1200Hz。 */
 object PitchDetection {
 
     const val MIN_HZ = 65f
@@ -65,11 +52,8 @@ object PitchDetection {
 
     fun midiToHz(midi: Float): Float = 440f * 2f.pow((midi - 69f) / 12f)
 
-    /**
-     * 测一帧单声道 PCM（-1..1）。[samples] 至少要容纳最低音的两个周期
-     * （44.1k 下 65Hz 周期约 678 采样，建议帧长 2048）；太短直接报无音高。
-     * 不分配大对象：调用方复用同一帧缓冲即可。
-     */
+    /** 测一帧单声道 PCM（-1..1）。[samples] 至少要容纳最低音的两个周期（44.1k 下 65Hz
+     * 周期约 678 采样，建议帧长 2048）；太短直接报无音高。不分配大对象：调用方复用同一帧缓冲即可。 */
     fun detect(samples: FloatArray, sampleRate: Int): PitchFrame {
         if (sampleRate <= 0 || samples.size < 256) return PitchFrame(null, 0f, 0f)
         var sumSq = 0.0
@@ -155,11 +139,8 @@ object PitchDetection {
     }
 }
 
-/**
- * 一次练歌的打分累积器。逐帧喂 [PitchDetection.PitchFrame]，
- * 曲线点（秒, MIDI）供 UI 画跑调曲线；点数封顶防长录音吃内存
- * （超限后隔点抽稀，曲线形状保留、内存恒定）。
- */
+/** 一次练歌的打分累积器。逐帧喂 [PitchDetection.PitchFrame]，
+ * 曲线点（秒, MIDI）供 UI 画跑调曲线；点数封顶防长录音吃内存（超限后隔点抽稀，曲线形状保留、内存恒定）。 */
 class SingingScorer {
 
     data class CurvePoint(val atSeconds: Float, val midi: Float)
@@ -231,9 +212,8 @@ class SingingScorer {
     fun result(): Result {
         val enough = voicedFrames >= MIN_VOICED_FRAMES
         val intonation = if (enough) {
-            // intonationSum 已含清晰度权重，按权重上限归一（权重≤1 时
-            // 直接除帧数会把低清晰度帧的满分也打折，属有意：测不准
-            // 的帧不该给满分）
+            // intonationSum 已含清晰度权重，按权重上限归一（权重≤1 时直接除帧数会把低清晰度帧的满分也打折，属有意：
+            // 测不准的帧不该给满分）
             (intonationSum / voicedFrames * 100.0).roundToInt().coerceIn(0, 100)
         } else {
             null

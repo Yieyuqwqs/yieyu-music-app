@@ -7,11 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 听歌识曲片段匹配单测：直接在指纹层验证偏移搜索——
- * 查询是参考曲某段的带噪副本（每帧翻转少量 bit 模拟麦克风退化），
- * 应定位到正确偏移且相似度过阈值；异曲片段应停在约 0.5 基线。
- */
+/** 听歌识曲片段匹配单测：直接在指纹层验证偏移搜索——查询是参考曲某段的带噪副本（每帧翻转少量 bit 模拟麦克风退化），
+ * 应定位到正确偏移且相似度过阈值；异曲片段应停在约 0.5 基线。 */
 class SnippetMatchTest {
 
     private fun reference(frames: Int = 12_000, seed: Int = 7): IntArray {

@@ -1,9 +1,5 @@
-/**
- * 专业工具批的 JNI 薄壳：8D 独立句柄（NativeOrbit8d）、DJ 混音数学
- * （NativeDjMix）、调音器 YIN（NativeTuner）、节拍器（NativeMetronome）、
- * 情绪曲线融合（NativeEmotionCurve）。零 DSP 逻辑，只做类型转换与
- * 数组边界校验；内核在各自头文件里，主机数值验证覆盖。
- */
+/** 专业工具批的 JNI 薄壳：8D 独立句柄（NativeOrbit8d）、DJ 混音数学（NativeDjMix）、
+ * 调音器 YIN（NativeTuner）、节拍器（NativeMetronome）。 */
 #include <jni.h>
 
 #include "dj_mix.h"

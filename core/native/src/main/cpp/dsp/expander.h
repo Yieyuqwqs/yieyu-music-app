@@ -1,41 +1,4 @@
-// ---------------------------------------------------------------------------
 // 动态范围扩展器（expander）内核（纯 C++17，无 JNI 依赖）。
-//
-// 两种模式（同一套包络检测，增益曲线镜像）：
-//   · 向下扩展（downward）：阈值以下的信号被进一步压低，
-//     输出 dB = 阈值 + (输入 - 阈值) × ratio（ratio>1 时斜率更陡），
-//     用来压低底噪/混响尾巴、恢复被压扁的动态下限。
-//     最大衰减封顶 30dB：不做硬门限（gate），静音段不会被抽吸到
-//     完全无声，也不会因为包络贴零而产生爆音。
-//   · 向上扩展（upward）：阈值以上的信号被抬高，
-//     输出 dB = 阈值 + (输入 - 阈值) × ratio，
-//     用来给被压缩过的录音恢复冲击感。最大增益封顶 +12dB，
-//     末端软限幅（0.85 内线性、tanh 渐近 0.98，同 multiband.h）
-//     保证抬高后不硬削波。
-//   两种模式都是 6dB 软拐点：阈值 ±3dB 内增益曲线二次平滑接入，
-//   信号在阈值附近徘徊时不会咔哒切换。
-//   ratio = 1 时增益恒为 0dB（逐样本原样），是「开了但不扩展」。
-//
-// 与多段压缩的共存关系（会话层顺序：EQ → 本模块 → 多段压缩 → 混响）：
-//   先扩展再压缩：向下扩展先把底噪压下去，多段压缩的 makeup 增益与
-//   激励器就不会把底噪一起抬起来；向上扩展抬起的峰值由多段压缩的
-//   软限幅兜底。两者可以同时开，但作用方向相反——多段压缩压小动态、
-//   本模块放大动态，同时拉满会互相抵消并可能泵动，界面如实标注，
-//   不做互斥假开关。
-//
-// 包络：声道联动峰值检测（取各声道绝对值最大，立体声像不漂移），
-//   attack = 包络上升速度、release = 包络回落速度（ms，可调）。
-//   向下扩展时 release 决定「信号变小后增益多快关小」，太快会抽吸；
-//   向上扩展时 attack 决定「峰值来了增益多快抬起」。
-//   参数目标在音频线程逐帧一阶平滑（~8ms），拖推子不拉链。
-//
-// 线程与实时性（与 multiband.h 同纪律）：
-//   · configure 只在创建线程调用；process 单音频线程调用；
-//   · 全部参数经 atomic 跨线程传递，无锁；
-//   · 状态定长（声道 ≤8），process 零分配、零锁、零系统调用；
-//   · 关闭时逐字节直通（memcpy），会话层更是完全不调用本内核；
-//   · 启用上升沿清包络状态（关闭期间状态是旧音频的，留着会串音）。
-// ---------------------------------------------------------------------------
 
 #ifndef YIEYU_EXPANDER_H
 #define YIEYU_EXPANDER_H
@@ -92,11 +55,8 @@ public:
     }
     bool enabled() const { return enabled_.load(std::memory_order_relaxed); }
 
-    /**
-     * 整组参数一次下发：任一非有限值或模式非法整组拒绝并保持旧值；
-     * 有限值钳到合法区间（阈值 -60..0dB、比率 1..10、
-     * attack 0.1..100ms、release 10..1000ms）。
-     */
+    /** 整组参数一次下发：任一非有限值或模式非法整组拒绝并保持旧值；有限值钳到合法区间（阈值 -60..0dB、比率 1..10、
+     * attack 0.1..100ms、release 10..1000ms）。 */
     bool setParams(const Params &params) {
         if (params.mode != kModeDownward && params.mode != kModeUpward) {
             return false;
@@ -135,11 +95,8 @@ public:
     int channels() const { return channels_; }
     int sampleRate() const { return sample_rate_; }
 
-    /**
-     * 增益曲线（纯函数，主机测试直接验）：给定包络电平 dB 与参数，
-     * 返回应施加的增益 dB（向下 ≤0、向上 ≥0，均已封顶）。
-     * 软拐点宽 6dB，公式见文件头。
-     */
+    /** 增益曲线（纯函数，主机测试直接验）：给定包络电平 dB 与参数，返回应施加的增益 dB（向下 ≤0、向上 ≥0，
+     * 均已封顶）。软拐点宽 6dB，公式见文件头。 */
     static float gainDbForLevel(float level_db, int mode, float threshold_db,
                                 float ratio) {
         if (!std::isfinite(level_db) || !std::isfinite(threshold_db) ||
@@ -169,13 +126,8 @@ public:
         return std::max(gain_db, -kMaxAttenuationDb);
     }
 
-    /**
-     * 处理一块交错 PCM16，in == out（就地）与 in != out 均可。
-     * @return 处理的帧数；参数非法返回 0（调用方回退）。
-     * 关闭时逐字节直通；增益恰为 0dB 的帧逐样本原样拷贝
-     * （阈值以上信号一个样本都不改，不经 float 往返舍入）。
-     * 单音频线程调用，零分配零锁。
-     */
+    /** 处理一块交错 PCM16，in == out（就地）与 in != out 均可。@return 处理的帧数；
+     * 参数非法返回 0（调用方回退）。 */
     int process_i16(const int16_t *in, int16_t *out, int sample_count) {
         if (in == nullptr || out == nullptr || sample_count <= 0 ||
             channels_ < 1) {

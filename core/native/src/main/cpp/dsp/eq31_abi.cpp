@@ -10,17 +10,8 @@
 
 #include "eq31.h"
 
-/*
- * 审查条目 9/37/29/28：
- * - 旧实现 calloc 整个结构体，Eq31Core 里含 std::atomic 成员却从未构造，
- *   bands_/enabled_ 等默认值被清零（bands=0），独立 NativeEq31 只
- *   setEnabled+setGains 不 setBands 时 EQ 是"假开"。现用 new(nothrow)
- *   真正构造，configure 后再显式重置全部原子参数。
- * - 关闭（enabled=0 或 bands=0）时逐字节 memcpy 透传，不再走
- *   /32768 -> *32767 的有损往返（幅值减 1、-32768 变 -32767）。
- * - 非整帧尾部样本 memcpy 直通，不留陈旧数据。
- * - create 全程 try/catch，bad_alloc 转 nullptr，不穿透 extern "C"。
- */
+/* 审查条目 9/37/29/28：旧实现 calloc 整个结构体，
+ * Eq31Core 里含 std::atomic 成员却从未构造， bands_/enabled_ 等默认值被清零（bands=0）。 */
 struct yieyu_eq31 {
     yieyu::Eq31Core core;
     int rate = 0;
@@ -90,12 +81,8 @@ extern "C" void yieyu_eq31_destroy(yieyu_eq31 *eq) { delete eq; }
 
 extern "C" void yieyu_eq31_set_gains31(yieyu_eq31 *eq, const float *gains_db, int count) {
     if (eq == nullptr || gains_db == nullptr || count <= 0) return;
-    /*
-     * 10 段增益下发路径（条目 9）：复用现有签名按长度分发——
-     * count==10 视为十段增益并切到 10 段链路；其余按 31 段处理
-     * （不足补 0、超出截断）。Kotlin 无需新增 external fun，
-     * 传 FloatArray(10) 即可走十段（见报告契约说明）。
-     */
+    /* 10 段增益下发路径（条目 9）：复用现有签名按长度分发—— count==10 视为十段增益并切到 10 段链路；
+     * 其余按 31 段处理（不足补 0、超出截断）。 */
     if (count == yieyu::kTenBands) {
         yieyu_eq31_set_gains10(eq, gains_db, count);
         yieyu_eq31_set_bands(eq, yieyu::kTenBands);

@@ -1,9 +1,5 @@
-/**
- * 人声消除 / 伴奏 + 人声增强的 C ABI 实现。
- *
- * 内核（dsp/vocal.h）直接吃交错 PCM16，这一层只负责对象生命周期
- * 与参数转发，不做任何 DSP、不碰 gain 契约。
- */
+/** 人声消除 / 伴奏 + 人声增强的 C ABI 实现。内核（dsp/vocal.h）直接吃交错 PCM16，
+ * 这一层只负责对象生命周期与参数转发，不做任何 DSP、不碰 gain 契约。 */
 #include "vocal_abi.h"
 
 #include "vocal.h"
