@@ -14,8 +14,6 @@ import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.domain.repository.AudioEffectOptions
-import com.yieyu.core.domain.repository.AudioFocusBehavior
-import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.repository.BackupException
 import com.yieyu.core.domain.repository.ExtraAppSettings
 import com.yieyu.core.domain.repository.MusicPlatform
@@ -63,10 +61,9 @@ class BackupCodecTest {
         audioEffects: AudioEffectOptions = AudioEffectOptions(
             eqEnabled = true, reverbPreset = 3, masterGain = 1.2f,
         ),
-        playback: PlaybackOptions = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
     ): String = BackupCodec.encode(
         library = sampleLibrary(),
-        playback = playback,
+        playback = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
         audioEffects = audioEffects,
         platform = MusicPlatform.KUWO,
         searchHistory = listOf("周杰伦", "林俊杰"),
@@ -737,48 +734,5 @@ class BackupCodecTest {
         assertEquals(0b1111111, extra.musicAlarmRepeatMask)
         assertEquals(null, extra.musicAlarmSourceKind)
         assertEquals(null, extra.recorderFormat)
-    }
-
-    @Test
-    fun duckPercentAndSmartCacheLocation_roundTripAndOldBackupDefaults() {
-        val exported = export(
-            playback = PlaybackOptions(
-                audioFocusConfig = AudioFocusConfig(
-                    behavior = AudioFocusBehavior.DUCK,
-                    pauseOnNoisy = false,
-                    duckPercent = 35,
-                ),
-            ),
-            extra = ExtraAppSettings(
-                smartCacheEnabled = true,
-                smartCacheStoreInFilesDir = true,
-            ),
-        )
-        val data = BackupCodec.decode(exported)
-        assertEquals(AudioFocusBehavior.DUCK, data.playback?.audioFocusConfig?.behavior)
-        assertEquals(false, data.playback?.audioFocusConfig?.pauseOnNoisy)
-        assertEquals(35, data.playback?.audioFocusConfig?.duckPercent)
-        assertEquals(true, data.extra?.smartCacheStoreInFilesDir)
-
-        // 旧备份没有这两个字段：duck 回默认 20%、位置不覆盖本机（null）
-        val oldStyle = export(extra = ExtraAppSettings(language = "ZH"))
-        assertFalse(oldStyle.contains("duckPercent"))
-        assertFalse(oldStyle.contains("smartCacheStoreInFilesDir"))
-        val old = BackupCodec.decode(oldStyle)
-        assertEquals(20, old.playback?.audioFocusConfig?.duckPercent)
-        assertEquals(null, old.extra?.smartCacheStoreInFilesDir)
-    }
-
-    @Test
-    fun duckPercent_dirtyValueClampedOnDecode() {
-        val exported = export(
-            playback = PlaybackOptions(
-                audioFocusConfig = AudioFocusConfig(duckPercent = 999),
-            ),
-        )
-        assertEquals(
-            80,
-            BackupCodec.decode(exported).playback?.audioFocusConfig?.duckPercent,
-        )
     }
 }

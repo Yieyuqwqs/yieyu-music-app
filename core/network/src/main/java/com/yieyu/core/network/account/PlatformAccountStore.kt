@@ -9,7 +9,6 @@ import com.yieyu.core.domain.repository.CredentialUse
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlatformAccount
 import com.yieyu.core.domain.repository.PlatformAccountState
-import com.yieyu.core.domain.repository.canResolve as domainCanResolve
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -121,44 +120,12 @@ class PlatformAccountStore @Inject constructor(
     fun account(platform: MusicPlatform): PlatformAccount =
         _accounts.value[platform] ?: PlatformAccount(platform)
 
-    /**
-     * 账号候选能不能进解析序列：domain 单点派生
-     * （已登录 && allowResolve && 有直连），计划与直连共用。
-     */
-    fun canResolve(platform: MusicPlatform): Boolean =
-        domainCanResolve(account(platform), credentialUse(platform))
-
-    /** 原始 cookie 串：私有，外部只能按用途/探活/白名单三条门拿 */
-    private fun cookie(platform: MusicPlatform): String? =
+    /** 原始 cookie 串（仅供本模块登录/探活与白名单注入用，绝不外泄到日志/UI） */
+    fun cookie(platform: MusicPlatform): String? =
         prefs?.getString(key(platform, "cookie"), null)?.takeIf { it.isNotBlank() }
 
-    /**
-     * 探活专用 cookie（登录态维护本身，不归用途门控，见
-     * CredentialPurpose 注释）：只许 PlatformLoginClient.refreshAccount
-     * 用，Python 守卫钉死调用方，解析/同步路径不许借道。
-     */
-    internal fun cookieForProbe(platform: MusicPlatform): String? =
-        cookie(platform)
-
-    /**
-     * 附属标识（网易云 uid / QQ uin 等，非凭据本身）：必带用途，
-     * 用途被关就当没有——标识与 cookie 同门，不许绕过用途开关
-     * 拿账号 id 去拼请求。
-     */
-    fun extra(
-        platform: MusicPlatform,
-        name: String,
-        purpose: CredentialPurpose,
-    ): String? = when {
-        credentialUse(platform).allows(purpose) -> extraRaw(platform, name)
-        else -> null
-    }
-
-    /** 探活专用附属标识：同 [cookieForProbe]，只许探活路径用 */
-    internal fun extraForProbe(platform: MusicPlatform, name: String): String? =
-        extraRaw(platform, name)
-
-    private fun extraRaw(platform: MusicPlatform, name: String): String? =
+    /** 附属标识：网易云 uid / QQ uin 等（非凭据本身） */
+    fun extra(platform: MusicPlatform, name: String): String? =
         prefs?.getString(key(platform, "x.$name"), null)?.takeIf { it.isNotBlank() }
 
     fun save(

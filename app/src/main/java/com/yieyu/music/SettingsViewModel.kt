@@ -9,7 +9,6 @@ import com.yieyu.core.domain.repository.BackupImportStrategy
 import com.yieyu.core.domain.repository.BackupPreview
 import com.yieyu.core.domain.repository.BackupRepository
 import com.yieyu.core.domain.repository.AudioFocusBehavior
-import com.yieyu.core.domain.repository.AudioFocusConfig
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.repository.DownloadRulesSettings
@@ -69,8 +68,8 @@ data class SettingsUiState(
     val autoSkipOnError: Boolean = true,
     /** 失败三步策略（换服务/降质/跳歌顺序与开关，解析子页小节编辑） */
     val failurePolicy: FailurePolicy = FailurePolicy.DEFAULT,
-    /** 声音打断配置（行为/耳机拔出/duck 百分比一个对象） */
-    val audioFocus: AudioFocusConfig = AudioFocusConfig(),
+    val audioFocusBehavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
+    val pauseOnNoisy: Boolean = true,
     val autoPlayOnStart: Boolean = false,
     val gaplessEnabled: Boolean = true,
     val loudnessEnabled: Boolean = false,
@@ -160,7 +159,8 @@ class SettingsViewModel @Inject constructor(
         favorites = favorites.favorites().size,
         autoSkipOnError = playbackSettings.options().autoSkipOnError,
         failurePolicy = playbackSettings.options().failurePolicy,
-        audioFocus = playbackSettings.options().audioFocusConfig,
+        audioFocusBehavior = playbackSettings.options().audioFocus,
+        pauseOnNoisy = playbackSettings.options().pauseOnNoisy,
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
         gaplessEnabled = playbackSettings.options().gaplessEnabled,
         loudnessEnabled = playbackSettings.options().loudnessEnabled,
@@ -307,11 +307,9 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
-    /** 声音打断配置走播放器 setter：持久化 + 立即生效（正在播也当场切换） */
+    /** 声音打断策略走播放器 setter：持久化 + 立即生效（正在播也当场切换） */
     fun onAudioFocusBehavior(behavior: AudioFocusBehavior) {
-        player.setAudioFocusConfig(
-            playbackSettings.options().audioFocusConfig.copy(behavior = behavior),
-        )
+        player.setAudioFocusBehavior(behavior, playbackSettings.options().pauseOnNoisy)
         refreshReadOnly(
             message = when (behavior) {
                 AudioFocusBehavior.PAUSE -> "其他应用出声时暂停，临时打断结束后自动续播"
@@ -323,9 +321,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onPauseOnNoisy(value: Boolean) {
-        player.setAudioFocusConfig(
-            playbackSettings.options().audioFocusConfig.copy(pauseOnNoisy = value),
-        )
+        player.setAudioFocusBehavior(playbackSettings.options().audioFocus, value)
         refreshReadOnly(
             message = if (value) {
                 "耳机拔出 / 蓝牙断开时自动暂停，重新插上不自动出声"
@@ -334,18 +330,6 @@ class SettingsViewModel @Inject constructor(
             },
             anchor = SettingsMessageAnchor.PLAYBACK,
         )
-    }
-
-    /**
-     * duck 目标音量百分比（5–80）：滑杆拖动即下发，压低中
-     * 平滑滑到新目标；只更新状态不发消息，免得拖动刷屏。
-     */
-    fun onDuckPercent(percent: Int) {
-        val config = playbackSettings.options().audioFocusConfig
-            .copy(duckPercent = percent)
-            .normalized()
-        player.setAudioFocusConfig(config)
-        _state.update { it.copy(audioFocus = config) }
     }
 
     fun onAutoPlayOnStart(value: Boolean) {

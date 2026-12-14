@@ -1,13 +1,11 @@
 package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.model.AudioQuality
-import com.yieyu.core.domain.model.EncryptionScheme
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -248,153 +246,5 @@ class ScriptHeaderTest {
         val meta = ScriptHeader.parseMeta(script, "兜底名")
         assertEquals("真正的音源名", meta.name)
         assertEquals("2.0.0", meta.version)
-    }
-
-    // ---- musicUrl 结果白名单 {url,qmc2_ekey,expires_in} ----
-    // ekey fixture 为形态构造（Base64 字符集/长度形态真实，内容非真实
-    // 密钥）：本地无真实 QQ ekey 样本，未实证，见 EncryptionInfoTest。
-
-    @Test
-    fun parseMusicUrlResult_plainStringCompat() {
-        val result = LxProtocol.parseMusicUrlResult("https://cdn.example.com/a.mp3")
-        assertEquals("https://cdn.example.com/a.mp3", result.url)
-        assertFalse(result.encrypted)
-        assertEquals(null, result.encryption)
-        assertEquals(null, result.expiresInSec)
-    }
-
-    @Test
-    fun parseMusicUrlResult_whitelistObject() {
-        val result = LxProtocol.parseMusicUrlResult(
-            "{\"url\":\"https://cdn.example.com/a.mflac\"," +
-                "\"qmc2_ekey\":\"aGVsbG8rd29ybGQ=\",\"expires_in\":3600," +
-                "\"cookie\":\"should-not-pass\"}",
-        )
-        assertEquals("https://cdn.example.com/a.mflac", result.url)
-        assertTrue(result.encrypted)
-        assertEquals(EncryptionScheme.QMC2, result.encryption?.scheme)
-        assertEquals("aGVsbG8rd29ybGQ=", result.encryption?.ekey)
-        assertEquals(3600L, result.expiresInSec)
-    }
-
-    @Test
-    fun parseMusicUrlResult_absentEquivalentEkeyIsPlaintext() {
-        // 脚本没加密时 ekey 字段的缺席等价形态：空串/null/false/"null"
-        // 都是「没有 ekey」，url 照常明文通过，绝不陪葬整份拒绝
-        // （7f5375e 白名单回归：脚本能解析放不出来）。
-        for (raw in listOf(
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"\"}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"  \"}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":null}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":false}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"null\"}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\",\"qmc2_ekey\":\"NULL\"}",
-            "{\"url\":\"https://cdn.example.com/a.mp3\"}",
-        )) {
-            val result = LxProtocol.parseMusicUrlResult(raw)
-            assertEquals("https://cdn.example.com/a.mp3", result.url)
-            assertFalse("缺席等价 ekey 应明文: $raw", result.encrypted)
-            assertEquals(null, result.encryption)
-        }
-    }
-
-    @Test
-    fun parseMusicUrlResult_badNonEmptyEkeyKeepsUrlAsEncrypted() {
-        // 非空坏 ekey 对齐网关 IKUN 口径：encrypted=true、
-        // encryption=null，url 保留走加密兜底——不整份拒绝，
-        // 也不静默降明文截停明文通道。
-        for (raw in listOf(
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"not base64!\"}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":123}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":true}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":{}}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":[]}",
-            "{\"url\":\"https://cdn.example.com/a.mflac\",\"qmc2_ekey\":\"" +
-                "A".repeat(4097) + "\"}",
-        )) {
-            val result = LxProtocol.parseMusicUrlResult(raw)
-            assertEquals("https://cdn.example.com/a.mflac", result.url)
-            assertTrue("非空坏 ekey 应标加密: $raw", result.encrypted)
-            assertEquals(null, result.encryption)
-        }
-    }
-
-    @Test
-    fun parseMusicUrlResult_expiresInNormalizedOrDroppedNeverRejected() {
-        // expires_in 是附属信息：字符串数字归一，无效只丢字段，
-        // 永不让 url 陪葬（'3600'/0/null 都是真实脚本形态）。
-        val cases = listOf(
-            "\"3600\"" to 3600L,
-            "3600" to 3600L,
-            "\" 3600 \"" to 3600L,
-            "0" to null,
-            "-5" to null,
-            "null" to null,
-            "false" to null,
-            "\"soon\"" to null,
-            "\"0\"" to null,
-            "999999999" to null,
-            "3600.5" to null,
-            "true" to null,
-            "{}" to null,
-        )
-        for ((field, expected) in cases) {
-            val result = LxProtocol.parseMusicUrlResult(
-                "{\"url\":\"https://cdn.example.com/a.mp3\",\"expires_in\":$field}",
-            )
-            assertEquals("https://cdn.example.com/a.mp3", result.url)
-            assertEquals("expires_in=$field", expected, result.expiresInSec)
-            assertFalse(result.encrypted)
-        }
-    }
-
-    @Test
-    fun parseMusicUrlResult_missingUrlRejected() {
-        for (raw in listOf(
-            "{\"qmc2_ekey\":\"aGVsbG8=\"}",
-            "{\"url\":123}",
-            "{\"url\":true}",
-            "{\"url\":null}",
-            "{\"url\":\"  \"}",
-            "{\"url\":{}}",
-        )) {
-            try {
-                LxProtocol.parseMusicUrlResult(raw)
-                fail("缺合法 url 应拒绝: $raw")
-            } catch (e: CustomSourceException) {
-                assertTrue(e.message!!.isNotBlank())
-            }
-        }
-    }
-
-    // ---- updateAlert 的 updateUrl 格式/长度校验 ----
-
-    @Test
-    fun sanitizeUpdateUrl_acceptsHttpAndHttps() {
-        assertEquals(
-            "https://example.com/source.js",
-            LxProtocol.sanitizeUpdateUrl(" https://example.com/source.js "),
-        )
-        assertEquals(
-            "http://example.com/a?b=1",
-            LxProtocol.sanitizeUpdateUrl("http://example.com/a?b=1"),
-        )
-        assertEquals("", LxProtocol.sanitizeUpdateUrl(null))
-        assertEquals("", LxProtocol.sanitizeUpdateUrl("  "))
-    }
-
-    @Test
-    fun sanitizeUpdateUrl_rejectsBadShapes() {
-        for (bad in listOf(
-            "javascript:alert(1)",
-            "file:///etc/passwd",
-            "https://user:pass@example.com/a.js",
-            "https://exa mple.com/a.js",
-            "https:///no-host",
-            "example.com/no-scheme.js",
-            "https://example.com/" + "a".repeat(2048),
-        )) {
-            assertEquals("应拒绝: $bad", "", LxProtocol.sanitizeUpdateUrl(bad))
-        }
     }
 }

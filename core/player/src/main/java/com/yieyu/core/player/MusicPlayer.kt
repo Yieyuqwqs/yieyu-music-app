@@ -4,12 +4,11 @@ import java.io.IOException
 
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.AudioQuality
-import com.yieyu.core.domain.model.EncryptionInfo
 import com.yieyu.core.domain.model.SongAudioFeatures
 import com.yieyu.core.domain.model.MonoMode
 import com.yieyu.core.domain.model.PodcastBookmark
 import com.yieyu.core.domain.model.PodcastChapter
-import com.yieyu.core.domain.repository.AudioFocusConfig
+import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.FailurePolicy
 import com.yieyu.core.domain.repository.ResolveAttempt
@@ -259,19 +258,7 @@ data class ResolvedSource(
      * 计划：流失败直接收尾判定，不整计划重走同一条坏链。
      */
     val attempt: ResolveAttempt? = null,
-    /**
-     * 加密信息（scheme + ekey 值）透传：只内存进直链缓存，不落盘
-     * 不进日志；有它必有 [encrypted]=true。本版不解密，播放口径
-     * 不变（先试播，失败文案说明可能需解密）。
-     */
-    val encryption: EncryptionInfo? = null,
-) {
-    init {
-        require(encryption == null || encrypted) {
-            "有 EncryptionInfo 时 encrypted 必须为 true"
-        }
-    }
-}
+)
 
 /**
  * 缓存里还没有这首歌的直链时抛出。
@@ -688,11 +675,10 @@ interface MusicPlayer {
     fun setIslandLyric(json: String?, songKey: String?) = Unit
 
     /**
-     * 声音打断配置（策略三档 / 耳机拔出暂停 / duck 目标音量）。
-     * 持久化且立即生效，压低中改百分比平滑滑到新目标；
-     * 默认空实现给 fake/替身。
+     * 声音打断策略三档（暂停续播 / 压低音量 / 共同播放）+ 耳机拔出暂停。
+     * 持久化且立即生效；默认空实现给 fake/替身。
      */
-    fun setAudioFocusConfig(config: AudioFocusConfig) = Unit
+    fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) = Unit
 
     /**
      * 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，

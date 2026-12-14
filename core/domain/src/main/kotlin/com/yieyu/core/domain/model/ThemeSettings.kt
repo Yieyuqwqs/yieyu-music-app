@@ -217,23 +217,6 @@ enum class LyricCenterReference(val label: String) {
 }
 
 /**
- * 锚点落点对齐的行内位置：原文行中心（默认）还是整块中心。
- * 整块含译文/罗马音/注音，块中心落锚点时原文被顶到锚点上方一截，
- * 看着像当前行没居中；原文中心让正在唱的那行正对锚点。
- * 整块中心保留为选项（旧行为），不强迫所有人换口径。
- */
-enum class LyricAnchorBasis(val label: String) {
-    ORIGINAL_CENTER("原文行中心"),
-    BLOCK_CENTER("整块中心"),
-    ;
-
-    companion object {
-        fun fromName(name: String?): LyricAnchorBasis =
-            entries.firstOrNull { it.name == name } ?: ORIGINAL_CENTER
-    }
-}
-
-/**
  * 唯一一套主题配置，全部由用户自己调。
  *
  * 没有预设主题、也不跟随系统：这里的默认值只是首次打开时的起始参数，
@@ -419,11 +402,6 @@ data class ThemeSettings(
      * 选了同样原样渲染（不叠弱化 alpha），想淡就自己选淡色。
      */
     val lyricUnsungColorArgb: Int? = null,
-    /**
-     * 锚点落点口径：默认原文行中心（行为变更，见 [LyricAnchorBasis]），
-     * 整块中心为旧行为选项。旧数据缺字段即原文中心。
-     */
-    val lyricAnchorBasis: LyricAnchorBasis = LyricAnchorBasis.ORIGINAL_CENTER,
 ) {
     /**
      * 实际生效的文字深浅——全 App 唯一判定处，页面不许自己猜。
@@ -537,9 +515,7 @@ data class ThemeSettings(
         // v13：居中偏移一次性回正（见 ThemeSettingsCodec 迁移注释）
         // v14：居中参照/基准/偏移三项一次性回正到屏幕正中心
         //     （v13 只清偏移，参照停在歌词区域中心仍偏下）
-        // v15：新增锚点落点口径 lyricAnchorBasis（默认原文行中心，
-        //     整块中心为旧行为选项；旧数据缺字段回退原文中心）
-        const val CURRENT_SCHEMA_VERSION = 15
+        const val CURRENT_SCHEMA_VERSION = 14
 
         const val DEFAULT_BLUR_DP = 18f
         const val MAX_BLUR_DP = 40f

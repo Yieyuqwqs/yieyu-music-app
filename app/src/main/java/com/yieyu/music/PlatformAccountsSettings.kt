@@ -63,6 +63,7 @@ import com.yieyu.core.domain.repository.PlaylistImportRepository
 import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
 import com.yieyu.core.domain.repository.loginCapability
+import com.yieyu.core.domain.repository.resolveCredentialApplicable
 import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
@@ -563,19 +564,52 @@ private fun PlatformAccountRow(
                 }
             }
         }
-        // 凭据用途：与解析器详情共用声明式渲染器（SettingDef 双开关），
-        // 登录后才有意义，未登录不展示假开关；无直连解析的平台
-        // 「用于解析」置灰明示不适用，不给可拨的假开关
+        // 凭据用途分离（骨架，视觉待预览）：登录后才有意义，未登录不展示假开关
         if (account.isLoggedIn) {
-            CredentialUseFields(
-                platform = platform,
-                loggedIn = true,
-                credentialUse = credentialUse,
-                onCredentialUse = onCredentialUse,
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        onCredentialUse(
+                            credentialUse.copy(
+                                allowSyncPlaylists = !credentialUse.allowSyncPlaylists,
+                            ),
+                        )
+                    },
+                ) {
+                    Text(
+                        "仅同步歌单：" +
+                            if (credentialUse.allowSyncPlaylists) "开" else "关",
+                    )
+                }
+                // 无直连解析的平台（网易云/酷我）「用于解析」没有
+                // 消费方：不给可拨的假开关，明确标注不适用
+                if (platform.resolveCredentialApplicable) {
+                    TextButton(
+                        onClick = {
+                            onCredentialUse(
+                                credentialUse.copy(
+                                    allowResolve = !credentialUse.allowResolve,
+                                ),
+                            )
+                        },
+                    ) {
+                        Text(
+                            "用于解析：" +
+                                if (credentialUse.allowResolve) "开" else "关",
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "用于解析：不适用（无直连解析）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Text(
-                text = "默认双开，与此前行为一致。凭据只发平台自有域名，" +
-                    "绝不发解析网关/脚本。",
+                text = "关掉「用于解析」后直连按匿名取链（无直连的平台不适用）；" +
+                    "关掉「仅同步歌单」后个人歌单与搜索完整度不再用登录态。" +
+                    "默认双开，与此前行为一致。",
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

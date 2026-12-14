@@ -95,7 +95,7 @@ class MusicRepositoryImpl @Inject constructor(
         platform: MusicPlatform?,
     ): CatalogSearchPage<CatalogEntry> {
         val kw = keyword.trim()
-        if (kw.isEmpty() || !kind.isCatalog) return CatalogSearchPage()
+        if (kw.isEmpty() || kind == SearchKind.SONG) return CatalogSearchPage()
         val source = platform ?: sourceSettings.platform()
         return try {
             api.searchCatalog(kw, kind, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), source)

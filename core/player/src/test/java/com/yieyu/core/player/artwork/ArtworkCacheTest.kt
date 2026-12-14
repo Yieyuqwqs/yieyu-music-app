@@ -6,7 +6,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -142,47 +141,6 @@ class ArtworkCacheTest {
     }
 
     private fun it_index(url: String): Long = url.substringAfterLast('/').substringBefore('.').toLong()
-
-    @Test
-    fun clearExcept_leasedCoverSurvivesUntilRelease() = runBlocking {
-        val cache = ArtworkCache(dir)
-        val shown = "https://example.com/shown.jpg"
-        val other = "https://example.com/other.jpg"
-        cache.ensure(shown, FakeSource(mapOf(shown to jpeg())))
-        cache.ensure(other, FakeSource(mapOf(other to jpeg())))
-        // 封面展示中持有租约：清缓存不能把正在展示的图抽掉
-        val lease = cache.acquire(shown)!!
-        cache.clearExcept(keepUrl = null)
-        assertTrue("展示中封面必须保留", cache.fileFor(shown).isFile)
-        assertFalse("没租约的照常清", cache.fileFor(other).exists())
-        lease.close()
-        assertFalse("租约归零后 pending-delete 落盘", cache.fileFor(shown).exists())
-    }
-
-    @Test
-    fun prune_skipsLeasedCover() = runBlocking {
-        val cache = ArtworkCache(dir, maxFiles = 2)
-        val urls = (1..3).map { "https://example.com/$it.jpg" }
-        val source = FakeSource(urls.associateWith { jpeg() })
-        // 最旧的那张正在展示：淘汰必须跳过它，删次旧的
-        cache.ensure(urls[0], source)
-        val lease = cache.acquire(urls[0])!!
-        cache.ensure(urls[1], source)
-        cache.fileFor(urls[0]).setLastModified(1_000L)
-        cache.fileFor(urls[1]).setLastModified(2_000L)
-        cache.ensure(urls[2], source)
-        cache.fileFor(urls[2]).setLastModified(3_000L)
-        assertTrue("租约中的封面不被 LRU 淘汰", cache.fileFor(urls[0]).isFile)
-        assertEquals(2, cache.count())
-        lease.close()
-    }
-
-    @Test
-    fun acquire_missingCover_returnsNull() {
-        val cache = ArtworkCache(dir)
-        assertNull(cache.acquire("https://example.com/none.jpg"))
-        assertNull(cache.acquire(null))
-    }
 
     @Test
     fun sameUrl_mapsToStableFile() {

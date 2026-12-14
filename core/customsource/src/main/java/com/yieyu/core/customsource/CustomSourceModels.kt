@@ -1,12 +1,6 @@
 package com.yieyu.core.customsource
 
-import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
-import com.yieyu.core.domain.repository.MusicPlatform
-import com.yieyu.core.domain.repository.ResolverDescriptor
-import com.yieyu.core.domain.repository.ResolverIds
-import com.yieyu.core.domain.repository.SettingDef
-import com.yieyu.core.domain.repository.SettingType
 
 /**
  * 落雪式 JS 自定义源的数据模型与沙箱限额。
@@ -160,47 +154,4 @@ data class CustomSource(
 
 /** 自定义源层异常：message 直接给用户看，必须说清断在哪一层 */
 open class CustomSourceException(message: String) : Exception(message)
-
-/**
- * 脚本解析器描述符由 inited 声明生成（声明式模型，见 domain
- * ResolverDescriptor）：平台面只认声明了 musicUrl 的落雪码
- * （经 [LxProtocol.codeOf] 反查，映射单一事实源），音质面是
- * 声明音质词归一后的客户端档位；认不出的码/词不编造、不进
- * 描述符。settings 只有启用开关（脚本本体无用户设置字段）。
- */
-fun CustomSource.toResolverDescriptor(): ResolverDescriptor {
-    val musicUrlDeclared = declaredSources.filter { it.supportsMusicUrl }
-    val platforms = MusicPlatform.entries
-        .filter { platform ->
-            LxProtocol.codeOf(platform)?.let { code ->
-                musicUrlDeclared.any { it.code == code }
-            } == true
-        }
-        .toSet()
-    val qualities = musicUrlDeclared
-        .flatMap { it.qualitys }
-        .filter { LxProtocol.normalizeQualityWord(it) != null }
-        .map {
-            LxProtocol.qualityOf(
-                it, AudioQuality.STANDARD,
-            )
-        }
-        .distinct()
-        .sortedBy { it.ordinal }
-    return ResolverDescriptor(
-        id = ResolverIds.script(id),
-        label = meta.name,
-        description = meta.description,
-        platforms = platforms,
-        qualities = qualities,
-        settings = listOf(
-            SettingDef(
-                key = "enabled",
-                label = "启用",
-                type = SettingType.BOOLEAN,
-                defaultValue = "true",
-            ),
-        ),
-    )
-}
 

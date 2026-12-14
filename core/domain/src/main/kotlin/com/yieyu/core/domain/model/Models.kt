@@ -77,62 +77,7 @@ data class PlayUrl(
     val fallbackUrl: String? = null,
     /** 同流备用 CDN 直链（哔哩 dash backupUrl 首条）：主链 403/断流时 DataSource 层自动切，同请求头口径；与明文回退 fallbackUrl 严格区分 */
     val backupUrl: String? = null,
-    /**
-     * 加密信息（scheme + ekey 值）：网关/脚本回报了形态合法的 ekey
-     * 时保留透传，为将来解密器留协议面；本版不做解密，播放口径
-     * 不变（[encrypted] 决定兜底排序，先试播）。只内存：不落盘、
-     * 不进日志（[EncryptionInfo.toString] 自带脱敏，LogRedactor
-     * 另覆盖 ekey 键名）。有 encryption 必有 encrypted=true。
-     */
-    val encryption: EncryptionInfo? = null,
-) {
-    init {
-        require(encryption == null || encrypted) {
-            "有 EncryptionInfo 时 encrypted 必须为 true"
-        }
-    }
-}
-
-/** 直链加密方案：QMC2 是 QQ 加密格式的 ekey 体系；其余平台回报的 ekey 方案未明 */
-enum class EncryptionScheme { QMC2, UNSPECIFIED }
-
-/**
- * 一条直链的加密信息。ekey 是密钥材料：只内存透传，绝不落盘、
- * 绝不进日志——[toString] 脱敏，含它的 data class 打印也不会漏。
- *
- * 构造走 [create] 统一校验（长度封顶 + Base64 字符集，无正则）；
- * 直接构造只给已校验过的透传点。
- */
-data class EncryptionInfo(
-    val scheme: EncryptionScheme,
-    val ekey: String,
-) {
-    override fun toString(): String =
-        "EncryptionInfo(scheme=$scheme, ekey=[已脱敏])"
-
-    companion object {
-        /** ekey 长度上限：真实形态远小于此，超限必是垃圾/攻击载荷 */
-        const val MAX_EKEY_CHARS = 4 * 1024
-
-        /**
-         * 统一校验：空串/字符串 "null"（网关没加密时的回报形态）、
-         * 超长、非 Base64 字符集一律返回 null。字符集含标准
-         * Base64 与 urlsafe 变体（-/_），填充 = 只许出现在尾部
-         * 由字符集判定自然覆盖（中段 = 不合形态但无害，解密器
-         * 真正消费时再严格判）。
-         */
-        fun create(scheme: EncryptionScheme, raw: String?): EncryptionInfo? {
-            val value = raw?.trim().orEmpty()
-            if (value.isEmpty() || value.length > MAX_EKEY_CHARS) return null
-            if (value.equals("null", ignoreCase = true)) return null
-            val base64 = value.all { ch ->
-                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' ||
-                    ch == '+' || ch == '/' || ch == '-' || ch == '_' || ch == '='
-            }
-            return if (base64) EncryptionInfo(scheme, value) else null
-        }
-    }
-}
+)
 
 /**
  * 一个字块的时间信息（逐字歌词）。

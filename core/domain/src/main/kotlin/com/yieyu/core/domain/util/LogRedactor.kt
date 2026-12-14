@@ -23,9 +23,7 @@ object LogRedactor {
             // 网关卡密的各种键名：IKUN 请求体的 authst、设置项 gatewayCardKey/cardKey、中文「卡密」
             "authst|gateway[_-]?card[_-]?key|card[_-]?key|卡密|" +
             "access[_-]?token|refresh[_-]?token|id[_-]?token|token|password|passwd|" +
-            "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token|qrsig|dfid|" +
-            // 直链加密密钥：ekey/qmc2_ekey 是密钥材料，绝不进日志
-            "qmc2[_-]?ekey|ekey)" +
+            "secret|session[_-]?id|music_u|qm_keyst|uin|p_skey|skey|csrf[_-]?token|qrsig|dfid)" +
             // 值可带 Bearer 前缀（Authorization: Bearer <jwt>）：必须连令牌
             // 一起抹，只抹掉 Bearer 一词会把令牌留在日志里。
             // 值用 tempered 写法在「&下一个参数名=」前停住：dfid/qrsig 这类
@@ -48,7 +46,7 @@ object LogRedactor {
     private val URL_PARAM = Regex(
         "(?i)([?&](?:token|access_token|sign|signature|auth|authkey|authst|" +
             "gateway_card_key|card_key|cardkey|key|api_key|" +
-            "cookie|session|expires|ossaccesskeyid|x-amz-signature|dfid|qrsig|uin|ekey|qmc2_ekey)=)([^&\\s\"']+)",
+            "cookie|session|expires|ossaccesskeyid|x-amz-signature|dfid|qrsig|uin)=)([^&\\s\"']+)",
     )
 
     /** URL 内嵌账号密码：https://user:pass@host，整段 userinfo 抹掉 */

@@ -32,13 +32,6 @@ data class SmartCacheSettings(
     val networkPolicy: SmartCacheNetworkPolicy = SmartCacheNetworkPolicy.WIFI_ONLY,
     /** 缓存音质：只给 128k/320k 两档，离线缓存的意义是省空间能播 */
     val quality: AudioQuality = AudioQuality.HIGH,
-    /**
-     * 存到应用专属空间（filesDir）而非缓存目录（cacheDir）：
-     * 系统清缓存/存储空间不足时不会被系统删掉，代价是占用计入
-     * 应用数据。位置真值在 OfflineAudioCache（迁移成功才切换，
-     * 本字段是它的镜像）；切换走迁移流程，失败保留旧位置。
-     */
-    val storeInFilesDir: Boolean = false,
 ) {
     val limitBytes: Long get() = limitMb.coerceAtLeast(0).toLong() * 1024L * 1024L
 

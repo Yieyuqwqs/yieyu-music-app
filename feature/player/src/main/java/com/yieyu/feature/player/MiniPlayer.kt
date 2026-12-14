@@ -59,9 +59,7 @@ import com.yieyu.core.domain.util.LyricTiming
 import com.yieyu.core.player.NowPlayingLyric
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.LocalYieYuTokens
-import com.yieyu.core.domain.model.lyricEffects
 import com.yieyu.core.ui.LyricWordUi
-import com.yieyu.core.ui.lyricWordColors
 import com.yieyu.core.ui.rememberCoverColor
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.wordedText
@@ -478,17 +476,9 @@ private fun MiniLyricLeaf(
             .clearAndSetSemantics {},
         contentAlignment = Alignment.CenterStart,
     ) {
-        // 动效只读 LyricEffects：羽化与用户选色与沉浸/歌词窗同口径，
-        // 此前迷你条写死 onGlass 两色且无羽化，选色在底栏不生效
-        val effects = settings.lyricEffects()
-        val wordColors = effects.lyricWordColors(
-            accent = tokens.onGlass,
-            onBackground = tokens.onGlassVariant,
-            unsungDimAlpha = 0.55f,
-        )
         val line = currentLine
         val words = line?.words?.takeIf { ws ->
-            effects.animationEnabled && ws.any { it.text.isNotBlank() }
+            settings.lyricAnimationEnabled && ws.any { it.text.isNotBlank() }
         }
         when {
             line == null -> Text(
@@ -499,13 +489,12 @@ private fun MiniLyricLeaf(
                 overflow = TextOverflow.Ellipsis,
             )
             words != null -> Text(
-                text = remember(line, highlightBucket, wordColors, effects.featherFraction) {
+                text = remember(line, highlightBucket, tokens.onGlass, tokens.onGlassVariant) {
                     wordedText(
                         words = words.map { LyricWordUi(it.text, it.startMs, it.durationMs) },
                         positionMs = highlightBucket * WORD_HIGHLIGHT_BUCKET_MS,
-                        active = wordColors.sung,
-                        dim = wordColors.unsung,
-                        featherWidthFraction = effects.featherFraction,
+                        active = tokens.onGlass,
+                        dim = tokens.onGlassVariant.copy(alpha = 0.55f),
                     )
                 },
                 style = style,

@@ -13,14 +13,12 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -30,12 +28,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.model.Lyric
-import com.yieyu.core.domain.lyric.lyricRippleDelayMs
-import com.yieyu.core.domain.model.LyricEffects
 import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLine
 import com.yieyu.core.domain.model.LyricLineKind
-import com.yieyu.core.domain.model.lyricEffects
 import com.yieyu.core.domain.util.DuetVoice
 import com.yieyu.core.domain.util.LyricTiming
 import com.yieyu.core.ui.InterludeDots
@@ -49,6 +44,7 @@ import com.yieyu.core.ui.LyricTypeScale
 import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.activeLineIndex
 import com.yieyu.core.ui.lyricEntrance
+import com.yieyu.core.ui.lyricRippleDelayMs
 import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricTap
 import com.yieyu.core.ui.lyricTypeScale
@@ -87,8 +83,6 @@ fun LyricWindow(
 ) {
     val tokens = LocalYieYuTokens.current
     val settings = tokens.settings
-    // 动效只读 LyricEffects 唯一派生，与沉浸歌词同一口径
-    val effects = settings.lyricEffects()
     val typeScale = settings.lyricTypeScale()
     val lyricFontFamily = rememberLyricFontFamily(settings)
     val lines = lyric.lines
@@ -137,27 +131,18 @@ fun LyricWindow(
     // 前奏/间奏槽位恒高，见沉浸歌词同口径：只改透明度不推行
     val doubleTapToggle = onDoubleTapToggle
         ?.takeIf { display.doubleTapToggleEnabled }
-    // 锚点量纲统一显式模型：锚点与视口同源于实测窗高（px）。
-    // 此前锚点按参数 height 换算、锚点列按实际布局高组合，
-    // 调用方约束与参数不一致时两套量纲漂移、落点偏一截；
-    // 现在实测高是唯一量纲，参数 height 只作首帧未测量兜底。
-    // 当前行锚定窗口中心 + 偏移%（按实测窗高），首/末行同样
-    // 可锚定，不靠内边距够中心。
+    // 当前行锚定窗口中心 + 偏移%（按窗口高）：锚点偏移 =
+    // 锚点 - 当前行中心，首/末行同样可锚定，不靠内边距够中心。
     val density = LocalDensity.current
-    var measuredHeightPx by remember { mutableIntStateOf(0) }
-    val viewportPx = measuredHeightPx.takeIf { it > 0 }?.toFloat()
-        ?: with(density) { height.toPx() }
+    val viewportPx = with(density) { height.toPx() }
     val desiredCenterPx = lyricWindowCenterPx(
         viewportPx = viewportPx,
         offsetPercent = settings.lyricCenterOffsetPercent,
     )
     var manualScrolling by remember(lyricKey) { mutableStateOf(false) }
-    val browsingClear = manualScrolling && effects.browseClearEnabled
+    val browsingClear = manualScrolling && settings.lyricBrowseClearEnabled
 
-    Box(
-        modifier = modifier.fillMaxWidth().height(height)
-            .onSizeChanged { measuredHeightPx = it.height },
-    ) {
+    Box(modifier = modifier.fillMaxWidth().height(height)) {
         LyricAnchorColumn(
             linesKey = lyricKey,
             lineCount = lines.size,
@@ -167,9 +152,12 @@ fun LyricWindow(
             estimatedLinePx = with(density) { 36.dp.toPx() },
             preludeHeightPx = with(density) { 18.dp.toPx() },
             itemSpacingPx = 0f,
-            effects = effects,
+            animationEnabled = settings.lyricAnimationEnabled,
+            scrollDurationMs = settings.lyricScrollDurationMs,
+            staggerEnabled = settings.lyricStaggerScrollEnabled,
+            staggerDelayMs = settings.lyricStaggerDelayMs,
             modifier = Modifier.fillMaxWidth().height(height)
-                .lyricEntrance(lyricKey, effects, surface = "window"),
+                .lyricEntrance(lyricKey, surface = "window"),
             onManualScrollingChanged = { manualScrolling = it },
             preludeContent = {
                 Box(
@@ -185,11 +173,11 @@ fun LyricWindow(
                         label = "window-prelude-dots",
                     )
                     Box(Modifier.graphicsLayer { alpha = preludeAlpha }) {
-                        InterludeDots(color = tokens.accent, effects = effects)
+                        InterludeDots(color = tokens.accent)
                     }
                 }
             },
-        ) { index, manual, programmatic, originalCenterModifier ->
+        ) { index, manual, programmatic ->
             val line = lines[index]
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val currentOnLineClick by rememberUpdatedState(onLineClick)
@@ -207,8 +195,6 @@ fun LyricWindow(
                     holdRadius = manual,
                     instantRadius = programmatic,
                     browsingClear = browsingClear,
-                    effects = effects,
-                    originalCenterModifier = originalCenterModifier,
                     onSeek = onLineClick?.let {
                         remember(line.timeMs) {
                             { currentOnLineClick?.invoke(line.timeMs) }
@@ -234,7 +220,7 @@ fun LyricWindow(
                         label = "window-interlude-dots",
                     )
                     Box(Modifier.graphicsLayer { alpha = dotsAlpha }) {
-                        InterludeDots(color = tokens.accent, effects = effects)
+                        InterludeDots(color = tokens.accent)
                     }
                 }
             }
@@ -256,16 +242,15 @@ private fun LyricWindowLineItem(
     holdRadius: Boolean,
     instantRadius: Boolean,
     browsingClear: Boolean,
-    effects: LyricEffects,
-    originalCenterModifier: Modifier,
     onSeek: (() -> Unit)?,
     onDoubleTapToggle: (() -> Unit)?,
 ) {
     val tokens = LocalYieYuTokens.current
+    val settings = tokens.settings
     val scale = animateFloatAsState(
         targetValue = when {
-            isActive && effects.animationEnabled ->
-                1f + 0.08f * effects.intensity
+            isActive && settings.lyricAnimationEnabled ->
+                1f + 0.08f * settings.lyricAnimationIntensity
             else -> 1f
         },
         // 级联延迟与锚点 ripple 同口径，远行晚出发不叠第二层位移
@@ -273,8 +258,9 @@ private fun LyricWindowLineItem(
             durationMillis = 320,
             delayMillis = lyricRippleDelayMs(
                 distance = distance,
-                staggerDelayMs = effects.staggerDelayMs,
-                enabled = effects.rippleEnabled && !browsingClear,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                enabled = settings.lyricAnimationEnabled &&
+                    settings.lyricStaggerScrollEnabled && !browsingClear,
             ).toInt(),
         ),
         label = "lyric-window-scale",
@@ -286,21 +272,22 @@ private fun LyricWindowLineItem(
         },
         animationSpec = tween(
             durationMillis = when {
-                effects.animationEnabled -> 320
+                settings.lyricAnimationEnabled -> 320
                 else -> 0
             },
             // 透明度阶梯级联延迟与锚点 ripple 同口径；
             // 浏览清晰拉满不延迟，找词不靠等
             delayMillis = lyricRippleDelayMs(
                 distance = distance,
-                staggerDelayMs = effects.staggerDelayMs,
-                enabled = effects.rippleEnabled && !browsingClear,
+                staggerDelayMs = settings.lyricStaggerDelayMs,
+                enabled = settings.lyricAnimationEnabled &&
+                    settings.lyricStaggerScrollEnabled && !browsingClear,
             ).toInt(),
         ),
         label = "lyric-window-alpha",
     )
     // 交错感由锚点列 ripple 延迟承担，行内不再叠加位移
-    val wordColors = effects.lyricWordColors(
+    val wordColors = settings.lyricWordColors(
         tokens.accent, tokens.onBackground, unsungDimAlpha = 0.5f,
     )
     val voiceColor = when (voice) {
@@ -338,7 +325,6 @@ private fun LyricWindowLineItem(
                 distance = distance,
                 alpha = alpha,
                 scale = scale,
-                effects = effects,
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
             )
@@ -355,10 +341,6 @@ private fun LyricWindowLineItem(
                 bottom = (3.5f * typeScale.lineSpacing).dp,
             ),
     ) {
-        // 锚点对齐原文子块中心（原词关时首个实际渲染行种），同沉浸歌词
-        val anchorKind = display.lineKinds
-            .firstOrNull { it == LyricLineKind.ORIGINAL }
-            ?: display.lineKinds.first()
         // 原词/翻译/罗马音按用户顺序渲染，关掉的种类不在表里；
         // 全关时策略表兜底原词，不留空白行
         display.lineKinds.forEach { kind ->
@@ -407,7 +389,6 @@ private fun LyricWindowLineItem(
                         isActive = isActive,
                         words = words,
                         positionState = positionState,
-                        effects = effects,
                         activeColor = currentColor,
                         dimColor = wordColors.unsung,
                         plainColor = when {
@@ -424,10 +405,6 @@ private fun LyricWindowLineItem(
                         textAlign = lineAlign,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
-                        modifier = when {
-                            kind == anchorKind -> originalCenterModifier
-                            else -> Modifier
-                        },
                     )
                     when (display.furiganaMode) {
                         LyricFuriganaMode.BELOW -> furigana?.let { annotation ->
@@ -457,10 +434,6 @@ private fun LyricWindowLineItem(
                         textAlign = lineAlign,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = when {
-                            kind == anchorKind -> originalCenterModifier
-                            else -> Modifier
-                        },
                     )
                 }
                 LyricLineKind.ROMA -> line.roma?.let { text ->
@@ -477,10 +450,6 @@ private fun LyricWindowLineItem(
                         textAlign = lineAlign,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = when {
-                            kind == anchorKind -> originalCenterModifier
-                            else -> Modifier
-                        },
                     )
                 }
             }

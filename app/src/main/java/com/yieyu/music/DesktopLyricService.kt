@@ -25,11 +25,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
-import com.yieyu.core.domain.lyric.lyricFeatherFactor
-import com.yieyu.core.domain.lyric.lyricFeatherHalfWidthPx
-import com.yieyu.core.domain.lyric.lyricGraphemes
 import com.yieyu.core.domain.model.ThemeSettings
-import com.yieyu.core.domain.model.lyricEffects
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.domain.util.LyricMessages
 import com.yieyu.core.domain.util.LyricTiming
@@ -759,25 +755,36 @@ class DesktopLyricService : Service() {
             wordedLineKey = key
             return
         }
+        var ordinal = 0
         var dirty = false
-        graphemeColors(line, positionMs).forEachIndexed { ordinal, color ->
-            if (ordinal < wordedSpanColors.size &&
-                wordedSpanColors[ordinal] != color
-            ) {
-                val old = wordedSpans[ordinal]
-                val start = cached.getSpanStart(old)
-                val spanEnd = cached.getSpanEnd(old)
-                val replacement = ForegroundColorSpan(color)
-                cached.removeSpan(old)
-                cached.setSpan(
-                    replacement,
-                    start,
-                    spanEnd,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-                )
-                wordedSpans[ordinal] = replacement
-                wordedSpanColors[ordinal] = color
-                dirty = true
+        line.words.forEachIndexed { index, word ->
+            val end = LyricTiming.wordEndMs(
+                startMs = word.startMs,
+                durationMs = word.durationMs,
+                nextStartMs = line.words.getOrNull(index + 1)?.startMs,
+            )
+            val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
+            word.text.forEachIndexed { charIndex, _ ->
+                val color = charColor(progress, charIndex, word.text.length)
+                if (ordinal < wordedSpanColors.size &&
+                    wordedSpanColors[ordinal] != color
+                ) {
+                    val old = wordedSpans[ordinal]
+                    val start = cached.getSpanStart(old)
+                    val spanEnd = cached.getSpanEnd(old)
+                    val replacement = ForegroundColorSpan(color)
+                    cached.removeSpan(old)
+                    cached.setSpan(
+                        replacement,
+                        start,
+                        spanEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    wordedSpans[ordinal] = replacement
+                    wordedSpanColors[ordinal] = color
+                    dirty = true
+                }
+                ordinal++
             }
         }
         if (dirty) view.invalidate()
@@ -790,15 +797,21 @@ class DesktopLyricService : Service() {
     ) {
         val builder = StringBuilder()
         val ranges = mutableListOf<Pair<Int, Int>>()
-        // span 按字形簇切分（代理对/ZWJ/国旗不切碎），与三面同口径
-        line.words.forEach { word ->
-            lyricGraphemes(word.text).forEach { grapheme ->
+        val colors = mutableListOf<Int>()
+        line.words.forEachIndexed { index, word ->
+            val end = LyricTiming.wordEndMs(
+                startMs = word.startMs,
+                durationMs = word.durationMs,
+                nextStartMs = line.words.getOrNull(index + 1)?.startMs,
+            )
+            val progress = LyricTiming.wordProgress(positionMs, word.startMs, end)
+            word.text.forEachIndexed { charIndex, ch ->
                 val start = builder.length
-                builder.append(grapheme.text)
+                builder.append(ch)
                 ranges += start to builder.length
+                colors += charColor(progress, charIndex, word.text.length)
             }
         }
-        val colors = graphemeColors(line, positionMs)
         val spannable = SpannableString(builder.toString())
         wordedSpans.clear()
         wordedSpanColors.clear()
@@ -813,45 +826,15 @@ class DesktopLyricService : Service() {
         view.text = spannable
     }
 
-    /**
-     * 每字形簇颜色（与 span 顺序一致）：已唱边界按词进度在
-     * 字形坐标上移动，覆盖率走 domain 羽化纯数学（等宽口径，
-     * 同迷你条），羽化宽度读 LyricEffects 唯一派生；颜色仍是
-     * 桌面歌词独立存储的 style 两色，不被主题逐字色覆盖。
-     * 量化 1/16 步：颜色没跨步的帧不重绘（节流口径不变）。
-     */
-    private fun graphemeColors(
-        line: com.yieyu.core.domain.model.LyricLine,
-        positionMs: Long,
-    ): List<Int> {
-        val featherFraction = theme.lyricEffects().featherFraction
-        return buildList {
-            line.words.forEachIndexed { index, word ->
-                val end = LyricTiming.wordEndMs(
-                    startMs = word.startMs,
-                    durationMs = word.durationMs,
-                    nextStartMs = line.words.getOrNull(index + 1)?.startMs,
-                )
-                val progress =
-                    LyricTiming.wordProgress(positionMs, word.startMs, end)
-                val graphemes = lyricGraphemes(word.text)
-                graphemes.forEachIndexed { graphemeIndex, _ ->
-                    val factor = lyricFeatherFactor(
-                        startPx = graphemeIndex.toFloat(),
-                        widthPx = 1f,
-                        boundaryPx = progress * graphemes.size,
-                        halfWidthPx = lyricFeatherHalfWidthPx(
-                            fontSizePx = 1f,
-                            featherFraction = featherFraction,
-                            indexInWord = graphemeIndex,
-                            graphemeCount = graphemes.size,
-                        ),
-                    )
-                    val quantized = (factor.coerceIn(0f, 1f) * 16f).toInt() / 16f
-                    add(lerpColor(style.textArgb, style.highlightArgb, quantized))
-                }
-            }
-        }
+    private fun charColor(
+        wordProgress: Float,
+        charIndex: Int,
+        wordLength: Int,
+    ): Int {
+        val progress = LyricTiming.charProgress(wordProgress, charIndex, wordLength)
+        // 量化：颜色步进 1/16，帧间没跨步就不重绘
+        val quantized = (progress.coerceIn(0f, 1f) * 16f).toInt() / 16f
+        return lerpColor(style.textArgb, style.highlightArgb, quantized)
     }
 
     private fun clearWordedCache() {

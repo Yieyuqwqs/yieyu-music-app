@@ -98,16 +98,4 @@ class LogRedactorTest {
         assertEquals(stack, LogRedactor.redact(stack))
         assertEquals("", LogRedactor.redact(""))
     }
-
-    @Test
-    fun ekeyValues_masked() {
-        val out = LogRedactor.redact(
-            "{\"ekey\":\"aGVsbG8rd29ybGQ=\",\"qmc2_ekey\":\"c2VjcmV0a2V5\"} " +
-                "GET https://cdn.example.com/a.mflac?ekey=URLKEY123&quality=flac",
-        )
-        assertFalse(out.contains("aGVsbG8rd29ybGQ="))
-        assertFalse(out.contains("c2VjcmV0a2V5"))
-        assertFalse(out.contains("URLKEY123"))
-        assertTrue(out.contains("quality=flac"))
-    }
 }

@@ -18,13 +18,9 @@ class FailurePolicyTest {
         ResolveChannel.CUSTOM,
     )
 
-    // 槽位 id 候选：与 ResolveAttempt 缺省 resolverId 同口径，
-    // 旧断言的尝试相等性不变；具体 id 序列见 ResolverDescriptorTest
-    private val candidates = channels.map { ResolverCandidate(it.slotId, it) }
-
     @Test
     fun defaultPolicy_switchOuterDegradeInner() {
-        val plan = AttemptPlan.build(candidates, AudioQuality.FLAC, FailurePolicy.DEFAULT)
+        val plan = AttemptPlan.build(channels, AudioQuality.FLAC, FailurePolicy.DEFAULT)
         assertEquals(
             ResolveAttempt(ResolveChannel.DIRECT, AudioQuality.FLAC),
             plan.first(),
@@ -61,7 +57,7 @@ class FailurePolicyTest {
                 FailureStep.SKIP_SONG,
             ),
         )
-        val plan = AttemptPlan.build(candidates, AudioQuality.FLAC, policy)
+        val plan = AttemptPlan.build(channels, AudioQuality.FLAC, policy)
         assertEquals(
             AudioQuality.FLAC.ladderFrom().map {
                 ResolveAttempt(ResolveChannel.DIRECT, it)
@@ -73,14 +69,14 @@ class FailurePolicyTest {
     @Test
     fun toggles_limitDimensions() {
         val noDegrade = AttemptPlan.build(
-            candidates,
+            channels,
             AudioQuality.HIGH,
             FailurePolicy(disabled = setOf(FailureStep.DEGRADE_QUALITY)),
         )
         assertEquals(channels.map { ResolveAttempt(it, AudioQuality.HIGH) }, noDegrade)
 
         val noSwitch = AttemptPlan.build(
-            candidates,
+            channels,
             AudioQuality.HIGH,
             FailurePolicy(disabled = setOf(FailureStep.SWITCH_SERVICE)),
         )
@@ -103,12 +99,12 @@ class FailurePolicyTest {
         )
         assertEquals(
             listOf(ResolveAttempt(ResolveChannel.DIRECT, AudioQuality.HIGH)),
-            AttemptPlan.build(candidates, AudioQuality.HIGH, skipFirst),
+            AttemptPlan.build(channels, AudioQuality.HIGH, skipFirst),
         )
         // 跳歌关掉：终点标记失效，后面的步照常展开
         val skipOff = skipFirst.withEnabled(FailureStep.SKIP_SONG, false)
         assertTrue(
-            AttemptPlan.build(candidates, AudioQuality.HIGH, skipOff).size > 1,
+            AttemptPlan.build(channels, AudioQuality.HIGH, skipOff).size > 1,
         )
         assertFalse(skipOff.skipEnabled)
     }
@@ -116,7 +112,7 @@ class FailurePolicyTest {
     @Test
     fun resumeAfter_dropsWalkedPrefix() {
         val plan = AttemptPlan.build(
-            candidates,
+            channels,
             AudioQuality.FLAC,
             FailurePolicy.DEFAULT,
             resumeAfter = ResolveAttempt(ResolveChannel.GATEWAY, AudioQuality.FLAC),
@@ -181,8 +177,7 @@ class FailurePolicyTest {
         assertEquals(
             listOf(ResolveAttempt(ResolveChannel.GATEWAY, AudioQuality.FLAC)),
             AttemptPlan.basic(
-                listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM)
-                    .map { ResolverCandidate(it.slotId, it) },
+                listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
                 AudioQuality.FLAC,
             ),
         )
@@ -194,8 +189,7 @@ class FailurePolicyTest {
                 ResolveAttempt(ResolveChannel.CUSTOM, AudioQuality.FLAC),
             ),
             AttemptPlan.build(
-                listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM)
-                    .map { ResolverCandidate(it.slotId, it) },
+                listOf(ResolveChannel.GATEWAY, ResolveChannel.CUSTOM),
                 AudioQuality.FLAC,
                 FailurePolicy.DEFAULT,
             ),

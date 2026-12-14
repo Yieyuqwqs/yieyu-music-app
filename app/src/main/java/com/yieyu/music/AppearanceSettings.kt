@@ -741,13 +741,11 @@ fun AppearanceSettingsSection(
             }
             AppearanceSwitch(
                 title = "背景动态漂移",
-                anchorId = "theme.drift",
                 hint = "播放时背景缓慢漂移；暂停、退后台或省电模式时自动停",
                 checked = settings.backgroundDriftEnabled,
                 onChange = viewModel::setBackgroundDriftEnabled,
             )
 
-            SettingsAnchor("theme.backgroundImage") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { launchPhotoPicker() },
@@ -785,7 +783,6 @@ fun AppearanceSettingsSection(
                     ) { Text("清除") }
                 }
             }
-            }
             Text(
                 text = "背景图与视频壁纸二选一。视频壁纸循环静音播放，耗电高于静态图；" +
                     "后台、省电模式或低电量时自动暂停用首帧。毛玻璃采样不到动态画面，" +
@@ -795,7 +792,6 @@ fun AppearanceSettingsSection(
             )
             AppearanceSwitch(
                 title = "播放页透出视频壁纸",
-                anchorId = "theme.videoWallpaper",
                 hint = if (settings.backgroundVideoPath != null) {
                     "开：播放页背景透明，视频动态透出来（保留轻纱保文字可读）；" +
                         "关：播放页恢复封面取色流体底"
@@ -822,7 +818,6 @@ fun AppearanceSettingsSection(
 
             AppearanceSlider(
                 label = "背景模糊",
-                anchorId = "theme.backgroundBlur",
                 valueText = "${settings.blurRadiusDp.toInt()} dp",
                 value = settings.blurRadiusDp,
                 range = 0f..ThemeSettings.MAX_BLUR_DP,
@@ -831,7 +826,6 @@ fun AppearanceSettingsSection(
             )
             AppearanceSlider(
                 label = if (settings.effectiveDarkText) "背景压亮（遮罩）" else "背景暗化（遮罩）",
-                anchorId = "theme.scrim",
                 valueText = "${(settings.scrimAlpha * 100).toInt()}%",
                 value = settings.scrimAlpha,
                 range = ThemeSettings.MIN_SCRIM_ALPHA..ThemeSettings.MAX_SCRIM_ALPHA,
@@ -856,7 +850,6 @@ fun AppearanceSettingsSection(
             )
             AppearanceSlider(
                 label = "玻璃卡不透明度",
-                anchorId = "theme.glassOpacity",
                 valueText = "${(settings.glassAlpha * 100).toInt()}%",
                 value = settings.glassAlpha,
                 range = ThemeSettings.MIN_GLASS_ALPHA..ThemeSettings.MAX_GLASS_ALPHA,
@@ -864,7 +857,6 @@ fun AppearanceSettingsSection(
                 onFinished = viewModel::commitPreview,
             )
 
-            SettingsAnchor("theme.accent") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("强调色（动态取色）", style = MaterialTheme.typography.bodyMedium)
             Text(
                 text = "手动选色 / 随背景图主色 / 随当前封面主色三选一。" +
@@ -913,9 +905,7 @@ fun AppearanceSettingsSection(
                     Text(if (busy) "提取中…" else "从背景图提取主色")
                 }
             }
-            } }
 
-            SettingsAnchor("theme.textTone") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("文字深浅", style = MaterialTheme.typography.bodyMedium)
             Text(
                 text = "随背景图 = 按导入时采样的图片亮度自动决定（不是跟随系统）；" +
@@ -928,7 +918,6 @@ fun AppearanceSettingsSection(
                 selectedIndex = settings.textMode.ordinal,
                 onSelect = { viewModel.setTextMode(TextMode.entries[it]) },
             )
-            } }
 
         }
         if (part == AppearancePart.PLAYER) {
@@ -972,9 +961,7 @@ private fun AppearanceSlider(
     /** 松手提交：拖动中只预览，松手立刻落盘（不等 debounce） */
     onFinished: () -> Unit = {},
     enabled: Boolean = true,
-    anchorId: String? = null,
 ) {
-    Anchored(anchorId) {
     Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
@@ -993,7 +980,6 @@ private fun AppearanceSlider(
             enabled = enabled,
         )
     }
-    }
 }
 
 @Composable
@@ -1002,9 +988,7 @@ private fun AppearanceSwitch(
     hint: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
-    anchorId: String? = null,
 ) {
-    Anchored(anchorId) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
@@ -1016,7 +1000,6 @@ private fun AppearanceSwitch(
             )
         }
         CapsuleSwitch(checked = checked, onCheckedChange = onChange)
-    }
     }
 }
 

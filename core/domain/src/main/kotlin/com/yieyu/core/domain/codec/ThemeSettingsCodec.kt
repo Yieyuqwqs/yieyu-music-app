@@ -3,7 +3,6 @@ package com.yieyu.core.domain.codec
 import com.yieyu.core.domain.model.AccentMode
 import com.yieyu.core.domain.model.AppFont
 import com.yieyu.core.domain.model.CoverStyle
-import com.yieyu.core.domain.model.LyricAnchorBasis
 import com.yieyu.core.domain.model.LyricCenterBasis
 import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
@@ -82,7 +81,6 @@ object ThemeSettingsCodec {
             appendLine("lyricCenterBasis=${s.lyricCenterBasis.name}")
             appendLine("lyricCenterReference=${s.lyricCenterReference.name}")
             appendLine("lyricCenterOffsetPercent=${s.lyricCenterOffsetPercent}")
-            appendLine("lyricAnchorBasis=${s.lyricAnchorBasis.name}")
             appendLine("lyricWordFeatherEnabled=${s.lyricWordFeatherEnabled}")
             appendLine(
                 "lyricWordFeatherWidthPercent=${s.lyricWordFeatherWidthPercent}",
@@ -229,10 +227,6 @@ object ThemeSettingsCodec {
                 "lyricCenterOffsetPercent" -> value.toFloatOrNull()
                     ?.let { result.copy(lyricCenterOffsetPercent = it) }
                     ?: result
-                // v15 新增：旧数据无此行保持原文中心默认，不迁移不丢数据
-                "lyricAnchorBasis" -> result.copy(
-                    lyricAnchorBasis = LyricAnchorBasis.fromName(value),
-                )
                 "lyricWordFeatherEnabled" -> value.toBooleanStrictOrNull()
                     ?.let { result.copy(lyricWordFeatherEnabled = it) } ?: result
                 "lyricWordFeatherWidthPercent" -> value.toFloatOrNull()

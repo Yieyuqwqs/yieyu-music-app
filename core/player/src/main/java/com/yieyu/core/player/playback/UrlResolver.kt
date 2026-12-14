@@ -2,7 +2,6 @@ package com.yieyu.core.player.playback
 
 import android.util.Log
 import com.yieyu.core.domain.model.AudioQuality
-import com.yieyu.core.domain.model.EncryptionInfo
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 import com.yieyu.core.domain.repository.MusicPlatform
@@ -57,19 +56,7 @@ data class CachedUrl(
     val sourceSwitchNote: String? = null,
     /** 出链尝试身份（通道 × 请求档）：流失败续走计划用，见 ResolvedSource.attempt */
     val attempt: ResolveAttempt? = null,
-    /**
-     * 加密信息（ekey 值）：只住内存 LRU，随直链 TTL 一起过期淘汰，
-     * 绝不落盘（本缓存无持久化）、绝不进日志。有它必有
-     * [encrypted]=true。
-     */
-    val encryption: EncryptionInfo? = null,
-) {
-    init {
-        require(encryption == null || encrypted) {
-            "有 EncryptionInfo 时 encrypted 必须为 true"
-        }
-    }
-}
+)
 
 /**
  * 多通道并行竞速：所有通道同时跑，先到先得，败者取消。
@@ -626,7 +613,6 @@ class UrlResolver @Inject constructor(
                         headers = resolved.headers,
                         expiresAtMs = resolved.expiresAtMs,
                         encrypted = resolved.encrypted,
-                        encryption = resolved.encryption,
                         fallbackUrl = resolved.fallbackUrl,
                         actualQuality = resolved.actualQuality,
                         backupUrl = resolved.backupUrl,
@@ -675,16 +661,10 @@ class UrlResolver @Inject constructor(
                             ?: throw e
                     }
                 }
-                // 缓存门单点：解析期间被 invalidate/clearAll 的结果
-                // 不能写回复活；预取基础尝试只打了首选通道，拿到
-                // 的加密链不钉死缓存（正式播放仍跑全计划找明文，
-                // 明文预取照常钉）；交付时已过期的链不进缓存。
-                // 不进缓存的结果照常给调用方用、照常登记请求头。
-                val cacheable = genAtStart == clearGeneration &&
-                    keyGenAtStart == (keyGenerations[key] ?: 0L) &&
-                    (scope != CandidateScope.PREFETCH || !cached.encrypted) &&
-                    !isExpired(cached, System.currentTimeMillis())
-                if (cacheable) {
+                // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
+                if (genAtStart == clearGeneration &&
+                    keyGenAtStart == (keyGenerations[key] ?: 0L)
+                ) {
                     put(key, cached)
                 } else if (cached.headers.isNotEmpty()) {
                     // 不写缓存也要登记请求头：调用方拿到的是裸 URL
@@ -851,7 +831,6 @@ class UrlResolver @Inject constructor(
                 headers = resolved.headers,
                 expiresAtMs = resolved.expiresAtMs,
                 encrypted = resolved.encrypted,
-                encryption = resolved.encryption,
                 fallbackUrl = resolved.fallbackUrl,
                 actualQuality = resolved.actualQuality,
                 backupUrl = resolved.backupUrl,

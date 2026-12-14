@@ -25,38 +25,9 @@ import com.yieyu.core.domain.repository.CarLyricMode
  * 如实说明：写进 metadata 不等于车机一定显示。对方是否刷新、显示哪一栏
  * 取决于车机/耳机的 AVRCP 版本与固件，App 这边只能保证按策略写、且不刷爆。
  *
- * Seek 门控：会话是外部遥控（车机/手表/系统面板/耳机）的入口，
- * [seekTo] 与 [getCurrentPosition] 覆写转交引擎的防回跳门——不覆写
- * 的话外部 seek 直达 ExoPlayer 绕过门控，车机上同样先回跳再落地，
- * 且与 App 内进度流各说各话。切曲 seek（下标变化）不属于曲内 seek，
- * 照常转发，门靠 owner 变化交还。
- *
  * 线程：所有入口都在主线程（播放器线程亲和性），内部不做同步。
  */
-internal class CarLyricMetadataPlayer(
-    player: Player,
-    /** 曲内 seek 转交引擎（钳位/包络/落盘/防回跳登记都在引擎一处） */
-    private val onSeekRequest: (Long) -> Unit,
-    /** 采样位置过引擎防回跳门呈现（owner = 当前 mediaId） */
-    private val presentedPositionMs: (String?, Long) -> Long,
-) : ForwardingPlayer(player) {
-
-    override fun seekTo(positionMs: Long) {
-        onSeekRequest(positionMs)
-    }
-
-    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-        // 同曲 seek 走引擎门控；切曲 seek 转发原播放器，transition
-        // 同步状态、门靠 owner 变化交还，不在这里复制切歌逻辑
-        if (mediaItemIndex == currentMediaItemIndex) {
-            onSeekRequest(positionMs)
-        } else {
-            super.seekTo(mediaItemIndex, positionMs)
-        }
-    }
-
-    override fun getCurrentPosition(): Long =
-        presentedPositionMs(currentMediaItem?.mediaId, super.getCurrentPosition())
+internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player) {
 
     private val listeners = mutableListOf<Player.Listener>()
     private val handler = Handler(Looper.getMainLooper())

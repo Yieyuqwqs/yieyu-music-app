@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,7 +40,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +49,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.customsource.di.CustomSourceEntryPoint
 import com.yieyu.core.customsource.ui.CustomSourceSettingsPage
@@ -60,10 +63,10 @@ import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.DownloadNameTemplate
 import com.yieyu.core.domain.util.RomBackgroundGuide
+import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.ui.CapsuleRadio
 import com.yieyu.core.ui.CapsuleSegmented
-import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.YieYuShapes
@@ -80,7 +83,6 @@ import dagger.hilt.android.EntryPointAccessors
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.domain.repository.FailureStep
 import com.yieyu.core.domain.repository.ResolveChannel
-import com.yieyu.core.domain.repository.ResolverDescriptors
 import com.yieyu.core.ui.AppLanguage
 import com.yieyu.core.ui.tr
 import androidx.compose.animation.core.animateFloatAsState
@@ -297,7 +299,6 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsNote("改完立刻生效，不用点应用")
 
     SettingsSectionTitle("音质与顺序")
-    SettingsAnchor("playback.quality") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("播放音质", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
     SettingsNote("与下载音质独立；切换后当前曲按新档位重新取链，服务端实际档位以播放页显示为准")
     CapsuleSegmented(
@@ -305,41 +306,34 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         selectedIndex = AudioQuality.entries.indexOf(state.playbackQuality),
         onSelect = { viewModel.onPlaybackQuality(AudioQuality.entries[it]) },
     )
-    } }
-    SettingsAnchor("playback.order") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("播放顺序", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
     CapsuleSegmented(
         options = listOf("列表循环", "单曲循环", "随机播放"),
         selectedIndex = state.playMode.ordinal,
         onSelect = { viewModel.onPlayMode(PlayMode.entries[it]) },
     )
-    } }
 
     SettingsSectionTitle("播放行为")
     SettingsToggleRow(
         title = "播放失败自动跳过",
-        anchorId = "playback.autoSkip",
         hint = "彻底取不到链的歌自动跳下一首（单曲循环 / 队列只有一首时不跳）",
         checked = state.autoSkipOnError,
         onChange = viewModel::onAutoSkipOnError,
     )
     SettingsToggleRow(
         title = "启动后自动播放",
-        anchorId = "playback.autoPlayOnStart",
         hint = "冷启动接着播上次那首（默认只恢复队列，不自动出声）",
         checked = state.autoPlayOnStart,
         onChange = viewModel::onAutoPlayOnStart,
     )
     SettingsToggleRow(
         title = "无缝播放",
-        anchorId = "playback.gapless",
         hint = "提前解析下一首直链并预缓冲，切歌不停顿（倍速/变调/淡化在播放页调音面板）",
         checked = state.gaplessEnabled,
         onChange = viewModel::onGaplessEnabled,
     )
 
     SettingsSectionTitle("声音打断")
-    SettingsAnchor("playback.audioFocus") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("其他应用出声时", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
     SettingsNote(
         "暂停播放：来电/导航等临时打断先暂停、结束自动续播，别的播放器开播则暂停不抢回。" +
@@ -348,7 +342,7 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     )
     CapsuleSegmented(
         options = listOf("暂停播放", "压低音量", "共同播放"),
-        selectedIndex = when (state.audioFocus.behavior) {
+        selectedIndex = when (state.audioFocusBehavior) {
             AudioFocusBehavior.PAUSE -> 0
             AudioFocusBehavior.DUCK -> 1
             AudioFocusBehavior.NONE -> 2
@@ -363,35 +357,10 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             )
         },
     )
-    } }
-    // duck 目标音量恒显：选压低音量时生效，其余档位先调好也不藏
-    SettingsAnchor("playback.duckPercent") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "压低到",
-            style = MaterialTheme.typography.bodyMedium,
-            color = tokens.onBackground,
-        )
-        CapsuleSlider(
-            value = state.audioFocus.duckPercent.toFloat(),
-            onValueChange = { viewModel.onDuckPercent(it.toInt()) },
-            valueRange = 5f..80f,
-            steps = 74,
-            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-        )
-        Text(
-            "${state.audioFocus.duckPercent}%",
-            style = MaterialTheme.typography.bodyMedium,
-            color = tokens.onBackground,
-        )
-    }
-    SettingsNote("导航提示等打断时压低到的音量（5%–80%），只在「压低音量」档生效，拖动立刻生效")
-    } }
     SettingsToggleRow(
         title = "耳机拔出时暂停",
-        anchorId = "playback.pauseOnNoisy",
         hint = "有线耳机拔出 / 蓝牙断开自动暂停，避免声音突然窜到外放；重新插上不自动出声",
-        checked = state.audioFocus.pauseOnNoisy,
+        checked = state.pauseOnNoisy,
         onChange = viewModel::onPauseOnNoisy,
     )
 
@@ -410,13 +379,11 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     }
     SettingsToggleRow(
         title = "响度均衡（EBU R128）",
-        anchorId = "playback.loudness",
         hint = "按 Integrated LUFS 慢速拉平音量，真峰值天花板防爆，静音段冻结",
         checked = state.loudnessEnabled,
         onChange = viewModel::onLoudnessEnabled,
     )
     // 档位恒显：开关关时置灰，不藏起来
-    SettingsAnchor("playback.loudnessTarget") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text(
         "目标响度（LUFS）",
         style = MaterialTheme.typography.bodyMedium,
@@ -432,10 +399,8 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
             viewModel.onLoudnessTarget(listOf(-20f, -18f, -16f, -14f, -12f)[it])
         },
     )
-    } }
     SettingsToggleRow(
         title = "首尾静音裁剪",
-        anchorId = "playback.silenceTrim",
         hint = "测到首部静音跳到内容起点（每曲只跳一次），尾部静音提前切歌；没测到不猜",
         checked = state.silenceTrimEnabled,
         onChange = viewModel::onSilenceTrimEnabled,
@@ -445,13 +410,11 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsSectionTitle("省流量")
     SettingsToggleRow(
         title = "省流量模式",
-        anchorId = "playback.dataSaver",
         hint = "计费网络（移动数据/计费热点）上自动把播放音质封顶到下面档位，" +
             "回 WiFi 自动恢复你选的档位；不打断正在播的这首，下一首生效",
         checked = state.dataSaverEnabled,
         onChange = viewModel::onDataSaverEnabled,
     )
-    SettingsAnchor("playback.dataSaverQuality") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("计费网络音质上限", style = MaterialTheme.typography.bodyMedium, color = tokens.onBackground)
     CapsuleSegmented(
         enabled = state.dataSaverEnabled,
@@ -459,7 +422,6 @@ private fun PlaybackPage(state: SettingsUiState, viewModel: SettingsViewModel) {
         selectedIndex = AudioQuality.entries.indexOf(state.dataSaverQuality),
         onSelect = { viewModel.onDataSaverQuality(AudioQuality.entries[it]) },
     )
-    } }
     SettingsInfoRow(
         "当前网络",
         when {
@@ -796,34 +758,156 @@ private fun AccountsPage(state: SettingsUiState) {
     PlatformAccountsSection()
 }
 
-/**
- * 解析子页：解析器卡片列表（排序/开关/缺必填徽标/平台音质标注，
- * 全部来自 ResolverDescriptor）→ 点卡片进详情按 SettingDef
- * 声明式渲染。失败策略与远程配置仍是本页小节。
- * 搜索跳转带 route 时先开对应详情，锚点在详情内滚入高亮。
- */
 @Composable
 private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     val tokens = LocalYieYuTokens.current
-    var detail by rememberSaveable { mutableStateOf<String?>(null) }
-    val anchorTarget = LocalSettingsAnchorTarget.current
-    LaunchedEffect(anchorTarget?.tick) {
-        anchorTarget?.route?.let { detail = it }
+
+    SettingsSectionTitle("解析服务")
+    SettingsTechField(
+        label = "BASE_URL（解析服务地址）",
+        value = state.baseUrl,
+        placeholder = "c.wwwweb.top 或 http://127.0.0.1:1101（不用填结尾斜杠）",
+        onChange = viewModel::onBaseUrl,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Uri,
+            imeAction = ImeAction.Next,
+        ),
+    )
+    SettingsNote(
+        "用自己电脑/手机上跑的本地网关：直接填 http://127.0.0.1:1101" +
+            "（局域网网关填电脑的内网地址，如 http://192.168.1.10:1101），" +
+            "点下面「应用」保存后就走它，不会被远程配置覆盖，也不用开下面的开关。",
+    )
+    if (state.remoteOverrideBaseUrl != null) {
+        SettingsNote(
+            if (state.customized) {
+                // 用户自定义优先：远程下发不覆盖，别再报「不生效」吓人
+                "远程配置下发了地址 ${state.remoteOverrideBaseUrl}，但你已保存的自定义地址优先，" +
+                    "实际使用上面填的地址"
+            } else {
+                "已被远程配置覆盖：实际使用 ${state.remoteOverrideBaseUrl}，这里填的地址当前不生效；" +
+                    "填入自己的地址并点「应用」后，你的地址优先"
+            },
+        )
     }
-    when (detail) {
-        "GATEWAY" -> GatewayResolverDetail(state, viewModel) { detail = null }
-        "DIRECT" -> DirectResolverDetail(onBack = { detail = null })
-        "CUSTOM" -> ScriptResolverDetail(onBack = { detail = null }) {
-            CustomSourceSectionGuard()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "ALLOW_HTTP（允许明文 http）",
+            style = MaterialTheme.typography.labelMedium,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.weight(1f),
+        )
+        CapsuleSwitch(checked = state.allowCleartext, onCheckedChange = viewModel::onAllowCleartext)
+    }
+    SettingsNote(
+        if (state.allowCleartext) {
+            "已打开：公网 http 地址和明文直链也能连。注意公网 http 不加密，" +
+                "直链可能被中间人替换；只用本地/局域网网关的话可以关掉，不影响本地网关。"
+        } else {
+            "这个开关只管公网 http。本地/局域网网关（127.0.0.1、localhost、" +
+                "192.168.x.x 等）不用开，自动放行；只有公网地址没有 https、" +
+                "只有 http 时才需要打开（明文直链可能被替换，所以默认关）。"
+        },
+    )
+    SettingsTechField(
+        label = "API_KEY（解析服务密钥）",
+        value = state.apiKey,
+        placeholder = "没配密钥可留空",
+        onChange = viewModel::onApiKey,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Next,
+        ),
+        isPassword = true,
+    )
+    if (state.remoteOverrideApiKey) {
+        SettingsNote(
+            if (state.customized) {
+                // 自定义网关只用用户自己的密钥，远程密钥不会发过去
+                "远程配置下发了 API_KEY，但你用的是自定义解析地址，实际使用上面填的密钥，" +
+                    "远程密钥不会发给你的网关"
+            } else {
+                "已被远程配置覆盖：实际使用远程下发的 API_KEY，这里填的密钥当前不生效；" +
+                    "保存自定义解析地址后改用你填的密钥"
+            },
+        )
+    }
+    SettingsTechField(
+        label = "网关卡密（QQ/酷狗等取链被要求卡密时填）",
+        value = state.gatewayCardKey,
+        placeholder = "自己填，应用不内置；没卡密可留空",
+        onChange = viewModel::onGatewayCardKey,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Next,
+        ),
+        isPassword = true,
+    )
+    SettingsNote(
+        "网关卡密加密保存在本机，不进备份、不进日志，只发给上面配置的解析网关。" +
+            "留空时继续用上面的 API_KEY；点「应用」保存，「恢复默认」会清除卡密。",
+    )
+    SettingsNote("当前平台「${state.platform}」：${state.platformNote}")
+    SettingsTechField(
+        label = "KEY_HEADER（仅 LX-Source 网关用）",
+        value = state.keyHeader,
+        placeholder = RemoteApiSettings.DEFAULT_KEY_HEADER,
+        onChange = viewModel::onKeyHeader,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Ascii,
+            imeAction = ImeAction.Done,
+        ),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "KEY_IN_QUERY",
+            style = MaterialTheme.typography.labelMedium,
+            color = tokens.onBackgroundVariant,
+            modifier = Modifier.weight(1f),
+        )
+        CapsuleSwitch(checked = state.keyInQuery, onCheckedChange = viewModel::onKeyInQuery)
+    }
+    SettingsNote(
+        "上面两项只对 LX-Source 网关有用，是密钥的两种送法、二选一：" +
+            "默认把 API_KEY 放请求头里（头名一般填 X-Request-Key）；" +
+            "网关要求把密钥放网址里时打开 KEY_IN_QUERY，改走 ?key=，两种不会同时发。" +
+            "探测和取链都按这个形态带密钥。IKUN 系不用管这两项，密钥走请求体。",
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = viewModel::save, enabled = !state.testingConnection) { Text("应用") }
+        TextButton(onClick = viewModel::testConnection, enabled = !state.testingConnection) {
+            if (state.testingConnection) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("测试中…")
+            } else {
+                Text("连接测试")
+            }
         }
-        else -> {
-            SettingsSectionTitle("解析优先级", anchorId = "resolver.priority")
-            ResolvePrioritySection(state) { channel -> detail = channel.name }
+        TextButton(onClick = viewModel::resetApi, enabled = !state.testingConnection) {
+            Text("恢复默认")
+        }
+    }
+    SettingsInlineMessage(state, SettingsMessageAnchor.API)
 
-            SettingsSectionTitle("播放失败时怎么办", anchorId = "resolver.failure")
-            FailurePolicySection(state, viewModel)
+    SettingsSectionTitle("解析优先级")
+    ResolvePrioritySection()
 
-    SettingsSectionTitle("热更新（远程配置）", anchorId = "resolver.remote")
+    SettingsSectionTitle("播放失败时怎么办")
+    FailurePolicySection(state, viewModel)
+
+    SettingsSectionTitle("JS 自定义音源")
+    CustomSourceSectionGuard()
+
+    SettingsSectionTitle("热更新（远程配置）")
     SettingsNote("只热更配置，不热更代码")
     SettingsInfoRow("配置版本", "v${state.remoteVersion}")
     SettingsInfoRow("上次检查", state.remoteChecked)
@@ -840,8 +924,6 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     SettingsInlineMessage(state, SettingsMessageAnchor.REMOTE)
     state.remoteNote?.takeIf { it.isNotBlank() }?.let { note ->
         Text(text = note, style = MaterialTheme.typography.bodySmall, color = tokens.accent)
-    }
-        }
     }
 }
 
@@ -941,10 +1023,7 @@ private fun CustomSourceSectionGuard() {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ResolvePrioritySection(
-    state: SettingsUiState,
-    onOpenDetail: (ResolveChannel) -> Unit,
-) {
+private fun ResolvePrioritySection() {
     val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
     val tokens = LocalYieYuTokens.current
     val density = LocalDensity.current
@@ -971,7 +1050,7 @@ private fun ResolvePrioritySection(
     val measured = rowHeights.size >= displayOrder.size
 
     SettingsNote(
-        "按住左侧手柄上下拖动排序，松手保存；开关关掉的通道会被跳过；点卡片进详情改它的设置。" +
+        "按住左侧手柄上下拖动排序，松手保存；开关关掉的通道会被跳过。" +
             "默认顺序下能用的打头（QQ/酷狗/汽水/哔哩/JOOX 直连第一，" +
             "网易云/酷我网关第一），不行串行换网关、再换自定义音源脚本；" +
             "你排过序后就按你排的串行来，成功即停（想让脚本打头就拖它到第一）。" +
@@ -998,15 +1077,11 @@ private fun ResolvePrioritySection(
                     else -> slotTops[index]
                 }
                 val meta = resolveChannelMeta(channel)
-                SettingsAnchor(
-                    id = "resolver.card." + channel.name.lowercase(),
-                    modifier = Modifier.offset { IntOffset(0, topPx.roundToInt()) }
-                        .zIndex(if (isDragging) 1f else 0f),
-                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth()
+                        .offset { IntOffset(0, topPx.roundToInt()) }
+                        .zIndex(if (isDragging) 1f else 0f)
                         .onSizeChanged { rowHeights[channel] = it.height }
-                        .clickable { onOpenDetail(channel) }
                         .background(
                             tokens.glassTint.copy(
                                 alpha = if (isDragging) {
@@ -1126,7 +1201,7 @@ private fun ResolvePrioritySection(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.padding(top = 4.dp),
                         ) {
-                            (meta.platforms + meta.quality).forEach { platform ->
+                            meta.platforms.forEach { platform ->
                                 Text(
                                     text = platform,
                                     style = MaterialTheme.typography.labelSmall,
@@ -1139,16 +1214,6 @@ private fun ResolvePrioritySection(
                                         .border(1.dp, tokens.glassBorder, YieYuShapes.pill)
                                         .padding(horizontal = 6.dp, vertical = 1.dp),
                                 )
-                            }
-                        }
-                        if (channel == ResolveChannel.GATEWAY) {
-                            missingRequiredBadge(
-                                ResolverDescriptors.gateway,
-                                gatewayEffectiveValues(state),
-                            )?.let { badge ->
-                                Box(Modifier.padding(top = 6.dp)) {
-                                    MissingRequiredBadge(badge)
-                                }
                             }
                         }
                     }
@@ -1206,7 +1271,6 @@ private fun ResolvePrioritySection(
                         },
                     )
                 }
-                }
             }
         }
     }
@@ -1220,23 +1284,29 @@ private data class ResolveChannelMeta(
     val title: String,
     val description: String,
     val platforms: List<String>,
-    val quality: String,
 )
 
-/**
- * 文案数据层单一事实源：由解析器描述符生成（平台面由能力标记
- * 派生，见 ResolverDescriptors），不再手写平台列表与真实支持
- * 面漂移。卡片点进详情按 SettingDef 声明式渲染（ResolverSettingsUi）。
- */
-private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta {
-    val descriptor = ResolverDescriptors.forChannel(channel)
-    return ResolveChannelMeta(
-        title = descriptor.label,
-        description = descriptor.description,
-        platforms = descriptor.platforms.map { it.label },
-        quality = resolverQualityText(descriptor),
-    )
-}
+private fun resolveChannelMeta(channel: ResolveChannel): ResolveChannelMeta =
+    when (channel) {
+        ResolveChannel.DIRECT -> ResolveChannelMeta(
+            title = "个人账号解析（平台直连）",
+            description = "客户端直连平台官方接口取链，匿名优先、登录只作增强" +
+                "（QQ 需登录，JOOX 需服务区网络+账号）；网易云/酷我不走此通道",
+            platforms = listOf("QQ音乐", "酷狗", "哔哩哔哩", "汽水", "JOOX"),
+        )
+        ResolveChannel.GATEWAY -> ResolveChannelMeta(
+            title = "IKUN / 本地网关解析",
+            description = "上面的 BASE_URL 解析服务（IKUN 系或自建 LX-Source 本地网关）；" +
+                "汽水仅 IKUN 系有映射且网关链加密不可播，LX 本地网关无汽水映射",
+            platforms = listOf("qq", "kugou", "kuwo", "netease", "qishui"),
+        )
+        ResolveChannel.CUSTOM -> ResolveChannelMeta(
+            title = "自定义源脚本",
+            description = "LX 格式 JS 自定义音源（下方文件/在线链接导入，沙箱运行、只许联网）；" +
+                "实际能解析哪些平台取决于导入的脚本声明",
+            platforms = listOf("wy 网易云", "tx QQ", "kg 酷狗", "kw 酷我"),
+        )
+    }
 
 @Composable
 private fun LocalMusicPage(onNavigate: (SettingsPage) -> Unit) {
@@ -1503,13 +1573,12 @@ private fun CachePage(
     onClearCacheRequest: () -> Unit,
     onDeleteDownloadsRequest: () -> Unit,
 ) {
-    SettingsSectionTitle("缓存占用", anchorId = "cache.usage")
+    SettingsSectionTitle("缓存占用")
     val usage = state.cacheUsage
     if (usage == null) {
         SettingsNote("正在统计…")
     } else {
         SettingsInfoRow("播放缓存", "${formatSettingsBytes(usage.playbackBytes)}（流式播放无磁盘缓存）")
-        SettingsAnchor("cache.urlCache") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1523,20 +1592,11 @@ private fun CachePage(
             }
             TextButton(onClick = viewModel::clearUrlCache) { Text("清空") }
         }
-        }
         SettingsInlineMessage(state, SettingsMessageAnchor.URL_CACHE)
-        SettingsAnchor("cache.smart") {
         SettingsInfoRow(
             "智能离线缓存",
-            "${formatSettingsBytes(usage.smartBytes)}（" +
-                (if (usage.smartInFilesDir) {
-                    "存应用专属空间，系统清缓存不删；"
-                } else {
-                    "存缓存目录；"
-                }) +
-                "不计入可清理缓存合计，在下载页「智能缓存」板块单独管理）",
+            "${formatSettingsBytes(usage.smartBytes)}（在下载页「智能缓存」板块管理）",
         )
-        }
         SettingsInfoRow("封面缓存", formatSettingsBytes(usage.coverBytes))
         SettingsInfoRow(
             "下载文件",
@@ -1544,13 +1604,12 @@ private fun CachePage(
         )
         SettingsInfoRow("其他缓存", formatSettingsBytes(usage.otherBytes))
         SettingsInfoRow("可清理缓存合计", formatSettingsBytes(usage.totalCacheBytes))
-        SettingsNote("合计只算封面/图片/其他等通用可清理缓存；智能离线缓存与下载文件都不进合计，分别在各自入口管理")
         if (usage.activeDownloadCount > 0) {
             SettingsNote("${usage.activeDownloadCount} 个下载排队/进行中/暂停中，清理不会碰它们的文件")
         }
     }
 
-    SettingsSectionTitle("缓存清理", anchorId = "cache.clear")
+    SettingsSectionTitle("缓存清理")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = onClearCacheRequest,
@@ -1583,11 +1642,11 @@ private fun CachePage(
     }
     SettingsNote(
         "清理缓存 = 链接缓存 + 封面/图片缓存 + 其他缓存 + 搜索历史，" +
-            "不删智能离线缓存与下载文件；删下载文件单独确认，只删已完成的",
+            "不删下载文件；删下载文件单独确认，只删已完成的",
     )
     SettingsInlineMessage(state, SettingsMessageAnchor.CACHE)
 
-    SettingsSectionTitle("缓存上限", anchorId = "cache.limit")
+    SettingsSectionTitle("缓存上限")
     val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
     val limitOptions = listOf(0, 100, 300, 500, 1024)
     CapsuleSegmented(
@@ -1596,7 +1655,7 @@ private fun CachePage(
         onSelect = { index -> viewModel.onCacheLimitMb(limitOptions[index]) },
     )
     SettingsNote(
-        "上限只管可清理缓存（封面/图片/其他），不含智能离线缓存与下载文件。" +
+        "上限只管可清理缓存（封面/图片/其他），不含下载文件。" +
             "改完立即执行淘汰，之后每次启动也会自动执行一次：" +
             "先删最旧的其他缓存，还超就整清图片/封面缓存（保留当前曲封面）。" +
             "播放是流式无磁盘缓存，不占这份上限。",
@@ -1610,7 +1669,7 @@ private fun CachePage(
     // 字体/视频壁纸/主题残留/崩溃日志的占用与清理（filesDir，与缓存分开管）
     StorageCleanupSection()
 
-    SettingsSectionTitle("网页数据", anchorId = "cache.webData")
+    SettingsSectionTitle("网页数据")
     SettingsNote(
         "网页数据：平台登录的 Cookie 加密存在本机，清缓存不会清登录态；" +
             "要清某个平台的登录数据，在「平台账号登录」里退出登录即彻底删除。",

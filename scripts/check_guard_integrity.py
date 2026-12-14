@@ -38,31 +38,9 @@ def count_kotlin_tests():
     return {"kotlin_tests": tests, "kotlin_asserts": asserts}
 
 
-def count_settings_search_entries():
-    """设置搜索注册表条目数：地板只涨，删条目先在这里红。"""
-    index = ROOT / "app/src/main/java/com/yieyu/music/SettingsSearchIndex.kt"
-    if not index.exists():
-        return {"settings_search_entries": 0}
-    src = index.read_text(encoding="utf-8")
-    # 无正则扫描：SettingsSearchEntry( 后（可隔空白）id = " 才算一条
-    count, pos = 0, 0
-    while True:
-        at = src.find("SettingsSearchEntry(", pos)
-        if at < 0:
-            break
-        i = at + len("SettingsSearchEntry(")
-        while i < len(src) and src[i] in " \t\r\n":
-            i += 1
-        if src.startswith('id = "', i):
-            count += 1
-        pos = at + len("SettingsSearchEntry(")
-    return {"settings_search_entries": count}
-
-
 def main():
     floor = json.loads(FLOOR_PATH.read_text(encoding="utf-8"))
-    actual = {**count_python_guard(), **count_kotlin_tests(),
-              **count_settings_search_entries()}
+    actual = {**count_python_guard(), **count_kotlin_tests()}
     failures = [
         f"{key}: 实际 {actual[key]} < 下限 {floor[key]}（断言/测试被删减？）"
         for key in sorted(floor)

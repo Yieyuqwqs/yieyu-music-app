@@ -2,21 +2,17 @@ package com.yieyu.music
 
 import android.content.Context
 import android.util.Log
-import com.yieyu.core.customsource.CustomSourceStore
-import com.yieyu.core.customsource.LxProtocol
-import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.PlayUrl
+import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.AttemptPlan
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.FailurePolicy
-import com.yieyu.core.domain.repository.PlatformAccountRepository
 import com.yieyu.core.domain.repository.PlaybackSettings
 import com.yieyu.core.domain.repository.ResolveAttempt
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.ResolvePlan
 import com.yieyu.core.domain.repository.ScriptContentProvider
-import com.yieyu.core.domain.repository.canResolve
 import com.yieyu.core.domain.repository.isLocalFile
 import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.usecase.GetPlayUrlUseCase
@@ -125,8 +121,6 @@ abstract class AppModule {
             getPlayUrl: GetPlayUrlUseCase,
             channelProviders: Set<@JvmSuppressWildcards ChannelPlayUrlProvider>,
             playbackSettings: PlaybackSettings,
-            accountRepository: PlatformAccountRepository,
-            customSourceStore: CustomSourceStore,
         ): PlayUrlProvider = object : PlayUrlProvider {
 
             override fun failurePolicy(): FailurePolicy =
@@ -177,22 +171,8 @@ abstract class AppModule {
                     )
                 }
                 // 通道序（ResolvePlan 纯函数，按歌的平台）：默认序能用的打头，
-                // 用户排过序按其顺序。账号候选入列由 canResolve 单点派生
-                // （已登录 && allowResolve && 有直连），占直连槽位、不多打
-                // 请求；脚本槽位带首个启用且声明该平台的脚本 id。
-                // 失败步在此之上展开音质维度成一维计划。
-                val plan = ResolvePlan.of(
-                    order, disabled, song.source,
-                    accountCanResolve = canResolve(
-                        accountRepository.accounts.value[song.source],
-                        accountRepository.credentialUse(song.source),
-                    ),
-                    scriptId = LxProtocol.codeOf(song.source)?.let { code ->
-                        customSourceStore.sources.value.firstOrNull {
-                            it.enabled && code in it.musicUrlCodes
-                        }?.id
-                    },
-                )
+                // 用户排过序按其顺序。失败步在此之上展开音质维度成一维计划。
+                val plan = ResolvePlan.of(order, disabled, song.source)
                 if (plan.channels.isEmpty()) {
                     throw IllegalStateException(
                         if (song.source.searchable) {
@@ -205,16 +185,14 @@ abstract class AppModule {
                 }
                 val attempts = when (mode) {
                     ResolveExecuteMode.PLAN -> AttemptPlan.build(
-                        candidates = plan.candidates,
+                        channels = plan.channels,
                         requestedQuality = quality,
                         policy = failurePolicy(),
                         resumeAfter = resumeAfter,
                     )
-                    ResolveExecuteMode.CHANNELS -> plan.candidates.map {
-                        ResolveAttempt(it.channel, quality, it.resolverId)
-                    }
-                    ResolveExecuteMode.BASIC ->
-                        AttemptPlan.basic(plan.candidates, quality)
+                    ResolveExecuteMode.CHANNELS ->
+                        plan.channels.map { ResolveAttempt(it, quality) }
+                    ResolveExecuteMode.BASIC -> AttemptPlan.basic(plan.channels, quality)
                 }
                 if (attempts.isEmpty()) {
                     // 流失败续走时计划已走完：如实失败，播放器收尾跳歌/报错
@@ -224,7 +202,7 @@ abstract class AppModule {
                 }
                 logInfo(
                     "resolve plan attempts=" + attempts.joinToString(",") {
-                        "${it.resolverId}@${it.quality.name}"
+                        "${it.channel.name}@${it.quality.name}"
                     },
                 )
                 val chainStartedAt = System.currentTimeMillis()
@@ -309,13 +287,7 @@ abstract class AppModule {
                         }
                     }
                 }
-                // 加密兜底用时复验：记下它之后整条计划还要串行
-                // 走完（网关不封顶，等待窗口真实存在），交付时已
-                // 过期的兜底不交付、不进缓存，按全失败如实收尾
-                val usableFallback = encryptedFallback?.takeIf {
-                    (it.expiresAt ?: Long.MAX_VALUE) > System.currentTimeMillis()
-                }
-                val playUrl = resolvedUrl ?: usableFallback ?: run {
+                val playUrl = resolvedUrl ?: encryptedFallback ?: run {
                     logWarn(LogRedactor.redact(
                             "resolve all-failed platform=${song.source.name} " +
                                 "quality=${quality.name} failures=${failures.joinToString(";")}",
@@ -333,7 +305,6 @@ abstract class AppModule {
                     headers = playUrl.headers,
                     expiresAtMs = playUrl.expiresAt,
                     encrypted = playUrl.encrypted,
-                    encryption = playUrl.encryption,
                     fallbackUrl = playUrl.fallbackUrl,
                     backupUrl = playUrl.backupUrl,
                     actualQuality = playUrl.quality,

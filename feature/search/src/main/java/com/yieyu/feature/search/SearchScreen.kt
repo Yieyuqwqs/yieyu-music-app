@@ -173,10 +173,8 @@ fun SearchScreen(
     }
 
     // 滚动位置按语义键保留：进详情/切 Tab 返回不回顶部（见 rememberRetainedLazyListState）
-    val listState = rememberRetainedLazyListState(
-        "search:results",
-        itemCount = state.currentResultCount + 1,
-    )
+    val listState = rememberRetainedLazyListState("search:results", itemCount = (if (state.kind == SearchKind.SONG) state.songs.size
+            else state.catalogEntries.size) + 1)
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
 
@@ -202,7 +200,8 @@ fun SearchScreen(
                 stale = s.isStale,
                 failed = s.loadMoreFailed,
                 page = s.page,
-                songCount = s.currentResultCount,
+                songCount = if (s.kind == SearchKind.SONG) s.songs.size
+                        else s.catalogEntries.size,
             )
         }
             .distinctUntilChanged()

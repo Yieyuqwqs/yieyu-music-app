@@ -114,7 +114,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             MusicPlatform.KUGOU,
             com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
         )
-        val userid = accountStore.extra(MusicPlatform.KUGOU, "userid", com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS)
+        val userid = accountStore.extra(MusicPlatform.KUGOU, "userid")
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "userid")
         val token = com.yieyu.core.network.account.CookieHeaders.value(cookie, "token")
         if (!accountStore.account(MusicPlatform.KUGOU).isLoggedIn ||

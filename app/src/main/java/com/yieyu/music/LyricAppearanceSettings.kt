@@ -30,7 +30,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,16 +37,17 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,7 +56,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.yieyu.core.domain.model.LyricAnchorBasis
 import com.yieyu.core.domain.model.LyricCenterBasis
 import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
@@ -64,8 +63,6 @@ import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
-import com.yieyu.core.domain.model.lyricEffects
-import com.yieyu.core.domain.util.LyricTiming
 import com.yieyu.core.domain.util.PinyinAnnotator
 import com.yieyu.core.ui.AccentSwatches
 import com.yieyu.core.ui.CapsuleChip
@@ -73,14 +70,11 @@ import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.FontStore
 import com.yieyu.core.ui.LocalYieYuTokens
-import com.yieyu.core.ui.LyricWordUi
 import com.yieyu.core.ui.YieYuShapes
-import com.yieyu.core.ui.lyricFocusLayer
 import com.yieyu.core.ui.lyricTypeScale
 import com.yieyu.core.ui.lyricWordColors
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.toComposeFontFamily
-import com.yieyu.core.ui.wordedText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.Collections
 import java.util.Locale
@@ -180,13 +174,8 @@ class LyricAppearanceViewModel @Inject constructor(
             lyricCenterReference = LyricCenterReference.APP_WINDOW,
             lyricCenterBasis = LyricCenterBasis.SCREEN,
             lyricCenterOffsetPercent = 0f,
-            lyricAnchorBasis = LyricAnchorBasis.ORIGINAL_CENTER,
         )
     }
-
-    /** 锚点落点口径：原文行中心（默认）/ 整块中心（旧行为） */
-    fun setAnchorBasis(basis: LyricAnchorBasis) =
-        update { it.copy(lyricAnchorBasis = basis) }
 
     // ---- 歌词动效 ----
 
@@ -406,14 +395,12 @@ private fun LyricContentSection(
     SettingsSectionTitle("内容与交互")
     SettingsToggleRow(
         title = "双击歌词播放或暂停",
-        anchorId = "lyric.doubleTap",
         hint = "在歌词上双击切换播放/暂停；关掉后双击不触发，单击选行照常",
         checked = settings.lyricDoubleTapToggleEnabled,
         onChange = viewModel::setDoubleTapToggleEnabled,
     )
     LyricEnumSelector(
         label = "假名显示",
-        anchorId = "lyric.furigana",
         hint = "日文歌词自带假名注音时，注音放在原词上方或下方；" +
             "当前歌词不含假名时不显示，不会凭空生成注音",
         entries = LyricFuriganaMode.entries,
@@ -423,7 +410,6 @@ private fun LyricContentSection(
     )
     SettingsToggleRow(
         title = "显示助唱标记",
-        anchorId = "lyric.backingMarker",
         hint = "歌词自带助唱/和声标记时把标记显示出来；没有标记的歌不受影响",
         checked = settings.lyricBackingMarkerEnabled,
         onChange = viewModel::setBackingMarkerEnabled,
@@ -471,7 +457,6 @@ private fun LyricTypographySection(
     }
     LyricFloatSlider(
         label = "字号",
-        anchorId = "lyric.fontSize",
         valueText = "${settings.lyricFontSizeSp.toInt()} sp",
         value = settings.lyricFontSizeSp,
         range = ThemeSettings.MIN_LYRIC_FONT_SIZE_SP..
@@ -481,7 +466,6 @@ private fun LyricTypographySection(
     )
     LyricFloatSlider(
         label = "行距",
-        anchorId = "lyric.lineSpacing",
         valueText = String.format(Locale.US, "%.2f 倍", settings.lyricLineSpacing),
         value = settings.lyricLineSpacing,
         range = ThemeSettings.MIN_LYRIC_LINE_SPACING..
@@ -491,7 +475,6 @@ private fun LyricTypographySection(
     )
     SettingsToggleRow(
         title = "汉字拼音注音",
-        anchorId = "lyric.pinyin",
         hint = "本地拼音表逐字注音（${PinyinAnnotator.TABLE_SIZE} 常用字，不联网）；" +
             "多音字取常用读音，生僻字不注音，可能与语境不符",
         checked = settings.lyricPinyinEnabled,
@@ -499,7 +482,6 @@ private fun LyricTypographySection(
     )
     SettingsToggleRow(
         title = "合唱双色",
-        anchorId = "lyric.duet",
         hint = "双人对唱按声部分色并左右对齐：优先按歌词自带的男/女/合标记，" +
             "无标记时歌手为双人才按行交替推测（合唱段可能不准）；" +
             "识别不出双人时不上色",
@@ -507,20 +489,16 @@ private fun LyricTypographySection(
         onChange = viewModel::setDuetEnabled,
     )
     LyricPreview(settings)
-    SettingsNote("预览为真梯度/真羽化，横线是锚点落点；当前行按下方「歌词顺序与启用」渲染")
+    SettingsNote("预览按下方「歌词顺序与启用」的顺序与开关渲染当前行")
 }
 
 /**
- * 即时预览：真梯度（邻行 alpha/模糊与沉浸歌词同一
- * LyricTiming 分档 + 焦点层）、真羽化（当前行走 wordedText
- * 羽化数学，边界在 55% 处柔过渡不是硬切半行）、锚点示意
- * （横线压在锚点对齐处：原文中心或整块中心随设置切换）。
- * 当前行按顺序/启用组合渲染原词/翻译/罗马音，假名位置同步。
+ * 即时预览：邻行 + 当前行（按顺序/启用组合渲染原词/翻译/罗马音，
+ * 假名位置同步所见即所得；当前行只逐字上色，不带背景框）。
  */
 @Composable
 private fun LyricPreview(settings: ThemeSettings) {
     val tokens = LocalYieYuTokens.current
-    val effects = settings.lyricEffects()
     val typeScale = settings.lyricTypeScale()
     val fontFamily = rememberLyricFontFamily(settings)
     val neighborStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -528,133 +506,63 @@ private fun LyricPreview(settings: ThemeSettings) {
         lineHeight = typeScale.lineHeightSp(typeScale.immersiveSp).sp,
         fontFamily = fontFamily,
     )
-    // 锚点示意坐标：预览容器顶与当前块/原文中心同坐标系差值
-    var containerTopPx by remember { mutableFloatStateOf(0f) }
-    var blockCenterPx by remember { mutableFloatStateOf(0f) }
-    var originalCenterPx by remember { mutableFloatStateOf(0f) }
-    val anchorYPx = when (settings.lyricAnchorBasis) {
-        LyricAnchorBasis.ORIGINAL_CENTER -> originalCenterPx
-        LyricAnchorBasis.BLOCK_CENTER -> blockCenterPx
-    } - containerTopPx
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(YieYuShapes.medium)
             .background(tokens.backgroundBase.copy(alpha = 0.55f))
-            .onGloballyPositioned { containerTopPx = it.positionInRoot().y }
             .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(
+            (12.5f * settings.lyricLineSpacing).dp,
+        ),
     ) {
+        Text(
+            text = "上一行歌词的样子",
+            style = neighborStyle,
+            color = tokens.onBackground.copy(alpha = 0.62f),
+            textAlign = TextAlign.Center,
+        )
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(
-                (12.5f * settings.lyricLineSpacing).dp,
-            ),
         ) {
-            LyricPreviewNeighbor("上上行歌词的样子", 2, effects, neighborStyle)
-            LyricPreviewNeighbor("上一行歌词的样子", 1, effects, neighborStyle)
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    .onGloballyPositioned {
-                        blockCenterPx = it.positionInRoot().y + it.size.height / 2f
-                    },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                val kinds = settings.completeLineOrder()
-                    .filter { settings.isLineEnabled(it) }
-                val anchorKind = kinds
-                    .firstOrNull { it == LyricLineKind.ORIGINAL }
-                    ?: kinds.first()
-                kinds.forEach { kind ->
-                    LyricPreviewLine(
-                        kind = kind,
-                        settings = settings,
-                        anchorModifier = when {
-                            kind == anchorKind -> Modifier.onGloballyPositioned {
-                                originalCenterPx =
-                                    it.positionInRoot().y + it.size.height / 2f
-                            }
-                            else -> Modifier
-                        },
-                    )
+            settings.completeLineOrder()
+                .filter { settings.isLineEnabled(it) }
+                .forEach { kind ->
+                    LyricPreviewLine(kind, settings)
                 }
-            }
-            LyricPreviewNeighbor("下一行歌词的样子", 1, effects, neighborStyle)
-            LyricPreviewNeighbor("下下行歌词的样子", 2, effects, neighborStyle)
         }
-        // 锚点示意线：压在对齐处，标签写明口径，切换设置即时移动
-        when {
-            anchorYPx > 0f -> Row(
-                modifier = Modifier.fillMaxWidth()
-                    .offset { IntOffset(0, anchorYPx.roundToInt()) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier.weight(1f).height(1.dp)
-                        .background(tokens.accent.copy(alpha = 0.75f)),
-                )
-                Text(
-                    text = "锚点·${settings.lyricAnchorBasis.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.accent,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-            }
-            else -> Unit
-        }
+        Text(
+            text = "下一行歌词的样子",
+            style = neighborStyle,
+            color = tokens.onBackground.copy(alpha = 0.62f),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
-/** 预览邻行：alpha/模糊走真梯度（depthAlpha + 焦点层），不写死透明度 */
 @Composable
-private fun LyricPreviewNeighbor(
-    text: String,
-    distance: Int,
-    effects: com.yieyu.core.domain.model.LyricEffects,
-    style: androidx.compose.ui.text.TextStyle,
-) {
+private fun LyricPreviewLine(kind: LyricLineKind, settings: ThemeSettings) {
     val tokens = LocalYieYuTokens.current
-    val alpha = rememberUpdatedState(LyricTiming.depthAlpha(distance))
-    val scale = rememberUpdatedState(1f)
-    Text(
-        text = text,
-        style = style,
-        color = tokens.onBackground,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.lyricFocusLayer(
-            distance = distance,
-            alpha = alpha,
-            scale = scale,
-            effects = effects,
-        ),
-    )
-}
-
-@Composable
-private fun LyricPreviewLine(
-    kind: LyricLineKind,
-    settings: ThemeSettings,
-    anchorModifier: Modifier = Modifier,
-) {
-    val tokens = LocalYieYuTokens.current
-    val effects = settings.lyricEffects()
     val typeScale = settings.lyricTypeScale()
     val fontFamily = rememberLyricFontFamily(settings)
     val meta = kind.previewMeta()
-    val wordColors = effects.lyricWordColors(tokens.accent, tokens.onBackground)
+    val wordColors = settings.lyricWordColors(tokens.accent, tokens.onBackground)
     val mainLine: @Composable () -> Unit = {
         Text(
-            // 原词预览走真羽化：单字块进度 55%，边界按羽化宽度柔过渡；
-            // 译文/罗马音保持弱化单色
+            // 原词预览半已唱半未唱：调色所见即所得；译文/罗马音保持弱化单色
             text = when (kind) {
-                LyricLineKind.ORIGINAL -> wordedText(
-                    words = listOf(LyricWordUi(meta.sample, 0L, 1_000L)),
-                    positionMs = 550L,
-                    active = wordColors.sung,
-                    dim = wordColors.unsung,
-                    featherWidthFraction = effects.featherFraction,
-                )
+                LyricLineKind.ORIGINAL -> buildAnnotatedString {
+                    val half = meta.sample.length / 2
+                    withStyle(SpanStyle(color = wordColors.sung)) {
+                        append(meta.sample.substring(0, half))
+                    }
+                    withStyle(SpanStyle(color = wordColors.unsung)) {
+                        append(meta.sample.substring(half))
+                    }
+                }
                 else -> androidx.compose.ui.text.AnnotatedString(meta.sample)
             },
             fontSize = meta.fontSizeSp(typeScale.immersiveSp, typeScale.translationSp).sp,
@@ -665,7 +573,6 @@ private fun LyricPreviewLine(
             fontWeight = meta.weight,
             color = tokens.accent.copy(alpha = meta.alpha),
             textAlign = TextAlign.Center,
-            modifier = anchorModifier,
         )
     }
     val furiganaLine: @Composable () -> Unit = {
@@ -724,7 +631,7 @@ private fun LyricWordColorSection(
     settings: ThemeSettings,
     viewModel: LyricAppearanceViewModel,
 ) {
-    SettingsSectionTitle("逐字颜色", anchorId = "lyric.wordColor")
+    SettingsSectionTitle("逐字颜色")
     SettingsNote(
         "唱到的字与还没唱到的字分别选色，沉浸歌词与播放页歌词窗共用；" +
             "选色原样渲染不修正，上方预览半已唱半未唱即实际效果",
@@ -918,7 +825,6 @@ private fun LyricCenterSection(
     // 不等于居中，偏移非 0 时当前行必然偏离中心（+50% 即贴底）。
     LyricEnumSelector(
         label = "居中参照",
-        anchorId = "lyric.centerReference",
         hint = "当前行落在哪里：应用窗口中心就是屏幕正中心，或歌词区域自己的中心",
         entries = LyricCenterReference.entries,
         selected = settings.lyricCenterReference,
@@ -933,19 +839,8 @@ private fun LyricCenterSection(
         labelOf = { it.label },
         onSelect = viewModel::setCenterBasis,
     )
-    LyricEnumSelector(
-        label = "锚点对齐",
-        anchorId = "lyric.anchorBasis",
-        hint = "当前行哪一处正对锚点：原文行中心让正在唱的原词居中" +
-            "（译文/注音在下方不顶偏）；整块中心是旧行为，含译文的整块居中",
-        entries = LyricAnchorBasis.entries,
-        selected = settings.lyricAnchorBasis,
-        labelOf = { it.label },
-        onSelect = viewModel::setAnchorBasis,
-    )
     LyricFloatSlider(
         label = "偏移",
-        anchorId = "lyric.centerOffset",
         hint = "在参照中心基础上再上下挪，百分比按所选基准算；0% 就是正居中",
         valueText = when {
             settings.lyricCenterOffsetPercent > 0f ->
@@ -977,7 +872,6 @@ private fun LyricMotionSection(
     SettingsSectionTitle("歌词动效")
     SettingsToggleRow(
         title = "歌词动效",
-        anchorId = "lyric.motion",
         hint = "逐字进度、滚动与模糊等动态效果的总开关；关掉只保留静态高亮与滚动，下方滑块置灰",
         checked = motionOn,
         onChange = viewModel::setAnimationEnabled,
@@ -993,18 +887,14 @@ private fun LyricMotionSection(
     )
     SettingsToggleRow(
         title = "逐字进度羽化",
-        anchorId = "lyric.feather",
         hint = "逐字唱到的边界不硬切，边缘按羽化宽度柔和过渡",
         checked = settings.lyricWordFeatherEnabled,
         onChange = viewModel::setWordFeatherEnabled,
-        enabled = motionOn,
     )
     LyricFloatSlider(
         label = "羽化宽度",
-        hint = "百分比是羽化强度：50% 时渐变半宽约字号的 7%，" +
-            "100% 约 14%，越大边界越柔、越小越利落",
-        valueText = "${settings.lyricWordFeatherWidthPercent.roundToInt()}%" +
-            "（半宽≈${String.format(Locale.US, "%.1f", settings.lyricWordFeatherWidthPercent / 7f)}%字号）",
+        hint = "按字号的百分比算，越大边界越柔、越小越利落",
+        valueText = "${settings.lyricWordFeatherWidthPercent.roundToInt()}% 字号",
         value = settings.lyricWordFeatherWidthPercent,
         range = 0f..100f,
         steps = 99,
@@ -1014,18 +904,15 @@ private fun LyricMotionSection(
     )
     SettingsToggleRow(
         title = "逐字波浪上浮",
-        anchorId = "lyric.wave",
         hint = "唱到的字依次轻轻上浮，像波浪推过整行",
         checked = settings.lyricWordWaveEnabled,
         onChange = viewModel::setWordWaveEnabled,
-        enabled = motionOn,
     )
     SettingsToggleRow(
         title = "交错滚动",
         hint = "换行滚动时各行错开一点时间依次到位，不整屏一起动",
         checked = settings.lyricStaggerScrollEnabled,
         onChange = viewModel::setStaggerScrollEnabled,
-        enabled = motionOn,
     )
     LyricIntSlider(
         label = "行间延迟",
@@ -1051,12 +938,10 @@ private fun LyricMotionSection(
     )
     SettingsToggleRow(
         title = "距离渐进模糊",
-        anchorId = "lyric.depthBlur",
         hint = "当前行清晰，离当前行越远越糊（景深对焦感）；" +
             "真模糊需要 Android 12+，低版本用透明度补偿",
         checked = settings.lyricDepthBlurEnabled,
         onChange = viewModel::setDepthBlurEnabled,
-        enabled = motionOn,
     )
     LyricFloatSlider(
         label = "最大模糊半径",
@@ -1094,7 +979,6 @@ private fun LyricMotionSection(
             "松手回到当前行后恢复渐进模糊",
         checked = settings.lyricBrowseClearEnabled,
         onChange = viewModel::setBrowseClearEnabled,
-        enabled = motionOn,
     )
     TextButton(onClick = viewModel::resetMotion) {
         Text("重置动效为默认")
@@ -1132,7 +1016,7 @@ private fun LyricLineOrderSection(
     val totalHeight = rowHeight * displayOrder.size +
         gap * (displayOrder.size - 1).coerceAtLeast(0)
 
-    SettingsSectionTitle("歌词顺序与启用", anchorId = "lyric.lineOrder")
+    SettingsSectionTitle("歌词顺序与启用")
     SettingsNote(
         "按住左侧手柄上下拖动排序，松手保存；勾选决定这种行显不显。" +
             "某种行歌词源本身没有时不会凭空生成，顺序只管有的时候怎么排",
@@ -1363,7 +1247,7 @@ private fun LyricMoveButton(
 
 @Composable
 private fun LyricTimeOffsetSection() {
-    SettingsSectionTitle("歌词时间偏移", anchorId = "lyric.timeOffset")
+    SettingsSectionTitle("歌词时间偏移")
     SettingsNote(
         "当前这首歌的整体时间偏移在播放页「更多 → 显示」里调，只影响当前歌；" +
             "逐行校准在本页下方「歌词校准」里，校准结果按歌保存",
@@ -1381,9 +1265,7 @@ private fun <T : Enum<T>> LyricEnumSelector(
     selected: T,
     labelOf: (T) -> String,
     onSelect: (T) -> Unit,
-    anchorId: String? = null,
 ) {
-    Anchored(anchorId) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
         SettingsNote(hint)
@@ -1392,7 +1274,6 @@ private fun <T : Enum<T>> LyricEnumSelector(
             selectedIndex = entries.indexOf(selected),
             onSelect = { onSelect(entries[it]) },
         )
-    }
     }
 }
 
@@ -1407,10 +1288,8 @@ private fun LyricFloatSlider(
     hint: String? = null,
     steps: Int = 0,
     enabled: Boolean = true,
-    anchorId: String? = null,
 ) {
     val tokens = LocalYieYuTokens.current
-    Anchored(anchorId) {
     Column(Modifier.alpha(when (enabled) { true -> 1f; false -> 0.45f })) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1434,7 +1313,6 @@ private fun LyricFloatSlider(
             enabled = enabled,
         )
     }
-    }
 }
 
 /** 整数滑杆：按 step 吸附，值域与步进由调用方按字段契约给 */
@@ -1449,10 +1327,8 @@ private fun LyricIntSlider(
     onChange: (Int) -> Unit,
     onFinished: () -> Unit = {},
     enabled: Boolean = true,
-    anchorId: String? = null,
 ) {
     val tokens = LocalYieYuTokens.current
-    Anchored(anchorId) {
     Column(Modifier.alpha(when (enabled) { true -> 1f; false -> 0.45f })) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1475,7 +1351,6 @@ private fun LyricIntSlider(
             steps = (range.last - range.first) / step - 1,
             enabled = enabled,
         )
-    }
     }
 }
 

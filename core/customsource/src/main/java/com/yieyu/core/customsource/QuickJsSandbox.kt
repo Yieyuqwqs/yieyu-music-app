@@ -477,19 +477,12 @@ class QuickJsSandbox(
         when (event) {
             "__handlerRegistered" -> handlerRegistered = true
             "inited" -> onScriptInited(data)
-            // updateAlert 只许一次：首份为准，后发不覆盖（shim 侧
-            // 同口径先拦，这里是宿主权威门，脚本绕不过）。
-            // updateUrl 过格式/长度校验，不合格只丢链接保留 log。
             "updateAlert" -> data?.let {
-                if (updateAlert == null) {
-                    updateAlert = ScriptUpdateAlert(
-                        log = (it["log"] as? JsonPrimitive)?.contentOrNull
-                            .orEmpty().take(2_000),
-                        updateUrl = LxProtocol.sanitizeUpdateUrl(
-                            (it["updateUrl"] as? JsonPrimitive)?.contentOrNull,
-                        ),
-                    )
-                }
+                updateAlert = ScriptUpdateAlert(
+                    log = (it["log"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(2_000),
+                    updateUrl = (it["updateUrl"] as? JsonPrimitive)?.contentOrNull
+                        .orEmpty().take(2_048),
+                )
             }
         }
     }

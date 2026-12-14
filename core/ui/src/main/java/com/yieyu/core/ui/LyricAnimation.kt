@@ -40,10 +40,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.yieyu.core.domain.lyric.lyricFeatherFactor
-import com.yieyu.core.domain.lyric.lyricFeatherHalfWidthPx
-import com.yieyu.core.domain.lyric.lyricRippleDelayMs
-import com.yieyu.core.domain.model.LyricEffects
 import com.yieyu.core.domain.util.LyricTiming
 import kotlin.math.PI
 import kotlin.math.abs
@@ -75,7 +71,6 @@ import kotlinx.coroutines.delay
 fun WordByWordText(
     words: List<LyricWordUi>,
     positionState: State<Long>,
-    effects: LyricEffects,
     activeColor: Color,
     dimColor: Color,
     fontSize: TextUnit = 22.sp,
@@ -86,10 +81,14 @@ fun WordByWordText(
     backingColor: Color? = null,
     backingRanges: List<IntRange> = emptyList(),
 ) {
+    val settings = LocalYieYuTokens.current.settings
     val positionMs = positionState.value
-    // 动效只读 LyricEffects 生效值（唯一派生），不在叶子内组合门控
-    val featherFraction = effects.featherFraction
-    val waveEnabled = effects.waveEnabled
+    val featherFraction = when {
+        settings.lyricWordFeatherEnabled ->
+            settings.lyricWordFeatherWidthPercent / 100f
+        else -> 0f
+    }
+    val waveEnabled = settings.lyricAnimationEnabled && settings.lyricWordWaveEnabled
     // 量宽缓存：键只有词表/字号/字体（量宽器随密度变），不含
     // positionMs——播放逐帧只按进度换色，绝不每帧重测整行
     val measurer = rememberTextMeasurer()
@@ -280,10 +279,10 @@ private fun annotatedLyricWords(
 @Composable
 fun InterludeDots(
     color: Color,
-    effects: LyricEffects,
     modifier: Modifier = Modifier,
 ) {
-    val intensity = effects.intensity
+    val settings = LocalYieYuTokens.current.settings
+    val intensity = settings.lyricAnimationIntensity
     val transition = rememberInfiniteTransition(label = "interlude")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -298,7 +297,7 @@ fun InterludeDots(
         val radius = size.height * 0.22f
         repeat(3) { i ->
             val local = when {
-                effects.animationEnabled -> {
+                settings.lyricAnimationEnabled -> {
                     // 每个点错开一拍，呼吸幅度按强度缩放
                     val wave = 1f - abs(phase - i).coerceIn(0f, 1f)
                     0.35f + 0.65f * wave * intensity
@@ -323,25 +322,22 @@ fun InterludeDots(
  * linesKey 已变、照常入场。
  */
 @Composable
-fun Modifier.lyricEntrance(
-    linesKey: Any,
-    effects: LyricEffects,
-    surface: String = "lyrics",
-): Modifier {
+fun Modifier.lyricEntrance(linesKey: Any, surface: String = "lyrics"): Modifier {
+    val settings = LocalYieYuTokens.current.settings
     val alreadyPlayed = LyricEntrancePlayed.lastKey(surface) == linesKey
     val progress = remember(linesKey, surface) {
         Animatable(if (alreadyPlayed) 1f else 0f)
     }
-    LaunchedEffect(linesKey, surface, effects.animationEnabled) {
+    LaunchedEffect(linesKey, surface, settings.lyricAnimationEnabled) {
         when {
-            alreadyPlayed || !effects.animationEnabled -> progress.snapTo(1f)
+            alreadyPlayed || !settings.lyricAnimationEnabled -> progress.snapTo(1f)
             else -> {
                 LyricEntrancePlayed.markPlayed(surface, linesKey)
                 progress.snapTo(0f)
                 progress.animateTo(
                     targetValue = 1f,
                     animationSpec = tween(
-                        durationMillis = (420 * effects.intensity)
+                        durationMillis = (420 * settings.lyricAnimationIntensity)
                             .toInt().coerceAtLeast(120),
                     ),
                 )
@@ -350,7 +346,7 @@ fun Modifier.lyricEntrance(
     }
     return this.graphicsLayer {
         alpha = progress.value
-        translationY = (1f - progress.value) * 24f * effects.intensity
+        translationY = (1f - progress.value) * 24f * settings.lyricAnimationIntensity
     }
 }
 
@@ -399,29 +395,30 @@ fun Modifier.lyricFocusLayer(
     distance: Int,
     alpha: State<Float>,
     scale: State<Float>,
-    effects: LyricEffects,
     holdRadius: Boolean = false,
     instantRadius: Boolean = false,
 ): Modifier {
-    val maxDp = effects.depthBlurMaxDp
+    val settings = LocalYieYuTokens.current.settings
+    val enabled = settings.lyricAnimationEnabled && settings.lyricDepthBlurEnabled
+    val maxDp = settings.lyricDepthBlurMaxDp
     val rawTarget = when {
-        effects.depthBlurEnabled -> LyricTiming.depthBlurRadiusDp(
+        enabled -> LyricTiming.depthBlurRadiusDp(
             distance = distance,
             maxDp = maxDp,
-            falloff = effects.depthBlurFalloff,
-            distanceLines = effects.blurDistanceLines,
+            falloff = settings.lyricDepthBlurFalloff,
+            distanceLines = settings.lyricBlurDistanceLines,
         )
         else -> 0f
     }
     // 浏览清晰：手动滚动时清零；关掉则手动也保持梯度
     val effectiveTarget = when {
-        holdRadius && effects.browseClearEnabled -> 0f
+        holdRadius && settings.lyricBrowseClearEnabled -> 0f
         else -> rawTarget
     }
     val target = quantizeBlurTier(effectiveTarget)
     // 首次出现直接落在目标半径（入场动画负责淡入），之后换行才对焦过渡
     val radius = remember { Animatable(target) }
-    LaunchedEffect(target, holdRadius, instantRadius, effects.intensity) {
+    LaunchedEffect(target, holdRadius, instantRadius, settings.lyricAnimationIntensity) {
         when {
             // 手动滚动中快速落到目标档（清零或保持梯度）；停稳后 tween 回去
             holdRadius -> radius.animateTo(
@@ -430,17 +427,17 @@ fun Modifier.lyricFocusLayer(
             )
             // 程序跟随中：等 ripple 级联延迟到点再落档，
             // 与行位移/透明度同口径出发，不抢跑也不拖后
-            instantRadius && effects.animationEnabled -> {
+            instantRadius && settings.lyricAnimationEnabled -> {
                 delay(
                     lyricRippleDelayMs(
                         distance = distance,
-                        staggerDelayMs = effects.staggerDelayMs,
-                        enabled = effects.staggerEnabled,
+                        staggerDelayMs = settings.lyricStaggerDelayMs,
+                        enabled = settings.lyricStaggerScrollEnabled,
                     ),
                 )
                 radius.snapTo(target)
             }
-            instantRadius || !effects.animationEnabled -> radius.snapTo(target)
+            instantRadius || !settings.lyricAnimationEnabled -> radius.snapTo(target)
             radius.value != target -> radius.animateTo(
                 targetValue = target,
                 animationSpec = tween(
@@ -448,14 +445,14 @@ fun Modifier.lyricFocusLayer(
                     // 清→糊慢一点，退场不抢眼
                     durationMillis = when {
                         target < radius.value ->
-                            (260 * effects.intensity).toInt().coerceIn(120, 320)
+                            (260 * settings.lyricAnimationIntensity).toInt().coerceIn(120, 320)
                         else ->
-                            (380 * effects.intensity).toInt().coerceIn(150, 480)
+                            (380 * settings.lyricAnimationIntensity).toInt().coerceIn(150, 480)
                     },
                     delayMillis = lyricRippleDelayMs(
                         distance = distance,
-                        staggerDelayMs = effects.staggerDelayMs,
-                        enabled = effects.staggerEnabled,
+                        staggerDelayMs = settings.lyricStaggerDelayMs,
+                        enabled = settings.lyricStaggerScrollEnabled,
                     ).toInt(),
                 ),
             )

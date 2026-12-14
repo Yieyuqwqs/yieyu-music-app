@@ -308,14 +308,14 @@ class ThemeSettingsCodecTest {
             settings,
             ThemeSettingsCodec.decode(ThemeSettingsCodec.encode(settings)),
         )
-        assertEquals(15, ThemeSettings.CURRENT_SCHEMA_VERSION)
+        assertEquals(14, ThemeSettings.CURRENT_SCHEMA_VERSION)
     }
 
     @Test
     fun lyricDisplaySettingsV11_oldDataDefaults() {
         // v10 数据没有歌词显示设置组：逐项回退默认并升到 v11
         val old = ThemeSettingsCodec.decode("schemaVersion=10\nblurRadiusDp=10")
-        assertEquals(15, old.schemaVersion)
+        assertEquals(14, old.schemaVersion)
         assertEquals(null, old.lyricSungColorArgb)
         assertEquals(null, old.lyricUnsungColorArgb)
         assertEquals(true, old.lyricOriginalEnabled)
@@ -403,7 +403,7 @@ class ThemeSettingsCodecTest {
         val migrated = ThemeSettingsCodec.decode(
             "schemaVersion=12\nlyricCenterOffsetPercent=50",
         )
-        assertEquals(15, migrated.schemaVersion)
+        assertEquals(14, migrated.schemaVersion)
         assertEquals(0f, migrated.lyricCenterOffsetPercent)
         // v13 只清偏移的漏网：参照停在歌词区域中心、基准停在
         // 歌词区域，偏移为 0 落点仍在屏幕中心下方，v14 三项齐清
@@ -413,7 +413,7 @@ class ThemeSettingsCodecTest {
                 "\nlyricCenterBasis=LYRIC_AREA" +
                 "\nlyricCenterOffsetPercent=20",
         )
-        assertEquals(15, trapped.schemaVersion)
+        assertEquals(14, trapped.schemaVersion)
         assertEquals(
             LyricCenterReference.APP_WINDOW,
             trapped.lyricCenterReference,
