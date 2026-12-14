@@ -48,8 +48,7 @@ object EmotionCurve {
         var lyricSegments = 0
         val segments = (0 until count).map { index ->
             val start = index * segmentMs
-            val end = listOf((index + 1) * segmentMs, duration)
-                [(index == count - 1).asBit()]
+            val end = listOf((index + 1) * segmentMs, duration)[(index == count - 1).asBit()]
             val inSegment = sorted.filter { it.timeMs in start until end }
             if (inSegment.isNotEmpty()) lyricSegments++
             val score = scoreLines(inSegment, (end - start) / 1000f)
