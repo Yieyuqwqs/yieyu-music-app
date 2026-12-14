@@ -1,7 +1,5 @@
 //! 普通 cargo test 单测：期望值按 main.rs 原函数语义逐例手推（不是拿模型输出回填），
-//! 钉住模型与原函数的等价性；末尾的确定性伪随机 fuzz 在 debug 溢出检查下
-//! 对任意畸形字节串断言与 Kani harness 相同的不变量（长度可超 Kani 界，
-//! 补的是「同一循环结构在更长输入上也不崩」的经验证据，不是证明）。
+//! 钉住模型与原函数的等价性。
 
 use selfcheck_formal_kani::{body_range_model, mask_source_model, nested_comment_scan_model};
 

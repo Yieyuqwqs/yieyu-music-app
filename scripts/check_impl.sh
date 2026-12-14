@@ -12,8 +12,7 @@ ok()   { printf 'ok    %s\n' "$*"; }
 IFACE=core/player/src/main/java/com/yieyu/core/player/MusicPlayer.kt
 IMPL=core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt
 # 成员名要含下划线/数字，且 companion object 段不是接口成员：
-# 以前 grep 只取 [a-zA-Z]+，companion 里的 EMPTY_POSITION_MS 被截成
-# EMPTY 并误判为"接口成员未实现"。先按花括号深度剔掉 companion 段再提取。
+# 以前 grep 只取 [a-zA-Z]+。
 sed -n '/^interface MusicPlayer/,/^}/p' "$IFACE" \
   | awk '
       skipping {

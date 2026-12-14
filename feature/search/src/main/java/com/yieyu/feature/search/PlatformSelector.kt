@@ -25,14 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.repository.MusicPlatform
 
-/**
- * 顶部平台行：左边是当前平台，右边是「更换」。
- * 两处都可点，展开后用 [PlatformMenu] 贴在它下面。
- *
- * [onCoordinates] 把本行的 LayoutCoordinates 交给调用方：
- * 下拉卡片的位置由调用方用 `box.localPositionOf(row, …)` 算，比钉死 dp 稳
- * （Compose 1.7 里没有 `positionInParent()`，别再用它）。
- */
+/** 顶部平台行：左边是当前平台，右边是「更换」。两处都可点，展开后用 [PlatformMenu] 贴在它下面。 */
 @Composable
 internal fun PlatformRow(
     current: MusicPlatform,
@@ -88,14 +81,8 @@ internal fun PlatformScrim(
     )
 }
 
-/**
- * 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线。
- *
- * 每项下面标真实能力（[MusicPlatform.capabilityNote]）：
- * 可搜索·可播放 / 降级搜索·可播放 / 可搜索·暂不可播放 / 未接入。
- * 能搜的（含降级与可搜不可播）都可选；未接入的灰掉，点了给如实说明，
- * 避免用户选了之后搜不到还以为坏了。
- */
+/** 展开的平台列表：白底圆角卡片，当前项高亮，无分隔线。每项下面标真实能力（[MusicPlatform.
+ * capabilityNote]）：可搜索·可播放 / 降级搜索·可播放 / 可搜索·暂不可播放 / 未接入。 */
 @Composable
 internal fun PlatformMenu(
     current: MusicPlatform,

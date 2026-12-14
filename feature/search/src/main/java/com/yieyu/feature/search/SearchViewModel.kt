@@ -74,11 +74,7 @@ class SearchViewModel @Inject constructor(
         dispatch(SearchIntent.RefreshFavorites)
     }
 
-    /**
-     * 搜索类 Intent 在 dispatch 当下同步启动/取消任务，参数取 reduce 后的状态快照。
-     * Reducer 拒绝的（连按回车、加载中再点加载更多）在这里直接不发请求——
-     * 以前 process 无条件执行，守卫等于没设。
-     */
+    /** 搜索类 Intent 在 dispatch 当下同步启动/取消任务，参数取 reduce 后的状态快照。 */
     override fun onDispatch(
         intent: SearchIntent,
         before: SearchUiState,
@@ -323,12 +319,8 @@ class SearchViewModel @Inject constructor(
                             platform = platform,
                         ),
                     )
-                    // 秒播预解析：第一页结果被接受后，防抖一小段时间
-                    // 再预解析排在最前的候选（节流/计费口径在播放器内）。
-                    // 防抖是为了躲开「结果刚出用户立刻改词重搜」——
-                    // 那批结果根本不会被点，预解析纯属浪费解析通道。
-                    // 用户若在防抖内就点歌，点击解析与预解析同 key
-                    // single-flight，不会重复打网络，也不比现在慢。
+                    // 秒播预解析：第一页结果被接受后，防抖一小段时间再预解析排在最前的候选（节流/计费口径在播放器内）。防抖是为了
+                    // 躲开「结果刚出用户立刻改词重搜」——那批结果根本不会被点，预解析纯属浪费解析通道。
                     if (page == 1 && songs.isNotEmpty() &&
                         currentState().requestId == requestId
                     ) {
@@ -375,11 +367,8 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 目录搜索（歌手/专辑/歌单）：与歌曲搜索共用同一个 searchJob 与代次，
-     * 切类型/改词取消在途请求；失败走同一条 Failed（首屏留旧结果、
-     * 加载更多停自动重试），不连环重试打接口。
-     */
+    /** 目录搜索（歌手/专辑/歌单）：与歌曲搜索共用同一个 searchJob 与代次，切类型/改词取消在途请求；
+     * 失败走同一条 Failed（首屏留旧结果、加载更多停自动重试），不连环重试打接口。 */
     private fun startCatalogSearch(
         page: Int,
         keyword: String,

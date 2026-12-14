@@ -1,19 +1,5 @@
 #!/bin/sh
 # 取混响的脉冲响应（IR）—— 构建前执行，不把 wav 提交进仓库。
-#
-# 为什么这么做（和 Steam Audio 同一套思路）：
-#   · 13 个 IR 共 6.5MB，进仓库会让每次 clone 都变重
-#   · 但我们不"编空壳糊弄"：取不到就**明确打印降级原因**，
-#     由 C++ 侧回退到内置算法混响（见 PLAN.md「混响为什么先做 FDN」）
-#
-# 来源：用户自己的仓库 Yieyuqwqs/Yieyu-music（原出处 OpenAIR，CC BY 3.0）
-#   仓库内路径：android/sound-effects/src/main/assets/lx_sound_effects/
-#   ⚠ 上游 lyswhut/lx-music-mobile 没有这批文件，别改回去（实测 404）
-#
-# 用法：sh scripts/fetch-ir.sh [--check]
-#   --check  只校验现有文件，不下载（CI 缓存命中时用）
-#
-# 退出码永远是 0：取不到不是构建失败，而是"这轮构建没有真 IR"。
 
 BASE_URL="${YIEYU_IR_BASE:-https://raw.githubusercontent.com/Yieyuqwqs/Yieyu-music/main/android/sound-effects/src/main/assets/lx_sound_effects}"
 DEST="app/src/main/assets/ir"

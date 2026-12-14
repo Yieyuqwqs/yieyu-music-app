@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-/*
- * 开工第一条命令：把"我现在看到的世界"固化下来，给 push 当凭据。
- *
- * 它做的事（每件都是我那四次翻车的对应物）：
- * 1. 远端 HEAD 是什么（防止我在过期世界里干活）
- * 2. 关键文档有没有被改过（verify-docs；改过就必须一起推）
- * 3. 清单的 ✅ 拿不拿得出证据（status.mjs；勾了没证据 = LIE）
- * 4. 最近一次 CI 的结论（不猜"应该绿了吧"）
- *
- * 跑完写 .verify/begin.json，push 闸门（tools/gate.mjs）读它：
- * 没有/过期/HEAD 不一致/清单 LIE/漂移没推 → 拒绝推送。
- */
+/* 开工第一条命令：把"我现在看到的世界"固化下来，给 push 当凭据。 */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';

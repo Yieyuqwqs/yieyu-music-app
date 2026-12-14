@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-/*
- * 一条命令验完：本地静态检查 → 等 CI（含模拟器仪器测试）→ 出文字结论。
- *
- * 存在的理由：这台手机上没有编译器，判断"我的改动对不对"完全依赖 CI。
- * 之前每轮都要手写一堆 curl/node 去看 job 状态、翻测试报告 HTML —— 那是纯消耗。
- * 现在把整条链固化成脚本，输出只有两种东西：通过/失败，以及失败时的原文。
- *
- * 用法：
- *   node tools/verify.mjs local          # 只跑本地静态检查（selfcheck + audit）
- *   node tools/verify.mjs ci [秒]        # 等最近一次 run（默认 900s），出结论
- *   node tools/verify.mjs ci fast [秒]   # 只等 compile 与 test（不等 release/模拟器）
- *   node tools/verify.mjs all            # local + ci fast
- *
- * 令牌：$GH_TOKEN 或 ~/.ghtoken
- */
+/* 一条命令验完：本地静态检查 → 等 CI（含模拟器仪器测试）→ 出文字结论。存在的理由：这台手机上没有编译器，
+ * 判断"我的改动对不对"完全依赖 CI。 */
 import { execSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';

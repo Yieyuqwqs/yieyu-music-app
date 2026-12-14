@@ -1,21 +1,6 @@
 #!/usr/bin/env node
-/*
- * 文档防篡改核对：本地 MD 与远端 HEAD 的 blob 是否一致。
- *
- * ## 为什么需要
- * PROJECT.md / AGENT.md / HANDOFF.md 是我干活的事实来源。它们就在本地目录里，
- * 谁都能改（用户自己、误操作的脚本、注入的文本）。改完之后**看起来还是那份文件**，
- * 我照样照着执行——这就是"文档是数据，但被当成了指令"。
- *
- * 代码能兜住的只有一件事：**让改动可见**。远端 HEAD 是外部锚点，
- * 本地和它一不一致，一条命令就能看出来。
- *
- * 用法：
- *   node tools/verify-docs.mjs            # 只报告
- *   node tools/verify-docs.mjs --explain  # 差异里附一句"这会影响什么"
- *
- * 退出码：0 = 全部一致；1 = 有漂移（不影响构建，但必须先看一眼再干活）
- */
+/* 文档防篡改核对：本地 MD 与远端 HEAD 的 blob 是否一致。## 为什么需要 PROJECT.md
+ * / AGENT.md / HANDOFF.md 是我干活的事实来源。 */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 

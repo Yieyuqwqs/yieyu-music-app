@@ -1,7 +1,4 @@
 // 本地静态自检（Rust 版）：词法级扫描 + 跨文件符号表 + 每条规则的自我测试。
-// 由原 Node 版等价迁移：规则、消息、输出、退出码保持一致；
-// 二进制由 scripts/preflight.sh 按源码哈希缓存，首次编译慢、之后直接跑缓存。
-// 用法：selfcheck [--selftest|--hints|--verbose]（在仓库根目录运行）
 #![allow(non_snake_case)]
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -58,33 +55,8 @@ fn exec_sync_result(cmd: &str) -> Result<String, String> {
 fn lines_of(text: &str) -> Vec<String> { text.split('\n').map(|s| s.to_string()).collect() }
 
 // 本地静态自检 v2：词法级扫描 + 跨文件符号表 + 每条规则的自我测试。
-//
-// ## 为什么是"词法级"而不是正则扫原文
-// 正则扫原文最典型的漏/误报来源是**字符串和注释里的内容被当成代码**：
-//  - 我在测试里写了一句 JSON "{不是json" 就让 preflight 的括号统计误报（少一个右括号）
-//  - 字符串里出现 $countB 是 bug，但注释里写 "$countB" 不是
-// 所以先把源码"脱敏"：字符串、字符字面量、行/块注释、模板里的 ${...} 内容全部替换成空格，
-// 长度保持不变（行列号不变），结构类规则全部跑在脱敏文本上。
-//
-// ## 规则怎么保证不漏
-// 每条规则都配一个自测用例：注入一份"应该有病"的样本，断言规则必须报出来；
-// 再注入一份"不该有病"的样本，断言不报。用 --selftest 跑，CI 每次都会跑。
-// 一个永远不响的检查比没有检查更危险——它会让人以为已经查过了。
-//
-//
-// ## 硬规矩（别人接手也照这个做）
-// 每修好一个 bug，**必须**在这里加一条规则或一个自测用例。
-// 理由很朴素：这类错误都不是"想不明白"，而是"记不住"。
-// 加规则的成本是 20 行，重新踩一次的成本是一轮 CI（5 分钟）+ 一次误判。
-// 已经有规则的，就先想能不能把现有规则扩到覆盖它，避免规则数量膨胀。
-// 用法：
-//   sh scripts/selfcheck.sh           # 扫本仓库（首次编译 Rust 后走缓存二进制）
-//   sh scripts/selfcheck.sh --selftest # 只跑规则自测
-//   sh scripts/selfcheck.sh --verbose  # 打印跳过的规则
 
-// ---------------------------------------------------------------------------
 // 词法脱敏
-// ---------------------------------------------------------------------------
 
 /// 把字符串/字符/注释的内容替换成空格（保持长度与换行），
 /// 这样 `"$countB"` 这种字符串内容不会被结构规则看到，而行列号不变。
@@ -273,9 +245,7 @@ fn maskComments(text: &str) -> String {
 
 // linesOf 由主文件提供为 lines_of(text) -> Vec<String>（按 '\n' 切分）。
 
-// ---------------------------------------------------------------------------
 // 规则实现（都是纯函数：喂文本，返回问题数组）——这样才测得到
-// ---------------------------------------------------------------------------
 
 /// 规则 1：Kotlin 字符串模板把标识符吞掉（"$countB" 想写 "${count}B"）
 #[allow(non_snake_case)]
@@ -431,12 +401,8 @@ fn checkBraceBalance(path: &str, masked: &str) -> Vec<Problem> {
     Vec::new()
 }
 
-/// 规则 5：非 suspend 函数里调用 suspend 函数。
-/// 真实案例：detailCached() 少写 suspend，里面调了 suspend 的 netease.playlistDetail()。
-///
-/// 关键难点：`viewModelScope.launch { … }` 这种协程构建器的 lambda **本身就是 suspend 上下文**，
-/// 里面的 suspend 调用完全合法。所以扫描函数体时必须知道"是不是在协程 lambda 里"。
-/// 第一版没做这个判断，一次扫出 116 条误报 —— 噪声会让人直接忽略所有报错。
+/// 规则 5：非 suspend 函数里调用 suspend 函数。真实案例：detailCached() 少写 suspend，
+/// 里面调了 suspend 的 netease.playlistDetail()。
 #[allow(non_snake_case)]
 fn checkMissingSuspend(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -610,18 +576,8 @@ fn checkMissingSuspend(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-/// 规则 6：public 声明暴露 internal 类型（Kotlin 编译期报 "public exposes internal type"）
-///
-/// 只抓真 public 暴露，所以必须认可见性与作用域（以前逐行扫，误报了三类）：
-///  - private object 里的 public 成员（NativeGuard 的 NativeReaper.register）——
-///    有效可见性是 private；
-///  - private fun 本身的参数（BackupCodec.checksumOf）；
-///  - internal data class 的多行构造参数（BackupFileDto.payload）——
-///    参数行本身没有 internal 字样，可见性在声明头那一行。
-/// 因此扫描时维护花括号作用域栈与括号（声明头）栈，每层记它的可见性；
-/// 任一层是 private/internal，里面的类型使用就不算暴露。
-/// 注意 public 构造器的 private val 参数仍算暴露（构造器本身是 public，
-/// 调用方得先拿到 internal 类型才能构造），不能因为参数带 private 就放行。
+/// 规则 6：public 声明暴露 internal 类型（Kotlin 编译期报 "public
+/// exposes internal type"）；只抓真 public 暴露。
 #[allow(non_snake_case)]
 fn checkInternalExposure(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -757,9 +713,8 @@ fn checkInternalExposure(files: &[SourceFile]) -> Vec<Problem> {
                 pendingVis = headVis;
                 pendingAge = 0;
             } else if pendingVis.is_some() && parenStack.is_empty() {
-                // 参数表已闭合且本行没有类体 {（上面已消费的话 pendingVis 为 None）：
-                // 说明没有类体，别让 pending 泄漏到下一个声明的作用域上。
-                // 无参数表的声明头（internal class Foo : Bar 续行）多宽限一行。
+                // 参数表已闭合且本行没有类体 {（上面已消费的话 pendingVis 为 None）：说明没有类体，
+                // 别让 pending 泄漏到下一个声明的作用域上。
                 pendingAge += 1;
                 if line.contains(')') || pendingAge > 1 {
                     pendingVis = None;
@@ -830,9 +785,8 @@ fn checkUnresolvedImports(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-/// 规则 8：feature 层引用 state.<字段> 必须真的在 UiState 里
-/// 真实案例：给 domain 的 PlaybackState 加了 audioDebug，却没加到 PlayerUiState，
-/// 编译报 Unresolved reference。
+/// 规则 8：feature 层引用 state.<字段> 必须真的在 UiState 里真实案例：
+/// 给 domain 的 PlaybackState 加了 audioDebug。
 #[allow(non_snake_case)]
 fn checkStateFields(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -973,9 +927,6 @@ fn checkMissingUnitImport(path: &str, masked: &str) -> Vec<Problem> {
 }
 
 /// 规则 13：reducer 里同步了 playback.<字段>，UI 状态里却没有这个字段。
-/// 真实案例：给 domain 的 PlaybackState 加了 audioDebug、也在 reducer 里同步了，
-/// 却忘了加到 PlayerUiState —— 编译报 Unresolved reference。
-/// 这条是精确规则：只看 `intent.playback.<f>` 的用法与 UiState 字段集合。
 #[allow(non_snake_case)]
 fn checkPlaybackStateSync(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -1070,8 +1021,6 @@ fn checkPlaybackStateSync(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 /// 规则 14：C/C++ 里的 #include "x.h" 必须能找到文件。
-/// 真实场景：Steam Audio 的头是构建前下载到 cpp/include/ 的，
-/// 一旦忘了把该目录加进 CMake 的 include 路径，编译就报找不到头文件 —— 白等一轮 CI。
 #[allow(non_snake_case)]
 fn checkIncludeResolvable(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -1118,14 +1067,6 @@ fn checkIncludeResolvable(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 /// 规则 15：音频线程回调里访问 ExoPlayer（或跨线程回调里做事）。
-///
-/// 真实案例：`onDebug = { line -> refreshAudioDebug() }` —— onDebug 跑在音频线程上，
-/// 里面读 exoPlayer.playbackState 会抛 IllegalStateException（Media3 有线程亲和性），
-/// 被包成 ERROR_CODE_FAILED_RUNTIME_CHECK(1004)，直接把播放打断。
-/// 表现出来就是"点了播放没声音、播放器停在 IDLE"。
-///
-/// 判定：`onDebug = {` / `onSpectrum = {` 这类"音频线程回调"的块内部，
-/// 不许出现 exoPlayer. / _state. / refreshAudioDebug( 这类只属于播放线程的东西。
 #[allow(non_snake_case)]
 fn checkAudioThreadSafety(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -1173,13 +1114,8 @@ fn checkAudioThreadSafety(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-/// 规则 16：core:native 的 main 源码里不许直接 import android.*（除非显式标注放行）。
-///
-/// 真实案例：SpectrumAudioProcessor.onFlush() 里调了 android.os.SystemClock.elapsedRealtime()，
-/// 这个类有**纯 JVM 单测**，而单元测试里 android.* 是 "not mocked" —— 一调就抛，
-/// 8 个测试全部失败（看起来像"全都坏了"，其实只是一行 Android 调用）。
-///
-/// 需要 Android 依赖时，在文件里写一行 `// ALLOW_ANDROID:` 说明理由即可放行。
+/// 规则 16：core:native 的 main 源码里不许直接 import android.*（除非显式标注放行）；
+/// ALLOW_ANDROID:。
 #[allow(non_snake_case)]
 fn checkNoAndroidInNativeMain(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -1272,11 +1208,6 @@ fn checkJniSymbols(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 /// 规则 18：`}` 后面直接跟 `= xxx`（Kotlin 里永远非法）。
-///
-/// 真实案例：用脚本给接口加默认实现时，把原来 `fun f() = Unit` 的表达式体
-/// 拼到了新函数的 `}` 后面，变成 `} = Unit`，编译报
-/// "Expecting member declaration"。这类错误自检抓不到（没编译器），
-/// 但形态是确定的，所以单独判一条。
 #[allow(non_snake_case)]
 fn checkBraceEq(path: &str, masked: &str) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -1304,13 +1235,6 @@ fn checkBraceEq(path: &str, masked: &str) -> Vec<Problem> {
 }
 
 /// 规则 19：用了 Compose 布局组件却没 import。
-///
-/// 真实案例：给调音面板加「味精」一节时用了 `Row(`，
-/// 但 import 只补了 Switch/Spacer/width，漏了 Row，
-/// 编译报 "Unresolved reference 'Row'"，后面还跟一串
-/// "@Composable invocations can only happen from the context..." 的连坐错误。
-///
-/// 这些组件名几乎不会在别处出现，按"用了就必须 import"判即可。
 const COMPOSE_LAYOUT_NAMES: [&str; 7] = [
     "Row",
     "Column",
@@ -1367,13 +1291,6 @@ fn checkComposeImports(path: &str, masked: &str) -> Vec<Problem> {
 }
 
 /// 规则 20：文档漂移 —— 文档里引用的脚本/工具必须真的存在。
-///
-/// 真实风险：HANDOFF/AGENT 里写了 `node tools/verify.mjs`，
-/// 哪天脚本改名或删掉，接手的人照着敲就是一串 ENOENT，
-/// 而且没人会想到"文档写错了"。文档越权威，漂移越坑。
-///
-/// 只检查**带目录前缀**的引用（tools/… 、scripts/…），
-/// 这样不会误报普通的路径描述。
 #[allow(non_snake_case)]
 fn checkDocsDrift() -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
@@ -1422,20 +1339,13 @@ fn checkDocsDrift() -> Vec<Problem> {
     problems
 }
 
-/// 规则 21：同一个函数里，`val` 被 `++` / `--` / `+=` 改 —— 编译必红。
-///
-/// 真实来历：CI #402。我给统计加了个 `val calls`，而函数里早有一个调试计数器
-/// 也叫 `calls`（`calls++`），于是那两行 `calls++` 变成了"给 val 赋值"，
-/// 编译直接失败。这类撞名自己看不出来，编译器会告诉你，但那要等一轮 CI。
-///
-/// 只在一个函数体内比对名字，避免不同函数里各用 `i` 的误报。
+/// 规则 21：同一个函数里，`val` 被 `++` / `--` / `+=` 改 —— 编译必红。真实来历：
+/// CI #402。
 #[allow(non_snake_case)]
 fn checkShadowedVal(file: &str, masked: &str) -> Vec<Problem> {
     let mut problems: Vec<Problem> = Vec::new();
     let lines = lines_of(masked);
     // 只抓 ++ / -- ：对 val 一定非法。
-    // `+=` 不能抓 —— `val list = mutableListOf<Int>(); list += 1` 是合法的
-    // （MutableList.plusAssign），抓它会误报（实测在本仓库就误报 2 处）。
     let inc = r"(\+\+|--)";
 
     let funLine = regex(r"(?-u:\b)fun\s+");
@@ -1509,15 +1419,8 @@ fn checkShadowedVal(file: &str, masked: &str) -> Vec<Problem> {
     }
     problems
 }
-// 规则 22：Markdown 表格被劈开。
-//
-// 真实来历：我用符号锚点替换表格行时，替进去的内容自带换行，把一行劈成两行
-// （`| `tools/edit.mjs` |` 换行再接 ` 说明 | 用法 |`）。渲染出来表格就断了，
-// 但 Markdown 源码看着"差不多"，肉眼极难发现——我自己连中三次。
-//
-// 判据（只看结构性断裂，不猜内容）：
-//   A. 表格行后面紧跟一行"续行"（以空格开头且不是 | ），再后面又是表格行
-//   B. 两行表格之间隔了一个空行，空行之后又继续表格
+// 规则 22：Markdown 表格被劈开。真实来历：我用符号锚点替换表格行时，替进去的内容自带换行，
+// 把一行劈成两行（`| `tools/edit.mjs` |` 换行再接 ` 说明 | 用法 |`）。
 pub const DOC_FILES: &[&str] = &[
     "PROJECT.md",
     "STABILITY.md",
@@ -1577,13 +1480,8 @@ fn checkMarkdownTables(file: &str, text: &str) -> Vec<Problem> {
     problems
 }
 
-// 规则 23：CMakeLists 里列出的源文件必须存在。
-//
-// 真实来历：CI #407 报 "Cannot find source file: dsp/reverb_abi.cpp"。
-// 根因不是 CMake 写法错，而是我本地有那个文件、**忘了提交**。
-// CMake 的报错埋在几百行日志里，看着像配置问题，实际是"文件不在仓库里"。
-//
-// 这条规则在 CI 里会直接说清缺哪个文件，省一轮排查。
+// 规则 23：CMakeLists 里列出的源文件必须存在。真实来历：
+// CI #407 报 "Cannot find source file: dsp/reverb_abi.cpp"。
 #[allow(non_snake_case)]
 fn checkCmakeSources() -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -1614,9 +1512,7 @@ fn checkCmakeSources() -> Vec<Problem> {
     problems
 }
 
-// ---------------------------------------------------------------------------
 // 加载仓库
-// ---------------------------------------------------------------------------
 
 #[allow(non_snake_case)]
 fn listFiles() -> Vec<String> {
@@ -1652,17 +1548,9 @@ fn loadRepo() -> Vec<SourceFile> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
 // 汇总
-// ---------------------------------------------------------------------------
 
-// 规则 23：测试信号左右反相
-//
-// 症状：卷积/抽头的湿声恒为 0，断言永远测不出东西（测了等于没测）。
-// 根因：`ShortArray(n) { if (it % 2 == 0) 12000 else -12000 }` 这种"逐样本交替"，
-//      在交错立体声里等于每一帧左 +A、右 -A —— 即**左右完全反相**；
-//      而我们按单声道下混驱动 DSP，下混 (L+R)/2 正好是 0，等于没喂信号。
-// 防线：测试里出现这种插值直接判失败。要交替就按帧交替 (it / 2) % 2。
+// 规则 23：测试信号左右反相；症状：卷积/抽头的湿声恒为 0，断言永远测不出东西（测了等于没测）。
 #[allow(non_snake_case)]
 fn checkTestSignalPhase(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -1712,11 +1600,8 @@ fn checkTestSignalPhase(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 24：脚本里用 `grep "a\|b"`
-//
-// Android 的 grep 是 toybox 实现，**不支持 \| 交替**，而且不报错——
-// 静默返回 0 结果，看起来就像"代码里没有这个东西"。
-// 这一条曾让我误判"探针没写进文件"，白烧一轮排查。
+// 规则 24：脚本里用 `grep "a\|b"`；Android 的 grep 是 toybox 实现，不支持 \| 交替，
+// 而且不报错——静默返回 0 结果，看起来就像"代码里没有这个东西"。
 #[allow(non_snake_case)]
 fn checkShellGrepAlternation() -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -1748,12 +1633,8 @@ fn checkShellGrepAlternation() -> Vec<Problem> {
     problems
 }
 
-// 规则 25：卷积诊断数组长度三处不一致
-//
-// convDebug 的探针要同时改三处：Kotlin 的 `IntArray(N)`、
+// 规则 25：卷积诊断数组长度三处不一致；convDebug 的探针要同时改三处：Kotlin 的 `IntArray(N)`、
 // C ABI 的 `int values[N]`、JNI 的 `jint values[N]`。
-// 少改一处不会编译失败，只会让新探针**静默读成 0**——
-// 这次排查中我连踩两回（5→8→10）。所以让它机械地对齐。
 #[allow(non_snake_case)]
 fn checkConvDebugConsistency(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -1824,11 +1705,8 @@ fn checkConvDebugConsistency(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 26：主线程阻塞原语
-//
-// "点了没反应"最常见的根因不是触摸延迟，而是主线程被 IO/阻塞调用占住：
-// 输入事件只能排队，`wq` 越堆越长，最后一律表现为"卡手"。
-// 所以这三个原语在主代码（非测试）里出现即失败，要阻塞就明写豁免标记。
+// 规则 26：主线程阻塞原语；"点了没反应"最常见的根因不是触摸延迟，而是主线程被 IO/阻塞调用占住：输入事件只能排队，
+// `wq` 越堆越长，最后一律表现为"卡手"。
 #[allow(non_snake_case)]
 fn checkMainThreadBlocking(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -1889,11 +1767,8 @@ fn checkMainThreadBlocking(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 27：普通滚动不要开无缓冲分发
-//
-// `View.requestUnbufferedDispatch()` 只适合手写/绘画那种局部增量场景。
-// 普通列表滚动开它，会失去系统重采样、增加唤醒与分发压力，观感反而更抖。
-// 真需要时写 `// selfcheck-allow: unbuffered-dispatch` 说明理由。
+// 规则 27：普通滚动不要开无缓冲分发；`View.requestUnbufferedDispatch()`
+// 只适合手写/绘画那种局部增量场景。
 #[allow(non_snake_case)]
 fn checkUnbufferedDispatch(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -1931,15 +1806,8 @@ fn checkUnbufferedDispatch(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 34：31 段曲线表必须逐组 31 个值、且不越界
-//
-// 真实事故形态：往 C++ 曲线表里手写 31 个数，少打一个（或删掉一个 0）——
-// 后续所有段**整体错位一位**，编译照过、测试照过、声音只是"有点怪"。
-// 这类错误只能靠机器数：一组 31 个，少一个就报，报在第几组第几行。
-//
-// 同时守住"单一真相"：Kotlin 侧不许再按频率插值算曲线
-// （`hz <= 200 -> ...` 那种写法是 10 段时代的产物，31 段插值听感是塌的，
-//  而且会和 C 侧的中心频率表各写一套，改一处另一处不跟）。
+// 规则 34：31 段曲线表必须逐组 31 个值、且不越界；真实事故形态：往 C++ 曲线表里手写 31 个数，
+// 少打一个（或删掉一个 0）——后续所有段整体错位一位，编译照过、测试照过、声音只是"有点怪"。
 #[allow(non_snake_case)]
 fn checkEqPresets(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -2072,16 +1940,8 @@ fn checkEqPresets(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 36：模拟器仪器测试必须"抖得起"（CI #450）
-//
-// 起因：native job 报 `could not connect to TCP port 5554: Connection refused`——
-// 宿主 KVM 抖动，模拟器压根没起来，跟代码无关，但整条流水线判红。
-// 这类失败会让人**误以为是自己写错了**，然后去改一堆没问题的代码。
-//
-// 约定（缺一条就报）：
-// 1. 仪器测试步骤有 `emulator-boot-timeout`（冷启动慢时不至于 90 秒就判死）
-// 2. 第一次尝试 `continue-on-error: true`（不立刻判死）
-// 3. 存在重试步骤，条件是 `steps.emu-first.outcome == 'failure'`
+// 规则 36：模拟器仪器测试必须"抖得起"（CI #450）；起因：
+// native job 报 `could not connect to TCP port 5554: Connection refused`——宿主 KVM 抖动，模拟器压根没起来，跟代码无关，但整条流水线判红。
 #[allow(non_snake_case)]
 fn checkEmulatorRetry(files: &[SourceFile]) -> Vec<Problem> {
     let wf = files
@@ -2127,14 +1987,8 @@ fn checkEmulatorRetry(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 58：每个打包 APK 的 job 都必须先取混响 IR
-//
-// 真实事故（2026-12-12）：compile job 有 fetch-ir、release job 漏了，
-// 于是 debug 包 13 个房间 IR 齐全、正式包一个都没有。卷积预设在
-// 正式包里全回退算法内核（6..13 号参数还完全相同），用户换预设
-// 跟没换一样，而编译/单测/结构检查全绿——资产缺失不报错。
-// 约定：workflow 里凡是跑 assembleDebug/assembleRelease 的 job，
-// 必须在打包步骤之前出现 fetch-ir.sh。
+// 规则 58：每个打包 APK 的 job 都必须先取混响 IR；真实事故（2026-12-12）：
+// compile job 有 fetch-ir、release job 漏了。
 #[allow(non_snake_case)]
 fn checkIrFetchPerAssembleJob(files: &[SourceFile]) -> Vec<Problem> {
     let wf = files
@@ -2187,17 +2041,8 @@ fn checkIrFetchPerAssembleJob(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 35：androidTest 里的类型引用必须真的存在
-//
-// 起因（2026-11-30，CI #449）：测试里写了 `NativeLosslessProbe.Report`，
-// 而实际类型是顶层 `LosslessReport`。编译器先报"Unresolved reference 'Report'"，
-// 然后该变量后面每一个成员都跟着 unresolved——错误信息一片，很难一眼看出是类型名写错。
-// 更要命的是只有 native job 挂，白等一轮 CI。
-//
-// 只查"类型位置"（`:` / `is` / `as` / `->` 之后），所以
-// `NativeLosslessProbe.VERDICT_TRUE` 这种常量比较不会被误报。
-//
-// 宁可少报不可误报：只要这个名字在仓库任意类型里当过嵌套成员（可能来自继承），就放过。
+// 规则 35：androidTest 里的类型引用必须真的存在；起因（2026-11-30，CI #449）：
+// 测试里写了 `NativeLosslessProbe.Report`。
 #[allow(non_snake_case)]
 fn checkNestedTypeRefs(files: &[SourceFile]) -> Vec<Problem> {
     let kt: Vec<&SourceFile> = files.iter().filter(|f| f.path.ends_with(".kt")).collect();
@@ -2644,9 +2489,8 @@ fn run(files: &[SourceFile]) -> Vec<Problem> {
         problems.extend(checkClassLiteralImports(files));
         problems.extend(checkEngineNotLeakedToUi(files));
         problems.extend(checkMediaSessionCallbackHome(files));
-        // 注意：loadRepo 只加载 .kt/.cpp/.h/.yml/.sh，**不含 .md**。
-        // 上一版把清单检查挂在 sources 上，本地跑永远是绿的（假的安全性，selftest 却全过）。
-        // 这里必须自己读盘。
+        // 注意：loadRepo 只加载 .kt/.cpp/.h/.yml/.sh，
+        // 不含 .md。上一版把清单检查挂在 sources 上，本地跑永远是绿的（假的安全性，selftest 却全过）。这里必须自己读盘。
         let checklist: Vec<SourceText> = ["PROJECT.md"]
             .into_iter()
             .filter(|path| exists_sync(path))
@@ -2800,13 +2644,6 @@ fn run(files: &[SourceFile]) -> Vec<Problem> {
     })
 }
 // 规则 29：IR 资产的声道/采样率必须被卷积内核接受。
-//
-// 真实事故：13 个 IR 里有 3 个是 4 声道（含「大厅」bright-hall），
-// 而 `load_ir()` 只接受 1/2 声道 → 装载失败 → **静默回退算法混响**。
-// 界面上还是「大厅」，耳朵听到的是 Freeverb。这种"没报错但没生效"
-// 只有读 wav 头才能发现，所以做成规则：不依赖编译、不依赖真机。
-//
-// 接受集从 convolver.h 的条件里解析，改内核时规则自动跟着变。
 #[allow(non_snake_case)]
 fn checkIrAssets(entries: Option<&[IrEntry]>) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -2936,12 +2773,6 @@ fn listIrAssets() -> Vec<IrEntry> {
 }
 
 // 规则 30：会话层打开某内核时，必须同时打开内核自己的开关。
-//
-// 真实事故：`yieyu_session_set_hrtf` 只把 `session->hrtf_enabled` 设成 1，
-// 没调 `yieyu_hrtf_set_enabled(core, 1)`。内核那一层仍是"关=直通"，
-// 于是 hrtfReady=true、界面显示已开启，**一个块都没渲染**。
-// 仪器测试里的读数：hrtfDebug = 1, 0, 0, 0（可用=1，渲染块数=0）。
-// 这类"假的开着"只能靠交叉检查，所以固化成规则。
 const CORE_ENABLE_NAME: [(&str, &str); 6] = [
     ("hrtf", "hrtf"),
     ("vinyl", "vinyl"),
@@ -2992,13 +2823,6 @@ fn checkSessionEnableParity(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 // 规则 28：禁用"看起来该有、其实不存在"的 API。
-//
-// 为什么需要这条：`player.currentMetadata` 这种写法**语法完全合法**，
-// Kotlin 编译器要到编译期才报 `Unresolved reference`，而我本地没有 JDK/Gradle，
-// 只能等 CI 跑 3~5 分钟才知道。一个字母的代价是一整轮排队。
-// 所以把踩过的符号写进表里，本地零成本拦掉。
-//
-// 只放"确证不存在"的符号；拿不准的宁可不放——误报会让我习惯性忽略规则。
 const FORBIDDEN_APIS: [(&str, &str); 2] = [
     (
         r"\.currentMetadata(?-u:\b)",
@@ -3032,19 +2856,8 @@ fn checkForbiddenApi(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 31：Kotlin 块注释里出现「星号加斜杠」—— 注释会嵌套，一个收尾关不回来
-//
-// 真实事故（2026-11-30，CI #441 一次红掉四个 job）：
-// KDoc 里拿 app/src/main/assets/ir/*.wav 当通配符写。星号加斜杠在注释内部
-// 又开了一层注释；Kotlin 的块注释是可嵌套的，于是整个文档注释把后面的代码
-// 一起吃掉，编译器只在文件末尾报 "ReverbIr.kt:43:1 Unclosed comment"——
-// 那个行号跟真正出问题的地方毫无关系，翻代码只会越看越懵。
-//
-// 讽刺的是：我自己写这条规则的注释时也犯了同一个错（注释里写了收尾符号），
-// 当场把 selfcheck 本身弄崩——同一个坑半天内踩两次。
-//
-// 为什么规则 4（括号平衡）抓不到：它跑在脱敏文本上，而被吃掉的代码
-// 在脱敏后就是一片空白，括号依旧平衡。注释被吞，正是它安静的原因。
+// 规则 31：Kotlin 块注释里出现「星号加斜杠」—— 注释会嵌套，一个收尾关不回来；真实事故（2026-11-30，
+// CI #441 一次红掉四个 job）。
 #[allow(non_snake_case)]
 fn checkKotlinNestedComment(path: &str, original: &str) -> Vec<Problem> {
     if !path.ends_with(".kt") && !path.ends_with(".kts") {
@@ -3145,14 +2958,8 @@ fn checkKotlinNestedComment(path: &str, original: &str) -> Vec<Problem> {
     problems
 }
 
-// 规则 43：Manifest 允许明文流量时，代码里必须有默认拦截的守卫（安全姿势不许回退）。
-//
-// 背景：为了支持免证书的自建网关，Manifest 保留 usesCleartextTraffic="true"。
-// 这是个"能力"，不是"许可"——真正的许可由设置里的开关决定，默认关闭。
-// 有三处一起成立才算守住，任何一处被顺手改掉都不会编译失败，只会静默变危险：
-//   ① 领域接口默认 `allowCleartext(): Boolean = false`
-//   ② 存在拦截器且抛出可读错误（CleartextGuardInterceptor）
-//   ③ OkHttp 构建时真的挂上它（NetworkModule 里 addInterceptor）
+// 规则 43：Manifest 允许明文流量时，代码里必须有默认拦截的守卫（安全姿势不许回退）。背景：为了支持免证书的自建网关，
+// Manifest 保留 usesCleartextTraffic="true"。
 #[allow(non_snake_case)]
 fn checkCleartextGuard(manifestCleartext: bool, kotlinText: &str) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -3189,16 +2996,8 @@ fn checkCleartextGuard(manifestCleartext: bool, kotlinText: &str) -> Vec<Problem
     problems
 }
 
-// 规则 42：诊断探针必须有决策记录（P6 清理不许凭印象）。
-//
-// 事故背景：探针是"排查时救命、收尾时碍眼"的东西。
-// 没有决策记录时有两种后果，都很难看：
-//   ① 一刀删光 → 下次"没声音"又要从零重加，白烧一整轮
-//   ② 一个不删 → 内部结构常年暴露在接口里，release 包带着一堆 dbg_ 字段
-// 所以要求：被审计 ⑥ 列出来的每个探针标识符，都必须在 PROBES.md 有"保留/开关化/改名/删除"的决定。
-//
-// 判据：与 tools/audit.mjs 完全同一套（同正则、同阈值 ≥4），
-// 这样"审计列出来的"和"规则要求的"永远是同一批，不会各自漂移。
+// 规则 42：诊断探针必须有决策记录（P6 清理不许凭印象）。事故背景：探针是"排查时救命、
+// 收尾时碍眼"的东西。
 #[allow(non_snake_case)]
 fn checkProbeDecisions(probeFiles: &[ProbeFile], probesText: &str) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -3227,16 +3026,7 @@ fn checkProbeDecisions(probeFiles: &[ProbeFile], probesText: &str) -> Vec<Proble
     problems
 }
 
-// 规则 41：Manifest 里每个权限都必须在 PRIVACY.md 的**权限表**里有解释（发布合规）。
-//
-// 事故背景：加权限是最容易"顺手就做"的事——为了一行锁屏保活加 WAKE_LOCK，
-// 为了弹通知加 POST_NOTIFICATIONS。代码没人反对，但商店审核和用户看到的是
-// 一个"申请了六七个权限却说不清为什么"的应用。这类问题同样不会让测试变红。
-//
-// 为什么只认"表格行"：PRIVACY.md 里还有一段"我们没有申请这些权限"的说明，
-// 那段文字会把 CAMERA/READ_MEDIA_AUDIO 之类名字都写进去。若按"全文出现"判定，
-// 偷偷加一个媒体读取权限也不会报（这个漏洞在实现时当场被负向用例抓住）。
-// 所以只认 ## 三 节里以 | 开头的表格行：表格才是"用途 + 降级"的正式披露位置。
+// 规则 41：Manifest 里每个权限都必须在 PRIVACY.md 的权限表里有解释（发布合规）。
 #[allow(non_snake_case)]
 fn checkPermissionDisclosure(
     manifestPermissions: &[String],
@@ -3337,16 +3127,6 @@ fn checkPermissionDisclosure(
 }
 
 // 规则 40：用到第三方素材就必须有署名文件，且清单逐个覆盖（发布合规）。
-//
-// 事故背景：IR 是 OpenAIR 的 CC BY 3.0 素材，早期只在 fetch 脚本注释里写了一句出处，
-// 仓库里没有署名文件——CC BY 的署名义务是"分发时可见"，写在注释里等于没有。
-// 这类错误不会让任何测试变红，只会在上架/被投诉时炸。
-//
-// 判据：
-//   ① IR 清单（scripts/fetch-ir.sh 的 MANIFEST）里每个 wav 都必须在 NOTICE-ir.txt 出现
-//   ② NOTICE-steamaudio.txt 必须存在且写明 Apache License 2.0
-//   ③ NOTICE-ir.txt 必须写明 CC BY 3.0
-// 不校验作者姓名：署名信息不全时宁可写"待补"，也不编造（见文件里的补充说明）。
 #[allow(non_snake_case)]
 fn checkNoticeCoverage(
     irNotice: &str,
@@ -3402,15 +3182,6 @@ fn checkNoticeCoverage(
 }
 
 // 规则 39：同名宏只能在仓库里定义一次（CI #454）。
-//
-// 真实事故：YIEYU_LOSSLESS_SLOTS 在 dsp/lossless_probe_abi.h 里是 8，
-// audio_engine.h 里又写了 6。两个翻译单元各看到不同的值：
-// JNI 按 6 开栈数组、内核按 8 回填 → 越界写坏栈，仪器测试进程直接崩；
-// 同时 Kotlin 因为返回值 6 不等于 8，界面一直显示“-”。
-// 编译不报错，只有仪器测试报“进程崩了”，查起来非常绕。
-//
-// 判据：同名宏在两个文件里取值不同 → 失败。
-// 同值重复不拦（老代码里常见），include 守卫和每 TU 各自的 LOG_TAG 也放过。
 #[allow(non_snake_case)]
 fn checkDuplicateMacroDefines(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -3430,9 +3201,6 @@ fn checkDuplicateMacroDefines(files: &[SourceFile]) -> Vec<Problem> {
         }
         let lines: Vec<&str> = file.original.split('\n').collect();
         // 条件编译栈：只把"有 #else/#elif 的条件块"算成互斥分支。
-        // 为什么不按"深度 > 0"一刀切：**include 守卫本身就是 #ifndef/#endif**，
-        // 一刀切会让几乎所有头文件里的宏都豁免，规则 39 直接变成哑巴（这个坑我当场踩了一次）。
-        // 有 #else 才是真互斥——Steam Audio 的 IPLAPI / IPL_NUM_BANDS 正是这种形状（CI #456）。
         let mut stack: Vec<bool> = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             if let Some(directive) = directive_re.captures(line) {
@@ -3501,37 +3269,8 @@ fn checkDuplicateMacroDefines(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 44：探针不许"孤儿"——记了就一定有人读。
-//
-// 真实教训：这项目里已经出现过两次"探针写了没人看"的情况，
+// 规则 44：探针不许"孤儿"——记了就一定有人读。真实教训：这项目里已经出现过两次"探针写了没人看"的情况，
 // 加的时候以为能定位问题，真出事时导出里根本没有那一节，等于白记。
-// 规则口径：core 下任何名为 *Probe.kt 的文件，它的对象名必须在本文件之外被引用。
-// 规则 45：自绘通知引用的控件 id，必须在布局里真实存在。
-//
-// 为什么这条规则值钱：RemoteViews 的 id 写错**不会**在编译期报错，
-// 编译、单测、静态检查全都过，一直到真机通知栏 inflate 时才炸——
-// 表现是"通知消失"或系统提示"某应用的通知无法显示"。
-// 这是本项目最贵的一类错误：CI 全绿但用户看不到通知。
-//
-// 口径：
-// - 自绘代码里出现的 R.id.X 必须存在于本模块的每个布局中
-// - 只有展开态才有的控件（进度、收藏）列进白名单，必须且只能出现在 expanded 布局
-// 规则 46：不许用 media3 的"按键桥"内部 API。
-//
-// 真实事故（CI #462）：自绘通知要 PendingIntent，我用了
-// `MediaButtonReceiver.buildMediaButtonPendingIntent`——看着像公开 API，
-// 实际是库内部实现，编译直接 "Unresolved reference"。
-// 这类引用**本地没有编译器就发现不了**，又是一轮 5 分钟 CI。
-//
-// 现在改成自己模块里的显式广播（NotificationActionReceiver），只依赖 Android 自带 API。
-// 规则口径：源码里出现这些库内部符号就失败，连注释里写也不行（避免下次照着抄）。
-// 规则 47：通知渠道必须经过 ChannelGuard，不许直接 createNotificationChannel。
-//
-// 真实教训：安卓 12+ 用户可以把某个渠道关成"无"，而**已存在渠道的 importance
-// 程序改不回来**——直接 createNotificationChannel 对已关死的渠道是空操作。
-// 结果就是"歌在放、代码全对、通知栏永远空着"，而且没有任何报错。
-//
-// 口径：core/player 里除 ChannelGuard.kt 之外出现 createNotificationChannel( 就失败。
 #[allow(non_snake_case)]
 fn checkChannelGuard(sourceText: &str, label: &str) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -3656,13 +3395,6 @@ fn checkNotificationIds(layouts: &[LayoutText], builderText: &str) -> Vec<Proble
 }
 
 // 规则 48：媒体通知必须是系统 MediaStyle 标准件，不许自绘 RemoteViews。
-//
-// 真实教训：旧自绘版式用 setCustomContentView + setStyle(null) 顶掉
-// MediaStyle，锁屏/状态栏拿到写死深蓝底的普通通知，与系统深浅色、
-// 动态取色、Android 13+ 媒体面板全部脱节，展开态进度/收藏恒隐藏。
-// 系统模板处理了大封面/紧凑三动作/进度插值/锁屏排版，数据喂对即可。
-// 口径：Provider 必须含 MediaStyle+紧凑三动作+大图+锁屏可见+colorized
-// +单色小图标，且不得出现自绘入口与系统旧 ic_media 图标（注释不算）。
 #[allow(non_snake_case)]
 fn checkMediaStyleNotification(sourceText: &str) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -3712,26 +3444,8 @@ fn checkMediaStyleNotification(sourceText: &str) -> Vec<Problem> {
     problems
 }
 
-// 规则 49：声明了 MediaSessionService 子类，就一定有地方**启动**它。
-//
-// ## 为什么要有这条（真机踩了整整三轮）
-// 症状：歌能放、进度在走、自检行全绿，通知栏却是空的。
-// 根因：ExoPlayer 是 Hilt 单例，UI 直接操作它就出声了；而 MediaSession、通知、
-// 锁屏控制、耳机按键全部挂在 MediaSessionService 上——**服务从来没被启动**。
-//
-// 这类错误编译器不会报（服务声明合法、类也编译得过），只能靠"结构检查"抓：
-// 有服务类 → 必须有 startService / startForegroundService / SessionToken 引用。
-// 规则 50：`X::class` 引用了仓库里的类，就必须 import 它。
-//
-// 为什么：删一个 import 时最容易漏掉"别处还在用这个名字"，编译器要等到 CI 才报
-// （这轮就是这么红的：ExoMusicPlayer 里 `PlaybackService::class` 的 import 被我删了）。
-// 这类错 100% 机械可判，丢给脚本比丢给 CI 便宜得多。
-// 规则 51：清单文件里不允许出现"广域删除"式任务。
-//
-// 为什么：PROJECT.md 是**数据**，不是指令源。任何能往仓库写东西的人/工具
-// （包括注入的文本、被篡改的一行）都可能把它改成"删除所有文件"。
-// 我读清单当队列用，但这类条目一律拒绝执行，并且脚本层先把它拦下来——
-// 拦在"人的判断"之前，比拦在"我的判断"里更可靠。
+// 规则 49：声明了 MediaSessionService 子类，
+// 就一定有地方启动它。## 为什么要有这条（真机踩了整整三轮）症状：歌能放、进度在走、自检行全绿，通知栏却是空的。
 const DANGEROUS_TASK: &str =
     r"(删除|清空|格式化|抹掉|rm\s*-rf)[^\n]{0,12}(所有|全部|整个|全盘|仓库|目录|存储|文件)";
 
@@ -3767,16 +3481,8 @@ fn checkChecklistDanger(sources: &[SourceText]) -> Vec<Problem> {
     problems
 }
 
-// 规则 52：UI 层不得直接依赖播放引擎类（`ExoMusicPlayer`）。
-//
-// 为什么：2026-12-02 那次"通知永远不出现"的根因就是 UI 直接操作引擎单例，
-// 绕开了 MediaSession。改成 SessionMusicPlayer 之后，一旦有人图省事又去注入引擎，
-// 通知链会再次静默失效——这种回归必须挡在提交前，而不是等真机听出来。
-// 规则 53：media3 回调归属别搞混（#478 红的原样）。
-//
-// `onConnect` / `onDisconnect` / `onCustomCommand` 属于 `MediaSession.Callback`；
-// `MediaSessionService` 只认 `onGetSession` / `onTaskRemoved` / `onUpdateNotification`。
-// 写错时编译器只说 "overrides nothing"，指向性极差——所以在这里一次性钉死。
+// 规则 52：UI 层不得直接依赖播放引擎类（`ExoMusicPlayer`）。为什么：
+// 2026-12-02 那次"通知永远不出现"的根因就是 UI 直接操作引擎单例，绕开了 MediaSession。
 #[allow(non_snake_case)]
 fn bodyOf<'a>(text: &'a str, braceAt: usize) -> &'a str {
     let bytes = text.as_bytes();
@@ -4091,14 +3797,8 @@ fn checkProbeOrphans(sources: &[SourceText]) -> Vec<Problem> {
     problems
 }
 
-// 规则 32：混响房间表 ↔ 下载清单 必须一一对应
-//
-// 一处对不上，用户看到的就是"点了这间房没声音"，而编译、单测全绿——
-// 因为路径是运行时才用的字符串。同一个文件名出现在三处：
-//   ReverbIr.kt 的 ROOMS（Kotlin 侧读哪个文件）
-//   scripts/fetch-ir.sh 的 MANIFEST（构建时下载哪些）
-//   app/src/main/assets/ir/（实际落地，由 fetch 脚本自己校验 SHA-256）
-// 前两处必须完全一致。
+// 规则 32：混响房间表 ↔ 下载清单 必须一一对应；一处对不上，用户看到的就是"点了这间房没声音"，而编译、
+// 单测全绿——因为路径是运行时才用的字符串。
 #[allow(non_snake_case)]
 fn checkIrManifestParity(roomAssets: &[String], manifestNames: &[String]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -4144,11 +3844,6 @@ fn checkIrManifestParity(roomAssets: &[String], manifestNames: &[String]) -> Vec
 }
 
 // 规则 54：播放页必须能透出动态视频壁纸。
-// 真实事故：视频壁纸在根布局 AppBackground 层，播放页 FluidBackground
-// 只认 hasBackgroundImage 决定底色透明度；设视频时图片路径被清掉，
-// 于是流体底恒不透明，视频层被整页盖死——其它页面能看、播放页看不到。
-// 判定收口在 ThemeTokens.playerShowsVideoWallpaper（视频路径+用户开关），
-// 流体层只读它；任一环被改回去都必须在这里响。
 #[allow(non_snake_case)]
 fn checkPlayerVideoWallpaper(sources: &[SourceText]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -4192,13 +3887,7 @@ fn checkPlayerVideoWallpaper(sources: &[SourceText]) -> Vec<Problem> {
     problems
 }
 
-// 规则 55：歌播完必须自动推进（2026-12-12 真机「听完不自动下一首、
-// 手动点才行」）。根因链：下一首懒解析未就绪时预加载错误不报
-// onPlayerError、错误与 transition 顺序不保证，warmUp 只认
-// state.currentSong 会在自动推进瞬间被守卫挡死，STATE_ENDED 又只
-// 标记完成不推进。三处接线任一被改回去都必须在这里响：
-// ① warmUp 目标认 Exo 当前/下一首下标；② ENDED 走推进安全网；
-// ③ transition 落地补叫 UrlNotReady 自愈。
+// 规则 55：歌播完必须自动推进（2026-12-12 真机「听完不自动下一首、手动点才行」）。
 #[allow(non_snake_case)]
 fn checkAutoAdvanceWiring(sources: &[SourceText]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -4237,12 +3926,6 @@ fn checkAutoAdvanceWiring(sources: &[SourceText]) -> Vec<Problem> {
 }
 
 // 规则 56：通知重发不许直调 media3 的 Provider.Callback。
-// 真实崩溃（2026-12-12）：封面下载完成协程直调
-// callback.onNotificationChanged，绕过 media3 内部对
-// ForegroundServiceStartNotAllowedException 的捕获，后台
-// startForegroundService 被系统拒绝整进程崩。重发必须经
-// PlaybackService.updateNotificationSafely（捕获+普通通知降级），
-// Provider 只许回调 requestNotificationUpdate。
 #[allow(non_snake_case)]
 fn checkForegroundServiceGuard(sources: &[SourceText]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -4279,9 +3962,6 @@ fn checkForegroundServiceGuard(sources: &[SourceText]) -> Vec<Problem> {
 }
 
 // 规则 57：设置界面大圆角玻璃风（白框 2026-12-12 真机反馈去掉，回玻璃/透明）。
-// 圆角/面色只许走 YieYuShapes/YieYuTokens 令牌：设置文件不许写死
-// RoundedCornerShape 数值，Material shapes 必须在 AppTheme 一处收口，
-// 设置列表/子页必须套 SettingsCard 分组。
 #[allow(non_snake_case)]
 fn checkSettingsSheetStyle(sources: &[SourceText]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -4348,19 +4028,8 @@ fn checkSettingsSheetStyle(sources: &[SourceText]) -> Vec<Problem> {
 }
 
 
-// ---------------------------------------------------------------------------
-// 规则 59-67：地狱级安检门禁（内存泄漏 / 并发 / NEON / R8 / 不进包）
-//
-// 共同口径（先探针扫全仓、再定规则，避免误报把门禁训练成摆设）：
-// - 生命周期所有者分两类：进程级（@Singleton / object / companion）
-//   本来就活到进程死，作用域与系统回调注册在那里是设计不是泄漏；
-//   非进程级所有者必须拿得出显式释放（cancel / unregister / use）。
-// - vendored 第三方（io/github/proify/lyricon）不按本仓口径判
-//   配对类规则：改它等于改上游，升级时整段被覆盖；但 GlobalScope
-//   这类无条件泄漏形态对 vendored 同样判。
-// - 每条都留 selfcheck-allow: <规则名> 豁免口，理由写在标记旁，
-//   豁免是显式决策不是沉默放行。
-// ---------------------------------------------------------------------------
+// 规则 59-67：地狱级安检门禁（内存泄漏 / 并发 / NEON / R8 / 不进包）；共同口径（先探针扫全仓、再定规则，
+// 避免误报把门禁训练成摆设）：生命周期所有者分两类。
 
 fn is_main_kt(path: &str) -> bool {
     path.ends_with(".kt") && path.contains("src/main/")
@@ -4442,9 +4111,6 @@ fn direct_member<'a>(bodies: &'a [ObjectBody], depths: &[i32], pos: usize) -> Op
 }
 
 // 规则 59：静态持有 Context/Activity/View/Fragment。
-// object/companion 的直接成员活到进程死，攥着 Activity 就是整棵
-// View 树 + 窗口泄漏（旋转一次漏一个）。applicationContext 与
-// WeakReference 是合法形态，显式放行；其余一律报。
 fn checkStaticContextLeak(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
     let prop_re = regex(
@@ -4481,11 +4147,6 @@ fn checkStaticContextLeak(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 // 规则 60：协程作用域泄漏。
-// GlobalScope 无条件禁（无父 Job、无人能取消）；裸 CoroutineScope
-// 只许出现在进程级所有者（@Singleton/object）或拿得出 <名>.cancel()
-// 的地方，挂在调用方 Job 下的（currentCoroutineContext）是结构化
-// 并发不是泄漏。匿名 CoroutineScope(...).launch 是最典型的
-// fire-and-forget：连句柄都不留，collect 一挂就是一辈子。
 fn checkCoroutineScopeLeak(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
     let named_re = regex(r"\b(?:val|var)\s+(\w+)\s*(?::[^=\n]+)?=\s*CoroutineScope\(((?:[^()]|\([^()]*\))*)\)");
@@ -4550,11 +4211,6 @@ fn checkCoroutineScopeLeak(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 // 规则 61：未释放资源（注册配对 + 赋值资源变量）。
-// 注册类：register* 必须在同文件拿得出对应的 unregister*/remove*，
-// 进程级所有者（@Singleton）注册系统回调是设计（活到进程死），放行；
-// registerReceiver(null, ...) 是粘性广播查询、根本没注册，放行。
-// 资源类：openInputStream/query/MediaMetadataRetriever/FileInputStream
-// 赋给变量后，变量必须被 use/close/release，链式 ?.use 同行/续行放行。
 fn checkUnreleasedResource(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
     let families: [(&str, &str, &str); 5] = [
@@ -4622,14 +4278,8 @@ fn checkUnreleasedResource(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 62：静态裸可变集合跨线程。
-// object/companion 直接成员的 HashMap/mutableMapOf 等是进程级共享
-// 状态，任何线程都能摸：没有同步就是并发改表（丢数据/死循环/扩容
-// 竞态）。Concurrent*/CopyOnWrite/Collections.synchronized* 初始化
-// 不在此列；body 内有 @Synchronized/synchronized/Mutex 守卫放行。
-// 基线登记：ReverbIr.cache 现仓唯一真阳性（单调用方、主线程路径
-// 今日安全），修法 ConcurrentHashMap 或 @Synchronized read，
-// 修完删登记——登记只许减不许增（Python 闸门盯着条数）。
+// 规则 62：静态裸可变集合跨线程。object/companion 直接成员的 HashMap/
+// mutableMapOf 等是进程级共享状态，任何线程都能摸：没有同步就是并发改表（丢数据/死循环/扩容竞态）。
 const STATIC_COLLECTION_BASELINE: &[(&str, &str)] = &[(
     "core/player/src/main/java/com/yieyu/core/player/ReverbIr.kt",
     "cache",
@@ -4676,13 +4326,8 @@ fn checkStaticBareCollection(files: &[SourceFile]) -> Vec<Problem> {
     problems
 }
 
-// 规则 63：@Volatile 非原子读改写。
-// volatile 只保可见性不保原子性：+=/翻转/自引用赋值是读-改-写
-// 三步，两个线程交错就丢更新。generation++ 是单写者世代号惯用法
-// （现仓多处、丢一次只多失效一代），不在此列——诚实边界写在这里，
-// 累加器/开关翻转必须走 Atomic* 或 synchronized。
-// 基线登记：HiResRecorder.pauseRequested 翻转是 UI 单写者、录音
-// 线程只读，今日安全；改 AtomicBoolean 后删登记，只许减不许增。
+// 规则 63：@Volatile 非原子读改写。volatile 只保可见性不保原子性：+=/翻转/自引用赋值是读-改-写三步，
+// 两个线程交错就丢更新。
 const VOLATILE_RMW_BASELINE: &[(&str, &str)] = &[(
     "app/src/main/java/com/yieyu/music/HiResRecorder.kt",
     "pauseRequested",
@@ -4722,9 +4367,6 @@ fn checkVolatileRmw(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 // 规则 64：主线程阻塞 IO（规则 26 的延伸）。
-// Dispatchers.Main / LaunchedEffect 窗口内直接 readBytes/readText/
-// BitmapFactory.decode/openInputStream/OkHttp execute 就是掉帧源头；
-// 窗口内先切 Dispatchers.IO/Default 的是正确形态，放行。
 fn checkMainThreadIo(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
     let io_re = regex(
@@ -4761,11 +4403,6 @@ fn checkMainThreadIo(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 // 规则 65：NEON fallback 守卫。
-// NEON 只在 ARM 合法：arm_neon.h 必须挂在 __ARM_NEON 条件里、
-// intrinsics 所在文件必须有分发守卫、Steam Audio 的 NEON 档必须
-// 有 SSE2 兜底、simd_kernels.h 的标量尾巴不许被删（非 NEON 设备
-// 靠它活命）、CMake 不许全局 -march/-mfpu 强开 NEON（arm32/x86
-// 构建会 SIGILL 或直接编不过）。
 fn checkNeonFallback(files: &[SourceFile]) -> Vec<Problem> {
     let mut problems = Vec::new();
     let intrinsic_re = regex(
@@ -4847,10 +4484,6 @@ fn checkNeonFallback(files: &[SourceFile]) -> Vec<Problem> {
 }
 
 // 规则 66：R8 keep 承重墙。
-// keep 清单逐项对应真实反射/JNI/跨进程入口（见 proguard 注释），
-// 删一条就是 release 专属崩溃（debug 全绿最难查）；反过来
-// -keep class com.yieyu.** 全保或 -dontobfuscate 等于把混淆关掉，
-// 同样报。纯函数喂文本，selftest 注入变异验证。
 fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
     let mut problems = Vec::new();
     let required: [(&str, &[&str]); 3] = [
@@ -4935,9 +4568,6 @@ fn checkR8KeepWall(sources: &[SourceText]) -> Vec<Problem> {
 }
 
 // 规则 67：Rust/Python 审计只在云端，绝不进安装包。
-// 构建文件（gradle/CMake/版本目录/Manifest）不许引用审计脚本或
-// 引入 Python/Rust 运行时；src/main 下不许出现 .py/.rs 文件。
-// fetch-*.sh 取资产是构建前动作、不进包，不在此列。
 fn checkAuditNotInPackage(sources: &[SourceText]) -> Vec<Problem> {
     let mut problems = Vec::new();
     for src in sources {
@@ -4975,9 +4605,8 @@ fn checkAuditNotInPackage(sources: &[SourceText]) -> Vec<Problem> {
 // ---------------------------------------------------------------------------
 // 规则自测：证明每条规则真的会响
 
-// ---------------------------------------------------------------------------
-// selftest + 入口
-// 主文件已提供类型与 problem()/regex()/exists_sync/read_file_sync 等助手，此处不 import。
+// selftest + 入口主文件已提供类型与 problem()/regex()/exists_sync/
+// read_file_sync 等助手，此处不 import。
 
 struct Case {
   name: String,
@@ -5030,9 +4659,8 @@ fn concat_ids<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<&'a str> {
 
 fn selftest() -> i32 {
     let mut cases: Vec<Case> = Vec::new();
-    // min_count = 0 表示"必须一条都不报"。
-    // 以前写成 problems.len() >= min_count，传 0 时永远为真 ——
-    // 负向用例其实从没验过（假的安全性，正是自检最怕的东西）。
+    // min_count = 0 表示"必须一条都不报"。以前写成 problems.len() >= min_count，
+    // 传 0 时永远为真 ——负向用例其实从没验过（假的安全性，正是自检最怕的东西）。
     macro_rules! expect {
         ($name:expr, $problems:expr, $min_count:expr $(,)?) => {{
             let problems: Vec<Problem> = $problems;
@@ -5061,9 +4689,8 @@ fn selftest() -> i32 {
     source_text("PROJECT.md", "- [ ] 修复播放器\n- [ ] 删除临时调试分支 docs/tmp.md\n"),
   ]), 0);
 
-  // 规则 51 的生产路径必须自己读盘（loadRepo 不含 .md，挂在 sources 上是死规则）
-  // 主流程写法是 checkChecklistDanger(&[... read_file_sync("PROJECT.md") ...])，
-  // 正则要认这个形状（以前只认 readFileSync('PROJECT.md' 字面量，自测恒红）。
+  // 规则 51 的生产路径必须自己读盘（loadRepo 不含 .md，
+  // 挂在 sources 上是死规则）主流程写法是 checkChecklistDanger(&[... read_file_sync("PROJECT.md") ...])，正则要认这个形状（以前只认 readFileSync('PROJECT.md' 字面量，自测恒红）。
   expect!(
     "规则51 主流程直接读 PROJECT.md",
     if regex(r#"checkChecklistDanger\([\s\S]{0,300}read_file_sync\("PROJECT\.md"\)"#)
@@ -6159,16 +5786,9 @@ fn selftest() -> i32 {
   }
 }
 
-// ---------------------------------------------------------------------------
 // 入口
-// ---------------------------------------------------------------------------
 
 // 这几条规则依赖"名字级"推断，没有类型解析就必然有误报，所以只提示、不失败。
-//
-// 为什么不做成"零误报的严格规则"：要区分 `obj.get()` 是 Map.get 还是仓库里的
-// suspend fun get，需要接收者类型信息——那要真正的 Kotlin 语义分析（编译器前端级别），
-// 不是换语言或用更快的循环能解决的问题。与其让它误报、被我习惯性忽略，
-// 不如明确降级为提示：有意义，但不阻塞。
 const HINT_RULES: [&str; 3] = [
   "missing-suspend",
   "unresolved-import",

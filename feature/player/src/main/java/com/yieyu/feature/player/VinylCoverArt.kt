@@ -38,21 +38,8 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
 import kotlinx.coroutines.delay
 
-/**
- * 圆形封面（封面模式中央大圆）：尺寸由调用方 [modifier] 决定（近满宽），
- * 内部全部按比例缩放，不再写死 252dp。本体 aspectRatio(1f) 兜底：
- * 内部 fillMaxSize(比例) 是宽高各按比例，盒子一旦非正方形盘面
- * 就是椭圆，所以先把盒子内切成正方形再谈内部比例。
- *
- * [vinylDecor] = true 是黑胶形态：唱片纹路 + 中心唱片标 + 唱针落/抬；
- * false 是大图形态：封面整圆铺满旋转（对齐参考截图），无纹路无唱针。
- *
- * - 播放（[isPlaying]=播放意图）时唱片匀速转，暂停停在当前角度不回跳，
- *   恢复续转；角度只在 graphicsLayer 里读，旋转不重组子树；
- * - 唱针播放时落在纹路上，暂停时抬起旋出盘面（约 42°）；
- * - 切歌时唱针短暂抬起再落下 + 盘面轻微缩放脉冲，模拟换碟。
- * 单击/双击手势与大图形态一致（切歌词 / 收藏）。
- */
+/** 圆形封面（封面模式中央大圆）：尺寸由调用方 [modifier] 决定（近满宽），内部全部按比例缩放，
+ * 不再写死 252dp。 */
 @Composable
 fun VinylCoverArt(
     song: Song?,
@@ -65,9 +52,8 @@ fun VinylCoverArt(
 ) {
     val songKey = song?.let { "${it.source.name}|${it.id}" }
 
-    // ---- 唱片旋转：与首页迷你条圆封面共用 rememberCoverRotation ----
-    // 转速缓动启停、暂停停在当前角度、恢复续转、切歌不重置，
-    // 口径与实现都在 CoverRotation.kt 一处，不再各写一份。
+    // ---- 唱片旋转：与首页迷你条圆封面共用 rememberCoverRotation ----转速缓动启停、
+    // 暂停停在当前角度、恢复续转、切歌不重置，口径与实现都在 CoverRotation.kt 一处，不再各写一份。
     val angle = rememberCoverRotation(isPlaying)
 
     // ---- 切歌：唱针抬起片刻 + 盘面脉冲；首次进入不演 ----

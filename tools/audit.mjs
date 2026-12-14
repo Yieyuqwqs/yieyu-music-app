@@ -1,15 +1,6 @@
 #!/usr/bin/env node
-/*
- * 根因审计工具（P5）
- *
- * 回答一个问题：**这套代码里哪些结构，会在加新模块时互相打架？**
- * 输出按根因分组，每条给位置与建议。默认只报告（exit 0），--strict 才失败。
- *
- * 用法：
- *   node tools/audit.mjs
- *   node tools/audit.mjs --strict
- *   node tools/audit.mjs --json
- */
+/* 根因审计工具（P5）；回答一个问题：这套代码里哪些结构，会在加新模块时互相打架？输出按根因分组，
+ * 每条给位置与建议。 */
 import { readFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
@@ -21,23 +12,8 @@ const BUILD_FILES = /(^|\/)(build\.gradle\.kts|settings\.gradle\.kts)$|(^|\/)gra
 /* 这些字符串是代码片段，不是"同一个概念被写了两遍" */
 const CODE_WORDS = /^(else|null|true|false|break|continue|return|when|if|fun|val|var|int|long|float|double|void|class|object)$/;
 
-/*
- * 白名单机制（只放行"纯巧合"，不放行真共享概念）：
- *
- * ① 通用词 / 标准名：JSON 字段名、HTTP 头名、MIME 类型这类词在任何代码库
- *    都会反复出现，各处指的不是同一个业务概念——app 的导航参数
- *    ARG_PLATFORM="platform"、解析请求的 put("platform", ...)、配置键
- *    KEY="platform" 互不相干，抽成共享常量反而把无关模块绑死。
- *    新增条目必须能说清"为什么各处互不相干"，说不清就别加：
- *    那多半是真共享概念（音质词 standard/exhigh、平台 id netease、
- *    提示语原文……），应该抽常量，而不是白名单糊弄过去。
- *
- * ② 代码片段：下面的提取正则会把同一行相邻两个字符串之间的代码
- *    误认成一个字符串字面量，如 "http" || scheme == "https" 提取出
- *    「 || scheme == 」、Song(id = "", artist = "") 提取出「, artist = 」、
- *    song("9", ...) 一类调用提取出「), song(」。这类片段有明确形状，
- *    按形状识别而不是逐条枚举，换个变量名也不会再冒出来。
- */
+/* 白名单机制（只放行"纯巧合"，不放行真共享概念）：① 通用词 / 标准名：JSON 字段名、HTTP 头名、
+ * MIME 类型这类词在任何代码库都会反复出现。 */
 const GENERIC_WORDS = new Set([
   // JSON 字段名 / 请求参数名 / 导航参数名（各接口各自的字段，不是本 App 的概念）
   'platform',
@@ -196,11 +172,8 @@ for (const file of files) {
   });
 }
 
-// ⑤ DSP 模块完整性 —— 新加内核最容易漏的"三件套"：ABI、CMake、仪器测试
-//
-// 这几样少一件都不会编译失败，只会**运行时静默失效**：
-// 少了 ABI → 会话挂不上；少了 CMake → 文件不参与编译（规则 14 也查，这里复核）；
-// 少了测试 → 谁也不知道它到底跑没跑（我们已经在 HRTF/hires 上吃过这个亏）。
+// ⑤ DSP 模块完整性 —— 新加内核最容易漏的"三件套"：ABI、CMake、仪器测试；这几样少一件都不会编译失败，
+// 只会运行时静默失效：少了 ABI → 会话挂不上。
 const DSP_FILES = code.filter((f) => /\/cpp\/dsp\/[a-z0-9_]+\.h$/.test(f) && !/_abi\.h$/.test(f));
 // listFiles 给出的路径带 './' 前缀，直接按全名取会取空 → 这里按后缀找
 // 注意：CMakeLists.txt 不在 code 列表里（listFiles 只收源码后缀），必须直接读盘
@@ -214,10 +187,7 @@ try {
 // 少数内核的 ABI 文件和头文件不同名（历史原因），显式登记而不是放宽规则
 const ABI_ALIAS = { convolver: 'conv' };
 
-// 有些 dsp/*.h 不是独立内核，而是某个内核的**附属数据表**（被别人的 .cpp include 进来）。
-// 它们没有自己的 ABI、没有独立编译单元、也不该单独有仪器测试——
-// 硬给它们造一个 eq31_presets_abi.cpp 才是真正的技术债。
-// 这里显式登记"附属关系"，检查时改按其宿主内核（host）的口径判定。
+// 有些 dsp/*.h 不是独立内核，而是某个内核的附属数据表（被别人的 .cpp include 进来）。
 const SUBORDINATE = { eq31_presets: 'eq31' };
 
 

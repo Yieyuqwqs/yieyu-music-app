@@ -13,21 +13,14 @@ import com.yieyu.core.mvi.UiState
 /** 单一 UiState：搜索页所有渲染信息都从这里来 */
 data class SearchUiState(
     val keyword: String = "",
-    /**
-     * [songs] 这份结果对应的关键词（已 trim）。
-     * 改词后旧结果保留置灰（[isStale]），此时它与 [keyword] 不同；
-     * 新结果回来才更新成新词。清空关键词时一并清空。
-     */
+    /** [songs] 这份结果对应的关键词（已 trim）。改词后旧结果保留置灰（[isStale]），
+     * 此时它与 [keyword] 不同；新结果回来才更新成新词。清空关键词时一并清空。 */
     val searchedKeyword: String = "",
-    /**
-     * 结果已过期：输入已改/新搜索在途，[songs] 还是上一份结果。
-     * UI 置灰展示，不清屏；新结果到达（或改回原词）后恢复。
-     */
+    /** 结果已过期：输入已改/新搜索在途，[songs] 还是上一份结果。UI 置灰展示，不清屏；
+     * 新结果到达（或改回原词）后恢复。 */
     val isStale: Boolean = false,
-    /**
-     * 搜索代次：每次新搜索/失效（改词、换平台）都 +1。
-     * 结果回来时带上发起时的代次，对不上就丢弃，慢的旧请求盖不了新结果。
-     */
+    /** 搜索代次：每次新搜索/失效（改词、换平台）都 +1。结果回来时带上发起时的代次，对不上就丢弃，
+     * 慢的旧请求盖不了新结果。 */
     val requestId: Long = 0L,
     val isSearching: Boolean = false,
     val isLoadingMore: Boolean = false,

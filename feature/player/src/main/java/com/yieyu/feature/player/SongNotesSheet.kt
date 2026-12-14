@@ -40,10 +40,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 时间戳音乐笔记：播放中在当前时间点记一句话，每首歌独立存，
- * 列表点按跳播到该点，可编辑/删除。进备份（见 ExtraAppSettings）。
- */
+/** 时间戳音乐笔记：播放中在当前时间点记一句话，每首歌独立存，列表点按跳播到该点，
+ * 可编辑/删除。进备份（见 ExtraAppSettings）。 */
 @HiltViewModel
 class SongNotesViewModel @Inject constructor(
     private val repository: SongNoteRepository,

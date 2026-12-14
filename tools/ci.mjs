@@ -1,17 +1,5 @@
 #!/usr/bin/env node
-/*
- * CI 一条命令看完：等运行结束、列出每个 job 的结论、失败时把真正的错误行抓出来。
- *
- * 为什么要这个脚本：这台手机上没有 adb/logcat，每次改完只能靠 CI 出结论；
- * 手写 curl + node -e 一轮要好几条命令，还容易看串行。这里把流程固化下来。
- *
- * 用法：
- *   node tools/ci.mjs last            # 只看最近一次运行的结论
- *   node tools/ci.mjs watch [秒数]     # 轮询直到结束（默认 900 秒）
- *   node tools/ci.mjs logs <jobId>    # 拉某个 job 的日志并提取错误行
- *
- * Token：优先 $GH_TOKEN，其次 ~/.ghtoken（只在本地用，不写进仓库）
- */
+/* CI 一条命令看完：等运行结束、列出每个 job 的结论、失败时把真正的错误行抓出来。 */
 import { readFileSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 
@@ -75,14 +63,8 @@ const ERROR_PATTERNS = [
   /Caused by: (?!.*MarkedVerificationException).*/,  // 真实原因（跳过那层包装）
 ];
 
-/**
- * 环境抖动（不是代码错）。
- *
- * 这一类必须明确标出来，否则最贵的不是失败本身，是**误判**：
- * 我会以为是代码写错，去改一堆本来正确的代码；用户会以为又要等一轮。
- * 实测过的一次：native job 报 "could not connect to TCP port 5554: Connection refused"，
- * 原因是宿主 KVM 抖动、模拟器没起来（CI #450）。
- */
+/** 环境抖动（不是代码错）。这一类必须明确标出来，否则最贵的不是失败本身，是误判：我会以为是代码写错，去改一堆本来正确的代码；
+ * 用户会以为又要等一轮。 */
 const FLAKES = [
   {
     test: /could not connect to TCP port 5554|emulator: ERROR|Failed to boot|boot timed out|No space left on device/i,

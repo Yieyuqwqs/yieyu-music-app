@@ -72,11 +72,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 歌曲故事分享卡：封面 + 代表歌词句 + 本地收听数据（次数/累计/排名/笔记数）。
- * 数据全部真实：没听过的歌如实标注「还没留下收听记录」，不编造。
- * 绘图/保存/分享复用歌词海报设施（LyricPoster.kt 的 internal 助手）。
- */
+/** 歌曲故事分享卡：封面 + 代表歌词句 + 本地收听数据（次数/累计/排名/笔记数）。数据全部真实：
+ * 没听过的歌如实标注「还没留下收听记录」，不编造。 */
 @HiltViewModel
 class SongStoryViewModel @Inject constructor(
     private val stats: ListeningStatsRepository,

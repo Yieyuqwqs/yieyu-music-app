@@ -1,11 +1,5 @@
-# LX 同步服务器自建示例（原版 lyswhut/lx-music-sync-server，自行构建镜像）
-# 用法见仓库根目录 LX-SYNC-SELFHOST.md。先把下面所有 CHANGE_ME 换掉再启动，
-# 连接码不要写进聊天/截图/仓库；.env 或服务器本地文件保存，权限 600。
-#
-# 原版只有同步（无 Web 播放器/管理后台），攻击面最小，是推荐路线。
-# 镜像需在服务器上从上游源码构建（Dockerfile 在上游仓库根目录）：
-#   git clone https://github.com/lyswhut/lx-music-sync-server.git
-#   cd lx-music-sync-server && docker build -t lx-music-sync-server:local .
+# LX 同步服务器自建示例（原版 lyswhut/lx-music-sync-server，
+# 自行构建镜像）用法见仓库根目录 LX-SYNC-SELFHOST.md。
 services:
   lx-sync:
     image: lx-music-sync-server:local

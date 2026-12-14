@@ -1,24 +1,5 @@
 #!/usr/bin/env node
-/*
- * 用 GitHub Git Data API 一次提交多个文件（等价于 git commit）。
- *
- * ## 为什么需要它
- * 这台手机上没有 git（也没有 JDK/NDK/rustc/python3），只有 node 与 curl。
- * 所以"改完 → 提交 → 等 CI"这条路必须由脚本承担。
- *
- * ## 用法
- *   node tools/push.mjs "提交说明" 路径1 路径2 ...
- *   node tools/push.mjs --file 说明文件路径 路径1 路径2 ...
- *
- * 环境变量：
- *   GH_TOKEN   （必需）有 repo 权限的 token；也可以放在 ~/.ghtoken
- *   GH_OWNER   默认 Yieyuqwqs
- *   GH_REPO    默认 yieyu-music-app
- *   GH_BRANCH  默认 main
- *
- * 行为：读取工作区文件 → 每个文件建 blob → 用 base_tree 打补丁
- *       → 建 commit → 快进分支（force=false，不是快进会失败，不会覆盖别人提交）。
- */
+/* 用 GitHub Git Data API 一次提交多个文件（等价于 git commit）。 */
 import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { evaluateGate } from './gate.mjs';
@@ -96,10 +77,8 @@ const stage = (name) => console.log('  [' + String(Date.now() - t0).padStart(5) 
   }
 }
 
-// ---- 单文件快速路径 ----
-// GitHub API 实测：首次请求 2.6s（TLS 握手），之后每次约 650ms。
-// Git Data API 提交一个文件要 5 个请求（ref/commit/blob/tree/commit/patch）≈ 3.5s；
-// Contents API 只要 2 个（取 sha + 写）。日常最多的是单文件推送，所以走快路。
+// ---- 单文件快速路径 ---- GitHub API 实测：首次请求 2.6s（TLS 握手），
+// 之后每次约 650ms。
 if (paths.length === 1 && deletes.length === 0) {
   const path = paths[0];
   const content = readFileSync(path, 'utf8');

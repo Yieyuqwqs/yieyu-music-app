@@ -1,18 +1,12 @@
 #!/usr/bin/env node
-/*
- * 升频内核的设计验证器（纯 JS，不需要编译器）。
- *
- * 把 dsp/hires.h 的多相 sinc 算法在 JS 里等价实现，用 1kHz 正弦跑一遍，
- * 数过零率：正确实现下 1 秒 1kHz 正弦应约 2000 次过零。
- * 如果这里也是 8 万多次，说明算法（相位/窗/归一化）本身有问题，不是 C++ 抄错。
- */
+/* 升频内核的设计验证器（纯 JS，不需要编译器）。把 dsp/hires.h 的多相 sinc 算法在 JS 里等价实现，
+ * 用 1kHz 正弦跑一遍，数过零率：正确实现下 1 秒 1kHz 正弦应约 2000 次过零。 */
 const TAPS = 48;
 
 
 function buildKernel(L) {
   // sinc 峰值必须落在窗中心：h[j] = sinc(j + frac - D) × Blackman(j)
-  // 之前写成 sinc(j + frac)（单边半截核），某些相位的直流增益约等于 0，
-  // 归一化时被放大两万倍 → 输出直接爆掉（CI 里那条"过零 85212"就是这么来的）。
+  // 之前写成 sinc(j + frac)（单边半截核），某些相位的直流增益约等于 0。
   const D = (TAPS - 1) / 2;
   const kernel = new Float32Array(L * TAPS);
   for (let phase = 0; phase < L; phase++) {

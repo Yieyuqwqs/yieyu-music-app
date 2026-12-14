@@ -1,11 +1,6 @@
 #!/system/bin/sh
-# 取官方 Steam Audio SDK（Valve，Apache-2.0），校验 SHA-256，只解出我们需要的部分。
-#
-# 为什么不在仓库里存二进制：每个 ABI 的 libphonon.so 有 18~21MB，三个 ABI 就是 58MB。
-# 仓库里只留脚本 + 固定版本的校验值，构建前跑一次即可（CI 会缓存下载物）。
-#
-# 用法：sh scripts/fetch-steamaudio.sh        # 缺失才下载
-#       FORCE=1 sh scripts/fetch-steamaudio.sh # 强制重新下载
+# 取官方 Steam Audio SDK（Valve，Apache-2.0），校验 SHA-256，
+# 只解出我们需要的部分。
 set -u
 
 VERSION="4.8.1"

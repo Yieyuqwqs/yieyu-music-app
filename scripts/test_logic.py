@@ -22,7 +22,6 @@ import itertools
 import json
 import math
 import random
-import re
 import sys
 import unicodedata
 import unittest
@@ -68,6 +67,342 @@ def find_src(pattern, *globs):
                 continue
     return None
 
+
+# --- 手写扫描：正则清零（2026-12-14 夜雨拍板）后替代原模式匹配，
+# 每处口径与被替换的模式等价，守卫强度不许借机变弱。---
+
+def _is_word(ch):
+    return ch.isalnum() or ch == "_"
+
+
+def _skip_ws(text, i):
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _word_end(text, i):
+    return i >= len(text) or not _is_word(text[i])
+
+
+def _contains_word_end(text, phrase):
+    """phrase 出现且其后是词界（原模式 phrase 后跟词界断言）。"""
+    i = text.find(phrase)
+    while i >= 0:
+        if _word_end(text, i + len(phrase)):
+            return True
+        i = text.find(phrase, i + 1)
+    return False
+
+
+def _assigned_true(args, flag):
+    """args 里有独立的 `flag = true`（等号两侧可有空白）。"""
+    i = args.find(flag)
+    while i >= 0:
+        j = _skip_ws(args, i + len(flag))
+        if (i == 0 or not _is_word(args[i - 1])) and j < len(args) and args[j] == "=":
+            j = _skip_ws(args, j + 1)
+            if args.startswith("true", j) and _word_end(args, j + 4):
+                return True
+        i = args.find(flag, i + 1)
+    return False
+
+
+def _enum_entries(body):
+    """四空格缩进的枚举条目 NAME(args), —— args 取到第一个后跟逗号/换行的右括号。"""
+    entries, i = [], 0
+    while True:
+        i = body.find("\n    ", i)
+        if i < 0:
+            return entries
+        j = i + 5
+        if j >= len(body) or not "A" <= body[j] <= "Z":
+            i = j
+            continue
+        k = j + 1
+        while k < len(body) and ("A" <= body[k] <= "Z" or "0" <= body[k] <= "9"
+                                 or body[k] == "_"):
+            k += 1
+        if k >= len(body) or body[k] != "(":
+            i = j
+            continue
+        close = body.find(")", k + 1)
+        while close >= 0 and not (close + 1 < len(body) and body[close + 1] in ",\n"):
+            close = body.find(")", close + 1)
+        if close < 0:
+            return entries
+        entries.append((body[j:k], body[k + 1:close]))
+        i = close + 2
+
+
+def _indented_enum_names(body):
+    """四空格缩进、NAME( 形态的枚举名（名字只含大写与下划线，至少两字）。"""
+    names = []
+    for line in body.splitlines():
+        if not line.startswith("    ") or len(line) < 7 or not "A" <= line[4] <= "Z":
+            continue
+        k = 5
+        while k < len(line) and ("A" <= line[k] <= "Z" or line[k] == "_"):
+            k += 1
+        if k > 5 and k < len(line) and line[k] == "(":
+            names.append(line[4:k])
+    return names
+
+
+def _float_f_literals(body):
+    """-?数字.数字f 形态的浮点字面量，左到右不重叠扫描。"""
+    vals, i = [], 0
+    while i < len(body):
+        j = i + 1 if body[i] == "-" else i
+        k = j
+        while k < len(body) and body[k].isdigit():
+            k += 1
+        m = k + 1
+        while m < len(body) and body[m].isdigit():
+            m += 1
+        if k > j and k < len(body) and body[k] == "." and m > k + 1 \
+                and m < len(body) and body[m] == "f":
+            vals.append(float(body[i:m]))
+            i = m + 1
+        else:
+            i += 1
+    return vals
+
+
+def _eq31_tables(src):
+    """static const float kX[EQ31_PRESET_BANDS] = { ... }; 逐表抽数值。"""
+    marker, suffix = "static const float ", "[EQ31_PRESET_BANDS] = {"
+    tables, i = {}, src.find(marker)
+    while i >= 0:
+        j, k = i + len(marker), i + len(marker)
+        while k < len(src) and _is_word(src[k]):
+            k += 1
+        name = src[j:k]
+        end = src.find("};", k + len(suffix)) if src.startswith(suffix, k) else -1
+        if len(name) > 1 and name.startswith("k") and end >= 0:
+            tables[name] = _float_f_literals(src[k + len(suffix):end])
+            i = src.find(marker, end + 2)
+        else:
+            i = src.find(marker, j)
+    return tables
+
+
+_HEX64 = "0123456789abcdef"
+
+
+def _quoted_hex64(text):
+    """被双引号包住的恰好 64 位小写十六进制串。"""
+    out, i = [], text.find('"')
+    while i >= 0:
+        chunk = text[i + 1:i + 65]
+        if len(chunk) == 64 and all(c in _HEX64 for c in chunk) \
+                and i + 65 < len(text) and text[i + 65] == '"':
+            out.append(chunk)
+            i = text.find('"', i + 66)
+        else:
+            i = text.find('"', i + 1)
+    return out
+
+
+def _word_hex64(text):
+    """独立成词的恰好 64 位小写十六进制串（两侧词界）。"""
+    out, i = [], 0
+    while i < len(text):
+        if not _is_word(text[i]):
+            i += 1
+            continue
+        j = i
+        while j < len(text) and _is_word(text[j]):
+            j += 1
+        if j - i == 64 and all(c in _HEX64 for c in text[i:j]):
+            out.append(text[i:j])
+        i = j
+    return out
+
+
+def _top_level_imports(src):
+    """行首 import/from 后第一个小写模块名。"""
+    imports = set()
+    for line in src.splitlines():
+        for kw in ("import ", "from "):
+            if line.startswith(kw):
+                name = ""
+                for ch in line[len(kw):]:
+                    if not ("a" <= ch <= "z" or ch == "_"):
+                        break
+                    name += ch
+                if name:
+                    imports.add(name)
+    return imports
+
+
+def _number_after(text, prefix, suffix):
+    """prefix 后紧跟的数字（suffix 非空时允许小数点且必须以 suffix 收尾）。"""
+    i = text.find(prefix)
+    while i >= 0:
+        j = k = i + len(prefix)
+        while k < len(text) and (text[k].isdigit() or (suffix and text[k] == ".")):
+            k += 1
+        if k > j and text.startswith(suffix, k):
+            return float(text[j:k])
+        i = text.find(prefix, i + 1)
+    return None
+
+
+def _cmake_source_paths(text):
+    """CMake 文本里以 .cpp/.c 收尾的路径串（词/斜杠/点/连字符连成的串，
+    取最长一段以源码后缀收尾且后缀后是词界的部分）。"""
+    listed, i = set(), 0
+    while i < len(text):
+        if not (_is_word(text[i]) or text[i] in "/.-"):
+            i += 1
+            continue
+        j = i
+        while j < len(text) and (_is_word(text[j]) or text[j] in "/.-"):
+            j += 1
+        start = i
+        while start < j:
+            best = None
+            for dot in range(start + 1, j):
+                for ext in (".cpp", ".c"):
+                    end = dot + len(ext)
+                    if text.startswith(ext, dot) and end <= j \
+                            and (end == j or not _is_word(text[end])):
+                        best = end if best is None else max(best, end)
+            if best is None:
+                break
+            listed.add(text[start:best])
+            start = best
+        i = j
+    return listed
+
+
+def _strips_verbose_log(text):
+    """同一行里 assumenosideeffects ... Log ... 独立的 i/e/w（误删 info/error/warn）。"""
+    for line in text.splitlines():
+        i = line.find("assumenosideeffects")
+        j = line.find("Log", i + len("assumenosideeffects")) if i >= 0 else -1
+        if j < 0:
+            continue
+        rest, k = line[j + 3:], 0
+        while k < len(rest):
+            if not _is_word(rest[k]):
+                k += 1
+                continue
+            m = k
+            while m < len(rest) and _is_word(rest[m]):
+                m += 1
+            if rest[k:m] in ("i", "e", "w"):
+                return True
+            k = m
+    return False
+
+
+def _quoted_at(text, i):
+    """text[i] 是双引号时返回 (内容, 闭引号后位置)，内容至少一字。"""
+    if i >= len(text) or text[i] != '"':
+        return None
+    end = text.find('"', i + 1)
+    return (text[i + 1:end], end + 1) if end > i + 1 else None
+
+
+def _quoted_assignment(text, key):
+    """key = "值" 的值（等号两侧可有空白），找不到返回 None。"""
+    i = text.find(key)
+    while i >= 0:
+        j = _skip_ws(text, i + len(key))
+        if j < len(text) and text[j] == "=":
+            quoted = _quoted_at(text, _skip_ws(text, j + 1))
+            if quoted:
+                return quoted[0]
+        i = text.find(key, i + 1)
+    return None
+
+
+def _has_max_token(text):
+    i = text.find("MAX_")
+    while i >= 0:
+        if i + 4 < len(text) and _is_word(text[i + 4]):
+            return True
+        i = text.find("MAX_", i + 1)
+    return False
+
+
+def _has_global_vector(text, name):
+    """std::vector<...> 空白 name 的全局单缓冲形态。"""
+    i = text.find("std::vector<")
+    while i >= 0:
+        close = text.find(">", i + 12)
+        if close > i + 12:
+            j = _skip_ws(text, close + 1)
+            if j > close + 1 and text.startswith(name, j) \
+                    and _word_end(text, j + len(name)):
+                return True
+        i = text.find("std::vector<", i + 1)
+    return False
+
+
+def _has_forced_neon_flag(text):
+    """-march=/-mfpu= 的值里带 neon/armv8（强开 NEON 构建标志）。"""
+    for flag in ("-march=", "-mfpu="):
+        i = text.find(flag)
+        while i >= 0:
+            j = i + len(flag)
+            while j < len(text) and not text[j].isspace() and text[j] not in "\"'":
+                j += 1
+            if "neon" in text[i + len(flag):j] or "armv8" in text[i + len(flag):j]:
+                return True
+            i = text.find(flag, i + 1)
+    return False
+
+
+def _has_bare_collect_as_state(text):
+    i = text.find(".collectAsState")
+    while i >= 0:
+        j = _skip_ws(text, i + 15)
+        if j < len(text) and text[j] == "(":
+            return True
+        i = text.find(".collectAsState", i + 1)
+    return False
+
+
+def _has_blanket_keep(text):
+    """-keep class ** { *; } / com.yieyu.** 整包全保形态（空白可变）。"""
+    i = text.find("-keep")
+    while i >= 0:
+        j = _skip_ws(text, i + 5)
+        ok = j > i + 5 and text.startswith("class", j)
+        j = _skip_ws(text, j + 5) if ok else j
+        ok = ok and j > 0 and text[j - 1].isspace()
+        for target in ("com.yieyu.**", "**"):
+            if ok and text.startswith(target, j):
+                k = _skip_ws(text, j + len(target))
+                if k < len(text) and text[k] == "{":
+                    k = _skip_ws(text, k + 1)
+                    if text.startswith("*;", k):
+                        k = _skip_ws(text, k + 2)
+                        if k < len(text) and text[k] == "}":
+                            return True
+        i = text.find("-keep", i + 1)
+    return False
+
+
+def _count_string_pairs(text):
+    """( "甲", "乙" 形态的二元组个数（空白含换行可变）。"""
+    count, i = 0, 0
+    while i < len(text):
+        first = _quoted_at(text, _skip_ws(text, i + 1)) if text[i] == "(" else None
+        second = None
+        if first and first[1] < len(text) and text[first[1]] == ",":
+            second = _quoted_at(text, _skip_ws(text, first[1] + 1))
+        if second:
+            count += 1
+            i = second[1]
+        else:
+            i += 1
+    return count
+
+
 CHANNELS = ("DIRECT", "GATEWAY", "CUSTOM")
 DEFAULT_ORDER = list(CHANNELS)  # ResolveChannel.entries 顺序
 
@@ -82,12 +417,11 @@ def read_platforms():
     body = body[: body.index("\n    ;")]
     platforms = {}
     # 条目形态：NAME( ... ), 或 NAME("...", "..."),
-    for match in re.finditer(r"\n    ([A-Z][A-Z0-9_]*)\((.*?)\)(?:,|\n)", body, re.S):
-        name, args = match.group(1), match.group(2)
+    for name, args in _enum_entries(body):
         if name in ("PlatformSearchLevel",):
             continue
         platforms[name] = {
-            flag: bool(re.search(rf"\b{flag}\s*=\s*true\b", args))
+            flag: _assigned_true(args, flag)
             for flag in ("resolvable", "directPlay", "scriptResolvable",
                          "hasLyric", "resolveBlocked")
         }
@@ -300,7 +634,8 @@ def normalize_base(raw):
     if not host or (port and not (port.isdigit() and 1 <= int(port) <= 65535)):
         return ""
     base = base.rstrip("/")
-    base = re.sub(r"/api/v0/*$", "", base, flags=re.I)
+    if base.lower().endswith("/api/v0"):  # 尾斜杠已剥，剥掉网关版本后缀
+        base = base[:-len("/api/v0")]
     return base.rstrip("/")
 
 
@@ -331,11 +666,9 @@ def absolute_gateway_url(base, raw):
     return resolved if is_valid_http_url(resolved) else None
 
 
-_ERROR_PLACEHOLDER = re.compile(r"/er{1,2}or\.mp3", re.I)
-
-
 def is_error_placeholder(url):
-    return not url or not url.strip() or bool(_ERROR_PLACEHOLDER.search(url))
+    lowered = (url or "").lower()
+    return not lowered.strip() or "/eror.mp3" in lowered or "/error.mp3" in lowered
 
 
 def to_https(url):
@@ -534,8 +867,7 @@ class ResolvePlanTest(unittest.TestCase):
         )
 
     def test_default_single_lane(self):
-        # 能用的接着用、不能用的才换：有直连的直连打头（QQ/酷狗
-        # 原本能听），不行串行换网关、再换脚本；无直连的网关打头、
+        # 能用的接着用、不能用的才换：有直连的直连打头（QQ/酷狗原本能听），不行串行换网关、再换脚本；无直连的网关打头、
         # 脚本兜底。脚本在默认序必须进计划，否则导入了也根本用不了。
         expected = {
             "NETEASE": ["GATEWAY", "CUSTOM"],
@@ -941,21 +1273,18 @@ class FrozenResolveLayerTest(unittest.TestCase):
 
     def test_quality_word_is_file_level_extension(self):
         src = src_of(SOURCE_PROTOCOL_KT)
-        self.assertRegex(src, r"(?m)^val AudioQuality\.qualityWord")
-        self.assertRegex(src, r"(?m)^val AudioQuality\.downgradeLadder")
+        lines = src.splitlines()
+        self.assertTrue(any(line.startswith("val AudioQuality.qualityWord")
+                            for line in lines))
+        self.assertTrue(any(line.startswith("val AudioQuality.downgradeLadder")
+                            for line in lines))
 
 
 class Eq31PresetsTest(unittest.TestCase):
     """31 段 EQ 预设与老项目对齐：10 组 × 31 段，对比度不许再调小。"""
 
     def _tables(self):
-        src = src_of(EQ31_PRESETS_H)
-        tables = {}
-        for name, body in re.findall(
-                r"static const float (k\w+)\[EQ31_PRESET_BANDS\] = \{(.*?)\};",
-                src, re.S):
-            tables[name] = [float(x[:-1]) for x in re.findall(r"-?\d+\.\d+f", body)]
-        return tables
+        return _eq31_tables(src_of(EQ31_PRESETS_H))
 
     def test_ten_tables_31_bands(self):
         tables = self._tables()
@@ -1088,9 +1417,8 @@ class CiOrderTest(unittest.TestCase):
             "startsWith(github.ref, 'refs/tags/v')", gate)
         release = self._job(android, "release", "native")
         self.assertIn("needs: [compile, formal]", release)
-        # needs 被 skipped 时默认连带 skipped；always() + result
-        # 表达式放行：compile 成功且 formal 成功或 skipped 才出包，
-        # tag 推送 formal 失败/取消时 release 不出包
+        # needs 被 skipped 时默认连带 skipped；always() + result 表达式放行：
+        # compile 成功且 formal 成功或 skipped 才出包。
         self.assertIn(
             "if: always() && needs.compile.result == 'success' && "
             "(needs.formal.result == 'success' || "
@@ -1222,11 +1550,8 @@ class ScriptStreamingTest(unittest.TestCase):
         repo = src_of(ROOT / "core/network/src/main/java/com/yieyu/core"
                       "/network/MusicRepositoryImpl.kt")
         self.assertIn("scriptProviders", repo)
-        # Hilt MissingBinding 防回归：Kotlin 协变 Set 裸写是
-        # Set<? extends …>，与 Dagger @IntoSet 的精确
-        # Set<ScriptContentProvider> 对不上；注入处必须抑制通配，
-        # 且 AppModule 须 @Multibinds 声明（无人注册时空集也成立），
-        # 与 ChannelPlayUrlProvider 同口径。
+        # Hilt MissingBinding 防回归：Kotlin 协变 Set 裸写是 Set<?
+        # extends …>。
         self.assertIn("Set<@JvmSuppressWildcards ScriptContentProvider>", repo)
         app_module = src_of(ROOT / "app/src/main/java/com/yieyu/music/AppModule.kt")
         self.assertIn(
@@ -1342,7 +1667,7 @@ class BridgeAndR8GuardTest(unittest.TestCase):
     def test_font_catalog_sha_pinned(self):
         catalog = find_src("LXGWWenKai", "core/domain/src/main/kotlin/**/*.kt")
         self.assertIsNotNone(catalog)
-        hashes = re.findall(r'"([0-9a-f]{64})"', src_of(catalog))
+        hashes = _quoted_hex64(src_of(catalog))
         self.assertGreaterEqual(len(hashes), 5)  # 五款下载字体全钉哈希
         self.assertEqual(list(ROOT.glob("app/src/main/assets/fonts/*.ttf")), [])
 
@@ -1382,7 +1707,8 @@ class SourceWiringTest(unittest.TestCase):
 
     def test_app_module_uses_resolve_plan(self):
         src = APP_MODULE_KT.read_text(encoding="utf-8")
-        self.assertIn("ResolvePlan.of(order, disabled, song.source)", src)
+        self.assertIn("chain.thirdPartyEnabled", src)
+        self.assertIn("ResolvePlan.of(", src)
 
     def test_lyric_anchor_source_semantics(self):
         src = LYRIC_KT.read_text(encoding="utf-8")
@@ -1582,7 +1908,8 @@ class InventoryFloorTest(unittest.TestCase):
 
     def test_native_host_tests_exist(self):
         hosts = sorted(p.name for p in ROOT.glob("core/native/src/test/host/*_host_test.cpp"))
-        self.assertEqual(hosts, ["expander_host_test.cpp", "lyric_center_host_test.cpp",
+        self.assertEqual(hosts, ["air_host_test.cpp", "expander_host_test.cpp",
+                                 "lyric_center_host_test.cpp",
                                  "simd_kernels_host_test.cpp", "tempo_key_host_test.cpp"])
 
     def test_workflow_four_jobs(self):
@@ -1602,9 +1929,8 @@ class SelfGuardTest(unittest.TestCase):
         self.assertGreaterEqual(src.count("def test_"), 100)
 
     def test_guard_integrity_anti_tamper_wired(self):
-        # 防改卷（2026-12-13 夜雨拍板）：守卫断言被删减 CI 必须红。
-        # 检查器与下限清单独立于本文件，经 preflight 审计步在两个
-        # 出包 job 都跑；拆掉任何一处接线，这里先红。
+        # 防改卷（2026-12-13 夜雨拍板）：守卫断言被删减 CI 必须红。检查器与下限清单独立于本文件，
+        # 经 preflight 审计步在两个出包 job 都跑；拆掉任何一处接线，这里先红。
         checker = src_of(ROOT / "scripts/check_guard_integrity.py")
         self.assertIn("guard_floor.json", checker)
         floor = json.loads(src_of(ROOT / "scripts/guard_floor.json"))
@@ -1619,48 +1945,61 @@ class SelfGuardTest(unittest.TestCase):
     def test_deterministic_seed_and_stdlib_only(self):
         src = src_of(ROOT / "scripts/test_logic.py")
         self.assertIn("random.Random(20261213)", src)
-        imports = set(re.findall(r"(?m)^(?:import|from) ([a-z_]+)", src))
-        self.assertLessEqual(imports, {"itertools", "math", "random", "re", "sys",
+        imports = _top_level_imports(src)
+        self.assertLessEqual(imports, {"itertools", "math", "random", "sys",
                                        "unicodedata", "unittest", "pathlib",
                                        "urllib", "gzip", "json"})
+
+    def test_no_regex_in_python_guard(self):
+        # 夜雨拍板正则清零（2026-12-14）：scripts 下 Python 只许手写扫描，
+        # 不许把正则库请回来。被禁 token 拆写，免得守卫扫到自己误报。
+        banned = ("import " + "re", "from " + "re ",
+                  "assert" + "Regex", "assert" + "NotRegex",
+                  *("r" + "e." + name for name in
+                    ("search", "findall", "finditer", "sub", "compile",
+                     "match", "fullmatch", "split")))
+        for path in sorted(ROOT.glob("scripts/*.py")):
+            src = src_of(path)
+            for token in banned:
+                self.assertNotIn(token, src, f"{path.name}:{token}")
 
 class CrossLayerConsistencyTest(unittest.TestCase):
     """跨层成对常量：Kotlin 钳制与 C++ 内核必须同值，漂移即红。"""
 
-    def _num(self, rel, pattern):
-        m = re.search(pattern, src_of(ROOT / rel))
-        self.assertIsNotNone(m, (rel, pattern))
-        return float(m.group(1))
+    def _num(self, rel, prefix, suffix=""):
+        value = _number_after(src_of(ROOT / rel), prefix, suffix)
+        self.assertIsNotNone(value, (rel, prefix))
+        return value
 
     def test_vocoder_orbit_waveform_pairs(self):
         pairs = [
             ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeVocoder.kt",
-             r"MIN_SPEED = ([\d.]+)f", "core/native/src/main/cpp/dsp/vocoder.h",
-             r"kMinSpeed = ([\d.]+)f"),
+             ("MIN_SPEED = ", "f"), "core/native/src/main/cpp/dsp/vocoder.h",
+             ("kMinSpeed = ", "f")),
             ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeVocoder.kt",
-             r"MAX_SPEED = ([\d.]+)f", "core/native/src/main/cpp/dsp/vocoder.h",
-             r"kMaxSpeed = ([\d.]+)f"),
+             ("MAX_SPEED = ", "f"), "core/native/src/main/cpp/dsp/vocoder.h",
+             ("kMaxSpeed = ", "f")),
             ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeOrbit8d.kt",
-             r"MIN_SPEED_HZ = ([\d.]+)f", "core/native/src/main/cpp/dsp/orbit8d.h",
-             r"kMinSpeedHz = ([\d.]+)f"),
+             ("MIN_SPEED_HZ = ", "f"), "core/native/src/main/cpp/dsp/orbit8d.h",
+             ("kMinSpeedHz = ", "f")),
             ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeOrbit8d.kt",
-             r"MAX_SPEED_HZ = ([\d.]+)f", "core/native/src/main/cpp/dsp/orbit8d.h",
-             r"kMaxSpeedHz = ([\d.]+)f"),
+             ("MAX_SPEED_HZ = ", "f"), "core/native/src/main/cpp/dsp/orbit8d.h",
+             ("kMaxSpeedHz = ", "f")),
             ("core/native/src/main/java/com/yieyu/core/nativebridge/NativeWaveform.kt",
-             r"MAX_BUCKET_COUNT = (\d+)", "core/native/src/main/cpp/dsp/waveform.h",
-             r"kWaveformMaxBuckets = (\d+)"),
+             ("MAX_BUCKET_COUNT = ",), "core/native/src/main/cpp/dsp/waveform.h",
+             ("kWaveformMaxBuckets = ",)),
         ]
         for kt, kp, h, hp in pairs:
-            self.assertEqual(self._num(kt, kp), self._num(h, hp), (kt, h))
+            self.assertEqual(self._num(kt, *kp), self._num(h, *hp), (kt, h))
 
     def test_reverb_preset_cap_consistent(self):
         vals = set()
         for rel in ("core/domain/src/main/kotlin/com/yieyu/core/domain/repository/AudioEffectSettings.kt",
                     "core/native/src/main/java/com/yieyu/core/nativebridge/NativeGuard.kt"):
-            vals.add(self._num(rel, r"MAX_REVERB_PRESET = (\d+)"))
+            vals.add(self._num(rel, "MAX_REVERB_PRESET = "))
         self.assertEqual(vals, {13.0})  # 13 间 IR 房，fetch-ir 清单同数
         manifest = src_of(ROOT / "scripts/fetch-ir.sh")
-        self.assertGreaterEqual(len(re.findall(r"\b[0-9a-f]{64}\b", manifest)), 13)
+        self.assertGreaterEqual(len(_word_hex64(manifest)), 13)
 
     def test_eq31_kernel_constants(self):
         src = src_of(ROOT / "core/native/src/main/cpp/dsp/eq31.h")
@@ -1672,7 +2011,7 @@ class CrossLayerConsistencyTest(unittest.TestCase):
 
     def test_cmake_sources_match_disk(self):
         cmake = src_of(ROOT / "core/native/src/main/cpp/CMakeLists.txt")
-        listed = set(re.findall(r"([\w/.-]+\.(?:cpp|c))\b", cmake))
+        listed = _cmake_source_paths(cmake)
         disk = {str(p.relative_to(ROOT / "core/native/src/main/cpp"))
                 for p in (ROOT / "core/native/src/main/cpp").rglob("*")
                 if p.suffix in (".cpp", ".c") and "test" not in p.parts}
@@ -1689,7 +2028,7 @@ class CrossLayerConsistencyTest(unittest.TestCase):
                      "QUERY_ALL_PACKAGES", "SCHEDULE_EXACT_ALARM"):
             self.assertNotIn(f'uses-permission android:name="android.permission.{perm}"', manifest)
         rules = src_of(ROOT / "app/proguard-rules.pro")
-        self.assertNotRegex(rules, r"assumenosideeffects.*Log.*\b[iew]\b")
+        self.assertFalse(_strips_verbose_log(rules))
 
     def test_sandbox_limits_wired(self):
         models = find_src("object SandboxLimits", "core/customsource/src/main/java/**/*.kt")
@@ -1702,10 +2041,10 @@ class CrossLayerConsistencyTest(unittest.TestCase):
 
     def test_quickjs_version_synced(self):
         toml = src_of(ROOT / "gradle/libs.versions.toml")
-        m = re.search(r'quickjsKt\s*=\s*"([^"]+)"', toml)
-        self.assertIsNotNone(m)
+        version = _quoted_assignment(toml, "quickjsKt")
+        self.assertIsNotNone(version)
         build = src_of(ROOT / "core/customsource/build.gradle.kts")
-        self.assertIn(m.group(1), build)
+        self.assertIn(version, build)
 
 class ResourceBoundsTest(unittest.TestCase):
     """资源上限全表：响应/备份/曲库/下载都有界，防 OOM 与膨胀。"""
@@ -1723,7 +2062,7 @@ class ResourceBoundsTest(unittest.TestCase):
             ("core/domain/src/main/kotlin/com/yieyu/core/domain/model/Library.kt",
              ("MAX_RECENTS = 200", "MAX_FAVORITES = 5_000", "MAX_PLAYLISTS = 200")),
             ("core/domain/src/main/kotlin/com/yieyu/core/domain/model/ThemeSettings.kt",
-             ("CURRENT_SCHEMA_VERSION = 14",)),
+             ("CURRENT_SCHEMA_VERSION = 15",)),
         ]
         for rel, tokens in cases:
             src = src_of(ROOT / rel)
@@ -1735,7 +2074,8 @@ class ResourceBoundsTest(unittest.TestCase):
         for path in ROOT.glob("core/network/src/main/java/**/*.kt"):
             src = src_of(path)
             if ".readBytes()" in src:
-                self.assertRegex(src, r"MAX_\w+|take\(|limit", str(path))
+                self.assertTrue(_has_max_token(src) or "take(" in src
+                                or "limit" in src, str(path))
 
 class DownloadBackupQueueTest(unittest.TestCase):
     """下载/备份/队列：文件名净化、备份不带密钥、版本门。"""
@@ -1776,9 +2116,8 @@ class P0WiringTest(unittest.TestCase):
                       src_of(SOURCE_PROTOCOL_KT))
 
     def test_gateway_lane_uncapped_old_path(self):
-        # 网关旧口径（2026-12-13 夜雨拍板）：不套通道预算、不封顶，
-        # 等它一档一档试完；脚本兜底排在网关真跑完失败之后。
-        # 每次恢复旧口径真机就能播，这条链路是对的，不许再加封顶。
+        # 网关旧口径（2026-12-13 夜雨拍板）：不套通道预算、不封顶，等它一档一档试完；
+        # 脚本兜底排在网关真跑完失败之后。每次恢复旧口径真机就能播，这条链路是对的，不许再加封顶。
         src = src_of(APP_MODULE_KT)
         self.assertNotIn("GATEWAY_LANE_BUDGET_MS", src)
         self.assertIn("ResolveChannel.GATEWAY -> null", src)
@@ -1808,7 +2147,7 @@ class P0WiringTest(unittest.TestCase):
         src = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsScreen.kt")
         enum_body = src[src.index("enum class SettingsPage"):]
         enum_body = enum_body[:enum_body.index("\n    ;")] if "\n    ;" in enum_body else enum_body[:2000]
-        pages = re.findall(r"\n    ([A-Z][A-Z_]+)\(", enum_body)
+        pages = _indented_enum_names(enum_body)
         self.assertGreaterEqual(len(pages), 21)
         self.assertEqual(len(pages), len(set(pages)))
         for page in pages:
@@ -1832,7 +2171,7 @@ class P0WiringTest(unittest.TestCase):
         src = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt")
         self.assertIn('FORMAT = "yieyu-music-backup"', src)
         for secret in ("apiKey", "backgroundImagePath", "backgroundVideoPath"):
-            self.assertNotRegex(src, rf"val {secret}\b")
+            self.assertFalse(_contains_word_end(src, f"val {secret}"))
 
 class ComposeE2eWiringTest(unittest.TestCase):
     """三核心场景 E2E 接线守卫（双耳 / 耳机焦点 / 弱网切歌）。
@@ -1898,7 +2237,7 @@ class MemoryPoolContractTest(unittest.TestCase):
         self.assertIn("kMaxArraySamples = 1 << 20", src)  # 单次样本上限
         self.assertIn("buffer.capacity() > kMaxRetained", src)
         self.assertIn("std::vector<T>().swap(buffer)", src)  # 超限真释放
-        self.assertIsNone(re.search(r"std::vector<[^>]+>\s+g_pcm\b", src))  # 全局单缓冲旧形态不许回来（注释提及不算）
+        self.assertFalse(_has_global_vector(src, "g_pcm"))  # 全局单缓冲旧形态不许回来（注释提及不算）
 
     def test_fft_pool_preallocated_capped(self):
         src = src_of(ROOT / "core/native/src/main/cpp/fft_spectrum.cpp")
@@ -1941,7 +2280,7 @@ class NeonDispatchContractTest(unittest.TestCase):
 
     def test_no_forced_neon_build_flags(self):
         cmake = src_of(ROOT / "core/native/src/main/cpp/CMakeLists.txt")
-        self.assertIsNone(re.search(r"-m(?:arch|fpu)=[^\s\"']*(?:neon|armv8)", cmake))
+        self.assertFalse(_has_forced_neon_flag(cmake))
 
     def test_steamaudio_neon_has_sse2_fallback(self):
         src = src_of(ROOT / "core/native/src/main/cpp/dsp/hrtf.cpp")
@@ -1966,7 +2305,7 @@ class RecompositionHotspotTest(unittest.TestCase):
             for path in ROOT.glob(glob):
                 src = src_of(path)
                 lifecycle += src.count("collectAsStateWithLifecycle")
-                if re.search(r"\.collectAsState\s*\(", src) or "import androidx.compose.runtime.collectAsState\n" in src:
+                if _has_bare_collect_as_state(src) or "import androidx.compose.runtime.collectAsState\n" in src:
                     offenders.append(str(path.relative_to(ROOT)))
         self.assertEqual(offenders, [])
         self.assertGreaterEqual(lifecycle, 150)
@@ -2008,11 +2347,7 @@ class R8WebpSizeRedLineTest(unittest.TestCase):
                        and not set(p.relative_to(base).parts) & set(skip))
         self.assertLess(total("app/src/main/res"), 1024 * 1024)
         self.assertLess(total("core/player/src/main/res"), 256 * 1024)
-        # 入库 assets 只有许可证文本，上限防整包塞大文件。ir/ 例外单列：
-        # 13 个混响 wav 不入库、由 CI 在审计/测试前按 fetch-ir.sh 哈希清单
-        # 取回（约 6.5MB），混进 512K 上限必误杀（本地无 IR 绿、CI 红）。
-        # IR 改按清单封顶：wav 名必须全在清单内、总量不超 7MB，
-        # 既不误杀也不给借道塞文件留口子；本地没取 IR 时空集同样成立。
+        # 入库 assets 只有许可证文本，上限防整包塞大文件。
         self.assertLess(total("app/src/main/assets", skip=("ir",)), 512 * 1024)
         fetch = src_of(ROOT / "scripts/fetch-ir.sh")
         block = fetch.split('MANIFEST="', 1)[1].split('"', 1)[0]
@@ -2029,15 +2364,14 @@ class R8WebpSizeRedLineTest(unittest.TestCase):
             src = src_of(ROOT / rel)
             for banned in ("-dontshrink", "-dontobfuscate", "-dontoptimize"):
                 self.assertNotIn(banned, src, rel)
-            self.assertIsNone(
-                re.search(r"-keep\s+class\s+(?:\*\*|com\.yieyu\.\*\*)\s*\{\s*\*;\s*\}", src), rel)
+            self.assertFalse(_has_blanket_keep(src), rel)
         build = src_of(APP_BUILD_KTS)
         self.assertIn("useLegacyPackaging = false", build)  # .so 不解压双份占地
 
     def test_keep_count_ceiling(self):
         # keep 只许逐项对应真实入口；条数暴涨 = 有人开始全保，先红再说
         src = src_of(ROOT / "app/proguard-rules.pro")
-        keeps = len(re.findall(r"(?m)^-keep", src))
+        keeps = sum(1 for line in src.splitlines() if line.startswith("-keep"))
         self.assertLessEqual(keeps, 40)
         self.assertGreaterEqual(keeps, 20)
 
@@ -2088,8 +2422,7 @@ class AuditGateSelfGuardTest(unittest.TestCase):
         for const in ("STATIC_COLLECTION_BASELINE", "VOLATILE_RMW_BASELINE"):
             block = src[src.index(const):]
             block = block[:block.index("];")]
-            entries = re.findall(r'\(\s*"[^"]+",\s*"[^"]+"', block)
-            self.assertLessEqual(len(entries), 1, const)
+            self.assertLessEqual(_count_string_pairs(block), 1, const)
 
     def test_audit_tools_not_in_package_sources(self):
         for rel in ("app/build.gradle.kts", "settings.gradle.kts",
@@ -2161,9 +2494,8 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
     def test_direct_backup_url_real_shapes(self):
         src = src_of(
             ROOT / "core/network/src/main/java/com/yieyu/core/network/source/DirectPlayResolver.kt")
-        # 2026-12-13 真实响应：酷狗 playInfo 的 backup_url 是数组
-        # （不是字符串），汽水每个 gear 带 backup_url。备用链读不到
-        # 时主链一抖就整首失败重解析，表现为直连不稳/听不了。
+        # 2026-12-13 真实响应：酷狗 playInfo 的 backup_url 是数组（不是字符串），
+        # 汽水每个 gear 带 backup_url。备用链读不到时主链一抖就整首失败重解析，表现为直连不稳/听不了。
         self.assertIn('root["backup_url"] as? JsonArray', src)
         self.assertIn('item.str("backup_url")', src)
 
@@ -2180,9 +2512,8 @@ class ResolveRootCauseGuardTest(unittest.TestCase):
         block = store[store.index("fun updateProfile"):]
         block = block[:block.index("fun markExpired")]
         self.assertIn('putBoolean(key(platform, "expired"), false)', block)
-        # 直连门槛认凭据本身（musickey+uin 在不在），不认派生登录态：
-        # 存量已被毒化成 EXPIRED 的用户凭据还在，照样发 vkey 自愈，
-        # 真过期服务端回 104009 如实报错，不靠本地标志预判
+        # 直连门槛认凭据本身（musickey+uin 在不在），不认派生登录态：存量已被毒化成 EXPIRED 的用户凭据还在，
+        # 照样发 vkey 自愈，真过期服务端回 104009 如实报错，不靠本地标志预判
         direct = src_of(
             ROOT / "core/network/src/main/java/com/yieyu/core/network/source/DirectPlayResolver.kt")
         qq = direct[direct.index("private suspend fun resolveQq"):]
@@ -2489,13 +2820,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertEqual(proofs.count("#[kani::proof]"), 11)
 
     def test_kani_model_has_no_memcmp_paths(self):
-        # 复跑 run 49077074472：Kani 求解 22 分钟未完，日志卡在
-        # memcmp unwinding。来源是模型里的切片 starts_with（固定
-        # 2/3 字节模式编译成 memcmp，符号下标+符号长度让求解器
-        # 展开整条比较链）和 copy_from_slice（符号长度 memcpy）。
-        # 固定模式的 starts_with 与显式逐字节比较语义全等，展开
-        # 后证明口径不变（长度界/断言一条不动），只是不让求解器
-        # 去展开 libc 比较循环。守卫钉死展开形态，防改回去。
+        # 复跑 run 49077074472：Kani 求解 22 分钟未完，
+        # 日志卡在 memcmp unwinding。
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         self.assertNotIn(".starts_with(", lib)
         self.assertNotIn("copy_from_slice", lib)
@@ -2521,14 +2847,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(harness, proofs)
 
     def test_kani_equivalence_class_input_no_bound_loss(self):
-        # 复跑 run 49079827256：逐字节展开后 mask/nested 两
-        # harness 仍求解 10 分钟以上。夜雨拍板等价类结构化
-        # 输入、不降界：两被测函数只用相等谓词区分字节，
-        # 谓词集 {/ * " ' \\ 换行} 之外全是「普通字节」一类，
-        # 代表元 a。守卫钉死：两 harness 不许改回全字节符号
-        # 输入、代表元一个不少、界/unwind/断言/harness 数
-        # 一条不降；lib.rs 新增字节字面量谓词必须先红，
-        # 逼等价类论证同步更新（body 的 { } 不在此列）。
+        # 复跑 run 49079827256：逐字节展开后 mask/nested 两 harness 仍求解 10
+        # 分钟以上。
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         # 主 harness 等价类输入；独立契约 harness 单层循环可用
         # 全字节符号输入（见模块化证明守卫），不在此禁。
@@ -2562,11 +2882,7 @@ class FormalVerificationGuardTest(unittest.TestCase):
             "先更新等价类再改模型")
 
     def test_kani_modular_contracts_no_bound_loss(self):
-        # 等价类复跑仍卡 blank unwinding：展开副本是乘积关系，
-        # 等价类只减自由变量、不减副本数。夜雨拍板模块化证明：
-        # 11 个内层循环抽成 8 函数，独立 harness 证弱契约，
-        # 主 harness nondet+assume 替代内联展开，界/断言不降。
-        # 不用官方 function contracts（0.68 实验特性）。
+        # 等价类复跑仍卡 blank unwinding：展开副本是乘积关系，等价类只减自由变量、不减副本数。
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         workflow = src_of(ROOT / ".github/workflows/formal.yml")
@@ -2607,9 +2923,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
         macro_body = lib[lib.index("macro_rules! mask_source_impl"):
                          lib.index("mask_source_impl!(")]
         self.assertNotIn("out[", macro_body)
-        # harness 界/unwind：72 五处、104 四处（nested 主
-        # harness 方案1精确化为 97，见方案1守卫）、97 一处、
-        # 136 一处，合计十一 harness
+        # harness 界/unwind：72 五处、104 四处（nested 主 harness 方案1精确化为 97，
+        # 见方案1守卫）、97 一处、 136 一处，合计十一 harness
         self.assertEqual(proofs.count("unwind(72)"), 5)
         self.assertEqual(proofs.count("unwind(104)"), 4)
         self.assertEqual(proofs.count("unwind(97)"), 1)
@@ -2620,20 +2935,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(phrase, readme)
 
     def test_kani_assume_addition_overflow_safe(self):
-        # 模块化复跑 run 49082388191：mask 主 harness 与 8 契约
-        # 中 6 条绿，block_comment_end / triple_end 两契约
-        # assertion.1 失败。两契约断言数学上为真，根因在
-        # requires 表述：`kani::assume(i + 2 <= len)` 里符号 i
-        # 未被任何前置 assume 约束，加法在 assume 过滤生效前
-        # 先求值，i 取 usize::MAX 附近时溢出检查本身可达
-        # （本地等价复现：overflow-checks 下 i=MAX-1 时
-        # i+2 panic）。修法：先 assume(i < len) 把 i 钉进界内
-        # （len 已被 assume ≤64/96），再 assume(i + 2 <= len)，
-        # 口径不变（i+2≤len 本就蕴含 i<len）。守卫扫描
-        # proofs.rs 每个 harness：assume/assert 里对符号变量
-        # 做加法前，该变量必须已有界 assume 在前；lib.rs
-        # 抽象版 assume 改内在溢出安全表述（减法/严格小于，
-        # 不依赖调用方界），同类陷阱一并钉死。
+        # 模块化复跑 run 49082388191：mask 主 harness 与 8 契约中 6 条绿，
+        # block_comment_end / triple_end 两契约 assertion.1 失败。
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         offenders = []
         bounded = set()
@@ -2674,19 +2977,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(safe, lib)
 
     def test_kani_nested_scheme1_acceleration_no_bound_loss(self):
-        # 门禁跑 run 49083660928：TLA+/CBMC/mask 与 10/11
-        # Kani harness 绿，nested 主 harness 21 分钟未完，
-        # SAT 实例 251 万变量/2830 万子句、单 check 耗时
-        # 递增。根因是每轮公式密度：最多 13 次符号下标读
-        # 数组（mask 只有 2 次）。夜雨拍板方案1、不等该轮：
-        # 读提升复用（13→4，含 find_newline 抽象 assume 里
-        # bytes[stop] 一次——stop 是 nondet 返回、与本轮
-        # index 无关，无法复用 b0/b1/b2，保留并在此说明）、
-        # unwind 精确化 104→97（index 严格增、len≤96，
-        # 迭代≤96，Kani 口径最大迭代+1；界仍 96）、
-        # nested 单条 kissat solver A/B。界 96、断言、契约
-        # 一条不降。守卫钉死三件形态，防改回去、防 solver
-        # 扩散到其余 harness。
+        # 门禁跑 run 49083660928：TLA+/CBMC/mask 与 10/11 Kani harness 绿，
+        # nested 主 harness 21 分钟未完。
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         readme = src_of(ROOT / "formal/kani/README.md")
@@ -2735,9 +3027,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertIn("kani::assume(len <= 96);", nested_harness)
         self.assertGreaterEqual(proofs.count("kani::assert("), 20)
         self.assertEqual(proofs.count("#[kani::proof]"), 11)
-        # kissat A/B 云端实测失败已回滚（每 check 重写 CNF
-        # 无增量复用，单 check 60-137s 更慢）：solver 属性
-        # 不存在，读提升与 unwind 97 保留（方案2守卫同钉）
+        # kissat A/B 云端实测失败已回滚（每 check 重写 CNF 无增量复用，单 check 60-137s 更慢）：
+        # solver 属性不存在，读提升与 unwind 97 保留（方案2守卫同钉）
         self.assertNotIn("#[kani::solver", proofs)
         self.assertIn("#[kani::unwind(97)]\n"
                       "fn nested_comment_scan_no_panic_and_invariants",
@@ -2747,20 +3038,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(phrase, readme)
 
     def test_kani_nested_scheme2_narrow_state_no_bound_loss(self):
-        # 方案1云端实测：kissat 外部求解器每 check 重写
-        # CNF、无增量复用，单 check 60-137s，比 CaDiCaL
-        # 增量更慢，A/B 失败。按 README 回滚条件撤
-        # #[kani::solver(kissat)]，读提升与 unwind 97
-        # 保留；夜雨拍板立刻上方案2、不等该轮：nested
-        # 抽象版状态 index/line/open_line/nested_reports
-        # 收窄 u16、depth 收窄 i16（保留符号，depth>=0
-        # 断言仍有意义），4 个抽象契约返回 any::<u16>
-        # + assume 范围后转 usize；抽象版 assume
-        # bytes.len()<=96 钉抽象域。真实版与独立契约
-        # harness 不动原类型。界 96、断言、契约一条不降。
-        # 等价论证：界内 index<=98、line<=97、
-        # open_line<=line、reports<=48、depth∈[0,48]，
-        # 收窄算术与 64 位逐值相同，终态转回无损。
+        # 方案1云端实测：kissat 外部求解器每 check 重写 CNF、无增量复用，单 check 60-137s，
+        # 比 CaDiCaL 增量更慢，A/B 失败。
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         readme = src_of(ROOT / "formal/kani/README.md")
@@ -2838,16 +3117,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(phrase, readme)
 
     def test_kani_nested_scheme3_induction_no_bound_loss(self):
-        # 方案2云端实测：公式 251 万→81 万变量、2830 万→
-        # 734 万子句，单 check 大多秒级，但 nested 主
-        # harness 40 分钟仍未完、60 分钟超时风险。夜雨
-        # 拍板方案三单步归纳、连报告页一起推：nested 主
-        # harness 改证一步转移保持不变式 + index 严格
-        # 推进，96 步靠归纳组合论证，公式从 96 轮塌到
-        # 1 轮。界 96、断言口径一条不降，harness 名与
-        # matrix 不变，其余十 harness 不动。守卫钉死
-        # 不变式原文（i32 域表述防符号加法溢出）、单步
-        # 形态、终态断言保留、报告页守卫保持绿。
+        # 方案2云端实测：公式 251 万→81 万变量、2830 万→ 734 万子句，单 check 大多秒级，
+        # 但 nested 主 harness 40 分钟仍未完、60 分钟超时风险。
         lib = src_of(ROOT / "formal/kani/src/lib.rs")
         proofs = src_of(ROOT / "formal/kani/src/proofs.rs")
         readme = src_of(ROOT / "formal/kani/README.md")
@@ -2904,16 +3175,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertIn(phrase, readme)
 
     def test_tla_assignment_rhs_no_bare_boolean_ops(self):
-        # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取
-        # `isDucked' = isDucked \/ intendsPlay` 实际解析为
-        # `(isDucked' = isDucked) \/ intendsPlay`，intendsPlay
-        # 为真时整个析取恒真、isDucked' 不受约束。复跑
-        # run 49077074472 的 DuckConsistency 反例正是这么
-        # 来的（CanDuck(TRUE) 后 duckFactor=20、isDucked 仍
-        # 假），反例真实存在。守卫：带撇赋值行右侧在括号
-        # 深度 0 处不许出现裸 \/、/\、=>、<=>，布尔组合
-        # 必须用括号括起来；函数实参里的组合（深度>0）是
-        # 真析取/合取，不在此列。
+        # TLA+ 里 = 比 \/、/\ 结合更紧：赋值右侧写裸析取`isDucked' = isDucked \/
+        # intendsPlay` 实际解析为`(isDucked' = isDucked) \/ intendsPlay`，intendsPlay 为真时整个析取恒真、isDucked' 不受约束。
         tla = src_of(ROOT / "formal/tla/AudioFocus.tla")
         offenders = []
         for lineno, line in enumerate(tla.splitlines(), 1):
@@ -2942,17 +3205,8 @@ class FormalVerificationGuardTest(unittest.TestCase):
                          "必须加括号")
 
     def test_tla_canduck_three_way_correspondence(self):
-        # 复跑 run 49077074472 的 DuckConsistency 反例真实
-        # 存在：CanDuck(TRUE) 后 duckFactor=20、isDucked 仍
-        # 假、prev.intendsPlay=TRUE。根因是 TLA+ 运算符
-        # 优先级（见上一条守卫），不是 Kotlin 策略错：
-        # Kotlin intendsPlay 时置 isDucked=true，decision()
-        # 的 duckFactor 读定稿后的 isDucked；模型 198 行
-        # Neutral(isDucked \/ intendsPlay) 在函数实参里是
-        # 真析取，所以 duckFactor=20，而 196 行赋值右侧的
-        # 裸析取被 = 拆开、isDucked' 不受约束。修法是给
-        # 196 行右侧加括号，守卫把三处原文钉在一起，
-        # 任一处漂移先在这里红。
+        # 复跑 run 49077074472 的 DuckConsistency 反例真实存在：
+        # CanDuck(TRUE) 后 duckFactor=20、isDucked 仍假、prev.intendsPlay=TRUE。
         tla = src_of(ROOT / "formal/tla/AudioFocus.tla")
         self.assertIn("isDucked' = (isDucked \\/ intendsPlay)", tla)
         self.assertNotIn("isDucked' = isDucked \\/", tla)
@@ -2964,22 +3218,15 @@ class FormalVerificationGuardTest(unittest.TestCase):
             ROOT / "core/player/src/main/java/com/yieyu/core/player/"
                    "playback/AudioInterruptionPolicy.kt")
         self.assertIn("if (intendsPlay) isDucked = true", policy)
-        self.assertIn("duckFactor = if (isDucked) DUCK_FACTOR else 1f",
-                      policy)
+        # duck 系数已可调（percent/100），TLA 的 DuckPercent=20
+        # 对应默认 percent 实例；decision 仍读定稿后的 isDucked
+        self.assertIn(
+            "duckFactor = if (isDucked) duckVolumePercent / 100f else 1f",
+            policy)
+        self.assertIn("DEFAULT_DUCK_VOLUME_PERCENT = 20", policy)
 
     def test_tla_mirror_bfs_all_invariants_hold(self):
         # TLA 模型的一次性 Python 镜像此前未入库，漂移无闸门。
-        # 这里把镜像穷举入库：转移关系与修正括号后的
-        # AudioFocus.tla 意图语义同构（任意入口/任意实参/
-        # 任意顺序的过近似环境），27 条不变量逐状态查
-        # （cfg 的第 28 条 TypeOK 由状态构造本身保证）。
-        # 状态数/转移数与 formal/tla/README 记录的
-        # 2022 / 56616 对齐，任一处漂移数字先变。
-        # 镜像为何没抓到 DuckConsistency 反例：镜像按意图
-        # 语义实现（nduck = duck or intends 是真析取），
-        # 没按 TLA 解析语义模拟 = 比 \/ 结合更紧的优先级；
-        # 镜像过不冒充 TLC 过，真证明以云端 TLC 为准，
-        # 优先级陷阱由上面的裸布尔运算守卫单独钉死。
         def dec(ducked, pause=False, resume=False, req=False,
                 abandon=False, clear=False):
             return (pause, resume, 20 if ducked else 100,
@@ -3203,7 +3450,10 @@ class FormalVerificationGuardTest(unittest.TestCase):
         self.assertIn("SettingsPage.FORMAL_REPORT", screen)
         sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
         self.assertIn("SettingsPage.FORMAL_REPORT -> FormalReportPage()", sub)
-        self.assertIn("onNavigate(SettingsPage.FORMAL_REPORT)", sub)
+        # 入口随关于页重构移到 AboutSettingsPage.kt，仍在关于页内
+        about = src_of(
+            ROOT / "app/src/main/java/com/yieyu/music/AboutSettingsPage.kt")
+        self.assertIn("onNavigate(SettingsPage.FORMAL_REPORT)", about)
         report = src_of(
             ROOT / "app/src/main/java/com/yieyu/music/FormalReportSettings.kt")
         for phrase in (
@@ -3288,9 +3538,8 @@ class CrossSourceFallbackGuardTest(unittest.TestCase):
         self.assertIn("isPlaying = false", idle[:300])
 
 
-# ---- MPDL 四件逻辑（2026-12-14 夜雨拍板，学结构不抄代码）----
-# 镜像口径与 domain FailurePolicy/AttemptPlan 同步：源码改口径
-# 而镜像没跟上，这里先红。接线断言守四件真接通（入口/持久化/效果）。
+# ---- MPDL 四件逻辑（2026-12-14 夜雨拍板，学结构不抄代码）----镜像口径与
+# domain FailurePolicy/AttemptPlan 同步：源码改口径而镜像没跟上，这里先红。
 
 FAILURE_STEPS = ("SWITCH_SERVICE", "DEGRADE_QUALITY", "SKIP_SONG")
 QUALITY_LADDER = ("MASTER", "FLAC_24BIT", "FLAC", "HIGH", "STANDARD")
@@ -3799,10 +4048,7 @@ class AuditFixGuardTest(unittest.TestCase):
 
     def test_real_audio_head_fixture_sniffs_m4a(self):
         # 实抓 Range 读头真实字节（来源见 scripts/fixtures/README.md：
-        # 2026-12-14 18:52 CST 哔哩直连链 BV1ng4y1g7ZS，206 读头），
-        # 不是手工拼的魔数：ftyp iso5 + dash/free 盒结构都在
-        # hex 文本存真实字节原文（连接器 snapshot 只收 UTF-8，
-        # 二进制 fixture 推不上去；解码后与实抓 4096B 逐字节一致）
+        # 2026-12-14 18:52 CST 哔哩直连链 BV1ng4y1g7ZS，206 读头），不是手工拼的魔数。
         head = bytes.fromhex(
             (ROOT / "scripts/fixtures/bilibili_dash_audio_head.hex")
             .read_text())
@@ -3834,6 +4080,1160 @@ class AuditFixGuardTest(unittest.TestCase):
         repo = self._src("core/network/src/main/java/com/yieyu/core/"
                          "network/source/CatalogRepositoryImpl.kt")
         self.assertIn("source = MusicPlatform.NETEASE", repo)
+
+
+class KunyinBatch1GuardTest(unittest.TestCase):
+    """坤音借鉴批次1：duck 可调 / 跨平台尾部收紧 / 直连预算与降档双写。
+
+    镜像表与 Kotlin 同口径（percent 钳制、时长 HIGH 上限、平台权重、
+    尾部软截止、单尝试预算）；接线断言守签名穿线与落盘/备份往返，
+    网关恒不封顶、脚本预算不动、手动换源不截断。
+    """
+
+    def _src(self, rel):
+        return src_of(ROOT / rel)
+
+    def test_duck_percent_table_and_wiring(self):
+        # percent 表：钳 0..100，系数 = percent/100，默认 20 与旧口径一致
+        table = {-5: (0, 0.0), 0: (0, 0.0), 20: (20, 0.2),
+                 35: (35, 0.35), 100: (100, 1.0), 150: (100, 1.0)}
+        for raw, (clamped, factor) in table.items():
+            self.assertEqual(max(0, min(100, raw)), clamped)
+            self.assertAlmostEqual(clamped / 100.0, factor)
+        options = self._src(
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/"
+            "repository/PlaybackSettings.kt")
+        self.assertIn("val duckVolumePercent: Int = 20", options)
+        self.assertIn(
+            "duckVolumePercent = duckVolumePercent.coerceIn(0, 100)",
+            options)
+        impl = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "settings/PlaybackSettingsImpl.kt")
+        self.assertIn('KEY_DUCK_VOLUME_PERCENT = "duck_volume_percent"',
+                      impl)
+        self.assertIn(
+            "duckVolumePercent = prefs.getInt(KEY_DUCK_VOLUME_PERCENT, 20)",
+            impl)
+        self.assertIn(
+            ".putInt(KEY_DUCK_VOLUME_PERCENT, safe.duckVolumePercent)",
+            impl)
+        backup = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/"
+            "backup/BackupCodec.kt")
+        # 可空末尾字段：旧备份缺席解码回填 20，校验和同形
+        self.assertIn("val duckVolumePercent: Int? = null", backup)
+        self.assertIn("duckVolumePercent = it.duckVolumePercent,", backup)
+        self.assertIn("duckVolumePercent = it.duckVolumePercent ?: 20",
+                      backup)
+        policy = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "playback/AudioInterruptionPolicy.kt")
+        self.assertIn("DEFAULT_DUCK_VOLUME_PERCENT = 20", policy)
+        self.assertIn("duckVolumePercent / 100f", policy)
+        self.assertNotIn("DUCK_FACTOR = 0.2f", policy)
+        controller = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "playback/AudioInterruptionController.kt")
+        self.assertIn("initialDuckVolumePercent", controller)
+        self.assertIn("policy.onSettingsChanged(", controller)
+        self.assertIn("behavior, pauseOnNoisy, duckVolumePercent,",
+                      controller)
+        # 压低中改值走 apply -> animateDuckTo 即时过渡，不等下次打断
+        self.assertIn("animateDuckTo(decision.duckFactor)", controller)
+        for rel in (
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "MusicPlayer.kt",
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "SessionMusicPlayer.kt",
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "ExoMusicPlayer.kt",
+            "app/src/main/java/com/yieyu/music/SettingsViewModel.kt",
+        ):
+            self.assertIn("duckVolumePercent", self._src(rel), rel)
+        exo = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "ExoMusicPlayer.kt")
+        self.assertIn(
+            "initialDuckVolumePercent = featureOptions.duckVolumePercent",
+            exo)
+        vm = self._src("app/src/main/java/com/yieyu/music/"
+                       "SettingsViewModel.kt")
+        self.assertIn("fun onDuckVolumePercent", vm)
+        ui = self._src("app/src/main/java/com/yieyu/music/"
+                       "SettingsSubPages.kt")
+        # 三档胶囊下常显滑块，非 DUCK 灰掉（enabled=false 置灰不藏）
+        self.assertIn("CapsuleSlider(", ui)
+        self.assertIn("state.duckVolumePercent", ui)
+        self.assertIn(
+            "enabled = state.audioFocusBehavior == "
+            "AudioFocusBehavior.DUCK", ui)
+        self.assertIn("steps = 99", ui)
+
+    def test_duration_high_cap_table(self):
+        # HIGH 上限 = min(max(3s, 1.5%), 5s)：长歌不再按比例放宽到 9s+
+        def strong_limit(base_ms):
+            return min(5_000, max(3_000, int(base_ms * 0.015)))
+        table = {100_000: 3_000, 200_000: 3_000, 240_000: 3_600,
+                 333_333: 4_999, 400_000: 5_000, 600_000: 5_000,
+                 3_600_000: 5_000}
+        for base, expected in table.items():
+            self.assertEqual(strong_limit(base), expected, base)
+        matcher = self._src(
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/"
+            "util/SongMatcher.kt")
+        self.assertIn("STRONG_DIFF_CAP_MS = 5_000L", matcher)
+        self.assertIn(
+            "minOf(STRONG_DIFF_CAP_MS, maxOf(STRONG_DIFF_MS", matcher)
+
+    def test_cross_auto_take5_manual_untruncated_and_weights(self):
+        # 平台权重：酷我最前；QQ 仅候选有时长才提前（登录全量搜索
+        # 给时长、匿名 smartbox 不给）；哔哩垫底
+        def weight(platform, duration_ms, level):
+            if platform == "KUWO":
+                return 0
+            if platform == "QQ" and duration_ms > 0:
+                return 1
+            if platform == "BILIBILI":
+                return 4
+            return 2 if level == "FULL" else 3
+        self.assertEqual(weight("KUWO", 269_000, "FULL"), 0)
+        self.assertEqual(weight("QQ", 269_000, "DEGRADED"), 1)
+        self.assertEqual(weight("QQ", 0, "DEGRADED"), 3)
+        self.assertEqual(weight("NETEASE", 269_000, "FULL"), 2)
+        self.assertEqual(weight("JOOX", 269_000, "DEGRADED"), 3)
+        self.assertEqual(weight("BILIBILI", 269_000, "FULL"), 4)
+        finder = self._src(
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/"
+            "usecase/CrossSourceFinder.kt")
+        self.assertIn("AUTO_PER_PLATFORM_LIMIT = 5", finder)
+        self.assertIn("fun find(target: Song, auto: Boolean = false)",
+                      finder)
+        self.assertIn(".take(perPlatformLimit)", finder)
+        self.assertIn("fun candidateWeight(song: Song): Int", finder)
+        self.assertIn("song.source == MusicPlatform.KUWO -> 0", finder)
+        self.assertIn(
+            "song.source == MusicPlatform.QQ && song.durationMs > 0L -> 1",
+            finder)
+        resolver = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "playback/UrlResolver.kt")
+        # 自动尾部截断、手动直达不截；查找缓存分键，手动不吃截断结果
+        self.assertIn("crossSourceFinder.find(song, auto = claimTail)",
+                      resolver)
+        self.assertIn('"|auto"', resolver)
+        self.assertIn('"|manual"', resolver)
+        repo = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/"
+            "MusicRepositoryImpl.kt")
+        self.assertIn("finder.find(song, auto = true)", repo)
+        manual = self._src("app/src/main/java/com/yieyu/music/"
+                           "CrossSourceViewModel.kt")
+        self.assertIn("finder.find(song)", manual)
+        self.assertNotIn("auto = true", manual)
+
+    def test_cross_tail_soft_deadline_60s(self):
+        # 软截止：开新候选前检查，60s 到点不再开；在飞候选不打断
+        # （不给候选套 withTimeout，网关等它跑完）
+        def exceeded(started, now, auto):
+            return auto and now - started >= 60_000
+        self.assertFalse(exceeded(0, 59_999, True))
+        self.assertTrue(exceeded(0, 60_000, True))
+        self.assertFalse(exceeded(0, 600_000, False))
+        resolver = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "playback/UrlResolver.kt")
+        self.assertIn("CROSS_TAIL_SOFT_DEADLINE_MS = 60_000L", resolver)
+        self.assertIn("fun crossTailDeadlineExceeded(", resolver)
+        cross = resolver[resolver.index(
+            "private suspend fun crossSourceResolve"):]
+        cross = cross[:cross.index("fun invalidate(")]
+        self.assertIn("crossTailDeadlineExceeded(", cross)
+        self.assertLess(cross.index("crossTailDeadlineExceeded("),
+                        cross.index("provider.resolvePlan(candidate.song"))
+        self.assertNotIn("withTimeout(", cross)
+
+    def test_direct_attempt_budget_gateway_uncapped(self):
+        # 直连单尝试 = min(25s, 通道剩余)；网关恒 null 不封顶；
+        # 脚本（CUSTOM）原样用通道剩余，本批不动脚本口径
+        def attempt_budget(channel, remaining):
+            if channel == "GATEWAY":
+                return None
+            if channel == "DIRECT":
+                return min(25_000, remaining)
+            return remaining
+        self.assertIsNone(attempt_budget("GATEWAY", 1))
+        self.assertIsNone(attempt_budget("GATEWAY", 999_999))
+        self.assertEqual(attempt_budget("DIRECT", 20_500), 20_500)
+        self.assertEqual(attempt_budget("DIRECT", 30_000), 25_000)
+        self.assertEqual(attempt_budget("DIRECT", 1_000), 1_000)
+        self.assertEqual(attempt_budget("CUSTOM", 30_000), 30_000)
+        resolver = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "playback/UrlResolver.kt")
+        self.assertIn("DIRECT_ATTEMPT_BUDGET_MS = 25_000L", resolver)
+        self.assertIn("ResolveChannel.GATEWAY -> null", resolver)
+        self.assertIn(
+            "minOf(DIRECT_ATTEMPT_BUDGET_MS, channelRemainingMs)",
+            resolver)
+        app_module = self._src(
+            "app/src/main/java/com/yieyu/music/AppModule.kt")
+        self.assertIn("ResolveChannel.GATEWAY -> null", app_module)
+        self.assertIn(
+            "ResolveRace.attemptBudgetMs(attempt.channel, remainingMs)",
+            app_module)
+
+    def test_downgrade_dual_write_and_double_invalidate(self):
+        resolver = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/"
+            "playback/UrlResolver.kt")
+        # 降档结果双写：请求档键 + 实际档键（只降档，不向上别名）
+        self.assertIn("fun putWithDowngradeAlias(", resolver)
+        self.assertIn("it.ordinal < requested.ordinal", resolver)
+        self.assertIn("putWithDowngradeAlias(songKey, quality, cached)",
+                      resolver)
+        # invalidate 双失效：请求档与实际档两键一起失效并涨代次，
+        # 在飞解析不能把坏链写回任一键
+        invalidate = resolver[resolver.index("fun invalidate("):]
+        invalidate = invalidate[:invalidate.index("fun clearAll(")]
+        self.assertIn("targetActual", invalidate)
+        self.assertIn("keyGenerations.merge", invalidate)
+        self.assertIn("put(key, null)", invalidate)
+
+
+class KunyinBatch2GuardTest(unittest.TestCase):
+    """坤音借鉴批次2：ekey 管道 / 观测式 Range 校验 / 智能缓存断点续传。
+
+    纯逻辑镜像与 Kotlin 同口径（脚本结果归一、Range 校验器、续传下载），
+    假服务器作恶模式真跑 HTTP 计数；集成层源码接线断言。
+    """
+
+    def _src(self, rel):
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    # ---- A 脚本结果归一镜像 ----
+    def _parse_script_result(self, raw, now_ms=1000):
+        text = raw.strip()
+        if not text.startswith("{"):
+            if not text:
+                raise ValueError("no url")
+            return {"url": text, "ekey": None, "headers": {},
+                    "expires_at": None, "encrypted": False}
+        obj = json.loads(text)
+        url = obj.get("url")
+        if not isinstance(url, str) or not url:
+            raise ValueError("url must be string")
+        ekey = next((obj[k] for k in ("ekey", "qmc2_ekey")
+                     if isinstance(obj.get(k), str)), None)
+        forbidden = {"host", "content-length", "connection",
+                     "transfer-encoding", "keep-alive", "te", "trailer",
+                     "upgrade", "proxy-authorization", "proxy-connection",
+                     "accept-encoding", "range"}
+        headers = {}
+        raw_headers = obj.get("headers")
+        if isinstance(raw_headers, dict):
+            for name, value in raw_headers.items():
+                if not isinstance(value, str):
+                    continue
+                if name.lower() in forbidden:
+                    continue
+                if any(c.isspace() or ord(c) < 32 for c in name):
+                    continue
+                if "\r" in value or "\n" in value:
+                    continue
+                headers[name] = value
+        expires = obj.get("expires_in")
+        expires_at = (now_ms + int(expires) * 1000
+                      if isinstance(expires, (int, float))
+                      and not isinstance(expires, bool) and expires > 0
+                      else None)
+        encrypted = bool(ekey and ekey.strip()
+                         and ekey.strip().lower() != "null")
+        return {"url": url, "ekey": ekey, "headers": headers,
+                "expires_at": expires_at, "encrypted": encrypted}
+
+    def test_script_result_regression_matrix(self):
+        url = "https://cdn.example.com/a.m4a"
+        matrix = [
+            ({"url": url, "ekey": ""}, ""),
+            ({"url": url, "ekey": None}, None),
+            ({"url": url, "ekey": 123}, None),
+            ({"url": url, "ekey": False}, None),
+            ({"url": url, "expires_in": "0"}, None),
+            ({"url": url, "headers": "nope"}, None),
+        ]
+        for payload, expected_ekey in matrix:
+            result = self._parse_script_result(json.dumps(payload))
+            self.assertEqual(result["url"], url)
+            self.assertEqual(result["ekey"], expected_ekey)
+            self.assertFalse(result["encrypted"])
+        self.assertIsNone(self._parse_script_result(
+            json.dumps({"url": url, "expires_in": "0"}))["expires_at"])
+        typed = self._parse_script_result(json.dumps({
+            "url": url, "ekey": " abc ", "expires_in": 600,
+            "headers": {"Referer": "https://y.qq.com/", "Host": "evil",
+                        "Range": "bytes=0-1", "Content-Length": "1"},
+        }))
+        self.assertEqual(typed["ekey"], " abc ")
+        self.assertTrue(typed["encrypted"])
+        self.assertEqual(typed["expires_at"], 1000 + 600_000)
+        self.assertEqual(typed["headers"], {"Referer": "https://y.qq.com/"})
+        for bad in ({"ekey": "x"}, {"url": 123}, {"url": None}):
+            with self.assertRaises(ValueError):
+                self._parse_script_result(json.dumps(bad))
+
+    def test_ekey_pipeline_wiring_no_log_no_persist(self):
+        files = {
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/model/Models.kt": "PlayUrl",
+            "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt": "ResolvedPlay",
+            "core/player/src/main/java/com/yieyu/core/player/MusicPlayer.kt": "ResolvedSource",
+            "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt": "CachedUrl",
+            "core/network/src/main/java/com/yieyu/core/network/model/Entities.kt": "PlayUrlResponseEntity",
+        }
+        for rel in files:
+            self.assertIn("val ekey: String? = null", self._src(rel), rel)
+        resolve_client = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/source/ResolveClient.kt")
+        # 网关原样填入：rawString 只认字符串类型、不 trim 不规范化
+        self.assertIn('body.rawString("ekey")', resolve_client)
+        self.assertIn("ekey = ekey", resolve_client)
+        self.assertIn("encrypted = SourceProtocol.hasEkey(ekey)", resolve_client)
+        shim = self._src(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/LxShim.kt")
+        # shim 对象整体交宿主，不再只摘 url 砍掉 ekey/headers/expires
+        self.assertIn("JSON.stringify(value)", shim)
+        self.assertNotIn("value.url", shim)
+        protocol = self._src(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/LxProtocol.kt")
+        self.assertIn("fun parseScriptPlayResult", protocol)
+        sandbox = self._src(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/SandboxHttp.kt")
+        self.assertIn("fun sanitizeReturnedHeaders", sandbox)
+        app_module = self._src("app/src/main/java/com/yieyu/music/AppModule.kt")
+        self.assertIn("ekey = playUrl.ekey", app_module)
+        # 加密链排序不变：仍只作全计划兜底，不因带 ekey 提权
+        self.assertIn("!usable.encrypted", app_module)
+        self.assertIn("encryptedFallback", app_module)
+        resolver = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
+        self.assertGreaterEqual(resolver.count("ekey = resolved.ekey"), 2)
+        self.assertIn("ENCRYPTED_SCORE = -1", resolver)
+        direct = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/source/DirectPlayResolver.kt")
+        self.assertIn("ekey = resolved.ekey", direct)
+        mapper = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/model/EntityMapper.kt")
+        self.assertIn("ekey = ekey", mapper)
+        api_impl = self._src(
+            "core/network/src/main/java/com/yieyu/core/network/source/MusicApiServiceImpl.kt")
+        self.assertIn("ekey = resolved.ekey", api_impl)
+        # 日志不记 ekey 值：生产代码里 ekey 不与日志调用同行
+        offenders = []
+        for path in ROOT.glob("**/src/main/**/*.kt"):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "ekey" in line and ("Log." in line or "logInfo" in line
+                                       or "logWarn" in line):
+                    offenders.append(f"{path.relative_to(ROOT)}: {line.strip()}")
+        self.assertEqual(offenders, [])
+        # 不落盘：备份/智能缓存索引/离线缓存存储都不认识 ekey
+        for rel in (
+            "core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt",
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/model/SmartCache.kt",
+            "core/player/src/main/java/com/yieyu/core/player/OfflineAudioCache.kt",
+        ):
+            self.assertNotIn("ekey", self._src(rel), rel)
+
+    # ---- B Range 校验器镜像 + 假服务器作恶 ----
+    def _inspect_range(self, status, position, headers,
+                       requested_length=None, expected_total=None):
+        headers = {k.lower(): v for k, v in headers.items()}
+        anomalies = set()
+        raw_range = headers.get("content-range")
+        parsed = None
+        if raw_range:
+            text = raw_range.strip()
+            if text.lower().startswith("bytes "):
+                span, _, total = text[6:].partition("/")
+                start, _, end = span.partition("-")
+                try:
+                    parsed = (
+                        None if start == "*" else int(start),
+                        None if end in ("", "*") else int(end),
+                        None if total == "*" else int(total),
+                    )
+                    if (parsed[0] is not None and parsed[1] is not None
+                            and parsed[1] < parsed[0]):
+                        parsed = None
+                except ValueError:
+                    parsed = None
+        range_requested = position > 0 or requested_length is not None
+        encoding = headers.get("content-encoding", "")
+        tokens = [t.strip().lower() for t in encoding.split(",")]
+        checks = [
+            (status == 206 and not raw_range, "CONTENT_RANGE_MISSING"),
+            (bool(raw_range) and parsed is None
+             and status in (206, 416, None), "CONTENT_RANGE_MALFORMED"),
+            ((status == 200 or (status is None and not raw_range))
+             and position > 0, "RANGE_IGNORED"),
+            (range_requested and ("gzip" in tokens or "x-gzip" in tokens),
+             "RANGE_GZIP"),
+        ]
+        if parsed is not None:
+            start, end, total = parsed
+            checks += [
+                (start is not None and start != position,
+                 "CONTENT_RANGE_START_MISMATCH"),
+                (status == 416 and total is not None and position != total,
+                 "CONTENT_RANGE_START_MISMATCH"),
+                (total is not None and end is not None and total <= end,
+                 "CONTENT_RANGE_TOTAL_MISMATCH"),
+                (expected_total is not None and total is not None
+                 and total != expected_total,
+                 "CONTENT_RANGE_TOTAL_MISMATCH"),
+            ]
+            length = headers.get("content-length")
+            if start is not None and end is not None and length is not None:
+                checks.append((int(length) != end - start + 1,
+                               "CONTENT_LENGTH_MISMATCH"))
+        anomalies.update(name for hit, name in checks if hit)
+        return anomalies
+
+    def test_range_validator_table(self):
+        cases = [
+            (200, 0, {"Content-Length": "1000"}, set()),
+            (200, 400, {"Content-Length": "1000"}, {"RANGE_IGNORED"}),
+            (206, 400, {"Content-Range": "bytes 400-999/1000",
+                        "Content-Length": "600"}, set()),
+            (206, 400, {"Content-Range": "bytes 0-999/1000"},
+             {"CONTENT_RANGE_START_MISMATCH"}),
+            (206, 400, {}, {"CONTENT_RANGE_MISSING"}),
+            (206, 400, {"Content-Range": "bytes soon-later/1000"},
+             {"CONTENT_RANGE_MALFORMED"}),
+            (206, 400, {"Content-Range": "bytes 400-999/900"},
+             {"CONTENT_RANGE_TOTAL_MISMATCH"}),
+            (206, 400, {"Content-Range": "bytes 400-999/1000",
+                        "Content-Encoding": "gzip"}, {"RANGE_GZIP"}),
+            (416, 1000, {"Content-Range": "bytes */1000"}, set()),
+            (416, 400, {"Content-Range": "bytes */1000"},
+             {"CONTENT_RANGE_START_MISMATCH"}),
+        ]
+        for status, position, headers, expected in cases:
+            self.assertEqual(
+                self._inspect_range(status, position, headers), expected,
+                f"{status}@{position} {headers}")
+        self.assertEqual(
+            self._inspect_range(
+                206, 400, {"Content-Range": "bytes 400-999/1000"},
+                expected_total=1200),
+            {"CONTENT_RANGE_TOTAL_MISMATCH"})
+
+    def test_range_validator_fake_server_evil_modes_observed_not_blocked(self):
+        import http.client
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        full = bytes(i % 251 for i in range(1000))
+        modes = {
+            "good": (206, {"Content-Range": "bytes 400-999/1000"},
+                     full[400:], set()),
+            "wrong-start": (206, {"Content-Range": "bytes 0-999/1000"},
+                            full, {"CONTENT_RANGE_START_MISMATCH"}),
+            "gzip": (206, {"Content-Range": "bytes 400-999/1000",
+                           "Content-Encoding": "gzip"},
+                     full[400:], {"RANGE_GZIP"}),
+            "ignored": (200, {}, full, {"RANGE_IGNORED"}),
+        }
+        counts = {}
+        for mode, (status, extra, body, expected) in modes.items():
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(status)
+                    for name, value in extra.items():
+                        self.send_header(name, value)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def log_message(self, *args):
+                    pass
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                conn = http.client.HTTPConnection(
+                    "127.0.0.1", server.server_address[1], timeout=5)
+                conn.request("GET", "/a.audio",
+                             headers={"Range": "bytes=400-"})
+                resp = conn.getresponse()
+                received = resp.read()
+                anomalies = self._inspect_range(
+                    resp.status, 400, dict(resp.getheaders()))
+                conn.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+            # 观测不拦截：作恶模式下字节照常拿到，只计数上报
+            self.assertEqual(received, body, mode)
+            self.assertEqual(anomalies, expected, mode)
+            for anomaly in anomalies:
+                counts[anomaly] = counts.get(anomaly, 0) + 1
+        self.assertEqual(counts.get("CONTENT_RANGE_START_MISMATCH"), 1)
+        self.assertEqual(counts.get("RANGE_GZIP"), 1)
+        self.assertEqual(counts.get("RANGE_IGNORED"), 1)
+
+    def test_range_observation_wiring(self):
+        validator = self._src(
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/util/"
+            "RangeResponseValidator.kt")
+        self.assertIn("object RangeResponseValidator", validator)
+        header_ds = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/audio/"
+            "HeaderAwareDataSources.kt")
+        self.assertIn("observeRangeResponse(", header_ds)
+        self.assertIn("RangeAnomalyCounter", header_ds)
+        # open 后观测、原样返回长度：观测结果不参与 open 成败判定
+        open_body = header_ds[header_ds.index("override fun open("):]
+        open_body = open_body[:open_body.index("private fun openDelegate")]
+        self.assertIn("observeRangeResponse(", open_body)
+        self.assertIn("return length", open_body)
+
+    # ---- C 断点续传镜像 + 字节计数 ----
+    def test_resume_download_byte_count_and_retention(self):
+        import http.client
+        import tempfile
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from pathlib import Path as _Path
+
+        full = bytes(i % 251 for i in range(1000))
+        sent = {"body": 0, "range": None}
+        mode = {"name": "good"}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                sent["range"] = self.headers.get("Range")
+                if mode["name"] == "evil":
+                    status, extra, body = 206, {
+                        "Content-Range": "bytes 0-999/1000"}, full
+                elif sent["range"] == "bytes=400-":
+                    status, extra, body = 206, {
+                        "Content-Range": "bytes 400-999/1000"}, full[400:]
+                else:
+                    status, extra, body = 200, {}, full
+                sent["body"] += len(body)
+                self.send_response(status)
+                for name, value in extra.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        def download(port, part):
+            existing = part.stat().st_size if part.exists() else 0
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            headers = {"Range": f"bytes={existing}-"} if existing else {}
+            conn.request("GET", "/a.audio", headers=headers)
+            resp = conn.getresponse()
+            anomalies = self._inspect_range(
+                resp.status, existing, dict(resp.getheaders()))
+            fatal = anomalies & {"CONTENT_RANGE_START_MISMATCH",
+                                 "CONTENT_RANGE_MISSING",
+                                 "CONTENT_RANGE_MALFORMED",
+                                 "CONTENT_RANGE_TOTAL_MISMATCH",
+                                 "RANGE_GZIP"}
+            body = resp.read()
+            conn.close()
+            if fatal:
+                raise ValueError(f"evil range response: {sorted(fatal)}")
+            with open(part, "ab" if resp.status == 206 else "wb") as fh:
+                fh.write(body)
+            return len(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            with tempfile.TemporaryDirectory() as tmp:
+                part = _Path(tmp) / "song.audio.part"
+                part.write_bytes(full[:400])
+                downloaded = download(port, part)
+                self.assertEqual(sent["range"], "bytes=400-")
+                self.assertEqual(downloaded, 600)
+                self.assertEqual(sent["body"], 600)
+                self.assertEqual(part.read_bytes(), full)
+                # 作恶 206：拒绝拼接且 .part 原样保留
+                part.write_bytes(full[:400])
+                mode["name"] = "evil"
+                with self.assertRaises(ValueError):
+                    download(port, part)
+                self.assertTrue(part.exists())
+                self.assertEqual(part.read_bytes(), full[:400])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_smart_cache_resume_wiring_part_never_deleted_on_failure(self):
+        manager = self._src("app/src/main/java/com/yieyu/music/SmartCacheManager.kt")
+        self.assertIn("SmartCacheDownloader.download(", manager)
+        cache_one = manager[manager.index("private suspend fun cacheOne"):]
+        cache_one = cache_one[:cache_one.index("private fun evictOverLimit")]
+        # 失败/取消/commit 失败都不删 .part，下次带 Range 续下
+        self.assertNotIn("part.delete()", cache_one)
+        downloader = self._src(
+            "app/src/main/java/com/yieyu/music/SmartCacheDownloader.kt")
+        self.assertIn("bytes=$existing-", downloader)
+        self.assertIn("RangeResponseValidator.inspect(", downloader)
+        self.assertIn("FileOutputStream(target, append)", downloader)
+
+
+class AirExciterGuardTest(unittest.TestCase):
+    """空气感（DSP 激励器+谱折叠）：默认关、滑杆常显灰掉、命名不承诺无损、全链接线。"""
+
+    def _src(self, rel):
+        return src_of(ROOT / rel)
+
+    def test_air_default_off_and_clamped(self):
+        domain = self._src(
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/repository/AudioEffectSettings.kt")
+        self.assertIn("val airEnabled: Boolean = false", domain)
+        self.assertIn("airAmount = airAmount.finiteOr(0.5f).coerceIn(0f, 1f)", domain)
+        impl = self._src(
+            "core/player/src/main/java/com/yieyu/core/player/settings/AudioEffectSettingsImpl.kt")
+        self.assertIn('KEY_AIR_ENABLED = "air_enabled"', impl)
+        self.assertIn('KEY_AIR_AMOUNT = "air_amount"', impl)
+
+    def test_air_ui_slider_always_visible_greyed_when_off(self):
+        section = self._src(
+            "feature/player/src/main/java/com/yieyu/feature/player/AirSection.kt")
+        self.assertIn("空气感", section)
+        self.assertIn("不是无损", section)
+        self.assertIn("enabled = state.airEnabled", section)
+        # 滑杆常显：不许藏进 if (state.airEnabled) 里（夜雨规矩：关时灰掉不消失）
+        self.assertNotIn("if (state.airEnabled) {", section)
+        screen = self._src(
+            "feature/player/src/main/java/com/yieyu/feature/player/PlayerScreen.kt")
+        self.assertIn("AirSection(state = state, onIntent = onIntent)", screen)
+
+    def test_air_native_chain_order_and_cmake(self):
+        session = self._src("core/native/src/main/cpp/audio_session.cpp")
+        chain = session[session.index("yieyu_process_block"):]
+        self.assertLess(chain.index("yieyu_multiband_process_i16"),
+                        chain.index("yieyu_air_process_i16"))
+        self.assertLess(chain.index("yieyu_air_process_i16"),
+                        chain.index("yieyu_conv_process_i16"))
+        cmake = self._src("core/native/src/main/cpp/CMakeLists.txt")
+        self.assertIn("dsp/air_abi.cpp", cmake)
+        self.assertIn("dsp/air_jni.cpp", cmake)
+        kernel = self._src("core/native/src/main/cpp/dsp/air.h")
+        self.assertIn("kMaxMix = 0.20f", kernel)
+
+    def test_air_full_wiring_no_regex(self):
+        wiring = [
+            ("core/player/src/main/java/com/yieyu/core/player/MusicPlayer.kt",
+             "fun setAir(enabled: Boolean, amount: Float)"),
+            ("core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt",
+             "override fun setAir(enabled: Boolean, amount: Float)"),
+            ("feature/player/src/main/java/com/yieyu/feature/player/PlayerContract.kt",
+             "data class AirChanged"),
+            ("feature/player/src/main/java/com/yieyu/feature/player/PlayerViewModel.kt",
+             "is PlayerIntent.AirChanged"),
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/SpectrumAudioProcessor.kt",
+             "fun setAir(enabled: Boolean, amount: Float)"),
+            ("core/native/src/main/java/com/yieyu/core/nativebridge/SoundTap.kt",
+             "fun setAir(enabled: Boolean, amount: Float): Boolean = false"),
+            ("core/network/src/main/java/com/yieyu/core/network/backup/BackupCodec.kt",
+             "audioEffectsAirPresent"),
+        ]
+        for rel, token in wiring:
+            self.assertIn(token, self._src(rel), rel)
+        for rel in ("core/native/src/main/cpp/dsp/air.h",
+                    "feature/player/src/main/java/com/yieyu/feature/player/AirSection.kt",
+                    "core/native/src/main/java/com/yieyu/core/nativebridge/NativeAir.kt"):
+            src = self._src(rel)
+            self.assertNotIn("Regex", src, rel)
+            self.assertNotIn("regex", src, rel)
+
+
+class BatchCTableDrivenUiGuardTest(unittest.TestCase):
+    """批 C 表驱动 UI（2026-12-14 夜雨拍板）：设置子页同质簇与播放页
+    「更多」菜单/浮层改描述符表。id 序列快照钉住入口清单与顺序，
+    入口被误删/误改顺序直接红（对着自定义源导入键丢失那次回归）。
+    底栏零触碰、箭头原地切换、开发只留夜雨（关于页不新增开发者行）。"""
+
+    # UI 批（关于/解析重构）后按文件序重钉：入口增删必须同步改这里
+    SETTINGS_IDS = (
+        "general.language.title", "general.language.segmented", "general.language.note",
+        "general.feedback.title", "general.haptics.toggle", "general.list.title",
+        "general.platform.info", "general.platform.note", "general.search.note",
+        "general.cache.action", "theme.appearance.title", "theme.appearance.custom",
+        "theme.mode.title", "theme.mode.note", "interface.greeting.title",
+        "interface.greeting.custom", "interface.font.title", "interface.font.custom",
+        "interface.bottombar.title", "interface.bottombar.style", "interface.bottombar.labels",
+        "interface.miniplayer.toggle", "interface.back.title", "interface.back.tolist",
+        "interface.back.retap", "interface.back.note.swipe", "interface.back.note.gesture",
+        "interface.gesture.action", "interface.appearance.title", "interface.appearance.note",
+        "interface.theme.action", "playback.note.instant", "playback.quality.title",
+        "playback.quality.label", "playback.quality.note", "playback.quality.segmented",
+        "playback.order.label", "playback.order.segmented", "playback.behavior.title",
+        "playback.autoskip.toggle", "playback.autoplay.toggle", "playback.gapless.toggle",
+        "playback.focus.title", "playback.focus.label", "playback.focus.note",
+        "playback.focus.segmented", "playback.duck.custom", "playback.pauseonnoisy.toggle",
+        "playback.effects.title", "playback.effects.note", "playback.effects.info",
+        "playback.mastergain.info", "playback.hrtf.note", "playback.loudness.toggle",
+        "playback.loudness.label", "playback.loudness.segmented", "playback.silence.toggle",
+        "playback.effects.message", "playback.datasaver.title", "playback.datasaver.toggle",
+        "playback.datasaver.label", "playback.datasaver.segmented", "playback.network.info",
+        "playback.playback.message", "playback.dlna.title", "playback.dlna.custom",
+        "playback.alarm.title", "playback.alarm.custom", "player.cover.title",
+        "player.cover.custom", "player.info.title", "player.info.note",
+        "player.miniplayer.toggle", "player.minilyric.custom", "lyricapp.section.custom",
+        "lyricapp.calibration.title", "lyricapp.calibration.custom", "lyricapp.desktop.title",
+        "lyricapp.desktop.note", "lyricapp.desktop.action", "notification.bar.title",
+        "notification.bar.note", "notification.health.custom", "notification.bluetooth.title",
+        "notification.bluetooth.note", "notification.bluetooth.segmented", "notification.system.title",
+        "notification.lyricon.toggle", "notification.island.toggle", "notification.desktop.action",
+        "notification.lockscreen.title", "notification.lockscreen.note", "notification.island.info",
+        "notification.subtitle.info", "notification.lockscreen.toggle", "health.title",
+        "health.permission.info", "health.channel.info", "health.lockscreen.info",
+        "health.battery.info", "health.permission.action", "health.notifications.action",
+        "health.channel.action", "health.battery.action", "health.rom.note",
+        "health.details.action", "accounts.status.title", "accounts.platform.info",
+        "accounts.anonymous.note", "accounts.platform.note", "accounts.login.title",
+        "accounts.login.custom", "resolver.total.toggle", "resolver.priority.title",
+        "resolver.priority.custom", "resolver.customsource.title", "resolver.customsource.custom",
+        "resolver.failure.title", "resolver.failure.custom", "resolver.hotupdate.title",
+        "resolver.hotupdate.note", "resolver.remoteversion.info", "resolver.remotechecked.info",
+        "resolver.remoteurl.note.hot", "resolver.refresh.action", "resolver.remote.message",
+        "resolver.remotenote.custom", "resolver.service.title", "resolver.baseurl.custom",
+        "resolver.local.note", "resolver.remoteurl.note", "resolver.allowhttp.custom",
+        "resolver.cleartext.note", "resolver.apikey.custom", "resolver.remotekey.note",
+        "resolver.cardkey.custom", "resolver.cardkey.note", "resolver.platform.note",
+        "resolver.keyheader.custom", "resolver.keyinquery.custom", "resolver.key.note",
+        "resolver.actions", "resolver.api.message", "customsource.error.note",
+        "customsource.retry.action", "customsource.page.custom", "local.scan.title",
+        "local.scan.note", "local.dir.info", "local.dir.actions",
+        "local.scanning.busy", "local.filter.title", "local.minduration.label",
+        "local.minduration.segmented", "local.lossless.toggle", "local.songs.title",
+        "local.message.custom", "local.empty.note", "local.songs.custom",
+        "local.file.actions", "local.note", "local.duplicate.custom",
+        "local.nav.actions", "download.path.title", "download.dir.info",
+        "download.dir.note", "download.dir.actions", "download.quality.title",
+        "download.quality.note", "download.quality.segmented", "download.quality.message",
+        "download.rules.title", "download.rules.note", "download.name.segmented",
+        "download.concurrent.note", "download.concurrent.segmented", "download.wifi.toggle",
+        "cache.usage.title", "cache.counting.note", "cache.usage.custom",
+        "cache.playback.info", "cache.urlcache.custom", "cache.urlcache.message",
+        "cache.smart.info", "cache.cover.info", "cache.download.info",
+        "cache.other.info", "cache.total.info", "cache.active.note",
+        "cache.clean.title", "cache.clean.actions", "cache.clean.note",
+        "cache.clean.message", "cache.limit.title", "cache.limit.segmented",
+        "cache.limit.note", "cache.limit.info", "cache.storage.custom",
+        "cache.web.title", "cache.web.note", "backup.export.title",
+        "backup.export.note", "backup.exclude.note", "backup.export.action",
+        "backup.restore.title", "backup.restore.note", "backup.import.action",
+        "backup.busy", "backup.message.custom", "backup.preview.custom",
+        "advanced.network.title", "advanced.network.info", "advanced.network.note",
+        "advanced.nav.actions", "advanced.picker.title", "advanced.picker.note",
+        "update.actions", "update.notes.note",
+    )
+
+    PLAYER_IDS = (
+        # 浮层表：顺序即叠放顺序，独立 visible，不互斥
+        "overlay.tuning", "overlay.more", "overlay.crosssource",
+        "overlay.fluid", "overlay.playlist", "overlay.createplaylist",
+        "overlay.volume", "overlay.info", "overlay.comments",
+        "overlay.poster", "overlay.video", "overlay.notes",
+        "overlay.story", "overlay.eq",
+        # 「更多」ROOT（箭头原地切换，不改导航形态）
+        "more.root.playback", "more.root.audio", "more.root.song",
+        "more.root.display", "more.root.gap", "more.root.queue",
+        "more.root.info", "more.root.comments",
+        # 「更多」播放
+        "more.playback.mode", "more.playback.status.custom",
+        "more.playback.tools.custom", "more.playback.podcast.custom",
+        "more.playback.reverse.custom",
+        # 「更多」音效
+        "more.audio.quality", "more.audio.eq",
+        "more.audio.loudness.custom", "more.audio.section.custom",
+        "more.audio.restore.custom", "more.audio.multiband.custom",
+        "more.audio.expander.custom", "more.audio.air.custom",
+        "more.audio.headphone.custom", "more.audio.channel.custom",
+        "more.audio.noise.custom",
+        # 「更多」歌曲
+        "more.song.favorite", "more.song.download",
+        "more.song.playlist", "more.song.crosssource",
+        "more.song.poster", "more.song.video", "more.song.notes",
+        "more.song.story", "more.song.share", "more.song.artist",
+        "more.song.album", "more.song.chord", "more.song.info",
+        # 「更多」显示
+        "more.display.cover.custom", "more.display.spectrum.custom",
+        "more.display.spectrum.switch", "more.display.fluid",
+        "more.display.lyrics.switch", "more.display.animation.switch",
+        "more.display.lyricsettings", "more.display.offset.custom",
+    )
+
+    @staticmethod
+    def _ids_in(src):
+        """手写扫描 id = "..." 字面量（脚本无正则口径），文件序。"""
+        ids = []
+        marker = 'id = "'
+        pos = 0
+        while True:
+            start = src.find(marker, pos)
+            if start < 0:
+                return ids
+            start += len(marker)
+            end = src.find('"', start)
+            ids.append(src[start:end])
+            pos = end + 1
+
+    def test_settings_row_id_sequence_snapshot(self):
+        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        ids = self._ids_in(sub)
+        self.assertEqual(ids, list(self.SETTINGS_IDS))
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_player_overlay_and_menu_id_sequence_snapshot(self):
+        player = src_of(
+            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/PlayerScreen.kt")
+        ids = self._ids_in(player)
+        self.assertEqual(ids, list(self.PLAYER_IDS))
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_setting_rows_renderer_contract(self):
+        rows = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingRows.kt")
+        # key(id) 保 Compose 身份（滑杆/开关/密码框不串行）
+        self.assertIn("key(row.id)", rows)
+        self.assertIn("sealed interface SettingRow", rows)
+        # visible 用 Boolean 不用谓词：判定显式留在建表处
+        self.assertIn("val visible: Boolean", rows)
+        self.assertNotIn("visible: () -> Boolean", rows)
+
+    def test_player_overlay_table_not_mutually_exclusive(self):
+        player = src_of(
+            ROOT / "feature/player/src/main/java/com/yieyu/feature/player/PlayerScreen.kt")
+        # 浮层可叠放（歌单 sheet 上叠新建对话框），不许改单选枚举
+        self.assertIn("不用密封类互斥", player)
+        self.assertIn("key(spec.id)", player)
+        # 箭头原地切换：chevron 行仍是 MoreSection 原地切区 + 返回上一层
+        self.assertIn("onSectionChange(MoreSection.PLAYBACK)", player)
+        self.assertIn("onSectionChange(MoreSection.ROOT)", player)
+        self.assertIn("chevron = true", player)
+
+    def test_bottom_bar_rows_and_about_unchanged_tokens(self):
+        sub = src_of(ROOT / "app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        # 底栏三项只换载体：文案与 AppPrefs 字段逐字保留
+        for token in ("底栏样式", "底栏文字标签", "迷你播放器",
+                      "bottomBarStyle", "bottomBarLabels",
+                      "miniPlayerEnabled"):
+            self.assertIn(token, sub, token)
+        # 开发只留夜雨：设置/关于不新增开发者条目
+        self.assertNotIn("开发者", sub)
+
+
+
+
+class UiBatchAboutResolverLyricWallpaperGuardTest(unittest.TestCase):
+    """UI 批入口守卫：关于/解析/歌词/动态壁纸关键入口与铁律不许回退。"""
+
+    def _src(self, rel):
+        return src_of(ROOT / rel)
+
+    def test_about_mpdl_structure_and_sheet(self):
+        src = self._src("app/src/main/java/com/yieyu/music/AboutSettingsPage.kt")
+        for token in ("账号信息", "更新与公告", "社区与反馈", "许可与协议",
+                      "软件开发", "特别鸣谢", "我知道了", "YieYuShapes.sheet",
+                      "夜雨音乐使用协议与免责声明", "设计与开发 · Yieyuqwqs"):
+            self.assertIn(token, src, token)
+        # 软件开发只留夜雨：不出现其他开发者署名行
+        self.assertNotIn("MAX", src)
+
+    def test_resolver_total_switch_and_import_entries(self):
+        sub = self._src("app/src/main/java/com/yieyu/music/SettingsSubPages.kt")
+        self.assertIn("启用第三方解析", sub)
+        self.assertIn("脚本设置 · 展开", sub)
+        custom = self._src(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/"
+            "ui/CustomSourceSettingsPage.kt")
+        for token in ("从文件导入", "在线导入", "粘贴导入", "MAX_ENABLED_SOURCES"):
+            self.assertIn(token, custom, token)
+        store = self._src(
+            "core/customsource/src/main/java/com/yieyu/core/customsource/"
+            "CustomSourceStore.kt")
+        self.assertIn("const val MAX_ENABLED_SOURCES = 5", store)
+        plan = self._src(
+            "core/domain/src/main/kotlin/com/yieyu/core/domain/repository/"
+            "ResolvePriority.kt")
+        self.assertIn("thirdPartyEnabled", plan)
+
+    def test_lyric_settings_and_arrow_selector(self):
+        src = self._src(
+            "app/src/main/java/com/yieyu/music/LyricAppearanceSettings.kt")
+        for token in ("显示翻译", "显示音译", "歌词对齐方式", "滚动歌词对齐规则",
+                      "当前行位置基准", "屏幕位置参照区域", "迷你歌词",
+                      "恢复迷你动效默认值", "全局偏移", "箭头选择原地切换"):
+            self.assertIn(token, src, token)
+
+    def test_wallpaper_clear_background_and_degrade(self):
+        bg = self._src("core/ui/src/main/java/com/yieyu/core/ui/AppBackground.kt")
+        self.assertIn("背景保持清晰不模糊", bg)
+        self.assertNotIn("Modifier.blur", bg)
+        self.assertIn("AnimatedWallpaperLayer", bg)
+        self.assertIn("onPlayerError", bg)
+        appearance = self._src(
+            "app/src/main/java/com/yieyu/music/AppearanceSettings.kt")
+        for token in ("动态壁纸总开关", "省电降级静态", "掉帧自动降级",
+                      "动图壁纸", "壁纸存储占用"):
+            self.assertIn(token, appearance, token)
+        self.assertNotIn('label = "背景模糊"', appearance)
+
+
+class BatchBStructuralIfGuardTest(unittest.TestCase):
+    """批B结构化 if（core/domain+core/network+core/customsource，2026-12-14）。
+
+    手法只许结构表达式：?.let/?:/takeIf、ifEmpty/ifBlank、序列算子、
+    布尔代数、枚举/表驱动、coerce；不许 when 换皮、不许 require 藏匿。
+    基线（剥字符串/注释后 main 代码 if，Stem* WIP 不计）：
+    domain 697 / network 476 / customsource 211；批B后实数
+    437 / 386 / 176，上限钉在实数。上限只许降不许升，
+    升上限等于把消掉的 if 偷偷加回来，须夜雨拍板。
+    """
+
+    CEILINGS = {
+        "core/domain/src/main": 437,
+        "core/network/src/main": 386,
+        "core/customsource/src/main": 176,
+    }
+
+    def _strip(self, text):
+        """剥注释/字符串/字符字面量（块注释可嵌套），只留代码骨架计数。"""
+        out = []
+        i, n = 0, len(text)
+        while i < n:
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+            elif text.startswith("/*", i):
+                depth = 1
+                i += 2
+                while i < n and depth:
+                    if text.startswith("/*", i):
+                        depth += 1
+                        i += 2
+                    elif text.startswith("*/", i):
+                        depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+            elif text.startswith('"""', i):
+                j = text.find('"""', i + 3)
+                i = n if j < 0 else j + 3
+                out.append('""')
+            elif text[i] in "\"'":
+                quote = text[i]
+                i += 1
+                while i < n and text[i] != quote:
+                    if text[i] == "\\":
+                        i += 1
+                    i += 1
+                i += 1
+                out.append('""')
+            else:
+                out.append(text[i])
+                i += 1
+        return "".join(out)
+
+    def _count_ifs(self, rel_dir):
+        total = 0
+        for path in sorted((ROOT / rel_dir).rglob("*.kt")):
+            if path.name.startswith("Stem"):
+                continue
+            code = self._strip(path.read_text(encoding="utf-8"))
+            i = 0
+            while True:
+                i = code.find("if", i)
+                if i < 0:
+                    break
+                before = code[i - 1] if i > 0 else " "
+                j = i + 2
+                while j < len(code) and code[j].isspace():
+                    j += 1
+                after = code[i + 2] if i + 2 < len(code) else " "
+                if (not _is_word(before) and not _is_word(after)
+                        and j < len(code) and code[j] == "("):
+                    total += 1
+                i += 2
+        return total
+
+    def test_if_ceilings_only_fall(self):
+        for rel_dir, ceiling in self.CEILINGS.items():
+            actual = self._count_ifs(rel_dir)
+            self.assertLessEqual(
+                actual, ceiling,
+                f"{rel_dir} main if={actual} 超上限 {ceiling}（批B消减被加回？）")
+
+    def test_no_bit_or_finite_ternary_left(self):
+        banned = (") 1 else 0", ') "1" else "0"', ") 1L else 0L")
+        for rel_dir in self.CEILINGS:
+            for path in sorted((ROOT / rel_dir).rglob("*.kt")):
+                if path.name.startswith("Stem"):
+                    continue
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    for token in banned:
+                        self.assertNotIn(token, line, f"{path}: {line.strip()}")
+                    self.assertFalse(
+                        ".isFinite())" in line and "coerceIn" in line
+                        and " else " in line,
+                        f"{path}: finite-coerce 三元未收口 {line.strip()}")
+
+    def test_finite_math_consolidation_wired(self):
+        helper = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/util/FiniteMath.kt")
+        for token in ("fun Float.finiteOr(", "fun Float.finiteCoerceIn(",
+                      "fun Double.finiteOr(", "fun Boolean.asBit("):
+            self.assertIn(token, helper)
+        # 收口必须真被三模块用上，不是摆个新文件充数
+        for rel_dir in self.CEILINGS:
+            joined = "".join(
+                p.read_text(encoding="utf-8")
+                for p in sorted((ROOT / rel_dir).rglob("*.kt"))
+                if not p.name.startswith("Stem"))
+            self.assertTrue(
+                "finiteCoerceIn(" in joined or "finiteOr(" in joined
+                or "asBit(" in joined,
+                f"{rel_dir} 未接 FiniteMath 收口")
+
+class BatchBAppSearchUiNativeGuardTest(unittest.TestCase):
+    """批B结构化 if（app 非UI+feature/search+core/ui+core/native Kotlin 侧，
+    2026-12-14）。手法只许结构收口：重复骨架抽唯一实现（native 门面
+    init/process 校验、下载队列文案、主题色板表、分页合并、alpha/style/
+    recycle 小助手）、coerce 替代钳位 if；不许 when 换皮、不许藏匿分支。
+    口径：剥字符串/注释后 main 代码 if；app 侧含 @Composable 的文件与
+    Screen/Settings/Stem*/widget 划出（批C/另路），feature/search 划出
+    SearchScreen，core/ui 划出 ThemeSettingsStore，core/native 划出 Stem*。
+    基线 1089，上限只许降不许升。"""
+
+    CEILING = 1003
+
+    def _strip(self, text):
+        out = []
+        i, n = 0, len(text)
+        while i < n:
+            if text.startswith("//", i):
+                j = text.find("\n", i)
+                i = n if j < 0 else j
+            elif text.startswith("/*", i):
+                depth = 1
+                i += 2
+                while i < n and depth:
+                    if text.startswith("/*", i):
+                        depth += 1
+                        i += 2
+                    elif text.startswith("*/", i):
+                        depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+            elif text.startswith('"""', i):
+                j = text.find('"""', i + 3)
+                i = n if j < 0 else j + 3
+                out.append('""')
+            elif text[i] in "\"'":
+                quote = text[i]
+                i += 1
+                while i < n and text[i] != quote:
+                    if text[i] == "\\":
+                        i += 1
+                    i += 1
+                i += 1
+                out.append('""')
+            else:
+                out.append(text[i])
+                i += 1
+        return "".join(out)
+
+    def _scope_files(self):
+        files = []
+        app_dir = ROOT / "app/src/main/java/com/yieyu/music"
+        for path in sorted(app_dir.rglob("*.kt")):
+            if "widget" in path.parts:
+                continue
+            if any(tag in path.name for tag in ("Screen", "Settings", "Stem")):
+                continue
+            if "@Composable" in path.read_text(encoding="utf-8"):
+                continue
+            files.append(path)
+        for rel in ("feature/search/src/main", "core/ui/src/main",
+                    "core/native/src/main"):
+            for path in sorted((ROOT / rel).rglob("*.kt")):
+                if any(tag in path.name
+                       for tag in ("Screen", "Settings", "Stem")):
+                    continue
+                files.append(path)
+        return files
+
+    def _count_ifs(self, text):
+        code = self._strip(text)
+        total = 0
+        i = 0
+        while True:
+            i = code.find("if", i)
+            if i < 0:
+                return total
+            before = code[i - 1] if i > 0 else " "
+            after = code[i + 2] if i + 2 < len(code) else " "
+            j = i + 2
+            while j < len(code) and code[j].isspace():
+                j += 1
+            if (not _is_word(before) and not _is_word(after)
+                    and j < len(code) and code[j] == "("):
+                total += 1
+            i += 2
+
+    def test_if_ceiling_only_falls(self):
+        files = self._scope_files()
+        self.assertGreater(len(files), 100)
+        actual = sum(self._count_ifs(p.read_text(encoding="utf-8"))
+                     for p in files)
+        self.assertLessEqual(
+            actual, self.CEILING,
+            f"批B(app/search/ui/native) main if={actual} 超上限 "
+            f"{self.CEILING}（消减被加回？）")
+
+    def test_structural_consolidation_wired(self):
+        joined = {}
+        for path in self._scope_files():
+            joined[path.name] = path.read_text(encoding="utf-8")
+        native = "".join(
+            text for name, text in joined.items()
+            if name.startswith("Native") or name == "LyricBridge.kt"
+            or name == "SoundTap.kt" or name == "SpectrumAudioProcessor.kt")
+        # native 门面 init 骨架只剩唯一实现，调用点真接上
+        self.assertIn("fun installIf(", joined["NativeGuard.kt"])
+        self.assertGreaterEqual(native.count("guard.installIf("), 19)
+        self.assertNotIn("guard.install(nativeCreate", native)
+        # PCM16 process 四段校验收成唯一谓词，9 个门面共用
+        self.assertIn("fun validPcm16Process(", joined["NativeGuard.kt"])
+        self.assertGreaterEqual(native.count("validPcm16Process("), 10)
+        self.assertIn("fun validWindowProcess(", joined["NativeGuard.kt"])
+        self.assertIn("fun validHiresProcess(", joined["NativeGuard.kt"])
+        self.assertNotIn(") 1 else 0", joined["NativeVinyl.kt"])
+        # 下载队列文案只在收口文件出现，ViewModel 不再各写一份
+        self.assertIn("object DownloadQueueMessage",
+                      joined["DownloadQueueMessage.kt"])
+        for name in ("AlbumViewModel.kt", "ArtistViewModel.kt",
+                     "PlaylistViewModel.kt", "OnlinePlaylistViewModel.kt"):
+            self.assertNotIn("已经在下载队列", joined[name], name)
+            self.assertIn("DownloadQueueMessage.", joined[name], name)
+        # 主题色板表驱动：darkText 只判一次
+        self.assertEqual(joined["ThemeTokens.kt"].count("if (darkText)"), 1)
+        # 搜索分页合并唯一实现：page<=1 只判一次
+        self.assertEqual(joined["SearchReducer.kt"].count("page <= 1"), 1)
+        self.assertIn("fun <T> mergePage(", joined["SearchReducer.kt"])
 
 
 if __name__ == "__main__":

@@ -9,10 +9,8 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 迷你播放器 reducer：播放状态同步（含换源标注与 hasNext 派生）、
- * 重试清错误进缓冲、控制类意图本身不改状态（等播放器回派）。
- */
+/** 迷你播放器 reducer：播放状态同步（含换源标注与 hasNext 派生）、重试清错误进缓冲、
+ * 控制类意图本身不改状态（等播放器回派）。 */
 class MiniPlayerReducerTest {
 
     private fun song(id: String) = Song(id = id, title = "歌$id", artist = "歌手")

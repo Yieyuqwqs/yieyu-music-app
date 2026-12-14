@@ -1,18 +1,6 @@
 #!/usr/bin/env node
-/*
- * Markdown 表格修复器：把"被劈开的表格"接回去。
- *
- * 为什么需要：用符号锚点改表格行时，替换内容常自带换行，一行会变成两行
- * （`| \`tools/x.mjs\` |` 换行接 ` 说明 | 用法 |`）。渲染断了，源码看着"差不多"，
- * 肉眼极难发现 —— 我自己连中三次，才写这个。
- *
- * 修复两类（与 selfcheck 规则 22 的判据一一对应）：
- *   A. 续行接回上一行
- *   B. 表格中间的空行删掉
- *
- * 用法：node tools/table-fix.mjs [--write] [文件…]
- *   不带 --write 时只报告会改什么（默认只看根目录的 md）
- */
+/* Markdown 表格修复器：把"被劈开的表格"接回去。为什么需要：用符号锚点改表格行时，替换内容常自带换行，
+ * 一行会变成两行（`| \`tools/x.mjs\` |` 换行接 ` 说明 | 用法 |`）。 */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);

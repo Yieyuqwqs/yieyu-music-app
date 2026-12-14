@@ -22,28 +22,14 @@ datastore = "1.1.1"
 securityCrypto = "1.1.0-alpha06"
 # 扫码登录二维码本地编码（纯 Java，无 Android 依赖）
 zxing = "3.5.3"
+# AI 分轨推理运行时（夜雨拍板内置，约 4MB）：只用 libonnxruntime.so 走 C API，
+# Java/JNI 胶水库打包排除，模型仍插件下载不进包
+onnxruntimeMobile = "1.18.0"
 # Lyricon（词幕）Provider 协议：官方 AAR（所有版本）minCompileSdk=36 且
-# Kotlin 2.3 编译，本项目 compileSdk 35 / Kotlin 2.0.21 无法消费，降版无路；
-# 故按 Apache-2.0 把官方协议实现 vendoring 到 app/src/main/java/io/github/
-# proify/lyricon（包名必须保留：Parcelable/AIDL 跨进程按类名对接），
-# 用本项目工具链编译。许可证见 assets/licenses/Lyricon-Apache-2.0.txt。
-# 落雪式 JS 自定义源的沙箱引擎绑定（用户 2026-12-11 批准）。
-# 选型：dokar3/quickjs-kt —— Apache-2.0、Maven Central、协程原生 API、
-# memoryLimit/maxStackSize 可设、且有 -jvm 工件让沙箱单测能在 CI 的 JVM 上
-# 真跑引擎（见 core/customsource）。
-# 版本钉死 1.0.0-alpha13（2024-07，Kotlin 2.0.0 / coroutines 1.8.1 编译，
-# AAR minCompileSdk=1）：它是最后一个与本项目 Kotlin 2.0.21 兼容的版本——
-# 编译器只能读高一个 minor 的 metadata（2.0 读到 2.1），而 1.0.1 起全部
-# 用 Kotlin 2.3+ 编译（1.1.3 为 stdlib 2.4.21 / coroutines 1.11，
-# 且 AAR minCompileSdk=37 > 本项目 35），checkAarMetadata/KSP/编译全挂。
-# 约束传递依赖也救不了：字节码 metadata 本身读不了。升级全项目 Kotlin
-# 要连带 AGP/Compose/KSP/Hilt，风险不成比例，故降级引擎并适配 API 差异
-# （无 QuickJsInterruptedException/lineNumber，死循环靠专用线程隔离+
-# 超时放弃，见 QuickJsSandbox）。将来项目升 Kotlin 2.3+ 时再升引擎。
+# Kotlin 2.3 编译。
 quickjsKt = "1.0.0-alpha13"
-# Kover 覆盖率：0.8.3 与本项目 Kotlin 2.0.21 / AGP 8.7.2 / Gradle 8.11.1 同期，
-# 新版 Kover 用更新的 Kotlin 编译、metadata 可能读不了（同 quickjsKt 的教训），
-# 升级 Kotlin 时再一起升。只在 CI test job 生成报告，不设硬门槛挂 CI。
+# Kover 覆盖率：0.8.3 与本项目 Kotlin 2.0.21 / AGP 8.7.2 /
+# Gradle 8.11.1 同期，新版 Kover 用更新的 Kotlin 编译。
 kover = "0.8.3"
 junit = "4.13.2"
 androidxTestRunner = "1.6.2"
@@ -81,6 +67,7 @@ androidx-palette = { module = "androidx.palette:palette-ktx", version.ref = "pal
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "securityCrypto" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+onnxruntime-mobile = { module = "com.microsoft.onnxruntime:onnxruntime-mobile", version.ref = "onnxruntimeMobile" }
 quickjs-kt = { module = "io.github.dokar3:quickjs-kt", version.ref = "quickjsKt" }
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
 hilt-compiler = { module = "com.google.dagger:hilt-android-compiler", version.ref = "hilt" }

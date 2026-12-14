@@ -4,10 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 0.618 软锚点播放页布局：锚点是区间不是铁律，
- * 人体工程学触控尺寸是硬下限，矮屏只缩黑胶不缩操作区。
- */
+/** 0.618 软锚点播放页布局：锚点是区间不是铁律，人体工程学触控尺寸是硬下限，矮屏只缩黑胶不缩操作区。 */
 class PlayerLayoutTest {
 
     @Test

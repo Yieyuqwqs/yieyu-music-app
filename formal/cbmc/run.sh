@@ -1,18 +1,12 @@
 #!/bin/sh
-# CBMC bounded verification for simd_kernels scalar-isomorphic paths.
-# Usage:
-#   ./run.sh                 # MAX_N=64, abstract arithmetic (CI default)
-#   MAX_N=128 ./run.sh       # deeper bound, slower
-#   FULL_FLOAT=1 MAX_N=16 ./run.sh   # real IEEE arithmetic, small n only
-#   REQUIRE_CBMC=1 ./run.sh  # fail instead of gcc fallback if cbmc absent
+# CBMC bounded verification for simd_kernels scalar-
+# isomorphic paths.
 set -eu
 cd "$(dirname "$0")"
 
 MAX_N="${MAX_N:-64}"
-# Unwind must exceed the longest loop trip count: harness fill/canary
-# loops run SIZE=MAX_N+8 iterations; kernel loops run <= MAX_N.
-# +16 gives margin; --unwinding-assertions makes an insufficient
-# unwind a verification FAILURE, never a silent pass.
+# Unwind must exceed the longest loop trip count:
+# harness fill/canary loops run SIZE=MAX_N+8 iterations; kernel loops run <= MAX_N.+16 gives margin; --unwinding-assertions makes an insufficient unwind a verification FAILURE, never a silent pass.
 UNWIND=$((MAX_N + 16))
 
 DEFS="-DMAX_N=$MAX_N"

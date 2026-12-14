@@ -274,9 +274,8 @@ def simulate_lyrics():
           abs(lyric.center_delta(4)) <= 0.5,
           f"纠回后 {lyric.center_delta(4):.2f}px")
 
-    # 逐字羽化扫光（坤音 mask 法镜像）：字号 66px（22sp×3 密度），
-    # 一词 4 字形各宽 66px，边界按进度扫过整词；每字形点亮比例
-    # 连续单调、相邻字形预亮溢出、首字半宽放宽尾字收窄
+    # 逐字羽化扫光（坤音 mask 法镜像）：字号 66px（22sp×3 密度），一词 4 字形各宽 66px，
+    # 边界按进度扫过整词；每字形点亮比例连续单调、相邻字形预亮溢出、首字半宽放宽尾字收窄
     font_px, glyph_px, count = 66.0, 66.0, 4
     halves = [logic.lyric_feather_half_width_px(font_px, 0.5, i, count)
               for i in range(count)]

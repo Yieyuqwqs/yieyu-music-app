@@ -15,15 +15,8 @@ import androidx.compose.ui.unit.dp
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 
-/**
- * 修复小板块（更多 > 音效）：去削波 + 降噪。
- *
- * 两者都在效果链最前面（主增益后、人声/EQ 前）修源信号：削波谐波与
- * 底噪先处理，后面的分离/均衡/压缩才不会把它们一起放大。
- * 从未开启时零延迟零成本；开启过后本会话常驻约 46ms 延迟线
- * （44.1/48k），关掉逐字节直通，切换只有干湿平滑——文案如实标注，
- * 不假装无延迟。
- */
+/** 修复小板块（更多 > 音效）：去削波 + 降噪。两者都在效果链最前面（主增益后、人声/EQ 前）修源信号：
+ * 削波谐波与底噪先处理，后面的分离/均衡/压缩才不会把它们一起放大。 */
 @Composable
 internal fun RestoreSection(
     state: PlayerUiState,

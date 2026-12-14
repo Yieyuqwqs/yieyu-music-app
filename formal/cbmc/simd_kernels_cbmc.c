@@ -1,46 +1,5 @@
-/* simd_kernels_cbmc.c — CBMC bounded verification of the scalar-isomorphic
- * paths of core/native/src/main/cpp/dsp/simd_kernels.h
- * (complex_mac / dot2), transcribed to pure C.
- *
- * WHAT THIS PROVES (bounded, for n in [-8, MAX_N], any base offsets):
- *   - no out-of-bounds read/write on any of the arrays
- *     (CBMC --bounds-check / --pointer-check);
- *   - no write outside [off, off+n) of the accumulator arrays
- *     (canary assertions in the harnesses — stronger than bounds);
- *   - n == 0 (and n < 0) touches nothing;
- *   - the block/tail loop structure (4-wide + tail for complex_mac,
- *     8-wide + 4-wide + tail for dot2) never overruns at any residue
- *     n mod 4 / n mod 8 — the classic SIMD tail bug class.
- *
- * WHAT THIS DOES NOT PROVE:
- *   - The NEON intrinsics themselves (vld1q_f32/vst1q_f32/vfmaq_f32/...).
- *     CBMC has no model of arm_neon.h. The vector loops below are
- *     scalarised lane-by-lane with identical index arithmetic
- *     (k+4<=n step 4; k+8<=n step 8, then k+4<=n step 4, then tail),
- *     so the *indexing* proof carries over, but lane semantics, FMA
- *     rounding and load/store width do not. Those are covered by the
- *     host differential test + disassembly evidence chain (README.md).
- *   - Floating-point value correctness in the default mode (see below).
- *   - Unbounded n: this is a bounded proof up to MAX_N. The loop bodies
- *     have no data-dependent branches, so larger n adds no new control
- *     -flow shapes, but formally the guarantee stops at MAX_N.
- *
- * ARITHMETIC ABSTRACTION (default):
- *   Both kernels' control flow is independent of the float values
- *   (no branch reads a computed value). Bit-blasting IEEE-754 mul/add
- *   for every element makes CBMC orders of magnitude slower while
- *   contributing nothing to the bounds properties. So by default
- *   FMUL/FADD/FSUB return a nondeterministic float under CBMC
- *   (exact arithmetic under gcc for the local self-test). This is a
- *   sound abstraction for memory-safety properties only.
- *   Define FULL_FLOAT to keep real IEEE arithmetic; then keep MAX_N
- *   small (<=16) or expect very long solver times.
- *
- * The __restrict non-overlap contract of the original is discharged by
- * construction: each array is a distinct static object, so no two
- * pointers can alias. Callers passing overlapping buffers violate the
- * documented contract and are out of scope.
- */
+/* simd_kernels_cbmc.c — CBMC bounded verification of the
+ * scalar-isomorphic paths of core/native/src/main/cpp/dsp/simd_kernels.h (complex_mac / dot2), transcribed to pure C.；WHAT THIS PROVES (bounded, for n in -8, MAX_N, any base offsets): no out-of-bounds read/write on any of the arrays (CBMC --bounds-check / --pointer-check); no write outside off, off+n) of the accumulator arrays (canary assertions in the harnesses — stronger than bounds); n == 0 (and n < 0) touches nothing; the block/tail loop structure (4-wide + tail for complex_mac, 8-wide + 4-wide + tail for dot2) never overruns at any residue n mod 4 / n mod 8 — the classic SIMD tail bug class.；WHAT THIS DOES NOT PROVE: The NEON intrinsics themselves (vld1q_f32/vst1q_f32/vfmaq_f32/...). */
 
 #ifndef MAX_N
 #define MAX_N 64
@@ -58,10 +17,8 @@ float nondet_float(void);
 #    define FADD(a, b) ((a) + (b))
 #    define FSUB(a, b) ((a) - (b))
 #  else
-/* Arguments MUST be evaluated (comma form): a plain nondet_float()
- * would discard the operand loads, and --bounds-check would never
- * see the input-array reads — exactly the tail-overread class this
- * proof exists to catch. Each argument is evaluated exactly once. */
+/* Arguments MUST be evaluated (comma form): a plain
+ * nondet_float() would discard the operand loads, and --bounds-check would never see the input-array reads — exactly the tail-overread class this proof exists to catch. */
 #    define FMUL(a, b) ((void)(a), (void)(b), nondet_float())
 #    define FADD(a, b) ((void)(a), (void)(b), nondet_float())
 #    define FSUB(a, b) ((void)(a), (void)(b), nondet_float())
@@ -72,11 +29,8 @@ float nondet_float(void);
 #  define FSUB(a, b) ((a) - (b))
 #endif
 
-/* ------------------------------------------------------------------ */
-/* Scalar-isomorphic transcription of complex_mac (simd_kernels.h).    */
-/* NEON loop `for (; k+4<=n; k+=4) vld1q...vst1q` becomes 4 unrolled  */
-/* scalar lanes with the same index expressions; tail identical.      */
-/* ------------------------------------------------------------------ */
+/* Scalar-isomorphic transcription of complex_mac (simd_
+ * kernels.h). */
 static void complex_mac_scalar(float *acc_re, float *acc_im,
                                const float *hr, const float *hi,
                                const float *xr, const float *xi, int n) {
@@ -100,12 +54,8 @@ static void complex_mac_scalar(float *acc_re, float *acc_im,
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Scalar-isomorphic transcription of dot2 (simd_kernels.h).           */
-/* The two interleaved vector accumulators become lane arrays          */
-/* sa0/sa1/sb0/sb1[4]; hsum(vaddq(s0,s1)) becomes the same pairwise   */
-/* order written out. Index arithmetic identical to the NEON path.    */
-/* ------------------------------------------------------------------ */
+/* Scalar-isomorphic transcription of dot2 (simd_kernels.
+ * h). */
 static void dot2_scalar(const float *a, const float *b,
                         const float *coeff, int n,
                         float *acc_a, float *acc_b) {
@@ -144,9 +94,8 @@ static void dot2_scalar(const float *a, const float *b,
 }
 
 #ifdef __CPROVER__
-/* ------------------------------------------------------------------ */
-/* CBMC harnesses. Distinct statics => non-overlap by construction.    */
-/* ------------------------------------------------------------------ */
+/* CBMC harnesses. Distinct statics => non-overlap by
+ * construction. */
 static float h_acc_re[SIZE], h_acc_im[SIZE];
 static float h_hr[SIZE], h_hi[SIZE], h_xr[SIZE], h_xi[SIZE];
 static float h_a[SIZE], h_b[SIZE], h_coeff[SIZE];
@@ -174,11 +123,8 @@ void harness_complex_mac(void) {
     complex_mac_scalar(h_acc_re + o_re, h_acc_im + o_im,
                        h_hr + o_hr, h_hi + o_hi,
                        h_xr + o_xr, h_xi + o_xi, n);
-    /* Canary: nothing outside [off, off+n) may change. This also
-     * covers n<=0 (whole array must be untouched). Note: with
-     * abstract arithmetic a write inside the range may coincidentally
-     * reproduce the canary value — that only weakens detection of
-     * in-range writes, never creates a false pass for out-of-range. */
+    /* Canary: nothing outside off, off+n) may change.This
+     * also covers n<=0 (whole array must be untouched). */
     for (i = 0; i < SIZE; ++i) {
         if (i < o_re || i >= o_re + n)
             __CPROVER_assert(h_acc_re[i] == 1000.0f + (float)i,
@@ -202,10 +148,8 @@ void harness_dot2(void) {
     }
     dot2_scalar(h_a + o_a, h_b + o_b, h_coeff + o_c, n, &acc_a, &acc_b);
     if (n <= 0) {
-        /* Vector partial sums are zero and the tail does not run:
-         * accumulators must be bit-identical. In abstract mode the
-         * hsum FADDs return nondet, so this is only asserted in
-         * FULL_FLOAT mode; bounds/canary value is unaffected. */
+        /* Vector partial sums are zero and the tail does not run
+         * : accumulators must be bit-identical. */
 #  ifdef FULL_FLOAT
         __CPROVER_assert(acc_a == 111.0f, "dot2 n<=0 modified acc_a");
         __CPROVER_assert(acc_b == 222.0f, "dot2 n<=0 modified acc_b");
@@ -214,11 +158,8 @@ void harness_dot2(void) {
 }
 #endif /* __CPROVER__ */
 
-/* ------------------------------------------------------------------ */
-/* Local gcc self-test (NOT a proof): concrete n sweep incl. every     */
-/* residue class, offsets, canaries, reference comparison, ASan/UBSan  */
-/* friendly. Used when cbmc is unavailable locally; CI runs CBMC.     */
-/* ------------------------------------------------------------------ */
+/* Local gcc self-test (NOT a proof): concrete n sweep
+ * incl. every residue class, offsets, canaries, reference comparison, ASan/UBSan friendly. */
 #ifdef LOCAL_MAIN
 #include <stdio.h>
 #include <stdlib.h>

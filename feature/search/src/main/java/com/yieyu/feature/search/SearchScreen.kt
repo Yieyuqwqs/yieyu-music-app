@@ -143,10 +143,8 @@ fun SearchScreen(
     // 收键盘统一走 clearFocus：键盘下去、光标也停，不会留着焦点又弹回来
     val dismissKeyboard: () -> Unit = { focusManager.clearFocus() }
 
-    // 坐标用普通 holder 不用 snapshot state：onGloballyPositioned 在
-    // 键盘动画/imePadding 变化时逐帧回调，写 state 会逐帧重组整屏；
-    // 偏移只在平台菜单打开那一刻读一次（菜单出现本身触发重组），
-    // holder 里存的最新坐标直接算，不需要 state 通知。
+    // 坐标用普通 holder 不用 snapshot state：onGloballyPositioned 在键
+    // 盘动画/imePadding 变化时逐帧回调，写 state 会逐帧重组整屏。
     val coordinates = remember {
         object {
             var box: LayoutCoordinates? = null
@@ -479,9 +477,8 @@ fun SearchScreen(
                     // 歌曲类也不被旧目录挡住
                     state.kind == SearchKind.SONG &&
                         state.songs.isNotEmpty() -> {
-                        // 改词/新搜索时旧结果置灰，动画过渡不跳变；
-                        // alpha 在 graphicsLayer 里读，动画帧只重绘不重组整列
-                        // （旧实现 Modifier.alpha 在组合阶段读，逐帧重组 LazyColumn）
+                        // 改词/新搜索时旧结果置灰，动画过渡不跳变；alpha 在 graphicsLayer 里读，
+                        // 动画帧只重绘不重组整列（旧实现 Modifier.alpha 在组合阶段读，逐帧重组 LazyColumn）
                         val listAlpha = animateFloatAsState(
                             targetValue = if (state.isStale) 0.45f else 1f,
                             label = "staleResultsAlpha",
@@ -777,8 +774,7 @@ private fun SongCard(
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    // 长标题跑马灯只给正在播的那行（与歌单/下载/曲库
-                    // 三处 SongLine 口径一致）：全列表长标题一起滚，
+                    // 长标题跑马灯只给正在播的那行（与歌单/下载/曲库三处 SongLine 口径一致）：全列表长标题一起滚，
                     // 每行一份 marquee 动画+文本重排，滚动时叠加掉帧
                     modifier = if (isActive) Modifier.basicMarquee() else Modifier,
                 )

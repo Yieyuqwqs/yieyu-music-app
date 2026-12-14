@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-/*
- * 一轮完整的"改完就丢进去睡一觉"：
- *
- *   提交 → 等 CI 闸门（compile + test）→ 出结论写文件 → 红了把错误原文摆出来
- *
- * 用法：
- *   node tools/ship.mjs --msg 说明.md 文件1 文件2 …      # 提交并等（默认只等闸门）
- *   node tools/ship.mjs --msg 说明.md --full 文件1 …     # 连 release / 模拟器一起等
- *   node tools/ship.mjs --msg 说明.md --delete 旧文件 文件1 …
- *
- * 结果固定写到 .verify/report.md，人只需要读这一个文件。
- *
- * 设计取舍：这里**不自动改代码**。自动修复在这个规模上只会制造更多 bug，
- * 但"提交 → 等待 → 收集失败证据"这段纯苦力活，完全交给脚本。
- */
+/* 一轮完整的"改完就丢进去睡一觉"：提交 → 等 CI 闸门（compile + test）→ 出结论写文件
+ * → 红了把错误原文摆出来；用法。 */
 import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 

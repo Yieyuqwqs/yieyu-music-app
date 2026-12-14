@@ -1,19 +1,6 @@
 #!/usr/bin/env node
-/*
- * 从提交历史生成 CHANGELOG.md（自动块，勿手改）。
- *
- * 为什么需要：CHANGES.md 是 P0 时代手工写的改动清单，属于历史文档；
- * 而"最近改了什么"这类信息每天在变，手写必然漂移。
- *
- * 用法：
- *   node tools/changelog.mjs                 # 取最近 80 条，重写自动块
- *   node tools/changelog.mjs --limit 200     # 取更多
- *   node tools/changelog.mjs --dry           # 只打印，不写文件
- *
- * 约定：提交信息用 `类型(范围): 说明` 的写法（本项目一直这么写）。
- * 生成的内容放在 <!-- auto:begin --> 与 <!-- auto:end --> 之间，
- * 其余部分（手写的说明）原样保留。
- */
+/* 从提交历史生成 CHANGELOG.md（自动块，勿手改）。为什么需要：CHANGES.md 是 P0 时代手工写的改动清单，
+ * 属于历史文档；而"最近改了什么"这类信息每天在变，手写必然漂移。 */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 

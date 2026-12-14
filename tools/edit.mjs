@@ -1,43 +1,12 @@
 #!/usr/bin/env node
-/*
- * 零转义补丁器。
- *
- * ## 为什么需要
- * 每次改文件都写一段 `node -e "...${...}..."` 或 heredoc 脚本，问题是：
- *   - JS 模板串会把 `${...}` 当插值吃掉（踩过 2 次）
- *   - 中文引号 / 嵌套引号会把字符串提前截断（踩过 2 次）
- *   - 多行字符串拼错一次，补丁没打上，但脚本仍然"成功退出"（踩过 1 次）
- * 结果比报错更糟：以为改完了。
- *
- * ## 用法
- *   node tools/edit.mjs 补丁文件.md [--dry] [--all] [--no-check]
- *
- * 补丁文件格式（纯文本，不需要任何转义）：
- *
- *   ### file: path/to/file.kt
- *   <<< find
- *   原来那段字面内容，一行都不用转义
- *   === replace
- *   要替换成的内容
- *   >>>
- *
- * 规则：
- *   - find 必须在文件里**恰好出现一次**，否则报错不动手（--all 允许全部替换）
- *   - 每个文件动手前存一份到 .verify/backups/<时间戳>/
- *   - 全部改完跑一次 selfcheck；不通过就自动回滚并报错
- */
+/* 零转义补丁器。 */
 import { execSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
 
-/**
- * 备份放**仓库外面**。
- *
- * 踩过的坑：一开始放在仓库内的 .verify/backups/，结果 preflight 的
- * find/grep 把它当成第二份源码 → "括号不平衡""重复定义""红线违规"全是假警。
- * 排除规则加了一处又漏一处，根因就是备份不该在源码树里。
- */
+/** 备份放仓库外面。踩过的坑：一开始放在仓库内的 .verify/backups/，
+ * 结果 preflight 的 find/grep 把它当成第二份源码 → "括号不平衡""重复定义""红线违规"全是假警。 */
 const BACKUP_ROOT = process.env.DSH_EDIT_BACKUPS || homedir() + '/.edit-backups';
 
 

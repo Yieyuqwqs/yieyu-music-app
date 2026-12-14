@@ -12,11 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/**
- * 调音状态两层恢复：进程内快照优先（含 HRTF 实际开关），冷启动用持久化参数
- * 且 HRTF 不自动开；IR 来源以持久化为准覆盖旧快照；EQ 曲线防御性拷贝，
- * 外部改数组不能污染快照（否则面板显示与实际音效悄悄不一致）。
- */
+/** 调音状态两层恢复：进程内快照优先（含 HRTF 实际开关），冷启动用持久化参数且 HRTF 不自动开；
+ * IR 来源以持久化为准覆盖旧快照；EQ 曲线防御性拷贝，外部改数组不能污染快照（否则面板显示与实际音效悄悄不一致）。 */
 class TuningStateStoreTest {
 
     /** 快照是进程单例且无清空入口，测试间用反射复位，避免用例互相污染 */

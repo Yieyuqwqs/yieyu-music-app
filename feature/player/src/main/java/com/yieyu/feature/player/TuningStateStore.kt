@@ -2,19 +2,8 @@ package com.yieyu.feature.player
 
 import com.yieyu.core.domain.repository.AudioEffectOptions
 
-/**
- * 调音状态的恢复来源（两层）：
- *
- * 1. **进程内快照**：PlayerViewModel 是导航条目作用域，返回播放页就销毁；
- *    但 native 侧的 EQ/混响/环绕/味精/Hi-Res/HRTF 效果还响着。状态只存在
- *    UiState 里时，重新进播放页 UI 全部回默认、与实际音效不一致，拖一下
- *    推子还会用默认值覆盖原设置。这里在进程内留一份快照，VM 初始化时
- *    恢复、每次调音后更新。
- * 2. **持久化音效参数**（[AudioEffectOptions]）：进程死了快照也没了，
- *    冷启动后播放器已按偏好恢复 native 效果，UI 必须按同一份偏好恢复，
- *    否则又会出现「声音是调好的、面板显示全关」。HRTF 例外：重启不自动
- *    开，UI 显示关 + 待手动恢复提示（hrtfPendingRestore 走播放器状态）。
- */
+/** 调音状态的恢复来源（两层）：进程内快照：PlayerViewModel 是导航条目作用域，返回播放页就销毁；
+ * 但 native 侧的 EQ/混响/环绕/味精/Hi-Res/HRTF 效果还响着。 */
 internal object TuningStateStore {
 
     @Volatile
@@ -24,10 +13,8 @@ internal object TuningStateStore {
         snapshot = state.copy(eqGains = state.eqGains.copyOf())
     }
 
-    /**
-     * 把调音字段套到 [state] 上：进程内快照优先（它含 HRTF 实际开关等
-     * 运行时信息），没有快照（冷启动）才用持久化参数 [persisted]。
-     */
+    /** 把调音字段套到 [state] 上：进程内快照优先（它含 HRTF 实际开关等运行时信息），
+     * 没有快照（冷启动）才用持久化参数 [persisted]。 */
     fun restoreInto(state: PlayerUiState, persisted: AudioEffectOptions? = null): PlayerUiState {
         val saved = snapshot
         if (saved != null) {
@@ -62,6 +49,8 @@ internal object TuningStateStore {
                 expanderRatio = saved.expanderRatio,
                 expanderAttackMs = saved.expanderAttackMs,
                 expanderReleaseMs = saved.expanderReleaseMs,
+                airEnabled = saved.airEnabled,
+                airAmount = saved.airAmount,
                 headphoneEqEnabled = saved.headphoneEqEnabled,
                 headphoneProfile = saved.headphoneProfile,
                 headphoneStrength = saved.headphoneStrength,
@@ -134,6 +123,8 @@ internal object TuningStateStore {
             expanderRatio = options.expanderRatio,
             expanderAttackMs = options.expanderAttackMs,
             expanderReleaseMs = options.expanderReleaseMs,
+            airEnabled = options.airEnabled,
+            airAmount = options.airAmount,
             irSourceKind = options.irSourceKind,
             irLabel = when (options.irSourceKind) {
                 1 -> com.yieyu.core.domain.util.IrLibrary

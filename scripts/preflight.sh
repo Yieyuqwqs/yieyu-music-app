@@ -41,13 +41,8 @@ for f in $(find . -name '*.kt' -o -name '*.java'); do
 done
 [ $BAD -eq 0 ] && ok "包名/路径一致（$(find . -name '*.kt' -o -name '*.java' | wc -l) 个文件）"
 
-# ---------- 3. 大括号平衡 ----------
-# 不能用 tr 直接数：字符串/注释里的 { 不是代码（Kuwo 的 "{'AARTIST':"、
-# PlatformSearchProvider 注释里的 callback({...}) 都误报过）。
-# awk 词法扫描：跳过行注释、块注释（Kotlin 可嵌套，C/C++ 不嵌套）、
-# 普通字符串与字符字面量（含转义）、Kotlin 三引号 raw 字符串、
-# C++ raw 字符串 R"delim(...)delim"。Kotlin 模板 ${} 里的括号本身平衡，
-# 整串跳过不影响计数。只依赖 awk，没有 node 也能跑。
+# ---------- 3. 大括号平衡 ----------不能用 tr 直接数：
+# 字符串/注释里的 { 不是代码Kuwo 的 "{'AARTIST':"。
 brace_counts() {
   case "$1" in *.kt) _k=1 ;; *) _k=0 ;; esac
   awk -v kotlin="$_k" '
@@ -146,12 +141,8 @@ while read -r m; do
 done < $TMP/mods.txt
 [ $BAD -eq 0 ] && ok "settings 与模块目录一致（$(grep -c '' $TMP/mods.txt) 个模块）"
 
-# ---------- 6. 红线：无本地扫描 / 无 JS / 无 LiveData ----------
-# 允许显式声明用途的文件：文件里写 ALLOW_MEDIASTORE 才放行（目前只有诊断报告导出）
-# 这样红线仍然是"默认禁止"，而不是整条规则作废。
-# 只认"真的调用"（import / MediaStore. / MediaScannerConnection），
-# 注释里提到这个词（比如解释"为什么不走 MediaStore"）不算。
-# 同时排除 .verify/：那里是 edit.mjs 的备份，不是源码。
+# ---------- 6. 红线：无本地扫描 / 无 JS / 无 LiveData ----------允
+# 许显式声明用途的文件；ALLOW_MEDIASTORE。
 MEDIA_OFFENDERS=$(grep -rlE '^import android\.provider\.MediaStore|MediaStore\.|MediaScannerConnection' --include='*.kt' . 2>/dev/null \
   | grep -v '^\./\.verify/' \
   | while read -r f; do grep -q 'ALLOW_MEDIASTORE' "$f" || echo "$f"; done)
@@ -163,11 +154,7 @@ else
 fi
 
 # 平台账号跳转登录必须内嵌官方登录页（Custom Tab 拿不到 cookie）：
-# 文件里写 ALLOW_LOGIN_WEBVIEW 才放行 WebView，且仅限该文件。
-# JS 引擎（2026-12-11 用户批准落雪式自定义源）：只放行 QuickJS，
-# 且仅限写了 ALLOW_QUICKJS 的沙箱宿主文件（core/customsource 的引擎层，
-# 脚本只能发受限网络请求）；Rhino 等其它引擎仍然无条件禁止，
-# WebView 也不因自定义源而放宽。
+# 文件里写 ALLOW_LOGIN_WEBVIEW 才放行 WebView，且仅限该文件；ALLOW_QUICKJS。
 JS_OFFENDERS=$(grep -rlE '^import android\.webkit|WebView|QuickJS|Rhino' --include='*.kt' . 2>/dev/null \
   | grep -v '^\./\.verify/' \
   | while read -r f; do
@@ -183,20 +170,15 @@ else
   ok "红线：JS 引擎仅限 ALLOW_QUICKJS 沙箱文件（Rhino 禁，官方登录页 WebView 除外）"
 fi
 # QuickJS 的 R8 keep 必须写真实包名 com.dokar.quickjs（沙箱文件的 import），
-# 不是 Maven groupId io.github.dokar3：写错时 debug/单测全绿、release 真机
-# 导入探活必挂，且错误只在混淆包上出现，CI 不打 release 探活就查不出来。
+# 不是 Maven groupId io.github.dokar3。
 if grep -q '^-keep class com\.dokar\.quickjs\.\*\*' app/proguard-rules.pro \
    && grep -q '^-keep class com\.dokar\.quickjs\.\*\*' core/customsource/consumer-rules.pro; then
   ok "QuickJS keep 包名与 import 一致（com.dokar.quickjs）"
 else
   fail "QuickJS keep 包名写错：app/proguard-rules.pro 与 core/customsource/consumer-rules.pro 都须 keep com.dokar.quickjs.**（不是 groupId io.github.dokar3）"
 fi
-# alpha13 native 转换层唯独对 Unit 靠类名字符串 strcmp("kotlin.Unit") 识别
-# （其余走 IsInstanceOf 平台类）：R8 改名后 Unit 跨桥抛
-# "Cannot convert java type 'I4.y' to a js value"，release 真机导入脚本
-# 顶层 lx.send 即炸、debug 全绿。两道防线缺一不可：宿主绑定回 null 不让
-# Unit 跨桥（返回类型只许 Any?/String/Boolean 白名单且须显式标注），
-# 且两份 rules 都 keep kotlin.Unit 做纵深防御。
+# alpha13 native 转换层唯独对 Unit 靠类名字符串 strcmp("kotlin.Unit"
+# ) 识别（其余走 IsInstanceOf 平台类）。
 SANDBOX_KT=core/customsource/src/main/java/com/yieyu/core/customsource/QuickJsSandbox.kt
 HOST_FN=$(grep -c 'engine\.function' "$SANDBOX_KT")
 HOST_TYPED=$(grep -cE 'engine\.function<(Any\?|String|Boolean)>' "$SANDBOX_KT")
@@ -214,9 +196,8 @@ else
   ok "红线：无 LiveData（纯 StateFlow/State）"
 fi
 
-# ---------- 7. 红线：ExoPlayer 只能在 core:player ----------
-# 例外：动态视频壁纸背景层（文件里写 ALLOW_VIDEO_WALLPAPER 才放行，
-# 它是独立的静音循环渲染器，不碰音乐播放链；红线防的是播放器外泄）
+# ---------- 7. 红线：ExoPlayer 只能在 core:player ----------例外：
+# 动态视频壁纸背景层文件里写 ALLOW_VIDEO_WALLPAPER 才放行。
 leak=$(grep -rlE '^import androidx\.media3\.exoplayer' --include='*.kt' . | grep -v '^\./core/player/' | while read -r f; do grep -q 'ALLOW_VIDEO_WALLPAPER' "$f" || echo "$f"; done || true)
 if [ -n "$leak" ]; then
   fail "红线：core:player 之外引入 ExoPlayer：$(echo $leak | tr '\n' ' ')"
@@ -242,9 +223,8 @@ if command -v node >/dev/null 2>&1 && [ -f tools/status.mjs ]; then
   fi
 fi
 
-# ---------- 防改卷（2026-12-13 夜雨拍板）：守卫断言只许涨不许跌 ----------
-# 谁为了绿灯删测试/删断言，这里先红；下限在 scripts/guard_floor.json，
-# 下调下限需夜雨拍板。python3 不在时跳过（CI 审计步必有 python3）。
+# ---------- 防改卷（2026-12-13 夜雨拍板）：
+# 守卫断言只许涨不许跌 ----------谁为了绿灯删测试/删断言，这里先红；下限在 scripts/guard_floor.json，下调下限需夜雨拍板。
 if command -v python3 >/dev/null 2>&1; then
   if python3 scripts/check_guard_integrity.py; then
     ok "防改卷（守卫断言未删减）"

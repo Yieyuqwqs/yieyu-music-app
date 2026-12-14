@@ -39,11 +39,7 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                     suggestions = emptyList(),
                 )
 
-                // 改了词：旧结果保留置灰（isStale），不清屏、不闪烁；
-                // 在途请求代次作废，慢的旧结果回来会被丢弃。
-                // searchedKeyword 保留旧词（结果的归属），分页状态保留但
-                // LoadMore 被 isStale 挡住，不会拿新词拼旧列表；
-                // hasSearched 置 false，联想重新可用。
+                // 改了词：旧结果保留置灰（isStale），不清屏、不闪烁；在途请求代次作废，慢的旧结果回来会被丢弃。
                 else -> current.copy(
                     keyword = value,
                     isStale = current.songs.isNotEmpty() ||
@@ -109,12 +105,9 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                 // 过期结果：丢弃，且不动 isSearching——那是新请求的状态
                 current
             } else {
-                val merged = if (intent.page <= 1) {
-                    intent.songs.distinctBy { it.identityKey() }
-                } else {
-                    (current.songs + intent.songs).distinctBy { it.identityKey() }
-                }
-                val added = merged.size - if (intent.page <= 1) 0 else current.songs.size
+                val (merged, added) = mergePage(
+                    intent.page, current.songs, intent.songs,
+                ) { it.identityKey() }
                 current.copy(
                     isSearching = false,
                     isLoadingMore = false,
@@ -170,13 +163,9 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
             ) {
                 current
             } else {
-                val merged = if (intent.page <= 1) {
-                    intent.entries.distinctBy { it.id }
-                } else {
-                    (current.catalogEntries + intent.entries).distinctBy { it.id }
-                }
-                val added = merged.size -
-                    if (intent.page <= 1) 0 else current.catalogEntries.size
+                val (merged, added) = mergePage(
+                    intent.page, current.catalogEntries, intent.entries,
+                ) { it.id }
                 current.copy(
                     isSearching = false,
                     isLoadingMore = false,
@@ -239,9 +228,8 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
             ) {
                 current
             } else if (current.isSearching || current.isLoadingMore || current.hasSearched) {
-                // 启动时平台还没读回来用户就搜了：旧平台的结果/在途请求作废，
-                // 否则结果会被平台校验丢弃、isSearching 永远不清。
-                // 这条不自动重搜，留着置灰结果反而误导，所以整份清掉。
+                // 启动时平台还没读回来用户就搜了：旧平台的结果/在途请求作废，否则结果会被平台校验丢弃、
+                // isSearching 永远不清。这条不自动重搜，留着置灰结果反而误导，所以整份清掉。
                 current.copy(
                     platform = intent.platform,
                     supportedKinds = intent.supportedKinds,
@@ -301,8 +289,7 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                 )
             } else {
                 // 有关键词：ViewModel 紧接着用新平台重搜，旧结果先置灰留着，
-                // 不清屏转圈。searchedKeyword 保留旧词标记结果归属，
-                // 重搜的 Submit 会把它换成当前词并开新代次。
+                // 不清屏转圈。searchedKeyword 保留旧词标记结果归属，重搜的 Submit 会把它换成当前词并开新代次。
                 current.copy(
                     showPlatformDialog = false,
                     isStale = current.songs.isNotEmpty() ||
@@ -354,6 +341,19 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         error = null,
         suggestions = emptyList(),
     )
+
+    /** 分页合并唯一口径：首屏替换、后续追加，按 [key] 去重；
+     * 返回合并列表与净新增数（整页重复时为 0，调用方据此停自动加载）。 */
+    private fun <T> mergePage(
+        page: Int,
+        current: List<T>,
+        incoming: List<T>,
+        key: (T) -> Any,
+    ): Pair<List<T>, Int> {
+        val base = if (page <= 1) emptyList() else current
+        val merged = (base + incoming).distinctBy(key)
+        return merged to merged.size - base.size
+    }
 
     /** 同一首歌的身份是「平台 + id」，只按 id 会把跨平台同 id 的歌误去重 */
     private fun Song.identityKey(): String = "${source.name}:$id"

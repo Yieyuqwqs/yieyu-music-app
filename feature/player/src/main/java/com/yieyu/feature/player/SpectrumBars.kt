@@ -22,17 +22,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * 播放页频谱：数据来自 C/C++ FFT（JNI，32 bins，约 20fps），这里只负责画。
- * 四种样式共用同一份 bins，不新增采样/动画循环——帧预算与旧柱状一致：
- * 单 Canvas、绘制元素封顶（环形 48 辐条 / 粒子 72 颗），暂停时 bins 衰减到 0
- * 画面自然静止，不空转重绘。
- *
- * 节拍同步：[beatPulse] 是 C++ onset 检测的衰减脉冲（0..1，与 bins 同
- * 20fps 节拍到达），四种样式统一乘一个有界增益因子（柱高/辐条/波幅/
- * 粒子升力），鼓点落下整幅画面一起呼吸。开关关时上层传 0，画面与
- * 旧行为逐像素一致；脉冲不新增重绘——bins 不变时它也不变。
- */
+/** 播放页频谱：数据来自 C/C++ FFT（JNI，32 bins，约 20fps），这里只负责画。 */
 @Composable
 fun SpectrumView(
     bins: FloatArray,
@@ -199,11 +189,8 @@ private fun SpectrumWave(
     }
 }
 
-/**
- * 粒子：固定 72 颗确定性粒子（位置由序号伪随机定死，不逐帧乱跳），
- * 每颗绑一个频段，高度/大小/透明度随该段能量浮动。
- * 不跑独立动画时钟——bins 20fps 更新就是它的帧率，暂停即静止。
- */
+/** 粒子：固定 72 颗确定性粒子（位置由序号伪随机定死，不逐帧乱跳），每颗绑一个频段，
+ * 高度/大小/透明度随该段能量浮动。不跑独立动画时钟——bins 20fps 更新就是它的帧率，暂停即静止。 */
 @Composable
 private fun SpectrumParticles(
     bins: FloatArray,
