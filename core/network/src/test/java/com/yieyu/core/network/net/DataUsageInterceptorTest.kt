@@ -18,10 +18,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * 流量计量拦截器：标记优先于域名归类、请求/响应字节都记、读完或关闭时上报、
- * 计量层抛异常绝不影响请求本身。
- */
+/** 流量计量拦截器：标记优先于域名归类、请求/响应字节都记、读完或关闭时上报、计量层抛异常绝不影响请求本身。 */
 class DataUsageInterceptorTest {
 
     private class RecordingRepository(

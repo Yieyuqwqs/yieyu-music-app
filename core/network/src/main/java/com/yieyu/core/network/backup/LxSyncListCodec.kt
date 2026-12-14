@@ -14,26 +14,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/**
- * LX 同步 list 模块的数据编解码：本机资料库 ⇄ LX `ListData` JSON
- * （`{defaultList, loveList, tempList, userList:[{id,name,list:[歌]}]}`）。
- *
- * 这是同步协议的**数据层预留**：纯编解码 + 纯合并，不联网、不碰解析/拉流。
- * 入站直接复用 [LxPlaylistImport] 的解析（同步下发的列表与 allData 备份的
- * list 段同形），出站按同一字段口径写回，保证「导出去的能被自己读回来」，
- * 也与 LX 桌面/移动端认的形态一致。连接层（握手/加密 RPC）尚未接通，
- * 见域层 LxSync.kt 与仓库根目录 LX-SYNC-SELFHOST.md。
- *
- * 口径如实标注：
- * - loveList ⇄ 本机收藏，userList ⇄ 自建歌单（歌单 id 原样带过去）；
- * - 本 App 没有 LX 的 defaultList（试听）/tempList（临时）概念，出站写空数组。
- *   合并模式下空数组不伤对面；但「完全以本机为准」会把对面的试听/临时
- *   列表一并清空，UI 在该模式下必须把这句说在前面；
- * - LX 只认 wy/tx/kg/kw（+mg/local，本 App 无对应平台）：哔哩/汽水/JOOX/
- *   番茄等本 App 独有平台的歌曲出站跳过并计数，绝不冒充别的平台塞过去；
- * - 入站沿用文件导入口径：mg/local 跳过计数、QQ 按 songmid 建引用
- *   （strMediaMid 本 App 无字段保存，计数明示）。
- */
+/** LX 同步 list 模块的数据编解码：本机资料库 ⇄ LX `ListData` JSON （`{
+ * defaultList, loveList, tempList, userList:[{id,name,list:[歌]}]}`）。 */
 object LxSyncListCodec {
 
     /** 本 App 平台 → LX source 代码；表外平台 LX 不认，出站跳过 */
@@ -87,11 +69,8 @@ object LxSyncListCodec {
         return EncodedListData(root.toString(), songs, skipped)
     }
 
-    /**
-     * LX ListData JSON → 导入数据（与文件导入同一结果类型，后续合并共用）。
-     * 服务器下发空列表是合法状态（新账号），不按文件导入的「没歌即报错」
-     * 处理：结构认得出是列表容器、只是没歌时返回空数据。
-     */
+    /** LX ListData JSON → 导入数据（与文件导入同一结果类型，后续合并共用）。服务器下发空列表是合法状态（新账号），
+     * 不按文件导入的「没歌即报错」处理：结构认得出是列表容器、只是没歌时返回空数据。 */
     fun decode(json: String): LxImportData =
         runCatching { LxPlaylistImport.parse(json) }.getOrElse { error ->
             // 有歌但全是不支持来源时 parse 也会抛：那种情况不许冒充空列表
@@ -111,17 +90,8 @@ object LxSyncListCodec {
             }
         }
 
-    /**
-     * 把服务器下发的列表按用户选的模式落到本机（纯函数，调用方整体
-     * replaceSnapshot）。本机覆盖方向（OVERWRITE_LOCAL_*）的动作在推送侧，
-     * 本机数据不动；CANCEL 同理。合并与非完全覆盖都走文件导入的
-     * 同名合并（不删本机已有内容）；完全以服务器为准才整表替换，
-     * 且保留本机最近播放（同步不带它，没理由顺手清掉）。
-     *
-     * 已知缺口：[LxImportedPlaylist] 不带 LX 歌单 id，入站对齐只能按名字
-     * （与文件导入一致）。接通实时同步前应给它加 id 字段（加法、不破旧路），
-     * 否则对面改名会被当成新歌单——见报告清单。
-     */
+    /** 把服务器下发的列表按用户选的模式落到本机（纯函数，调用方整体 replaceSnapshot）。本机覆盖方向
+     * （OVERWRITE_LOCAL_*）的动作在推送侧，本机数据不动；CANCEL 同理。 */
     fun applyRemote(
         current: LibrarySnapshot,
         remote: LxImportData,
@@ -158,13 +128,7 @@ object LxSyncListCodec {
 
     // ------------------------------------------------------------ 歌曲编码
 
-    /**
-     * 一首歌 → LX musicInfo。字段口径与 [LxPlaylistImport] 的读法严格镜像：
-     * id 是 `代码_平台id`，meta 里按平台放播放层认的 id 形态
-     * （tx 的 meta.songId 是 songmid、数字 songid 在 meta.id；
-     * kg 的 meta.hash 是播放 id、album_audio_id 在 meta.songId）。
-     * LX 不认的平台返回 null，由调用方计数。
-     */
+    /** 一首歌 → LX musicInfo。 */
     private fun encodeSong(song: Song): JsonObject? {
         val code = codeOfPlatform[song.source] ?: return null
         return buildJsonObject {

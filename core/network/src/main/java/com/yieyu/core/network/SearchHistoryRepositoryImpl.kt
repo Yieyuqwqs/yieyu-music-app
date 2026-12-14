@@ -2,18 +2,16 @@ package com.yieyu.core.network
 
 import android.content.Context
 import com.yieyu.core.domain.repository.SearchHistoryRepository
+import com.yieyu.core.domain.util.TextScan
+import com.yieyu.core.domain.util.asBit
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 
-/**
- * 最近搜索：只存关键词，最多 10 条，最近的在最前。
- *
- * 用 JSON 数组落盘：以前用换行拼接，关键词里带换行就会被拆成两条假历史。
- * 读的时候兼容旧的换行格式（首字符不是 [ 就按旧格式拆）。
- */
+/** 最近搜索：只存关键词，最多 10 条，最近的在最前。用 JSON 数组落盘：以前用换行拼接，
+ * 关键词里带换行就会被拆成两条假历史。读的时候兼容旧的换行格式（首字符不是  就按旧格式拆）。 */
 @Singleton
 class SearchHistoryRepositoryImpl @Inject constructor(
     @ApplicationContext context: Context,
@@ -24,10 +22,12 @@ class SearchHistoryRepositoryImpl @Inject constructor(
     override fun history(): List<String> = raw().takeLast(MAX).reversed()
 
     override fun add(keyword: String) {
-        val trimmed = keyword.trim().replace(Regex("\\s+"), " ").take(MAX_KEYWORD_LENGTH)
-        if (trimmed.isEmpty()) return
-        val updated = (raw().filter { !it.equals(trimmed, ignoreCase = true) } + trimmed).takeLast(MAX)
-        prefs.edit().putString(KEY, json.encodeToString(updated)).apply()
+        val trimmed = TextScan.collapseSpaces(keyword.trim()).take(MAX_KEYWORD_LENGTH)
+        trimmed.takeIf { it.isNotEmpty() }?.let { present ->
+            val updated = (raw().filter { !it.equals(present, ignoreCase = true) } +
+                present).takeLast(MAX)
+            prefs.edit().putString(KEY, json.encodeToString(updated)).apply()
+        }
     }
 
     override fun clear() {
@@ -36,12 +36,12 @@ class SearchHistoryRepositoryImpl @Inject constructor(
 
     private fun raw(): List<String> {
         val stored = prefs.getString(KEY, null) ?: return emptyList()
-        val parsed = if (stored.trimStart().startsWith("[")) {
-            runCatching { json.decodeFromString<List<String>>(stored) }.getOrNull()
-        } else {
-            stored.split(SEP)
-        }
-        return parsed.orEmpty()
+        val parsed = listOf(
+            stored.split(SEP),
+            runCatching { json.decodeFromString<List<String>>(stored) }
+                .getOrNull().orEmpty(),
+        )[stored.trimStart().startsWith("[").asBit()]
+        return parsed
             .map { it.trim().take(MAX_KEYWORD_LENGTH) }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }

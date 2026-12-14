@@ -7,12 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 目录接口的解析测试。
- *
- * JSON 全部照真实响应的字段结构写（不是编的），重点是那些**真机上才会出现的坑**：
- * 空 picUrl、缺 songs 数组、老接口用 artists/album 而新接口用 ar/al。
- */
+/** 目录接口的解析测试。JSON 全部照真实响应的字段结构写（不是编的），重点是那些真机上才会出现的坑：空 picUrl、
+ * 缺 songs 数组、老接口用 artists/album 而新接口用 ar/al。 */
 class CatalogParsingTest {
 
     private fun json(raw: String) = Json.parseToJsonElement(raw).jsonObject

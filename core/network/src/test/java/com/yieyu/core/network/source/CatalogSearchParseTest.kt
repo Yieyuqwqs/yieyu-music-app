@@ -7,10 +7,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 目录搜索解析：JSON 形态取自 2026-12-14 实抓的网易云公开搜索响应
- * （scripts/fixtures/netease_search_type*.json 裁剪），不是编造字段。
- */
+/** 目录搜索解析：JSON 形态取自 2026-12-14 实抓的网易云公开搜索响应（scripts/
+ * fixtures/netease_search_type*.json 裁剪），不是编造字段。 */
 class CatalogSearchParseTest {
 
     private val json = Json { ignoreUnknownKeys = true }

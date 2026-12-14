@@ -14,15 +14,10 @@ class NativeOrbit8d(
     val isReady: Boolean get() = guard.isReady
 
     init {
-        if (NativeAudioBridge.isUsable &&
-            NativeValidate.validRateChannels(sampleRate, channels)
-        ) {
-            try {
-                guard.install(nativeCreate(sampleRate, channels))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
+            NativeValidate.validRateChannels(sampleRate, channels),
+        ) { nativeCreate(sampleRate, channels) }
         guard.registerForCleanup(this)
     }
 
@@ -37,15 +32,7 @@ class NativeOrbit8d(
     fun reset(): Boolean = guard.withHandle { nativeReset(it) } != null
 
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (sampleCount <= 0 || channels <= 0 || sampleCount % channels != 0) return 0
-        if (!NativeValidate.isUsableBuffer(input, writable = false) ||
-            !NativeValidate.isUsableBuffer(output, writable = true)
-        ) {
-            return 0
-        }
-        if (input.position() % 2 != 0 || output.position() % 2 != 0) return 0
-        val lengthBytes = sampleCount.toLong() * 2L
-        if (lengthBytes > input.remaining() || lengthBytes > output.remaining()) return 0
+        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
         return guard.withHandle { handle ->
             nativeProcess(
                 handle, input, input.position() / 2,

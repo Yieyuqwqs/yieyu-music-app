@@ -6,10 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * fixture 按 2026-12-12 公开实测的 music-share SSR 结构造
- * （字段名/嵌套层级与真实页面一致，值是样本歌曲的公开元数据）。
- */
+/** fixture 按 2026-12-12 公开实测的 music-share SSR 结构造（字段名/嵌套层级与真实页面一致，
+ * 值是样本歌曲的公开元数据）。 */
 class FanqieSharePageTest {
 
     private val json = Json { ignoreUnknownKeys = true }

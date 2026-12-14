@@ -32,19 +32,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 媒体通知是**系统 MediaStyle 标准件**，不是自绘版式。
- *
- * 为什么必须有这条仪器测试：通知长什么样编译期看不见，旧自绘版式就是
- * 在"代码看起来接了"的状态下丑了很久（写死深蓝底、顶掉 MediaStyle、
- * 进度/收藏恒隐藏）。这里把标准件的契约钉死：
- * 1. 三动作齐全且顺序为上一首/播放暂停/下一首，紧凑态全显示
- * 2. 没有自绘 RemoteViews（contentView/bigContentView 为 null）
- * 3. 文案层级：歌名标题、歌手正文、专辑副行；锁屏可见；colorized
- * 4. 小图标是单色音符 vector，不是系统旧 ic_media 图标
- * 5. metadata 带封面字节时有大图（largeIcon）
- * 6. 点通知主体能回到 App（sessionActivity 契约）
- */
+/** 媒体通知是系统 MediaStyle 标准件，不是自绘版式。 */
 @RunWith(AndroidJUnit4::class)
 class NotificationControlsTest {
 
@@ -60,9 +48,6 @@ class NotificationControlsTest {
         onMain {
             player = ExoPlayer.Builder(context).build()
             // 必须给会话设 sessionActivity，通知主体的点击才有去处。
-            // 真机上这个值由 PlaybackService 设（带 EXTRA_OPEN_PLAYER）；
-            // 测试跑在库模块里没有可启动的 Activity，放一个广播 PI 占位——
-            // 验的是"provider 有没有把 sessionActivity 用上"。
             session = MediaSession.Builder(context, player)
                 .setSessionActivity(broadcastPending(0L))
                 .build()

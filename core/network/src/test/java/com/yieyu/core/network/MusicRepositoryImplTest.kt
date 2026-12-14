@@ -131,10 +131,7 @@ class MusicRepositoryImplTest {
         assertTrue(result.exceptionOrNull() is ApiException)
     }
 
-    /**
-     * P0 回归：搜索时用哪个平台，每首歌就必须被打上那个平台。
-     * 否则切平台后队列会用错平台的 id 去取链。
-     */
+    /** P0 回归：搜索时用哪个平台，每首歌就必须被打上那个平台。否则切平台后队列会用错平台的 id 去取链。 */
     @Test
     fun search_tagsEverySongWithSearchPlatform() = runBlocking {
         val songs = repository(platform = MusicPlatform.QQ).search("夜")
@@ -155,5 +152,57 @@ class MusicRepositoryImplTest {
             override suspend fun getLyric(song: Song) = LyricResponseEntity(code = 0)
         }
         assertTrue(repository(api = emptyApi).search("夜").isEmpty())
+    }
+
+    @Test
+    fun getLyric_lineOnlyOwn_borrowsWordsFromCrossPlatform() = runBlocking {
+        // QQ 只有行级、网易同歌有 YRC 逐字：借字后行文本/时间仍是 QQ 的
+        val api = object : MusicApiService {
+            override suspend fun search(
+                keyword: String, page: Int, pageSize: Int, platform: MusicPlatform,
+            ) = SearchResponseEntity(
+                code = 0,
+                songs = if (platform == MusicPlatform.NETEASE) {
+                    listOf(
+                        SongEntity(
+                            id = "26598946", name = "山丘",
+                            artists = listOf(com.yieyu.core.network.model.ArtistEntity(name = "李宗盛")),
+                        ),
+                    )
+                } else {
+                    emptyList()
+                },
+            )
+
+            override suspend fun getPlayUrl(
+                songId: String, quality: String, source: MusicPlatform,
+            ) = PlayUrlResponseEntity(code = 0, url = "https://cdn/a.mp3")
+
+            override suspend fun getLyric(song: Song) = when (song.source) {
+                MusicPlatform.QQ -> LyricResponseEntity(
+                    code = 0,
+                    raw = "[00:19.65]想说却还没说的还很多\n[00:29.73]攒着是因为想写成歌",
+                )
+                else -> LyricResponseEntity(
+                    code = 0,
+                    wordRaw = "[19370,6480](19370,460,0)想(19830,270,0)说(20100,340,0)却" +
+                        "(20440,450,0)还(20890,290,0)没(21180,370,0)说(21550,2610,0)的 " +
+                        "(24160,400,0)还(24560,320,0)很(24880,970,0)多\n" +
+                        "[29450,3130](29450,340,0)攒(29790,230,0)着(30020,170,0)是(30190,210,0)因" +
+                        "(30400,420,0)为(30820,290,0)想(31110,290,0)写(31400,230,0)成(31630,950,0)歌",
+                    wordFormat = "YRC",
+                )
+            }
+        }
+        val song = Song(
+            id = "003ryaYw2nWz55", title = "山丘", artist = "李宗盛",
+            source = MusicPlatform.QQ,
+        )
+        val lyric = repository(api = api).getLyric(song)
+        assertEquals(2, lyric.lines.size)
+        assertEquals("想说却还没说的还很多", lyric.lines[0].text)
+        assertEquals(10, lyric.lines[0].words.size)
+        assertEquals(19_650L, lyric.lines[0].words[0].startMs)
+        assertEquals(460L, lyric.lines[0].words[0].durationMs)
     }
 }

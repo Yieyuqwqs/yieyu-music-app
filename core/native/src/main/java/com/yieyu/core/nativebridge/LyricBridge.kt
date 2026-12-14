@@ -1,22 +1,7 @@
 package com.yieyu.core.nativebridge
 
-/**
- * LRC / yrc 解析的 JNI 出口（C 实现：core/native/src/main/cpp/lrc_parser.c）。
- *
- * 错误模型（旧实现吞全部 Throwable 返回空，无法区分）：
- * - [LyricParseResult.Empty]：没有歌词（入参为空 / 文本里没有时间标签）；
- * - [LyricParseResult.Failure]：解析失败（so 不可用、缺符号、入参超限、
- *   native 返回的条目全部畸形）——上层应回落 Kotlin 解析并可记录原因；
- * - [LyricParseResult.Success]：解析成功，[LyricParseResult.Success.possiblyTruncated]
- *   表示可能撞上 native 上限被截断（见下）。
- * OOM 等 Error 不吞，原样上抛。
- *
- * 截断契约假设（与 native 批次待对齐）：
- * 现 native 上限 LRC 1024 行 / YRC 4096 字块，返回条数达到上限即视为
- * "可能截断"（恰好等于上限未截断也会误报，宁可提示不可静默丢词）。
- * native 在数组末尾追加哨兵条目 `"\u0001TRUNCATED"`，
- * 本层识别并透传 possiblyTruncated=true；条数达上限的启发式判断作为兜底。
- */
+/** LRC / yrc 解析的 JNI 出口（C 实现：core/native/src/main/cpp/lrc
+ * _parser.c）。 */
 object LyricBridge {
 
     private const val LIBRARY_NAME = "yieyu_native"
@@ -128,11 +113,8 @@ object LyricBridge {
         else -> null
     }
 
-    /**
-     * 解码 native 的 LRC 条目（`timeMs␁text`）。
-     * 只按**第一个**分隔符切分，文本里含 \u0001 也不会错位。
-     * 纯逻辑，单测可直接喂条目验证（不依赖 so）。
-     */
+    /** 解码 native 的 LRC 条目（`timeMs␁text`）。只按第一个分隔符切分，
+     * 文本里含 \u0001 也不会错位。纯逻辑，单测可直接喂条目验证（不依赖 so）。 */
     internal fun decodeLrcEntries(
         entries: Array<String>,
     ): LyricParseResult<List<Pair<Long, String>>> {
@@ -159,15 +141,8 @@ object LyricBridge {
         }
     }
 
-    /**
-     * 解码 native 的 YRC 条目（`行开始ms␁行文本␁字开始ms␁字时长ms␁字文本`）。
-     *
-     * 行文本/字文本含 \u0001 时旧实现按 split 硬切会错位。这里按结构定位：
-     * 首段必须是行开始时间，其后找第一对相邻的"字开始/字时长"数字段，
-     * 数字段之前的全部拼回行文本、之后的全部拼回字文本（分隔符原样保留）。
-     * 残余歧义：行文本里恰好含 `␁数字␁数字␁` 仍可能误判——彻底解决需要
-     * native 改结构化/转义格式，已在报告中列为待对齐项。
-     */
+    /** 解码 native 的 YRC 条目（`行开始ms␁行文本␁字开始ms␁字时长ms␁字文本`）。行文本/字文
+     * 本含 \u0001 时旧实现按 split 硬切会错位。 */
     internal fun decodeYrcEntries(
         entries: Array<String>,
     ): LyricParseResult<List<RawYrcWord>> {

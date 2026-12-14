@@ -11,12 +11,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 下载规则的单测。
- *
- * 这些规则一旦错了，后果都是"用户看得见"的：文件名里带斜杠会创建失败、
- * 同曲不同音质互相覆盖、重启后任务永远卡在"下载中"。
- */
+/** 下载规则的单测。这些规则一旦错了，后果都是"用户看得见"的：文件名里带斜杠会创建失败、同曲不同音质互相覆盖、
+ * 重启后任务永远卡在"下载中"。 */
 class DownloadRulesTest {
 
     private fun song(id: String) = Song(

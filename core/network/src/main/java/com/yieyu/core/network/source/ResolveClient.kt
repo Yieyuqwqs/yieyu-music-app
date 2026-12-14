@@ -42,28 +42,18 @@ data class ResolvedPlay(
     val expiresAtMs: Long?,
     /** 直链是否需要 ekey 解密（IKUN 部分平台会返回非空 ekey） */
     val encrypted: Boolean,
-    /**
-     * toHttps 升级前的原始 http 地址（没升级过则为 null）。
-     * https 那条拉不动时，调用方可在用户已允许明文的前提下回退它——
-     * 是否允许由 CleartextGuard 决定，这里不擅自降级。
-     */
+    /** toHttps 升级前的原始 http 地址（没升级过则为 null）。https 那条拉不动时，
+     * 调用方可在用户已允许明文的前提下回退它——是否允许由 CleartextGuard 决定，这里不擅自降级。 */
     val fallbackUrl: String? = null,
     /** 同流备用 CDN 直链（哔哩 dash backupUrl 首条），主链失败自动切；与明文回退 fallbackUrl 区分 */
     val backupUrl: String? = null,
     /** 直链需要的请求头（如哔哩 dash 音频流的 Referer，缺了 CDN 回 403） */
     val headers: Map<String, String> = emptyMap(),
+    /** 网关原样回报的 ekey（不规范化/不解析/不按平台分支）；只透传，不落盘不进日志 */
+    val ekey: String? = null,
 )
 
-/**
- * 「id → 直链」的客户端。**只做解析，不做搜索**。
- *
- * 自动识别两种后端（结果按 base+key 缓存，点歌时乐观复用不先探测）：
- * 1. IKUN 系：`POST {base}/app/getUrl {platform,musicId,quality,authst}`，
- *    其中 authst 是用户自填的网关卡密（设置 → 解析服务 → 网关卡密，
- *    加密存本机）；卡密为空时回退 API_KEY，兼容旧配置。卡密只进这份
- *    发往解析网关的请求体，绝不发往平台域名。
- * 2. LX-Source：`GET {base}/api/v0/url/{pt}/{id}/{quality}`（`X-Request-Key` 或 `?key=`）
- */
+/** 「id → 直链」的客户端。只做解析，不做搜索。 */
 @Singleton
 class ResolveClient internal constructor(
     private val client: OkHttpClient,
@@ -88,32 +78,18 @@ class ResolveClient internal constructor(
         remoteConfig::apiKeyOverride,
     )
 
-    // 探测缓存：签名只存哈希（不把密钥明文留在内存里）。
-    // 秒播：探测本身是一次完整网关往返（实测约 1.6–1.7 秒，IKUN 探测
-    // 还会真去上游解析 id=0），绝不能挡在点歌前面。已知类型时无论
-    // 缓存多旧都乐观直发正式请求；只有响应信封形态对不上（服务端
-    // 换了类型）才重新探测并重试一次。TTL 只决定 detect() 内部是否
-    // 复用，不再决定点歌要不要先探测。
+    // 探测缓存：签名只存哈希（不把密钥明文留在内存里）。秒播：探测本身是一次完整网关往返（实测约 1.6–1.7 秒，
+    // IKUN 探测还会真去上游解析 id=0），绝不能挡在点歌前面。
     private val detectLock = Any()
     private var cachedKind: ResolveKind? = null
     private var cachedSigHash: Int = 0
     private var cachedAtMs: Long = 0L
 
-    // 旧版口径：网关层没有闸门——无串行锁、无最小间隔、无限流
-    // 冷却。一次一请求靠上层（UrlResolver 串行优先/砍连环重试）
-    // 保证；本层再加锁只会让预取/换源排队堵住点歌，冷却更会把
-    // 一次限流放大成一段时间内所有歌都取不到链。限流答复如实
-    // 上抛、梯子立即停（见 resolveLadder），不在本层退避重试。
+    // 旧版口径：网关层没有闸门——无串行锁、无最小间隔、无限流冷却。
 
     // ---------------------------------------------------------------- 探测
 
-    /**
-     * 直链连通性自检：只拉前 1KB，确认真能出 200/206 且真有数据。
-     *
-     * 为什么需要它：取链成功 ≠ 能放。实践里最常见的是「解析服务给了地址，但那台 CDN
-     * 对本机网络不可达 / 被防盗链挡了」，此时播放器只会报一句笼统的解码错误。
-     * 把这一步单独做出来，用户在设置页点一次就知道断在哪一层。
-     */
+    /** 直链连通性自检：只拉前 1KB，确认真能出 200/206 且真有数据。为什么需要它：取链成功 ≠ 能放。 */
     suspend fun probeStream(url: String): String {
         if (!SourceProtocol.isValidHttpUrl(url)) return "✗ 没有可测的直链（地址为空或不是 http/https）"
         val request = try {
@@ -162,11 +138,8 @@ class ResolveClient internal constructor(
         val optimistic = synchronized(detectLock) {
             cachedKind?.takeIf { cachedSigHash == sigHash }
         }
-        // 无缓存也不先探测：探测本身就是一次网关请求（IKUN 探针还
-        // 真去上游解析 id=0），冷启动点第一首歌平白多打一次。
-        // 按地址形态乐观直发（公网=IKUN、本地/局域网=LX，与探测
-        // 顺序同口径），响应形态对不上走下面 WrongResolveKind
-        // 重新探测——旧版就是直发正式请求，没有探测这一步。
+        // 无缓存也不先探测：探测本身就是一次网关请求（IKUN 探针还真去上游解析 id=0），
+        // 冷启动点第一首歌平白多打一次。
         val kind = optimistic ?: if (SourceProtocol.probeLxFirst(base)) {
             ResolveKind.LX_SOURCE
         } else {
@@ -218,21 +191,14 @@ class ResolveClient internal constructor(
         }
     }
 
-    /**
-     * 降档梯子（IKUN/LX 共用）：恢复最初能播版本的串行口径——
-     * 档位从高到低一档一档试，明文优先于加密、加密只作全程兜底、
-     * 鉴权/参数错误立即抛。后来加的首批并行对冲会同时向网关打
-     * 两档请求，网关间歇断连时两档一起断、整条通道判死；串行
-     * 一次只打一档，与旧接口行为一致。保留同档瞬时断连重试一次
-     * （与旧口径不冲突：重试的还是同一档同一请求）。
-     */
+    /** 降档梯子（IKUN/LX 共用）：恢复最初能播版本的串行口径——档位从高到低一档一档试，明文优先于加密、加密只作全程兜底、
+     * 鉴权/参数错误立即抛。 */
     private suspend fun resolveLadder(
         platform: MusicPlatform,
         quality: AudioQuality,
         request: suspend (AudioQuality) -> ResolvedPlay,
     ): ResolvedPlay {
-        // 梯子回旧版口径：从请求档一路降到 128k，不设远程
-        // minQuality 地板——地板会让「只有低档链」的歌整首取不到链，
+        // 梯子回旧版口径：从请求档一路降到 128k，不设远程 minQuality 地板——地板会让「只有低档链」的歌整首取不到链，
         // 远程配置不许堵播放（minQuality 配置保留但不再参与取链）。
         val ladder = SourceProtocol.ladder(quality, null)
         // 瞬时 IO（连接被重置/断开、DNS 抖动）说明不了这一档有没有链：
@@ -241,8 +207,7 @@ class ResolveClient internal constructor(
             request(tier)
         } catch (e: Exception) {
             when {
-                // 限流如实上抛：不退避重试、不降档连环打（旧版无此
-                // 逻辑）。注意限流文案可能带 503，必须先于瞬时判定，
+                // 限流如实上抛：不退避重试、不降档连环打（旧版无此逻辑）。注意限流文案可能带 503，必须先于瞬时判定，
                 // 否则会被误当瞬时断连再打一次。
                 (e as? SourceError)?.isRateLimited == true -> throw e
                 // 瞬时断连同档只重试一次（保留旧口径）
@@ -264,9 +229,8 @@ class ResolveClient internal constructor(
             } catch (e: WrongResolveKind) {
                 throw e
             } catch (e: SourceError) {
-                // 鉴权/参数错误再降档也没用（与旧串行一致）。
-                // 403 统一换成可操作文案：QQ/酷狗网关 403 多为卡密
-                // 提示，引导填网关卡密，并给登录直连/自定义源/换源三条路。
+                // 鉴权/参数错误再降档也没用（与旧串行一致）。403 统一换成可操作文案：QQ/酷狗网关 403 多为卡密提示，引导填网关卡密，
+                // 并给登录直连/自定义源/换源三条路。
                 if (e.isUnauthorized) {
                     throw SourceError(
                         e.code,
@@ -289,10 +253,8 @@ class ResolveClient internal constructor(
                 lastError = e
                 continue
             }
-            // 明文立即返回；汽水加密链也立即返回——它实测恒为 CENC
-            // 加密、组装层必然拒绝（见 MusicApiServiceImpl），降档
-            // 逐档再打也还是加密，白打满整条梯子才报错。其余平台
-            // 加密档先记下、继续降档找明文，全程无明文才兜底。
+            // 明文立即返回；汽水加密链也立即返回——它实测恒为 CENC 加密、
+            // 组装层必然拒绝（见 MusicApiServiceImpl），降档逐档再打也还是加密，白打满整条梯子才报错。
             if (!resolved.encrypted || platform == MusicPlatform.QISHUI) {
                 return resolved
             }
@@ -313,9 +275,8 @@ class ResolveClient internal constructor(
             put("platform", platformCode)
             put("musicId", musicId)
             put("quality", qualityWord)
-            // 协议字段：IKUN 系靠它认网关卡密。值取用户自填卡密，空时
-            // 回退 API_KEY（见 authst()）；两者都没配就是空串——实测默认服务空串/缺失都放行。
-            // 只进这份发往解析网关的请求体，不进 query/请求头、不发平台域名。
+            // 协议字段：IKUN 系靠它认网关卡密。值取用户自填卡密，空时回退 API_KEY（见 authst()）；
+            // 两者都没配就是空串——实测默认服务空串/缺失都放行。
             put("authst", authst())
         }
         val base = baseUrlOrThrow()
@@ -336,7 +297,9 @@ class ResolveClient internal constructor(
         if (SourceProtocol.isErrorPlaceholder(url) || !SourceProtocol.isValidHttpUrl(url)) {
             throw SourceError(502, "解析服务没返回可用直链（占位音频或形态不合法，这首/这档没有可用直链）")
         }
-        val ekey = body.str("ekey")
+        // ekey 原样填入：字符串就原样收（含空串/空白），非字符串忽略；
+        // 不 trim 不规范化，加密判定仍走 hasEkey 旧口径
+        val ekey = body.rawString("ekey")
         val https = SourceProtocol.toHttps(url!!)
         return ResolvedPlay(
             url = https,
@@ -349,6 +312,7 @@ class ResolveClient internal constructor(
             ),
             encrypted = SourceProtocol.hasEkey(ekey),
             fallbackUrl = url.takeIf { it != https },
+            ekey = ekey,
         )
     }
 
@@ -388,14 +352,19 @@ class ResolveClient internal constructor(
             val ext = body["ext"] as? JsonObject
             val qual = (ext?.get("qual") as? JsonPrimitive)?.contentOrNull
             val expi = (ext?.get("expi") as? JsonPrimitive)?.longOrNull
+            // LX 网关同样原样透传 ekey（data 对象或 ext 里，字符串才收）；
+            // 带 ekey 即按加密链兜底排序，不因通道不同提权
+            val ekey = (data as? JsonObject)?.rawString("ekey")
+                ?: ext?.rawString("ekey")
             val https = SourceProtocol.toHttps(url!!)
             ResolvedPlay(
                 url = https,
                 // 没回报实际音质时以这一档为准（同 IKUN 的理由）
                 quality = SourceProtocol.qualityOf(qual ?: word, tier),
                 expiresAtMs = SourceProtocol.expiresAtFromExpi(expi, System.currentTimeMillis()),
-                encrypted = false,
+                encrypted = SourceProtocol.hasEkey(ekey),
                 fallbackUrl = url.takeIf { it != https },
+                ekey = ekey,
             )
         }
     }
@@ -416,19 +385,14 @@ class ResolveClient internal constructor(
             }
         }
 
-        // 探测只跑一轮（旧版无探测、直发正式请求；现在也只在
-        // 响应形态对不上时才走到这里）：一轮内串行探针、命中即
-        // 定型。瞬时 IO 不再重试一轮——如实报 503 且不写缓存
-        // （旧缓存也不清，下次点歌还能乐观复用），绝不把瞬时
-        // 失败判成某种 kind 缓存下来。
+        // 探测只跑一轮（旧版无探测、直发正式请求；现在也只在响应形态对不上时才走到这里）：一轮内串行探针、命中即定型。
         val round = probeOnce(base)
         if (round.kind != null) {
             rememberKind(round.kind, sigHash)
             return round.kind
         }
-        // 探针被鉴权拒绝是确定性答复：网关在、密钥不对。以前这里
-        // 一律报「既不是 IKUN 也不是 LX」，用户填对了本地网关地址
-        // 只是 KEY 不对，却被告知地址类型不对，越查越偏。
+        // 探针被鉴权拒绝是确定性答复：网关在、密钥不对。以前这里一律报「既不是 IKUN 也不是 LX」，
+        // 用户填对了本地网关地址只是 KEY 不对，却被告知地址类型不对，越查越偏。
         round.authError?.let { throw it }
         if (round.transientFailure) {
             throw SourceError(503, "连不上解析服务（连接被重置或网络瞬时故障），稍后再试")
@@ -451,22 +415,8 @@ class ResolveClient internal constructor(
         val authError: SourceError? = null,
     )
 
-    /**
-     * 一轮探测：串行探针，命中信封就定型、根本不打第二个探针
-     * （双探针并行会同时向同一台网关打两个请求，探针打到对方未知
-     * 路径上还可能挂住，徒增断连面）。
-     *
-     * 顺序按地址分（见 [SourceProtocol.probeLxFirst]）：本机/局域网
-     * 地址先探 LX 源清单 GET /api/v0/（带密钥头或 ?key=，与正式
-     * 取链同一形态）——本地 Go 网关是 LX-Source 类，先打 IKUN 的
-     * POST /app/getUrl 到它身上轻则 404 白等、重则挂住；公网地址
-     * 先探 IKUN（默认云端服务），没命中再探 LX，维持原口径。
-     *
-     * 异常不吞成无信息 null：瞬时 IO 必须让 [detect] 知道才能如实
-     * 报连不上（只探一轮、不重试）；鉴权拒绝（403）也要带出来
-     * 如实报密钥问题，而不是误判
-     * 成「地址类型不对」。
-     */
+    /** 一轮探测：串行探针，命中信封就定型、根本不打第二个探针（双探针并行会同时向同一台网关打两个请求，
+     * 探针打到对方未知路径上还可能挂住，徒增断连面）。 */
     private suspend fun probeOnce(base: String): ProbeRound {
         suspend fun probe(request: suspend () -> JsonObject): ProbeResult = try {
             ProbeResult(request(), transientFailure = false)
@@ -555,9 +505,8 @@ class ResolveClient internal constructor(
     // ---------------------------------------------------------------- HTTP
 
     private fun baseUrlOrThrow(): String {
-        // 优先级：用户自建网关 > 远程配置热更新 > 出厂默认。
-        // 远程配置只替没改过地址的人换默认服务（改 remote/config.json
-        // 就能换，不用发版），不能盖掉用户明确填的自建网关。
+        // 优先级：用户自建网关 > 远程配置热更新 > 出厂默认。远程配置只替没改过地址的人换默认服务（改
+        // remote/config.json 就能换，不用发版），不能盖掉用户明确填的自建网关。
         val configured = SourceProtocol.effectiveBaseUrl(
             userBaseUrl = settings.baseUrl(),
             userCustomized = settings.isCustomized(),
@@ -585,11 +534,8 @@ class ResolveClient internal constructor(
         return execute(request, "POST")
     }
 
-    /**
-     * LX-Source 的 GET（源清单探测与正式取链共用）：密钥按
-     * KEY_HEADER / KEY_IN_QUERY 二选一发送（见 [SourceProtocol.lxKeyHeader]），
-     * 探测和取链形态一致，不会出现一边带 key 一边不带。
-     */
+    /** LX-Source 的 GET（源清单探测与正式取链共用）：密钥按 KEY_HEADER / KEY_IN_
+     * QUERY 二选一发送（见 [SourceProtocol.lxKeyHeader]）。 */
     private suspend fun getJson(url: String): JsonObject {
         val key = apiKey()
         val request = try {
@@ -616,11 +562,7 @@ class ResolveClient internal constructor(
         var httpCode = 0
         val text = try {
             withContext(Dispatchers.IO) {
-                // 可取消执行：切歌取消时真关 socket。网关恢复旧口径
-                // （2026-12-13 夜雨拍板）：不套单请求 callTimeout，
-                // 用客户端 connect12/read20/write20 秒口径等它回完，
-                // 慢响应不被总时长一刀切——最初能播的版本就是这样，
-                // 后加的 10 秒封顶会把慢档掐死、整条梯子判失败。
+                // 可取消执行：切歌取消时真关 socket。
                 client.executeCancellable(request) { response ->
                     httpCode = response.code
                     // 限长读：解析响应就是一小段 JSON，超限的一律当坏响应，
@@ -705,20 +647,11 @@ class ResolveClient internal constructor(
         remoteOverride = remoteApiKeyOverride(),
     ).trim()
 
-    /**
-     * IKUN `authst`：用户自填网关卡密优先，空时回退 [apiKey]。
-     * 只被 IKUN 正式请求与探测的请求体使用（目标恒为用户配置的解析
-     * 网关）；LX 的请求头/query 仍只用 API_KEY，卡密不进那里，
-     * 更不发往任何平台域名。
-     */
+    /** IKUN `authst`：用户自填网关卡密优先，空时回退 [apiKey]。 */
     private fun authst(): String =
         SourceProtocol.authstValue(settings.gatewayCardKey(), apiKey())
 
-    /**
-     * 探测缓存签名：地址/API_KEY/卡密/密钥发送形态任一变化都重新识别，
-     * 只存哈希不存明文。KEY_HEADER/KEY_IN_QUERY 必须进签名——改了
-     * 密钥形态却复用旧探测结论，会把「形态不对被拒」缓存成类型结论。
-     */
+    /** 探测缓存签名：地址/API_KEY/卡密/密钥发送形态任一变化都重新识别，只存哈希不存明文。 */
     private fun credentialSig(base: String): Int =
         (base + "|" + apiKey() + "|" + authst() + "|" +
             settings.keyHeader() + "|" + settings.keyInQuery()).hashCode()
@@ -743,6 +676,11 @@ class ResolveClient internal constructor(
 
 internal fun JsonObject.str(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+/** 原样字符串字段（ekey 用）：只认 JSON 字符串类型，内容一字不改（空串/空白也原样）；
+ * 数字/布尔/null 一律忽略成 null，绝不整份拒绝。 */
+internal fun JsonObject.rawString(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 internal fun JsonObject.int(key: String): Int? =
     (this[key] as? JsonPrimitive)?.contentOrNull?.let { it.toIntOrNull() ?: it.toDoubleOrNull()?.toInt() }

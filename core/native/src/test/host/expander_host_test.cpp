@@ -1,19 +1,4 @@
 // 动态范围扩展器内核主机数值验证（合成信号，不依赖 Android/JNI）。
-//
-// 跑法（仓库根目录）：
-//   g++ -std=c++17 -O2 -I core/native/src/main/cpp/dsp
-//       core/native/src/test/host/expander_host_test.cpp
-//       core/native/src/main/cpp/dsp/expander_abi.cpp -o /tmp/expander_test
-//   /tmp/expander_test
-// 全部断言过返回 0 并打印 PASS；任一不过打印 FAIL 明细并返回 1。
-//
-// 验证口径：
-//   - 向下扩展：阈值下稳态信号按比率被压低（输出 dB = 阈值 +
-//     (输入-阈值)×ratio），阈值上逐样本不变；
-//   - 向上扩展：阈值上按比率抬高（封顶 +12dB + 软限幅不削波），
-//     阈值下逐样本不变；
-//   - 关闭逐字节直通；ratio=1 逐样本不变；静音不爆（输出恒 0）；
-//   - 参数非法整组拒绝；增益曲线软拐点连续、封顶正确。
 #include <cmath>
 #include <cstdint>
 #include <cstdio>

@@ -5,13 +5,11 @@ import com.yieyu.core.domain.model.DownloadState
 import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.DownloadNameTemplate
+import com.yieyu.core.domain.util.TextScan
+import com.yieyu.core.domain.util.asBit
 
-/**
- * 下载里所有"能脱离 Android 讲清楚"的规则。
- *
- * 单独抽出来的原因和 LibraryCodec 一样：文件名清洗、扩展名识别、状态归一
- * 是最容易出错又最容易测的部分，不该埋在服务里靠真机撞。
- */
+/** 下载里所有"能脱离 Android 讲清楚"的规则。单独抽出来的原因和 LibraryCodec 一样：文件名清洗、
+ * 扩展名识别、状态归一是最容易出错又最容易测的部分，不该埋在服务里靠真机撞。 */
 internal object DownloadRules {
 
     /** 文件名上限：太长的名字在部分文件系统上会被截断甚至创建失败 */
@@ -52,33 +50,28 @@ internal object DownloadRules {
         }
         // 连续空白压成一个空格；首尾空白/点去掉（结尾的点在 Windows/SMB 上会出问题，
         // 开头的点会变成隐藏文件）；截断后再收一次尾，免得截出尾随空格/点或半个代理对
-        var result = cleaned.replace(Regex("\\s+"), " ").trim().trim('.').trim()
+        val trimmed = TextScan.collapseSpaces(cleaned).trim().trim('.').trim()
             .take(MAX_NAME_LENGTH).trimEnd().trimEnd('.').trimEnd()
-        if (result.isNotEmpty() && result.last().isHighSurrogate()) result = result.dropLast(1)
-        if (result.uppercase() in RESERVED_NAMES) result += "_"
-        return result.ifBlank { "未命名" }
+        val result = trimmed.dropLast(
+            (trimmed.lastOrNull()?.isHighSurrogate() == true).asBit(),
+        )
+        return (result + "_".takeIf { result.uppercase() in RESERVED_NAMES }.orEmpty())
+            .ifBlank { "未命名" }
     }
 
     /** 从直链猜扩展名；猜不到按 mp3（解析服务绝大多数回的是 mp3） */
-    fun extensionOf(url: String?): String {
-        val path = url
-            ?.substringBefore('?')
-            ?.substringBefore('#')
-            ?: return "mp3"
-        val ext = path.substringAfterLast('.', "").lowercase()
-        return if (ext in KNOWN_EXTENSIONS) ext else "mp3"
-    }
+    fun extensionOf(url: String?): String =
+        url?.substringBefore('?')?.substringBefore('#')
+            ?.substringAfterLast('.', "")?.lowercase()
+            ?.takeIf { it in KNOWN_EXTENSIONS } ?: "mp3"
 
     fun fileName(title: String, artist: String, url: String?): String {
-        val base = if (artist.isBlank()) title else "$artist - $title"
+        val base = "$artist - $title".takeIf { artist.isNotBlank() } ?: title
         return "${sanitize(base)}.${extensionOf(url)}"
     }
 
-    /**
-     * 下载落盘文件名：带平台/id/音质后缀。
-     * 只用「歌手 - 歌名」时，同名不同歌、同一首歌的不同音质会写进同一个文件，
-     * 断点续传还会把 A 歌的后半段接到 B 歌后面，文件直接损坏。
-     */
+    /** 下载落盘文件名：带平台/id/音质后缀。只用「歌手 - 歌名」时，同名不同歌、同一首歌的不同音质会写进同一个文件，
+     * 断点续传还会把 A 歌的后半段接到 B 歌后面，文件直接损坏。 */
     fun fileName(
         song: Song,
         quality: AudioQuality,
@@ -110,7 +103,8 @@ internal object DownloadRules {
     }
 
     fun progressOf(bytes: Long, total: Long): Float =
-        if (total <= 0L) 0f else (bytes.toFloat() / total).coerceIn(0f, 1f)
+        (bytes.toFloat() / total.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            .takeIf { total > 0L } ?: 0f
 
     /** 已经存在同 id 的任务（无论什么状态）就不重复入队 */
     fun shouldEnqueue(existing: List<DownloadTask>, songId: String, quality: AudioQuality): Boolean {
@@ -120,31 +114,25 @@ internal object DownloadRules {
 
     /** 复合键版：同时认新格式 id 和旧格式 id（升级前存下的任务不能重复入队） */
     fun shouldEnqueue(existing: List<DownloadTask>, song: Song, quality: AudioQuality): Boolean {
-        if (song.id.isBlank()) return false
         val id = taskId(song, quality)
         val legacyId = taskId(song.id, quality)
-        return existing.none { task ->
+        return song.id.isNotBlank() && existing.none { task ->
             task.id == id ||
                 (task.id == legacyId && task.song.source == song.source && task.song.id == song.id)
         }
     }
 
-    /**
-     * 进程重启后的归一：当时还在 RUNNING 的任务其实已经没人在跑了，
-     * 显示成"下载中"会永远卡在 37%，只能把它降级成 PAUSED 让用户点继续。
-     */
+    /** 进程重启后的归一：当时还在 RUNNING 的任务其实已经没人在跑了，显示成"下载中"会永远卡在 37%，
+     * 只能把它降级成 PAUSED 让用户点继续。 */
     fun normalizeAfterRestart(tasks: List<DownloadTask>): List<DownloadTask> = tasks
         .filter { it.id.isNotBlank() && it.song.id.isNotBlank() }
         .distinctBy { it.id }
         .map {
-            val normalized = if (it.state == DownloadState.RUNNING) {
-                it.copy(state = DownloadState.PAUSED)
-            } else {
-                it
-            }
-            normalized.copy(
-                bytesDownloaded = normalized.bytesDownloaded.coerceAtLeast(0L),
-                totalBytes = normalized.totalBytes.coerceAtLeast(0L),
+            it.copy(
+                state = listOf(it.state, DownloadState.PAUSED)
+                    [(it.state == DownloadState.RUNNING).asBit()],
+                bytesDownloaded = it.bytesDownloaded.coerceAtLeast(0L),
+                totalBytes = it.totalBytes.coerceAtLeast(0L),
             )
         }
 }

@@ -19,16 +19,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/**
- * 流量计量落盘：SharedPreferences 一份 JSON 聚合。
- *
- * 写入口会被播放读块高频调用，所以这里三层节流：
- * 内存里先攒 pending（同键合并），攒满 [FLUSH_BYTES] 或
- * 距上次落盘 [FLUSH_INTERVAL_MS] 才合并进快照并写盘；
- * StateFlow 同步更新（报告页打开时最多晚几秒，且播放中
- * 读块本身就会持续触发刷新）。进程被杀最多丢最后一小段，
- * 流量账允许这个误差，不为它常驻服务。
- */
+/** 流量计量落盘：SharedPreferences 一份 JSON 聚合。 */
 @Singleton
 class DataUsageStore @Inject constructor(
     @ApplicationContext context: Context,

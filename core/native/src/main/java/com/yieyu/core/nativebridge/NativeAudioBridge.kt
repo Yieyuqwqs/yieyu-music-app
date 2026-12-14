@@ -1,17 +1,7 @@
 package com.yieyu.core.nativebridge
 
-/**
- * JNI 桥：唯一持有 libyieyu_native 的地方。
- * 加载失败不会崩溃，所有方法都会优雅降级（返回空/原样）。
- *
- * 参数契约（入口统一校验，非法直接失败、不进 JNI）：
- * - [length] 必须在 `1..pcm.size`（传超长会让 native 读越界）；
- * - [channels] 必须在 `1..8`，且 length 是声道数的整数倍（整帧）；
- * - gain 必须有限（NaN/±Inf 直接忽略，不把 UB 喂给 native）。
- *
- * 老 so 缺符号（UnsatisfiedLinkError）时记录并永久降级，
- * 不让每个调用方每帧重复抛、重复分配异常。
- */
+/** JNI 桥：唯一持有 libyieyu_native 的地方。加载失败不会崩溃，
+ * 所有方法都会优雅降级（返回空/原样）。 */
 object NativeAudioBridge {
 
     /** FFT 点数：1024 点时约 43ms 一帧（44.1kHz） */
@@ -61,20 +51,15 @@ object NativeAudioBridge {
         guarded { nativeApplyGain(pcm, length, gain) }
     }
 
-    /**
-     * 软限幅增益（播放链路用这个）：0.8 满量程内保持线性，超过后按 tanh 曲线压缩，
-     * 增益 > 1 时不会把波形削成方波（硬限幅在 C 里叫 [applyGain]）。
-     */
+    /** 软限幅增益（播放链路用这个）：0.8 满量程内保持线性，超过后按 tanh 曲线压缩，
+     * 增益 > 1 时不会把波形削成方波（硬限幅在 C 里叫 [applyGain]）。 */
     fun applyGainSoft(pcm: ShortArray, length: Int, gain: Float) {
         if (!isUsable || !validLength(pcm, length) || !gain.isFinite() || gain == 1f) return
         guarded { nativeApplyGainSoft(pcm, length, gain) }
     }
 
-    /**
-     * 算频谱，写进 [outBins]，返回实际写入的 bin 数。
-     * 实时路径请复用 [outBins]，不要每帧 new。
-     * 只写了部分 bin 时尾部清零，不让上一帧的旧值冒充这一帧。
-     */
+    /** 算频谱，写进 [outBins]，返回实际写入的 bin 数。实时路径请复用 [outBins]，
+     * 不要每帧 new。只写了部分 bin 时尾部清零，不让上一帧的旧值冒充这一帧。 */
     fun spectrum(pcm: ShortArray, length: Int, channels: Int, outBins: FloatArray): Int {
         if (!isUsable || !validLength(pcm, length) || !validChannels(length, channels) ||
             outBins.isEmpty()
@@ -95,12 +80,8 @@ object NativeAudioBridge {
         get() = if (isUsable) guarded(UNAVAILABLE) { nativeVersion() }
         else UNAVAILABLE
 
-    /**
-     * 是否在编译期真的链接了 Steam Audio。
-     *
-     * 这条必须能被查询：老项目的教训是 CMake 里"没有 .so 就编空壳"，
-     * 而代码看上去一切正常，最后发布版里的头追其实是 stub。
-     */
+    /** 是否在编译期真的链接了 Steam Audio。这条必须能被查询：老项目的教训是 CMake 里"没有 .so 就编空壳"，
+     * 而代码看上去一切正常，最后发布版里的头追其实是 stub。 */
     val phononAvailable: Boolean
         get() = isUsable && guarded(false) { nativePhononAvailable() }
 
@@ -115,14 +96,8 @@ object NativeAudioBridge {
     val eqPresetCount: Int
         get() = if (isUsable) guarded(0) { nativeEqPresetCount() }.coerceAtLeast(0) else 0
 
-    /**
-     * 取第 [preset] 组的 31 段增益（dB）。
-     *
-     * 曲线表的唯一真相在 C++（`dsp/eq31_presets.h`）：Kotlin 只拿数据画图，
-     * 不再自己按频率插值算曲线，避免两边各算一套。
-     *
-     * @return 31 个 dB 值；so 未加载 / preset 非法时返回 null（**不要**当成全 0dB）
-     */
+    /** 取第 [preset] 组的 31 段增益（dB）。曲线表的唯一真相在 C++（`dsp/eq31_presets.h`）：
+     * Kotlin 只拿数据画图，不再自己按频率插值算曲线，避免两边各算一套。 */
     fun eqPresetGains(preset: Int): FloatArray? {
         if (!isUsable || preset < 0) return null
         val out = FloatArray(EQ_PRESET_BANDS)

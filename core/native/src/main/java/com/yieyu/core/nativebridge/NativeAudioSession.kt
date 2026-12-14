@@ -4,27 +4,8 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 会话式音频处理（C 侧实现，见 cpp/audio_session.cpp）。
- *
- * 为什么这么切：音频回调里做的事越少越安全。这条经验来自同作者的另一个项目
- * （Yieyu-music-lxsp 的 VisualizerTap）——它音频线程只往环形缓冲拷样本，
- * FFT 交给调用方线程做。
- *
- * 于是职责分成两半：
- * - 音频线程：[feedBlock] 一次 JNI：可选增益 + 环形缓冲入队 + 统计（零分配）；
- * - UI/播放器线程：[analyze] 一次 JNI：取最近一帧做 FFT + 分带。
- *
- * 缓冲区契约：direct + 小端 PCM16；offset 是相对 buffer 基地址的绝对偏移
- * （native 直接加到 GetDirectBufferAddress 上），且
- * `[offset, offset+lengthBytes)` 必须落在 [position, limit] 窗口内、
- * offset 帧对齐、lengthBytes 是整帧字节数。非法直接返回失败不进 JNI，
- * 调用方回退字节直传。
- *
- * 线程/生命周期：句柄由 [NativeHandleGuard] 守卫，close 与 feed/setter/analyze
- * 真互斥（换歌销毁不会与在途 JNI 撞出 use-after-free）；忘 close 有兜底回收。
- * setter 全部返回是否真的下发，参数统一做有限性/范围校验（NaN 回退默认）。
- */
+/** 会话式音频处理（C 侧实现，见 cpp/audio_session.cpp）。为什么这么切：
+ * 音频回调里做的事越少越安全。 */
 class NativeAudioSession(
     val sampleRate: Int,
     val channels: Int,
@@ -54,27 +35,17 @@ class NativeAudioSession(
     val fatalError: String? get() = guard.fatalError
 
     init {
-        if (NativeAudioBridge.isUsable &&
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
             NativeValidate.validRateChannels(sampleRate, channels) &&
-            validFftSize(fftSize) && binCount in 1..256
-        ) {
-            try {
-                guard.install(nativeCreate(sampleRate, channels, fftSize, binCount))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+            validFftSize(fftSize) &&
+            binCount in 1..256,
+        ) { nativeCreate(sampleRate, channels, fftSize, binCount) }
         guard.registerForCleanup(this)
     }
 
-    /**
-     * 音频线程调用，零分配版本（播放链路用这个）。
-     *
-     * [applyGain] = false 时 C 侧只做 memcpy，输出与输入逐字节一致。
-     * 返回 false 表示"这条路不可用"（so 没加载 / 缓冲区非法 / 会话没建起来），
-     * 调用方必须回退，绝不能当作"处理成功但没数据"。
-     * gain 非有限时按 1.0 处理（不静音、不 UB）。
-     */
+    /** 音频线程调用，零分配版本（播放链路用这个）。[applyGain] = false 时 C 侧只做 memcpy，
+     * 输出与输入逐字节一致。 */
     fun feedBlock(
         input: ByteBuffer,
         inputOffset: Int,
@@ -112,10 +83,8 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * 带统计的版本（诊断用，会分配 [BlockStats]，别放音频热路径）。
-     * 返回 null 表示这条路不可用，调用方必须回退。
-     */
+    /** 带统计的版本（诊断用，会分配 [BlockStats]，别放音频热路径）。返回 null 表示这条路不可用，
+     * 调用方必须回退。 */
     fun feed(
         input: ByteBuffer,
         inputOffset: Int,
@@ -135,13 +104,8 @@ class NativeAudioSession(
         )
     }
 
-    /**
-     * 把 31 段 EQ 挂到会话上（P2-①）。
-     *
-     * enabled = false 时逐字节透传（C 侧只做 memcpy）。
-     * 增益是 dB：空数组 = 全 0dB 清零，不足 31 补 0，超过截断，非有限回退 0dB。
-     * bands 只接受 0/10/31，其它值拒绝并保留旧设置。
-     */
+    /** 把 31 段 EQ 挂到会话上（P2-①）。enabled = false 时逐字节透传（C 侧只做
+     * memcpy）。 */
     fun setEq(enabled: Boolean, bands: Int = 31, gainsDb: FloatArray = FloatArray(31)): Boolean {
         if (bands != 0 && bands != 10 && bands != 31) return false
         val sanitized = NativeValidate.sanitizeGains31(gainsDb)
@@ -151,10 +115,8 @@ class NativeAudioSession(
     val isEqEnabled: Boolean
         get() = guard.withHandle { nativeEqEnabled(it) } ?: false
 
-    /**
-     * 味精（模拟黑胶 / 胆机）。enabled = false 时完全旁路。
-     * amount 0..1，NaN/±Inf 回退默认强度。
-     */
+    /** 味精（模拟黑胶 / 胆机）。enabled = false 时完全旁路。amount 0..1，
+     * NaN/±Inf 回退默认强度。 */
     fun setVinyl(
         enabled: Boolean,
         amount: Float,
@@ -170,12 +132,7 @@ class NativeAudioSession(
         } != null
     }
 
-    /**
-     * 环绕声。
-     * @param mode 0=关 1=声场 2=沉浸 3=旋转（越界钳制）
-     * @param amount 强度 0..1（NaN 回退默认）
-     * @param speedHz 旋转速度 0.02..0.60（NaN 回退默认，其它模式忽略）
-     */
+    /** 环绕声。 */
     fun setSurround(mode: Int, amount: Float, speedHz: Float): Boolean {
         val safeAmount = NativeValidate.clampFinite(
             amount, 0f, 1f, NativeValidate.DEFAULT_SURROUND_AMOUNT,
@@ -192,10 +149,8 @@ class NativeAudioSession(
     val surroundMode: Int
         get() = guard.withHandle { nativeSurroundMode(it) } ?: 0
 
-    /**
-     * 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间（上限 13，越界钳制）。
-     * wet 0..1，NaN 回退默认。装了 IR 时走真实卷积，没装就回退算法混响。
-     */
+    /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间（上限 13，越界钳制）。wet 0..1，
+     * NaN 回退默认。装了 IR 时走真实卷积，没装就回退算法混响。 */
     fun setReverb(preset: Int, wet: Float): Boolean {
         val safeWet = NativeValidate.clampFinite(
             wet, 0f, 1f, NativeValidate.DEFAULT_REVERB_WET,
@@ -205,11 +160,8 @@ class NativeAudioSession(
         } != null
     }
 
-    /**
-     * 干/湿双音量：对应老项目的「原声音量 / 效果音量」。
-     * dry 0..2（NaN 回退 1.0），wetGain 0..3（NaN 回退 0.84），
-     * 与 SpectrumAudioProcessor 的钳制范围统一。
-     */
+    /** 干/湿双音量：对应老项目的「原声音量 / 效果音量」。dry 0..2（NaN 回退 1.0），
+     * wetGain 0..3（NaN 回退 0.84），与 SpectrumAudioProcessor 的钳制范围统一。 */
     fun setReverbMix(dry: Float, wetGain: Float): Boolean {
         val safeDry = NativeValidate.clampFinite(
             dry, 0f, 2f, NativeValidate.DEFAULT_REVERB_DRY,
@@ -225,10 +177,8 @@ class NativeAudioSession(
     val reverbPreset: Int
         get() = guard.withHandle { nativeReverbPreset(it) } ?: 0
 
-    /**
-     * 装载脉冲响应（wav 字节）。
-     * @return true = 卷积可用；false = 这轮没有真 IR（混响仍能工作，走算法内核）
-     */
+    /** 装载脉冲响应（wav 字节）。@return true = 卷积可用；false = 这轮没有真 IR（混响仍能工作，
+     * 走算法内核）； */
     fun loadIr(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
         return guard.withHandle { nativeLoadIr(it, bytes) != 0 } ?: false
@@ -238,35 +188,24 @@ class NativeAudioSession(
     val irReady: Boolean
         get() = guard.withHandle { nativeIrReady(it) != 0 } ?: false
 
-    /**
-     * 卷积诊断：[就绪, 启用, 分区数, 已处理块数, 最近湿声峰值]。
-     * 开了混响却听不出效果时，先看这四个数：全 0 表示卷积根本没跑。
-     * 诊断路径会分配数组，不要放音频线程。
-     */
+    /** 卷积诊断：[就绪, 启用, 分区数, 已处理块数, 最近湿声峰值]。开了混响却听不出效果时，先看这四个数：
+     * 全 0 表示卷积根本没跑。诊断路径会分配数组，不要放音频线程。 */
     fun convDebug(): IntArray {
         val values = IntArray(10)
         guard.withHandle { nativeConvDebug(it, values) }
         return values
     }
 
-    /**
-     * 头追空间音频（HRTF 双耳渲染）。
-     *
-     * @return true = 真的可用（Steam Audio 已链上并初始化成功）；
-     *         false = 这轮不可用（没 SDK / 不是立体声），**不要假装打开了**。
-     *         关闭时返回 false 表示"已关"（与旧语义一致）。
-     */
+    /** 头追空间音频（HRTF 双耳渲染）。@return true = 真的可用（Steam Audio 已链上并初始化成功）；
+     * false = 这轮不可用（没 SDK / 不是立体声），不要假装打开了。 */
     fun setHrtf(enabled: Boolean): Boolean {
         val ok = guard.withHandle { nativeSetHrtf(it, enabled) != 0 } ?: false
         hrtfEnabled.set(enabled && ok)
         return ok
     }
 
-    /**
-     * 头部朝向：右(3) + 上(3) + 前(3)，与 Steam Audio 监听者坐标系一致。
-     * 少于 9 个值或含非有限值直接拒绝（不补零发零向量）。
-     * @return true = 已下发
-     */
+    /** 头部朝向：右(3) + 上(3) + 前(3)，与 Steam Audio 监听者坐标系一致。少于 9 个值
+     * 或含非有限值直接拒绝（不补零发零向量）。@return true = 已下发； */
     fun setHrtfListener(values: FloatArray): Boolean {
         if (!NativeValidate.isValidListener(values)) return false
         if (!hrtfEnabled.get()) return false
@@ -283,23 +222,14 @@ class NativeAudioSession(
         return values
     }
 
-    /**
-     * 零分配版耗时统计：写进调用方复用的 [out]（至少 6 个槽位：
-     * blocks/lastUs/avgUs/maxUs/overBudget/budgetUs 的 float 形式（时间槽位为微秒，native 协议））。
-     * @return true = 已写入
-     */
+    /** 零分配版耗时统计：写进调用方复用的 [out]（至少 6 个槽位：
+     * blocks/lastUs/avgUs/maxUs/overBudget/budgetUs 的 float 形式（时间槽位为微秒，native 协议））。 */
     fun timingInto(out: FloatArray): Boolean {
         if (out.size < 6) return false
         return guard.withHandle { nativeTiming(it, out) } != null
     }
 
-    /**
-     * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。
-     * 插在主增益后、味精/EQ 前。本会话从未启用时 mode=0 完全旁路
-     * （零延迟）；启用过后常驻内核延迟线（约 46ms），模式切换无跳变，
-     * flush 重建会话后回到零延迟。取舍全文见 audio_engine.h。
-     * @return true = 已下发；false = 参数非法/内核建不起来（旧设置保留）
-     */
+    /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。插在主增益后、味精/EQ 前。 */
     fun setVocal(mode: Int, strength: Float): Boolean {
         if (mode !in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE) return false
         if (!strength.isFinite()) return false
@@ -308,12 +238,8 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1
-     * 缩放全部增益。插在效果链最末。从未启用时关闭不建内核；
-     * 启用过后常驻，关闭淡出后逐字节直通。
-     * @return true = 已下发；false = 参数非法/内核建不起来（旧设置保留）
-     */
+    /** 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，
+     * 强度 0..1 缩放全部增益。 */
     fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float): Boolean {
         if (profile !in NativeHeadphoneEq.PROFILES.indices) return false
         if (!strength.isFinite()) return false
@@ -322,17 +248,8 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * Crossfeed 串音：强度 0..1，0 = 关。插在环绕/HRTF 之后、
-     * 耳机校正之前；中置/单声道内容恒等。
-     * @return true = 已下发；false = 参数非法/内核建不起来
-     */
-    /**
-     * 修复（去削波 + 降噪）：两项各开关+强度 0..1。插在主增益后、
-     * 人声前；从未启用时两项都关不建内核（零延迟），启用过后常驻
-     * 约 46ms 延迟线，关掉逐字节直通。取舍全文见 audio_engine.h。
-     * @return true = 已下发；false = 参数非法/内核建不起来
-     */
+    /** Crossfeed 串音：强度 0..1，0 = 关。插在环绕/HRTF 之后、耳机校正之前；
+     * 中置/单声道内容恒等。 */
     fun setRestore(
         declipEnabled: Boolean,
         declipStrength: Float,
@@ -358,11 +275,8 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。插在环绕/HRTF
-     * 之后、Crossfeed 之前；从未启用时关不建内核，启用过常驻，
-     * 关掉强度平滑归零逐字节直通。单声道素材直通。
-     */
+    /** 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。插在环绕/HRTF 之后、Crossfeed 之前；
+     * 从未启用时关不建内核，启用过常驻，关掉强度平滑归零逐字节直通。单声道素材直通。 */
     fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float): Boolean {
         if (!speedHz.isFinite() || !strength.isFinite()) return false
         return guard.withHandle {
@@ -375,11 +289,8 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * 相位/电平分析快照（UI 线程节流约 15fps 调）：相关系数/声像/
-     * 中侧比/李萨如点，数据来自会话立体声抽头（效果后输出）。
-     * 无新数据返回 null，调用方保留上一帧，不清零闪烁。
-     */
+    /** 相位/电平分析快照（UI 线程节流约 15fps 调）：相关系数/声像/中侧比/李萨如点，
+     * 数据来自会话立体声抽头（效果后输出）。无新数据返回 null，调用方保留上一帧，不清零闪烁。 */
     fun analyzeStereo(): AnalyzerSnapshot? {
         val stats = FloatArray(AnalyzerSnapshot.STATS_COUNT)
         val gonio = FloatArray(AnalyzerSnapshot.MAX_POINTS * 2)
@@ -387,11 +298,8 @@ class NativeAudioSession(
         return AnalyzerSnapshot.fromNative(stats, gonio, points)
     }
 
-    /**
-     * R128 响度快照（非音频线程，2-4Hz 轮询）。测的是增益前原始输入。
-     * @return null = 会话/内核不可用，调用方冻结增益、显示未知，
-     *         绝不能把 null 当静音；可用但没数据时各响度为 -inf。
-     */
+    /** R128 响度快照（非音频线程，2-4Hz 轮询）。测的是增益前原始输入。@return null = 会话/内核不可用，
+     * 调用方冻结增益、显示未知，绝不能把 null 当静音；可用但没数据时各响度为 -inf。 */
     fun loudnessSnapshot(): NativeLoudness.Snapshot? {
         val doubles = DoubleArray(6)
         val longs = LongArray(2)
@@ -425,11 +333,8 @@ class NativeAudioSession(
         )
     }
 
-    /**
-     * 四段压缩 + 激励器：挂在 EQ 后、混响前。enabled=false 时会话完全
-     * 不调用内核（逐字节直通）；首次启用才建内核，建不起来如实返回 false。
-     * 参数先 normalized（非有限回退平坦），段序 低/中低/中高/高。
-     */
+    /** 四段压缩 + 激励器：挂在 EQ 后、混响前。enabled=false 时会话完全不调用内核（逐字节直通）；
+     * 首次启用才建内核，建不起来如实返回 false。 */
     fun setMultiband(enabled: Boolean, params: NativeMultiband.Params): Boolean {
         val safe = params.normalized()
         return guard.withHandle {
@@ -444,11 +349,8 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * 动态范围扩展器：挂在 EQ 后、多段压缩前。enabled=false 时会话
-     * 完全不调用内核（逐字节直通）；首次启用才建内核，建不起来
-     * 如实返回 false。参数先 normalized（非有限回退默认）。
-     */
+    /** 动态范围扩展器：挂在 EQ 后、多段压缩前。enabled=false 时会话完全不调用内核（逐字节直通）；首次启用才建内核，
+     * 建不起来如实返回 false。参数先 normalized（非有限回退默认）。 */
     fun setExpander(enabled: Boolean, params: NativeExpander.Params): Boolean {
         val safe = params.normalized()
         return guard.withHandle {
@@ -464,11 +366,17 @@ class NativeAudioSession(
         } ?: false
     }
 
-    /**
-     * 房间声学修正 EQ：31 段校正曲线（第二个 EQ31 实例，链尾）。
-     * 增益先统一钳到 -12..+6dB（防爆音限幅），非有限段回 0dB；
-     * 从未启用且 enabled=false 时不建内核。
-     */
+    /** 空气感激励：挂在多段压缩后、混响前。enabled=false 时淡出后逐字节直通；
+     * 首次启用才建内核，建不起来如实返回 false。强度非有限拒绝。 */
+    fun setAir(enabled: Boolean, amount: Float): Boolean {
+        if (!amount.isFinite()) return false
+        return guard.withHandle {
+            nativeSetAir(it, enabled, amount.coerceIn(0f, 1f)) != 0
+        } ?: false
+    }
+
+    /** 房间声学修正 EQ：31 段校正曲线（第二个 EQ31 实例，链尾）。增益先统一钳到 -12..+6dB（防爆音限幅），
+     * 非有限段回 0dB；从未启用且 enabled=false 时不建内核。 */
     fun setRoomEq(enabled: Boolean, gainsDb: FloatArray): Boolean {
         val safe = FloatArray(31) { index ->
             NativeValidate.clampFinite(
@@ -484,10 +392,8 @@ class NativeAudioSession(
     fun resetAnalysis(): Boolean =
         guard.withHandle { nativeResetAnalysis(it) } != null
 
-    /**
-     * UI 线程调用；返回写入的 bin 数，0 表示这一帧没有新数据。
-     * 部分写入时尾部清零，不让上一帧旧值冒充；native 回报越界整帧作废并清零。
-     */
+    /** UI 线程调用；返回写入的 bin 数，0 表示这一帧没有新数据。部分写入时尾部清零，不让上一帧旧值冒充；
+     * native 回报越界整帧作废并清零。 */
     fun analyze(bins: FloatArray): Int {
         if (bins.isEmpty()) return 0
         val written = guard.withHandle { nativeAnalyze(it, bins, bins.size) } ?: 0
@@ -539,6 +445,12 @@ class NativeAudioSession(
         ratio: Float,
         attackMs: Float,
         releaseMs: Float,
+    ): Int
+
+    private external fun nativeSetAir(
+        handle: Long,
+        enabled: Boolean,
+        amount: Float,
     ): Int
 
     private external fun nativeSetRoomEq(

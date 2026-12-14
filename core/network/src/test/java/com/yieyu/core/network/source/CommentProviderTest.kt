@@ -9,10 +9,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 评论解析纯函数：样本按 2026-12-11 匿名实测的字段形态截断构造
- * （内容为虚构短句，不贴真实评论）。接口形态一变，这些测试先红。
- */
+/** 评论解析纯函数：样本按 2026-12-11 匿名实测的字段形态截断构造（内容为虚构短句，不贴真实评论）。接口形态一变，
+ * 这些测试先红。 */
 class CommentProviderTest {
 
     private val json = Json { ignoreUnknownKeys = true }

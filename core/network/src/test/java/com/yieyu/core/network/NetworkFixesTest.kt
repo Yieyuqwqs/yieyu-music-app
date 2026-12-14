@@ -17,10 +17,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 2026-12-11 网络层 Bug 修复的回归测试：只测纯逻辑
- * （expi/TTL 归一、minQuality 梯子、复合键、文件名、实际音质透传）。
- */
+/** 2026-12-11 网络层 Bug 修复的回归测试：只测纯逻辑（expi/TTL 归一、minQuality 梯子、复合键、
+ * 文件名、实际音质透传）。 */
 class NetworkFixesTest {
 
     private fun song(id: String, source: MusicPlatform = MusicPlatform.NETEASE) =

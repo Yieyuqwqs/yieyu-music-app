@@ -10,18 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-/**
- * 在线目录（歌单 / 榜单 / 专辑 / 歌手）的网络结果与解析。
- *
- * 解析全部是文件级纯函数，理由和 [parseSearch] 一样：真实 JSON 里字段时有时无
- * （有的歌 `picUrl` 是空串、有的专辑没有 `songs`），这些分支必须能单测，
- * 不能只在真机上撞。
- *
- * 实测（2026-11-29，本机 curl）：
- * - `/api/v6/playlist/detail` 只回 10 首，但 `trackIds` 是全量
- * - `/api/playlist/track/all` 返回 code 404（要登录）→ 所以走 trackIds 分批补详情
- * - `/api/song/detail?ids=[...]` 50 个 id 稳定回 50 首
- */
+/** 在线目录（歌单 / 榜单 / 专辑 / 歌手）的网络结果与解析。 */
 
 /** 歌单元信息 + 全量 trackIds */
 data class NeteasePlaylistDetail(
@@ -104,24 +93,15 @@ internal fun parsePlaylistDetail(body: JsonObject): NeteasePlaylistDetail? {
     )
 }
 
-/**
- * 歌曲详情列表。
- *
- * 兼容两套字段名：老接口给 `artists` / `album`，新接口给 `ar` / `al`。
- * 这里都试一遍——只有真机上才知道当前拿到的是哪套，写死一套迟早踩空。
- */
+/** 歌曲详情列表。兼容两套字段名：老接口给 `artists` / `album`，
+ * 新接口给 `ar` / `al`。这里都试一遍——只有真机上才知道当前拿到的是哪套，写死一套迟早踩空。 */
 internal fun parseSongsByIds(body: JsonObject): List<NeteaseSong> {
     val array = body["songs"] as? JsonArray ?: return emptyList()
     return parseSongArray(array)
 }
 
-/**
- * 歌曲数组 → 中间模型。
- *
- * 兼容两套字段名：老接口给 `artists` / `album`，新接口给 `ar` / `al`。
- * 批量详情（songs）和歌手热门（hotSongs）共用这一段——同一套兼容逻辑写两遍，
- * 迟早只改了一边。
- */
+/** 歌曲数组 → 中间模型。兼容两套字段名：老接口给 `artists` / `album`，
+ * 新接口给 `ar` / `al`。 */
 private fun parseSongArray(array: JsonArray): List<NeteaseSong> = array.mapNotNull { element ->
     val item = element as? JsonObject ?: return@mapNotNull null
     val id = item.str("id") ?: return@mapNotNull null
@@ -233,9 +213,8 @@ internal fun parseArtistDetail(body: JsonObject): NeteaseArtistDetail? {
     // 注意字段名：这个接口把热门歌曲放在 hotSongs 里。写成 songs 的话，
     // 歌手页会"永远没有歌"，而且不会报错——是最难查的一类问题。
     val hotSongs = (body["hotSongs"] as? JsonArray)?.let { parseSongArray(it) }.orEmpty()
-    // 百科字段都在 artist 对象里（实测 2026-12-12）：briefDesc 简介、
-    // alias 别名数组、trans 外文名、musicSize 歌曲数、mvSize MV 数。
-    // 平台不给就留空/0，上层如实显示「暂未提供」，不编造。
+    // 百科字段都在 artist 对象里（实测 2026-12-12）：briefDesc 简介、 alias 别名数组、
+    // trans 外文名、musicSize 歌曲数、mvSize MV 数。
     val aliases = ((artist["alias"] as? JsonArray)
         ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         .orEmpty() + listOfNotNull(artist.str("trans")))
@@ -281,36 +260,25 @@ internal fun parseArtistAlbums(body: JsonObject): List<NeteaseAlbumMeta> {
     }
 }
 
-/**
- * 毫秒时间戳 → "2019"。
- *
- * 用 Calendar 而不是"除以一年的毫秒数"：后者在闰年边界会差一年，
- * 而这是用户会拿来对年份的东西。也不用 java.time —— minSdk 是 24，
- * 那套 API 要开脱糖，为一个年份不值当。
- */
-/** 毫秒时间戳 → 年份 Int（时光机用）；口径与 [formatYear] 一致 */
+/** 毫秒时间戳 → "2019"。用 Calendar 而不是"除以一年的毫秒数"：后者在闰年边界会差一年，
+ * 而这是用户会拿来对年份的东西。 */
 internal fun yearOfEpochMs(epochMs: Long): Int? =
     formatYear(epochMs)?.toIntOrNull()
 
-private fun formatYear(epochMs: Long): String? {
-    if (epochMs <= 0L) return null
-    val calendar = java.util.GregorianCalendar()
-    calendar.timeInMillis = epochMs
-    val year = calendar.get(java.util.Calendar.YEAR)
-    // 服务端偶尔给秒级时间戳或 0 附近的值，算出 1970/五位数年份不如不显示
-    return if (year in 1900..2100) year.toString() else null
-}
+private fun formatYear(epochMs: Long): String? =
+    epochMs.takeIf { it > 0L }?.let { present ->
+        val calendar = java.util.GregorianCalendar()
+        calendar.timeInMillis = present
+        // 服务端偶尔给秒级时间戳或 0 附近的值，算出 1970/五位数年份不如不显示
+        calendar.get(java.util.Calendar.YEAR)
+            .takeIf { it in 1900..2100 }?.toString()
+    }
 
 // JSON 取值扩展（str/int/long）复用 ResolveClient.kt 里已有的 internal 版本：
 // 同包再写一份会构成重载歧义，编译直接失败。
 
-// ---------------------------------------------------------- 目录搜索解析
-//
-// /api/search/get 的 type=10/100/1000（专辑/歌手/歌单），2026-12-14
-// 实抓真实响应核对形态（scripts/fixtures/netease_search_type*.json）：
-// 专辑类不给 hasMore，只有 albumCount；歌手/歌单给 hasMore + 总数。
-// hasNext 一律按 total 推导（page*pageSize<total），三类口径一致，
-// 不依赖某类独有的 hasMore 字段。
+// ------------------------------------------------------
+// ---- 目录搜索解析。
 
 private fun <T> catalogPage(
     items: List<T>,

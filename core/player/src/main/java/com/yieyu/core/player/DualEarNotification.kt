@@ -18,21 +18,8 @@ import com.yieyu.core.player.service.ChannelGuard
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
-/**
- * 双耳前台通知：左右曲目与各自播停状态一行看清，
- * 动作 = 左耳播/停、左耳下一首、右耳播/停、右耳下一首、退出双耳。
- *
- * 为什么不用 MediaSession：双耳是两台播放器两个队列，一条会话
- * 只能表达一首歌的元数据/进度，硬塞会让锁屏/车机看到假状态。
- * 与现有通知体系一致的方式是普通通知 + 自己模块的显式广播
- * （同桌面小组件的 NotificationActionReceiver 口径），
- * 渠道经 [ChannelGuard] 建（规则 47），图标用模块自有通知图标。
- *
- * 通知挂在 [DualEarService] 前台服务上：双耳激活期间进程保活，
- * 锁屏/后台也能控制；退出双耳（或主播放器让路触发 stopAll）
- * 服务与通知一并清除。通知权限被关时系统不展示通知，
- * 页面内控制不受影响（界面如实说明）。
- */
+/** 双耳前台通知：左右曲目与各自播停状态一行看清，动作 = 左耳播/停、左耳下一首、右耳播/停、右耳下一首、
+ * 退出双耳。 */
 object DualEarNotifications {
     const val NOTIFICATION_ID = 0xD0A1
     private const val CHANNEL_ID = "dual_ear"
@@ -142,12 +129,7 @@ private fun EarState.toEarLine(): DualEarNotificationLogic.EarLine =
         mode = mode,
     )
 
-/**
- * 双耳前台服务：只负责把通知挂成前台通知保活进程，
- * 播放控制全在 [DualEarPlayer]（单例）。双耳激活时由播放器拉起，
- * stopAll 时停掉；服务被系统杀后不自恢复（START_NOT_STICKY），
- * 播放器下一次状态变化会重新拉起/重发通知。
- */
+/** 双耳前台服务：只负责把通知挂成前台通知保活进程，播放控制全在 [DualEarPlayer]（单例）。 */
 @AndroidEntryPoint
 class DualEarService : Service() {
 
@@ -158,9 +140,7 @@ class DualEarService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 先前台化再判活：本服务只经 startForegroundService 拉起，
-        // 5 秒内不 startForeground 就超时崩进程。拉起后用户立刻
-        // 退出双耳（stopAll）时 state 已 inactive，旧实现直接
-        // stopSelf 不前台化，正是这个崩法。
+        // 5 秒内不 startForeground 就超时崩进程。
         val state = dualEar.state.value
         val notification = DualEarNotifications.build(this, state)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

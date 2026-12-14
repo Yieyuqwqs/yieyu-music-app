@@ -11,12 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
-* 哔哩播放补齐：分P / qn·fnval 档位 / dash flac·dolby 节点 / 收藏的收藏夹。
-* 样本形态来自 2026-12-11 匿名实测（pagelist 70P、dash 三档 AAC、
-* flac/dolby 节点存在但 audio=null）；登录后才下发的流按官方结构构造，
-* 待真机验证。
-*/
+/** 哔哩播放补齐：分P / qn·fnval 档位 / dash flac·dolby 节点 / 收藏的收藏夹。 */
 class BilibiliPlayTest {
 
 private val json = Json { ignoreUnknownKeys = true}

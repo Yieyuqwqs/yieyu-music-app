@@ -5,6 +5,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongPart
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.SongPartsRepository
+import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.network.account.PlatformAccountStore
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -14,27 +15,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
-/**
- * 哔哩播放链的纯解析与分P仓库（取流在 [DirectPlayResolver]，搜索在
- * [BilibiliSearchProvider]，三处共用这里的 id 形态与 dash 挑选规则）。
- *
- * 2026-12-11 匿名实测（桌面 UA + Referer，只探元数据与直链 Range）：
- * - `x/player/pagelist?bvid=`：data[] 每项 cid/page/part/duration(秒)，
- *   多P视频如 BV1Vx41157o7 共 70P；P2 的 cid 单独 playurl 可播，
- *   dash.duration 与该P时长一致。
- * - `x/player/playurl`：dash.audio 三档 AAC（30216 约 64k / 30232 约
- *   82k / 30280 约 184k）；dash.dolby 与 dash.flac 节点匿名也存在，
- *   但分别是 `{type:0, audio:null}` 与 `{display:true, audio:null}`——
- *   Hi-Res(30251)/杜比全景声(30250) 的实际流要大会员登录才下发，
- *   登录 cookie 经 [PlatformHttp] 白名单只发 bilibili.com 域名。
- * - 匿名 qn 被服务端封顶 64（720P），accept_quality 仍列到 120；
- *   fnval 加 AV1(2048) 只多回视频变体，音频档位不变——纯音频播放
- *   不请求视频相关位，响应更小。
- * - 音频直链 Range 请求回 206；CDN 认 UA + Referer（缺任一都可能
- *   403），直链请求头始终带桌面 UA + Referer（与接口请求同一套）。
- *   dash 每条流还带 backupUrl[] 备用 CDN 链，随直链一并保留为
- *   fallback，主链拉不动时播放端换备用链而不是整首重解析。
- */
+/** 哔哩播放链的纯解析与分P仓库（取流在 [DirectPlayResolver]，
+ * 搜索在[BilibiliSearchProvider]，三处共用这里的 id 形态与 dash 挑选规则）。 */
 
 /** 哔哩接口统一请求头：移动端 UA 实测回错误页，桌面 UA + Referer 才回 JSON */
 internal val BILIBILI_DESKTOP_HEADERS = mapOf(
@@ -44,27 +26,31 @@ internal val BILIBILI_DESKTOP_HEADERS = mapOf(
     "Referer" to "https://www.bilibili.com/",
 )
 
-// ---------------------------------------------------------------------------
 // 歌曲 id 形态：BVxxx（默认 P1）/ BVxxx#页码（选定的分P）
-// ---------------------------------------------------------------------------
-
-private val BILIBILI_ID_REGEX = Regex("^(BV[0-9A-Za-z]+)(?:#(\\d+))?$")
 
 /** 解析哔哩歌曲 id → (bvid, 页码)；不是哔哩 id 形态返回 null */
 internal fun bilibiliIdParts(songId: String): Pair<String, Int>? {
-    val match = BILIBILI_ID_REGEX.matchEntire(songId.trim()) ?: return null
-    val page = match.groupValues[2].toIntOrNull() ?: 1
+    val text = songId.trim()
+    if (!text.startsWith("BV")) return null
+    val bvidEnd = TextScan.runEnd(text, 2, TextScan::isAlnum)
+    if (bvidEnd == 2) return null
+    val page = when {
+        bvidEnd == text.length -> 1
+        text[bvidEnd] == '#' &&
+            TextScan.allMatch(
+                text.substring(bvidEnd + 1), 1, Int.MAX_VALUE, TextScan::isDigit,
+            ) -> text.substring(bvidEnd + 1).toIntOrNull() ?: 1
+        else -> return null
+    }
     if (page < 1) return null
-    return match.groupValues[1] to page
+    return text.substring(0, bvidEnd) to page
 }
 
 /** 分P变体的歌曲 id：P1 不带后缀，与搜索/收藏夹导入的老数据同形 */
 internal fun bilibiliPartSongId(bvid: String, page: Int): String =
     if (page <= 1) bvid else "$bvid#$page"
 
-// ---------------------------------------------------------------------------
 // 分P列表
-// ---------------------------------------------------------------------------
 
 internal data class BilibiliPage(
     val page: Int,
@@ -94,15 +80,7 @@ internal fun parseBilibiliPagelist(root: JsonObject): List<BilibiliPage> {
 internal fun parseBilibiliCid(root: JsonObject): Long? =
     parseBilibiliPagelist(root).firstOrNull()?.cid
 
-/**
- * 哔哩接口 code!=0 → 如实报错（code==0/缺失返回 null）。
- *
- * pagelist/playurl 的拒绝原因差别很大：-404 是真下架、-403/-412 是
- * 权限/风控、-400 是参数错、-101 是登录失效、-509/-799 是限流。
- * 以前 pagelist 一律吞成「404 无分P」，风控时用户只会以为视频没了、
- * 上层也按下架走错恢复路径；这里按真实 code 分文案与错误码，
- * 服务端 message 一并带上（风控页的提示语对排查最有用）。
- */
+/** 哔哩接口 code!=0 → 如实报错（code==0/缺失返回 null）。 */
 internal fun bilibiliApiError(root: JsonObject, scene: String): SourceError? {
     val code = root.int("code") ?: return null
     if (code == 0) return null
@@ -125,15 +103,7 @@ internal fun bilibiliApiError(root: JsonObject, scene: String): SourceError? {
     )
 }
 
-/**
- * 分P列表进程内缓存（bvid → 分P，30 分钟、最多 32 个视频）。
- *
- * 秒播审计：playurl 无 cid 实测回 code=-400，pagelist 这一步省不掉
- * （单步实测约 0.6–1.2 秒）；但「菜单选分P → 点播」「同一视频重复播/
- * 切回」此前每次都把 pagelist 串行重拉一遍。cid 是视频的静态属性，
- * 缓存它不改变任何判定：过期/未命中照常走网络，空列表不进缓存
- * （下架判定不许被缓存放大成长期误报）。
- */
+/** 分P列表进程内缓存（bvid → 分P，30 分钟、最多 32 个视频）。 */
 internal object BilibiliPagelistCache {
 
     private const val MAX_ENTRIES = 32
@@ -166,11 +136,8 @@ internal object BilibiliPagelistCache {
     fun clearForTest() = entries.clear()
 }
 
-/**
- * 把一P做成可播的歌曲变体：标题换分P名（空则「P页码」），
- * 原视频标题降为专辑位作上下文（与分P名相同则不重复），
- * 时长换这一P的（pagelist 没给时保留原时长）。
- */
+/** 把一P做成可播的歌曲变体：标题换分P名（空则「P页码」），原视频标题降为专辑位作上下文（与分P名相同则不重复），
+ * 时长换这一P的（pagelist 没给时保留原时长）。 */
 internal fun bilibiliPartSong(song: Song, bvid: String, page: BilibiliPage): Song {
     val title = page.part.takeIf { it.isNotBlank() } ?: "P${page.page}"
     return song.copy(
@@ -221,16 +188,10 @@ class BilibiliPartsRepository @Inject constructor(
     }
 }
 
-// ---------------------------------------------------------------------------
 // playurl 请求参数：qn / fnval 按用户音质档位
-// ---------------------------------------------------------------------------
 
-/**
- * fnval 位掩码（官方定义）：16=DASH、64=HDR、128=4K、256=杜比音频、
- * 512=杜比视界、1024=8K、2048=AV1。纯音频只请求 DASH，最高两档
- * 额外请求杜比音频位——Hi-Res/杜比节点随之（在大会员登录时）下发；
- * 视频相关位只会让响应多回一堆用不上的视频流，不请求。
- */
+/** fnval 位掩码（官方定义）：16=DASH、64=HDR、128=4K、256=杜比音频、 512=杜比视界、
+ * 1024=8K、2048=AV1。 */
 internal object BilibiliFnval {
     const val DASH = 16
     const val DOLBY_AUDIO = 256
@@ -238,12 +199,7 @@ internal object BilibiliFnval {
 
 internal data class BilibiliPlayParams(val qn: Int, val fnval: Int, val fourk: Int)
 
-/**
- * 音质档位 → playurl 参数。qn 是视频清晰度（16=360P/32=480P/64=720P/
- * 80=1080P/112=1080P+/120=4K），DASH 下音频档位不由 qn 决定，
- * 但高档位请求更高的 qn 与服务端权益判定对齐（匿名实测封顶 64，
- * 登录/大会员按权益放行）；fourk 只在请求 4K 时置 1。
- */
+/** 音质档位 → playurl 参数。 */
 internal fun bilibiliPlayParams(requested: AudioQuality): BilibiliPlayParams =
     when (requested) {
         AudioQuality.STANDARD -> BilibiliPlayParams(
@@ -273,9 +229,7 @@ internal fun bilibiliPlayParams(requested: AudioQuality): BilibiliPlayParams =
         )
     }
 
-// ---------------------------------------------------------------------------
 // dash 音频流挑选（含 flac / dolby 节点）
-// ---------------------------------------------------------------------------
 
 /** 音频流种类：决定挑选优先级与如实上报的音质档位 */
 internal enum class BilibiliAudioKind { AAC, DOLBY, FLAC }
@@ -289,15 +243,8 @@ internal data class BilibiliStream(
     val backupUrls: List<String> = emptyList(),
 )
 
-/**
- * 从 dash 三个节点收集音频流：
- * - `dash.audio[]`：常规 AAC（30216/30232/30280）；
- * - `dash.dolby.audio`：杜比全景声（30250，E-AC-3），对象或数组形态都认，
- *   匿名实测为 `{type:0, audio:null}`；
- * - `dash.flac.audio`：Hi-Res FLAC（30251），同上，匿名实测
- *   `{display:true, audio:null}`，display 只表示视频有 Hi-Res 源。
- * 节点里的流也按 id 兜底判种类（30251/30250 万一混进 audio[] 不误判）。
- */
+/** 从 dash 三个节点收集音频流：`dash.audio[]`：常规 AAC（30216/30232/30280）；
+ * `dash.dolby.audio`：杜比全景声（30250，E-AC-3）。 */
 internal fun parseBilibiliDashStreams(dash: JsonObject): List<BilibiliStream> {
     fun streamOf(item: JsonObject, nodeKind: BilibiliAudioKind): BilibiliStream? {
         val url = item.str("baseUrl") ?: item.str("base_url") ?: return null
@@ -344,18 +291,8 @@ internal fun parseBilibiliDashStreams(dash: JsonObject): List<BilibiliStream> {
         streamsOf(dash["flac"] as? JsonObject, BilibiliAudioKind.FLAC)
 }
 
-/**
- * 按用户档位挑流（取不到所选档位自动降档，上报实际档位不冒充）：
- * - STANDARD：不超过约 128k 的最高 AAC（30232），没有则最低档；
- * - HIGH：最高 AAC（30280 约 192k），不越档拿 FLAC/杜比省流量；
- * - FLAC：Hi-Res FLAC 优先，没有则最高 AAC，杜比只作最后兜底
- *   （杜比是有损沉浸声，不拿它冒充无损请求）；
- * - FLAC_24BIT / MASTER：FLAC > 杜比全景声 > 最高 AAC。
- * 直链必须带桌面 UA + Referer（CDN 两样都认，播放器默认 UA 会被
- * 403），随 ResolvedPlay.headers 走；backupUrl 首条进
- * [ResolvedPlay.backupUrl]（同流备用链字段，单条承载），主链
- * 拉不动时播放端直接换备用 CDN，不必整首重解析。
- */
+/** 按用户档位挑流（取不到所选档位自动降档，上报实际档位不冒充）：STANDARD：
+ * 不超过约 128k 的最高 AAC（30232），没有则最低档；HIGH：最高 AAC（30280 约 192k）。 */
 internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): ResolvedPlay? {
     val dash = ((root["data"] as? JsonObject)?.get("dash") as? JsonObject) ?: return null
     val streams = parseBilibiliDashStreams(dash)
@@ -375,8 +312,8 @@ internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): 
         AudioQuality.FLAC -> flac ?: bestAac ?: dolby
         AudioQuality.FLAC_24BIT, AudioQuality.MASTER -> flac ?: dolby ?: bestAac
     } ?: return null
-    val deadline = Regex("[?&]deadline=(\\d+)").find(chosen.url)
-        ?.groupValues?.get(1)?.toLongOrNull()
+    val deadline = TextScan.queryParamValue(chosen.url, "deadline", TextScan::isDigit)
+        ?.toLongOrNull()
     return ResolvedPlay(
         url = chosen.url,
         quality = when (chosen.kind) {

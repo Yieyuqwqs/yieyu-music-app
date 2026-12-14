@@ -21,16 +21,14 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 旧版网关口径回归守卫：无闸门（无串行锁/最小间隔/冷却）、
- * 探测不堵默认（公网 IKUN 直发、本地 LX 直发、形态失败才探
- * 一轮）、限流如实上抛不连环重试、瞬时断连同档只重试一次、
- * 远程配置不覆盖用户 URL/KEY。
- */
+/** 旧版网关口径回归守卫：无闸门（无串行锁/最小间隔/冷却）、探测不堵默认（公网 IKUN 直发、本地 LX 直发、
+ * 形态失败才探一轮）、限流如实上抛不连环重试、瞬时断连同档只重试一次、远程配置不覆盖用户 URL/KEY。 */
 class ResolveClientTest {
 
     private class FakeSettings(
@@ -265,5 +263,59 @@ class ResolveClientTest {
         assertEquals("https://cdn.example.com/a.mp3", second.await().url)
         assertEquals(2, gateway.requests.size)
         assertTrue("网关请求被串行锁堵住", bothInFlight.get())
+    }
+
+    @Test
+    fun ikunEkey_carriedVerbatimNotNormalized(): Unit = runBlocking {
+        // ekey 原样填入：不 trim、不解析结构、不按平台分支；
+        // 加密判定沿用 hasEkey 旧口径，排序仍只作兜底
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":200,"url":"https://cdn.example.com/a.m4a","ekey":" abc+def ","quality":"128k"}""",
+            )
+        }
+        val resolved = client(FakeSettings("https://c.wwwweb.top"), gateway)
+            .resolve(MusicPlatform.NETEASE, "123", AudioQuality.STANDARD)
+        assertEquals(" abc+def ", resolved.ekey)
+        assertTrue(resolved.encrypted)
+    }
+
+    @Test
+    fun ikunEkey_wrongTypeIgnoredUrlStillSucceeds(): Unit = runBlocking {
+        for (ekeyJson in listOf("123", "null", "false", "\"\"")) {
+            val gateway = RecordingGateway { request, _ ->
+                jsonResponse(
+                    request,
+                    """{"code":200,"url":"https://cdn.example.com/a.mp3","ekey":$ekeyJson,"quality":"128k"}""",
+                )
+            }
+            val resolved = client(FakeSettings("https://c.wwwweb.top"), gateway)
+                .resolve(MusicPlatform.NETEASE, "123", AudioQuality.STANDARD)
+            assertEquals("https://cdn.example.com/a.mp3", resolved.url)
+            assertFalse(resolved.encrypted)
+            // 空串是字符串类型：原样保留；非字符串一律忽略成 null
+            assertEquals(if (ekeyJson == "\"\"") "" else null, resolved.ekey)
+        }
+        assertNull(
+            client(FakeSettings("https://c.wwwweb.top"), RecordingGateway { request, _ ->
+                jsonResponse(request, ikunOk)
+            }).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH).ekey,
+        )
+    }
+
+    @Test
+    fun lxEkey_carriedAndMarksEncryptedFallback(): Unit = runBlocking {
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":0,"data":{"url":"https://cdn.example.com/a.m4a","ekey":"lx-key"},"ext":{"qual":"128k"}}""",
+            )
+        }
+        val resolved = client(
+            FakeSettings("http://127.0.0.1:1101", customized = true), gateway,
+        ).resolve(MusicPlatform.QQ, "mid123", AudioQuality.STANDARD)
+        assertEquals("lx-key", resolved.ekey)
+        assertTrue(resolved.encrypted)
     }
 }

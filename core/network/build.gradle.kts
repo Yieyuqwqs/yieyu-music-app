@@ -7,9 +7,8 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// 全部从 Gradle 属性读取；CI 用 GitHub Secrets 注入，禁止硬编码
-// 默认指向**实测可用**的云端解析服务（用户可在 App「设置」页运行期改，改完立即生效）
-// 以前默认是 http://127.0.0.1:1101（本机 LX-Source 网关），手机上根本没这个服务 → 必然放不了歌
+// 全部从 Gradle 属性读取；CI 用 GitHub Secrets 注入，
+// 禁止硬编码默认指向实测可用的云端解析服务用户可在 App「设置」页运行期改。
 val musicApiBaseUrl: String = ((findProperty("musicApiBaseUrl") as String?) ?: "")
     .ifBlank { "https://c.wwwweb.top" }
 val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
@@ -18,12 +17,7 @@ val musicApiKey: String = ((findProperty("musicApiKey") as String?) ?: "")
 val gatewayCertPins: String = ((findProperty("gatewayCertPins") as String?)
     ?: System.getenv("GATEWAY_CERT_PINS") ?: "")
 
-/**
- * 构建期把网关 API key 编码成 hex 再进 BuildConfig，dex 里不落明文。
- * 算法与 core:domain 的 ObfuscatedStrings 逐字节一致（xorshift32 XOR，
- * 种子两半异或），改算法三处同步（Kotlin / C++ / 这里）。
- * 诚实边界：种子在包里，这只是抬高批量扒取成本，不是保密。
- */
+/** 构建期把网关 API key 编码成 hex 再进 BuildConfig，dex 里不落明文。 */
 fun obfuscateForBuildConfig(plain: String): String {
     var state = 0x5A3C91E7 xor 0x1F6D48B2
     return plain.encodeToByteArray().joinToString("") { byte ->

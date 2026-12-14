@@ -2,23 +2,8 @@ package com.yieyu.core.nativebridge
 
 import java.nio.ByteBuffer
 
-/**
- * 升频（多相 Blackman sinc）的 JNI 外壳。
- *
- * 用来把 PCM16 从源采样率重采样到更高输出率（典型 44.1k → 96k/192k）。
- * 内核实现在 `dsp/hires.h`：预生成 L 个相位的 48 抽头核，逐输出样本乘加，
- * 热路径不分配内存。
- *
- * 用法：创建一次，`process` 反复调用；采样率变了就重建。
- *
- * 降级契约：so 未加载 / 缺符号 / 参数非法时构造**不抛异常**，
- * [isReady] 为 false，调用方据此直通。参数范围与 native configure 一致：
- * 采样率 8000..384000、声道 1..2、输入率 != 输出率。
- *
- * 缓冲区契约：direct + 小端；从各自 position 起读 [inputFrames] 帧、
- * 向 output position 起最多写 [outCapacityFrames] 帧，字节数不得超过
- * 两边 remaining，否则返回 0 不进 JNI。
- */
+/** 升频（多相 Blackman sinc）的 JNI 外壳。用来把 PCM16 从源采样率重采样到更高输出率（
+ * 典型 44.1k → 96k/192k）。 */
 class NativeHires(
     val inRate: Int,
     val channels: Int,
@@ -36,13 +21,10 @@ class NativeHires(
         get() = guard.withHandle { nativeOutRate(it) } ?: 0
 
     init {
-        if (NativeAudioBridge.isUsable && validParams(inRate, channels, outRate)) {
-            try {
-                guard.install(nativeCreate(inRate, channels, outRate))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
+            validParams(inRate, channels, outRate),
+        ) { nativeCreate(inRate, channels, outRate) }
         guard.registerForCleanup(this)
     }
 
@@ -56,29 +38,21 @@ class NativeHires(
     fun reset(): Boolean =
         guard.withHandle { nativeReset(it) } != null
 
-    /**
-     * 重采样。
-     * @return 实际写出的帧数；0 表示没有输出（参数非法/缓冲不够/还没攒够历史）。
-     *         outCapacityFrames<=0 时不进 JNI、也不消费输入。
-     */
+    /** 重采样。@return 实际写出的帧数；0 表示没有输出（参数非法/缓冲不够/还没攒够历史）。
+     * outCapacityFrames<=0 时不进 JNI、也不消费输入。 */
     fun process(
         input: ByteBuffer,
         inputFrames: Int,
         output: ByteBuffer,
         outCapacityFrames: Int,
     ): Int {
-        if (inputFrames <= 0 || outCapacityFrames <= 0 || channels <= 0) return 0
-        if (!NativeValidate.isUsableBuffer(input, writable = false) ||
-            !NativeValidate.isUsableBuffer(output, writable = true)
+        if (!NativeValidate.validHiresProcess(
+                input, inputFrames, output, outCapacityFrames, channels,
+            )
         ) {
             return 0
         }
         val frameBytes = channels.toLong() * 2L
-        if (inputFrames.toLong() * frameBytes > input.remaining() ||
-            outCapacityFrames.toLong() * frameBytes > output.remaining()
-        ) {
-            return 0
-        }
         val inWindow = NativeValidate.windowBuffer(
             input, (inputFrames.toLong() * frameBytes).toInt(),
         )

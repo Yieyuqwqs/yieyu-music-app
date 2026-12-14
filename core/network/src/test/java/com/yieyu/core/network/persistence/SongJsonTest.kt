@@ -6,10 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * 歌曲落盘 DTO 的脏数据清洗：用户库/下载记录里一首歌坏了不能拖垮整份解码，
- * 老数据缺字段要降级（按名字搜 / 年份未知），平台代号认不出按网易云兜底。
- */
+/** 歌曲落盘 DTO 的脏数据清洗：用户库/下载记录里一首歌坏了不能拖垮整份解码，老数据缺字段要降级（按名字搜 / 年份未知），
+ * 平台代号认不出按网易云兜底。 */
 class SongJsonTest {
 
     @Test

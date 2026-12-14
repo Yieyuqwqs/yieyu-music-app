@@ -61,9 +61,12 @@ class BackupCodecTest {
         audioEffects: AudioEffectOptions = AudioEffectOptions(
             eqEnabled = true, reverbPreset = 3, masterGain = 1.2f,
         ),
+        playback: PlaybackOptions = PlaybackOptions(
+            speed = 1.5f, crossfadeMs = 3_000,
+        ),
     ): String = BackupCodec.encode(
         library = sampleLibrary(),
-        playback = PlaybackOptions(speed = 1.5f, crossfadeMs = 3_000),
+        playback = playback,
         audioEffects = audioEffects,
         platform = MusicPlatform.KUWO,
         searchHistory = listOf("周杰伦", "林俊杰"),
@@ -132,9 +135,8 @@ class BackupCodecTest {
 
     @Test
     fun decode_ignoresInjectedUnknownFields() {
-        // 有人往备份里塞 apiKey/网关卡密：未知字段被忽略，绝不读进来
-        // （校验和也不覆盖它，因为校验和只算白名单 payload——塞的东西
-        // 根本不参与恢复，卡密更不会借备份导入被写回本机）
+        // 有人往备份里塞 apiKey/网关卡密：未知字段被忽略，绝不读进来（校验和也不覆盖它，
+        // 因为校验和只算白名单 payload——塞的东西根本不参与恢复，卡密更不会借备份导入被写回本机）
         val injected = export().replace(
             "\"payload\": {",
             "\"payload\": { \"apiKey\": \"should-not-be-read\"," +
@@ -536,10 +538,13 @@ class BackupCodecTest {
                 irImportedName = "我的大厅",
                 usbBitPerfectEnabled = true,
                 dopEnabled = true,
+                airEnabled = true,
+                airAmount = 0.75f,
             ),
         )
         val data = BackupCodec.decode(exported)
         assertTrue(data.audioEffectsAdvancedPresent)
+        assertTrue(data.audioEffectsAirPresent)
         val effects = data.audioEffects!!
         assertEquals(true, effects.headTrackingWanted)
         assertEquals(1.3f, effects.headTrackingSensitivity)
@@ -567,6 +572,8 @@ class BackupCodecTest {
         assertEquals("我的大厅", effects.irImportedName)
         assertEquals(true, effects.usbBitPerfectEnabled)
         assertEquals(true, effects.dopEnabled)
+        assertEquals(true, effects.airEnabled)
+        assertEquals(0.75f, effects.airAmount)
     }
 
     @Test
@@ -582,6 +589,7 @@ class BackupCodecTest {
             "\"payload\":$payload}"
         val data = BackupCodec.decode(oldBackup)
         assertFalse(data.audioEffectsAdvancedPresent)
+        assertFalse(data.audioEffectsAirPresent)
         assertEquals(true, data.audioEffects?.eqEnabled)
         assertEquals(5, data.audioEffects?.reverbPreset)
 
@@ -597,6 +605,8 @@ class BackupCodecTest {
             irSourceKind = AudioEffectOptions.IR_SOURCE_SYNTH,
             irSynthId = "hall",
             personalHrtfEnabled = true,
+            airEnabled = true,
+            airAmount = 0.8f,
         )
         val restored = BackupCodec.restoreAudioEffects(current, data)!!
         assertEquals(true, restored.eqEnabled)
@@ -610,6 +620,9 @@ class BackupCodecTest {
         assertEquals(AudioEffectOptions.IR_SOURCE_SYNTH, restored.irSourceKind)
         assertEquals("hall", restored.irSynthId)
         assertEquals(true, restored.personalHrtfEnabled)
+        // 旧备份没空气感字段：本机开关/强度保留，不冲回默认关
+        assertEquals(true, restored.airEnabled)
+        assertEquals(0.8f, restored.airAmount)
 
         // 可空末尾字段的根基：DTO 默认值规范编码不含新字段行
         val canonical = kotlinx.serialization.json.Json {
@@ -623,6 +636,7 @@ class BackupCodecTest {
         assertFalse(oldDtoJson.contains("headTrackingWanted"))
         assertFalse(oldDtoJson.contains("roomEqGainsDb"))
         assertFalse(oldDtoJson.contains("irImportedId"))
+        assertFalse(oldDtoJson.contains("airEnabled"))
     }
 
     @Test
@@ -734,5 +748,49 @@ class BackupCodecTest {
         assertEquals(0b1111111, extra.musicAlarmRepeatMask)
         assertEquals(null, extra.musicAlarmSourceKind)
         assertEquals(null, extra.recorderFormat)
+    }
+
+    @Test
+    fun duckVolumePercent_roundTripsAndOldBackupDefaults20() {
+        val exported = export(
+            playback = PlaybackOptions(duckVolumePercent = 35),
+        )
+        assertTrue(exported.contains("\"duckVolumePercent\": 35"))
+        assertEquals(35, BackupCodec.decode(exported)
+            .playback?.duckVolumePercent)
+        // 旧备份形态：playback 里没有 duckVolumePercent 一行，
+        // 校验和按 payload 原文算（双路校验原文路），解码回填默认 20
+        val payload = "{\"favorites\":[],\"recents\":[],\"playlists\":[]," +
+            "\"playback\":{},\"searchHistory\":[],\"eqPresets\":[]}"
+        val checksum = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val oldBackup = "{\"format\":\"yieyu-music-backup\",\"version\":1," +
+            "\"exportedAt\":42,\"checksum\":\"$checksum\"," +
+            "\"payload\":$payload}"
+        assertEquals(20, BackupCodec.decode(oldBackup)
+            .playback?.duckVolumePercent)
+        // 脏值备份（150）解码钳到 100，不把非法系数喂给播放器
+        val dirtyPayload = payload.replace(
+            "\"playback\":{}", "\"playback\":{\"duckVolumePercent\":150}",
+        )
+        val dirtyChecksum = java.security.MessageDigest
+            .getInstance("SHA-256")
+            .digest(dirtyPayload.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val dirtyBackup = "{\"format\":\"yieyu-music-backup\",\"version\":1," +
+            "\"exportedAt\":42,\"checksum\":\"$dirtyChecksum\"," +
+            "\"payload\":$dirtyPayload}"
+        assertEquals(100, BackupCodec.decode(dirtyBackup)
+            .playback?.duckVolumePercent)
+        // 可空末尾字段根基：DTO 默认规范编码不含该行
+        val canonical = kotlinx.serialization.json.Json {
+            encodeDefaults = true
+            explicitNulls = false
+        }
+        val oldDtoJson = canonical.encodeToString(
+            PlaybackDto.serializer(), PlaybackDto(),
+        )
+        assertFalse(oldDtoJson.contains("duckVolumePercent"))
     }
 }

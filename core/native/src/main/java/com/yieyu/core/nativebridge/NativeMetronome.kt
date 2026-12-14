@@ -2,10 +2,8 @@ package com.yieyu.core.nativebridge
 
 import java.io.Closeable
 
-/**
- * 节拍器（样本级排程合成，内核 dsp/metronome.h）。
- * 渲染线程连续 [render] 喂 AudioTrack；UI 线程读 [beatState] 闪拍点。
- */
+/** 节拍器（样本级排程合成，内核 dsp/metronome.h）。渲染线程连续 [render] 喂 AudioTrack；
+ * UI 线程读 [beatState] 闪拍点。 */
 class NativeMetronome(
     val sampleRate: Int,
     val channels: Int = 1,
@@ -24,15 +22,11 @@ class NativeMetronome(
     )
 
     init {
-        if (NativeAudioBridge.isUsable && sampleRate in 8_000..192_000 &&
-            channels in 1..2
-        ) {
-            try {
-                guard.install(nativeCreate(sampleRate, channels))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
+            sampleRate in 8_000..192_000 &&
+            channels in 1..2,
+        ) { nativeCreate(sampleRate, channels) }
         guard.registerForCleanup(this)
     }
 

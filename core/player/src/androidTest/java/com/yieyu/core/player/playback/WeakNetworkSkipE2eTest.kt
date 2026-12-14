@@ -8,6 +8,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.player.audio.HeaderAwareDataSources
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -26,26 +27,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 弱网切歌容错仪器测试（云端模拟器随 core:player 一起跑）。
- *
- * 本机假 HTTP 服务器三条路：/slow 慢滴（弱网缓冲）、/broken 中途
- * 断流（加载错误）、/good 正常字节。播放器走生产同款拉流工厂
- * [HeaderAwareDataSources.create]（旧版 DefaultHttpDataSource 口径），
- * 只喂数据、不改解析/拉流冻结层。断言的是容错契约：弱网只缓冲
- * 不假死、切到好歌能就绪、断流报错后切歌能恢复、连环快切不崩
- * 不串歌。模拟器 -noaudio 断言就绪/缓冲推进，不断言出声。
- *
- * 两个确定性前提（旧版失败根因，勿回退）：
- * - 假服务器是 http://127.0.0.1 明文，靠 androidTest 清单的
- *   usesCleartextTraffic 放行（库测试 APK 不继承 app 清单的
- *   明文口径，targetSdk>=28 默认拦截且回环无豁免）；
- * - /broken 首请求给一截就断、续传 Range 请求回 416：ExoPlayer
- *   对渐进式媒体会按已加载偏移续传重试、做出样本进度还会重置
- *   错误计数，只断流不断续传路，报错与否取决于提取器分块时序，
- *   不是确定性契约。416 是 position-out-of-range，默认策略
- *   判不可重试，诚实报错这条路才钉得住。
- */
+/** 弱网切歌容错仪器测试（云端模拟器随 core:player 一起跑）。本机假 HTTP 服务器三条路：
+ * /slow 慢滴（弱网缓冲）、/broken 中途断流（加载错误）、/good 正常字节。 */
 @RunWith(AndroidJUnit4::class)
 class WeakNetworkSkipE2eTest {
 
@@ -137,9 +120,8 @@ class WeakNetworkSkipE2eTest {
     @Test
     fun slowNetwork_buffersThenSkipToGoodSong_becomesReady() {
         play("/slow.wav")
-        // 弱网：请求真到了服务器、首块已喂但慢滴不完——停在缓冲、
-        // 不报错、不假装就绪（只看 BUFFERING 在 prepare 后立刻成立，
-        // 证明不了真连上，所以带上服务器命中计数）
+        // 弱网：请求真到了服务器、首块已喂但慢滴不完——停在缓冲、不报错、
+        // 不假装就绪（只看 BUFFERING 在 prepare 后立刻成立，证明不了真连上，所以带上服务器命中计数）
         awaitHit("/slow.wav", atLeast = 1)
         await("弱网缓冲", TIMEOUT_MS) {
             it.state == Media3Player.STATE_BUFFERING &&
@@ -228,14 +210,13 @@ class WeakNetworkSkipE2eTest {
                 hitCounters.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
                 // 续传偏移钳进文件范围：分块写一律按剩余字节钳制，
                 // 近 EOF 时 write(off+len>size) 会抛错把响应写坏
-                val rangeStart = (RANGE_REGEX.find(headers)?.groupValues?.get(1)?.toInt() ?: 0)
+                val rangeStart = (rangeStartOf(headers) ?: 0)
                     .coerceIn(0, wav.size)
                 val remaining = wav.size - rangeStart
                 val out = conn.getOutputStream()
                 when {
-                    // 断流后的续传请求：文件尾巴已经没了，416 判死。
-                    // 默认重试策略把 416 当 position-out-of-range
-                    // 不可重试，报错路径确定，不靠提取器分块时序
+                    // 断流后的续传请求：文件尾巴已经没了，416 判死。默认重试策略把 416 当 position-out-of
+                    // -range 不可重试，报错路径确定，不靠提取器分块时序
                     path == "/broken.wav" && rangeStart >= BROKEN_CHUNK -> {
                         out.write(rangeNotSatisfiable(wav.size))
                         out.flush()
@@ -281,8 +262,25 @@ class WeakNetworkSkipE2eTest {
                 "Content-Length: 0\r\n" +
                 "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
 
+        /** Range: bytes=N- 的 N（大小写不敏感），无则 null */
+        private fun rangeStartOf(headers: String): Int? {
+            var from = 0
+            while (true) {
+                val at = TextScan.indexOfIgnoreCase(headers, "range:", from)
+                if (at < 0) return null
+                val afterColon = TextScan.skipSpaces(headers, at + "range:".length)
+                if (TextScan.startsWithIgnoreCase(headers, afterColon, "bytes=")) {
+                    val start = afterColon + "bytes=".length
+                    val end = TextScan.runEnd(headers, start, TextScan::isDigit)
+                    if (end > start && end < headers.length && headers[end] == '-') {
+                        return headers.substring(start, end).toInt()
+                    }
+                }
+                from = at + 1
+            }
+        }
+
         private companion object {
-            val RANGE_REGEX = Regex("(?i)range:\\s*bytes=(\\d+)-")
             const val SLOW_FIRST_CHUNK = 8_192
             const val BROKEN_CHUNK = 4_096
             const val SLOW_DRIP_MS = 20_000L

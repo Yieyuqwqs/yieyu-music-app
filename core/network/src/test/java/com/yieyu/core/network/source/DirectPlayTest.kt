@@ -12,10 +12,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 平台直连与个人歌单解析纯函数：样本形态来自 2026-12-11 实测
- * （匿名能测的为实测形态；需登录的按公开协议，待真机验证）。
- */
+/** 平台直连与个人歌单解析纯函数：样本形态来自 2026-12-11 实测（匿名能测的为实测形态；需登录的按公开协议，
+ * 待真机验证）。 */
 class DirectPlayTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -142,7 +140,12 @@ class DirectPlayTest {
         }
         assertTrue(a != b)
         // 默认随机源同样是 10 位数字串（不再写死 1234567890）
-        assertTrue(qqGuid().matches(Regex("[1-9][0-9]{9}")))
+        assertTrue(
+            qqGuid().let { guid ->
+                guid.length == 10 && guid.first() in '1'..'9' &&
+                    guid.all { it in '0'..'9' }
+            },
+        )
     }
 
     // ------------------------------------------------------------ 酷狗直连

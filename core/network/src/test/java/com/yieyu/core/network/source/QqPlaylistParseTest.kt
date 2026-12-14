@@ -8,10 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * QQ 歌单 cdinfo 解析。样本结构来自 2026-12-11 匿名实测响应（已脱敏：
- * 歌单名/昵称/曲目均为虚构，字段形态与真实响应一致）。
- */
+/** QQ 歌单 cdinfo 解析。样本结构来自 2026-12-11 匿名实测响应（已脱敏：歌单名/昵称/曲目均为虚构，
+ * 字段形态与真实响应一致）。 */
 class QqPlaylistParseTest {
 
     private val json = Json { ignoreUnknownKeys = true }

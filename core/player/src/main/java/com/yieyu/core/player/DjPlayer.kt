@@ -87,22 +87,8 @@ data class DjState(
         }
 }
 
-/**
- * DJ 双碟混音台：两台独立 ExoPlayer 真混音（系统混音器叠加），
- * 交叉推子走 C++ 等功率增益律（[NativeDjMix]，中点不凹陷），
- * 每碟挂 [SpectrumAudioProcessor] 抽头实时测 BPM（与主播放器同一
- * 内核），缓存特征先行显示、实测置信够了再覆盖。
- *
- * 对齐辅助：tempo 推子 ±8% 黑胶式变速变调（PlaybackParameters
- * speed=pitch=ratio）；「同步」把目标碟速度比设到两碟 BPM 相等，
- * 超程如实报不可达（贴边 + 界面标注差多少），不假装对齐。
- * 不做自动 beatgrid 相位锁定——本地分析只有 BPM 没有拍点相位，
- * 假装锁相位是假功能；界面给 BPM 差与推子，用户耳朵对拍。
- *
- * 与主播放器互斥同双耳：任一碟播 → 主播放器暂停；主播放器被
- * 重新播放 → DJ 让路停止。播放器懒创建、[stopAll] 释放，内存
- * 不常驻。不进 MediaSession/通知栏（坐下来玩的模式，如实说明）。
- */
+/** DJ 双碟混音台：两台独立 ExoPlayer 真混音（系统混音器叠加），
+ * 交叉推子走 C++ 等功率增益律（[NativeDjMix]，中点不凹陷）。 */
 @Singleton
 class DjPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -256,10 +242,8 @@ class DjPlayer @Inject constructor(
         applyTempo(deck)
     }
 
-    /**
-     * 把 [deck] 的 BPM 对齐到另一碟。返回说明文案（对齐了/超程差多少/
-     * BPM 还没测出来），界面原样显示，不假装。
-     */
+    /** 把 [deck] 的 BPM 对齐到另一碟。返回说明文案（对齐了/超程差多少/BPM 还没测出来），界面原样显示，
+     * 不假装。 */
     fun syncToOther(deck: DjDeck): String {
         val other = if (deck == DjDeck.A) DjDeck.B else DjDeck.A
         val targetBpm = _state.value.deck(other).effectiveBpm

@@ -7,10 +7,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 纯 JVM 逻辑测试：参数校验、歌词解码/分组、无 so 时的优雅降级。
- * 这些路径以前要么不校验（越界进 JNI），要么吞异常无法区分。
- */
+/** 纯 JVM 逻辑测试：参数校验、歌词解码/分组、无 so 时的优雅降级。这些路径以前要么不校验（越界进 JNI），
+ * 要么吞异常无法区分。 */
 class NativeBridgeLogicTest {
 
     // ---- NativeValidate ----

@@ -20,37 +20,36 @@ import kotlinx.coroutines.flow.asStateFlow
 internal object CookieHeaders {
 
     /** "a=1; b=2" → 有序 map；同名后者覆盖 */
-    fun parse(header: String?): LinkedHashMap<String, String> {
-        val out = LinkedHashMap<String, String>()
-        header?.split(';')?.forEach { part ->
-            val eq = part.indexOf('=')
-            if (eq > 0) {
-                val name = part.substring(0, eq).trim()
-                val value = part.substring(eq + 1).trim()
-                if (name.isNotEmpty()) out[name] = value
+    fun parse(header: String?): LinkedHashMap<String, String> =
+        header.orEmpty().split(';').mapNotNull { part ->
+            part.indexOf('=').takeIf { it > 0 }?.let { eq ->
+                part.substring(0, eq).trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { name -> name to part.substring(eq + 1).trim() }
             }
-        }
-        return out
-    }
+        }.toMap(LinkedHashMap())
 
-    /**
-     * 把响应 Set-Cookie 头合并进现有 cookie。只取 name=value 段，
-     * 属性（Domain/Path/Expires…）不进请求头；值为空或已过期删除指令视为删 cookie。
-     */
+    /** 把响应 Set-Cookie 头合并进现有 cookie。只取 name=value 段，
+     * 属性（Domain/Path/Expires…）不进请求头；值为空或已过期删除指令视为删 cookie。 */
     fun merge(
         existing: String?,
         setCookieHeaders: List<String>,
     ): String {
-        val map = parse(existing)
-        for (header in setCookieHeaders) {
+        val map = setCookieHeaders.mapNotNull { header ->
             val first = header.substringBefore(';')
-            val eq = first.indexOf('=')
-            if (eq <= 0) continue
-            val name = first.substring(0, eq).trim()
-            val value = first.substring(eq + 1).trim()
-            val deleted = value.isEmpty() || value == "deleted" ||
-                header.contains("Max-Age=0", ignoreCase = true)
-            if (deleted) map.remove(name) else map[name] = value
+            first.indexOf('=').takeIf { it > 0 }?.let { eq ->
+                val name = first.substring(0, eq).trim()
+                val value = first.substring(eq + 1).trim()
+                val deleted = value.isEmpty() || value == "deleted" ||
+                    header.contains("Max-Age=0", ignoreCase = true)
+                Triple(name, value, deleted)
+            }
+        }.fold(parse(existing)) { acc, (name, value, deleted) ->
+            acc.also {
+                value.takeUnless { deleted }
+                    ?.let { present -> acc[name] = present }
+                    ?: acc.remove(name)
+            }
         }
         return format(map)
     }
@@ -62,13 +61,8 @@ internal object CookieHeaders {
         parse(header)[name]?.takeIf { it.isNotEmpty() }
 }
 
-/**
- * 平台账号登录态的唯一存储：EncryptedSharedPreferences（Keystore 支撑），
- * 单独一个文件，与普通偏好/备份完全隔离（备份白名单根本不读它）。
- *
- * cookie 只通过 [cookieHeaderFor] 按 host 后缀白名单 + https 才发得出去；
- * 解析网关 / CDN / 明文 http 永远拿不到。
- */
+/** 平台账号登录态的唯一存储：EncryptedSharedPreferences（Keystore 支撑），单独一个文件，
+ * 与普通偏好/备份完全隔离（备份白名单根本不读它）。 */
 @Singleton
 class PlatformAccountStore @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -95,10 +89,8 @@ class PlatformAccountStore @Inject constructor(
         _credentialUses.value = _credentialUses.value + (platform to use)
     }
 
-    /**
-     * 按用途取 cookie：用途被用户关掉就当没有登录态（匿名走），
-     * 这是解析/同步两条路共用的唯一门控点，不许各调用方自己记。
-     */
+    /** 按用途取 cookie：用途被用户关掉就当没有登录态（匿名走），这是解析/同步两条路共用的唯一门控点，
+     * 不许各调用方自己记。 */
     fun cookieForPurpose(platform: MusicPlatform, purpose: CredentialPurpose): String? =
         when {
             credentialUse(platform).allows(purpose) -> cookie(platform)
@@ -151,20 +143,15 @@ class PlatformAccountStore @Inject constructor(
         ))
     }
 
-    /**
-     * 只更新昵称/附属标识，不动 cookie 与登录时间（探活回填）。
-     * 调用方都是探活/带登录态请求成功后才调，所以一并清落盘的
-     * expired 标志：只改内存态不清标志，进程重启又读回 EXPIRED，
-     * 自愈路径是坏的（进设置页看一眼好了、重启又过期）。
-     */
+    /** 只更新昵称/附属标识，不动 cookie 与登录时间（探活回填）。 */
     fun updateProfile(
         platform: MusicPlatform,
         nickname: String?,
         extras: Map<String, String> = emptyMap(),
     ) {
-        if (cookie(platform) == null) return
+        cookie(platform) ?: return
         prefs?.edit()?.apply {
-            if (nickname != null) putString(key(platform, "nickname"), nickname)
+            nickname?.let { putString(key(platform, "nickname"), it) }
             putBoolean(key(platform, "expired"), false)
             extras.forEach { (k, v) -> putString(key(platform, "x.$k"), v) }
             apply()
@@ -177,7 +164,7 @@ class PlatformAccountStore @Inject constructor(
     }
 
     fun markExpired(platform: MusicPlatform) {
-        if (cookie(platform) == null) return
+        cookie(platform) ?: return
         prefs?.edit()?.putBoolean(key(platform, "expired"), true)?.apply()
         _accounts.value = _accounts.value + (platform to
             account(platform).copy(state = PlatformAccountState.EXPIRED))
@@ -197,23 +184,24 @@ class PlatformAccountStore @Inject constructor(
         _accounts.value = _accounts.value + (platform to PlatformAccount(platform))
     }
 
-    /**
-     * 白名单注入判定：https + host 命中某平台自有域名后缀 + 该平台已登录
-     * （过期态不发，免得拿死 cookie 触发风控）才返回 Cookie 头值。
-     */
+    /** 白名单注入判定：https + host 命中某平台自有域名后缀 + 该平台已登录（过期态不发，
+     * 免得拿死 cookie 触发风控）才返回 Cookie 头值。 */
     fun cookieHeaderFor(
         host: String,
         scheme: String,
         purpose: CredentialPurpose,
     ): String? {
-        if (!scheme.equals("https", ignoreCase = true)) return null
         val normalized = host.lowercase()
-        for ((platform, suffixes) in COOKIE_HOST_SUFFIXES) {
-            if (suffixes.none { normalized == it || normalized.endsWith(".$it") }) continue
-            if (account(platform).state != PlatformAccountState.LOGGED_IN) return null
-            return cookieForPurpose(platform, purpose)
-        }
-        return null
+        return COOKIE_HOST_SUFFIXES.entries
+            .firstOrNull { (_, suffixes) ->
+                suffixes.any { normalized == it || normalized.endsWith(".$it") }
+            }
+            ?.key
+            ?.takeIf {
+                scheme.equals("https", ignoreCase = true) &&
+                    account(it).state == PlatformAccountState.LOGGED_IN
+            }
+            ?.let { cookieForPurpose(it, purpose) }
     }
 
     private fun loadAll(): Map<MusicPlatform, PlatformAccount> =
@@ -262,11 +250,8 @@ class PlatformAccountStore @Inject constructor(
     companion object {
         private const val PREFS_NAME = "platform_accounts"
 
-        /**
-         * cookie 可发往的域名后缀（平台自有域名）。
-         * 注意不含解析网关与任何 CDN；QQ 的 musickey 走 musicu 请求体，
-         * 这里的 cookie 头只是给 y.qq.com 系接口的补充。
-         */
+        /** cookie 可发往的域名后缀（平台自有域名）。注意不含解析网关与任何 CDN；
+         * QQ 的 musickey 走 musicu 请求体，这里的 cookie 头只是给 y.qq.com 系接口的补充。 */
         val COOKIE_HOST_SUFFIXES: Map<MusicPlatform, List<String>> = mapOf(
             MusicPlatform.NETEASE to listOf("music.163.com"),
             MusicPlatform.QQ to listOf("y.qq.com"),

@@ -9,19 +9,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.put
 
-/**
- * QQ音乐：正式搜索匿名不可用（实测 2026-12-11：旧 soso 接口 500 空响应，
- * 新 musicu 接口返回成功但空结果），只有 smartbox 联想匿名可用。
- *
- * 未登录时是**降级搜索**：单曲只有 songmid/歌名/歌手名（约 4 条、无分页、
- * 无专辑/时长/封面——smartbox 不给 albummid，封面拼法成立也拼不出）。
- * UI 必须明示「降级搜索（信息不全）」，见 [MusicPlatform.capabilityNote]。
- *
- * 登录后（设置→平台账号）解锁全量搜索：musicu 接口把 musickey 放请求体
- * `comm.authst`（不是 cookie 头），字段齐全、可分页。musickey 只从加密
- * 存储读、只发往 u.y.qq.com，不进日志。
- * 歌词接口匿名可用，但必须带 Referer（缺失回 -1310）。
- */
+/** QQ音乐：正式搜索匿名不可用（实测 2026-12-11：旧 soso 接口 500 空响应，
+ * 新 musicu 接口返回成功但空结果），只有 smartbox 联想匿名可用。 */
 @Singleton
 class QqSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -43,10 +32,7 @@ class QqSearchProvider @Inject constructor(
                 }
             if (full != null) return full
             // 全量搜索失败只降级 smartbox，绝不标记过期：搜索不是探活，
-            // 弱网/5xx/非 JSON 等瞬时失败与 musickey 真过期长得一模一样，
-            // 持久标记会把 cookie 完好的登录态关死、直连连请求都不发
-            // （原本能听变听不了）。真过期由直连 retcode=104009 如实报错。
-            // 后续页如实空（smartbox 无分页，不能拿同一批冒充下一页）
+            // 弱网/5xx/非 JSON 等瞬时失败与 musickey 真过期长得一模一样，持久标记会把 cookie 完好的登录态关死。
             if (pageNo > 1) return PlatformSearchPage(emptyList(), 0)
         } else if (pageNo > 1) {
             // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
@@ -142,9 +128,7 @@ class QqSearchProvider @Inject constructor(
     )
 }
 
-// ---------------------------------------------------------------------------
 // 纯函数解析（单测直接喂实测样本）
-// ---------------------------------------------------------------------------
 
 internal fun parseQqSmartboxSongs(root: JsonObject): List<PlatformSong> {
     val data = root["data"] as? JsonObject ?: return emptyList()
@@ -187,12 +171,7 @@ internal fun parseQqLyric(root: JsonObject): PlatformLyric? {
     return lyric.takeUnless { it.isEmpty }
 }
 
-/**
- * musicu 全量搜索解析（登录态）。结构：
- * req_0.data.body.song.list[]（mid/name/singer[]/album/interval），
- * 总数在 req_0.data.meta.sum 或 body.song.totalnum。
- * 接口拒绝（code 非 0）返回 null，调用方降级 smartbox（不标记过期）。
- */
+/** musicu 全量搜索解析（登录态）。 */
 internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
     if ((root.int("code") ?: 0) != 0) return null
     val req = root["req_0"] as? JsonObject ?: return null

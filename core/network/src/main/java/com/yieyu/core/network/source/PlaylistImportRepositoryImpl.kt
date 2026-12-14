@@ -17,30 +17,7 @@ import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/**
- * 歌单导入的数据层：只读元数据，匿名接口，不带任何 cookie/登录态。
- *
- * 2026-12-11 本机匿名实测（只探元数据）：
- * - 网易云 `GET music.163.com/api/v6/playlist/detail?id=3778678`
- *   → HTTP 200，code=200，trackCount=200、trackIds 全量 200、tracks 只回 10 首；
- *   再按 trackIds 分批走已有 `/api/song/detail` 补全（3 个 id 实测回 3 首）。
- *   不存在的 id → HTTP 200 但 code=404「歌单不存在」。
- * - QQ `GET c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg
- *   ?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid=7011264340&format=json`
- *   （带 Referer: y.qq.com）→ HTTP 200，code=0，dissname/songnum=76，
- *   songlist 全量（mid/name/singer[]/album{mid,name}/interval 秒）。
- *   `song_begin/song_num` 分页有效（begin=70&num=10 → 回 6 首）。
- *   不存在的 id → code=10、cdlist 为空。
- * - QQ 专辑封面拼法 `y.gtimg.cn/music/photo_new/T002R300x300M000{albummid}.jpg`
- *   实测 HEAD 200 image/jpeg。
- *
- * - 酷狗公开歌单 `mobilecdn.kugou.com/api/v3/special/song` 匿名 status=1；
- *   酷我 `nplserver.kuwo.cn/pl.svc?op=getlistinfo` 匿名 result=ok；
- *   哔哩收藏夹 `x/v3/fav/resource/list` 公开协议（私密靠登录 cookie）。
- *
- * 边界如实：私密歌单匿名拿不到，失败原因原样给用户；
- * 导入后的播放走直连/网关通道链（QQ 需登录直连，见 DirectPlayResolver）。
- */
+/** 歌单导入的数据层：只读元数据，匿名接口，不带任何 cookie/登录态。 */
 @Singleton
 class PlaylistImportRepositoryImpl @Inject constructor(
     private val netease: NeteaseApi,
@@ -66,13 +43,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         }
     }
 
-    /**
-     * 酷狗歌单曲目。公开歌单（specialid）走 mobilecdn special/song
-     * （匿名实测 2026-12-11：status=1、total 与 hash/album_id 齐全；
-     * 该域名 https 不通、http 已在明文白名单，只传歌单 id 元数据）。
-     * 个人歌单（listid）公开接口查不到，登录后走 gateway 云歌单
-     * get_list_all_file（签名协议，待真机验证）；两条都失败如实报错。
-     */
+    /** 酷狗歌单曲目。 */
     private suspend fun fetchKugou(id: String): ImportedPlaylist {
         val songs = ArrayList<Song>()
         var declared = 0
@@ -147,11 +118,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             )
     }
 
-    /**
-     * 酷我歌单曲目：nplserver getlistinfo（匿名实测 2026-12-11：
-     * result=ok、total/musiclist 齐全）。私密/个人歌单靠 PlatformHttp
-     * 白名单带登录 cookie（nplserver.kuwo.cn 在 kuwo.cn 白名单内）。
-     */
+    /** 酷我歌单曲目：nplserver getlistinfo（匿名实测 2026-12-11：result=ok、
+     * total/musiclist 齐全）。 */
     private suspend fun fetchKuwo(id: String): ImportedPlaylist {
         val songs = ArrayList<Song>()
         var name: String? = null
@@ -193,11 +161,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         )
     }
 
-    /**
-     * 哔哩收藏夹曲目：x/v3/fav/resource/list（公开协议；私密收藏夹靠
-     * PlatformHttp 白名单带登录 cookie）。失效视频（attr 标记/标题
-     * 「已失效视频」）跳过并计入 missingCount，不导入播不了的条目。
-     */
+    /** 哔哩收藏夹曲目：x/v3/fav/resource/list（公开协议；
+     * 私密收藏夹靠 PlatformHttp 白名单带登录 cookie）。 */
     private suspend fun fetchBilibili(id: String): ImportedPlaylist {
         val songs = ArrayList<Song>()
         var name: String? = null
@@ -399,10 +364,8 @@ internal data class QqPlaylistPage(
     val songs: List<Song>,
 )
 
-/**
- * QQ cdinfo 响应解析（纯函数，单测喂脱敏样本）。
- * code != 0 或 cdlist 为空 → null（不存在/私密，调用方给人话）。
- */
+/** QQ cdinfo 响应解析（纯函数，单测喂脱敏样本）。code != 0 或 cdlist 为空 →
+ * null（不存在/私密，调用方给人话）。 */
 internal fun parseQqPlaylistPage(root: JsonObject): QqPlaylistPage? {
     val code = root.int("code") ?: 0
     if (code != 0) return null
@@ -473,12 +436,7 @@ internal fun parseKugouSpecialPage(root: JsonObject): Pair<Int, List<Song>>? {
     return (data.int("total") ?: songs.size).coerceAtLeast(songs.size) to songs
 }
 
-/**
- * 酷狗个人云歌单（gateway get_list_all_file，待真机验证）。
- * 结构按公开协议防御性解析：data.info[] / data.files[]，
- * 条目 hash/name/singername 或 filename 两种形态都认。
- * status!=1 返回 null，调用方把 error_code 如实给用户。
- */
+/** 酷狗个人云歌单（gateway get_list_all_file，待真机验证）。 */
 internal fun parseKugouCloudList(root: JsonObject, playlistId: String): ImportedPlaylist? {
     if (root.int("status") != 1) return null
     val data = root["data"] as? JsonObject ?: return null

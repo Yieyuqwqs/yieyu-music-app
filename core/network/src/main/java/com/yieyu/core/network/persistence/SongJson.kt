@@ -4,12 +4,8 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import kotlinx.serialization.Serializable
 
-/**
- * 歌曲的 JSON 形态。
- *
- * 抽出来是为了**只有一份**：用户库（收藏/歌单）和下载任务都要存 Song，
- * 各写一份 DTO 就会出现"库里能存的字段，下载记录里丢了"，而且改模型要改两处。
- */
+/** 歌曲的 JSON 形态。抽出来是为了只有一份：用户库（收藏/歌单）和下载任务都要存 Song，
+ * 各写一份 DTO 就会出现"库里能存的字段，下载记录里丢了"，而且改模型要改两处。 */
 @Serializable
 internal data class SongDto(
     // 字段都给默认值：一首歌的脏数据不能让整份用户库/下载列表解码失败全丢
@@ -47,23 +43,25 @@ internal fun Song.toDto(): SongDto = SongDto(
 )
 
 /** 脏数据（id 为空等）返回 null，由调用方过滤，而不是在这里抛异常 */
-internal fun SongDto.toDomainOrNull(): Song? {
-    if (id.isBlank()) return null
-    return Song(
-        id = id.trim(),
-        title = title.trim().ifBlank { "未命名" },
-        artist = artist.trim(),
-        album = album?.trim()?.ifBlank { null },
-        albumId = albumId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
-        artistId = artistId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
-        coverUrl = coverUrl?.trim()?.ifBlank { null },
-        durationMs = durationMs.coerceIn(0L, MAX_DURATION_MS),
-        source = platformOf(source),
-        platformAltId = platformAltId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
-        releaseYear = releaseYear?.takeIf { it in 1900..2100 },
-        tags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(4),
-    )
-}
+internal fun SongDto.toDomainOrNull(): Song? =
+    id.takeIf { it.isNotBlank() }?.let {
+        Song(
+            id = id.trim(),
+            title = title.trim().ifBlank { "未命名" },
+            artist = artist.trim(),
+            album = album?.trim()?.ifBlank { null },
+            albumId = albumId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+            artistId = artistId?.trim()?.takeIf { it.isNotBlank() && it != "0" },
+            coverUrl = coverUrl?.trim()?.ifBlank { null },
+            durationMs = durationMs.coerceIn(0L, MAX_DURATION_MS),
+            source = platformOf(source),
+            platformAltId = platformAltId?.trim()
+                ?.takeIf { it.isNotBlank() && it != "0" },
+            releaseYear = releaseYear?.takeIf { it in 1900..2100 },
+            tags = tags.map { it.trim() }
+                .filter { it.isNotEmpty() }.distinct().take(4),
+        )
+    }
 
 private const val MAX_DURATION_MS = 24L * 60 * 60 * 1000
 

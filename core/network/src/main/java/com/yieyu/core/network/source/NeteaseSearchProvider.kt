@@ -1,5 +1,6 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.lyric.WordLyricFormat
 import com.yieyu.core.domain.model.AlbumSummary
 import com.yieyu.core.domain.model.ArtistSummary
 import com.yieyu.core.domain.model.CatalogSearchPage
@@ -80,7 +81,8 @@ class NeteaseSearchProvider @Inject constructor(
         val result = PlatformLyric(
             lrc = lyric.lrc,
             translation = lyric.translation,
-            yrc = lyric.yrc,
+            word = lyric.yrc,
+            wordFormat = WordLyricFormat.YRC,
             roma = lyric.roma,
         )
         return result.takeUnless { it.isEmpty }

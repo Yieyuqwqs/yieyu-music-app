@@ -3,10 +3,8 @@ package com.yieyu.core.nativebridge
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * 动态范围扩展器参数纯逻辑测试（内核数值验证在
- * core/native/src/test/host/expander_host_test.cpp）。
- */
+/** 动态范围扩展器参数纯逻辑测试（内核数值验证在 core/native/src/test/host/
+ * expander_host_test.cpp）。 */
 class NativeExpanderLogicTest {
 
     @Test

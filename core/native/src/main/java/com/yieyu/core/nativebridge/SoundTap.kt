@@ -6,27 +6,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * 音频抽头的抽象。
- *
- * 为什么要抽接口：处理器的行为必须能在**纯 JVM 单测**里验证
- * （"不碰样本时逐字节一致"这条硬保证），而真正的实现要 JNI + .so。
- * 有了接口，测试可以注入一个假实现，把 Android/JNI 全部挡在外面。
- *
- * setter 统一返回 Boolean：true = 真的下发了，false = 这个抽头不支持/
- * 没就绪/参数被拒。默认实现返回 false，**不再静默丢设置**
- * （调用方据此判断）。
- */
+/** 音频抽头的抽象。为什么要抽接口：处理器的行为必须能在纯 JVM 单测里验证（"不碰样本时逐字节一致"这条硬保证），
+ * 而真正的实现要 JNI + .so。 */
 interface SoundTap : Closeable {
 
     val isReady: Boolean
 
-    /**
-     * 音频线程调用：一次处理一块 PCM16。
-     *
-     * @return true 表示已在 [output] 写好等长样本；false 表示这条路不可用，
-     *         调用方必须自己回退（绝不能被当作"处理成功但没数据"）
-     */
+    /** 音频线程调用：一次处理一块 PCM16。@return true 表示已在 [output] 写好等长样本；
+     * false 表示这条路不可用，调用方必须自己回退（绝不能被当作"处理成功但没数据"）； */
     fun feed(
         input: ByteBuffer,
         inputOffset: Int,
@@ -40,54 +27,41 @@ interface SoundTap : Closeable {
     /** UI 线程调用：取最新一帧频谱，返回写入的柱数；0 表示这帧没有新数据 */
     fun analyze(bins: FloatArray): Int
 
-    /**
-     * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。
-     * 从未启用时 mode=0 零延迟旁路；启用过后常驻约 46ms 延迟线保状态，
-     * 模式切换无跳变（取舍见 audio_engine.h）。
-     */
+    /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。从未启用时 mode=0 零延迟旁路；
+     * 启用过后常驻约 46ms 延迟线保状态，模式切换无跳变（取舍见 audio_engine.h）。 */
     fun setVocal(mode: Int, strength: Float): Boolean = false
 
-    /**
-     * 四段压缩 + 激励器（EQ 后、混响前）。enabled=false 完全旁路；
-     * 参数语义见 [NativeMultiband.Params]。
-     */
+    /** 四段压缩 + 激励器（EQ 后、混响前）。enabled=false 完全旁路；
+     * 参数语义见 [NativeMultiband.Params]。 */
     fun setMultiband(enabled: Boolean, params: NativeMultiband.Params): Boolean = false
 
-    /**
-     * 动态范围扩展器（EQ 后、多段压缩前）。enabled=false 完全旁路；
-     * 参数语义见 [NativeExpander.Params]。
-     */
+    /** 动态范围扩展器（EQ 后、多段压缩前）。enabled=false 完全旁路；
+     * 参数语义见 [NativeExpander.Params]。 */
     fun setExpander(enabled: Boolean, params: NativeExpander.Params): Boolean = false
 
-    /**
-     * 房间声学修正 EQ：31 段校正曲线（链尾独立 EQ31 实例）。
-     * enabled=false 淡出后逐字节直通；增益钳在 -12..+6dB。
-     */
+    /** 空气感激励（多段压缩后、混响前）。enabled=false 淡出后逐字节直通；强度 0..1。 */
+    fun setAir(enabled: Boolean, amount: Float): Boolean = false
+
+    /** 房间声学修正 EQ：31 段校正曲线（链尾独立 EQ31 实例）。enabled=false 淡出后逐字节直通；
+     * 增益钳在 -12..+6dB。 */
     fun setRoomEq(enabled: Boolean, gainsDb: FloatArray): Boolean = false
 
-    /**
-     * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1。
-     * 链尾处理；关闭/强度 0 且过渡完成时逐字节直通。
-     */
+    /** 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1。链尾处理；
+     * 关闭/强度 0 且过渡完成时逐字节直通。 */
     fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float): Boolean = false
 
     /** Crossfeed 串音：强度 0..1，0 = 关；中置/单声道内容恒等 */
     fun setCrossfeed(strength: Float): Boolean = false
 
-    /**
-     * 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。
-     * 声源绕头双耳渲染（ILD+ITD+头影低通）；关掉逐字节直通。
-     */
+    /** 8D 旋转：开关 + 速度 Hz（0.02..0.5）+ 强度 0..1。声源绕头双耳渲染（ILD+ITD+头影低通）；
+     * 关掉逐字节直通。 */
     fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float): Boolean = false
 
     /** 相位/电平分析快照（UI 线程节流调）；无新数据/不支持返回 null */
     fun analyzeStereo(): AnalyzerSnapshot? = null
 
-    /**
-     * 修复（去削波 + 降噪）：两项各开关+强度 0..1，链首处理。
-     * 从未启用时两项都关零延迟旁路；启用过后常驻约 46ms 延迟线
-     * 保状态，关掉逐字节直通（取舍见 audio_engine.h）。
-     */
+    /** 修复（去削波 + 降噪）：两项各开关+强度 0..1，链首处理。从未启用时两项都关零延迟旁路；
+     * 启用过后常驻约 46ms 延迟线保状态，关掉逐字节直通（取舍见 audio_engine.h）。 */
     fun setRestore(
         declipEnabled: Boolean,
         declipStrength: Float,
@@ -95,10 +69,8 @@ interface SoundTap : Closeable {
         denoiseStrength: Float,
     ): Boolean = false
 
-    /**
-     * R128 响度快照（增益前原始输入，非音频线程 2-4Hz 轮询）。
-     * null = 不可用，调用方冻结增益/显示未知，不许当静音。
-     */
+    /** R128 响度快照（增益前原始输入，非音频线程 2-4Hz 轮询）。null = 不可用，调用方冻结增益/显示未知，
+     * 不许当静音。 */
     fun loudnessSnapshot(): NativeLoudness.Snapshot? = null
 
     /** 假无损判决（增益/效果前原始输入）；不支持返回 UNKNOWN */
@@ -107,17 +79,12 @@ interface SoundTap : Closeable {
     /** 清空响度/假无损累积（切歌/seek） */
     fun resetAnalysis(): Boolean = false
 
-    /**
-     * 清空内部状态（ring/效果尾巴），seek/切歌时调，
-     * 防止上一段的残响与频谱串到下一段。
-     * @return true = 已清空；false = 不支持/不可用
-     */
+    /** 清空内部状态（ring/效果尾巴），seek/切歌时调，防止上一段的残响与频谱串到下一段。@return
+     * true = 已清空；false = 不支持/不可用； */
     fun flush(): Boolean = false
 
-    /**
-     * 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。
-     * 空 gainsDb = 全 0dB 清零。
-     */
+    /** 设置 31 段 EQ（P2-①）。enabled = false 时必须回到逐字节透传。空 gainsDb
+     * = 全 0dB 清零。 */
     fun setEq(enabled: Boolean, bands: Int, gainsDb: FloatArray): Boolean = false
 
     /** 挂上/摘掉"味精"（黑胶、胆机）。enabled=false 时必须完全旁路 */
@@ -141,11 +108,8 @@ interface SoundTap : Closeable {
     /** 装载脉冲响应；返回 false 表示这轮没有真 IR（混响会回退算法内核） */
     fun loadIr(wav: ByteArray): Boolean = false
 
-    /**
-     * 头追空间音频（HRTF 双耳渲染）。
-     * @return true = 真的可用；false = 这轮不可用（没链上 Steam Audio SDK），
-     *         调用方必须如实显示"不可用"，不要假装打开。
-     */
+    /** 头追空间音频（HRTF 双耳渲染）。@return true = 真的可用；
+     * false = 这轮不可用（没链上 Steam Audio SDK），调用方必须如实显示"不可用"，不要假装打开。 */
     fun setHrtf(enabled: Boolean): Boolean = false
 
     /** 头部朝向：右(3)+上(3)+前(3)，少于 9 个值拒绝；不可用时返回 false */
@@ -153,20 +117,7 @@ interface SoundTap : Closeable {
 
 }
 
-/**
- * 真正的实现：C 侧会话（audio_session.cpp）。
- *
- * 关键点：音频线程上只做 memcpy + 环形缓冲入队（见 yieyu_process_block），
- * **FFT 不在音频线程上跑** —— 这一点是照抄老项目 VisualizerTap 的做法。
- *
- * 并发：会话引用原子交换，所有入口先取本地副本；close/flush 与在途 feed
- * 的互斥由会话内部的句柄守卫保证（destroy 等在途 JNI 退出）。
- *
- * flush：native 暂无 session reset/flush 符号，这里用"重建会话 + 重放
- * 缓存设置"实现真清空（ring/EQ/混响尾巴全清）。自创建后
- * 没喂过数据时 flush 是空操作，避免 Media3 configure 后紧跟的 flush
- * 白白重建一次。若 native 后续提供 flush 符号，可在此切换实现。
- */
+/** 真正的实现：C 侧会话（audio_session.cpp）。 */
 class NativeSoundTap(
     private val sampleRate: Int,
     private val channels: Int,
@@ -210,6 +161,8 @@ class NativeSoundTap(
     private var multibandParams = NativeMultiband.Params()
     private var expanderEnabled = false
     private var expanderParams = NativeExpander.Params()
+    private var airEnabled = false
+    private var airAmount = NativeAir.DEFAULT_AMOUNT
     private var roomEqEnabled = false
     private var roomEqGains: FloatArray = FloatArray(31)
     private var headphoneEnabled = false
@@ -345,6 +298,17 @@ class NativeSoundTap(
         sessionRef.get()?.setExpander(expanderEnabled, expanderParams) ?: false
     }
 
+    override fun setAir(
+        enabled: Boolean,
+        amount: Float,
+    ): Boolean = synchronized(settingsLock) {
+        airEnabled = enabled
+        airAmount = NativeValidate.clampFinite(
+            amount, 0f, 1f, NativeAir.DEFAULT_AMOUNT,
+        )
+        sessionRef.get()?.setAir(airEnabled, airAmount) ?: false
+    }
+
     override fun setRoomEq(
         enabled: Boolean,
         gainsDb: FloatArray,
@@ -400,6 +364,7 @@ class NativeSoundTap(
         runCatching { session.setVocal(vocalMode, vocalStrength) }
         runCatching { session.setMultiband(multibandEnabled, multibandParams) }
         runCatching { session.setExpander(expanderEnabled, expanderParams) }
+        runCatching { session.setAir(airEnabled, airAmount) }
         // 房间校正重放：关着时新会话不建内核（零成本）
         runCatching { session.setRoomEq(roomEqEnabled, roomEqGains) }
         runCatching {

@@ -7,18 +7,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/**
- * 汽水音乐：`luna/pc/search/all` 单曲直搜匿名实测可用（2026-12-11，
- * result_groups 里 tracks 组字段齐全；search/track 空 body、
- * search/track_v2 回 ERR_INVALID_PARAM，都不走）。
- * search/all 无有效分页游标（next_cursor 实测为空），第 2 页起退回
- * 「搜歌单 → 歌单详情」展开，避免重复第一页冒充下一页。
- *
- * 封面需拼装：`urls[0] + uri + "~" + template_prefix +
- * "-crop-center:400:400.jpg"`（实测 200）。
- * 歌词匿名不可用（h5 track_v2 的 lyric 无 content），联想用歌单标题降级。
- * 播放直连见 [DirectPlayResolver]（版权曲目匿名只有试听，如实拦截）。
- */
+/** 汽水音乐：`luna/pc/search/all` 单曲直搜匿名实测可用2026-12-11，
+ * result_groups 里 tracks 组字段齐全；search/track 空 body。 */
 @Singleton
 class QishuiSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -40,8 +30,7 @@ class QishuiSearchProvider @Inject constructor(
             val songs = parseQishuiSearchAllTracks(root)
             if (songs.isNotEmpty()) {
                 val distinct = songs.distinctBy { it.id }.take(pageSize.coerceIn(1, 100))
-                // search/all 不给总数/游标：total 如实未知（0），
-                // 明确声明还有下一页（第 2 页走歌单展开），
+                // search/all 不给总数/游标：total 如实未知（0），明确声明还有下一页（第 2 页走歌单展开），
                 // 不合成相对 total 冒充绝对总数截断分页
                 return PlatformSearchPage(distinct, total = 0, hasMore = true)
             }
@@ -108,9 +97,7 @@ class QishuiSearchProvider @Inject constructor(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 纯函数解析（单测直接喂实测样本）
-// ---------------------------------------------------------------------------
 
 private fun qishuiPlaylistEntities(root: JsonObject): List<JsonObject> {
     val groups = root["result_groups"] as? JsonArray ?: return emptyList()

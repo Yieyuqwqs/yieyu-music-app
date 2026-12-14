@@ -2,23 +2,7 @@ package com.yieyu.core.nativebridge
 
 import java.nio.ByteBuffer
 
-/**
- * 假无损检测的 JNI 外壳（四层证据算法，内核在 `dsp/lossless.h`）。
- *
- * 用法：会话常驻一个实例；音频线程把**处理前的原始输入** [feed] 进来
- * （自己加的 EQ/混响不能把结论带偏）；UI 线程每秒 [report] 取判决；
- * 切歌时 [reset]，否则上一首的频谱会算到下一首头上。采样率变了就重建。
- *
- * 判决口径写死在内核（AUDIO-CORE.md 第八节），界面只展示 [Report.label]，
- * 不要另发明一套：label 永远带「大概率/疑似」，样本不足就说「还判不了」。
- *
- * 降级契约：so 未加载 / 缺符号 / 参数非法时构造**不抛异常**，
- * [isReady] 为 false，[report] 返回未知。采样率 <42000 能建但永远判未知
- * （奈奎斯特盖不住 19.5kHz 以上的判决区）。
- *
- * 缓冲区契约：direct + 小端；从 position 起读 [frames] 帧，
- * 字节数不得超过 remaining，否则返回 0 不进 JNI。
- */
+/** 假无损检测的 JNI 外壳（四层证据算法，内核在 `dsp/lossless.h`）。 */
 class NativeLossless(
     val sampleRate: Int,
 ) : AutoCloseable {
@@ -31,21 +15,14 @@ class NativeLossless(
     val fatalError: String? get() = guard.fatalError
 
     init {
-        if (NativeAudioBridge.isUsable && sampleRate in 8_000..384_000) {
-            try {
-                guard.install(nativeCreate(sampleRate))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
+            sampleRate in 8_000..384_000,
+        ) { nativeCreate(sampleRate) }
         guard.registerForCleanup(this)
     }
 
-    /**
-     * 音频线程：喂交错 PCM16，只累积不判决（预分配、零锁）。
-     * @param channels 1 单声道或 2 立体声（逐声道分析取最大，不下混防反相抵消）
-     * @return 消费的帧数；0 表示没喂进去（参数非法/缓冲不够/未就绪）
-     */
+    /** 音频线程：喂交错 PCM16，只累积不判决（预分配、零锁）。 */
     fun feed(input: ByteBuffer, frames: Int, channels: Int): Int {
         if (frames <= 0 || channels !in 1..2) return 0
         if (!NativeValidate.isUsableBuffer(input, writable = false)) return 0

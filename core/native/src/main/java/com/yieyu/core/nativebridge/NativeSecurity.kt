@@ -3,24 +3,7 @@ package com.yieyu.core.nativebridge
 import com.yieyu.core.domain.util.ObfuscatedStrings
 import java.io.File
 
-/**
- * 防泄露的 native 出口（C++：cpp/security_jni.cpp）。
- *
- * 三件事，全部「真机走 native、拿不到 .so 就 Kotlin 同义回退」：
- *   1. [decode]：与 [ObfuscatedStrings] 逐字节同算法的还原。盐的
- *      实际使用在 core:network（不依赖 native 模块，JVM 单测要跑），
- *      走纯 Kotlin；这里这份供 app 层自检与将来敏感常量使用，
- *      价值是让静态分析 dex 的人看不到完整还原逻辑——仅此而已，
- *      不假装 .so 里就保密（见 ObfuscatedStrings 的诚实边界）。
- *   2. [tracerPid]：/proc/self/status 的 TracerPid，非 0 = 正被 ptrace。
- *   3. [injectionMask]：/proc/self/maps 特征扫描（Frida/Xposed 等）。
- *      放 native 是因为 maps 读取在 Kotlin 层太显眼、太好 hook 掉
- *      返回值；native 里同样能被 hook，只是多一层成本。
- *
- * 失败口径与 NativeAudioBridge 一致：加载/缺符号只降级不崩溃。
- * 检测结果的处置（降级凭据 vs 只记日志）在 app 层 TamperCheck，
- * 这里只报事实。
- */
+/** 防泄露的 native 出口（C++：cpp/security_jni.cpp）。 */
 object NativeSecurity {
 
     /** maps 特征位：Frida（frida/gum-js） */

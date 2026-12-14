@@ -17,12 +17,8 @@ import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * [BackupRepository] 实现：组装/拆解各存储。
- *
- * 注意注入清单里**没有** RemoteApiSettings——备份代码连读密钥的机会都没有，
- * 白名单不只是文档承诺。主题背景图路径同理不进文件（见 [BackupCodec]）。
- */
+/** [BackupRepository] 实现：组装/拆解各存储。注意注入清单里没有
+ * RemoteApiSettings——备份代码连读密钥的机会都没有，白名单不只是文档承诺。 */
 @Singleton
 class BackupRepositoryImpl @Inject constructor(
     private val library: LibraryRepository,

@@ -8,12 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 合并逻辑的单测（P4-3 冷启动异步读盘的配套）。
- *
- * 这块要是错了后果很重：冷启动瞬间用户点了收藏，而读盘还没回来，
- * 落盘时如果用"内存优先"直接覆盖，磁盘上整个老库就没了。
- */
+/** 合并逻辑的单测（P4-3 冷启动异步读盘的配套）。这块要是错了后果很重：冷启动瞬间用户点了收藏，而读盘还没回来，
+ * 落盘时如果用"内存优先"直接覆盖，磁盘上整个老库就没了。 */
 class LibraryMergeTest {
 
     private fun song(id: String) = Song(

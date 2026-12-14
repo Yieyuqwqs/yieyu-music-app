@@ -1,10 +1,4 @@
 // 歌词居中纯数学主机验证（不依赖 Android/JNI）。
-//
-// 跑法（仓库根目录）：
-//   g++ -std=c++17 -O2 -I core/native/src/main/cpp
-//       core/native/src/test/host/lyric_center_host_test.cpp -o /tmp/lyric_center_test
-//   /tmp/lyric_center_test
-// 全部断言过返回 0 并打印 PASS；任一不过打印 FAIL 明细并返回 1。
 #include <cmath>
 #include <cstdint>
 #include <cstdio>

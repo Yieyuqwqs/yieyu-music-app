@@ -2,63 +2,28 @@ package com.yieyu.core.network.source
 
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.util.ObfuscatedStrings
+import com.yieyu.core.domain.util.TextScan
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.serialization.json.JsonObject
 
-/**
- * 酷狗官方 Web 播放协议 `wwwapi.kugou.com/play/songinfo`（签名路径）。
- *
- * 用途：登录（尤其 VIP）账号的出链——高音质档优先走它，标准档
- * 付费曲目（playInfo 回「需要付费」）也靠它按权益出链。m 端
- * playInfo 匿名只有 128k、付费曲目直接「需要付费」；Web 端
- * songinfo 带用户自己的 cookie + token/userid/dfid 参数时，
- * 服务端按账号权益给 play_url
- * （320k/无损以曲目与权益为准，实际码率如实回报，不冒充）。
- *
- * 签名（公开 Web 协议，与扫码登录同一 Web 盐）：参数按 key 排序拼
- * `k=v`，前后夹盐后 MD5 大写。盐是酷狗 Web 客户端的公开签名盐
- * （非用户凭据、非他人 API key）；token/userid/dfid 只从本机加密
- * 存储读、只发往 wwwapi.kugou.com（https + [PlatformHttp] 的
- * kugou.com 后缀白名单逐跳重判 cookie，绝不发解析网关/CDN）。
- *
- * 实测（2026-12-11 匿名）：签名请求得到结构化 JSON，但回
- * status=0、err_code=30020（SSA 风控验证，data 只有 SSA-CODE/
- * SSA-HMID/privilege/is_publish，无 play_url）——匿名无 dfid 指纹
- * 时过不了，这是服务端风控而非签名错误（错签名对照组同样 30020，
- * appid 换 1001 则回 20010 参数拒绝）。因此本路径只在已登录时走
- * （跳转登录的官方页面 cookie 里带 dfid），与 playInfo 互为回退；
- * 付费曲目无权益时如实报错，不绕付费墙、不伪造指纹过 SSA。
- * VIP 账号出链（含数字 album_audio_id 作 encode 参数）待真机验证。
- */
+/** 酷狗官方 Web 播放协议 `wwwapi.kugou.com/play/songinfo`（签名路径）。 */
 internal object KugouWwwapi {
 
     // 盐不明文进 dex：密文与还原见 ObfuscatedStrings（公开协议盐，只抬扒取成本）
     private val WEB_SALT: String get() = ObfuscatedStrings.kugouWebSalt
 
-    /**
-     * 歌曲随身带的 alt id → encode_album_audio_id 参数值；不可用
-     * 返回 null，调用方降级 playInfo，绝不发空值/占位值去签名。
-     *
-     * 来源核查（2026-12-12）：搜索（mobilecdn）与歌单导入给的是
-     * 数字 album_audio_id，随歌存为 platformAltId；Web 端同名字段
-     * 的编码形态（encode_album_audio_id）是字母数字串。两种形态
-     * 都原样透传由服务端判定——本机不做编解码猜测；但空串、
-     * "0" 占位、带空白/符号的脏数据（老数据/跨平台串填）一律
-     * 判不可用，不让它冒充 id 发出去换一个无意义的风控拒绝。
-     */
+    /** 歌曲随身带的 alt id → encode_album_audio_id 参数值；不可用返回 null，
+     * 调用方降级 playInfo，绝不发空值/占位值去签名。 */
     fun encodeAlbumAudioIdOrNull(raw: String?): String? =
-        raw?.trim()?.takeIf { it.isNotEmpty() && it != "0" && ID_SHAPE.matches(it) }
+        raw?.trim()?.takeIf {
+            it.isNotEmpty() && it != "0" &&
+                TextScan.allMatch(it, 1, Int.MAX_VALUE) { char ->
+                    TextScan.isAlnum(char) || char == '_' || char == '-'
+                }
+        }
 
-    private val ID_SHAPE = Regex("[0-9A-Za-z_-]+")
-
-    /**
-     * 签名后的完整 URL。[encodeAlbumAudioId] 须先经
-     * [encodeAlbumAudioIdOrNull] 校验（空/占位值在此直接拒绝，
-     * 不拼出一个注定被服务端打回的签名请求）；[dfid]/[token]/
-     * [userid] 来自用户自己的登录 cookie，缺失时 dfid="-"、
-     * token=""、userid="0"（与 Web 端匿名形态一致，服务端据此判权益）。
-     */
+    /** 签名后的完整 URL。 */
     fun signedUrl(
         encodeAlbumAudioId: String,
         dfid: String,
@@ -105,12 +70,8 @@ internal data class KugouSongInfoResult(
     val errCode: Int?,
 )
 
-/**
- * songinfo 响应解析：`data.play_url` 非空且合法才算拿到；
- * SSA（err_code=30020）/付费无权益时 play_url 为空，返回拒绝码
- * 由上层回退 playInfo。试听流（timelength 明显短于曲目时长）
- * 绝不冒充全曲，同样按拒绝处理。
- */
+/** songinfo 响应解析：`data.play_url` 非空且合法才算拿到；
+ * SSA（err_code=30020）/付费无权益时 play_url 为空，返回拒绝码由上层回退 playInfo。 */
 internal fun parseKugouSongInfo(
     root: JsonObject,
     expectedDurationMs: Long,

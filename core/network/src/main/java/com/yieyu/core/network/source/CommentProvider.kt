@@ -14,27 +14,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/**
- * 歌曲评论（只读）：各平台匿名公开接口直连，走 [PlatformHttp]
- * （登录 cookie 仍按域名白名单注入，匿名也能读，不绕登录/付费、不嵌密钥）。
- *
- * 2026-12-11 匿名实测（每平台少量样本）：
- * - 网易云 `music.163.com/api/v1/resource/comments/R_SO_4_{id}`：200，
- *   hotComments（仅 offset=0）/comments/total/more，offset+limit 分页通。
- * - QQ `c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg`：topid 必须是
- *   数字 songid（传 songmid 回空列表）；songmid 先经
- *   `fcg_play_single_song.fcg` 匿名换数字 id（或用搜索时存下的 altId），
- *   之后 hot_comment/comment/commenttotal/morecomment，pagenum 分页通。
- * - 酷我 `comment.kuwo.cn/com.s?...&digest=15&sid={id}`：200，
- *   hot_comments/comments/comments_counts，start+count 分页通。
- * - 哔哩 `api.bilibili.com/x/v2/reply?type=1&oid={aid}&sort=2`：首页热门通
- *   （top_replies/replies/page.count）；reply/main 回 -352、pn>1 与 sort=0
- *   回空页、view 换 aid 回 412，所以只接「搜索时存下 aid 的热门首页」，
- *   无 aid（老数据）如实 Unsupported，不猜 aid。
- * - 酷狗：mcomment 回 Access Deny、comment.service 断连，剩下的是要
- *   客户端签名的接口——不伪造签名，如实 Unsupported。
- * - 汽水/JOOX/番茄：无可用匿名公开评论接口，Unsupported。
- */
+/** 歌曲评论（只读）：各平台匿名公开接口直连，走 [PlatformHttp] （登录 cookie 仍按域名白名单注入，
+ * 匿名也能读，不绕登录/付费、不嵌密钥）。 */
 @Singleton
 class CommentProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -105,10 +86,8 @@ class CommentProvider @Inject constructor(
         return parseQqComments(root).toResult()
     }
 
-    /**
-     * QQ 评论的 topid 是数字 songid，歌曲 id 是 songmid——两种形态不能混用。
-     * 搜索时存下的 altId 优先；没有就匿名换算一次并缓存。
-     */
+    /** QQ 评论的 topid 是数字 songid，歌曲 id 是 songmid——两种形态不能混用。搜索时存
+     * 下的 altId 优先；没有就匿名换算一次并缓存。 */
     private suspend fun qqNumericId(song: Song): String? {
         song.platformAltId?.takeIf { it.isNotBlank() && it != "0" }?.let { return it }
         val mid = song.id.trim()
@@ -166,10 +145,8 @@ class CommentProvider @Inject constructor(
         if (isEmpty) CommentResult.Empty(total) else CommentResult.Page(this)
 }
 
-// ---------------------------------------------------------------------------
-// 纯函数解析（单测直接喂实测样本截断构造的 JSON）
-// 业务码非成功抛 SourceError：被风控/被拒不能伪装成「没有评论」。
-// ---------------------------------------------------------------------------
+// 纯函数解析（单测直接喂实测样本截断构造的 JSON）业务码非成功抛 SourceError：
+// 被风控/被拒不能伪装成「没有评论」。
 
 internal fun parseNeteaseComments(root: JsonObject): CommentPage {
     val code = root.int("code")
@@ -296,9 +273,7 @@ internal fun parseBilibiliComments(root: JsonObject): CommentPage {
     )
 }
 
-// ---------------------------------------------------------------------------
 // 归一：所有平台共用同一套规则，不在各解析器里各写一份特判
-// ---------------------------------------------------------------------------
 
 private fun objects(root: JsonObject?, key: String): List<JsonObject> =
     ((root?.get(key)) as? JsonArray)

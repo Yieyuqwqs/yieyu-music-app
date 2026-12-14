@@ -11,18 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 频谱抽头的"不吃声音"证明（第三版）。
- *
- * 抽头的真实实现要 JNI + .so，所以在纯 JVM 里用假实现替换，
- * 只验证处理器本身的契约——这些契约错了，真机上就是"有进度、没声音"：
- *
- * 1. 抽头可用 → 由抽头写输出，且输入必须被消费
- * 2. 抽头不可用 / 未配置 → **Kotlin 侧字节直传**，输出必须与输入逐字节一致
- * 3. 抽头抛异常 → 熔断并回退，之后不再调用抽头
- * 4. 默认不允许改样本（applyGain=false）
- * 5. 没有抽头时 analyze 返回 0，不抛异常
- */
+/** 频谱抽头的"不吃声音"证明（第三版）。 */
 class SpectrumAudioProcessorTest {
 
     private val pcm16Stereo = AudioProcessor.AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT)

@@ -8,15 +8,8 @@ import java.io.OutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 通过 SAF（用户选定的目录）读写文件。
- *
- * 为什么不走 MediaStore：项目的红线就是不碰 MediaStore。SAF 还有个附带好处——
- * 不需要任何存储权限，用户授权哪个目录就只能写哪个目录。
- *
- * 用 DocumentsContract 而不是 DocumentFile：后者要多引一个依赖，
- * 而且它对"追加写"这件事没有任何帮助，一样要自己开文件描述符。
- */
+/** 通过 SAF（用户选定的目录）读写文件。为什么不走 MediaStore：
+ * 项目的红线就是不碰 MediaStore。 */
 @Singleton
 class SafStorage @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -36,26 +29,20 @@ class SafStorage @Inject constructor(
             val projection = arrayOf(DocumentsContract.Document.COLUMN_SIZE)
             context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 // COLUMN_SIZE 可能为 null，getLong 对 null 返回 0，会把已有文件误判成空文件
-                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0).coerceAtLeast(0L) else null
+                cursor.takeIf { it.moveToFirst() && !it.isNull(0) }
+                    ?.getLong(0)?.coerceAtLeast(0L)
             }
         }.getOrNull()
     }
 
-    /**
-     * 打开写入口。
-     *
-     * [append] = true 时尝试以追加模式打开（断点续传）；提供方不支持的话返回 null，
-     * 由调用方改用 append = false 从头写。**不在这里悄悄降级**：
-     * 静默从头下会让用户以为续传生效了，其实流量翻倍。
-     */
+    /** 打开写入口。[append] = true 时尝试以追加模式打开（断点续传）；提供方不支持的话返回 null，
+     * 由调用方改用 append = false 从头写。 */
     fun open(treeUri: Uri, name: String, mime: String, append: Boolean): Sink? {
         if (append) {
             val existing = findChild(treeUri, name)
             if (existing != null) {
                 val size = existingSize(treeUri, name) ?: 0L
                 // "wa" = write + append，ContentResolver 原生支持。
-                // 之前用 FileOutputStream(pfd.fileDescriptor, true) 在编译期解析不到构造器，
-                // 而且就算能过，也要自己管 FileDescriptor 的生命周期——用系统 API 更省事。
                 val output = runCatching {
                     context.contentResolver.openOutputStream(existing, "wa")
                 }.getOrNull()
@@ -83,11 +70,8 @@ class SafStorage @Inject constructor(
     /** 目录根下一层的一个文件：名字 + 可打开的 Uri + 真实大小 */
     data class ChildFile(val name: String, val uri: Uri, val sizeBytes: Long)
 
-    /**
-     * 目录根下一层的文件清单。查不到（没授权/提供方挂了）返回 null，
-     * 与「目录是空的」严格区分——把未知报成 0 占用是假数。
-     * 只看根下一层：下载文件都写在根下，子目录是用户自己的东西，不统计也不碰。
-     */
+    /** 目录根下一层的文件清单。查不到（没授权/提供方挂了）返回 null，
+     * 与「目录是空的」严格区分——把未知报成 0 占用是假数。只看根下一层：下载文件都写在根下，子目录是用户自己的东西，不统计也不碰。 */
     fun listChildFiles(treeUri: Uri): List<ChildFile>? = runCatching {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(
             treeUri,

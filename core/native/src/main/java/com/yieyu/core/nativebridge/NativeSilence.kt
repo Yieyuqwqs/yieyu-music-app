@@ -3,17 +3,7 @@ package com.yieyu.core.nativebridge
 import java.io.Closeable
 import java.nio.ByteBuffer
 
-/**
- * 首尾静音检测（同一内核）：只给检测结果，跳过/裁剪由播放器接。
- *
- * 两道门限：[minSilenceMs]——首/尾静音短于它不建议裁（结果回 0 / total）；
- * [confirmMs]——内容须持续响过它才算开始/结束，静音里的孤立爆点不会
- * 提前终止首部静音。边界误差 < [windowMs]，且不剪进内容。
- *
- * 未知语义：开头/结尾还没测到时对应结果为 null（seek 到中间先播，
- * 两头都未知），播放器应等测到再决定跳过，不要把 null 当 0。
- * 阈值与门限可后改（格峰值都留着），改完重新 [snapshot] 即可。
- */
+/** 首尾静音检测（同一内核）：只给检测结果，跳过/裁剪由播放器接。 */
 class NativeSilence(
     val totalFrames: Long,
     val sampleRate: Int,
@@ -30,24 +20,21 @@ class NativeSilence(
     val fatalError: String? get() = guard.fatalError
 
     init {
-        if (NativeAudioBridge.isUsable &&
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
             totalFrames > 0 &&
             NativeValidate.validRateChannels(sampleRate, channels) &&
-            minSilenceMs >= 0 && confirmMs >= 0 && windowMs in 1..1000
+            minSilenceMs >= 0 &&
+            confirmMs >= 0 &&
+            windowMs in 1..1000,
         ) {
-            try {
-                guard.install(
-                    nativeCreate(
-                        totalFrames, sampleRate, channels,
-                        NativeValidate.clampFinite(
-                            thresholdDbfs, -120f, 0f, DEFAULT_THRESHOLD_DBFS,
-                        ),
-                        minSilenceMs, confirmMs, windowMs,
-                    ),
-                )
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
+            nativeCreate(
+                totalFrames, sampleRate, channels,
+                NativeValidate.clampFinite(
+                    thresholdDbfs, -120f, 0f, DEFAULT_THRESHOLD_DBFS,
+                ),
+                minSilenceMs, confirmMs, windowMs,
+            )
         }
         guard.registerForCleanup(this)
     }
@@ -132,11 +119,8 @@ class NativeSilence(
     }
 }
 
-/**
- * 静音检测结果。null = 该端还没测到（未知）；
- * head=0 / tail=totalFrames = 已测且无需裁剪；
- * head=totalFrames 且 tail=0 = 全曲无持续内容。
- */
+/** 静音检测结果。null = 该端还没测到（未知）；head=0 / tail=totalFrames = 已测且无需裁剪；
+ * head=totalFrames 且 tail=0 = 全曲无持续内容。 */
 class SilenceSnapshot(
     val headSilenceEndFrame: Long?,
     val tailSilenceStartFrame: Long?,

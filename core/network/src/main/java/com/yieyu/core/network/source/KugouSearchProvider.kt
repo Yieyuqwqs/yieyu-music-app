@@ -1,5 +1,6 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.lyric.WordLyricFormat
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import javax.inject.Inject
@@ -8,17 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/**
- * 酷狗：公开搜索接口 `mobilecdn.kugou.com/api/v3/search/song`。
- *
- * 实测（2026-12-11）：https 连接被关（HTTP 000），只有 http 通；
- * 明文只对这一个域名在守卫层精确放行（见 CleartextPolicy 白名单与
- * network_security_config.xml），搜索只传关键词元数据、不带凭据。
- * 歌曲 id 用 `hash`（解析服务要的形态，归一时转小写）。
- * 封面 `trans_param.union_cover` 的 `{size}` 换 240 并升 https（HEAD 200）。
- * 联想 `searchtip.kugou.com`（https 可用）；歌词 `krcs.kugou.com` 两步
- * （search 拿 id+accesskey → download 拿 Base64 LRC），均匿名实测可用。
- */
+/** 酷狗：公开搜索接口 `mobilecdn.kugou.com/api/v3/search/song`。 */
 @Singleton
 class KugouSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -65,12 +56,23 @@ class KugouSearchProvider @Inject constructor(
                 "&duration=${song.durationMs.coerceAtLeast(0L)}&hash=${PlatformHttp.encode(hash)}"
             val searchRoot = http.getJsonObject(searchUrl, platform.label) ?: return null
             val candidate = parseKugouLyricCandidate(searchRoot) ?: return null
-            val downloadUrl = "https://krcs.kugou.com/download?ver=1&client=pc" +
+            // fmt=krc 拿逐字（实测 2026-12-14《山丘》91 行逐字）；解不出再退 fmt=lrc 行级
+            val base = "https://krcs.kugou.com/download?ver=1&client=pc" +
                 "&id=${PlatformHttp.encode(candidate.first)}" +
-                "&accesskey=${PlatformHttp.encode(candidate.second)}&fmt=lrc&charset=utf8"
-            val downloadRoot = http.getJsonObject(downloadUrl, platform.label) ?: return null
-            val lrc = parseKugouLyricContent(downloadRoot) ?: return null
-            PlatformLyric(lrc = lrc)
+                "&accesskey=${PlatformHttp.encode(candidate.second)}&charset=utf8"
+            val krcRoot = http.getJsonObject("$base&fmt=krc", platform.label)
+            val krc = krcRoot?.let { decodeKugouKrc(it) }
+            when {
+                krc != null -> PlatformLyric(
+                    word = krc,
+                    wordFormat = WordLyricFormat.KRC,
+                )
+                else -> {
+                    val lrcRoot = http.getJsonObject("$base&fmt=lrc", platform.label)
+                        ?: return null
+                    PlatformLyric(lrc = parseKugouLyricContent(lrcRoot) ?: return null)
+                }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -79,9 +81,7 @@ class KugouSearchProvider @Inject constructor(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 纯函数解析（单测直接喂实测样本）
-// ---------------------------------------------------------------------------
 
 internal fun parseKugouSearch(root: JsonObject): PlatformSearchPage {
     val data = root["data"] as? JsonObject ?: return PlatformSearchPage(emptyList(), 0)
@@ -139,3 +139,22 @@ internal fun parseKugouLyricContent(root: JsonObject): String? {
     }.getOrNull() ?: return null
     return decoded.takeIf { it.isNotBlank() }
 }
+
+/** KRC 解码：base64 后是 "krc1" 头 + 16 字节异或键 + zlib（实测形态，纯函数单测喂真样本）。 */
+internal fun decodeKugouKrc(root: JsonObject): String? {
+    val content = root.str("content") ?: return null
+    return runCatching {
+        val raw = java.util.Base64.getDecoder().decode(content)
+        require(raw.size > 4 && String(raw, 0, 4, Charsets.US_ASCII) == "krc1")
+        val xored = ByteArray(raw.size - 4) { i ->
+            (raw[i + 4].toInt() xor KRC_KEY[i % KRC_KEY.size].toInt()).toByte()
+        }
+        java.util.zip.InflaterInputStream(xored.inputStream())
+            .readBytes().toString(Charsets.UTF_8)
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+private val KRC_KEY = byteArrayOf(
+    0x40, 0x47, 0x61, 0x77, 0x5e, 0x32, 0x74, 0x47,
+    0x51, 0x36, 0x31, 0x2d, 0xce.toByte(), 0xd2.toByte(), 0x6e, 0x69,
+)

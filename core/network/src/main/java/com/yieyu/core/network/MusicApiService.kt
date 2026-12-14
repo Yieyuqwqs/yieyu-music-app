@@ -20,12 +20,8 @@ interface MusicApiService {
         platform: MusicPlatform,
     ): SearchResponseEntity
 
-    /**
-     * 取直链。
-     *
-     * [source] 必须是**这首歌自己的平台**；放在最后一个参数并给默认值，
-     * 老调用点（含单测里的假实现）不受影响。
-     */
+    /** 取直链。[source] 必须是这首歌自己的平台；放在最后一个参数并给默认值，
+     * 老调用点（含单测里的假实现）不受影响。 */
     suspend fun getPlayUrl(
         songId: String,
         quality: String,
@@ -59,10 +55,8 @@ interface MusicApiService {
     /** 该平台支持的搜索类型（UI 只展示这些）；默认只有歌曲 */
     fun searchKinds(platform: MusicPlatform): Set<SearchKind> = setOf(SearchKind.SONG)
 
-    /**
-     * 目录搜索（歌手/专辑/歌单）。平台未声明该类型时返回空页，
-     * 不发请求；真失败抛异常由上层转文案，不返回假空页冒充无结果。
-     */
+    /** 目录搜索（歌手/专辑/歌单）。平台未声明该类型时返回空页，不发请求；真失败抛异常由上层转文案，
+     * 不返回假空页冒充无结果。 */
     suspend fun searchCatalog(
         keyword: String,
         kind: SearchKind,

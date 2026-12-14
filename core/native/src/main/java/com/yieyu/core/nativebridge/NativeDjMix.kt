@@ -17,7 +17,7 @@ object NativeDjMix {
 
     /** x=-1 全 A，+1 全 B，0 等功率中点（各约 0.707） */
     fun crossfadeGains(x: Float): Gains {
-        val clamped = if (x.isFinite()) x.coerceIn(-1f, 1f) else 0f
+        val clamped = NativeValidate.clampFinite(x, -1f, 1f, 0f)
         if (NativeAudioBridge.isUsable) {
             try {
                 val out = FloatArray(2)

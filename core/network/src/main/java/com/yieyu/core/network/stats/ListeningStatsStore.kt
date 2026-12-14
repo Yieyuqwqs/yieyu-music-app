@@ -22,13 +22,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/**
- * 听歌统计落盘：SharedPreferences 里一份 JSON。
- *
- * 用 SharedPreferences 而不是 DataStore：写入已被上层节流到
- * 「切歌/暂停/每 30 秒」，apply() 异步落盘足够；启动同步读一次，
- * 统计页首帧就是真数据。读坏了退回空统计，绝不让首页因此崩掉。
- */
+/** 听歌统计落盘：SharedPreferences 里一份 JSON。 */
 @Singleton
 class ListeningStatsStore @Inject constructor(
     @ApplicationContext context: Context,

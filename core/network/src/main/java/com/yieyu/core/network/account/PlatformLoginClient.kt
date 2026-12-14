@@ -9,6 +9,7 @@ import com.yieyu.core.domain.repository.PlatformAccountRepository
 import com.yieyu.core.domain.repository.PlatformLoginException
 import com.yieyu.core.domain.repository.QrLoginSession
 import com.yieyu.core.domain.repository.QrPollResult
+import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.network.source.PlatformHttp
 import com.yieyu.core.network.source.SourceProtocol
 import com.yieyu.core.network.source.bool
@@ -31,19 +32,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-/**
- * 平台账号登录实现。端点均来自 2026-12-11 调研与匿名实测：
- * - 哔哩 / 网易云扫码端点实测 200 且结构确认；
- * - 酷狗扫码需 Web 签名，本机出口实测回 error_code=20010（签名/风控），
- *   按公开协议实现、服务端拒绝时如实把错误码给用户，不假装成功；
- * - 汽水扫码 2026-12-11 实测：只带 aid 必回 4031「当前版本过低」
- *   （服务端按旧 Mac 客户端判版本，与 version 参数无关）；带齐 PC 端
- *   公共参数（关键是 is_from_ttaccountsdk=1，见 [qishuiPassportQuery]）
- *   后 get_qrcode 回 success 出码、check_qrconnect 回 status=new；
- * - QQ ptlogin 本机出口超时，按 ptlogin→OAuth→musicu 公开链路实现。
- *
- * cookie 只进 [PlatformAccountStore]（加密存储），不进日志/异常文案。
- */
+/** 平台账号登录实现。 */
 @Singleton
 class PlatformLoginClient @Inject constructor(
     client: OkHttpClient,
@@ -298,17 +287,7 @@ class PlatformLoginClient @Inject constructor(
         }
     }
 
-    /**
-     * 汽水 passport 公共参数（PC 端形态，2026-12-11 逐项二分实测）：
-     * - 只带 aid、或只补 version_name/version_code（数字/点分）/sdk_version/
-     *   device_platform/channel 等，一律 4031「当前版本过低，需要 2.8.8+」；
-     * - 决定项是 is_from_ttaccountsdk=1：缺了服务端按旧 Mac 客户端判版本，
-     *   带上后 version_code 取 2.8.8 / 3.0.0 / 3.5.2 均出码（UA 无关）。
-     *   这里取现行 PC 端的 3.5.2，服务端将来抬门槛只改这一处；
-     * - next 缺失回 error_code=3，get_qrcode 与 check_qrconnect 都要带。
-     * 设备指纹类参数（device_id/msToken/x-tt-passport-* 头）实测非出码必需，
-     * 不造假指纹；真机若遇 error_code=7 限流，轮询按临时限流等待（见下）。
-     */
+    /** 汽水 passport 公共参数（PC 端形态，2026-12-11 逐项二分实测）：只带 aid。 */
     private fun qishuiPassportQuery(): String = queryOf(
         linkedMapOf(
             "aid" to "386088",
@@ -399,11 +378,8 @@ class PlatformLoginClient @Inject constructor(
         }
     }
 
-    /**
-     * 确认收尾：登录态可能在响应体（session_cookie/sessionid）、本次
-     * Set-Cookie，或要跟着 redirect_url 走一跳才下发。redirect 只跟
-     * https + 汽水自有域名，cookie 绝不发去别家。
-     */
+    /** 确认收尾：登录态可能在响应体（session_cookie/sessionid）、本次 Set-Cookie，
+     * 或要跟着 redirect_url 走一跳才下发。 */
     private suspend fun finishQishuiQr(
         session: QrLoginSession,
         data: JsonObject,
@@ -504,7 +480,7 @@ class PlatformLoginClient @Inject constructor(
         cookie = CookieHeaders.merge(cookie, authResp.setCookies)
         val location = authResp.header("Location")
             ?: return QrPollResult.Failed("QQ OAuth 没返回授权码，可改用跳转登录")
-        val code = Regex("[?&]code=([^&]+)").find(location)?.groupValues?.get(1)
+        val code = TextScan.queryParamValue(location, "code") { it != '&' }
             ?: return QrPollResult.Failed("QQ OAuth 授权码解析失败，可改用跳转登录")
         val musicu = raw(
             "POST",
@@ -644,12 +620,8 @@ class PlatformLoginClient @Inject constructor(
             )
     }
 
-    /**
-     * QQ 个人歌单：fcg_user_created_diss（自建，含「我喜欢」）+
-     * profile homepage 的 mydiss（收藏）。匿名实测 uin=0 回 code=2000/1000，
-     * 需登录 cookie；结构按公开协议解析，待真机验证。
-     * 只收带 dissid 的条目——cdinfo 导入认 dissid，dirid 冒充会导入失败。
-     */
+    /** QQ 个人歌单：fcg_user_created_diss（自建，
+     * 含「我喜欢」）+ profile homepage 的 mydiss（收藏）。 */
     private suspend fun qqMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.QQ)
         val uin = store.extra(MusicPlatform.QQ, "uin")
@@ -684,11 +656,8 @@ class PlatformLoginClient @Inject constructor(
         return distinct
     }
 
-    /**
-     * 酷狗个人歌单：gateway 云歌单 get_all_list（签名协议）。
-     * 匿名实测 error_code=20010；带 userid+token 待真机验证，
-     * 服务端拒绝时把 error_code 如实给用户。
-     */
+    /** 酷狗个人歌单：gateway 云歌单 get_all_list（签名协议）。匿名实测 error_code=20010；
+     * 带 userid+token 待真机验证，服务端拒绝时把 error_code 如实给用户。 */
     private suspend fun kugouMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.KUGOU)
         val userid = store.extra(MusicPlatform.KUGOU, "userid")
@@ -713,11 +682,7 @@ class PlatformLoginClient @Inject constructor(
             )
     }
 
-    /**
-     * 酷我个人歌单：www.kuwo.cn api 需要 csrf 头（值=kw_token cookie）。
-     * 匿名实测回 success=false「The request is illegal!」；
-     * 登录 cookie 里若带 kw_token 则可过，待真机验证。
-     */
+    /** 酷我个人歌单：www.kuwo.cn api 需要 csrf 头（值=kw_token cookie）。 */
     private suspend fun kuwoMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.KUWO)
         val csrf = CookieHeaders.value(cookie, "kw_token")
@@ -737,15 +702,8 @@ class PlatformLoginClient @Inject constructor(
             )
     }
 
-    /**
-     * 哔哩收藏夹：nav 拿 mid → created/list-all（自建，含默认收藏夹）+
-     * collected/list（收藏的别人的收藏夹，分页）。两类 id 都是 media_id，
-     * 导入都走 fav/resource/list。
-     * 匿名实测：nav code=-101/isLogin=false；created/collected 对任意
-     * up_mid 都回 code=0 但 data=null（隐私默认不公开），登录 cookie 后
-     * 结构按官方协议解析，待真机验证。collected 拉不到不拖垮自建列表
-     * （与 QQ 收藏歌单同策略）。
-     */
+    /** 哔哩收藏夹：nav 拿 mid → created/list-all（自建，
+     * 含默认收藏夹）+ collected/list（收藏的别人的收藏夹，分页）。 */
     private suspend fun bilibiliMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.BILIBILI)
         val headers = mapOf("Referer" to "https://space.bilibili.com/", "Cookie" to cookie)
@@ -948,11 +906,8 @@ internal enum class QishuiQrState {
     WAITING, SCANNED, EXPIRED, CONFIRMED, RATE_LIMITED, SECOND_VERIFY, FAILED,
 }
 
-/**
- * 判定顺序有讲究：error_code=2 是过期、status="2" 却是已扫码，
- * 先认 error_code 的过期/限流/二次验证，再认确认与扫码状态。
- * error_code=7 是临时限流（访问太频繁），绝不判失败，继续等。
- */
+/** 判定顺序有讲究：error_code=2 是过期、status="2" 却是已扫码，
+ * 先认 error_code 的过期/限流/二次验证，再认确认与扫码状态。 */
 internal fun qishuiQrState(
     errorCode: Int?,
     status: String?,
@@ -997,10 +952,9 @@ internal data class PtuiResult(
 
 /** ptuiCB('0','0','https://...check_sig...','0','登录成功！','昵称') */
 internal fun parsePtuiCallback(text: String): PtuiResult? {
-    val match = Regex("""ptuiCB\((.*)\)""", RegexOption.DOT_MATCHES_ALL)
-        .find(text) ?: return null
-    val args = Regex("""'((?:[^'\\]|\\.)*)'""").findAll(match.groupValues[1])
-        .map { it.groupValues[1].replace("\\'", "'") }.toList()
+    val body = ptuiCallbackBody(text) ?: return null
+    val args = quotedArgs(body)
+        .map { it.replace("\\'", "'") }
     if (args.isEmpty()) return null
     return PtuiResult(
         code = args.getOrElse(0) { "" },
@@ -1073,11 +1027,8 @@ internal fun parseQqProfilePlaylists(root: JsonObject?): List<OnlinePlaylist> {
     }
 }
 
-/**
- * 酷狗个人歌单（gateway get_all_list，待真机验证）：
- * data.info[]，listid/name/count；is_def 标记默认歌单（我喜欢）。
- * status!=1 返回 null，调用方把 error_code 如实给用户。
- */
+/** 酷狗个人歌单（gateway get_all_list，待真机验证）：data.info[]，
+ * listid/name/count；is_def 标记默认歌单（我喜欢）。 */
 internal fun parseKugouMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
     if (root == null || root.int("status") != 1) return null
     val data = root["data"] as? JsonObject ?: return null
@@ -1098,11 +1049,8 @@ internal fun parseKugouMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
     }
 }
 
-/**
- * 酷我个人歌单（www api myPlayList，待真机验证）：
- * success=true 时 data 为数组或 data.list[]，id/name/musicNum。
- * success!=true 返回 null。
- */
+/** 酷我个人歌单（www api myPlayList，待真机验证）：
+ * success=true 时 data 为数组或 data.list[]，id/name/musicNum。 */
 internal fun parseKuwoMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
     if (root == null) return null
     val success = (root["success"] as? kotlinx.serialization.json.JsonPrimitive)?.content
@@ -1129,12 +1077,8 @@ internal fun parseKuwoMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
     }
 }
 
-/**
- * 哔哩收藏夹条目（自建/收藏共用形态）：data.list[]，id=media_id
- * （导入走 fav/resource/list 认这个 id）；upper 是收藏夹主人，
- * 收藏的收藏夹靠它在列表里标明来源。匿名实测 data=null，
- * 登录后结构按官方协议，待真机验证。
- */
+/** 哔哩收藏夹条目（自建/收藏共用形态）：data.list[]，id=media_id （导入走 fav/
+ * resource/list 认这个 id）；upper 是收藏夹主人，收藏的收藏夹靠它在列表里标明来源。 */
 private fun parseBilibiliFavFolderItems(root: JsonObject?): List<OnlinePlaylist> {
     val list = (((root?.get("data") as? JsonObject)?.get("list")) as? JsonArray).orEmpty()
     return list.mapNotNull { element ->
@@ -1163,3 +1107,41 @@ internal fun parseBilibiliFavFolders(root: JsonObject?): List<OnlinePlaylist> =
 /** 哔哩收藏的收藏夹一页（collected/list）：data{count,list,has_more} */
 internal fun parseBilibiliCollectedFolders(root: JsonObject?): List<OnlinePlaylist> =
     parseBilibiliFavFolderItems(root)
+
+/**
+ * ptuiCB(…) 的括号内文：第一个 ptuiCB( 到全文最后一个 ) 之间
+ * （原贪婪 .* 口径，内文可含换行与嵌套括号）。
+ */
+private fun ptuiCallbackBody(text: String): String? {
+    val open = text.indexOf("ptuiCB(")
+    if (open < 0) return null
+    val start = open + "ptuiCB(".length
+    val close = text.lastIndexOf(')')
+    return if (close >= start) text.substring(start, close) else null
+}
+
+/**
+ * 单引号串逐个提取：串内 \x 转义对原样保留两字（转义字不能是行终止符），
+ * 未闭合的引号跳过、从其后继续找。
+ */
+private fun quotedArgs(body: String): List<String> =
+    TextScan.collect(body) { index ->
+        val end = quotedArgEnd(body, index)
+        (end + 1 to body.substring(index + 1, maxOf(end, index + 1)))
+            .takeIf { body[index] == '\'' && end >= 0 }
+    }.map { it.second }
+
+/** [open] 处单引号串的闭合引号下标，未闭合返回 -1 */
+private fun quotedArgEnd(body: String, open: Int): Int {
+    var index = open + 1
+    while (index < body.length) {
+        index = when {
+            body[index] == '\'' -> return index
+            body[index] == '\\' && index + 1 < body.length &&
+                !TextScan.isLineTerminator(body[index + 1]) -> index + 2
+            body[index] == '\\' -> return -1
+            else -> index + 1
+        }
+    }
+    return -1
+}

@@ -14,11 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * native 句柄并发守卫与门面参数校验：close 必须等在途入口退出才 destroy
- * （否则音频线程拿悬空指针进 JNI 是 use-after-free）、destroy 只跑一次、
- * LinkageError 致命停用而普通异常原样上抛；缓冲区/增益校验挡在 JNI 之前。
- */
+/** native 句柄并发守卫与门面参数校验：close 必须等在途入口退出才 destroy （否则音频线程拿
+ * 悬空指针进 JNI 是 use-after-free）、destroy 只跑一次。 */
 class NativeGuardTest {
 
     @Test
@@ -200,5 +197,68 @@ class NativeGuardTest {
         // 第 10 个值非有限不影响前 9 个朝向向量
         val extraNan = FloatArray(10) { 0f }.also { it[9] = Float.NaN }
         assertTrue(NativeValidate.isValidListener(extraNan))
+    }
+
+    @Test
+    fun installIf_conditionGatesCreateAndLinkageErrorDegrades() {
+        var created = 0
+        val skipped = NativeHandleGuard { }
+        skipped.installIf(false) { created++; 42L }
+        assertEquals(0, created)
+        assertFalse(skipped.isReady)
+        assertNull(skipped.fatalError)
+        val installed = NativeHandleGuard { }
+        installed.installIf(true) { created++; 42L }
+        assertEquals(1, created)
+        assertTrue(installed.isReady)
+        assertEquals(42L, installed.withHandle { it })
+        val broken = NativeHandleGuard { }
+        broken.installIf(true) { throw LinkageError("missing symbol") }
+        assertFalse(broken.isReady)
+        assertEquals("missing symbol", broken.fatalError)
+    }
+
+    private fun directBuffer(bytes: Int): ByteBuffer =
+        ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+    @Test
+    fun validate_pcm16ProcessContract() {
+        val input = directBuffer(64)
+        val output = directBuffer(64)
+        assertTrue(NativeValidate.validPcm16Process(input, output, 8, 2))
+        assertFalse(NativeValidate.validPcm16Process(input, output, 0, 2))
+        assertFalse(NativeValidate.validPcm16Process(input, output, 8, 0))
+        assertFalse(NativeValidate.validPcm16Process(input, output, 7, 2))
+        // 堆缓冲 / 大端 / 只读输出都挡
+        val heap = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN)
+        assertFalse(NativeValidate.validPcm16Process(heap, output, 8, 2))
+        val bigEndian = directBuffer(64).order(ByteOrder.BIG_ENDIAN)
+        assertFalse(NativeValidate.validPcm16Process(input, bigEndian, 8, 2))
+        assertFalse(
+            NativeValidate.validPcm16Process(input, output.asReadOnlyBuffer(), 8, 2),
+        )
+        // position 奇数不对齐样本；剩余字节不够整块也挡
+        val shifted = directBuffer(64).apply { position(1) }
+        assertFalse(NativeValidate.validPcm16Process(shifted, output, 8, 2))
+        assertFalse(NativeValidate.validPcm16Process(input, output, 64, 2))
+        assertTrue(NativeValidate.validPcm16Process(input, output, 32, 2))
+    }
+
+    @Test
+    fun validate_windowAndHiresProcessContracts() {
+        val input = directBuffer(64)
+        val output = directBuffer(64)
+        assertTrue(NativeValidate.validWindowProcess(input, output, 16, 4))
+        assertFalse(NativeValidate.validWindowProcess(input, output, 0, 4))
+        assertFalse(NativeValidate.validWindowProcess(input, output, 16, 0))
+        assertFalse(NativeValidate.validWindowProcess(input, output, 18, 4))
+        assertFalse(NativeValidate.validWindowProcess(input, output, 128, 4))
+        assertTrue(NativeValidate.validHiresProcess(input, 8, output, 16, 2))
+        assertFalse(NativeValidate.validHiresProcess(input, 0, output, 16, 2))
+        assertFalse(NativeValidate.validHiresProcess(input, 8, output, 0, 2))
+        assertFalse(NativeValidate.validHiresProcess(input, 8, output, 16, 0))
+        assertFalse(NativeValidate.validHiresProcess(input, 8, output, 64, 2))
+        assertEquals(1, NativeValidate.nativeFlag(true))
+        assertEquals(0, NativeValidate.nativeFlag(false))
     }
 }

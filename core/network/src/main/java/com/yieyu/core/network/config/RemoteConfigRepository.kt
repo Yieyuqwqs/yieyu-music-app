@@ -23,16 +23,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/**
- * 远程配置 = 本项目的「热更新」。
- *
- * 说明清楚这个能力的边界：**只热更配置，不热更代码**。
- * - 能改：解析服务地址 / 密钥（可选）/ 客户端搜索开关 / 公告 / 最低音质
- * - 不能改：任何逻辑、资源、布局 —— 那需要 Tinker 类方案，风险和成本都不是这个项目该背的
- *
- * 数据来自仓库里的 `remote/config.json`（或 `REMOTE_CONFIG_URL` 指定的地址），
- * 拉到后校验、落盘、下次启动直接用；拉不到就用上次成功的，再不行就用内置默认值。
- */
+/** 远程配置 = 本项目的「热更新」。说明清楚这个能力的边界：只热更配置，不热更代码。 */
 @Serializable
 data class RemoteConfig(
     val version: Int = 0,
@@ -42,10 +33,8 @@ data class RemoteConfig(
     val apiKey: String? = null,
     /** 客户端搜索总开关（紧急关闭用） */
     val searchEnabled: Boolean = true,
-    /**
-     * 按平台关搜索：填平台 apiValue（netease/qq/kugou/kuwo/bilibili…）。
-     * 某个平台接口整体挂了时只关它，不用把所有平台的搜索一起关掉。
-     */
+    /** 按平台关搜索：填平台 apiValue（netease/qq/kugou/kuwo/bilibili…）。某
+     * 个平台接口整体挂了时只关它，不用把所有平台的搜索一起关掉。 */
     val disabledSearchPlatforms: List<String>? = null,
     /** 公告，显示在设置页 */
     val note: String? = null,
@@ -163,8 +152,7 @@ class RemoteConfigRepository @Inject constructor(
 
     private fun fetch(): String {
         // 配置地址本身带路径（.../remote/config.json），不能走 normalizeBase 削路径，
-        // 只做 scheme 检查：远程配置能改解析地址和密钥，明文 http 拉取等于把这两样交给中间人，
-        // 所以只允许 https（本机/内网调试地址除外）。
+        // 只做 scheme 检查：远程配置能改解析地址和密钥。
         val target = url.trim()
         val uri = runCatching { java.net.URI(target) }.getOrNull()
         val host = uri?.host.orEmpty()

@@ -11,27 +11,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/**
- * JOOX：旧 Web 客户端接口直连（`api.joox.com/web-fcgi-bin/`）。
- *
- * 地区是硬门槛，不是参数问题：服务端按出口 IP 判地区版权，
- * 2026-12-12 内地出口匿名实测 `web_search?country=hk` 回
- * HTTP 200、`{"code":-2,"itemlist":[],"sum":0}`（各 country 均然）。
- * 因此：
- * - 不伪造 X-Forwarded-For / IP、不借他人 cookie、不走代理绕区；
- * - code=-2 明确抛「地区受限」，绝不返回空列表假装搜不到歌；
- * - country 取账号自己的地区（登录 cookie 的 reg_country），
- *   没有账号地区时用 Web 客户端默认 hk 并在报错里如实写明；
- * - 登录 cookie（wmid/session_key）只经 [PlatformHttp] 白名单
- *   发往 https 的 joox.com 后缀域名（api.joox.com 命中），
- *   直链 CDN / 解析网关拿不到。
- *
- * 字段形态按公开 Web 客户端结构防御性解析：搜索 `itemlist[]`，
- * 歌名/专辑/歌手名是 Base64（info1/info3/singer_list[].name），
- * 时长 playtime 秒；播放 `web_get_songinfo` 回 JSONP，
- * 直链字段 r320Url/r192Url/mp3Url/m4aUrl（可能还有 flacUrl）。
- * 大陆网络下这两条都会先撞 code=-2，服务区账号真机才能验通全链。
- */
+/** JOOX：旧 Web 客户端接口直连（`api.joox.com/web-fcgi-bin/`）。 */
 @Singleton
 class JooxSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -99,11 +79,8 @@ internal fun jooxRegionError(country: String, loggedIn: Boolean): SourceError =
             "需在港/东南亚等服务区网络下用服务区账号",
     )
 
-/**
- * country 取账号地区：登录 cookie 的 reg_country（两字母小写才认，
- * 防 cookie 里混入杂值拼进 URL）；没有时用 Web 客户端默认 hk。
- * 不按用户想搜的地区随便填——填了服务端也按 IP 判，假装没用。
- */
+/** country 取账号地区：登录 cookie 的 reg_country（两字母小写才认，
+ * 防 cookie 里混入杂值拼进 URL）；没有时用 Web 客户端默认 hk。 */
 internal fun jooxCountry(cookieHeader: String?): String {
     val reg = CookieHeaders.value(cookieHeader, "reg_country")
         ?.trim()?.lowercase()
@@ -113,13 +90,7 @@ internal fun jooxCountry(cookieHeader: String?): String {
 internal fun jooxLang(country: String): String =
     if (country == "hk" || country == "tw") "zh_TW" else "en"
 
-/**
- * web_get_songinfo 地址。旧 Web 客户端带 wmid 参数，这里只带
- * 自己 cookie 里的 wmid（发往 api.joox.com 本域）；session_key
- * 只走 Cookie 头（白名单注入），不进 URL 免得进日志。
- * s/u/c 三个旧参数的取值口径无公开确证，不编造。
- * songid/song_id 两种公开客户端写法都带（同值），服务端认哪个用哪个。
- */
+/** web_get_songinfo 地址。 */
 internal fun jooxSongInfoUrl(songId: String, country: String, wmid: String?): String {
     val base = "https://api.joox.com/web-fcgi-bin/web_get_songinfo" +
         "?country=$country&lang=${jooxLang(country)}" +
@@ -194,10 +165,8 @@ internal fun jooxText(value: String?): String? {
     return decoded.trim().takeIf { it.isNotEmpty() && it.none { c -> c == '�' } }
 }
 
-/**
- * web_get_songinfo 解析：按请求档位从高到低选服务端真给的直链，
- * 不改写文件名冒充更高码率。无直链时按登录态如实报错。
- */
+/** web_get_songinfo 解析：按请求档位从高到低选服务端真给的直链，
+ * 不改写文件名冒充更高码率。无直链时按登录态如实报错。 */
 internal fun parseJooxSongInfo(
     text: String,
     json: Json,

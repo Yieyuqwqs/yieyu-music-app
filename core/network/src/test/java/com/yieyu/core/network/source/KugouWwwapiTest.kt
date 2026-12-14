@@ -9,11 +9,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 酷狗 wwwapi songinfo 签名与解析纯函数。
- * 匿名实测形态（2026-12-11）：status=0、err_code=30020 SSA 风控，
- * data 无 play_url；成功形态按公开 Web 协议，VIP 出链待真机验证。
- */
+/** 酷狗 wwwapi songinfo 签名与解析纯函数。 */
 class KugouWwwapiTest {
 
     private val json = Json { ignoreUnknownKeys = true }

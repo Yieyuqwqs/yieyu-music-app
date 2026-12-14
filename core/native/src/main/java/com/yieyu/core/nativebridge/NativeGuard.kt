@@ -8,23 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 
-/**
- * native 句柄的并发守卫：所有 Native* 门面共用。
- *
- * ## 为什么不能只用 @Volatile + getAndSet(0)
- * `close()` 用 getAndSet(0) 后 destroy，只能保证 destroy 只跑一次；
- * 但音频线程可能**已经读到旧句柄、还没进 JNI**，destroy 抢先把对象释放，
- * 随后 feed 拿着悬空指针进 native —— 这是 use-after-free，不是竞态小毛病。
- * （除非 native 层做延迟回收/refcount，否则 Kotlin 侧必须自己互斥。）
- *
- * ## 做法
- * - 所有入口走 [withHandle]：持**读锁**进 JNI，多个入口可并发；
- * - [close] 持**写锁**：等所有在途入口退出后才 getAndSet(0) + destroy；
- * - 读锁无竞争时只是一次 CAS，不分配；close 稀有，短暂阻塞音频线程可接受
- *   （换歌/seek 本来就要重建管道）。
- * - JNI 抛 [LinkageError]（老 so 缺符号）视为致命：记录 [fatalError]、
- *   关闭句柄、后续入口直接失败，不再每帧重复抛。OOM 等 Error 不吞。
- */
+/** native 句柄的并发守卫：所有 Native* 门面共用。 */
 internal class NativeHandleGuard(
     private val destroy: (Long) -> Unit,
 ) {
@@ -43,15 +27,25 @@ internal class NativeHandleGuard(
         handle.set(created)
     }
 
+    /** 门面构造期唯一骨架：条件不成立（so 不可用/参数非法）不进 JNI；
+     * [create] 抛 LinkageError（缺符号等）记致命错误、对象以不可用降级。
+     * 条件在调用点求值（短路口径不变），[create] 只在条件成立时执行。 */
+    fun installIf(condition: Boolean, create: () -> Long) {
+        if (!condition) return
+        try {
+            install(create())
+        } catch (e: LinkageError) {
+            markFatal(e)
+        }
+    }
+
     /** 记录构造期致命错误（nativeCreate 缺符号等），对象以"不可用"降级 */
     fun markFatal(error: Throwable) {
         fatalError = error.message ?: error.javaClass.simpleName
     }
 
-    /**
-     * 持读锁执行 [block]；句柄为 0 / 已致命停用时返回 null（不进 JNI）。
-     * [block] 抛 LinkageError 时停用并关闭句柄，返回 null；其它异常原样上抛。
-     */
+    /** 持读锁执行 [block]；句柄为 0 / 已致命停用时返回 null（不进 JNI）。[block] 抛
+     * LinkageError 时停用并关闭句柄，返回 null；其它异常原样上抛。 */
     fun <T> withHandle(block: (Long) -> T): T? {
         var fatal = false
         lock.readLock().lock()
@@ -88,12 +82,7 @@ internal class NativeHandleGuard(
         }
     }
 
-    /**
-     * 兜底释放：owner 被 GC 回收而没显式 close 时，由回收线程 close 本守卫。
-     * minSdk 24 没有 java.lang.ref.Cleaner（API 33+），用 PhantomReference 自实现。
-     * 注意 [destroy] 绝不能捕获 owner，否则 owner 永远不可达不了、兜底永不触发；
-     * 各门面传的都是 companion 的 @JvmStatic external 引用，不捕获实例。
-     */
+    /** 兜底释放：owner 被 GC 回收而没显式 close 时，由回收线程 close 本守卫。 */
     fun registerForCleanup(owner: Any) {
         if (handle.get() != 0L) NativeReaper.register(owner, this)
     }
@@ -147,12 +136,7 @@ private object NativeReaper {
     }
 }
 
-/**
- * 门面统一的参数/缓冲区校验。原则：
- * - 非有限浮点（NaN/±Inf）一律回退到该参数的默认值（coerceIn 挡不住 NaN）；
- * - 缓冲区必须是 direct + 小端（native 按小端 PCM16 解释，大端静默错读）；
- * - offset/length 必须落在 [position, limit] 窗口内，防溢出写法，不进 JNI 就拒绝。
- */
+/** 门面统一的参数/缓冲区校验。 */
 internal object NativeValidate {
 
     const val MIN_SAMPLE_RATE = 8_000
@@ -185,21 +169,64 @@ internal object NativeValidate {
             buffer.order() == ByteOrder.LITTLE_ENDIAN &&
             (!writable || !buffer.isReadOnly)
 
-    /**
-     * [offset, offset+length) 是否完整落在 buffer 的 [position, limit] 窗口内。
-     * 用减法判界，offset+length 溢出 Int 也不会误判通过。
-     */
+    /** 布尔转 native 标志位：true = 1，false = 0（Boolean 序 false < true） */
+    fun nativeFlag(value: Boolean): Int = value.compareTo(false)
+
+    /** PCM16 门面 process 的统一入参契约（9 个门面共用，逐项与原四段
+     * 守卫等价）：样本数为正且整除声道数、双缓冲 direct 小端且输出可写、
+     * position 样本对齐（以样本为单位传 JNI）、剩余字节够整块。短路顺序
+     * 与原守卫一致：声道数非正时不做取模。 */
+    fun validPcm16Process(
+        input: ByteBuffer,
+        output: ByteBuffer,
+        sampleCount: Int,
+        channels: Int,
+    ): Boolean =
+        sampleCount > 0 && channels > 0 && sampleCount % channels == 0 &&
+            isUsableBuffer(input, writable = false) &&
+            isUsableBuffer(output, writable = true) &&
+            input.position() % 2 == 0 && output.position() % 2 == 0 &&
+            sampleCount.toLong() * 2L <= input.remaining() &&
+            sampleCount.toLong() * 2L <= output.remaining()
+
+    /** 无 offset 窗口型 process（Eq31）的统一入参契约：字节数为正且整除
+     * 帧字节数、双缓冲可用、剩余字节够整块。 */
+    fun validWindowProcess(
+        input: ByteBuffer,
+        output: ByteBuffer,
+        lengthBytes: Int,
+        frameBytes: Int,
+    ): Boolean =
+        lengthBytes > 0 && frameBytes > 0 && lengthBytes % frameBytes == 0 &&
+            isUsableBuffer(input, writable = false) &&
+            isUsableBuffer(output, writable = true) &&
+            lengthBytes <= input.remaining() &&
+            lengthBytes <= output.remaining()
+
+    /** 升频 process（Hires）的统一入参契约：入/出帧数与声道数为正、
+     * 双缓冲可用、双侧剩余字节够整帧。 */
+    fun validHiresProcess(
+        input: ByteBuffer,
+        inputFrames: Int,
+        output: ByteBuffer,
+        outCapacityFrames: Int,
+        channels: Int,
+    ): Boolean =
+        inputFrames > 0 && outCapacityFrames > 0 && channels > 0 &&
+            isUsableBuffer(input, writable = false) &&
+            isUsableBuffer(output, writable = true) &&
+            inputFrames.toLong() * channels.toLong() * 2L <= input.remaining() &&
+            outCapacityFrames.toLong() * channels.toLong() * 2L <= output.remaining()
+
+    /** offset, offset+length) 是否完整落在 buffer 的 position, limit
+     * 窗口内。用减法判界，offset+length 溢出 Int 也不会误判通过。 */
     fun rangeWithinWindow(buffer: ByteBuffer, offset: Int, length: Int): Boolean {
         if (length < 0 || offset < buffer.position() || offset > buffer.limit()) return false
         return length <= buffer.limit() - offset
     }
 
-    /**
-     * 无 offset 参数的 JNI 入口（Eq31/Hires）用的窗口契约：
-     * 从 position 起处理 [lengthBytes] 字节。position=0 时原样返回（零分配热路径）；
-     * position>0 时返回 slice（direct，地址已偏移），调用方已校验 length<=remaining。
-     * 注意 slice() 的 order 默认大端，必须显式设回小端。
-     */
+    /** 无 offset 参数的 JNI 入口（Eq31/Hires）用的窗口契约：
+     * 从 position 起处理 [lengthBytes] 字节。 */
     fun windowBuffer(buffer: ByteBuffer, lengthBytes: Int): ByteBuffer {
         if (buffer.position() == 0) return buffer
         val duplicate = buffer.duplicate()
@@ -209,10 +236,8 @@ internal object NativeValidate {
         return slice
     }
 
-    /**
-     * 31 段增益统一语义：空数组 = 全 0dB（清零，不是"保留旧值"）；
-     * 不足 31 补 0，超过截断；非有限段回退 0dB，有限段夹到 ±48dB。
-     */
+    /** 31 段增益统一语义：空数组 = 全 0dB（清零，不是"保留旧值"）；不足 31 补 0，超过截断；非有限段回退 0dB，
+     * 有限段夹到 ±48dB。 */
     fun sanitizeGains31(gainsDb: FloatArray): FloatArray {
         val out = FloatArray(31)
         val count = minOf(gainsDb.size, 31)

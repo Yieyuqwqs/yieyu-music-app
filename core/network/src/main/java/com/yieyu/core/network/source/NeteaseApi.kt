@@ -37,12 +37,7 @@ data class NeteaseArtistRef(val id: String?, val name: String)
 
 data class NeteasePage(val songs: List<NeteaseSong>, val total: Int)
 
-/**
- * 正文 + 译文 + 逐字（三条时间轴各自独立，交给上层自行对齐）。
- *
- * [yrc] 是网易云的逐字歌词：实测只有带 `yv=-1` 或走 `/api/song/lyric/v1` 时才返回，
- * 老接口 `/api/song/lyric` 不带这个参数就完全没有这个字段。
- */
+/** 正文 + 译文 + 逐字（三条时间轴各自独立，交给上层自行对齐）。 */
 data class NeteaseLyric(
     val lrc: String?,
     val translation: String?,
@@ -51,19 +46,7 @@ data class NeteaseLyric(
     val roma: String? = null,
 )
 
-/**
- * 搜索在客户端完成：直接调网易云公开接口，**不经过解析服务、不需要密钥**。
- *
- * | 用途 | 接口 |
- * | --- | --- |
- * | 搜索 | `GET /api/search/get?s=&type=1&limit=&offset=` |
- * | 封面 | `GET /api/song/detail?ids=[...]`（搜索接口只给 picId，所以要批量补） |
- * | 歌词 | `GET /api/song/lyric?id=&lv=-1&kv=-1&tv=-1` |
- * | 联想 | `GET /api/search/suggest/web?s=` |
- * | 热搜 | `GET /api/search/hot?type=1111`（匿名实测 200，2026-12-12） |
- *
- * 实测（本机 curl）：搜索 200 有结果、歌词 200、详情 200 带 picUrl。
- */
+/** 搜索在客户端完成：直接调网易云公开接口，不经过解析服务、不需要密钥。 */
 @Singleton
 class NeteaseApi @Inject constructor(
     client: OkHttpClient,
@@ -87,12 +70,8 @@ class NeteaseApi @Inject constructor(
         return page1.copy(songs = fillCovers(page1.songs))
     }
 
-    /**
-     * 真歌词搜索：type=1006 按歌词内容匹配（公开接口，匿名可用）。
-     * 返回形态与普通搜索同构（result.songs），复用同一解析与补封面。
-     * 接口若改版回空/非 JSON，如实回空页，上层会标该平台无结果，
-     * 不拿普通搜索结果冒充歌词命中。
-     */
+    /** 真歌词搜索：type=1006 按歌词内容匹配（公开接口，匿名可用）。返回形态与普通搜索同构（result.songs），
+     * 复用同一解析与补封面。 */
     suspend fun searchLyrics(fragment: String, pageSize: Int): NeteasePage {
         val kw = fragment.trim()
         if (kw.isEmpty()) return NeteasePage(emptyList(), 0)
@@ -105,11 +84,8 @@ class NeteaseApi @Inject constructor(
         return page.copy(songs = fillCovers(page.songs))
     }
 
-    /**
-     * 目录搜索（专辑 type=10 / 歌手 type=100 / 歌单 type=1000）：
-     * 与歌曲搜索同一公开接口、同一匿名口径，2026-12-14 实测三类均 200
-     * 有结果。失败抛 [SourceError]（与歌曲搜索一致，不返回假空页）。
-     */
+    /** 目录搜索（专辑 type=10 / 歌手 type=100 / 歌单 type=1000）：与歌曲搜索同一公开接口、
+     * 同一匿名口径，2026-12-14 实测三类均 200 有结果。 */
     suspend fun searchAlbums(
         keyword: String,
         page: Int,
@@ -183,10 +159,8 @@ class NeteaseApi @Inject constructor(
         return parseHotKeywords(body)
     }
 
-    /**
-     * 同时取正文与译文：网易云把译文放在 `tlyric`，以前只用了 `lrc`，译文白拿了。
-     * 这里把两份都返回，由上层用 C 解析器分别解析再按时间对齐。
-     */
+    /** 同时取正文与译文：网易云把译文放在 `tlyric`，以前只用了 `lrc`，译文白拿了。这里把两份都返回，
+     * 由上层用 C 解析器分别解析再按时间对齐。 */
     suspend fun lyric(songId: String): NeteaseLyric {
         val body = try {
             // v1 + yv=-1：这是拿到逐字歌词的条件（实测 2026-11-29）
@@ -233,14 +207,13 @@ class NeteaseApi @Inject constructor(
             covers.putAll(parseCovers(body))
         }
         return songs.map { song ->
-            if (song.cover.isNullOrBlank()) song.copy(cover = covers[song.id]) else song
+            song.copy(cover = covers[song.id])
+                .takeIf { song.cover.isNullOrBlank() } ?: song
         }
     }
 
-    // ---------------------------------------------------------- 在线目录
-    //
-    // 这几个是 P1 新增的：发现页 / 歌单 / 专辑 / 歌手 / 榜单。
-    // 全部只读、不需要密钥，和搜索一样是客户端直连公开接口。
+    // ------------------------------------------------------
+    // ---- 在线目录；这几个是 P1 新增的：发现页 / 歌单 / 专辑 / 歌手 / 榜单。
 
     suspend fun playlistDetail(id: String): NeteasePlaylistDetail? {
         val body = get("/api/v6/playlist/detail?id=${encode(id)}") ?: return null
@@ -269,12 +242,8 @@ class NeteaseApi @Inject constructor(
         return parseToplists(body)
     }
 
-    /**
-     * 按 id 批量取歌曲详情。
-     *
-     * 内部按 [DETAIL_BATCH] 切片：实测一次 50 个 id 稳定返回 50 首，再多就要看运气。
-     * 这是「歌单全量歌曲」那条 404 接口的替代路线。
-     */
+    /** 按 id 批量取歌曲详情。内部按 [DETAIL_BATCH] 切片：实测一次 50 个 id 稳定返回 50 首，
+     * 再多就要看运气。这是「歌单全量歌曲」那条 404 接口的替代路线。 */
     suspend fun songsByIds(ids: List<String>): List<NeteaseSong> {
         val wanted = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (wanted.isEmpty()) return emptyList()
@@ -304,11 +273,8 @@ class NeteaseApi @Inject constructor(
         return parseArtistDetail(body)
     }
 
-    /**
-     * 歌手百科分节（主要成就/代表作品…）。2026-12-12 实测
-     * `/api/artist/introduction?id=` 匿名可达；拉失败返回空，
-     * 百科是增益信息，不能让歌手页整页挂掉。
-     */
+    /** 歌手百科分节（主要成就/代表作品…）。2026-12-12 实测`/api/artist/
+     * introduction?id=` 匿名可达；拉失败返回空，百科是增益信息，不能让歌手页整页挂掉。 */
     suspend fun artistIntroduction(id: String): List<NeteaseWikiSection> {
         val body = try {
             get("/api/artist/introduction?id=${encode(id)}")
@@ -360,9 +326,7 @@ class NeteaseApi @Inject constructor(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 纯函数解析（放文件级，方便单测直接喂 JSON，不需要网络）
-// ---------------------------------------------------------------------------
 
 internal fun parseSearch(body: JsonObject): NeteasePage {
     val result = body["result"] as? JsonObject ?: return NeteasePage(emptyList(), 0)

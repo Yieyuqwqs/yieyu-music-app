@@ -7,10 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 各平台解析纯函数：样本来自 2026-12-11 匿名实测（已截断/脱敏，只留字段形态）。
- * 接口形态一变，这些测试先红，比用户搜不到再查便宜。
- */
+/** 各平台解析纯函数：样本来自 2026-12-11 匿名实测（已截断/脱敏，只留字段形态）。接口形态一变，这些测试先红，
+ * 比用户搜不到再查便宜。 */
 class PlatformProvidersTest {
 
     private val json = Json { ignoreUnknownKeys = true }

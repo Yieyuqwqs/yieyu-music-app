@@ -1,7 +1,10 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.util.asBit
+
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
+import com.yieyu.core.domain.util.TextScan
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
@@ -9,14 +12,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlin.math.roundToLong
 import kotlinx.serialization.json.JsonObject
 
-/**
- * 酷我：公开搜索接口 `search.kuwo.cn/r.s`（https，匿名实测 2026-12-11 可用）。
- *
- * 返回是**伪 JSON**（单引号、字段全大写），所以解析走字段提取而不是 JSON 解析器。
- * 歌曲 id 在 `MUSICRID=MUSIC_51685512`，解析服务要的是剥掉前缀的数字 id。
- * 专辑封面字段实测常为空，退到歌手图（`web_artistpic_short` + starheads 前缀，HEAD 200）。
- * 歌词走 `www.kuwo.cn/newh5/singles/songinfoandlrc`，匿名可用，lrclist 转 LRC。
- */
+/** 酷我：公开搜索接口 `search.kuwo.cn/r.s`（https，
+ * 匿名实测 2026-12-11 可用）。 */
 @Singleton
 class KuwoSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -67,30 +64,27 @@ class KuwoSearchProvider @Inject constructor(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 纯函数解析（单测直接喂实测样本）
-// ---------------------------------------------------------------------------
 
 internal fun parseKuwoSearch(text: String): PlatformSearchPage {
-    val total = Regex("""'TOTAL':'?(\d+)'?""").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val total = kuwoTotal(text)?.toIntOrNull() ?: 0
     // 按 MUSICRID 切段逐首提取字段：伪 JSON 里有嵌套对象，整份转 JSON 不可靠
-    val ridPattern = Regex("""'MUSICRID':'MUSIC_(\d+)'""")
-    val matches = ridPattern.findAll(text).toList()
+    val matches = kuwoMusicRids(text)
     // 每条记录以 {'AARTIST': 开头，用它切段，避免字段串到下一首
-    val itemStarts = Regex("""\{'AARTIST':""").findAll(text).map { it.range.first }.toList()
+    val itemStarts = literalOccurrences(text, "{'AARTIST':")
     val songs = matches.mapNotNull { match ->
-        val start = itemStarts.lastOrNull { it <= match.range.first } ?: match.range.first
-        val end = itemStarts.firstOrNull { it > match.range.first } ?: text.length
+        val start = itemStarts.lastOrNull { it <= match.first } ?: match.first
+        val end = itemStarts.firstOrNull { it > match.first } ?: text.length
         val segment = text.substring(start, end)
         fun field(name: String): String? =
-            Regex("""'$name':'([^']*)'""").find(segment)
-                ?.groupValues?.get(1)?.let { cleanKuwoText(it) }?.takeIf { it.isNotBlank() }
+            kuwoField(segment, name)
+                ?.let { cleanKuwoText(it) }?.takeIf { it.isNotBlank() }
         val name = field("SONGNAME") ?: field("NAME") ?: return@mapNotNull null
         val artist = field("ARTIST")
         val albumPic = field("web_albumpic_short")
         val artistPic = field("web_artistpic_short")
         PlatformSong(
-            id = match.groupValues[1],
+            id = match.second,
             name = name,
             artists = listOfNotNull(artist),
             album = field("ALBUM"),
@@ -101,7 +95,8 @@ internal fun parseKuwoSearch(text: String): PlatformSearchPage {
                 !albumPic.isNullOrBlank() ->
                     // 首段尺寸升到 300 取大图（实测 300 可用、500 是 404）
                     "https://img1.kuwo.cn/star/albumcover/" +
-                        albumPic.replace(Regex("^120/"), "300/")
+                        ("300/" + albumPic.drop(4))
+                            .takeIf { albumPic.startsWith("120/") } ?: albumPic
                 !artistPic.isNullOrBlank() -> "https://img1.kuwo.cn/star/starheads/$artistPic"
                 else -> null
             },
@@ -110,6 +105,46 @@ internal fun parseKuwoSearch(text: String): PlatformSearchPage {
     }.distinctBy { it.id }
     return PlatformSearchPage(songs, total.coerceAtLeast(0))
 }
+
+/** 'TOTAL':'123' / 'TOTAL':123 的数字原文，逐处标记试 */
+private fun kuwoTotal(text: String): String? =
+    TextScan.occurrences(text, "'TOTAL':").firstNotNullOfOrNull { at ->
+        var start = at + "'TOTAL':".length
+        start += (start < text.length && text[start] == '\'').asBit()
+        val end = TextScan.runEnd(text, start, TextScan::isDigit)
+        text.substring(start, end).takeIf { end > start }
+    }
+
+/** 'MUSICRID':'MUSIC_123' 各处：(出现下标, id) */
+private fun kuwoMusicRids(text: String): List<Pair<Int, String>> {
+    val marker = "'MUSICRID':'MUSIC_"
+    return TextScan.collect(text) { index ->
+        val start = index + marker.length
+        val end = TextScan.runEnd(text, start, TextScan::isDigit)
+        val valid = text.startsWith(marker, index) && end > start &&
+            end < text.length && text[end] == '\''
+        (end + 1 to text.substring(
+            minOf(start, text.length), minOf(end, text.length),
+        ))
+            .takeIf { valid }
+    }
+}
+
+/** 字面串的全部出现下标（不重叠） */
+private fun literalOccurrences(text: String, literal: String): List<Int> =
+    TextScan.collect(text) { index ->
+        (index + literal.length to index).takeIf {
+            text.startsWith(literal, index)
+        }
+    }.map { it.first }
+
+/** '字段名':'值' 的值（值不含单引号），逐处标记试 */
+private fun kuwoField(segment: String, name: String): String? =
+    TextScan.occurrences(segment, "'$name':'").firstNotNullOfOrNull { at ->
+        val start = at + name.length + 4
+        val close = segment.indexOf('\'', start)
+        segment.substring(start, maxOf(close, start)).takeIf { close >= 0 }
+    }
 
 internal fun cleanKuwoText(raw: String): String = raw
     .replace("&nbsp;", " ")

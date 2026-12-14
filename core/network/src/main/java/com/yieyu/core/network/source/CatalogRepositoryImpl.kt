@@ -15,16 +15,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.sync.withLock
 
-/**
- * 在线目录的数据层实现。
- *
- * 为什么不套 `MusicApiService` + 实体模型那一层：那层存在的原因是「解析直链」要走
- * 另一台服务、有成败语义要翻译。目录这几个接口是**纯客户端只读接口**，
- * 多一层 DTO 只是多一处能写错的地方，这里直接 [NeteaseApi] → 领域模型。
- *
- * [playlistSongs] 的 trackIds 单独缓存：一个 200 首歌单要翻 4 页，
- * 不缓存就会每翻一页都重新拉一次歌单头（白花三次请求）。
- */
+/** 在线目录的数据层实现。为什么不套 `MusicApiService` + 实体模型那一层：
+ * 那层存在的原因是「解析直链」要走另一台服务、有成败语义要翻译。 */
 @Singleton
 class CatalogRepositoryImpl @Inject constructor(
     private val netease: NeteaseApi,

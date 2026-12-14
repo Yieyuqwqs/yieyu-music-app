@@ -1,9 +1,7 @@
 package com.yieyu.core.nativebridge
 
-/**
- * 相位/电平分析快照（会话立体声抽头，内核 dsp/analyzer.h）。
- * 频谱柱走既有 spectrum 流；这里补相关系数/声像/中侧比/李萨如。
- */
+/** 相位/电平分析快照（会话立体声抽头，内核 dsp/analyzer.h）。频谱柱走既有 spectrum 流；
+ * 这里补相关系数/声像/中侧比/李萨如。 */
 data class AnalyzerSnapshot(
     val peakLDb: Float,
     val peakRDb: Float,

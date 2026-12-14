@@ -1,5 +1,6 @@
 package com.yieyu.core.network.source
 
+import com.yieyu.core.domain.lyric.WordLyricFormat
 import com.yieyu.core.domain.model.AlbumSummary
 import com.yieyu.core.domain.model.ArtistSummary
 import com.yieyu.core.domain.model.CatalogSearchPage
@@ -51,15 +52,8 @@ data class PlatformSong(
     val artist: String get() = artists.joinToString("/")
 }
 
-/**
- * 一页搜索结果。分页语义单一口径：
- * - [total] 是平台报的**绝对总数**；平台没给总数时为 0（未知），
- *   不许拿本页条数/合成相对数冒充——上层按绝对总数算 hasMore，
- *   相对数会把分页截断在半路。
- * - [hasMore] 非空 = provider 明确知道还有没有下一页（如汽水
- *   无总数无游标、靠歌单批次推进），上层优先信它；为空时上层
- *   按 total 推导，total 未知再退回满页估法。
- */
+/** 一页搜索结果。分页语义单一口径：[total] 是平台报的绝对总数；平台没给总数时为 0（未知），
+ * 不许拿本页条数/合成相对数冒充——上层按绝对总数算 hasMore，相对数会把分页截断在半路。 */
 data class PlatformSearchPage(
     val songs: List<PlatformSong>,
     val total: Int,
@@ -70,34 +64,23 @@ data class PlatformSearchPage(
 data class PlatformLyric(
     val lrc: String? = null,
     val translation: String? = null,
-    val yrc: String? = null,
+    /** 逐字原文（网易 YRC / 酷狗 KRC 明文），格式见 [wordFormat] */
+    val word: String? = null,
+    val wordFormat: WordLyricFormat? = null,
     val roma: String? = null,
 ) {
     val isEmpty: Boolean
         get() = lrc.isNullOrBlank() && translation.isNullOrBlank() &&
-            yrc.isNullOrBlank() && roma.isNullOrBlank()
+            word.isNullOrBlank() && roma.isNullOrBlank()
 }
 
-/**
- * 一个平台的客户端搜索能力。
- *
- * 分工不变：搜索 / 联想 / 歌词 / 封面在客户端直连公开接口（不带密钥），
- * id → 直链交给解析服务。每个平台一个实现，[MusicApiServiceImpl] 只做分发。
- *
- * 约定：
- * - [search] 失败抛 [SourceError]（带可给 UI 的 code/message），不返回假空列表；
- * - [suggest] / [lyric] 拿不到返回空/null，不抛业务异常（取消除外）；
- * - 歌曲 id 是**该平台自己的 id 形态**（QQ songmid、酷狗 hash、酷我数字 id…），
- *   平台隔离靠 [Song.source] 全链路携带，不往 id 里拼前缀污染解析。
- */
+/** 一个平台的客户端搜索能力。分工不变：搜索 / 联想 / 歌词 / 封面在客户端直连公开接口（不带密钥），
+ * id → 直链交给解析服务。 */
 interface PlatformSearchProvider {
     val platform: MusicPlatform
 
-    /**
-     * 本平台支持的搜索类型。默认只有歌曲；有真目录搜索接口的平台
-     * （目前网易云 type=10/100/1000 实测匿名可得）覆写声明，
-     * UI 只展示声明过的类型，不对不支持的平台发目录搜索请求。
-     */
+    /** 本平台支持的搜索类型。默认只有歌曲；有真目录搜索接口的平台（目前网易云 type=10/100/1000 实
+     * 测匿名可得）覆写声明， UI 只展示声明过的类型，不对不支持的平台发目录搜索请求。 */
     val supportedSearchKinds: Set<SearchKind> get() = setOf(SearchKind.SONG)
 
     suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage
@@ -123,10 +106,8 @@ interface PlatformSearchProvider {
         pageSize: Int,
     ): CatalogSearchPage<OnlinePlaylist> = CatalogSearchPage()
 
-    /**
-     * 按歌词片段搜。默认退回关键词搜索（多数平台没有歌词搜索接口，
-     * 命中校验在上层取词完成）；有真歌词搜索的平台（网易云）覆写。
-     */
+    /** 按歌词片段搜。默认退回关键词搜索（多数平台没有歌词搜索接口，命中校验在上层取词完成）；
+     * 有真歌词搜索的平台（网易云）覆写。 */
     suspend fun searchByLyric(fragment: String, pageSize: Int): PlatformSearchPage =
         search(fragment, page = 1, pageSize = pageSize)
 
@@ -139,28 +120,18 @@ interface PlatformSearchProvider {
     suspend fun lyric(song: Song): PlatformLyric? = null
 }
 
-/**
- * 平台公开接口的共享 HTTP 层：限长读、统一 UA、错误转 [SourceError]。
- *
- * 各平台接口形态五花八门（JSON / 伪 JSON / JSONP），所以这里只回原文，
- * 解析留给各 provider 的纯函数（可单测喂样本）。
- */
+/** 平台公开接口的共享 HTTP 层：限长读、统一 UA、错误转 [SourceError]。 */
 class PlatformHttp(
     client: OkHttpClient,
     private val json: Json,
     private val accountStore: PlatformAccountStore? = null,
-    /**
-     * 本实例请求拿登录 cookie 的用途：直连解析 RESOLVE，
-     * 搜索/歌单/元数据 SYNC_PLAYLISTS（默认）。用途被用户关掉时
-     * cookie 不注入、请求按匿名走（见 PlatformAccountStore）。
-     */
+    /** 本实例请求拿登录 cookie 的用途：直连解析 RESOLVE，
+     * 搜索/歌单/元数据 SYNC_PLAYLISTS（默认）。 */
     private val credentialPurpose: CredentialPurpose =
         CredentialPurpose.SYNC_PLAYLISTS,
 ) {
-    /**
-     * 关掉 OkHttp 自动重定向、手动跟：登录 cookie 必须每一跳按目标 host
-     * 重新判定白名单，自动重定向会把 Cookie 头原样带去跨域地址。
-     */
+    /** 关掉 OkHttp 自动重定向、手动跟：登录 cookie 必须每一跳按目标 host 重新判定白名单，
+     * 自动重定向会把 Cookie 头原样带去跨域地址。 */
     private val client: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
@@ -323,17 +294,8 @@ class PlatformHttp(
     }
 }
 
-/**
- * 可取消的 OkHttp 执行：协程取消时真取消 socket（call.cancel），
- * 而不是等阻塞 execute 跑完 callTimeout。
- *
- * 秒播的并行/对冲（QQ 三档、酷狗回退、网关梯子）靠它收尾：
- * 高档命中后取消其余档位必须立刻放行，否则 coroutineScope 会
- * 等被取消的阻塞请求自然结束，并行收益被吃掉；用户切歌同理。
- * [block] 在调用方上下文里读响应体（调用方负责切 IO），
- * 读期间取消也会关 socket 使读抛 IOException，调用方按协程
- * 是否已取消区分「取消」与「网络错误」。
- */
+/** 可取消的 OkHttp 执行：协程取消时真取消 socket（call.cancel），
+ * 而不是等阻塞 execute 跑完 callTimeout。 */
 internal suspend fun <T> OkHttpClient.executeCancellable(
     request: Request,
     block: (Response) -> T,
@@ -355,9 +317,8 @@ internal suspend fun <T> OkHttpClient.executeCancellable(
             }
         })
     }
-    // 读响应体是阻塞读：同样挂取消回调断 socket。不能用
-    // Job.invokeOnCompletion——默认只在 Job 最终完成时触发，
-    // 阻塞读不返回 Job 就不完成，取消传不到连接。
+    // 读响应体是阻塞读：同样挂取消回调断 socket。不能用 Job.invokeOnCompletion——默
+    // 认只在 Job 最终完成时触发，阻塞读不返回 Job 就不完成，取消传不到连接。
     return suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { call.cancel() }
         try {

@@ -11,36 +11,10 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * ExoPlayer 音频管线里的抽头（第三版）。
- *
- * ## 前两版为什么不行
- * 第一版把「频谱分析」和「主增益」混在一起，增益被恢复成 0 时整首歌被乘成静音；
- * 第二版修了增益，但**FFT 仍然在音频回调里通过 JNI 同步执行**，
- * 而且 `NativeAudioBridge` 的类初始化（System.loadLibrary）也是在音频线程上
- * 第一次触发的 —— 这足以把音频回调卡死。
- *
- * ## 这一版的做法（照抄老项目 VisualizerTap 的架构）
- * - 音频线程只做一件事：把这块 PCM 交给 [SoundTap]（C 侧：memcpy + 环形缓冲入队）
- * - FFT 由 UI 线程调 [analyze] 来取，音频线程完全不碰
- * - 抽头不可用 / 未配置 / 抛异常 → 一律退化为**Kotlin 侧字节直传**，
- *   这条回退路径不依赖任何 native 代码，保证"抽头永远吃不掉声音"
- *
- * ## 并发与熔断
- * - tap 引用原子交换；setter 的"存值+下发"与 configure 的"重放+发布"
- *   用同一把锁串行化，换歌重建时设置不会丢；音频线程不拿这把锁。
- * - feed 抛异常/连续失败 = 熔断直传，但**只熔断约 2 秒音频后自动重试**，
- *   任一 setter 下发也立即重试：旧实现熔断到下次 configure（同格式切歌
- *   不重 configure），一次瞬时故障让 EQ/混响整场静默失效、UI 还显示开着，
- *   是真机「EQ 和卷积不起作用」的共同失效路径。
- * - analyze 异常单独熔断分析路径，不连累播放；configure 新 tap 全部重置。
- * - 熔断状态只留在本处理器内部（[broken]/[analysisBroken]），不做运行时统计外写。
- */
+/** ExoPlayer 音频管线里的抽头（第三版）。 */
 class SpectrumAudioProcessor(
-    /**
-     * 抽头工厂。默认 null 表示"按需创建 C 侧会话"。
-     * 单测里注入假实现，就能在纯 JVM 上验证"不碰样本"这条硬保证。
-     */
+    /** 抽头工厂。默认 null 表示"按需创建 C 侧会话"。单测里注入假实现，
+     * 就能在纯 JVM 上验证"不碰样本"这条硬保证。 */
     private val tapFactory: (sampleRate: Int, channels: Int) -> SoundTap? = { rate, channels ->
         if (NativeAudioBridge.isUsable) NativeSoundTap(rate, channels) else null
     },
@@ -57,12 +31,8 @@ class SpectrumAudioProcessor(
     @Volatile
     var allowSampleModification: Boolean = false
 
-    /**
-     * USB DAC 直通旁路：整块逐字节复制，连分析都不喂。
-     * 关键在 24bit/Float：正常路径会转 PCM16 走效果链再转回（低 8 位被截），
-     * 直通时必须原样透传，否则"bit-perfect"是假的。代价是频谱/波形/
-     * 响度分析在直通期间冻结，界面如实标注。
-     */
+    /** USB DAC 直通旁路：整块逐字节复制，连分析都不喂。关键在 24bit/Float：
+     * 正常路径会转 PCM16 走效果链再转回（低 8 位被截），直通时必须原样透传，否则"bit-perfect"是假的。 */
     @Volatile
     var bypassEffects: Boolean = false
 
@@ -79,9 +49,8 @@ class SpectrumAudioProcessor(
         tapRef.get()?.let { tap -> runIsolated { tap.resetAnalysis() } }
     }
 
-    // ---- BPM + 调性（本处理器持有，不进 C 会话；与波形同理由）----
-    // 喂处理前原始输入（本处理器在 Sonic 之前，倍速/变调不污染估计）。
-    // 缓存命中时播放器关累积：只跑 onset 脉冲，不重复算 BPM/调性。
+    // ---- BPM + 调性（本处理器持有，不进 C 会话；与波形同理由）----喂处理前原始输入（本处理器在
+    // Sonic 之前，倍速/变调不污染估计）。
 
     private val tempoKeyRef = AtomicReference<NativeTempoKey?>(null)
 
@@ -149,11 +118,7 @@ class SpectrumAudioProcessor(
         tempoKeyRef.getAndSet(fresh)?.let { runIsolated { it.close() } }
     }
 
-    /**
-     * 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。
-     * 存值+下发与 configure 重放同锁，换歌重建会话不丢；
-     * 延迟取舍（未启用零延迟/启用后常驻 46ms）见 audio_engine.h。
-     */
+    /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。 */
     fun setVocal(mode: Int, strength: Float) {
         synchronized(settingsLock) {
             vocalMode = mode.coerceIn(
@@ -170,10 +135,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，强度 0..1。
-     * 存值+下发与 configure 重放同锁，换歌重建会话不丢。
-     */
+    /** 耳机校正 EQ：型号 id 见 [NativeHeadphoneEq.PROFILES]，
+     * 强度 0..1。存值+下发与 configure 重放同锁，换歌重建会话不丢。 */
     fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float) {
         synchronized(settingsLock) {
             headphoneEnabled = enabled
@@ -233,10 +196,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 8D 旋转：开关 + 速度 Hz + 强度。存值+下发与 configure 重放
-     * 同锁，换歌重建不丢；关掉后内核强度平滑归零逐字节直通。
-     */
+    /** 8D 旋转：开关 + 速度 Hz + 强度。存值+下发与 configure 重放同锁，换歌重建不丢；
+     * 关掉后内核强度平滑归零逐字节直通。 */
     fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float) {
         synchronized(settingsLock) {
             orbit8dEnabled = enabled
@@ -257,17 +218,13 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 相位/电平分析快照（分析仪 UI 线程节流约 15fps 调）；
-     * 无新数据/抽头不可用返回 null，调用方保留上一帧。
-     */
+    /** 相位/电平分析快照（分析仪 UI 线程节流约 15fps 调）；无新数据/抽头不可用返回 null，
+     * 调用方保留上一帧。 */
     fun analyzeStereo(): AnalyzerSnapshot? =
         tapRef.get()?.let { tap -> runIsolated { tap.analyzeStereo() } }
 
-    /**
-     * 四段压缩 + 激励器。存值+下发与 configure 重放同锁，换歌重建不丢；
-     * 关闭时会话完全不调用内核（逐字节直通、零延迟）。
-     */
+    /** 四段压缩 + 激励器。存值+下发与 configure 重放同锁，换歌重建不丢；关闭时会话完全不调用内核（逐字节直通、
+     * 零延迟）。 */
     fun setMultiband(enabled: Boolean, params: NativeMultiband.Params) {
         synchronized(settingsLock) {
             multibandEnabled = enabled
@@ -278,10 +235,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 动态范围扩展器（EQ 后、多段压缩前）。存值+下发与 configure
-     * 重放同锁，换歌重建不丢；关闭时会话完全不调用内核（逐字节直通）。
-     */
+    /** 动态范围扩展器（EQ 后、多段压缩前）。存值+下发与 configure 重放同锁，换歌重建不丢；
+     * 关闭时会话完全不调用内核（逐字节直通）。 */
     fun setExpander(enabled: Boolean, params: NativeExpander.Params) {
         synchronized(settingsLock) {
             expanderEnabled = enabled
@@ -292,10 +247,22 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 房间声学修正 EQ（链尾 31 段校正曲线）。存值+下发同锁，
-     * 换歌重建不丢；增益钳在 -12..+6dB（防爆音限幅）。
-     */
+    /** 空气感激励（多段压缩后、混响前）。存值+下发同锁，换歌重建不丢；
+     * 关闭时内核淡出后逐字节直通。 */
+    fun setAir(enabled: Boolean, amount: Float) {
+        synchronized(settingsLock) {
+            airEnabled = enabled
+            airAmount = NativeValidate.clampFinite(
+                amount, 0f, 1f, NativeAir.DEFAULT_AMOUNT,
+            )
+            tapRef.get()?.let { tap ->
+                applyToTap(tap) { it.setAir(airEnabled, airAmount) }
+            }
+        }
+    }
+
+    /** 房间声学修正 EQ（链尾 31 段校正曲线）。存值+下发同锁，换歌重建不丢；
+     * 增益钳在 -12..+6dB（防爆音限幅）。 */
     fun setRoomEq(enabled: Boolean, gainsDb: FloatArray) {
         synchronized(settingsLock) {
             roomEqEnabled = enabled
@@ -310,14 +277,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    // ---- 波形 + 首尾静音（本处理器持有，不进 C 会话）----
-    // 为什么在这里：波形/静音要整曲绝对帧位置，会话只知"块"。
-    // 本处理器在 Media3 链中位于 Sonic（倍速/变调）**之前**
-    // （DefaultAudioProcessorChain: 自定义处理器 → SilenceSkipping → Sonic），
-    // queueInput 拿到的是源帧，计数即源位置，倍速不污染波形落桶。
-    // 位置推算：播放器切歌/seek 时 setWaveformTarget 给锚点，flush 后
-    // 首块从锚点起数，之后逐块累加帧数。无缝切歌时下一首的头几块可能
-    // 在 transition 回调前就喂进来，边界桶会有少量串扰（见 AUDIO-CORE.md）。
+    // ---- 波形 + 首尾静音（本处理器持有，不进 C 会话）----为什么在这里：波形/静音要整曲绝对帧位置，
+    // 会话只知"块"。
 
     /** 一对波形/静音内核 + 建它们的格式；原子交换，音频线程只读引用 */
     private class WaveformPair(
@@ -339,13 +300,7 @@ class SpectrumAudioProcessor(
     private var waveformDurationMs: Long = 0L
     private var waveformAnchorMs: Long = 0L
 
-    /**
-     * 设定波形/静音目标。播放器切歌（[reset]=true，丢弃上一首已测数据）
-     * 与 seek（[reset]=false，保留已测、只改锚点）时调用；
-     * [durationMs]<=0 = 时长未知，先清空，等拿到真实时长再设。
-     * 锚点在 flush 后首块生效（seek 的 flush 与本调用先后都安全：
-     * 两边都只置 pending 标志，首块统一从锚点起数）。
-     */
+    /** 设定波形/静音目标。 */
     fun setWaveformTarget(durationMs: Long, anchorMs: Long, reset: Boolean = false) {
         synchronized(settingsLock) {
             waveformDurationMs = durationMs.coerceAtLeast(0L)
@@ -461,6 +416,8 @@ class SpectrumAudioProcessor(
     private var multibandParams: NativeMultiband.Params = NativeMultiband.Params()
     private var expanderEnabled: Boolean = false
     private var expanderParams: NativeExpander.Params = NativeExpander.Params()
+    private var airEnabled: Boolean = false
+    private var airAmount: Float = NativeAir.DEFAULT_AMOUNT
     private var roomEqEnabled: Boolean = false
     private var roomEqGains: FloatArray = FloatArray(31)
     private var headphoneEnabled: Boolean = false
@@ -488,10 +445,7 @@ class SpectrumAudioProcessor(
     private var reverbDry: Float = NativeValidate.DEFAULT_REVERB_DRY
     private var reverbWetGain: Float = NativeValidate.DEFAULT_REVERB_WET_GAIN
 
-    /**
-     * 已装载的 IR。必须在对象里留住：
-     * 换歌会重建会话，重建后要重新装一次，否则混响会悄悄退回算法内核。
-     */
+    /** 已装载的 IR。必须在对象里留住：换歌会重建会话，重建后要重新装一次，否则混响会悄悄退回算法内核。 */
     private var irWav: ByteArray? = null
 
     private var surroundMode: Int = 0
@@ -594,6 +548,7 @@ class SpectrumAudioProcessor(
         applyToTap(tap) { it.setVocal(vocalMode, vocalStrength) }
         applyToTap(tap) { it.setMultiband(multibandEnabled, multibandParams) }
         applyToTap(tap) { it.setExpander(expanderEnabled, expanderParams) }
+        applyToTap(tap) { it.setAir(airEnabled, airAmount) }
         applyToTap(tap) { it.setRoomEq(roomEqEnabled, roomEqGains) }
         applyToTap(tap) {
             it.setHeadphoneEq(headphoneEnabled, headphoneProfile, headphoneStrength)
@@ -789,10 +744,8 @@ class SpectrumAudioProcessor(
         output.flip()
     }
 
-    /**
-     * 设置味精（黑胶/胆机）。amount 0..1，NaN 回退默认。
-     * 配置前设置会存下来，configure 时重放。
-     */
+    /** 设置味精（黑胶/胆机）。amount 0..1，NaN 回退默认。配置前设置会存下来，
+     * configure 时重放。 */
     fun setVinyl(enabled: Boolean, amount: Float, tube: Boolean, noise: Boolean, wow: Boolean) {
         synchronized(settingsLock) {
             vinylEnabled = enabled
@@ -810,12 +763,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 头追空间音频开关。
-     * @return true = 真的可用（SDK 已链上并初始化成功）；false = 这轮不可用，
-     *         UI 要如实显示"不可用"，不要假装打开了。无 tap 时先记请求，
-     *         configure 建好 tap 后自动重放。
-     */
+    /** 头追空间音频开关。@return true = 真的可用（SDK 已链上并初始化成功）；false = 这轮不可用，
+     * UI 要如实显示"不可用"，不要假装打开了。 */
     fun setHrtf(enabled: Boolean): Boolean {
         return synchronized(settingsLock) {
         hrtfRequested = enabled
@@ -840,10 +789,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 头部朝向（传感器线程调用，频率可达 50~100Hz）。
-     * 少于 9 个值或含非有限值直接拒绝（不补零发零向量）；未请求 HRTF 时丢弃。
-     */
+    /** 头部朝向（传感器线程调用，频率可达 50~100Hz）。少于 9 个值或含非有限值直接拒绝（不补零发零向量）；
+     * 未请求 HRTF 时丢弃。 */
     fun setHrtfListener(values: FloatArray) {
         if (!hrtfRequested) return
         if (!NativeValidate.isValidListener(values)) return
@@ -858,10 +805,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 设置 31 段 EQ。关闭时 C 侧逐字节透传，打开后 EQ 在音频链路上生效。
-     * 空 gainsDb = 全 0dB 清零；不足 31 补 0，超过截断，非有限段回退 0dB。
-     */
+    /** 设置 31 段 EQ。关闭时 C 侧逐字节透传，打开后 EQ 在音频链路上生效。空 gainsDb = 全 0dB 清零；
+     * 不足 31 补 0，超过截断，非有限段回退 0dB。 */
     fun setEq(enabled: Boolean, gainsDb: FloatArray) {
         synchronized(settingsLock) {
             eqEnabled = enabled
@@ -872,10 +817,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 混响：preset 0=关（上限 13）；wet 0..1，NaN 回退默认；irWav 非空时先装 IR。
-     * 装 IR 失败不影响出声——回退算法混响，界面上的说明会写明哪种在跑。
-     */
+    /** 混响：preset 0=关（上限 13）；wet 0..1，NaN 回退默认；
+     * irWav 非空时先装 IR。装 IR 失败不影响出声——回退算法混响，界面上的说明会写明哪种在跑。 */
     fun setReverb(preset: Int, wet: Float, wav: ByteArray? = null) {
         synchronized(settingsLock) {
             reverbPreset = preset.coerceIn(0, NativeValidate.MAX_REVERB_PRESET)
@@ -898,11 +841,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * 干/湿双音量（老项目「原声音量 / 效果音量」）。
-     * dry 0..2（NaN 回退 1.0），wetGain 0..3（NaN 回退 0.84）。
-     * 拖动时要立刻听到变化，所以直接下发；没有 tap 时只记下来，等 configure 再补。
-     */
+    /** 干/湿双音量（老项目「原声音量 / 效果音量」）。dry 0..2（NaN 回退 1.0），
+     * wetGain 0..3（NaN 回退 0.84）。 */
     fun setReverbMix(dry: Float, wetGain: Float) {
         synchronized(settingsLock) {
             reverbDry = NativeValidate.clampFinite(
@@ -936,11 +876,8 @@ class SpectrumAudioProcessor(
         }
     }
 
-    /**
-     * UI 线程调用：取一帧频谱。
-     * 抽头不可用或没有新数据时返回 0，调用方跳过这一帧即可。
-     * 部分写入清零尾部；不可用/失败清零整帧，不留旧值冒充。
-     */
+    /** UI 线程调用：取一帧频谱。抽头不可用或没有新数据时返回 0，调用方跳过这一帧即可。部分写入清零尾部；不可用/失败清零整帧，
+     * 不留旧值冒充。 */
     fun analyze(bins: FloatArray): Int {
         val current = tapRef.get()
         if (current == null || !current.isReady || analysisBroken.get()) {
@@ -983,11 +920,8 @@ class SpectrumAudioProcessor(
         clearBrokenState()
     }
 
-    /**
-     * 上次 flush 后是否开过任何效果（settingsLock 内读写）。
-     * 效果关掉后内核可能仍闩锁常驻（人声/修复/8D 等延迟线），
-     * 第一次 flush 必须重建会话清掉，之后才可跳过。
-     */
+    /** 上次 flush 后是否开过任何效果（settingsLock 内读写）。效果关掉后内核可能仍闩锁常驻（人声
+     * /修复/8D 等延迟线），第一次 flush 必须重建会话清掉，之后才可跳过。 */
     private var effectLatch = false
 
     /** settingsLock 内调用：当前存储设置里有没有任一效果在开 */
@@ -995,19 +929,12 @@ class SpectrumAudioProcessor(
         eqEnabled || vinylEnabled || surroundMode != 0 ||
             reverbPreset != 0 || irWav != null || hrtfRequested ||
             vocalMode != NativeVocal.MODE_ORIGINAL ||
-            multibandEnabled || expanderEnabled || roomEqEnabled ||
+            multibandEnabled || expanderEnabled || airEnabled || roomEqEnabled ||
             headphoneEnabled || crossfeedStrength > 0f ||
             orbit8dEnabled || declipEnabled || denoiseEnabled
 
     override fun onFlush() {
         // 注意：这里绝不能调 android.os.SystemClock 之类的东西。
-        // 这个处理器有纯 JVM 单测（SpectrumAudioProcessorTest），
-        // 在单元测试里 android.* 的实现是 "not mocked"，一调就抛。
-        // seek/切歌：清效果尾巴，防止上一段串到下一段。
-        // 但 tap.flush 是「重建 native 会话 + 重放全部设置 + 关旧
-        // 会话」，在播放线程同步执行；默认全关时没有尾巴可清，
-        // 跳过重建（频谱 ring 约一窗内被新样本覆盖，响度/假无损
-        // 累积由播放器 resetAnalysis 单独清），默认路径零阻塞。
         val needFlush = synchronized(settingsLock) {
             val active = anyEffectEnabledLocked()
             val needed = active || effectLatch
@@ -1032,11 +959,7 @@ class SpectrumAudioProcessor(
         return runIsolated { block(tap) } ?: false
     }
 
-    /**
-     * 隔离 LinkageError/RuntimeException；OOM 等 Error 不吞。
-     * setter 失败**不熔断整条链**：旧实现任一 setter 撞 LinkageError
-     * 就 fuseBroken，EQ/混响/频谱一起静默失效到下次 configure。
-     */
+    /** 隔离 LinkageError/RuntimeException；OOM 等 Error 不吞。 */
     private inline fun <T> runIsolated(block: () -> T): T? =
         try {
             block()

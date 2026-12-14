@@ -17,11 +17,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 明文守卫拦截器接进真实请求链后的行为：首跳打原始主机标记、跨 host 重定向
- * 摘掉密钥头与 ?key=、带 body 跨 host 直接拒绝、http 默认拦截不进链。
- * 策略纯函数另有 CleartextPolicyTest，这里钉的是拦截器层。
- */
+/** 明文守卫拦截器接进真实请求链后的行为：首跳打原始主机标记、跨 host 重定向摘掉密钥头与 ?key=、
+ * 带 body 跨 host 直接拒绝、http 默认拦截不进链。 */
 class CleartextGuardInterceptorTest {
 
     /** 记录 proceed 收到的请求，返回罐头响应 */

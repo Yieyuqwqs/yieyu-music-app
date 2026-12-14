@@ -1,5 +1,7 @@
 package com.yieyu.core.network.backup
 
+import com.yieyu.core.domain.util.asBit
+
 import com.yieyu.core.domain.model.LibrarySnapshot
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.UserPlaylist
@@ -25,13 +27,8 @@ data class LxImportedPlaylist(
     val songs: List<Song>,
 )
 
-/**
- * LX Music 导出文件的解析结果：只提取歌单与收藏。
- *
- * allData 全量备份里的设置、自定义音源脚本、不喜欢列表、历史记录
- * 一律不读——脚本是可执行代码，跨 App 导入没有理由顺手带进来；
- * 设置口径两边也不通用。预览里会明说这一点。
- */
+/** LX Music 导出文件的解析结果：只提取歌单与收藏。allData 全量备份里的设置、自定义音源脚本、不喜欢列表、
+ * 历史记录一律不读——脚本是可执行代码，跨 App 导入没有理由顺手带进来；设置口径两边也不通用。 */
 data class LxImportData(
     /** 认出的格式，如「LX 全部数据备份（allData_v3）」 */
     val formatLabel: String,
@@ -44,47 +41,15 @@ data class LxImportData(
     val unsupportedCount: Int,
     /** 带 strMediaMid 的 QQ 歌曲数（LX meta.strMediaMid，媒体 mid） */
     val qqStrMediaMidCount: Int = 0,
-    /**
-     * 其中 strMediaMid 与 songmid 不同的首数。歌曲引用按 songmid 建
-     * （与本 App 既有 QQ 歌曲同形、可去重匹配）；strMediaMid 本 App
-     * 歌曲模型没有对应字段，预览里明示，不假装已保存。
-     */
+    /** 其中 strMediaMid 与 songmid 不同的首数。 */
     val qqStrMediaMidDiffCount: Int = 0,
 ) {
     val playlistSongCount: Int get() = playlists.sumOf { it.songs.size }
     val totalSongCount: Int get() = playlistSongCount + favorites.size
 }
 
-/**
- * LX Music（洛雪）歌单/备份文件导入：纯解析 + 纯合并，不联网、
- * 不碰解析/拉流层。导入进来的只是歌曲引用（平台 + id + 元数据快照），
- * 播放仍走既有链路。
- *
- * 认的形态（desktop 与 mobile 同一套导出格式，旧版字段一并兼容；
- * LX 导出共 7 种 type，逐种认、未知 type 再按结构兜底）：
- * - 全部列表：`{type:"playList_v2", data:[{id,name,list:[歌]}, …]}`
- *   （旧版 `playList` 同形、歌曲扁平字段）；列表 id 为 love 的是
- *   「我的收藏」进收藏，default/temp 是试听/临时列表；
- * - 单歌单：`{type:"playListPart_v2", data:{id,name,source,sourceListId,list:[歌]}}`，
- *   旧版 `playListPart` 歌曲是扁平字段，新版多一层 `meta`；
- *   `.lxmc` 是同一 JSON 的 gzip 压缩，`.json` 是明文，两种都认；
- * - 全部数据备份：`{type:"allData_v3", data:{list:{defaultList,loveList,
- *   tempList,userList:[…]}, setting, …}}`（allData_v2/allData 同理
- *   按结构认，不靠版本号卡）；
- * - 裸列表容器（老 playList.json）：根对象直接带
- *   defaultList/loveList/userList；
- * - 容错形态：根数组（歌单数组或歌曲数组）、`{name,list:[…]}` 单歌单对象、
- *   `{playlists:[…]}`、`data` 被二次 JSON 编码成字符串。
- *
- * source 映射：wy→网易云、tx→QQ、kg→酷狗、kw→酷我；
- * mg（咪咕）本 App 没有对应平台，跳过并计数明示，不冒充其他平台。
- * id 形态按平台取（与播放层口径一致，见 MusicPlatform.musicIdKind）：
- * wy/kw 取 meta.songId（数字）、tx 取 meta.songId 即 songmid
- * （大小写敏感，数字 songid 在 meta.id、只作 platformAltId；
- * meta.strMediaMid 是媒体 mid，与 songmid 多数不同，计数明示）、
- * kg 取 meta.hash（归一小写，meta.songId 即 album_audio_id 作
- * platformAltId）。
- */
+/** LX Music（洛雪）歌单/备份文件导入：纯解析 + 纯合并，不联网、
+ * 不碰解析/拉流层。导入进来的只是歌曲引用（平台 + id + 元数据快照），播放仍走既有链路。 */
 object LxPlaylistImport {
 
     /** 与本 App 备份同一上限口径：正常歌单文件远小于此 */
@@ -161,13 +126,8 @@ object LxPlaylistImport {
         val skippedPlaylists: Int,
     )
 
-    /**
-     * 同步合并进现有资料库（不覆盖、不删除本机已有内容）：
-     * 收藏取并集；歌单按名字对齐——同名歌单合并曲目（重复导入同一份
-     * LX 文件只补新歌，不刷出一排副本），新名字才建新歌单。
-     * 上限（歌单数/单歌单曲目/收藏数）与资料库清洗同一口径，
-     * 计数按实际进库的条数算，不虚报。
-     */
+    /** 同步合并进现有资料库（不覆盖、不删除本机已有内容）：收藏取并集；
+     * 歌单按名字对齐——同名歌单合并曲目（重复导入同一份 LX 文件只补新歌，不刷出一排副本），新名字才建新歌单。 */
     fun mergeInto(
         current: LibrarySnapshot,
         data: LxImportData,
@@ -199,13 +159,13 @@ object LxPlaylistImport {
                             (LibrarySnapshot.MAX_PLAYLIST_SONGS - existing.songs.size)
                                 .coerceAtLeast(0),
                         )
-                    if (additions.isNotEmpty()) {
+                    additions.takeIf { it.isNotEmpty() }?.let { present ->
                         playlists[existingIndex] = existing.copy(
-                            songs = existing.songs + additions,
+                            songs = existing.songs + present,
                             updatedAt = nowMs,
                         )
                         merged++
-                        addedSongs += additions.size
+                        addedSongs += present.size
                     }
                 }
                 playlists.size < LibrarySnapshot.MAX_PLAYLISTS -> {
@@ -273,10 +233,10 @@ object LxPlaylistImport {
                 throw LxPlaylistImportException(
                     buildString {
                         append("这个文件里没有能导入的歌曲")
-                        if (unsupported > 0) {
-                            append("（$unsupported 首是咪咕/本地等本 App 没有对应平台的来源）")
-                        }
-                        if (skipped > 0) append("（$skipped 首字段残缺被跳过）")
+                        "（$unsupported 首是咪咕/本地等本 App 没有对应平台的来源）"
+                            .takeIf { unsupported > 0 }?.let { append(it) }
+                        "（$skipped 首字段残缺被跳过）"
+                            .takeIf { skipped > 0 }?.let { append(it) }
                         append("。确认这是 LX Music 导出的歌单或全部数据备份文件")
                     },
                 )
@@ -365,17 +325,15 @@ object LxPlaylistImport {
             skipIfEmpty: Boolean = false,
         ) {
             val songs = nodeSongs(node)
-            if (skipIfEmpty && songs.isNullOrEmpty()) return
+            songs.takeIf { skipIfEmpty && it.isNullOrEmpty() }
+                ?.let { return }
             val nodeObj = node as? JsonObject
             // 列表 id 是语义：love 是「我的收藏」进收藏，不建同名歌单；
             // default/temp 空时不建（试听/临时列表没歌没必要留空单）
             when (nodeObj?.str("id")) {
                 "love" -> addSongs(favorites, songs)
-                "default", "temp" -> if (!songs.isNullOrEmpty()) {
-                    addPlaylist(
-                        nodeObj.str("name", "title") ?: fallback,
-                        songs,
-                    )
+                "default", "temp" -> songs?.takeIf { it.isNotEmpty() }?.let {
+                    addPlaylist(nodeObj.str("name", "title") ?: fallback, it)
                 }
                 else -> addPlaylist(
                     nodeObj?.str("name", "title") ?: fallback,
@@ -387,7 +345,8 @@ object LxPlaylistImport {
         private fun addPlaylist(rawName: String, songs: JsonArray) {
             val name = rawName.trim().take(100).ifBlank {
                 unnamedCount++
-                if (unnamedCount == 1) fallbackName else "$fallbackName $unnamedCount"
+                fallbackName + " $unnamedCount"
+                    .takeIf { unnamedCount > 1 }.orEmpty()
             }
             val key = nameKey(name)
             playlistNames.putIfAbsent(key, name)
@@ -397,10 +356,9 @@ object LxPlaylistImport {
         private fun addSongs(target: MutableList<Song>, songs: JsonArray?) {
             songs?.forEach { element ->
                 val parsed = (element as? JsonObject)?.let { parseSong(it) }
-                if (parsed?.strMediaMid != null) {
-                    qqStrMediaMid++
-                    if (parsed.strMediaMid != parsed.song?.id) qqStrMediaMidDiff++
-                }
+                qqStrMediaMid += (parsed?.strMediaMid != null).asBit()
+                qqStrMediaMidDiff += (parsed?.strMediaMid != null &&
+                    parsed.strMediaMid != parsed.song?.id).asBit()
                 when {
                     parsed?.song != null -> target += parsed.song
                     parsed?.unsupported == true -> unsupported++
@@ -469,18 +427,13 @@ object LxPlaylistImport {
                 source = platform,
                 platformAltId = altIdOf(platform, obj, meta, id),
             ),
-            strMediaMid = if (platform == MusicPlatform.QQ) {
-                firstOf(meta.str("strMediaMid"), obj.str("strMediaMid"))
-            } else {
-                null
-            },
+            strMediaMid = firstOf(meta.str("strMediaMid"), obj.str("strMediaMid"))
+                .takeIf { platform == MusicPlatform.QQ },
         )
     }
 
-    /**
-     * 按平台取播放层认的 id 形态。tx 只认 songmid 形态（非纯数字）：
-     * 只有数字 songid 的条目拿去解析必然失败，宁可跳过计数也不造假引用。
-     */
+    /** 按平台取播放层认的 id 形态。tx 只认 songmid 形态（非纯数字）：只有数字 songid 的条目拿去解析必然失败，
+     * 宁可跳过计数也不造假引用。 */
     private fun songIdOf(
         platform: MusicPlatform,
         obj: JsonObject,
@@ -543,11 +496,9 @@ object LxPlaylistImport {
     private fun cleanNumericId(raw: String): String {
         val value = raw.trim()
         val asDouble = value.toDoubleOrNull() ?: return value
-        return if (value.any { it in ".eE" } && asDouble == asDouble.toLong().toDouble()) {
-            asDouble.toLong().toString()
-        } else {
-            value
-        }
+        return asDouble.toLong().toString().takeIf {
+            value.any { it in ".eE" } && asDouble == asDouble.toLong().toDouble()
+        } ?: value
     }
 
     private fun artistOf(obj: JsonObject, meta: JsonObject): String =
@@ -581,7 +532,7 @@ object LxPlaylistImport {
     private fun durationMsOf(obj: JsonObject, meta: JsonObject): Long {
         val explicitMs = firstOf(obj.str("durationMs"), meta.str("durationMs"))
             ?.toLongOrNull()
-        if (explicitMs != null) return explicitMs.coerceAtLeast(0L)
+        explicitMs?.let { return it.coerceAtLeast(0L) }
         val raw = firstOf(
             obj.str("interval", "duration", "dt"),
             meta.str("interval", "duration"),
@@ -591,7 +542,7 @@ object LxPlaylistImport {
             parts.size in 2..3 && parts.all { it != null } ->
                 parts.fold(0L) { acc, part -> acc * 60 + (part ?: 0L) } * 1000L
             else -> raw.toDoubleOrNull()?.let { value ->
-                if (value < 10_000) (value * 1000).toLong() else value.toLong()
+                (value * listOf(1.0, 1000.0)[(value < 10_000).asBit()]).toLong()
             }?.coerceAtLeast(0L) ?: 0L
         }
     }
@@ -619,12 +570,12 @@ object LxPlaylistImport {
         GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
             val out = ByteArrayOutputStream()
             val chunk = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(chunk)
-                if (read < 0) break
-                out.write(chunk, 0, read)
-                if (out.size() > MAX_INFLATED_BYTES) return null
-            }
+            generateSequence { input.read(chunk).takeIf { it >= 0 } }
+                .forEach { read ->
+                    out.write(chunk, 0, read)
+                    out.size().takeIf { it > MAX_INFLATED_BYTES }
+                        ?.let { return null }
+                }
             out.toByteArray()
         }
     }.getOrNull()

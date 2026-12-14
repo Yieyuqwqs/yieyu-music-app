@@ -13,23 +13,15 @@ import okio.ForwardingSource
 import okio.Source
 import okio.buffer
 
-/**
- * 请求级流量归类标记：下载等「域名看不出平台/类别」的请求
- * 在发出前打上，拦截器优先认标记，没标记按域名归类、类别记接口。
- */
+/** 请求级流量归类标记：下载等「域名看不出平台/类别」的请求在发出前打上，拦截器优先认标记，没标记按域名归类、
+ * 类别记接口。 */
 data class DataUsageTag(
     val platformKey: String,
     val category: DataCategory,
 )
 
-/**
- * OkHttp 流量计量（network 拦截器）：数响应体实际流过的字节。
- *
- * 挂 network 层而不是 application 层：重定向每一跳都数、
- * gzip 解压前的线上字节也数，更接近真实流量。
- * 请求体只数已知长度（接口 POST 都很小）；响应头/TLS 开销不数，
- * 报告页如实标注口径。计量失败绝不影响请求本身。
- */
+/** OkHttp 流量计量（network 拦截器）：数响应体实际流过的字节。挂 network 层而不是
+ * application 层：重定向每一跳都数、 gzip 解压前的线上字节也数，更接近真实流量。 */
 class DataUsageInterceptor(
     private val repository: DataUsageRepository,
 ) : Interceptor {

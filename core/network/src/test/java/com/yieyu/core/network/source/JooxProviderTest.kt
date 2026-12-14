@@ -8,11 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * JOOX 解析纯函数。code=-2 样本为 2026-12-12 内地出口匿名实测原文
- * （截断）；正常样本按公开 Web 客户端字段形态构造（Base64 字段），
- * 服务区真机验证前不冒充实测。
- */
+/** JOOX 解析纯函数。code=-2 样本为 2026-12-12 内地出口匿名实测原文（截断）；
+ * 正常样本按公开 Web 客户端字段形态构造（Base64 字段），服务区真机验证前不冒充实测。 */
 class JooxProviderTest {
 
     private val json = Json { ignoreUnknownKeys = true }

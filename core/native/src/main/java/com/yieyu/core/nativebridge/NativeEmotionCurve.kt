@@ -15,10 +15,8 @@ object NativeEmotionCurve {
         val energyCoverage: Float,
     )
 
-    /**
-     * [valence]/[arousal]/[energy] 等长分段输入；energy<0 = 该段未知。
-     * so 不可用/输入非法返回 null，界面如实标注，不画假曲线。
-     */
+    /** [valence]/[arousal]/[energy] 等长分段输入；
+     * energy<0 = 该段未知。so 不可用/输入非法返回 null，界面如实标注，不画假曲线。 */
     fun compute(
         valence: FloatArray,
         arousal: FloatArray,

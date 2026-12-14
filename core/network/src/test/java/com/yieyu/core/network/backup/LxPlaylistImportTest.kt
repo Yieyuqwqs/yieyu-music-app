@@ -99,10 +99,8 @@ class LxPlaylistImportTest {
         assertEquals("https://example.com/gbqq.jpg", songs[0].coverUrl)
     }
 
-    /**
-     * 全部列表 playList_v2（真实 .lxmc 样本同形：data 是列表数组，
-     * id=default/love/userlist_*）：love 进收藏，default 进歌单。
-     */
+    /** 全部列表 playList_v2（真实 .lxmc 样本同形：data 是列表数组，
+     * id=default/love/userlist_*）：love 进收藏，default 进歌单。 */
     @Test
     fun `playList_v2 全部列表数组`() {
         val data = LxPlaylistImport.parse(

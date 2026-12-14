@@ -1,12 +1,4 @@
 // NEON intrinsics 内核（卷积复数 MAC + 升频点积）主机验证。
-//
-// 跑法（仓库根目录）：
-//   g++ -std=c++17 -O2 -I core/native/src/main/cpp
-//       core/native/src/test/host/simd_kernels_host_test.cpp -o /tmp/simd_test
-//   /tmp/simd_test
-// 宿主机是 x86_64 时走标量兜底路径，验证数值与标量参考一致（容差内）；
-// NEON 路径靠 clang 交叉语法检查 + 反汇编确认 fmla 指令（见提交说明），
-// 真机加速比以真机为准，不拿宿主机数字冒充。
 #include <atomic>
 #include <cmath>
 #include <cstdint>

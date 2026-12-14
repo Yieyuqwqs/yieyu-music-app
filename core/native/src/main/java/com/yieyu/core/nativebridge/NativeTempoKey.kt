@@ -5,26 +5,8 @@ import java.nio.ByteBuffer
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
-/**
- * BPM + 调性检测的 JNI 外壳（频谱通量自相关 + 色度图模板相关，
- * 内核在 `dsp/tempo_key.h`，主机数值验证见
- * `core/native/src/test/host/tempo_key_host_test.cpp`）。
- *
- * 用法与波形同构：处理器持有实例，音频线程把**处理前的原始输入**
- * [feed] 进来（EQ/混响/倍速不能把节拍调性带偏）；UI/播放器线程低频
- * [snapshot] 取 BPM/调性/置信度，节拍脉冲走同一快照的
- * pulseStrength/pulseAgeSeconds（[beatPulse] 折算衰减，不另起时钟）。
- * 切歌 [reset]，否则上一首的包络/色度会算到下一首头上。
- * 缓存命中时 [setAccumulationEnabled] 关累积：只留 onset 脉冲，
- * 不重复算已缓存的 BPM/调性。
- *
- * 诚实语义：数据不足/节拍不明显时 bpm=0、keyPc=-1，摘要如实说
- * 「分析中/未知」，绝不编一个数出来。
- *
- * 降级契约：so 未加载 / 缺符号 / 参数非法时构造**不抛异常**，
- * [isReady] 为 false，[snapshot] 返回 [Snapshot.UNKNOWN]。
- * 缓冲区契约：direct + 小端；offset/length 为整帧字节且落在窗口内。
- */
+/** BPM + 调性检测的 JNI 外壳频谱通量自相关 + 色度图模板相关，
+ * 内核在 `dsp/tempo_key.h`。 */
 class NativeTempoKey(
     val sampleRate: Int,
     val channels: Int,
@@ -38,22 +20,15 @@ class NativeTempoKey(
     val fatalError: String? get() = guard.fatalError
 
     init {
-        if (NativeAudioBridge.isUsable &&
-            NativeValidate.validRateChannels(sampleRate, channels)
-        ) {
-            try {
-                guard.install(nativeCreate(sampleRate, channels))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
+            NativeValidate.validRateChannels(sampleRate, channels),
+        ) { nativeCreate(sampleRate, channels) }
         guard.registerForCleanup(this)
     }
 
-    /**
-     * 音频线程：喂交错 PCM16（攒满 hop 做一次 FFT，预分配零锁）。
-     * @return 消费的帧数；0 表示没喂进去（参数非法/缓冲不够/未就绪）
-     */
+    /** 音频线程：喂交错 PCM16（攒满 hop 做一次 FFT，预分配零锁）。@return 消费的帧数；
+     * 0 表示没喂进去（参数非法/缓冲不够/未就绪）； */
     fun feed(input: ByteBuffer, offsetBytes: Int, lengthBytes: Int): Int {
         val frameBytes = channels * 2
         if (lengthBytes <= 0 || frameBytes <= 0 || lengthBytes % frameBytes != 0) {
@@ -99,11 +74,8 @@ class NativeTempoKey(
         )
     }
 
-    /**
-     * 节拍脉冲当前值 0..1（轻量通路，不跑自相关）：onset 强度按年龄
-     * 指数衰减。可视化在既有频谱节拍（20fps）里取，不新增动画循环；
-     * 无 onset/年龄过大恒 0。
-     */
+    /** 节拍脉冲当前值 0..1（轻量通路，不跑自相关）：onset 强度按年龄指数衰减。可视化在既有频谱节拍（20fps）里取，
+     * 不新增动画循环；无 onset/年龄过大恒 0。 */
     fun beatPulse(): Float {
         val floats = FloatArray(2)
         val ok = guard.withHandle { nativePulse(it, floats) } ?: return 0f
@@ -111,11 +83,8 @@ class NativeTempoKey(
         return Snapshot.pulseValue(floats[0].coerceIn(0f, 1f), floats[1])
     }
 
-    /**
-     * 短时色度（和弦估计用，2Hz 取）：12 维 0=C..11=B，非负未归一，
-     * 半衰期约 0.35s，不受累积开关影响。未就绪/失败返回 null，
-     * 调用方如实显示「未识别」，不拿零向量编和弦。
-     */
+    /** 短时色度（和弦估计用，2Hz 取）：12 维 0=C..11=B，非负未归一，半衰期约 0.35s，
+     * 不受累积开关影响。未就绪/失败返回 null，调用方如实显示「未识别」，不拿零向量编和弦。 */
     fun chromaSnapshot(): FloatArray? {
         val floats = FloatArray(13)
         val ok = guard.withHandle { nativeChroma(it, floats) } ?: return null
@@ -172,11 +141,8 @@ class NativeTempoKey(
                 else -> "未知（调性不明显）"
             }
 
-        /**
-         * 节拍脉冲当前值 0..1：onset 强度按年龄指数衰减（时间常数约
-         * 180ms）。可视化在既有频谱节拍（20fps）里取这个值缩放，
-         * 不新增动画循环；年龄过大/从未触发恒 0，画面自然静止。
-         */
+        /** 节拍脉冲当前值 0..1：onset 强度按年龄指数衰减（时间常数约 180ms）。可视化在既有频谱节拍（
+         * 20fps）里取这个值缩放，不新增动画循环；年龄过大/从未触发恒 0，画面自然静止。 */
         fun beatPulse(): Float = pulseValue(pulseStrength, pulseAgeSeconds)
 
         companion object {

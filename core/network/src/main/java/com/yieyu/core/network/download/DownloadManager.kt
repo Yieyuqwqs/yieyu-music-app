@@ -14,6 +14,7 @@ import com.yieyu.core.domain.repository.DownloadFilesUsage
 import com.yieyu.core.domain.repository.DownloadedFileInfo
 import com.yieyu.core.domain.repository.DownloadRepository
 import com.yieyu.core.domain.util.HttpDefaults
+import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.domain.repository.DownloadRulesSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.model.DataCategory
@@ -39,18 +40,8 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/**
- * 下载引擎。
- *
- * 设计取舍（都写在明处，不藏着）：
- * - **并发可调（默认 1，上限 3）**：设置里改，弱网建议保持 1；
- * - **不支持后台被杀后继续**：没有做前台服务，App 进程结束任务就停，
- *   重启后显示 PAUSED，用户点继续会**从断点续传**。这是如实的能力边界；
- * - **断点续传靠 HTTP Range**：服务端回 206 且 Content-Range 起点对得上才能续；
- *   回 200 就从 0 重写，并且会如实把进度退回（不装作续上了）；
- * - **失败不重试**：失败就停在 FAILED，把服务端的话原样留给用户点「重试」。
- *   唯一例外：toHttps 升级过的直链拉不动、且用户已允许明文时，回退原始 http 地址试一次。
- */
+/** 下载引擎。设计取舍（都写在明处，不藏着）：并发可调（默认 1，上限 3）：设置里改，弱网建议保持 1；不支持后台被杀后继续：
+ * 没有做前台服务，App 进程结束任务就停，重启后显示 PAUSED，用户点继续会从断点续传。 */
 @Singleton
 class DownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -96,11 +87,8 @@ class DownloadManager @Inject constructor(
     private val workerLock = Any()
     private val workers = mutableSetOf<Job>()
 
-    /**
-     * 每个任务的运行代次。暂停/删除/重新领取都会让代次 +1，
-     * 旧的下载循环凭代次发现自己已经过期并停下——
-     * 否则「暂停后立刻继续」会让新旧两个循环同时写同一个文件。
-     */
+    /** 每个任务的运行代次。暂停/删除/重新领取都会让代次 +1，旧的下载循环凭代次发现自己已经过期并停下——否则「
+     * 暂停后立刻继续」会让新旧两个循环同时写同一个文件。 */
     private val generations = HashMap<String, Int>()
 
     private fun bumpGeneration(id: String): Int = synchronized(generations) {
@@ -212,12 +200,8 @@ class DownloadManager @Inject constructor(
         store.saveTasks(_tasks.value)
     }
 
-    /**
-     * 下载文件真实占用：以 SAF 目录里与任务 fileName 对得上的文件大小为准
-     * （任务记录的 bytesDownloaded 可能与磁盘脱节，如文件被用户手动删了）。
-     * 目录查不到时退回任务记录之和，不把未知报成 0；目录查得到但文件
-     * 都不在了就如实报 0（旧实现把「空目录」也当查不到，删完还报旧占用）。
-     */
+    /** 下载文件真实占用：以 SAF 目录里与任务 fileName 对得上的文件大小为准（任务记录的
+     * bytesDownloaded 可能与磁盘脱节，如文件被用户手动删了）。 */
     fun downloadFilesUsage(): DownloadFilesUsage {
         val tasks = _tasks.value
         val active = tasks.count { it.isActive }
@@ -259,11 +243,8 @@ class DownloadManager @Inject constructor(
         }
     }
 
-    /**
-     * 删除指定任务的文件并移除任务。只动已完成/失败：排队/下载中/暂停
-     * 的文件正在写或等续传，批量清理混进来也跳过。删文件失败的任务
-     * 保留（不假装删掉了），返回实际删除数。
-     */
+    /** 删除指定任务的文件并移除任务。只动已完成/失败：排队/下载中/暂停的文件正在写或等续传，
+     * 批量清理混进来也跳过。删文件失败的任务保留（不假装删掉了），返回实际删除数。 */
     fun deleteDownloadFiles(ids: Collection<String>): Int {
         if (ids.isEmpty()) return 0
         val wanted = ids.toSet()
@@ -293,10 +274,8 @@ class DownloadManager @Inject constructor(
             .mapValues { (_, same) -> same.maxBy { it.sizeBytes } }
     }
 
-    /**
-     * 删除已完成下载的文件并移除任务。只动 DONE：排队/下载中/暂停/失败
-     * 的文件（正在写的、等续传的）一律保留，避免「清理」把半首歌删掉。
-     */
+    /** 删除已完成下载的文件并移除任务。只动 DONE：排队/下载中/暂停/失败的文件（正在写的、等续传的）一律保留，
+     * 避免「清理」把半首歌删掉。 */
     fun deleteFinishedFiles(): Int =
         deleteDownloadFiles(
             _tasks.value.filter { it.state == DownloadState.DONE }.map { it.id },
@@ -359,9 +338,8 @@ class DownloadManager @Inject constructor(
         val treeUri = store.loadTargetUri()?.let { Uri.parse(it) }
             ?: return fail(taskId, generation, DownloadRepository.MSG_NO_DOWNLOAD_DIR)
 
-        // 与播放同一条链：先平台直连（酷狗/哔哩/汽水/QQ 登录态），失败再走解析网关。
-        // 直连对这首歌无能为力（返回 null）或失败时不直接判死，网关还有机会；
-        // 两条都失败时把两个原因都留给用户。
+        // 与播放同一条链：先平台直连（酷狗/哔哩/汽水/QQ 登录态），失败再走解析网关。直连对这首歌无能为力（返回
+        // null）或失败时不直接判死，网关还有机会；两条都失败时把两个原因都留给用户。
         var directError: String? = null
         val resolved = try {
             val direct = try {
@@ -608,20 +586,48 @@ class DownloadManager @Inject constructor(
     }
 
     private fun parseContentRangeStart(header: String?): Long? =
-        header?.let { CONTENT_RANGE.find(it)?.groupValues?.getOrNull(1)?.toLongOrNull() }
+        header?.let { contentRangeParts(it)?.first?.toLongOrNull() }
 
     private fun parseContentRangeTotal(header: String?): Long? =
-        header?.let { CONTENT_RANGE.find(it)?.groupValues?.getOrNull(3)?.toLongOrNull() }
+        header?.let { contentRangeParts(it)?.second?.toLongOrNull() }
+
+    /**
+     * Content-Range 头里的 (起始, 总量) 原文：bytes 空白 起-止/总量，
+     * 大小写不敏感，总量可为 *（转 Long 时自然为 null）。逐处 bytes 试，
+     * 形态不成立试下一处。
+     */
+    private fun contentRangeParts(header: String): Pair<String, String>? =
+        generateSequence(TextScan.indexOfIgnoreCase(header, "bytes")) { previous ->
+            TextScan.indexOfIgnoreCase(header, "bytes", previous + 1)
+        }.takeWhile { it >= 0 }
+            .firstNotNullOfOrNull { contentRangeAt(header, it + "bytes".length) }
+
+    private fun contentRangeAt(header: String, start: Int): Pair<String, String>? {
+        val rangeStart = TextScan.skipSpaces(header, start)
+        val startEnd = TextScan.runEnd(header, rangeStart, TextScan::isDigit)
+        val endEnd = TextScan.runEnd(header, startEnd + 1, TextScan::isDigit)
+        val totalStart = endEnd + 1
+        val totalEnd = TextScan.runEnd(header, totalStart, TextScan::isDigit)
+        val total = when {
+            totalEnd > totalStart -> header.substring(totalStart, totalEnd)
+            totalStart < header.length && header[totalStart] == '*' -> "*"
+            else -> ""
+        }
+        val valid = rangeStart > start && startEnd > rangeStart &&
+            startEnd < header.length && header[startEnd] == '-' &&
+            endEnd > startEnd + 1 && endEnd < header.length &&
+            header[endEnd] == '/' && total.isNotEmpty()
+        return (header.substring(
+            minOf(rangeStart, header.length), minOf(startEnd, header.length),
+        ) to total).takeIf { valid }
+    }
 
     private fun update(id: String, transform: (DownloadTask) -> DownloadTask) {
         _tasks.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
-    /**
-     * 代次+RUNNING 判定与写入同在一次 CAS 更新里：先查 isCurrent 再写，
-     * 中间被暂停/删除/重新领取时旧循环的进度与 DONE 会盖掉新状态。
-     * 判定读 lambda 入参的列表本身，不读 _tasks.value（重跑时是旧快照）。
-     */
+    /** 代次+RUNNING 判定与写入同在一次 CAS 更新里：先查 isCurrent 再写，
+     * 中间被暂停/删除/重新领取时旧循环的进度与 DONE 会盖掉新状态。 */
     private fun updateIfCurrent(id: String, generation: Int, transform: (DownloadTask) -> DownloadTask) {
         _tasks.update { list ->
             val generationCurrent =
@@ -669,6 +675,5 @@ class DownloadManager @Inject constructor(
             "text/html", HttpDefaults.MIME_APPLICATION_JSON,
             HttpDefaults.MIME_TEXT_PLAIN, "application/xml", "text/xml",
         )
-        val CONTENT_RANGE = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
     }
 }

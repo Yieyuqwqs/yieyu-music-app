@@ -17,17 +17,8 @@ import com.yieyu.core.network.model.SongEntity
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 网络层装配与分发：
- *
- * - **搜索 / 联想 / 歌词 / 封面**：各平台 [PlatformSearchProvider]
- *   （客户端直连公开接口，不需要密钥；接通程度见 [MusicPlatform.searchLevel]）
- * - **id → 直链**：[ResolveClient]（解析服务，需要 BASE_URL + API Key）；
- *   这只是解析优先级里的「解析网关」一条通道，通道组装在 app 层
- *
- * 这也是「API 和 key 只负责解析音乐」这句需求的落点：除了解析直链，
- * 其它一切都不经过那台服务。
- */
+/** 网络层装配与分发：搜索 / 联想 / 歌词 / 封面：各平台 [PlatformSearchProvider
+ * ] 客户端直连公开接口，不需要密钥。 */
 @Singleton
 class MusicApiServiceImpl @Inject constructor(
     netease: NeteaseSearchProvider,
@@ -184,8 +175,7 @@ class MusicApiServiceImpl @Inject constructor(
             val resolved = resolver.resolve(source, songId, requested)
             if (source == MusicPlatform.QISHUI && resolved.encrypted) {
                 // 汽水网关直链实测是 CENC 加密（enca/senc 盒），不是「可能加密」：
-                // 交给播放器只会解码失败。直连通道已先试过（匿名试听/登录完整版），
-                // 这里如实拒绝，让通道链汇总出可操作的失败原因。
+                // 交给播放器只会解码失败。直连通道已先试过（匿名试听/登录完整版），这里如实拒绝，让通道链汇总出可操作的失败原因。
                 return PlayUrlResponseEntity(
                     code = 422,
                     message = "汽水网关直链是加密的，本机无法播放；登录汽水账号后可直连完整版",
@@ -203,6 +193,7 @@ class MusicApiServiceImpl @Inject constructor(
                 encrypted = resolved.encrypted,
                 fallbackUrl = resolved.fallbackUrl,
                 backupUrl = resolved.backupUrl,
+                ekey = resolved.ekey,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -232,7 +223,8 @@ class MusicApiServiceImpl @Inject constructor(
                 code = 0,
                 raw = lyric.lrc,
                 translationRaw = lyric.translation,
-                wordRaw = lyric.yrc,
+                wordRaw = lyric.word,
+                wordFormat = lyric.wordFormat?.name,
                 romaRaw = lyric.roma,
             )
         }
@@ -250,12 +242,14 @@ class MusicApiServiceImpl @Inject constructor(
         artists = artists.map { it.trim() }
             .filter { it.isNotEmpty() }
             .mapIndexed { index, name ->
-                ArtistEntity(id = if (index == 0) artistId else null, name = name)
+                ArtistEntity(id = artistId.takeIf { index == 0 }, name = name)
             },
-        album = if (album.isNullOrBlank() && albumId.isNullOrBlank() && cover.isNullOrBlank()) {
-            null
-        } else {
-            AlbumEntity(id = albumId, name = album?.takeIf { it.isNotBlank() }, coverUrl = cover)
+        album = AlbumEntity(
+            id = albumId,
+            name = album?.takeIf { it.isNotBlank() },
+            coverUrl = cover,
+        ).takeUnless {
+            album.isNullOrBlank() && albumId.isNullOrBlank() && cover.isNullOrBlank()
         },
         durationMs = durationMs,
         altId = altId,

@@ -16,13 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/**
- * 下载任务与目标目录的落盘。
- *
- * 用 SharedPreferences 而不是 DataStore：这里每次写只是一小段 JSON，
- * 而且写入时机由下载进度决定（可能几秒一次），SharedPreferences 的 apply() 更省事。
- * 用户库那边用 DataStore 是因为要保证"一次不丢"，两者取舍不同。
- */
+/** 下载任务与目标目录的落盘。 */
 @Singleton
 class DownloadStore @Inject constructor(
     @ApplicationContext context: Context,
@@ -81,8 +75,10 @@ class DownloadStore @Inject constructor(
 
     fun saveTargetDir(uri: String?, label: String?) {
         prefs.edit().apply {
-            if (uri.isNullOrBlank()) remove(KEY_DIR_URI) else putString(KEY_DIR_URI, uri)
-            if (label.isNullOrBlank()) remove(KEY_DIR_LABEL) else putString(KEY_DIR_LABEL, label)
+            uri?.takeIf { it.isNotBlank() }
+                ?.let { putString(KEY_DIR_URI, it) } ?: remove(KEY_DIR_URI)
+            label?.takeIf { it.isNotBlank() }
+                ?.let { putString(KEY_DIR_LABEL, it) } ?: remove(KEY_DIR_LABEL)
         }.apply()
     }
 

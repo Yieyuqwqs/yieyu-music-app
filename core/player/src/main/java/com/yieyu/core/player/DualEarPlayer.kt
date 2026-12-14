@@ -75,25 +75,8 @@ data class DualEarState(
     fun ear(side: EarSide): EarState = if (side == EarSide.LEFT) left else right
 }
 
-/**
- * 双耳双歌控制器：两台独立 ExoPlayer，各挂 [EarChannelProcessor]
- * 只送一侧声道。左耳一首、右耳一首，互不干扰地播/停/调音量。
- *
- * 与主播放器的关系（根因式互斥，不打架）：
- * - 任一耳开始播 → 主播放器暂停；
- * - 主播放器被用户重新播放（任意入口）→ 双耳自动停止让路
- *   （观察主状态，不靠界面记得关）；
- * - 音频焦点由本控制器单独请求一次（两台播放器都不自管焦点，
- *   避免互相抢）；丢焦点两耳一起停，不自动续播。
- *
- * 解析走与主播放器同一条 [UrlResolver]（含跨平台换源与标注），
- * 音质跟随主播放器当前档位。每只耳朵有自己的队列与续播模式
- * （顺序/列表循环/单曲/随机，播完自动下一首）；前台通知
- * （[DualEarService]）提供左右耳各自播停/下一首——不用 MediaSession，
- * 一条会话表达不了两首歌，硬塞会让锁屏看到假状态。
- * 内存：两台播放器只在首次使用时创建，[stopAll] 后释放解码器，
- * 不常驻。
- */
+/** 双耳双歌控制器：两台独立 ExoPlayer，各挂 [EarChannelProcessor] 只送一侧声道
+ * 。 */
 @Singleton
 class DualEarPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -130,11 +113,8 @@ class DualEarPlayer @Inject constructor(
         /** 自动续播闩锁：同一首 ENDED 重复回调只续一次 */
         var advancing: Boolean = false
 
-        /**
-         * 播放意图：解析窗口内 player 还没 playWhenReady，
-         * 只看 player 状态会把「缓冲中点暂停」判成「点播放」，
-         * 解析完成又无条件 play 把暂停复活。意图以这里为准。
-         */
+        /** 播放意图：解析窗口内 player 还没 playWhenReady，
+         * 只看 player 状态会把「缓冲中点暂停」判成「点播放」，解析完成又无条件 play 把暂停复活。意图以这里为准。 */
         var wantPlay: Boolean = false
     }
 
@@ -162,11 +142,8 @@ class DualEarPlayer @Inject constructor(
 
     // ------------------------------------------------------------ 对外控制
 
-    /**
-     * 给某只耳朵选歌并播放（另一耳不受影响）。
-     * [pool] 是续播来源池（收藏/歌单/最近并集），整池作这只耳朵的
-     * 队列、播完顺着续播；不给池则单曲成队（播完按模式停/循环）。
-     */
+    /** 给某只耳朵选歌并播放（另一耳不受影响）。[pool] 是续播来源池（收藏/歌单/最近并集），整池作这只耳朵的队列、
+     * 播完顺着续播；不给池则单曲成队（播完按模式停/循环）。 */
     fun play(side: EarSide, song: Song, pool: List<Song> = emptyList()) {
         val earQueue = DualEarQueueLogic.buildQueue(pool, song)
         playEar(side, earQueue.songs, earQueue.index)
@@ -479,11 +456,8 @@ class DualEarPlayer @Inject constructor(
         return created
     }
 
-    /**
-     * 一只耳朵播完自动下一首（各自队列/模式）。
-     * 顺序模式到队尾就停在这只耳朵（ended 态如实显示），另一耳不受影响；
-     * 解析失败不自动连跳（错误如实留在卡片/通知，用户手动下一首）。
-     */
+    /** 一只耳朵播完自动下一首（各自队列/模式）。顺序模式到队尾就停在这只耳朵（ended 态如实显示），另一耳不受影响；
+     * 解析失败不自动连跳（错误如实留在卡片/通知，用户手动下一首）。 */
     private fun autoAdvance(side: EarSide) {
         val ear = ears?.get(side) ?: return
         // 暂停意图下贴尾 ENDED 不自动下一首（同主播放器口径）
@@ -498,11 +472,8 @@ class DualEarPlayer @Inject constructor(
         playEar(side, ear.queue, next)
     }
 
-    /**
-     * 前台通知同步：内容指纹变了才重发（进度 tick 不刷通知）。
-     * 服务拉起失败（后台启动限制）时退回普通通知——控制仍可用，
-     * 只是进程保活弱一档，不假装前台服务已起来。
-     */
+    /** 前台通知同步：内容指纹变了才重发（进度 tick 不刷通知）。服务拉起失败（后台启动限制）时退回普通通知——控制仍可用，
+     * 只是进程保活弱一档，不假装前台服务已起来。 */
     private fun refreshNotification() {
         val state = _state.value
         if (!state.active) return

@@ -10,12 +10,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * [LibraryRepository] 的实现：所有业务规则都委托给 [LibraryCodec] 的纯函数，
- * 自己只负责"取当前快照 → 算下一份 → 交给 [LibraryStore] 落盘"。
- *
- * 这样同一份规则既被 UI 用到，也被单测直测，不存在"测的和跑的不是同一段逻辑"。
- */
+/** [LibraryRepository] 的实现：所有业务规则都委托给 [LibraryCodec] 的纯函数，
+ * 自己只负责"取当前快照 → 算下一份 → 交给 [LibraryStore] 落盘"。 */
 @Singleton
 class LibraryRepositoryImpl @Inject constructor(
     private val store: LibraryStore,

@@ -10,6 +10,9 @@ import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLineKind
+import com.yieyu.core.domain.model.LyricScrollAlignRule
+import com.yieyu.core.domain.model.LyricTextAlign
+import com.yieyu.core.domain.model.MiniLyricSettings
 import com.yieyu.core.domain.model.SpectrumStyle
 import com.yieyu.core.domain.model.PlayRecord
 import com.yieyu.core.domain.model.ThemeSettings
@@ -37,19 +40,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
 
-/**
- * 备份文件编解码。格式：
- *
- * ```json
- * { "format": "yieyu-music-backup", "version": 1, "exportedAt": ...,
- *   "checksum": "<payload 的 SHA-256>", "payload": { ...白名单内容... } }
- * ```
- *
- * 白名单原则：DTO 字段就是白名单本身——没有的字段不可能被导出。
- * 解析服务地址/密钥、cookie、登录态、背景图路径在这里**没有对应字段**，
- * 不是「导出时记得删」，是结构上进不来。导入时未知字段一律忽略，
- * 哪怕有人往备份里塞了 apiKey 也不会被读进来。
- */
+/** 备份文件编解码。 */
 internal object BackupCodec {
 
     const val FORMAT = "yieyu-music-backup"
@@ -85,12 +76,11 @@ internal object BackupCodec {
         val downloadQuality: AudioQuality? = null,
         /** 备份时是否用了视频壁纸（仅标记，文件不随备份走） */
         val hasVideoWallpaper: Boolean? = null,
-        /**
-         * 备份里是否带高级批音效字段（头追踪/个人 HRTF/动态范围扩展/
-         * 房间 EQ/IR 来源）。旧备份整组缺席为 false：覆盖导入时这组
-         * 保留本机现值，不被默认值冲掉（见 [restoreAudioEffects]）。
-         */
+        /** 备份里是否带高级批音效字段（头追踪/个人 HRTF/动态范围扩展/房间 EQ/IR 来源）。旧备份整组缺席为 false：
+         * 覆盖导入时这组保留本机现值，不被默认值冲掉（见 [restoreAudioEffects]）。 */
         val audioEffectsAdvancedPresent: Boolean = false,
+        /** 备份里是否带空气感字段；旧备份缺席为 false，覆盖导入保留本机现值。 */
+        val audioEffectsAirPresent: Boolean = false,
     )
 
     fun encode(
@@ -144,6 +134,7 @@ internal object BackupCodec {
                     podcastSkipSilence = it.podcastSkipSilence,
                     failureStepOrder = it.failurePolicy.orderToRaw(),
                     failureStepDisabled = it.failurePolicy.disabledToRaw(),
+                    duckVolumePercent = it.duckVolumePercent,
                 )
             },
             audioEffects = audioEffects.normalized().let {
@@ -214,6 +205,8 @@ internal object BackupCodec {
                     irSynthId = it.irSynthId,
                     irImportedId = it.irImportedId,
                     irImportedName = it.irImportedName,
+                    airEnabled = it.airEnabled,
+                    airAmount = it.airAmount,
                 )
             },
             platform = platform.apiValue,
@@ -244,9 +237,8 @@ internal object BackupCodec {
                     backgroundFocusY = it.backgroundFocusY,
                     backgroundZoom = it.backgroundZoom,
                     backgroundDriftEnabled = it.backgroundDriftEnabled,
-                    // 新字段取默认值时写 null（字段缺席）：与旧备份同形，
-                    // 解码回填默认值即可；无条件写出会让「旧形态」导出
-                    // 多出新字段，手动模式下 manual 色还会盖掉回填逻辑
+                    // 新字段取默认值时写 null（字段缺席）：与旧备份同形，解码回填默认值即可；无条件写出会让「旧形态」导出多出新字段，
+                    // 手动模式下 manual 色还会盖掉回填逻辑
                     miniPlayerLyricEnabled = it.miniPlayerLyricEnabled.takeIf { v -> !v },
                     accentMode = it.accentMode.name
                         .takeIf { it != com.yieyu.core.domain.model.AccentMode.MANUAL.name },
@@ -316,6 +308,28 @@ internal object BackupCodec {
                     // 逐字两色本身可空：null 字段缺席与旧备份同形
                     lyricSungColorArgb = it.lyricSungColorArgb,
                     lyricUnsungColorArgb = it.lyricUnsungColorArgb,
+                    lyricTextAlign = it.lyricTextAlign.name
+                        .takeIf { name -> name != LyricTextAlign.LEFT.name },
+                    lyricScrollAlignRule = it.lyricScrollAlignRule.name
+                        .takeIf { name ->
+                            name != LyricScrollAlignRule.FOLLOW.name
+                        },
+                    lyricLineSpacingDp = it.lyricLineSpacingDp.takeIf { v ->
+                        v != ThemeSettings.DEFAULT_LYRIC_LINE_SPACING_DP
+                    },
+                    lyricCurrentLineHighlightEnabled =
+                        it.lyricCurrentLineHighlightEnabled.takeIf { v -> v },
+                    lyricGlobalOffsetMs =
+                        it.lyricGlobalOffsetMs.takeIf { v -> v != 0 },
+                    miniLyric = it.miniLyric.encode()
+                        .takeIf { enc -> enc != MiniLyricSettings().encode() },
+                    dynamicWallpaperEnabled =
+                        it.dynamicWallpaperEnabled.takeIf { v -> !v },
+                    dynamicWallpaperPowerSaveEnabled =
+                        it.dynamicWallpaperPowerSaveEnabled.takeIf { v -> !v },
+                    dynamicWallpaperJankDegradeEnabled =
+                        it.dynamicWallpaperJankDegradeEnabled
+                            .takeIf { v -> !v },
                 )
             },
             eqPresets = EqCurves.normalizeAll(eqPresets).map {
@@ -341,10 +355,7 @@ internal object BackupCodec {
         return json.encodeToString(file)
     }
 
-    /**
-     * 解析 + 校验。任何一步不过都抛 [BackupException] 并说明原因，
-     * 绝不返回半份数据让上层猜。
-     */
+    /** 解析 + 校验。任何一步不过都抛 [BackupException] 并说明原因，绝不返回半份数据让上层猜。 */
     fun decode(text: String): BackupData {
         if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
             throw BackupException(BackupRepository.MSG_FILE_TOO_LARGE)
@@ -362,11 +373,7 @@ internal object BackupCodec {
         if (file.version < 1) {
             throw BackupException("备份格式版本不合法")
         }
-        // 双路校验：DTO 规范编码（当前导出形态）或文件里 payload 原文的
-        // 紧凑编码（旧备份形态）。旧备份缺席的新字段在 DTO 解码时会被
-        // 默认值填上、重编码多行，只认 DTO 路会把真旧备份误判篡改；
-        // 原文路按文件实际内容算，旧字段缺席就按缺席算。任一路对上即
-        // 通过——篡改内容两路都对不上，注入未知字段仍走 DTO 路忽略。
+        // 双路校验：DTO 规范编码（当前导出形态）或文件里 payload 原文的紧凑编码（旧备份形态）。
         val rawPayload = runCatching {
             json.parseToJsonElement(text).jsonObject["payload"]
         }.getOrNull()
@@ -386,18 +393,18 @@ internal object BackupCodec {
                     recent.song.toDomainOrNull()?.let { PlayRecord(it, recent.playedAt) }
                 },
                 playlists = payload.playlists.mapNotNull { playlist ->
-                    val name = playlist.name.trim()
-                    if (playlist.id.isBlank() || name.isEmpty()) {
-                        null
-                    } else {
-                        UserPlaylist(
-                            id = playlist.id,
-                            name = name,
-                            createdAt = playlist.createdAt.coerceAtLeast(0L),
-                            updatedAt = playlist.updatedAt.coerceAtLeast(0L),
-                            songs = playlist.songs.mapNotNull { it.toDomainOrNull() },
-                        )
-                    }
+                    playlist.name.trim()
+                        .takeIf { it.isNotEmpty() && playlist.id.isNotBlank() }
+                        ?.let { name ->
+                            UserPlaylist(
+                                id = playlist.id,
+                                name = name,
+                                createdAt = playlist.createdAt.coerceAtLeast(0L),
+                                updatedAt = playlist.updatedAt.coerceAtLeast(0L),
+                                songs = playlist.songs
+                                    .mapNotNull { it.toDomainOrNull() },
+                            )
+                        }
                 },
             ),
         )
@@ -438,6 +445,8 @@ internal object BackupCodec {
                         it.autoSkipOnError -> FailurePolicy.DEFAULT
                         else -> FailurePolicy(disabled = setOf(FailureStep.SKIP_SONG))
                     },
+                    // 旧备份没有此字段：回填默认 20（旧固定压低系数）
+                    duckVolumePercent = it.duckVolumePercent ?: 20,
                 ).normalized()
             },
             audioEffects = payload.audioEffects?.let {
@@ -487,9 +496,8 @@ internal object BackupCodec {
                     // 旧备份没有直通/DoP 字段：默认关
                     usbBitPerfectEnabled = it.usbBitPerfectEnabled ?: false,
                     dopEnabled = it.dopEnabled ?: false,
-                    // 高级批字段：旧备份缺席先回填默认占位，覆盖导入时
-                    // 由 restoreAudioEffects 按 present 标记换回本机现值；
-                    // 脏值统一经 normalized() 钳制（范围与持久化一致）
+                    // 高级批字段：旧备份缺席先回填默认占位，覆盖导入时由 restoreAudioEffects 按
+                    // present 标记换回本机现值；脏值统一经 normalized() 钳制（范围与持久化一致）
                     headTrackingWanted = it.headTrackingWanted ?: false,
                     headTrackingSensitivity = it.headTrackingSensitivity ?: 1f,
                     personalHrtfEnabled = it.personalHrtfEnabled ?: false,
@@ -514,6 +522,9 @@ internal object BackupCodec {
                     irSynthId = it.irSynthId,
                     irImportedId = it.irImportedId,
                     irImportedName = it.irImportedName,
+                    // 旧备份没有空气感字段：默认关，覆盖导入时按 present 标记保留本机
+                    airEnabled = it.airEnabled ?: false,
+                    airAmount = it.airAmount ?: 0.5f,
                 ).normalized()
             },
             platform = payload.platform?.takeIf { it.isNotBlank() }?.let { platformOf(it) },
@@ -562,8 +573,7 @@ internal object BackupCodec {
                     // 旧备份没有播放页透视频开关：回退默认开
                     playerVideoWallpaperEnabled =
                         it.playerVideoWallpaperEnabled ?: true,
-                    // 旧备份没有歌词显示设置组：逐项回退默认值；
-                    // 顺序表未知种类丢弃、缺失由 normalized() 去重补齐，
+                    // 旧备份没有歌词显示设置组：逐项回退默认值；顺序表未知种类丢弃、缺失由 normalized() 去重补齐，
                     // 枚举名不认识回退默认档，数值超界 normalized() 钳制
                     lyricOriginalEnabled = it.lyricOriginalEnabled ?: true,
                     lyricLineOrder = it.lyricLineOrder
@@ -604,6 +614,21 @@ internal object BackupCodec {
                     // 旧备份没有逐字两色：null 跟随默认色，即旧行为
                     lyricSungColorArgb = it.lyricSungColorArgb,
                     lyricUnsungColorArgb = it.lyricUnsungColorArgb,
+                    lyricTextAlign = LyricTextAlign.fromName(it.lyricTextAlign),
+                    lyricScrollAlignRule =
+                        LyricScrollAlignRule.fromName(it.lyricScrollAlignRule),
+                    lyricLineSpacingDp = it.lyricLineSpacingDp
+                        ?: ThemeSettings.DEFAULT_LYRIC_LINE_SPACING_DP,
+                    lyricCurrentLineHighlightEnabled =
+                        it.lyricCurrentLineHighlightEnabled ?: false,
+                    lyricGlobalOffsetMs = it.lyricGlobalOffsetMs ?: 0,
+                    miniLyric = MiniLyricSettings.decode(it.miniLyric),
+                    dynamicWallpaperEnabled =
+                        it.dynamicWallpaperEnabled ?: true,
+                    dynamicWallpaperPowerSaveEnabled =
+                        it.dynamicWallpaperPowerSaveEnabled ?: true,
+                    dynamicWallpaperJankDegradeEnabled =
+                        it.dynamicWallpaperJankDegradeEnabled ?: true,
                 ).normalized()
             },
             eqPresets = EqCurves.normalizeAll(
@@ -623,21 +648,19 @@ internal object BackupCodec {
                     it.roomEqEnabled != null || it.irSourceKind != null ||
                     it.personalHrtfEnabled != null
             } ?: false,
+            audioEffectsAirPresent = payload.audioEffects?.airEnabled != null,
         )
     }
 
-    /**
-     * 覆盖导入的音效恢复：新备份整份用备份值；旧备份没有高级批
-     * 字段组时，那组（头追踪/个人 HRTF/扩展器/房间 EQ/IR 来源）
-     * 保留本机现值——旧文件不该把用户后来调好的新设置冲回默认。
-     */
+    /** 覆盖导入的音效恢复：新备份整份用备份值；旧备份没有高级批字段组时，
+     * 那组（头追踪/个人 HRTF/扩展器/房间 EQ/IR 来源）保留本机现值——旧文件不该把用户后来调好的新设置冲回默认。 */
     fun restoreAudioEffects(
         current: AudioEffectOptions,
         data: BackupData,
     ): AudioEffectOptions? {
         val imported = data.audioEffects ?: return null
-        if (data.audioEffectsAdvancedPresent) return imported
-        return imported.copy(
+        val base = imported.takeIf { data.audioEffectsAdvancedPresent }
+            ?: imported.copy(
             headTrackingWanted = current.headTrackingWanted,
             headTrackingSensitivity = current.headTrackingSensitivity,
             personalHrtfEnabled = current.personalHrtfEnabled,
@@ -661,12 +684,15 @@ internal object BackupCodec {
             irImportedId = current.irImportedId,
             irImportedName = current.irImportedName,
         )
+        return base.takeIf { data.audioEffectsAirPresent }
+            ?: base.copy(
+                airEnabled = current.airEnabled,
+                airAmount = current.airAmount,
+            )
     }
 
-    /**
-     * 合并策略的库合并：收藏取并集（本机顺序优先）、同 id 歌单合并曲目
-     * （保留本机歌单名）、新歌单整份加入、最近播放按歌取最新时间。
-     */
+    /** 合并策略的库合并：收藏取并集（本机顺序优先）、同 id 歌单合并曲目（保留本机歌单名）、新歌单整份加入、
+     * 最近播放按歌取最新时间。 */
     fun mergeLibrary(current: LibrarySnapshot, imported: LibrarySnapshot): LibrarySnapshot {
         val favoriteKeys = current.favorites.map { LibraryCodec.keyOf(it) }.toSet()
         val favorites = current.favorites +
@@ -686,26 +712,22 @@ internal object BackupCodec {
         val playlists = mergedPlaylists +
             imported.playlists.filterNot { it.id in currentIds }
 
-        val recentsByKey = LinkedHashMap<Pair<String, String>, PlayRecord>()
-        for (record in current.recents + imported.recents) {
-            val key = LibraryCodec.keyOf(record.song)
-            val old = recentsByKey[key]
-            if (old == null || record.playedAt > old.playedAt) recentsByKey[key] = record
-        }
+        // 同歌取最新时间（并列取先出现者，与逐个扫描同口径）
+        val recents = (current.recents + imported.recents)
+            .groupBy { LibraryCodec.keyOf(it.song) }
+            .values.map { group -> group.maxBy { it.playedAt } }
 
         return LibraryCodec.sanitize(
             LibrarySnapshot(
                 favorites = favorites,
-                recents = recentsByKey.values.toList(),
+                recents = recents,
                 playlists = playlists,
             ),
         )
     }
 
-    /**
-     * 校验和：对 payload 的规范编码（字段序固定、默认值全写）做 SHA-256。
-     * 解码后再编码必须得到同一串——序列化器对同一 DTO 是确定性的。
-     */
+    /** 校验和：对 payload 的规范编码（字段序固定、默认值全写）做 SHA-256。解码后再编码必须得到同一
+     * 串——序列化器对同一 DTO 是确定性的。 */
     private fun checksumOf(payload: PayloadDto): String {
         val canonical = Json {
             encodeDefaults = true
@@ -725,9 +747,7 @@ internal object BackupCodec {
     }
 }
 
-// ---------------------------------------------------------------------------
 // DTO 即白名单：这里没有的字段，导出时不可能出现，导入时也不会被读
-// ---------------------------------------------------------------------------
 
 @Serializable
 internal data class BackupFileDto(
@@ -749,11 +769,8 @@ internal data class PayloadDto(
     val searchHistory: List<String> = emptyList(),
     val theme: ThemeDto? = null,
     val eqPresets: List<EqPresetDto> = emptyList(),
-    /**
-     * 首页问候开关 + 昵称。刻意可空且排在末尾：旧备份没有这两行，
-     * explicitNulls=false 让规范编码里整行缺席，旧备份校验和仍对得上；
-     * 新备份才写。非空默认值会让旧备份解码后重编码多行、校验和必挂。
-     */
+    /** 首页问候开关 + 昵称。刻意可空且排在末尾：旧备份没有这两行， explicitNulls=false 让规范编码里整行缺席，
+     * 旧备份校验和仍对得上；新备份才写。非空默认值会让旧备份解码后重编码多行、校验和必挂。 */
     val greetingEnabled: Boolean? = null,
     val nickname: String? = null,
     /** 签名入场动画开关，同上：可空、排末尾，旧备份校验和不受影响 */
@@ -797,11 +814,8 @@ internal data class PlaybackDto(
     val carLyricMode: String = "OFF",
     val dataSaverEnabled: Boolean = false,
     val dataSaverQuality: String = "STANDARD",
-    /**
-     * 耳机拔出暂停。刻意可空且排末尾：旧备份没有这一行，
-     * explicitNulls=false 让规范编码里整行缺席，旧备份校验和仍对得上
-     * （与 PayloadDto 末尾字段同一套路）。
-     */
+    /** 耳机拔出暂停。刻意可空且排末尾：旧备份没有这一行， explicitNulls=false 让规范编码里整行缺席，
+     * 旧备份校验和仍对得上（与 PayloadDto 末尾字段同一套路）。 */
     val pauseOnNoisy: Boolean? = null,
     /** 听力保护输出上限；同上可空排末尾，旧备份校验和不受影响 */
     val hearingCapEnabled: Boolean? = null,
@@ -812,6 +826,8 @@ internal data class PlaybackDto(
     /** 失败三步顺序/开关；同上可空排末尾，旧备份校验和不受影响 */
     val failureStepOrder: String? = null,
     val failureStepDisabled: String? = null,
+    /** DUCK 压低音量百分比；同上可空排末尾，旧备份解码回填默认 20 */
+    val duckVolumePercent: Int? = null,
 )
 
 @Serializable
@@ -838,12 +854,7 @@ internal data class ThemeDto(
     val backgroundFocusY: Float = ThemeSettings.DEFAULT_BACKGROUND_FOCUS,
     val backgroundZoom: Float = ThemeSettings.DEFAULT_BACKGROUND_ZOOM,
     val backgroundDriftEnabled: Boolean = false,
-    /**
-     * 迷你播放器歌词行开关。刻意可空：旧备份没有此字段时为 null，
-     * explicitNulls=false 让它在规范编码里整行缺席，旧备份的校验和
-     * （按无此字段的 payload 算的）仍对得上；新备份写 true/false。
-     * 非空默认值会让旧备份解码后重编码多一行、校验和必挂。
-     */
+    /** 迷你播放器歌词行开关。 */
     val miniPlayerLyricEnabled: Boolean? = null,
     /** 动态取色模式/手动色，同上：可空排末尾，旧备份校验和不受影响 */
     val accentMode: String? = null,
@@ -857,12 +868,7 @@ internal data class ThemeDto(
     val lyricDuetEnabled: Boolean? = null,
     /** 播放页透出视频壁纸开关，同上：可空排末尾，旧备份校验和不受影响 */
     val playerVideoWallpaperEnabled: Boolean? = null,
-    /**
-     * 歌词显示设置组（schema v11）。刻意全可空且排末尾：旧备份没有
-     * 这些行，explicitNulls=false 让规范编码整行缺席，旧备份校验和
-     * 仍对得上；新备份也只在非默认值时写出（见 encode 的 takeIf）。
-     * 枚举存名字、行序存名字列表，解码不认识的回退/丢弃后 normalized。
-     */
+    /** 歌词显示设置组（schema v11）。 */
     val lyricOriginalEnabled: Boolean? = null,
     val lyricLineOrder: List<String>? = null,
     val lyricDoubleTapToggleEnabled: Boolean? = null,
@@ -882,6 +888,16 @@ internal data class ThemeDto(
     /** 逐字已唱/未唱颜色（schema v12），同上可空排末尾 */
     val lyricSungColorArgb: Int? = null,
     val lyricUnsungColorArgb: Int? = null,
+    /** 歌词对齐/行距dp/当前行高亮/全局偏移/迷你歌词组/动态壁纸三开关（v15），可空排末尾 */
+    val lyricTextAlign: String? = null,
+    val lyricScrollAlignRule: String? = null,
+    val lyricLineSpacingDp: Float? = null,
+    val lyricCurrentLineHighlightEnabled: Boolean? = null,
+    val lyricGlobalOffsetMs: Int? = null,
+    val miniLyric: String? = null,
+    val dynamicWallpaperEnabled: Boolean? = null,
+    val dynamicWallpaperPowerSaveEnabled: Boolean? = null,
+    val dynamicWallpaperJankDegradeEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -938,14 +954,8 @@ internal data class AudioEffectsDto(
     /** USB DAC 直通/DoP 意图；可空排末尾，旧备份缺席时默认关 */
     val usbBitPerfectEnabled: Boolean? = null,
     val dopEnabled: Boolean? = null,
-    /**
-     * 高级批：头追踪意图/灵敏度、个人 HRTF（开关/A-B/头耳尺寸）、
-     * 动态范围扩展、房间 EQ（开关/档案名/31 段曲线/强度）、卷积 IR
-     * 来源（内置/合成 id/导入 id+名；导入文件本体在 Extra 内嵌）。
-     * 刻意全可空且排末尾：旧备份没有这些行，explicitNulls=false 让
-     * 规范编码整行缺席，旧备份校验和仍对得上；新备份无条件写出，
-     * 解码以字段在场判定新旧（见 BackupData.audioEffectsAdvancedPresent）。
-     */
+    /** 高级批：头追踪意图/灵敏度、个人 HRTF（开关/A-B/头耳尺寸）、动态范围扩展、
+     * 房间 EQ（开关/档案名/31 段曲线/强度）、卷积 IR 来源（内置/合成 id/导入 id+名；导入文件本体在 Extra 内嵌）。 */
     val headTrackingWanted: Boolean? = null,
     val headTrackingSensitivity: Float? = null,
     val personalHrtfEnabled: Boolean? = null,
@@ -967,12 +977,13 @@ internal data class AudioEffectsDto(
     val irSynthId: String? = null,
     val irImportedId: String? = null,
     val irImportedName: String? = null,
+    /** 空气感激励；可空排末尾，旧备份缺席时默认关+保留本机（见 present 标记） */
+    val airEnabled: Boolean? = null,
+    val airAmount: Float? = null,
 )
 
-/**
- * app 层杂项设置 DTO：字段与 [ExtraAppSettings] 一一对应、全可空。
- * 解码时清洗（限长/钳范围/过滤未知枚举名），备份文件不可信。
- */
+/** app 层杂项设置 DTO：字段与 [ExtraAppSettings] 一一对应、
+ * 全可空。解码时清洗（限长/钳范围/过滤未知枚举名），备份文件不可信。 */
 @Serializable
 internal data class ExtraDto(
     val language: String? = null,
@@ -1005,13 +1016,7 @@ internal data class ExtraDto(
     val smartRadioEnabled: Boolean? = null,
     val favoriteSortMode: String? = null,
     val noiseMixText: String? = null,
-    /**
-     * D 线补齐：桌面歌词版式/对齐/第二行、番茄专注设置+记录、
-     * 流量聚合、敲击切歌、空间声场。刻意全可空且排末尾：
-     * 旧备份没有这些行，explicitNulls=false 让规范编码整行缺席，
-     * 旧备份校验和仍对得上（与 PayloadDto 末尾字段同一套路）。
-     * 后续新设置继续往这里末尾追加可空字段即可向后兼容。
-     */
+    /** D 线补齐：桌面歌词版式/对齐/第二行、番茄专注设置+记录、流量聚合、敲击切歌、空间声场。 */
     val desktopLyricStyle: String? = null,
     val desktopLyricAlign: String? = null,
     val desktopLyricSecondLine: String? = null,
@@ -1024,11 +1029,8 @@ internal data class ExtraDto(
     val spatialEnabled: Boolean? = null,
     val spatialX: Float? = null,
     val spatialY: Float? = null,
-    /**
-     * 高级批补齐：房间档案列表、导入 IR 内嵌（base64+上限）、
-     * 智能缓存、音乐闹钟、逐歌歌词校准、录音格式。刻意全可空
-     * 且排末尾，旧备份校验和不受影响（同上套路）。
-     */
+    /** 高级批补齐：房间档案列表、导入 IR 内嵌（base64+上限）、智能缓存、音乐闹钟、逐歌歌词校准、
+     * 录音格式。刻意全可空且排末尾，旧备份校验和不受影响（同上套路）。 */
     val roomProfilesText: String? = null,
     val importedIrText: String? = null,
     val importedIrSkippedCount: Int? = null,
@@ -1049,6 +1051,8 @@ internal data class ExtraDto(
     val musicAlarmSongText: String? = null,
     val lyricCalibrationText: String? = null,
     val recorderFormat: String? = null,
+    /** 第三方解析总开关，可空排末尾 */
+    val thirdPartyResolveEnabled: Boolean? = null,
 ) {
     fun toDomain(): ExtraAppSettings = ExtraAppSettings(
         language = language?.take(16),
@@ -1063,6 +1067,7 @@ internal data class ExtraDto(
         cacheLimitMb = cacheLimitMb?.coerceIn(0, 102_400),
         resolveOrder = resolveOrder?.map { it.take(16) }?.take(8),
         resolveDisabled = resolveDisabled?.map { it.take(16) }?.take(8),
+        thirdPartyResolveEnabled = thirdPartyResolveEnabled,
         localMinDurationSec = localMinDurationSec?.coerceIn(0, 3600),
         localLosslessOnly = localLosslessOnly,
         desktopLyricEnabled = desktopLyricEnabled,
@@ -1157,87 +1162,74 @@ internal data class ExtraDto(
         },
     )
 
-    /**
-     * 房间档案清洗：逐行验 名字/31 段有限增益/创建时间，增益钳到
-     * 校正限幅（-12..+6，与 AudioEffectOptions.normalized 一致），
-     * 同名保留首条、总数封顶；全脏返回 null（导入不覆盖本机）。
-     */
+    /** 房间档案清洗：逐行验 名字/31 段有限增益/创建时间，增益钳到校正限幅（-12..+6，
+     * 与 AudioEffectOptions.normalized 一致），同名保留首条、总数封顶；全脏返回 null（导入不覆盖本机）。 */
     private fun sanitizeRoomProfiles(text: String?): String? {
-        if (text.isNullOrBlank()) return null
         val seen = HashSet<String>()
-        val lines = text.lineSequence().mapNotNull { line ->
-            val parts = line.split('\t')
-            if (parts.size < 3) return@mapNotNull null
-            val name = parts[0].trim().take(32)
-            if (name.isEmpty() || !seen.add(name)) return@mapNotNull null
-            val gains = parts[1].split(',').map { it.toFloatOrNull() }
-            if (gains.size != AudioEffectOptions.EQ_BAND_COUNT ||
-                gains.any { it == null || !it.isFinite() }
-            ) {
-                return@mapNotNull null
+        val lines = text.orEmpty().lineSequence().mapNotNull { line ->
+            line.split('\t').takeIf { it.size >= 3 }?.let { parts ->
+                // seen 先于增益校验登记：同名坏行也占位，与原口径一致
+                val name = parts[0].trim().take(32)
+                    .takeIf { it.isNotEmpty() && seen.add(it) }
+                    ?: return@let null
+                val gains = parts[1].split(',').map { it.toFloatOrNull() }
+                    .takeIf { list ->
+                        list.size == AudioEffectOptions.EQ_BAND_COUNT &&
+                            list.all { it != null && it.isFinite() }
+                    } ?: return@let null
+                val createdAt = parts[2].toLongOrNull()?.coerceAtLeast(0L)
+                    ?: return@let null
+                val safeGains = gains.joinToString(",") {
+                    it!!.coerceIn(-12f, 6f).toString()
+                }
+                "$name\t$safeGains\t$createdAt"
             }
-            val createdAt = parts[2].toLongOrNull()?.coerceAtLeast(0L)
-                ?: return@mapNotNull null
-            val safeGains = gains.joinToString(",") {
-                it!!.coerceIn(-12f, 6f).toString()
-            }
-            "$name\t$safeGains\t$createdAt"
         }.take(ExtraAppSettings.MAX_ROOM_PROFILES).toList()
         return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
     }
 
-    /**
-     * 导入 IR 内嵌清洗：逐行验 id 字符集（防路径穿越，与
-     * IrLibraryStore.isSafeId 同口径）/显示名/base64 字符集与
-     * 单文件+总量上限；超限行整行丢弃（不截断文件冒充完整 IR），
-     * WAV 本体合法性在写回时由 IrLibrary.parseAndNormalize 再验。
-     */
+    /** 导入 IR 内嵌清洗：逐行验 id 字符集（防路径穿越，与 IrLibraryStore.isSafeId
+     * 同口径）/显示名/base64 字符集与单文件+总量上限。 */
     private fun sanitizeImportedIr(text: String?): String? {
-        if (text.isNullOrBlank()) return null
         var totalBytes = 0L
         val seen = HashSet<String>()
-        val lines = text.lineSequence().mapNotNull { line ->
-            val parts = line.split('\t')
-            if (parts.size < 3) return@mapNotNull null
-            val id = parts[0]
-            if (id.length !in 4..64 ||
-                !id.all { it.isLetterOrDigit() || it == '_' } ||
-                !seen.add(id)
-            ) {
-                return@mapNotNull null
+        val lines = text.orEmpty().lineSequence().mapNotNull { line ->
+            line.split('\t').takeIf { it.size >= 3 }?.let { parts ->
+                val id = parts[0].takeIf {
+                    it.length in 4..64 &&
+                        it.all { char -> char.isLetterOrDigit() || char == '_' } &&
+                        seen.add(it)
+                } ?: return@let null
+                val base64 = parts[2]
+                // base64 解码后约 3/4 长；先按编码长估上限再验字符集
+                val approxBytes = base64.length.toLong() * 3 / 4
+                val accepted = approxBytes.takeIf {
+                    it > 0 &&
+                        it <= ExtraAppSettings.MAX_IMPORTED_IR_BYTES_EACH &&
+                        totalBytes + it <=
+                        ExtraAppSettings.MAX_IMPORTED_IR_BYTES_TOTAL &&
+                        base64.all { char ->
+                            char.isLetterOrDigit() || char == '+' ||
+                                char == '/' || char == '='
+                        }
+                } ?: return@let null
+                totalBytes += accepted
+                val name = parts[1].trim().ifBlank { "导入的 IR" }.take(64)
+                "$id\t$name\t$base64"
             }
-            val base64 = parts[2]
-            // base64 解码后约 3/4 长；先按编码长估上限再验字符集
-            val approxBytes = base64.length.toLong() * 3 / 4
-            if (approxBytes <= 0 ||
-                approxBytes > ExtraAppSettings.MAX_IMPORTED_IR_BYTES_EACH ||
-                totalBytes + approxBytes >
-                ExtraAppSettings.MAX_IMPORTED_IR_BYTES_TOTAL ||
-                !base64.all {
-                    it.isLetterOrDigit() || it == '+' || it == '/' || it == '='
-                }
-            ) {
-                return@mapNotNull null
-            }
-            totalBytes += approxBytes
-            val name = parts[1].trim().ifBlank { "导入的 IR" }.take(64)
-            "$id\t$name\t$base64"
         }.take(ExtraAppSettings.MAX_IMPORTED_IR_FILES).toList()
         return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
     }
 
     /** 逐歌歌词校准清洗：键/编码限长封顶，内容由 LyricCalibration 解码验 */
     private fun sanitizeLyricCalibration(text: String?): String? {
-        if (text.isNullOrBlank()) return null
-        val lines = text.lineSequence().mapNotNull { line ->
-            val parts = line.split('\t')
-            if (parts.size < 2) return@mapNotNull null
-            val key = parts[0].trim().take(128)
-            val encoded = parts[1].trim().take(4_096)
-            if (key.isEmpty() || encoded.isEmpty()) {
-                null
-            } else {
-                "$key\t$encoded"
+        val lines = text.orEmpty().lineSequence().mapNotNull { line ->
+            line.split('\t').takeIf { it.size >= 2 }?.let { parts ->
+                val key = parts[0].trim().take(128)
+                val encoded = parts[1].trim().take(4_096)
+                "$key\t$encoded".takeIf {
+                    key.isNotEmpty() && encoded.isNotEmpty()
+                }
             }
         }.take(2_000).toList()
         return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
@@ -1257,6 +1249,7 @@ internal data class ExtraDto(
             cacheLimitMb = settings.cacheLimitMb,
             resolveOrder = settings.resolveOrder,
             resolveDisabled = settings.resolveDisabled,
+            thirdPartyResolveEnabled = settings.thirdPartyResolveEnabled,
             localMinDurationSec = settings.localMinDurationSec,
             localLosslessOnly = settings.localLosslessOnly,
             desktopLyricEnabled = settings.desktopLyricEnabled,

@@ -10,10 +10,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 纯函数解析的回归测试：字段名、音质词汇、地址归一、占位音频。
- * 这些是「换一版后端就默默错」的地方，所以宁可多写几条。
- */
+/** 纯函数解析的回归测试：字段名、音质词汇、地址归一、占位音频。这些是「换一版后端就默默错」的地方，
+ * 所以宁可多写几条。 */
 class SourceMapperTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -160,10 +158,8 @@ class SourceMapperTest {
         assertEquals(null, SourceProtocol.ikunPlatformOf(com.yieyu.core.domain.repository.MusicPlatform.JOOX))
     }
 
-    /**
-     * ekey 判定：服务端「没加密」时也会把字段回出来，形态是空串或字符串 "null"。
-     * 只判断非 null 会把正常的网易云也当成加密曲 —— 这是以前"放不了歌"的一个来源。
-     */
+    /** ekey 判定：服务端「没加密」时也会把字段回出来，形态是空串或字符串 "null"。只判断非 null 会
+     * 把正常的网易云也当成加密曲 —— 这是以前"放不了歌"的一个来源。 */
     @Test
     fun hasEkey_treatsBlankAndLiteralNullAsNoEncryption() {
         assertFalse(SourceProtocol.hasEkey(null))
@@ -196,10 +192,8 @@ class SourceMapperTest {
             com.yieyu.core.domain.repository.PlatformSearchLevel.DEGRADED,
             MusicPlatform.QQ.searchLevel,
         )
-        // 哔哩无网关映射但 dash 音频流匿名直连可播；汽水 search/all 直搜，
-        // 版权曲目匿名只有试听、被时长校验拦截不冒充全曲；
-        // JOOX 已接入降级搜索+直连（大陆出口 code=-2 地区受限，
-        // 需服务区网络+账号）；番茄（无 Web 面、滑块验证）未接入
+        // 哔哩无网关映射但 dash 音频流匿名直连可播；汽水 search/all 直搜，版权曲目匿名只有试听、
+        // 被时长校验拦截不冒充全曲；JOOX 已接入降级搜索+直连大陆出口 code=-2 地区受限。
         assertTrue(MusicPlatform.BILIBILI.searchable)
         assertFalse(MusicPlatform.BILIBILI.resolvable)
         assertTrue(MusicPlatform.BILIBILI.directPlay)
@@ -317,10 +311,8 @@ class SourceMapperTest {
         )
     }
 
-    /**
-     * 显式保存判定：用户亲手填的 http://127.0.0.1:1101 必须算自定义
-     * （不回落云端、远程不覆盖），旧版出厂预填落盘的同名地址不算。
-     */
+    /** 显式保存判定：用户亲手填的 http://127.0.0.1:1101 必须算自定义（不回落云端、远程不覆盖），
+     * 旧版出厂预填落盘的同名地址不算。 */
     @Test
     fun isCustomizedGateway_explicitLocalGatewayWins() {
         val default = "https://c.wwwweb.top"
@@ -506,10 +498,8 @@ class SourceMapperTest {
         )
     }
 
-    /**
-     * detect 瞬时失败判定：连接重置等 IO 要重试，不能误判网关类型；
-     * 鉴权/参数/非 JSON/证书错误是确定性答复，重试也没用。
-     */
+    /** detect 瞬时失败判定：连接重置等 IO 要重试，不能误判网关类型；鉴权/参数/非 JSON/证书错误是确定性答复，
+     * 重试也没用。 */
     @Test
     fun isTransientGatewayError_onlyForTransientIo() {
         // execute() 把 IOException 包成 503 并保留 cause
@@ -581,10 +571,8 @@ class SourceMapperTest {
         assertEquals(ResolveKind.LX_SOURCE, SourceProtocol.detectKind(null, lxList))
     }
 
-    /**
-     * QQ/酷狗网关 403（卡密提示）必须给可操作出路：先引导去设置填
-     * 网关卡密，再给登录直连/自定义源/换源三条路；其他平台保留服务端原话。
-     */
+    /** QQ/酷狗网关 403（卡密提示）必须给可操作出路：先引导去设置填网关卡密，再给登录直连/自定义源/换源三条路；
+     * 其他平台保留服务端原话。 */
     @Test
     fun gatewayForbiddenMessage_actionableForQqAndKugou() {
         for (platform in listOf(MusicPlatform.QQ, MusicPlatform.KUGOU)) {

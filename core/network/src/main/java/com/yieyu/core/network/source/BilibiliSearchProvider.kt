@@ -7,16 +7,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-/**
- * 哔哩哔哩：搜索元数据匿名可用（实测 2026-12-11），但有 UA 讲究——
- * 移动端 UA 回错误页，桌面 UA + Referer 才回 JSON，无需 Cookie。
- *
- * 这是视频平台：结果是视频（bvid/标题/UP主/时长/封面）。
- * 解析服务没有哔哩映射，但 dash 音频流匿名直连可播
- * （见 [DirectPlayResolver]；多P默认播第一P，歌曲菜单可切分P，
- * 见 [BilibiliPartsRepository]）。
- * 没有歌词接口（字幕不是歌词），lyric 走默认 null。
- */
+/** 哔哩哔哩：搜索元数据匿名可用（实测 2026-12-11），但有 UA 讲究——移动端 UA 回错误页，
+ * 桌面 UA + Referer 才回 JSON，无需 Cookie。 */
 @Singleton
 class BilibiliSearchProvider @Inject constructor(
     client: okhttp3.OkHttpClient,
@@ -72,9 +64,7 @@ class BilibiliSearchProvider @Inject constructor(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 纯函数解析（单测直接喂实测样本）
-// ---------------------------------------------------------------------------
 
 internal fun parseBilibiliSearch(root: JsonObject): PlatformSearchPage {
     val data = root["data"] as? JsonObject ?: return PlatformSearchPage(emptyList(), 0)
@@ -117,14 +107,20 @@ internal fun parseBilibiliSuggest(root: JsonObject): List<String> {
 }
 
 /** 标题里的 <em class="keyword"> 高亮标签剥掉，实体还原 */
-internal fun stripHtmlTags(raw: String): String = raw
-    .replace(Regex("<[^>]+>"), "")
+internal fun stripHtmlTags(raw: String): String = removeTagSpans(raw)
     .replace("&amp;", "&")
     .replace("&quot;", "\"")
     .replace("&#39;", "'")
     .replace("&lt;", "<")
     .replace("&gt;", ">")
     .trim()
+
+/** 剥 <…> 标签段：< 后至少一字非 > 再到 >；不成段的 < 原样保留 */
+private fun removeTagSpans(raw: String): String =
+    com.yieyu.core.domain.util.TextScan.splice(raw) { index ->
+        val close = raw.indexOf('>', index + 1)
+        (close + 1 to "").takeIf { raw[index] == '<' && close > index + 1 }
+    }
 
 /** "4:30" / "1:02:03" → 毫秒；解析不了回 0 */
 internal fun parseBilibiliDurationMs(raw: String?): Long {

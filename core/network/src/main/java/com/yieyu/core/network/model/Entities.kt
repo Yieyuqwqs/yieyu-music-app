@@ -54,6 +54,8 @@ data class PlayUrlResponseEntity(
     val encrypted: Boolean = false,
     val fallbackUrl: String? = null,
     val backupUrl: String? = null,
+    /** 网关原样回报的 ekey，只在内存管道透传（不落盘/不进日志） */
+    val ekey: String? = null,
 )
 
 @Serializable
@@ -66,9 +68,8 @@ data class LyricResponseEntity(
 
     /** 音译原文（网易云 romalrc） */
     val romaRaw: String? = null,
-    /**
-     * 逐字歌词原始文本（网易云 yrc，混合了 JSON 元信息行与括号时间标签）。
-     * 解析在 C 侧完成；为 null 表示这首没有逐字，UI 退回行级高亮。
-     */
+    /** 逐字歌词原始文本（网易 YRC / 酷狗 KRC 明文）；为 null 表示这首没有逐字。 */
     val wordRaw: String? = null,
+    /** [wordRaw] 的格式名（WordLyricFormat），与原文同进同出 */
+    val wordFormat: String? = null,
 )

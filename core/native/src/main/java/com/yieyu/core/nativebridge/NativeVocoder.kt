@@ -3,23 +3,8 @@ package com.yieyu.core.nativebridge
 import java.io.Closeable
 import java.nio.ByteBuffer
 
-/**
- * 高质量变调/变速（相位声码器）的 Kotlin 门面。
- *
- * 内核是 C++17 STFT 相位声码器 + 重采样（dsp/vocoder.h），
- * C ABI 在 dsp/vocoder_abi.h。流式 push/pull：进出帧数不等是变速的本质，
- * 与 Media3 Sonic 契约同构，处理器层（VocoderAudioProcessor）据此接线。
- *
- * 延迟：非中性参数时固定一个 FFT 窗（44.1/48k 为 4096 帧 ≈ 93/85ms），
- * 换来比 Sonic 明显更好的音色保持；speed=1 且 pitch=1 时逐字节直通、
- * 零延迟。进度语义与 Sonic 一致（媒体时间），只有听感延迟这一项代价。
- *
- * 音频线程只调 [push]/[pull]，零分配。句柄由 [NativeHandleGuard] 守卫：
- * close 与 push/pull/setter 真互斥，忘 close 时有兜底回收。
- *
- * 缓冲区契约：direct + 小端；从 position 起处理整帧样本，
- * position 必须样本对齐，字节数不超过 remaining，否则返回 0 不进 JNI。
- */
+/** 高质量变调/变速（相位声码器）的 Kotlin 门面。内核是 C++17 STFT 相位声码器 + 重采样（
+ * dsp/vocoder.h）， C ABI 在 dsp/vocoder_abi.h。 */
 class NativeVocoder(
     val sampleRate: Int,
     val channels: Int,
@@ -33,23 +18,15 @@ class NativeVocoder(
     val fatalError: String? get() = guard.fatalError
 
     init {
-        if (NativeAudioBridge.isUsable &&
-            NativeValidate.validRateChannels(sampleRate, channels)
-        ) {
-            try {
-                guard.install(nativeCreate(sampleRate, channels))
-            } catch (e: LinkageError) {
-                guard.markFatal(e)
-            }
-        }
+        guard.installIf(
+            NativeAudioBridge.isUsable &&
+            NativeValidate.validRateChannels(sampleRate, channels),
+        ) { nativeCreate(sampleRate, channels) }
         guard.registerForCleanup(this)
     }
 
-    /**
-     * speed 0.5..2.0、pitchRatio 2^(-6/12)..2^(+6/12)；有限值钳制，
-     * 非有限或 so 不可用返回 false 且不改旧值。
-     * 两者都距 1 不足 0.001 时内核吸附为直通。
-     */
+    /** speed 0.5..2.0、pitchRatio 2^(-6/12)..2^(+6/12)；有限值钳制，
+     * 非有限或 so 不可用返回 false 且不改旧值。两者都距 1 不足 0.001 时内核吸附为直通。 */
     fun setSpeedPitch(speed: Float, pitchRatio: Float): Boolean {
         if (!speed.isFinite() || !pitchRatio.isFinite()) return false
         return guard.withHandle { handle ->
@@ -76,10 +53,8 @@ class NativeVocoder(
     fun latencyFrames(): Int =
         guard.withHandle { nativeLatencyFrames(it) } ?: -1
 
-    /**
-     * 音频线程调用：喂入 [frames] 帧，返回消费帧数（环满时部分消费，
-     * 调用方 [pull] 排空后再喂剩余）。参数非法/so 不可用返回 0。
-     */
+    /** 音频线程调用：喂入 [frames] 帧，返回消费帧数（环满时部分消费，
+     * 调用方 [pull] 排空后再喂剩余）。参数非法/so 不可用返回 0。 */
     fun push(input: ByteBuffer, frames: Int): Int {
         if (frames <= 0 || channels <= 0) return 0
         if (!NativeValidate.isUsableBuffer(input, writable = false)) return 0
@@ -91,10 +66,8 @@ class NativeVocoder(
         } ?: 0
     }
 
-    /**
-     * 音频线程调用：最多取出 [maxFrames] 帧，返回产出帧数。
-     * finish 后排空至目标总帧数（时长精确），ended 后恒返回 0。
-     */
+    /** 音频线程调用：最多取出 [maxFrames] 帧，返回产出帧数。finish 后排空至目标总帧数（时长精确），
+     * ended 后恒返回 0。 */
     fun pull(output: ByteBuffer, maxFrames: Int): Int {
         if (maxFrames <= 0 || channels <= 0) return 0
         if (!NativeValidate.isUsableBuffer(output, writable = true)) return 0

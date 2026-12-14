@@ -6,6 +6,7 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaylistImportException
 import com.yieyu.core.domain.repository.ShareImportRepository
 import com.yieyu.core.domain.util.ShareImportLinkParser
+import com.yieyu.core.domain.util.TextScan
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -15,31 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 
-/**
- * 番茄分享单曲导入：只读公开分享页的曲目元数据。
- *
- * 2026-12-12 本机公开实测（两条真实分享短链，App 同款 UA）：
- * - `GET m.novelfm.com/s/<短码>/` → 302 到
- *   `m.changdunovel.com/ug-ssr/pages/music-share?book_id=…&share_id=…&…`，
- *   SSR HTML 约 84–94KB，HTTP 200，无滑块/登录墙；
- * - 元数据在 `window._ROUTER_DATA` 的
- *   `loaderData.music-share_page.pageData.api_book_info`：
- *   name（歌名）/ author（歌手）/ book_id /
- *   common_book_info.album_title（专辑）/ audio_thumb_uri（封面）；
- * - og:title=歌名、og:description=歌手、og:image=封面，可作兜底；
- * - **没有时长**（导入曲目 durationMs=0，换源匹配按「未校验时长」降级标注）；
- * - 只带 book_id（或 book_id+share_id）打开落地页拿不到数据，
- *   必须原样跟分享链接的重定向——所以这里不裁剪链接参数，
- *   但链接里的分享者标识不落盘、不外发，只用于这一次拉页；
- * - 页面里还有 video_info 播放地址：**不取不用**，播放走跨平台
- *   同曲匹配（见 UrlResolver 换源），不绕番茄的播放链路。
- *
- * 歌单分享没有公开样本可测：链接若落到非 music-share 页或页里
- * 没有 api_book_info，明确报错，不拿推荐列表冒充歌单。
- *
- * 性能：拉页在 PlatformHttp 的 IO 调度器上挂起等待；HTML 解析
- * （约 90KB 的 JSON+正则）放 Default 调度器，不占主线程帧时间。
- */
+/** 番茄分享单曲导入：只读公开分享页的曲目元数据。 */
 @Singleton
 class ShareImportRepositoryImpl @Inject constructor(
     client: OkHttpClient,
@@ -90,10 +67,8 @@ class ShareImportRepositoryImpl @Inject constructor(
         )
     }
 
-    /**
-     * 分享文案兜底：歌名/歌手来自用户粘贴的原文。
-     * id 用短链短码（同一链接重复导入判重一致），没有短码用歌名+歌手拼。
-     */
+    /** 分享文案兜底：歌名/歌手来自用户粘贴的原文。id 用短链短码（同一链接重复导入判重一致），
+     * 没有短码用歌名+歌手拼。 */
     private fun textFallback(
         textTitle: String?,
         textArtist: String?,
@@ -101,7 +76,7 @@ class ShareImportRepositoryImpl @Inject constructor(
     ): ImportedPlaylist? {
         val title = textTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val artist = textArtist?.trim().orEmpty()
-        val code = Regex("""/s/([A-Za-z0-9_-]+)""").find(url)?.groupValues?.get(1)
+        val code = shareShortCode(url)
         val song = Song(
             id = code?.let { "share:$it" } ?: "share:$title|$artist",
             title = title,
@@ -120,11 +95,8 @@ class ShareImportRepositoryImpl @Inject constructor(
     }
 }
 
-/**
- * 番茄 music-share SSR 页解析（纯函数，单测覆盖）。
- * 优先 _ROUTER_DATA 的 api_book_info（字段全），og meta 兜底；
- * 两处都拿不到歌名就返回 null，不造数据。
- */
+/** 番茄 music-share SSR 页解析（纯函数，单测覆盖）。优先 _ROUTER_DATA 的 api
+ * _book_info（字段全），og meta 兜底；两处都拿不到歌名就返回 null，不造数据。 */
 internal object FanqieSharePageParser {
 
     private const val ROUTER_MARKER = "window._ROUTER_DATA = "
@@ -176,21 +148,88 @@ internal object FanqieSharePageParser {
     }
 
     /** <meta ... name="og:title" content="...">，属性顺序两种都认 */
-    private fun ogContent(html: String, property: String): String? {
-        val patterns = listOf(
-            Regex(
-                """<meta[^>]*name=["']${Regex.escape(property)}["'][^>]*content=["']([^"']*)["']""",
-            ),
-            Regex(
-                """<meta[^>]*content=["']([^"']*)["'][^>]*name=["']${Regex.escape(property)}["']""",
-            ),
-        )
-        for (pattern in patterns) {
-            val value = pattern.find(html)?.groupValues?.get(1)
+    private fun ogContent(html: String, property: String): String? =
+        listOf(true, false).firstNotNullOfOrNull { nameFirst ->
+            metaContent(html, property, nameFirst)
                 ?.let { unescapeHtml(it) }?.trim()?.takeIf { it.isNotEmpty() }
-            if (value != null) return value
         }
-        return null
+
+    /**
+     * 一种属性顺序的 meta 扫描：<meta 后同标签内（不跨 >）先出现
+     * name/content 之一、再出现另一个，content 值不含引号。
+     * 同标签内有多个候选属性时取最靠后能成立的组合（原贪婪回退口径），
+     * 逐个 <meta 试。
+     */
+    private fun metaContent(html: String, property: String, nameFirst: Boolean): String? =
+        TextScan.occurrences(html, "<meta").firstNotNullOfOrNull { at ->
+            metaContentAt(html, at + "<meta".length, property, nameFirst)
+        }
+
+    private fun metaContentAt(
+        html: String,
+        start: Int,
+        property: String,
+        nameFirst: Boolean,
+    ): String? {
+        val first = if (nameFirst) "name" else "content"
+        val second = if (nameFirst) "content" else "name"
+        // 第一段 [^>]* 贪婪：第一个属性的出现位置从最靠后往前试
+        return attrOccurrencesDescending(html, start, first)
+            .firstNotNullOfOrNull { firstAt ->
+                attrValueAt(html, firstAt, first)?.let { firstValue ->
+                    metaSecondAttr(
+                        html, firstValue.second, property, nameFirst, second,
+                        firstValue.first,
+                    )
+                }
+            }
+    }
+
+    private fun metaSecondAttr(
+        html: String,
+        start: Int,
+        property: String,
+        nameFirst: Boolean,
+        second: String,
+        firstValue: String,
+    ): String? =
+        attrOccurrencesDescending(html, start, second)
+            .firstNotNullOfOrNull { secondAt ->
+                attrValueAt(html, secondAt, second)?.let { secondValue ->
+                    val nameValue = if (nameFirst) firstValue else secondValue.first
+                    val contentValue =
+                        if (nameFirst) secondValue.first else firstValue
+                    contentValue.takeIf { nameValue == property }
+                }
+            }
+
+    /**
+     * [start] 起同标签内（不跨 >）的 `属性=` 出现下标序列，从最靠后往前。
+     * 属性名作为子串出现即算（与原口径一致，不查词边界）。
+     */
+    private fun attrOccurrencesDescending(
+        html: String,
+        start: Int,
+        attr: String,
+    ): Sequence<Int> {
+        val marker = "$attr="
+        val tagEnd = html.indexOf('>', start).takeIf { it >= 0 } ?: html.length
+        return generateSequence(
+            html.lastIndexOf(marker, tagEnd - marker.length),
+        ) { previous -> html.lastIndexOf(marker, previous - 1) }
+            .takeWhile { it >= start }
+    }
+
+    /** [attrAt] 处 `属性="值"`/`属性='值'`：返回 (值, 值后下标)，形态不成立 null */
+    private fun attrValueAt(html: String, attrAt: Int, attr: String): Pair<String, Int>? {
+        val quoteAt = attrAt + attr.length + 1
+        val valueStart = quoteAt + 1
+        val valueEnd = TextScan.runEnd(html, valueStart) { it != '"' && it != '\'' }
+        val valid = quoteAt < html.length && html[quoteAt] in "\"'" &&
+            valueEnd < html.length
+        return (html.substring(
+            minOf(valueStart, html.length), minOf(valueEnd, html.length),
+        ) to valueEnd + 1).takeIf { valid }
     }
 
     private fun unescapeHtml(text: String): String = text
@@ -200,3 +239,13 @@ internal object FanqieSharePageParser {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
 }
+
+/** 短链 /s/短码 的短码段（字母数字下划线连字符），逐处标记试 */
+private fun shareShortCode(url: String): String? =
+    TextScan.occurrences(url, "/s/").firstNotNullOfOrNull { at ->
+        val start = at + 3
+        val end = TextScan.runEnd(url, start) {
+            TextScan.isAlnum(it) || it == '_' || it == '-'
+        }
+        url.substring(start, end).takeIf { end > start }
+    }

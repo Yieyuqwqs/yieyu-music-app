@@ -1,15 +1,4 @@
 // BPM + 调性内核主机数值验证（合成信号，不依赖 Android/JNI）。
-//
-// 跑法（仓库根目录）：
-//   g++ -std=c++17 -O2 -I core/native/src/main/cpp/dsp
-//       core/native/src/test/host/tempo_key_host_test.cpp -o /tmp/tempo_key_test
-//   /tmp/tempo_key_test
-// 全部断言过返回 0 并打印 PASS；任一不过打印 FAIL 明细并返回 1。
-//
-// 合成信号：
-//   - 节拍：底鼓式衰减正弦脉冲（120Hz 衰减）+ 弱拍，验 90/120/150 BPM；
-//   - 调性：C 大调和弦进行（C-F-G-C，带泛音）与 A 小调进行（Am-F-G-Am）；
-//   - 未知：静音、持续长音、时长不足都必须报未知，不许编数。
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -209,8 +198,7 @@ int main() {
     }
 
     {
-        // 短时色度（和弦）：C 和弦 2s 后 C/E/G 三音级应占前三；
-        // 换 Am 后 A 音级升起（短时衰减跟得上换和弦）；
+        // 短时色度（和弦）：C 和弦 2s 后 C/E/G 三音级应占前三；换 Am 后 A 音级升起（短时衰减跟得上换和弦）；
         // 关累积（缓存命中）时短时色度仍更新；静音能量趋零。
         yieyu::TempoKeyCore core;
         core.configure(kSampleRate, 2);
