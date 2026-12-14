@@ -540,8 +540,7 @@ data class ThemeSettings(
     /** 为保证文字可读，遮罩至少需要的 alpha（0 = 不需要额外遮罩）。拿图里对文字最不利的分区亮度算：深字怕暗区（p10）、
      * 浅字怕亮区（p90），解出把该分区压到目标亮度所需的遮罩厚度。 */
     fun requiredScrimAlpha(): Float {
-        val worst = listOf(backgroundLuminanceHigh, backgroundLuminanceLow)
-            [effectiveDarkText.asBit()]
+        val worst = listOf(backgroundLuminanceHigh, backgroundLuminanceLow)[effectiveDarkText.asBit()]
             ?: return 0f
         return if (effectiveDarkText) {
             // 白色遮罩把暗区抬到 TARGET_LIGHT_LUMINANCE 以上
