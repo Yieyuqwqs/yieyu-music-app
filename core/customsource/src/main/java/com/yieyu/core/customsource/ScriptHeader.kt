@@ -217,7 +217,7 @@ object ScriptHeader {
         )
     }
 
-    /** 块注释逐段：/* 到第一个 */，不重叠 */
+    /** 块注释逐段：开标记到首个闭标记，不重叠 */
     private fun blockComments(head: String): List<String> =
         TextScan.collect(head) { index ->
             val close = head.indexOf("*/", index + 2)
