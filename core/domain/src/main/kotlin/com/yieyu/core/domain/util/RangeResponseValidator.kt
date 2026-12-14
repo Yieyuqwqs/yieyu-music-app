@@ -48,7 +48,9 @@ object RangeResponseValidator {
             ?: return null
         val span = body.substringBefore('/')
         val totalText = body.substringAfter('/', missingDelimiterValue = "")
-        val startText = span.substringBefore('-', missingDelimiterValue = "")
+        // 无 '-' 时 startText 即整段 span（416 的 "*"）：不能给 missingDelimiterValue，
+        // 否则 "*" 被吞成空串、416 形态永远解析不出
+        val startText = span.substringBefore('-')
         val endText = span.substringAfter('-', missingDelimiterValue = "")
         val start = startText.toLongOrNull()
         val end = endText.toLongOrNull()
