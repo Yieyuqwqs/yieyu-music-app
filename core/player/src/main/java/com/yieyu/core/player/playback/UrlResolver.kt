@@ -636,13 +636,14 @@ class UrlResolver @Inject constructor(
                         }
                     }
                     // 序列走到尾部：跨平台同曲候选逐个试（有界、
-                    // 同一首只走一遍，见 crossTailOnce）；预取段
+                    // 同一首只走一遍）；预取段
                     // 到此为止抛原错误。尾部也全失败把原因并进
                     // 原错误如实抛，全失败不假播由播放器收尾。
                     when (scope) {
                         CandidateScope.ORIGINAL_ONLY -> throw e
                         CandidateScope.FULL ->
-                            crossTailOnce(song, quality, e) ?: throw e
+                            crossSourceResolve(song, quality, e, claimTail = true)
+                                ?: throw e
                     }
                 }
                 // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
@@ -708,17 +709,6 @@ class UrlResolver @Inject constructor(
         return crossTailTried.add(songKey)
     }
 
-    private suspend fun crossTailOnce(
-        song: Song,
-        quality: AudioQuality,
-        cause: Throwable,
-    ): CachedUrl? =
-        if (claimCrossTail("${song.source.name}|${song.id}")) {
-            crossSourceResolve(song, quality, cause)
-        } else {
-            null
-        }
-
     /**
      * 强制跨平台换源解析（不先试原平台）：**手动换源**入口
      * （用户在歌曲菜单主动换版本）。播放失败自愈不再自动调用它
@@ -758,6 +748,7 @@ class UrlResolver @Inject constructor(
         song: Song,
         quality: AudioQuality,
         cause: Throwable?,
+        claimTail: Boolean = false,
     ): CachedUrl? {
         if (song.isLocalFile() || song.title.isBlank()) return null
         val songKey = "${song.source.name}|${song.id}"
@@ -781,6 +772,13 @@ class UrlResolver @Inject constructor(
         val auto = found.candidates
             .filter { it.assessment.autoAcceptable }
             .take(MAX_AUTO_CROSS_TRIES)
+        // 尾部真正试到候选才算走过一遍：搜索瞬时失败/无候选
+        // 不消耗名额，网络恢复后下一次解析还能走尾部；
+        // 已走过则直接放弃尾部（降档梯子不重复打候选网关）。
+        // 手动换源不占名额，用户点了就试。
+        if (claimTail && auto.isNotEmpty() && !claimCrossTail(songKey)) {
+            return null
+        }
         // 候选串行逐个试（旧版一次一请求口径）：并行竞速时三个
         // 候选同时走通道链、各自再打网关梯子，一首歌瞬时十几个
         // 网关请求直接触发限流。串行按匹配排名试，成功即停；
