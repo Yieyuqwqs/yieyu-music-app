@@ -95,7 +95,9 @@ object SongMatcher {
         if (target.durationMs > 0 && candidate.durationMs > 0) {
             val diff = abs(target.durationMs - candidate.durationMs)
             durationDiffMs = diff
-            val base = maxOf(target.durationMs, candidate.durationMs).toDouble()
+            // 比例基数是目标曲时长：用较长一方会让候选越长容差越大，
+            // 边界表（240s 的 1.5%=3.6s）随候选时长漂移
+            val base = target.durationMs.toDouble()
             when {
                 diff <= minOf(STRONG_DIFF_CAP_MS, maxOf(STRONG_DIFF_MS, (base * STRONG_RATIO).toLong())) -> Unit
                 diff <= maxOf(WEAK_DIFF_MS, (base * WEAK_RATIO).toLong()) ->
