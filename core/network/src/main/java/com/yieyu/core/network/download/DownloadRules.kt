@@ -129,8 +129,7 @@ internal object DownloadRules {
         .distinctBy { it.id }
         .map {
             it.copy(
-                state = listOf(it.state, DownloadState.PAUSED)
-                    [(it.state == DownloadState.RUNNING).asBit()],
+                state = listOf(it.state, DownloadState.PAUSED)[(it.state == DownloadState.RUNNING).asBit()],
                 bytesDownloaded = it.bytesDownloaded.coerceAtLeast(0L),
                 totalBytes = it.totalBytes.coerceAtLeast(0L),
             )
