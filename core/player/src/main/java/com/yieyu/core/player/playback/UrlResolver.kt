@@ -391,6 +391,9 @@ object DefinitiveResolveFailure {
     }
 }
 
+/** 一次解析走多长的候选序列：播放全序列，预取只原平台段 */
+enum class CandidateScope { FULL, ORIGINAL_ONLY }
+
 /**
  * 播放地址缓存：LRU + TTL + single-flight。
  *
@@ -400,12 +403,15 @@ object DefinitiveResolveFailure {
  * 2. 播放器每次 open 都会问地址（含 seek/重试），必须 O(1) 命中，不能让它等网络。
  * 3. 同一首歌可能被「预取」和「正在播」同时请求，single-flight 保证只打一次网络。
  *
- * 跨平台换源能力也落在这里，但**默认不自动触发**（旧版口径）：
- * 只有调用方显式传 allowCrossSource=true、或用户手动换源走
- * [resolveViaCrossSource] 时，才按同名+同歌手+时长接近去其他
- * 已接入平台匹配同曲（[CrossSourceFinder] + SongMatcher 严格
- * 判定），结果带 [CachedUrl.actualSource] 与说明标注，不冒充
- * 原平台。首曲解析/切歌预热/失败自愈一律不自动换源。
+ * 候选序列（2026-12-14 夜雨拍板按落雪结构重排）：一次解析就是
+ * 一条序列逐个试、成功即停——原平台通道计划（直连/网关/脚本，
+ * 网关不封顶等它跑完）→ 智能离线缓存 → 跨平台同曲候选尾部
+ * （同名+同歌手+时长接近，[CrossSourceFinder] 严格判定，最多
+ * 试 [MAX_AUTO_CROSS_TRIES] 个、串行、撞限流停、同一首只走
+ * 一遍尾部）。跨平台结果带 [CachedUrl.actualSource] 与说明
+ * 如实标注，不冒充原平台。预取只走原平台段
+ * （[CandidateScope.ORIGINAL_ONLY]），不拿优化动作放大网关
+ * 请求；用户手动换源走 [resolveViaCrossSource] 直达尾部。
  */
 @Singleton
 class UrlResolver @Inject constructor(
@@ -546,9 +552,9 @@ class UrlResolver @Inject constructor(
     /**
      * 解析（命中缓存直接返回）。同一 key 并发只打一次网络。
      *
-     * [allowCrossSource]：原平台解析失败时是否跨平台换源。
-     * **默认 false（旧版口径，不自动换源）**；只有显式手动换源
-     * 路径才传 true，正在播/切歌预热/失败自愈/预取一律不传。
+     * [scope]：候选序列长度。默认 [CandidateScope.FULL] 全序列
+     * （原平台 → 离线 → 跨平台尾部）；预取传
+     * [CandidateScope.ORIGINAL_ONLY] 只走原平台段。
      * [timeoutMs]：显式传入才给本次解析套总预算；默认 null =
      * 不套 withTimeout，等通道链自己返回/失败（旧版口径：
      * 解析总超时封顶会把慢但能回的网关响应掐死）。各通道内部
@@ -560,7 +566,7 @@ class UrlResolver @Inject constructor(
         song: Song,
         quality: AudioQuality,
         force: Boolean = false,
-        allowCrossSource: Boolean = false,
+        scope: CandidateScope = CandidateScope.FULL,
         timeoutMs: Long? = null,
     ): CachedUrl {
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
@@ -602,7 +608,7 @@ class UrlResolver @Inject constructor(
                         actualQuality = resolved.actualQuality,
                         backupUrl = resolved.backupUrl,
                         actualSource = song.source,
-                    )
+                    ).also { resetCrossTail("${song.source.name}|${song.id}") }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: VirtualMachineError) {
@@ -629,11 +635,15 @@ class UrlResolver @Inject constructor(
                             return@withLock it
                         }
                     }
-                    // 原平台解析失败（地区受限/试听拦截/无直连都汇到这里）：
-                    // 默认不自动换源直接抛原错误；显式允许时才跨平台
-                    // 匹配同曲换源，换不到把原因并进原错误如实抛
-                    if (!allowCrossSource) throw e
-                    crossSourceResolve(song, quality, e) ?: throw e
+                    // 序列走到尾部：跨平台同曲候选逐个试（有界、
+                    // 同一首只走一遍，见 crossTailOnce）；预取段
+                    // 到此为止抛原错误。尾部也全失败把原因并进
+                    // 原错误如实抛，全失败不假播由播放器收尾。
+                    when (scope) {
+                        CandidateScope.ORIGINAL_ONLY -> throw e
+                        CandidateScope.FULL ->
+                            crossTailOnce(song, quality, e) ?: throw e
+                    }
                 }
                 // 解析期间被 invalidate/clearAll：结果可以给调用方用，但不能写回缓存复活
                 if (genAtStart == clearGeneration &&
@@ -676,6 +686,38 @@ class UrlResolver @Inject constructor(
             }
         }
     }
+
+    /**
+     * 已走过跨平台尾部的歌（songKey）：降档梯子逐档重解析时
+     * 尾部只走一遍，不拿每一档重复打候选平台的网关请求。
+     * 原平台解析成功、用户手动重试（[resetCrossTail]）、
+     * 清缓存时解除。容量有界，满了整体清（只是防放大，
+     * 清掉最坏多走一遍尾部）。
+     */
+    private val crossTailTried = mutableSetOf<String>()
+
+    /** 用户手动重试：允许这一首再走一遍跨平台尾部 */
+    @Synchronized
+    fun resetCrossTail(songKey: String) {
+        crossTailTried.remove(songKey)
+    }
+
+    @Synchronized
+    private fun claimCrossTail(songKey: String): Boolean {
+        if (crossTailTried.size >= CAPACITY) crossTailTried.clear()
+        return crossTailTried.add(songKey)
+    }
+
+    private suspend fun crossTailOnce(
+        song: Song,
+        quality: AudioQuality,
+        cause: Throwable,
+    ): CachedUrl? =
+        if (claimCrossTail("${song.source.name}|${song.id}")) {
+            crossSourceResolve(song, quality, cause)
+        } else {
+            null
+        }
 
     /**
      * 强制跨平台换源解析（不先试原平台）：**手动换源**入口
@@ -815,6 +857,7 @@ class UrlResolver @Inject constructor(
     @Synchronized
     fun clearAll() {
         clearGeneration++
+        crossTailTried.clear()
         cache.clear()
         headersByUrl.clear()
         backupByUrl.clear()
@@ -832,8 +875,8 @@ class UrlResolver @Inject constructor(
         for (song in songs.distinctBy { "${it.source.name}|${it.id}" }.take(PREFETCH_MAX)) {
             scope.launch {
                 try {
-                    // 预取不换源（默认即不自动换源，显式写明防漂移）
-                    resolve(song, quality, allowCrossSource = false)
+                    // 预取只走原平台段：优化动作不放大跨平台请求
+                    resolve(song, quality, scope = CandidateScope.ORIGINAL_ONLY)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: VirtualMachineError) {

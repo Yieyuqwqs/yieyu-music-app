@@ -3232,32 +3232,51 @@ class FormalVerificationGuardTest(unittest.TestCase):
 
 
 class CrossSourceFallbackGuardTest(unittest.TestCase):
-    """2026-12-14 夜雨拍板：解析链路内部不碰，链路外侧失败自愈层加
-    跨平台兜底（网关能解析回来就播、如实标注、只兜底一次）；
-    启动自动播放开了就播，不再要求上次在播；失败不假装播放中。"""
+    """2026-12-14 夜雨拍板解析层按落雪结构重排：候选排成一条序列
+    逐个试（原平台通道 → 离线 → 跨平台候选尾部）、跟流停、
+    全失败不假播；外侧跨平台兜底补丁被结构吸收，不许两层叠着。
+    启动自动播放开了就播；失败不假装播放中。"""
 
     def test_autoplay_only_setting(self):
         restore = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/codec/PlaybackRestore.kt")
         self.assertIn("fun shouldAutoPlay(autoPlayOnStart: Boolean): Boolean", restore)
         self.assertNotIn("autoPlayOnStart && wasPlaying", restore)
 
-    def test_recovery_cross_source_fallback_before_finish(self):
+    def test_candidate_sequence_absorbs_outer_patch(self):
         exo = src_of(EXO_PLAYER_KT)
-        start = exo.index("private suspend fun recoverFromFailure(")
-        body = exo[start:exo.index("private sealed interface RecoveryStep", start)]
-        self.assertIn("tryCrossSourceFallback(song, songKey, gen)", body)
-        self.assertLess(body.index("tryCrossSourceFallback"),
-                        body.index("finishRecoveryFailure"))
-        # resolveError 非空（纯解析失败）路径同样要走到兜底：
-        # 兜底调用必须在 resolveError 分支之外（不被 if 包住跳过）
-        self.assertIn("resolveViaCrossSource", exo)
-        self.assertIn("crossFallbackTried", exo)
+        # 外侧补丁已吸收：播放器层不许再有兜底函数/已试集合
+        self.assertNotIn("tryCrossSourceFallback", exo)
+        self.assertNotIn("crossFallbackTried", exo)
+        resolver = src_of(
+            ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
+        # 序列范围是结构参数：播放走全序列，预取只走原平台
+        self.assertIn("enum class CandidateScope", resolver)
+        self.assertIn("scope: CandidateScope = CandidateScope.FULL", resolver)
+        self.assertIn("CandidateScope.ORIGINAL_ONLY", resolver)
+        # 旧布尔开关退场，不许两套口径并存
+        self.assertNotIn("allowCrossSource", resolver)
+        self.assertNotIn("allowCrossSource", exo)
 
-    def test_restore_failure_goes_through_fallback(self):
+    def test_cross_tail_bounded_and_labelled(self):
+        resolver = src_of(
+            ROOT / "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt")
+        # 候选尾部有界：最多试 3 个、撞限流停、同一首只走一遍尾部
+        self.assertIn("MAX_AUTO_CROSS_TRIES = 3", resolver)
+        self.assertIn("isRateLimited", resolver)
+        self.assertIn("crossTailTried", resolver)
+        self.assertIn("resetCrossTail", resolver)
+        # 如实标注来源，不冒充原平台
+        self.assertIn("actualSource = candidate.song.source", resolver)
+        self.assertIn("sourceSwitchNote = note", resolver)
+
+    def test_restore_and_recovery_use_sequence(self):
         exo = src_of(EXO_PLAYER_KT)
+        # 冷启动恢复与失败自愈都只认序列结果，不再单独调跨平台入口
+        self.assertNotIn("resolveViaCrossSource", exo)
         start = exo.index("val outcome = resolveCatching(current, qualityFor(current))")
-        body = exo[start:start + 2600]
-        self.assertIn("resolveViaCrossSource", body)
+        body = exo[start:start + 1600]
+        self.assertIn("outcome.cached", body)
+        self.assertIn("shouldAutoPlay", exo)
 
     def test_error_and_idle_clear_is_playing(self):
         exo = src_of(EXO_PLAYER_KT)

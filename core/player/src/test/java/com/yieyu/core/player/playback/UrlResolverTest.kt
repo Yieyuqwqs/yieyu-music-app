@@ -124,8 +124,8 @@ class UrlResolverTest {
             },
             searchStub(),
         )
-        // 默认不自动换源；显式 allowCrossSource=true 才换
-        val cached = resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
+        // 候选序列：原平台失败自动走到跨平台尾部
+        val cached = resolver.resolve(target, AudioQuality.HIGH, )
         // 换到了其他平台且如实标注，不冒充 QQ
         assertTrue(cached.actualSource != MusicPlatform.QQ)
         assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
@@ -147,7 +147,7 @@ class UrlResolverTest {
             searchStub(),
         )
         try {
-            resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
+            resolver.resolve(target, AudioQuality.HIGH, )
             fail("应抛错")
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("QQ 试听拦截"))
@@ -201,22 +201,22 @@ class UrlResolverTest {
             flaky,
         )
         try {
-            resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
+            resolver.resolve(target, AudioQuality.HIGH, )
             fail("第一轮搜索全失败应抛错")
         } catch (_: IllegalStateException) {
             // 预期
         }
         searchRounds = 1
         val cached = resolver.resolve(
-            target, AudioQuality.HIGH, force = true, allowCrossSource = true,
+            target, AudioQuality.HIGH, force = true,
         )
         assertTrue(cached.actualSource != MusicPlatform.QQ)
         assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
     }
 
     @Test
-    fun resolve_defaultDoesNotAutoCrossSource() = runBlocking {
-        // 旧版口径：原平台失败默认直接抛原错误，不搜其他平台
+    fun resolve_originalOnlyScopeDoesNotCrossSource() = runBlocking {
+        // 预取段口径：只走原平台，失败直接抛原错误，不搜其他平台
         var searches = 0
         val counting = object : MusicRepository {
             override suspend fun search(
@@ -251,12 +251,18 @@ class UrlResolverTest {
             counting,
         )
         try {
-            resolver.resolve(target, AudioQuality.HIGH)
+            resolver.resolve(
+                target, AudioQuality.HIGH, scope = CandidateScope.ORIGINAL_ONLY,
+            )
             fail("应抛原平台错误")
         } catch (e: IllegalStateException) {
             assertEquals("QQ 试听拦截", e.message)
         }
         assertEquals(0, searches)
+        // 全序列默认走尾部：同一首原平台失败自动跨平台出声
+        val sequenced = resolver.resolve(target, AudioQuality.HIGH)
+        assertTrue(sequenced.actualSource != MusicPlatform.QQ)
+        assertTrue(searches > 0)
 
         // 手动换源入口保留：不先试原平台，直接匹配候选
         val crossed = resolver.resolveViaCrossSource(target, AudioQuality.HIGH)
@@ -299,7 +305,7 @@ class UrlResolverTest {
                     durationMs = 269_000L, source = MusicPlatform.QQ,
                 ),
                 AudioQuality.HIGH,
-                allowCrossSource = false,
+                scope = CandidateScope.ORIGINAL_ONLY,
             )
             fail("应抛错")
         } catch (_: IllegalStateException) {
@@ -420,7 +426,7 @@ class UrlResolverTest {
         val fallback = offline.resolve(
             cachedSong,
             AudioQuality.FLAC,
-            allowCrossSource = false,
+            scope = CandidateScope.ORIGINAL_ONLY,
         )
         assertTrue(fallback.url.startsWith("file:"))
         assertEquals(AudioQuality.HIGH, fallback.actualQuality)
@@ -777,7 +783,7 @@ class UrlResolverTest {
             },
             searchStub(),
         )
-        val cached = resolver.resolve(target, AudioQuality.HIGH, allowCrossSource = true)
+        val cached = resolver.resolve(target, AudioQuality.HIGH, )
         assertTrue(cached.actualSource != MusicPlatform.QQ)
         assertTrue(cached.sourceSwitchNote!!.contains("已换源"))
     }
@@ -808,6 +814,51 @@ class UrlResolverTest {
     }
 
     @Test
+    fun resolve_sequenceOrderOriginFirstTailOnce() = runBlocking {
+        // 序列逐个试：原平台先试、失败才进尾部；尾部全失败后
+        // 同一首再解析不重复走尾部（防降档梯子放大网关请求），
+        // 手动重试解除后才再走。
+        val tried = mutableListOf<MusicPlatform>()
+        val target = Song(
+            id = "mid9", title = "晴天", artist = "周杰伦",
+            durationMs = 269_000L, source = MusicPlatform.QQ,
+        )
+        val resolver = UrlResolver(
+            PlayUrlProvider { song, _ ->
+                tried += song.source
+                throw IllegalStateException("${song.source.name} 无链")
+            },
+            searchStub(),
+        )
+        try {
+            resolver.resolve(target, AudioQuality.HIGH)
+            fail("全序列失败应抛错")
+        } catch (_: IllegalStateException) {
+            // 预期：全失败不假播，错误如实上抛
+        }
+        assertEquals(MusicPlatform.QQ, tried.first())
+        assertTrue(tried.size > 1)
+        assertTrue(tried.size <= 1 + UrlResolver.MAX_AUTO_CROSS_TRIES)
+        val firstRound = tried.size
+        try {
+            resolver.resolve(target, AudioQuality.STANDARD, force = true)
+            fail("尾部只走一遍，仍应抛错")
+        } catch (_: IllegalStateException) {
+            // 预期
+        }
+        // 第二轮只试原平台一档，尾部不重走
+        assertEquals(firstRound + 1, tried.size)
+        resolver.resetCrossTail("QQ|mid9")
+        try {
+            resolver.resolve(target, AudioQuality.STANDARD, force = true)
+            fail("解除后尾部再走，仍全失败应抛错")
+        } catch (_: IllegalStateException) {
+            // 预期
+        }
+        assertTrue(tried.size > firstRound + 1)
+    }
+
+    @Test
     fun resolve_perCallTimeoutBudgetEnforced() = runBlocking {
         // 显式传 timeoutMs 才封顶（默认不套，见上方慢通道用例）
         val resolver = UrlResolver(
@@ -820,7 +871,7 @@ class UrlResolverTest {
         try {
             resolver.resolve(
                 song("slow2"), AudioQuality.HIGH,
-                allowCrossSource = false, timeoutMs = 200L,
+                scope = CandidateScope.ORIGINAL_ONLY, timeoutMs = 200L,
             )
             fail("应超时失败")
         } catch (e: IllegalStateException) {
