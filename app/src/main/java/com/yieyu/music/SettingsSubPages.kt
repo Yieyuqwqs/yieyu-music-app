@@ -935,6 +935,7 @@ private fun AccountsPage(state: SettingsUiState) {
 
 @Composable
 private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
+    val tokens = LocalYieYuTokens.current
     val appPrefs by AppPrefs.state.collectAsStateWithLifecycle()
     SettingRows(
         listOf(
