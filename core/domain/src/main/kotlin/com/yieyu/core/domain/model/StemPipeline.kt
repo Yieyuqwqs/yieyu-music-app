@@ -59,20 +59,23 @@ object StemPipeline {
     /** 重叠区前一块的淡出权重，与淡入逐帧互补求和为 1。 */
     fun fadeOutWeight(position: Int): Float = 1f - fadeInWeight(position)
 
-    /** 非有限采样一律归零，绝不把 NaN 送进编码器。 */
+    /** 幅度非有限归零（Wiener 防 Inf/Inf）；采样只归零 NaN，±Inf 交钳制/tanh 落 ±1。 */
     private fun finiteOrZero(sample: Float): Float =
         sample.takeIf { it.isFinite() } ?: 0f
+
+    private fun nanOrZero(sample: Float): Float =
+        sample.takeUnless { it.isNaN() } ?: 0f
 
     /**
      * 硬限幅到 [-1,1]：云端实测口径（尖峰峰值 463 压到 1 后残差 -35.4dBFS、
      * SDR 恢复），管线默认用它，守卫测试钉住 463→1。
      */
     fun limitSample(sample: Float): Float =
-        finiteOrZero(sample).coerceIn(-1f, 1f)
+        nanOrZero(sample).coerceIn(-1f, 1f)
 
     /** 软限幅 tanh：尖峰同样压到 ≤1，听感 A/B 候选，未真机验证前不作默认。 */
     fun softLimitSample(sample: Float): Float =
-        tanh(finiteOrZero(sample))
+        tanh(nanOrZero(sample))
 
     /**
      * Wiener 掩码：own²/(own²+other²)，双轨掩码逐 bin 互补求和为 1。
