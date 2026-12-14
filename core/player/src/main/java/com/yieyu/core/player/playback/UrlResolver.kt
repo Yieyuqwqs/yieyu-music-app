@@ -764,12 +764,14 @@ class UrlResolver @Inject constructor(
         val targetKey = keyOf(songKey, quality)
         val keysToRemove = synchronized(this) {
             val targetActual = cache[targetKey]?.actualQuality
-            cache.keys.filter { key ->
+            // 遍历 entries 直接读条目值：cache 是 access-order LinkedHashMap，
+            // 迭代 keys 时再 cache[key] 取值会重排链表（结构修改）抛 CME
+            cache.entries.filter { (key, entry) ->
                 key == targetKey ||
                     (key.startsWith("$songKey|") &&
-                        cache[key]?.actualQuality == quality) ||
+                        entry.actualQuality == quality) ||
                     (targetActual != null && key == keyOf(songKey, targetActual))
-            }.toSet() + targetKey
+            }.map { it.key }.toSet() + targetKey
         }
         keysToRemove.forEach { key ->
             keyGenerations.merge(key, 1L) { a, b -> a + b }
