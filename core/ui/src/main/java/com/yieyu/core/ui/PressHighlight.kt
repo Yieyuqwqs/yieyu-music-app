@@ -24,15 +24,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
 
-/**
- * 交互高亮：点到/聚焦到哪个元素，哪个元素的字就绝对清晰。
- *
- * 背景图再花哨，静态文字也只能靠遮罩兜底；但用户正盯着看的那一项
- * （按下中 / 键盘遥控器聚焦中）可以给足衬底：足够不透明的玻璃色底
- * （与文字反相）+ 强调色描边，松开/失焦平滑退回透明。
- * 全 App 一处实现：设置条目、列表行、歌词行、按钮都走这里，
- * 不逐页写按下态。零背景采样、零逐帧计算——只读 interaction 状态。
- */
+/** 交互高亮：点到/聚焦到哪个元素，哪个元素的字就绝对清晰。 */
 
 /** 高亮是否激活（按下或聚焦或悬停），给文字提至全不透明/对比色用（不加粗） */
 @Composable
@@ -43,10 +35,8 @@ fun MutableInteractionSource.collectHighlightActiveAsState(): Boolean {
     return pressed || focused || hovered
 }
 
-/**
- * 高亮衬底 Modifier：与已有 clickable 共用同一个 [interactionSource] 时用它，
- * 例如卡片行自己管理 combinedClickable 的场合。
- */
+/** 高亮衬底 Modifier：与已有 clickable 共用同一个 [interactionSource] 时用它，
+ * 例如卡片行自己管理 combinedClickable 的场合。 */
 @Composable
 fun Modifier.pressHighlight(
     interactionSource: MutableInteractionSource,
@@ -56,10 +46,8 @@ fun Modifier.pressHighlight(
 ): Modifier {
     val tokens = LocalYieYuTokens.current
     val active = interactionSource.collectHighlightActiveAsState()
-    // 一条进度 State 驱动底 alpha / 描边 alpha / 缩放，读数推迟到
-    // layer/draw 阶段，动画帧只重绘这一行、不重组。
-    // 弹簧而非 tween：按下/松开/再按任意时刻打断都从当前值与速度续接，
-    // 跟手不跳变；同一规格双向共用，速度连续不断档。
+    // 一条进度 State 驱动底 alpha / 描边 alpha / 缩放，读数推迟到 layer/draw 阶段，
+    // 动画帧只重绘这一行、不重组。
     val progress = animateFloatAsState(
         targetValue = when (active) {
             true -> 1f
@@ -148,11 +136,8 @@ fun Modifier.highlightCombinedClickable(
         )
 }
 
-/**
- * 歌词行点按策略：单击 seek、双击切播放/暂停，两者独立可空。
- * 双击回调为空（设置关掉或调用方没传）时不挂双击手势，
- * 单击不被双击判定窗口拖慢；两者都空则整行不可点。
- */
+/** 歌词行点按策略：单击 seek、双击切播放/暂停，两者独立可空。双击回调为空（设置关掉或调用方没传）时不挂双击手势，
+ * 单击不被双击判定窗口拖慢；两者都空则整行不可点。 */
 @Composable
 fun Modifier.lyricTap(
     onSeek: (() -> Unit)?,
@@ -168,10 +153,8 @@ fun Modifier.lyricTap(
     )
 }
 
-/**
- * 高亮容器：内容能拿到激活态，文字据此全不透明/换对比色（字重不变）——
- * 设置条目这类「字本身也要变清晰」的行用它。
- */
+/** 高亮容器：内容能拿到激活态，文字据此全不透明/换对比色（字重不变）——设置条目这类「字本身也要变清晰」的行用
+ * 它。 */
 @Composable
 fun HighlightContainer(
     modifier: Modifier = Modifier,
@@ -196,11 +179,8 @@ fun HighlightContainer(
     }
 }
 
-/**
- * 高亮底不透明度：玻璃色与文字反相，0.62 叠在任意背景图上
- * 都能把文字对比度拉到 4.5:1 以上（深字压白底/浅字压深底同理），
- * 又不至于变成一块死白/死黑贴纸。
- */
+/** 高亮底不透明度：玻璃色与文字反相，0.62 叠在任意背景图上都能把文字对比度拉到 4.5:1 以上（深字压白
+ * 底/浅字压深底同理），又不至于变成一块死白/死黑贴纸。 */
 private const val HIGHLIGHT_ALPHA = 0.62f
 
 /** 高亮描边不透明度（满进度时） */

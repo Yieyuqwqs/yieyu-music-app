@@ -5,27 +5,8 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.SeekableByteChannel
 
-/**
- * DSD 容器解析：DSF（Sony）与 DFF/DSDIFF（Philips）两种文件头 +
- * 元数据尽力读取（DSF 的尾部 ID3、DFF 的 DIIN 原生标签 / 非标准 ID3 块）。
- *
- * 纯字节逻辑（随机访问只经 [SeekableByteChannel] 读头与标签区，
- * 永不把音频数据读进内存），单测用合成文件钉住。
- * 损坏/不支持一律抛 [DsdFormatException] 带人话原因，调用方报错不崩。
- *
- * 格式要点（写在这里免得下次重新查）：
- * - DSF：小端。`DSD `块(28) → `fmt `块(52) → `data`块；
- *   数据按每声道 4096 字节一块交替排布（L 块、R 块、L 块…）；
- *   fmt.bitsPerSample=1 表示位序 LSB-first（要逐字节位反转），
- *   =8 表示 MSB-first；fmt.sampleCount 是每声道 1-bit 样本数；
- *   DSD 块头 metadataPointer 指向尾部 ID3v2（0 = 无）。
- * - DFF：大端 IFF。`FRM8`+u64 size+`DSD `（formType 在偏移 12，
- *   子块从偏移 16 起），子块 id+u64 大端长度
- *   （奇数长度补 1 字节对齐）；`PROP`→`SND ` 内含 `FS `/`CHNL`/`CMPR`；
- *   `DSD ` 块是原始数据，字节交织（每声道 1 字节轮流）、MSB-first；
- *   `CMPR`=`DST ` 是 DST 无损压缩（另一套编解码），如实报不支持；
- *   `DIIN` 内含 `DITI`（标题）/`DIAR`（艺人）原生标签。
- */
+/** DSD 容器解析：DSF（Sony）与 DFF/DSDIFF（Philips）两种文件头 +元数据尽力读取（
+ * DSF 的尾部 ID3、DFF 的 DIIN 原生标签 / 非标准 ID3 块）。 */
 
 enum class DsdContainer(val label: String) {
     DSF("DSF"),
@@ -35,11 +16,7 @@ enum class DsdContainer(val label: String) {
 /** 解析失败的人话原因（损坏文件/不支持的变体），播放与扫描共用 */
 class DsdFormatException(message: String) : IOException(message)
 
-/**
- * DSD 流描述：解码器与 Extractor 的共同输入。
- * [dataOffset]/[dataLength] 是音频数据区在文件中的位置与长度（字节）；
- * [sampleCountPerChannel] 是每声道 1-bit 样本数（时长 = 它 / [sampleRate]）。
- */
+/** DSD 流描述：解码器与 Extractor 的共同输入。 */
 data class DsdStreamInfo(
     val container: DsdContainer,
     /** DSD 采样率：2822400=DSD64，5644800=DSD128，11289600=DSD256，22579200=DSD512 */
@@ -112,11 +89,7 @@ object DsdFormat {
 
     // ---------------------------------------------------------------- DSF
 
-    /**
-     * 解析 DSF 头。[header] 至少含前 92 字节（DSD 块 28 + fmt 块 52 +
-     * data 块头 12）；[fileLength] 未知传 -1（数据长度按声明值与
-     * sampleCount 取小，防声明撒谎读过界）。
-     */
+    /** 解析 DSF 头。 */
     fun parseDsf(header: ByteArray, fileLength: Long): DsdStreamInfo {
         if (header.size < 92 || header.asciiAt(0, 4) != "DSD ") {
             throw DsdFormatException("DSF 文件头不完整或已损坏")
@@ -152,8 +125,7 @@ object DsdFormat {
         val declaredDataBytes = header.u64Le(dataHeaderOffset.toInt() + 4) - 12L
         val dataOffset = dataHeaderOffset + 12L
         // 数据区按块组填充：不能按 sampleCount 直接截断字节数，
-        // 否则尾组右声道块会被切掉。取「装下全部样本所需块组」的
-        // 完整长度，再与声明长度/文件剩余取小；真样本数另行封顶。
+        // 否则尾组右声道块会被切掉。取「装下全部样本所需块组」的完整长度，再与声明长度/文件剩余取小；真样本数另行封顶。
         val bytesPerChannel = sampleCount / 8L
         val groupsNeeded = (bytesPerChannel + blockSize - 1L) / blockSize
         val paddedLength = groupsNeeded * blockSize * channelCount
@@ -179,17 +151,12 @@ object DsdFormat {
 
     // ---------------------------------------------------------------- DFF
 
-    /**
-     * 解析 DFF 头。[readAt] 按 (偏移, 长度) 读字节（读不到返回短数组），
-     * 因为块表可能散布、数据块巨大，只能跳读块头。
-     * 返回流描述 + 顺带收集的标签（DIIN/ID3 块可能在数据块之后，
-     * 这里只走块表不读数据区，代价是几次小读）。
-     */
+    /** 解析 DFF 头。[readAt] 按 (偏移, 长度) 读字节（读不到返回短数组），因为块表可能散布、数据块巨大，
+     * 只能跳读块头。 */
     fun parseDff(
         fileLength: Long,
-        // Extractor 的 peek 跳读会把跳过的字节读进缓冲：数据块之后
-        // 不再走表（标签在数据后时放弃，播放不需要标签）。
-        // 随机访问通道（probe）传 false，标签照读。
+        // Extractor 的 peek 跳读会把跳过的字节读进缓冲：数据块之后不再走表（标签在数据后时放弃，
+        // 播放不需要标签）。随机访问通道（probe）传 false，标签照读。
         stopAfterData: Boolean = false,
         readAt: (offset: Long, length: Int) -> ByteArray,
     ): Pair<DsdStreamInfo, DsdTags> {
@@ -332,10 +299,8 @@ object DsdFormat {
         return DsdTags(title = title, artist = artist)
     }
 
-    /**
-     * ID3v2 尽力解析：复用 domain 的 [AudioTagCodec]（标题/歌手/专辑/
-     * 年份/封面口径与标签编辑工具一致），读不出返回空标签不报错。
-     */
+    /** ID3v2 尽力解析：复用 domain 的 [AudioTagCodec]（标题/歌手/专辑/年份/封面口
+     * 径与标签编辑工具一致），读不出返回空标签不报错。 */
     fun parseId3(bytes: ByteArray): DsdTags {
         if (bytes.size < 10 || bytes.asciiAt(0, 3) != "ID3") return DsdTags()
         val inspection = runCatching {
@@ -373,10 +338,7 @@ object DsdFormat {
 
     // ------------------------------------------------------------ 随机访问入口
 
-    /**
-     * 从可定位通道读流描述 + 标签（本地扫描/打开文件用）。
-     * 只读头与标签区；音频数据一字节不读。
-     */
+    /** 从可定位通道读流描述 + 标签（本地扫描/打开文件用）。只读头与标签区；音频数据一字节不读。 */
     fun probe(channel: SeekableByteChannel): Pair<DsdStreamInfo, DsdTags> {
         val fileLength = runCatching { channel.size() }.getOrDefault(-1L)
         val head = readChannelAt(channel, 0L, 512)

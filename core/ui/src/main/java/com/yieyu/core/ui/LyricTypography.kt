@@ -2,16 +2,8 @@ package com.yieyu.core.ui
 
 import com.yieyu.core.domain.model.ThemeSettings
 
-/**
- * 歌词字体解析在 AppFonts.kt（rememberLyricFontFamily / lyricTypeface），
- * 本文件只管字号层级派生。
- *
- * 由基准字号派生各层级字号（sp 数值，调用方 .sp）。
- *
- * 基准 = 沉浸歌词当前行；歌词窗空间小一号（-2），非当前行再小一号，
- * 译文 / 音译按比例缩小。全部钳下限，用户把基准滑到最小时层级仍可读、
- * 不会出现负字号或译文比正文大的倒挂。
- */
+/** 歌词字体解析在 AppFonts.kt（rememberLyricFontFamily / lyricTypeface），
+ * 本文件只管字号层级派生。 */
 data class LyricTypeScale(
     val immersiveSp: Float,
     val windowActiveSp: Float,

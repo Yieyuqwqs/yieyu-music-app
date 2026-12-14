@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -35,25 +36,7 @@ import com.yieyu.core.domain.util.CrossSourceCandidate
 import com.yieyu.core.domain.model.downloadQualityNote
 import com.yieyu.core.domain.model.downloadQualityOptions
 
-/**
- * 歌曲操作菜单（长按 / ⋯ 打开）：全 App 共用一份，各列表只传自己能做的动作。
- *
- * 约定：
- * - 回调为 null 的项不显示（不给假入口，点了没反应比没有更糟）；
- * - 点任意一项先关菜单再执行动作（查看歌手/专辑要导航，菜单不能留在新页面上）；
- * - 「下载」是两级：先在本菜单内展开音质小板块，选完音质才真正下载。
- *   可选档位与平台标注来自 domain 的 downloadQualityOptions（以解析服务
- *   实际支持为准）；取不到直链的平台明说无法下载，不给假档位。
- *   [downloadQuality] 是上次选择（与设置页下载音质同一份记忆），默认高亮它；
- * - 「选择分P」同为两级（哔哩多P视频）：展开时才拉分P列表
- *   （[onLoadParts]），点一P以全部分P为队列从该P开始播
- *   （[onPlayPart]）；单P/拉取失败都如实呈现，不给假列表；
- * - 「换源」同为两级（跨平台同曲）：展开时才去其他平台搜同曲
- *   （[onLoadCrossSource]），候选带置信标注（高/中置信、时长差、
- *   未校验项），点选以该平台版本播放（[onPlayCrossSource]）；
- *   没匹配到/搜索失败都如实呈现，不给假候选；
- * - core/ui 不引图标库（见 [CoverImage]），所以是纯文字行，行高 ≥52dp 好点。
- */
+/** 歌曲操作菜单（长按 / ⋯ 打开）：全 App 共用一份，各列表只传自己能做的动作。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SongActionsSheet(
@@ -359,26 +342,20 @@ fun SongActionsSheet(
                                     Text(
                                         text = "P${part.page}",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (current) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
+                                        color = emphasisColor(
+                                            current,
+                                            MaterialTheme.colorScheme.onSurfaceVariant,
+                                        ),
                                         modifier = Modifier.width(52.dp),
                                     )
                                     Text(
                                         text = part.title,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (current) {
-                                            FontWeight.SemiBold
-                                        } else {
-                                            FontWeight.Normal
-                                        },
-                                        color = if (current) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
+                                        fontWeight = current.emphasisWeight(),
+                                        color = emphasisColor(
+                                            current,
+                                            MaterialTheme.colorScheme.onSurface,
+                                        ),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -436,16 +413,11 @@ fun SongActionsSheet(
                                 Text(
                                     text = option.quality.label,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (selected) {
-                                        FontWeight.SemiBold
-                                    } else {
-                                        FontWeight.Normal
-                                    },
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    },
+                                    fontWeight = selected.emphasisWeight(),
+                                    color = emphasisColor(
+                                        selected,
+                                        MaterialTheme.colorScheme.onSurface,
+                                    ),
                                 )
                                 option.note?.let { note ->
                                     Text(
@@ -532,3 +504,12 @@ fun SongActionsSheet(
         }
     }
 }
+
+/** 当前行/选中档的强调字重：命中 SemiBold，否则 Normal。 */
+private fun Boolean.emphasisWeight(): FontWeight =
+    if (this) FontWeight.SemiBold else FontWeight.Normal
+
+/** 当前行/选中档的强调色：命中主题 primary，否则调用方给的常态色。 */
+@Composable
+private fun emphasisColor(active: Boolean, inactive: Color): Color =
+    if (active) MaterialTheme.colorScheme.primary else inactive

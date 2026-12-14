@@ -92,18 +92,7 @@ private val EQ_PAD_BOTTOM = 26.dp
 /** 0dB 吸附半径：划到中线附近自动吸住，不用瞄 */
 private const val EQ_ZERO_SNAP_DB = 0.35f
 
-/**
- * 31 段均衡编辑器（全屏）。
- *
- * 旧版是弹窗里 31 根横向滚动的窄推子（132dp 高），太小、不跟手。
- * 新版一整块画布占满屏幕：31 条胶囊轨道铺满宽度、高度拉满，
- * 手指按住横滑就是绘制曲线——扫过的频段按手指轨迹插值连续调节，
- * 竖直拖就是单段跟随手指位置。松手才落盘，拖动中实时进引擎。
- *
- * - 双击某段归零；底部按钮全部归零
- * - 当前段高亮，频率/增益气泡跟随手指
- * - 预设/自定义曲线胶囊芯片横排，存/删都在本页完成
- */
+/** 31 段均衡编辑器（全屏）。旧版是弹窗里 31 根横向滚动的窄推子（132dp 高），太小、不跟手。 */
 @Composable
 internal fun EqEditor(
     gains: FloatArray,
@@ -424,10 +413,8 @@ internal fun EqEditor(
     }
 }
 
-/**
- * 胶囊频段画布：每段一条胶囊轨道 + 胶囊填充 + 胶囊把手，曲线叠在上面。
- * 手势整块接管：按下即定位到手指、移动插值扫过频段、抬起提交。
- */
+/** 胶囊频段画布：每段一条胶囊轨道 + 胶囊填充 + 胶囊把手，曲线叠在上面。手势整块接管：按下即定位到手指、移动插值扫过频段、
+ * 抬起提交。 */
 @Composable
 private fun EqDrawCanvas(
     gains: FloatArray,
@@ -718,10 +705,8 @@ internal fun eqDbAt(y: Float, plotTop: Float, plotHeight: Float): Float {
 
 internal fun eqSnapDb(db: Float): Float = if (abs(db) < EQ_ZERO_SNAP_DB) 0f else db
 
-/**
- * 把一笔从 (fromIndex, fromDb) 到 (toIndex, toDb) 的轨迹写进 [gains]：
- * 扫过的每段按轨迹线性插值（一划成线，不跳格），返回当前段下标。
- */
+/** 把一笔从 (fromIndex, fromDb) 到 (toIndex, toDb) 的轨迹写进 [gains]：
+ * 扫过的每段按轨迹线性插值（一划成线，不跳格），返回当前段下标。 */
 internal fun eqApplyStroke(
     gains: FloatArray,
     fromIndex: Float,

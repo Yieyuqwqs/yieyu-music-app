@@ -12,13 +12,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 播放设置的 SharedPreferences 实现。
- *
- * 故意用 SharedPreferences 而不是 DataStore：这里只有几个开关/数值，读取发生在播放器主路径上
- * （每次 setQueue / recoverFromFailure），要的是**同步、零协程开销**。
- * 播放进度/队列那种结构化数据仍然走 DataStore（见 PlaybackStore）。
- */
+/** 播放设置的 SharedPreferences 实现。 */
 @Singleton
 class PlaybackSettingsImpl @Inject constructor(
     @ApplicationContext context: Context,
@@ -31,6 +25,7 @@ class PlaybackSettingsImpl @Inject constructor(
         audioFocus = runCatching {
             AudioFocusBehavior.valueOf(prefs.getString(KEY_AUDIO_FOCUS, null) ?: AUDIO_FOCUS_DEFAULT)
         }.getOrDefault(AudioFocusBehavior.PAUSE),
+        duckVolumePercent = prefs.getInt(KEY_DUCK_VOLUME_PERCENT, 20),
         pauseOnNoisy = prefs.getBoolean(KEY_PAUSE_ON_NOISY, true),
         autoPlayOnStart = prefs.getBoolean(KEY_AUTO_PLAY, false),
         speed = prefs.getFloat(KEY_SPEED, 1f),
@@ -64,6 +59,7 @@ class PlaybackSettingsImpl @Inject constructor(
             .putString(KEY_FAILURE_ORDER, safe.failurePolicy.orderToRaw())
             .putString(KEY_FAILURE_DISABLED, safe.failurePolicy.disabledToRaw())
             .putString(KEY_AUDIO_FOCUS, safe.audioFocus.name)
+            .putInt(KEY_DUCK_VOLUME_PERCENT, safe.duckVolumePercent)
             .putBoolean(KEY_PAUSE_ON_NOISY, safe.pauseOnNoisy)
             .putBoolean(KEY_AUTO_PLAY, safe.autoPlayOnStart)
             .putFloat(KEY_SPEED, safe.speed)
@@ -84,10 +80,8 @@ class PlaybackSettingsImpl @Inject constructor(
             .apply()
     }
 
-    /**
-     * 失败策略落盘读法：新键在就认新键；只有旧 auto_skip 键的存量
-     * 用户，旧开关关 = 跳歌步关（其余步默认序全开），不悄悄改行为。
-     */
+    /** 失败策略落盘读法：新键在就认新键；只有旧 auto_skip 键的存量用户，旧开关关 = 跳歌步关（其余步默认序全开），
+     * 不悄悄改行为。 */
     private fun storedFailurePolicy(): FailurePolicy {
         val orderRaw = prefs.getString(KEY_FAILURE_ORDER, null)
         val disabledRaw = prefs.getString(KEY_FAILURE_DISABLED, null)
@@ -109,6 +103,7 @@ class PlaybackSettingsImpl @Inject constructor(
         const val KEY_FAILURE_ORDER = "failure_step_order"
         const val KEY_FAILURE_DISABLED = "failure_step_disabled"
         const val KEY_AUDIO_FOCUS = "audio_focus"
+        const val KEY_DUCK_VOLUME_PERCENT = "duck_volume_percent"
         const val KEY_PAUSE_ON_NOISY = "pause_on_noisy"
         const val KEY_AUTO_PLAY = "auto_play_on_start"
         const val KEY_SPEED = "speed"

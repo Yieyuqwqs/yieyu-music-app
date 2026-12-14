@@ -8,16 +8,8 @@ import com.yieyu.core.domain.model.EarSide
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * 双耳双歌的声道处理器：把一首歌下混为单声道，只送目标耳，
- * 另一侧恒静音。两台播放器各挂一个（左/右），合起来就是
- * 左耳一首、右耳一首。
- *
- * 只收 PCM16 1–2 声道（sink 已关 float 输出，解码器给的就是它）；
- * 其它格式返回 NOT_SET 旁路——旁路意味着两耳都听得到这首，
- * 所以 [active] 如实暴露，界面/日志能查，不假装隔离成功。
- * 混音数学在 domain [DualEarLogic]，可单测。
- */
+/** 双耳双歌的声道处理器：把一首歌下混为单声道，只送目标耳，另一侧恒静音。两台播放器各挂一个（左/右），合起来就是左耳一首、
+ * 右耳一首。 */
 class EarChannelProcessor(private val side: EarSide) : BaseAudioProcessor() {
 
     /** 最近一次 configure 是否真的在做声道隔离 */

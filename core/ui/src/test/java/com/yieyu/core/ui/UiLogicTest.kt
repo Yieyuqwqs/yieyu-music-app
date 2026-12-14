@@ -11,11 +11,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * core/ui 的纯逻辑层：时长格式化唯一实现、语言回退、主题令牌派生
- * （强调色对比度修正 / 玻璃反相 / 遮罩下限）、逐字歌词上色进度。
- * Compose 的 Color/AnnotatedString 是纯值类型，可在 JVM 上测。
- */
+/** core/ui 的纯逻辑层：时长格式化唯一实现、语言回退、主题令牌派生（强调色对比度修正 / 玻璃反相 / 遮罩下限）、
+ * 逐字歌词上色进度。 */
 class UiLogicTest {
 
     @Test

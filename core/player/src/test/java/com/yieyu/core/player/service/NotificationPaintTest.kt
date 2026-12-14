@@ -6,12 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 媒体通知文案层级与封面取色的边界测试。
- *
- * 这些值错了不会崩，只会让人看到"标题副标题颠倒/空副标题/白底封面配白字"，
- * 而排查要上真机看通知栏，所以在这里一次钉死。
- */
+/** 媒体通知文案层级与封面取色的边界测试。这些值错了不会崩，只会让人看到"标题副标题颠倒/空副标题/白底封面配白字"，
+ * 而排查要上真机看通知栏，所以在这里一次钉死。 */
 class NotificationPaintTest {
 
     @Test

@@ -7,24 +7,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/**
- * 全 App 布局令牌：0.618 软锚点 + 人体工程学，唯一出处。
- *
- * 口径（夜雨拍板）：0.618 管构图，不管按钮——
- * - 纵向分区：上部约 61.8% 视觉区（封面/签名/问候/内容），
- *   下部约 38.2% 操作区（高频操作落拇指自然区）；
- * - 底部面板展开高度约屏高 61.8%，上方仍露出背景上下文，
- *   把手与主要操作都在拇指区；内容再多在面板内滚动；
- * - 间距走近似斐波那契节奏（8/13/21/34，相邻约 1.618 倍），
- *   不写 25.888dp 这类假精确；
- * - 触控尺寸是硬下限：普通按钮/行至少 48dp，比例永远不许
- *   把热区压到 48 以下；播放键等主操作更大（见播放页规格）。
- *
- * 例外：歌词当前行在屏幕 50% 正中心，不服从 0.618——上下句
- * 上下文对称、羽化距离一致、滚动最短（ImmersiveLyrics 居中策略）。
- * 列表页（设置/资料库）不硬切 61.8% 截断内容，只统一间距节奏、
- * 行高与面板高度；封面直径按屏宽定，不按 0.618 缩小。
- */
+/** 全 App 布局令牌：0.618 软锚点 + 人体工程学，唯一出处。 */
 object YieYuLayout {
     /** 视觉区占比（软锚点，允许 ±0.04 微调） */
     const val VISUAL_FRACTION = 0.618f
@@ -54,10 +37,8 @@ object YieYuLayout {
     fun sheetMaxHeightDp(screenHeightDp: Float): Float =
         (screenHeightDp * SHEET_FRACTION).coerceAtLeast(320f)
 
-    /**
-     * 首页签名/问候头高：随屏高伸缩的软锚点，
-     * 850dp 屏约 172dp（含 48dp 推荐行热区），矮屏收、高屏封顶。
-     */
+    /** 首页签名/问候头高：随屏高伸缩的软锚点， 850dp 屏约 172dp（含 48dp 推荐行热区），矮屏收、
+     * 高屏封顶。 */
     fun heroHeaderHeightDp(screenHeightDp: Float): Float =
         (screenHeightDp * 0.202f).coerceIn(148f, 192f)
 }

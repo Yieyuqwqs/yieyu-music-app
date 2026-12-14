@@ -20,24 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 
-/**
- * 统一封面组件：加载中 / 失败 / 无图都有占位，不再是透明空洞。
- *
- * 占位是强调色渐变 + 手绘音符（不引图标库进 core/ui），
- * 颜色走令牌，换主题自动跟随。
- *
- * 性能口径（列表滚动热路径，26 处调用多在歌曲行里）：
- * - 不用 SubcomposeAsyncImage：它为 loading/error/success 各建一棵
- *   子组合，列表每行多付一轮 subcomposition；占位改成一个 Painter
- *   交给 AsyncImage 的 placeholder/error/fallback，绘制阶段完成，
- *   组合树里没有占位节点。
- * - 也不用裸 rememberAsyncImagePainter：它不感知布局尺寸、按原图
- *   尺寸解码（44dp 行封面解全图），且首帧 state 恒 Empty 会闪占位；
- *   AsyncImage 内部用 ConstraintsSizeResolver 按行尺寸下采样。
- * - 淡入交给 Coil crossfade：只在绘制阶段做，且内存缓存命中时
- *   Coil 自动跳过——滚动时新行封面不再逐个 280ms 淡入闪烁
- *   （旧实现缓存命中也跑 animateFloatAsState）。
- */
+/** 统一封面组件：加载中 / 失败 / 无图都有占位，不再是透明空洞。占位是强调色渐变 + 手绘音符（不引图标库
+ * 进 core/ui），颜色走令牌，换主题自动跟随。 */
 @Composable
 fun CoverImage(
     model: Any?,
@@ -55,8 +39,7 @@ fun CoverImage(
         } else {
             val context = LocalContext.current
             // request 按 model remember：重组不重建、不重发请求；
-            // 调用方已传 ImageRequest（如定尺寸 320）时只叠 crossfade，
-            // 不动它的尺寸/缓存口径
+            // 调用方已传 ImageRequest（如定尺寸 320）时只叠 crossfade，不动它的尺寸/缓存口径
             val request = remember(model, context) {
                 when (model) {
                     is ImageRequest -> model.newBuilder().crossfade(COVER_CROSSFADE_MS).build()
@@ -122,10 +105,8 @@ private fun CoverNote() {
     }
 }
 
-/**
- * 音符画法唯一出处：占位区中央 55% 见方的音符
- * （符干 + 符尾 + 符头），Painter 与 Canvas 共用，不各画一套。
- */
+/** 音符画法唯一出处：占位区中央 55% 见方的音符（符干 + 符尾 + 符头），Painter 与 Canvas 共用，
+ * 不各画一套。 */
 private fun DrawScope.drawCoverNote(note: Color) {
     val w = size.width * 0.55f
     val h = size.height * 0.55f

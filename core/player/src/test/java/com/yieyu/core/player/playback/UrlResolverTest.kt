@@ -719,9 +719,8 @@ class UrlResolverTest {
             ResolveRace.DIRECT_LANE_BUDGET_MS >=
                 ResolveRace.UNDERLYING_CALL_TIMEOUT_MS + ResolveRace.LANE_BUDGET_SLACK_MS,
         )
-        // 网关旧口径不封顶（2026-12-13 夜雨拍板）：没有网关通道
-        // 预算常数，等它一档一档试完；这里只钉直连/自定义两条
-        // 自定义通道预算必须容得下脚本总预算（梯子多档不被通道掐死）
+        // 网关旧口径不封顶（2026-12-13 夜雨拍板）：没有网关通道预算常数，等它一档一档试完；
+        // 这里只钉直连/自定义两条自定义通道预算必须容得下脚本总预算（梯子多档不被通道掐死）
         assertTrue(
             ResolveRace.CUSTOM_LANE_BUDGET_MS >=
                 CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS + ResolveRace.LANE_BUDGET_SLACK_MS,
@@ -819,8 +818,7 @@ class UrlResolverTest {
 
     @Test
     fun resolve_sequenceOrderOriginFirstTailOnce() = runBlocking {
-        // 序列逐个试：原平台先试、失败才进尾部；尾部全失败后
-        // 同一首再解析不重复走尾部（防降档梯子放大网关请求），
+        // 序列逐个试：原平台先试、失败才进尾部；尾部全失败后同一首再解析不重复走尾部（防降档梯子放大网关请求），
         // 手动重试解除后才再走。
         val tried = mutableListOf<MusicPlatform>()
         val target = Song(
@@ -1031,5 +1029,121 @@ class UrlResolverTest {
         assertEquals("https://x/basic.mp3", cached.url)
         assertEquals(1, basicCalls)
         assertEquals(0, planCalls)
+    }
+
+    @Test
+    fun attemptBudget_directMin25s_gatewayAlwaysNull() {
+        // 网关恒 null 不封顶（旧口径守卫）：任何通道剩余都不给预算
+        assertNull(ResolveRace.attemptBudgetMs(ResolveChannel.GATEWAY, 1L))
+        assertNull(
+            ResolveRace.attemptBudgetMs(ResolveChannel.GATEWAY, 999_999L),
+        )
+        // 直连单尝试 = min(25s, 通道剩余)
+        assertEquals(
+            20_500L,
+            ResolveRace.attemptBudgetMs(ResolveChannel.DIRECT, 20_500L),
+        )
+        assertEquals(
+            25_000L,
+            ResolveRace.attemptBudgetMs(ResolveChannel.DIRECT, 30_000L),
+        )
+        assertEquals(
+            1_000L,
+            ResolveRace.attemptBudgetMs(ResolveChannel.DIRECT, 1_000L),
+        )
+        // 脚本通道原样用通道剩余，本批不动脚本口径
+        assertEquals(
+            30_000L,
+            ResolveRace.attemptBudgetMs(ResolveChannel.CUSTOM, 30_000L),
+        )
+    }
+
+    @Test
+    fun crossTailSoftDeadline_boundaryAndManualExempt() {
+        assertFalse(UrlResolver.crossTailDeadlineExceeded(0L, 59_999L, true))
+        assertTrue(UrlResolver.crossTailDeadlineExceeded(0L, 60_000L, true))
+        assertTrue(UrlResolver.crossTailDeadlineExceeded(0L, 60_001L, true))
+        // 手动换源不吃软截止（用户点了就试，与手动不截断同口径）
+        assertFalse(
+            UrlResolver.crossTailDeadlineExceeded(0L, 600_000L, false),
+        )
+        assertEquals(60_000L, UrlResolver.CROSS_TAIL_SOFT_DEADLINE_MS)
+    }
+
+    @Test
+    fun downgradeResult_dualWritten_actualQualityHitsCache() = runBlocking {
+        var calls = 0
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                calls++
+                ResolvedSource(
+                    url = "https://x/a.mp3",
+                    headers = mapOf("Referer" to "https://ref/"),
+                    actualQuality = AudioQuality.STANDARD,
+                )
+            },
+        )
+        resolver.resolve(song("1"), AudioQuality.HIGH)
+        // 实际档键也有一份：之后按 STANDARD 请求直接命中不打网络
+        assertEquals(
+            "https://x/a.mp3",
+            resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.STANDARD))?.url,
+        )
+        resolver.resolve(song("1"), AudioQuality.STANDARD)
+        assertEquals(1, calls)
+        // invalidate 请求档：实际档别名一起失效，坏链不能借别名复活
+        resolver.invalidate("NETEASE|1", AudioQuality.HIGH)
+        assertNull(resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.HIGH)))
+        assertNull(
+            resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.STANDARD)),
+        )
+        assertTrue(resolver.headersFor("https://x/a.mp3").isEmpty())
+        // 反向：invalidate 实际档，请求档条目一起失效
+        resolver.resolve(song("1"), AudioQuality.HIGH)
+        assertEquals(2, calls)
+        resolver.invalidate("NETEASE|1", AudioQuality.STANDARD)
+        assertNull(resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.HIGH)))
+        assertNull(
+            resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.STANDARD)),
+        )
+    }
+
+    @Test
+    fun upgradeResult_notAliasedUpward() = runBlocking {
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                ResolvedSource(
+                    url = "https://x/a.flac",
+                    actualQuality = AudioQuality.FLAC,
+                )
+            },
+        )
+        resolver.resolve(song("1"), AudioQuality.HIGH)
+        // 只降档双写：实际档高于请求档不向上别名污染高档键
+        assertNull(resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.FLAC)))
+        assertEquals(
+            "https://x/a.flac",
+            resolver.peek(UrlResolver.keyOf("NETEASE|1", AudioQuality.HIGH))?.url,
+        )
+    }
+
+    @Test
+    fun ekey_carriedThroughCacheVerbatim() = runBlocking {
+        // ekey 只在内存管道里原样透传（不落盘、不进日志），
+        // 加密标记照旧只作兜底排序依据
+        val resolver = UrlResolver(
+            PlayUrlProvider { _, _ ->
+                ResolvedSource(
+                    url = "https://x/a.m4a",
+                    encrypted = true,
+                    actualQuality = AudioQuality.STANDARD,
+                    ekey = " verbatim-key ",
+                )
+            },
+        )
+        val cached = resolver.resolve(song("ekey1"), AudioQuality.STANDARD)
+        assertEquals(" verbatim-key ", cached.ekey)
+        assertTrue(cached.encrypted)
+        assertEquals(" verbatim-key ", cached.copy(attempt = null).ekey)
     }
 }

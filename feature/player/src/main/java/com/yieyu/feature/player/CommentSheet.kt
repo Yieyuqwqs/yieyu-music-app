@@ -70,10 +70,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 评论面板状态：歌曲 + 状态是单一数据源，状态用密封类穷尽，
- * UI 不靠多个布尔量拼「加载中/空/失败/暂无」。
- */
+/** 评论面板状态：歌曲 + 状态是单一数据源，状态用密封类穷尽， UI 不靠多个布尔量拼「加载中/空/失败/暂无
+ * 」。 */
 data class CommentSheetState(
     val song: Song? = null,
     val status: Status = Status.Loading,
@@ -112,10 +110,8 @@ class CommentViewModel @Inject constructor(
     private var job: Job? = null
     private var nextPage: Int = 0
 
-    /**
-     * 打开/跟随歌曲：同一首且已有内容（或正在加载）就保留，
-     * 切歌则取消旧请求、整表换成新歌的加载态——旧歌评论不会串到新歌面板。
-     */
+    /** 打开/跟随歌曲：同一首且已有内容（或正在加载）就保留，切歌则取消旧请求、
+     * 整表换成新歌的加载态——旧歌评论不会串到新歌面板。 */
     fun open(song: Song) {
         val current = _state.value
         val sameSong = current.songKey == songKeyOf(song)
@@ -215,11 +211,8 @@ class CommentViewModel @Inject constructor(
     }
 }
 
-/**
- * 评论底部面板（约 85% 高，玻璃底与播放页一致）。
- * 切歌时面板若开着，[LaunchedEffect] 按 songKey 跟随新歌重载；
- * 关闭面板不取消请求，重开同一首直接看已加载内容。
- */
+/** 评论底部面板（约 85% 高，玻璃底与播放页一致）。切歌时面板若开着，
+ * [LaunchedEffect] 按 songKey 跟随新歌重载；关闭面板不取消请求，重开同一首直接看已加载内容。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CommentSheet(

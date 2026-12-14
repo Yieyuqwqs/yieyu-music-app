@@ -20,11 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 背景图亮度采样：平均相对亮度 + p10/p90 分区亮度。
- * 文字深浅与遮罩厚度都由它决定（见 ThemeSettings.effectiveDarkText /
- * requiredScrimAlpha），导入时算一次存进主题，不在渲染时反复采样。
- */
+/** 背景图亮度采样：平均相对亮度 + p10/p90 分区亮度。 */
 data class BackgroundLuminance(
     val mean: Float,
     val low: Float,
@@ -55,13 +51,8 @@ sealed interface BackgroundImportResult {
     ) : BackgroundImportResult
 }
 
-/**
- * 自定义背景图导入：选图后立刻复制进 App 私有目录。
- *
- * 不存相册 URI——URI 授权会过期、原图会被删，存路径才是持久化。
- * 大图先降采样再解码（长边 ≤ [MAX_EDGE_PX]），防 OOM；
- * EXIF 方向在导入时就转正，渲染侧不用再操心。
- */
+/** 自定义背景图导入：选图后立刻复制进 App 私有目录。不存相册 URI——URI 授权会过期、原图会被删，
+ * 存路径才是持久化。 */
 @Singleton
 class BackgroundImageStore @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -73,11 +64,8 @@ class BackgroundImageStore @Inject constructor(
     suspend fun import(uri: Uri): ImportedBackground? =
         (importDetailed(uri) as? BackgroundImportResult.Success)?.imported
 
-    /**
-     * 把 [uri] 的图片导入私有目录，失败带分类返回，绝不抛异常给调用方
-     * （OutOfMemoryError 是 Error 不是 Exception，以前 catch(Exception)
-     * 漏掉它，大图导入直接崩进程，用户只看到「点了没反应/闪退」）。
-     */
+    /** 把 [uri] 的图片导入私有目录，失败带分类返回，绝不抛异常给调用方OutOfMemoryError 是
+     * Error 不是 Exception，以前 catchException 漏掉它。 */
     suspend fun importDetailed(uri: Uri): BackgroundImportResult =
         withContext(Dispatchers.IO) {
             var bitmap: Bitmap? = null
@@ -89,10 +77,7 @@ class BackgroundImageStore @Inject constructor(
                         BackgroundImportFailure.WRITE_FAILED, "mkdirs ${dir.absolutePath}",
                     )
                 }
-                // 第一步只打开一次 Uri 流、整文件复制落盘，后续解码/EXIF
-                // 全部读本地文件。旧实现对同一 Uri openInputStream 三次
-                // （bounds/解码/EXIF），部分 ROM 的 Photo Picker/SAF
-                // provider 二次打开返回空/抛错，普通图片也导入失败。
+                // 第一步只打开一次 Uri 流、整文件复制落盘，后续解码/EXIF 全部读本地文件。
                 rawFile = copyRawToTemp(uri)
                     ?: return@withContext BackgroundImportResult.Failure(
                         BackgroundImportFailure.NO_ACCESS,
@@ -176,7 +161,7 @@ class BackgroundImageStore @Inject constructor(
             } catch (e: Exception) {
                 BackgroundImportResult.Failure(BackgroundImportFailure.UNKNOWN, e.message)
             } finally {
-                if (rotated !== bitmap) bitmap?.recycle()
+                bitmap.recycleUnlessSameAs(rotated)
                 rotated?.recycle()
                 rawFile?.delete()
             }
@@ -240,10 +225,7 @@ class BackgroundImageStore @Inject constructor(
         }
     }
 
-    /**
-     * 给已存在的背景图补采样亮度（旧版本导入的图没有采样数据，
-     * 启动时回填一次，之后「随背景图」文字模式才有依据）。
-     */
+    /** 给已存在的背景图补采样亮度（旧版本导入的图没有采样数据，启动时回填一次，之后「随背景图」文字模式才有依据）。 */
     suspend fun analyzeFile(path: String): BackgroundLuminance? =
         withContext(Dispatchers.IO) {
             try {
@@ -274,11 +256,7 @@ class BackgroundImageStore @Inject constructor(
             }
         }
 
-    /**
-     * 网格采样算相对亮度分布：mean 判深/浅字，p10/p90 判遮罩厚度。
-     * 只取约 64×64 个点，导入时一次性的成本可以忽略；
-     * 亮度公式与 domain 的 Contrast.relativeLuminance 同口径（sRGB 线性化）。
-     */
+    /** 网格采样算相对亮度分布：mean 判深/浅字，p10/p90 判遮罩厚度。 */
     private fun analyzeLuminance(bitmap: Bitmap): BackgroundLuminance? = try {
         val stepX = (bitmap.width / 64).coerceAtLeast(1)
         val stepY = (bitmap.height / 64).coerceAtLeast(1)
@@ -350,7 +328,7 @@ class BackgroundImageStore @Inject constructor(
             (decoded.height * scale).toInt().coerceAtLeast(1),
             true,
         )
-        if (scaled !== decoded) decoded.recycle()
+        decoded.recycleUnlessSameAs(scaled)
         return scaled
     }
 
@@ -418,7 +396,7 @@ class BackgroundImageStore @Inject constructor(
             bitmap
         }
         val palette = Palette.from(small).clearFilters().maximumColorCount(16).generate()
-        if (small !== bitmap) small.recycle()
+        small.recycleUnlessSameAs(bitmap)
         val swatch = palette.vibrantSwatch
             ?: palette.dominantSwatch
             ?: palette.mutedSwatch
@@ -442,4 +420,9 @@ internal fun File.deleteChildIfOurs(path: String?) {
     if (file.parentFile?.absolutePath == absolutePath) {
         runCatching { file.delete() }
     }
+}
+
+/** 与 [other] 是同一块图时不回收（调用方还要用），不同才回收自己。 */
+private fun Bitmap?.recycleUnlessSameAs(other: Bitmap?) {
+    if (this !== other) this?.recycle()
 }

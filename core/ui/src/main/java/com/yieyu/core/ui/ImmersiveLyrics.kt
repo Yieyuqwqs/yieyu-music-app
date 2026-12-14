@@ -3,6 +3,7 @@ package com.yieyu.core.ui
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,6 +36,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yieyu.core.domain.model.LyricFuriganaMode
+import com.yieyu.core.domain.model.LyricScrollAlignRule
+import com.yieyu.core.domain.model.LyricTextAlign
 import com.yieyu.core.domain.model.LyricLineKind
 import com.yieyu.core.domain.util.DuetVoice
 import com.yieyu.core.domain.util.LyricTiming
@@ -56,23 +59,7 @@ data class LyricLineUi(
     val words: List<LyricWordUi> = emptyList(),
 )
 
-/**
- * 全屏沉浸歌词。
- *
- * 动效（强度/开关在设置里，见 ThemeSettings.lyric*）：
- * 逐字平滑上色（羽化/波浪/助唱异色，不带背景框）、当前行弹簧缩放、
- * 非当前行景深模糊（行距越远越糊，封顶行距可调，换行对焦过渡，
- * 手动浏览时按浏览清晰开关清零或保持梯度）、按距离衰减透明度、
- * 原词/翻译/罗马音按用户顺序与开关渲染、振假名上/下注音、
- * 间奏呼吸点、切歌入场、点行 seek、双击切播放/暂停（可关）、
- * 交错滚动、手动滚动暂停跟随并顺滑恢复。
- * 当前行落点由居中策略决定（参照中心 × 偏移基准 × 偏移%，
- * 见 [lyricDesiredCenterPx]），手动滚离停稳几秒后自动跟随回来。
- * 动画只走 graphicsLayer / Animatable，逐字上色只重组当前行叶子节点。
- *
- * 颜色默认走主题令牌（自定义背景图上也可读）；调用方传 [highlight] 可覆盖高亮色，
- * 非高亮色仍按令牌的 onBackground 派生，不写死白色。
- */
+/** 全屏沉浸歌词。 */
 @Composable
 fun ImmersiveLyrics(
     lines: List<LyricLineUi>,
@@ -95,14 +82,16 @@ fun ImmersiveLyrics(
     val baseColor = tokens.onBackground
     val lyricFontFamily = rememberLyricFontFamily(settings)
 
+    // 全局偏移叠加在播放位置上（正=歌词提前）：当前行/间奏/逐字共用同一偏移时钟
+    val offsetPositionState = remember(positionState, settings.lyricGlobalOffsetMs) {
+        derivedStateOf { positionState.value + settings.lyricGlobalOffsetMs }
+    }
     val sortedLines = remember(lines) { lines.sortedBy { it.timeMs } }
     val display = rememberLyricDisplay(sortedLines, artist)
     val linesKey = remember(sortedLines) { sortedLines.hashCode() }
     // 高亮行用 derivedStateOf 读单一时钟：时钟逐帧走，这里只在换行时重组。
-    // 旧实现 positionMs 是 Long 参数，tick 每 250ms 让整列+所有可见行重组，
-    // 且高亮比插值后的进度条晚最多一个 tick。
     val activeIndex by remember(sortedLines) {
-        derivedStateOf { activeLineIndex(sortedLines, positionState.value) }
+        derivedStateOf { activeLineIndex(sortedLines, offsetPositionState.value) }
     }
     val showInterlude by remember(sortedLines, activeIndex) {
         derivedStateOf {
@@ -114,7 +103,7 @@ fun ImmersiveLyrics(
                 } ?: nextLine?.timeMs
             }
             LyricTiming.isInterlude(
-                positionMs = positionState.value,
+                positionMs = offsetPositionState.value,
                 currentLineEndMs = currentEndMs,
                 nextLineStartMs = nextLine?.timeMs,
             )
@@ -125,10 +114,8 @@ fun ImmersiveLyrics(
     val doubleTapToggle = onDoubleTapToggle
         ?.takeIf { display.doubleTapToggleEnabled }
 
-    // 当前行落点：先量视口，再量列表在根布局（窗口）中的位置，
-    // 参照中心与偏移基准的策略换算见 lyricDesiredCenterPx。
-    // 旧实现写死屏幕正中心，顶栏把视口往下推时靠换算补正；
-    // 现在参照/基准/偏移都归用户，默认仍是屏幕正中心。
+    // 当前行落点：先量视口，再量列表在根布局（窗口）中的位置，参照中心与偏移基准的策略换算见
+    // lyricDesiredCenterPx。
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         var measuredViewportPx by remember { mutableIntStateOf(0) }
@@ -138,10 +125,8 @@ fun ImmersiveLyrics(
             maxHeight.value.isFinite() -> maxHeight
             else -> 360.dp
         }
-        // 视口高以实测列表高为准（与 listTop/root 同一次测量、
-        // 同一坐标系），约束高只作首帧未测量时的兜底：两套口径
-        // 不一致时目标中心钳制/内边距会按错的视口算，当前行
-        // 落点整体偏掉一截还查不出公式问题
+        // 视口高以实测列表高为准（与 listTop/root 同一次测量、同一坐标系），约束高只作首帧未测量时的兜底：
+        // 两套口径不一致时目标中心钳制/内边距会按错的视口算，当前行落点整体偏掉一截还查不出公式问题
         val viewportPx = measuredViewportPx.takeIf { it > 0 }?.toFloat()
             ?: with(density) { viewportDp.toPx() }
         val desiredCenterPx = lyricDesiredCenterPx(
@@ -176,13 +161,8 @@ fun ImmersiveLyrics(
                     val rootHeightPx = coordinates.findRootCoordinates().size.height
                     val listHeightPx = coordinates.size.height
                     val listTopPx = coordinates.positionInRoot().y
-                    // 测量必须自愈、不能首测锁死：旧守卫只在尺寸变化时
-                    // 更新 listTop，首测若落在分页缩放/入场位移期间，
-                    // 之后尺寸不变就永远用着错位的 listTop，屏幕中心
-                    // 换算长期偏一截、当前行不在正中心。改为任一量
-                    // 变化超过 1px 就更新（同值不写状态、不触发重组）；
-                    // 下拉/横滑的瞬时位移只会让目标中心短暂跟随，
-                    // 居中控制器逐帧读最新几何，落位后以真实位置重新居中。
+                    // 测量必须自愈、不能首测锁死：旧守卫只在尺寸变化时更新 listTop，首测若落在分页缩放/入场位移期间，
+                    // 之后尺寸不变就永远用着错位的 listTop，屏幕中心换算长期偏一截、当前行不在正中心。
                     when {
                         listHeightPx != measuredViewportPx ||
                             rootHeightPx != measuredRootPx ||
@@ -243,7 +223,7 @@ fun ImmersiveLyrics(
                         voice = display.voiceAt(index),
                         isActive = isActive,
                         distance = kotlin.math.abs(index - activeIndex),
-                        positionState = positionState,
+                        positionState = offsetPositionState,
                         activeColor = activeColor,
                         unsungColor = wordColors.unsung,
                         baseColor = baseColor,
@@ -261,9 +241,8 @@ fun ImmersiveLyrics(
                             remember { { currentDoubleTap?.invoke() } }
                         },
                     )
-                    // 间奏呼吸点不占布局高：恒高槽位并入行高会让
-                    // 锚点对齐的行中心偏上半个槽位。零高溢出绘制
-                    // 在行间距里，只淡入淡出不推行
+                    // 间奏呼吸点不占布局高：恒高槽位并入行高会让锚点对齐的行中心偏上半个槽位。零高溢出绘制在行间距里，
+                    // 只淡入淡出不推行
                     Box(
                         Modifier.fillMaxWidth().height(0.dp)
                             .padding(start = 24.dp),
@@ -308,9 +287,8 @@ private fun LyricLineItem(
     onDoubleTapToggle: (() -> Unit)?,
 ) {
     val settings = LocalYieYuTokens.current.settings
-    // Apple Music 焦点梯度：当前行缩放约 1.08、alpha=1；邻行 0.5、d2=0.35、远行 0.25。
-    // alpha/scale 以 State 传给焦点层，只在 graphicsLayer 阶段读，不重组行内容。
-    // 浏览清晰中 alpha 全行拉满，找词时不靠猜。
+    // Apple Music 焦点梯度：当前行缩放约 1.08、alpha=1；邻行 0.5、d2=0.35、
+    // 远行 0.25。
     val scale = animateFloatAsState(
         targetValue = when {
             isActive && settings.lyricAnimationEnabled ->
@@ -354,8 +332,7 @@ private fun LyricLineItem(
     // 交错感由锚点列 ripple 延迟承担（每行 Animatable 晚出发），
     // 行内不再叠加一层位移跟锚点打架
 
-    // 合唱双色：第一声部左对齐用强调色，第二声部右对齐用派生色，
-    // 合唱行（BOTH）保持原左对齐。非当前行也带声部色（弱化），
+    // 合唱双色：第一声部左对齐用强调色，第二声部右对齐用派生色，合唱行（BOTH）保持原左对齐。非当前行也带声部色（弱化），
     // 一眼能看出接下来谁唱；当前行声部色全亮。
     val isSecondVoice = voice == DuetVoice.SECOND
     val voiceColor = when (voice) {
@@ -363,9 +340,27 @@ private fun LyricLineItem(
         DuetVoice.SECOND -> display.secondVoiceColor
     }
     val currentColor = voiceColor
+    // 对齐：滚动规则优先，FOLLOW 跟随文字对齐；合唱第二声部恒右
+    val effectiveAlign = when (settings.lyricScrollAlignRule) {
+        LyricScrollAlignRule.FOLLOW -> settings.lyricTextAlign
+        LyricScrollAlignRule.CENTER -> LyricTextAlign.CENTER
+        LyricScrollAlignRule.LEFT -> LyricTextAlign.LEFT
+    }
     val textAlign = when {
         isSecondVoice -> TextAlign.End
-        else -> TextAlign.Start
+        else -> when (effectiveAlign) {
+            LyricTextAlign.LEFT -> TextAlign.Start
+            LyricTextAlign.CENTER -> TextAlign.Center
+            LyricTextAlign.RIGHT -> TextAlign.End
+        }
+    }
+    val rowAlignment = when {
+        isSecondVoice -> Alignment.End
+        else -> when (effectiveAlign) {
+            LyricTextAlign.LEFT -> Alignment.Start
+            LyricTextAlign.CENTER -> Alignment.CenterHorizontally
+            LyricTextAlign.RIGHT -> Alignment.End
+        }
     }
     val furigana = rememberFurigana(displayText, line.roma, display.furiganaMode)
     val mainText = furigana?.mainText ?: displayText
@@ -376,10 +371,7 @@ private fun LyricLineItem(
     val pinyin = rememberPinyinLine(mainText, display.showPinyin)
 
     Column(
-        horizontalAlignment = when {
-            isSecondVoice -> Alignment.End
-            else -> Alignment.Start
-        },
+        horizontalAlignment = rowAlignment,
         modifier = Modifier
             .fillMaxWidth()
             .lyricTap(onSeek = onSeek, onDoubleTapToggle = onDoubleTapToggle)
@@ -392,17 +384,27 @@ private fun LyricLineItem(
                 holdRadius = holdRadius,
                 instantRadius = instantRadius,
             )
+            // 当前行背景高亮（开关开才有，默认关不带框）
+            .background(
+                color = when {
+                    isActive && settings.lyricCurrentLineHighlightEnabled ->
+                        activeColor.copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                },
+                shape = YieYuShapes.medium,
+            )
             .padding(
                 start = when {
                     isSecondVoice -> 64.dp
                     else -> 24.dp
                 },
-                top = 4.dp,
+                // 行间距 dp 上下各半（默认 8dp 与旧 4+4 等效）
+                top = (settings.lyricLineSpacingDp / 2f).dp,
                 end = when {
                     isSecondVoice -> 24.dp
                     else -> 28.dp
                 },
-                bottom = 4.dp,
+                bottom = (settings.lyricLineSpacingDp / 2f).dp,
             ),
     ) {
         // 原词/翻译/罗马音按用户顺序渲染，关掉的种类不在表里；
@@ -410,10 +412,7 @@ private fun LyricLineItem(
         display.lineKinds.forEach { kind ->
             when (kind) {
                 LyricLineKind.ORIGINAL -> Column(
-                    horizontalAlignment = when {
-                        isSecondVoice -> Alignment.End
-                        else -> Alignment.Start
-                    },
+                    horizontalAlignment = rowAlignment,
                 ) {
                     // 拼音注音在汉字行上方小字；表外字保留原字，无可注汉字时整行不出现
                     pinyin?.let { text ->

@@ -14,19 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * 智能离线缓存的文件存储：cacheDir/[DIR_NAME] 下一首一个文件，
- * 索引（歌曲快照/音质/大小/时间）存同目录 index.txt。
- *
- * 为什么放 core:player：播放解析（UrlResolver）要同步查它
- * （DataSource 线程只查缓存不联网），下载引擎在 app 层写它。
- * 通用「清缓存」必须保护这个目录（见 CacheManager），它有自己的
- * 上限淘汰与清理入口（下载页智能缓存板块）。
- *
- * 线程：所有方法 synchronized，索引内存态是唯一事实来源，
- * 写操作同步落盘（索引很小）；文件本体由引擎写 .part 后改名，
- * 这里只登记已完整落盘的文件，半截文件永远不进索引。
- */
+/** 智能离线缓存的文件存储：cacheDir/[DIR_NAME] 下一首一个文件，
+ * 索引（歌曲快照/音质/大小/时间）存同目录 index.txt。 */
 @Singleton
 class OfflineAudioCache private constructor(
     private val dir: File,
@@ -66,10 +55,8 @@ class OfflineAudioCache private constructor(
     fun partFileFor(song: Song): File =
         File(dir, fileNameFor("${song.source.name}|${song.id}") + PART_SUFFIX)
 
-    /**
-     * 登记一首已完整下载的歌：把 .part 改名为正式文件并写索引。
-     * 改名失败返回 false（调用方删 .part 并如实报错），不登记假条目。
-     */
+    /** 登记一首已完整下载的歌：把 .part 改名为正式文件并写索引。改名失败返回 null 且保留 .part（
+     * 下轮续传确认完整后重试登记），不登记假条目。 */
     @Synchronized
     fun commit(song: Song, quality: AudioQuality, nowMs: Long): SmartCacheEntry? {
         dir.mkdirs()
@@ -117,6 +104,9 @@ class OfflineAudioCache private constructor(
         victims.forEach { entry ->
             runCatching { fileFor(entry).delete() }
             runCatching { File(dir, fileNameFor(entry.identityKey) + PART_SUFFIX).delete() }
+            runCatching {
+                File(dir, fileNameFor(entry.identityKey) + PART_SUFFIX + META_SUFFIX).delete()
+            }
         }
         _entries.value = _entries.value.filterNot { it.identityKey in keys }
         persistLocked()
@@ -135,10 +125,7 @@ class OfflineAudioCache private constructor(
         return count
     }
 
-    /**
-     * 校准索引与真实文件：文件被系统/用户清掉的条目移除，
-     * 大小以真实文件为准。引擎每轮开始前调一次，列表不报假数。
-     */
+    /** 校准索引与真实文件：文件被系统/用户清掉的条目移除，大小以真实文件为准。引擎每轮开始前调一次，列表不报假数。 */
     @Synchronized
     fun reconcile(): List<SmartCacheEntry> {
         val alive = _entries.value.mapNotNull { entry ->
@@ -188,6 +175,7 @@ class OfflineAudioCache private constructor(
         const val DIR_NAME = "smart_audio_cache"
         private const val INDEX_NAME = "index.txt"
         private const val PART_SUFFIX = ".part"
+        private const val META_SUFFIX = ".meta"
 
         /** 身份键 → 文件名（SHA-256 前 32 hex，id 含任意字符也不怕路径穿越） */
         fun fileNameFor(identityKey: String): String {

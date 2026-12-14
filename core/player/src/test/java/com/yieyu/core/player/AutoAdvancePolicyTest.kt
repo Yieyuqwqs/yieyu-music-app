@@ -5,11 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * 自动推进纯逻辑：歌播完必须自己往下走（2026-12-12 真机反馈
- * 「听完不自动下一首、手动点才行」）。判定收口在
- * [AutoAdvancePolicy]，这里守住每种模式/意图下的去向。
- */
+/** 自动推进纯逻辑：歌播完必须自己往下走（2026-12-12 真机反馈「听完不自动下一首、
+ * 手动点才行」）。判定收口在[AutoAdvancePolicy]，这里守住每种模式/意图下的去向。 */
 class AutoAdvancePolicyTest {
 
     // ---- warmUp 目标：认 Exo 当前/下一首，不只认还没跟上的 state ----

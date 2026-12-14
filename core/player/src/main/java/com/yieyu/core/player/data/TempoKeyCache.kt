@@ -9,16 +9,8 @@ import kotlinx.coroutines.flow.first
 
 private val Context.tempoKeyStore by preferencesDataStore(name = "tempo_key_cache")
 
-/**
- * BPM/调性分析结果缓存：按歌曲复合键（平台|id，与播放器 keyOf 同形）
- * 存 [SongAudioFeatures]，命中就不再累积分析（只留节拍脉冲），
- * 歌曲信息打开即有数。LRU 封顶 [TempoKeyCacheCodec.MAX_ENTRIES] 首，
- * 单字符串落 DataStore（一首一行），不建数据库表。
- *
- * 只缓存「够可信」的结果（见 [TempoKeyCacheCodec.isCacheable]）：
- * 低置信/短分析不落盘，下次播继续测，免得把一次误判钉死。
- * 算法版本不符的旧条目解码时直接丢弃，自动重算。
- */
+/** BPM/调性分析结果缓存：按歌曲复合键（平台|id，与播放器 keyOf 同形）存 [SongAudioFeatures]，
+ * 命中就不再累积分析（只留节拍脉冲），歌曲信息打开即有数。 */
 class TempoKeyCache(context: Context) {
 
     private val appContext = context.applicationContext
@@ -58,11 +50,8 @@ class TempoKeyCache(context: Context) {
         hit
     }
 
-    /**
-     * 写入一条（不可信的结果直接拒绝，返回 false）。
-     * 已有条目只在新结果分析更久时覆盖——长分析比短分析可信。
-     * 落盘由调用方在协程里 [persist]，这里只动内存。
-     */
+    /** 写入一条（不可信的结果直接拒绝，返回 false）。已有条目只在新结果分析更久时覆盖——长分析比短分析可信。
+     * 落盘由调用方在协程里 [persist]，这里只动内存。 */
     fun put(songKey: String, features: SongAudioFeatures): Boolean {
         if (!TempoKeyCacheCodec.isCacheable(features)) return false
         synchronized(entries) {
@@ -113,11 +102,8 @@ object TempoKeyCacheCodec {
     private const val MIN_CACHE_SECONDS = 20f
     private const val MIN_CACHE_CONFIDENCE = 0.45f
 
-    /**
-     * 行格式：songKey|bpm|bpmConf|keyPc|keyMinor|keyConf|energy|seconds|version
-     * songKey 本身含一个 |（平台|id），故从右往左切固定 8 个字段。
-     * bpm/keyPc 未知写空串。浮点写 3 位小数，够用且体积小。
-     */
+    /** 行格式：songKey|bpm|bpmConf|keyPc|keyMinor|keyConf|energy|
+     * seconds|version songKey 本身含一个 |（平台|id），故从右往左切固定 8 个字段。 */
     fun encode(entries: Map<String, SongAudioFeatures>): String =
         entries.entries.joinToString("\n") { (key, f) ->
             listOf(

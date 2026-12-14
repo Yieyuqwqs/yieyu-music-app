@@ -35,13 +35,8 @@ import com.yieyu.core.ui.formatDuration
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 新功能批 D 线小板块：
- * - [ChannelSection]（更多 > 音效）：左右平衡 + 单耳混音；
- * - [PodcastSection]（更多 > 播放）：播客/有声书模式、书签、章节；
- * - [ReverseSection]（更多 > 播放）：整首倒放。
- * 每个小板块只放自己的控件，限制条件如实写在说明里，不摆假开关。
- */
+/** 新功能批 D 线小板块：[ChannelSection]（更多 > 音效）：左右平衡 + 单耳混音；
+ * [PodcastSection]（更多 > 播放）：播客/有声书模式、书签、章节。 */
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

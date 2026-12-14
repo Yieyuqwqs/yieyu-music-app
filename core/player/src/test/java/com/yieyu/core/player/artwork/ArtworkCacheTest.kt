@@ -11,15 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/**
- * 封面缓存契约测试。
- *
- * 这四条错了，真机上就是"通知栏永远没图"或者"通知栏一张黑图"：
- * 1. 没缓存时不乱返回
- * 2. 下到真图才落盘，坏数据（html/json）一律拒绝
- * 3. 超限拒绝，不把几十兆塞进 artworkData
- * 4. 超过上限按最近的淘汰，别无限占地方
- */
+/** 封面缓存契约测试。 */
 class ArtworkCacheTest {
 
     private lateinit var dir: File

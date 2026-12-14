@@ -99,35 +99,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 
-/**
- * warmUp 解析成功后是否要 (重新) prepare（纯逻辑，单测守）。
- *
- * 此前只在 STATE_IDLE 时 prepare：解析期间播放器若已进
- * STATE_BUFFERING（懒解析地址已被 Loader 摸过、或上一首的
- * 缓冲态还没退），解析成功也不再 prepare，Loader 不会自己
- * 回头重开已失败/未就绪的源，界面就卡在「缓冲中」。除 STATE_ENDED（已播完，prepare 会把结束态搅乱）
- * 外一律 prepare：READY/BUFFERING 下 Media3 对已 prepared
- * 的源是无操作、对出错待重试的源则真重试，两种情况都安全。
- */
+/** warmUp 解析成功后是否要 (重新) prepare（纯逻辑，单测守）。 */
 internal object WarmUpPreparePolicy {
     fun shouldPrepare(playbackState: Int): Boolean =
         playbackState != Player.STATE_ENDED
 }
 
-/**
- * 自动推进的纯逻辑（单测守）：歌播完必须自己往下走，不等用户手点。
- *
- * 根因（2026-12-12 真机「听完不自动下一首、手动点才行」）：推进此前
- * 全靠 Exo playlist 内部 advance + 下一首预先可播。下一首还是懒解析
- * 地址（无缝关/无缝解析没赶上/队列刚增删）时，Exo 预加载它会撞
- * [UrlNotReadyException]，而预加载期的 load error 不报 onPlayerError
- * （还没轮到它播）；真轮到它时错误与 transition 的送达顺序不保证，
- * warmUp 若只认 state.currentSong，自动推进瞬间 state 还停在上一首，
- * 自愈被守卫挡死，STATE_ENDED 又只标记完成不推进——就停在曲尾。
- * 手动 next 能行，是因为 seek 先把 currentSong 更新了、startPlayback
- * 又补了 prepare。所以身份判定必须认 Exo 的当前/下一首下标（推进的
- * 真相在 Exo，不在还没跟上的 state），ENDED 必须有推进安全网。
- */
+/** 自动推进的纯逻辑（单测守）：歌播完必须自己往下走，不等用户手点。根因（2026-12-12 真机「听完不自动下一首、
+ * 手动点才行」）：推进此前全靠 Exo playlist 内部 advance + 下一首预先可播。 */
 internal object AutoAdvancePolicy {
 
     /** ENDED 时的去向：停下标记完成 / 重播当前首 / 推进到某下标 */
@@ -137,13 +116,7 @@ internal object AutoAdvancePolicy {
         data class AdvanceTo(val index: Int) : EndedAction
     }
 
-    /**
-     * Exo 的 repeat/shuffle → 界面播放模式。外部控制器（车机/手表）
-     * 改了 repeat/shuffle 时靠它同步回 state，否则界面模式与 Exo
-     * 分叉：手动 next 在队尾成空操作、落盘还把旧模式写回去。
-     * repeat OFF 界面没有对应模式（只有三种循环），保留当前模式，
-     * 由 ENDED 安全网按界面模式推进——与既有口径一致。
-     */
+    /** Exo 的 repeat/shuffle → 界面播放模式。 */
     fun playModeOf(repeatMode: Int, shuffleEnabled: Boolean, current: PlayMode): PlayMode =
         when {
             shuffleEnabled -> PlayMode.SHUFFLE
@@ -152,23 +125,15 @@ internal object AutoAdvancePolicy {
             else -> current
         }
 
-    /**
-     * warmUp 的目标下标：在候选下标（Exo 当前、Exo 下一首、state 当前）
-     * 里找歌曲键对上的那一份。同一首歌在队列出现两次时靠下标区分，
-     * 候选之外的一律不认——用户已切走的旧解析不能回魂。
-     */
+    /** warmUp 的目标下标：在候选下标（Exo 当前、Exo 下一首、
+     * state 当前）里找歌曲键对上的那一份。同一首歌在队列出现两次时靠下标区分，候选之外的一律不认——用户已切走的旧解析不能回魂。 */
     fun warmUpTargetIndex(
         songKey: String,
         candidateIndices: List<Int>,
         keyAt: (Int) -> String?,
     ): Int? = candidateIndices.distinct().firstOrNull { keyAt(it) == songKey }
 
-    /**
-     * STATE_ENDED 的去向。正常情况下 repeat 模式下 Exo 自己推进、
-     * 根本不进 ENDED；进了 ENDED 说明 Exo 的 repeat 与界面模式已
-     * 分叉（外部会话控制器改过 repeat、队尾无下一首等），按界面
-     * 模式补推进。没播放意图 / 「播完本曲停」到点 / 队列空 → 停。
-     */
+    /** STATE_ENDED 的去向。 */
     fun endedAction(
         playMode: PlayMode,
         queueSize: Int,
@@ -189,24 +154,8 @@ internal object AutoAdvancePolicy {
         return EndedAction.AdvanceTo(target)
     }
 
-    /**
-     * 曲尾卡死的去向（ticker 每 250ms 问一次，[stuckForMs] 是
-     * 「想播却没在播、位置贴在曲尾」已持续的时长）。
-     *
-     * ENDED 安全网只兜得住发了 ENDED 的停法，真机还有不发事件的：
-     * 拖进度到正好曲尾，Exo 停在 READY 贴尾不 transition、不
-     * ENDED；下一首懒解析错误被预加载吞掉，停在 BUFFERING 贴尾
-     * 再无事件。两种都只能靠 ticker 发现「贴尾 + 想播 + 没播」
-     * 持续超过宽限，再走与 ENDED 相同的推进去向。宽限按状态分：
-     * BUFFERING 可能真在加载尾段/下一首，给 2s；其余状态贴尾
-     * 不播就是卡死，500ms 足够排除切歌瞬态。
-     *
-     * 不算卡死：用户暂停（[wantPlay] 只认 Exo 的 playWhenReady，
-     * 打断暂停保留意图时它为 false）、播放被系统压制
-     * （[suppressed]，如瞬时焦点丢失，推进会跟打断策略打架）、
-     * 正在播、位置还没贴尾。返回 null = 不是卡死或宽限未到，
-     * 调用方据此清零/保留计时。
-     */
+    /** 曲尾卡死的去向（ticker 每 250ms 问一次，[stuckForMs] 是「想播却没在播、
+     * 位置贴在曲尾」已持续的时长）。 */
     fun stuckAtEndAction(
         playMode: PlayMode,
         queueSize: Int,
@@ -264,18 +213,7 @@ internal object AutoAdvancePolicy {
     )
 }
 
-/**
- * 唯一播放器实现：只播网络 URL 流，不扫描本地文件、不做任何脚本解析。
- *
- * 第 10 轮（P2）改造要点：
- * 1. **DataSource 不再联网**：`resolveFromCache` 只查 [UrlResolver] 的 LRU 缓存，未命中抛
- *    [UrlNotReadyException]，由播放器异步补齐再 `prepare()` 重试 —— 旧实现是在 Loader 线程里
- *    `runBlocking` 解析，切歌/seek 会被卡住、真实错误也被吞成一句 IOException。
- * 2. **缓存带 TTL**：直链寿命由解析服务的 `_cacheTTL` / `expi` 决定，且硬性不超过 5 分钟。
- * 3. **失败自愈**：一维计划（通道×音质）一次走完，流失败续走剩余计划；穷尽 → 按失败三步跳歌/报错
- *    （单曲循环/队列只有一首时不跳，只报错）。
- * 4. **预取下一首**：切歌瞬间少一次网络往返。
- */
+/** 唯一播放器实现：只播网络 URL 流，不扫描本地文件、不做任何脚本解析。 */
 @Singleton
 class ExoMusicPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -308,11 +246,8 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var spatialState: SpatialPlacementState = spatialPlacementStore.load()
 
-    /**
-     * 头部追踪运行时状态：默认关（传感器不注册、零耗电），重启不自动恢复
-     * （同 HRTF 取舍，只留 pendingRestore 提示）。偏航平滑只在传感器
-     * 回调线程推进，[headYawSmoother] 的当前值经 @Volatile 镜像读出。
-     */
+    /** 头部追踪运行时状态：默认关（传感器不注册、零耗电），重启不自动恢复（同 HRTF 取舍，
+     * 只留 pendingRestore 提示）。 */
     @Volatile
     private var headTrackingOn: Boolean = false
 
@@ -340,11 +275,8 @@ class ExoMusicPlayer @Inject constructor(
 
     private val resolver = ResolvingDataSource.Resolver { dataSpec -> resolveFromCache(dataSpec) }
 
-    // 拉流恢复旧版口径：DefaultHttpDataSource（不传 OkHttp client），
-    // 跨协议重定向跟随、20/25 秒超时，见 LegacyStreamingPolicy。
-    // 秒播批换 OkHttpDataSource + 关跨协议重定向后真机放不了歌，
-    // 连接池复用的收益不值得拿能播换。直链 http/https 都直接播
-    // （旧版口径）；明文开关只管网关接口请求，不堵拉流。
+    // 拉流恢复旧版口径：DefaultHttpDataSource（不传 OkHttp client），跨协议重定向跟随、
+    // 20/25 秒超时，见 LegacyStreamingPolicy。
     private val httpFactory = HeaderAwareDataSources.create(
         context = appContext,
         headersFor = { uri -> urlResolver.headersFor(uri.toString()) },
@@ -424,20 +356,13 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var irLoaded = false
 
-    /** 上一次真正装载过 IR 的房间号：用来避免每次拖推子都重装 */
-    /**
-     * 当前装载的 IR 身份键："builtin:<preset>" / "synth:<id>" /
-     * "imported:<id>" / "off"。换 IR 才重装，拖推子不重建分区。
-     */
+    /** 上一次真正装载过 IR 的房间号：用来避免每次拖推子都重装；当前装载的 IR 身份键：
+     * "builtin:<preset>" / "synth:<id>" /"imported:<id>" / "off"。 */
     private var lastIrKey: String = "none"
 
 
-    /**
-     * 音频抽头（第三版）：音频线程只把 PCM 交给 C 侧环形缓冲，
-     * FFT 由下面的频谱拉取循环在 UI 线程做 —— 音频回调里没有 JNI 重活。
-     *
-     * 抽头不可用时处理器自己回退到"Kotlin 字节直传"，所以它不可能吃掉声音。
-     */
+    /** 音频抽头（第三版）：音频线程只把 PCM 交给 C 侧环形缓冲，
+     * FFT 由下面的频谱拉取循环在 UI 线程做 —— 音频回调里没有 JNI 重活。 */
     private val spectrumProcessor = SpectrumAudioProcessor()
 
     /** 高质量变速/变调（相位声码器）：与 Sonic 在链内二选一，入口仍是倍速/变调 */
@@ -490,11 +415,8 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var lastDsdSongKey: String? = null
 
-    /**
-     * 处理器链：抽头效果链 → 升频 → 静音跳过 → Sonic → 声码器。
-     * 倍速/变调路由与进度换算都归链管（见 YieyuAudioProcessorChain），
-     * 高质量关时与 Media3 默认链逐项一致。
-     */
+    /** 处理器链：抽头效果链 → 升频 → 静音跳过 → Sonic → 声码器。倍速/变调路由与进度换算都归链管（
+     * 见 YieyuAudioProcessorChain），高质量关时与 Media3 默认链逐项一致。 */
     private val processorChain = YieyuAudioProcessorChain(
         customProcessors = buildList<AudioProcessor> {
             if (AUDIO_TAP_ENABLED) add(spectrumProcessor)
@@ -529,36 +451,23 @@ class ExoMusicPlayer @Inject constructor(
                 DsdExtractorsFactory { info -> decideDop(info) },
             ),
         )
-        // 焦点与耳机拔出都由 AudioInterruptionController 自管：
-        // Exo 自带处理只有「抢/不抢」两档，做不了导航压低音量，
-        // 耳机拔出也没有独立开关。两处都关掉，避免双重处理打架。
+        // 焦点与耳机拔出都由 AudioInterruptionController 自管：Exo 自带处理只有「抢/不抢」两档，
+        // 做不了导航压低音量，耳机拔出也没有独立开关。两处都关掉，避免双重处理打架。
         .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
         .setHandleAudioBecomingNoisy(false)
-        // 缓冲恢复旧版：不设 LoadControl，吃 Media3 默认值
-        // （min/max 50s、首播 2.5s）。秒播批的 800ms 首播与
-        // 拉流栈更换同批上线、真机放不了歌，先整体回旧口径
-        // 排除变量；instantLoadControl 保留未删，验证能播后
-        // 可单独再开。
+        // 缓冲恢复旧版：不设 LoadControl，吃 Media3 默认值（min/max 50s、
+        // 首播 2.5s）。
         .build()
 
-    /**
-     * 给 MediaSession 的播放器：包了一层车载歌词 metadata 写入
-     * （[CarLyricMetadataPlayer]），其余行为与 ExoPlayer 完全一致。
-     * 类型放宽为 [Player] 后 PlaybackService 的 Builder(this, player)
-     * 接口不变，服务类型/浏览树那一路不用跟这里耦合。
-     */
+    /** 给 MediaSession 的播放器：包了一层车载歌词 metadata 写入（[
+     * CarLyricMetadataPlayer]），其余行为与 ExoPlayer 完全一致。 */
     private val sessionPlayer = CarLyricMetadataPlayer(exoPlayer)
 
     /** 只给 MediaSessionService 用，UI 层永远拿不到 ExoPlayer */
     internal val player: Player get() = sessionPlayer
 
-    /**
-     * 三条独立增益线相乘下发 exoPlayer.volume：
-     * 淡入淡出包络 [envelopeVolume]、焦点压低 [duckFactor] 与
-     * 音乐闹钟渐强 [alarmFadeFactor]。共用一条线时导航压低会被
-     * 淡入的下一步覆盖、压低结束又会把淡入中的音量顶满——
-     * 分开相乘后谁都不踩谁。闹钟线不落盘，进程重启自动回 1。
-     */
+    /** 三条独立增益线相乘下发 exoPlayer.volume：淡入淡出包络 [envelopeVolume]、
+     * 焦点压低 [duckFactor] 与音乐闹钟渐强 [alarmFadeFactor]。 */
     private var envelopeVolume = 1f
     private var duckFactor = 1f
     private var alarmFadeFactor = 1f
@@ -587,15 +496,13 @@ class ExoMusicPlayer @Inject constructor(
     /** 临时打断暂停中但保留播放意图（界面显示播放中，点暂停可取消自动续播） */
     private var interruptionPausedWithIntent = false
 
-    /**
-     * 声音打断控制器：来电暂停+自动续播、导航压低（DUCK 档）、
-     * 别的播放器抢走暂停不续播、耳机拔出暂停。策略纯逻辑见
-     * AudioInterruptionPolicy，这里只把 Decision 落到播放器上。
-     */
+    /** 声音打断控制器：来电暂停+自动续播、导航压低（DUCK 档）、别的播放器抢走暂停不续播、
+     * 耳机拔出暂停。策略纯逻辑见 AudioInterruptionPolicy，这里只把 Decision 落到播放器上。 */
     private val interruptionController = AudioInterruptionController(
         context = appContext,
         initialBehavior = featureOptions.audioFocus,
         initialPauseOnNoisy = featureOptions.pauseOnNoisy,
+        initialDuckVolumePercent = featureOptions.duckVolumePercent,
         callbacks = object : AudioInterruptionController.Callbacks {
             override fun intendsPlay(): Boolean =
                 _state.value.playWhenReady || desiredPlayWhenReady
@@ -659,6 +566,8 @@ class ExoMusicPlayer @Inject constructor(
             expanderRatio = effectOptions.expanderRatio,
             expanderAttackMs = effectOptions.expanderAttackMs,
             expanderReleaseMs = effectOptions.expanderReleaseMs,
+            airEnabled = effectOptions.airEnabled,
+            airAmount = effectOptions.airAmount,
             roomEqEnabled = effectOptions.roomEqEnabled,
             roomEqProfileName = effectOptions.roomEqProfileName,
             roomEqStrength = effectOptions.roomEqStrength,
@@ -716,11 +625,7 @@ class ExoMusicPlayer @Inject constructor(
     private var isReleased = false
     private var lastPersistMs = 0L
 
-    /**
-     * 队列代次：setQueue/stop/release/用户先行操作时递增。
-     * 所有异步路径（首曲解析、restore、切音质、recover、warmUp）捕获代次，
-     * await 后不一致就放弃——否则慢解析会覆盖新队列、暂停后回魂、restore 劫持用户操作。
-     */
+    /** 队列代次：setQueue/stop/release/用户先行操作时递增。 */
     @Volatile
     private var queueGen = 0L
 
@@ -742,11 +647,8 @@ class ExoMusicPlayer @Inject constructor(
     /** 解析窗口内的 seek 目标，落队列时一并应用 */
     private var pendingSeekMs: Long? = null
 
-    /**
-     * 下一次 setQueue 的起始进度（手动换源保进度用）：setQueue 会清
-     * pendingSeekMs，且首曲缓存命中时解析可能同步落地，事后补写来不及，
-     * 所以先寄存、setQueue 消费。
-     */
+    /** 下一次 setQueue 的起始进度（手动换源保进度用）：setQueue 会清 pendingSeekMs，
+     * 且首曲缓存命中时解析可能同步落地，事后补写来不及，所以先寄存、setQueue 消费。 */
     private var nextQueueSeekMs: Long? = null
 
     private var recoveryJob: Job? = null
@@ -773,11 +675,8 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var userTouched = false
 
-    /**
-     * 落盘操作合并：高频调用只保留最新一份，串行执行不乱序。
-     * 清盘（stop）也走同一条队列——以前清盘是独立协程，与在飞的
-     * 保存竞态时旧快照可能后落盘，把已停掉的队列在冷启动复活。
-     */
+    /** 落盘操作合并：高频调用只保留最新一份，串行执行不乱序。清盘（stop）也走同一条队列——以前清盘是独立协程，
+     * 与在飞的保存竞态时旧快照可能后落盘，把已停掉的队列在冷启动复活。 */
     private sealed interface PersistOp {
         data class Save(val snapshot: PlaybackSnapshot, val progressOnly: Boolean) : PersistOp
         data object Clear : PersistOp
@@ -802,12 +701,8 @@ class ExoMusicPlayer @Inject constructor(
     @Volatile
     private var meteredNetwork: Boolean = meteredNetworkMonitor.metered.value
 
-    // ---- 播放类功能运行时状态 ----
-    /**
-     * 用户主增益（state.gain）；响度增益叠在它上面一起下发 C 层。
-     * 初值来自音效偏好；偏好里没存过（老版本升级）时先 1.0，
-     * restore() 拿到旧播放快照后迁移过来（见 restore）。
-     */
+    // ---- 播放类功能运行时状态 ----；用户主增益（state.gain）；
+    // 响度增益叠在它上面一起下发 C 层。
     @Volatile
     private var masterGain: Float = effectOptions.masterGain ?: 1f
 
@@ -882,21 +777,15 @@ class ExoMusicPlayer @Inject constructor(
             onTrackTransition(songs[index], reason)
             prefetchAhead()
             warmArtwork()
-            // 自动推进到一首懒解析还没就绪的歌：预加载期的 UrlNotReady
-            // 不报 onPlayerError、或错误先于 transition 送达时，warmUp
-            // 可能已被旧守卫挡掉/根本没被叫起。transition 落地后若
-            // 播放器已因这首的地址未就绪停下（IDLE/BUFFERING 都算，
-            // 只认 IDLE 会漏掉错误先到、状态还停在 BUFFERING 的顺序），
-            // 这里补叫一次自愈，
-            // 不等用户手点下一首。
+            // 自动推进到一首懒解析还没就绪的歌：预加载期的 UrlNotReady 不报 onPlayerError、
+            // 或错误先于 transition 送达时，warmUp 可能已被旧守卫挡掉/根本没被叫起。
             val notReadyKey = notReadyKeyOf(exoPlayer.playerError)
             if (exoPlayer.playbackState != Player.STATE_READY &&
                 notReadyKey == keyOf(songs[index]) &&
                 (warmUpJob?.isActive != true || warmUpKey != notReadyKey)
             ) {
-                // 在飞 warmUp 解析的是别的歌（上一首的残留）时换人：
-                // 它落地时目标已不在候选里会直接返回，不换人就没人
-                // 给这首自愈。解析本身 single-flight，不重复打网关。
+                // 在飞 warmUp 解析的是别的歌（上一首的残留）时换人：它落地时目标已不在候选里会直接返回，
+                // 不换人就没人给这首自愈。解析本身 single-flight，不重复打网关。
                 warmUpJob?.cancel()
                 val gen = queueGen
                 warmUpJob = scope.launch { warmUpThenPrepare(notReadyKey, gen) }
@@ -908,9 +797,8 @@ class ExoMusicPlayer @Inject constructor(
             if (!interruptionController.isApplyingDecision) {
                 applyPlayIntent(playWhenReady)
             }
-            // state.playWhenReady 是「意图」不是 exo 的瞬时值：临时打断暂停时
-            // exo 已停但意图保留。取 exo 当前值而非回调参数——请求焦点被拒时
-            // 控制器已在回调里同步暂停，参数还是旧的 true
+            // state.playWhenReady 是「意图」不是 exo 的瞬时值：
+            // 临时打断暂停时 exo 已停但意图保留。取 exo 当前值而非回调参数——请求焦点被拒时控制器已在回调里同步暂停，参数还是旧的 true
             val intent = exoPlayer.playWhenReady || interruptionPausedWithIntent
             updateState {
                 it.copy(
@@ -943,10 +831,8 @@ class ExoMusicPlayer @Inject constructor(
                     // 淡出包络不能残留到下一轮播放
                     fadeInJob?.cancel()
                     setEnvelopeVolume(1f)
-                    // 推进安全网：repeat 正常时 Exo 自己推进、不会进
-                    // ENDED；进了这里还想播就按界面模式补推进/重播，
-                    // 不能只标记完成停在曲尾等用户手点（见
-                    // AutoAdvancePolicy）。真停下才标记完成。
+                    // 推进安全网：repeat 正常时 Exo 自己推进、不会进 ENDED；进了这里还想播就按界面模式补推进/重播，
+                    // 不能只标记完成停在曲尾等用户手点（见 AutoAdvancePolicy）。真停下才标记完成。
                     if (!handlePlaybackEnded()) {
                         updateState {
                             it.copy(
@@ -972,10 +858,8 @@ class ExoMusicPlayer @Inject constructor(
             if (!isPlaying) resetSpectrum()
         }
 
-        // 外部控制器（车机/手表/系统面板）改 repeat/shuffle：同步回
-        // state 并按界面模式归一 Exo（shuffle+repeat-one 这类界面
-        // 表达不了的组合不能留着，否则 UI 显示随机、实际单曲循环）。
-        // 自己 applyPlayMode 触发的回调模式已一致，守卫挡住回环。
+        // 外部控制器（车机/手表/系统面板）改 repeat/shuffle：
+        // 同步回 state 并按界面模式归一 Exo（shuffle+repeat-one 这类界面表达不了的组合不能留着，否则 UI 显示随机、实际单曲循环）。
         override fun onRepeatModeChanged(repeatMode: Int) = syncPlayModeFromExo()
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) =
@@ -1027,11 +911,8 @@ class ExoMusicPlayer @Inject constructor(
             .firstOrNull()
             ?.songId
 
-    /**
-     * STATE_ENDED 推进安全网（判定见 [AutoAdvancePolicy.endedAction]）。
-     * 返回 true = 已补推进/重播，调用方不要再标记完成。
-     * 只动队列推进：seek + 意图下发，不碰解析/拉流。
-     */
+    /** STATE_ENDED 推进安全网（判定见 [AutoAdvancePolicy.endedAction]）
+     * 。 */
     private fun handlePlaybackEnded(): Boolean {
         if (isReleased || queuePending) return false
         val snapshot = _state.value
@@ -1090,11 +971,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 任何入口（UI/通知/耳机键/车机）的播放意图都从这里进焦点策略：
-     * 想播就请求焦点（被拒/延迟时控制器会同步暂停回来），
-     * 想停就放弃焦点并取消自动续播约定。
-     */
+    /** 任何入口（UI/通知/耳机键/车机）的播放意图都从这里进焦点策略：想播就请求焦点（被拒/延迟时控制器会同步暂停回来），
+     * 想停就放弃焦点并取消自动续播约定。 */
     private fun applyPlayIntent(playWhenReady: Boolean) {
         desiredPlayWhenReady = playWhenReady
         if (playWhenReady) {
@@ -1163,33 +1041,39 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 把持久层的打断设置同步给控制器（init 与每次 setQueue 时调用：
-     * 设置页/备份导入可能直写偏好，起播前对齐一次最稳）。
-     * 正在播时切到共同播放会放弃焦点，切回抢焦点会立刻请求。
-     */
+    /** 把持久层的打断设置同步给控制器（init 与每次 setQueue 时调用：设置页/备份导入可能直写偏好，
+     * 起播前对齐一次最稳）。正在播时切到共同播放会放弃焦点，切回抢焦点会立刻请求。 */
     private fun applyAudioFocusBehavior() {
         if (isReleased) return
         val options = playbackSettings.options()
-        interruptionController.onSettingsChanged(options.audioFocus, options.pauseOnNoisy)
+        interruptionController.onSettingsChanged(
+            options.audioFocus, options.pauseOnNoisy, options.duckVolumePercent,
+        )
     }
 
     /** 声音打断策略：持久化 + 立即生效，不用等下一次起播 */
-    override fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) {
+    override fun setAudioFocusBehavior(
+        behavior: AudioFocusBehavior,
+        pauseOnNoisy: Boolean,
+        duckVolumePercent: Int,
+    ) {
         if (isReleased) return
-        persistFeatureOptions { it.copy(audioFocus = behavior, pauseOnNoisy = pauseOnNoisy) }
-        interruptionController.onSettingsChanged(behavior, pauseOnNoisy)
+        persistFeatureOptions {
+            it.copy(
+                audioFocus = behavior,
+                pauseOnNoisy = pauseOnNoisy,
+                duckVolumePercent = duckVolumePercent,
+            )
+        }
+        interruptionController.onSettingsChanged(
+            behavior, pauseOnNoisy, featureOptions.duckVolumePercent,
+        )
     }
 
     // ---------------------------------------------------------------- 队列
 
-    /**
-     * 播放链路防御日志（tag yieyu-playback，与解析通道日志同 tag）：
-     * 只记平台/音质/队列规模/状态码/耗时，不记歌名/id/直链/请求头，
-     * 错误文案过 [LogRedactor]。「放不了歌」时 logcat 按 tag 过滤
-     * 就能逐段看：点歌→解析→prepare→READY/ERROR 卡在哪一环。
-     * runCatching 包裹：日志绝不能成为播放失败的新原因。
-     */
+    /** 播放链路防御日志（tag yieyu-playback，与解析通道日志同 tag）：只记平台/音质/队列规模/状态码/耗时，
+     * 不记歌名/id/直链/请求头，错误文案过 [LogRedactor]。 */
     private fun logPlayback(message: String) {
         runCatching { Log.i(LogRedactor.PLAYBACK_LOG_TAG, message) }
     }
@@ -1275,10 +1159,8 @@ class ExoMusicPlayer @Inject constructor(
         startPlaybackService()
         persist()
 
-        // 秒播快路径：本地文件 / 直链已在缓存（刚播过）时同步落地
-        // prepare，不进解析协程——点击这一帧
-        // 就开始读文件/拉流。上面的状态更新已乐观完成（currentSong 已切、
-        // isBuffering=true、playWhenReady=true），UI 不等解析先反馈。
+        // 秒播快路径：本地文件 / 直链已在缓存（刚播过）时同步落地 prepare，
+        // 不进解析协程——点击这一帧就开始读文件/拉流。
         val immediate = immediateFirstUrl(songs[index])
         if (immediate != null) {
             queuePending = false
@@ -1306,13 +1188,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 首曲零等待地址：本地文件直通（SAF Uri 即直链，不联网不解析）；
-     * 网络曲只查 UrlResolver 直链缓存（peek 不返回智能离线文件
-     * 顶替，离线只作联网解析失败兜底）。命中顺带把实际音质/来源写进
-     * 状态（与 resolveCatching 命中时同一口径）。未命中返回 null，
-     * 走正常异步解析——绝不在这里联网。
-     */
+    /** 首曲零等待地址：本地文件直通（SAF Uri 即直链，不联网不解析）；
+     * 网络曲只查 UrlResolver 直链缓存（peek 不返回智能离线文件顶替，离线只作联网解析失败兜底）。 */
     private fun immediateFirstUrl(song: Song): CachedUrlRef? {
         if (song.isLocalFile()) {
             val uri = song.localUriString() ?: return null
@@ -1334,12 +1211,7 @@ class ExoMusicPlayer @Inject constructor(
         return CachedUrlRef(hit.url)
     }
 
-    /**
-     * 队列落地：首曲地址已定（快路径同步 / 解析协程回来）后统一走这里。
-     * 首曲直接用**真实直链**（MediaItem.fromUri(url)），ExoPlayer 从 URL
-     * 就能判断容器类型，不依赖自定义协议 + 懒解析；其余曲目仍用
-     * yieyu:// 懒解析（本地曲在 toMediaItem 里直通），切歌时查缓存。
-     */
+    /** 队列落地：首曲地址已定（快路径同步 / 解析协程回来）后统一走这里。 */
     private fun landQueue(
         songs: List<Song>,
         index: Int,
@@ -1361,9 +1233,8 @@ class ExoMusicPlayer @Inject constructor(
                 "playWhenReady=$desiredPlayWhenReady",
         )
         if (first == null) {
-            // 首曲解析已失败：绝不 prepare 懒解析地址再触发
-            // warmUp→recover 把解析整链重跑——解析失败直接收尾
-            // （自动跳下一首或显示通道明细+重试），不重跑。
+            // 首曲解析已失败：绝不 prepare 懒解析地址再触发 warmUp→recover 把解析整链重跑——解析
+            // 失败直接收尾（自动跳下一首或显示通道明细+重试），不重跑。
             exoPlayer.playWhenReady = desiredPlayWhenReady
             updateState { it.copy(isQualitySwitching = false) }
             // recover 是 suspend：快路径永不进这里（first 非空），
@@ -1381,10 +1252,8 @@ class ExoMusicPlayer @Inject constructor(
         exoPlayer.prepare()
         // 窗口内用户按了暂停：落队列但不回魂
         exoPlayer.playWhenReady = desiredPlayWhenReady
-        // 焦点显式请求，不只靠 onPlayWhenReadyChanged 边沿：上一首
-        // playWhenReady 本就是 true 时赋值不触发回调，焦点若已被
-        // 放弃（设置切换/打断收尾）就没人重新请求。onUserPlay
-        // 幂等（已持有不重复请求），回调已请求过时这里是空操作。
+        // 焦点显式请求，不只靠 onPlayWhenReadyChanged 边沿：
+        // 上一首 playWhenReady 本就是 true 时赋值不触发回调，焦点若已被放弃（设置切换/打断收尾）就没人重新请求。
         if (desiredPlayWhenReady) interruptionController.onUserPlay()
         if (desiredPlayWhenReady) serviceStarter.ensureStarted(foreground = true)
         updateState {
@@ -1406,12 +1275,8 @@ class ExoMusicPlayer @Inject constructor(
         val error: String?,
     )
 
-    /**
-     * resolve 的包装：CancellationException 必须放行，不能吞掉结构化并发。
-     * 不套解析总超时；走全候选序列（UrlResolver 序列口径）。
-     * Error 也收成失败结果：解析层抛 LinkageError 之类不能炸掉
-     * 播放协程、更不能跳过自愈收尾（OOM 类除外，原样上抛）。
-     */
+    /** resolve 的包装：CancellationException 必须放行，不能吞掉结构化并发。不套解析总超时；
+     * 走全候选序列（UrlResolver 序列口径）。 */
     private suspend fun resolveCatching(
         song: Song,
         quality: AudioQuality,
@@ -1437,8 +1302,7 @@ class ExoMusicPlayer @Inject constructor(
     } catch (e: VirtualMachineError) {
         throw e
     } catch (e: Throwable) {
-        // 失败原因既进日志（脱敏）也原样带回调用方进 UI：
-        // 通道链已汇总各通道原因/超时，真机上必须看得见、能重试，
+        // 失败原因既进日志（脱敏）也原样带回调用方进 UI：通道链已汇总各通道原因/超时，真机上必须看得见、能重试，
         // 不能只剩「播放失败」四个字（2026-12-12 真机反馈）。
         logPlaybackWarn(
             "resolveCatching fail platform=${song.source.name} " +
@@ -1472,15 +1336,7 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- 队列增删移清
 
-    /**
-     * 队列结构变更的统一落点。
-     *
-     * - 解析窗口内（queuePending）：Exo 里还是旧队列、setQueue 协程攥着旧列表，
-     *   直接改 Exo/状态都会被落地时覆盖——只能按新队列重建 setQueue，
-     *   并保留窗口内的播放意图（用户已暂停就不能被重建复活）。
-     * - 正常态：调用方先改 state（transition 监听按 state.queue 定位），
-     *   再对 Exo 做增量操作（add/remove/move），当前曲播放不中断。
-     */
+    /** 队列结构变更的统一落点。 */
     private fun rebuildQueuePreservingIntent(newQueue: List<Song>, newIndex: Int) {
         val wantPlay = desiredPlayWhenReady
         setQueue(newQueue, newIndex)
@@ -1530,15 +1386,7 @@ class ExoMusicPlayer @Inject constructor(
         persist()
     }
 
-    /**
-     * 列表可见投机预解析（搜索结果等）：只前 1~2 首、计费/省流量
-     * 口径见 [PrefetchPolicy]。同一批候选 30 秒内不重复投机
-     * （页面重组/返回会反复触发），两次投机至少间隔 800ms
-     * 防连搜刷解析通道；已在直链缓存的跳过——
-     * 点击时 immediateFirstUrl 直接命中，不必再打解析。
-     * 预解析与真点击同 key single-flight：点下去正好接上在飞的
-     * 那次解析，不重复打网络。失败静默（UrlResolver.prefetch 口径）。
-     */
+    /** 列表可见投机预解析（搜索结果等）：只前 1~2 首、计费/省流量口径见 [PrefetchPolicy]。 */
     override fun prefetchCandidates(songs: List<Song>) {
         if (isReleased || songs.isEmpty()) return
         val selected = PrefetchPolicy.selectCandidates(
@@ -1603,10 +1451,8 @@ class ExoMusicPlayer @Inject constructor(
         persist()
     }
 
-    /**
-     * 删的是当前曲：播下一首；删的是队尾则按模式绕回队首，
-     * 单曲循环没有「下一首」概念，退到上一首。暂停意图保留（删歌不擅自开播）。
-     */
+    /** 删的是当前曲：播下一首；删的是队尾则按模式绕回队首，单曲循环没有「下一首」概念，
+     * 退到上一首。暂停意图保留（删歌不擅自开播）。 */
     private fun removeCurrentFromQueue(
         snapshot: PlaybackState,
         index: Int,
@@ -1748,11 +1594,8 @@ class ExoMusicPlayer @Inject constructor(
         )
     }
 
-    /**
-     * 手动换源：当前曲换成其他平台版本，队列其余曲目与下标不变，
-     * 从原进度继续播。走 setQueue 全量重建（解析窗口/代次守卫现成），
-     * 进度靠 pendingSeekMs 在首曲落地时带上。
-     */
+    /** 手动换源：当前曲换成其他平台版本，队列其余曲目与下标不变，从原进度继续播。走 setQueue 全量重建（解
+     * 析窗口/代次守卫现成），进度靠 pendingSeekMs 在首曲落地时带上。 */
     override fun replaceCurrent(song: Song) {
         if (isReleased) return
         val snapshot = _state.value
@@ -1827,29 +1670,20 @@ class ExoMusicPlayer @Inject constructor(
         if (_state.value.playWhenReady) pause() else resume()
     }
 
-    /**
-     * 开始播的唯一入口：先保证播放服务活着，再推播放状态。
-     *
-     * 顺序不能反：服务不活时通知栏会是空的（MediaSession 只存在于服务里）。
-     */
+    /** 开始播的唯一入口：先保证播放服务活着，再推播放状态。顺序不能反：
+     * 服务不活时通知栏会是空的（MediaSession 只存在于服务里）。 */
     private fun startPlayback() {
         desiredPlayWhenReady = true
         serviceStarter.ensureStarted(foreground = true)
-        // 错误后播放器停在 STATE_IDLE：seek 到下一首只改位置不加载，
-        // 只设 playWhenReady 永远不出声、界面干转圈。IDLE 必须先
-        // prepare（与 resume/打断恢复同口径），其余状态 prepare 无益。
+        // 错误后播放器停在 STATE_IDLE：seek 到下一首只改位置不加载，只设 playWhenReady 永远不出声、
+        // 界面干转圈。
         if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         updateState { it.copy(playWhenReady = true) }
     }
 
-    /**
-     * 手动切歌放弃旧曲自愈/预热：不取消的话旧曲降档梯子继续打网关，
-     * 与新曲解析并行（一首歌两条解析链、触发限流），且 recoveryJob
-     * 占着「单一 recovery」名额，新曲的播放错误会被 onPlayerError
-     * 当并发错误吞掉、干转圈没人收尾。setQueue 本就取消这两者，
-     * 队列内手动切歌同口径。
-     */
+    /** 手动切歌放弃旧曲自愈/预热：不取消的话旧曲降档梯子继续打网关，与新曲解析并行（一首歌两条解析链、触发限流），
+     * 且 recoveryJob 占着「单一 recovery」名额。 */
     private fun abandonRecoveryForManualMove() {
         recoveryJob?.cancel()
         warmUpJob?.cancel()
@@ -1955,13 +1789,8 @@ class ExoMusicPlayer @Inject constructor(
         startPlayback()
     }
 
-    /**
-     * 曲内 seek 的唯一下发点：波形锚点 + 分析重置与 seek 本身绑死，
-     * 漏一处就会出现波形落错桶/响度串段。
-     * [resetAnalysis]=false 给静音裁剪/A-B 这类内部小跳用：它们跳的是
-     * 同一首的已知位置，清掉刚测的 Integrated/频谱纯属自伤；
-     * 用户 seek/重播则清（新段重新测）。
-     */
+    /** 曲内 seek 的唯一下发点：波形锚点 + 分析重置与 seek 本身绑死，
+     * 漏一处就会出现波形落错桶/响度串段。 */
     private fun seekInternal(targetMs: Long, resetAnalysis: Boolean = true) {
         val duration = waveformTargetDurationMs.takeIf { it > 0L }
             ?: exoPlayer.duration.takeIf { it > 0L }
@@ -2046,14 +1875,12 @@ class ExoMusicPlayer @Inject constructor(
             }
             return
         }
-        // 等待期间切歌/暂停/seek/换队列/又切音质：完成时重读现状，
-        // 绝不拿过期快照把用户拽回旧歌旧进度、或把暂停复活。
-        // 被更新的切音质取代时不关指示——新那次落地时会关。
+        // 等待期间切歌/暂停/seek/换队列/又切音质：完成时重读现状，绝不拿过期快照把用户拽回旧歌旧进度、
+        // 或把暂停复活。被更新的切音质取代时不关指示——新那次落地时会关。
         if (gen != queueGen || qGen != qualityGen || isReleased || queuePending) return
         val snapshot = _state.value
-        // 队列内切歌不换代次：解析的是旧曲、当前已是新曲时绝不能把
-        // 旧曲直链塞进新曲的 MediaItem（播 A 的音频挂 B 的标题）。
-        // 新曲起播时已按新音质解析，这里只关切换指示。
+        // 队列内切歌不换代次：解析的是旧曲、当前已是新曲时绝不能把旧曲直链塞进新曲的 MediaItem（播 A 的音
+        // 频挂 B 的标题）。新曲起播时已按新音质解析，这里只关切换指示。
         if (snapshot.currentSong?.let { keyOf(it) } != keyOf(song)) {
             updateState { it.copy(isQualitySwitching = false) }
             return
@@ -2125,10 +1952,8 @@ class ExoMusicPlayer @Inject constructor(
 
     override fun setReverb(preset: Int, wet: Float, irWav: ByteArray?) {
         if (isReleased) return
-        // 选内置房间 = 切回内置 IR 来源（合成/导入 IR 让位）。
-        // IR 在这里读：换房间就该由播放链路负责装载，不该依赖界面层先读到。
-        // 只在**换了 IR 身份**时才重装 —— 拖混响量推子每帧都会发一次
-        // ReverbChanged，每次都重建分区等于在音频线程门口砸门。
+        // 选内置房间 = 切回内置 IR 来源（合成/导入 IR 让位）。IR 在这里读：换房间就该由播放链路负责装载，
+        // 不该依赖界面层先读到。
         val irKey = if (preset <= 0) "off" else "builtin:$preset"
         val needIr = irKey != lastIrKey
         val wav = when {
@@ -2154,14 +1979,8 @@ class ExoMusicPlayer @Inject constructor(
                 irLabel = null,
             )
         }
-        /*
-         * 换房间时把「这间房校准好的干湿量」一起套上（老项目的 mainGain / sendGain）。
-         * 顺序必须在 setReverb 之后：setReverb 会按推子值重算 wetGain，会覆盖掉。
-         * 拖推子时（needIr == false）不碰，用户的调整优先。
-         * 房间校准值也落盘：只调 setReverb 没跟 setReverbMix 的调用方，
-         * 重启恢复时也要拿到同一组干/湿，而不是上一间房的残留。
-         * （恢复路径随后会再下发用户存的干/湿覆盖这里，顺序见 restoreAudioEffects。）
-         */
+        /* 换房间时把「这间房校准好的干湿量」一起套上（老项目的 mainGain / sendGain）。顺序必须在
+         * setReverb 之后：setReverb 会按推子值重算 wetGain，会覆盖掉。 */
         if (needIr) {
             ReverbIr.room(preset)?.let { room ->
                 spectrumProcessor.setReverbMix(room.dry, room.wet)
@@ -2170,11 +1989,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 只调效果量不换 IR：合成/导入 IR 激活时播放页推子走这里。
-     * 处理器 setReverb 不带 wav 时不重装 IR，只更新 preset/wet 与
-     * wetGain 换算；preset 用当前载体值（自定义 IR 时为大厅 3）。
-     */
+    /** 只调效果量不换 IR：合成/导入 IR 激活时播放页推子走这里。 */
     override fun setReverbWet(wet: Float) {
         if (isReleased) return
         val safeWet = if (wet.isFinite()) wet.coerceIn(0f, 1f) else return
@@ -2182,14 +1997,7 @@ class ExoMusicPlayer @Inject constructor(
         persistEffectOptions { it.copy(reverbWet = safeWet) }
     }
 
-    /**
-     * 切换到合成场馆 / 导入 IR（IR 库试听）。
-     * 合成 IR 现场参数化生成（确定性，见 IrLibrary），导入 IR 从
-     * IrLibraryStore 读已校验归一化的文件；解析不到就如实返回
-     * false 且当前混响原样保留。载体 preset 固定大厅（3）驱动
-     * 卷积路径，来源与显示名单独持久化，界面不冒充内置房间。
-     * 干湿套场馆校准值（导入 IR 用中性值），之后用户推子优先。
-     */
+    /** 切换到合成场馆 / 导入 IR（IR 库试听）。 */
     override fun setCustomIr(
         kind: Int,
         synthId: String?,
@@ -2281,14 +2089,8 @@ class ExoMusicPlayer @Inject constructor(
         }
 
 
-    /**
-     * 头追空间音频：可用时才启动传感器。
-     * 传感器线程只做数学 + 一次 JNI 下发（见 HeadTracker），音频线程不受影响。
-     */
-    /**
-     * 升频：0 = 关；96_000 / 192_000 = 目标输出率。
-     * 改完要强制重建音频管道才会生效，所以这里顺手 seek 回当前位置（会有极短静音）。
-     */
+    /** 头追空间音频：可用时才启动传感器。传感器线程只做数学 + 一次 JNI 下发（见 HeadTracker），
+     * 音频线程不受影响。 */
     override fun setHiresTarget(targetRate: Int) {
         if (isReleased) return
         // 只认约定的两档，任意正值（如 500k）会让 sink 打开失败
@@ -2333,11 +2135,8 @@ class ExoMusicPlayer @Inject constructor(
         if (!isReleased) applyBitPerfect(rebuildPipeline = true)
     }
 
-    /**
-     * 直通落地的唯一下发点：旁路开关、路由偏好、增益/音量钉位、状态刷新。
-     * 生效 = 开关开且 DAC 在场；无设备时全部不旁路（不为不存在的 DAC
-     * 降级外放/耳机），界面显示未生效。
-     */
+    /** 直通落地的唯一下发点：旁路开关、路由偏好、增益/音量钉位、状态刷新。生效 = 开关开且 DAC 在场；
+     * 无设备时全部不旁路（不为不存在的 DAC 降级外放/耳机），界面显示未生效。 */
     private fun applyBitPerfect(rebuildPipeline: Boolean) {
         val active = effectOptions.usbBitPerfectEnabled && usbDac != null
         val wasActive = bitPerfectActive
@@ -2378,11 +2177,8 @@ class ExoMusicPlayer @Inject constructor(
         return lastDsdSongKey == keyOf(song)
     }
 
-    /**
-     * Extractor 解析到 DSD 流时回调（Loader 线程）：记录流信息供状态显示，
-     * 并按「DoP 意图 + 直通生效 + DAC 报告载波率/24bit + 系统版本」判定。
-     * 任一不满足就转 PCM，原因进状态文案，不假装 DoP 在跑。
-     */
+    /** Extractor 解析到 DSD 流时回调（Loader 线程）：记录流信息供状态显示，
+     * 并按「DoP 意图 + 直通生效 + DAC 报告载波率/24bit + 系统版本」判定。 */
     private fun decideDop(info: DsdStreamInfo): Boolean {
         lastDsdInfo = info
         lastDsdSongKey = _state.value.currentSong?.let { keyOf(it) }
@@ -2423,9 +2219,8 @@ class ExoMusicPlayer @Inject constructor(
             // 传感器与头部追踪共用：头追还开着就不能注销
             headTracker.stop()
         }
-        // 只持久化意图：重启不自动开（传感器/耳机状态每次不同），
-        // 界面靠 hrtfPendingRestore 提示手动打开；开成功/主动关掉后提示消失。
-        // 开失败（不可用）不记意图——记了也只会每次启动都提示一个开不了的开关。
+        // 只持久化意图：重启不自动开（传感器/耳机状态每次不同），界面靠 hrtfPendingRestore 提示手动打开；
+        // 开成功/主动关掉后提示消失。开失败（不可用）不记意图——记了也只会每次启动都提示一个开不了的开关。
         val actuallyOn = enabled && ok
         persistEffectOptions { it.copy(hrtfWanted = actuallyOn) }
         updateState {
@@ -2478,13 +2273,8 @@ class ExoMusicPlayer @Inject constructor(
         persist()
     }
 
-    /**
-     * 主增益 + 响度增益的唯一下发点。
-     *
-     * 以前 allowSampleModification 从未置 true，主增益是死设置；
-     * 现在主增益偏离 1 或响度均衡开着时才允许改样本，两者都关时逐字节直通。
-     * 合成增益恒 >0（dB 换算），满足 C 层增益契约，绝不用 gain=0 静音。
-     */
+    /** 主增益 + 响度增益的唯一下发点。以前 allowSampleModification 从未置 true，主增益是死设置；
+     * 现在主增益偏离 1 或响度均衡开着时才允许改样本，两者都关时逐字节直通。 */
     private fun applyGainChain() {
         if (bitPerfectActive) {
             // 直通：增益钉 1.0 且不许改样本（主增益/响度/听力上限全部旁路，
@@ -2516,16 +2306,8 @@ class ExoMusicPlayer @Inject constructor(
         audioEffectSettings.update(effectOptions)
     }
 
-    /**
-     * 冷启动恢复音效（init 里、第一次 prepare 之前调用）。
-     *
-     * 顺序：主增益（init 已 applyGainChain）→ EQ → 混响房间 → 干/湿双音量
-     * → 环绕 → Vinyl → Hi-Res。干/湿必须在换房间之后：setReverb 换房间时
-     * 会套房间校准值，之后再下发用户存的干/湿才不会被覆盖。
-     * Hi-Res 直接写处理器目标率、不走 setHiresTarget 的 seek 重建——
-     * 管道还没建，第一次 configure 自然按目标率开。
-     * HRTF 不恢复开启（传感器/耳机状态每次不同），只留 hrtfPendingRestore 提示。
-     */
+    /** 冷启动恢复音效（init 里、第一次 prepare 之前调用）。顺序：
+     * 主增益（init 已 applyGainChain）→ EQ → 混响房间 → 干/湿双音量→ 环绕 → Vinyl → Hi-Res。 */
     private fun restoreAudioEffects() {
         val options = effectOptions
         setEq(
@@ -2535,9 +2317,8 @@ class ExoMusicPlayer @Inject constructor(
             options.eqCustomName,
         )
         if (options.irSourceKind != AudioEffectOptions.IR_SOURCE_BUILTIN) {
-            // 合成/导入 IR 恢复：先装 IR（套校准干湿），再下发用户存的
-            // 效果量与干/湿覆盖校准值。IR 解析不到（文件被删等）如实
-            // 回退内置载体房间，不假装自定义 IR 还在。
+            // 合成/导入 IR 恢复：先装 IR（套校准干湿），再下发用户存的效果量与干/湿覆盖校准值。IR 解析不到（文
+            // 件被删等）如实回退内置载体房间，不假装自定义 IR 还在。
             val restored = setCustomIr(
                 options.irSourceKind, options.irSynthId, options.irImportedId,
             )
@@ -2570,6 +2351,7 @@ class ExoMusicPlayer @Inject constructor(
             options.expanderAttackMs,
             options.expanderReleaseMs,
         )
+        setAir(options.airEnabled, options.airAmount)
         setRoomEq(
             options.roomEqEnabled,
             options.roomEqProfileName,
@@ -2631,13 +2413,8 @@ class ExoMusicPlayer @Inject constructor(
         updateState { it.copy(speed = featureOptions.speed) }
     }
 
-    /**
-     * 瞬时倍速：不写 featureOptions/偏好，只改 ExoPlayer 参数
-     * （音频链 applyPlaybackParameters 会把 speed 分发给 Sonic/
-     * 声码器，保调不变）。切歌重建时 applyPlaybackParameters 会
-     * 按持久倍速恢复，变速训练的 tick 会在 250ms 内重新下发，
-     * 自愈。状态里的 speed 同步为瞬时值，界面显示真实倍速。
-     */
+    /** 瞬时倍速：不写 featureOptions/偏好，只改 ExoPlayer 参数（音频链
+     * applyPlaybackParameters 会把 speed 分发给 Sonic/声码器，保调不变）。 */
     override fun setSpeedTransient(speed: Float) {
         if (isReleased) return
         val clamped = speed.coerceIn(0.5f, 2.0f)
@@ -2702,11 +2479,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 人声（伴奏/增强）：下发处理器 + 持久化音效偏好。
-     * 未启用过时原唱零延迟；启用后常驻约 46ms 延迟线（见 audio_engine.h），
-     * 歌词时钟不补偿（小于 tick 与行粒度）。
-     */
+    /** 人声（伴奏/增强）：下发处理器 + 持久化音效偏好。未启用过时原唱零延迟；
+     * 启用后常驻约 46ms 延迟线（见 audio_engine.h），歌词时钟不补偿（小于 tick 与行粒度）。 */
     override fun setVocal(mode: Int, strength: Float) {
         if (isReleased) return
         val safeMode = mode.coerceIn(0, 2)
@@ -2716,10 +2490,8 @@ class ExoMusicPlayer @Inject constructor(
         updateState { it.copy(vocalMode = safeMode, vocalStrength = safeStrength) }
     }
 
-    /**
-     * 耳机校正 EQ：下发处理器 + 持久化音效偏好。
-     * 型号 id 越界时钳到目录范围（native 另有拒绝兜底，不会假开错型号）。
-     */
+    /** 耳机校正 EQ：下发处理器 + 持久化音效偏好。型号 id 越界时钳到目录范围（native 另有拒绝兜底，
+     * 不会假开错型号）。 */
     override fun setHeadphoneEq(enabled: Boolean, profile: Int, strength: Float) {
         if (isReleased) return
         val safeProfile = profile.coerceIn(
@@ -2744,11 +2516,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 四段压缩 + 激励器：下发处理器 + 持久化音效偏好。
-     * 参数先经 NativeMultiband.Params.normalized 钳制（非有限回退平坦），
-     * preset 只做高亮标记，声音由显式参数决定。
-     */
+    /** 四段压缩 + 激励器：下发处理器 + 持久化音效偏好。参数先经 NativeMultiband.Params
+     * .normalized 钳制（非有限回退平坦）， preset 只做高亮标记，声音由显式参数决定。 */
     override fun setMultiband(
         enabled: Boolean,
         preset: Int,
@@ -2788,11 +2557,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 动态范围扩展器：下发处理器 + 持久化音效偏好。
-     * 参数先经 NativeExpander.Params.normalized 钳制（非有限回退默认）。
-     * 挂在 EQ 后、多段压缩前，与多段压缩可共存但方向相反（界面标注）。
-     */
+    /** 动态范围扩展器：下发处理器 + 持久化音效偏好。参数先经 NativeExpander.Params.
+     * normalized 钳制（非有限回退默认）。挂在 EQ 后、多段压缩前，与多段压缩可共存但方向相反（界面标注）。 */
     override fun setExpander(
         enabled: Boolean,
         mode: Int,
@@ -2832,11 +2598,17 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 房间声学修正 EQ：下发处理器（强度缩放后的曲线）+ 持久化。
-     * 原始曲线与强度分开存，拖强度推子不改测量结果本身；
-     * 增益钳在 -12..+6dB（防爆音限幅，与 RoomCorrection 一致）。
-     */
+    /** 空气感激励：下发处理器 + 持久化。挂多段压缩后、混响前，谐波先生成再进空间效果。 */
+    override fun setAir(enabled: Boolean, amount: Float) {
+        if (isReleased) return
+        val safeAmount = if (amount.isFinite()) amount.coerceIn(0f, 1f) else 0.5f
+        spectrumProcessor.setAir(enabled, safeAmount)
+        persistEffectOptions { it.copy(airEnabled = enabled, airAmount = safeAmount) }
+        updateState { it.copy(airEnabled = enabled, airAmount = safeAmount) }
+    }
+
+    /** 房间声学修正 EQ：下发处理器（强度缩放后的曲线）+ 持久化。原始曲线与强度分开存，拖强度推子不改测量结果本身；
+     * 增益钳在 -12..+6dB（防爆音限幅，与 RoomCorrection 一致）。 */
     override fun setRoomEq(
         enabled: Boolean,
         profileName: String?,
@@ -2874,10 +2646,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 高质量变速/变调开关：链内路由 Sonic ↔ 相位声码器，立即生效。
-     * 进度公式两条路一致，切换不跳进度；听感延迟差约 93ms（44.1k）。
-     */
+    /** 高质量变速/变调开关：链内路由 Sonic ↔ 相位声码器，立即生效。进度公式两条路一致，切换不跳进度；
+     * 听感延迟差约 93ms（44.1k）。 */
     override fun setHqStretch(enabled: Boolean) {
         if (isReleased) return
         processorChain.setHqEnabled(enabled)
@@ -2924,10 +2694,8 @@ class ExoMusicPlayer @Inject constructor(
     override fun analyzerSnapshot(): com.yieyu.core.nativebridge.AnalyzerSnapshot? =
         if (isReleased) null else spectrumProcessor.analyzeStereo()
 
-    /**
-     * 空间声场手动定位：下发处理器（逐采样平滑，拖动跟手无拉链噪声）。
-     * persist=false 是拖动预览不落盘，松手提交时落盘。
-     */
+    /** 空间声场手动定位：下发处理器（逐采样平滑，拖动跟手无拉链噪声）。persist=false 是拖动预览不落盘，
+     * 松手提交时落盘。 */
     override fun setSpatialPlacement(
         enabled: Boolean,
         x: Float,
@@ -2945,11 +2713,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 声场链唯一合成点：手动锚点 × 头部追踪相对方位 → 空间处理器参数，
-     * 相对方位 → 个人 HRTF 处理器。任何一侧变化都走这里，
-     * 不许各 setter 直写处理器互相覆盖。
-     */
+    /** 声场链唯一合成点：手动锚点 × 头部追踪相对方位 → 空间处理器参数，
+     * 相对方位 → 个人 HRTF 处理器。任何一侧变化都走这里，不许各 setter 直写处理器互相覆盖。 */
     private fun applySpatialChain() {
         val options = effectOptions
         val result = HeadTrackingLogic.solveSpatialChain(
@@ -3166,11 +2931,8 @@ class ExoMusicPlayer @Inject constructor(
         updateState { it.copy(channelBalance = safeBalance, monoMode = monoMode) }
     }
 
-    /**
-     * 播客模式开关：跳过静音立即下发；开播客顺带开高质量变速
-     * （人声倍速保清晰，之后用户可单独关，关播客不回滚倍速设置）。
-     * 开/关都刷新当前曲的书签/章节展示（关时清空，不留旧数据冒充）。
-     */
+    /** 播客模式开关：跳过静音立即下发；开播客顺带开高质量变速（人声倍速保清晰，之后用户可单独关，
+     * 关播客不回滚倍速设置）。开/关都刷新当前曲的书签/章节展示（关时清空，不留旧数据冒充）。 */
     override fun setPodcastMode(enabled: Boolean, skipSilence: Boolean) {
         if (isReleased) return
         persistFeatureOptions {
@@ -3237,10 +2999,8 @@ class ExoMusicPlayer @Inject constructor(
         ReverseRenderer(appContext).render(song, onProgress).song
     }
 
-    /**
-     * 定点播放（倒放切入/退出保内容点）：同曲直接 seek，
-     * 异曲走 setQueue 并寄存起始进度（首曲落地时带上）。
-     */
+    /** 定点播放（倒放切入/退出保内容点）：同曲直接 seek，异曲走 setQueue 并寄存起始进度（首曲落地时
+     * 带上）。 */
     override fun playAtPosition(song: Song, queue: List<Song>, startPositionMs: Long) {
         if (isReleased) return
         val current = _state.value.currentSong
@@ -3340,13 +3100,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 省流量封顶开始/结束（开关、档位或网络变化触发）：
-     * 当前曲**不打断**（已缓冲的流继续播完），只让之后解析的歌换档——
-     * 1. 下一首若已被无缝确保成真实直链，换回懒解析地址，否则它会绕过封顶
-     *    按旧档位播（换的不是当前曲，不影响正在播的）；
-     * 2. 按新档位重新预取。
-     */
+    /** 省流量封顶开始/结束开关、档位或网络变化触发：当前曲不打断已缓冲的流继续播完，
+     * 只让之后解析的歌换档——下一首若已被无缝确保成真实直链，换回懒解析地址，否则它会绕过封顶按旧档位播换的不是当前曲。 */
     private fun onDataSaverCapChanged() {
         gaplessEnsuredKey = null
         gaplessEnsuredAtMs = 0L
@@ -3495,6 +3250,8 @@ class ExoMusicPlayer @Inject constructor(
                 expanderRatio = effectOptions.expanderRatio,
                 expanderAttackMs = effectOptions.expanderAttackMs,
                 expanderReleaseMs = effectOptions.expanderReleaseMs,
+            airEnabled = effectOptions.airEnabled,
+            airAmount = effectOptions.airAmount,
                 roomEqEnabled = effectOptions.roomEqEnabled,
                 roomEqProfileName = effectOptions.roomEqProfileName,
                 roomEqStrength = effectOptions.roomEqStrength,
@@ -3564,15 +3321,11 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- 地址解析
 
-    /**
-     * 只查缓存 —— 这个方法跑在 ExoPlayer 的 Loader 线程上，
-     * **绝对不允许**出现网络/阻塞调用（旧实现就是在这里 runBlocking）。
-     */
+    /** 只查缓存 —— 这个方法跑在 ExoPlayer 的 Loader 线程上，
+     * 绝对不允许出现网络/阻塞调用（旧实现就是在这里 runBlocking）。 */
     private fun resolveFromCache(dataSpec: DataSpec): DataSpec {
-        // 已经是真实直链 → 原样放行。
-        // 少了这一句，会把 https 链接的 lastPathSegment 当歌曲 id 去查缓存，永远查不到。
-        // file/content 是本地文件（智能离线缓存/本地音乐 SAF），同样原样放行，
-        // 由 HeaderAwareDataSources 的 localFactory 打开。
+        // 已经是真实直链 → 原样放行。少了这一句，会把 https 链接的 lastPathSegment 当歌曲 id 去查缓存，
+        // 永远查不到。
         if (dataSpec.uri.scheme in PASSTHROUGH_SCHEMES) return dataSpec
 
         // yieyu://song/{source}/{id}：键带平台，跨平台同 id 不串链
@@ -3587,12 +3340,8 @@ class ExoMusicPlayer @Inject constructor(
         return dataSpec.buildUpon().setUri(Uri.parse(entry.url)).build()
     }
 
-    /**
-     * warmUp 目标下标：认 Exo 当前/下一首与 state 当前三处候选
-     * （判定见 [AutoAdvancePolicy.warmUpTargetIndex]）。自动推进瞬间
-     * state 还停在上一首、Exo 已切到下一首，只认 state 会把自愈
-     * 挡死在曲尾——这是「听完不自动下一首」的根因之一。
-     */
+    /** warmUp 目标下标：认 Exo 当前/下一首与 state 当前三处候选（判定见 [
+     * AutoAdvancePolicy.warmUpTargetIndex]）。 */
     private fun warmUpTargetIndex(songKey: String): Int? {
         val queue = _state.value.queue
         return AutoAdvancePolicy.warmUpTargetIndex(
@@ -3634,12 +3383,8 @@ class ExoMusicPlayer @Inject constructor(
         )
         val cached = outcome.cached
         if (cached == null) {
-            // 解析失败已穷尽通道链：目标已是当前曲才收尾报错/跳歌；
-            // 还只是下一首且当前曲还在播就先放着，轮到它时
-            // transition+error 会再走 warmUp/recover，不能拿正在播
-            // 的当前曲陪葬。但播放器已停（IDLE/ENDED）且还想播时，
-            // 它的轮次已经到了、不会再有事件来叫醒谁——静默返回
-            // 就是停在曲尾等用户手点，必须同样收尾跳歌/报错。
+            // 解析失败已穷尽通道链：目标已是当前曲才收尾报错/跳歌；还只是下一首且当前曲还在播就先放着，
+            // 轮到它时 transition+error 会再走 warmUp/recover，不能拿正在播的当前曲陪葬。
             val playerStoppedWantPlay =
                 (exoPlayer.playbackState == Player.STATE_IDLE ||
                     exoPlayer.playbackState == Player.STATE_ENDED) &&
@@ -3656,24 +3401,21 @@ class ExoMusicPlayer @Inject constructor(
         if (isExoCurrent) {
             syncStateToQueueIndex(landedIndex)
             if (cached.url.startsWith("file:")) {
-                // 联网失败的离线兜底：file: 不进直链缓存，懒解析 peek
-                // 查不到，只 prepare 会 UrlNotReady→warmUp 打转。
-                // 直接带地址重建当前曲落地。
+                // 联网失败的离线兜底：file: 不进直链缓存，懒解析 peek 查不到，
+                // 只 prepare 会 UrlNotReady→warmUp 打转。直接带地址重建当前曲落地。
                 rebuildCurrent(resolvedUrl = cached.url)
             } else if (exoPlayer.playbackState == Player.STATE_ENDED) {
                 // 已播完才解析回来：prepare 会搅乱结束态，走推进安全网
                 handlePlaybackEnded()
             } else if (WarmUpPreparePolicy.shouldPrepare(exoPlayer.playbackState)) {
-                // 非 IDLE 也 prepare（见 WarmUpPreparePolicy）：BUFFERING
-                // 时不 prepare 会卡缓冲；READY/BUFFERING 下
-                // 对已 prepared 的源是无操作，不打断正在播的流
+                // 非 IDLE 也 prepare（见 WarmUpPreparePolicy）：
+                // BUFFERING 时不 prepare 会卡缓冲；READY/BUFFERING 下对已 prepared 的源是无操作，不打断正在播的流
                 runCatching { exoPlayer.prepare() }
             }
             return
         }
-        // 目标是下一首（还没轮到）：把它的懒解析地址换成真实直链，
-        // Exo 预备下一源时不再撞 UrlNotReady，曲尾自然推进过去
-        // （与无缝确保同一手法，只换下一首、不动正在播的当前曲）。
+        // 目标是下一首（还没轮到）：把它的懒解析地址换成真实直链， Exo 预备下一源时不再撞 UrlNotReady，
+        // 曲尾自然推进过去（与无缝确保同一手法，只换下一首、不动正在播的当前曲）。
         if (landedIndex < exoPlayer.mediaItemCount) {
             exoPlayer.replaceMediaItem(
                 landedIndex,
@@ -3693,11 +3435,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * transition 还没送达、state 还停在上一首时，把 state 对齐到
-     * Exo 已切到的下标。state 已是这首时不动（曲中自愈不能把进度
-     * 快照打回 0）。
-     */
+    /** transition 还没送达、state 还停在上一首时，把 state 对齐到 Exo 已切到的下标。
+     * state 已是这首时不动（曲中自愈不能把进度快照打回 0）。 */
     private fun syncStateToQueueIndex(index: Int) {
         val snapshot = _state.value
         val song = snapshot.queue.getOrNull(index) ?: return
@@ -3718,20 +3457,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 播放失败自愈（失败三步 + 一维计划口径）：
-     * 1. https 拉不动先回退原始 http 地址（[tryCleartextFallback]）；
-     * 2. 流级失败：清掉坏链缓存，续走一维计划剩余尝试一次
-     *    （换服务/降质按用户排序展开，已走过的尝试不重打）；
-     * 3. 计划穷尽 → 按跳歌步收尾：开启且连续失败有界内跳下一首，
-     *    关掉/单曲循环/队列一首/暂停意图/撞限流 → 停在当前歌报错，
-     *    不假播。
-     * 不套自愈总预算封顶；每次解析内部走全候选序列（原平台计划 →
-     * 离线 → 跨平台尾部，尾部同一首只走一遍且受换服务步门控）。
-     *
-     * [resolveError] 非空 = 纯解析失败（计划已一次走完）：直接收尾，
-     * 不再把解析整链重跑一遍。[failureMessage] 是流级失败的人读原因。
-     */
+    /** 播放失败自愈（失败三步 + 一维计划口径）：https 拉不动先回退原始 http 地址（[
+     * tryCleartextFallback]）；流级失败：清掉坏链缓存。 */
     private suspend fun recoverFromFailure(
         error: PlaybackException?,
         gen: Long,
@@ -3750,10 +3477,8 @@ class ExoMusicPlayer @Inject constructor(
 
         if (tryCleartextFallback(song, songKey, failedEntry)) return
 
-        // 无 attempt 的链不属于原曲计划（本地文件/离线缓存/
-        // 跨平台候选）：流失败若整计划重走，本地/离线会把同一条
-        // 坏链原样再播一遍、无限自愈且连败计数永不增长。结构上
-        // 直接收尾判定（跳歌/报错），不重走。
+        // 无 attempt 的链不属于原曲计划（本地文件/离线缓存/跨平台候选）：流失败若整计划重走，
+        // 本地/离线会把同一条坏链原样再播一遍、无限自愈且连败计数永不增长。结构上直接收尾判定（跳歌/报错），不重走。
         val failedAttempt = failedEntry?.attempt
         if (resolveError == null && failedAttempt != null) {
             // 流级失败续走剩余计划一次：坏链先失效，计划从出链尝试
@@ -3770,10 +3495,8 @@ class ExoMusicPlayer @Inject constructor(
             if (outcome.cached != null) {
                 if (isReleased || gen != queueGen) return
                 if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
-                // 实际档位只是缓存条目属性（actualQuality 展示用），
-                // 不回写决定缓存键的请求档：键恒为请求档，
-                // peek/invalidate 与解析入缓存同口径。
-                // 离线兜底 file: 不进直链缓存，地址直接带进重建
+                // 实际档位只是缓存条目属性（actualQuality 展示用），不回写决定缓存键的请求档：键恒为请求档，
+                // peek/invalidate 与解析入缓存同口径。离线兜底 file: 不进直链缓存，地址直接带进重建
                 rebuildCurrent(resolvedUrl = outcome.cached.url)
                 return
             }
@@ -3784,10 +3507,8 @@ class ExoMusicPlayer @Inject constructor(
         finishRecoveryFailure(song, message, lastResolveError, wasEncrypted)
     }
 
-    /**
-     * https 直链拉不动：先回退 toHttps 前的 http 地址（不看明文开关），
-     * 比降音质更对症。每首歌只试一次。true = 已回退重建，收工。
-     */
+    /** https 直链拉不动：先回退 toHttps 前的 http 地址（不看明文开关），
+     * 比降音质更对症。每首歌只试一次。true = 已回退重建，收工。 */
     private fun tryCleartextFallback(
         song: Song,
         songKey: String,
@@ -3860,9 +3581,8 @@ class ExoMusicPlayer @Inject constructor(
                 error = "「${song.title}」播放失败，已跳过（${lastResolveError ?: message}）",
             )
         }
-        // 自愈跳歌也要推进到底：Exo repeat 与界面模式分叉时队尾
-        // seekToNext 是空操作，先按界面模式对齐、没下一首就绕回队首
-        // （单曲循环已在 canSkip 排除，这里只剩列表循环/随机）
+        // 自愈跳歌也要推进到底：Exo repeat 与界面模式分叉时队尾 seekToNext 是空操作，先按界面模式对齐、
+        // 没下一首就绕回队首（单曲循环已在 canSkip 排除，这里只剩列表循环/随机）
         applyPlayMode(snapshot.playMode)
         if (exoPlayer.hasNextMediaItem()) {
             exoPlayer.seekToNextMediaItem()
@@ -3922,13 +3642,7 @@ class ExoMusicPlayer @Inject constructor(
 
     private fun keyOf(song: Song): String = "${song.source.name}|${song.id}"
 
-    /**
-     * 本曲解析请求档（用户档位经省流量封顶后的口径）。缓存键、
-     * peek、invalidate、解析入缓存全部同用这一档；实际出链档位
-     * 是缓存条目的 actualQuality 属性，只展示、不改键——
-     * 此前把实际档写回 per-song 表决定键，peek/invalidate
-     * 查的是实际档键、入缓存的是请求档键，永远查不到。
-     */
+    /** 本曲解析请求档（用户档位经省流量封顶后的口径）。 */
     private fun qualityFor(song: Song): AudioQuality = requestedQuality()
 
     private fun requestedQuality(): AudioQuality =
@@ -3937,10 +3651,8 @@ class ExoMusicPlayer @Inject constructor(
     private fun prefetchAhead() {
         val snapshot = _state.value
         if (snapshot.queue.isEmpty()) return
-        // 限流根因修：不再预取后面 3 首（每首一整条降档梯子，
-        // 当前曲还没播完网关先被打限流）。只保留用户开了无缝时
-        // 解析真实下一首这 1 首，成功链进缓存、切歌直接命中。
-        // 播客：书签/章节按新歌刷新；队列内切到本地集时续播到上次位置
+        // 限流根因修：不再预取后面 3 首（每首一整条降档梯子，当前曲还没播完网关先被打限流）。只保留用户开了无缝时解
+        // 析真实下一首这 1 首，成功链进缓存、切歌直接命中。
         refreshPodcastStateForCurrent()
         resumePodcastIfNeeded(snapshot)
         if (featureOptions.gaplessEnabled) ensureGaplessNext()
@@ -3960,10 +3672,8 @@ class ExoMusicPlayer @Inject constructor(
 
     // ---------------------------------------------------------------- 播放功能运行时
 
-    /**
-     * 切歌钩子：A-B/响度测量/定时/淡入都在这里收口。
-     * [reason] 是 Media3 的 transition reason（AUTO=自然播完推进，SEEK=手动切）。
-     */
+    /** 切歌钩子：A-B/响度测量/定时/淡入都在这里收口。[reason] 是 Media3 的
+     * transition reason（AUTO=自然播完推进，SEEK=手动切）。 */
     private fun onTrackTransition(song: Song, reason: Int) {
         val key = keyOf(song)
         // A-B 属于上一首：自然推进/手动切都清；单曲循环 REPEAT 是同一首，保留
@@ -3998,11 +3708,8 @@ class ExoMusicPlayer @Inject constructor(
         if (featureOptions.gaplessEnabled) ensureGaplessNext()
     }
 
-    /**
-     * BPM/调性切歌处置：换歌清累积，缓存命中直接供数并关累积（只留脉冲）；
-     * 单曲循环同曲保留已测/缓存，不重测——缓存供数中什么都不动，
-     * 非缓存供数的循环也不动（累积接着测同一首）。
-     */
+    /** BPM/调性切歌处置：换歌清累积，缓存命中直接供数并关累积（只留脉冲）；单曲循环同曲保留已测/缓存，
+     * 不重测——缓存供数中什么都不动，非缓存供数的循环也不动（累积接着测同一首）。 */
     private fun resetTempoKeyForTransition(key: String, reason: Int) {
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
         spectrumProcessor.resetTempoKey()
@@ -4021,10 +3728,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 「播完本曲停」：自然推进到下一首说明时长未知没能在曲尾拦住，立刻停；
-     * 手动切走说明用户改主意，定时作废不打扰。
-     */
+    /** 「播完本曲停」：自然推进到下一首说明时长未知没能在曲尾拦住，立刻停；手动切走说明用户改主意，定时作废不打扰。 */
     private fun handleSleepAfterCurrentTransition(key: String, reason: Int) {
         if (!_state.value.sleepAfterCurrent) return
         // 单曲循环时长未知时曲尾窗口拦不住，REPEAT transition 就是
@@ -4055,10 +3759,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 单播放器淡入：音量包络 0->1。做不到真双播放器重叠混音
-     * （两首歌同时响），这是曲尾淡出 + 曲首淡入的串行包络，界面文案如实说明。
-     */
+    /** 单播放器淡入：音量包络 0->1。做不到真双播放器重叠混音（两首歌同时响），这是曲尾淡出 + 曲首淡入的串行包络，
+     * 界面文案如实说明。 */
     private fun startFadeIn(durationMs: Int) {
         fadeInJob?.cancel()
         if (durationMs <= 0) {
@@ -4077,15 +3779,7 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 无缝确保：下一首的 MediaItem 换成**真实直链**。
-     *
-     * 原先下一首是 yieyu:// 懒解析地址，ExoPlayer 预备下一源时要等
-     * DataSource 查缓存；缓存命中其实也能无缝，但直链过期/预取失败时
-     * 就会在切歌瞬间抛 UrlNotReady 走自愈，听感就是一顿。
-     * 这里提前解析并 replaceMediaItem，ExoPlayer 能真正预缓冲下一源。
-     * 解析延迟本身消不掉：预取窗口内没解析完，切歌仍可能顿——如实说明。
-     */
+    /** 无缝确保：下一首的 MediaItem 换成真实直链。 */
     private fun ensureGaplessNext() {
         if (isReleased || queuePending) return
         val snapshot = _state.value
@@ -4128,15 +3822,8 @@ class ExoMusicPlayer @Inject constructor(
         )
     }
 
-    /**
-     * progressTicker 每 250ms 调：A-B/静音裁剪/定时曲尾/淡出/无缝/分析。
-     *
-     * 优先级（冲突时）：A-B 循环 > 定时「播完本曲停」> 静音尾部裁剪。
-     * A-B 是用户正在用的循环区间，尾部裁剪不能把人从循环里拽走；
-     * 定时停播是"这首完了就停"，尾部静音到达即视为这首完了——
-     * 停在尾部静音起点而不是跳下一首（跳了就违背定时意图）；
-     * 单曲循环下尾部裁剪跳回首部内容起点（或 0），不切歌。
-     */
+    /** progressTicker 每 250ms 调：A-B/静音裁剪/定时曲尾/淡出/无缝/分析。优先级（冲突时）：
+     * A-B 循环 > 定时「播完本曲停」> 静音尾部裁剪。 */
     private fun featureTicker(positionMs: Long, durationMs: Long) {
         val snapshot = _state.value
         val playing = exoPlayer.isPlaying
@@ -4200,24 +3887,16 @@ class ExoMusicPlayer @Inject constructor(
         return true
     }
 
-    /**
-     * 波形目标补设：切歌时时长未知（0），拿到真实时长后以当前位为锚建；
-     * 之前播过的部分保持未知（不假装测过），之后渐进填充。
-     */
+    /** 波形目标补设：切歌时时长未知（0），拿到真实时长后以当前位为锚建；之前播过的部分保持未知（不假装测过），
+     * 之后渐进填充。 */
     private fun ensureWaveformTarget(songKey: String?, positionMs: Long, durationMs: Long) {
         if (waveformTargetDurationMs > 0L || durationMs <= 0L || songKey == null) return
         waveformTargetDurationMs = durationMs
         spectrumProcessor.setWaveformTarget(durationMs, positionMs, reset = true)
     }
 
-    /**
-     * 首尾静音裁剪。返回 true = 本 tick 已执行跳跃/切歌，ticker 收工。
-     * 首部：已知且位置还在静音里（距内容起点 >500ms）才跳，每曲一次——
-     * 用户手动 seek 回开头不会被再次拽走。尾部：已知且位置到达尾部
-     * 静音起点即行动；尾部未知（还没播到结尾附近测不出）不猜。
-     * 注意尾部能被测到靠的是音频管线预读：解码喂入领先播放位置，
-     * 尾部静音在真正播到之前就已进检测器（领先量随缓冲而定，真机验证）。
-     */
+    /** 首尾静音裁剪。返回 true = 本 tick 已执行跳跃/切歌，ticker 收工。首部：
+     * 已知且位置还在静音里（距内容起点 >500ms）才跳，每曲一次——用户手动 seek 回开头不会被再次拽走。 */
     private fun silenceTrimTicker(
         positionMs: Long,
         durationMs: Long,
@@ -4269,10 +3948,8 @@ class ExoMusicPlayer @Inject constructor(
         return true
     }
 
-    /**
-     * 分析轮询（4Hz）：R128 快照驱动响度增益 + 实测值/假无损摘要进状态；
-     * 波形 1Hz 且覆盖变化才发新快照。显示值量化到 0.1，状态不每 tick 变。
-     */
+    /** 分析轮询（4Hz）：R128 快照驱动响度增益 + 实测值/假无损摘要进状态；
+     * 波形 1Hz 且覆盖变化才发新快照。显示值量化到 0.1，状态不每 tick 变。 */
     private fun analysisTicker(playing: Boolean) {
         analysisTick++
         spectrumProcessor.loudnessSnapshot()?.let { publishLoudness(it, playing) }
@@ -4341,11 +4018,8 @@ class ExoMusicPlayer @Inject constructor(
         _waveform.value = WaveformState(snap.peaks, snap.coverage)
     }
 
-    /**
-     * 和弦轮询（2Hz）：短时色度 → 模板估计 → 平滑后进状态。
-     * 与 BPM/调性不同：缓存命中关累积时短时色度仍更新，和弦照常；
-     * 判不了就如实 null（未识别），摘要没变不发新状态。
-     */
+    /** 和弦轮询（2Hz）：短时色度 → 模板估计 → 平滑后进状态。与 BPM/调性不同：缓存命中关累积时短时色度仍更新，和弦照常；
+     * 判不了就如实 null（未识别），摘要没变不发新状态。 */
     private fun chordTicker() {
         if (_state.value.currentSong == null) return
         val chroma = spectrumProcessor.chromaSnapshot()
@@ -4366,11 +4040,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * BPM/调性轮询（1Hz，与波形同节拍）：缓存供数时跳过（不重复算）；
-     * 否则取内核快照进状态，够可信就落缓存（下次播直接命中）。
-     * 摘要没变不发新状态，避免整页重组。
-     */
+    /** BPM/调性轮询（1Hz，与波形同节拍）：缓存供数时跳过（不重复算）；否则取内核快照进状态，
+     * 够可信就落缓存（下次播直接命中）。摘要没变不发新状态，避免整页重组。 */
     private fun tempoKeyTicker() {
         val song = _state.value.currentSong ?: return
         val key = keyOf(song)
@@ -4495,9 +4166,8 @@ class ExoMusicPlayer @Inject constructor(
         if (_state.value.queue.isNotEmpty()) return
 
         quality = snapshot.quality
-        // 主增益以音效偏好为准；偏好里没存过（老版本升级）才从快照迁移。
-        // 必须 clamp：持久化里若残留 0（历史上允许过，或被别处写脏），
-        // 增益器会把每个样本乘成 0 → 完全静音但进度照走。NaN 同理。
+        // 主增益以音效偏好为准；偏好里没存过（老版本升级）才从快照迁移。必须 clamp：持久化里若残留 0（历史上允许过，
+        // 或被别处写脏），增益器会把每个样本乘成 0 → 完全静音但进度照走。NaN 同理。
         val safeGain = if (effectOptions.masterGain != null) {
             masterGain
         } else {
@@ -4548,6 +4218,8 @@ class ExoMusicPlayer @Inject constructor(
             expanderRatio = effectOptions.expanderRatio,
             expanderAttackMs = effectOptions.expanderAttackMs,
             expanderReleaseMs = effectOptions.expanderReleaseMs,
+            airEnabled = effectOptions.airEnabled,
+            airAmount = effectOptions.airAmount,
             roomEqEnabled = effectOptions.roomEqEnabled,
             roomEqProfileName = effectOptions.roomEqProfileName,
             roomEqStrength = effectOptions.roomEqStrength,
@@ -4591,9 +4263,8 @@ class ExoMusicPlayer @Inject constructor(
         _positionMs.value = position
         refreshPodcastStateForCurrent()
 
-        // 冷启动解析走全候选序列（原平台→离线→跨平台尾部），
-        // 序列结果回来再判定自动播放，不许失败直接 return 把
-        // 「开了启动自动播放」吞掉
+        // 冷启动解析走全候选序列（原平台→离线→跨平台尾部），序列结果回来再判定自动播放，
+        // 不许失败直接 return 把「开了启动自动播放」吞掉
         val outcome = resolveCatching(current, qualityFor(current))
         val resolved = outcome.cached
         if (isReleased || userTouched || gen != queueGen) return
@@ -4649,17 +4320,12 @@ class ExoMusicPlayer @Inject constructor(
         _spectrum.value = FloatArray(NativeAudioBridge.BIN_COUNT)
     }
 
-    /**
-     * [resolvedUrl] 非空时用真实直链；否则用 `yieyu://song/{source}/{id}` 伪协议交给
-     * ResolvingDataSource 懒解析。mediaId 带队列下标：同一首歌出现两次也能分清是哪一份。
-     */
+    /** [resolvedUrl] 非空时用真实直链；否则用 `yieyu://song/{source}/{id}
+     * ` 伪协议交给 ResolvingDataSource 懒解析。 */
     private fun toMediaItem(index: Int, song: Song, resolvedUrl: String? = null): MediaItem {
         val current = _state.value.index
         val queueSize = _state.value.queue.size
-        // 会话元数据一次喂全：Android 13+ 媒体面板/锁屏/蓝牙只认 MediaSession
-        // 报的这一份，缺 displayTitle/subtitle/durationMs 就会出现
-        // "面板里没歌手/没时长/标题空白"，而 App 内一切正常。
-        // 与 MediaLibraryTree.songMetadata 同口径，两处别再漂移。
+        // 会话元数据一次喂全：Android 13+ 媒体面板/锁屏/蓝牙只认 MediaSession 报的这一份。
         val artworkUri = artworkUriFor(song.coverUrl)
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
@@ -4675,16 +4341,8 @@ class ExoMusicPlayer @Inject constructor(
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setIsBrowsable(false)
             .setIsPlayable(true)
-        // 封面走文件管道不走 Binder 字节：命中缓存时 artworkUri 已是缓存
-        // 原图的 content URI（见 artworkUriFor），通知/锁屏/系统面板按 URI
-        // 读全尺寸原图，UI 仍用 song.coverUrl 原图，处处不降质。
-        // 内嵌 artworkData 只作兜底：content URI 拼不出来（FileProvider
-        // 未配置等）且正是当前曲时，才嵌封顶 256KB 的字节——MediaItem 会经
-        // MediaSession 的 Binder 广播，事务缓冲约 1MB 全进程共享。
-        // 只嵌当前曲：会话广播的是当前 metadata，下一首的字节没人读，
-        // 此前当前+后两首各 256KB 合计 768KB，再叠上岛歌词 JSON 与
-        // 队列 timeline 就贴着 1MB 上限，TransactionTooLarge 让
-        // controller 反复断开与播放打架。下一首走 URI 管道预热。
+        // 封面走文件管道不走 Binder 字节：命中缓存时 artworkUri 已是缓存原图的 content
+        // URI（见 artworkUriFor），通知/锁屏/系统面板按 URI 读全尺寸原图。
         if (index == current.coerceAtLeast(0) && artworkUri?.scheme != "content") {
             artworkCache.peek(song.coverUrl, MAX_EMBEDDED_ARTWORK_BYTES)?.let { bytes ->
                 metadata.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
@@ -4705,13 +4363,8 @@ class ExoMusicPlayer @Inject constructor(
             .build()
     }
 
-    /**
-     * 预取封面：只补"还没图、且不是当前正在播放"的那几首。
-     *
-     * 为什么不动当前这首：换 MediaItem 会重新准备播放源，为了封面去换一版
-     * 换来的是切歌瞬间的毛刺——这个项目已经为"没有毛刺"付过太多学费。
-     * 当前这首等下次被重建（重启/重新入队）时自然就有图了。
-     */
+    /** 预取封面：只补"还没图、且不是当前正在播放"的那几首。为什么不动当前这首：换 MediaItem 会重新准备播放源，
+     * 为了封面去换一版换来的是切歌瞬间的毛刺——这个项目已经为"没有毛刺"付过太多学费。 */
     private fun warmArtwork() {
         val current = exoPlayer.currentMediaItemIndex
         val count = exoPlayer.mediaItemCount
@@ -4730,10 +4383,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 封面字节回来后只在它还没成为当前曲时替换，避免打断正在播放的那首；
-     * 下标/身份/已有图逐道核对，队列变了就丢弃。
-     */
+    /** 封面字节回来后只在它还没成为当前曲时替换，避免打断正在播放的那首；下标/身份/已有图逐道核对，
+     * 队列变了就丢弃。 */
     private suspend fun fetchArtworkAsync(index: Int, item: MediaItem, url: String, gen: Long) {
         try {
             val file = artworkCache.ensureFile(url, artworkSource) ?: return
@@ -4743,10 +4394,8 @@ class ExoMusicPlayer @Inject constructor(
             val live = exoPlayer.getMediaItemAt(index)
             if (live.mediaId != item.mediaId) return
             if (live.mediaMetadata.artworkUri?.scheme == "content") return
-            // 原图落盘后把 artworkUri 换成文件 content URI：字节不进
-            // MediaItem/Binder，显示方按 URI 读全尺寸原图。旧内嵌
-            // artworkData 必须一并摘掉，buildUpon 默认保留它，
-            // 不摘等于文件管道通了字节还在 Binder 里白占 256KB。
+            // 原图落盘后把 artworkUri 换成文件 content URI：字节不进 MediaItem/Binder，
+            // 显示方按 URI 读全尺寸原图。
             val uri = artworkFileUri(file) ?: return
             val metadata = live.mediaMetadata.buildUpon()
                 .setArtworkUri(uri)
@@ -4758,11 +4407,8 @@ class ExoMusicPlayer @Inject constructor(
         }
     }
 
-    /**
-     * 封面 URI 管道：缓存命中给原图文件的 content URI（FileProvider，
-     * 并授权系统界面读，锁屏/媒体面板才能打开）；没命中先给远程原图
-     * URL，预取落盘后再换文件 URI。两种都不经 Binder 传字节、不降质。
-     */
+    /** 封面 URI 管道：缓存命中给原图文件的 content URI（FileProvider，并授权系统界面读，
+     * 锁屏/媒体面板才能打开）；没命中先给远程原图 URL，预取落盘后再换文件 URI。 */
     private fun artworkUriFor(coverUrl: String?): Uri? {
         val url = coverUrl?.takeIf { it.isNotBlank() } ?: return null
         if (!url.startsWith("http")) return Uri.parse(url) // 本地封面本就是 file URI
@@ -4829,13 +4475,8 @@ class ExoMusicPlayer @Inject constructor(
         persistProgressIfDue()
     }
 
-    /**
-     * 曲尾卡死安全网（判定见 [AutoAdvancePolicy.stuckAtEndAction]）：
-     * 不发 ENDED/transition 的停法（拖到正好曲尾停 READY、下一首
-     * 懒解析错误被预加载吞掉停 BUFFERING）靠这里发现并推进，
-     * 与 ENDED 安全网共用 [handlePlaybackEnded] 的去向执行。
-     * 只动队列推进：seek + 意图下发，不碰解析/拉流。
-     */
+    /** 曲尾卡死安全网判定见 [AutoAdvancePolicy.stuckAtEndAction]：
+     * 不发 ENDED/transition 的停法拖到正好曲尾停 READY。 */
     private fun stuckAtEndTicker() {
         val snapshot = _state.value
         val currentKey = snapshot.currentSong?.let { keyOf(it) }
@@ -4868,9 +4509,8 @@ class ExoMusicPlayer @Inject constructor(
             stuckForMs = nowMs - sinceMs,
         )
         when (action) {
-            // 不是卡死或宽限未到：候选条件一断，计时必须清零重来，
-            // 否则曲中多次短暂停顿会攒够宽限误推进。用位置/播放态
-            // 复核候选是否还成立，成立才保留计时等宽限。
+            // 不是卡死或宽限未到：候选条件一断，计时必须清零重来，否则曲中多次短暂停顿会攒够宽限误推进。用位置/播放态复核候选是否还成立，
+            // 成立才保留计时等宽限。
             null -> {
                 val stillCandidate = AutoAdvancePolicy.isStuckCandidate(
                     wantPlay = exoPlayer.playWhenReady,
@@ -4927,14 +4567,7 @@ class ExoMusicPlayer @Inject constructor(
     }
 
     private companion object {
-        /**
-         * 频谱抽头开关。
-         *
-         * 现在是 **true**：调头改成了"不猜字节序"的写法，并配了三道保险：
-         * 1. `SpectrumAudioProcessorTest` 逐字节断言 gain==1 时输入输出完全一致（CI 每个 run 都跑）；
-         * 2. 处理器内部有 broken 保险丝，任何异常从此只做透传；
-         * 3. 真机已经证明：关掉它时能出声，说明播放链路本身是通的。
-         */
+        /** 频谱抽头开关。 */
         const val AUDIO_TAP_ENABLED = true
 
         /** 合成/导入 IR 的载体房间号（大厅）：只驱动卷积路径，来源单独标记 */

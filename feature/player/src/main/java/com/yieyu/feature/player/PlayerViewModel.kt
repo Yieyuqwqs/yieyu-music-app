@@ -63,11 +63,8 @@ class PlayerViewModel @Inject constructor(
 
     override val reducer: Reducer<PlayerUiState, PlayerIntent> = PlayerReducer
 
-    /**
-     * EQ 绘制的整条曲线同步下发引擎（reduce 之后、process 之前）：
-     * 走 process 协程排队的话，手指划过去声音慢半拍；这里同帧生效才跟手。
-     * 拖动中 commit=false 只进引擎，松手 commit=true 才落盘。
-     */
+    /** EQ 绘制的整条曲线同步下发引擎（reduce 之后、process 之前）：走 process 协程排队的话，
+     * 手指划过去声音慢半拍；这里同帧生效才跟手。 */
     override fun onDispatch(intent: PlayerIntent, before: PlayerUiState, after: PlayerUiState) {
         if (intent is PlayerIntent.EqGainsChanged && intent.gains.size == EQ_BAND_HZ.size) {
             player.setEq(
@@ -86,21 +83,15 @@ class PlayerViewModel @Inject constructor(
         after: PlayerUiState,
     ): Boolean = intent !is PlayerIntent.EqGainsChanged
 
-    /**
-     * 频谱单独走一条 flow（约 20fps）。
-     *
-     * 以前它被塞进 [PlayerUiState]，导致整个播放页（400+ 行）每秒重组 20 次；
-     * 现在只有 [SpectrumBars] 订阅它。
-     */
+    /** 频谱单独走一条 flow（约 20fps）。以前它被塞进 [PlayerUiState]，
+     * 导致整个播放页（400+ 行）每秒重组 20 次；现在只有 [SpectrumBars] 订阅它。 */
     val spectrum: kotlinx.coroutines.flow.StateFlow<FloatArray> = player.spectrum
 
     /** 节拍脉冲 0..1（与频谱同节拍）：只有频谱叶子收集，驱动脉冲缩放 */
     val beatPulse: kotlinx.coroutines.flow.StateFlow<Float> = player.beatPulse
 
-    /**
-     * 逐 tick 进度独立流：只有进度条/歌词叶子收集。
-     * 以前 positionMs 塞在 PlaybackState 里，整页跟着 tick 重组。
-     */
+    /** 逐 tick 进度独立流：只有进度条/歌词叶子收集。以前 positionMs 塞在 PlaybackState 里，
+     * 整页跟着 tick 重组。 */
     val positionMs: kotlinx.coroutines.flow.StateFlow<Long> = player.positionMs
 
     /** 波形独立流（1Hz）：只有进度条叶子收集 */
@@ -126,11 +117,8 @@ class PlayerViewModel @Inject constructor(
         themeSettingsRepository.update { it.copy(lyricAnimationEnabled = enabled) }
     }
 
-    /**
-     * EQ 预设文件导入：逐条存进自存曲线（同名覆盖，与手存同规则），
-     * 返回实际存下的条数。存储是 SharedPreferences 同步写，
-     * 条数上限已在解析层卡住，这里同步完成好让界面如实报数。
-     */
+    /** EQ 预设文件导入：逐条存进自存曲线（同名覆盖，与手存同规则），
+     * 返回实际存下的条数。存储是 SharedPreferences 同步写，条数上限已在解析层卡住，这里同步完成好让界面如实报数。 */
     fun importEqCurves(curves: List<EqCurve>): Int {
         var saved = 0
         for (curve in curves) {
@@ -241,12 +229,8 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.QualityChanged -> player.setQuality(intent.quality)
             is PlayerIntent.GainChanged -> dispatchSlider("gain") { player.setGain(intent.gain) }
             is PlayerIntent.ReverbChanged -> {
-                /*
-                 * 换房间 vs 拖推子要分开处理：
-                 * - 换房间：用这间房校准好的干湿量（老项目也是点了房间推子自己跳到位）
-                 * - 拖推子：用用户给的值
-                 * 两者都下发到播放器，区别只在"用谁的值"。
-                 */
+                /* 换房间 vs 拖推子要分开处理：换房间：用这间房校准好的干湿量（老项目也是点了房间推子自己跳到位）拖推子：
+                 * 用用户给的值两者都下发到播放器，区别只在"用谁的值"。 */
                 val roomChanged = intent.preset != lastReverbPreset
                 lastReverbPreset = intent.preset
                 val room = if (roomChanged) ReverbIr.room(intent.preset) else null
@@ -431,6 +415,8 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
             }
+            is PlayerIntent.AirChanged ->
+                dispatchSlider("air") { player.setAir(intent.enabled, intent.amount) }
             is PlayerIntent.CrossfadeChanged -> player.setCrossfadeMs(intent.ms)
             is PlayerIntent.GaplessToggled -> player.setGaplessEnabled(intent.enabled)
             is PlayerIntent.LoudnessChanged ->
@@ -627,12 +613,8 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 倒放开关。进入：本地文件直接渲染；在线流先找已下载文件
-     * （下载完成任务 + SAF 文档 Uri），找不到如实提示先下载。
-     * 退出：按进度映射回原曲同一内容点。队列其余曲目不变，
-     * 当前下标原地替换成倒放版/原曲。
-     */
+    /** 倒放开关。进入：本地文件直接渲染；在线流先找已下载文件（下载完成任务 + SAF 文档 Uri），找不到如实提示先下载。退出：
+     * 按进度映射回原曲同一内容点。队列其余曲目不变，当前下标原地替换成倒放版/原曲。 */
     private suspend fun toggleReverse() {
         val state = currentState()
         val current = state.song ?: run {

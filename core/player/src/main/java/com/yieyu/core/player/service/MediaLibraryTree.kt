@@ -19,42 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/**
- * Android Auto / MediaBrowser 的媒体浏览树 + 点播拦截。
- *
- * 树形结构（只有两层，车机上越浅越好）：
- * ```
- * root
- * ├─ favorites          收藏（我喜欢的）
- * ├─ playlists          我的歌单
- * │   └─ playlist|<id>  某个自建歌单
- * └─ recents            最近播放
- * ```
- * 搜索不挂在树上，走 MediaLibrarySession 的 onSearch/onGetSearchResult
- * （车机键盘/语音搜索都进这里），平台用全局设置里的当前平台，
- * 与 App 内搜索页的默认行为一致。
- *
- * ## mediaId 编码
- * 歌曲条目的 mediaId 把「它属于哪个列表」一起编进去：
- * `song|<context>|<index>|<platform>|<encodedSongId>`，
- * context 为 `fav` / `rec` / `pl:<encodedPlaylistId>` / `search:<encodedQuery>`。
- * 这样点播时能把**整个列表**还原成队列（车机点一首、上下首能继续切），
- * 而不是只播孤零零一首。列表在浏览后被改过（删歌/重排）时按
- * 平台+id 在当前列表里重新定位，定位不到就用条目自带 metadata 拼一首兜底，
- * 绝不因为列表变了就播错歌或无反应。
- *
- * ## 点播为什么要拦截 onAddMediaItems/onSetMediaItems
- * 队列的真相在引擎（[MusicPlayer.setQueue]：解析首曲直链、落盘、状态同步、
- * 预取/封面预热都在里面）。若让会话把浏览条目原样塞给 ExoPlayer，
- * 引擎的 state.queue 与 Exo 队列会对不上（transition 按下标取歌会串歌）。
- * 所以这里拦截：先用现有队列逻辑起播，再把**引擎格式**的整队条目
- * （mediaId=`下标|平台|id`、uri=`yieyu://song/...` 懒解析协议，
- * 与 ExoMusicPlayer.toMediaItem 同格式）返回给会话。
- * 会话随后对 Exo 的 setMediaItems 与引擎异步落地的队列是同一份，
- * 下标/当前曲一致，不会串；引擎落地时会再 set 一次带首曲直链的版本，
- * 代价是起播瞬间多一次 prepare（位置本就在 0，无感知）。
- * 注意：这里只复制条目格式，不改引擎的 metadata 写入策略。
- */
+/** Android Auto / MediaBrowser 的媒体浏览树 + 点播拦截。 */
 class YieyuLibraryCallback(
     private val player: MusicPlayer,
     private val library: LibraryRepository,
@@ -165,12 +130,8 @@ class YieyuLibraryCallback(
         return Futures.immediateFuture(LibraryResult.ofVoid())
     }
 
-    /**
-     * 资料库变了（收藏/歌单/最近播放增删，或冷启动读盘刚补上）：
-     * 只通知真正变了的已订阅节点。recordPlayed 每次切歌都会动 snapshot，
-     * 不做指纹过滤的话车机浏览页会被通知刷个不停。
-     * 由 PlaybackService 收集 library.snapshot 后调用（主线程）。
-     */
+    /** 资料库变了（收藏/歌单/最近播放增删，或冷启动读盘刚补上）：只通知真正变了的已订阅节点。
+     * recordPlayed 每次切歌都会动 snapshot，不做指纹过滤的话车机浏览页会被通知刷个不停。 */
     fun onLibraryChanged(session: MediaLibraryService.MediaLibrarySession) {
         val pending = synchronized(subscribers) {
             subscribers.flatMap { (parentId, browsers) ->
@@ -240,11 +201,8 @@ class YieyuLibraryCallback(
         return future
     }
 
-    /**
-     * 真搜索：平台传 null = 全局设置当前平台（与搜索页默认一致）。
-     * 失败回空列表而不是抛错：车机上显示「无结果」比弹错误码可读，
-     * 且搜索失败不该影响正在播放的队列。
-     */
+    /** 真搜索：平台传 null = 全局设置当前平台（与搜索页默认一致）。失败回空列表而不是抛错：
+     * 车机上显示「无结果」比弹错误码可读，且搜索失败不该影响正在播放的队列。 */
     private suspend fun search(query: String): List<Song> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
@@ -342,11 +300,8 @@ class YieyuLibraryCallback(
 
     private data class ResolvedQueue(val songs: List<Song>, val startIndex: Int)
 
-    /**
-     * 把一个浏览条目还原成「整队 + 起始下标」。
-     * 认不出的条目（外部控制器塞的直链等）返回 null，调用方原样放行，
-     * 不劫持不属于浏览树的播放请求。
-     */
+    /** 把一个浏览条目还原成「整队 + 起始下标」。认不出的条目（外部控制器塞的直链等）返回 null，调用方原样放行，
+     * 不劫持不属于浏览树的播放请求。 */
     private fun resolvePlayable(item: MediaItem): ResolvedQueue? {
         val mediaId = item.mediaId
         // 文件夹被要求播放（语音「播放我的收藏」等）：整夹成队，从头播
@@ -525,11 +480,8 @@ class YieyuLibraryCallback(
             .setMediaMetadata(songMetadata(song))
             .build()
 
-    /**
-     * 引擎格式条目：与 ExoMusicPlayer.toMediaItem 同格式
-     * （mediaId 带队列下标、uri 走 yieyu:// 懒解析），
-     * 保证会话塞给 Exo 的队列与引擎 state.queue 逐首对齐。
-     */
+    /** 引擎格式条目：与 ExoMusicPlayer.toMediaItem 同格式（mediaId 带队列下标、
+     * uri 走 yieyu:// 懒解析），保证会话塞给 Exo 的队列与引擎 state.queue 逐首对齐。 */
     private fun queueItems(songs: List<Song>): List<MediaItem> =
         songs.mapIndexed { index, song ->
             MediaItem.Builder()

@@ -9,11 +9,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * DSD→PCM 解码 host 验证：合成 1-bit sigma-delta 正弦调制向量，
- * 解码后幅度/频率合理；静音图样输出近零；分块喂与整块喂一致
- * （流式状态正确）；DoP 打包标记交替且载荷原样。
- */
+/** DSD→PCM 解码 host 验证：合成 1-bit sigma-delta 正弦调制向量，解码后幅度/频率合理；
+ * 静音图样输出近零；分块喂与整块喂一致（流式状态正确）；DoP 打包标记交替且载荷原样。 */
 class DsdDecoderTest {
 
     private fun info(
@@ -30,11 +27,8 @@ class DsdDecoderTest {
         blockSizePerChannel = 4096,
     )
 
-    /**
-     * 二阶误差反馈 1-bit 调制：密度 = 0.5 + depth·sin。
-     * depth=0.25 即 DSD 0dB 参考（50% 调制深度），
-     * 解码电平对齐后应还原为满幅 PCM 正弦。
-     */
+    /** 二阶误差反馈 1-bit 调制：密度 = 0.5 + depth·sin。depth=0.25 即 DSD
+     * 0dB 参考（50% 调制深度），解码电平对齐后应还原为满幅 PCM 正弦。 */
     private fun modulate(
         freqHz: Double,
         seconds: Double,

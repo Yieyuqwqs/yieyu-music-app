@@ -18,14 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * 播客记录存储：进度 / 书签 / 手动章节，SharedPreferences 一键整表
- * （编解码在 domain [PodcastEntryCodec]，可单测）。
- *
- * 条目数有上限（[PodcastLogic.MAX_ENTRIES]），整表读写都是小数据，
- * 同步读写零协程开销——播放器主路径（切歌续播决策）要同步拿到。
- * [entries] 流给资料库「继续听」列表与播放页书签/章节面板订阅。
- */
+/** 播客记录存储：进度 / 书签 / 手动章节，SharedPreferences 一键整表（编解码在
+ * domain [PodcastEntryCodec]，可单测）。 */
 @Singleton
 class PodcastStore @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -40,12 +34,7 @@ class PodcastStore @Inject constructor(
     fun entry(songId: String): PodcastEntry? =
         _entries.value.firstOrNull { it.songId == songId }
 
-    /**
-     * 记录进度（播客模式 + 本地/已下载内容才调用）。
-     * 播完（距结尾 <10s）清零并标记 finished，下次从头；
-     * 刚开头（<5s）不建条目——误点一首歌不该污染继续听列表，
-     * 但已有条目时把进度更新回小值（用户拖回开头重听是明确意图）。
-     */
+    /** 记录进度（播客模式 + 本地/已下载内容才调用）。 */
     fun recordProgress(song: Song, positionMs: Long, durationMs: Long) {
         if (!song.isLocalFile()) return
         val existing = entry(song.id)
@@ -122,10 +111,8 @@ class PodcastStore @Inject constructor(
         save(_entries.value.filter { it.songId != songId })
     }
 
-    /**
-     * 读内嵌章节（MP3 ID3 CHAP）：只读文件头最多 [HEAD_BYTES]，
-     * 读不到/不是 MP3 返回空表。调用方放 IO 线程。
-     */
+    /** 读内嵌章节（MP3 ID3 CHAP）：只读文件头最多 [HEAD_BYTES]，
+     * 读不到/不是 MP3 返回空表。调用方放 IO 线程。 */
     fun loadEmbeddedChapters(song: Song): List<PodcastChapter> {
         val uriString = song.localUriString() ?: return emptyList()
         return runCatching {

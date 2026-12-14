@@ -1,6 +1,8 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.RangeResponseValidator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,10 +56,8 @@ class HeaderAwareDataSourcesTest {
 
     @Test
     fun legacyStreamingPolicy_matchesOldPlayableDefaults() {
-        // 旧版（ad58da5）拉流：跨协议重定向跟随 + 连接 20s / 读 25s。
-        // 秒播批关重定向、压超时后真机放不了歌，钉住旧值防再漂移。
-        // 主备切换同理全关（旧版无此逻辑），失败原样上抛进自愈链，
-        // 不再有 BackupUrlPolicy/中途续读可测。
+        // 旧版（ad58da5）拉流：跨协议重定向跟随 + 连接 20s / 读 25s。秒播批关重定向、压超时后真机放不了歌，
+        // 钉住旧值防再漂移。
         assertTrue(LegacyStreamingPolicy.ALLOW_CROSS_PROTOCOL_REDIRECTS)
         assertEquals(20_000, LegacyStreamingPolicy.CONNECT_TIMEOUT_MS)
         assertEquals(25_000, LegacyStreamingPolicy.READ_TIMEOUT_MS)
@@ -121,5 +121,44 @@ class HeaderAwareDataSourcesTest {
     @Test
     fun networkBytesAggregator_defaultThresholdIs256Kb() {
         assertEquals(256L * 1024, NetworkBytesAggregator.FLUSH_THRESHOLD_BYTES)
+    }
+
+    @Test
+    fun rangeObservation_countsAnomaliesNeverBlocks() {
+        // 观测式校验：作恶响应只计数上报，open 的返回值/播放路径不动
+        RangeAnomalyCounter.resetForTest()
+        val evil = observeRangeResponse(
+            position = 400,
+            requestedLength = null,
+            headers = mapOf(
+                "Content-Range" to listOf("bytes 0-999/1000"),
+                "Content-Encoding" to listOf("gzip"),
+            ),
+        )
+        assertEquals(
+            setOf(
+                RangeResponseValidator.Anomaly.CONTENT_RANGE_START_MISMATCH,
+                RangeResponseValidator.Anomaly.RANGE_GZIP,
+            ),
+            evil.anomalies,
+        )
+        assertEquals(
+            1L,
+            RangeAnomalyCounter.count(
+                RangeResponseValidator.Anomaly.CONTENT_RANGE_START_MISMATCH,
+            ),
+        )
+        assertEquals(1L, RangeAnomalyCounter.count(RangeResponseValidator.Anomaly.RANGE_GZIP))
+        val clean = observeRangeResponse(
+            position = 400,
+            requestedLength = null,
+            headers = mapOf("Content-Range" to listOf("bytes 400-999/1000")),
+        )
+        assertTrue(clean.anomalies.isEmpty())
+        assertFalse(
+            RangeAnomalyCounter.snapshot().containsKey(
+                RangeResponseValidator.Anomaly.RANGE_IGNORED,
+            ),
+        )
     }
 }

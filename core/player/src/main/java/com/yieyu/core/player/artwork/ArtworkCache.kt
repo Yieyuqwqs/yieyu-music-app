@@ -14,26 +14,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-/**
- * 封面磁盘缓存。
- *
- * ## 为什么在播放侧做缓存，而不在通知栏里现场下载
- * 通知栏是"已经在出声之后"才画的，那时再下载意味着：
- * 切歌瞬间封面是空的，网络一抖就永远空着。
- * 所以缓存放在**队列构建**和**预取**这两处：
- * - 建 MediaItem 时命中缓存 → `artworkUri` 给缓存文件的 content URI，
- *   封面字节不走 MediaSession 的 Binder 广播（管道等效加大，UI/通知/锁屏
- *   按 URI 读原图，不降质）；`artworkData` 内嵌只作 URI 不可用时的兜底，
- *   且封顶 256KB（见 ExoMusicPlayer.MAX_EMBEDDED_ARTWORK_BYTES）
- * - 没命中就先预取到磁盘，等这首成为当前曲时自然就有
- *
- * ## 不做什么
- * - 不处理缩放：那是通知栏的事（Provider 里 inSampleSize 采样解码 + 单条目缓存）
- * - 不做内存缓存：原图在磁盘上，显示方按 URI 解码
- * - 不保证"当前正在播放的那首立刻有图"：换 MediaItem 会重新准备，宁可少一张图也不出毛刺
- *
- * 纯 `java.io.File` 实现，不依赖 Android，所以能在 JVM 单测里跑。
- */
+/** 封面磁盘缓存。## 为什么在播放侧做缓存，而不在通知栏里现场下载通知栏是"已经在出声之后"才画的，那时再下载意味着：
+ * 切歌瞬间封面是空的，网络一抖就永远空着。 */
 class ArtworkCache(
     private val dir: File,
     private val maxBytes: Int = MAX_FILE_BYTES,
@@ -52,11 +34,7 @@ class ArtworkCache(
     /** 负缓存：坏图/超大/拉不到的 URL 短期内不重下，免得每次预取都打一遍网络 */
     private val negativeCache = ConcurrentHashMap<String, Long>()
 
-    /**
-     * 同步读缓存（命中且是合法图片才返回）。建 MediaItem 时调用，必须快。
-     * [limitBytes] 比缓存上限更小时先按文件长度挡掉再读：主线程建队列时
-     * 不为一张注定嵌不进 MediaItem 的大图白读几 MB 磁盘。
-     */
+    /** 同步读缓存（命中且是合法图片才返回）。建 MediaItem 时调用，必须快。 */
     fun peek(url: String?, limitBytes: Int = maxBytes): ByteArray? {
         if (url.isNullOrBlank()) return null
         val file = fileFor(url)
@@ -81,11 +59,8 @@ class ArtworkCache(
         return bytes
     }
 
-    /**
-     * 同步查缓存文件（只读文件头校验，不整图读进内存）：建 MediaItem 时
-     * 拿它拼 content URI 走文件管道，原图多大都不进 Binder。
-     * 坏文件与 [peek] 同口径删除。
-     */
+    /** 同步查缓存文件（只读文件头校验，不整图读进内存）：建 MediaItem 时拿它拼 content URI 走文件管道，
+     * 原图多大都不进 Binder。坏文件与 [peek] 同口径删除。 */
     fun peekFile(url: String?): File? {
         if (url.isNullOrBlank()) return null
         val file = fileFor(url)
@@ -126,11 +101,8 @@ class ArtworkCache(
         return withContext(Dispatchers.IO) { peekFile(url) }
     }
 
-    /**
-     * 保证缓存里有这张图：命中直接返回；否则下载、校验、落盘。
-     * 同 URL 并发只下载一次；不同 URL 并行但全局最多 [MAX_CONCURRENT_DOWNLOADS] 个。
-     * 磁盘读写切 IO，不占调用方（主）线程。
-     */
+    /** 保证缓存里有这张图：命中直接返回；否则下载、校验、落盘。同 URL 并发只下载一次；
+     * 不同 URL 并行但全局最多 [MAX_CONCURRENT_DOWNLOADS] 个。磁盘读写切 IO，不占调用方（主）线程。 */
     suspend fun ensure(url: String?, source: ArtworkSource): ByteArray? {
         if (url.isNullOrBlank()) return null
         withContext(Dispatchers.IO) { peek(url) }?.let { return it }
@@ -184,11 +156,8 @@ class ArtworkCache(
         dir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
     }.getOrDefault(0L)
 
-    /**
-     * 清空封面缓存，但保留 [keepUrl] 对应的那张（正在播放的封面：
-     * 删了通知栏/锁屏下一次重绘就没图，还要重新下载）。
-     * 正在写入的 tmp（1 分钟内动过）也不碰，避免和 ensure 的原子写打架。
-     */
+    /** 清空封面缓存，但保留 [keepUrl] 对应的那张（正在播放的封面：删了通知栏/锁屏下一次重绘就没图，
+     * 还要重新下载）。正在写入的 tmp（1 分钟内动过）也不碰，避免和 ensure 的原子写打架。 */
     fun clearExcept(keepUrl: String?) {
         val keepName = keepUrl?.takeIf { it.isNotBlank() }?.let { fileFor(it).name }
         val now = System.currentTimeMillis()
@@ -253,12 +222,7 @@ class ArtworkCache(
         return digest.joinToString("") { byte -> "%02x".format(byte) }
     }
 
-    /**
-     * 只认三种头：JPEG、PNG、WebP。
-     *
-     * 为什么要校验：解析服务偶发返回 `{"code":404,...}` 这种 html/json，
-     * 体积小、HTTP 200，塞进 artworkData 会在解码时抛异常或画成黑块。
-     */
+    /** 只认三种头：JPEG、PNG、WebP。 */
     private fun looksLikeImage(bytes: ByteArray): Boolean {
         if (bytes.size < 12) return false
         val jpeg = bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()

@@ -22,15 +22,7 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import java.util.Locale
 
-/**
- * 动态范围扩展小板块（更多 > 音效，紧跟多段压缩之后展示、
- * 链路里在多段压缩之前处理）。
- *
- * 大板块→小板块层级：开关与模式在第一层，阈值/比率两根主推子
- * 常显，attack/release 收在第二层（与主推子同区但标注为包络）。
- * 与多段压缩的关系如实标注：可共存、方向相反，不做互斥假开关。
- * so 不可用时如实标注，芯片禁用，不拿假效果糊过去。
- */
+/** 动态范围扩展小板块（更多 > 音效，紧跟多段压缩之后展示、链路里在多段压缩之前处理）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ExpanderSection(

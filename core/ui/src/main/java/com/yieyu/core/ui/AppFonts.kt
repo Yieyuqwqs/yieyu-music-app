@@ -22,17 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 
-/**
- * 字体文件管理：完整字库，绝不子集化（缺字混排系统字体太影响体验）。
- *
- * - 包内不带任何 CJK 字体文件（体积），默认系统字体；
- * - 五款首次选中时从官方源（GitHub/Google Fonts）下载完整文件
- *   到 filesDir/fonts，SHA-256 与代码里钉住的哈希校验一致才落盘，
- *   之后离线可用，可在设置里删除释放空间；
- * - 选中但文件不在（被删/换机恢复备份）时回退系统字体，
- *   设置页会显示「需下载」，不假装已生效。
- * 全部 SIL OFL 1.1，许可证在 assets/licenses。
- */
+/** 字体文件管理：完整字库，绝不子集化（缺字混排系统字体太影响体验）。 */
 object FontStore {
 
     fun dir(context: Context): File = File(context.filesDir, "fonts").apply { mkdirs() }
@@ -55,11 +45,8 @@ object FontStore {
         data class Failure(val message: String) : DownloadResult
     }
 
-    /**
-     * 下载完整字体：临时文件 + 哈希校验 + 原子改名，
-     * 中途失败/取消不留半截文件冒充可用字体。
-     * [onProgress] 0..1（服务器不给长度时用预期大小估算）。
-     */
+    /** 下载完整字体：临时文件 + 哈希校验 + 原子改名，中途失败/取消不留半截文件冒充可用字体。[
+     * onProgress] 0..1（服务器不给长度时用预期大小估算）。 */
     suspend fun download(
         context: Context,
         font: AppFont,
@@ -154,7 +141,7 @@ fun AppFont.toComposeFontFamily(context: Context): FontFamily = when {
 
 /** AppFont -> 平台 Typeface（桌面歌词/海报）；同上回退规则 */
 fun AppFont.toTypeface(context: Context, bold: Boolean = false): Typeface {
-    val style = if (bold) Typeface.BOLD else Typeface.NORMAL
+    val style = bold.typefaceStyle()
     val base = when {
         this == AppFont.SYSTEM -> Typeface.DEFAULT
         else -> FontStore.fileFor(context, this)
@@ -165,12 +152,7 @@ fun AppFont.toTypeface(context: Context, bold: Boolean = false): Typeface {
     return Typeface.create(base, style)
 }
 
-/**
- * 当前全局字体的平台 [Typeface]（YieYuTheme 注入）。
- * 给需要字形轮廓路径的绘制用（如首页「夜雨」签名 Logo 的矢量描边动画）：
- * Compose FontFamily 拿不到轮廓，Typeface + Paint.getTextPath 才行。
- * 与字阶同源同回退规则，用户换字体这里同步变。
- */
+/** 当前全局字体的平台 [Typeface]（YieYuTheme 注入）。 */
 val LocalAppTypeface = staticCompositionLocalOf<Typeface> { Typeface.DEFAULT }
 
 /** 全局字体（组合内读，切换即时生效） */
@@ -192,10 +174,8 @@ fun rememberAppTypeface(settings: ThemeSettings): Typeface {
     return remember(font, available) { font.toTypeface(context) }
 }
 
-/**
- * 歌词字体解析：跟随全局 / 系统字体族 / 指定 AppFont 三路归一，
- * 沉浸歌词、歌词窗、设置预览共用，不会出现各页字体不一致。
- */
+/** 歌词字体解析：跟随全局 / 系统字体族 / 指定 AppFont 三路归一，沉浸歌词、歌词窗、设置预览共用，
+ * 不会出现各页字体不一致。 */
 @Composable
 fun rememberLyricFontFamily(settings: ThemeSettings): FontFamily {
     val context = LocalContext.current
@@ -219,7 +199,7 @@ fun rememberLyricFontFamily(settings: ThemeSettings): FontFamily {
 
 /** 桌面歌词/海报用的歌词 Typeface，与 [rememberLyricFontFamily] 同口径 */
 fun ThemeSettings.lyricTypeface(context: Context, bold: Boolean = false): Typeface {
-    val style = if (bold) Typeface.BOLD else Typeface.NORMAL
+    val style = bold.typefaceStyle()
     return when {
         lyricFontFamily == LyricFontFamily.DEFAULT -> appFont.toTypeface(context, bold)
         lyricFontFamily.appFont != null ->
@@ -232,3 +212,6 @@ fun ThemeSettings.lyricTypeface(context: Context, bold: Boolean = false): Typefa
         }
     }
 }
+
+/** 粗体开关转平台 Typeface style，桌面歌词/海报共用同一口径。 */
+private fun Boolean.typefaceStyle(): Int = if (this) Typeface.BOLD else Typeface.NORMAL

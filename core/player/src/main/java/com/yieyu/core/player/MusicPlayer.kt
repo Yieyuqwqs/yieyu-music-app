@@ -47,22 +47,16 @@ data class PlaybackState(
     val playWhenReady: Boolean = false,
     val isBuffering: Boolean = false,
     val isCompleted: Boolean = false,
-    /**
-     * 事件级进度快照（seek/切歌/暂停等事件时更新），**逐 tick 不再写这里**——
-     * 否则整页 UI 跟着进度重组。逐 tick 进度走 [MusicPlayer.positionMs] 独立流，
-     * 需要平滑进度的叶子节点（进度条/歌词/MiniPlayer 进度线）单独收集它。
-     */
+    /** 事件级进度快照（seek/切歌/暂停等事件时更新），逐 tick 不再写这里——否则整页 UI 跟着进度重组
+     * 。 */
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val playMode: PlayMode = PlayMode.LIST_LOOP,
     val quality: AudioQuality = AudioQuality.HIGH,
     /** 解析服务回报的实际音质（可能低于请求档）；null = 还没解析出当前曲 */
     val actualQuality: AudioQuality? = null,
-    /**
-     * 当前曲**实际在播的来源平台**；null = 还没解析出。
-     * 与 [Song.source] 不同时说明发生了跨平台换源（原平台失败/无直连），
-     * 界面必须如实标注，不许冒充原平台。原因见 [sourceSwitchNote]。
-     */
+    /** 当前曲实际在播的来源平台；null = 还没解析出。与 [Song.source] 不同时说明发生了跨平台换
+     * 源（原平台失败/无直连），界面必须如实标注，不许冒充原平台。原因见 [sourceSwitchNote]。 */
     val actualSource: com.yieyu.core.domain.repository.MusicPlatform? = null,
     /** 换源说明（如「QQ音乐播放失败，已换源：酷我音乐」）；没换源为 null */
     val sourceSwitchNote: String? = null,
@@ -110,12 +104,8 @@ data class PlaybackState(
     val spatialEnabled: Boolean = false,
     val spatialX: Float = 0f,
     val spatialY: Float = 0f,
-    /**
-     * 头部追踪空间音频：传感器真的在跑才 true；[headTrackingAvailable]
-     * = 设备有 rotation vector 传感器（没有时界面如实标注不可用）；
-     * [headTrackingPendingRestore] = 上次开着、重启未自动开（同 HRTF 取舍）。
-     * 实时偏航走 [MusicPlayer.headYawDegrees] 独立流，不进这里防整页重组。
-     */
+    /** 头部追踪空间音频：传感器真的在跑才 true；[headTrackingAvailable] = 设备有
+     * rotation vector 传感器（没有时界面如实标注不可用）。 */
     val headTrackingEnabled: Boolean = false,
     val headTrackingAvailable: Boolean = false,
     val headTrackingPendingRestore: Boolean = false,
@@ -163,10 +153,8 @@ data class PlaybackState(
     val abLoopB: Long? = null,
     /** HRTF 当前真的开着（传感器已启动） */
     val hrtfEnabled: Boolean = false,
-    /**
-     * 上次关 App 时 HRTF 是开着的，但重启**不自动恢复**（传感器耗电 +
-     * 没戴耳机时双耳渲染反而怪），界面据此提示用户手动打开。
-     */
+    /** 上次关 App 时 HRTF 是开着的，但重启不自动恢复（传感器耗电 +没戴耳机时双耳渲染反而怪），
+     * 界面据此提示用户手动打开。 */
     val hrtfPendingRestore: Boolean = false,
     /** 蓝牙 / 车载歌词策略（关 / 歌词作标题 / 歌词作副标题） */
     val carLyricMode: CarLyricMode = CarLyricMode.OFF,
@@ -188,14 +176,15 @@ data class PlaybackState(
     val expanderRatio: Float = 2f,
     val expanderAttackMs: Float = 5f,
     val expanderReleaseMs: Float = 150f,
+    /** 空气感激励：开关 + 强度 0..1（默认关，补高频亮度不是无损） */
+    val airEnabled: Boolean = false,
+    val airAmount: Float = 0.5f,
     /** 房间声学修正：开关 / 档案名 / 强度（曲线本身在音效偏好里） */
     val roomEqEnabled: Boolean = false,
     val roomEqProfileName: String? = null,
     val roomEqStrength: Float = 1f,
-    /**
-     * 卷积 IR 来源：0 内置房间 1 合成场馆 2 用户导入；
-     * [irLabel] 是合成/导入时的显示名（内置时为 null，用房间名）。
-     */
+    /** 卷积 IR 来源：0 内置房间 1 合成场馆 2 用户导入；[irLabel] 是合成/导入时的显示名（内置时为 null，
+     * 用房间名）。 */
     val irSourceKind: Int = 0,
     val irLabel: String? = null,
     /** 当前曲书签（播客模式 + 本地/已下载内容才有；按位置排序） */
@@ -231,42 +220,24 @@ data class ResolvedSource(
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val expiresAtMs: Long? = null,
-    /**
-     * 解析服务回了非空 ekey —— 这条直链**可能**是加密的。
-     *
-     * 播放器不会因此拒绝播放（那正是以前"放不了歌"的原因之一）：
-     * 先照常试着播，只有在真失败时才把"可能需要解密"作为失败原因告诉用户。
-     */
+    /** 解析服务回了非空 ekey —— 这条直链可能是加密的。播放器不会因此拒绝播放（那正是以前"放不了歌"的原因之一）：
+     * 先照常试着播，只有在真失败时才把"可能需要解密"作为失败原因告诉用户。 */
     val encrypted: Boolean = false,
     /** toHttps 前的 http 地址：https 失败且用户允许明文时回退 */
     val fallbackUrl: String? = null,
     /** 解析服务回报的实际音质 */
     val actualQuality: AudioQuality? = null,
-    /**
-     * 同一音频流的备用 CDN 直链（如哔哩 dash 的 backup_url 列表首项）：
-     * 与 [url] 同内容、同请求头口径，主链 open/read 失败（403 等）时
-     * DataSource 层自动切它，不必整首重解析。与 [fallbackUrl] 不同：
-     * 那是明文降级（要用户允许），这是同协议备用节点（直接切）。
-     * 约定：network 侧 ResolvedPlay.backupUrl → app 组装层原样透传到这里；
-     * 没有备用链就 null，不要拿 fallbackUrl 充数。
-     */
+    /** 同一音频流的备用 CDN 直链（如哔哩 dash 的 backup_url 列表首项）：与 [url] 同内容、同请求头口径，
+     * 主链 open/read 失败（403 等）时 DataSource 层自动切它，不必整首重解析。 */
     val backupUrl: String? = null,
-    /**
-     * 出链的尝试身份（通道 × 请求档，见 AttemptPlan）：流级失败时
-     * 播放器据此续走计划剩余部分，已走过的尝试不重打。为 null
-     * （本地文件/离线缓存/跨平台候选/替身）表示这条链不属于原曲
-     * 计划：流失败直接收尾判定，不整计划重走同一条坏链。
-     */
+    /** 出链的尝试身份（通道 × 请求档，见 AttemptPlan）：流级失败时播放器据此续走计划剩余部分，
+     * 已走过的尝试不重打。 */
     val attempt: ResolveAttempt? = null,
+    /** 原样透传的 ekey（不规范化/不解析）；只在内存里走，不落盘不进日志 */
+    val ekey: String? = null,
 )
 
-/**
- * 缓存里还没有这首歌的直链时抛出。
- *
- * 用异常而不是「在 DataSource 里 runBlocking 去解析」，是因为 ExoPlayer 的 Loader 线程被阻塞后
- * 切歌/seek 都无法中断，错误也会被压成一个笼统的 IOException。
- * 现在由 [com.yieyu.core.player.ExoMusicPlayer] 捕获它，异步解析完再 prepare 重试。
- */
+/** 缓存里还没有这首歌的直链时抛出。 */
 class UrlNotReadyException(val songId: String) : IOException("播放地址未就绪：$songId")
 
 fun interface PlayUrlProvider {
@@ -275,34 +246,24 @@ fun interface PlayUrlProvider {
     /** 当前失败三步策略（组装层读设置覆写；替身默认全开默认序） */
     fun failurePolicy(): FailurePolicy = FailurePolicy.DEFAULT
 
-    /**
-     * 一维计划解析：(通道 × 音质) 计划一次走完（见 AttemptPlan）。
-     * [resumeAfter] 非空 = 流级失败续走，只走该尝试之后的剩余计划。
-     * 默认实现退化为单次 [resolve]（替身/简单来源），组装层覆写真计划。
-     */
+    /** 一维计划解析：(通道 × 音质) 计划一次走完（见 AttemptPlan）。[resumeAfter] 非
+     * 空 = 流级失败续走，只走该尝试之后的剩余计划。 */
     suspend fun resolvePlan(
         song: Song,
         quality: AudioQuality,
         resumeAfter: ResolveAttempt?,
     ): ResolvedSource = resolve(song, quality)
 
-    /**
-     * 基础尝试解析（预取专用）：只走首选通道 × 请求档一次，
-     * 不展开失败步、不走跨平台尾部——预取是优化动作，
-     * 不能把一次预取放大成整条计划的请求量。组装层覆写；
-     * 默认退化为单次 [resolve]（替身/简单来源）。
-     */
+    /** 基础尝试解析（预取专用）：只走首选通道 × 请求档一次，不展开失败步、不走跨平台尾部——预取是优化动作，
+     * 不能把一次预取放大成整条计划的请求量。组装层覆写；默认退化为单次 [resolve]（替身/简单来源）。 */
     suspend fun resolveBasic(
         song: Song,
         quality: AudioQuality,
     ): ResolvedSource = resolve(song, quality)
 }
 
-/**
- * 波形峰值快照（独立流，仿 positionMs：塞进 PlaybackState 会让整页
- * 跟着 1Hz 波形更新重组）。[peaks] 每桶 0..1，-1 = 未知（没播到，
- * 界面画占位细线，不假装静音）；空数组 = 无波形，进度条回退细轨。
- */
+/** 波形峰值快照（独立流，仿 positionMs：塞进 PlaybackState 会让整页跟着 1Hz 波形
+ * 更新重组）。 */
 class WaveformState(
     val peaks: FloatArray = FloatArray(0),
     val coverage: Float = 0f,
@@ -316,15 +277,8 @@ class WaveformState(
 interface MusicPlayer {
     val state: StateFlow<PlaybackState>
 
-    /**
-     * 独立进度流（逐 tick 更新，约 250ms 一帧）。
-     *
-     * 与 [state] 分开的原因：进度是最热的数据，塞进 PlaybackState 会让所有
-     * 收集 state 的页面整页重组。只有进度条/歌词/MiniPlayer 进度线这类叶子
-     * 节点收集它；[PlaybackState.positionMs] 只保留事件级快照。
-     *
-     * 默认给共享的恒 0 流，保证旧 fake/替身实现不补这个成员也能编译。
-     */
+    /** 独立进度流（逐 tick 更新，约 250ms 一帧）。与 [state] 分开的原因：进度是最热的数据，
+     * 塞进 PlaybackState 会让所有收集 state 的页面整页重组。 */
     val positionMs: StateFlow<Long>
         get() = EMPTY_POSITION_MS
 
@@ -339,28 +293,19 @@ interface MusicPlayer {
     val beatPulse: StateFlow<Float>
         get() = EMPTY_BEAT_PULSE
 
-    /**
-     * 头部追踪实时偏航（度，向右为正，约 50Hz 平滑后）。
-     * 独立流：只有声场页的偏航读数叶子节点收集，不驱动整页重组。
-     */
+    /** 头部追踪实时偏航（度，向右为正，约 50Hz 平滑后）。独立流：只有声场页的偏航读数叶子节点收集，
+     * 不驱动整页重组。 */
     val headYawDegrees: StateFlow<Float>
         get() = EMPTY_HEAD_YAW
 
-    /**
-     * 全部已缓存的本地分析特征（BPM/调性/能量），键为「平台枚举名|id」，
-     * 与 MoodRadio.featureKey 同形。情绪电台组单用；没分析过的歌不在表里，
-     * 调用方如实降级，不编造。默认空表给 fake/替身。
-     */
+    /** 全部已缓存的本地分析特征（BPM/调性/能量），键为「平台枚举名|id」，
+     * 与 MoodRadio.featureKey 同形。情绪电台组单用；没分析过的歌不在表里，调用方如实降级，不编造。默认空表给 fake/替身。 */
     suspend fun audioFeaturesSnapshot(): Map<String, SongAudioFeatures> = emptyMap()
 
     fun setQueue(songs: List<Song>, startIndex: Int = 0)
 
-    /**
-     * 播放 [song]（队列为 [queue]）。
-     *
-     * 若 [song] 与当前曲同复合键（source+id），语义是 toggle 暂停/继续，
-     * 不是从头重播——列表里再点一次正在播的歌就是暂停（主流播放器行为）。
-     */
+    /** 播放 [song]（队列为 [queue]）。若 [song] 与当前曲同复合键（source+id），
+     * 语义是 toggle 暂停/继续，不是从头重播——列表里再点一次正在播的歌就是暂停（主流播放器行为）。 */
     fun play(song: Song, queue: List<Song> = listOf(song))
 
     /** 队列里直接跳到某一首（队列页点击）；点当前 index 同样是 toggle */
@@ -372,14 +317,8 @@ interface MusicPlayer {
     /** 加到队尾；无队列/无当前曲时等同 [play]（开始播），否则不打断当前播放 */
     fun enqueue(song: Song) = Unit
 
-    /**
-     * 列表可见时的投机预解析：搜索结果/歌单刚展示时把排在最前的
-     * 候选直链提前解析进缓存，用户点下去时首曲解析直接命中，
-     * 省掉整段解析往返。实现方负责节流（只前 1~2 首、计费网络
-     * 收紧、省流量模式不发、已缓存跳过），调用方只管把可见列表
-     * 原样传进来；不改变播放状态、不打断当前播放，失败静默。
-     * 默认空实现：fake/替身不用补。
-     */
+    /** 列表可见时的投机预解析：搜索结果/歌单刚展示时把排在最前的候选直链提前解析进缓存，用户点下去时首曲解析直接命中，
+     * 省掉整段解析往返。 */
     fun prefetchCandidates(songs: List<Song>) = Unit
 
     /** 从队列删一首；删的是当前曲则播下一首（队尾则按模式绕回/上一首），删空则停 */
@@ -394,10 +333,8 @@ interface MusicPlayer {
     /** 错误后重试当前曲：清缓存重新解析并播放 */
     fun retryCurrent() = Unit
 
-    /**
-     * 把当前曲换成 [song]（手动换源选了其他平台版本）：队列其余曲目与
-     * 当前下标不变，从原进度继续。无当前曲时等同 [play]。
-     */
+    /** 把当前曲换成 [song]（手动换源选了其他平台版本）：队列其余曲目与当前下标不变，
+     * 从原进度继续。无当前曲时等同 [play]。 */
     fun replaceCurrent(song: Song) = play(song)
 
     fun setPlayMode(mode: PlayMode)
@@ -423,18 +360,8 @@ interface MusicPlayer {
 
     fun release()
 
-    /**
-     * 设置 31 段均衡器（P2-①）。
-     *
-     * enabled = false 时音频链路必须逐字节透传——这条在 C 侧由 memcpy 保证，
-     * 不依赖调用方谨慎。
-     *
-     * 默认空实现：不是所有播放器实现都支持 EQ，接口层不强制。
-     *
-     * [presetName] / [customName] 是这条曲线的身份（内置预设枚举名 / 用户
-     * 自存曲线名，手改曲线时都传 null），只用于持久化后重启恢复界面高亮，
-     * 不影响声音；声音只由 [enabled] + [gainsDb] 决定。
-     */
+    /** 设置 31 段均衡器（P2-①）。enabled = false 时音频链路必须逐字节透传——这条在 C 侧
+     * 由 memcpy 保证，不依赖调用方谨慎。 */
     fun setEq(
         enabled: Boolean,
         gainsDb: FloatArray,
@@ -447,28 +374,21 @@ interface MusicPlayer {
     /** 环绕：mode 0=关 1=声场 2=沉浸 3=旋转 */
     fun setSurround(mode: Int, amount: Float, speedHz: Float) = Unit
 
-    /**
-     * 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间。
-     * @param irWav 脉冲响应 wav 字节；为 null 时用已装载的 IR（没有就回退算法混响）
-     */
+    /** 混响：preset 0=关 1=电话 2=教室 3=大厅 4=电影院 5=卫生间。@param irWav
+     * 脉冲响应 wav 字节；为 null 时用已装载的 IR（没有就回退算法混响）； */
     fun setReverb(preset: Int, wet: Float, irWav: ByteArray? = null) = Unit
 
     /** 干/湿双音量：原声 0~1，效果 0~2.4（240%） */
     fun setReverbMix(dry: Float, wetGain: Float) = Unit
 
-    /**
-     * 最近一次换混响房间时，真实 IR 到底装上没有。
-     * 界面显示"真实 IR / 算法内核"必须读这个值，而不是自己去猜。
-     */
+    /** 最近一次换混响房间时，真实 IR 到底装上没有。界面显示"真实 IR / 算法内核"必须读这个值，
+     * 而不是自己去猜。 */
     val reverbIrReady: Boolean
         get() = false
 
 
-    /**
-     * 头追空间音频开关。
-     * @return true = 真的可用；false = 这轮不可用（没链上 Steam Audio SDK）
-     */
-    /** 升频目标率：0 = 关，96000 / 192000 = 目标输出率 */
+    /** 头追空间音频开关。@return true = 真的可用；false = 这轮不可用（没链上 Steam
+     * Audio SDK）；升频目标率：0 = 关，96000 / 192000 = 目标输出率 */
     fun setHiresTarget(targetRate: Int) = Unit
 
     fun setHrtf(enabled: Boolean): Boolean = false
@@ -480,9 +400,7 @@ interface MusicPlayer {
 
 
 
-    /**
-     * 味精（模拟黑胶 / 胆机）。enabled = false 时必须完全旁路。
-     */
+    /** 味精（模拟黑胶 / 胆机）。enabled = false 时必须完全旁路。 */
     fun setVinyl(
         enabled: Boolean,
         amount: Float,
@@ -497,12 +415,8 @@ interface MusicPlayer {
     /** 倍速 0.5-2.0（保调）；持久化，重启恢复 */
     fun setSpeed(speed: Float) = Unit
 
-    /**
-     * 瞬时倍速（保调）：只下发引擎 + 更新状态，**不落盘**。
-     * 变速训练逐 tick 渐变用它（每 tick 写偏好既费电又冲掉用户
-     * 原倍速）；训练到点/取消时调用方用 [setSpeed] 提交最终值
-     * 或恢复原值。默认回退 [setSpeed] 给 fake/替身。
-     */
+    /** 瞬时倍速（保调）：只下发引擎 + 更新状态，不落盘。变速训练逐 tick 渐变用它（每 tick 写偏好既费
+     * 电又冲掉用户原倍速）；训练到点/取消时调用方用 [setSpeed] 提交最终值或恢复原值。 */
     fun setSpeedTransient(speed: Float) = setSpeed(speed)
 
     /** 变调（半音 -6..+6，0 = 原调）；持久化 */
@@ -520,11 +434,8 @@ interface MusicPlayer {
     /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1；持久化 */
     fun setVocal(mode: Int, strength: Float) = Unit
 
-    /**
-     * 四段压缩 + 激励器：preset 0..3 为内核预设、4 自定义（仅高亮标记，
-     * 声音由显式参数决定）；gain/threshold/ratio 各 4 段，exciter 0..1。
-     * 持久化，重启恢复。关闭时逐字节直通。
-     */
+    /** 四段压缩 + 激励器：preset 0..3 为内核预设、4 自定义（仅高亮标记，声音由显式参数决定）；
+     * gain/threshold/ratio 各 4 段，exciter 0..1。 */
     fun setMultiband(
         enabled: Boolean,
         preset: Int,
@@ -534,12 +445,8 @@ interface MusicPlayer {
         exciter: Float,
     ) = Unit
 
-    /**
-     * 动态范围扩展器：mode 0 向下（压低阈值以下）1 向上（抬高阈值以上），
-     * thresholdDb -60..0，ratio 1..10，attackMs 0.1..100，
-     * releaseMs 10..1000。挂在 EQ 后、多段压缩前，与多段压缩可共存
-     * 但方向相反。持久化，重启恢复；关闭时逐字节直通。
-     */
+    /** 动态范围扩展器：mode 0 向下（压低阈值以下）1 向上（抬高阈值以上）， thresholdDb -60..0，
+     * ratio 1..10，attackMs 0.1..100， releaseMs 10..1000。 */
     fun setExpander(
         enabled: Boolean,
         mode: Int,
@@ -549,12 +456,10 @@ interface MusicPlayer {
         releaseMs: Float,
     ) = Unit
 
-    /**
-     * 房间声学修正 EQ：扫频测量生成的 31 段校正曲线（链尾独立
-     * EQ31 实例，不覆盖用户 EQ）。[gainsDb] 恒 31 段、钳在
-     * -12..+6dB；[strength] 0..1 缩放全部增益；[profileName]
-     * 是房间档案名（仅标识）。持久化，重启恢复。
-     */
+    /** 空气感激励：开关 + 强度 0..1；持久化，默认关。 */
+    fun setAir(enabled: Boolean, amount: Float) = Unit
+
+    /** 房间声学修正 EQ：扫频测量生成的 31 段校正曲线（链尾独立 EQ31 实例，不覆盖用户 EQ）。 */
     fun setRoomEq(
         enabled: Boolean,
         profileName: String?,
@@ -562,30 +467,19 @@ interface MusicPlayer {
         strength: Float,
     ) = Unit
 
-    /**
-     * 切换卷积 IR 来源到合成场馆 / 用户导入（IR 库）。
-     * kind 1 = 合成（[synthId] 见 IrLibrary.SYNTH_VENUES），
-     * kind 2 = 导入（[importedId] 见 IrLibraryStore）。
-     * 切回内置房间用 [setReverb]（选房间即切回）。
-     * @return true = IR 已解析并装载；false = 场馆/文件不存在，
-     * 当前混响保持不变（不假装切换成功）
-     */
+    /** 切换卷积 IR 来源到合成场馆 / 用户导入（IR 库）。 */
     fun setCustomIr(
         kind: Int,
         synthId: String?,
         importedId: String?,
     ): Boolean = false
 
-    /**
-     * 只调混响效果量（0..1），不换房间/IR：合成/导入 IR 激活时
-     * 播放页推子走这里，避免误触发内置房间重装把自定义 IR 冲掉。
-     */
+    /** 只调混响效果量（0..1），不换房间/IR：合成/导入 IR 激活时播放页推子走这里，
+     * 避免误触发内置房间重装把自定义 IR 冲掉。 */
     fun setReverbWet(wet: Float) = Unit
 
-    /**
-     * 高质量变速/变调开关：开走相位声码器（延迟约 93ms@44.1k、音色好），
-     * 关走 Media3 Sonic（低延迟）。倍速/变调入口不变；持久化。
-     */
+    /** 高质量变速/变调开关：开走相位声码器（延迟约 93ms@44.1k、音色好），
+     * 关走 Media3 Sonic（低延迟）。倍速/变调入口不变；持久化。 */
     fun setHqStretch(enabled: Boolean) = Unit
 
     /** 耳机校正 EQ：开关 / 型号 id / 强度 0..1；持久化 */
@@ -597,16 +491,12 @@ interface MusicPlayer {
     /** 8D 旋转：开关 / 速度 Hz（0.02..0.5）/ 强度 0..1；持久化 */
     fun setOrbit8d(enabled: Boolean, speedHz: Float, strength: Float) = Unit
 
-    /**
-     * 相位/电平分析快照（专业分析仪，UI 线程节流约 15fps 调）；
-     * 无新数据/不可用返回 null，调用方保留上一帧。默认 null 给 fake。
-     */
+    /** 相位/电平分析快照（专业分析仪，UI 线程节流约 15fps 调）；无新数据/不可用返回 null，
+     * 调用方保留上一帧。默认 null 给 fake。 */
     fun analyzerSnapshot(): com.yieyu.core.nativebridge.AnalyzerSnapshot? = null
 
-    /**
-     * 空间声场手动定位：拖动声源到 (x, y)，立即生效（逐采样平滑）。
-     * [persist] = false 是拖动中的预览，只下发不落盘；松手再提交一次。
-     */
+    /** 空间声场手动定位：拖动声源到 (x, y)，立即生效（逐采样平滑）。[persist] = false 是拖动中的预览，
+     * 只下发不落盘；松手再提交一次。 */
     fun setSpatialPlacement(
         enabled: Boolean,
         x: Float,
@@ -614,22 +504,15 @@ interface MusicPlayer {
         persist: Boolean = true,
     ) = Unit
 
-    /**
-     * 头部追踪空间音频开关 + 灵敏度 0.5–1.5。开时以当前朝向为正前
-     * （自动校准一次），转头声源留在原地；与手动定位叠加（手动位置
-     * 是世界锚点）。关时传感器注销、零耗电。
-     * @return true = 传感器真的启动；false = 设备无可用传感器（如实标注）
-     */
+    /** 头部追踪空间音频开关 + 灵敏度 0.5–1.5。开时以当前朝向为正前（自动校准一次），转头声源留在原地；
+     * 与手动定位叠加（手动位置是世界锚点）。 */
     fun setHeadTracking(enabled: Boolean, sensitivity: Float): Boolean = false
 
     /** 头部追踪校准（回正）：当前朝向重新定为正前方 */
     fun calibrateHeadTracking() = Unit
 
-    /**
-     * 个人 HRTF（参数化近似，非实测）：开关 / A-B（true 个人档案、
-     * false 通用档案）/ 头围 cm / 耳高 mm / 耳宽 mm。持久化、重启恢复；
-     * [persist] = false 是拖滑杆预览不落盘。
-     */
+    /** 个人 HRTF（参数化近似，非实测）：开关 / A-B（true 个人档案、
+     * false 通用档案）/ 头围 cm / 耳高 mm / 耳宽 mm。 */
     fun setPersonalHrtf(
         enabled: Boolean,
         abPersonal: Boolean,
@@ -650,56 +533,41 @@ interface MusicPlayer {
     /** 首尾静音裁剪开关；持久化 */
     fun setSilenceTrim(enabled: Boolean) = Unit
 
-    /**
-     * 听力保护输出上限：开时增益链总增益封顶到 [capDb]
-     * （相对满幅 -24..0dB），立即生效并持久化，重启恢复。
-     */
+    /** 听力保护输出上限：开时增益链总增益封顶到 [capDb] （相对满幅 -24..0dB），立即生效并持久化，
+     * 重启恢复。 */
     fun setHearingCap(enabled: Boolean, capDb: Float) = Unit
 
     /** 蓝牙 / 车载歌词策略；持久化，立即改写会话 metadata（不重建播放源） */
     fun setCarLyricMode(mode: CarLyricMode) = Unit
 
-    /**
-     * 当前歌词行（车载歌词数据源）：由 NowPlayingLyricStore 按进度推送，
-     * [line] 为 null = 无歌词行（前奏 / 无歌词）；[songKey] 是这行所属歌曲的
-     * source|id，写入方靠它防切歌串台。界面层不要直接调。
-     */
+    /** 当前歌词行（车载歌词数据源）：由 NowPlayingLyricStore 按进度推送，
+     * [line] 为 null = 无歌词行（前奏 / 无歌词）；[songKey] 是这行所属歌曲的 source|id。 */
     fun setCarLyricLine(line: String?, songKey: String?) = Unit
 
-    /**
-     * 音乐上岛歌词：整首 LRC 的 lyricInfo JSON（ColorOS 流体云/锁屏歌词
-     * 读取的会话 metadata extras 键），由 app 层 LyricPushController
-     * 在开关打开时推送；[json] 为 null 表示清除。[songKey] 防切歌串台。
-     * 写进去不等于系统一定上岛——是否显示取决于系统版本与白名单。
-     */
+    /** 音乐上岛歌词：整首 LRC 的 lyricInfo JSON（ColorOS 流体云/锁屏歌词读取的会话
+     * metadata extras 键）。 */
     fun setIslandLyric(json: String?, songKey: String?) = Unit
 
-    /**
-     * 声音打断策略三档（暂停续播 / 压低音量 / 共同播放）+ 耳机拔出暂停。
-     * 持久化且立即生效；默认空实现给 fake/替身。
-     */
-    fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) = Unit
+    /** 声音打断策略三档（暂停续播 / 压低音量 / 共同播放）+ 耳机拔出暂停+ DUCK 压低音量百分比（0..
+     * 100）。持久化且立即生效（压低中改百分比即时过渡到新系数）；默认空实现给 fake/替身。 */
+    fun setAudioFocusBehavior(
+        behavior: AudioFocusBehavior,
+        pauseOnNoisy: Boolean,
+        duckVolumePercent: Int,
+    ) = Unit
 
-    /**
-     * 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，
-     * 回到 WiFi 自动恢复用户档位；不打断当前播放。持久化。
-     */
+    /** 省流量模式：计费网络上把之后解析的音质封顶到 [quality]，回到 WiFi 自动恢复用户档位；
+     * 不打断当前播放。持久化。 */
     fun setDataSaver(enabled: Boolean, quality: AudioQuality) = Unit
 
-    /**
-     * 定时关闭：[minutes] 非空 = 到时暂停；[stopAfterCurrent] = 播完当前曲停。
-     * 两者都空/false 等同取消。不持久化（重启不该还挂着昨晚的定时）。
-     */
+    /** 定时关闭：[minutes] 非空 = 到时暂停；[stopAfterCurrent] = 播完当前曲停。两
+     * 者都空/false 等同取消。不持久化（重启不该还挂着昨晚的定时）。 */
     fun setSleepTimer(minutes: Int?, stopAfterCurrent: Boolean) = Unit
 
     fun cancelSleepTimer() = Unit
 
-    /**
-     * 音乐闹钟渐强因子 0..1：与淡化包络、焦点压低是三条独立增益线，
-     * 相乘下发，谁都不踩谁。**不持久化**——进程被杀后自动回 1，
-     * 不会把音量永久留在渐强半路（这也是不用 setGain 的原因：
-     * 主增益会落盘）。闹钟结束/取消时调用方必须恢复 1。
-     */
+    /** 音乐闹钟渐强因子 0..1：与淡化包络、焦点压低是三条独立增益线，相乘下发，谁都不踩谁。不持久化——进程被杀后自动回 1，
+     * 不会把音量永久留在渐强半路（这也是不用 setGain 的原因：主增益会落盘）。 */
     fun setAlarmFadeFactor(factor: Float) = Unit
 
     /** 设 A 点（当前进度）；设 A 时若已有 B 且 B<=A，清 B */
@@ -715,11 +583,8 @@ interface MusicPlayer {
     /** 左右平衡 -1..1 + 单耳混音；持久化，下一块缓冲即生效不顿 */
     fun setChannelBalance(balance: Float, monoMode: MonoMode) = Unit
 
-    /**
-     * 播客/有声书模式开关 + 跳过静音。开播客顺带开高质量变速
-     * （人声倍速保清晰，之后可单独关）；进度记忆/书签/章节只对
-     * 本地文件与已下载内容生效。持久化。
-     */
+    /** 播客/有声书模式开关 + 跳过静音。开播客顺带开高质量变速（人声倍速保清晰，之后可单独关）；
+     * 进度记忆/书签/章节只对本地文件与已下载内容生效。持久化。 */
     fun setPodcastMode(enabled: Boolean, skipSilence: Boolean) = Unit
 
     /** 在当前进度加书签（本地/已下载内容）；返回是否加上（同点去重） */
@@ -735,31 +600,19 @@ interface MusicPlayer {
     /** 跳到章节起点（手动/内嵌都可）；位置即媒体时间 */
     fun seekToChapter(startMs: Long) = seekTo(startMs)
 
-    /**
-     * 渲染当前曲的倒放版并返回可播的本地 Song（整首解码翻转落盘缓存）。
-     * 只支持本地/已下载文件；在线流抛 IllegalStateException 如实说明。
-     * [onProgress] 0..1。默认实现直接失败，fake 不用补。
-     */
+    /** 渲染当前曲的倒放版并返回可播的本地 Song（整首解码翻转落盘缓存）。只支持本地/已下载文件；
+     * 在线流抛 IllegalStateException 如实说明。 */
     suspend fun renderReversed(
         song: Song,
         onProgress: (Float) -> Unit = {},
     ): Song = throw IllegalStateException("当前播放器不支持倒放渲染")
 
-    /**
-     * 以指定起始进度播放（倒放切入/退出保内容点用）：
-     * 队列与下标语义同 [play]，但首曲落地时 seek 到 [startPositionMs]。
-     */
-    /**
-     * USB DAC 直通开关：开且 DAC 在场时旁路全部音效并钉路由；
-     * 无设备时只是意图（插上自动生效），界面如实显示未生效。持久化。
-     */
+    /** 以指定起始进度播放（倒放切入/退出保内容点用）：队列与下标语义同 [play]，
+     * 但首曲落地时 seek 到 [startPositionMs]。 */
     fun setUsbBitPerfect(enabled: Boolean) = Unit
 
-    /**
-     * DoP（DSD over PCM）开关：仅直通生效且 DAC 报告载波率+24bit 时
-     * 真正启用（判定见 BitPerfectLogic.dopAvailability），否则 DSD
-     * 照常转 PCM 并在状态里说明原因。持久化；当前曲是 DSD 时立即重建。
-     */
+    /** DoP（DSD over PCM）开关：仅直通生效且 DAC 报告载波率+24bit 时真正启用（判定见
+     * BitPerfectLogic.dopAvailability），否则 DSD 照常转 PCM 并在状态里说明原因。 */
     fun setDopEnabled(enabled: Boolean) = Unit
 
     fun playAtPosition(song: Song, queue: List<Song>, startPositionMs: Long) {

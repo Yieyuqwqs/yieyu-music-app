@@ -43,24 +43,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
-/**
- * 胶囊块调节控件：全 App 调节类控件的唯一长相。
- *
- * 粗胶囊轨道（全圆角）+ 强调色胶囊填充 + 胶囊滑块头，轨道是半透明玻璃底，
- * 颜色全部走 [LocalYieYuTokens]，换自定义背景图后自动协调，不逐页写色值。
- * 触控区统一 ≥48dp；滑杆按下即跟手（不等 touch slop），拖到哪值到哪。
- */
+/** 胶囊块调节控件：全 App 调节类控件的唯一长相。粗胶囊轨道（全圆角）+ 强调色胶囊填充 + 胶囊滑块头，轨道是半透明玻璃底，
+ * 颜色全部走 [LocalYieYuTokens]，换自定义背景图后自动协调，不逐页写色值。 */
 
 private val CapsuleTrackHeight = 30.dp
 private val CapsuleThumbWidth = 38.dp
 private val CapsuleThumbHeight = 22.dp
 
-/**
- * 胶囊滑杆。签名与 Material3 Slider 对齐，逐页替换时只换名字。
- *
- * [activeColor]/[trackColor]/[thumbColor] 默认走主题令牌；
- * 播放页进度条压在深色封面上时可传白色系覆盖。
- */
+/** 胶囊滑杆。签名与 Material3 Slider 对齐，逐页替换时只换名字。 */
 @Composable
 fun CapsuleSlider(
     value: Float,
@@ -95,7 +85,7 @@ fun CapsuleSlider(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(enabled.controlAlpha())
             .semantics {
                 progressBarRangeInfo = ProgressBarRangeInfo(
                     current = value.coerceIn(start, end),
@@ -197,7 +187,7 @@ fun CapsuleSwitch(
     Box(
         modifier = modifier
             .size(width = 68.dp, height = 48.dp)
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(enabled.controlAlpha())
             .pressHighlight(interactionSource, YieYuShapes.pill)
             .toggleable(
                 value = checked,
@@ -240,10 +230,8 @@ fun CapsuleSwitch(
     }
 }
 
-/**
- * 胶囊芯片：分段/档位/预设等单选与动作项统一长相。
- * 选中=强调色实心胶囊，未选=玻璃胶囊。触控高 48dp，视觉高 40dp。
- */
+/** 胶囊芯片：分段/档位/预设等单选与动作项统一长相。选中=强调色实心胶囊，未选=玻璃胶囊。触控高 48dp，
+ * 视觉高 40dp。 */
 @Composable
 fun CapsuleChip(
     selected: Boolean,
@@ -257,7 +245,7 @@ fun CapsuleChip(
     Box(
         modifier = modifier
             .height(48.dp)
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(enabled.controlAlpha())
             .pressHighlight(interactionSource, YieYuShapes.pill)
             .selectable(
                 selected = selected,
@@ -302,11 +290,8 @@ fun CapsuleChip(
     }
 }
 
-/**
- * 胶囊分段选择：玻璃胶囊容器 + 滑动的强调色胶囊指示。
- * 选项数固定且一行放得下时用（音质档位、平台二选一等）；
- * 会换行的多选项组用 [CapsuleChip]。
- */
+/** 胶囊分段选择：玻璃胶囊容器 + 滑动的强调色胶囊指示。选项数固定且一行放得下时用（音质档位、平台二选一等）；
+ * 会换行的多选项组用 [CapsuleChip]。 */
 @Composable
 fun CapsuleSegmented(
     options: List<String>,
@@ -321,7 +306,7 @@ fun CapsuleSegmented(
         modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(enabled.controlAlpha())
             .clip(YieYuShapes.pill)
             .background(tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f)))
             .border(1.dp, tokens.glassBorder, YieYuShapes.pill)
@@ -418,3 +403,6 @@ fun CapsuleRadio(
         }
     }
 }
+
+/** 胶囊控件禁用态统一透明度：启用全不透明，禁用压到 0.4。 */
+private fun Boolean.controlAlpha(): Float = if (this) 1f else 0.4f

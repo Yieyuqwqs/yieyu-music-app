@@ -27,19 +27,8 @@ import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * 按封面主色渲染的流体背景：两团缓慢流动的光斑 + 深色底。
- * 参考 Apple Music 播放页的取色流体思路（自行实现，无第三方渲染库）。
- *
- * 帧预算：
- * - [isPlaying]=false 时漂移停在原地（动画协程取消，值保留），不空转重绘；
- * - 漂移值量化成 [DRIFT_STEPS] 档，Canvas 只在档位变化时重绘（约 8fps），
- *   光斑移动极慢，量化步进肉眼不可见；
- * - 三支 Brush 按（颜色/尺寸/档位）remember，不在 draw 里每帧新建。
- *
- * @param isPlaying 是否正在播放（或有播放意图）；默认 true 兼容旧调用方，
- * 播放页应传 playWhenReady，暂停即停漂移。
- */
+/** 按封面主色渲染的流体背景：两团缓慢流动的光斑 + 深色底。参考 Apple Music 播放页的取色流体思路（自行实现，
+ * 无第三方渲染库）。 */
 @Composable
 fun FluidBackground(
     coverColor: Color,
@@ -78,21 +67,11 @@ fun FluidBackground(
         derivedStateOf { (drift.value * DRIFT_STEPS).roundToInt() / DRIFT_STEPS.toFloat() }
     }
 
-    // 播放页背景三档（根布局 AppBackground 在下层，顺序：静态层→
-    // 视频层→scrim→本页内容；本层是播放页唯一的全屏底）：
-    // - 透出视频壁纸（设了视频且开关开）：不铺底色，只留一层轻纱
-    //   （scrim 色，压住视频亮帧）+ 淡光斑，视频动态直接透出来；
-    //   可读性靠根布局 scrim（下限+海报亮度兜底）+ 轻纱 + 文字阴影。
-    // - 自定义背景图：半透明底 + 光斑，图片透出来（原行为不变）。
-    // - 都没设：原来的不透明封面取色流体底。
-    // 此前这里只认 hasBackgroundImage：设视频会清掉图片路径，
-    // 于是恒走不透明档，根布局视频层被整页盖死——播放页看不到视频。
+    // 播放页背景三档根布局 AppBackground 在下层，顺序：静态层→视频层→scrim→本页内容；
+    // 本层是播放页唯一的全屏底：透出视频壁纸设了视频且开关开：不铺底色，只留一层轻纱scrim 色。
     val tokens = LocalYieYuTokens.current
     val showVideoWallpaper = tokens.playerShowsVideoWallpaper
-    // 背景不模糊（夜雨拍板）：只歌词字体做景深模糊羽化，播放页
-    // 背景不再铺封面真模糊。自定义背景图是否模糊只归主题「背景
-    // 模糊」滑杆（0 = 不糊，根布局 AppBackground 执行），本层
-    // 只降透明让壁纸透出，不再叠加任何模糊。
+    // 背景不模糊（夜雨拍板）：只歌词字体做景深模糊羽化，播放页背景不再铺封面真模糊。
     val baseAlpha = when {
         showVideoWallpaper -> 0f
         tokens.hasBackgroundImage -> 0.18f
@@ -151,9 +130,8 @@ fun FluidBackground(
         }
     }
 
-    // 登记为真毛玻璃采样源：播放页玻璃卡采样流体层模糊；
-    // 自定义背景图时流体半透明，录制时把全 App 背景层垫在下面不丢底。
-    // key 跟漂移档位/颜色走，只在画面真变时重录（约 8fps），不逐帧录。
+    // 登记为真毛玻璃采样源：播放页玻璃卡采样流体层模糊；自定义背景图时流体半透明，
+    // 录制时把全 App 背景层垫在下面不丢底。key 跟漂移档位/颜色走，只在画面真变时重录（约 8fps），不逐帧录。
     val parentBackdrop = LocalGlassBackdrop.current
     val backdropState = rememberGlassBackdropState()
 

@@ -1,16 +1,7 @@
 package com.yieyu.core.player.audio
 
-/**
- * 头部姿态的纯数学部分（无 Android 依赖，可在纯 JVM 单测里验证）。
- *
- * 坐标系与 Steam Audio 的监听者一致：**+X 右、+Y 上、−Z 前**。
- * 输出的 9 个数顺序是 right(3) + up(3) + ahead(3)。
- *
- * 移植自老项目 `HeadTracker.java` 的四元数部分，数学一字未改：
- * 1. 以"开启那一刻"为参考姿态，只输出**相对转动**——手机怎么拿着都不影响；
- * 2. 水平（绕 Y）全量跟随，抬头/歪头衰减到 30%（手机倾斜和真实点头关系弱）；
- * 3. 用相邻两帧估角速度并外推 [PREDICT_MS]，抵消输出缓冲带来的延迟。
- */
+/** 头部姿态的纯数学部分（无 Android 依赖，可在纯 JVM 单测里验证）。坐标系与 Steam Audio 的监听者一致：
+ * +X 右、+Y 上、−Z 前。 */
 internal object HeadPoseMath {
 
     /** 预测提前量：约等于输出链路延迟（缓冲 + 系统混音），过大容易过冲 */
@@ -30,12 +21,8 @@ internal object HeadPoseMath {
 
     fun conjugate(q: FloatArray): FloatArray = floatArrayOf(-q[0], -q[1], -q[2], q[3])
 
-    /**
-     * Android rotation vector 是 ENU 帧（X 东、Y 北、Z 上），水平转动绕 Z；
-     * 本文件其余数学是 Y-up（绕 Y 偏航）。相对四元数进 poseFromRelative 前
-     * 必须重映射 (x,y,z,w) -> (x,z,-y,w)，否则真实 yaw 被当 tilt 衰减成 roll。
-     * 同时统一到 w>=0 半球，传感器符号翻转时不跳变。
-     */
+    /** Android rotation vector 是 ENU 帧（X 东、Y 北、Z 上），水平转动绕 Z；
+     * 本文件其余数学是 Y-up（绕 Y 偏航）。 */
     fun remapEnuToYUp(q: FloatArray): FloatArray {
         val sign = if (q[3] < 0f) -1f else 1f
         return normalize(floatArrayOf(sign * q[0], sign * q[2], -sign * q[1], sign * q[3]))
@@ -98,13 +85,7 @@ internal object HeadPoseMath {
         )
     }
 
-    /**
-     * 由"相对参考姿态"的四元数算出**最终**姿态矩阵。
-     *
-     * @param relative 相对参考姿态的转动（q_now · q_ref⁻¹）
-     * @param omegaY   绕 Y 的角速度（rad/s），用于预测
-     * @return 9 元素 right/up/ahead
-     */
+    /** 由"相对参考姿态"的四元数算出最终姿态矩阵。 */
     fun poseFromRelative(relative: FloatArray, omegaY: Float): HeadPose {
         var yaw = 2.0 * kotlin.math.atan2(relative[1].toDouble(), relative[3].toDouble())
         if (yaw > Math.PI) yaw -= 2.0 * Math.PI else if (yaw < -Math.PI) yaw += 2.0 * Math.PI

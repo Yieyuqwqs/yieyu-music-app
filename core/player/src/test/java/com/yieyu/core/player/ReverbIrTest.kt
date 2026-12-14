@@ -5,17 +5,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 混响房间表（13 间）的契约测试。
- *
- * 为什么要测一张"常量表"：
- * 1. 房间表是三处约定的唯一来源——C 层 preset 编号、assets 文件名、
- *    `scripts/fetch-ir.sh` 的下载清单。少一个名字，真机上就是"点了没声音"，
- *    而单元测试是唯一能在 CI 里提前发现的地方。
- * 2. 每个房间必须带**校准好的干湿量**（老项目的 mainGain / sendGain）。
- *    如果哪天有人把它们都写成 1.0，界面照常工作、听感却整体垮掉——
- *    这种"没报错但变差"的回归最难发现。
- */
+/** 混响房间表（13 间）的契约测试。为什么要测一张"常量表"：房间表是三处约定的唯一来源——C 层 preset 编号、
+ * assets 文件名、`scripts/fetch-ir.sh` 的下载清单。 */
 class ReverbIrTest {
 
     @Test

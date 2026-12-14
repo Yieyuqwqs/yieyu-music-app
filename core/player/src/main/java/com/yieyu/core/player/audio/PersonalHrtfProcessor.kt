@@ -9,16 +9,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
-/**
- * 个人 HRTF（参数化近似）处理器：PCM16 编解码壳，DSP 内核在
- * [PersonalHrtfDsp]（纯 Kotlin 可单测）。链内位置在空间声场定位之后：
- * 开着时 ITD/头影由它按头围模型独占（空间参数已剥离，见
- * HeadTrackingLogic.solveSpatialChain），耳廓凹陷随耳高移动。
- *
- * 关时立体声逐字节直通、零开销；开着但档案为通用参数时仍套用
- * 通用模型（A/B 的 B 侧），界面如实标注、不是直通冒充。
- * 只收 PCM16 1–2 声道，其它格式 NOT_SET 旁路，[active] 如实暴露。
- */
+/** 个人 HRTF（参数化近似）处理器：PCM16 编解码壳，DSP 内核在[PersonalHrtfDsp]（
+ * 纯 Kotlin 可单测）。 */
 class PersonalHrtfProcessor : BaseAudioProcessor() {
 
     @Volatile
@@ -49,11 +41,8 @@ class PersonalHrtfProcessor : BaseAudioProcessor() {
         this.azimuthRad = azimuthRad
     }
 
-    /**
-     * 真旁路：立体声 + 关闭时整段停用，sink 跳过 queueInput，
-     * 默认关不再每块分配+拷贝。单声道保持激活做声道复制
-     * （configure 声明立体声输出，跳过会让下游误读格式）。
-     */
+    /** 真旁路：立体声 + 关闭时整段停用，sink 跳过 queueInput，
+     * 默认关不再每块分配+拷贝。单声道保持激活做声道复制（configure 声明立体声输出，跳过会让下游误读格式）。 */
     override fun isActive(): Boolean {
         if (!super.isActive() || !active) return false
         if (inputAudioFormat.channelCount == 1) return true

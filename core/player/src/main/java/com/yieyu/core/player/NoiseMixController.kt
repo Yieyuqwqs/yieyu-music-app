@@ -25,19 +25,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/**
- * 白噪音混音：音乐播放时叠加一层本地合成底噪（白/粉/棕/雨声），
- * 独立音量，开关/种类/音量持久化，零素材文件。
- *
- * 跟随语义：只在音乐真的在播（isPlaying）时出声；音乐暂停/缓冲
- * 底噪淡出并停写（AudioTrack pause + 线程 park，不占 CPU），
- * 恢复播放淡入。不抢音频焦点——抢了会把音乐本身 duck/暂停，
- * 那就不是混音了；系统混音器负责叠加。
- *
- * 静音靠底噪自己的音量 0 / 淡出到 0，不碰主增益契约。
- * 合成在独立线程逐块写 AudioTrack（同专注噪声的做法），
- * 主线程只改目标音量，不掉帧。
- */
+/** 白噪音混音：音乐播放时叠加一层本地合成底噪（白/粉/棕/雨声），独立音量，开关/种类/音量持久化，
+ * 零素材文件。 */
 @Singleton
 class NoiseMixController @Inject constructor(
     @ApplicationContext context: Context,
@@ -190,9 +179,8 @@ class NoiseMixController @Inject constructor(
             synchronized(this) {
                 if (thread === Thread.currentThread()) {
                     thread = null
-                    // 退出竞态复查：淡出/静默退出途中用户重新打开时，
-                    // ensureThread 看到本线程还活着会直接返回；
-                    // 不在这里补拉新线程，底噪就静默死到下次状态变化
+                    // 退出竞态复查：淡出/静默退出途中用户重新打开时， ensureThread 看到本线程还活着会直接返回；不在这里补拉新线程，
+                    // 底噪就静默死到下次状态变化
                     if (threadWanted) ensureThread()
                 }
             }

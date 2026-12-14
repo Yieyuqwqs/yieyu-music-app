@@ -47,25 +47,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.delay
 
-/**
- * 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。
- *
- * 位置直接读播放页单一时钟 [positionState]（帧级外推+tick 校准，
- * 见 feature/player 的 rememberSmoothPositionState），与进度条/高亮行
- * 同一时钟源。旧实现在这里再用 Animatable 外推一层
- * （target+260ms / 520ms，外推速度只有一半），稳态滞后约 260ms，
- * 是「歌词比进度条慢半拍」的根源，已删除。
- * 只有这个叶子读时钟逐帧重组；每个字形按覆盖率在暗/亮色之间 lerp。
- *
- * 设置接线（读 tokens.settings，两处歌词面自动一致）：
- * - 羽化：字形簇切分 + 量宽累加定位，已唱边界开渐变窗口
- *   （见 LyricFeather，半宽默认字号/14，首字放宽尾字收窄），
- *   宽度 = lyricWordFeatherWidthPercent/100；关时覆盖率硬边；
- * - 波浪：开时按字块拆 FlowRow，唱到的字块 graphicsLayer 上浮再落回，
- *   不改布局尺寸、不触发整行重排；关时单 Text 原路径；
- * - 助唱：[backingRanges] 内的字符用 [backingColor] 上色（调用方按
- *   助唱标记开关决定传不传，关时传空表即普通上色）。
- */
+/** 逐字歌词平滑上色（沉浸歌词与播放页歌词窗共用）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WordByWordText(
@@ -182,13 +164,8 @@ fun WordByWordText(
     }
 }
 
-/**
- * 按字形覆盖率插值上色（等宽兜底版）：无量宽器时每字形
- * 按 1 单位宽定位，羽化数学与量宽版（[annotatedLyricWords]）
- * 同口径。沉浸歌词/歌词窗走量宽版，迷你播放器走本版。
- * [backingRanges]（全文字符下标）内的字形改用 [backingColor]
- * 的亮/暗两档，助唱段与主唱段同进度、异色。
- */
+/** 按字形覆盖率插值上色（等宽兜底版）：无量宽器时每字形按 1 单位宽定位，
+ * 羽化数学与量宽版（[annotatedLyricWords]）同口径。 */
 fun wordedText(
     words: List<LyricWordUi>,
     positionMs: Long,
@@ -209,12 +186,8 @@ fun wordedText(
     backingRanges = backingRanges,
 )
 
-/**
- * 量宽版逐字上色：已唱边界 = 词进度 × 词宽，在词内像素
- * 坐标上移动；每字形按 [lyricFeatherFactor] 覆盖率在
- * 未唱/已唱色之间插值，边界前后半宽内渐变不硬切。
- * [words] 只为取下一词起始推本词结束（时长未知时兜底）。
- */
+/** 量宽版逐字上色：已唱边界 = 词进度 × 词宽，在词内像素坐标上移动；
+ * 每字形按 [lyricFeatherFactor] 覆盖率在未唱/已唱色之间插值，边界前后半宽内渐变不硬切。 */
 private fun annotatedLyricWords(
     layouts: List<LyricWordLayout>,
     words: List<LyricWordUi>,
@@ -272,10 +245,7 @@ private fun annotatedLyricWords(
     }
 }
 
-/**
- * 间奏呼吸点：三个点依次呼吸，强度随动效设置缩放。
- * 动效关掉时静态显示（仍告诉用户「间奏中」，只是不动）。
- */
+/** 间奏呼吸点：三个点依次呼吸，强度随动效设置缩放。动效关掉时静态显示（仍告诉用户「间奏中」，只是不动）。 */
 @Composable
 fun InterludeDots(
     color: Color,
@@ -313,14 +283,7 @@ fun InterludeDots(
     }
 }
 
-/**
- * 入场动画：切歌时歌词整体淡入 + 轻微上浮，走 graphicsLayer 不触发重排。
- * 只对每个歌词面（[surface]）的每首歌演一次：分页 settled 时另一层
- * 不组合，翻回来是全新组合，旧实现每次翻页都重播淡入+上浮，
- * 与分页横滑叠加成歌词上下跳。已演记录按面保留在进程内
- * （同 RetainedListState 的导航级保留口径），切到别的歌再切回来
- * linesKey 已变、照常入场。
- */
+/** 入场动画：切歌时歌词整体淡入 + 轻微上浮，走 graphicsLayer 不触发重排。 */
 @Composable
 fun Modifier.lyricEntrance(linesKey: Any, surface: String = "lyrics"): Modifier {
     val settings = LocalYieYuTokens.current.settings
@@ -363,33 +326,8 @@ private object LyricEntrancePlayed {
     }
 }
 
-/**
- * 歌词焦点层：景深模糊 + 透明度 + 缩放合并在一个
- * graphicsLayer 里（旧实现模糊一层、alpha/scale 又一层，每行两个离屏层）。
- *
- * 梯度（LyricTiming 分档）：当前行 blur=0/alpha=1/缩放略放大，
- * 邻行约 2.8dp/0.5，d2 约 5.5dp/0.35，d3 约 8dp，
- * 距离达到 lyricBlurDistanceLines 封顶 maxDp/0.25。
- * 换行时半径 Animatable 过渡（新当前行糊→清更快、旧行清→糊稍慢），
- * alpha/scale 由调用方以 State 传入，
- * 全部只在 graphicsLayer 阶段读取，不重组行内容。
- * 行位置与交错 ripple 在锚点列（LyricCenter），不在这里叠加。
- *
- * 帧预算：
- * - 半径量化到固定档位 [BLUR_TIERS_DP]，RenderEffect 全局按档缓存复用，
- *   对焦过渡中只在跨档时换 effect，不逐帧新建；
- * - 除当前行外全部真模糊，半径按距离分档封顶 maxDp：
- *   旧实现只给 d<=5，d>=6 突然变清晰——真机截图里远行可读、近行糊，
- *   梯度是反的。成本有界：LazyColumn 只组合可见行（约 9~13 行），
- *   远行共用同一档缓存 RenderEffect，不逐行新建；
- * - [holdRadius]（手动滚动浏览中）：lyricBrowseClearEnabled 开时
- *   半径清零全行清晰找词，停稳 3 秒恢复跟随后
- *   tween 回全梯度；关时手动滚动也保持梯度。当前行恒 0 不受影响；
- * - [instantRadius]（程序滚动跟随中）：等 ripple 级联延迟到点后
- *   半径直接落目标档，与行位移/透明度同口径出发，
- *   滚动动画期间不叠加对焦 tween 的逐帧 effect 切换；
- * - 真模糊走 RenderEffect（API 31+）；24~30 如实降级为透明度+缩放补偿。
- */
+/** 歌词焦点层：景深模糊 + 透明度 + 缩放合并在一个 graphicsLayer 里（旧实现模糊一层、
+ * alpha/scale 又一层，每行两个离屏层）。 */
 @Composable
 fun Modifier.lyricFocusLayer(
     distance: Int,
@@ -494,11 +432,8 @@ private fun quantizeBlurTier(radiusDp: Float): Float {
     }
 }
 
-/**
- * RenderEffect 全局缓存：档位 × 密度最多几十个实例全 App 共用。
- * 旧实现每行一个 remember 缓存，7 行各建一份相同半径的 effect。
- * 只在主线程（graphicsLayer 阶段）访问。
- */
+/** RenderEffect 全局缓存：档位 × 密度最多几十个实例全 App 共用。旧实现每行一个 remember 缓存，
+ * 7 行各建一份相同半径的 effect。只在主线程（graphicsLayer 阶段）访问。 */
 private val blurEffectCache = mutableMapOf<Int, androidx.compose.ui.graphics.RenderEffect>()
 
 private fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffectForTier(

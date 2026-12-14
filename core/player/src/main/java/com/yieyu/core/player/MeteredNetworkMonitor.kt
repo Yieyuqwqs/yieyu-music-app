@@ -8,19 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * 默认网络是否计费（移动数据 / 计费热点）的监听，省流量模式的数据源。
- *
- * 判据用系统 [NetworkCapabilities.NET_CAPABILITY_NOT_METERED] 而不是传输类型：
- * 用户把某个 WiFi 标成计费、或移动网络套餐不限量时，系统的计费标记才是
- * 用户真实意图；只看 TRANSPORT_CELLULAR 会把这两种情况都判反。
- *
- * - 无网络（飞行模式/断网）= 不计费：反正解析不了，恢复联网时回调会重判；
- * - 注册失败（极少数定制 ROM）= 退回只读初值，不让播放器因为监听崩掉；
- * - 回调在系统线程触发，只写 StateFlow，消费方切回主线程处理。
- *
- * ACCESS_NETWORK_STATE 已在 Manifest 声明，这里不新增权限。
- */
+/** 默认网络是否计费（移动数据 / 计费热点）的监听，省流量模式的数据源。 */
 internal class MeteredNetworkMonitor(context: Context) {
 
     private val connectivityManager =

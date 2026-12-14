@@ -33,14 +33,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 播放页两个小节（与设置页同一份存储，不另开状态）：
- * - [LyricOffsetSection]（更多 > 显示）：当前歌歌词整体偏移快速 ± 微调，
- *   复用歌词校准存储（LyricCalibrationStore），即时生效、每首独立保存；
- *   逐行精细校准仍在设置页歌词校准工具。
- * - [NoiseMixSection]（更多 > 音效）：白/粉/棕/雨声合成底噪叠加，
- *   独立音量、开关持久化；音乐暂停时底噪自动淡出停写。
- */
+/** 播放页两个小节（与设置页同一份存储，不另开状态）：[LyricOffsetSection]（更多 > 显示）：
+ * 当前歌歌词整体偏移快速 ± 微调，复用歌词校准存储（LyricCalibrationStore）。 */
 
 @HiltViewModel
 class LyricOffsetViewModel @Inject constructor(

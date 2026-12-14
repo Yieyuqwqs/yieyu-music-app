@@ -7,18 +7,8 @@ import com.yieyu.core.nativebridge.NativeHires
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * 升频（Hi-Res）音频处理器：把 PCM16 从源采样率重采样到更高输出率。
- *
- * 为什么自己做：系统的 AudioTrack 只做廉价线性插值，把 44.1k 标成 192k
- * 只是改标签，高频反而更容易镜像折叠。内核实现在 `dsp/hires.h`：
- * 多相 Blackman 窗 sinc（48 抽头 / 相位），每相位归一化到 DC=1。
- *
- * 行为约定：
- * - 关（targetRate = 0）或目标不高于源 → 逐字节直通，一个样本都不动；
- * - 开了 → configure 返回新的 AudioFormat，sink 会按新采样率打开；
- * - 换歌/seek 会重建会话，处理器内部会重置历史，不会把上一首的尾巴带进来。
- */
+/** 升频（Hi-Res）音频处理器：把 PCM16 从源采样率重采样到更高输出率。为什么自己做：
+ * 系统的 AudioTrack 只做廉价线性插值，把 44.1k 标成 192k 只是改标签，高频反而更容易镜像折叠。 */
 class HiresAudioProcessor : BaseAudioProcessor() {
 
     /** 目标输出率；0 = 关闭。改这个值要在下一次 configure 才生效 */

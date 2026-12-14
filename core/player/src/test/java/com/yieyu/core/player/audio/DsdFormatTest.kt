@@ -8,10 +8,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * DSD 容器解析单测：合成 DSF/DFF 文件钉住头解析、时长、标签与
- * 损坏文件报错（不崩）。字节布局按 DSF/DSDIFF 规范手写。
- */
+/** DSD 容器解析单测：合成 DSF/DFF 文件钉住头解析、时长、
+ * 标签与损坏文件报错（不崩）。字节布局按 DSF/DSDIFF 规范手写。 */
 class DsdFormatTest {
 
     // ------------------------------------------------------------ DSF 合成

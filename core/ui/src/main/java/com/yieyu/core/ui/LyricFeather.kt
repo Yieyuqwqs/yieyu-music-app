@@ -6,25 +6,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import java.text.BreakIterator
 
-/**
- * 逐字扫光羽化（借鉴坤音 / music-lyric-player 的 mask 羽化法，
- * 只借方法不抄代码）。
- *
- * 旧实现逐 UTF-16 字符上色：代理对、组合符、ZWJ emoji 会被
- * 切碎，且已唱/未唱边界是整字硬切色，字号越大跳变越明显。
- *
- * 羽化法三步：
- * 1. 字形簇切分（[lyricGraphemes]）：BreakIterator 切分后
- *    再合并 ZWJ 链/肤色/变体选择符/国旗对，任何字形不切碎；
- * 2. 量宽累加（[measureLyricWords]）：每字形实测宽累加定位，
- *    结果由调用方 remember 缓存，逐帧只换色不重测；
- * 3. 边界渐变窗口（[lyricFeatherFactor]）：已唱边界按词进度
- *    在词宽上移动，字形点亮比例 = 边界对字形跨度的覆盖率，
- *    边界前后各扩一个羽化半宽（默认字号/14 ≈ 0.071em，
- *    首字形放宽 1.5 倍、尾字形收窄 0.5 倍）smoothstep 渐变，
- *    相邻字形在边界到达前微微预亮，扫光连续流动不硬切。
- * 颜色仍是用户选的已唱/未唱色，无框无盒。
- */
+/** 逐字扫光羽化（借鉴坤音 / music-lyric-player 的 mask 羽化法，只借方法不抄代码）。 */
 
 /** 一个字形簇：[text] 为完整簇，[startOffset] 为全文字符下标 */
 data class LyricGrapheme(val text: String, val startOffset: Int)
@@ -52,11 +34,8 @@ fun lyricGraphemes(text: String): List<LyricGrapheme> {
     return clusters
 }
 
-/**
- * 后簇是否应并入前簇：BreakIterator 在部分平台会把 ZWJ 链、
- * 肤色、变体选择符、国旗对切开，这里按码点类别合并兜底，
- * 口径与 scripts/test_logic.py 的 lyric_graphemes 镜像一致。
- */
+/** 后簇是否应并入前簇：BreakIterator 在部分平台会把 ZWJ 链、肤色、变体选择符、国旗对切开，
+ * 这里按码点类别合并兜底。 */
 private fun joinsPrevious(cluster: String, previous: String): Boolean {
     val first = cluster.codePointAt(0)
     val type = Character.getType(first)
@@ -94,10 +73,8 @@ fun lyricFeatherEdgeFactor(indexInWord: Int, graphemeCount: Int): Float = when {
     else -> 1f
 }
 
-/**
- * 羽化半宽（px）：基准档（用户羽化宽度 50%）为字号/14
- * ≈ 0.071em；宽度百分比按比例缩放，0% 即硬边（半宽 0）。
- */
+/** 羽化半宽（px）：基准档（用户羽化宽度 50%）为字号/14 ≈ 0.071em；宽度百分比按比例缩放，
+ * 0% 即硬边（半宽 0）。 */
 fun lyricFeatherHalfWidthPx(
     fontSizePx: Float,
     featherFraction: Float,
@@ -107,13 +84,8 @@ fun lyricFeatherHalfWidthPx(
     (featherFraction.coerceIn(0f, 1f) * 2f) *
     lyricFeatherEdgeFactor(indexInWord, graphemeCount)
 
-/**
- * 字形点亮比例 0..1：已唱边界 [boundaryPx] 对字形跨度
- * [[startPx], [startPx]+[widthPx]] 的覆盖率，边界前后各扩
- * [halfWidthPx] 羽化，覆盖比例 smoothstep 渐变。
- * 边界未到字形前半宽恒 0（不预亮远字）、越过后半宽恒 1
- * （唱完不差一口气）；单字形词唱到中点恰半亮。
- */
+/** 字形点亮比例 0..1：已唱边界 [boundaryPx] 对字形跨度[[startPx], [
+ * startPx]+[widthPx]] 的覆盖率，边界前后各扩[halfWidthPx] 羽化。 */
 fun lyricFeatherFactor(
     startPx: Float,
     widthPx: Float,
@@ -153,12 +125,8 @@ data class LyricWordLayout(
     val widthPx: Float,
 )
 
-/**
- * 量宽累加：逐字形测前缀宽取差（保留整形/连字的影响，
- * 不逐字形孤立量宽），字形起始 = 前缀宽累加。
- * 调用方 remember 缓存本结果（键 = 词表/字号/字体），
- * 播放逐帧只按进度换色，绝不每帧重测整行。
- */
+/** 量宽累加：逐字形测前缀宽取差（保留整形/连字的影响，不逐字形孤立量宽），
+ * 字形起始 = 前缀宽累加。调用方 remember 缓存本结果（键 = 词表/字号/字体），播放逐帧只按进度换色，绝不每帧重测整行。 */
 fun measureLyricWords(
     words: List<LyricWordUi>,
     measurer: TextMeasurer,
@@ -199,11 +167,8 @@ fun measureLyricWords(
     }
 }
 
-/**
- * 等宽兜底布局（无量宽器时用，如迷你播放器逐字高亮）：
- * 每字形宽 1 单位、字号按 1 单位计，羽化口径与量宽版一致，
- * 只是边界按字形个数推进而非像素。
- */
+/** 等宽兜底布局（无量宽器时用，如迷你播放器逐字高亮）：每字形宽 1 单位、字号按 1 单位计，羽化口径与量宽版一致，
+ * 只是边界按字形个数推进而非像素。 */
 fun equalWidthLyricWords(words: List<LyricWordUi>): List<LyricWordLayout> {
     var globalOffset = 0
     return words.mapIndexed { wordIndex, word ->

@@ -29,52 +29,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 前台媒体通知：**纯系统 MediaStyle，不自绘 RemoteViews**。
- *
- * ## 为什么删掉自绘版式（根因，不是偏好）
- * 旧实现用 `setCustomContentView` + `setStyle(null)` 顶掉 MediaStyle，
- * 等于主动放弃系统媒体模板：锁屏/状态栏拿到的是一个写死深蓝底
- * （`#FF1B2233`）+ 白字的普通通知，与系统深浅色、动态取色、Android 13+
- * 媒体面板全部脱节；展开态的进度条与收藏按钮恒为 GONE，只剩一块空高；
- * 封面只有 52dp 且没图时画一个灰圆占位。系统模板本来就处理了
- * 大封面、紧凑三动作、进度插值、锁屏排版与各 ROM 的适配，
- * 自绘只是在每个维度上都做得更差。删除自绘、把数据喂对，是唯一的修法。
- *
- * ## 这里负责喂对的数据
- * - 文案层级：歌名=标题、歌手=正文、专辑=副行（[NotificationPaint]）
- * - 大图：`setLargeIcon` 封面位图；artworkUri 是缓存原图的 content URI
- *   或远程原图 URL（字节不走 Binder），按 URI/文件解码全尺寸原图；
- *   内嵌 artworkData 只作封顶兜底。异步取到经服务受保护入口更新通知——
- *   当前曲的封面第一次播放也能补上，不用等重播，也不换 MediaItem 打断播放
- * - 强调色：封面取色（[NotificationPaint.accentColor]）+ `setColorized(true)`，
- *   没封面退回主题默认强调色；不支持 colorized 的 ROM 自动忽略，不崩
- * - 三动作恒定齐全（上一首/播放暂停/下一首），紧凑态全显示（0,1,2）；
- *   单曲队列时上一首=重播本曲、下一首无操作，与播放页/MiniPlayer 一致
- * - 进度不自己刷：MediaSession 的 PlaybackState 带 position+speed，
- *   系统媒体模板/面板自己插值（每秒重建通知是耗电与卡顿源）
- *
- * ## 与蓝牙歌词模式的关系
- * 这里读的是 MediaItem 的**原始** metadata，歌词借栏只发生在
- * CarLyricMetadataPlayer 对会话外报的那一层（蓝牙/车机/系统媒体面板）。
- * 两处数据源不同、互不打架：通知副标题恒为歌手，歌词模式语义不变。
- * 附带好处：逐句歌词变化不会触发通知重建（节流指纹不含歌词行）。
- *
- * 线程：createNotification 在主线程被 media3 调用；解码只在封面变化时
- * 发生一次并缓存，异步取图在 IO/Default 完成、回主线程请求服务重发。
- */
+/** 前台媒体通知：纯系统 MediaStyle，不自绘 RemoteViews。 */
 class YieyuMediaNotificationProvider(
     private val context: Context,
     private val artworkCache: ArtworkCache,
     private val artworkSource: ArtworkSource,
-    /**
-     * 需要重发通知时回调服务走 media3 的受保护入口
-     * （PlaybackService.updateNotificationSafely），**绝不直调**
-     * MediaNotification.Provider.Callback.onNotificationChanged：
-     * 那条链绕过 media3 内部对 ForegroundServiceStartNotAllowedException
-     * 的捕获，后台封面下载完成一回调就 startForegroundService 被系统
-     * 拒绝、整进程崩（2026-12-12 真机崩溃日志，栈顶正是封面协程）。
-     */
+    /** 需要重发通知时回调服务走 media3 的受保护入口（PlaybackService.
+     * updateNotificationSafely）。 */
     private val requestNotificationUpdate: () -> Unit = {},
 ) : MediaNotification.Provider {
 
@@ -144,29 +105,16 @@ class YieyuMediaNotificationProvider(
     val hasPostedNotification: Boolean
         get() = lastRequest != null
 
-    /**
-     * 事件驱动的幂等重发（亮屏/解锁/再次点播时由 PlaybackService 调用）：
-     * 国产 ROM 会在息屏期间把低优先级媒体通知从锁屏/状态栏清掉，或用户在
-     * Android 14+ 划掉了前台服务通知——歌还在放，但播放状态没变，
-     * media3 不会自己再发一次，于是锁屏控制一直缺席到下一次切歌。
-     *
-     * 重发经服务走 media3 受保护入口（见构造参数注释）：指纹没变时
-     * [createNotification] 直接返回缓存的同一通知对象、同 ID 更新，
-     * 不重建、不闪烁、不响铃（onlyAlertOnce）；语义变了才重建一次。
-     * 还没发过通知（没播过）时无事可做，返回 false。
-     */
+    /** 事件驱动的幂等重发（亮屏/解锁/再次点播时由 PlaybackService 调用）：
+     * 国产 ROM 会在息屏期间把低优先级媒体通知从锁屏/状态栏清掉。 */
     fun refresh(): Boolean {
         lastRequest ?: return false
         requestNotificationUpdate()
         return true
     }
 
-    /**
-     * 前台化被系统拒绝时的降级：同一条 MediaStyle 通知按普通通知发出，
-     * 锁屏/通知栏播控还在，只是不占前台服务。等用户回到前台手势点播，
-     * media3 下一次状态事件会正常前台化接管同 ID 通知。
-     * 还没发过通知时无事可做；发出失败也静默（降级路径不许再崩）。
-     */
+    /** 前台化被系统拒绝时的降级：同一条 MediaStyle 通知按普通通知发出，锁屏/通知栏播控还在，
+     * 只是不占前台服务。 */
     fun postPlainNotification() {
         val request = lastRequest ?: return
         runCatching {
@@ -184,12 +132,8 @@ class YieyuMediaNotificationProvider(
         }
     }
 
-    /**
-     * 手动 startForegroundService 的占位通知（与正式通知同 ID）：
-     * 服务在 onStartCommand 同步 startForeground 兑现 5 秒契约，
-     * media3 真播起来后用带播控的正式通知替换同一槽位，
-     * 不留第二条。文案给当前曲，解析窗口内锁屏也不是空白。
-     */
+    /** 手动 startForegroundService 的占位通知（与正式通知同 ID）：
+     * 服务在 onStartCommand 同步 startForeground 兑现 5 秒契约。 */
     fun foregroundPlaceholder(
         title: String?,
         artist: String?,
@@ -250,9 +194,8 @@ class YieyuMediaNotificationProvider(
             .setContentText(content.text)
             .setSubText(content.subText)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            // 不能用 PRIORITY_LOW：国产 ROM 把低优先级当「静默通知」，
-            // 无状态栏图标、锁屏不显示、息屏后被清掉且不再回来（真机 bug）。
-            // 不打扰靠渠道级无声/无震动 + onlyAlertOnce，不靠降优先级。
+            // 不能用 PRIORITY_LOW：国产 ROM 把低优先级当「静默通知」，无状态栏图标、锁屏不显示、
+            // 息屏后被清掉且不再回来（真机 bug）。不打扰靠渠道级无声/无震动 + onlyAlertOnce，不靠降优先级。
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             // 播放中不可划掉（防锁屏清理/一键清除误杀播控）；暂停后可划，
@@ -302,9 +245,7 @@ class YieyuMediaNotificationProvider(
         return builder.build()
     }
 
-    /**
-     * 构建包一层：**抛异常也不能没有通知**。失败降级为同模板的最小通知。
-     */
+    /** 构建包一层：抛异常也不能没有通知。失败降级为同模板的最小通知。 */
     private fun safeBuild(
         mediaSession: MediaSession,
         actionFactory: MediaNotification.ActionFactory,
@@ -370,10 +311,8 @@ class YieyuMediaNotificationProvider(
             .build()
     }
 
-    /**
-     * 通知点击进播放页：优先 sessionActivity（PlaybackService 已塞
-     * EXTRA_OPEN_PLAYER）；兜底自建时同样带上，契约只有一个版本。
-     */
+    /** 通知点击进播放页：优先 sessionActivity（PlaybackService 已塞 EXTRA_
+     * OPEN_PLAYER）；兜底自建时同样带上，契约只有一个版本。 */
     private fun contentIntent(mediaSession: MediaSession): PendingIntent? =
         mediaSession.sessionActivity ?: context.packageManager
             .getLaunchIntentForPackage(context.packageName)
@@ -390,12 +329,7 @@ class YieyuMediaNotificationProvider(
 
     // ---------------------------------------------------------------- 封面
 
-    /**
-     * 当前封面的缓存键：字节指纹优先，其次 URL；都没有就是没封面。
-     * 指纹只采样（长度 + 均匀 32 点）：createNotification 在主线程被
-     * media3 按状态变化频繁调用，对整张封面 contentHashCode 是
-     * 每次几百 KB 的主线程扫描，与播放状态广播抢主线程。
-     */
+    /** 当前封面的缓存键：字节指纹优先，其次 URL；都没有就是没封面。 */
     private fun artworkKeyOf(metadata: MediaMetadata?): String? = when {
         metadata?.artworkData?.isNotEmpty() == true -> {
             val data = metadata.artworkData!!
@@ -411,11 +345,8 @@ class YieyuMediaNotificationProvider(
         else -> metadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() }?.let { "uri:$it" }
     }
 
-    /**
-     * 取已就绪的封面（不触发网络）：字节在 metadata 里就解码一次并缓存，
-     * URL 封面只认异步加载已完成的那张。都没就绪返回 null——
-     * 系统模板无大图时排版依然标准，不画占位假图。
-     */
+    /** 取已就绪的封面（不触发网络）：字节在 metadata 里就解码一次并缓存，
+     * URL 封面只认异步加载已完成的那张。都没就绪返回 null——系统模板无大图时排版依然标准，不画占位假图。 */
     private fun artworkOf(metadata: MediaMetadata?): Artwork? {
         val key = artworkKeyOf(metadata) ?: return null
         artworkEntry?.takeIf { it.first == key }?.let { return it.second }
@@ -423,11 +354,8 @@ class YieyuMediaNotificationProvider(
         return decodeArtwork(data)?.also { artworkEntry = key to it }
     }
 
-    /**
-     * 封面只有 URL、还没图时异步补：走现有 ArtworkCache（磁盘命中或下载），
-     * 到了且仍是当前曲就失效节流指纹、经服务受保护入口让 media3 换上新通知。
-     * 同 URL 不重复起任务；换歌后旧任务的结果靠 mediaId+URL 双校验丢弃。
-     */
+    /** 封面只有 URL、还没图时异步补：走现有 ArtworkCache（磁盘命中或下载），到了且仍是当前曲就失效节流指纹、
+     * 经服务受保护入口让 media3 换上新通知。 */
     private fun loadArtworkIfMissing(player: Player, metadata: MediaMetadata?) {
         val url = metadata?.artworkUri?.toString()?.takeIf { it.isNotBlank() } ?: return
         val key = "uri:$url"
@@ -498,13 +426,7 @@ class YieyuMediaNotificationProvider(
         decodeArtwork(bytes)
     }.getOrNull()
 
-    /**
-     * 采样解码到大图尺寸 + 缩略采样取色；坏字节返回 null 而不是抛。
-     * 最长边封顶 [ARTWORK_TARGET_PX]：此前采样只保证 ≤2048，
-     * 2000x2000 原图整张解码成 15.6MB 位图挂进通知 parcel 与
-     * 单条目缓存——通知/锁屏 1024 足够（金标口径），UI 原图不动。
-     * ≤1024 的原图不缩放不降质。
-     */
+    /** 采样解码到大图尺寸 + 缩略采样取色；坏字节返回 null 而不是抛。 */
     private fun decodeArtwork(data: ByteArray): Artwork? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
@@ -539,10 +461,6 @@ class YieyuMediaNotificationProvider(
 
     private fun createChannel() {
         // 渠道被用户关成"无"时同 ID 救不回来（见 ChannelGuard），这里只保证存在。
-        // IMPORTANCE_DEFAULT 而非 LOW：LOW 在国产 ROM 上是「静默通知」，
-        // 无状态栏图标、锁屏不显示、息屏清理后消失（真机 bug 根因之一）。
-        // 不响铃不震动由 ChannelGuard 的渠道级 setSound(null)+关震动保证，
-        // 与重要性无关；同 ID 更新 + onlyAlertOnce 也不会反复打扰。
         ChannelGuard.ensure(
             context = context,
             channelId = CHANNEL_ID,
@@ -555,9 +473,8 @@ class YieyuMediaNotificationProvider(
     }
 
     companion object {
-        // v2：旧渠道若被用户关成 NONE，同 ID 重建恢复原设置救不回来，只能迁新 ID 一次
-        // v3：v2 是 IMPORTANCE_LOW，国产 ROM 当静默通知藏锁屏/状态栏；
-        // 已存在渠道的重要性程序改不了，只能再迁一次新 ID（同 v2 的教训）
+        // v2：旧渠道若被用户关成 NONE，同 ID 重建恢复原设置救不回来，只能迁新 ID 一次 v3：
+        // v2 是 IMPORTANCE_LOW，国产 ROM 当静默通知藏锁屏/状态栏；已存在渠道的重要性程序改不了。
         const val CHANNEL_ID = "yieyu_playback_v3"
         private val LEGACY_CHANNEL_IDS = listOf("yieyu_playback", "yieyu_playback_v2")
         const val NOTIFICATION_ID = 1001

@@ -26,14 +26,8 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import java.util.Locale
 
-/**
- * 多段压缩小板块（更多 > 音效）：四段压缩 + 激励器。
- *
- * 大板块→小板块的层级：开关与预设在第一层，手动段增益/阈值收在
- * 「手动调节」展开层里，不把八根推子平铺进音效页。预设数值从内核
- * 预设表读回（唯一数据源），手改任一推子自动变「自定义」。
- * so 不可用时如实标注，预设芯片禁用，不拿假数值糊过去。
- */
+/** 多段压缩小板块（更多 > 音效）：四段压缩 + 激励器。大板块→小板块的层级：开关与预设在第一层，
+ * 手动段增益/阈值收在「手动调节」展开层里，不把八根推子平铺进音效页。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MultibandSection(

@@ -82,14 +82,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 歌词视频分享：选起始行 + 时长档位，MediaCodec 编码 H.264 MP4
- * （720×1280 竖屏，封面模糊背景 + 当前行大字 + 前后行弱显 + 进度条）。
- *
- * 如实边界：视频无声——本机没有这首歌的音频文件可混流（在线直链不落盘），
- * UI 明说，不冒充带声音的 MV。编码失败把真实原因显示出来，不假装成功。
- * 进度逐帧回调，可取消（取消删掉半成品文件）。
- */
+/** 歌词视频分享：选起始行 + 时长档位，MediaCodec 编码 H.264 MP4 （720×1280 竖屏，
+ * 封面模糊背景 + 当前行大字 + 前后行弱显 + 进度条）。 */
 @Composable
 fun LyricVideoDialog(
     state: PlayerUiState,
@@ -320,11 +314,8 @@ private const val VIDEO_WIDTH = 720
 private const val VIDEO_HEIGHT = 1280
 private const val VIDEO_BITRATE = 2_500_000
 
-/**
- * 编码主循环（Default 线程调用）：逐帧 Canvas 绘制 → YUV420 → MediaCodec
- * H.264 → MediaMuxer MP4。PTS 由帧号决定，与编码速度无关。
- * 取消或失败都删半成品并抛错，调用方如实展示。
- */
+/** 编码主循环（Default 线程调用）：逐帧 Canvas 绘制 → YUV420 → MediaCodec
+ * H.264 → MediaMuxer MP4。 */
 internal suspend fun encodeLyricVideo(
     context: Context,
     song: Song,

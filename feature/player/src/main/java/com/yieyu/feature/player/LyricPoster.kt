@@ -73,14 +73,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 歌词海报分享：选一行歌词（默认当前行）生成图片卡。
- *
- * 背景优先用用户自定义主题背景图，其次专辑封面，都没有就用封面色渐变；
- * 背景做模糊（缩小再放大）+ 暗化，歌词行居中，底部歌名/歌手。
- * 字体族与行距跟随歌词字体设置。分享走 FileProvider，保存走 MediaStore
- * 写入 Pictures/YieYuMusic（这是写图片，不是扫描本地媒体）。
- */
+/** 歌词海报分享：选一行歌词（默认当前行）生成图片卡。背景优先用用户自定义主题背景图，其次专辑封面，都没有就用封面色渐变；
+ * 背景做模糊（缩小再放大）+ 暗化，歌词行居中，底部歌名/歌手。 */
 @Composable
 fun LyricPosterDialog(
     state: PlayerUiState,

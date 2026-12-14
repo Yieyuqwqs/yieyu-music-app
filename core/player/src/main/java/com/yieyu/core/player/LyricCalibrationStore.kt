@@ -9,18 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * 歌词校准的持久化（每首歌一份，键 = source|id 复合键）。
- *
- * 内存里只留「当前正在校准/播放的这一首」的校准值 + 版本号，
- * 不把全部歌曲的校准装进内存（内存小）；落盘用 SharedPreferences
- * 一歌一条紧凑编码（见 [LyricCalibration.encode]）。
- *
- * [revision] 每改一次 +1：NowPlayingLyricStore 订阅它，
- * 校准拖动时歌词快照立刻按新偏移重算，播放页/桌面歌词/推送
- * 全部跟随，不用切歌才生效。拖动中只改内存（[update] persist=false），
- * 松手再落盘，避免拖动事件率把磁盘写爆。
- */
+/** 歌词校准的持久化（每首歌一份，键 = source|id 复合键）。 */
 @Singleton
 class LyricCalibrationStore @Inject constructor(
     @ApplicationContext context: Context,
@@ -47,11 +36,8 @@ class LyricCalibrationStore @Inject constructor(
         return loaded
     }
 
-    /**
-     * 更新某首歌的校准。identity（全零）直接删条目，不留垃圾键。
-     * @param persist false = 拖动中的实时预览，只改内存+发 revision；
-     *   松手时以 true 再调一次落盘。
-     */
+    /** 更新某首歌的校准。identity（全零）直接删条目，不留垃圾键。@param persist false
+     * = 拖动中的实时预览，只改内存+发 revision；松手时以 true 再调一次落盘。 */
     fun update(songKey: String, calibration: LyricCalibration, persist: Boolean = true) {
         val normalized = calibration.normalized()
         cachedKey = songKey
@@ -80,10 +66,8 @@ class LyricCalibrationStore @Inject constructor(
         .sorted()
         .joinToString("\n")
 
-    /**
-     * 备份恢复：逐行验编码（解码为 identity 的脏行丢弃），
-     * 整份替换现有校准；发 revision 让当前歌词立刻按新偏移重算。
-     */
+    /** 备份恢复：逐行验编码（解码为 identity 的脏行丢弃），整份替换现有校准；
+     * 发 revision 让当前歌词立刻按新偏移重算。 */
     fun importText(text: String) {
         val editor = prefs.edit().clear()
         text.lineSequence().forEach { line ->

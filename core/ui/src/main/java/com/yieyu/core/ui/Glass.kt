@@ -16,24 +16,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
 
-/**
- * 玻璃面：真毛玻璃（背景模糊采样）+ 半透明色底 + 细描边 + 顶部高光。
- *
- * 背景模糊走 [glassBackdrop]：采样全 App 背景层（背景图/水墨/播放页流体）
- * 并在卡片区域内模糊，玻璃透明度与模糊半径都是用户在外观设置里调的值。
- * API < 31 / 半径关掉 / 没有登记背景层时降级为半透明底并自动加重底色，
- * 文字对比度不回退（见 [resolvedGlassAlpha]）。
- *
- * @param backdrop 是否采样背景模糊。弹窗/底部菜单是独立窗口，
- *   窗口坐标与背景层对不齐，必须传 false 走加重底色路径。
- * 调用方仍可传 tint/alpha 覆盖。注意模糊采样+描边本身就是可见的
- * 玻璃面：要真透明（如底部播放栏）不要用本组件，直接裸排内容。
- *
- * 结构口径：模糊采样 + 色底 + 高光渐变 + 描边全部挂在外层 Box 的
- * Modifier 链上（drawBehind 顺序即叠放顺序），不再为每层各建一个
- * matchParentSize 子 Box——旧结构每张玻璃面多 3 个布局节点，
- * MiniPlayer/评论层/播放页每帧布局绘制都白付一轮。
- */
+/** 玻璃面：真毛玻璃（背景模糊采样）+ 半透明色底 + 细描边 + 顶部高光。 */
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
@@ -70,9 +53,8 @@ fun GlassSurface(
     Box(
         modifier = modifier
             .clip(shape)
-            // 模糊采样层：只占玻璃面本身，成本与面积成正比；
-            // 挂在外层链上与旧 matchParentSize 子 Box 同 bounds
-            // （调用方 padding 在链首，采样区不含 padding，与旧一致）
+            // 模糊采样层：只占玻璃面本身，成本与面积成正比；挂在外层链上与旧 matchParentSize 子 Box
+            // 同 bounds （调用方 padding 在链首，采样区不含 padding，与旧一致）
             .then(if (blurOn) Modifier.glassBackdrop(shape) else Modifier)
             .drawBehind {
                 drawRect(tintColor)

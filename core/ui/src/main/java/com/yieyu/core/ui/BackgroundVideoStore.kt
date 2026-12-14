@@ -27,11 +27,8 @@ sealed interface BackgroundVideoImportResult {
     data class Failure(val message: String) : BackgroundVideoImportResult
 }
 
-/**
- * 动态视频壁纸导入：选视频后单次打开流复制进私有目录（不依赖 Uri 授权存活），
- * 抽首帧作海报（低电量/省电/后台/解码失败静态兜底 + 亮度采样决定文字深浅）。
- * 默认关，用户在主题与背景子页主动导入才启用；耗电高于静态图，UI 如实标注。
- */
+/** 动态视频壁纸导入：选视频后单次打开流复制进私有目录（不依赖 Uri 授权存活），
+ * 抽首帧作海报（低电量/省电/后台/解码失败静态兜底 + 亮度采样决定文字深浅）。 */
 @Singleton
 class BackgroundVideoStore @Inject constructor(
     @ApplicationContext private val context: Context,

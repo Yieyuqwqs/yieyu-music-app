@@ -4,17 +4,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/**
- * 全屏流体可视化的粒子场（纯逻辑，无 Compose 依赖，可单测）。
- *
- * 数据源是既有 spectrum tap（32 bins，约 20fps）；这里在帧间做
- * 平滑插值 + 粒子积分，画面以显示器刷新率（封顶 60fps）流动，
- * 不新增采样、不碰音频链。
- *
- * 内存/帧预算：粒子状态全部是固定大小 FloatArray，step() 零分配；
- * 粒子数按画质档封顶（省电档减半），绘制侧单 Canvas 逐颗画线，
- * 不建 Path 对象池之外的任何每帧对象。
- */
+/** 全屏流体可视化的粒子场（纯逻辑，无 Compose 依赖，可单测）。 */
 class FluidField(val particleCount: Int) {
 
     // 归一化坐标 [0,1)，绘制时乘画布尺寸；速度单位是「画布宽/秒」
@@ -59,11 +49,8 @@ class FluidField(val particleCount: Int) {
 
     fun bandOf(index: Int): Float = bandFrac[index]
 
-    /**
-     * 推进一步。[dtSec] 是帧间隔（调用方封顶，卡顿回来不瞬移）；
-     * [bins] 是最新频谱（长度任意，内部重采样到 [BIN_COUNT]）；
-     * [pulse] 是节拍脉冲 0..1（鼓点时给粒子一个径向冲击）。
-     */
+    /** 推进一步。[dtSec] 是帧间隔（调用方封顶，卡顿回来不瞬移）；[bins] 是最新频谱（长度任意，
+     * 内部重采样到 [BIN_COUNT]）；[pulse] 是节拍脉冲 0..1（鼓点时给粒子一个径向冲击）。 */
     fun step(dtSec: Float, bins: FloatArray, pulse: Float) {
         val dt = dtSec.coerceIn(0f, MAX_DT_SEC)
         if (dt <= 0f) return
@@ -162,10 +149,8 @@ class FluidField(val particleCount: Int) {
     }
 }
 
-/**
- * 可视化画质档：帧率封顶与粒子数。
- * 省电模式/低电量自动降档（30fps + 粒子减半），不让可视化变成耗电大户。
- */
+/** 可视化画质档：帧率封顶与粒子数。省电模式/低电量自动降档（30fps + 粒子减半），
+ * 不让可视化变成耗电大户。 */
 enum class FluidQuality(val particleCount: Int, val minFrameIntervalMs: Long) {
     FULL(particleCount = 260, minFrameIntervalMs = 16L),
     POWER_SAVER(particleCount = 120, minFrameIntervalMs = 33L),

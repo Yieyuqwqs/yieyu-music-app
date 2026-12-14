@@ -38,16 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 全屏流体可视化：频谱驱动粒子流场，点按任意处退出。
- *
- * 帧预算：只在本叶子内 withFrameNanos 循环并按画质档节流
- * （满档封顶约 60fps、省电档 30fps），整页不重组；粒子积分
- * 零分配（见 [FluidField]）。暂停时频谱衰减到 0，粒子缓停，
- * 能量归零后停止推进（只等频谱变化唤醒），不空转耗电。
- * 省电降级：系统省电模式或低电量未充电时自动 30fps + 粒子减半，
- * 界面角落如实标注当前档位。
- */
+/** 全屏流体可视化：频谱驱动粒子流场，点按任意处退出。 */
 @Composable
 fun FluidVisualizer(
     spectrumFlow: StateFlow<FloatArray>,

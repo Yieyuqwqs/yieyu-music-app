@@ -10,9 +10,15 @@ import android.os.Build
 import android.content.Intent as AndroidIntent
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.util.Log
+import android.view.Choreographer
 import android.view.TextureView
+import android.widget.ImageView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
@@ -37,7 +43,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -50,33 +55,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.yieyu.core.domain.model.ThemeSettings
+import com.yieyu.core.domain.util.BackgroundImageMagic
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/**
- * 全 App 背景：根布局铺一层，所有 Tab / 播放页 / MiniPlayer 区域共用。
- *
- * - 用户设了背景图：图片铺满（可模糊）+ 遮罩压暗/压亮（有下限，保文字对比度）；
- * - 没设图：强调色渐变底 + 水墨远山飘雪（颜色随深浅文字模式走）。
- *
- * 模糊走 Modifier.blur（API 31+ 真模糊）；24~30 无此能力，
- * 自动加重遮罩补偿，不假装有模糊。
- *
- * 同时把背景层登记为真毛玻璃的采样源（[captureGlassBackdrop]）：
- * 卡片/底栏/MiniPlayer 在自己区域内采样这层并模糊，见 BackdropGlass.kt。
- * 只录背景本身，前景内容是兄弟节点不进采样层。
- *
- * 焦点/缩放/漂移（v5）：焦点先走图片 alignment 裁切（zoom=1 时也生效），
- * 缩放与漂移走内层 graphicsLayer 平移+放大，平移量钳在「不露边」余量内。
- * 漂移只在 [driftActive]（播放中）且 App 在前台、非省电模式时跑，
- * 相位量化到约 8fps 且只在 graphicsLayer 里读，根布局不逐帧重组；
- * 玻璃采样层不跟漂移重录（模糊后 ±2% 偏移不可见，省全屏重录）。
- *
- * @param driftActive 外部给的漂移许可（播放页/根布局传播放意图）；默认 true。
- */
+/** 全 App 背景：根布局铺一层，所有 Tab / 播放页 / MiniPlayer 区域共用。 */
 @Composable
 fun AppBackground(
     settings: ThemeSettings = ThemeSettings(),
@@ -169,24 +155,15 @@ fun AppBackground(
                             verticalBias = settings.backgroundFocusY * 2f - 1f,
                         ),
                         onSuccess = { imageVersion++ },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (blurSupported && tokens.blurRadius > 0.dp) {
-                                    Modifier.blur(tokens.blurRadius)
-                                } else {
-                                    Modifier
-                                },
-                            ),
+                        // 背景保持清晰不模糊：只歌词字体做景深羽化
+                        modifier = Modifier.fillMaxSize(),
                     )
                     // 遮罩：下限已在 ThemeSettings.normalized 里钳住；
                     // 低版本没模糊时再多压一层，文字才不跟图片细节打架
-                    val scrim = if (blurSupported) {
-                        tokens.scrimAlpha
-                    } else {
-                        // 上限取 1 而非滑杆上限：兜底遮罩可达
-                        // MAX_REQUIRED_SCRIM_ALPHA，不能被这层钳回去
-                        (tokens.scrimAlpha + 0.15f).coerceAtMost(1f)
+                    // 低版本无玻璃模糊时多压一层遮罩保可读（背景本身不糊）
+                    val scrim = when (blurSupported) {
+                        true -> tokens.scrimAlpha
+                        false -> (tokens.scrimAlpha + 0.15f).coerceAtMost(1f)
                     }
                     Box(
                         Modifier
@@ -198,11 +175,36 @@ fun AppBackground(
                 }
             }
         }
-        if (videoPath != null) {
+        // 动态壁纸总开关关：停解码露首帧/静态图，文件保留
+        val dynamicOn = settings.dynamicWallpaperEnabled
+        val powerOk = when (settings.dynamicWallpaperPowerSaveEnabled) {
+            true -> !powerSave && !lowBattery
+            false -> true
+        }
+        val dynamicPlaying = dynamicOn && foreground && powerOk
+        // 动图（GIF/动态 WebP）走系统 ImageDecoder，静态层在下兜底
+        val animatedPath = imageCandidate?.takeIf { path ->
+            dynamicOn && videoPath == null && isAnimatedImageFile(path)
+        }
+        animatedPath?.let { path ->
+            AnimatedWallpaperLayer(
+                path = path,
+                playing = dynamicPlaying,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(tokens.scrimColor.copy(alpha = tokens.scrimAlpha)),
+            )
+        }
+        videoPath?.takeIf { dynamicOn }?.let { videoPath ->
             // 全 App 共用一层：根布局只建一次，不随页面/转场重建、不参与布局
             VideoWallpaperLayer(
                 videoPath = videoPath,
-                playing = foreground && !powerSave && !lowBattery,
+                playing = dynamicPlaying,
+                jankDegradeEnabled =
+                    settings.dynamicWallpaperJankDegradeEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
             // scrim 叠在视频之上与静态图同一口径，文字对比度不因视频变亮而丢
@@ -218,25 +220,84 @@ fun AppBackground(
     }
 }
 
-/**
- * 动态视频壁纸层：ExoPlayer + TextureView 静音循环。
- * 分辨率封顶 720p、帧率封顶 30fps 省电；前台播、后台/省电/低电量暂停
- * 露出下层首帧海报。TextureView 中心裁切铺满，不拉伸。
- */
+/** 动图判定：魔数 GIF/WebP（静态 WebP 解码后不是 AnimatedImageDrawable，
+ * 渲染层再判一次，静态图不会被当动图重复画）。 */
+private fun isAnimatedImageFile(path: String): Boolean {
+    val head = runCatching {
+        File(path).inputStream().use { input ->
+            val buffer = ByteArray(16)
+            val read = input.read(buffer)
+            buffer.copyOf(read.coerceAtLeast(0))
+        }
+    }.getOrNull() ?: return false
+    return when (BackgroundImageMagic.detect(head)) {
+        BackgroundImageMagic.Format.GIF,
+        BackgroundImageMagic.Format.WEBP,
+        -> true
+        else -> false
+    }
+}
+
+/** 动图壁纸层：系统 ImageDecoder（API 28+）解 GIF/动态 WebP，清晰铺满；
+ * 低版本/解码失败只露下层静态图，不崩不黑。 */
+@Composable
+private fun AnimatedWallpaperLayer(
+    path: String,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val drawable = remember(path) {
+        when {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.P -> null
+            else -> runCatching {
+                ImageDecoder.decodeDrawable(
+                    ImageDecoder.createSource(File(path)),
+                ) as? AnimatedImageDrawable
+            }.onFailure {
+                Log.w("Wallpaper", "animated decode failed: ${it.message}")
+            }.getOrNull()
+        }
+    }
+    DisposableEffect(drawable) {
+        onDispose { drawable?.stop() }
+    }
+    LaunchedEffect(drawable, playing) {
+        when {
+            drawable == null -> Unit
+            playing -> drawable.start()
+            else -> drawable.stop()
+        }
+    }
+    drawable?.let { animated ->
+        AndroidView(
+            factory = { ctx ->
+                ImageView(ctx).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setImageDrawable(animated)
+                }
+            },
+            modifier = modifier,
+        )
+    }
+}
+
+/** 动态视频壁纸层：ExoPlayer + TextureView 静音循环，清晰不模糊。
+ * 掉帧持续时按阶梯降档（540p/24 → 停动态显首帧），恢复带迟滞；
+ * 解码错误停层露首帧海报并记日志，不静默黑屏。 */
 @Composable
 private fun VideoWallpaperLayer(
     videoPath: String,
     playing: Boolean,
+    jankDegradeEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var failed by remember(videoPath) { mutableStateOf(false) }
+    var degrade by remember(videoPath, jankDegradeEnabled) {
+        mutableStateOf(WallpaperDegradeState())
+    }
+    val trackSelector = remember(videoPath) { DefaultTrackSelector(context) }
     val player = remember(videoPath) {
-        val trackSelector = DefaultTrackSelector(context).apply {
-            parameters = buildUponParameters()
-                .setMaxVideoSize(1280, 720)
-                .setMaxVideoFrameRate(30)
-                .build()
-        }
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .build()
@@ -247,28 +308,78 @@ private fun VideoWallpaperLayer(
                 prepare()
             }
     }
-    DisposableEffect(player) {
-        onDispose { player.release() }
+    // 档位 → 轨道封顶（STATIC 停播露首帧）
+    LaunchedEffect(trackSelector, degrade.tier) {
+        val tier = degrade.tier
+        trackSelector.parameters = trackSelector.buildUponParameters()
+            .setMaxVideoSize(
+                tier.maxWidth.coerceAtLeast(1), tier.maxHeight.coerceAtLeast(1),
+            )
+            .setMaxVideoFrameRate(tier.maxFps.coerceAtLeast(1))
+            .build()
     }
-    LaunchedEffect(player, playing) {
-        player.playWhenReady = playing
-    }
-    AndroidView(
-        factory = { ctx ->
-            TextureView(ctx).also { view ->
-                player.setVideoTextureView(view)
-                view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
-                    applyCenterCrop(view, player.videoSize, r - l, b - t)
+    // 帧间隔监测：只在真播放且降级开关开时挂 Choreographer
+    val monitorActive = playing && jankDegradeEnabled && !failed
+    DisposableEffect(monitorActive) {
+        val choreographer = Choreographer.getInstance()
+        var lastFrameNs = 0L
+        val callback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNs: Long) {
+                val last = lastFrameNs
+                lastFrameNs = frameTimeNs
+                when {
+                    last > 0L -> degrade = degrade.onFrame(
+                        (frameTimeNs - last) / 1_000_000L,
+                    )
+                    else -> Unit
                 }
-                player.addListener(object : Player.Listener {
-                    override fun onVideoSizeChanged(videoSize: VideoSize) {
-                        applyCenterCrop(view, videoSize, view.width, view.height)
-                    }
-                })
+                choreographer.postFrameCallback(this)
             }
-        },
-        modifier = modifier,
-    )
+        }
+        when (monitorActive) {
+            true -> choreographer.postFrameCallback(callback)
+            false -> Unit
+        }
+        onDispose { choreographer.removeFrameCallback(callback) }
+    }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w("Wallpaper", "video wallpaper failed: ${error.message}")
+                failed = true
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+    LaunchedEffect(player, playing, failed, degrade.tier) {
+        player.playWhenReady = playing && !failed &&
+            degrade.tier != WallpaperTier.STATIC
+    }
+    when (failed) {
+        true -> Unit
+        false -> AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).also { view ->
+                    player.setVideoTextureView(view)
+                    view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+                        applyCenterCrop(view, player.videoSize, r - l, b - t)
+                    }
+                    player.addListener(object : Player.Listener {
+                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                            applyCenterCrop(
+                                view, videoSize, view.width, view.height,
+                            )
+                        }
+                    })
+                }
+            },
+            modifier = modifier,
+        )
+    }
 }
 
 private fun applyCenterCrop(
@@ -400,16 +511,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.mountainLayer(
     drawPath(path = path, color = color)
 }
 
-/**
- * 背景图焦点/缩放/漂移变换（全 App 背景与设置预览共用同一套数学，所见即所得）。
- *
- * - 放大 [zoom] 倍（漂移开启时再乘余量系数，保证平移不露边）；
- * - 焦点平移：把焦点往画面中心拉，但钳在不露边的余量内，
- *   zoom=1 且无漂移时平移为 0，焦点只靠图片 alignment 裁切生效；
- * - [driftPhase] 0..1 为漂移相位（李萨如式慢移，相位 0 时偏移为 0），
- *   负数 = 无漂移。provider 在 graphicsLayer 内读，调用方传状态读取
- *   即可只重绘图层、不重组整棵树。
- */
+/** 背景图焦点/缩放/漂移变换（全 App 背景与设置预览共用同一套数学，所见即所得）。 */
 fun Modifier.backgroundImageTransform(
     focusX: Float,
     focusY: Float,

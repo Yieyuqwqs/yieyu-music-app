@@ -9,17 +9,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 
-/**
- * 头部朝向跟踪（头追空间音频的输入侧）。
- *
- * 设计取舍（沿用老项目的结论，理由仍然成立）：
- * 1. **只用 game rotation vector**（陀螺+加速度融合，不用磁力计）——
- *    室内、地铁、铁桌旁都不会被磁场带偏；没有它才退回普通 rotation vector。
- * 2. 输出的是**相对开启时刻**的姿态：手机横拿竖拿都不影响，只看转动增量。
- * 3. 传感器跑在独立线程，音频线程只读一个 `@Volatile` 数组，不加锁、不分配。
- * 4. 拿到姿态就交给 [onPose]，频率约 50Hz；上层用一次 JNI 下发给 C 侧。
- * 5. 没转动时不重复下发（省掉无意义的 JNI 调用）：变化超过阈值才发。
- */
+/** 头部朝向跟踪（头追空间音频的输入侧）。 */
 internal class HeadTracker(
     context: Context,
     /** pose = right/up/ahead 9 数（Steam HRTF 用）；yawDegrees = 相对偏航（头追声场用） */
@@ -38,10 +28,8 @@ internal class HeadTracker(
     @Volatile
     private var running = false
 
-    /**
-     * 代次：快速 stop->start 时旧线程已排队的事件不能串进新一轮。
-     * listener 捕获启动时的代次，事件到达时比对，不一致直接丢。
-     */
+    /** 代次：快速 stop->start 时旧线程已排队的事件不能串进新一轮。listener 捕获启动时的代次，事件到达时比对，
+     * 不一致直接丢。 */
     @Volatile
     private var generation = 0L
 
@@ -119,11 +107,8 @@ internal class HeadTracker(
         yawDegrees = 0f
     }
 
-    /**
-     * 校准（回正）：下一帧原始姿态成为新参考，相对偏航归零。
-     * 只置标志、传感器线程消费，不与姿态状态跨线程打架；
-     * 没在运行时无事发生（下次 start 本就以首帧为参考）。
-     */
+    /** 校准（回正）：下一帧原始姿态成为新参考，相对偏航归零。只置标志、传感器线程消费，不与姿态状态跨线程打架；
+     * 没在运行时无事发生（下次 start 本就以首帧为参考）。 */
     fun recalibrate() {
         recalibratePending = true
     }

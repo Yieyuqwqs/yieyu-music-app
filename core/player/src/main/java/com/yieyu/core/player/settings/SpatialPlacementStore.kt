@@ -14,13 +14,7 @@ data class SpatialPlacementState(
     val y: Float = 0f,
 )
 
-/**
- * 空间声场定位的独立偏好存储。
- *
- * 不塞进 AudioEffectOptions：那份是调音面板的整表快照，
- * 这里只有三个值，独立文件读写互不干扰；拖动中的预览不落盘，
- * 松手才写（见 MusicPlayer.setSpatialPlacement 的 persist 参数）。
- */
+/** 空间声场定位的独立偏好存储。 */
 @Singleton
 class SpatialPlacementStore @Inject constructor(
     @ApplicationContext context: Context,

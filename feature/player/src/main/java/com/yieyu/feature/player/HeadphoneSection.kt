@@ -21,13 +21,7 @@ import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 
-/**
- * 耳机小板块（更多 > 音效）：耳机校正 EQ + Crossfeed 串音。
- *
- * 两者都是「耳机这一端」的修正，放在效果链最末（Crossfeed 收窄
- * 低频声像，校正 EQ 最后校频响），与 31 段 EQ（调音口味）是
- * 两回事，可以叠加。
- */
+/** 耳机小板块（更多 > 音效）：耳机校正 EQ + Crossfeed 串音。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HeadphoneSection(

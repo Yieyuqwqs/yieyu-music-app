@@ -33,12 +33,8 @@ import com.yieyu.core.domain.util.PinyinAnnotator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 歌词显示开关的统一判定（沉浸歌词 / 播放页歌词窗共用）：
- * 原词/译文/罗马音显隐与顺序、拼音、合唱双色、振假名、助唱标记、
- * 双击切换都在 ThemeSettings 里，这里一次算成策略，
- * 行组件只管按策略画。判定依据见 domain，UI 文案如实标注。
- */
+/** 歌词显示开关的统一判定（沉浸歌词 / 播放页歌词窗共用）：原词/译文/罗马音显隐与顺序、拼音、合唱双色、振假名、助唱标记、
+ * 双击切换都在 ThemeSettings 里，这里一次算成策略，行组件只管按策略画。 */
 class LyricDisplayState(
     /** 实际渲染的行种类（已按开关过滤、按用户顺序排好；恒非空） */
     val lineKinds: List<LyricLineKind>,
@@ -61,11 +57,8 @@ class LyricDisplayState(
     }
 }
 
-/**
- * 逐字两色（已唱/未唱）唯一解析处：用户自主调色优先，
- * 没选时已唱跟随 [highlight]/强调色、未唱跟随正文色弱化（旧行为）。
- * 选色原样渲染不修正、不叠 alpha——预览里看到什么颜色，歌词就是什么颜色。
- */
+/** 逐字两色（已唱/未唱）唯一解析处：用户自主调色优先，没选时已唱跟随 [highlight]/强调色、
+ * 未唱跟随正文色弱化（旧行为）。选色原样渲染不修正、不叠 alpha——预览里看到什么颜色，歌词就是什么颜色。 */
 data class LyricWordColors(val sung: Color, val unsung: Color)
 
 fun ThemeSettings.lyricWordColors(
@@ -79,10 +72,8 @@ fun ThemeSettings.lyricWordColors(
         ?: onBackground.copy(alpha = unsungDimAlpha),
 )
 
-/**
- * 行种类策略表：顺序来自 lyricLineOrder，显隐来自三开关。
- * 三类全关时至少显原词——整行空白比违背开关更糟，设置页文案同口径。
- */
+/** 行种类策略表：顺序来自 lyricLineOrder，显隐来自三开关。三类全关时至少显原词——整行空白比违背开关更糟，
+ * 设置页文案同口径。 */
 fun resolveLyricLineKinds(settings: ThemeSettings): List<LyricLineKind> {
     val enabled = mapOf(
         LyricLineKind.ORIGINAL to settings.lyricOriginalEnabled,
@@ -157,11 +148,8 @@ fun rememberPinyinLine(text: String, enabled: Boolean): String? =
         }
     }
 
-/**
- * 一行的振假名（模式关或无可信注音来源为 null，不编造）；
- * 注音位置由调用方按 [LyricFuriganaMode] 决定画在原词上方/下方，
- * 原词正文用 [LyricAnnotations.Furigana.mainText]（已去注音标记）。
- */
+/** 一行的振假名（模式关或无可信注音来源为 null，不编造）；注音位置由调用方按 [
+ * LyricFuriganaMode] 决定画在原词上方/下方。 */
 @Composable
 fun rememberFurigana(
     text: String,
@@ -175,10 +163,8 @@ fun rememberFurigana(
     }
 }
 
-/**
- * 一行的助唱片段（标记关时空表 = 普通渲染，括号原样保留）；
- * 开时片段文本已去括号标记，渲染层异色 + ♪ 标记。
- */
+/** 一行的助唱片段（标记关时空表 = 普通渲染，括号原样保留）；开时片段文本已去括号标记，
+ * 渲染层异色 + ♪ 标记。 */
 @Composable
 fun rememberBackingSegments(
     text: String,
@@ -212,10 +198,8 @@ fun backingRanges(
     }
 }
 
-/**
- * 普通文本的助唱标注：助唱段异色斜体并带 ♪ 标记，
- * 主唱段保持 [baseColor]；无助唱段返回 null 走纯文本原路径。
- */
+/** 普通文本的助唱标注：助唱段异色斜体并带 ♪ 标记，主唱段保持 [baseColor]；
+ * 无助唱段返回 null 走纯文本原路径。 */
 fun backingAnnotatedText(
     segments: List<LyricAnnotations.Segment>,
     baseColor: Color,
@@ -245,11 +229,8 @@ fun backingAnnotatedText(
         }
     }
 
-/**
- * 原词行渲染（两处歌词面共用）：振假名正文、助唱异色+标记、
- * 当前行逐字上色三件事只此一处。注音行本身由调用方按模式
- * 放在本组件上方/下方（见 [LyricFuriganaText]）。
- */
+/** 原词行渲染（两处歌词面共用）：振假名正文、助唱异色+标记、当前行逐字上色三件事只此一处。注音行本身由调用方按
+ * 模式放在本组件上方/下方（见 [LyricFuriganaText]）。 */
 @Composable
 fun LyricOriginalText(
     displayText: String,

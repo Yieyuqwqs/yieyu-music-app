@@ -12,15 +12,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
-/**
- * USB 音频输出设备枚举：AudioManager 管「能不能出声、能力多少」，
- * UsbManager 只补 VID:PID 与产品名（不申请 USB 权限、不打开设备——
- * 本批不做 UAC 直驱，枚举不需要权限，弹权限框反而误导用户以为要独占）。
- *
- * 能力口径：AudioDeviceInfo.sampleRates/channelCounts/encodings 是设备
- * 向系统报告的值，空数组 = 未报告，原样透传给判定层如实标注，
- * 绝不把空读成「全支持」。
- */
+/** USB 音频输出设备枚举：AudioManager 管「能不能出声、能力多少」，
+ * UsbManager 只补 VID:PID 与产品名不申请 USB 权限、不打开设备——本批不做 UAC 直驱。 */
 class UsbDacMonitor(
     context: Context,
     private val onChanged: (UsbDacCapability?, AudioDeviceInfo?) -> Unit,
@@ -164,11 +157,8 @@ class UsbDacMonitor(
             // TYPE_USB_ACCESSORY 是手机作配件的模式，不是 DAC 输出，不算
         )
 
-        /**
-         * 多台 USB 音频设备时选哪台：独立 DAC 优先于 USB 耳机，
-         * 其次报告采样率上限高者，其次报告位深高者。
-         * 纯函数（泛型载荷），单测钉住排序口径。
-         */
+        /** 多台 USB 音频设备时选哪台：独立 DAC 优先于 USB 耳机，其次报告采样率上限高者，
+         * 其次报告位深高者。纯函数（泛型载荷），单测钉住排序口径。 */
         fun <T> pickBest(candidates: List<Pair<UsbDacCapability, T>>): Pair<UsbDacCapability?, T?> {
             val best = candidates.maxWithOrNull(
                 compareBy<Pair<UsbDacCapability, T>> { if (it.first.isHeadset) 0 else 1 }

@@ -7,28 +7,8 @@ import com.yieyu.core.nativebridge.NativeVocoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * 高质量变速/变调处理器：C++ 相位声码器（[NativeVocoder]），
- * 在处理器链中与 Media3 Sonic 二选一（路由见 [YieyuAudioProcessorChain]）。
- *
- * 为什么不用 Sonic 就够了：Sonic 是时域 WSOLA，低延迟但音乐上易颤音、
- * 变调大时谐波结构散。相位声码器频域拉伸 + 重采样搬音高，音色保持
- * 明显更好，代价是固定延迟约一个 FFT 窗（44.1/48k 约 93/85ms）
- * 与鼓点瞬态轻微涂抹。开关在倍速/变调同一入口里，UI 如实标注取舍。
- *
- * 契约要点（与 Sonic 同构，sink 靠它算进度）：
- * - 只在 speed/pitch 非中性时 [isActive]；中性时 sink 整段跳过本处理器，
- *   零延迟逐字节直通（不是「处理了但没改」）；
- * - queueInput 消费全部输入、产出变长输出（变速的本质），
- *   内部 push/pull 循环排空，环满背压不丢样本；
- * - queueEndOfStream 排空尾巴，总产出收敛到输入/speed（时长精确）；
- * - flush（seek/切歌）清延迟线/相位/OLA，上一首尾巴串不到下一首；
- * - 进度语义与 Sonic 一致：链 getMediaDuration(playout)=playout×speed，
- *   position 始终是媒体时间，歌词时钟不用改，只有听感晚约 93ms。
- *
- * 格式：只收 PCM16 1-2 声道（与 Sonic 同约束）；其它格式返回 NOT_SET
- * 自我停用，链据此回退 Sonic，不假装高质量生效。
- */
+/** 高质量变速/变调处理器：C++ 相位声码器（[NativeVocoder]），
+ * 在处理器链中与 Media3 Sonic 二选一（路由见 [YieyuAudioProcessorChain]）。 */
 class VocoderAudioProcessor : BaseAudioProcessor() {
 
     @Volatile
@@ -50,11 +30,8 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     private var vocoder: NativeVocoder? = null
     private var scratchIn: ByteBuffer? = null
 
-    /**
-     * 高质量路由是否被请求（链下发）。默认 false：configure 不建
-     * native 内核，默认播放路径零声码器成本；开启时按最近一次
-     * configure 的格式补建，关闭时释放。格式未到时只记意图。
-     */
+    /** 高质量路由是否被请求（链下发）。默认 false：configure 不建 native 内核，默认播放路径零声码器成本；
+     * 开启时按最近一次 configure 的格式补建，关闭时释放。格式未到时只记意图。 */
     @Volatile
     private var hqWanted: Boolean = false
 
@@ -239,10 +216,8 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
         return total
     }
 
-    /**
-     * push 需要 direct 小端缓冲：上游输出通常就是；解码器直喂的
-     * heap/大端缓冲先拷进复用 scratch（稳态零分配，只在容量不足时扩）。
-     */
+    /** push 需要 direct 小端缓冲：上游输出通常就是；解码器直喂的 heap/大端缓冲先拷进复用
+     * scratch（稳态零分配，只在容量不足时扩）。 */
     private fun ensureDirectChunk(
         input: ByteBuffer,
         frames: Int,

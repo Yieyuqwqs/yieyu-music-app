@@ -20,14 +20,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
 
-/**
- * 播放状态落盘（进程死亡恢复的数据源）。
- *
- * 损坏自愈：文件被写坏（杀进程写一半、存储异常）时 DataStore 默认每次
- * 读写都抛 CorruptionException——恢复不了也就罢了，之后**永远落不了盘**，
- * 队列恢复功能悄悄死掉。ReplaceFileCorruptionHandler 让它退回空状态：
- * 这一次恢复降级为「无队列」，但下一次播放能正常落盘、再下次能恢复。
- */
+/** 播放状态落盘（进程死亡恢复的数据源）。 */
 private val Context.playbackStore by preferencesDataStore(
     name = "playback_state",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
@@ -41,10 +34,8 @@ data class PlaybackSnapshot(
     val playMode: PlayMode,
     val quality: AudioQuality,
     val gain: Float,
-    /**
-     * 落盘时是否有播放意图（兼容旧快照保留）。
-     * 冷启动自动出声只认「启动后自动播放」设置（2026-12-14 拍板）。
-     */
+    /** 落盘时是否有播放意图（兼容旧快照保留）。冷启动自动出声只认「启动后自动播放」设置（2026-12-14 拍板
+     * ）。 */
     val wasPlaying: Boolean = false,
 )
 
@@ -107,12 +98,7 @@ class PlaybackStore @Inject constructor(
         }
     }
 
-    /**
-     * 只更新进度类字段（播放中周期落盘走这里）：队列没变时不重新
-     * 编码整条队列。调用方必须保证队列已经完整 [save] 过一次，
-     * 否则盘上没有队列、只有进度，恢复时 load() 会因队列空返回 null
-     * （降级为不恢复，不会崩，但等于没落盘）。
-     */
+    /** 只更新进度类字段（播放中周期落盘走这里）：队列没变时不重新编码整条队列。 */
     suspend fun saveProgress(snapshot: PlaybackSnapshot) {
         if (snapshot.queue.isEmpty()) return
         val index = snapshot.index.coerceIn(0, snapshot.queue.lastIndex)

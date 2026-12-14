@@ -17,14 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/**
- * 主题偏好落盘：统一偏好文件 + schema 版本（在编解码里）。
- *
- * 启动时同步读一次（小文件，首帧就是用户主题，不闪默认色），
- * 之后每次 update 先更新 StateFlow 即时预览，再异步 apply 落盘。
- * 背景图路径指向的文件若已被删（清理工具等），读回时自动清掉该项，
- * 不让 UI 对着不存在的文件渲染空白。
- */
+/** 主题偏好落盘：统一偏好文件 + schema 版本（在编解码里）。启动时同步读一次（小文件，首帧就是用户主题，不闪默认色），
+ * 之后每次 update 先更新 StateFlow 即时预览，再异步 apply 落盘。 */
 @Singleton
 class ThemeSettingsStore @Inject constructor(
     @ApplicationContext context: Context,

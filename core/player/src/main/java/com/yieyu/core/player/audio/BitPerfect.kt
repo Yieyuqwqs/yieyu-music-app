@@ -1,30 +1,6 @@
 package com.yieyu.core.player.audio
 
-/**
- * USB DAC「直通」（bit-perfect 意图）的纯逻辑：能力判定与如实标注文案。
- *
- * ## 能力边界（先说清，再谈功能）
- * Android 公开 API 里**没有**把 USB 音频设备从系统混音器（AudioFlinger）
- * 手里独占出来的通道：AudioTrack 永远是共享混音的一路输入，别的 App
- * 出声、系统提示音都可能混进来，采样率最终由系统按设备能力协商，
- * App 只能「请求」偏好设备与原采样率，不能保证硬件独占。
- * 真正的独占需要自己走 USB UAC isochronous 端点直驱 DAC（要 USB 权限、
- * 自己做时钟/反馈端点/热插拔），不在本批范围，界面必须明说。
- *
- * 所以本功能能真做到的、也只宣称这些：
- * 1. 检测 USB 音频输出设备并读它向系统报告的采样率/声道/编码能力；
- * 2. 把播放路由偏好钉到该设备（ExoPlayer.setPreferredAudioDevice）；
- * 3. 旁路本 App 自己的全部音效链（EQ/混响/升频/平衡/空间/倍速变调/
- *    静音跳过/主增益/响度/听力上限/淡化包络），样本逐字节直通到 sink，
- *    24bit 源不再被抽头截成 16bit 再补回去；
- * 4. 源采样率在 DAC 报告能力内时不主动重采样；不在时如实显示
- *    「系统将重采样到 X，因为 DAC 未报告支持 Y」；
- * 5. 实时显示当前送进 sink 的格式（采样率/位深/声道，探针实测，
- *    不是拿源文件标签冒充）。
- *
- * 判定与文案都在这里纯函数化，单测钉住；Android 侧只负责
- * 枚举设备（UsbDacMonitor）与把判定落到播放器上（ExoMusicPlayer）。
- */
+/** USB DAC「直通」（bit-perfect 意图）的纯逻辑：能力判定与如实标注文案。 */
 
 /** USB 音频设备向系统报告的能力快照（空列表 = 系统未报告具体值，不是「全支持」） */
 data class UsbDacCapability(
@@ -90,10 +66,8 @@ enum class BitPerfectStatus {
     UNKNOWN_CAPABILITY,
 }
 
-/**
- * 一次判定的完整结果：播放器按 [effectsBypassed]/[routeToDevice] 落地，
- * 界面直接显示 [headline]/[detail]，文案口径只有这一处。
- */
+/** 一次判定的完整结果：播放器按 [effectsBypassed]/[routeToDevice] 落地，
+ * 界面直接显示 [headline]/[detail]，文案口径只有这一处。 */
 data class BitPerfectDecision(
     val status: BitPerfectStatus,
     /** 音效链是否应旁路（只有设备真在场时才旁路） */
@@ -106,10 +80,8 @@ data class BitPerfectDecision(
     val detail: String,
 )
 
-/**
- * 对外状态（进 PlaybackState，设置页/播放页共用一份）：
- * 开关意图、设备、实测输出格式、判定文案、DoP 可用性。
- */
+/** 对外状态（进 PlaybackState，设置页/播放页共用一份）：开关意图、设备、实测输出格式、判定文案、
+ * DoP 可用性。 */
 data class BitPerfectState(
     /** 用户开关意图（持久化）；设备不在场时只是意图，不等于生效 */
     val enabled: Boolean = false,
@@ -173,11 +145,7 @@ object BitPerfectLogic {
         return "$rateText · $depthText · $channelText$idText"
     }
 
-    /**
-     * 核心判定。[output] 是探针实测的 sink 输入格式（null = 还没起播）。
-     * 注意口径：探针测的是「本 App 送进 sink 的格式」；系统混音器之后
-     * 是否再重采样，公开 API 读不到，只能按 DAC 报告能力推断并明说推断。
-     */
+    /** 核心判定。[output] 是探针实测的 sink 输入格式（null = 还没起播）。 */
     fun decide(
         enabled: Boolean,
         device: UsbDacCapability?,
@@ -273,17 +241,8 @@ object BitPerfectLogic {
         return sorted.firstOrNull { it >= sourceRate } ?: sorted.last()
     }
 
-    /**
-     * DoP 可用性判定。DoP 把 DSD 装进 24bit PCM 帧（载波率 = DSD 率/16，
-     * DSD64 → 176.4kHz/24bit），DAC 靠标记字节识别。前提缺一不可：
-     * 直通生效（音效/增益动一个样本标记就毁）、DAC 报告支持载波率与
-     * 24bit、系统 AudioTrack 能原样送 24bit（Android 12+ 才有
-     * ENCODING_PCM_24BIT_PACKED 的公开保证）。任何一环确认不了就不给开，
-     * 因为认不出的 DoP 送到 DAC 就是满幅噪声，不是「音质差一点」。
-     *
-     * [carrierRate] 为 null 表示当前没在播 DSD / 不知道载波率，此时只按
-     * 「最高载波」口径给设置页一个总判定（文案里说明按曲目再确认）。
-     */
+    /** DoP 可用性判定。DoP 把 DSD 装进 24bit PCM 帧（载波率 = DSD 率/16，
+     * DSD64 → 176.4kHz/24bit），DAC 靠标记字节识别。 */
     fun dopAvailability(
         bitPerfectActive: Boolean,
         device: UsbDacCapability?,

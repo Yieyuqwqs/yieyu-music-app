@@ -2,33 +2,7 @@ package com.yieyu.core.player.audio
 
 import kotlin.math.roundToInt
 
-/**
- * DSD→PCM 流式解码：1-bit sigma-delta 低通抽取到 176.4kHz PCM16。
- *
- * ## 算法（为什么是这个）
- * 抽取滤波用 4 阶 CIC（级联积分梳状）的等价 FIR 形式：系数是
- * 长度 R 的矩形窗自卷积 4 次（R = 抽取比，DSD64→16、128→32、
- * 256→64、512→128），通带下垂在 20kHz 约 -0.74dB，最差混叠
- * （176.4k 镜像带）衰减 >70dB，DSD 的噪声整形超声能量被压到
- * 可听带以下。后接 47 抽头对称 FIR 做下垂补偿 + 超声低通
- * （系数离线设计：20kHz 内总响应 ±0.15dB，50kHz 以上 >75dB 衰减）。
- *
- * 实现用字节查表：每个输出帧只需对窗口内每字节查一次表累加
- * （DSD64 每声道 8 次查表/帧），不是逐 bit 跑积分器——
- * 立体声总运算量约每秒数百万次查表+浮点乘加，手机上零压力，
- * 且内存恒定（历史窗口 + 查表，大小只取决于抽取比，不随文件涨）。
- *
- * ## 电平口径
- * DSD 的 0dB 参考是 50% 调制深度（密度 0.25–0.75），直接按
- * 密度换算会比 PCM 等效电平低 6dB，所以输出乘 +6dB 对齐，
- * 超限硬钳到 PCM16 范围（热录 DSD 极少数峰值会被钳，界面文案
- * 不宣称无损转换——DSD→PCM 本来就是有损的滤波过程）。
- *
- * 输入约定：每声道一段 MSB-first 字节（LSB-first 的 DSF 由调用方
- * 先位反转，见 [DsdBits]），各声道长度相等；不足一帧的尾字节
- * 内部缓存拼下一块，恒定内存。seek 后调用 [reset]，
- * 滤波历史回到静音图样，约 0.2ms 内收敛，无爆音尾巴。
- */
+/** DSD→PCM 流式解码：1-bit sigma-delta 低通抽取到 176.4kHz PCM16。 */
 class DsdPcmDecoder(
     private val info: DsdStreamInfo,
     /** 输出声道：多声道源只取前两声道（FL/FR），界面如实标注 */
@@ -77,11 +51,8 @@ class DsdPcmDecoder(
         firPos = 0
     }
 
-    /**
-     * 解码一块。[channelBytes] 至少 [outputChannels] 段，每段从
-     * [offset] 起 [length] 字节（各声道等长）。返回产出帧数，
-     * 样本在 [output] 前 frames*outputChannels 个位置。
-     */
+    /** 解码一块。[channelBytes] 至少 [outputChannels] 段，
+     * 每段从[offset] 起 [length] 字节（各声道等长）。 */
     fun process(
         channelBytes: Array<ByteArray>,
         offset: Int,
@@ -209,12 +180,8 @@ class DsdPcmDecoder(
             .coerceIn(-32768, 32767).toShort()
     }
 
-    /**
-     * 建查表：CIC 等价 FIR 系数 h[0..4(R-1)]（h[0] 对应最新 bit），
-     * 距最新 d 字节的字节内，MSB 是该字节最早的 bit（距最新 8d+7），
-     * LSB 是最新（距最新 8d）。bit=1 记 +1，bit=0 记 -1。
-     * 归一化除以 R^4（系数总和），再乘电平对齐增益。
-     */
+    /** 建查表：CIC 等价 FIR 系数 h[0..4(R-1)]（h[0] 对应最新 bit），距最新 d 字节的字节内，
+     * MSB 是该字节最早的 bit（距最新 8d+7）， LSB 是最新（距最新 8d）。 */
     private fun buildLut(): Array<FloatArray> {
         val taps = 4 * (decimation - 1) + 1
         // 矩形窗自卷积 4 次（Double 累积防大 R 时精度丢）
@@ -234,9 +201,8 @@ class DsdPcmDecoder(
             FloatArray(256) { byteValue ->
                 var sum = 0.0
                 for (bit in 0 until 8) {
-                    // bit 循环 0 对应 MSB（该字节最早的 bit，距最新 8d+7），
-                    // 循环 7 对应 LSB（最新，距最新 8d）；写反会把字节内
-                    // 8 个 bit 的时间顺序倒置，过零附近抖出假过零
+                    // bit 循环 0 对应 MSB（该字节最早的 bit，距最新 8d+7），循环 7 对应 LSB（最新，距最新 8d）；
+                    // 写反会把字节内 8 个 bit 的时间顺序倒置，过零附近抖出假过零
                     val age = distance * 8 + (7 - bit)
                     if (age >= taps) continue
                     val isOne = (byteValue shr (7 - bit)) and 1 == 1
@@ -256,11 +222,8 @@ class DsdPcmDecoder(
         /** 电平对齐：DSD 0dB = 50% 调制深度，+6dB 对齐 PCM 等效电平 */
         const val LEVEL_GAIN = 2.0
 
-        /**
-         * 下垂补偿 + 超声低通 FIR（47 抽头对称，176.4kHz）。
-         * 离线设计目标：1/CIC(f)（f≤20kHz）→ 44kHz 余弦滚降到零，
-         * Hann 窗、DC 归一化。总响应 20kHz 内 ±0.15dB。
-         */
+        /** 下垂补偿 + 超声低通 FIR（47 抽头对称，176.4kHz）。离线设计目标：
+         * 1/CIC(f)（f≤20kHz）→ 44kHz 余弦滚降到零， Hann 窗、DC 归一化。总响应 20kHz 内 ±0.15dB。 */
         val COMPENSATION_FIR = floatArrayOf(
             0.0f, -1.0e-8f, -9.82e-6f, -1.251e-5f, 1.396e-5f, -1.179e-5f,
             -7.763e-5f, 0.00010542f, 0.000463f, 0.00019955f, -0.0006758f,
@@ -299,13 +262,8 @@ object DsdBits {
     }
 }
 
-/**
- * DoP（DSD over PCM）打包：每声道每帧 2 字节 DSD 装进一个 24bit PCM 样本，
- * 最高字节放交替标记 0x05/0xFA，DAC 靠标记识别并还原 DSD。
- * 输出小端 24bit 交织字节（低字节 = 第二个 DSD 字节，中字节 = 第一个，
- * 高字节 = 标记）。标记相位跨块保持，seek 后 [reset] 回到 0x05。
- * 输入必须是 MSB-first；奇数字节尾巴内部缓存拼下一块。
- */
+/** DoP（DSD over PCM）打包：每声道每帧 2 字节 DSD 装进一个 24bit PCM 样本，
+ * 最高字节放交替标记 0x05/0xFA，DAC 靠标记识别并还原 DSD。 */
 class DopPacker(private val channelCount: Int) {
 
     private var markerIs05 = true
@@ -325,10 +283,8 @@ class DopPacker(private val channelCount: Int) {
         hasPending = false
     }
 
-    /**
-     * 打包一块。[channelBytes] 每声道从 [offset] 起 [length] 字节等长。
-     * 返回产出字节数（帧数 × 声道 × 3）。
-     */
+    /** 打包一块。[channelBytes] 每声道从 [offset] 起 [length] 字节等长。返回产出
+     * 字节数（帧数 × 声道 × 3）。 */
     fun process(
         channelBytes: Array<ByteArray>,
         offset: Int,

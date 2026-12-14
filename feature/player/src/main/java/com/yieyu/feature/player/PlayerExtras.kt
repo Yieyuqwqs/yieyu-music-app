@@ -39,11 +39,8 @@ import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.player.PlayMode
 import com.yieyu.core.player.ReverbIr
 
-/**
- * 音质小节：档位 + 实际音质/省流量说明。
- * 原整页 TuningDialog 已拆板块：音质由次控制行 HQ 直达，
- * 播放工具进「更多 > 播放」，其余音效进「更多 > 音效」。
- */
+/** 音质小节：档位 + 实际音质/省流量说明。原整页 TuningDialog 已拆板块：音质由次控制行 HQ 直达，
+ * 播放工具进「更多 > 播放」，其余音效进「更多 > 音效」。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QualitySection(
@@ -115,10 +112,8 @@ internal fun QualitySection(
     }
 }
 
-/**
- * 音效小节（更多 > 音效）：主增益 / 味精 / EQ 预设与自存曲线 /
- * 混响 / 升频 / HRTF / 环绕。31 段编辑器入口在板块面板里单独一行。
- */
+/** 音效小节（更多 > 音效）：主增益 / 味精 / EQ 预设与自存曲线 /混响 / 升频 / HRTF /
+ * 环绕。31 段编辑器入口在板块面板里单独一行。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AudioSection(
@@ -587,10 +582,8 @@ internal fun AudioSection(
     }
 }
 
-/**
- * 播放工具（更多 > 播放）：倍速/变调/淡入淡出/无缝/定时/A-B。响度在音效板块。
- * 设置都进统一偏好（重启恢复），定时与 A-B 是运行时状态不持久化。
- */
+/** 播放工具（更多 > 播放）：倍速/变调/淡入淡出/无缝/定时/A-B。响度在音效板块。设置都进统一偏好（重启恢复），
+ * 定时与 A-B 是运行时状态不持久化。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaybackToolsSection(
@@ -862,12 +855,8 @@ private fun suggestCurveName(state: PlayerUiState): String {
     return if (preset == "关" || preset == "平坦") "我的曲线" else preset + "改"
 }
 
-/**
- * "存当前曲线"对话框。
- *
- * 只做一件事：给当前 31 段起个名字。去空白、限长由域层 [EqCurves] 负责，
- * 这里只拦空输入（按钮置灰），不做第二套校验。
- */
+/** "存当前曲线"对话框。只做一件事：给当前 31 段起个名字。去空白、限长由域层 [EqCurves] 负责，
+ * 这里只拦空输入（按钮置灰），不做第二套校验。 */
 @Composable
 private fun EqSaveDialog(
     initialName: String,
@@ -903,26 +892,17 @@ private fun EqSaveDialog(
     )
 }
 
-/**
- * 环绕模式标签。顺序必须与 C 层一致：
- * 0=关 1=声场 2=沉浸 3=旋转 —— 下标就是传给 native 的 mode，
- * 所以只允许往后追加，不能插队或重排。
- */
+/** 环绕模式标签。顺序必须与 C 层一致：0=关 1=声场 2=沉浸 3=旋转 —— 下标就是传给 native 的 mode，
+ * 所以只允许往后追加，不能插队或重排。 */
 internal val SURROUND_MODES = listOf("关", "声场", "沉浸", "旋转")
 
-/**
- * 升频目标率 → 标签。0 = 关；96k/192k 是输出采样率。
- * 手机实际能不能以 192k 输出由 AudioTrack 决定，选不了会退回系统默认（不出错）。
- */
+/** 升频目标率 → 标签。0 = 关；96k/192k 是输出采样率。手机实际能不能以 192k 输出由
+ * AudioTrack 决定，选不了会退回系统默认（不出错）。 */
 internal val HIRES_TARGETS = listOf(0 to "关", 96_000 to "96k", 192_000 to "192k")
 
 
-/**
- * 混响预设标签：**直接取 ReverbIr.ROOMS**，不再手写第二份。
- *
- * 以前这里是手抄的一列字符串，和 C 层 preset 编号、和 assets 里的文件名三处对不上时
- * 没有任何机制拦住——加房间必然漏一处。现在房间表（名字/资产/校准干湿量）只有一份。
- */
+/** 混响预设标签：直接取 ReverbIr.ROOMS，不再手写第二份。以前这里是手抄的一列字符串，
+ * 和 C 层 preset 编号、和 assets 里的文件名三处对不上时没有任何机制拦住——加房间必然漏一处。 */
 internal val REVERB_PRESETS = listOf("关") + ReverbIr.ROOMS.map { it.label }
 
 

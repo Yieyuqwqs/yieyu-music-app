@@ -10,20 +10,8 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * 空间声场手动定位处理器：用户拖动声源位置（左右/前后），
- * 这里按 [SpatialPlacementLogic] 的参数做双耳近似渲染——
- * 声像 + ITD 双耳时差 + 头影低通 + 距离增益/变暗 +
- * 早期反射抽头 + 脑后双耳趋同。不是 HRTF 卷积（那是头追链），
- * 界面如实标注实现方式。
- *
- * 跟手不掉帧：参数逐采样一阶平滑（拖动时无拉链噪声、无爆音），
- * 每帧只是几次浮点运算 + 环形缓冲读写，零分配（缓冲 configure 时备好）。
- * 关闭或居中原样且平滑已收敛时整段字节直通，零音染零开销。
- *
- * 只收 PCM16 1–2 声道（sink 已关 float 输出）；其它格式 NOT_SET 旁路，
- * [active] 如实暴露，不假装生效。
- */
+/** 空间声场手动定位处理器：用户拖动声源位置（左右/前后），这里按 [SpatialPlacementLogic
+ * ] 的参数做双耳近似渲染——声像 + ITD 双耳时差 + 头影低通 + 距离增益/变暗 +早期反射抽头 + 脑后双耳趋同。 */
 class SpatialPlacementProcessor : BaseAudioProcessor() {
 
     /** 最近一次 configure 是否真的在渲染（格式不支持时 false） */
@@ -69,23 +57,15 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
         setParams(if (enabled) SpatialPlacementLogic.params(x, y) else SpatialParams())
     }
 
-    /**
-     * 直接下发合成后的双耳参数（手动锚点 × 头部追踪相对方位 ×
-     * 个人 HRTF 独占 ITD/头影的合成在 HeadTrackingLogic.solveSpatialChain）。
-     * 中性参数即直通，与 setPlacement(false, …) 等价。
-     */
+    /** 直接下发合成后的双耳参数（手动锚点 × 头部追踪相对方位 ×个人 HRTF 独占 ITD/头影的合成在
+     * HeadTrackingLogic.solveSpatialChain）。 */
     fun setParams(params: SpatialParams) {
         target = params
         enabled = !params.isTransparent
     }
 
-    /**
-     * 真旁路：立体声 + 参数中性且平滑/反射尾巴已收敛时整段停用，
-     * sink 跳过 queueInput（与声码器中性停用同一契约），默认关
-     * 不再每块分配+拷贝。单声道必须保持激活：configure 声明的
-     * 输出是立体声，跳过会让单声道字节被下游按立体声误读。
-     * 开启/拖动时下一块即激活，跟手不变。
-     */
+    /** 真旁路：立体声 + 参数中性且平滑/反射尾巴已收敛时整段停用， sink 跳过 queueInput（与声码
+     * 器中性停用同一契约），默认关不再每块分配+拷贝。 */
     override fun isActive(): Boolean {
         if (!super.isActive() || !active) return false
         if (inputAudioFormat.channelCount == 1) return true

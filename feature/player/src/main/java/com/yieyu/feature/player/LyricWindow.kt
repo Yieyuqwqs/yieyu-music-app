@@ -56,19 +56,7 @@ import com.yieyu.core.ui.rememberLyricDisplay
 import com.yieyu.core.ui.rememberLyricFontFamily
 import com.yieyu.core.ui.rememberPinyinLine
 
-/**
- * 播放页滚动歌词窗：当前行居中高亮，逐字平滑上色。
- *
- * 颜色走主题令牌（不再用浅色主题色压深色底，对比度 ~2:1 的老问题）；
- * 动效与沉浸歌词共用一套设置与策略（LyricDisplayState）：行缩放弹簧、
- * 逐字上色不带背景框、非当前行景深模糊（封顶行距可调，手动浏览时按
- * 浏览清晰开关清零或保持梯度）、原词/翻译/罗马音顺序与开关、
- * 振假名上/下注音、助唱异色+标记、逐字羽化/波浪、交错滚动、
- * 间奏呼吸点、点行 seek、双击切播放/暂停（可关）、
- * 手动滚动暂停跟随几秒后顺滑恢复、切歌入场。当前行锚定窗口中心
- * 加偏移百分比（与沉浸歌词共用锚点列，每行 Animatable），
- * 手动滚离停稳几秒后自动跟随回来。
- */
+/** 播放页滚动歌词窗：当前行居中高亮，逐字平滑上色。 */
 @Composable
 fun LyricWindow(
     lyric: Lyric,
@@ -204,9 +192,8 @@ fun LyricWindow(
                         remember { { currentDoubleTap?.invoke() } }
                     },
                 )
-                // 间奏呼吸点不占布局高（同沉浸歌词）：恒高槽位
-                // 并入行高会让锚点对齐的行中心偏上半个槽位；
-                // 零高溢出绘制，只淡入淡出不推行
+                // 间奏呼吸点不占布局高（同沉浸歌词）：恒高槽位并入行高会让锚点对齐的行中心偏上半个槽位；零高溢出绘制，
+                // 只淡入淡出不推行
                 Box(
                     Modifier.fillMaxWidth().height(0.dp),
                     contentAlignment = Alignment.TopCenter,

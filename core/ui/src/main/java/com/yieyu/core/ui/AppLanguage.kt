@@ -18,10 +18,8 @@ enum class AppLanguage(val label: String) {
 /** 根布局按设置提供；默认中文，任何页面忘了接也不会空白 */
 val LocalAppLanguage = compositionLocalOf { AppLanguage.ZH }
 
-/**
- * 双语文案：调用处同时写中英，英文缺失/未译就传中文（或干脆不改那处）。
- * 切换语言时根布局重组，读到本函数的文案即时切换，不需重启。
- */
+/** 双语文案：调用处同时写中英，英文缺失/未译就传中文（或干脆不改那处）。切换语言时根布局重组，读到本函数的文案即时切换，
+ * 不需重启。 */
 @Composable
 fun tr(zh: String, en: String): String =
     if (LocalAppLanguage.current == AppLanguage.EN) en else zh

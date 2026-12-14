@@ -96,6 +96,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -220,11 +221,8 @@ private enum class MoreSection(val title: String) {
     DISPLAY("显示"),
 }
 
-/**
- * 播放页浮层开关集合：面板/对话框可以叠放（如歌单 sheet 上再叠新建
- * 歌单对话框），所以不用密封类互斥，而是独立开关收进一个持有者，
- * PlayerScreen 本体只管页面与手势，浮层渲染见 PlayerOverlays。
- */
+/** 播放页浮层开关集合：面板/对话框可以叠放（如歌单 sheet 上再叠新建歌单对话框），所以不用密封类互斥，
+ * 而是独立开关收进一个持有者， PlayerScreen 本体只管页面与手势，浮层渲染见 PlayerOverlays。 */
 private class PlayerOverlayState {
     var moreSection by mutableStateOf<MoreSection?>(null)
     var playlistTarget by mutableStateOf<Song?>(null)
@@ -238,6 +236,111 @@ private class PlayerOverlayState {
     var showLyricVideo by mutableStateOf(false)
     var showSongNotes by mutableStateOf(false)
     var showSongStory by mutableStateOf(false)
+}
+
+/**
+ * 浮层描述符（批 C 表驱动）：清单顺序即叠放顺序，各浮层 visible 独立求值、
+ * 可叠放，不互斥（歌单 sheet 上叠新建对话框的用例靠这个）。id 由守卫测试
+ * 钉住顺序，防浮层入口被误删。visible 用 Boolean 不用谓词，判定留在建表处。
+ */
+private data class OverlaySpec(
+    val id: String,
+    val visible: Boolean,
+    val content: @Composable () -> Unit,
+)
+
+@Composable
+private fun PlayerOverlayTable(specs: List<OverlaySpec>) {
+    specs.forEach { spec ->
+        key(spec.id) {
+            if (spec.visible) spec.content()
+        }
+    }
+}
+
+/**
+ * 「更多」菜单行描述符（批 C 表驱动）：五区行清单声明式列出，id 序列守卫
+ * 钉住入口与顺序；双态图标/文案/副标收口进 alt 字段（收藏、EQ 启用、
+ * 无歌词提示），条件行进 visible。chevron 行点按仍是原地切区
+ * （MoreSection ROOT↔子区 + 返回上一层），描述符只带标记与原 onClick，
+ * 不改导航形态。bespoke 段（芯片流、各音效小节）走 Custom 逃生口。
+ */
+private sealed interface MoreRowSpec {
+    val id: String
+    val visible: Boolean
+
+    data class Menu(
+        override val id: String,
+        val icon: ImageVector,
+        val label: String,
+        val onClick: () -> Unit,
+        val sublabel: String? = null,
+        val altIcon: ImageVector? = null,
+        val altLabel: String? = null,
+        val altSublabel: String? = null,
+        val useAlt: Boolean = false,
+        val enabled: Boolean = true,
+        val chevron: Boolean = false,
+        override val visible: Boolean = true,
+    ) : MoreRowSpec
+
+    data class Switch(
+        override val id: String,
+        val label: String,
+        val checked: Boolean,
+        val onCheckedChange: (Boolean) -> Unit,
+        val sublabel: String? = null,
+        override val visible: Boolean = true,
+    ) : MoreRowSpec
+
+    data class Gap(
+        override val id: String,
+        val height: Dp,
+        override val visible: Boolean = true,
+    ) : MoreRowSpec
+
+    data class Custom(
+        override val id: String,
+        override val visible: Boolean = true,
+        val content: @Composable () -> Unit,
+    ) : MoreRowSpec
+}
+
+@Composable
+private fun MoreRows(rows: List<MoreRowSpec>) {
+    rows.forEach { spec ->
+        key(spec.id) {
+            if (spec.visible) {
+                when (spec) {
+                    is MoreRowSpec.Menu -> MenuRow(
+                        icon = when {
+                            spec.useAlt -> spec.altIcon ?: spec.icon
+                            else -> spec.icon
+                        },
+                        label = when {
+                            spec.useAlt -> spec.altLabel ?: spec.label
+                            else -> spec.label
+                        },
+                        onClick = spec.onClick,
+                        sublabel = when {
+                            spec.useAlt -> spec.altSublabel
+                            else -> spec.sublabel
+                        },
+                        enabled = spec.enabled,
+                        chevron = spec.chevron,
+                    )
+                    is MoreRowSpec.Switch -> SwitchRow(
+                        label = spec.label,
+                        checked = spec.checked,
+                        onCheckedChange = spec.onCheckedChange,
+                        sublabel = spec.sublabel,
+                    )
+                    is MoreRowSpec.Gap -> Spacer(Modifier.height(spec.height))
+                    is MoreRowSpec.Custom -> spec.content()
+                }
+            }
+        }
+    }
 }
 
 /** 横滑分页的两面：封面面在左、歌词面在右 */
@@ -255,11 +358,8 @@ internal fun pagerRubberOffset(raw: Float, min: Float, max: Float): Float = when
     else -> raw
 }
 
-/**
- * 松手是否翻页：位移过 [PAGER_FLIP_FRACTION] 宽，或朝翻页方向甩动
- * （速度过线且位移过最小量，防原地抖动误翻）。位移已过阈值时
- * 以位移为准（与主流分页器一致），反向小位移甩动永不翻页。
- */
+/** 松手是否翻页：位移过 [PAGER_FLIP_FRACTION] 宽，或朝翻页方向甩动（速度过线且位移过最小量，
+ * 防原地抖动误翻）。位移已过阈值时以位移为准（与主流分页器一致），反向小位移甩动永不翻页。 */
 internal fun pagerShouldFlip(
     offset: Float,
     velocityX: Float,
@@ -278,14 +378,8 @@ internal fun pagerShouldFlip(
     }
 }
 
-/**
- * 单层横移量：名义位置（当前页为 [offset]、邻页再错开一整页宽）
- * 朝接缝补偿缩放内缩 (1-[scale])*宽/2——封面面（index 0）朝右、
- * 歌词面（index 1）朝左，符号即 (1-2*index)。缩放绕中心进行，
- * 不补偿时两页相邻边各内缩一半、接缝恒露 1.5% 页宽的背景缝；
- * 补偿后相邻边全程重合，且落位时入层 scale=1、补偿为 0、横移
- * 恰为 0，完全落位不露边。
- */
+/** 单层横移量：名义位置（当前页为 [offset]、邻页再错开一整页宽）朝接缝补偿缩放内缩 (1-[scale
+ * ])*宽/2——封面面（index 0）朝右、歌词面（index 1）朝左，符号即 (1-2*index)。 */
 internal fun pagerLayerTranslationX(
     sideIndex: Int,
     currentIndex: Int,
@@ -295,13 +389,8 @@ internal fun pagerLayerTranslationX(
 ): Float = offset + (sideIndex - currentIndex) * widthPx +
     (1 - 2 * sideIndex) * (1f - scale) * widthPx / 2f
 
-/**
- * 点按/返回请求去 [lyrics] 面时分页位移的目标值（相对当前
- * settled 面）：请求面就是当前面时目标为 0——这覆盖了「翻页
- * 动画进行中按返回」：settled 面还没变、位移已过半，旧实现
- * 按同页早退且不取消落位动画，返回被吞、动画完成仍翻过去；
- * 现在统一动画回 0 落回当前面。
- */
+/** 点按/返回请求去 [lyrics] 面时分页位移的目标值（相对当前 settled 面）：
+ * 请求面就是当前面时目标为 0——这覆盖了「翻页动画进行中按返回」：settled 面还没变、位移已过半。 */
 internal fun pagerFlipTargetOffset(
     lyrics: Boolean,
     showLyrics: Boolean,
@@ -315,12 +404,8 @@ internal fun pagerFlipTargetOffset(
 /** 横滑分页手势的方向锁定结果 */
 internal enum class PagerDirection { UNDECIDED, HORIZONTAL, VERTICAL }
 
-/**
- * 方向锁定判定：横纵共用同一锁定距离。旧实现横向 10dp 就锁、
- * 纵向要过 touchSlop（约 18dp）才让路，斜向滚歌词时横向分量
- * 先过线把手势抢成分页、歌词滚动被取消。横向仍要求占优
- * 1.15 倍防斜拖误翻，纵向只要不弱于横向就让路给滚动/下拉。
- */
+/** 方向锁定判定：横纵共用同一锁定距离。旧实现横向 10dp 就锁、纵向要过 touchSlop（约 18dp）才让路，
+ * 斜向滚歌词时横向分量先过线把手势抢成分页、歌词滚动被取消。 */
 internal fun pagerDirectionLock(
     dx: Float,
     dy: Float,
@@ -404,10 +489,8 @@ fun PlayerScreen(
         offsetY.snapTo(0f)
     }
     val dismissDistancePx = with(density) { 320.dp.toPx() }
-    // 封面↔歌词横滑分页位移（相对当前 settled 页，px）：拖动中同步写
-    // MutableFloatState、只失效 graphicsLayer，不重组整页；落位弹簧用
-    // animate() 驱动同一状态，可被新按下打断接管（见下方手势）。
-    // 横滑只切封面/歌词面，绝不切歌（用户明确不要横滑切歌）。
+    // 封面↔歌词横滑分页位移（相对当前 settled 页，px）：拖动中同步写 MutableFloatState、
+    // 只失效 graphicsLayer，不重组整页；落位弹簧用 animate() 驱动同一状态。
     val pageOffsetState = remember { mutableFloatStateOf(0f) }
     val pageTransitioningState = remember { mutableStateOf(false) }
     val pageWidthPxState = remember { mutableIntStateOf(0) }
@@ -451,9 +534,8 @@ fun PlayerScreen(
                 initialValue = offset,
                 targetValue = target,
                 initialVelocity = velocityX,
-                // 临界阻尼是渐近逼近：刚度太低时最后几 px 爬行近
-                // 半秒、边角一直露一点没直接过去。刚度提到 Medium
-                // 且 1px 内即结束，随后翻页+归零同帧吸附精确落位。
+                // 临界阻尼是渐近逼近：刚度太低时最后几 px 爬行近半秒、边角一直露一点没直接过去。刚度提到 Medium 且
+                // 1px 内即结束，随后翻页+归零同帧吸附精确落位。
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMedium,
@@ -465,10 +547,8 @@ fun PlayerScreen(
             pageTransitioningState.value = false
         }
     }
-    // 外部直达切面（形态变化/更多菜单开关）的唯一入口：取消在飞
-    // 的落位动画并把位移/transitioning 一并归零。旧实现多处裸写
-    // showLyrics，动画完成时又把页面翻回去，或位移残留让 settled
-    // 页半幅偏出屏幕且 transitioning 已关、另一层不组合补位。
+    // 外部直达切面（形态变化/更多菜单开关）的唯一入口：取消在飞的落位动画并把位移/transitioning 一
+    // 并归零。
     fun resetPagerTo(lyrics: Boolean) {
         pageSettleJobState.value?.cancel()
         pageSettleJobState.value = null
@@ -479,9 +559,8 @@ fun PlayerScreen(
     LaunchedEffect(coverStyle) {
         resetPagerTo(coverStyle == CoverStyle.LYRICS_ONLY)
     }
-    // 点封面/回封面走与横滑同一套分页落位动画，不布尔直翻硬跳全屏。
-    // 目标位移由 pagerFlipTargetOffset 给：动画进行中请求回当前面
-    // 时目标为 0，动画回位而不是同页早退被在飞动画覆盖。
+    // 点封面/回封面走与横滑同一套分页落位动画，不布尔直翻硬跳全屏。目标位移由 pagerFlipTargetOffset 给：
+    // 动画进行中请求回当前面时目标为 0，动画回位而不是同页早退被在飞动画覆盖。
     fun flipToPage(lyrics: Boolean) {
         val width = pageWidthPxState.intValue.toFloat()
         val target = pagerFlipTargetOffset(lyrics, currentShowLyrics, width)
@@ -525,9 +604,7 @@ fun PlayerScreen(
         resetKey = songKey,
     )
     // 叶子切片：常驻子组件只吃各自用到的字段（见 CoverTopBar 等签名），
-    // 响度/和弦/定时等高频字段变化时整页 state 换新实例，
-    // 字段没变的叶子靠强跳过直接跳过，不跟着重组。
-    // lambda 同理只捕获 song 本身，捕获整个 state 会让它每次都变新。
+    // 响度/和弦/定时等高频字段变化时整页 state 换新实例，字段没变的叶子靠强跳过直接跳过，不跟着重组。
     val currentSong = state.song
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
@@ -594,12 +671,7 @@ fun PlayerScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .onSizeChanged { pageWidthPxState.intValue = it.width }
-                        // 横滑分页：封面页左滑进歌词、歌词页右滑回封面，
-                        // 内容 1:1 跟手（锁定后位移=手指位移-锁定阈值，
-                        // 无跳变）。Initial 通道只观察不消费，方向锁定
-                        // （横向占优）后才消费——纵向歌词滚动/下拉收起/
-                        // 点按/按钮在锁定前完全不受影响，锁定后子手势
-                        // 收到已消费事件自动取消。绝不横滑切歌。
+                        // 横滑分页：封面页左滑进歌词、歌词页右滑回封面，内容 1:1 跟手（锁定后位移=手指位移-锁定阈值，无跳变）。
                         .pointerInput(Unit) {
                             val lockThreshold = maxOf(
                                 10.dp.toPx(),
@@ -678,10 +750,8 @@ fun PlayerScreen(
                                     }
                                     if (!change.pressed) {
                                         if (locked) change.consume()
-                                        // 无论是否锁定都收口落位：打断动画后
-                                        // 点按/纵滑松手也要按当前位移落稳并
-                                        // 关 transitioning，旧实现位移恰为 0
-                                        // 时不收口，双层永久同组合白耗性能
+                                        // 无论是否锁定都收口落位：打断动画后点按/纵滑松手也要按当前位移落稳并关 transitioning，
+                                        // 旧实现位移恰为 0 时不收口，双层永久同组合白耗性能
                                         settlePage(
                                             when {
                                                 locked -> tracker.calculateVelocity().x
@@ -769,12 +839,8 @@ fun PlayerScreen(
                             }
                         },
                 ) {
-                    // 封面/歌词双层分页：settled 时只组合当前层（零额外
-                    // 成本），横滑锁定后才组合另一层并肩滑入。位移只在
-                    // graphicsLayer 里读，拖动逐帧不重组；出层轻微缩小
-                    // 淡出、入层由 0.97 恢复，方向感明确。视口必须裁剪：
-                    // Compose 默认不裁子层，未裁时滑出页会溢进左右 16dp
-                    // 边距、边角露一条（标准分页器的视口行为）。
+                    // 封面/歌词双层分页：settled 时只组合当前层（零额外成本），
+                    // 横滑锁定后才组合另一层并肩滑入。位移只在 graphicsLayer 里读，拖动逐帧不重组；出层轻微缩小淡出、入层由 0.97 恢复，方向感明确。
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -875,8 +941,7 @@ fun PlayerScreen(
                     }
                 }
 
-                // 封面底部控制：横滑进歌词时随分页进度淡出，翻页后高度
-                // 收缩动画让歌词区平滑长高（旧版瞬间消失+歌词区跳高）；
+                // 封面底部控制：横滑进歌词时随分页进度淡出，翻页后高度收缩动画让歌词区平滑长高（旧版瞬间消失+歌词区跳高）；
                 // 右滑回封面时展开淡入。直接叠在背景上，无玻璃控制卡。
                 CoverBottomControls(
                     layout = layout,
@@ -947,11 +1012,8 @@ fun PlayerScreen(
     )
 }
 
-/**
- * 分页单层：settled 页随手移出并轻微缩小淡出，另一页从其所在侧
- * （封面在左、歌词在右）滑入恢复。位移只在 graphicsLayer 里读
- * [pageOffset]/[pageWidthPx]，拖动逐帧不重组。
- */
+/** 分页单层：settled 页随手移出并轻微缩小淡出，另一页从其所在侧（封面在左、
+ * 歌词在右）滑入恢复。位移只在 graphicsLayer 里读[pageOffset]/[pageWidthPx]，拖动逐帧不重组。 */
 @Composable
 private fun PagerPageLayer(
     side: PagerSide,
@@ -1177,267 +1239,287 @@ private fun PlayerOverlays(
 ) {
     val tokens = LocalYieYuTokens.current
     val context = LocalContext.current
-    if (state.showTuning) {
-        PlayerSheet(onDismiss = { onIntent(PlayerIntent.ToggleTuning) }) {
-            SheetHeader(title = "音质", onClose = {
-                onIntent(PlayerIntent.ToggleTuning)
-            })
-            QualitySection(state = state, onIntent = onIntent)
-            Spacer(Modifier.height(12.dp))
-        }
-    }
-
-    overlays.moreSection?.let { section ->
-        MoreSheet(
-            section = section,
-            state = state,
-            positionFlow = positionFlow,
-            coverStyle = coverStyle,
-            spectrumStyle = spectrumStyle,
-            showLyrics = showLyrics,
-            showSpectrum = showSpectrum,
-            lyricAnimationEnabled = lyricAnimationEnabled,
-            onSectionChange = { overlays.moreSection = it },
-            onDismiss = { overlays.moreSection = null },
-            onIntent = onIntent,
-            onCoverStyleChange = onCoverStyleChange,
-            onSpectrumStyleChange = onSpectrumStyleChange,
-            onShowLyricsChange = onShowLyricsChange,
-            onShowSpectrumChange = onShowSpectrumChange,
-            onLyricAnimationChange = onLyricAnimationChange,
-            onOpenQueue = {
-                overlays.moreSection = null
-                onOpenQueue()
-            },
-            onOpenArtist = {
-                overlays.moreSection = null
-                state.song?.let(onOpenArtist)
-            },
-            onOpenAlbum = {
-                overlays.moreSection = null
-                state.song?.let(onOpenAlbum)
-            },
-            onOpenLyricSettings = {
-                overlays.moreSection = null
-                onOpenLyricSettings()
-            },
-            onAddToPlaylist = {
-                overlays.moreSection = null
-                overlays.playlistTarget = state.song
-            },
-            onLyricPoster = {
-                overlays.moreSection = null
-                overlays.showLyricPoster = true
-            },
-            onLyricVideo = {
-                overlays.moreSection = null
-                overlays.showLyricVideo = true
-            },
-            onSongNotes = {
-                overlays.moreSection = null
-                overlays.showSongNotes = true
-            },
-            onSongStory = {
-                overlays.moreSection = null
-                overlays.showSongStory = true
-            },
-            onInfo = {
-                overlays.moreSection = null
-                overlays.showInfo = true
-            },
-            onShare = {
-                overlays.moreSection = null
-                state.song?.let { shareSong(context, it) }
-            },
-            onQuality = {
-                overlays.moreSection = null
-                onIntent(PlayerIntent.ToggleTuning)
-            },
-            onEqEditor = {
-                overlays.moreSection = null
-                onIntent(PlayerIntent.ToggleEqEditor)
-            },
-            onComments = {
-                overlays.moreSection = null
-                overlays.showComments = true
-            },
-            onFluidVisualizer = {
-                overlays.moreSection = null
-                overlays.showFluidVisualizer = true
-            },
-            onCrossSource = if (onLoadCrossSource != null) {
-                {
-                    overlays.moreSection = null
-                    overlays.showCrossSource = true
+    // 浮层表：顺序即叠放顺序，visible 独立、可叠放，不互斥
+    PlayerOverlayTable(
+        listOf(
+            OverlaySpec(id = "overlay.tuning", visible = state.showTuning) {
+                PlayerSheet(onDismiss = { onIntent(PlayerIntent.ToggleTuning) }) {
+                    SheetHeader(title = "音质", onClose = {
+                        onIntent(PlayerIntent.ToggleTuning)
+                    })
+                    QualitySection(state = state, onIntent = onIntent)
+                    Spacer(Modifier.height(12.dp))
                 }
-            } else {
-                null
             },
-        )
-    }
-
-    if (overlays.showCrossSource && onLoadCrossSource != null) {
-        state.song?.let { song ->
-            CrossSourceSheet(
-                song = song,
-                actualSource = state.actualSource,
-                onLoad = { onLoadCrossSource(song) },
-                onPick = { candidate ->
-                    overlays.showCrossSource = false
-                    onIntent(PlayerIntent.PlayCrossSource(candidate))
-                },
-                onDismiss = { overlays.showCrossSource = false },
-            )
-        }
-    }
-
-    if (overlays.showFluidVisualizer) {
-        FluidVisualizer(
-            spectrumFlow = spectrumFlow,
-            beatPulseFlow = beatPulseFlow,
-            beatPulseEnabled = beatPulseEnabled,
-            title = state.song?.title,
-            artist = state.song?.artist,
-            coverColor = coverColor,
-            onExit = { overlays.showFluidVisualizer = false },
-        )
-    }
-
-    overlays.playlistTarget?.let { target ->
-        PlayerSheet(onDismiss = { overlays.playlistTarget = null }) {
-            SheetHeader(title = "加入歌单", onClose = { overlays.playlistTarget = null })
-            if (state.playlists.isEmpty()) {
-                Text(
-                    text = "还没有自建歌单，先新建一个",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = tokens.onBackgroundVariant,
-                    modifier = Modifier.padding(vertical = 8.dp),
-                )
-            }
-            state.playlists.forEach { playlist ->
-                MenuRow(
-                    icon = Icons.Filled.QueueMusic,
-                    label = playlist.name,
-                    sublabel = "${playlist.songs.size} 首",
-                    onClick = {
-                        onIntent(PlayerIntent.AddToPlaylist(playlist.id, target))
-                        overlays.playlistTarget = null
-                    },
-                )
-            }
-            MenuRow(
-                icon = Icons.Filled.Add,
-                label = "新建歌单并加入",
-                onClick = { overlays.showCreatePlaylist = true },
-            )
-            Spacer(Modifier.height(12.dp))
-        }
-    }
-
-    if (overlays.showCreatePlaylist) {
-        var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { overlays.showCreatePlaylist = false },
-            title = { Text("新建歌单") },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("歌单名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+            OverlaySpec(
+                id = "overlay.more",
+                visible = overlays.moreSection != null,
+            ) {
+                overlays.moreSection?.let { section ->
+                    MoreSheet(
+                        section = section,
+                        state = state,
+                        positionFlow = positionFlow,
+                        coverStyle = coverStyle,
+                        spectrumStyle = spectrumStyle,
+                        showLyrics = showLyrics,
+                        showSpectrum = showSpectrum,
+                        lyricAnimationEnabled = lyricAnimationEnabled,
+                        onSectionChange = { overlays.moreSection = it },
+                        onDismiss = { overlays.moreSection = null },
+                        onIntent = onIntent,
+                        onCoverStyleChange = onCoverStyleChange,
+                        onSpectrumStyleChange = onSpectrumStyleChange,
+                        onShowLyricsChange = onShowLyricsChange,
+                        onShowSpectrumChange = onShowSpectrumChange,
+                        onLyricAnimationChange = onLyricAnimationChange,
+                        onOpenQueue = {
+                            overlays.moreSection = null
+                            onOpenQueue()
+                        },
+                        onOpenArtist = {
+                            overlays.moreSection = null
+                            state.song?.let(onOpenArtist)
+                        },
+                        onOpenAlbum = {
+                            overlays.moreSection = null
+                            state.song?.let(onOpenAlbum)
+                        },
+                        onOpenLyricSettings = {
+                            overlays.moreSection = null
+                            onOpenLyricSettings()
+                        },
+                        onAddToPlaylist = {
+                            overlays.moreSection = null
+                            overlays.playlistTarget = state.song
+                        },
+                        onLyricPoster = {
+                            overlays.moreSection = null
+                            overlays.showLyricPoster = true
+                        },
+                        onLyricVideo = {
+                            overlays.moreSection = null
+                            overlays.showLyricVideo = true
+                        },
+                        onSongNotes = {
+                            overlays.moreSection = null
+                            overlays.showSongNotes = true
+                        },
+                        onSongStory = {
+                            overlays.moreSection = null
+                            overlays.showSongStory = true
+                        },
+                        onInfo = {
+                            overlays.moreSection = null
+                            overlays.showInfo = true
+                        },
+                        onShare = {
+                            overlays.moreSection = null
+                            state.song?.let { shareSong(context, it) }
+                        },
+                        onQuality = {
+                            overlays.moreSection = null
+                            onIntent(PlayerIntent.ToggleTuning)
+                        },
+                        onEqEditor = {
+                            overlays.moreSection = null
+                            onIntent(PlayerIntent.ToggleEqEditor)
+                        },
+                        onComments = {
+                            overlays.moreSection = null
+                            overlays.showComments = true
+                        },
+                        onFluidVisualizer = {
+                            overlays.moreSection = null
+                            overlays.showFluidVisualizer = true
+                        },
+                        onCrossSource = onLoadCrossSource?.let {
+                            {
+                                overlays.moreSection = null
+                                overlays.showCrossSource = true
+                            }
+                        },
+                    )
+                }
+            },
+            OverlaySpec(
+                id = "overlay.crosssource",
+                visible = overlays.showCrossSource && onLoadCrossSource != null,
+            ) {
+                state.song?.let { song ->
+                    CrossSourceSheet(
+                        song = song,
+                        actualSource = state.actualSource,
+                        onLoad = { onLoadCrossSource?.invoke(song) ?: emptyList() },
+                        onPick = { candidate ->
+                            overlays.showCrossSource = false
+                            onIntent(PlayerIntent.PlayCrossSource(candidate))
+                        },
+                        onDismiss = { overlays.showCrossSource = false },
+                    )
+                }
+            },
+            OverlaySpec(
+                id = "overlay.fluid",
+                visible = overlays.showFluidVisualizer,
+            ) {
+                FluidVisualizer(
+                    spectrumFlow = spectrumFlow,
+                    beatPulseFlow = beatPulseFlow,
+                    beatPulseEnabled = beatPulseEnabled,
+                    title = state.song?.title,
+                    artist = state.song?.artist,
+                    coverColor = coverColor,
+                    onExit = { overlays.showFluidVisualizer = false },
                 )
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onIntent(
-                            PlayerIntent.CreatePlaylistAndAdd(name, overlays.playlistTarget),
+            OverlaySpec(
+                id = "overlay.playlist",
+                visible = overlays.playlistTarget != null,
+            ) {
+                overlays.playlistTarget?.let { target ->
+                    PlayerSheet(onDismiss = { overlays.playlistTarget = null }) {
+                        SheetHeader(
+                            title = "加入歌单",
+                            onClose = { overlays.playlistTarget = null },
                         )
-                        overlays.showCreatePlaylist = false
-                        overlays.playlistTarget = null
+                        if (state.playlists.isEmpty()) {
+                            Text(
+                                text = "还没有自建歌单，先新建一个",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.onBackgroundVariant,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
+                        state.playlists.forEach { playlist ->
+                            MenuRow(
+                                icon = Icons.Filled.QueueMusic,
+                                label = playlist.name,
+                                sublabel = "${playlist.songs.size} 首",
+                                onClick = {
+                                    onIntent(PlayerIntent.AddToPlaylist(playlist.id, target))
+                                    overlays.playlistTarget = null
+                                },
+                            )
+                        }
+                        MenuRow(
+                            icon = Icons.Filled.Add,
+                            label = "新建歌单并加入",
+                            onClick = { overlays.showCreatePlaylist = true },
+                        )
+                        Spacer(Modifier.height(12.dp))
+                    }
+                }
+            },
+            OverlaySpec(
+                id = "overlay.createplaylist",
+                visible = overlays.showCreatePlaylist,
+            ) {
+                var name by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { overlays.showCreatePlaylist = false },
+                    title = { Text("新建歌单") },
+                    text = {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("歌单名") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     },
-                    enabled = name.isNotBlank(),
-                ) { Text("新建并加入") }
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                onIntent(
+                                    PlayerIntent.CreatePlaylistAndAdd(
+                                        name,
+                                        overlays.playlistTarget,
+                                    ),
+                                )
+                                overlays.showCreatePlaylist = false
+                                overlays.playlistTarget = null
+                            },
+                            enabled = name.isNotBlank(),
+                        ) { Text("新建并加入") }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { overlays.showCreatePlaylist = false },
+                        ) { Text("算了") }
+                    },
+                )
             },
-            dismissButton = {
-                TextButton(onClick = { overlays.showCreatePlaylist = false }) { Text("算了") }
+            OverlaySpec(id = "overlay.volume", visible = overlays.showVolume) {
+                VolumeDialog(onDismiss = { overlays.showVolume = false })
             },
-        )
-    }
-
-    if (overlays.showVolume) {
-        VolumeDialog(onDismiss = { overlays.showVolume = false })
-    }
-
-    if (overlays.showInfo) {
-        SongInfoDialog(state = state, onDismiss = { overlays.showInfo = false })
-    }
-
-    // 评论面板：切歌时跟随新歌重载（CommentSheet 内按 songKey 处理），不串话
-    if (overlays.showComments) {
-        state.song?.let { song ->
-            CommentSheet(song = song, onDismiss = { overlays.showComments = false })
-        }
-    }
-
-    if (overlays.showLyricPoster) {
-        LyricPosterDialog(
-            state = state,
-            positionFlow = positionFlow,
-            coverColor = coverColor,
-            onDismiss = { overlays.showLyricPoster = false },
-        )
-    }
-
-    if (overlays.showLyricVideo) {
-        LyricVideoDialog(
-            state = state,
-            positionFlow = positionFlow,
-            coverColor = coverColor,
-            onDismiss = { overlays.showLyricVideo = false },
-        )
-    }
-
-    if (overlays.showSongNotes) {
-        state.song?.let { song ->
-            SongNotesSheet(
-                song = song,
-                positionFlow = positionFlow,
-                onSeek = { onIntent(PlayerIntent.SeekCommit(it)) },
-                onDismiss = { overlays.showSongNotes = false },
-            )
-        }
-    }
-
-    if (overlays.showSongStory) {
-        SongStoryDialog(
-            state = state,
-            coverColor = coverColor,
-            onDismiss = { overlays.showSongStory = false },
-        )
-    }
-
-    if (state.showEqEditor) {
-        EqEditor(
-            gains = state.eqGains,
-            enabled = state.eqEnabled,
-            preset = state.eqPreset,
-            customName = state.eqCustomName,
-            customPresets = state.customEqPresets,
-            onGainsChanged = { gains, commit ->
-                onIntent(PlayerIntent.EqGainsChanged(gains, commit))
+            OverlaySpec(id = "overlay.info", visible = overlays.showInfo) {
+                SongInfoDialog(state = state, onDismiss = { overlays.showInfo = false })
             },
-            onEnabled = { onIntent(PlayerIntent.EqEnabledChanged(it)) },
-            onPreset = { onIntent(PlayerIntent.EqPresetChanged(it)) },
-            onCustomApplied = { onIntent(PlayerIntent.EqCustomApplied(it)) },
-            onSaveCustom = { onIntent(PlayerIntent.EqCustomSaveRequested(it)) },
-            onDeleteCustom = { onIntent(PlayerIntent.EqCustomDeleted(it)) },
-            onImportCurves = onImportEqCurves,
-            onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
-            onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
-        )
-    }
+            // 评论面板：切歌时跟随新歌重载（CommentSheet 内按 songKey 处理），不串话
+            OverlaySpec(id = "overlay.comments", visible = overlays.showComments) {
+                state.song?.let { song ->
+                    CommentSheet(
+                        song = song,
+                        onDismiss = { overlays.showComments = false },
+                    )
+                }
+            },
+            OverlaySpec(id = "overlay.poster", visible = overlays.showLyricPoster) {
+                LyricPosterDialog(
+                    state = state,
+                    positionFlow = positionFlow,
+                    coverColor = coverColor,
+                    onDismiss = { overlays.showLyricPoster = false },
+                )
+            },
+            OverlaySpec(id = "overlay.video", visible = overlays.showLyricVideo) {
+                LyricVideoDialog(
+                    state = state,
+                    positionFlow = positionFlow,
+                    coverColor = coverColor,
+                    onDismiss = { overlays.showLyricVideo = false },
+                )
+            },
+            OverlaySpec(id = "overlay.notes", visible = overlays.showSongNotes) {
+                state.song?.let { song ->
+                    SongNotesSheet(
+                        song = song,
+                        positionFlow = positionFlow,
+                        onSeek = { onIntent(PlayerIntent.SeekCommit(it)) },
+                        onDismiss = { overlays.showSongNotes = false },
+                    )
+                }
+            },
+            OverlaySpec(id = "overlay.story", visible = overlays.showSongStory) {
+                SongStoryDialog(
+                    state = state,
+                    coverColor = coverColor,
+                    onDismiss = { overlays.showSongStory = false },
+                )
+            },
+            OverlaySpec(id = "overlay.eq", visible = state.showEqEditor) {
+                EqEditor(
+                    gains = state.eqGains,
+                    enabled = state.eqEnabled,
+                    preset = state.eqPreset,
+                    customName = state.eqCustomName,
+                    customPresets = state.customEqPresets,
+                    onGainsChanged = { gains, commit ->
+                        onIntent(PlayerIntent.EqGainsChanged(gains, commit))
+                    },
+                    onEnabled = { onIntent(PlayerIntent.EqEnabledChanged(it)) },
+                    onPreset = { onIntent(PlayerIntent.EqPresetChanged(it)) },
+                    onCustomApplied = { onIntent(PlayerIntent.EqCustomApplied(it)) },
+                    onSaveCustom = { onIntent(PlayerIntent.EqCustomSaveRequested(it)) },
+                    onDeleteCustom = { onIntent(PlayerIntent.EqCustomDeleted(it)) },
+                    onImportCurves = onImportEqCurves,
+                    onResetGains = { onIntent(PlayerIntent.ResetEqGains) },
+                    onClose = { onIntent(PlayerIntent.ToggleEqEditor) },
+                )
+            },
+        ),
+    )
 }
 
 /** 封面模式顶栏：左下拉收起，右信息 + 分享（对齐参考截图） */
@@ -1543,13 +1625,7 @@ private fun StatusHint(isQualitySwitching: Boolean, isBuffering: Boolean) {
     Spacer(Modifier.width(4.dp))
 }
 
-/**
- * 封面模式主体：大圆黑胶 + 左对齐歌名/歌手 + 歌词窗 + 小频谱。
- * 纵向位置走 0.618 软锚点分配（[playerLayoutMetrics]）：黑胶约
- * 屏宽 85%、中心约屏高 34%，歌名约 57% 进入下部操作区。
- * 直径仍按封面区实际约束取 min(分配值, 宽, 高) 保证正圆：
- * 字体放大等让封面区变矮时直径跟着缩，绝不宽不变高被压成椭圆。
- */
+/** 封面模式主体：大圆黑胶 + 左对齐歌名/歌手 + 歌词窗 + 小频谱。 */
 @Composable
 private fun CoverModeContent(
     layout: PlayerLayoutMetrics,
@@ -1717,10 +1793,8 @@ private fun LyricWindowLeaf(
     )
 }
 
-/**
- * 细进度条区：强调色细轨 + 两端时间（对齐参考截图）。
- * 拖动本地状态不被时钟回弹，松手才 seek；[onInteraction] 供歌词模式续命控制区。
- */
+/** 细进度条区：强调色细轨 + 两端时间（对齐参考截图）。拖动本地状态不被时钟回弹，松手才 seek；
+ * [onInteraction] 供歌词模式续命控制区。 */
 @Composable
 private fun ProgressSection(
     durationMs: Long,
@@ -1739,9 +1813,8 @@ private fun ProgressSection(
     var dragMs by remember(songKey) { mutableStateOf<Long?>(null) }
     val displayMs = (dragMs ?: smoothPositionMs).coerceIn(0L, duration)
 
-    // 拖动时间气泡：跟手显示目标时间，松手消失。overlay 浮在进度条
-    // 上方不占布局高（旧版常驻预留 28dp 空槽挤压封面锚点）：
-    // 按真实高度测量、汇报高度 0、向上贴齐放置
+    // 拖动时间气泡：跟手显示目标时间，松手消失。overlay 浮在进度条上方不占布局高（旧版常驻预留 28dp
+    // 空槽挤压封面锚点）：按真实高度测量、汇报高度 0、向上贴齐放置
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1876,8 +1949,7 @@ private fun ThinProgressSlider(
         contentAlignment = Alignment.CenterStart,
     ) {
         val alpha = if (enabled) 1f else 0.4f
-        // 波形渲染（叶子收集独立流，1Hz 更新不重组整页）：
-        // 已播强调色、未播淡色、未知桶细线占位（不假波形）、真静音小高度；
+        // 波形渲染（叶子收集独立流，1Hz 更新不重组整页）：已播强调色、未播淡色、未知桶细线占位（不假波形）、真静音小高度；
         // 无波形/全未知回退细轨。
         val waveform by waveformFlow.collectAsStateWithLifecycle()
         val peaks = waveform.peaks
@@ -2160,10 +2232,7 @@ private fun qualityShortLabel(quality: AudioQuality): String = when (quality) {
     AudioQuality.FLAC, AudioQuality.FLAC_24BIT, AudioQuality.MASTER -> "无损"
 }
 
-/**
- * 状态行固定高度槽：错误/歌词失败/播放工具状态三选一，
- * 出现与消失都不改变布局尺寸（不挤压封面、不抖）。
- */
+/** 状态行固定高度槽：错误/歌词失败/播放工具状态三选一，出现与消失都不改变布局尺寸（不挤压封面、不抖）。 */
 @Composable
 private fun StatusSlot(
     error: String?,
@@ -2180,9 +2249,8 @@ private fun StatusSlot(
 ) {
     val tokens = LocalYieYuTokens.current
     Box(
-        // 错误时允许长高到 3 行：通道明细（哪条超时/被拒）必须看得全，
-        // 2 行截断等于没报。平时预留高随屏高自适应（矮屏 0、高屏 16），
-        // 空槽不再挤压封面；真有状态时槽体长高，只在那一刻移位。
+        // 错误时允许长高到 3 行：通道明细（哪条超时/被拒）必须看得全， 2 行截断等于没报。平时预留高随屏高自适应（矮屏 0、
+        // 高屏 16），空槽不再挤压封面；真有状态时槽体长高，只在那一刻移位。
         modifier = Modifier.fillMaxWidth()
             .heightIn(min = reservedHeight, max = 64.dp),
         contentAlignment = Alignment.Center,
@@ -2373,6 +2441,36 @@ private fun SheetHeader(
     }
 }
 
+/** 面板行文本：标题 + 可选副标（MenuRow/SwitchRow 共用一处，alpha 统一乘） */
+@Composable
+private fun PanelRowText(
+    label: String,
+    sublabel: String?,
+    alpha: Float,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+) {
+    val tokens = LocalYieYuTokens.current
+    Column(modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tokens.onBackground.copy(alpha = alpha),
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (sublabel != null) {
+            Text(
+                text = sublabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onBackgroundVariant.copy(alpha = alpha),
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 /** 面板菜单行：图标 + 标题 + 副标 + 可选右箭头，行高 ≥56dp */
 @Composable
 private fun MenuRow(
@@ -2401,24 +2499,12 @@ private fun MenuRow(
             modifier = Modifier.size(24.dp),
         )
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = tokens.onBackground.copy(alpha = alpha),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (sublabel != null) {
-                Text(
-                    text = sublabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.onBackgroundVariant.copy(alpha = alpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        PanelRowText(
+            label = label,
+            sublabel = sublabel,
+            alpha = alpha,
+            modifier = Modifier.weight(1f),
+        )
         if (chevron) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -2445,28 +2531,19 @@ private fun SwitchRow(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                color = tokens.onBackground,
-            )
-            if (sublabel != null) {
-                Text(
-                    text = sublabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.onBackgroundVariant,
-                )
-            }
-        }
+        PanelRowText(
+            label = label,
+            sublabel = sublabel,
+            alpha = 1f,
+            modifier = Modifier.weight(1f),
+            maxLines = Int.MAX_VALUE,
+        )
         CapsuleSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
-/**
- * 手动换源候选面板：展开才去其他平台搜同曲，候选带置信标注；
- * 没匹配到/搜索失败如实呈现。点选原地替换当前曲保队列保进度。
- */
+/** 手动换源候选面板：展开才去其他平台搜同曲，候选带置信标注；没匹配到/搜索失败如实呈现。点选原地替换当前曲保队
+ * 列保进度。 */
 @Composable
 private fun CrossSourceSheet(
     song: Song,
@@ -2548,10 +2625,8 @@ private fun CrossSourceSheet(
     }
 }
 
-/**
- * 「更多」分层面板：第一层只列 播放/音效/歌曲/显示 四个板块 + 两个直达项，
- * 点板块进小板块（返回箭头回第一层），每层项数克制，不再一页堆全部。
- */
+/** 「更多」分层面板：第一层只列 播放/音效/歌曲/显示 四个板块 + 两个直达项，点板块进小板块（返回箭头回第一层），
+ * 每层项数克制，不再一页堆全部。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MoreSheet(
@@ -2601,292 +2676,360 @@ private fun MoreSheet(
             onClose = onDismiss,
         )
         when (section) {
-            MoreSection.ROOT -> {
-                MenuRow(
-                    icon = Icons.Filled.Speed,
-                    label = "播放",
-                    sublabel = "倍速 / 变调 / 定时 / A-B / 播客 / 倒放",
-                    chevron = true,
-                    onClick = { onSectionChange(MoreSection.PLAYBACK) },
-                )
-                MenuRow(
-                    icon = Icons.Filled.GraphicEq,
-                    label = "音效",
-                    sublabel = "EQ / 混响 / 环绕 / 响度 / 耳机 / 平衡单耳 / 音质",
-                    chevron = true,
-                    onClick = { onSectionChange(MoreSection.AUDIO) },
-                )
-                MenuRow(
-                    icon = Icons.Filled.MusicNote,
-                    label = "歌曲",
-                    sublabel = "收藏 / 下载 / 加歌单 / 换源 / 海报 / 视频 / 笔记 / 故事",
-                    chevron = true,
-                    onClick = { onSectionChange(MoreSection.SONG) },
-                )
-                MenuRow(
-                    icon = Icons.Filled.Visibility,
-                    label = "显示",
-                    sublabel = "封面形态 / 频谱 / 歌词显示设置",
-                    chevron = true,
-                    onClick = { onSectionChange(MoreSection.DISPLAY) },
-                )
-                Spacer(Modifier.height(8.dp))
-                MenuRow(
-                    icon = Icons.Filled.QueueMusic,
-                    label = "播放队列",
-                    onClick = onOpenQueue,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Info,
-                    label = "歌曲信息",
-                    onClick = onInfo,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Comment,
-                    label = "评论",
-                    sublabel = state.song?.source?.label?.let { "$it · 只读" },
-                    enabled = state.song != null,
-                    onClick = onComments,
-                )
-            }
-            MoreSection.PLAYBACK -> {
-                MenuRow(
-                    icon = state.playMode.icon(),
-                    label = "循环模式",
-                    sublabel = state.playMode.label,
-                    onClick = { onIntent(PlayerIntent.CyclePlayMode) },
-                )
-                PlaybackFeatureStatus(
-                    speed = state.speed,
-                    pitchSemitones = state.pitchSemitones,
-                    sleepAfterCurrent = state.sleepAfterCurrent,
-                    sleepRemainingMs = state.sleepRemainingMs,
-                    abLoopA = state.abLoopA,
-                    abLoopB = state.abLoopB,
-                )
-                PlaybackToolsSection(state = state, onIntent = onIntent)
-                PodcastSection(
-                    state = state,
-                    positionFlow = positionFlow,
-                    onIntent = onIntent,
-                )
-                ReverseSection(
-                    state = state,
-                    positionFlow = positionFlow,
-                    onIntent = onIntent,
-                )
-            }
-            MoreSection.AUDIO -> {
-                MenuRow(
-                    icon = Icons.Filled.HighQuality,
-                    label = "音质",
-                    sublabel = "当前 ${state.quality.label}" +
-                        (state.actualQuality?.let { " · 实际 ${it.label}" } ?: ""),
-                    chevron = true,
-                    onClick = onQuality,
-                )
-                MenuRow(
-                    icon = Icons.Filled.GraphicEq,
-                    label = "31 段 EQ 编辑器",
-                    sublabel = if (state.eqEnabled) "已启用" else "未启用",
-                    chevron = true,
-                    onClick = onEqEditor,
-                )
-                LoudnessSection(state = state, onIntent = onIntent)
-                AudioSection(state = state, onIntent = onIntent)
-                RestoreSection(state = state, onIntent = onIntent)
-                MultibandSection(state = state, onIntent = onIntent)
-                ExpanderSection(state = state, onIntent = onIntent)
-                HeadphoneSection(state = state, onIntent = onIntent)
-                ChannelSection(state = state, onIntent = onIntent)
-                NoiseMixSection()
-            }
+            MoreSection.ROOT -> MoreRows(
+                listOf(
+                    MoreRowSpec.Menu(
+                        id = "more.root.playback",
+                        icon = Icons.Filled.Speed,
+                        label = "播放",
+                        sublabel = "倍速 / 变调 / 定时 / A-B / 播客 / 倒放",
+                        chevron = true,
+                        onClick = { onSectionChange(MoreSection.PLAYBACK) },
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.root.audio",
+                        icon = Icons.Filled.GraphicEq,
+                        label = "音效",
+                        sublabel = "EQ / 混响 / 环绕 / 响度 / 耳机 / 平衡单耳 / 音质",
+                        chevron = true,
+                        onClick = { onSectionChange(MoreSection.AUDIO) },
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.root.song",
+                        icon = Icons.Filled.MusicNote,
+                        label = "歌曲",
+                        sublabel = "收藏 / 下载 / 加歌单 / 换源 / 海报 / 视频 / 笔记 / 故事",
+                        chevron = true,
+                        onClick = { onSectionChange(MoreSection.SONG) },
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.root.display",
+                        icon = Icons.Filled.Visibility,
+                        label = "显示",
+                        sublabel = "封面形态 / 频谱 / 歌词显示设置",
+                        chevron = true,
+                        onClick = { onSectionChange(MoreSection.DISPLAY) },
+                    ),
+                    MoreRowSpec.Gap(id = "more.root.gap", height = 8.dp),
+                    MoreRowSpec.Menu(
+                        id = "more.root.queue",
+                        icon = Icons.Filled.QueueMusic,
+                        label = "播放队列",
+                        onClick = onOpenQueue,
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.root.info",
+                        icon = Icons.Filled.Info,
+                        label = "歌曲信息",
+                        onClick = onInfo,
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.root.comments",
+                        icon = Icons.Filled.Comment,
+                        label = "评论",
+                        sublabel = state.song?.source?.label?.let { "$it · 只读" },
+                        enabled = state.song != null,
+                        onClick = onComments,
+                    ),
+                ),
+            )
+            MoreSection.PLAYBACK -> MoreRows(
+                listOf(
+                    MoreRowSpec.Menu(
+                        id = "more.playback.mode",
+                        icon = state.playMode.icon(),
+                        label = "循环模式",
+                        sublabel = state.playMode.label,
+                        onClick = { onIntent(PlayerIntent.CyclePlayMode) },
+                    ),
+                    MoreRowSpec.Custom(id = "more.playback.status.custom") {
+                        PlaybackFeatureStatus(
+                            speed = state.speed,
+                            pitchSemitones = state.pitchSemitones,
+                            sleepAfterCurrent = state.sleepAfterCurrent,
+                            sleepRemainingMs = state.sleepRemainingMs,
+                            abLoopA = state.abLoopA,
+                            abLoopB = state.abLoopB,
+                        )
+                    },
+                    MoreRowSpec.Custom(id = "more.playback.tools.custom") {
+                        PlaybackToolsSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.playback.podcast.custom") {
+                        PodcastSection(
+                            state = state,
+                            positionFlow = positionFlow,
+                            onIntent = onIntent,
+                        )
+                    },
+                    MoreRowSpec.Custom(id = "more.playback.reverse.custom") {
+                        ReverseSection(
+                            state = state,
+                            positionFlow = positionFlow,
+                            onIntent = onIntent,
+                        )
+                    },
+                ),
+            )
+            MoreSection.AUDIO -> MoreRows(
+                listOf(
+                    MoreRowSpec.Menu(
+                        id = "more.audio.quality",
+                        icon = Icons.Filled.HighQuality,
+                        label = "音质",
+                        sublabel = "当前 ${state.quality.label}" +
+                            (state.actualQuality?.let { " · 实际 ${it.label}" } ?: ""),
+                        chevron = true,
+                        onClick = onQuality,
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.audio.eq",
+                        icon = Icons.Filled.GraphicEq,
+                        label = "31 段 EQ 编辑器",
+                        sublabel = "未启用",
+                        altSublabel = "已启用",
+                        useAlt = state.eqEnabled,
+                        chevron = true,
+                        onClick = onEqEditor,
+                    ),
+                    MoreRowSpec.Custom(id = "more.audio.loudness.custom") {
+                        LoudnessSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.section.custom") {
+                        AudioSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.restore.custom") {
+                        RestoreSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.multiband.custom") {
+                        MultibandSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.expander.custom") {
+                        ExpanderSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.air.custom") {
+                        AirSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.headphone.custom") {
+                        HeadphoneSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.channel.custom") {
+                        ChannelSection(state = state, onIntent = onIntent)
+                    },
+                    MoreRowSpec.Custom(id = "more.audio.noise.custom") {
+                        NoiseMixSection()
+                    },
+                ),
+            )
             MoreSection.SONG -> {
                 val song = state.song
-                MenuRow(
-                    icon = if (state.isFavorite) {
-                        Icons.Filled.Favorite
-                    } else {
-                        Icons.Filled.FavoriteBorder
-                    },
-                    label = if (state.isFavorite) "取消收藏" else "收藏",
-                    enabled = state.hasMedia,
-                    onClick = {
-                        onIntent(PlayerIntent.ToggleFavorite(state.song))
-                    },
+                MoreRows(
+                    listOf(
+                        MoreRowSpec.Menu(
+                            id = "more.song.favorite",
+                            icon = Icons.Filled.FavoriteBorder,
+                            label = "收藏",
+                            altIcon = Icons.Filled.Favorite,
+                            altLabel = "取消收藏",
+                            useAlt = state.isFavorite,
+                            enabled = state.hasMedia,
+                            onClick = {
+                                onIntent(PlayerIntent.ToggleFavorite(state.song))
+                            },
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.download",
+                            icon = Icons.Filled.Download,
+                            label = "下载",
+                            enabled = state.hasMedia,
+                            onClick = {
+                                onIntent(PlayerIntent.DownloadCurrent(state.song))
+                                onDismiss()
+                            },
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.playlist",
+                            icon = Icons.Filled.PlaylistAdd,
+                            label = "加入歌单",
+                            enabled = state.hasMedia,
+                            chevron = true,
+                            onClick = onAddToPlaylist,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.crosssource",
+                            icon = Icons.Filled.SwapHoriz,
+                            label = "换源",
+                            sublabel = state.actualSource
+                                ?.takeIf { it != song?.source }
+                                ?.let { "当前实际来源 ${it.label} · 点选其他平台版本" }
+                                ?: "其他平台同名同歌手版本",
+                            enabled = state.hasMedia,
+                            chevron = true,
+                            visible = onCrossSource != null,
+                            onClick = { onCrossSource?.invoke() },
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.poster",
+                            icon = Icons.Filled.Image,
+                            label = "歌词海报",
+                            altSublabel = "暂无歌词，生成不了海报",
+                            useAlt = state.lyric.lines.isEmpty(),
+                            enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
+                            onClick = onLyricPoster,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.video",
+                            icon = Icons.Filled.Movie,
+                            label = "歌词视频",
+                            sublabel = "封面 + 歌词滚动的无声视频，可选片段",
+                            altSublabel = "暂无歌词，生成不了视频",
+                            useAlt = state.lyric.lines.isEmpty(),
+                            enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
+                            onClick = onLyricVideo,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.notes",
+                            icon = Icons.Filled.NoteAlt,
+                            label = "时间戳笔记",
+                            sublabel = "在当前时间点记一句话，点按跳播",
+                            enabled = state.song != null,
+                            onClick = onSongNotes,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.story",
+                            icon = Icons.Filled.AutoStories,
+                            label = "歌曲故事卡",
+                            sublabel = "封面 / 歌词句 / 你的收听数据生成分享图",
+                            enabled = state.song != null,
+                            onClick = onSongStory,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.share",
+                            icon = Icons.Filled.Share,
+                            label = "分享",
+                            enabled = state.hasMedia,
+                            onClick = onShare,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.artist",
+                            icon = Icons.Filled.Person,
+                            label = "查看歌手",
+                            sublabel = song?.artist,
+                            enabled = song != null &&
+                                (!song.artistId.isNullOrBlank() || song.artist.isNotBlank()),
+                            onClick = onOpenArtist,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.album",
+                            icon = Icons.Filled.Album,
+                            label = "查看专辑",
+                            sublabel = song?.album,
+                            enabled = song != null &&
+                                (!song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()),
+                            onClick = onOpenAlbum,
+                        ),
+                        // 当前和弦：本地短时色度实时估计，判不了如实未识别；
+                        // 点按进歌曲信息看节拍/调性/和弦全貌
+                        MoreRowSpec.Menu(
+                            id = "more.song.chord",
+                            icon = Icons.Filled.MusicNote,
+                            label = "当前和弦",
+                            sublabel = state.chordSummary
+                                ?: "未识别（播放中实时估计）",
+                            onClick = onInfo,
+                        ),
+                        MoreRowSpec.Menu(
+                            id = "more.song.info",
+                            icon = Icons.Filled.Info,
+                            label = "歌曲信息",
+                            onClick = onInfo,
+                        ),
+                    ),
                 )
-                MenuRow(
-                    icon = Icons.Filled.Download,
-                    label = "下载",
-                    enabled = state.hasMedia,
-                    onClick = {
-                        onIntent(PlayerIntent.DownloadCurrent(state.song))
-                        onDismiss()
+            }
+            MoreSection.DISPLAY -> MoreRows(
+                listOf(
+                    MoreRowSpec.Custom(id = "more.display.cover.custom") {
+                        Text(
+                            text = "封面形态",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.onBackgroundVariant,
+                            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CoverStyle.entries.forEach { style ->
+                                CapsuleChip(
+                                    selected = coverStyle == style,
+                                    onClick = { onCoverStyleChange(style) },
+                                    label = { Text(style.label) },
+                                )
+                            }
+                        }
                     },
-                )
-                MenuRow(
-                    icon = Icons.Filled.PlaylistAdd,
-                    label = "加入歌单",
-                    enabled = state.hasMedia,
-                    chevron = true,
-                    onClick = onAddToPlaylist,
-                )
-                if (onCrossSource != null) {
-                    MenuRow(
-                        icon = Icons.Filled.SwapHoriz,
-                        label = "换源",
-                        sublabel = state.actualSource
-                            ?.takeIf { it != song?.source }
-                            ?.let { "当前实际来源 ${it.label} · 点选其他平台版本" }
-                            ?: "其他平台同名同歌手版本",
-                        enabled = state.hasMedia,
+                    MoreRowSpec.Custom(id = "more.display.spectrum.custom") {
+                        Text(
+                            text = "频谱样式",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.onBackgroundVariant,
+                            modifier = Modifier.padding(start = 8.dp, top = 16.dp),
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SpectrumStyle.entries.forEach { style ->
+                                CapsuleChip(
+                                    selected = spectrumStyle == style,
+                                    onClick = { onSpectrumStyleChange(style) },
+                                    label = { Text(style.label) },
+                                )
+                            }
+                        }
+                    },
+                    MoreRowSpec.Switch(
+                        id = "more.display.spectrum.switch",
+                        label = "频谱显示",
+                        checked = showSpectrum,
+                        onCheckedChange = onShowSpectrumChange,
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.display.fluid",
+                        icon = Icons.Filled.GraphicEq,
+                        label = "全屏流体可视化",
+                        sublabel = "频谱驱动粒子流场 · 点播放页频谱也可进 · 点按退出",
+                        onClick = onFluidVisualizer,
+                    ),
+                    MoreRowSpec.Switch(
+                        id = "more.display.lyrics.switch",
+                        label = "歌词模式",
+                        sublabel = "点封面也可进歌词，点歌词区唤回控制",
+                        checked = showLyrics,
+                        onCheckedChange = onShowLyricsChange,
+                    ),
+                    MoreRowSpec.Switch(
+                        id = "more.display.animation.switch",
+                        label = "歌词动画",
+                        sublabel = "逐字上色 / 焦点模糊",
+                        checked = lyricAnimationEnabled,
+                        onCheckedChange = onLyricAnimationChange,
+                    ),
+                    MoreRowSpec.Menu(
+                        id = "more.display.lyricsettings",
+                        icon = Icons.Filled.Lyrics,
+                        label = "歌词显示设置",
+                        sublabel = "内容与交互 / 字号排版 / 当前行位置 / " +
+                            "歌词动效 / 顺序启用 / 时间偏移",
                         chevron = true,
-                        onClick = onCrossSource,
-                    )
-                }
-                MenuRow(
-                    icon = Icons.Filled.Image,
-                    label = "歌词海报",
-                    sublabel = if (state.lyric.lines.isEmpty()) {
-                        "暂无歌词，生成不了海报"
-                    } else {
-                        null
+                        onClick = onOpenLyricSettings,
+                    ),
+                    MoreRowSpec.Custom(id = "more.display.offset.custom") {
+                        LyricOffsetSection()
                     },
-                    enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
-                    onClick = onLyricPoster,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Movie,
-                    label = "歌词视频",
-                    sublabel = if (state.lyric.lines.isEmpty()) {
-                        "暂无歌词，生成不了视频"
-                    } else {
-                        "封面 + 歌词滚动的无声视频，可选片段"
-                    },
-                    enabled = state.hasMedia && state.lyric.lines.isNotEmpty(),
-                    onClick = onLyricVideo,
-                )
-                MenuRow(
-                    icon = Icons.Filled.NoteAlt,
-                    label = "时间戳笔记",
-                    sublabel = "在当前时间点记一句话，点按跳播",
-                    enabled = state.song != null,
-                    onClick = onSongNotes,
-                )
-                MenuRow(
-                    icon = Icons.Filled.AutoStories,
-                    label = "歌曲故事卡",
-                    sublabel = "封面 / 歌词句 / 你的收听数据生成分享图",
-                    enabled = state.song != null,
-                    onClick = onSongStory,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Share,
-                    label = "分享",
-                    enabled = state.hasMedia,
-                    onClick = onShare,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Person,
-                    label = "查看歌手",
-                    sublabel = song?.artist,
-                    enabled = song != null &&
-                        (!song.artistId.isNullOrBlank() || song.artist.isNotBlank()),
-                    onClick = onOpenArtist,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Album,
-                    label = "查看专辑",
-                    sublabel = song?.album,
-                    enabled = song != null &&
-                        (!song.albumId.isNullOrBlank() || !song.album.isNullOrBlank()),
-                    onClick = onOpenAlbum,
-                )
-                // 当前和弦：本地短时色度实时估计，判不了如实未识别；
-                // 点按进歌曲信息看节拍/调性/和弦全貌
-                MenuRow(
-                    icon = Icons.Filled.MusicNote,
-                    label = "当前和弦",
-                    sublabel = state.chordSummary
-                        ?: "未识别（播放中实时估计）",
-                    onClick = onInfo,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Info,
-                    label = "歌曲信息",
-                    onClick = onInfo,
-                )
-            }
-            MoreSection.DISPLAY -> {
-                Text(
-                    text = "封面形态",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.onBackgroundVariant,
-                    modifier = Modifier.padding(start = 8.dp, top = 8.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CoverStyle.entries.forEach { style ->
-                        CapsuleChip(
-                            selected = coverStyle == style,
-                            onClick = { onCoverStyleChange(style) },
-                            label = { Text(style.label) },
-                        )
-                    }
-                }
-                Text(
-                    text = "频谱样式",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.onBackgroundVariant,
-                    modifier = Modifier.padding(start = 8.dp, top = 16.dp),
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SpectrumStyle.entries.forEach { style ->
-                        CapsuleChip(
-                            selected = spectrumStyle == style,
-                            onClick = { onSpectrumStyleChange(style) },
-                            label = { Text(style.label) },
-                        )
-                    }
-                }
-                SwitchRow(
-                    label = "频谱显示",
-                    checked = showSpectrum,
-                    onCheckedChange = onShowSpectrumChange,
-                )
-                MenuRow(
-                    icon = Icons.Filled.GraphicEq,
-                    label = "全屏流体可视化",
-                    sublabel = "频谱驱动粒子流场 · 点播放页频谱也可进 · 点按退出",
-                    onClick = onFluidVisualizer,
-                )
-                SwitchRow(
-                    label = "歌词模式",
-                    sublabel = "点封面也可进歌词，点歌词区唤回控制",
-                    checked = showLyrics,
-                    onCheckedChange = onShowLyricsChange,
-                )
-                SwitchRow(
-                    label = "歌词动画",
-                    sublabel = "逐字上色 / 焦点模糊",
-                    checked = lyricAnimationEnabled,
-                    onCheckedChange = onLyricAnimationChange,
-                )
-                MenuRow(
-                    icon = Icons.Filled.Lyrics,
-                    label = "歌词显示设置",
-                    sublabel = "内容与交互 / 字号排版 / 当前行位置 / " +
-                        "歌词动效 / 顺序启用 / 时间偏移",
-                    chevron = true,
-                    onClick = onOpenLyricSettings,
-                )
-                LyricOffsetSection()
-            }
+                ),
+            )
         }
         Spacer(Modifier.height(12.dp))
     }

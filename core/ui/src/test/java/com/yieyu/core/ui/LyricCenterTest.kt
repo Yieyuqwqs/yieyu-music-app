@@ -4,12 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 歌词锚点定位纯数学（坤音每行 Animatable 法）：
- * tops 累加、偏移 = 锚点 - 当前行中心、ripple 延迟封顶。
- * 锚点位置本身（屏幕正中心换算）在 C++ lyric_center.h，
- * 由 core/native/src/test/host/lyric_center_host_test.cpp 钉住。
- */
+/** 歌词锚点定位纯数学（坤音每行 Animatable 法）：tops 累加、偏移 = 锚点 - 当前行中心、
+ * ripple 延迟封顶。 */
 class LyricCenterTest {
 
     @Test

@@ -5,11 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * USB DAC 直通判定单测：钉住「如实标注」口径——
- * 无设备不旁路、能力内才说直通、不在能力内明说重采样、
- * 未报告能力不猜、DoP 前提缺一不可。
- */
+/** USB DAC 直通判定单测：钉住「如实标注」口径——无设备不旁路、能力内才说直通、不在能力内明说重采样、未报告能力不猜、
+ * DoP 前提缺一不可。 */
 class BitPerfectLogicTest {
 
     private val dac = UsbDacCapability(

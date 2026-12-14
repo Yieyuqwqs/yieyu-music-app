@@ -5,10 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 节流器单测：这条规则决定"通知重建次数"。
- * 写错就会变成"每秒重建一次"（卡顿 + 耗电）或"永远不更新"（显示错乱）。
- */
+/** 节流器单测：这条规则决定"通知重建次数"。写错就会变成"每秒重建一次"（卡顿 + 耗电）或"永远不更新"（显
+ * 示错乱）。 */
 class NotificationThrottleTest {
 
     private fun key(
@@ -17,11 +15,8 @@ class NotificationThrottleTest {
         artist: String? = "歌手",
     ) = NotificationThrottle.Key(songId = song, isPlaying = playing, artist = artist)
 
-    /**
-     * 模拟生产调用方（YieyuMediaNotificationProvider）的两阶段用法：
-     * 先 needsRender 判断、构建成功后 commit。节流器刻意不提供合一的
-     * shouldRender——构建失败时指纹不能被提前记下（见 needsRender 单测）。
-     */
+    /** 模拟生产调用方（YieyuMediaNotificationProvider）的两阶段用法：先 needsRender 判断、
+     * 构建成功后 commit。 */
     private fun NotificationThrottle.render(key: NotificationThrottle.Key): Boolean =
         needsRender(key).also { needed -> if (needed) commit(key) }
 

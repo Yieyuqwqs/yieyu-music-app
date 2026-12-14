@@ -18,31 +18,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * UI 唯一的播放器入口（2026-12-02 架构整改）。
- *
- * ## 为什么要有这个类
- *
- * media3 的通知链有硬性前提（`MediaSessionService.onGetSession` 的约定）：
- * **只有某个 [MediaController] 用本服务的 SessionToken 连进来，服务才会把这个会话**
- * **纳入管理；纳入管理才有内部通知控制器，才有 updateNotification。**
- *
- * 整改前 UI 直接操作 Hilt 单例 [ExoMusicPlayer]，从来没有任何 controller 连进来，
- * 于是"歌在放、通知栏什么都没有"。上一版在服务里自己连了一个假 controller 强行接管，
- * 那只是把症状盖住：UI 与用户动作仍然绕开会话，遥控（耳机键/车机/手表）永远接不上。
- *
- * ## 现在的分工
- *
- * - **controller 只负责维持连接**（通知链的前提），传输动作统一走引擎：
- *   经 controller 发命令会绕过引擎的 persist/重播阈值/空队列重建/清盘等语义，
- *   同一动作连上与没连上结果不同（stop 不清队列、previous 不重播本首、
- *   暂停位置不落盘）。引擎与会话共享同一 ExoPlayer 实例，状态天然一致；
- *   外部遥控（耳机键/车机）仍经会话直达同一播放器。
- * - **队列构建、地址解析、音质档位、音效参数（EQ/混响/味精/升频/头追）** → 仍在
- *   [ExoMusicPlayer] 进程内直连。这些不是 media3 的状态，而是本地音频引擎的参数；
- *   会话与引擎在同一进程、同一个播放器实例上，因此界面看到的队列/进度与控制器一致。
- * - 会话连不上时不抛异常：断开回调主动重连自愈，传输动作走引擎不受影响。
- */
+/** UI 唯一的播放器入口（2026-12-02 架构整改）。 */
 @Singleton
 class SessionMusicPlayer @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -77,19 +53,7 @@ class SessionMusicPlayer @Inject constructor(
         connect()
     }
 
-    /**
-     * 往会话上连一个控制器；失败不抛，断开后可重连自愈。
-     *
-     * 桥接防打架三条（2026-12-12 卡转圈排查）：
-     * 1. release 后绝不重连——旧实现 release 触发 onDisconnected 又立刻
-     *    connect()，释放等于没释放，服务被反复拉起；
-     * 2. 自动重连只在有播放意图时：暂停态服务被划掉/回收后立刻 bind
-     *    会把 PlaybackService 复活，与 onTaskRemoved 的 stopSelf 对着干，
-     *    bind/unbind 循环 churn 主线程与通知链。用户下一次传输动作
-     *    （transport/setQueue/play 显式 connect）自然重连；
-     * 3. 重连指数退避（1s→30s 封顶，连上清零）：会话因故反复断开
-     *    （如 metadata 过大 Binder 事务失败）时不紧循环。
-     */
+    /** 往会话上连一个控制器；失败不抛，断开后可重连自愈。 */
     private fun connect() {
         if (released) return
         val gen: Long
@@ -128,9 +92,8 @@ class SessionMusicPlayer @Inject constructor(
             scheduleReconnect()
             return
         }
-        // 连接超时自愈：服务被杀/会话为空时 future 可能永不完成，
-        // connecting 卡死等于桥接永久断。超时作废这一代、排重连，
-        // 迟到的 future 完成时按 gen 守卫释放，不装回去。
+        // 连接超时自愈：服务被杀/会话为空时 future 可能永不完成， connecting 卡死等于桥接永久断。超时作废这一代、
+        // 排重连，迟到的 future 完成时按 gen 守卫释放，不装回去。
         val timeoutTask = Runnable {
             val timedOut = synchronized(connectLock) {
                 val hit = connecting && gen == connectGen && !released
@@ -181,11 +144,8 @@ class SessionMusicPlayer @Inject constructor(
         reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(RECONNECT_MAX_MS)
     }
 
-    /**
-     * 传输动作统一走引擎，controller 只维持连接保通知链。
-     * 每次动作前确保连接在（断开则重连），但动作本身不经 controller，
-     * 保证连上/没连上语义完全一致。
-     */
+    /** 传输动作统一走引擎，controller 只维持连接保通知链。每次动作前确保连接在（断开则重连），
+     * 但动作本身不经 controller，保证连上/没连上语义完全一致。 */
     private inline fun transport(action: () -> Unit) {
         connect()
         action()
@@ -402,8 +362,11 @@ class SessionMusicPlayer @Inject constructor(
     override fun setIslandLyric(json: String?, songKey: String?) =
         engine.setIslandLyric(json, songKey)
 
-    override fun setAudioFocusBehavior(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) =
-        engine.setAudioFocusBehavior(behavior, pauseOnNoisy)
+    override fun setAudioFocusBehavior(
+        behavior: AudioFocusBehavior,
+        pauseOnNoisy: Boolean,
+        duckVolumePercent: Int,
+    ) = engine.setAudioFocusBehavior(behavior, pauseOnNoisy, duckVolumePercent)
 
     override fun setDataSaver(enabled: Boolean, quality: AudioQuality) =
         engine.setDataSaver(enabled, quality)

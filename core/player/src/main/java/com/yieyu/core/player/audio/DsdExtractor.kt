@@ -16,19 +16,8 @@ import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackOutput
 import java.io.EOFException
 
-/**
- * DSD 的 Media3 Extractor：DSF/DFF → 176.4kHz PCM16（默认）或
- * DoP 24bit 载波帧（仅当 [dopDecider] 确认直通+DAC 能力都满足时，
- * 判定在播放器层，Extractor 不自己猜硬件）。
- *
- * 流式恒定内存：每次读一个块组（DSF 4096 字节/声道，DFF 同量级），
- * 解码/打包后立刻交给 TrackOutput，缓冲全部复用，文件多大内存都不涨。
- *
- * 拖动定位：SeekMap 按时间→字节位置精确映射（DSF 落到块组起点 +
- * 块内跳过，DFF 直接字节定位），精度到一个 PCM 帧（约 5.7µs），
- * seek 后滤波历史重置，约 0.2ms 收敛。损坏文件抛
- * [DsdFormatException] 带原因，播放器走既有失败恢复（报错/跳歌），不崩。
- */
+/** DSD 的 Media3 Extractor：DSF/DFF → 176.4kHz PCM16默认或 DoP
+ * 24bit 载波帧仅当 [dopDecider] 确认直通+DAC 能力都满足时。 */
 class DsdExtractor(
     private val dopDecider: (DsdStreamInfo) -> Boolean,
 ) : Extractor {
@@ -203,10 +192,8 @@ class DsdExtractor(
 
     // ------------------------------------------------------------ seek 映射
 
-    /**
-     * 时间 → 文件位置 + 流状态。返回目标文件位置（调用方决定是否
-     * 需要 RESULT_SEEK 让 period 重开数据源）。
-     */
+    /** 时间 → 文件位置 + 流状态。返回目标文件位置（调用方决定是否需要 RESULT_SEEK 让
+     * period 重开数据源）。 */
     private fun applySeek(stream: DsdStreamInfo, timeUs: Long): Long {
         val alignBytes = if (dopMode) 2 else stream.decimation / 8
         val maxBytesPerChannel = stream.sampleCountPerChannel / 8L
@@ -462,10 +449,8 @@ private class DsdSeekMap(
     }
 }
 
-/**
- * Extractor 工厂：DSD 排在系统默认 Extractor 之前（sniff 只认
- * DSF/DFF 魔数，不会抢别的格式），其余格式原样走 Media3 默认链。
- */
+/** Extractor 工厂：DSD 排在系统默认 Extractor 之前（sniff 只认 DSF/DFF 魔数，
+ * 不会抢别的格式），其余格式原样走 Media3 默认链。 */
 class DsdExtractorsFactory(
     private val dopDecider: (DsdStreamInfo) -> Boolean,
 ) : ExtractorsFactory {

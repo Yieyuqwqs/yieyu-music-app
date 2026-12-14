@@ -24,10 +24,8 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 长标题跑马灯：装得下时静止单行，装不下才滚动（basicMarquee 自带判断）。
- * 播放页/MiniPlayer 共用，避免长歌名被省略号吃掉一半。
- */
+/** 长标题跑马灯：装得下时静止单行，装不下才滚动（basicMarquee 自带判断）。播放页/MiniPlayer 共用，
+ * 避免长歌名被省略号吃掉一半。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MarqueeText(
@@ -54,29 +52,7 @@ internal fun MarqueeText(
     )
 }
 
-/**
- * 单一播放时钟：把 250ms 一帧的 position tick 外推成帧级连续位置。
- *
- * 旧实现三处各写一份 Animatable 外推且参数不一致：进度条 target+250/250ms、
- * 逐字上色 target+260/520ms（外推速度只有一半，稳态滞后约 260ms）、
- * 歌词高亮/滚动直接用原始 tick（最多晚 250ms）。三者时钟源不同，
- * 切歌/换页时必然错位。现在播放页只建一个时钟，进度条、歌词高亮、
- * 逐字上色、间奏判定全部读同一个 [State]；MiniPlayer 用同一实现。
- *
- * 原理：锚点（采样位置 + 采样时刻 uptime）+ 帧时钟外推
- * display = anchor + (frameTime - anchorTime) * speed。
- * 每 tick 与播放器真实位置校准：小漂移只修正 65%（剩余下个 tick 继续收敛，
- * 不产生可见跳变），大漂移（seek/切歌/重播，>600ms）直接落点。
- * 暂停/缓冲（isPlaying=false）冻结在采样值不外推；倍速进外推公式，
- * 变速时先按旧速率结算锚点再换速率，不跳变。
- *
- * 收集 tick 在 LaunchedEffect 里做、不进组合：调用方（整页）不因 tick 重组，
- * 只有真正读 [State.value] 的叶子（进度条/当前歌词行）逐帧重组；
- * 歌词高亮行用 derivedStateOf 读它，只在换行时重组。
- *
- * @param resetKey 切歌标识（source|id）：变化时立即以新歌 tick 落点，
- *   不等漂移判定，避免新歌首帧还显示旧歌位置。
- */
+/** 单一播放时钟：把 250ms 一帧的 position tick 外推成帧级连续位置。 */
 @Composable
 internal fun rememberSmoothPositionState(
     positionFlow: StateFlow<Long>,
@@ -138,10 +114,8 @@ internal class PositionClock(initialMs: Long, nowUptimeMs: Long) {
         anchorUptimeMs = uptimeMs
     }
 
-    /**
-     * 用播放器真实采样校准。返回是否需要立刻刷新显示
-     * （暂停落点/大漂移落点时为 true；小漂移修正锚点后由帧外推自然带出）。
-     */
+    /** 用播放器真实采样校准。返回是否需要立刻刷新显示（暂停落点/大漂移落点时为 true；
+     * 小漂移修正锚点后由帧外推自然带出）。 */
     fun calibrate(sampleMs: Long, uptimeMs: Long): Boolean {
         if (!playing) {
             snapTo(sampleMs, uptimeMs)

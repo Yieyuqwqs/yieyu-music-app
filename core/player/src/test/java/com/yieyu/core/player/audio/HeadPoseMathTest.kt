@@ -7,15 +7,7 @@ import org.junit.Test
 import kotlin.math.cos
 import kotlin.math.sin
 
-/**
- * 头部姿态数学的纯 JVM 单测（不碰 SensorManager）。
- *
- * 这几条把最容易搞反的地方钉住：
- * 1. 没有转动 → 必须等于标准朝前姿态（right=+X, up=+Y, ahead=−Z）
- * 2. 绕 Y 转 90° → ahead 转向 ±X，偏航角读数约 90°
- * 3. 抬头只按 30% 生效（否则手机稍一倾斜声场就飞）
- * 4. 角速度：静止为 0，转动时符号与大小对得上
- */
+/** 头部姿态数学的纯 JVM 单测（不碰 SensorManager）。 */
 class HeadPoseMathTest {
 
     private fun yawQuat(degrees: Double): FloatArray {

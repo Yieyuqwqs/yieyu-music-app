@@ -13,14 +13,16 @@ class AudioInterruptionPolicyTest {
     private fun policy(
         behavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
         pauseOnNoisy: Boolean = true,
-    ) = AudioInterruptionPolicy(behavior, pauseOnNoisy)
+        duckVolumePercent: Int = 20,
+    ) = AudioInterruptionPolicy(behavior, pauseOnNoisy, duckVolumePercent)
 
     /** 模拟已持有焦点并在播放 */
     private fun playingPolicy(
         behavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
         pauseOnNoisy: Boolean = true,
+        duckVolumePercent: Int = 20,
     ): AudioInterruptionPolicy {
-        val policy = policy(behavior, pauseOnNoisy)
+        val policy = policy(behavior, pauseOnNoisy, duckVolumePercent)
         assertTrue(policy.onUserPlay().requestFocus)
         policy.onRequestResult(RequestResult.GRANTED)
         return policy
@@ -83,7 +85,7 @@ class AudioInterruptionPolicyTest {
         val policy = playingPolicy(AudioFocusBehavior.DUCK)
         val duck = policy.onFocusChange(FocusEvent.LOSS_TRANSIENT_CAN_DUCK, intendsPlay = true)
         assertFalse(duck.pause)
-        assertEquals(AudioInterruptionPolicy.DUCK_FACTOR, duck.duckFactor)
+        assertEquals(0.2f, duck.duckFactor)
         val gain = policy.onFocusChange(FocusEvent.GAIN, intendsPlay = true)
         assertFalse(gain.resume)
         assertEquals(1f, gain.duckFactor)
@@ -159,6 +161,7 @@ class AudioInterruptionPolicyTest {
         val changed = policy.onSettingsChanged(
             AudioFocusBehavior.NONE,
             newPauseOnNoisy = true,
+            newDuckVolumePercent = 20,
             intendsPlay = true,
         )
         assertTrue(changed.abandonFocus)
@@ -173,6 +176,7 @@ class AudioInterruptionPolicyTest {
         val changed = policy.onSettingsChanged(
             AudioFocusBehavior.PAUSE,
             newPauseOnNoisy = true,
+            newDuckVolumePercent = 20,
             intendsPlay = true,
         )
         assertTrue(changed.requestFocus)
@@ -185,6 +189,7 @@ class AudioInterruptionPolicyTest {
         val changed = policy.onSettingsChanged(
             AudioFocusBehavior.PAUSE,
             newPauseOnNoisy = true,
+            newDuckVolumePercent = 20,
             intendsPlay = true,
         )
         assertTrue(changed.pause)
@@ -198,6 +203,7 @@ class AudioInterruptionPolicyTest {
         val changed = policy.onSettingsChanged(
             AudioFocusBehavior.PAUSE,
             newPauseOnNoisy = false,
+            newDuckVolumePercent = 20,
             intendsPlay = true,
         )
         assertFalse(changed.pause)
@@ -214,5 +220,72 @@ class AudioInterruptionPolicyTest {
         val stop = policy.onStop()
         assertTrue(stop.abandonFocus)
         assertFalse(policy.onFocusChange(FocusEvent.GAIN, intendsPlay = false).resume)
+    }
+
+    @Test
+    fun duckPercent_tableAndClamp() {
+        // percent 表：系数 = percent/100，越界钳 0..100，默认 20
+        val table = mapOf(
+            -5 to 0f, 0 to 0f, 20 to 0.2f, 35 to 0.35f,
+            100 to 1f, 150 to 1f,
+        )
+        for ((percent, factor) in table) {
+            val policy = playingPolicy(
+                AudioFocusBehavior.DUCK, duckVolumePercent = percent,
+            )
+            val duck = policy.onFocusChange(
+                FocusEvent.LOSS_TRANSIENT_CAN_DUCK, intendsPlay = true,
+            )
+            assertEquals("percent=$percent", factor, duck.duckFactor)
+            assertEquals(percent.coerceIn(0, 100), policy.duckVolumePercent)
+        }
+        assertEquals(
+            AudioInterruptionPolicy.DEFAULT_DUCK_VOLUME_PERCENT,
+            policy(AudioFocusBehavior.DUCK).duckVolumePercent,
+        )
+        assertEquals(20, AudioInterruptionPolicy.DEFAULT_DUCK_VOLUME_PERCENT)
+    }
+
+    @Test
+    fun duckPercent_changeWhileDucked_appliesImmediately() {
+        val policy = playingPolicy(AudioFocusBehavior.DUCK)
+        policy.onFocusChange(FocusEvent.LOSS_TRANSIENT_CAN_DUCK, intendsPlay = true)
+        // 压低中改值：Decision 立刻带新系数，执行层 animate 到新值
+        val changed = policy.onSettingsChanged(
+            AudioFocusBehavior.DUCK,
+            newPauseOnNoisy = true,
+            newDuckVolumePercent = 50,
+            intendsPlay = true,
+        )
+        assertEquals(0.5f, changed.duckFactor)
+        assertFalse(changed.pause)
+        assertTrue(policy.isDucked)
+        // 越界改值同样钳制
+        val clamped = policy.onSettingsChanged(
+            AudioFocusBehavior.DUCK,
+            newPauseOnNoisy = true,
+            newDuckVolumePercent = 150,
+            intendsPlay = true,
+        )
+        assertEquals(1f, clamped.duckFactor)
+        assertEquals(100, policy.duckVolumePercent)
+    }
+
+    @Test
+    fun duckPercent_changeWhileNotDucked_doesNotDuck() {
+        val policy = playingPolicy(AudioFocusBehavior.DUCK)
+        val changed = policy.onSettingsChanged(
+            AudioFocusBehavior.DUCK,
+            newPauseOnNoisy = true,
+            newDuckVolumePercent = 50,
+            intendsPlay = true,
+        )
+        assertEquals(1f, changed.duckFactor)
+        assertFalse(policy.isDucked)
+        // 下一次压低用新值
+        val duck = policy.onFocusChange(
+            FocusEvent.LOSS_TRANSIENT_CAN_DUCK, intendsPlay = true,
+        )
+        assertEquals(0.5f, duck.duckFactor)
     }
 }

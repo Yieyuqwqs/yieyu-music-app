@@ -17,10 +17,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 
-/**
- * 生成图的保存 / 分享 / 绘制小工具（歌词海报、歌曲故事卡、年度报告、
- * 歌词壁纸共用一份，不再各写一遍 MediaStore 流程）。
- */
+/** 生成图的保存 / 分享 / 绘制小工具（歌词海报、歌曲故事卡、年度报告、歌词壁纸共用一份，
+ * 不再各写一遍 MediaStore 流程）。 */
 
 /** 按比例压暗 ARGB（海报/报告图的渐变底色用） */
 fun darkenArgb(argb: Int, factor: Float): Int = AndroidColor.rgb(
@@ -70,11 +68,8 @@ fun shareImageBitmap(
     }.getOrDefault(false)
 }
 
-/**
- * 保存到相册 Pictures/YieYuMusic：API 29+ 写 MediaStore（无需存储权限）；
- * 更低版本没有免权限写公共相册的路，落到 App 外部目录并如实告知路径，
- * 不为这一件事申请 WRITE_EXTERNAL_STORAGE。返回给用户看的结果文案。
- */
+/** 保存到相册 Pictures/YieYuMusic：API 29+ 写 MediaStore（无需存储权限）；
+ * 更低版本没有免权限写公共相册的路，落到 App 外部目录并如实告知路径。 */
 fun saveImageBitmapToGallery(
     context: Context,
     bitmap: Bitmap,

@@ -3,10 +3,8 @@ package com.yieyu.core.player.service
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * 通知封面位图封顶：2000x2000 原图此前整张进通知 parcel
- * （15.6MB），最长边必须压到 1024；小图不放大不降质。
- */
+/** 通知封面位图封顶：2000x2000 原图此前整张进通知 parcel （15.6MB），最长边必须压到 1024；
+ * 小图不放大不降质。 */
 class NotificationArtworkSizeTest {
 
     @Test

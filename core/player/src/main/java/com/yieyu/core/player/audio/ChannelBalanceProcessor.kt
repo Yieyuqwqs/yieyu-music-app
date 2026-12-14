@@ -8,18 +8,8 @@ import com.yieyu.core.domain.model.MonoMode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * 左右平衡 / 单耳混音处理器，挂在效果抽头之后、升频之前。
- *
- * 常驻激活（PCM16 1–2 声道恒输出立体声）：这样拖平衡滑杆下一块
- * 缓冲就生效、跟手，不需要 seek 重建管道（升频那种做法会顿一下）。
- * 中性（居中 + 单耳关）时立体声输入走逐字节复制快路，样本一个不动；
- * 单声道源复制成双声道（平衡/单耳才有意义，听感不变）。
- *
- * 非 PCM16 / 多声道格式返回 NOT_SET 旁路——sink 已关 float 输出，
- * 解码器给的就是 PCM16；真遇到旁路时 [active] 如实为 false，
- * 界面不假装平衡在生效。混音数学在 domain [ChannelBalanceLogic]。
- */
+/** 左右平衡 / 单耳混音处理器，挂在效果抽头之后、升频之前。常驻激活（PCM16 1–2 声道恒输出立体声）：
+ * 这样拖平衡滑杆下一块缓冲就生效、跟手，不需要 seek 重建管道（升频那种做法会顿一下）。 */
 class ChannelBalanceProcessor : BaseAudioProcessor() {
 
     @Volatile
@@ -47,12 +37,8 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
         this.monoMode = monoMode
     }
 
-    /**
-     * 真旁路：立体声 + 中性（居中且单耳关）时整段停用，sink
-     * 跳过 queueInput，默认状态不再每块拷贝。拖滑杆下一块即
-     * 激活，跟手不变。单声道保持激活做声道复制（configure
-     * 声明立体声输出，跳过会让下游误读格式）。
-     */
+    /** 真旁路：立体声 + 中性（居中且单耳关）时整段停用，sink 跳过 queueInput，
+     * 默认状态不再每块拷贝。 */
     override fun isActive(): Boolean {
         if (!super.isActive() || !active) return false
         if (inputAudioFormat.channelCount == 1) return true

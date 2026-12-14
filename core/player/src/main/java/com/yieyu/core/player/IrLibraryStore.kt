@@ -5,23 +5,7 @@ import com.yieyu.core.domain.util.IrLibrary
 import java.io.File
 import java.util.UUID
 
-/**
- * 用户导入 IR 的存储（音乐厅卷积 IR 库的导入侧）。
- *
- * 为什么放在 core/player：与 [ReverbIr] 同理，**IR 装载属于播放
- * 链路**——冷启动恢复时播放器要自己读回上次选的导入 IR，
- * 不能依赖界面层先打开过 IR 库页面。界面（设置页）与播放器
- * 共用这一份存储，列表/导入/删除与播放恢复看的是同一批文件。
- *
- * 存储形态：`filesDir/ir_library/<id>.wav`（导入时已由
- * [IrLibrary.parseAndNormalize] 校验 + 峰值归一化 + 重编码为
- * 16 位 WAV）+ SharedPreferences 索引（id/名字/格式信息）。
- * 合成场馆不落文件（参数化确定性生成，见 IrLibrary），
- * 因此「删除」只对导入项有意义，合成项在界面上不可删。
- *
- * 上限：最多 [MAX_IMPORTED] 个导入 IR（每个 ≤4 秒，归一化后
- * 最大约 6MB），防无限导入吃满存储；超限如实拒绝不静默删旧。
- */
+/** 用户导入 IR 的存储（音乐厅卷积 IR 库的导入侧）。 */
 object IrLibraryStore {
 
     const val MAX_IMPORTED = 32
@@ -65,11 +49,8 @@ object IrLibraryStore {
         return list(context).firstOrNull { it.id == id }
     }
 
-    /**
-     * 导入一个 IR 文件：校验+归一化（IrLibrary）→ 写文件 → 记索引。
-     * 任一步失败都不留半成品（文件写失败删残文件，索引不记）。
-     * 调用方在后台线程调用（解码+写盘）。
-     */
+    /** 导入一个 IR 文件：校验+归一化（IrLibrary）→ 写文件 → 记索引。任一步失败都不留半成品（文件写失败删残文件，
+     * 索引不记）。调用方在后台线程调用（解码+写盘）。 */
     fun import(
         context: Context,
         displayName: String,
@@ -110,12 +91,8 @@ object IrLibraryStore {
         }
     }
 
-    /**
-     * 备份恢复一个导入 IR：按备份里的原 id 写回（音效设置
-     * irImportedId 引用不断），同 id 已存在则整份替换。
-     * WAV 仍走 [IrLibrary.parseAndNormalize] 校验+归一化，
-     * 备份文件不可信、脏文件不落盘；失败返回 false 不留半成品。
-     */
+    /** 备份恢复一个导入 IR：按备份里的原 id 写回（音效设置 irImportedId 引用不断），
+     * 同 id 已存在则整份替换。 */
     fun restore(
         context: Context,
         id: String,
@@ -164,11 +141,8 @@ object IrLibraryStore {
         return runCatching { file.readBytes() }.getOrNull()
     }
 
-    /**
-     * 删除一个导入 IR（文件 + 索引）。正在播放使用中的删除由调用方
-     * 先切回内置/合成再删（界面层负责顺序），这里只管存储一致性：
-     * 先摘索引再删文件，删文件失败也只剩孤儿文件、不再出现在列表。
-     */
+    /** 删除一个导入 IR（文件 + 索引）。正在播放使用中的删除由调用方先切回内置/合成再删（界面层负责顺序），这里只管存储一致性：
+     * 先摘索引再删文件，删文件失败也只剩孤儿文件、不再出现在列表。 */
     fun delete(context: Context, id: String): Boolean = synchronized(lock) {
         val entries = readEntries(context)
         if (entries.none { it.id == id }) return false

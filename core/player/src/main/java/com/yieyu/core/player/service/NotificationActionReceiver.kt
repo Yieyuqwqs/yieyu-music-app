@@ -7,17 +7,7 @@ import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
-/**
- * 桌面小组件播控按钮的入口（显式广播，exported=false）。
- *
- * 媒体通知的三动作已回归 MediaSession 通道（Provider 里
- * `actionFactory.createMediaAction`），不再走这里；小组件的 RemoteViews
- * 只能塞 PendingIntent，所以保留这个接收器给它用，动作语义与通知一致。
- *
- * ## 为什么用 `goAsync` 而不是直接调
- * `MusicPlayer.toggle()` 是主线程安全的，但接收器生命周期只有几毫秒；
- * 这里几个调用都是同步投递到播放器内部队列的，不需要 goAsync。
- */
+/** 桌面小组件播控按钮的入口（显式广播，exported=false）。 */
 @AndroidEntryPoint
 class NotificationActionReceiver : BroadcastReceiver() {
 

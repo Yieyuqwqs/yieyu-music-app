@@ -9,16 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 用户曲线的 SharedPreferences 实现。
- *
- * 用 SharedPreferences 而不是 DataStore，理由与 [PlaybackSettingsImpl] 相同：
- * 数据量极小（几十条曲线），打开调音面板要**同步拿到**才能画出芯片，
- * 走协程只会让面板闪一下空列表。
- *
- * 整个列表编码成一整串存一个 key：这样"存/删/改"都是原子的，
- * 不会出现"删了一半"的中间态；写入失败也不会破坏已有数据（SharedPreferences 保证）。
- */
+/** 用户曲线的 SharedPreferences 实现。 */
 @Singleton
 class EqPresetStoreImpl @Inject constructor(
     @ApplicationContext context: Context,

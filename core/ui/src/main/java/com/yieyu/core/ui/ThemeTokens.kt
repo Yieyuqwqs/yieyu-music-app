@@ -8,13 +8,8 @@ import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.util.Contrast
 
-/**
- * 设计令牌：颜色 / 圆角 / 间距的唯一出处。
- *
- * 颜色全部由用户那一套 [ThemeSettings] 派生（没有预设主题）：
- * 强调色过对比度修正、玻璃色随深浅文字模式翻面、遮罩有下限。
- * 页面只读令牌，不再随手写裸色值和裸 dp。
- */
+/** 设计令牌：颜色 / 圆角 / 间距的唯一出处。颜色全部由用户那一套 [ThemeSettings] 派生（没有预设主题）：
+ * 强调色过对比度修正、玻璃色随深浅文字模式翻面、遮罩有下限。 */
 data class YieYuTokens(
     val settings: ThemeSettings,
     /** 过对比度修正后的强调色 */
@@ -40,26 +35,19 @@ data class YieYuTokens(
     /** 是否设了动态视频壁纸（与背景图二选一，设视频时图片路径已被清掉） */
     val hasBackgroundVideo: Boolean,
 ) {
-    /**
-     * 播放页是否透出视频壁纸：设了视频且用户开关开着。
-     * 判定只在这里做一次，播放页流体层只读它，不许各页自己猜——
-     * 此前流体层只认 hasBackgroundImage，设视频清图片后恒走不透明底，
-     * 视频层被整页盖死，这正是「播放页看不到动态壁纸」的根因。
-     */
+    /** 播放页是否透出视频壁纸：设了视频且用户开关开着。 */
     val playerShowsVideoWallpaper: Boolean
-        get() = hasBackgroundVideo && settings.playerVideoWallpaperEnabled
+        get() = hasBackgroundVideo && settings.dynamicWallpaperEnabled &&
+            settings.playerVideoWallpaperEnabled
     /** 实际生效的文字深浅（随背景图模式已按采样亮度判定），页面只读它 */
     val darkText: Boolean get() = settings.effectiveDarkText
 }
 
-/**
- * 全 App 圆角令牌（唯一出处）：设置条目/卡片走 medium 大圆角，
- * 底部 sheet 只圆顶部两角。改圆角只改这里，不逐页写死数值。
- */
+/** 全 App 圆角令牌（唯一出处）：设置条目/卡片走 medium 大圆角，底部 sheet 只圆顶部两角。改圆角只改这里，
+ * 不逐页写死数值。 */
 object YieYuShapes {
     // 令牌保留 RoundedCornerShape 本型（CornerBasedShape 子型）：
-    // Material Shapes 只收 CornerBasedShape，声明成宽泛 Shape 会在收口处丢类型；
-    // 普通 Shape 参数处协变可用，无需任何调用方转换。
+    // Material Shapes 只收 CornerBasedShape。
     val small: RoundedCornerShape = RoundedCornerShape(16.dp)
     val medium: RoundedCornerShape = RoundedCornerShape(24.dp)
     val large: RoundedCornerShape = RoundedCornerShape(28.dp)
@@ -87,6 +75,34 @@ val AccentSwatches: List<Int> = listOf(
     0xFF546E7A.toInt(), // 灰蓝
 )
 
+/** 深/浅文字色板：令牌派生的全部二选一数值收成一张表。 */
+private data class TokenPalette(
+    val onBackgroundArgb: Int,
+    val variantMixTargetArgb: Int,
+    val backgroundBaseArgb: Int,
+    val backgroundMixRatio: Float,
+    val glassTint: Color,
+    val scrimColor: Color,
+)
+
+private val DarkTextPalette = TokenPalette(
+    onBackgroundArgb = 0xFF16232F.toInt(),
+    variantMixTargetArgb = 0xFFFFFFFF.toInt(),
+    backgroundBaseArgb = 0xFFF4F8FC.toInt(),
+    backgroundMixRatio = 0.08f,
+    glassTint = Color.White,
+    scrimColor = Color.White,
+)
+
+private val LightTextPalette = TokenPalette(
+    onBackgroundArgb = 0xFFF7FAFD.toInt(),
+    variantMixTargetArgb = 0xFF000000.toInt(),
+    backgroundBaseArgb = 0xFF0B0E14.toInt(),
+    backgroundMixRatio = 0.14f,
+    glassTint = Color(0xFF10131A),
+    scrimColor = Color.Black,
+)
+
 fun ThemeSettings.toTokens(): YieYuTokens {
     val s = normalized()
     val darkText = s.effectiveDarkText
@@ -94,25 +110,25 @@ fun ThemeSettings.toTokens(): YieYuTokens {
     // 不能只够大字门槛——截图里蓝紫分组标题在浅图上就是这么糊的
     val accentArgb = Contrast.ensureContrast(s.accentArgb, darkText, Contrast.AA_NORMAL_TEXT)
     val accent = Color(accentArgb)
-    val onBackground = if (darkText) Color(0xFF16232F) else Color(0xFFF7FAFD)
+    // 深/浅文字两套色板表驱动：darkText 只在这里判一次，下面全读表
+    val palette = if (darkText) DarkTextPalette else LightTextPalette
+    val onBackground = Color(palette.onBackgroundArgb)
     // 副文字不用 alpha 稀释（叠在未知背景上对比度不可控），
     // 用实色并同样修正到 4.5:1，层级靠明度差不靠透明
     val onBackgroundVariant = Color(
         Contrast.ensureContrast(
             Contrast.mix(
-                if (darkText) 0xFF16232F.toInt() else 0xFFF7FAFD.toInt(),
-                if (darkText) 0xFFFFFFFF.toInt() else 0xFF000000.toInt(),
+                palette.onBackgroundArgb,
+                palette.variantMixTargetArgb,
                 0.28f,
             ),
             darkText,
             Contrast.AA_NORMAL_TEXT,
         ),
     )
-    val backgroundBase = if (darkText) {
-        Color(Contrast.mix(0xFFF4F8FC.toInt(), s.accentArgb, 0.08f))
-    } else {
-        Color(Contrast.mix(0xFF0B0E14.toInt(), s.accentArgb, 0.14f))
-    }
+    val backgroundBase = Color(
+        Contrast.mix(palette.backgroundBaseArgb, s.accentArgb, palette.backgroundMixRatio),
+    )
     return YieYuTokens(
         settings = s,
         accent = accent,
@@ -122,11 +138,11 @@ fun ThemeSettings.toTokens(): YieYuTokens {
         onBackgroundVariant = onBackgroundVariant,
         // 玻璃与文字反相：浅色文字压深色玻璃，深色文字压白色玻璃，
         // 这样任意背景图上卡片里的字都有稳定的底
-        glassTint = if (darkText) Color.White else Color(0xFF10131A),
+        glassTint = palette.glassTint,
         glassBorder = onBackground.copy(alpha = 0.28f),
         onGlass = onBackground,
         onGlassVariant = onBackgroundVariant,
-        scrimColor = if (darkText) Color.White else Color.Black,
+        scrimColor = palette.scrimColor,
         // 遮罩厚度取用户滑杆与「盖住图里最不利分区所需」的大者：
         // 浅图里的深色亭子/山体、深图里的亮区，都靠这层兜底
         scrimAlpha = maxOf(s.scrimAlpha, s.requiredScrimAlpha()),
@@ -139,3 +155,4 @@ fun ThemeSettings.toTokens(): YieYuTokens {
 }
 
 val LocalYieYuTokens = staticCompositionLocalOf { ThemeSettings().toTokens() }
+

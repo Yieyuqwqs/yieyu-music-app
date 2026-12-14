@@ -2,27 +2,22 @@ package com.yieyu.core.player.audio
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.yieyu.core.domain.util.LogRedactor
+import com.yieyu.core.domain.util.RangeResponseValidator
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.OkHttpClient
 
-/**
- * 请求头口径（纯逻辑，单测守）：直链自带的显式 User-Agent 优先，
- * 默认 UA 只在直链没带时兜底。
- *
- * 为什么：部分 CDN 按解析时用的 UA 签名/放行（哔哩、酷狗等），
- * 解析层把那个 UA 随 headers 带下来就是要原样发出去；此前
- * setUserAgent(默认) 与 setDefaultRequestProperties(headers)
- * 并存，谁覆盖谁取决于 Media3 内部拼头顺序，显式 UA 可能被
- * 默认 UA 顶掉 → CDN 403。这里先把显式 UA 摘出来当唯一 UA，
- * 其余头原样保留，拼头顺序不再影响结果。
- */
+/** 请求头口径（纯逻辑，单测守）：直链自带的显式 User-Agent 优先，默认 UA 只在直链没带时兜底。 */
 internal object RequestHeaderPolicy {
 
     data class Resolved(val userAgent: String, val properties: Map<String, String>)
@@ -37,32 +32,16 @@ internal object RequestHeaderPolicy {
     }
 }
 
-/**
- * 旧版拉流口径（ad58da5 起、真机能播的那套，单测钉住防再漂移）：
- * DefaultHttpDataSource（HttpURLConnection）+ 跨协议重定向跟随 +
- * 连接 20 秒 / 读 25 秒。2026-12-12 秒播批把主播放器换成
- * OkHttpDataSource 并关掉跨协议重定向（followSslRedirects=false）、
- * 超时压到 10/20 秒后真机放不了歌——CDN 把 https 直链 302 到
- * http 节点时 OkHttp 直接把 302 当错误回给 ExoPlayer。恢复旧口径：
- * 重定向由 HttpURLConnection 跟随（含 https→http），http 首链
- * 也直接播；「允许明文 http」开关只管网关接口请求，不堵拉流。
- */
+/** 旧版拉流口径（ad58da5 起、真机能播的那套，单测钉住防再漂移）：
+ * DefaultHttpDataSource（HttpURLConnection）+ 跨协议重定向跟随 +连接 20 秒 / 读 25 秒。 */
 internal object LegacyStreamingPolicy {
     const val ALLOW_CROSS_PROTOCOL_REDIRECTS = true
     const val CONNECT_TIMEOUT_MS = 20_000
     const val READ_TIMEOUT_MS = 25_000
 }
 
-/**
- * 直链请求头登记表（拉流层自带的一份，单测守）：
- * - 新登记为空时保留旧头：同一 URL 重解析后解析层可能登记空头
- *   （UrlResolver.put 空头会删登记），但 CDN 防盗链要的
- *   Referer/UA 并没有变，空登记把旧头冲掉就会 403。非空新头
- *   正常覆盖旧头。
- * - 容量 [DEFAULT_CAPACITY]=128 抵消主+备双写：UrlResolver 缓存
- *   64 首、headers 按主链+备用链双写登记（容量 64×2），本表同
- *   口径，备用条目不把主链条目挤出去。LRU 淘汰最久未用。
- */
+/** 直链请求头登记表（拉流层自带的一份，单测守）：新登记为空时保留旧头：
+ * 同一 URL 重解析后解析层可能登记空头（UrlResolver.put 空头会删登记）。 */
 internal class HeaderRegistry(
     private val capacity: Int = DEFAULT_CAPACITY,
 ) {
@@ -92,14 +71,8 @@ internal class HeaderRegistry(
     }
 }
 
-/**
- * 网络字节计量聚合（纯逻辑，单测守）：read 每块都回调会让
- * Loader 线程每块都进计量落盘（同步锁+持久化节流判断）。
- * 这里先攒到 [FLUSH_THRESHOLD_BYTES] 再交出去一次，close/重开
- * 时 flush 余量；实际回调由调用方移到后台线程执行
- * （见 HeaderAwareDataSources 的计量执行器），Loader 线程
- * 只做一次加法和比较。
- */
+/** 网络字节计量聚合（纯逻辑，单测守）：read 每块都回调会让 Loader 线程每块都进计量落盘（同步锁+持
+ * 久化节流判断）。 */
 internal class NetworkBytesAggregator(
     private val thresholdBytes: Long = FLUSH_THRESHOLD_BYTES,
 ) {
@@ -131,27 +104,60 @@ internal class NetworkBytesAggregator(
     }
 }
 
-/**
- * 按 URL 注入请求头（User-Agent / Referer / Cookie 等），用于防止直链 403。
- * ExoPlayer 每次 open 前都会走这里，所以解析出直链后再登记头也能生效。
- *
- * 主备直链切换全关（旧版口径）：ad58da5 能播的那版根本没有备用
- * 链切换，主链 open 失败/read 中途断流都原样上抛、由播放器
- * 自愈链重解析。备用切换是秒播批（1f4cb0a）加的，中途按已读
- * 偏移切备用链续读更假设主备同流同字节序，CDN 内容/分片不一致
- * 时会把解码器喂坏。按「选更旧版者」全关：[backupUrlFor] 参数
- * 只为兼容现有调用方签名保留，传入也不使用。
- */
+/** Range 响应异常计数（观测式校验的账本）：服务器作恶形态（206 起点错位、Range+gzip、
+ * 忽略 Range）只计数，不拦截播放。计数是进程内累计，排障时看形态分布，不记 URL/头值。 */
+internal object RangeAnomalyCounter {
+    private val counts = ConcurrentHashMap<RangeResponseValidator.Anomaly, AtomicLong>()
+
+    fun record(anomalies: Set<RangeResponseValidator.Anomaly>) {
+        anomalies.forEach { anomaly ->
+            counts.getOrPut(anomaly) { AtomicLong(0) }.incrementAndGet()
+        }
+    }
+
+    fun count(anomaly: RangeResponseValidator.Anomaly): Long =
+        counts[anomaly]?.get() ?: 0L
+
+    fun snapshot(): Map<RangeResponseValidator.Anomaly, Long> =
+        counts.mapValues { it.value.get() }
+
+    fun resetForTest() {
+        counts.clear()
+    }
+}
+
+/** open 后观测一次 Range 响应：纯校验 + 计数上报，结论不参与 open 成败判定（调用方原样返回
+ * open 的长度）。 */
+internal fun observeRangeResponse(
+    position: Long,
+    requestedLength: Long?,
+    headers: Map<String, List<String>>,
+    onAnomaly: (Set<RangeResponseValidator.Anomaly>) -> Unit = { anomalies ->
+        RangeAnomalyCounter.record(anomalies)
+        runCatching {
+            Log.w(
+                LogRedactor.PLAYBACK_LOG_TAG,
+                "range response anomaly=${anomalies.joinToString(",") { it.name }}",
+            )
+        }
+    },
+): RangeResponseValidator.Observation {
+    val observation = RangeResponseValidator.inspect(
+        statusCode = null,
+        position = position,
+        requestedLength = requestedLength,
+        headers = headers,
+    )
+    observation.anomalies.takeIf { it.isNotEmpty() }?.let(onAnomaly)
+    return observation
+}
+
+/** 按 URL 注入请求头（User-Agent / Referer / Cookie 等），
+ * 用于防止直链 403。 */
 internal class HeaderInjectingDataSource(
     private val factoryFor: (Map<String, String>) -> DataSource,
     private val headersFor: (Uri) -> Map<String, String>,
-    /**
-     * 网络字节计量回调（流量报告）：只计 http/https 读到的字节，
-     * 本地文件不计。回调先聚合（见 [NetworkBytesAggregator]），
-     * 再经 [meteringDispatcher] 移到后台线程执行——绝不在
-     * Loader 线程直接落盘。归因按上报时刻的播放状态，聚合窗口
-     * 内切歌可能串一小段到下一首，流量报告可接受。
-     */
+    /** 网络字节计量回调（流量报告）：只计 http/https 读到的字节，本地文件不计。 */
     private val onNetworkBytes: ((Long) -> Unit)? = null,
     /** 已全关（见类注释）：只保留签名兼容，传入不使用 */
     @Suppress("UNUSED_PARAMETER")
@@ -161,6 +167,9 @@ internal class HeaderInjectingDataSource(
     /** 计量回调的执行方式；默认移到后台单线程，单测可注入同步执行 */
     private val meteringDispatcher: ((Long) -> Unit, Long) -> Unit =
         { callback, bytes -> HeaderAwareDataSources.dispatchMetering(callback, bytes) },
+    /** Range 异常上报；null 用默认计数+日志，单测可注入收集器 */
+    private val onRangeAnomaly:
+        ((Set<RangeResponseValidator.Anomaly>) -> Unit)? = null,
 ) : DataSource {
 
     private var delegate: DataSource? = null
@@ -177,8 +186,7 @@ internal class HeaderInjectingDataSource(
 
     override fun addTransferListener(transferListener: TransferListener) {
         // 同一监听重复注册只登记一次：旧写法每次都转发给 delegate，
-        // DefaultHttpDataSource 内部列表重复累积，带宽统计被重复回调
-        // （桥接重复注册）；新 delegate 在 openDelegate 里统一补登记。
+        // DefaultHttpDataSource 内部列表重复累积，带宽统计被重复回调（桥接重复注册）。
         if (transferListener in listeners) return
         listeners += transferListener
         delegate?.addTransferListener(transferListener)
@@ -193,12 +201,30 @@ internal class HeaderInjectingDataSource(
         val scheme = dataSpec.uri.scheme?.lowercase()
         delegateIsNetwork = scheme == "http" || scheme == "https"
         // 主链失败原样上抛（无备用切换，旧版口径），进播放器自愈链
-        return openDelegate(dataSpec)
+        val length = openDelegate(dataSpec)
+        // 观测式 Range 校验：只计数上报不拦截，open 结果原样返回；
+        // 本地文件不查（无响应头，seek 不是 Range 请求）
+        runCatching {
+            when {
+                !delegateIsNetwork -> Unit
+                onRangeAnomaly != null -> observeRangeResponse(
+                    position = dataSpec.position,
+                    requestedLength = dataSpec.length.takeIf { it >= 0 },
+                    headers = responseHeaders,
+                    onAnomaly = onRangeAnomaly,
+                )
+                else -> observeRangeResponse(
+                    position = dataSpec.position,
+                    requestedLength = dataSpec.length.takeIf { it >= 0 },
+                    headers = responseHeaders,
+                )
+            }
+        }
+        return length
     }
 
     private fun openDelegate(dataSpec: DataSpec): Long {
-        // 拉流不查明文（旧版口径）：http/https 直链都直接播，
-        // 「允许明文 http」开关只管网关接口请求，不许堵已取到的链；
+        // 拉流不查明文（旧版口径）：http/https 直链都直接播，「允许明文 http」开关只管网关接口请求，不许堵已取到的链；
         // 本地 http 本就自动放行，这里更不设卡。
         val created = if (delegateIsNetwork || localFactory == null) {
             // 新登记为空保留旧头（见 HeaderRegistry）
@@ -261,11 +287,8 @@ object HeaderAwareDataSources {
     /** 共享请求头登记表：DataSource 实例随媒体源重建，旧头要跨实例保留 */
     private val sharedHeaderRegistry = HeaderRegistry()
 
-    /**
-     * 计量回调专用后台单线程：流量落盘（同步锁/持久化）不在
-     * Loader 线程做。单线程保证上报顺序；daemon 不挡进程退出，
-     * 退出时未上报的余量最多丢一个聚合窗口，流量报告可接受。
-     */
+    /** 计量回调专用后台单线程：流量落盘（同步锁/持久化）不在 Loader 线程做。单线程保证上报顺序；daemon 不挡进程退出，
+     * 退出时未上报的余量最多丢一个聚合窗口，流量报告可接受。 */
     private val meteringExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "yieyu-metering").apply { isDaemon = true }
     }
@@ -276,19 +299,8 @@ object HeaderAwareDataSources {
         }
     }
 
-    /**
-     * 拉流默认走旧版口径 DefaultHttpDataSource（见
-     * [LegacyStreamingPolicy]：跨协议重定向跟随、20/25 秒超时），
-     * 三处播放器都不传 [okHttpClient]。该参数只保留给单测/将来
-     * 显式选择 OkHttp 的调用方；真要传，必须传摘掉网关明文守卫
-     * 与计量/凭据拦截器的派生 client——明文开关只管网关接口，
-     * 拉流不查（本地 http 自动放行、公网 http 直链直接播），
-     * 跨协议重定向口径由那个 client 自己决定。生产路径不用它。
-     *
-     * [backupUrlFor] 已全关（旧版无备用切换，见
-     * [HeaderInjectingDataSource] 类注释），只保留签名兼容。
-     * [onNetworkBytes] 经聚合+后台线程上报，不在 Loader 线程落盘。
-     */
+    /** 拉流默认走旧版口径 DefaultHttpDataSource（见[LegacyStreamingPolicy]：
+     * 跨协议重定向跟随、20/25 秒超时），三处播放器都不传 [okHttpClient]。 */
     fun create(
         context: Context? = null,
         headersFor: (Uri) -> Map<String, String>,
@@ -313,10 +325,8 @@ object HeaderAwareDataSources {
                         .setDefaultRequestProperties(resolved.properties)
                         .createDataSource()
                 } else {
-                    // 旧版拉流：DefaultHttpDataSource + 跨协议重定向跟随
-                    // + 20/25 秒超时（见 LegacyStreamingPolicy）。
-                    // 网关直链不带 Cookie 等敏感头；直连/自定义源的
-                    // Referer/UA 随重定向走与旧版一致。
+                    // 旧版拉流：DefaultHttpDataSource + 跨协议重定向跟随+ 20/25 秒超时（见
+                    // LegacyStreamingPolicy）。
                     DefaultHttpDataSource.Factory()
                         .setUserAgent(resolved.userAgent)
                         .setDefaultRequestProperties(resolved.properties)

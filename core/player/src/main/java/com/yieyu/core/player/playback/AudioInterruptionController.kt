@@ -13,29 +13,13 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 
-/**
- * [AudioInterruptionPolicy] 的 Android 执行层：把系统焦点事件与
- * 耳机拔出广播翻译进策略，把策略的 Decision 执行到播放器上。
- *
- * 线程约定：所有入口都在主线程（ExoPlayer 监听、设置页、焦点回调
- * 指定主线程 Handler、广播默认主线程），策略状态机不需要加锁。
- *
- * 关键细节：
- * - `setWillPauseWhenDucked(true)`：告诉系统「压低时我自己处理」，
- *   这样导航类打断会以 LOSS_TRANSIENT_CAN_DUCK 回调到我们手里，
- *   而不是系统自动压低后可能不恢复（真机上出现过压低后永不恢复）；
- * - `setAcceptsDelayedFocusGain(true)`：通话中点播放先停住，
- *   通话结束系统回调 GAIN 再自动续播，而不是直接失败装死；
- * - 压低/恢复音量走平滑过渡（约 250ms），且只动 duck 这一条增益线，
- *   与淡入淡出包络相乘，互不覆盖；
- * - 执行暂停/恢复时置 [isApplyingDecision]，播放器的
- *   onPlayWhenReadyChanged 靠它区分「打断导致的暂停」和「用户暂停」，
- *   否则自动续播约定会被自己的暂停取消掉。
- */
+/** [AudioInterruptionPolicy] 的 Android 执行层：把系统焦点事件与耳机拔出广播翻译进策略，
+ * 把策略的 Decision 执行到播放器上。 */
 class AudioInterruptionController(
     context: Context,
     initialBehavior: AudioFocusBehavior,
     initialPauseOnNoisy: Boolean,
+    initialDuckVolumePercent: Int,
     private val callbacks: Callbacks,
 ) {
 
@@ -43,11 +27,8 @@ class AudioInterruptionController(
         /** 当前是否有播放意图（playWhenReady / 缓冲中想播） */
         fun intendsPlay(): Boolean
 
-        /**
-         * 打断导致的暂停（不是用户暂停，不要取消自动续播约定）。
-         * [clearPlayIntent] 为 true 时界面应显示已暂停（永久丢失/耳机拔出/
-         * 请求被拒）；为 false 时保留播放意图（临时打断，等焦点回来续播）。
-         */
+        /** 打断导致的暂停（不是用户暂停，不要取消自动续播约定）。[clearPlayIntent] 为 true 时界
+         * 面应显示已暂停（永久丢失/耳机拔出/请求被拒）；为 false 时保留播放意图（临时打断，等焦点回来续播）。 */
         fun pauseForInterruption(clearPlayIntent: Boolean)
 
         /** 临时打断结束后的自动续播 */
@@ -61,7 +42,9 @@ class AudioInterruptionController(
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val handler = Handler(Looper.getMainLooper())
-    private val policy = AudioInterruptionPolicy(initialBehavior, initialPauseOnNoisy)
+    private val policy = AudioInterruptionPolicy(
+        initialBehavior, initialPauseOnNoisy, initialDuckVolumePercent,
+    )
 
     /** 正在执行策略的暂停/恢复：播放器监听靠它避免把打断暂停当用户暂停 */
     var isApplyingDecision: Boolean = false
@@ -85,8 +68,7 @@ class AudioInterruptionController(
     }
 
     // API 26+ 用 AudioFocusRequest（能声明 willPauseWhenDucked/延迟授予）；
-    // API 24/25 没有这些能力，退回旧接口：系统自动 duck、请求要么成要么败，
-    // 策略状态机照常工作，只是 duck 档在老系统上由系统代压。
+    // API 24/25 没有这些能力，退回旧接口：系统自动 duck、请求要么成要么败。
     private val focusRequest: AudioFocusRequest? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -139,10 +121,20 @@ class AudioInterruptionController(
         if (!released) apply(policy.onStop())
     }
 
-    /** 设置变更即时生效（不打扰无关的当前播放状态） */
-    fun onSettingsChanged(behavior: AudioFocusBehavior, pauseOnNoisy: Boolean) {
+    /** 设置变更即时生效（不打扰无关的当前播放状态）；压低中改百分比时 Decision 带新系数，
+     * [apply] 的 animateDuckTo 即时过渡。 */
+    fun onSettingsChanged(
+        behavior: AudioFocusBehavior,
+        pauseOnNoisy: Boolean,
+        duckVolumePercent: Int,
+    ) {
         if (!released) {
-            apply(policy.onSettingsChanged(behavior, pauseOnNoisy, callbacks.intendsPlay()))
+            apply(
+                policy.onSettingsChanged(
+                    behavior, pauseOnNoisy, duckVolumePercent,
+                    callbacks.intendsPlay(),
+                ),
+            )
         }
     }
 

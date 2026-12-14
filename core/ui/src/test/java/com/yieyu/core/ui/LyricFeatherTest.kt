@@ -5,12 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 逐字扫光羽化纯数学（借坤音 mask 法）：字形簇不切碎、
- * 羽化半宽默认字号/14 且首字放宽尾字收窄、覆盖率渐变
- * 连续无硬切。量宽接线与缓存由 Python 守卫钉住，
- * 真机手感以夜雨验收为准。
- */
+/** 逐字扫光羽化纯数学（借坤音 mask 法）：字形簇不切碎、羽化半宽默认字号/14 且首字放宽尾字收窄、
+ * 覆盖率渐变连续无硬切。量宽接线与缓存由 Python 守卫钉住，真机手感以夜雨验收为准。 */
 class LyricFeatherTest {
 
     @Test

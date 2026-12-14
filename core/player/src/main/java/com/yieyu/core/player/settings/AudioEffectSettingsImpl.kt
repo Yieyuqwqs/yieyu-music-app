@@ -7,13 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 音效参数的 SharedPreferences 实现。
- *
- * 与 [PlaybackSettingsImpl] 同理用 SharedPreferences：读取发生在播放器
- * 初始化与每次调音 setter 的主路径上，要同步、零协程开销。
- * 独立一个 prefs 文件，不和播放选项混在一起，互不清掉对方的键。
- */
+/** 音效参数的 SharedPreferences 实现。 */
 @Singleton
 class AudioEffectSettingsImpl @Inject constructor(
     @ApplicationContext context: Context,
@@ -80,6 +74,8 @@ class AudioEffectSettingsImpl @Inject constructor(
         expanderRatio = prefs.getFloat(KEY_EXPANDER_RATIO, 2f),
         expanderAttackMs = prefs.getFloat(KEY_EXPANDER_ATTACK, 5f),
         expanderReleaseMs = prefs.getFloat(KEY_EXPANDER_RELEASE, 150f),
+        airEnabled = prefs.getBoolean(KEY_AIR_ENABLED, false),
+        airAmount = prefs.getFloat(KEY_AIR_AMOUNT, 0.5f),
         roomEqEnabled = prefs.getBoolean(KEY_ROOM_EQ_ENABLED, false),
         roomEqProfileName = prefs.getString(KEY_ROOM_EQ_PROFILE, null),
         roomEqGainsDb = decodeGains(prefs.getString(KEY_ROOM_EQ_GAINS, null)),
@@ -154,6 +150,8 @@ class AudioEffectSettingsImpl @Inject constructor(
             .putFloat(KEY_EXPANDER_RATIO, safe.expanderRatio)
             .putFloat(KEY_EXPANDER_ATTACK, safe.expanderAttackMs)
             .putFloat(KEY_EXPANDER_RELEASE, safe.expanderReleaseMs)
+            .putBoolean(KEY_AIR_ENABLED, safe.airEnabled)
+            .putFloat(KEY_AIR_AMOUNT, safe.airAmount)
             .putBoolean(KEY_ROOM_EQ_ENABLED, safe.roomEqEnabled)
             .putString(KEY_ROOM_EQ_PROFILE, safe.roomEqProfileName)
             .putString(KEY_ROOM_EQ_GAINS, safe.roomEqGainsDb.joinToString(","))
@@ -242,6 +240,8 @@ class AudioEffectSettingsImpl @Inject constructor(
         const val KEY_EXPANDER_RATIO = "expander_ratio"
         const val KEY_EXPANDER_ATTACK = "expander_attack_ms"
         const val KEY_EXPANDER_RELEASE = "expander_release_ms"
+        const val KEY_AIR_ENABLED = "air_enabled"
+        const val KEY_AIR_AMOUNT = "air_amount"
         const val KEY_ROOM_EQ_ENABLED = "room_eq_enabled"
         const val KEY_ROOM_EQ_PROFILE = "room_eq_profile_name"
         const val KEY_ROOM_EQ_GAINS = "room_eq_gains_db"

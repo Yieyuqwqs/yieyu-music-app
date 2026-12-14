@@ -35,15 +35,7 @@ data class NowPlayingLyric(
     val songKey: String? get() = song?.let { "${it.source.name}|${it.id}" }
 }
 
-/**
- * 歌词的唯一拉取者（此前只有 PlayerViewModel 拉，桌面歌词没开过播放页就没歌词）。
- *
- * - 订阅 [MusicPlayer.state] 的当前曲变化，**每首歌只请求一次**歌词接口；
- *   播放页与桌面歌词都只读 [snapshot]，不存在两边各请求一遍；
- * - 首次被注入时才启动（没人用歌词就不拉，省流量）；此后常驻，
- *   切歌自动跟随，失败保留 key 防每 tick 循环重试打网络；
- * - 切歌先清空再拉，旧歌词绝不串到新歌上。
- */
+/** 歌词的唯一拉取者（此前只有 PlayerViewModel 拉，桌面歌词没开过播放页就没歌词）。 */
 @Singleton
 class NowPlayingLyricStore @Inject constructor(
     private val player: MusicPlayer,
@@ -80,8 +72,6 @@ class NowPlayingLyricStore @Inject constructor(
                 .collect { song -> syncLyric(song) }
         }
         // 车载歌词：按进度算当前行推送给播放器写进会话 metadata。
-        // 策略关时只推一次 null 清空、不做逐 tick 计算；行没变不重复推，
-        // 真正的蓝牙节流在 CarLyricMetadataPlayer（900ms 最小间隔）。
         scope.launch {
             combine(
                 _snapshot,

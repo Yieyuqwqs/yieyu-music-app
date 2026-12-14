@@ -16,10 +16,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * 背景图导入全链路：构造 jpg/png/带 EXIF/大尺寸图走完整导入，
- * 断言落盘文件可解码（渲染侧 Coil 读的就是这个路径）。
- */
+/** 背景图导入全链路：构造 jpg/png/带 EXIF/大尺寸图走完整导入，
+ * 断言落盘文件可解码（渲染侧 Coil 读的就是这个路径）。 */
 @RunWith(AndroidJUnit4::class)
 class BackgroundImageStoreTest {
 

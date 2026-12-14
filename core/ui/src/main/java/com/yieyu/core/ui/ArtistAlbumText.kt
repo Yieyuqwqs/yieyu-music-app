@@ -14,13 +14,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import com.yieyu.core.domain.model.Song
 
-/**
- * 「歌手 · 专辑」一行，歌手名和专辑名分别可点进详情页。
- *
- * 可点规则：有 id 或有名字就能进（没 id 时详情页按名字降级搜）；
- * 名字也没有就不挂点击——点了没反应比不可点更糟。
- * [onOpenArtist]/[onOpenAlbum] 为 null 时整行纯展示。
- */
+/** 「歌手 · 专辑」一行，歌手名和专辑名分别可点进详情页。可点规则：有 id 或有名字就能进（没 id 时详情页按名字降级搜）；
+ * 名字也没有就不挂点击——点了没反应比不可点更糟。 */
 @Composable
 fun ArtistAlbumText(
     song: Song,

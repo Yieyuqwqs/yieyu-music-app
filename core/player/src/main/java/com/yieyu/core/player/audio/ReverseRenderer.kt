@@ -18,18 +18,8 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
-/**
- * 倒放渲染器：本地/已下载文件整首解码 → PCM 落临时文件 →
- * 帧序翻转写成反转 WAV（filesDir/reverse 缓存），当普通本地文件播。
- *
- * 为什么落盘而不是内存：压缩流没有随机帧访问，边播边倒只能整首
- * PCM 进内存（1 小时有声书 600MB+，必爆）。流式解码 + 块翻转
- * 内存恒定（两块缓冲），代价是开播前等渲染（界面报进度、可取消）。
- *
- * 边界如实：系统解码器解不了的格式（APE/DSF 等）直接失败说明；
- * 多声道只取左右两声道；输出 WAV 16bit（源是无损也降到 16bit，
- * 倒放是玩法不是母带处理，界面注明）。缓存有容量上限自动淘汰。
- */
+/** 倒放渲染器：本地/已下载文件整首解码 → PCM 落临时文件 →帧序翻转写成反转 WAV（filesDir/
+ * reverse 缓存），当普通本地文件播。 */
 class ReverseRenderer(private val context: Context) {
 
     data class Rendered(val song: Song, val fromCache: Boolean)
@@ -37,12 +27,8 @@ class ReverseRenderer(private val context: Context) {
     private val cacheDir: File
         get() = File(context.filesDir, "reverse").apply { mkdirs() }
 
-    /**
-     * 渲染 [song]（必须是本地文件 id）的倒放版。
-     * [onProgress] 0..1（解码段占 0..0.8，翻转段 0.8..1）。
-     * 失败抛 [IllegalStateException] 带人话原因；取消抛 CancellationException
-     * 且不留半成品缓存。
-     */
+    /** 渲染 [song]（必须是本地文件 id）的倒放版。[onProgress] 0..1（解码段占 0..0.8，
+     * 翻转段 0.8..1）。 */
     suspend fun render(song: Song, onProgress: (Float) -> Unit): Rendered {
         val uriString = song.localUriString()
             ?: throw IllegalStateException(
@@ -225,10 +211,8 @@ class ReverseRenderer(private val context: Context) {
         codec.outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
     }.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
 
-    /**
-     * 解码输出块转 PCM16 写盘，返回写出的帧数。
-     * 只认 16bit 与 float 两种解码输出；其它编码如实失败不猜。
-     */
+    /** 解码输出块转 PCM16 写盘，返回写出的帧数。只认 16bit 与 float 两种解码输出；
+     * 其它编码如实失败不猜。 */
     private fun writePcm16(
         buffer: java.nio.ByteBuffer,
         info: MediaCodec.BufferInfo,

@@ -38,35 +38,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * 歌词锚点定位（借鉴坤音 / music-lyric-player 的每行 Animatable 法）。
- *
- * 旧实现滚 LazyColumn 再逐帧测偏差纠偏：visibleItemsInfo.offset
- * 以 contentPadding 为原点、视觉坐标要换算，坐标系错位一处当前行
- * 就系统性沉底，落点复查用同一套坐标还盖章通过——改多少轮都不对。
- *
- * 锚点法没有滚动坐标系：按每行实测高累加 tops[]，当前行中心
- * center = tops[active] + height/2，整列偏移 = 锚点 - center
- * （Math.rint 整像素防文字发虚）；每行一个 Animatable，目标
- * tops[i] + 偏移，换行时各行 animateTo 新目标，延迟按距当前行
- * 的距离递增（ripple，封顶 5 步），远行慢半拍一圈圈荡开。
- * 当前行落点由构造保证在锚点上，不需要复查、不攒残差。
- *
- * 手动浏览是叠加在锚点偏移之上的 browse 偏移：拖拽 1:1 跟手、
- * 松手惯性衰减、停稳 3 秒后 browse 动画回 0 且跟随行更新到
- * 最新当前行（无回位按钮）。浏览期间跟随行冻结，歌词不在手指
- * 底下自己动。
- *
- * 只组合锚点附近一个窗口的行（半径按视口/行高估算），窗口外
- * 行高用估算值，入窗实测后 tops 自动修正、目标随之平滑跟上。
- * 字体景深羽化在行级焦点层（LyricAnimation），背景不参与模糊。
- */
+/** 歌词锚点定位（借鉴坤音 / music-lyric-player 的每行 Animatable 法）；
+ * 每行一个 Animatable、无回位按钮；背景不参与模糊。 */
 
-/**
- * 锚点位置（当前行目标中心）仍走 C++ 纯数学（lyric_center.h，
- * 经 [NativeLyricCenter]）；so 不可用时兜底公式同口径：
- * 默认屏幕正中心换算、偏移钳制。公式改动须两边同步。
- */
+/** 锚点位置（当前行目标中心）仍走 C++ 纯数学（lyric_center.h，经 [NativeLyricCenter]）；
+ * so 不可用时兜底公式同口径：默认屏幕正中心换算、偏移钳制。公式改动须两边同步。 */
 fun lyricDesiredCenterPx(
     basis: LyricCenterBasis,
     reference: LyricCenterReference,
@@ -118,10 +94,8 @@ fun lyricLineTopsPx(heightsPx: List<Float>, itemSpacingPx: Float): FloatArray {
     return tops
 }
 
-/**
- * 整列锚点偏移：锚点 - 当前行中心，rint 到整像素。
- * 每行目标 = tops[i] + 本偏移，当前行中心构造上恰在锚点。
- */
+/** 整列锚点偏移：锚点 - 当前行中心，rint 到整像素。每行目标 = tops[i] + 本偏移，
+ * 当前行中心构造上恰在锚点。 */
 fun lyricAnchorOffsetPx(
     anchorPx: Float,
     activeTopPx: Float,
@@ -141,15 +115,7 @@ fun lyricRippleDelayMs(
     else -> 0L
 }
 
-/**
- * 锚点歌词列。槽位 0 是前奏呼吸点（[preludeContent]，高
- * [preludeHeightPx]），歌词行 i 在槽位 i+1；[activeIndex] 为
- * -1（前奏）时锚定前奏槽位，与旧 LazyColumn 口径一致。
- *
- * [lineContent] 的 manualScrolling = 手指/惯性浏览中（浏览清晰
- * 与模糊保持用），programmaticScrolling = 跟随动画进行中
- * （模糊半径直接落档用）。
- */
+/** 锚点歌词列。 */
 @Composable
 fun LyricAnchorColumn(
     linesKey: Any?,
@@ -360,8 +326,7 @@ fun LyricAnchorColumn(
                             }
                         }
                         .offset {
-                            // browse 只在布局阶段叠加：拖拽逐帧不重组、
-                            // 不重启每行 effect，手指 1:1 跟手；
+                            // browse 只在布局阶段叠加：拖拽逐帧不重组、不重启每行 effect，手指 1:1 跟手；
                             // offset 让点按与语义 bounds 都跟随行位置
                             IntOffset(0, (anim.value + browse.value).roundToInt())
                         },

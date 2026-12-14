@@ -78,9 +78,8 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 podcastSkipSilence = intent.playback.podcastSkipSilence,
                 podcastBookmarks = intent.playback.podcastBookmarks,
                 podcastChapters = intent.playback.podcastChapters,
-                // 手动切到别的歌后倒放关系作废（倒放版被切走，原曲映射无意义）；
-                // 切入倒放版本身时 reverseOriginal 由 ReverseEntered 先行设置，
-                // 当前歌是倒放版（标题后缀）则保留
+                // 手动切到别的歌后倒放关系作废（倒放版被切走，原曲映射无意义）；切入倒放版本身时
+                // reverseOriginal 由 ReverseEntered 先行设置，当前歌是倒放版（标题后缀）则保留
                 reverseOriginal = if (songChanged &&
                     intent.playback.currentSong?.title?.endsWith("（倒放）") != true
                 ) {
@@ -304,6 +303,14 @@ internal object PlayerReducer : Reducer<PlayerUiState, PlayerIntent> {
                 intent.releaseMs.coerceIn(10f, 1000f)
             } else {
                 current.expanderReleaseMs
+            },
+        )
+        is PlayerIntent.AirChanged -> current.copy(
+            airEnabled = intent.enabled,
+            airAmount = if (intent.amount.isFinite()) {
+                intent.amount.coerceIn(0f, 1f)
+            } else {
+                current.airAmount
             },
         )
         is PlayerIntent.CrossfadeChanged -> current.copy(

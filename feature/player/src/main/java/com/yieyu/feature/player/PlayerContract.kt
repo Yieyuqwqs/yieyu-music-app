@@ -125,10 +125,11 @@ data class PlayerUiState(
     val expanderRatio: Float = 2f,
     val expanderAttackMs: Float = 5f,
     val expanderReleaseMs: Float = 150f,
-    /**
-     * 卷积 IR 来源：0 内置房间 1 合成场馆 2 用户导入（IR 库在设置页管理）；
-     * 非 0 时混响房间芯片不高亮，[irLabel] 显示当前 IR 名。
-     */
+    /** 空气感激励：开关 + 强度 0..1（默认关） */
+    val airEnabled: Boolean = false,
+    val airAmount: Float = 0.5f,
+    /** 卷积 IR 来源：0 内置房间 1 合成场馆 2 用户导入（IR 库在设置页管理）；非 0 时混响房间芯片不高亮，
+     * [irLabel] 显示当前 IR 名。 */
     val irSourceKind: Int = 0,
     val irLabel: String? = null,
     /** 耳机校正 EQ：开关 / 型号 id / 强度 0..1 */
@@ -209,10 +210,8 @@ sealed interface PlayerIntent : MviIntent {
     data object Retry : PlayerIntent
     data object CyclePlayMode : PlayerIntent
     data object ToggleTuning : PlayerIntent
-    /**
-     * 收藏切换带**点击时歌曲快照**：连点/切歌竞态下收藏的是点到的那首，
-     * 不是 process 协程跑起来时恰好在播的那首。
-     */
+    /** 收藏切换带点击时歌曲快照：连点/切歌竞态下收藏的是点到的那首，不是 process 协程跑起来时恰好在播的那
+     * 首。 */
     data class ToggleFavorite(val song: Song?) : PlayerIntent
     data class FavoriteLoaded(val songKey: String?, val isFavorite: Boolean) : PlayerIntent
     data class QualityChanged(val quality: AudioQuality) : PlayerIntent
@@ -220,10 +219,8 @@ sealed interface PlayerIntent : MviIntent {
     data class EqPresetChanged(val preset: EqPreset) : PlayerIntent
     data class EqEnabledChanged(val enabled: Boolean) : PlayerIntent
 
-    /**
-     * 整条曲线一次下发（EQ 页横滑绘制：一划扫过很多段，逐段发 intent 会排队滞后）。
-     * [commit] = false 是拖动中的实时预览（只下发引擎、不落盘），松手时以 true 提交落盘。
-     */
+    /** 整条曲线一次下发（EQ 页横滑绘制：一划扫过很多段，逐段发 intent 会排队滞后）。[commit] =
+     * false 是拖动中的实时预览（只下发引擎、不落盘），松手时以 true 提交落盘。 */
     data class EqGainsChanged(val gains: FloatArray, val commit: Boolean) : PlayerIntent
     data object ResetEqGains : PlayerIntent
 
@@ -291,6 +288,8 @@ sealed interface PlayerIntent : MviIntent {
         val attackMs: Float,
         val releaseMs: Float,
     ) : PlayerIntent
+    /** 空气感：开关/强度一起改 */
+    data class AirChanged(val enabled: Boolean, val amount: Float) : PlayerIntent
     /** 耳机校正：开关/型号/强度一起改，避免拆开各发一次 */
     data class HeadphoneEqChanged(
         val enabled: Boolean,
