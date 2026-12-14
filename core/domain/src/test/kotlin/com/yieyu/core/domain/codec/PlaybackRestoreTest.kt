@@ -73,11 +73,13 @@ class PlaybackRestoreTest {
     }
 
     @Test
-    fun shouldAutoPlay_requiresSettingAndWasPlaying() {
-        assertTrue(PlaybackRestore.shouldAutoPlay(autoPlayOnStart = true, wasPlaying = true))
-        assertFalse(PlaybackRestore.shouldAutoPlay(autoPlayOnStart = true, wasPlaying = false))
-        assertFalse(PlaybackRestore.shouldAutoPlay(autoPlayOnStart = false, wasPlaying = true))
-        assertFalse(PlaybackRestore.shouldAutoPlay(autoPlayOnStart = false, wasPlaying = false))
+    fun shouldAutoPlay_onlySettingMatters() {
+        // 2026-12-14 夜雨拍板：开了启动自动播放，重启就播，
+        // 不再要求上次在播（wasPlaying 不再参与判定）
+        assertTrue(PlaybackRestore.shouldAutoPlay(autoPlayOnStart = true))
+        assertFalse(PlaybackRestore.shouldAutoPlay(autoPlayOnStart = false))
+        assertTrue(PlaybackRestore.shouldAutoPlay(true))
+        assertFalse(PlaybackRestore.shouldAutoPlay(false))
     }
 
     /** 序列化往返后仍能定位当前曲：快照键与解码队列对得上 */

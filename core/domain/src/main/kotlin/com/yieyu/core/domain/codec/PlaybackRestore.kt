@@ -11,9 +11,8 @@ import com.yieyu.core.domain.model.Song
  * - 进度被写脏（负数/天文数字/超过曲长）一律钳进合理范围，
  *   且不落在曲尾整点上——暂停态 prepare 在整点会直接切到下一首，
  *   用户看到的当前曲就莫名换了；
- * - 自动出声需要两个条件同时成立：用户开了「启动后自动播放」，
- *   且进程被杀时确实在播（或有播放意图）。用户明明暂停了再杀进程，
- *   冷启动不该自作主张响起来。
+ * - 自动出声只认用户开关：开了「启动后自动播放」，冷启动就播
+ *   （2026-12-14 夜雨拍板，不再要求被杀时在播）。
  */
 object PlaybackRestore {
 
@@ -67,7 +66,6 @@ object PlaybackRestore {
         }
     }
 
-    /** 冷启动是否自动出声：设置开了 **且** 被杀时在播，缺一不可 */
-    fun shouldAutoPlay(autoPlayOnStart: Boolean, wasPlaying: Boolean): Boolean =
-        autoPlayOnStart && wasPlaying
+    /** 冷启动是否自动出声：只认设置开关，开了就播 */
+    fun shouldAutoPlay(autoPlayOnStart: Boolean): Boolean = autoPlayOnStart
 }

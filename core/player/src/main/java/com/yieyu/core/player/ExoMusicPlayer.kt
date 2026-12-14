@@ -798,6 +798,12 @@ class ExoMusicPlayer @Inject constructor(
     /** 已试过 http 回退的歌（key 带代次语义：换队列时清空），防止失败后无限回退 */
     private val fallbackTried = mutableSetOf<String>()
 
+    /**
+     * 已试过跨平台兜底的歌：原平台穷尽后只兜底一次，防网关限流放大。
+     * 换队列清空、手动重试解除、播通（READY）后解除。
+     */
+    private val crossFallbackTried = mutableSetOf<String>()
+
     /** 用户选的音质档位；省流量封顶只影响解析时用的档位，不改这个值 */
     @Volatile
     private var quality: AudioQuality = AudioQuality.HIGH
@@ -937,6 +943,7 @@ class ExoMusicPlayer @Inject constructor(
                             "playWhenReady=${exoPlayer.playWhenReady}",
                     )
                     consecutiveFailures = 0
+                    _state.value.currentSong?.let { crossFallbackTried.remove(keyOf(it)) }
                     updateState {
                         val duration = exoPlayer.duration.takeIf { d -> d > 0L } ?: it.durationMs
                         it.copy(isBuffering = false, durationMs = duration)
@@ -962,7 +969,9 @@ class ExoMusicPlayer @Inject constructor(
                     }
                 }
                 Player.STATE_IDLE -> {
-                    updateState { it.copy(isBuffering = false) }
+                    // IDLE = 没在播：状态只认播放器真实回调，
+                    // 不许 playWhenReady 意图冒充播放中（没声假装播）
+                    updateState { it.copy(isBuffering = false, isPlaying = false) }
                 }
                 else -> Unit
             }
@@ -999,6 +1008,9 @@ class ExoMusicPlayer @Inject constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // 出错即没声：先落 isPlaying=false，自愈/收尾再决定去向，
+            // 中间态不许状态栏假装播放中
+            updateState { it.copy(isPlaying = false) }
             val notReadySongId = notReadyKeyOf(error)
             val gen = queueGen
             logPlaybackWarn(
@@ -1216,6 +1228,7 @@ class ExoMusicPlayer @Inject constructor(
         // 降档记录只属于上一条队列，换队列重播不该还是降档版
         effectiveQuality.clear()
         fallbackTried.clear()
+        crossFallbackTried.clear()
         // 换队列前把上一首播客进度落盘（ticker 节流可能还没记到最新）
         recordPodcastProgress(
             _state.value.currentSong,
@@ -1700,6 +1713,7 @@ class ExoMusicPlayer @Inject constructor(
         warmUpJob?.cancel()
         consecutiveFailures = 0
         fallbackTried.remove(songKey)
+        crossFallbackTried.remove(songKey)
         // 错误重试必须绕开缓存：坏直链还躺在缓存里的话 prepare 只会再失败一次
         urlResolver.invalidate(songKey, qualityFor(song))
         desiredPlayWhenReady = true
@@ -1716,7 +1730,10 @@ class ExoMusicPlayer @Inject constructor(
         if (isReleased || gen != queueGen || queuePending) return
         if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
         if (outcome.cached == null) {
+            // 手动重试原平台仍失败：同样跨平台兜底一次再报错
+            if (tryCrossSourceFallback(song, songKey, gen)) return
             desiredPlayWhenReady = false
+            exoPlayer.pause()
             updateState {
                 it.copy(
                     isBuffering = false,
@@ -3724,7 +3741,8 @@ class ExoMusicPlayer @Inject constructor(
      * 3. 降到底还不行 → 跳过这首；单曲循环/队列只有一首/暂停
      *    意图 → 只报错不跳不播。全队列连续失败达到队列长度就
      *    停下，不能 wrap 着无限跳歌。
-     * 不做同音质重试、不自动跨平台换源、不套自愈总预算封顶：
+     * 不做同音质重试、不套自愈总预算封顶；原平台穷尽后跨平台
+     * 兜底一次（链路外侧，见 tryCrossSourceFallback）：
      * 慢但能回的解析等它回来（各通道自带单请求预算）。
      *
      * [resolveError] 非空 = 纯解析失败（通道链已穷尽）：直接收尾
@@ -3761,7 +3779,68 @@ class ExoMusicPlayer @Inject constructor(
         }
         if (isReleased || gen != queueGen) return
         if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
+        // 链路外侧兜底（2026-12-14 夜雨拍板）：原平台穷尽后自动
+        // 跨平台匹配同曲，网关能解析回来就直接播。解析链路内部
+        // 一根手指不碰，只调用它已有的跨平台能力；纯解析失败
+        // （resolveError 非空）同样走到这里，不许跳过兜底直接收尾。
+        if (tryCrossSourceFallback(song, songKey, gen)) return
+        if (isReleased || gen != queueGen) return
+        if (_state.value.currentSong?.let { keyOf(it) } != songKey) return
         finishRecoveryFailure(song, message, lastResolveError, wasEncrypted)
+    }
+
+    /**
+     * 跨平台兜底：只兜底一次（[crossFallbackTried]），成功如实标注
+     * actualSource/sourceSwitchNote，不冒充原平台。暂停意图下不
+     * 擅自联网换源（冷启动恢复走自己的兜底判定）。
+     */
+    private suspend fun tryCrossSourceFallback(
+        song: Song,
+        songKey: String,
+        gen: Long,
+    ): Boolean {
+        val wantPlay = desiredPlayWhenReady || exoPlayer.playWhenReady
+        if (!wantPlay || !crossFallbackTried.add(songKey)) return false
+        updateState { it.copy(isBuffering = true, error = null) }
+        val cached = try {
+            urlResolver.resolveViaCrossSource(song, qualityFor(song))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: VirtualMachineError) {
+            throw e
+        } catch (e: Throwable) {
+            logPlaybackWarn(
+                "cross fallback fail platform=${song.source.name} " +
+                    "error=${e.javaClass.simpleName}: ${e.message}",
+            )
+            null
+        } ?: return false
+        if (isReleased || gen != queueGen) return true
+        if (_state.value.currentSong?.let { keyOf(it) } != songKey) return true
+        logPlayback(
+            "cross fallback ok from=${song.source.name} " +
+                "actual=${cached.actualSource?.name} note=${cached.sourceSwitchNote}",
+        )
+        updateState {
+            it.copy(
+                actualQuality = cached.actualQuality,
+                actualSource = cached.actualSource,
+                sourceSwitchNote = cached.sourceSwitchNote,
+                error = null,
+            )
+        }
+        val snapshot = _state.value
+        val index = exoPlayer.currentMediaItemIndex
+            .takeIf { it in snapshot.queue.indices } ?: snapshot.index
+        if (index !in snapshot.queue.indices) return true
+        rebuild(
+            snapshot.queue,
+            index,
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            playWhenReady = wantPlay,
+            currentResolvedUrl = cached.url,
+        )
+        return true
     }
 
     /** 自愈每一步的去向（见 [recoverFromFailure] 说明） */
@@ -4621,7 +4700,25 @@ class ExoMusicPlayer @Inject constructor(
         refreshPodcastStateForCurrent()
 
         val outcome = resolveCatching(current, qualityFor(current))
-        val resolved = outcome.cached
+        // 冷启动原平台解析失败同样走跨平台兜底（只一次），
+        // 兜底回来再判定自动播放，不许失败直接 return 把
+        // 「开了启动自动播放」吞掉
+        val resolved = outcome.cached ?: run {
+            crossFallbackTried.add(keyOf(current))
+            try {
+                urlResolver.resolveViaCrossSource(current, qualityFor(current))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: VirtualMachineError) {
+                throw e
+            } catch (e: Throwable) {
+                logPlaybackWarn(
+                    "restore cross fallback fail platform=${current.source.name} " +
+                        "error=${e.javaClass.simpleName}: ${e.message}",
+                )
+                null
+            }
+        }
         if (isReleased || userTouched || gen != queueGen) return
         exoPlayer.setMediaItems(
             snapshot.queue.mapIndexed { i, song ->
@@ -4642,22 +4739,31 @@ class ExoMusicPlayer @Inject constructor(
                 it.copy(
                     error = "恢复播放地址失败：${outcome.error ?: "解析失败"}，点播放重试",
                     isBuffering = false,
+                    isPlaying = false,
+                    playWhenReady = false,
                 )
             }
             return
         }
         exoPlayer.prepare()
-        // 冷启动默认暂停态恢复、不自动出声；只有「启动后自动播放」开了
-        // 且进程被杀时确实在播，才接着播并把服务拉起来保通知。
-        // 用户暂停后被杀进程，重启自作主张响起来是惊吓不是恢复。
+        // 「启动后自动播放」开了就播（2026-12-14 夜雨拍板，
+        // 不再要求被杀时在播）；没开才暂停态恢复。
         val autoPlay = PlaybackRestore.shouldAutoPlay(
             autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
-            wasPlaying = snapshot.wasPlaying,
         )
         desiredPlayWhenReady = autoPlay
         exoPlayer.playWhenReady = autoPlay
         if (autoPlay) serviceStarter.ensureStarted(foreground = true)
-        updateState { it.copy(playWhenReady = autoPlay, isBuffering = autoPlay) }
+        updateState {
+            it.copy(
+                playWhenReady = autoPlay,
+                isBuffering = autoPlay,
+                // 跨平台兜底回来如实标注，不冒充原平台
+                actualQuality = resolved.actualQuality,
+                actualSource = resolved.actualSource,
+                sourceSwitchNote = resolved.sourceSwitchNote,
+            )
+        }
         prefetchAhead()
         warmArtwork()
     }

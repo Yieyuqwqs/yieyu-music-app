@@ -3231,6 +3231,42 @@ class FormalVerificationGuardTest(unittest.TestCase):
             self.assertNotIn(forbidden, report, forbidden)
 
 
+class CrossSourceFallbackGuardTest(unittest.TestCase):
+    """2026-12-14 夜雨拍板：解析链路内部不碰，链路外侧失败自愈层加
+    跨平台兜底（网关能解析回来就播、如实标注、只兜底一次）；
+    启动自动播放开了就播，不再要求上次在播；失败不假装播放中。"""
+
+    def test_autoplay_only_setting(self):
+        restore = src_of(ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/codec/PlaybackRestore.kt")
+        self.assertIn("fun shouldAutoPlay(autoPlayOnStart: Boolean): Boolean", restore)
+        self.assertNotIn("autoPlayOnStart && wasPlaying", restore)
+
+    def test_recovery_cross_source_fallback_before_finish(self):
+        exo = src_of(EXO_PLAYER_KT)
+        start = exo.index("private suspend fun recoverFromFailure(")
+        body = exo[start:exo.index("private sealed interface RecoveryStep", start)]
+        self.assertIn("tryCrossSourceFallback(song, songKey, gen)", body)
+        self.assertLess(body.index("tryCrossSourceFallback"),
+                        body.index("finishRecoveryFailure"))
+        # resolveError 非空（纯解析失败）路径同样要走到兜底：
+        # 兜底调用必须在 resolveError 分支之外（不被 if 包住跳过）
+        self.assertIn("resolveViaCrossSource", exo)
+        self.assertIn("crossFallbackTried", exo)
+
+    def test_restore_failure_goes_through_fallback(self):
+        exo = src_of(EXO_PLAYER_KT)
+        start = exo.index("val outcome = resolveCatching(current, qualityFor(current))")
+        body = exo[start:start + 2600]
+        self.assertIn("resolveViaCrossSource", body)
+
+    def test_error_and_idle_clear_is_playing(self):
+        exo = src_of(EXO_PLAYER_KT)
+        err = exo[exo.index("override fun onPlayerError("):]
+        self.assertIn("isPlaying = false", err[:900])
+        idle = exo[exo.index("Player.STATE_IDLE -> {"):]
+        self.assertIn("isPlaying = false", idle[:300])
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)

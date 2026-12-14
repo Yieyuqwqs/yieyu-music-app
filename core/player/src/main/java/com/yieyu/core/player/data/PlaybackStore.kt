@@ -42,9 +42,8 @@ data class PlaybackSnapshot(
     val quality: AudioQuality,
     val gain: Float,
     /**
-     * 落盘时是否有播放意图。冷启动自动出声要它与「启动后自动播放」
-     * 设置同时成立（见 PlaybackRestore.shouldAutoPlay）：
-     * 用户暂停后进程被杀，重启不该自作主张响起来。
+     * 落盘时是否有播放意图（兼容旧快照保留）。
+     * 冷启动自动出声只认「启动后自动播放」设置（2026-12-14 拍板）。
      */
     val wasPlaying: Boolean = false,
 )
