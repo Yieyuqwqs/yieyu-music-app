@@ -105,5 +105,3 @@ object LyricTiming {
     const val FALLBACK_WORD_MS = 600L
     const val INTERLUDE_THRESHOLD_MS = 5_000L
 }
-
-private fun Float.finiteOr(fallback: Float): Float = takeIf { it.isFinite() } ?: fallback
