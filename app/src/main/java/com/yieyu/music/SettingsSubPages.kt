@@ -812,7 +812,7 @@ private fun ResolverPage(state: SettingsUiState, viewModel: SettingsViewModel) {
     }
     when (detail) {
         "GATEWAY" -> GatewayResolverDetail(state, viewModel) { detail = null }
-        "DIRECT" -> DirectResolverDetail { detail = null }
+        "DIRECT" -> DirectResolverDetail(onBack = { detail = null })
         "CUSTOM" -> ScriptResolverDetail(onBack = { detail = null }) {
             CustomSourceSectionGuard()
         }

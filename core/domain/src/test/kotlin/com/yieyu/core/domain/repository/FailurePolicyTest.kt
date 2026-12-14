@@ -116,7 +116,7 @@ class FailurePolicyTest {
     @Test
     fun resumeAfter_dropsWalkedPrefix() {
         val plan = AttemptPlan.build(
-            channels,
+            candidates,
             AudioQuality.FLAC,
             FailurePolicy.DEFAULT,
             resumeAfter = ResolveAttempt(ResolveChannel.GATEWAY, AudioQuality.FLAC),
