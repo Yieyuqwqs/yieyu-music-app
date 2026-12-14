@@ -152,7 +152,7 @@ object StemModelTransform {
         val seen = mutableSetOf<String>()
         while (current !in byName && seen.add(current)) {
             val producer = producers[current]
-            require(producer?.op == "Identity") { "无法解析常量张量 $name" }
+            check(producer?.op == "Identity") { "无法解析常量张量 $name" }
             current = producer!!.inputs.firstOrNull()
                 ?: error("Identity 节点输出 $current 缺输入")
         }
