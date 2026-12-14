@@ -22,12 +22,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 自建歌单详情页。
- *
- * 歌单 id 从导航参数取（[SavedStateHandle]），歌单本身始终从仓库快照里查——
- * 不缓存副本，所以在这里删一首歌，返回上一页、进播放页，看到的都是同一份数据。
- */
+/** 自建歌单详情页。歌单 id 从导航参数取（[SavedStateHandle]），歌单本身始终从仓库快照里查——不缓存副本，
+ * 所以在这里删一首歌，返回上一页、进播放页，看到的都是同一份数据。 */
 @HiltViewModel
 class PlaylistViewModel @Inject constructor(
     private val library: LibraryRepository,
@@ -86,7 +82,7 @@ class PlaylistViewModel @Inject constructor(
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
         }
-        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列（${quality.label}）")
+        showMessage(DownloadQueueMessage.single(added, quality.label))
     }
 
     /** 撤销删歌：加回歌单（位置变到末尾，仓库没有按下标插入的接口） */
@@ -111,7 +107,7 @@ class PlaylistViewModel @Inject constructor(
             return
         }
         showMessage(
-            if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首",
+            DownloadQueueMessage.batch(added),
         )
     }
 

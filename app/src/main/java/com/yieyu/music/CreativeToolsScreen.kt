@@ -78,11 +78,8 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import kotlinx.coroutines.launch
 
-/**
- * 创作工具大板块：年度报告 / 铃声剪辑 / 标签编辑 / 歌词壁纸 / 转码。
- * 组织方式按「大板块 → 小板块」：进来先看到五张工具卡，点开才是
- * 各自的子页，子页内再分小节。不把五件事塞进一页。
- */
+/** 创作工具大板块：年度报告 / 铃声剪辑 / 标签编辑 / 歌词壁纸 / 转码。组织方式按「大板块 → 小板块」：
+ * 进来先看到五张工具卡，点开才是各自的子页，子页内再分小节。不把五件事塞进一页。 */
 
 internal enum class CreativeTool(val title: String, val subtitle: String) {
     ANNUAL_REPORT("年度听歌报告", "本地统计生成分享图"),
@@ -294,9 +291,7 @@ private fun CreativeToolsHome(onOpen: (CreativeTool) -> Unit) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // 年度听歌报告
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun AnnualReportPage(viewModel: CreativeToolsViewModel) {
@@ -442,9 +437,7 @@ internal fun formatReportDuration(ms: Long): String {
     }
 }
 
-// ---------------------------------------------------------------------------
 // 歌词壁纸
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
@@ -771,9 +764,7 @@ private fun LyricWallpaperPage(viewModel: CreativeToolsViewModel) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // 共用组件（音频子页也用）
-// ---------------------------------------------------------------------------
 
 @Composable
 internal fun CreativeCard(content: @Composable () -> Unit) {
@@ -796,10 +787,8 @@ internal fun CreativeSectionTitle(text: String) {
     )
 }
 
-/**
- * 源文件选择：系统文件选择器 + 已下载列表。
- * 选中后回调带探测信息的源（探测在 IO 线程，失败 info 为 null 如实展示）。
- */
+/** 源文件选择：系统文件选择器 + 已下载列表。选中后回调带探测信息的源（探测在 IO 线程，
+ * 失败 info 为 null 如实展示）。 */
 @Composable
 internal fun CreativeSourcePicker(
     viewModel: CreativeToolsViewModel,

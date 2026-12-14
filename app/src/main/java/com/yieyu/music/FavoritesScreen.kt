@@ -35,14 +35,8 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongSelection
 import com.yieyu.core.ui.rememberRetainedLazyListState
 
-/**
- * 收藏子页（歌单页「我喜欢的 → 查看全部」点进来）：
- * 排序（收藏时间/歌名/歌手/播放次数/时长，选择持久化）+
- * 长按多选批量（取消收藏 / 加入歌单 / 下载）。
- *
- * 播放次数来自听歌统计的有效播放，没有记录的歌算 0 次如实排后面；
- * 收藏时间用列表顺序表达（新的在前），不编造时间戳。
- */
+/** 收藏子页（歌单页「我喜欢的 → 查看全部」点进来）：排序（收藏时间/歌名/歌手/播放次数/时长，
+ * 选择持久化）+长按多选批量（取消收藏 / 加入歌单 / 下载）。 */
 @Composable
 internal fun FavoritesPage(
     library: LibrarySnapshot,

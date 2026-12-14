@@ -34,18 +34,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * DLNA 投屏（播放设置 → DLNA 投屏小节）：
- * 发现局域网渲染器（电视/音箱）→ 把当前队列投过去连续播放。
- * 发现是页面级动作留在这里；投屏会话（队列/轮询续播/停投衔接）
- * 在进程级 [DlnaCastController]，离开本页投屏不停、回来状态还在。
- *
- * 如实边界（界面里也写明）：
- * - 渲染器自己拉直链，带防盗链请求头的直链它带不上，可能被源站拒；
- *   FLAC/WMA/OGG 等格式部分电视不支持，投之前就警告；
- * - 本地文件（content://）渲染器够不着，明确报错并跳过该曲；
- * - 投屏开始本机暂停，停投时本机对齐回远程曲目/进度（误差标注）。
- */
+/** DLNA 投屏（播放设置 → DLNA 投屏小节）：发现局域网渲染器（电视/音箱）→ 把当前队列投过去连续播
+ * 放。 */
 @HiltViewModel
 class DlnaViewModel @Inject constructor(
     private val player: MusicPlayer,

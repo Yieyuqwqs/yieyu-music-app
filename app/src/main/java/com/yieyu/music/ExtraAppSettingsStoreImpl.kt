@@ -16,11 +16,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * [ExtraAppSettingsStore] 的 app 层实现：AppPrefs / 桌面歌词 / 已下载字体
- * 清单进备份。字体文件本身不进备份（几十 MB），只记清单，恢复后在
- * 字体设置里按需重新下载——不自动下，不偷跑流量。
- */
+/** [ExtraAppSettingsStore] 的 app 层实现：
+ * AppPrefs / 桌面歌词 / 已下载字体清单进备份。 */
 @Singleton
 class ExtraAppSettingsStoreImpl @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -61,6 +58,7 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
             cacheLimitMb = prefs.cacheLimitMb,
             resolveOrder = prefs.resolveOrder.map { it.name },
             resolveDisabled = prefs.resolveDisabled.map { it.name },
+            thirdPartyResolveEnabled = prefs.thirdPartyResolveEnabled,
             localMinDurationSec = prefs.localMinDurationSec,
             localLosslessOnly = prefs.localLosslessOnly,
             desktopLyricEnabled = desktop.enabled,
@@ -135,11 +133,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
         .getString("profiles", null)
         ?.takeIf { it.isNotBlank() }
 
-    /**
-     * 导入 IR 内嵌快照：按导入顺序逐个读文件，单文件/总量超上限
-     * 的跳过并计数（预览明示），不截断、不静默丢。
-     * 返回 (每行 id/名/base64 的文本, 跳过个数)。
-     */
+    /** 导入 IR 内嵌快照：按导入顺序逐个读文件，单文件/总量超上限的跳过并计数（预览明示），不截断、
+     * 不静默丢。返回 (每行 id/名/base64 的文本, 跳过个数)。 */
     private fun importedIrSnapshot(): Pair<String?, Int> {
         var totalBytes = 0L
         var skipped = 0
@@ -213,6 +208,8 @@ class ExtraAppSettingsStoreImpl @Inject constructor(
                     ?.mapNotNull { ResolveChannel.fromName(it) }
                     ?.toSet()
                     ?: current.resolveDisabled,
+                thirdPartyResolveEnabled = settings.thirdPartyResolveEnabled
+                    ?: current.thirdPartyResolveEnabled,
                 localMinDurationSec = settings.localMinDurationSec?.coerceAtLeast(0)
                     ?: current.localMinDurationSec,
                 localLosslessOnly = settings.localLosslessOnly

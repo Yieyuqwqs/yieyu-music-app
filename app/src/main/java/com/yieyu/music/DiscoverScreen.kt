@@ -29,13 +29,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 
-/**
- * 发现页：推荐歌单 + 排行榜。**目录是网易云专属**（其它平台没有接目录接口），
- * 标题与入口文案都明示，避免用户以为切了平台目录也跟着切。
- *
- * 入口在搜索页顶部（不改底部 Tab）：底部导航一变，所有页面的返回栈行为都要跟着复验，
- * 而这一页只是"多一条逛的路"，不值得冒那个险。
- */
+/** 发现页：推荐歌单 + 排行榜。目录是网易云专属（其它平台没有接目录接口），标题与入口文案都明示，
+ * 避免用户以为切了平台目录也跟着切。 */
 @Composable
 fun DiscoverRoute(
     onBack: () -> Unit,

@@ -15,12 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 发现页：推荐歌单 + 榜单。
- *
- * 两个接口各自可能挂，所以合成一次 state 之后再判断——只有一个失败时
- * 页面应该还能显示另一半，而不是整页白掉。
- */
+/** 发现页：推荐歌单 + 榜单。两个接口各自可能挂，所以合成一次 state 之后再判断——只有一个失败时页面应该还能显示另一半，
+ * 而不是整页白掉。 */
 @HiltViewModel
 class DiscoverViewModel @Inject constructor(
     private val catalog: CatalogRepository,

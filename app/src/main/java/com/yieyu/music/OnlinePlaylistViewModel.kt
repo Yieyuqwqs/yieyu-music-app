@@ -23,15 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 在线歌单详情。
- *
- * 分页：一个 200 首的歌单要翻 4 页，每页 50 首（实测批量详情接口的上限）。
- * 「整单存进我的歌单」会先把剩余页拉完再存，否则用户以为存了 200 首，其实只存了 50。
- *
- * 并发约定：load / loadMore / save 互斥，标志位在 launch 之前同步置位——
- * 以前守卫在协程里才置位，双击会同 offset 拉同页重复追加、建两个同名歌单。
- */
+/** 在线歌单详情。分页：一个 200 首的歌单要翻 4 页，每页 50 首（实测批量详情接口的上限）。「整单存进
+ * 我的歌单」会先把剩余页拉完再存，否则用户以为存了 200 首，其实只存了 50。 */
 @HiltViewModel
 class OnlinePlaylistViewModel @Inject constructor(
     private val catalog: CatalogRepository,
@@ -195,17 +188,14 @@ class OnlinePlaylistViewModel @Inject constructor(
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
         }
-        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列（${quality.label}）")
+        showMessage(DownloadQueueMessage.single(added, quality.label))
     }
 
     private fun favoriteKeysOf(songs: List<Song>): Set<String> =
         songs.filter { favorites.isFavorite(it) }.map { it.identityKey() }.toSet()
 
-    /**
-     * 整单存进自己的歌单：先补齐剩余页，再一次性批量写入。
-     * 名称沿用在线歌单名；已存在同名歌单时不合并，直接再建一个（合并会让"我刚存的"变成两份混在一起）。
-     * 补页失败直接中止不存——静默存一半比不存更坑；歌单长到超过自动补页上限时存已拉到的并明说。
-     */
+    /** 整单存进自己的歌单：先补齐剩余页，再一次性批量写入。名称沿用在线歌单名；已存在同名歌单时不合并，
+     * 直接再建一个（合并会让"我刚存的"变成两份混在一起）。 */
     fun saveToLibrary() {
         var accepted = false
         _state.update {
@@ -295,7 +285,7 @@ class OnlinePlaylistViewModel @Inject constructor(
             return
         }
         showMessage(
-            if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首",
+            DownloadQueueMessage.batch(added),
         )
     }
 

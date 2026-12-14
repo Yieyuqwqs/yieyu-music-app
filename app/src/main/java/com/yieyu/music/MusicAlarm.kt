@@ -42,33 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-/**
- * 音乐闹钟：到时播放（当前队列 / 指定单曲 / 指定歌单），音量 smoothstep 渐强。
- *
- * 调度走 [AlarmManager.setAlarmClock]——系统闹钟通道，不需要
- * SCHEDULE_EXACT_ALARM 权限、息屏/Doze 也准时，代价是状态栏显示
- * 闹钟图标（这是系统对「真闹钟」的标记，如实接受）。贪睡重排走同一通道。
- *
- * 唤醒双路（谁先到谁播，[MusicAlarmPlayer] 去重防双响）：
- * 1. 全屏通知（fullScreenIntent）拉起 [MusicAlarmActivity]；
- *    Android 14+ 全屏通知权限可能被系统收回，设置页如实显示并引导。
- * 2. 接收器同时尝试 startForegroundService 拉起 [MusicAlarmService]；
- *    后台启动被系统拦时静默失败，靠第 1 路。
- * 两路都到不了（通知权限关 + 全屏权限关 + 后台被拦）时音乐不会响，
- * 设置页把这三个状态都摆出来，不假装「设了就一定响」。
- *
- * 选歌：指定单曲存歌曲快照（与歌单同口径，不只存 id），指定歌单存
- * 歌单 id+名字快照、到点从资料库取最新曲目。指定来源失效（歌单被删/
- * 已空/快照坏）如实通知并回退当前队列；指定曲播放失败由看守协程切到
- * 队列下一首并通知，绝不静默无声（队列组装逻辑在 [MusicAlarmMath]）。
- *
- * 贪睡：全屏页/闹钟通知可贪睡 5/10 分钟（可调、次数上限可调），
- * 暂停并以 setAlarmClock 重排；贪睡待触发期间它优先于常规排程，
- * 贪睡响后重复闹钟再排下一次。一次性闹钟响完即关，但贪睡链不受影响。
- *
- * 渐强走播放器的闹钟增益线（不落盘）：渐强途中进程被杀，音量自动
- * 回满，不会永久留在半路。没得播时不假装播放，通知如实报错。
- */
+/** 音乐闹钟：到时播放（当前队列 / 指定单曲 / 指定歌单），音量 smoothstep 渐强。 */
 data class MusicAlarmSettings(
     val enabled: Boolean = false,
     val hour: Int = 7,
@@ -254,13 +228,8 @@ object MusicAlarmStore {
 
 object MusicAlarmScheduler {
 
-    /**
-     * 按当前设置排程（或取消）。返回排上的触发时刻，取消/失败返回 0。
-     * 每次设置变化、闹钟响后、开机/改时区后都调它，幂等。
-     * 待触发的贪睡优先于常规排程（同一 PendingIntent 只能挂一个闹钟，
-     * 贪睡响后由接收器再排常规下一次）；贪睡已过期（关机错过）如实
-     * 通知并清掉，再按常规排程走。
-     */
+    /** 按当前设置排程（或取消）。返回排上的触发时刻，取消/失败返回 0。每次设置变化、闹钟响后、开机/改时区后都调它，
+     * 幂等。 */
     fun reschedule(context: Context): Long {
         MusicAlarmStore.init(context)
         var settings = MusicAlarmStore.settings.value
@@ -323,11 +292,8 @@ object MusicAlarmScheduler {
         }.getOrDefault(false)
     }
 
-    /**
-     * 贪睡：停掉正在响的闹钟、按设置重排。返回 null = 已贪睡，
-     * 返回字符串 = 没贪睡成的原因（达上限/排程失败），调用方如实展示；
-     * 排程失败时不暂停音乐——宁可继续响也不能静默没闹钟。
-     */
+    /** 贪睡：停掉正在响的闹钟、按设置重排。返回 null = 已贪睡，返回字符串 = 没贪睡成的原因（达上限/排程失败），
+     * 调用方如实展示；排程失败时不暂停音乐——宁可继续响也不能静默没闹钟。 */
     fun snooze(context: Context, player: MusicPlayer): String? {
         MusicAlarmStore.init(context)
         val settings = MusicAlarmStore.settings.value
@@ -439,15 +405,8 @@ data class AlarmStartOutcome(
     val note: String? = null,
 )
 
-/**
- * 闹钟播放+渐强的唯一执行者（单例去重）：全屏页与前台服务谁先到
- * 谁启动，另一路进来直接返回。渐强协程挂在进程级 scope 上，
- * 关掉全屏页不中断渐强；用户点「停止/贪睡」才取消并恢复音量因子。
- *
- * 失效看守：开播后盯播放状态一小段时间，指定曲/歌单曲目解析失败
- * 且播放器停住时切到队列下一首并通知；播放器自己自动跳过时也通知
- * 一次。用户确认起床（继续听）/停止/贪睡后看守撤掉，不抢控制权。
- */
+/** 闹钟播放+渐强的唯一执行者（单例去重）：全屏页与前台服务谁先到谁启动，另一路进来直接返回。渐强协程挂在进程级 scope 上，
+ * 关掉全屏页不中断渐强；用户点「停止/贪睡」才取消并恢复音量因子。 */
 object MusicAlarmPlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var fadeJob: Job? = null
@@ -497,8 +456,7 @@ object MusicAlarmPlayer {
         player.setAlarmFadeFactor(MusicAlarmMath.fadeFactor(0L, fadeMs))
         val keepsCurrentQueue = plan.queue === state.queue
         if (keepsCurrentQueue) {
-            // 当前队列（含指定来源失效回退）：从当前曲开头播；
-            // seek 后 resume，解析/缓冲期间渐强照常走，
+            // 当前队列（含指定来源失效回退）：从当前曲开头播；seek 后 resume，解析/缓冲期间渐强照常走，
             // 歌真正出声时音量已爬到对应位置，不会突然满音量
             if (state.currentSong != null) player.seekTo(0L)
             player.resume()
@@ -522,11 +480,8 @@ object MusicAlarmPlayer {
         return AlarmStartOutcome(note = plan.fallbackNote)
     }
 
-    /**
-     * 失效看守：只在开播后 [WATCH_WINDOW_MS] 内、且失败次数不超过
-     * 队列长度时介入。判定「停住」= 有错误 + 无播放意图 + 没在缓冲，
-     * 避免和播放器自己的自动跳过/重试打架；它已跳过时只通知不插手。
-     */
+    /** 失效看守：只在开播后 [WATCH_WINDOW_MS] 内、且失败次数不超过队列长度时介入。判定「停住」=
+     * 有错误 + 无播放意图 + 没在缓冲，避免和播放器自己的自动跳过/重试打架；它已跳过时只通知不插手。 */
     private fun watchForFailure(context: Context, player: MusicPlayer, queueSize: Int) {
         watchJob?.cancel()
         watchJob = scope.launch {
@@ -640,8 +595,7 @@ class MusicAlarmReceiver : BroadcastReceiver() {
         val now = System.currentTimeMillis()
         val snoozeDue = settings.snoozeTriggerAtMs in 1L..(now + SNOOZE_FIRE_TOLERANCE_MS)
         if (snoozeDue) {
-            // 贪睡到点：先清待触发并把常规下一次补排上（重复闹钟），
-            // 再开播——进程随后被杀也不会丢下一次。一次性闹钟此时
+            // 贪睡到点：先清待触发并把常规下一次补排上（重复闹钟），再开播——进程随后被杀也不会丢下一次。一次性闹钟此时
             // enabled 已是 false，贪睡链不看 enabled。
             MusicAlarmStore.update(context) { it.copy(snoozeTriggerAtMs = 0L) }
             MusicAlarmNotifications.cancelSnooze(context)
@@ -659,9 +613,8 @@ class MusicAlarmReceiver : BroadcastReceiver() {
                 MusicAlarmScheduler.reschedule(context)
             }
         }
-        // 路 0：接收器进程里直接开播+渐强（去重保证只响一次）。
-        // 即使下面两路都被系统拦，音乐也已开始；resume/setQueue 会拉起
-        // PlaybackService 前台保活，渐强协程随进程存活。
+        // 路 0：接收器进程里直接开播+渐强（去重保证只响一次）。即使下面两路都被系统拦，音乐也已开始；
+        // resume/setQueue 会拉起 PlaybackService 前台保活，渐强协程随进程存活。
         val outcome = MusicAlarmPlayer.start(context, player, library)
         if (outcome.error != null) {
             MusicAlarmNotifications.postError(context, outcome.error)
@@ -883,11 +836,8 @@ object MusicAlarmNotifications {
     private const val REQUEST_STOP = 0xA1A9
 }
 
-/**
- * 闹钟全屏页：锁屏上显示（showWhenLocked/turnScreenOn），
- * 三个大按钮——贪睡（暂停并重排）/ 停止（暂停+恢复音量）/
- * 继续听（渐强拉满）。纯原生 View：冷启动唤醒路径不值得为它拉 Compose。
- */
+/** 闹钟全屏页：锁屏上显示（showWhenLocked/turnScreenOn），
+ * 三个大按钮——贪睡（暂停并重排）/ 停止（暂停+恢复音量）/继续听（渐强拉满）。 */
 @AndroidEntryPoint
 class MusicAlarmActivity : ComponentActivity() {
 
@@ -981,11 +931,8 @@ class MusicAlarmActivity : ComponentActivity() {
     }
 }
 
-/**
- * 开机/更新/改时区后重排闹钟（含待触发贪睡）。系统广播要求 exported=true，
- * 与闹钟触发接收器分开：这个只重排程，不开播，别人伪造广播
- * 最多触发一次幂等重排，没有副作用面。
- */
+/** 开机/更新/改时区后重排闹钟（含待触发贪睡）。系统广播要求 exported=true，与闹钟触发接收器分开：这个只重排程，
+ * 不开播，别人伪造广播最多触发一次幂等重排，没有副作用面。 */
 class MusicAlarmBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         MusicAlarmScheduler.reschedule(context)

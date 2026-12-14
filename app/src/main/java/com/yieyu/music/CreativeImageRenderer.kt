@@ -26,13 +26,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 年度报告分享图与歌词壁纸图的渲染（保存/分享见 core:ui ImageExport）。
- *
- * 渲染是纯 Canvas 绘制（不截屏 Compose）：尺寸固定、结果可预期，
- * 生成在 IO 线程，预览与分享用同一张 Bitmap，所见即所得。
- * 封面加载失败就用强调色渐变兜底，不让一张图因为网络挂掉。
- */
+/** 年度报告分享图与歌词壁纸图的渲染（保存/分享见 core:ui ImageExport）。 */
 object CreativeImageRenderer {
 
     const val REPORT_WIDTH = 1080

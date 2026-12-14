@@ -4,12 +4,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 
-/**
- * 指纹缓存（重复歌曲检测 / 本地识曲共用同一份二进制格式，各用各的文件）：
- * 条数 + 每条 key(UTF) + 帧数 + Int 帧。读时按上限钳制，文件损坏就当空缓存
- * 重新算，不让一份坏缓存把整个功能拖死；写时超上限丢最旧的（插入序）。
- * 内存里留一份，同一进程内只读一次盘。
- */
+/** 指纹缓存（重复歌曲检测 / 本地识曲共用同一份二进制格式，各用各的文件）：
+ * 条数 + 每条 key(UTF) + 帧数 + Int 帧。 */
 internal class FingerprintCache(
     private val cacheFile: File,
     private val maxEntries: Int,

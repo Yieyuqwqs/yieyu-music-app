@@ -67,10 +67,7 @@ import java.util.Calendar
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
-/**
- * 「专注、空间与统计」页的依赖汇合点：五个功能各自的控制器/仓库
- * 在这里汇到一页，页面本身不持有业务状态。
- */
+/** 「专注、空间与统计」页的依赖汇合点：五个功能各自的控制器/仓库在这里汇到一页，页面本身不持有业务状态。 */
 @HiltViewModel
 class FocusAndStatsViewModel @Inject constructor(
     val tapSkip: TapSkipController,
@@ -81,13 +78,8 @@ class FocusAndStatsViewModel @Inject constructor(
     val library: LibraryRepository,
 ) : ViewModel()
 
-/**
- * 大板块 → 小板块：番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 /
- * 空间声场 / 听歌成就 / 流量报告，均为可展开的大板块。
- * 摇一摇 / 隔空挥手不在这里：它们有独立入口页
- * （设置 → 摇一摇与手势切歌，见 GestureSkipPage），
- * 埋在折叠板块里用户找不到（2026-12-12 真机反馈）。
- */
+/** 大板块 → 小板块：番茄专注 / 敲击切歌 / 耳机续播 / 变速训练 /空间声场 / 听歌成就 / 流量报告，
+ * 均为可展开的大板块。 */
 @Composable
 internal fun FocusAndStatsPage(
     viewModel: FocusAndStatsViewModel = hiltViewModel(),

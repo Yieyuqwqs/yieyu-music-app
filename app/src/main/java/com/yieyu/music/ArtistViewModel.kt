@@ -126,7 +126,7 @@ class ArtistViewModel @Inject constructor(
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
         }
-        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列（${quality.label}）")
+        showMessage(DownloadQueueMessage.single(added, quality.label))
     }
 
     private fun showMessage(text: String) {

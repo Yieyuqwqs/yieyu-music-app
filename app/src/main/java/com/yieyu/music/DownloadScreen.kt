@@ -68,12 +68,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.yieyu.core.ui.highlightCombinedClickable
 
-/**
- * 下载页。
- *
- * 目标目录走系统目录选择器（SAF）：不需要存储权限，用户选哪个目录就只能写哪个。
- * 权限要 `takePersistableUriPermission` 才在重启后还记得，否则下次启动就写不进去了。
- */
+/** 下载页：目标目录走 SAF 系统选择器免存储权限；须 takePersistableUriPermission
+ * 持久化授权，否则重启后写不进去。 */
 @Composable
 fun DownloadRoute(
     onOpenArtist: (com.yieyu.core.domain.model.Song) -> Unit = {},
@@ -585,14 +581,7 @@ private fun formatMb(bytes: Long): String = if (bytes <= 0) "0M" else "%.1fM".fo
 private val DownloadTask.safeProgress: Float
     get() = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
 
-/**
- * 音质展示：解析服务实际给的音质与请求不一致时明说，
- * 否则用户选了 FLAC、下到 320k 还以为是无损。
- */
-/**
- * 请求档 vs 实际档：还没解析过只显示请求档（入队时定的下载音质），
- * 解析后如实显示服务端实际给的档位，降档不藏着。
- */
+/** 音质展示：解析服务实际给的音质与请求不一致时明说，否则用户选了 FLAC、下到 320k 还以为是无损。 */
 private fun qualityText(task: DownloadTask): String {
     val actual = task.actualQuality
     return when {
@@ -602,10 +591,8 @@ private fun qualityText(task: DownloadTask): String {
     }
 }
 
-/**
- * 真实文件状态一行：文件名 + 磁盘大小；文件被手动删了如实说缺失，
- * 目录查不到说未知，不拿任务记录的字节数冒充磁盘现状。
- */
+/** 真实文件状态一行：文件名 + 磁盘大小；文件被手动删了如实说缺失，目录查不到说未知，
+ * 不拿任务记录的字节数冒充磁盘现状。 */
 private fun fileInfoText(task: DownloadTask, info: DownloadedFileInfo?): String? {
     if (task.state != DownloadState.DONE && task.state != DownloadState.FAILED) return null
     val name = info?.fileName ?: task.fileName ?: return null

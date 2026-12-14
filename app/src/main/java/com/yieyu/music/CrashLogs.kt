@@ -13,13 +13,7 @@ data class CrashLogFile(
     val modifiedMs: Long,
 )
 
-/**
- * 崩溃日志的查看/分享/清理（设置 → 关于 → 崩溃日志）。
- *
- * 分享的是**重新脱敏后**写到 cache/crash-share 的副本：旧版本落盘的
- * 日志没过脱敏，分享前再过一遍 [LogRedactor]，不把原文件直接递出去。
- * FileProvider 只暴露 cache/crash-share（见 res/xml/file_paths.xml）。
- */
+/** 崩溃日志的查看/分享/清理（设置 → 关于 → 崩溃日志）。 */
 object CrashLogs {
 
     /** 同步文件遍历，调用方放 IO 线程 */
@@ -58,7 +52,7 @@ object CrashLogs {
                     if (read <= 0) break
                     total += read
                 }
-                if (total <= 0) "" else String(buf, 0, total)
+                String(buf, 0, total.coerceAtLeast(0))
             }
         }.getOrDefault("")
         val redacted = LogRedactor.redact(text)
@@ -69,10 +63,8 @@ object CrashLogs {
         }
     }
 
-    /**
-     * 一键分享：脱敏副本 + 系统分享面板。返回 false = 没日志或写副本失败，
-     * 调用方如实提示，不假装分享出去了。
-     */
+    /** 一键分享：脱敏副本 + 系统分享面板。返回 false = 没日志或写副本失败，调用方如实提示，
+     * 不假装分享出去了。 */
     fun share(context: Context, log: CrashLogFile): Boolean {
         val shareDir = File(context.cacheDir, "crash-share").apply { mkdirs() }
         val copy = File(shareDir, "yieyu-crash-${log.modifiedMs}.txt")

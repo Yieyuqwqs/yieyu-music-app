@@ -50,12 +50,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
-/**
- * A 线设置板块的依赖汇合点：摇一摇 / 隔空手势在独立入口页
- * [GestureSkipPage]（设置列表直接可见、进页开关就在眼前），
- * 耳机断开续播 / 变速训练仍在「专注、空间与统计」页的大板块里。
- * 全部默认关，能力边界如实标注。
- */
+/** A 线设置板块的依赖汇合点：摇一摇 / 隔空手势在独立入口页[GestureSkipPage]（设置列表直接可见、
+ * 进页开关就在眼前），耳机断开续播 / 变速训练仍在「专注、空间与统计」页的大板块里。 */
 @HiltViewModel
 class GestureTempoViewModel @Inject constructor(
     val prefs: GesturePrefs,
@@ -65,12 +61,8 @@ class GestureTempoViewModel @Inject constructor(
     val tempo: TempoRampController,
 ) : ViewModel()
 
-/**
- * 「摇一摇与手势切歌」独立入口页：两个开关进页直接可见、不折叠。
- * 此前它们埋在「专注、空间与统计」的折叠板块里（默认展开的是番茄专注），
- * 用户没找到入口——功能与开关其实都已接好，缺的是可达性。
- * 两个开关共用 [GesturePrefs]，默认关；隔空挥手只在本页停留时开前摄。
- */
+/** 「摇一摇与手势切歌」独立入口页：两个开关进页直接可见、不折叠。此前它们埋在「专注、
+ * 空间与统计」的折叠板块里（默认展开的是番茄专注），用户没找到入口——功能与开关其实都已接好，缺的是可达性。 */
 @Composable
 internal fun GestureSkipPage(
     viewModel: GestureTempoViewModel = hiltViewModel(),

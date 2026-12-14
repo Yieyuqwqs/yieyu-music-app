@@ -30,10 +30,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
-/**
- * 玩法大板块的 ViewModel：情绪电台 / 时光机 / 双耳双歌 /
- * 听歌日记 / 蓝牙场景。纯组单逻辑都在 domain，这里只接数据。
- */
+/** 玩法大板块的 ViewModel：情绪电台 / 时光机 / 双耳双歌 /听歌日记 / 蓝牙场景。纯组单逻辑都在 domain，
+ * 这里只接数据。 */
 @HiltViewModel
 class PlaygroundViewModel @Inject constructor(
     private val player: MusicPlayer,

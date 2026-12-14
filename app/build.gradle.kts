@@ -12,13 +12,8 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// ---- 发布签名与版本（防泄露口径，见 RELEASE.md「防泄露硬化」） ----
-// keystore 永不进仓库：CI 用 secrets.KEYSTORE_BASE64 还原成文件后，
-// 经环境变量 KEYSTORE_FILE / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
-// 注入；本地可用同名环境变量或 -P 属性。四者齐全才用正式签名，
-// 缺任一则 release 回退 debug 签名并在构建日志大声警告——
-// debug 签名的包只能自测，绝不能当正式版分发（签名不一致无法覆盖升级，
-// 且 TamperCheck 的预期指纹也对不上）。
+// ---- 发布签名与版本（防泄露口径，见 RELEASE.md「防泄露硬化」） ---- keystore 永不进仓库：
+// CI 用 secrets.KEYSTORE_BASE64 还原成文件后。
 fun releaseProp(name: String): String? =
     (findProperty(name) as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv(name)?.takeIf { it.isNotBlank() }
@@ -36,20 +31,13 @@ if (!hasReleaseSigning) {
     )
 }
 
-// 版本规范：正式版 versionName = 0.0.0.1（四段式，与 git tag v0.0.0.1 对齐）。
-// versionCode 与 versionName 解耦、单调递增：CI 以 github.run_number 注入
-// （每次分发 +1、永不回退），覆盖更新靠它判定新旧，绝不随 versionName 归零。
-// CI 不注入 VERSION_NAME，下面的默认值即 debug/release 两作业的正式版本号；
-// 仍可经 VERSION_CODE / VERSION_NAME 环境变量或 -P 属性注入覆盖。
+// 版本规范：正式版 versionName = 0.0.0.1（四段式，
+// 与 git tag v0.0.0.1 对齐）。
 val appVersionCode: Int = releaseProp("VERSION_CODE")?.toIntOrNull() ?: 2
 val appVersionName: String = releaseProp("VERSION_NAME") ?: "0.0.0.1"
 
-// ABI 分包的 versionCode 偏移：成品码 = appVersionCode * 10 + 偏移
-// （universal 无 ABI 过滤器、偏移 0）。偏移只占个位、批与批之间
-// 基础码 +1 就整体 +10，所以下一批最小码（universal）仍大于上一批
-// 最大码（x86_64），同签名覆盖升级永不判降级；同批 arm64 包覆盖
-// universal 包也是升级。分包前已分发的 universal 包码 = 旧基础码，
-// 新码整体放大十倍，同样只升不降。
+// ABI 分包的 versionCode 偏移：成品码 = appVersionCode * 10 + 偏移（
+// universal 无 ABI 过滤器、偏移 0）。
 val abiVersionOffsets: Map<String, Int> = mapOf(
     "armeabi-v7a" to 1,
     "arm64-v8a" to 2,
@@ -60,9 +48,7 @@ val abiVersionOffsets: Map<String, Int> = mapOf(
 // 未注入 = 不判签名（正式 keystore 就绪后由 CI secrets 注入，见 RELEASE.md）
 val expectedCertSha256: String = releaseProp("EXPECTED_CERT_SHA256") ?: ""
 // 指纹已注入却没有正式签名 = 出来的 release 包必然签名不符、
-// TamperCheck 判 compromised 摘凭据头（登录直连全灭）。这种
-// secrets 配置不一致必须构建期大声失败，绝不静默出自废包
-// （2026-12-12 release 真机「放不了歌」排查项）。
+// TamperCheck 判 compromised 摘凭据头（登录直连全灭）。
 if (expectedCertSha256.isNotBlank() && !hasReleaseSigning) {
     throw GradleException(
         "EXPECTED_CERT_SHA256 已注入但未配置正式签名（KEYSTORE_FILE 等）：" +
@@ -115,10 +101,8 @@ android {
 
     buildFeatures { compose = true; aidl = true; buildConfig = true }
 
-    // ABI 分包（夜雨拍板）：universal 包里三套 .so 占 27MB、单机只用
-    // 一套，arm64 单包约 21MB（估算，CI 实包为准）。三架构分包 +
-    // universal 兜底（分发认不出架构时有得装），debug/release 同口径。
-    // 产物名自带架构：app-arm64-v8a-release.apk / app-universal-*.apk。
+    // ABI 分包（夜雨拍板）：universal 包里三套 .so 占 27MB、单机只用一套，
+    // arm64 单包约 21MB（估算，CI 实包为准）。
     splits {
         abi {
             isEnable = true
@@ -130,7 +114,17 @@ android {
 
     // .so 不解压、直接 mmap 加载：配合 native 的 16KB 页对齐，
     // 也减小安装占用（minSdk 24 已支持 extractNativeLibs=false）
-    packaging { jniLibs { useLegacyPackaging = false } }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            // ONNX Runtime 只用 C API（dlopen libonnxruntime.so）：
+            // Java/JNI 胶水库不用；x86 不在分包 ABI 内，universal 包也不带
+            excludes += listOf(
+                "**/libonnxruntime4j_jni.so",
+                "lib/x86/**",
+            )
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -173,6 +167,11 @@ dependencies {
     implementation(libs.coil.compose)
     // 扫码登录：二维码内容本地编码成图（QQ 除外，平台直接给 PNG）
     implementation(libs.zxing.core)
+    // AI 分轨推理运行时：只取 libonnxruntime.so（arm64 实测 3,735,912B，
+    // .so 不压缩全额计入；现包约 21.7MB -> 约 25.5MB，守 33MB 红线）
+    implementation(libs.onnxruntime.mobile)
+    // StemEngine 直接用 NativeStem，显式声明不靠 core:player 的传递 api
+    implementation(project(":core:native"))
     // Lyricon 歌词推送协议已 vendoring 进源码（见 version catalog 说明），
     // 这里只补它用到的协程/序列化，不再引官方 AAR
     implementation(libs.kotlinx.coroutines.android)

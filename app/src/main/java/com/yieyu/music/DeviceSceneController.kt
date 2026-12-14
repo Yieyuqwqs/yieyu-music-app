@@ -36,18 +36,8 @@ data class CurrentOutput(
     val hasDeviceProfile: Boolean = false,
 )
 
-/**
- * 蓝牙设备场景控制器：监听输出设备变化，耳机/音箱各一套
- * 音量+EQ 自动切换（决策纯逻辑在 domain [DeviceSceneLogic]）。
- *
- * 设备判定：系统没有「当前媒体输出」直读 API（通信设备那套是
- * 通话用的），这里按 Android 实际路由优先级在输出设备里挑：
- * 蓝牙 > 有线/USB 耳机 > 外放。蓝牙耳机还是音箱系统分不清，
- * 靠用户归类表（[assignBluetooth]），未归类不切换、不猜。
- *
- * 捕获语义：切走前把当前音量/EQ 存回旧场景，用户在某场景下
- * 的手动调整下次回来还在；冷启动只套用不捕获。
- */
+/** 蓝牙设备场景控制器：监听输出设备变化，耳机/音箱各一套音量+EQ 自动切换（决策纯逻辑在 domain [
+ * DeviceSceneLogic]）。 */
 @Singleton
 class DeviceSceneController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -131,10 +121,8 @@ class DeviceSceneController @Inject constructor(
         _currentOutput.update { it?.copy(scene = kind) }
     }
 
-    /**
-     * 给当前蓝牙设备建/更新专属档案（把当前音量+EQ 存进去）。
-     * 认不出设备（无名无地址/非蓝牙）返回 false，界面如实提示，不猜。
-     */
+    /** 给当前蓝牙设备建/更新专属档案（把当前音量+EQ 存进去）。认不出设备（无名无地址/非蓝牙）返回 false，界面如实提示，
+     * 不猜。 */
     fun saveCurrentAsDeviceProfile(): Boolean {
         val output = _currentOutput.value ?: detectOutput() ?: return false
         val key = output.deviceKey ?: return false

@@ -64,11 +64,8 @@ data class PodcastLibraryState(
     val message: String? = null,
 )
 
-/**
- * 播客 / 有声书资料库页的 VM：继续听列表（PodcastStore）+
- * 已下载内容入口。点任意一集：先开播客模式再播放，
- * 进度续播由播放器按记录自动 seek。
- */
+/** 播客 / 有声书资料库页的 VM：继续听列表（PodcastStore）+已下载内容入口。点任意一集：先开播客模式再播放，
+ * 进度续播由播放器按记录自动 seek。 */
 @HiltViewModel
 class PodcastLibraryViewModel @Inject constructor(
     private val player: MusicPlayer,
@@ -150,10 +147,8 @@ class PodcastLibraryViewModel @Inject constructor(
     }
 }
 
-/**
- * 播客 / 有声书页（资料库工具）：继续听 / 已下载 / 本地文件三小节。
- * 本地文件列表与本地音乐共用同一份扫描结果，不另扫一遍。
- */
+/** 播客 / 有声书页（资料库工具）：继续听 / 已下载 / 本地文件三小节。本地文件列表与本地音乐共用同一份扫描结果，
+ * 不另扫一遍。 */
 @Composable
 internal fun PodcastLibraryPage(
     viewModel: PodcastLibraryViewModel = hiltViewModel(),

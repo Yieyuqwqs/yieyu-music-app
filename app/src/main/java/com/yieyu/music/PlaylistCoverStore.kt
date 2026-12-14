@@ -17,13 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-/**
- * 歌单自定义封面：选图 → 降采样解码 → 用户裁剪 → 存私有目录。
- *
- * 不存相册 URI（授权会过期、原图会被删）；裁剪结果压到
- * [PlaylistCoverCrop.OUTPUT_EDGE_PX] 边长 JPEG，一张几十 KB。
- * 封面只存本机、不随备份走（与背景图同口径，界面如实标注）。
- */
+/** 歌单自定义封面：选图 → 降采样解码 → 用户裁剪 → 存私有目录。 */
 @Singleton
 class PlaylistCoverStore @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -32,11 +26,8 @@ class PlaylistCoverStore @Inject constructor(
     private val dir: File
         get() = File(context.filesDir, "playlist_covers").apply { mkdirs() }
 
-    /**
-     * 把选中的图降采样解码成可裁剪的 Bitmap（长边 ≤
-     * [PlaylistCoverCrop.DECODE_EDGE_PX]，EXIF 方向转正）。
-     * 读不到/解不了返回 null，调用方给人话提示。Bitmap 用完由调用方回收。
-     */
+    /** 把选中的图降采样解码成可裁剪的 Bitmap（长边 ≤[PlaylistCoverCrop.DECODE_EDGE_PX]，
+     * EXIF 方向转正）。 */
     suspend fun decodeForCrop(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         var rawFile: File? = null
         try {
@@ -56,12 +47,8 @@ class PlaylistCoverStore @Inject constructor(
         }
     }
 
-    /**
-     * 按裁剪框切出正方形、缩到输出边长存盘，返回 file:// 路径；
-     * 失败返回 null。这里**不删旧封面**：新路径还没记进歌单时
-     * 删旧文件，一旦保存被取消，歌单就指着已删的旧封面。
-     * 调用方提交新路径后再调 [deleteStaleCovers] 清理。
-     */
+    /** 按裁剪框切出正方形、缩到输出边长存盘，返回 file:// 路径；失败返回 null。这里不删旧封面：
+     * 新路径还没记进歌单时删旧文件，一旦保存被取消，歌单就指着已删的旧封面。 */
     suspend fun saveCropped(
         playlistId: String,
         source: Bitmap,
@@ -111,15 +98,13 @@ class PlaylistCoverStore @Inject constructor(
         } catch (e: OutOfMemoryError) {
             null
         } finally {
-            if (scaled !== cropped) scaled?.recycle()
+            scaled.recycleUnlessSameAs(cropped)
             cropped?.recycle()
         }
     }
 
-    /**
-     * 清掉该歌单除 [keepPath] 外的旧封面文件。只能在新路径已记进
-     * 歌单之后调用（见 [saveCropped] 的提交顺序说明）。
-     */
+    /** 清掉该歌单除 [keepPath] 外的旧封面文件。只能在新路径已记进歌单之后调用（见 [
+     * saveCropped] 的提交顺序说明）。 */
     suspend fun deleteStaleCovers(playlistId: String, keepPath: String) {
         withContext(Dispatchers.IO) {
             val keep = File(Uri.parse(keepPath).path ?: return@withContext)
@@ -195,7 +180,7 @@ class PlaylistCoverStore @Inject constructor(
             (decoded.height * scale).toInt().coerceAtLeast(1),
             true,
         )
-        if (scaled !== decoded) decoded.recycle()
+        decoded.recycleUnlessSameAs(scaled)
         return scaled
     }
 
@@ -214,7 +199,7 @@ class PlaylistCoverStore @Inject constructor(
             else -> return bitmap
         }
         val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        if (rotated !== bitmap) bitmap.recycle()
+        bitmap.recycleUnlessSameAs(rotated)
         return rotated
     }
 
@@ -222,4 +207,9 @@ class PlaylistCoverStore @Inject constructor(
         const val JPEG_QUALITY = 88
         const val MAX_RAW_BYTES = 64L * 1024 * 1024
     }
+}
+
+/** 与 [other] 是同一块图时不回收（调用方还要用），不同才回收自己。 */
+private fun Bitmap?.recycleUnlessSameAs(other: Bitmap?) {
+    if (this !== other) this?.recycle()
 }

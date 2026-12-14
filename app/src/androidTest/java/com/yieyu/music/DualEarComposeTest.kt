@@ -25,15 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-/**
- * 双耳双歌 Compose UI 测试（官方 ui-test-junit4，云端模拟器跑）。
- *
- * 挂的是真 [EarCard] 控件与真 testTag，状态由测试替身按
- * DualEarPlayer 的公开语义推进（toggle 只翻本耳、next 只换本耳
- * 队列、音量/进度各走各的回调）。这里钉的是**界面接线独立性**：
- * 左右耳控件文案相同，历史上靠文案定位分不清、接错线也看不出来；
- * 播放器本体的独立性由 domain DualEarTest 与真机验收守。
- */
+/** 双耳双歌 Compose UI 测试（官方 ui-test-junit4，云端模拟器跑）。 */
 class DualEarComposeTest {
 
     @get:Rule

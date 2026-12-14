@@ -91,12 +91,8 @@ class LyricCalibrationViewModel @Inject constructor(
     }
 }
 
-/**
- * 歌词校准工具（APP内歌词 → 歌词校准小节）：
- * 整体偏移拖动 + 选中行逐行拖动，拖动即时作用到播放页/桌面歌词/
- * 推送（同一份歌词快照），松手落盘、每首歌独立保存。
- * 正数 = 歌词推迟（原歌词抢拍时往后拖），负数 = 提前。
- */
+/** 歌词校准工具（APP内歌词 → 歌词校准小节）：整体偏移拖动 + 选中行逐行拖动，
+ * 拖动即时作用到播放页/桌面歌词/推送（同一份歌词快照），松手落盘、每首歌独立保存。 */
 @Composable
 fun LyricCalibrationSection(
     viewModel: LyricCalibrationViewModel = hiltViewModel(),

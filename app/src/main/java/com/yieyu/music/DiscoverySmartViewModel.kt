@@ -78,11 +78,8 @@ sealed interface RecognitionUiState {
     data class Failed(val message: String) : RecognitionUiState
 }
 
-/**
- * C 线「发现与歌单智能」ViewModel：歌词搜歌 / 失效检测替换 /
- * BPM 配速 / 时间胶囊 / 本地识曲 / 智能续播。判定逻辑都在 domain，
- * 这里只接数据与并发纪律（探活并发封顶、长任务可取消、进度可见）。
- */
+/** C 线「发现与歌单智能」ViewModel：歌词搜歌 / 失效检测替换 /BPM 配速 / 时间胶囊 / 本
+ * 地识曲 / 智能续播。 */
 @HiltViewModel
 class DiscoverySmartViewModel @Inject constructor(
     private val player: MusicPlayer,
@@ -178,13 +175,8 @@ class DiscoverySmartViewModel @Inject constructor(
     val deadState: StateFlow<DeadScanUiState> = _deadState.asStateFlow()
     private var deadJob: Job? = null
 
-    /**
-     * 批量探活：逐首走完整解析链（直连/网关/自定义源按用户顺序，
-     * 与真播放同一条链）取直链，成功=可解析，失败=疑似失效。
-     * 并发封顶 [DEAD_CONCURRENCY]、总量封顶 [DEAD_MAX_SONGS]，
-     * 不对平台接口狂打；本地/番茄按 [DeadSongRepair.precheck] 跳过并说明。
-     * 探活不播放、不改任何数据，替换必须用户逐首确认。
-     */
+    /** 批量探活：逐首走完整解析链（直连/网关/自定义源按用户顺序，与真播放同一条链）取直链，成功=可解析，
+     * 失败=疑似失效。 */
     fun scanDead(scopeLabel: String, songs: List<Song>) {
         deadJob?.cancel()
         val scoped = songs
@@ -295,10 +287,7 @@ class DiscoverySmartViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 用户确认后替换：收藏与全部歌单里的原曲原地换成候选版本。
-     * 返回提示文案；不静默改——调用方必须先弹确认框。
-     */
+    /** 用户确认后替换：收藏与全部歌单里的原曲原地换成候选版本。返回提示文案；不静默改——调用方必须先弹确认框。 */
     fun confirmReplace(item: DeadSongItem, candidate: CrossSourceCandidate): String {
         val (snapshot, replaced) = DeadSongRepair.replaceEverywhere(
             library.snapshot.value, item.song, candidate.song,
@@ -383,10 +372,8 @@ class DiscoverySmartViewModel @Inject constructor(
     fun recognitionLibraryCount(localSongs: List<LocalSong>): Int =
         recognition.libraryEntries(localSongs).size
 
-    /**
-     * 录音识别全流程：录 [LocalRecognition.RECORD_SECONDS] 秒 →
-     * 算指纹 → 与本地库整曲指纹匹配。调用方必须已拿到麦克风权限。
-     */
+    /** 录音识别全流程：录 [LocalRecognition.RECORD_SECONDS] 秒 →算指纹 → 与
+     * 本地库整曲指纹匹配。调用方必须已拿到麦克风权限。 */
     fun startRecognition(localSongs: List<LocalSong>) {
         recognitionJob?.cancel()
         recognitionJob = viewModelScope.launch {

@@ -32,24 +32,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 
-/**
- * 本地音频文件处理引擎：铃声剪辑与格式转码共用一条流水线。
- *
- * MediaExtractor → MediaCodec 解码（PCM）→ 剪辑/增益/声道映射/重采样
- * → AAC 编码 + MediaMuxer（M4A）或 PCM16 直写（WAV）。
- *
- * 能力边界如实（UI 同步标注）：
- * - 输入：系统解码器能解的格式（MP3/FLAC/M4A/AAC/OGG/Opus/WAV 等）；
- *   APE/DSF/WMA 等系统解不了的会如实失败，不假装支持；
- * - 输出只有 M4A(AAC) 与 WAV：Android 系统没有 MP3 编码器，
- *   不为了凑格式表引入来历不明的编码库；
- * - 多声道只取左右声道，高采样率转 AAC 时重采样到 48kHz，
- *   结果里带标记，UI 必须把这两件事说出来。
- *
- * 内存：全程流式，缓冲恒定（解码块 + 一块待编码 PCM），
- * 整文件永远不进内存。失败抛 [IllegalStateException] 带人话原因，
- * 输出文件由调用方删除（半成品不许冒充成品）。
- */
+/** 本地音频文件处理引擎：铃声剪辑与格式转码共用一条流水线。 */
 object AudioTranscoder {
 
     data class SourceInfo(
@@ -114,13 +97,8 @@ object AudioTranscoder {
         }
     }
 
-    /**
-     * 执行转码/剪辑。阻塞式长任务，调用方放 IO 线程；
-     * 协程取消会在解码循环里被感知并中止（半成品文件由调用方删）。
-     *
-     * @param clip 非 null 时只取片段并做淡入淡出（铃声剪辑）
-     * @param onProgress 0f..1f，已按节流由调用方决定是否刷 UI
-     */
+    /** 执行转码/剪辑。阻塞式长任务，调用方放 IO 线程；协程取消会在解码循环里被感知并中止（半成品文件由调用方删
+     * ）。 */
     suspend fun transcode(
         context: Context,
         input: Uri,
@@ -465,11 +443,8 @@ object AudioTranscoder {
         }
     }
 
-    /**
-     * 声道映射 + 剪辑增益，一次遍历完成（不产生中间数组）：
-     * 目标 1 声道 = 源前两声道平均；目标 2 声道 = 源 L/R（单声道复制）；
-     * 源多于 2 声道时只取 L/R（结果里 droppedChannels 会如实标注）。
-     */
+    /** 声道映射 + 剪辑增益，一次遍历完成（不产生中间数组）：目标 1 声道 = 源前两声道平均；
+     * 目标 2 声道 = 源 L/R（单声道复制）；源多于 2 声道时只取 L/R（结果里 droppedChannels 会如实标注）。 */
     private fun mapChannelsAndGain(
         pcm: FloatArray,
         firstFrame: Int,
@@ -728,15 +703,8 @@ object AudioTranscoder {
     fun canSetDefaultRingtone(context: Context): Boolean =
         Settings.System.canWrite(context)
 
-    /**
-     * 把剪好的 M4A 写进系统铃声库并设为默认铃声（系统路径）：
-     * MediaStore insert（IS_RINGTONE）→ 拷文件 → RingtoneManager
-     * setActualDefaultRingtoneUri。返回铃声 Uri。
-     *
-     * 失败如实抛：API<29 没有免权限写铃声库的路；没拿到 WRITE_SETTINGS
-     * 时文件已进铃声库但默认铃声没改，异常信息里说清，并把 Uri 带回
-     * （[RingtoneInstallException.installedUri]）供授权后重试设置。
-     */
+    /** 把剪好的 M4A 写进系统铃声库并设为默认铃声（系统路径）：MediaStore insert（IS_
+     * RINGTONE）→ 拷文件 → RingtoneManager setActualDefaultRingtoneUri。 */
     fun installAsRingtone(context: Context, file: File, title: String): Uri {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             throw IllegalStateException(

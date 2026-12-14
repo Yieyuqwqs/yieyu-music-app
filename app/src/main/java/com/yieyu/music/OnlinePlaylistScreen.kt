@@ -41,13 +41,8 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 
-/**
- * 在线歌单详情。
- *
- * 两个动作值得说明：
- * - 「播放全部」用当前**已加载**的列表当队列，翻页后队列会变长（符合直觉）；
- * - 「存进我的歌单」会先补齐剩余页再存，避免用户以为存了 200 首其实只有 50。
- */
+/** 在线歌单详情。两个动作值得说明：「播放全部」用当前已加载的列表当队列，翻页后队列会变长（符合直觉）；
+ * 「存进我的歌单」会先补齐剩余页再存，避免用户以为存了 200 首其实只有 50。 */
 @Composable
 fun OnlinePlaylistRoute(
     onBack: () -> Unit,

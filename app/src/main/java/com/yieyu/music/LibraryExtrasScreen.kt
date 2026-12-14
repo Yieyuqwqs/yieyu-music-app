@@ -84,12 +84,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 资料库扩展页：听歌统计 / 智能歌单 / 歌单导入 / 备份恢复。
- *
- * 入口在资料库页（[LibraryToolsSection]），子页在资料库 Tab 内切换，
- * 不占底部导航、也不进设置页。
- */
+/** 资料库扩展页：听歌统计 / 智能歌单 / 歌单导入 / 备份恢复。入口在资料库页（[
+ * LibraryToolsSection]），子页在资料库 Tab 内切换，不占底部导航、也不进设置页。 */
 
 internal enum class LibraryExtraPage(val title: String) {
     STATS("听歌统计"),
@@ -287,9 +283,7 @@ internal fun LibraryExtraHost(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 听歌统计
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun StatsPage(
@@ -491,9 +485,7 @@ private fun WeekBars(week: List<DayPlayStat>) {
     )
 }
 
-// ---------------------------------------------------------------------------
 // 智能歌单
-// ---------------------------------------------------------------------------
 
 private data class SmartList(val title: String, val songs: List<Song>)
 
@@ -661,9 +653,7 @@ private fun SmartCard(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 歌单导入
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun ImportPage(
@@ -940,9 +930,7 @@ private fun ImportPage(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 备份与恢复
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun BackupPage(
@@ -1206,9 +1194,7 @@ private fun StrategyRow(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 小工具
-// ---------------------------------------------------------------------------
 
 /** 近 7 天的本地 00:00（从旧到新），按日历推算避开夏令时 23/25 小时日 */
 private fun lastSevenDayStarts(nowMs: Long = System.currentTimeMillis()): List<Long> {

@@ -10,11 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * 封面动态取色：每首歌的封面只提取一次，结果按封面地址哈希缓存进
- * app_prefs（上限 64 条，超出淘汰最旧），切回听过的歌零计算。
- * 提取在 IO 线程做 96px 缩略图的饱和度加权主色统计，不吃运行时帧预算。
- */
+/** 封面动态取色：每首歌的封面只提取一次，结果按封面地址哈希缓存进 app_prefs（上限 64 条，超出淘汰最旧），
+ * 切回听过的歌零计算。提取在 IO 线程做 96px 缩略图的饱和度加权主色统计，不吃运行时帧预算。 */
 object CoverAccentCache {
 
     private const val PREFS = "app_prefs"
@@ -86,10 +83,8 @@ object CoverAccentCache {
             }
         }
 
-    /**
-     * 饱和度加权主色：按 4bit/通道分桶，权重 = 像素数 × (0.25 + 饱和度)，
-     * 灰白黑不抢戏；胜出桶取平均色，再把明度钳进适合做强调色的区间。
-     */
+    /** 饱和度加权主色：按 4bit/通道分桶，权重 = 像素数 × (0.25 + 饱和度)，灰白黑不抢戏；胜出桶取平均色，
+     * 再把明度钳进适合做强调色的区间。 */
     internal fun dominantAccent(bitmap: Bitmap): Int? {
         val buckets = HashMap<Int, LongArray>() // key -> [权重*1000, r和, g和, b和, 数]
         val step = maxOf(1, minOf(bitmap.width, bitmap.height) / 48)
@@ -104,7 +99,8 @@ object CoverAccentCache {
                     val b = AndroidColor.blue(pixel)
                     val max = maxOf(r, g, b)
                     val min = minOf(r, g, b)
-                    val saturation = if (max == 0) 0f else (max - min).toFloat() / max
+                    // max=0 时 min 亦为 0，分子为 0，分母钳到 1 即得饱和度 0
+                    val saturation = (max - min).toFloat() / max.coerceAtLeast(1)
                     val weight = ((0.25f + saturation) * 1000).toLong()
                     val key = ((r shr 4) shl 8) or ((g shr 4) shl 4) or (b shr 4)
                     val bucket = buckets.getOrPut(key) { LongArray(5) }

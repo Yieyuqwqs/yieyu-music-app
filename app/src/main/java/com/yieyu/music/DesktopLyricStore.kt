@@ -10,15 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/**
- * 桌面歌词的样式与开关（持久化）。
- *
- * 与 ThemeSettings 分开存：悬浮窗样式（字号/颜色/底透明度/位置/锁定）
- * 只服务桌面歌词，不进主题 schema；字体族则复用主题的歌词字体设置，
- * 两边一致。位置存像素：横向是相对屏幕中心的偏移（窗口水平居中
- * gravity，行宽变化时中心不动），纵向是距顶距离。
- */
-/** 桌面歌词版式：每种都在悬浮窗上真实改变行数/底/边框，不是换个名字 */
+/** 桌面歌词的样式与开关（持久化）。与 ThemeSettings 分开存：
+ * 悬浮窗样式（字号/颜色/底透明度/位置/锁定）只服务桌面歌词，不进主题 schema；字体族则复用主题的歌词字体设置，两边一致。 */
 enum class DesktopLyricStyle(val label: String) {
     /** 当前行 + 下一行，半透明底（原有版式） */
     DOUBLE("双行"),
@@ -47,11 +40,8 @@ enum class DesktopLyricAlign(val label: String) {
     }
 }
 
-/**
- * 第二行显示什么：下一行预告，或当前行译文/罗马音（无则回退下一行）。
- * 译文/罗马音还受歌词显示总开关管辖（ThemeSettings），关掉时回退下一行，
- * 与播放页一致，不在桌面歌词单独开后门。
- */
+/** 第二行显示什么：下一行预告，或当前行译文/罗马音（无则回退下一行）。译文/罗马音还受歌词显示总开关管辖（
+ * ThemeSettings），关掉时回退下一行，与播放页一致，不在桌面歌词单独开后门。 */
 enum class DesktopLyricSecondLine(val label: String) {
     NEXT("下一行"),
     TRANSLATION("译文优先"),
@@ -74,11 +64,8 @@ data class DesktopLyricSettings(
     val textArgb: Int = DEFAULT_TEXT_ARGB,
     /** 悬浮窗底色（黑）不透明度 0..0.9 */
     val backgroundAlpha: Float = DEFAULT_BG_ALPHA,
-    /**
-     * 锁定 = 摘掉拖动把手窗、全触摸穿透，只能从通知栏/设置解锁。
-     * 歌词窗本身无论锁定与否都穿透（FLAG_NOT_TOUCHABLE），锁定只管把手。
-     * 持久化：重启后保持锁定，不会突然冒出把手挡操作。
-     */
+    /** 锁定 = 摘掉拖动把手窗、全触摸穿透，只能从通知栏/设置解锁。歌词窗本身无论锁定与否都穿透（FLAG_NOT
+     * _TOUCHABLE），锁定只管把手。持久化：重启后保持锁定，不会突然冒出把手挡操作。 */
     val locked: Boolean = false,
     /** 相对屏幕中心的横向偏移 px；[UNSET_POSITION] = 未拖过/已重置，居中 */
     val windowCenterOffsetX: Int = UNSET_POSITION,
@@ -95,7 +82,7 @@ data class DesktopLyricSettings(
         textArgb = textArgb or ALPHA_OPAQUE,
         backgroundAlpha = backgroundAlpha.finiteOr(DEFAULT_BG_ALPHA)
             .coerceIn(0f, MAX_BG_ALPHA),
-        windowY = if (windowY < -1) -1 else windowY,
+        windowY = windowY.coerceAtLeast(-1),
     )
 
     companion object {
@@ -126,10 +113,8 @@ data class DesktopLyricSettings(
 
 private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
 
-/**
- * 桌面歌词设置的单例存储：设置页改、悬浮窗 Service 读同一条 [StateFlow]，
- * 改样式即时生效不用重启 Service。首次使用时 [init] 读盘（小文件同步读）。
- */
+/** 桌面歌词设置的单例存储：设置页改、悬浮窗 Service 读同一条 [StateFlow]，
+ * 改样式即时生效不用重启 Service。首次使用时 [init] 读盘（小文件同步读）。 */
 object DesktopLyricStore {
 
     private const val PREFS_NAME = "yieyu_desktop_lyric"
@@ -215,10 +200,8 @@ object DesktopLyricPermission {
     fun canDrawOverlays(context: Context): Boolean =
         Settings.canDrawOverlays(context)
 
-    /**
-     * 跳系统「显示在其他应用上层」设置页（带包名直达本应用那一页）。
-     * 个别 ROM 不认包名 Uri 会抛异常，兜底跳不带包名的列表页。
-     */
+    /** 跳系统「显示在其他应用上层」设置页（带包名直达本应用那一页）。个别 ROM 不认包名 Uri 会抛异常，
+     * 兜底跳不带包名的列表页。 */
     fun openOverlaySettings(context: Context) {
         val withPackage = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -240,13 +223,8 @@ object DesktopLyricPermission {
 /** 桌面歌词 Service 的启停入口（设置页 / 通知栏共用） */
 object DesktopLyricController {
 
-    /**
-     * 打开桌面歌词。没悬浮窗权限时不启动、返回 false，由调用方引导授权——
-     * 强行 start 只会让 Service 挂着却加不上窗口，界面还以为开了。
-     * 后台冷启动恢复时 startForegroundService 会被系统拒绝
-     * （ForegroundServiceStartNotAllowedException）：捕获降级返回 false，
-     * enabled 意图保留，用户回前台进设置页再启，不崩进程。
-     */
+    /** 打开桌面歌词。没悬浮窗权限时不启动、返回 false，由调用方引导授权——强行 start 只会让
+     * Service 挂着却加不上窗口，界面还以为开了。 */
     fun start(context: Context): Boolean {
         DesktopLyricStore.init(context)
         if (!DesktopLyricPermission.canDrawOverlays(context)) return false

@@ -38,14 +38,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * LX Music（洛雪）歌单/备份文件导入区块：导入页与备份页共用同一入口，
- * 状态在 [LibraryExtrasViewModel] 里只有一份，两处看到的预览一致。
- *
- * 认 LX 导出的单歌单（playListPart_v2，.json 明文 / .lxmc 压缩）
- * 与全部数据备份（allData_v3 等），旧版扁平字段一并兼容；
- * 只同步歌单与收藏，不导入 LX 的设置与自定义音源脚本。
- */
+/** LX Music（洛雪）歌单/备份文件导入区块：导入页与备份页共用同一入口，
+ * 状态在 [LibraryExtrasViewModel] 里只有一份，两处看到的预览一致。 */
 @Composable
 internal fun LxImportSection(
     viewModel: LibraryExtrasViewModel,

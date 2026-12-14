@@ -65,12 +65,8 @@ import com.yieyu.core.ui.CoverImage
 import com.yieyu.core.ui.rememberRetainedLazyListState
 import kotlinx.coroutines.launch
 
-/**
- * 自建歌单详情页。
- *
- * 歌单内容不存副本，每次都从仓库快照里按 id 取：所以在这个页面删歌、改名、清空，
- * 返回上一级时看到的一定是同一份数据，不存在"两处不一致"。
- */
+/** 自建歌单详情页。歌单内容不存副本，每次都从仓库快照里按 id 取：所以在这个页面删歌、改名、清空，
+ * 返回上一级时看到的一定是同一份数据，不存在"两处不一致"。 */
 @Composable
 fun PlaylistRoute(
     onBack: () -> Unit,
@@ -557,11 +553,8 @@ private fun BackHeader(onBack: () -> Unit, title: String) {
     }
 }
 
-/**
- * 歌单封面裁剪：正方形取景框，拖动移位、双指或滑杆缩放。
- * 偏移以「取景框边长的分数」存储，与实际像素无关；裁剪框数学在
- * domain（[PlaylistCoverCrop.square]），预览与落盘同一份计算。
- */
+/** 歌单封面裁剪：正方形取景框，拖动移位、双指或滑杆缩放。偏移以「取景框边长的分数」存储，与实际像素无关；
+ * 裁剪框数学在 domain（[PlaylistCoverCrop.square]），预览与落盘同一份计算。 */
 @Composable
 private fun PlaylistCoverCropDialog(
     bitmap: Bitmap,

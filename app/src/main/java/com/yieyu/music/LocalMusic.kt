@@ -58,13 +58,8 @@ data class LocalMusicState(
     val message: String? = null,
 )
 
-/**
- * 本地音乐：只扫用户用系统目录选择器亲手授权的那一个目录（SAF 持久授权），
- * 不申请存储权限、不扫全盘媒体库、不碰授权目录之外的任何文件。
- * 扫描结果（标题/歌手/专辑/时长/内嵌封面）缓存落盘，重启不用重扫；
- * 过滤（最短时长/仅无损）在展示与播放队列上生效，改过滤不重扫。
- * 单文件打开（文件管理器点音频 / 设置页选文件）与扫描列表合并成同一份。
- */
+/** 本地音乐：只扫用户用系统目录选择器亲手授权的那一个目录（SAF 持久授权），不申请存储权限、不扫全盘媒体库、
+ * 不碰授权目录之外的任何文件。 */
 @HiltViewModel
 class LocalMusicViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -113,10 +108,8 @@ class LocalMusicViewModel @Inject constructor(
                 runCatching { scanTree(treeUri) }
             }
             result.onSuccess { scanned ->
-                // 扫描结果为准：本目录下没再扫到的歌就是已消失，重扫即移除；
-                // 目录外的（单文件打开/别的目录）保留。扫描歌的 uri 形如
-                // <treeUri>/document/<docId>，据此前缀区分来源。
-                // 扫满上限是截断不是全量，分不清消失与没扫到，此时不清理。
+                // 扫描结果为准：本目录下没再扫到的歌就是已消失，重扫即移除；目录外的（单文件打开/别的目录）保留。扫描歌的
+                // uri 形如<treeUri>/document/<docId>，据此前缀区分来源。
                 val treePrefix = treeUri.toString().trimEnd('/') + "/document/"
                 val scannedUris = scanned.map { it.uri }.toSet()
                 val truncated = scanned.size >= MAX_SONGS
@@ -312,12 +305,8 @@ class LocalMusicViewModel @Inject constructor(
         prefs.edit().putString(KEY_SONGS, array.toString()).apply()
     }
 
-    /**
-     * 删掉不再被列表引用的内嵌封面文件：移除/清空/重扫后旧封面
-     * 以前永远留在 filesDir/local_covers 无人清理（存储清理页也不管它）。
-     * 只删本目录文件；10 分钟内动过的不删，防并发扫描刚写的新封面
-     * 还没进列表就被误删（与主题残留清理同口径）。
-     */
+    /** 删掉不再被列表引用的内嵌封面文件：移除/清空/重扫后旧封面以前永远留在 filesDir/local_
+     * covers 无人清理（存储清理页也不管它）。 */
     private fun pruneOrphanCovers(songs: List<LocalSong>) {
         val referenced = songs.mapNotNull { it.coverPath }
             .map { File(it).absolutePath }.toSet()

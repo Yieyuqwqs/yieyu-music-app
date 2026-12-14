@@ -61,12 +61,17 @@ import com.yieyu.core.domain.model.LyricCenterReference
 import com.yieyu.core.domain.model.LyricFontFamily
 import com.yieyu.core.domain.model.LyricFuriganaMode
 import com.yieyu.core.domain.model.LyricLineKind
+import com.yieyu.core.domain.model.LyricScrollAlignRule
+import com.yieyu.core.domain.model.LyricTextAlign
+import com.yieyu.core.domain.model.MiniLyricHeightMode
+import com.yieyu.core.domain.model.MiniLyricSettings
+import com.yieyu.core.domain.model.MiniLyricSwitchAnim
+import com.yieyu.core.domain.model.MiniLyricVerticalAlign
 import com.yieyu.core.domain.model.ThemeSettings
 import com.yieyu.core.domain.repository.ThemeSettingsRepository
 import com.yieyu.core.domain.util.PinyinAnnotator
 import com.yieyu.core.ui.AccentSwatches
 import com.yieyu.core.ui.CapsuleChip
-import com.yieyu.core.ui.CapsuleSegmented
 import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.FontStore
 import com.yieyu.core.ui.LocalYieYuTokens
@@ -90,15 +95,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 歌词显示设置（APP 内歌词页主体）：内容与交互 / 字号与排版 / 当前行位置 /
- * 歌词动效 / 歌词顺序与启用 / 歌词时间偏移说明，大板块下分小板块。
- *
- * 全部字段存 [ThemeSettings]（持久化 + 备份），渲染层只读同一份设置。
- * 滑杆走「本地预览 + debounce 落盘」：拖动时预览立刻跟手，
- * 不每 tick 写 repository 让全 App 重组；commit 只提交本页滑杆字段，
- * 不整表覆盖预览期间其它页面/开关的改动。
- */
+/** 歌词显示设置（APP 内歌词页主体）：内容与交互 / 字号与排版 / 当前行位置 /歌词动效 / 歌词顺序与
+ * 启用 / 歌词时间偏移说明，大板块下分小板块。 */
 @HiltViewModel
 class LyricAppearanceViewModel @Inject constructor(
     private val repository: ThemeSettingsRepository,
@@ -142,6 +140,45 @@ class LyricAppearanceViewModel @Inject constructor(
     fun setDuetEnabled(enabled: Boolean) =
         update { it.copy(lyricDuetEnabled = enabled) }
 
+    fun setTranslationEnabled(enabled: Boolean) =
+        update { it.copy(lyricTranslationEnabled = enabled) }
+
+    fun setRomaEnabled(enabled: Boolean) =
+        update { it.copy(lyricRomaEnabled = enabled) }
+
+    fun setTextAlign(align: LyricTextAlign) =
+        update { it.copy(lyricTextAlign = align) }
+
+    fun setScrollAlignRule(rule: LyricScrollAlignRule) =
+        update { it.copy(lyricScrollAlignRule = rule) }
+
+    fun setCurrentLineHighlightEnabled(enabled: Boolean) =
+        update { it.copy(lyricCurrentLineHighlightEnabled = enabled) }
+
+    /** 迷你歌词参数组统一入口：整组变换落盘，不逐字段写一份 setter */
+    fun setMini(transform: (MiniLyricSettings) -> MiniLyricSettings) =
+        update { it.copy(miniLyric = transform(it.miniLyric).normalized()) }
+
+    fun previewMini(transform: (MiniLyricSettings) -> MiniLyricSettings) =
+        preview { it.copy(miniLyric = transform(it.miniLyric)) }
+
+    /** 恢复迷你动效默认值（只动效字段，排版/内容保留） */
+    fun resetMiniMotion() = setMini { current ->
+        val d = MiniLyricSettings()
+        current.copy(
+            wordFeatherEnabled = d.wordFeatherEnabled,
+            wordFeatherWidthPercent = d.wordFeatherWidthPercent,
+            wordWaveEnabled = d.wordWaveEnabled,
+            staggerScrollEnabled = d.staggerScrollEnabled,
+            scrollDurationMs = d.scrollDurationMs,
+            staggerDelayMs = d.staggerDelayMs,
+            depthBlurEnabled = d.depthBlurEnabled,
+            depthBlurMaxDp = d.depthBlurMaxDp,
+            blurDistanceLines = d.blurDistanceLines,
+            multiSelectClearEnabled = d.multiSelectClearEnabled,
+        )
+    }
+
     // ---- 逐字颜色（预览 debounce 落盘，拖色轮不每 tick 写盘） ----
 
     fun setSungColor(argb: Int?) = preview { it.copy(lyricSungColorArgb = argb) }
@@ -164,11 +201,8 @@ class LyricAppearanceViewModel @Inject constructor(
             )
         }
 
-    /**
-     * 一键回屏幕正中心：参照/基准/偏移三项原子对齐。
-     * 只清偏移不够——参照若停在歌词区域中心，落点仍不是屏幕
-     * 正中心，用户会觉得「设置了还是不在中间」。
-     */
+    /** 一键回屏幕正中心：参照/基准/偏移三项原子对齐。只清偏移不够——参照若停在歌词区域中心，落点仍不是屏幕正中心，
+     * 用户会觉得「设置了还是不在中间」。 */
     fun resetCenterOffset() = update {
         it.copy(
             lyricCenterReference = LyricCenterReference.APP_WINDOW,
@@ -289,6 +323,19 @@ class LyricAppearanceViewModel @Inject constructor(
         it.copy(lyricBlurDistanceLines = value.coerceIn(1, 8))
     }
 
+    fun setLineSpacingDp(value: Float) = preview {
+        it.copy(lyricLineSpacingDp = value.coerceIn(0f, 32f))
+    }
+
+    fun setGlobalOffsetMs(value: Int) = preview {
+        it.copy(
+            lyricGlobalOffsetMs = value.coerceIn(
+                -ThemeSettings.MAX_LYRIC_GLOBAL_OFFSET_MS,
+                ThemeSettings.MAX_LYRIC_GLOBAL_OFFSET_MS,
+            ),
+        )
+    }
+
     private fun preview(transform: (ThemeSettings) -> ThemeSettings) {
         _preview.update { transform(it ?: repository.settings.value).normalized() }
         commitJob?.cancel()
@@ -317,6 +364,9 @@ class LyricAppearanceViewModel @Inject constructor(
                 lyricBlurDistanceLines = pending.lyricBlurDistanceLines,
                 lyricSungColorArgb = pending.lyricSungColorArgb,
                 lyricUnsungColorArgb = pending.lyricUnsungColorArgb,
+                lyricLineSpacingDp = pending.lyricLineSpacingDp,
+                lyricGlobalOffsetMs = pending.lyricGlobalOffsetMs,
+                miniLyric = pending.miniLyric,
             )
         }
         _preview.value
@@ -345,10 +395,8 @@ internal fun ThemeSettings.isLineEnabled(kind: LyricLineKind): Boolean = when (k
     LyricLineKind.ROMA -> lyricRomaEnabled
 }
 
-/**
- * 迷你播放器当前歌词行开关（放「播放与歌词 → 播放器」子页的迷你播放器小节）。
- * 关掉后标题下方恒显歌手名；开关不改变迷你条高度（歌词行槽位恒高）。
- */
+/** 迷你播放器当前歌词行开关（放「播放与歌词 → 播放器」子页的迷你播放器小节）。关掉后标题下方恒显歌手名；
+ * 开关不改变迷你条高度（歌词行槽位恒高）。 */
 @Composable
 fun MiniPlayerLyricToggleRow(
     viewModel: LyricAppearanceViewModel = hiltViewModel(),
@@ -381,7 +429,8 @@ fun LyricAppearanceSettingsSection(
         LyricCenterSection(settings, viewModel)
         LyricMotionSection(settings, viewModel)
         LyricLineOrderSection(settings, viewModel)
-        LyricTimeOffsetSection()
+        MiniLyricSection(settings, viewModel)
+        LyricTimeOffsetSection(settings, viewModel)
     }
 }
 
@@ -393,6 +442,18 @@ private fun LyricContentSection(
     viewModel: LyricAppearanceViewModel,
 ) {
     SettingsSectionTitle("内容与交互")
+    SettingsToggleRow(
+        title = "显示翻译",
+        hint = "歌词源带译文时显示翻译行；没有译文的歌不生成（顺序在下方「歌词顺序与启用」调）",
+        checked = settings.lyricTranslationEnabled,
+        onChange = viewModel::setTranslationEnabled,
+    )
+    SettingsToggleRow(
+        title = "显示音译",
+        hint = "日韩曲等带音译（罗马音）时显示；没有音译的歌不显示",
+        checked = settings.lyricRomaEnabled,
+        onChange = viewModel::setRomaEnabled,
+    )
     SettingsToggleRow(
         title = "双击歌词播放或暂停",
         hint = "在歌词上双击切换播放/暂停；关掉后双击不触发，单击选行照常",
@@ -413,6 +474,12 @@ private fun LyricContentSection(
         hint = "歌词自带助唱/和声标记时把标记显示出来；没有标记的歌不受影响",
         checked = settings.lyricBackingMarkerEnabled,
         onChange = viewModel::setBackingMarkerEnabled,
+    )
+    SettingsToggleRow(
+        title = "完整歌词当前行背景高亮",
+        hint = "当前行带一层淡淡的背景高亮；关掉只逐字上色、不带框（默认关）",
+        checked = settings.lyricCurrentLineHighlightEnabled,
+        onChange = viewModel::setCurrentLineHighlightEnabled,
     )
 }
 
@@ -473,6 +540,16 @@ private fun LyricTypographySection(
         onChange = viewModel::setLineSpacing,
         onFinished = viewModel::commitPreview,
     )
+    LyricFloatSlider(
+        label = "行间距",
+        hint = "相邻歌词行之间的间隔（dp），默认 8dp",
+        valueText = "${settings.lyricLineSpacingDp.roundToInt()} dp",
+        value = settings.lyricLineSpacingDp,
+        range = 0f..32f,
+        steps = 31,
+        onChange = viewModel::setLineSpacingDp,
+        onFinished = viewModel::commitPreview,
+    )
     SettingsToggleRow(
         title = "汉字拼音注音",
         hint = "本地拼音表逐字注音（${PinyinAnnotator.TABLE_SIZE} 常用字，不联网）；" +
@@ -492,10 +569,8 @@ private fun LyricTypographySection(
     SettingsNote("预览按下方「歌词顺序与启用」的顺序与开关渲染当前行")
 }
 
-/**
- * 即时预览：邻行 + 当前行（按顺序/启用组合渲染原词/翻译/罗马音，
- * 假名位置同步所见即所得；当前行只逐字上色，不带背景框）。
- */
+/** 即时预览：邻行 + 当前行（按顺序/启用组合渲染原词/翻译/罗马音，假名位置同步所见即所得；当前行只逐字上色，
+ * 不带背景框）。 */
 @Composable
 private fun LyricPreview(settings: ThemeSettings) {
     val tokens = LocalYieYuTokens.current
@@ -819,12 +894,27 @@ private fun LyricCenterSection(
     settings: ThemeSettings,
     viewModel: LyricAppearanceViewModel,
 ) {
-    SettingsSectionTitle("当前行位置")
-    // 语义消歧：居中参照决定落点（屏幕正中心还是歌词区域中心），
-    // 偏移基准只决定下方偏移百分比的分母——选「基于屏幕」本身
-    // 不等于居中，偏移非 0 时当前行必然偏离中心（+50% 即贴底）。
+    SettingsSectionTitle("对齐与当前行位置")
     LyricEnumSelector(
-        label = "居中参照",
+        label = "歌词对齐方式",
+        hint = "歌词文字左/中/右对齐（合唱第二声部恒右对齐）",
+        entries = LyricTextAlign.entries,
+        selected = settings.lyricTextAlign,
+        labelOf = { it.label },
+        onSelect = viewModel::setTextAlign,
+    )
+    LyricEnumSelector(
+        label = "滚动歌词对齐规则",
+        hint = "跟随=按上方对齐方式；也可滚动时强制居中或左对齐",
+        entries = LyricScrollAlignRule.entries,
+        selected = settings.lyricScrollAlignRule,
+        labelOf = { it.label },
+        onSelect = viewModel::setScrollAlignRule,
+    )
+    // 语义消歧：居中参照决定落点（屏幕正中心还是歌词区域中心），偏移基准只决定下方偏移百分比的分母——选「基于屏幕」本身不等于居中，
+    // 偏移非 0 时当前行必然偏离中心（+50% 即贴底）。
+    LyricEnumSelector(
+        label = "屏幕位置参照区域",
         hint = "当前行落在哪里：应用窗口中心就是屏幕正中心，或歌词区域自己的中心",
         entries = LyricCenterReference.entries,
         selected = settings.lyricCenterReference,
@@ -832,7 +922,7 @@ private fun LyricCenterSection(
         onSelect = viewModel::setCenterReference,
     )
     LyricEnumSelector(
-        label = "偏移基准",
+        label = "当前行位置基准",
         hint = "下方偏移百分比按什么高度算：基于屏幕整高，或只按歌词区域的高度",
         entries = LyricCenterBasis.entries,
         selected = settings.lyricCenterBasis,
@@ -988,12 +1078,8 @@ private fun LyricMotionSection(
 
 // ------------------------------------------------------------ 歌词顺序与启用
 
-/**
- * 原词 / 翻译 / 罗马音的上下顺序与各自启用：按住左侧手柄真拖拽排序
- * （跟手、邻行让位、松手落盘），上/下移按钮作无障碍备选，
- * 勾选决定这种行显不显。实现口径与解析优先级排序一致：
- * 本节嵌在设置页滚动容器里，绝对定位槽位 + 固定行高，不套 LazyColumn。
- */
+/** 原词 / 翻译 / 罗马音的上下顺序与各自启用：按住左侧手柄真拖拽排序（跟手、邻行让位、松手落盘），上/下移按钮作无障碍备选，
+ * 勾选决定这种行显不显。 */
 @Composable
 private fun LyricLineOrderSection(
     settings: ThemeSettings,
@@ -1246,17 +1332,239 @@ private fun LyricMoveButton(
 // ------------------------------------------------------------ 歌词时间偏移
 
 @Composable
-private fun LyricTimeOffsetSection() {
+private fun LyricTimeOffsetSection(
+    settings: ThemeSettings,
+    viewModel: LyricAppearanceViewModel,
+) {
     SettingsSectionTitle("歌词时间偏移")
+    LyricIntSlider(
+        label = "全局偏移",
+        hint = "所有歌统一叠加（与单曲校准相加）；正值歌词提前显示，" +
+            "负值延后；0 = 无偏移",
+        valueText = when (settings.lyricGlobalOffsetMs) {
+            0 -> "无偏移"
+            else -> "${settings.lyricGlobalOffsetMs} ms"
+        },
+        value = settings.lyricGlobalOffsetMs,
+        range = -ThemeSettings.MAX_LYRIC_GLOBAL_OFFSET_MS..
+            ThemeSettings.MAX_LYRIC_GLOBAL_OFFSET_MS,
+        step = 50,
+        onChange = viewModel::setGlobalOffsetMs,
+        onFinished = viewModel::commitPreview,
+    )
+    TextButton(onClick = {
+        viewModel.setGlobalOffsetMs(0)
+        viewModel.commitPreview()
+    }) { Text("恢复无偏移") }
     SettingsNote(
         "当前这首歌的整体时间偏移在播放页「更多 → 显示」里调，只影响当前歌；" +
             "逐行校准在本页下方「歌词校准」里，校准结果按歌保存",
     )
 }
 
+// ---------------------------------------------------------------- 迷你歌词
+
+/** 迷你歌词独立参数组：内容/排版/动效全套，滑杆恒显、所属开关关时置灰。 */
+@Composable
+private fun MiniLyricSection(
+    settings: ThemeSettings,
+    viewModel: LyricAppearanceViewModel,
+) {
+    val mini = settings.miniLyric
+    SettingsSectionTitle("迷你歌词")
+    SettingsNote(
+        "迷你歌词独立一套参数，与全屏歌词互不影响；内容与顺序沿用上方" +
+            "「歌词顺序与启用」",
+    )
+    SettingsToggleRow(
+        title = "双击迷你歌词播放或暂停",
+        hint = "在迷你歌词上双击切换播放/暂停",
+        checked = mini.doubleTapToggleEnabled,
+        onChange = { v -> viewModel.setMini { it.copy(doubleTapToggleEnabled = v) } },
+    )
+    LyricEnumSelector(
+        label = "迷你假名显示",
+        hint = "日文歌词自带假名注音时注音位置；无数据不显示",
+        entries = LyricFuriganaMode.entries,
+        selected = mini.furiganaMode,
+        labelOf = { it.label },
+        onSelect = { v -> viewModel.setMini { it.copy(furiganaMode = v) } },
+    )
+    SettingsToggleRow(
+        title = "迷你显示助唱标记",
+        hint = "歌词自带助唱/和声标记时显示",
+        checked = mini.backingMarkerEnabled,
+        onChange = { v -> viewModel.setMini { it.copy(backingMarkerEnabled = v) } },
+    )
+    LyricEnumSelector(
+        label = "迷你文字对齐",
+        hint = "迷你歌词左/中/右对齐",
+        entries = LyricTextAlign.entries,
+        selected = mini.textAlign,
+        labelOf = { it.label },
+        onSelect = { v -> viewModel.setMini { it.copy(textAlign = v) } },
+    )
+    LyricFloatSlider(
+        label = "迷你主词字号",
+        valueText = "${mini.mainFontSizeSp.roundToInt()} sp",
+        value = mini.mainFontSizeSp,
+        range = 12f..32f,
+        steps = 19,
+        onChange = { v -> viewModel.previewMini { it.copy(mainFontSizeSp = v) } },
+        onFinished = viewModel::commitPreview,
+    )
+    LyricFloatSlider(
+        label = "迷你辅助字号",
+        hint = "翻译/音译/假名副行字号",
+        valueText = "${mini.auxFontSizeSp.roundToInt()} sp",
+        value = mini.auxFontSizeSp,
+        range = 10f..28f,
+        steps = 17,
+        onChange = { v -> viewModel.previewMini { it.copy(auxFontSizeSp = v) } },
+        onFinished = viewModel::commitPreview,
+    )
+    LyricFloatSlider(
+        label = "迷你行间距",
+        valueText = "${mini.lineSpacingDp.roundToInt()} dp",
+        value = mini.lineSpacingDp,
+        range = 0f..24f,
+        steps = 23,
+        onChange = { v -> viewModel.previewMini { it.copy(lineSpacingDp = v) } },
+        onFinished = viewModel::commitPreview,
+    )
+    SettingsToggleRow(
+        title = "只显示当前歌词",
+        hint = "迷你歌词区只显当前句（含翻译/音译/假名副行）",
+        checked = mini.onlyCurrentLine,
+        onChange = { v -> viewModel.setMini { it.copy(onlyCurrentLine = v) } },
+    )
+    LyricEnumSelector(
+        label = "单句切换动画",
+        hint = "换到下一句时的过渡方式",
+        entries = MiniLyricSwitchAnim.entries,
+        selected = mini.switchAnim,
+        labelOf = { it.label },
+        onSelect = { v -> viewModel.setMini { it.copy(switchAnim = v) } },
+    )
+    LyricEnumSelector(
+        label = "迷你高度",
+        hint = "自适应随副行增减；手动固定高度",
+        entries = MiniLyricHeightMode.entries,
+        selected = mini.heightMode,
+        labelOf = { it.label },
+        onSelect = { v -> viewModel.setMini { it.copy(heightMode = v) } },
+    )
+    LyricEnumSelector(
+        label = "迷你垂直对齐",
+        hint = "迷你歌词在区域内靠顶/居中/靠底",
+        entries = MiniLyricVerticalAlign.entries,
+        selected = mini.verticalAlign,
+        labelOf = { it.label },
+        onSelect = { v -> viewModel.setMini { it.copy(verticalAlign = v) } },
+    )
+    SettingsToggleRow(
+        title = "迷你当前行背景高亮",
+        hint = "当前行带淡淡背景高亮",
+        checked = mini.currentLineHighlightEnabled,
+        onChange = { v ->
+            viewModel.setMini { it.copy(currentLineHighlightEnabled = v) }
+        },
+    )
+    SettingsSectionTitle("迷你动效")
+    SettingsToggleRow(
+        title = "迷你逐字羽化",
+        hint = "逐字唱到边界柔和过渡",
+        checked = mini.wordFeatherEnabled,
+        onChange = { v -> viewModel.setMini { it.copy(wordFeatherEnabled = v) } },
+    )
+    LyricFloatSlider(
+        label = "迷你羽化宽度",
+        hint = "按字号百分比算",
+        valueText = "${mini.wordFeatherWidthPercent.roundToInt()}% 字号",
+        value = mini.wordFeatherWidthPercent,
+        range = 0f..100f,
+        steps = 99,
+        onChange = { v ->
+            viewModel.previewMini { it.copy(wordFeatherWidthPercent = v) }
+        },
+        onFinished = viewModel::commitPreview,
+        enabled = mini.wordFeatherEnabled,
+    )
+    SettingsToggleRow(
+        title = "迷你逐字上浮",
+        hint = "唱到的字依次轻轻上浮",
+        checked = mini.wordWaveEnabled,
+        onChange = { v -> viewModel.setMini { it.copy(wordWaveEnabled = v) } },
+    )
+    SettingsToggleRow(
+        title = "迷你交错滚动",
+        hint = "换行时各行错开时序滚动",
+        checked = mini.staggerScrollEnabled,
+        onChange = { v -> viewModel.setMini { it.copy(staggerScrollEnabled = v) } },
+    )
+    LyricIntSlider(
+        label = "迷你滚动时长",
+        hint = "切到下一行滚动动画时长",
+        valueText = "${mini.scrollDurationMs} ms",
+        value = mini.scrollDurationMs,
+        range = 100..1500,
+        step = 10,
+        onChange = { v -> viewModel.previewMini { it.copy(scrollDurationMs = v) } },
+        onFinished = viewModel::commitPreview,
+    )
+    LyricIntSlider(
+        label = "迷你行间延迟",
+        hint = "交错滚动时相邻两行启动时间差",
+        valueText = "${mini.staggerDelayMs} ms",
+        value = mini.staggerDelayMs,
+        range = 0..200,
+        step = 5,
+        onChange = { v -> viewModel.previewMini { it.copy(staggerDelayMs = v) } },
+        onFinished = viewModel::commitPreview,
+        enabled = mini.staggerScrollEnabled,
+    )
+    SettingsToggleRow(
+        title = "迷你距离模糊",
+        hint = "当前行清晰，离当前行越远字体越糊（背景不糊）",
+        checked = mini.depthBlurEnabled,
+        onChange = { v -> viewModel.setMini { it.copy(depthBlurEnabled = v) } },
+    )
+    LyricFloatSlider(
+        label = "迷你最大模糊半径",
+        valueText = "${mini.depthBlurMaxDp.roundToInt()} dp",
+        value = mini.depthBlurMaxDp,
+        range = 0f..24f,
+        onChange = { v -> viewModel.previewMini { it.copy(depthBlurMaxDp = v) } },
+        onFinished = viewModel::commitPreview,
+        enabled = mini.depthBlurEnabled,
+    )
+    LyricIntSlider(
+        label = "迷你模糊扩展行数",
+        hint = "离当前行这么多行时糊到最大",
+        valueText = "${mini.blurDistanceLines} 行",
+        value = mini.blurDistanceLines,
+        range = 1..8,
+        step = 1,
+        onChange = { v -> viewModel.previewMini { it.copy(blurDistanceLines = v) } },
+        onFinished = viewModel::commitPreview,
+        enabled = mini.depthBlurEnabled,
+    )
+    SettingsToggleRow(
+        title = "迷你多选时清晰",
+        hint = "多选/浏览时临时取消模糊看清每一行",
+        checked = mini.multiSelectClearEnabled,
+        onChange = { v ->
+            viewModel.setMini { it.copy(multiSelectClearEnabled = v) }
+        },
+    )
+    TextButton(onClick = viewModel::resetMiniMotion) {
+        Text("恢复迷你动效默认值")
+    }
+}
+
 // ---------------------------------------------------------------- 共用控件
 
-/** 枚举单选小板块：标题 + 说明 + 胶囊分段，文案由策略表给 */
+/** 枚举单选：箭头原地循环切换（不另弹 UI），文案由策略表给 */
 @Composable
 private fun <T : Enum<T>> LyricEnumSelector(
     label: String,
@@ -1266,14 +1574,36 @@ private fun <T : Enum<T>> LyricEnumSelector(
     labelOf: (T) -> String,
     onSelect: (T) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        SettingsNote(hint)
-        CapsuleSegmented(
-            options = entries.map(labelOf),
-            selectedIndex = entries.indexOf(selected),
-            onSelect = { onSelect(entries[it]) },
+    // 箭头选择原地切换：‹ › 循环切档，不另弹 UI
+    val tokens = LocalYieYuTokens.current
+    val index = entries.indexOf(selected).coerceAtLeast(0)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            SettingsNote(hint)
+        }
+        TextButton(
+            onClick = {
+                onSelect(entries[(index - 1 + entries.size) % entries.size])
+            },
+            modifier = Modifier.semantics {
+                contentDescription = "$label 上一档"
+            },
+        ) { Text("‹", style = MaterialTheme.typography.titleLarge) }
+        Text(
+            labelOf(selected),
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.accent,
         )
+        TextButton(
+            onClick = { onSelect(entries[(index + 1) % entries.size]) },
+            modifier = Modifier.semantics {
+                contentDescription = "$label 下一档"
+            },
+        ) { Text("›", style = MaterialTheme.typography.titleLarge) }
     }
 }
 

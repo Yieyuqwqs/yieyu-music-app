@@ -12,10 +12,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 歌单页。[snapshot] 直接来自仓库的 StateFlow，界面不再手动 refresh()——
- * 以前那种"改完自己再读一遍"的写法，只要漏一次就会显示旧数据。
- */
+/** 歌单页。[snapshot] 直接来自仓库的 StateFlow，
+ * 界面不再手动 refresh()——以前那种"改完自己再读一遍"的写法，只要漏一次就会显示旧数据。 */
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val player: MusicPlayer,
@@ -29,10 +27,8 @@ class LibraryViewModel @Inject constructor(
         com.yieyu.core.domain.model.ListeningStatsSnapshot,
         > = stats.snapshot
 
-    /**
-     * 播放状态原始流。界面不要整份收集（position 每秒变会整页重组），
-     * 用 rememberNowPlaying map+distinct 后只拿当前曲/播放/缓冲三件事。
-     */
+    /** 播放状态原始流。界面不要整份收集（position 每秒变会整页重组），
+     * 用 rememberNowPlaying map+distinct 后只拿当前曲/播放/缓冲三件事。 */
     val playbackState: StateFlow<PlaybackState> = player.state
 
     /** 上次选择的下载音质（与设置页默认音质同一份），菜单音质板块高亮它 */
@@ -83,11 +79,8 @@ class LibraryViewModel @Inject constructor(
     fun addToPlaylist(playlistId: String, song: Song): Boolean =
         library.addToPlaylist(playlistId, song)
 
-    /**
-     * 新建歌单并把歌加进去（一步到位）。
-     * 以前界面只调了 createPlaylist 就提示「已新建并加入」，歌其实静默丢了。
-     * 返回 false 表示创建失败（名字空白/超上限）或加入失败。
-     */
+    /** 新建歌单并把歌加进去（一步到位）。以前界面只调了 createPlaylist 就提示「已新建并加入」，
+     * 歌其实静默丢了。返回 false 表示创建失败（名字空白/超上限）或加入失败。 */
     fun createPlaylistAndAdd(name: String, song: Song): Boolean {
         val created = library.createPlaylist(name) ?: return false
         return library.addToPlaylist(created.id, song)

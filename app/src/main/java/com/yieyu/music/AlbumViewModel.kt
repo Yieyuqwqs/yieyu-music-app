@@ -128,7 +128,7 @@ class AlbumViewModel @Inject constructor(
             showMessage("加入下载队列失败：${error.message ?: "未知错误"}")
             return
         }
-        showMessage(if (added == 0) "这首已经在下载队列里了" else "已加入下载队列（${quality.label}）")
+        showMessage(DownloadQueueMessage.single(added, quality.label))
     }
 
     /** 整张专辑加入下载队列；added 数要报给用户，以前点了毫无反馈 */
@@ -140,7 +140,7 @@ class AlbumViewModel @Inject constructor(
             return
         }
         showMessage(
-            if (added == 0) "这些歌已经在下载队列里了" else "已加入下载队列 $added 首",
+            DownloadQueueMessage.batch(added),
         )
     }
 

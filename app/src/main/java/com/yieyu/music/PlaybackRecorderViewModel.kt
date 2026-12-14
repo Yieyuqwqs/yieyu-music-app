@@ -14,16 +14,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/**
- * 播放记录器：没有界面，只在根布局里挂一次。
- *
- * 为什么不写在歌单页里：歌单页不开着的时候，用户照样在听歌，
- * "最近播放"应该照记不误。放在根布局才能覆盖全 App 的播放行为。
- *
- * 记录口径：**真的出声了**才记（isPlaying），按「平台|id|队列下标」去重——
- * 仅 setQueue 待播、冷启动恢复、加载失败被跳过的歌不进最近播放；
- * 同一首歌在队列里出现两次、单曲循环重播、播完重播都要各记一条。
- */
+/** 播放记录器：没有界面，只在根布局里挂一次。为什么不写在歌单页里：歌单页不开着的时候，用户照样在听歌，
+ * "最近播放"应该照记不误。 */
 @HiltViewModel
 class PlaybackRecorderViewModel @Inject constructor(
     player: MusicPlayer,
@@ -72,13 +64,8 @@ class PlaybackRecorderViewModel @Inject constructor(
             }
         }
 
-        // ---- 听歌统计 ----
-        // 播放中 1 秒采样一次喂给折算器；落盘只发生在跨过有效门槛 /
-        // 每累计 30 秒 / 切歌暂停时（见 StatsSessionTracker），不每 tick 写。
-        // 事件驱动：暂停/没歌时不每秒醒来——暂停首采样已结算尾巴，
-        // 重复暂停采样是空转。恢复播放时先补一帧「暂停口径」采样把
-        // 折算器的 lastTick 校准到现在，否则暂停时长会被墙钟差
-        // （封顶 5 秒）误记成收听时长。
+        // ---- 听歌统计 ----播放中 1 秒采样一次喂给折算器；落盘只发生在跨过有效门槛 /每累计 30 秒
+        // / 切歌暂停时（见 StatsSessionTracker），不每 tick 写。
         viewModelScope.launch {
             fun sampleOnce(isPlaying: Boolean) {
                 val state = player.state.value

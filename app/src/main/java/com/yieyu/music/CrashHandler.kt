@@ -7,15 +7,7 @@ import com.yieyu.core.domain.util.LogRedactor
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 全局崩溃捕获：保存堆栈到文件 + 拉起全屏崩溃页显示堆栈。
- * 文件位置（可直接用文件管理器拿到）：
- *   /sdcard/Android/data/com.yieyu.musicplayer/files/crash/  （每个崩溃一个 txt）
- *   /data/data/com.yieyu.musicplayer/files/crash/last.txt
- *
- * 崩溃页跑在独立进程（Manifest 里 `android:process=":crash"`）：
- * 主进程随后被默认 handler 杀掉也不会把崩溃页一起带走。
- */
+/** 全局崩溃捕获：保存堆栈到文件 + 拉起全屏崩溃页显示堆栈。 */
 object CrashHandler {
 
     private const val TAG = "yieyu-crash"

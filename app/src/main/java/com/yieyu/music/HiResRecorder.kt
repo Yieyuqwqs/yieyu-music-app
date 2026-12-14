@@ -54,14 +54,8 @@ data class HiResRecorderState(
     val message: String? = null,
 )
 
-/**
- * 高清录音机：48kHz/16bit 无损采集，WAV（PCM 原样）/ FLAC（无损压缩）
- * 二选一，流式写盘内存恒定。文件存 filesDir/recordings（App 私有目录，
- * 分享走 FileProvider，删 App 一并删——界面如实说明）。
- *
- * 声道：先试立体声，设备/ HAL 不支持时降单声道并在界面标注实际声道，
- * 不假装立体声。暂停期间不写帧，时长按实际帧数算。
- */
+/** 高清录音机：48kHz/16bit 无损采集，WAV（PCM 原样）/ FLAC（无损压缩）二选一，
+ * 流式写盘内存恒定。 */
 @HiltViewModel
 class HiResRecorderViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -164,8 +158,7 @@ class HiResRecorderViewModel @Inject constructor(
         val thread = recordingThread
         viewModelScope.launch {
             // 等线程真死才放行下一次录音：超时就清 isRecording 的话，
-            // 新会话重置 stopRequested 后旧线程会跟着继续录——双录。
-            // 收尾再慢也只是界面多停一会儿「录制中」，不拿双录换。
+            // 新会话重置 stopRequested 后旧线程会跟着继续录——双录。收尾再慢也只是界面多停一会儿「录制中」，不拿双录换。
             withContext(Dispatchers.IO) { thread?.join() }
             recordingThread = recordingThread.takeUnless { it === thread }
             _state.update {
@@ -262,11 +255,8 @@ class HiResRecorderViewModel @Inject constructor(
             }
         }.getOrNull()
 
-    /**
-     * 录音线程：AudioRecord 读 PCM16 → 电平表 → 写 WAV/FLAC。
-     * 任何失败都停录并把原因写进 message，半成品文件删掉不冒充成品
-     * （录了超过 1 秒的保留并回填头——那是真录到的内容）。
-     */
+    /** 录音线程：AudioRecord 读 PCM16 → 电平表 → 写 WAV/FLAC。任何失败都停录并把原
+     * 因写进 message，半成品文件删掉不冒充成品（录了超过 1 秒的保留并回填头——那是真录到的内容）。 */
     private fun recordLoop(format: RecordingFormat, generation: Long) {
         var recorder: AudioRecord? = null
         var outputFile: File? = null

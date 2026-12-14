@@ -75,14 +75,7 @@ class TagSession(
     val fileSize: Long,
 )
 
-/**
- * 创作工具（年度报告 / 铃声剪辑 / 标签编辑 / 歌词壁纸 / 转码）的 ViewModel。
- *
- * 所有长任务走 IO 线程 + 可取消 Job；结果一律经 [state] 回报，
- * 失败文案如实（不把失败说成成功、不把未知说成 0）。
- * 成品文件先落 cacheDir/creative，导出/安装成功后清理，
- * 不在用户目录里留半成品。
- */
+/** 创作工具（年度报告 / 铃声剪辑 / 标签编辑 / 歌词壁纸 / 转码）的 ViewModel。 */
 @HiltViewModel
 class CreativeToolsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -247,11 +240,8 @@ class CreativeToolsViewModel @Inject constructor(
 
     // ---------------------------------------------------------- 铃声 / 转码
 
-    /**
-     * 剪辑或转码到缓存成品，完成后挂 [CreativeToolsState.pendingExport]
-     * 等 UI 拉系统保存对话框；[thenInstallRingtone] 为 true 时
-     * 直接走铃声安装（系统路径），不挂导出。
-     */
+    /** 剪辑或转码到缓存成品，完成后挂 [CreativeToolsState.pendingExport] 等
+     * UI 拉系统保存对话框。 */
     fun processAudio(
         source: CreativeSourceFile,
         target: TranscodeTarget,
@@ -393,12 +383,8 @@ class CreativeToolsViewModel @Inject constructor(
             )
         }
 
-    /**
-     * 保存标签：先把「新头部 + 原音频」流式写到缓存临时文件并重新解析校验，
-     * 校验通过才动原文件（写回）或挂导出（副本）。
-     * 写回失败如实报错且保留临时文件挂导出——不让用户白编辑一遍，
-     * 更不把原文件写成半截还假装成功。
-     */
+    /** 保存标签：先把「新头部 + 原音频」流式写到缓存临时文件并重新解析校验，
+     * 校验通过才动原文件（写回）或挂导出（副本）。写回失败如实报错且保留临时文件挂导出——不让用户白编辑一遍，更不把原文件写成半截还假装成功。 */
     fun saveTags(
         session: TagSession,
         tags: AudioTags,
@@ -491,10 +477,8 @@ class CreativeToolsViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 按需读标签头：先读 256KB 试解析，标签头比这大（大封面）才继续
-     * 扩读到上限。不预分配 16MB——绝大多数文件 256KB 内就够。
-     */
+    /** 按需读标签头：先读 256KB 试解析，标签头比这大（大封面）才继续扩读到上限。不预分配 16MB——绝大多
+     * 数文件 256KB 内就够。 */
     private fun readTagHeader(uri: Uri, fileSize: Long): ByteArray {
         val resolver = context.contentResolver
         val input = resolver.openInputStream(uri)

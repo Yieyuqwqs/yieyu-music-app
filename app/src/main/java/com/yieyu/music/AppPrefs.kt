@@ -21,12 +21,7 @@ enum class BottomBarStyle(val label: String) {
     }
 }
 
-/**
- * 应用级杂项设置（语言 / 界面与手势 / 歌词推送 / 缓存上限 / 解析优先级 /
- * 本地音乐过滤）。与主题（ThemeSettingsRepository）、播放设置分开：
- * 这些都是 app 层自己的开关，统一存 app_prefs 一份、一个 StateFlow，
- * 设置页改、根布局/控制器读，改完即时生效不重启。
- */
+/** 应用级杂项设置（语言 / 界面与手势 / 歌词推送 / 缓存上限 / 解析优先级 /本地音乐过滤）。 */
 data class AppPrefsState(
     val language: AppLanguage = AppLanguage.ZH,
     val bottomBarStyle: BottomBarStyle = BottomBarStyle.GLASS,
@@ -48,6 +43,8 @@ data class AppPrefsState(
     val resolveOrder: List<ResolveChannel> = ResolveChannel.entries.toList(),
     /** 被用户关掉的通道（不在集合里 = 启用） */
     val resolveDisabled: Set<ResolveChannel> = emptySet(),
+    /** 第三方解析总开关：关时网关/脚本不参与，个人账号直连不受影响 */
+    val thirdPartyResolveEnabled: Boolean = true,
     /** 本地扫描过滤：最短时长（秒），短于它的音频（铃声/提示音等）不进列表 */
     val localMinDurationSec: Int = 0,
     /** 本地扫描过滤：只保留无损格式（flac/wav/ape/alac/dsd） */
@@ -85,6 +82,8 @@ object AppPrefs {
                 .orEmpty().split(',')
                 .mapNotNull { ResolveChannel.fromName(it.trim()) }
                 .toSet(),
+            thirdPartyResolveEnabled =
+                p.getBoolean(KEY_THIRD_PARTY_RESOLVE, true),
             localMinDurationSec = p.getInt(KEY_LOCAL_MIN_SEC, 0).coerceAtLeast(0),
             localLosslessOnly = p.getBoolean(KEY_LOCAL_LOSSLESS_ONLY, false),
             favoriteSortMode = FavoriteSortMode.fromName(
@@ -111,6 +110,7 @@ object AppPrefs {
             putInt(KEY_CACHE_LIMIT_MB, next.cacheLimitMb)
             putString(KEY_RESOLVE_ORDER, next.resolveOrder.joinToString(",") { it.name })
             putString(KEY_RESOLVE_DISABLED, next.resolveDisabled.joinToString(",") { it.name })
+            putBoolean(KEY_THIRD_PARTY_RESOLVE, next.thirdPartyResolveEnabled)
             putInt(KEY_LOCAL_MIN_SEC, next.localMinDurationSec)
             putBoolean(KEY_LOCAL_LOSSLESS_ONLY, next.localLosslessOnly)
             putString(KEY_FAVORITE_SORT, next.favoriteSortMode.name)
@@ -118,11 +118,9 @@ object AppPrefs {
         }
     }
 
-    /**
-     * 解析链在非界面线程读顺序：直接读 prefs 原始值（不依赖 init 时机），
-     * 保证设置页刚改完、下一首解析立刻按新顺序走。
-     */
-    fun resolveChain(context: Context): Pair<List<ResolveChannel>, Set<ResolveChannel>> {
+    /** 解析链在非界面线程读顺序：直接读 prefs 原始值（不依赖 init 时机），保证设置页刚改完、
+     * 下一首解析立刻按新顺序走。 */
+    fun resolveChain(context: Context): ResolveChainConfig {
         val p = context.applicationContext
             .getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
         val order = ResolveChannel.parseOrder(p.getString(KEY_RESOLVE_ORDER, null))
@@ -130,7 +128,11 @@ object AppPrefs {
             .orEmpty().split(',')
             .mapNotNull { ResolveChannel.fromName(it.trim()) }
             .toSet()
-        return order to disabled
+        return ResolveChainConfig(
+            order = order,
+            disabled = disabled,
+            thirdPartyEnabled = p.getBoolean(KEY_THIRD_PARTY_RESOLVE, true),
+        )
     }
 
     fun cacheLimitMb(context: Context): Int =
@@ -149,7 +151,15 @@ object AppPrefs {
     private const val KEY_CACHE_LIMIT_MB = "cache_limit_mb"
     private const val KEY_RESOLVE_ORDER = "resolve_order"
     private const val KEY_RESOLVE_DISABLED = "resolve_disabled"
+    private const val KEY_THIRD_PARTY_RESOLVE = "third_party_resolve_enabled"
     private const val KEY_LOCAL_MIN_SEC = "local_min_duration_sec"
     private const val KEY_LOCAL_LOSSLESS_ONLY = "local_lossless_only"
     private const val KEY_FAVORITE_SORT = "favorite_sort_mode"
 }
+
+/** 解析链配置快照（顺序/禁用/第三方总开关），组装层一次读齐。 */
+data class ResolveChainConfig(
+    val order: List<ResolveChannel>,
+    val disabled: Set<ResolveChannel>,
+    val thirdPartyEnabled: Boolean,
+)

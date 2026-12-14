@@ -52,16 +52,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 重复歌曲检测：本地扫描列表 + 已完成下载，逐首解码取样 16 秒算
- * 本地音频指纹（[AudioFingerprint]，不联网），同源分组展示。
- *
- * 删除纪律（不误删）：只展示分组、默认保留文件最大的一份（通常码率
- * 最高），用户可改保留哪份，点删除后还要二次确认并列明后果——
- * 下载歌曲删文件+任务；本地歌曲只有只读 SAF 授权，只从列表移除、
- * 文件保留（界面明说）。指纹判不了的（解码失败/太短）单独计数
- * 如实报告，不当作「不重复」。
- */
+/** 重复歌曲检测：本地扫描列表 + 已完成下载，逐首解码取样 16 秒算本地音频指纹（[AudioFingerprint]，
+ * 不联网），同源分组展示。 */
 data class DuplicateItem(
     /** 唯一键：本地为 uri，下载为任务 id 前缀区分 */
     val key: String,
@@ -227,10 +219,8 @@ class DuplicateSongsViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 删除每组未保留的份。本地歌曲经 [onRemoveLocal] 只移出列表；
-     * 下载歌曲删文件+任务。调用前 UI 必须已二次确认。
-     */
+    /** 删除每组未保留的份。本地歌曲经 [onRemoveLocal] 只移出列表；
+     * 下载歌曲删文件+任务。调用前 UI 必须已二次确认。 */
     fun deleteUnkept(onRemoveLocal: (DuplicateItem) -> Unit) {
         val state = _state.value
         val groups = state.groups ?: return
@@ -279,11 +269,8 @@ class DuplicateSongsViewModel @Inject constructor(
 
     // ---------------------------------------------------------------- 解码取样
 
-    /**
-     * 解码取样窗口算指纹：从约 1/4 处（上限 45 秒）取
-     * [AudioFingerprint.WINDOW_SECONDS] 秒，避开前奏静音与尾奏淡出。
-     * 失败返回 null（调用方计数如实报告）。
-     */
+    /** 解码取样窗口算指纹：从约 1/4 处（上限 45 秒）取[AudioFingerprint.WINDOW_
+     * SECONDS] 秒，避开前奏静音与尾奏淡出。失败返回 null（调用方计数如实报告）。 */
     private fun decodeFingerprint(uri: Uri): IntArray? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -437,10 +424,8 @@ class DuplicateSongsViewModel @Inject constructor(
     }
 }
 
-/**
- * 重复歌曲小节（设置 > 本地音乐）：检测按钮 + 分组列表 + 保留选择 +
- * 二次确认删除。删除后果在确认框里列明，不静默删任何东西。
- */
+/** 重复歌曲小节（设置 > 本地音乐）：检测按钮 + 分组列表 + 保留选择 +二次确认删除。删除后果在确认框里列明，
+ * 不静默删任何东西。 */
 @Composable
 internal fun DuplicateSongsSection(
     localSongs: List<LocalSong>,

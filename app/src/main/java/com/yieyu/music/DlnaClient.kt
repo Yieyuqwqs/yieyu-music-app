@@ -13,23 +13,13 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/**
- * DLNA 投屏的网络层：SSDP 组播发现 + 设备描述拉取 + AVTransport SOAP。
- * 协议拼装/解析全在 [DlnaProtocol]（纯逻辑可单测），这里只做收发，
- * 且所有失败都以异常带人话原因抛回 UI 显示，不吞、不假装成功。
- *
- * 发现需要 WiFi 组播锁：不少机型默认过滤组播包，不拿锁就收不到应答，
- * 表现为「搜不到任何设备」。锁只在发现期间持有，用完即放。
- */
+/** DLNA 投屏的网络层：SSDP 组播发现 + 设备描述拉取 + AVTransport SOAP。 */
 class DlnaClient(context: Context) {
 
     private val appContext = context.applicationContext
 
-    /**
-     * 发现局域网里的 MediaRenderer。发 2 次 M-SEARCH（UDP 无确认，
-     * 丢一包很常见），收集应答直到超时，按描述 URL 去重后逐台拉描述。
-     * 拉描述失败的设备跳过但计数，UI 如实提示「另有 N 台没响应」。
-     */
+    /** 发现局域网里的 MediaRenderer。发 2 次 M-SEARCH（UDP 无确认，丢一包很常见），收集应答直到超时，
+     * 按描述 URL 去重后逐台拉描述。 */
     suspend fun discover(timeoutMs: Long = 3_500L): DiscoverResult =
         withContext(Dispatchers.IO) {
             val locations = linkedSetOf<String>()

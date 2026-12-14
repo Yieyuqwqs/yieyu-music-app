@@ -10,14 +10,7 @@ import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
-/**
- * 歌曲菜单「换源」的接线（跨平台同曲）：各列表共用一份，
- * 与 [SongPartsViewModel] 同构。候选判定走 domain 的
- * [CrossSourceFinder]（与播放失败自动换源同一标准）。
- *
- * 点选语义：菜单歌曲正是当前曲 → 原地替换保队列保进度；
- * 不是当前曲 → 以候选版本开始播放（单曲队列）。
- */
+/** 歌曲菜单「换源」的接线（跨平台同曲）：各列表共用一份，与 [SongPartsViewModel] 同构。 */
 @HiltViewModel
 class CrossSourceViewModel @Inject constructor(
     musicRepository: MusicRepository,

@@ -12,18 +12,8 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * 设置页的缓存占用分类。口径写在明处，不凑数：
- * - [playbackBytes]：流式播放本身没有磁盘媒体缓存，恒为 0；
- *   播放链接缓存只在内存里（[cachedUrlCount] 条），不占磁盘。
- * - [smartBytes]：智能离线缓存（常听歌本地文件）。它有自己的上限
- *   淘汰与清理入口（下载页智能缓存板块），通用清缓存不碰它，
- *   也不计入「可清理缓存合计」。
- * - [coverBytes]：通知栏封面缓存（cacheDir/artwork）+ Coil 图片磁盘缓存。
- * - [downloadBytes]：用户 SAF 下载目录里与任务对得上的文件真实大小。
- *   它不是缓存——清理缓存绝不碰它，删除走单独确认的入口。
- * - [otherBytes]：cacheDir + externalCacheDir 里除封面外的其余占用。
- */
+/** 设置页的缓存占用分类。口径写在明处，不凑数：[playbackBytes]：流式播放本身没有磁盘媒体缓存，恒为 0；
+ * 播放链接缓存只在内存里（[cachedUrlCount] 条），不占磁盘。 */
 data class CacheUsage(
     val playbackBytes: Long = 0L,
     val smartBytes: Long = 0L,
@@ -41,16 +31,7 @@ data class CacheUsage(
     val totalCacheBytes: Long get() = playbackBytes + coverBytes + otherBytes
 }
 
-/**
- * 缓存统计与统一清理。
- *
- * 清理的红线：
- * 1. **清缓存不清下载文件**——下载删除是单独入口、单独确认；
- * 2. 正在播放的封面保留（删了通知栏立刻没图）；
- * 3. 1 分钟内动过的文件跳过（可能正在写，删了会写出半截文件）；
- * 4. 只删 cacheDir / externalCacheDir 里的东西，filesDir（主题背景、
- *    崩溃日志、用户数据）一概不碰。
- */
+/** 缓存统计与统一清理。 */
 @Singleton
 class CacheManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -84,11 +65,8 @@ class CacheManager @Inject constructor(
         )
     }
 
-    /**
-     * 统一清缓存：播放链接缓存（内存）+ Coil 图片缓存 + 封面缓存
-     * （保留当前曲封面）+ 其他 cacheDir 占用。**不删下载文件。**
-     * 同步 IO，调用方放 IO 线程。
-     */
+    /** 统一清缓存：播放链接缓存（内存）+ Coil 图片缓存 + 封面缓存（保留当前曲封面）+ 其他
+     * cacheDir 占用。不删下载文件。同步 IO，调用方放 IO 线程。 */
     fun clearCache() {
         catching { urlResolver.clearAll() }
         catching { imageLoaderHolder.clear() }
@@ -100,15 +78,8 @@ class CacheManager @Inject constructor(
         clearDirContents(context.externalCacheDir, keepTopLevel = emptySet())
     }
 
-    /**
-     * 执行缓存上限：可清理缓存（封面+图片+其他，不含下载文件）超过
-     * [limitMb] 时淘汰到上限以内，返回淘汰后占用字节。
-     * 淘汰顺序：先删 cacheDir/externalCacheDir 里最旧的其他缓存文件，
-     * 还超就整清 Coil 图片缓存与封面缓存（保留当前曲封面）。
-     * Coil 的磁盘缓存是 DiskLruCache 管理的，逐文件外删会弄坏它的索引，
-     * 所以图片缓存只整清、不逐个删。1 分钟内动过的文件不碰（可能在写）。
-     * 同步 IO，调用方放 IO 线程。limitMb<=0 = 不限，直接返回当前占用。
-     */
+    /** 执行缓存上限：可清理缓存（封面+图片+其他，不含下载文件）超过[limitMb] 时淘汰到上限以内，
+     * 返回淘汰后占用字节。 */
     fun enforceLimit(limitMb: Int): Long {
         if (limitMb <= 0) return usage().totalCacheBytes
         val limitBytes = limitMb.toLong() * 1024L * 1024L
@@ -139,9 +110,9 @@ class CacheManager @Inject constructor(
     }
 
     private fun collectFiles(dir: File?, keepTopLevel: Set<String>, out: MutableList<File>) {
-        if (dir == null || !dir.isDirectory) return
+        val root = dir.existingDirectory() ?: return
         catching {
-            dir.listFiles()?.forEach { child ->
+            root.listFiles()?.forEach { child ->
                 if (child.name in keepTopLevel) return@forEach
                 if (child.isDirectory) {
                     child.walkTopDown().filter { it.isFile }.forEach { out += it }
@@ -156,17 +127,17 @@ class CacheManager @Inject constructor(
     fun deleteFinishedDownloads(): Int = downloads.deleteFinishedFiles()
 
     private fun dirSize(dir: File?): Long {
-        if (dir == null || !dir.isDirectory) return 0L
+        val root = dir.existingDirectory() ?: return 0L
         return catching {
-            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }.getOrDefault(0L)
     }
 
     private fun clearDirContents(dir: File?, keepTopLevel: Set<String>) {
-        if (dir == null || !dir.isDirectory) return
+        val root = dir.existingDirectory() ?: return
         val now = System.currentTimeMillis()
         catching {
-            dir.listFiles()?.forEach { child ->
+            root.listFiles()?.forEach { child ->
                 if (child.name in keepTopLevel) return@forEach
                 deleteRecursivelySkippingFresh(child, now)
             }
@@ -183,6 +154,9 @@ class CacheManager @Inject constructor(
         if (now - file.lastModified() < FRESH_FILE_MS) return
         catching { file.delete() }
     }
+
+    /** 目录守卫唯一口径：null 或不是目录一律当不存在 */
+    private fun File?.existingDirectory(): File? = this?.takeIf { it.isDirectory }
 
     private companion object {
         /** Coil 2.x 默认磁盘缓存目录名（cacheDir/image_cache） */

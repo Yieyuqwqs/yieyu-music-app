@@ -97,13 +97,8 @@ sealed class AppRoute(val route: String) {
     data object Player : AppRoute("player")
     data object Queue : AppRoute("queue")
 
-    /**
-     * 自建歌单详情。
-     *
-     * 路由模板里带参数，实际跳转用 [route] 拼 id——不要直接拿 [route] 去 navigate，
-     * 那样会跳到一个 id 字面量为 "{playlistId}" 的页面。
-     */
-    /** 发现页（推荐歌单 + 榜单），从搜索页顶部进入 */
+    /** 自建歌单详情。路由模板里带参数，实际跳转用 [route] 拼 id——不要直接拿 [route] 去 navigate，
+     * 那样会跳到一个 id 字面量为 "{playlistId}" 的页面。 */
     data object Discover : AppRoute("discover")
 
     /** 在线歌单 / 榜单详情 */
@@ -114,10 +109,8 @@ sealed class AppRoute(val route: String) {
         fun route(id: String): String = "online/${Uri.encode(id)}"
     }
 
-    /**
-     * 专辑详情。带平台和专辑名：非网易云没有目录接口，详情页靠平台+名字降级搜索；
-     * 平台不给 albumId（或老数据没有）时 id 传 "-"，只靠名字也能进。
-     */
+    /** 专辑详情。带平台和专辑名：非网易云没有目录接口，详情页靠平台+名字降级搜索；
+     * 平台不给 albumId（或老数据没有）时 id 传 "-"，只靠名字也能进。 */
     data object Album : AppRoute("album/{platform}/{albumId}?name={name}") {
         const val ARG_PLATFORM = "platform"
         const val ARG_ID = "albumId"
@@ -188,17 +181,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var backgroundImageStore: BackgroundImageStore
 
-    /**
-     * 通知点击带 extra [PlaybackIntents.EXTRA_OPEN_PLAYER]=true（PlaybackService 侧约定）。
-     * 冷启动在 onCreate 读、热启动在 onNewIntent 读，统一汇到这个流，
-     * 界面消费后清掉，避免旋转/重组时重复跳播放页。
-     */
+    /** 通知点击带 extra [PlaybackIntents.EXTRA_OPEN_PLAYER]=true（
+     * PlaybackService 侧约定）。 */
     private val openPlayerRequests = MutableStateFlow(false)
 
-    /**
-     * 系统分享（ACTION_SEND text/plain）带进来的文本：跳歌单页导入板块预填。
-     * 只预填不自动拉取；界面消费后清掉，避免旋转/重组重复跳页。
-     */
+    /** 系统分享（ACTION_SEND text/plain）带进来的文本：跳歌单页导入板块预填。只预填不自动拉取；界面消费后清掉，
+     * 避免旋转/重组重复跳页。 */
     private val sharedImportTexts = MutableStateFlow<String?>(null)
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -241,8 +229,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // 背景漂移许可：只在播放意图翻转时重组根布局，不跟播放状态事件走。
-            // map 流必须 remember：现场新建流会让 collectAsStateWithLifecycle
-            // 每次根重组（主题/偏好变化）都取消重订阅，白付一轮收集重启
             val driftFlow = remember(musicPlayer) {
                 musicPlayer.state.map { it.playWhenReady }.distinctUntilChanged()
             }
@@ -311,10 +297,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * 文件管理器点音频文件打开：只读这一个文件（Intent 授权），
-     * 读元数据后直接播放并跳播放页；不扫描它所在的目录。
-     */
+    /** 文件管理器点音频文件打开：只读这一个文件（Intent 授权），读元数据后直接播放并跳播放页；
+     * 不扫描它所在的目录。 */
     private fun handleOpenAudioIntent(intent: Intent?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
@@ -402,11 +386,8 @@ private fun MusicAppRoot(
         }
     }
 
-    /**
-     * 专辑/歌手详情导航防叠栈：栈里已有同类详情页时先把它（含它上面的页）弹掉再进新的，
-     * 专辑↔歌手交替点不会无限涨栈；已经在目标页（同平台同 id）则什么都不做。
-     * 代价是交替链的历史不保留，返回直接回父页面——这正是想要的。
-     */
+    /** 专辑/歌手详情导航防叠栈：栈里已有同类详情页时先把它（含它上面的页）弹掉再进新的，专辑↔歌手交替点不会无限涨栈；
+     * 已经在目标页（同平台同 id）则什么都不做。代价是交替链的历史不保留，返回直接回父页面——这正是想要的。 */
     fun navigateDetail(route: String, pattern: String, alreadyThere: Boolean) {
         if (alreadyThere) return
         navController.navigate(route) {
@@ -446,19 +427,8 @@ private fun MusicAppRoot(
         )
     }
 
-    // 底栏 overlay 化 + 转场去位移（返回抖动两轮根因）：
-    // 第一轮：Scaffold bottomBar 挂载/卸载让 NavHost bottom padding
-    // 第一帧跳变约 140dp —— 已改 overlay + 恒定预留高度。
-    // 第二轮（overlay 后真机仍抖）剩余根因链：
-    // 1) 播放页 popExit 整页下滑 300ms + 底栏滑入 300ms + 下层页淡入
-    //    200ms 三个位移/淡变叠加，毛玻璃底栏在移动背景上采样；
-    // 2) 下拉收起时页内 offsetY 已滑出 320dp，导航 slideOut 又从 0
-    //    开始，页面先跳回再滑出；
-    // 3) reservedBottom 用 animateDpAsState，底栏实测高变化时下层页
-    //    padding 逐帧动画、列表逐帧重排。
-    // 结构解：转场只淡入淡出不位移（进播放页同理）、底栏只淡入淡出、
-    // 预留高度直接取实测值不动画（变化只发生在 MiniPlayer 出现/消失
-    // 的一帧，顶锚定内容不动）。视频背景层同理不参与布局/转场。
+    // 底栏 overlay 化 + 转场去位移（返回抖动两轮根因）：第一轮：
+    // Scaffold bottomBar 挂载/卸载让 NavHost bottom padding 第一帧跳变约 140dp —— 已改 overlay + 恒定预留高度。
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -691,9 +661,8 @@ private fun MusicAppRoot(
                     )
                 }
                 NavigationBar(
-                    // 透明悬浮（默认）：与上方迷你播放条同为真透明，
-                    // 不采样模糊、不铺玻璃色底、不画顶描边，整条底栏
-                    // 只剩图标/文字/选中指示；实色贴底才铺不透明底色
+                    // 透明悬浮（默认）：与上方迷你播放条同为真透明，不采样模糊、不铺玻璃色底、不画顶描边，整条底栏只剩图标/文字/选中指示；
+                    // 实色贴底才铺不透明底色
                     containerColor = if (
                         appPrefs.bottomBarStyle == BottomBarStyle.GLASS
                     ) {
@@ -712,9 +681,8 @@ private fun MusicAppRoot(
                                 keyboardController?.hide()
                                 focusManager.clearFocus()
                                 if (selectedTabRoute == tab.route) {
-                                    // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；
-                                    // 设置子页是内部状态、当前路由恒为设置模板，
-                                    // 弹栈条件永远不成立，改发回列表信号
+                                    // 重按当前 Tab 回根页面（可关）：普通 Tab 弹栈；设置子页是内部状态、当前路由恒为设置模板，弹栈条件永远不成立，
+                                    // 改发回列表信号
                                     if (appPrefs.retapTabToRoot) {
                                         when {
                                             tab.route == AppRoute.Settings.route &&
@@ -727,9 +695,8 @@ private fun MusicAppRoot(
                                         }
                                     }
                                 } else if (tab.route == AppRoute.Search.route) {
-                                    // 主页就是起始目的地：直接弹回栈底保证落点，
-                                    // 不走 navigate+restoreState（恢复已保存的
-                                    // 设置栈时可能原地不动、点了没反应）
+                                    // 主页就是起始目的地：直接弹回栈底保证落点，不走 navigate+restoreState（恢复已保存的设置栈时可能原地不动、
+                                    // 点了没反应）
                                     val popped = navController.popBackStack(
                                         AppRoute.Search.route, false,
                                     )
@@ -773,12 +740,8 @@ private fun MusicAppRoot(
     }
 }
 
-/**
- * 普通页面容器：顶部避状态栏、底部避开 overlay 底栏（MiniPlayer+导航栏）。
- * 预留高度恒定（底栏实测高），进出播放页时本页布局不变，
- * 转场只做位移/淡入淡出——这是返回不抖的关键。
- * 播放页/队列不包这一层，全屏显示（各自内部处理 insets）。
- */
+/** 普通页面容器：顶部避状态栏、底部避开 overlay 底栏（MiniPlayer+导航栏）。预留高度恒定（底栏实测高），
+ * 进出播放页时本页布局不变，转场只做位移/淡入淡出——这是返回不抖的关键。 */
 @Composable
 private fun BottomReservedPage(reservedBottom: Dp, content: @Composable () -> Unit) {
     Box(

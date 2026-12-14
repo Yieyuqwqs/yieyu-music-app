@@ -55,10 +55,8 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
 
-/**
- * 高清录音机页（资料库工具 > 高清录音）：格式选择 / 电平表 /
- * 录制暂停停止 / 录音列表播放分享删除。权限拒绝给系统设置引导。
- */
+/** 高清录音机页（资料库工具 > 高清录音）：格式选择 / 电平表 /录制暂停停止 / 录音列表播放分享删除。权
+ * 限拒绝给系统设置引导。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HiResRecorderPage(

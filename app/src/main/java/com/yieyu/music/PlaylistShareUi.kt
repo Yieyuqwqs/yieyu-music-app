@@ -37,12 +37,7 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.yieyu.core.domain.model.UserPlaylist
 import com.yieyu.core.domain.util.PlaylistShareCodec
 
-/**
- * 歌单分享码弹窗：二维码图（本地 ZXing 生成）+ 文本码（可复制/系统分享）。
- *
- * 歌曲太多二维码装不下时只给文本码并明说，不生成扫不出的二维码；
- * 本地文件歌曲不进码，跳过几首如实标注（见 PlaylistShareCodec）。
- */
+/** 歌单分享码弹窗：二维码图（本地 ZXing 生成）+ 文本码（可复制/系统分享）。 */
 @Composable
 internal fun PlaylistShareDialog(
     playlist: UserPlaylist,
@@ -143,11 +138,8 @@ internal fun encodeQrBitmap(content: String, size: Int = 640): Bitmap? = runCatc
     }
 }.getOrNull()
 
-/**
- * 从图片 Uri 解码二维码文本（导入页「选二维码图片」用）。
- * 大图先降采样再解（内存小、解码快）；解不出返回 null。
- * 同步 IO，调用方放 IO 线程。
- */
+/** 从图片 Uri 解码二维码文本（导入页「选二维码图片」用）。大图先降采样再解（内存小、解码快）；
+ * 解不出返回 null。同步 IO，调用方放 IO 线程。 */
 internal fun decodeQrImage(context: Context, uri: Uri): String? {
     val bitmap = runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->

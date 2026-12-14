@@ -68,11 +68,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/**
- * 资料库可视化大板块：封面墙 / 时间线回放 / 歌手关系图 / 心情日历。
- * 大板块点进小板块（本页内切换），数据全部来自本机真实记录：
- * 收藏、歌单、最近播放、听歌统计、听歌日记。没有数据就如实空态。
- */
+/** 资料库可视化大板块：封面墙 / 时间线回放 / 歌手关系图 / 心情日历。大板块点进小板块（本页内切换），
+ * 数据全部来自本机真实记录：收藏、歌单、最近播放、听歌统计、听歌日记。没有数据就如实空态。 */
 
 private enum class VisualPage(val title: String, val subtitle: String) {
     COVER_WALL("封面墙", "收藏与歌单的封面瀑布墙"),
@@ -507,10 +504,8 @@ private fun RelationsPage(
     }
 }
 
-/**
- * 关系图画布：中心节点 + 环绕节点，连线粗细随关系权重。
- * 布局是确定性的（见 [ArtistRelationGraph.layout]），不做力导向模拟。
- */
+/** 关系图画布：中心节点 + 环绕节点，连线粗细随关系权重。布局是确定性的（见 [
+ * ArtistRelationGraph.layout]），不做力导向模拟。 */
 @Composable
 internal fun ArtistRelationGraphView(
     graph: ArtistRelationGraph.Graph,

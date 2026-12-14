@@ -16,12 +16,8 @@ import javax.inject.Provider
 @HiltAndroidApp
 class MusicApp : Application() {
 
-    // 全部走 Provider 懒注入：Application.onCreate 只装崩溃捕获 + 读
-    // 首帧必需的 AppPrefs；十几个控制器的构造（各自读一份 prefs、
-    // 多数还会连带构造 MusicPlayer 单例）延后到主线程首次空闲
-    // （首帧已上屏）再逐个 start。它们观察的都是 StateFlow，
-    // 晚启动会立刻拿到当前值补齐，不丢状态；进程被通知/小组件/
-    // 耳机冷拉起时没有首帧，主队列同样会空闲，照常启动。
+    // 全部走 Provider 懒注入：Application.onCreate 只装崩溃捕获 + 读首帧必需的 AppPrefs；
+    // 十几个控制器的构造各自读一份 prefs。
     @Inject
     lateinit var remoteConfig: Provider<RemoteConfigRepository>
 
@@ -86,17 +82,12 @@ class MusicApp : Application() {
         )
     }
 
-    /**
-     * 非首帧必需的启动工作，首帧上屏后主线程空闲时执行。
-     * 每个控制器开关关时 start() 本就只挂观察；这里再把构造本身
-     * 移出冷启动关键路径。单步失败不拖垮其余（与旧行为一致）。
-     */
+    /** 非首帧必需的启动工作，首帧上屏后主线程空闲时执行。每个控制器开关关时 start() 本就只挂观察；
+     * 这里再把构造本身移出冷启动关键路径。单步失败不拖垮其余（与旧行为一致）。 */
     private fun startDeferredControllers() {
         runCatching { remoteConfig.get().refreshAsync() }
-        // 秒播：首帧已上屏、主线程空闲时预热网关/平台连接（DNS+TCP+TLS
-        // 提前进连接池），用户搜完点歌时解析请求直接复用热连接。
-        // 搜索页是启动页，这一步同时覆盖「进入搜索页」时机；节流在
-        // ConnectionWarmer 内部，重复触发无害。
+        // 秒播：首帧已上屏、主线程空闲时预热网关/平台连接（DNS+TCP+TLS 提前进连接池），
+        // 用户搜完点歌时解析请求直接复用热连接。
         runCatching { connectionWarmer.get().warmUp() }
         runCatching { widgetUpdater.get().start() }
         runCatching { lyricPushController.get().start() }

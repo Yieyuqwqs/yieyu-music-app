@@ -1,8 +1,7 @@
 package com.yieyu.music
 
-// ALLOW_MEDIASTORE：仅把用户主动保存的登录二维码图片写入相册（insert），不查询/不扫描本地媒体库
-// ALLOW_LOGIN_WEBVIEW：仅用于打开各平台官方登录页（域名白名单），密码只进官方页面；
-// 不是 JS 引擎、不执行任何自带脚本，preflight 认这个标记，其它文件出现 WebView 仍然报错。
+// ALLOW_MEDIASTORE：仅把用户主动保存的登录二维码图片写入相册（insert），
+// 不查询/不扫描本地媒体库 ALLOW_LOGIN_WEBVIEW：仅用于打开各平台官方登录页（域名白名单）；ALLOW_LOGIN_WEBVIEW：仅用于打开各平台官方登录页（域名白名单），密码只进官方页面。
 
 import android.content.ContentValues
 import android.graphics.Bitmap
@@ -341,10 +340,8 @@ class PlatformAccountsViewModel @Inject constructor(
     }.getOrNull()
 }
 
-/**
- * 设置页「平台账号」分组：每平台一行，状态 + 跳转/扫码登录 + 退出。
- * 登录收益：QQ 全量搜索与直连播放、汽水完整版、五平台个人歌单同步。
- */
+/** 设置页「平台账号」分组：每平台一行，状态 + 跳转/扫码登录 + 退出。登录收益：QQ 全量搜索与直连播放、汽水完整版、
+ * 五平台个人歌单同步。 */
 @Composable
 fun PlatformAccountsSection(
     viewModel: PlatformAccountsViewModel = hiltViewModel(),
@@ -618,10 +615,8 @@ private fun PlatformAccountRow(
     }
 }
 
-/**
- * 跳转登录：App 内打开官方页面（域名白名单），登完提取 cookie。
- * Custom Tab 拿不到 cookie，所以必须用内嵌页面；密码只进官方页。
- */
+/** 跳转登录：App 内打开官方页面（域名白名单），登完提取 cookie。Custom Tab 拿不到 cookie，
+ * 所以必须用内嵌页面；密码只进官方页。 */
 @Composable
 private fun WebLoginDialog(
     platform: MusicPlatform,

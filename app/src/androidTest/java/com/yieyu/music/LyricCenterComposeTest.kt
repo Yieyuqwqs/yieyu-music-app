@@ -19,12 +19,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-/**
- * 歌词锚点回归（坤音每行 Animatable 法）：当前行视觉中心必须
- * 落在锚点（视口正中心），换行后新当前行同样落锚点。
- * 历史根因是滚 LazyColumn 时 offset 坐标系错位系统性沉底；
- * 这里断言语义树真实视觉 bounds，不用内部坐标自证。
- */
+/** 歌词锚点回归（坤音每行 Animatable 法）：当前行视觉中心必须落在锚点（视口正中心），
+ * 换行后新当前行同样落锚点。 */
 class LyricCenterComposeTest {
 
     @get:Rule

@@ -56,16 +56,8 @@ data class RecognitionOutcome(
     val failedCount: Int,
 )
 
-/**
- * 本地听歌识曲：麦克风录一段 → 本地指纹 → 与本地扫描/已下载曲目的
- * 整曲指纹做片段匹配（[AudioFingerprint.matchSnippet]）。
- *
- * 能力边界如实：**只认本地库**，没有云端识别服务，不假装全网识曲；
- * 录音只在本机内存里算指纹，不落盘、不上传。整曲指纹首次识别时
- * 逐首解码建缓存（进度可见、可取消），之后命中缓存直接匹配；
- * 单曲最长分析 [MAX_ANALYZE_SECONDS] 秒、曲库上限 [MAX_LIBRARY]
- * 首，超出如实计数说明，不静默截断装作全库。
- */
+/** 本地听歌识曲：麦克风录一段 → 本地指纹 → 与本地扫描/已下载曲目的整曲指纹做片段匹配（[
+ * AudioFingerprint.matchSnippet]）。 */
 @Singleton
 class LocalRecognition @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -110,11 +102,8 @@ class LocalRecognition @Inject constructor(
         return entries
     }
 
-    /**
-     * 录音 [seconds] 秒（单声道 PCM），返回浮点样本与采样率。
-     * 调用方必须已拿到 RECORD_AUDIO 权限。录音太安静时 RMS 会很低，
-     * 由调用方如实提示而不是拿噪声硬匹配。
-     */
+    /** 录音 [seconds] 秒（单声道 PCM），返回浮点样本与采样率。调用方必须已拿到 RECORD_
+     * AUDIO 权限。录音太安静时 RMS 会很低，由调用方如实提示而不是拿噪声硬匹配。 */
     suspend fun record(seconds: Int, onLevel: (Float) -> Unit): Pair<FloatArray, Int>? =
         withContext(Dispatchers.IO) {
             val sampleRate = RECORD_SAMPLE_RATE
@@ -175,10 +164,8 @@ class LocalRecognition @Inject constructor(
             }
         }
 
-    /**
-     * 把录音指纹与本地库逐首匹配。首次会逐首解码建整曲指纹缓存，
-     * [onProgress] 报 (已处理, 总数)；可取消，取消不写坏缓存。
-     */
+    /** 把录音指纹与本地库逐首匹配。首次会逐首解码建整曲指纹缓存，[onProgress] 报 (已处理, 总数)；可取消，
+     * 取消不写坏缓存。 */
     suspend fun match(
         queryFingerprint: IntArray,
         entries: List<RecognitionEntry>,
@@ -227,11 +214,8 @@ class LocalRecognition @Inject constructor(
 
     // ---------------------------------------------------------------- 整曲解码
 
-    /**
-     * 解码整曲（上限 [MAX_ANALYZE_SECONDS] 秒）算指纹。边解码边整数倍
-     * 抽取降采样（组内平均抗混叠），内存只留降采样后的单声道样本
-     * （10 分钟约 26MB 上限，实际歌曲 3-5 分钟远小于此）。
-     */
+    /** 解码整曲（上限 [MAX_ANALYZE_SECONDS] 秒）算指纹。边解码边整数倍抽取降采样（组内平均抗混叠），
+     * 内存只留降采样后的单声道样本（10 分钟约 26MB 上限，实际歌曲 3-5 分钟远小于此）。 */
     private fun decodeFullFingerprint(uri: Uri): IntArray? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null

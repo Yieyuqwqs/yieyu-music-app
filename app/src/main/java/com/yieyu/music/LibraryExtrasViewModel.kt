@@ -51,11 +51,8 @@ sealed interface PlaylistImportUiState {
     data class Failed(val reason: String) : PlaylistImportUiState
 }
 
-/**
- * 资料库扩展（听歌统计 / 智能歌单 / 备份恢复 / 歌单导入）的 ViewModel。
- *
- * 入口都在资料库页，不进设置页（设置页有别的工作在并行改）。
- */
+/** 资料库扩展（听歌统计 / 智能歌单 / 备份恢复 / 歌单导入）的 ViewModel。入口都在资料库页，
+ * 不进设置页（设置页有别的工作在并行改）。 */
 @HiltViewModel
 class LibraryExtrasViewModel @Inject constructor(
     private val player: MusicPlayer,
@@ -131,11 +128,8 @@ class LibraryExtrasViewModel @Inject constructor(
 
     private var importJob: Job? = null
 
-    /**
-     * 解析粘贴/分享内容并拉取预览：番茄分享单曲走分享导入，
-     * 其余走歌单导入。[bareIdPlatform] 是用户为纯数字 id 选的平台。
-     * 短链先跟一次跳转再解析。失败原因如实进 [PlaylistImportUiState.Failed]。
-     */
+    /** 解析粘贴/分享内容并拉取预览：番茄分享单曲走分享导入，其余走歌单导入。[bareIdPlatform] 是用
+     * 户为纯数字 id 选的平台。 */
     fun fetchImport(text: String, bareIdPlatform: MusicPlatform) {
         importJob?.cancel()
         importJob = viewModelScope.launch {
@@ -225,10 +219,7 @@ class LibraryExtrasViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 确认导入：建本地歌单并批量加入。重名自动加序号后缀，不覆盖已有歌单。
-     * 返回提示文案；不在预览态返回 null。
-     */
+    /** 确认导入：建本地歌单并批量加入。重名自动加序号后缀，不覆盖已有歌单。返回提示文案；不在预览态返回 null。 */
     fun confirmImport(): String? {
         val imported = (_importState.value as? PlaylistImportUiState.Preview)?.imported
             ?: return null
@@ -295,10 +286,8 @@ class LibraryExtrasViewModel @Inject constructor(
         MutableStateFlow<LxImportUiState>(LxImportUiState.Idle)
     val lxImportState: StateFlow<LxImportUiState> = _lxImportState.asStateFlow()
 
-    /**
-     * 解析 LX 导出文件（.json/.lxmc 单歌单或全部数据备份）进预览态。
-     * 解析是纯本地计算，大文件请在 IO 线程调用（界面层已如此）。
-     */
+    /** 解析 LX 导出文件（.json/.lxmc 单歌单或全部数据备份）进预览态。解析是纯本地计算，
+     * 大文件请在 IO 线程调用（界面层已如此）。 */
     fun previewLxImport(bytes: ByteArray, fallbackName: String = "LX 导入歌单") {
         _lxImportState.value = try {
             LxImportUiState.Preview(LxPlaylistImport.parse(bytes, fallbackName))
@@ -307,10 +296,8 @@ class LibraryExtrasViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 确认同步合并：收藏取并集、同名歌单合并曲目、新歌单才新建，
-     * 不覆盖/删除本机已有内容。返回提示文案；不在预览态返回 null。
-     */
+    /** 确认同步合并：收藏取并集、同名歌单合并曲目、新歌单才新建，不覆盖/删除本机已有内容。返回提示文案；
+     * 不在预览态返回 null。 */
     fun confirmLxImport(): String? {
         val data = (_lxImportState.value as? LxImportUiState.Preview)?.data
             ?: return null

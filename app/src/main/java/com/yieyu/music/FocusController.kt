@@ -51,18 +51,8 @@ data class FocusState(
     val lastMessage: String? = null,
 )
 
-/**
- * 番茄专注：25/45 分钟计时 + 专注歌单/本地合成噪声陪伴，
- * 结束暂停播放 + 通知 + 震动提醒，统计本地落盘。
- *
- * 计时以 elapsedRealtime 为准（改系统时间不影响），暂停不计时。
- * 进行中的会话落盘（结束时刻/模式/已专注时长），进程被杀后
- * 冷启动恢复：没到点继续计时（噪声重新出声，歌单尝试续播），
- * 已过点则补记完成 + 发提醒——不假装期间一直在响。
- *
- * 噪声是本地实时合成的（白/粉/棕噪音滤波），不下载、不占存储；
- * 出声前暂停音乐播放器并请求音频焦点，结束/取消时释放。
- */
+/** 番茄专注：25/45 分钟计时 + 专注歌单/本地合成噪声陪伴，结束暂停播放 + 通知 + 震动提醒，
+ * 统计本地落盘。 */
 @Singleton
 class FocusController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -134,10 +124,8 @@ class FocusController @Inject constructor(
         startTicking()
     }
 
-    /**
-     * 开始一次专注。[songs] 只在歌单模式用（界面选好的歌单/收藏）；
-     * 歌单为空时拒绝开始并返回 false，界面提示先选歌单。
-     */
+    /** 开始一次专注。[songs] 只在歌单模式用（界面选好的歌单/收藏）；歌单为空时拒绝开始并返回 false，
+     * 界面提示先选歌单。 */
     fun startSession(
         minutes: Int,
         mode: FocusSoundMode,
@@ -210,12 +198,8 @@ class FocusController @Inject constructor(
         finish(completed = false, restoredAfterDeath = false)
     }
 
-    /**
-     * 备份覆盖恢复：上次时长/陪伴声音 + 结算记录整体替换。
-     * 正在专注时只换记录与下次档位，不打断当前会话的计时与声音
-     * （当前会话结束时照常往恢复后的记录里追加）。
-     * 传 null 的项保留本机现值（旧备份没有这些字段）。
-     */
+    /** 备份覆盖恢复：上次时长/陪伴声音 + 结算记录整体替换。正在专注时只换记录与下次档位，
+     * 不打断当前会话的计时与声音（当前会话结束时照常往恢复后的记录里追加）。传 null 的项保留本机现值（旧备份没有这些字段）。 */
     fun applyBackup(
         minutes: Int?,
         mode: FocusSoundMode?,
@@ -484,12 +468,8 @@ class FocusController @Inject constructor(
     }
 }
 
-/**
- * 本地合成噪声播放器：白噪音（平坦）/ 粉噪音（Paul Kellet 滤波，
- * 低频更厚、听感柔和）/ 棕噪音（积分泄漏，像远处海浪/雨声底噪）。
- * 独立线程写 AudioTrack，音量淡入淡出防爆音；暂停/停止即释放，
- * 不常驻。增益克制（约 -14dBFS），专注陪伴不是盖过环境声。
- */
+/** 本地合成噪声播放器：白噪音（平坦）/ 粉噪音（Paul Kellet 滤波，低频更厚、听感柔和）/ 棕噪音（积分泄漏，
+ * 像远处海浪/雨声底噪）。 */
 private class NoisePlayer(private val mode: FocusSoundMode) {
 
     @Volatile

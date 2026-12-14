@@ -105,12 +105,8 @@ import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.sin
 
-/**
- * 首页/发现页问候区。性能约定：文案只在「时段/饭点边界、设置、语言、
- * 习惯数据从无到有」时算一次并缓存（remember），不每帧重组、不轮询——
- * 边界唤醒靠单个 delay 睡到下一个切换时刻。习惯派生走本地统计快照，
- * distinctUntilChanged 后才进界面，播放中的 30 秒结算不会抖问候区。
- */
+/** 首页/发现页问候区。性能约定：文案只在「时段/饭点边界、设置、语言、习惯数据从无到有」时算一次并缓存（remember），
+ * 不每帧重组、不轮询——边界唤醒靠单个 delay 睡到下一个切换时刻。 */
 @HiltViewModel
 class HomeGreetingViewModel @Inject constructor(
     private val greetingSettings: HomeGreetingSettings,
@@ -136,11 +132,8 @@ class HomeGreetingViewModel @Inject constructor(
 
     private val _recommendation = MutableStateFlow<GreetingRecommendation?>(null)
 
-    /**
-     * 问候推荐歌：本地数据异步（Default 线程）算，算完冻结——同一天同一时段
-     * 不因播放结算/统计变化而跳变，只在跨时段、点「换一首」、开关切换时重算；
-     * 首次数据还没到位（null）时数据来了会补上。无本地数据恒为 null，不编造。
-     */
+    /** 问候推荐歌：本地数据异步（Default 线程）算，算完冻结——同一天同一时段不因播放结算/统计变化而跳变，只在跨时段、
+     * 点「换一首」、开关切换时重算；首次数据还没到位（null）时数据来了会补上。 */
     val recommendation: StateFlow<GreetingRecommendation?> = _recommendation.asStateFlow()
 
     private var shuffleOffset = 0
@@ -269,10 +262,8 @@ class HomeGreetingViewModel @Inject constructor(
     }
 }
 
-/**
- * 问候区（固定高度：开/关、带不带昵称、副标题有无都不抖）。
- * 关掉时显示调用方给的简洁标题。[fallbackZh]/[fallbackEn] 按页面区分。
- */
+/** 问候区（固定高度：开/关、带不带昵称、副标题有无都不抖）。关掉时显示调用方给的简洁标题。[
+ * fallbackZh]/[fallbackEn] 按页面区分。 */
 @Composable
 fun HomeGreetingHeader(
     fallbackZh: String,
@@ -324,9 +315,8 @@ fun HomeGreetingHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            // 头高走 0.618 软锚点随屏高伸缩（850dp 屏约 172dp），
-            // 同一屏高恒定：有没有推荐/开没开问候都不抖。签名跟随昵称
-            // （空回退「夜雨」）、不随问候开关消失，版式不动
+            // 头高走 0.618 软锚点随屏高伸缩（850dp 屏约 172dp），同一屏高恒定：
+            // 有没有推荐/开没开问候都不抖。签名跟随昵称（空回退「夜雨」）、不随问候开关消失，版式不动
             .height(rememberHeroHeaderHeight())
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.Center,
@@ -408,34 +398,7 @@ fun HomeGreetingHeader(
     }
 }
 
-/**
- * 明星签名式 Logo（问候文案上方，填掉顶部的空）。不要图形 Logo，
- * 也不要贴图：签名文字跟随用户昵称（[nickname] 清洗后为空时回退
- * 「夜雨」），字形是**当前用户字体的轮廓矢量路径**
- * （[Paint.getTextPath] 从 [LocalAppTypeface] 提取，用户换楷体/行书等
- * 插件字体，轮廓随之变），字与字错落收紧、整字倾斜、首两字间一条
- * 连笔曲线相连、笔触下划线一划收尾，右下角一枚小印章，
- * 旁边小字 YIEYU MUSIC 作字标陪衬。昵称再长也只在可用宽度内等比
- * 缩放（见 [buildSignatureGeometry]），不溢出、不挤掉印章与字标。
- *
- * 入场是手写笔迹动画，**单时钟连续驱动**：一个线性 [Animatable]
- * 是唯一时间源，笔尖位置、实心落定、印章、字标都只是它的纯函数
- * 映射（进度只在 Canvas 绘制阶段与 graphicsLayer 里读，只失效绘制层，
- * 不重组问候区子树）。笔尖按**弧长**推进：全部轮廓/连笔/下划线拼成
- * 一条笔顺序列，时间份额与各自弧长成正比，再叠一层导数处处连续的
- * 提按速度曲线（起收稍缓、中段流畅）——段与段之间笔速不跳变；
- * 描边按构建期切好的固定弧长小段逐段揭示，已揭示的小段每帧画法
- * 恒定，轮廓划完不换笔宽、不重切分，没有逐段跳变。轮廓顺序按
- * 「离笔尖最近」链式衔接并从最近点起笔，笔尖不长距离瞬移。
- * 约 2.8s（其中笔程约 2.5s，能看清一笔一划；长昵称略延，上限 3.6s）、进程内只播一次
- * （[SignatureEntrance]），完整播放不设跳过（产品级入场仪式）；
- * 动画不拦截触摸，期间滑动/点歌照常。设置可关，
- * 省电模式/系统动画缩放为 0 时降级为淡入——那是用户主动设置，不是跳过。
- * 颜色走令牌：墨色 onBackground 随深浅文字翻面，连笔/下划线/字标用
- * 强调色随自定义主题走；印章固定朱砂红（印泥本色，不随主题漂移）。
- * 应用图标/启动屏是静态资源，跟不了字体：用同一母题（声波+下划线+朱砂印）
- * 的固定矢量图与签名协调，不冒充跟随字体。
- */
+/** 明星签名式 Logo（问候文案上方，填掉顶部的空）。 */
 @Composable
 private fun YieYuSignature(nickname: String, animationEnabled: Boolean) {
     val tokens = LocalYieYuTokens.current
@@ -589,18 +552,15 @@ private const val SIGNATURE_HEIGHT_DP = 48f
 private const val SIGNATURE_MIN_WIDTH_DP = 56f
 private const val SIGNATURE_MAX_WIDTH_DP = 210f
 
-// 入场时长：像开机仪式一样给足过程——默认两字总长约 2.82s、
-// 笔程约 2.48s（见下方笔尖份额），能看清连贯笔画；长昵称按字
-// 延时、上限 3.6s。只放慢笔程：落定/印章收尾只占尾段约 0.34s，
-// 不跟着等比拖长。省电降级的淡入保持短促，不冒充仪式。
+// 入场时长：像开机仪式一样给足过程——默认两字总长约 2.82s、笔程约 2.48s（见下方笔尖份额），能看清连贯笔画；
+// 长昵称按字延时、上限 3.6s。
 private const val SIGNATURE_STROKE_BASE_MS = 2_700
 private const val SIGNATURE_STROKE_PER_UNIT_MS = 120
 private const val SIGNATURE_STROKE_MAX_MS = 3_600
 private const val SIGNATURE_FADE_MS = 350
 
-// 单时钟时间映射（progress 0..1）：笔尖 0–0.88 按弧长划完，
-// 0.88–0.96 描边与实心交叉淡化落定，字标/印章随后收尾到 1。
-// 各段首尾相接、映射函数导数连续，图层之间不抢戏、不跳变。
+// 单时钟时间映射（progress 0..1）：笔尖 0–0.88 按弧长划完， 0.88–0.96 描边与实心交叉淡化落定，
+// 字标/印章随后收尾到 1。各段首尾相接、映射函数导数连续，图层之间不抢戏、不跳变。
 private const val SIGNATURE_PEN_END = 0.88f
 private const val SIGNATURE_FILL_END = 0.96f
 private const val SIGNATURE_WORDMARK_START = 0.92f
@@ -633,11 +593,8 @@ private fun signatureSmoothstep(value: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-/**
- * 笔尖弧长份额：u 为笔程时间份额，份额 = u − k·sin(2πu)/2π，
- * 导数（笔速）= 1 − k·cos(2πu) 处处连续、起收为 1−k、中段 1+k，
- * 像落笔提按；且份额与弧长严格对应，跨轮廓/连笔/下划线不跳速。
- */
+/** 笔尖弧长份额：u 为笔程时间份额，份额 = u − k·sin(2πu)/2π，
+ * 导数（笔速）= 1 − k·cos(2πu) 处处连续、起收为 1−k、中段 1+k，像落笔提按；且份额与弧长严格对应。 */
 private fun signaturePenArcFraction(progress: Float): Float {
     val u = (progress / SIGNATURE_PEN_END).coerceIn(0f, 1f)
     val twoPi = 2f * PI.toFloat()
@@ -670,10 +627,8 @@ private class SignatureTextGlyph(
     val typeface: Typeface,
 )
 
-/**
- * 固定弧长小段：路径与笔宽在构建期定死，动画只决定「揭示到哪」。
- * [points]/[pointArcs] 是段内采样点（弧长相对段首），供笔尖段内插值。
- */
+/** 固定弧长小段：路径与笔宽在构建期定死，动画只决定「揭示到哪」。[points]/[pointArcs] 是段
+ * 内采样点（弧长相对段首），供笔尖段内插值。 */
 private class SignatureChunk(
     val path: AndroidPath,
     val widthPx: Float,
@@ -742,19 +697,8 @@ private fun signatureUnits(text: String): List<String> {
     return units.ifEmpty { listOf(text) }
 }
 
-/**
- * 从当前字体提取 [text] 每个字的轮廓路径并排成签名版式：
- * 字间收紧（全角字步进 0.82 字宽、半角 0.96，像一笔带过去的连写）、
- * 基线上下错落、整字合成倾斜（textSkewX，任何字体都带手写斜势）
- * + 逐字微旋转；首两字间连笔曲线相连，下划线贯穿全宽左起右挑收尾。
- * 自然宽超过 [maxWidthDp] 时整体等比缩放（字号/步进/笔宽一起缩，
- * 基线锚定画布底部），长昵称不溢出。坐标系即签名 Canvas
- * （widthDp × [SIGNATURE_HEIGHT_DP]dp）。
- *
- * 笔顺在此定死：逐字推进，字内轮廓按「离当前笔尖最近」链式排序、
- * 从离笔尖最近的采样点起笔绕轮廓一圈，连笔插在首字与次字之间，
- * 下划线最后——笔尖全程走最短衔接，不瞬移、不回跳。
- */
+/** 从当前字体提取 [text] 每个字的轮廓路径并排成签名版式：字间收紧全角字步进 0.82 字宽、半角 0.96，
+ * 像一笔带过去的连写、基线上下错落、整字合成倾斜textSkewX。 */
 private fun buildSignatureGeometry(
     text: String,
     typeface: Typeface,
@@ -980,10 +924,8 @@ private fun buildSignatureGeometry(
     )
 }
 
-/**
- * 把字形拆成一条条闭合轮廓并采样成点列（步长约 1.3dp，曲线足够顺）。
- * 采样只在构建期做一次；动画帧不再跑 PathMeasure。
- */
+/** 把字形拆成一条条闭合轮廓并采样成点列（步长约 1.3dp，曲线足够顺）。采样只在构建期做一次；
+ * 动画帧不再跑 PathMeasure。 */
 private fun extractSignatureContours(
     glyph: AndroidPath,
     stepPx: Float,
@@ -1050,13 +992,7 @@ private fun rotateSignaturePoints(points: FloatArray, startPoint: Int): FloatArr
     return rotated
 }
 
-/**
- * 把一笔切成固定弧长小段，段宽按正弦笔压曲线（起笔细 → 行笔粗 →
- * 收笔细；闭合轮廓接缝处最细，接缝不可见）。切分只在构建期做：
- * 动画中已揭示的段每帧原样重画，笔尖段内插值推进——
- * 不存在旧版「划完的轮廓换统一笔宽、未划完的按已划长重切 20 段」
- * 的逐段跳变。
- */
+/** 把一笔切成固定弧长小段，段宽按正弦笔压曲线（起笔细 → 行笔粗 →收笔细；闭合轮廓接缝处最细，接缝不可见）。 */
 private fun chunkSignatureStroke(
     raw: SignatureRawStroke,
     chunkTargetPx: Float,
@@ -1141,15 +1077,7 @@ private fun List<Float>.toSignatureFloatArray(): FloatArray {
     return result
 }
 
-/**
- * 画签名一帧。[progress] 是唯一时钟的线性时间，各图层在此映射：
- * 笔尖按弧长划（[signaturePenArcFraction]），划完后描边与实心
- * 交叉淡化落定，连笔/下划线（强调色）划完即留、与落定形态同一画法，
- * p=1 切到落定形态时无任何跳变。[SignatureEntranceMode.FADE] 时
- * 整幅落定签名按进度淡入（省电降级）。
- * 每帧只画已揭示的固定小段（总数约百余段封顶）+ 笔尖一段插值，
- * 零分配、零 PathMeasure、零重组。
- */
+/** 画签名一帧。 */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSignature(
     geometry: SignatureGeometry,
     paints: SignaturePaints,
@@ -1282,10 +1210,7 @@ private fun drawSignatureTextGlyph(
     native.drawText(glyph.text, glyph.x, glyph.baseline, paints.text)
 }
 
-/**
- * 画一笔已揭示的部分：整段已揭示的固定小段原样画（每帧恒定），
- * 笔尖所在段按弧长插值画到笔尖为止，其后的段不画。
- */
+/** 画一笔已揭示的部分：整段已揭示的固定小段原样画（每帧恒定），笔尖所在段按弧长插值画到笔尖为止，其后的段不画。 */
 private fun drawSignatureStroke(
     native: android.graphics.Canvas,
     stroke: SignaturePenStroke,

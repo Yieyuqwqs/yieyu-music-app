@@ -48,15 +48,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * A 线（手势与传感器）接线层：纯判定在 domain
- * （ShakeSkipDetector / EarPresenceLogic / WaveGestureDetector /
- * TempoRampPlan），这里只管传感器/路由/相机/调度的生命周期。
- *
- * 共同原则：全部默认关，关时不注册传感器、不挂路由回调、
- * 不开相机，零常驻开销；能力边界（真入耳信号拿不到等）
- * 由界面如实标注，控制器不假装。
- */
+/** A 线（手势与传感器）接线层：纯判定在 domain （ShakeSkipDetector /
+ * EarPresenceLogic / WaveGestureDetector /TempoRampPlan）。 */
 
 /** A 线设置存储：单一数据源，控制器订阅它启停，备份走 Codec 文本 */
 @Singleton
@@ -108,12 +101,8 @@ private fun Context.vibrateOnce() {
     }
 }
 
-/**
- * 加速度传感器注册（摇一摇 / 敲击切歌共用）：开关开才注册、关就注销，
- * 回调跑在专用线程上不占主线程。GAME 档约 20ms 一帧：摇的往复峰间隔
- * 百毫秒级、敲击冲量更短，UI 档会把峰糊成一团。
- * [onReset] 在注册前与注销后各调一次，清掉检测器的半截状态。
- */
+/** 加速度传感器注册（摇一摇 / 敲击切歌共用）：开关开才注册、关就注销，
+ * 回调跑在专用线程上不占主线程。GAME 档约 20ms 一帧：摇的往复峰间隔百毫秒级、敲击冲量更短，UI 档会把峰糊成一团。 */
 internal class AccelerometerRegistration(
     context: Context,
     private val listener: SensorEventListener,
@@ -158,11 +147,8 @@ data class ShakeState(
     val triggeredCount: Int = 0,
 )
 
-/**
- * 摇一摇切歌：加速度往复振荡判定（防误触形态见
- * [ShakeSkipDetector]：走路峰值不够、放桌子只有一个峰）。
- * 开关/灵敏度在 [GesturePrefs]，关时传感器不注册。
- */
+/** 摇一摇切歌：加速度往复振荡判定（防误触形态见[ShakeSkipDetector]：走路峰值不够、
+ * 放桌子只有一个峰）。开关/灵敏度在 [GesturePrefs]，关时传感器不注册。 */
 @Singleton
 class ShakeSkipController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -223,18 +209,8 @@ data class EarPresenceState(
     val lastEvent: String? = null,
 )
 
-/**
- * 耳机断开暂停、重连自动续播。
- *
- * 如实边界：Android 公开 API 拿不到通用蓝牙耳机的真入耳信号
- * （摘下一只但保持连接时系统不通知）。这里用真实可得的音频
- * 路由在位（[AudioDeviceCallback] + 输出设备表）：耳机断开/
- * 入盒/拔线 → 暂停；重新连接 → 续播。部分耳机摘下时自己会
- * 通过 AVRCP 发暂停，那条链本来就通。蓝牙音箱系统分不清，
- * 复用蓝牙场景归类表：归类为音箱的设备不算耳机。
- *
- * 默认关：关时不挂路由回调、不跑定时器。
- */
+/** 耳机断开暂停、重连自动续播。如实边界：Android 公开 API 拿不到通用蓝牙耳机的真入耳信号（摘下一只
+ * 但保持连接时系统不通知）。 */
 @Singleton
 class EarPresenceController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -282,10 +258,8 @@ class EarPresenceController @Inject constructor(
                 playing.takeIf { it }?.let {
                     lastPlayingAtMs = SystemClock.elapsedRealtime()
                 }
-                // 播放意图翻转才算用户干预信号（缓冲/焦点临时打断
-                // playWhenReady 不翻转，不会误报）：
-                // - 停→播：续播资格作废（他已经自己决定了）
-                // - 播→停：见 onPlayingStopped 的来源判定
+                // 播放意图翻转才算用户干预信号（缓冲/焦点临时打断 playWhenReady 不翻转，不会误报）：停→播：
+                // 续播资格作废（他已经自己决定了）播→停：见 onPlayingStopped 的来源判定
                 when {
                     playing && !wasPlaying -> logic.onManualPlay()
                     !playing && wasPlaying -> onPlayingStopped()
@@ -329,15 +303,8 @@ class EarPresenceController @Inject constructor(
         _state.value = EarPresenceState()
     }
 
-    /**
-     * 播→停下降沿的来源判定（状态本身分不清谁停的，只能靠路由相关性）：
-     * - 本控制器刚因耳机消失下发的暂停：不算手动，续播资格保留；
-     * - 耳机路由已消失时的停播：多半是系统 noisy 抢先暂停，
-     *   分不清就不猜，保留 noisy 宽限（功能本职）；
-     * - 路由还在就停了：用户手动暂停（或定时停播/焦点被永久抢走，
-     *   同样是「别擅自续播」的意图）→ [EarPresenceLogic.onManualPause]，
-     *   清资格并压掉紧随其后拔耳机时的 noisy 宽限误判。
-     */
+    /** 播→停下降沿的来源判定（状态本身分不清谁停的，只能靠路由相关性）：本控制器刚因耳机消失下发的暂停：不算手动，续播资格保留；
+     * 耳机路由已消失时的停播：多半是系统 noisy 抢先暂停，分不清就不猜。 */
     private fun onPlayingStopped() {
         when {
             expectSelfPause -> expectSelfPause = false
@@ -443,18 +410,7 @@ data class AirGestureState(
     val motionFraction: Float = 0f,
 )
 
-/**
- * 隔空挥手切歌：前摄低分辨率帧差（判定见 [WaveGestureDetector]）。
- *
- * 省电/隐私设计：只在用户停留在手势设置页且开关打开时运行
- * （界面 DisposableEffect 进页 start、退页 stop），不做后台
- * 常开前摄——既耗电发热，系统对后台相机也有限制。帧只在
- * 内存里算质心，不保存、不上传、不显示预览。320×240 YUV
- * 降采样到 64×48、约 10fps 处理，单帧几千次整数运算。
- *
- * 方向以用户视角为准（前摄镜像校正）：向右挥 = 下一首，
- * 向左挥 = 上一首；不同机型传感器方向可能有差异，真机为准。
- */
+/** 隔空挥手切歌：前摄低分辨率帧差（判定见 [WaveGestureDetector]）。 */
 @Singleton
 class AirGestureController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -584,9 +540,8 @@ class AirGestureController @Inject constructor(
                 listOf(reader.surface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
-                        // stop 后迟到的配置回调：自闭会话，不复活已停的相机
-                        // （旧代码直接赋值 session 并起 repeating request，
-                        // 退页后相机可能继续工作、running 却显示 false）
+                        // stop 后迟到的配置回调：自闭会话，不复活已停的相机（旧代码直接赋值 session 并起
+                        // repeating request，退页后相机可能继续工作、running 却显示 false）
                         val current = s.takeIf { gen == generation } ?: run {
                             runCatching { s.close() }
                             return
@@ -737,13 +692,8 @@ data class TempoRampState(
     val message: String? = null,
 )
 
-/**
- * 变速训练调度：按 [TempoRampPlan] 曲线逐 tick 下发瞬时倍速
- * （不落盘，见 MusicPlayer.setSpeedTransient），到点用
- * setSpeed 提交目标速度保持；取消恢复训练前倍速。
- * 训练中用户手动改倍速 = 接管，训练自动取消且不覆盖用户值
- * （切歌时引擎按持久倍速恢复的那一帧不算手动接管）。
- */
+/** 变速训练调度：按 [TempoRampPlan] 曲线逐 tick 下发瞬时倍速（不落盘，
+ * 见 MusicPlayer.setSpeedTransient），到点用 setSpeed 提交目标速度保持；取消恢复训练前倍速。 */
 @Singleton
 class TempoRampController @Inject constructor(
     private val player: MusicPlayer,
@@ -837,10 +787,8 @@ class TempoRampController @Inject constructor(
         job = null
     }
 
-    /**
-     * 用户手动改倍速判定：当前倍速与上次下发差得多，且不是
-     * 切歌帧（切歌时引擎按持久倍速恢复，下一 tick 重新下发）。
-     */
+    /** 用户手动改倍速判定：当前倍速与上次下发差得多，且不是切歌帧（切歌时引擎按持久倍速恢复，
+     * 下一 tick 重新下发）。 */
     private fun userTookOver(): Boolean {
         val key = songKey()
         if (key != lastSongKey) {

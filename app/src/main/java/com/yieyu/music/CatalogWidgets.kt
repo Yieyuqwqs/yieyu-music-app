@@ -53,21 +53,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.yieyu.core.ui.highlightCombinedClickable
 
-/**
- * 目录类页面（发现 / 歌单 / 专辑 / 歌手）共用的几个小部件。
- *
- * 抽出来的理由很实际：四个页面的行样式必须完全一致，各写一遍迟早会飘
- * （右一个小圆角、左一个字号），而这类不一致用户一眼就能看出来。
- */
+/** 目录类页面（发现 / 歌单 / 专辑 / 歌手）共用的几个小部件。抽出来的理由很实际：四个页面的行样式必须完全一致，
+ * 各写一遍迟早会飘（右一个小圆角、左一个字号），而这类不一致用户一眼就能看出来。 */
 
 /** 歌曲身份键：同 id 不同平台是两首歌，收藏/高亮/去重都按这个比 */
 internal fun Song.identityKey(): String = "${source.name}:$id"
 
-/**
- * 列表高亮只需要「当前是哪首 + 在不在播 + 在不在缓冲」三件事。
- * 从 [PlaybackState] 里 map 出来再 distinctUntilChanged，position 每秒跳动
- * 不会让整个列表跟着重组（以前 Library 整页收集 state 就是这个毛病）。
- */
+/** 列表高亮只需要「当前是哪首 + 在不在播 + 在不在缓冲」三件事。 */
 internal data class NowPlaying(
     val key: String? = null,
     /** isPlaying || playWhenReady：缓冲/焦点暂停时也算「正在播这首」 */
@@ -94,10 +86,8 @@ internal fun rememberNowPlaying(playbackState: StateFlow<PlaybackState>): NowPla
     return nowPlaying
 }
 
-/**
- * [SongActionsSheet] 的接线助手：各列表只管「哪首歌的菜单开着」，
- * 回调统一是 (Song) -> Unit，这里适配成 sheet 的无参回调；传 null 的项不显示。
- */
+/** [SongActionsSheet] 的接线助手：各列表只管「哪首歌的菜单开着」，回调统一是 (Song) -> Unit，
+ * 这里适配成 sheet 的无参回调；传 null 的项不显示。 */
 @Composable
 internal fun SongActionsHost(
     song: Song?,
@@ -185,14 +175,7 @@ internal fun SimpleTopBar(
     }
 }
 
-/**
- * 一行的歌曲条目（目录页统一用这个）。
- *
- * - [onClickMore] 非 null 时行尾出现 ⋯，长按整行也打开同一个菜单；
- * - [highlighted] 是正在播这首（标题变色 + 长标题跑马灯），
- *   [buffering] 时封面右下角转一个小 spinner；
- * - 行尾图标视觉 18dp、触控区 48dp（以前 36dp 很容易误触到整行播放）。
- */
+/** 一行的歌曲条目（目录页统一用这个）。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SongLine(
@@ -395,10 +378,8 @@ internal fun CoverTile(
     }
 }
 
-/**
- * VM 的 message/messageSeq -> Snackbar：展示完才 consume，
- * 序号作 key 保证同文案连发两次也能再弹一次。
- */
+/** VM 的 message/messageSeq -> Snackbar：展示完才 consume，
+ * 序号作 key 保证同文案连发两次也能再弹一次。 */
 @Composable
 internal fun SnackbarMessageEffect(
     message: String?,
@@ -452,10 +433,8 @@ internal fun SectionLabel(text: String) {
     )
 }
 
-/**
- * 收藏切换 + 取消收藏时的撤销条（目录类页面共用）。
- * [wasFavorite] 必须在切换前由调用方按自己的状态源判定，切换后就判不准了。
- */
+/** 收藏切换 + 取消收藏时的撤销条（目录类页面共用）。[wasFavorite] 必须在切换前由调用方按自己的状态源判定，
+ * 切换后就判不准了。 */
 internal fun CoroutineScope.toggleFavoriteWithUndo(
     hostState: SnackbarHostState,
     song: Song,

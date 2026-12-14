@@ -31,14 +31,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.launch
 
-/**
- * 字体选择：全 App 字体 + 歌词字体单独选（歌词在 APP 内歌词页选，默认跟随全局）。
- *
- * 全部完整字库不子集化：包内不带字体，五款首次选中时从官方源
- * 下载完整文件（带进度、SHA-256 校验、失败提示），下载后离线可用、
- * 可删除释放空间。预览用字体本身渲染（未下载的显示系统字体 + 大小标注）。
- * 均为 SIL OFL 1.1 开源可商用，许可证在 assets/licenses。
- */
+/** 字体选择：全 App 字体 + 歌词字体单独选（歌词在 APP 内歌词页选，默认跟随全局）。 */
 @HiltViewModel
 class FontSettingsViewModel @Inject constructor(
     private val repository: ThemeSettingsRepository,

@@ -297,10 +297,8 @@ fun ArtistRoute(
     )
 }
 
-/**
- * 百科块：简介（默认折叠 4 行，点按展开）+ 分节（主要成就/代表作品，
- * 点标题展开）。平台没给百科时如实标注，不拿热门曲凑假百科。
- */
+/** 百科块：简介（默认折叠 4 行，点按展开）+ 分节（主要成就/代表作品，点标题展开）。平台没给百科时如实标注，
+ * 不拿热门曲凑假百科。 */
 @Composable
 private fun ArtistWikiBlock(artist: com.yieyu.core.domain.model.ArtistDetail) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {

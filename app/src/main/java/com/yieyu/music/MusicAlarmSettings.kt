@@ -73,11 +73,8 @@ class MusicAlarmViewModel @Inject constructor(
     fun pool(): List<Song> = SmartPlaylists.pool(library.snapshot.value)
 }
 
-/**
- * 音乐闹钟设置（播放设置 → 音乐闹钟小节）。
- * 权限状态如实展示：通知、全屏通知（Android 14+）；调度走系统闹钟
- * 通道，不需要精确闹钟权限——这点也写明，免得用户去系统设置里找。
- */
+/** 音乐闹钟设置（播放设置 → 音乐闹钟小节）。权限状态如实展示：通知、全屏通知（Android 14+）；调度走系统闹钟通道，
+ * 不需要精确闹钟权限——这点也写明，免得用户去系统设置里找。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MusicAlarmSettingsSection(viewModel: MusicAlarmViewModel = hiltViewModel()) {

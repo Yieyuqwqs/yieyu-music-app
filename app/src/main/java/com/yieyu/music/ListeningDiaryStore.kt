@@ -12,10 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 
-/**
- * 听歌日记落盘：SharedPreferences 一份文本（编解码在 domain）。
- * 只存本机、不上传；写入只发生在用户亲手保存时，不节流问题。
- */
+/** 听歌日记落盘：SharedPreferences 一份文本（编解码在 domain）。只存本机、不上传；
+ * 写入只发生在用户亲手保存时，不节流问题。 */
 @Singleton
 class ListeningDiaryStore @Inject constructor(
     @ApplicationContext context: Context,

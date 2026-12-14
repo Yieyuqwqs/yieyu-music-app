@@ -43,12 +43,7 @@ import com.yieyu.core.ui.CapsuleSlider
 import com.yieyu.core.ui.CapsuleSwitch
 import com.yieyu.core.ui.LocalYieYuTokens
 
-/**
- * 桌面歌词设置（独立 composable，供设置页整合时直接嵌入一个分组）。
- *
- * 开关、悬浮窗权限引导、字号/颜色/背景透明度、锁定模式都在这里；
- * 样式改动经 [DesktopLyricStore] 即时同步到悬浮窗，不用重启。
- */
+/** 桌面歌词设置（独立 composable，供设置页整合时直接嵌入一个分组）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopLyricSettingsSection(modifier: Modifier = Modifier) {

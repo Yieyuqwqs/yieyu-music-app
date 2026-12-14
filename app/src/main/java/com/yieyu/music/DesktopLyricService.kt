@@ -46,33 +46,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-/**
- * 桌面歌词悬浮窗 Service。
- *
- * 为什么独立 Service、不塞进 PlaybackService：
- * - PlaybackService 在 core/player，桌面歌词的样式存储/设置 UI 在 app 层，
- *   塞进去会让 core 反向依赖 app；
- * - 悬浮窗生命周期（权限被收回、用户从通知栏关、锁定穿透）与播放会话无关，
- *   独立启停不影响后台播放与媒体通知；
- * - 前台类型仍用 mediaPlayback：它本质是播放的伴随显示，且避免
- *   specialUse 在新系统上的额外声明/审核面。
- *
- * 数据源：播放状态读 [MusicPlayer]，歌词读共享的 [NowPlayingLyricStore]
- * （与播放页同一份，不重复请求歌词接口）；样式读 [DesktopLyricStore]，
- * 字体族复用主题歌词字体。悬浮窗用原生 View 而非 Compose——
- * overlay 里挂 Compose 需要自己补 Lifecycle/ViewModelStore owner，
- * 两行文字不值得这份复杂度。
- *
- * 行为：无当前曲时摘掉窗口（Service 与通知保留，等下一首）；暂停时保留
- * 显示并变暗、逐字进度冻结；无歌词显示歌名 + 状态行；切歌先清旧行。
- *
- * 触摸模型（真机 bug 修复）：歌词窗**恒**带 FLAG_NOT_TOUCHABLE——
- * 未锁定时也不拦截，歌词底下别的 App 照常可点；唯一可交互的是歌词
- * 上方一个独立的小把手窗（拖动 + 锁定按钮）。锁定后把手窗直接摘掉，
- * 全穿透，解锁走通知栏「解锁」或设置页开关（两条路径都不依赖把手，
- * 不会锁死）。旧实现未锁定时整窗近屏宽、根布局吃全部拖动触摸，
- * 那块区域别的软件点不到，就是这个 bug 的根因。
- */
+/** 桌面歌词悬浮窗 Service。 */
 @AndroidEntryPoint
 class DesktopLyricService : Service() {
 
@@ -212,9 +186,8 @@ class DesktopLyricService : Service() {
                 if (!playback.isPlaying) render()
             }
         }
-        // 逐字上色节拍：只在播放中 20fps 外推（同行只换 span 颜色+
-        // invalidate，见 renderWordedLine）。事件驱动：暂停/无歌时
-        // 节拍协程整体停掉，不再 50ms 空转醒来（服务常驻时尤其耗电）
+        // 逐字上色节拍：只在播放中 20fps 外推（同行只换 span 颜色+ invalidate，
+        // 见 renderWordedLine）。
         scope.launch {
             var tickJob: kotlinx.coroutines.Job? = null
             player.state.map { it.isPlaying }.distinctUntilChanged().collect { playing ->
@@ -245,9 +218,8 @@ class DesktopLyricService : Service() {
         (value * resources.displayMetrics.density).toInt()
 
     private fun buildOverlayViews() {
-        // 歌词窗宽度贴合文本：WRAP_CONTENT + 文本 maxWidth 封顶（长行在
-        // 屏宽内换行），不再占近整屏宽的透明区。gravity 水平居中 + x 为
-        // 相对屏幕中心的偏移：行宽变化时窗口向两侧对称伸缩，中心不动、不跳。
+        // 歌词窗宽度贴合文本：WRAP_CONTENT + 文本 maxWidth 封顶（长行在屏宽内换行），
+        // 不再占近整屏宽的透明区。
         val maxTextWidth = resources.displayMetrics.widthPixels - dp(48f)
         fun lyricLine(): TextView = TextView(this).apply {
             gravity = Gravity.CENTER
@@ -289,9 +261,8 @@ class DesktopLyricService : Service() {
             y = if (style.windowY >= 0) style.windowY else dp(DEFAULT_Y_DP)
         }
 
-        // 把手窗：唯一可交互的小窗（约 36dp 高的半透明胶囊），居中悬在
-        // 歌词上方。左侧拖动区移动两窗，右侧「锁定」点按锁定；锁定后
-        // 整窗摘掉（syncWindows），不留任何可触摸区域。
+        // 把手窗：唯一可交互的小窗（约 36dp 高的半透明胶囊），居中悬在歌词上方。左侧拖动区移动两窗，右侧「锁定」点按锁定；
+        // 锁定后整窗摘掉（syncWindows），不留任何可触摸区域。
         val grip = handleLabel("≡ 拖动").apply {
             contentDescription = "拖动桌面歌词"
             setOnTouchListener { _, event -> onDragTouch(event) }
@@ -355,11 +326,8 @@ class DesktopLyricService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-    /**
-     * 歌词窗 flags：恒 FLAG_NOT_TOUCHABLE（锁定与否都穿透，触摸直达
-     * 底下 App）+ 不抢焦点。锁定与未锁定的区别只在把手窗挂不挂，
-     * 歌词窗本身永不参与触摸分发。
-     */
+    /** 歌词窗 flags：恒 FLAG_NOT_TOUCHABLE（锁定与否都穿透，
+     * 触摸直达底下 App）+ 不抢焦点。锁定与未锁定的区别只在把手窗挂不挂，歌词窗本身永不参与触摸分发。 */
     private fun lyricFlags(): Int =
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -456,11 +424,8 @@ class DesktopLyricService : Service() {
         }
     }
 
-    /**
-     * 把歌词窗位置钳在屏内：x 是相对屏幕中心的偏移，留出把手可抓的
-     * 边距；y 下限给把手留位（把手在歌词上方，歌词贴顶会把把手挤出屏）。
-     * 返回位置是否被改动。旋转/分辨率变化后由 syncWindows 兜底调用。
-     */
+    /** 把歌词窗位置钳在屏内：x 是相对屏幕中心的偏移，留出把手可抓的边距；y 下限给把手留位（把手在歌词上方，
+     * 歌词贴顶会把把手挤出屏）。返回位置是否被改动。旋转/分辨率变化后由 syncWindows 兜底调用。 */
     private fun clampLyricPosition(): Boolean {
         val params = lyricParams ?: return false
         val metrics = resources.displayMetrics
@@ -492,9 +457,7 @@ class DesktopLyricService : Service() {
     private var dragStartWindowX = 0
     private var dragStartWindowY = 0
 
-    // 拖动待应用位置：MOVE 只记最新坐标并预约一帧，帧回调里统一
-    // updateViewLayout 两窗。输入事件率（可达 120Hz+）再高也至多
-    // 每显示帧一次 WindowManager IPC，跟手 1:1 且不排队积压掉帧。
+    // 拖动待应用位置：MOVE 只记最新坐标并预约一帧，帧回调里统一 updateViewLayout 两窗。
     private var pendingDragX = 0
     private var pendingDragY = 0
     private var dragFramePosted = false
@@ -563,11 +526,7 @@ class DesktopLyricService : Service() {
         return false
     }
 
-    /**
-     * 双窗挂载状态的唯一出口：无曲两窗都摘；有曲挂歌词窗，未锁定再挂
-     * 把手窗，锁定摘把手（全穿透）。render 每帧调用也无妨——已挂的窗
-     * 只在位置被钳动时才 updateViewLayout，不逐帧打 WindowManager。
-     */
+    /** 双窗挂载状态的唯一出口：无曲两窗都摘；有曲挂歌词窗，未锁定再挂把手窗，锁定摘把手（全穿透）。 */
     private fun syncWindows() {
         if (stopping || !hasSong) {
             detachLyric()
@@ -704,19 +663,16 @@ class DesktopLyricService : Service() {
             setTextIfChanged(nextView, secondLineText(currentLine, nextLine))
         }
         nextView.setTextColor(withAlpha(style.textArgb, 0.75f))
-        // 双行/极简/卡片：第二行恒 VISIBLE + minLines=1，最后一行无
-        // 下一行时也保留一行高，窗高不塌、当前行不跳。
-        // 单行版式是用户明确选的矮窗，第二行 GONE（切版式时变一次高）。
+        // 双行/极简/卡片：第二行恒 VISIBLE + minLines=1，最后一行无下一行时也保留一行高，窗高不塌、
+        // 当前行不跳。单行版式是用户明确选的矮窗，第二行 GONE（切版式时变一次高）。
         nextView.visibility = secondLineVisibility()
     }
 
     private fun secondLineVisibility(): Int =
         if (style.style == DesktopLyricStyle.SINGLE) View.GONE else View.VISIBLE
 
-    /**
-     * 第二行内容：译文/罗马音优先且当前行有对应文本时显示它，否则下一行。
-     * 歌词显示总开关（译文/罗马音）关掉时同样回退下一行，与播放页同步。
-     */
+    /** 第二行内容：译文/罗马音优先且当前行有对应文本时显示它，否则下一行。歌词显示总开关（译文/罗马音）关掉时同样回退下一行，
+     * 与播放页同步。 */
     private fun secondLineText(
         current: com.yieyu.core.domain.model.LyricLine,
         next: com.yieyu.core.domain.model.LyricLine?,
@@ -735,14 +691,8 @@ class DesktopLyricService : Service() {
         if (view.text?.toString() != text.toString()) view.text = text
     }
 
-    /**
-     * 逐字高亮（节流版）：换行时才构建 Spannable 并 setText 一次
-     * （这也是唯一可能改窗口尺寸的时刻）；同行逐帧只把颜色变了的
-     * 字符 span 原地替换 + invalidate 重绘小窗，不 setText、
-     * 不 relayout、不 updateViewLayout。进度量化到 1/16 步，
-     * 颜色没变的帧连 invalidate 都省。暂停时位置冻结，颜色全不变，
-     * 渲染近乎零成本。
-     */
+    /** 逐字高亮（节流版）：换行时才构建 Spannable 并 setText 一次（这也是唯一可能改窗口尺寸的时刻）；
+     * 同行逐帧只把颜色变了的字符 span 原地替换 + invalidate 重绘小窗。 */
     private fun renderWordedLine(
         view: TextView,
         line: com.yieyu.core.domain.model.LyricLine,

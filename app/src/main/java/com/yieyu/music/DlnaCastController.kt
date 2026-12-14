@@ -45,17 +45,7 @@ data class DlnaCastState(
     val isCasting: Boolean get() = renderer != null
 }
 
-/**
- * DLNA 队列连续投屏控制器（单例，进程级 scope）：
- * 投当前队列 → 轮询远程状态（间隔按离播完远近节流，省电）→
- * 播完判定（[DlnaQueueLogic.EndDetector] 防误跳/防重复跳）→
- * 按主播放器播放模式续播下一首（失效曲有界跳过并明示）→
- * 停投时把本机对齐回远程曲目/进度（误差如实标注）。
- *
- * 投屏开始暂停本机（两边同响不是投屏）；投屏失败恢复本机原播放意图。
- * 页面退出不停投：状态与轮询都在这里，不在 ViewModel 里；
- * 进程被杀则投屏会话结束（电视会播完当前曲停下），不假装能恢复。
- */
+/** DLNA 队列连续投屏控制器单例，进程级 scope：投当前队列 → 轮询远程状态间隔按离播完远近节流。 */
 @Singleton
 class DlnaCastController @Inject constructor(
     @ApplicationContext context: Context,
@@ -137,11 +127,8 @@ class DlnaCastController @Inject constructor(
 
     fun resumeRenderer() = rendererAction("已恢复渲染器播放") { it.play(rendererOf()) }
 
-    /**
-     * 停止投屏并回本机：先尽力采一次新鲜远程进度，再停渲染器，
-     * 本机对齐到远程曲目/进度（远程在播则本机续播，远程暂停则本机
-     * 保持暂停）；采样年龄与缓冲误差写进提示，不假装帧级对齐。
-     */
+    /** 停止投屏并回本机：先尽力采一次新鲜远程进度，再停渲染器，本机对齐到远程曲目/进度（远程在播则本机续播，
+     * 远程暂停则本机保持暂停）；采样年龄与缓冲误差写进提示，不假装帧级对齐。 */
     fun stopCast() {
         val current = _state.value
         val renderer = current.renderer ?: return
@@ -244,11 +231,8 @@ class DlnaCastController @Inject constructor(
         }
     }
 
-    /**
-     * 投队列第 [startIndex] 首；解析/格式/渲染器拒绝时顺延下一首，
-     * 最多试遍整队（有界，不无限跳），跳过的曲目在提示里明示。
-     * 成功返回 true 并启动轮询；全军覆没返回 false 并把原因写进状态。
-     */
+    /** 投队列第 [startIndex] 首；解析/格式/渲染器拒绝时顺延下一首，最多试遍整队（有界，不无限跳），
+     * 跳过的曲目在提示里明示。成功返回 true 并启动轮询；全军覆没返回 false 并把原因写进状态。 */
     private suspend fun castTrack(
         gen: Long,
         renderer: DlnaProtocol.Renderer,
@@ -330,9 +314,8 @@ class DlnaCastController @Inject constructor(
                         },
                 )
             }
-            // 重投全失败但旧会话还留在电视上（点播/续播/换渲染器失败）：
-            // 旧轮询已被代次作废，不恢复的话远程状态冻结、播完也不再续播。
-            // 续播失败时 EndDetector 已闩锁，恢复轮询只刷新状态不重复跳曲。
+            // 重投全失败但旧会话还留在电视上（点播/续播/换渲染器失败）：旧轮询已被代次作废，不恢复的话远程状态冻结、
+            // 播完也不再续播。续播失败时 EndDetector 已闩锁，恢复轮询只刷新状态不重复跳曲。
             _state.value.renderer?.let { startPolling(gen) }
         }
         return false
@@ -372,11 +355,8 @@ class DlnaCastController @Inject constructor(
         scope.launch { castTrack(nextGen, renderer, current.queue, next) }
     }
 
-    /**
-     * 续播轮询：间隔由 [DlnaQueueLogic.pollIntervalMs] 节流
-     * （离播完远查得稀、暂停最稀），连续失败退避并明示可能断开；
-     * 只在投屏激活时跑，停投/换曲即取消，不常驻耗电。
-     */
+    /** 续播轮询：间隔由 [DlnaQueueLogic.pollIntervalMs] 节流（离播完远查得稀、暂停最稀），
+     * 连续失败退避并明示可能断开；只在投屏激活时跑，停投/换曲即取消，不常驻耗电。 */
     private fun startPolling(gen: Long) {
         pollJob?.cancel()
         pollJob = scope.launch {

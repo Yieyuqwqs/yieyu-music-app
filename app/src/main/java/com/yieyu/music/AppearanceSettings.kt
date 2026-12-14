@@ -84,14 +84,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * 外观设置：只有一套完全自定义的主题配置，没有预设主题可选。
- *
- * 滑杆走「本地预览 + debounce 落盘」：拖动时只更新本页的预览状态
- * （滑杆位置/数值/预览框立刻跟手），不每 tick 写 repository——
- * 那会让全 App 跟着重组并每 tick 落盘。松手或停顿 300ms 才提交，
- * 提交后根布局读 repository 生效。
- */
+/** 外观设置：只有一套完全自定义的主题配置，没有预设主题可选。 */
 @HiltViewModel
 class AppearanceViewModel @Inject constructor(
     private val repository: ThemeSettingsRepository,
@@ -311,17 +304,13 @@ class AppearanceViewModel @Inject constructor(
     }
 
     // ---- 滑杆：只改本地预览，debounce/松手才落盘 ----
-    fun setBlur(value: Float) = preview { it.copy(blurRadiusDp = value) }
     fun setScrim(value: Float) = preview { it.copy(scrimAlpha = value) }
     fun setGlass(value: Float) = preview { it.copy(glassAlpha = value) }
     fun setGlassBlur(value: Float) = preview { it.copy(glassBlurRadiusDp = value) }
     fun setBackgroundZoom(value: Float) = preview { it.copy(backgroundZoom = value) }
 
-    /**
-     * 预览框内拖动/双指：pan 是相对预览框宽高的位移分数（拖图右移=焦点左移），
-     * zoomFactor 是双指缩放倍率。走预览+debounce 落盘，拖动中全 App 不逐帧重组，
-     * 松手（commitPreview）或停顿 300ms 后背景按新焦点裁切。
-     */
+    /** 预览框内拖动/双指：pan 是相对预览框宽高的位移分数（拖图右移=焦点左移），
+     * zoomFactor 是双指缩放倍率。 */
     fun adjustBackgroundTransform(panXFraction: Float, panYFraction: Float, zoomFactor: Float) =
         preview { current ->
             val zoom = (current.backgroundZoom * zoomFactor)
@@ -353,11 +342,8 @@ class AppearanceViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 把预览的滑杆字段提交到 repository（落盘 + 全 App 生效）。
-     * 只写滑杆字段，不整表覆盖，避免盖掉预览期间的其它改动；
-     * 提交后若预览已被新拖动替换，不清它。
-     */
+    /** 把预览的滑杆字段提交到 repository（落盘 + 全 App 生效）。只写滑杆字段，不整表覆盖，
+     * 避免盖掉预览期间的其它改动；提交后若预览已被新拖动替换，不清它。 */
     fun commitPreview() {
         commitJob?.cancel()
         commitJob = null
@@ -389,11 +375,8 @@ class AppearanceViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 切换强调色来源。随背景图：用导入时缓存的主色（没有就现提取一次并缓存）；
-     * 随当前封面：只切模式，根布局按当前曲封面提取并应用（每首歌缓存一次）；
-     * 手动：恢复用户自己选的那一色。
-     */
+    /** 切换强调色来源。随背景图：用导入时缓存的主色（没有就现提取一次并缓存）；随当前封面：只切模式，
+     * 根布局按当前曲封面提取并应用（每首歌缓存一次）；手动：恢复用户自己选的那一色。 */
     fun setAccentMode(mode: AccentMode) {
         commitPreview()
         when (mode) {
@@ -459,6 +442,25 @@ class AppearanceViewModel @Inject constructor(
         repository.update { it.copy(playerVideoWallpaperEnabled = value) }
     }
 
+    fun setDynamicWallpaperEnabled(value: Boolean) {
+        commitPreview()
+        repository.update { it.copy(dynamicWallpaperEnabled = value) }
+    }
+
+    fun setDynamicWallpaperPowerSaveEnabled(value: Boolean) {
+        commitPreview()
+        repository.update {
+            it.copy(dynamicWallpaperPowerSaveEnabled = value)
+        }
+    }
+
+    fun setDynamicWallpaperJankDegradeEnabled(value: Boolean) {
+        commitPreview()
+        repository.update {
+            it.copy(dynamicWallpaperJankDegradeEnabled = value)
+        }
+    }
+
     fun resetBackgroundFocus() {
         commitPreview()
         repository.update {
@@ -517,9 +519,8 @@ fun AppearanceSettingsSection(
         }
     }
 
-    // 选图三级兜底自动接力：Photo Picker 失败→SAF OpenDocument→
-    // 文件管理器 ACTION_GET_CONTENT；普通图片必有一条路成功，
-    // 失败提示只是最后保险。launch 抛错与导入失败都触发下一级。
+    // 选图三级兜底自动接力：Photo Picker 失败→SAF OpenDocument→文件管理器
+    // ACTION_GET_CONTENT；普通图片必有一条路成功，失败提示只是最后保险。
     val getContentPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri -> uri?.let { viewModel.importBackground(it) } }
@@ -587,6 +588,17 @@ fun AppearanceSettingsSection(
             viewModel.showMessage("文件选择器打不开，无法选视频")
         }
     }
+    // 动图走背景图导入落盘（GIF/动态 WebP），渲染层按魔数动态播放
+    val animatedPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri -> uri?.let { viewModel.importBackground(it) } }
+    fun launchAnimatedPicker() {
+        try {
+            animatedPicker.launch(arrayOf("image/gif", "image/webp"))
+        } catch (e: Exception) {
+            viewModel.showMessage("文件选择器打不开，无法选动图")
+        }
+    }
 
     // 透明底直接叠自定义背景，不再套厚重玻璃卡
     Column(
@@ -595,18 +607,15 @@ fun AppearanceSettingsSection(
     ) {
         if (part == AppearancePart.THEME) {
             Text(
-                text = "主题完全自己调：背景图、模糊、暗化、玻璃、强调色，改完立刻生效。" +
+                text = "主题完全自己调：背景图、暗化、玻璃、强调色，改完立刻生效。" +
+                    "背景保持清晰不模糊，只歌词字体做景深羽化。" +
                     "没有跟随系统/预设主题，只有一套你自己的配置。",
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.onBackgroundVariant,
             )
 
-            // 背景图预览 + 焦点编辑器：点按定焦点、拖动平移、双指缩放，
-            // 预览用与全 App 背景同一套变换数学（backgroundImageTransform），
-            // 只是预览框宽高比与屏幕不同，裁切范围为近似。
-            // 视频壁纸时预览是首帧海报，焦点/缩放作用于海报层（玻璃采样与
-            // 静态兜底），同样可编辑——以前只认 backgroundImagePath，
-            // 海报预览看着能拖、实际手势根本没挂，是死控件。
+            // 背景图预览 + 焦点编辑器：点按定焦点、拖动平移、双指缩放，预览用与全 App 背景同一套变换数学（
+            // backgroundImageTransform），只是预览框宽高比与屏幕不同，裁切范围为近似。
             val hasBackgroundPreview = settings.backgroundImagePath != null ||
                 settings.backgroundVideoPosterPath != null
             Box(
@@ -691,11 +700,8 @@ fun AppearanceSettingsSection(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
-                // 手势覆盖层必须是预览框最上层子节点：以前 pointerInput 挂在
-                // 父 Box 上、压在 AsyncImage/遮罩/焦点圈/提示字底下，命中链
-                // 先过满框子层，父级手势容易被截走（真机表现为完全点不了/
-                // 拖不动）。覆盖层恒挂载、靠 enabled 开关，不再条件拼
-                // Modifier.then——选图后同页立刻可拖，不依赖修饰符链重建。
+                // 手势覆盖层必须是预览框最上层子节点：以前 pointerInput 挂在父 Box 上、
+                // 压在 AsyncImage/遮罩/焦点圈/提示字底下，命中链先过满框子层，父级手势容易被截走（真机表现为完全点不了/拖不动）。
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -774,6 +780,12 @@ fun AppearanceSettingsSection(
                 ) {
                     Text("视频壁纸")
                 }
+                TextButton(
+                    onClick = { launchAnimatedPicker() },
+                    enabled = !busy,
+                ) {
+                    Text("动图壁纸")
+                }
                 if (settings.backgroundImagePath != null ||
                     settings.backgroundVideoPath != null
                 ) {
@@ -802,6 +814,52 @@ fun AppearanceSettingsSection(
                 checked = settings.playerVideoWallpaperEnabled,
                 onChange = viewModel::setPlayerVideoWallpaperEnabled,
             )
+            AppearanceSwitch(
+                title = "动态壁纸总开关",
+                hint = "关：停视频/动图解码露首帧或静态图，文件保留不删；" +
+                    "开：动态清晰铺满背景",
+                checked = settings.dynamicWallpaperEnabled,
+                onChange = viewModel::setDynamicWallpaperEnabled,
+            )
+            AppearanceSwitch(
+                title = "省电降级静态",
+                hint = "系统省电模式或低电量（<20% 未充电）时暂停动态用首帧；" +
+                    "退后台恒暂停",
+                checked = settings.dynamicWallpaperPowerSaveEnabled,
+                onChange = viewModel::setDynamicWallpaperPowerSaveEnabled,
+            )
+            AppearanceSwitch(
+                title = "掉帧自动降级",
+                hint = "持续掉帧先降到 540p/24，再停动态显首帧；" +
+                    "流畅稳定后逐档恢复，只让壁纸让步不碰播放",
+                checked = settings.dynamicWallpaperJankDegradeEnabled,
+                onChange = viewModel::setDynamicWallpaperJankDegradeEnabled,
+            )
+            // 壁纸占用与清理入口（清除按钮在上方，占用如实报字节）
+            val wallpaperBytes = remember(
+                settings.backgroundImagePath,
+                settings.backgroundVideoPath,
+                settings.backgroundVideoPosterPath,
+            ) {
+                listOf(
+                    settings.backgroundImagePath,
+                    settings.backgroundVideoPath,
+                    settings.backgroundVideoPosterPath,
+                ).sumOf { path ->
+                    path?.let { File(it).takeIf { f -> f.isFile }?.length() }
+                        ?: 0L
+                }
+            }
+            Text(
+                text = when {
+                    wallpaperBytes > 0L ->
+                        "壁纸存储占用约 ${wallpaperBytes / 1024} KB" +
+                            "（清除壁纸即删文件；缓存页可统一清理）"
+                    else -> "未设置壁纸，无存储占用"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onBackgroundVariant,
+            )
             message?.let { msg ->
                 Text(
                     text = msg,
@@ -816,14 +874,7 @@ fun AppearanceSettingsSection(
                 )
             }
 
-            AppearanceSlider(
-                label = "背景模糊",
-                valueText = "${settings.blurRadiusDp.toInt()} dp",
-                value = settings.blurRadiusDp,
-                range = 0f..ThemeSettings.MAX_BLUR_DP,
-                onChange = viewModel::setBlur,
-                onFinished = viewModel::commitPreview,
-            )
+            // 背景不模糊（只糊歌词字体）：不再提供背景模糊滑杆
             AppearanceSlider(
                 label = if (settings.effectiveDarkText) "背景压亮（遮罩）" else "背景暗化（遮罩）",
                 valueText = "${(settings.scrimAlpha * 100).toInt()}%",
@@ -1005,25 +1056,7 @@ private fun AppearanceSwitch(
 
 private fun percent(value: Float): String = "${(value * 100).toInt()}%"
 
-/**
- * 焦点编辑手势：点按落点定焦点、单指拖动平移、双指捏合缩放。
- *
- * 与父级滚动的仲裁（本页嵌在设置子页 LazyColumn 单 item 里）：
- * LazyColumn 的 draggable 只在 Initial pass 读 down（不消费），
- * touch-slop 判定在 Main pass，且 positionChange 已被消费就取消滚动。
- * 旧实现只在 Main pass 消费、还挂在被满框子层压住的父 Box 上，
- * 真机表现为点不了也拖不动；这里改在 Initial pass 按下即消费
- * down/move/up，父级 Main pass 看到的每个位移都已消费，slop 判定
- * 直接取消——预览框内起手必然进编辑，框外滚动不受影响。
- * PressHighlight/滑杆不在预览框命中链内（高亮本身无 pointerInput），
- * 不参与竞争；覆盖层是框内最上层，AsyncImage/遮罩/焦点圈/提示字
- * 都在它下面，不再截走命中。
- *
- * 回调经 rememberUpdatedState 转发、pointerInput 只以 enabled 为键：
- * 不再 pointerInput(Unit) 捕获首帧 lambda，选图/换图后回调恒新。
- * pan/tap 都换算成预览框宽高分数，用手势域自身的 size，
- * 不依赖 onSizeChanged 回写的外部状态（零值/陈旧都会让拖动失效或跳变）。
- */
+/** 焦点编辑手势：点按落点定焦点、单指拖动平移、双指捏合缩放。 */
 @Composable
 private fun Modifier.backgroundFocusGestures(
     enabled: Boolean,
