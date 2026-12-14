@@ -112,4 +112,150 @@ class StemSeparationTest {
                 StemSeparation.estimatedCacheBytes(240_000L),
         )
     }
+
+    @Test
+    fun classifyPrefersLocalThenDownloadedThenOnline() {
+        assertEquals(
+            StemSourceKind.LOCAL_FILE,
+            StemSeparation.classify(isLocalFile = true, hasDownloadedFile = true),
+        )
+        assertEquals(
+            StemSourceKind.LOCAL_FILE,
+            StemSeparation.classify(isLocalFile = true, hasDownloadedFile = false),
+        )
+        assertEquals(
+            StemSourceKind.DOWNLOADED_FILE,
+            StemSeparation.classify(isLocalFile = false, hasDownloadedFile = true),
+        )
+        assertEquals(
+            StemSourceKind.ONLINE_STREAM,
+            StemSeparation.classify(isLocalFile = false, hasDownloadedFile = false),
+        )
+    }
+
+    @Test
+    fun durationCapRejectsOnlyKnownOverlongSongs() {
+        assertNull(StemSeparation.durationProblem(0L))
+        assertNull(StemSeparation.durationProblem(StemSeparation.MAX_DURATION_MS))
+        assertTrue(
+            StemSeparation.durationProblem(StemSeparation.MAX_DURATION_MS + 1)!!
+                .contains("5 分钟"),
+        )
+        assertEquals(13_230_000L, StemSeparation.maxFrames(44_100))
+        assertEquals(0L, StemSeparation.maxFrames(0))
+    }
+
+    @Test
+    fun phaseProgressJoinsPhasesWithoutGaps() {
+        assertEquals(0f, StemSeparation.phaseProgress(StemPhase.HASHING, 0f), 0.001f)
+        assertEquals(
+            StemSeparation.phaseProgress(StemPhase.HASHING, 1f),
+            StemSeparation.phaseProgress(StemPhase.DECODING, 0f),
+            0.001f,
+        )
+        assertEquals(
+            StemSeparation.phaseProgress(StemPhase.SEPARATING, 1f),
+            StemSeparation.phaseProgress(StemPhase.ENCODING, 0f),
+            0.001f,
+        )
+        assertEquals(1f, StemSeparation.phaseProgress(StemPhase.ENCODING, 1f), 0.001f)
+        assertEquals(
+            0.2f,
+            StemSeparation.phaseProgress(StemPhase.DECODING, 2f),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun stemCacheUriAndTitlesAreRecognised() {
+        assertTrue(
+            StemSeparation.isStemCacheUri(
+                "file:///data/files/stem-cache/x/vocals.m4a",
+            ),
+        )
+        assertFalse(
+            StemSeparation.isStemCacheUri("content://media/external/audio/1"),
+        )
+        assertEquals("起风了（人声）", StemSeparation.stemTitle("起风了", StemTrack.VOCALS))
+        assertEquals(
+            "起风了（伴奏）",
+            StemSeparation.stemTitle("起风了", StemTrack.ACCOMPANIMENT),
+        )
+        assertEquals("vocals.m4a", StemTrack.VOCALS.fileName)
+        assertEquals("accompaniment.m4a", StemTrack.ACCOMPANIMENT.fileName)
+        assertNull(StemPlaybackChoice.ORIGINAL.track)
+        assertEquals(StemTrack.VOCALS, StemPlaybackChoice.VOCALS.track)
+    }
+
+    private fun sampleMeta() = StemSeparation.CacheMeta(
+        contentSha256 = "a".repeat(64),
+        modelVersion = StemModelTier.FAST_SPLEETER_2STEM.modelVersion,
+        title = "起风了 \"live\" \\ 测试\n第二行",
+        artist = "买辣椒也用券",
+        durationMs = 261_000L,
+        sampleRate = 44_100,
+        createdAtMs = 1_700_000_000_000L,
+        lastUsedMs = 1_700_000_100_000L,
+        vocalsBytes = 8_621_660L,
+        accompanimentBytes = 8_621_661L,
+        sourceKind = StemSourceKind.DOWNLOADED_FILE,
+    )
+
+    @Test
+    fun metaRoundTripsThroughJsonWithEscapes() {
+        val meta = sampleMeta()
+        assertEquals(meta, StemSeparation.decodeMeta(StemSeparation.encodeMeta(meta)))
+        assertNull(StemSeparation.decodeMeta(""))
+        assertNull(StemSeparation.decodeMeta("{}"))
+        assertNull(StemSeparation.decodeMeta("{\"version\":1}"))
+    }
+
+    @Test
+    fun cacheCompleteRequiresExactStemBytes() {
+        val meta = sampleMeta()
+        assertTrue(
+            StemSeparation.cacheComplete(meta, meta.vocalsBytes, meta.accompanimentBytes),
+        )
+        assertFalse(StemSeparation.cacheComplete(null, 1L, 1L))
+        assertFalse(
+            StemSeparation.cacheComplete(meta, meta.vocalsBytes - 1, meta.accompanimentBytes),
+        )
+        assertFalse(
+            StemSeparation.cacheComplete(meta, meta.vocalsBytes, 0L),
+        )
+        assertFalse(
+            StemSeparation.cacheComplete(
+                meta.copy(version = StemSeparation.META_VERSION + 1),
+                meta.vocalsBytes,
+                meta.accompanimentBytes,
+            ),
+        )
+    }
+
+    @Test
+    fun resampleLinearMatchesHostMeasuredFormula() {
+        // 48k→44.1k 主机真音频镜像同公式：帧数按比例、端点与中点线性插值
+        val input = FloatArray(480 * 2) { it / 960f }
+        val out = StemSeparation.resampleLinear(input, 2, 48_000, 44_100)
+        assertEquals(441 * 2, out.size)
+        assertEquals(input[0], out[0], 0.0001f)
+        assertEquals(input[2], out[2], 0.01f)
+        val mono = StemSeparation.resampleLinear(
+            floatArrayOf(0f, 1f, 0f, -1f), 1, 44_100, 22_050,
+        )
+        assertEquals(2, mono.size)
+        assertEquals(0f, mono[0], 0.0001f)
+        assertEquals(0f, mono[1], 0.0001f)
+        val same = floatArrayOf(0.5f, -0.5f)
+        assertTrue(StemSeparation.resampleLinear(same, 2, 44_100, 44_100) === same)
+        assertTrue(StemSeparation.resampleLinear(same, 2, 0, 44_100) === same)
+    }
+
+    @Test
+    fun cacheBudgetHoldsDozensOfSongs() {
+        assertTrue(
+            StemSeparation.CACHE_BUDGET_BYTES /
+                StemSeparation.estimatedCacheBytes(240_000L) >= 30L,
+        )
+    }
 }

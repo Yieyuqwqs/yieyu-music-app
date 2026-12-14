@@ -70,7 +70,10 @@ internal fun PracticeHearingPage(
             viewModel.consumeMessage()
         }
     }
-    LaunchedEffect(Unit) { viewModel.refreshSystemVolume() }
+    LaunchedEffect(Unit) {
+        viewModel.refreshSystemVolume()
+        viewModel.refreshStemEntry()
+    }
 
     state.message?.let { text ->
         Text(
@@ -108,7 +111,7 @@ internal fun PracticeHearingPage(
 
     // ---------------------------------------------------------- AI 分轨
     SettingsSectionTitle("AI 分轨（插件式）")
-    StemSeparationSection()
+    StemSeparationSection(viewModel, state)
 
     // ---------------------------------------------------------- 练歌模式
     SettingsSectionTitle("练歌模式")

@@ -50,7 +50,7 @@ object CustomSourceModule {
         http: SandboxHttpExecutor,
     ): CustomSourceResolver = CustomSourceResolver(store, http)
 
-    /** 探活执行器：诊断路径专用，复用共享客户端（明文守卫同一把锁） */
+    /** 探活执行器：诊断路径专用，复用共享客户端（探活派生时摘明文守卫对齐真实拉流，封禁校验保留） */
     @Provides
     @Singleton
     fun provideScriptHealthProber(client: OkHttpClient): ScriptHealthProber =

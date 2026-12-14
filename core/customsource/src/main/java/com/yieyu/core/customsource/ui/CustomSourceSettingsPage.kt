@@ -145,7 +145,7 @@ class CustomSourceViewModel @Inject constructor(
         val quality = AudioQuality.HIGH
         val health = try {
             val resolved = resolver.resolveSingleSource(source.id, sample, quality)
-            healthProber.probe(resolved.url, sample, quality)
+            healthProber.probe(resolved.url, resolved.fallbackUrl, sample, quality)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

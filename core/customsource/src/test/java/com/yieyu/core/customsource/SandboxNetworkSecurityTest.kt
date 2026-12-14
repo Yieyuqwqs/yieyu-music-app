@@ -369,6 +369,70 @@ class CustomSourceResolverFallbackTest {
     }
 
     @Test
+    fun resolve_publicHttpUpgradedWithCleartextFallback() = runBlocking {
+        val dir = Files.createTempDirectory("resolver-http-upgrade").toFile()
+        try {
+            val http = MockHttp { SandboxResponse(200, "OK", emptyMap(), "{}") }
+            val store = CustomSourceStore(dir, http)
+            // 真机形态：脚本回网易云 m8 明文直链，与网关同口径升级
+            store.importScript(
+                scriptReturning(
+                    "明文源",
+                    "'http://m8.music.126.net/abc/song.mp3'",
+                    "['128k']",
+                ),
+            )
+            val playUrl = CustomSourceResolver(store, http).resolve(song, AudioQuality.HIGH)!!
+            assertEquals("https://m8.music.126.net/abc/song.mp3", playUrl.url)
+            assertEquals("http://m8.music.126.net/abc/song.mp3", playUrl.fallbackUrl)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolve_localHttpKeptWithoutFallback() = runBlocking {
+        val dir = Files.createTempDirectory("resolver-local-http").toFile()
+        try {
+            val http = MockHttp { SandboxResponse(200, "OK", emptyMap(), "{}") }
+            val store = CustomSourceStore(dir, http)
+            store.importScript(
+                scriptReturning(
+                    "本地源",
+                    "'http://192.168.1.10:1101/song.mp3'",
+                    "['128k']",
+                ),
+            )
+            val playUrl = CustomSourceResolver(store, http).resolve(song, AudioQuality.HIGH)!!
+            assertEquals("http://192.168.1.10:1101/song.mp3", playUrl.url)
+            assertNull(playUrl.fallbackUrl)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolve_httpsKeptWithoutFallback() = runBlocking {
+        val dir = Files.createTempDirectory("resolver-https").toFile()
+        try {
+            val http = MockHttp { SandboxResponse(200, "OK", emptyMap(), "{}") }
+            val store = CustomSourceStore(dir, http)
+            store.importScript(
+                scriptReturning(
+                    "加密源",
+                    "'https://cdn.example.com/song.mp3'",
+                    "['128k']",
+                ),
+            )
+            val playUrl = CustomSourceResolver(store, http).resolve(song, AudioQuality.HIGH)!!
+            assertEquals("https://cdn.example.com/song.mp3", playUrl.url)
+            assertNull(playUrl.fallbackUrl)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun resolve_unrecognizedDeclaredQualityAttemptsVerbatimWord() = runBlocking {
         val dir = Files.createTempDirectory("resolver-quality").toFile()
         try {

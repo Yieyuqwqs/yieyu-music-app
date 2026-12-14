@@ -3770,6 +3770,70 @@ class MpdlScriptHealthGuardTest(unittest.TestCase):
                          .replace("healthprobe", ""))
 
 
+def to_https_mirror(url):
+    """CleartextPolicy.toHttps 镜像：公网 http 升级，本地/https 原样。"""
+    if not url.lower().startswith("http://"):
+        return url
+    host = urlparse(url).hostname or ""
+    if is_local_or_private_host(host):
+        return url
+    return "https://" + url[len("http://"):]
+
+
+class ScriptCleartextUpgradeGuardTest(unittest.TestCase):
+    """脚本直链明文修复：结果边界升级 https + fallback 原 http，
+    探活对齐真实拉流（探升级后地址、http-only 回退、摘基础守卫
+    但封禁地址仍拦）。真机根因：脚本回 http://m8.music.126.net
+    原样进管道，探活被基础 OkHttpClient 的明文守卫盖住放行。"""
+
+    def test_to_https_mirror(self):
+        self.assertEqual(
+            to_https_mirror("http://m8.music.126.net/abc/song.mp3"),
+            "https://m8.music.126.net/abc/song.mp3")
+        self.assertEqual(
+            to_https_mirror("http://192.168.1.10:1101/song.mp3"),
+            "http://192.168.1.10:1101/song.mp3")
+        self.assertEqual(
+            to_https_mirror("http://127.0.0.1:1101/song.mp3"),
+            "http://127.0.0.1:1101/song.mp3")
+        self.assertEqual(
+            to_https_mirror("https://cdn.example.com/song.mp3"),
+            "https://cdn.example.com/song.mp3")
+
+    def test_upgrade_single_source_and_script_boundary(self):
+        policy = src_of(CLEARTEXT_KT)
+        self.assertIn("fun toHttps(url: String): String", policy)
+        self.assertIn("interface CleartextGuard", policy)
+        # 网关口径收回 domain 单点，SourceProtocol 只委托不自写一份
+        protocol = src_of(SOURCE_PROTOCOL_KT)
+        self.assertIn("CleartextPolicy.toHttps(url)", protocol)
+        resolver = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
+                          "core/customsource/CustomSourceResolver.kt")
+        self.assertIn("CleartextPolicy.toHttps(result.url)", resolver)
+        self.assertIn("fallbackUrl = result.url.takeIf { it != https }",
+                      resolver)
+
+    def test_probe_detaches_base_guard_but_keeps_blocklist(self):
+        sandbox = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
+                         "core/customsource/SandboxHttp.kt")
+        self.assertIn("detachCleartextGuard", sandbox)
+        self.assertIn("removeAll { it is CleartextGuard }", sandbox)
+        # 摘守卫不摘封禁：沙箱 validate 与 DNS 解析校验仍在硬化链里
+        self.assertIn("SandboxHttpPolicy.validate(", sandbox)
+        self.assertIn("checkResolvedAddresses", sandbox)
+        guard = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/"
+                       "network/net/CleartextGuard.kt")
+        self.assertIn(": Interceptor, CleartextGuard", guard)
+        probe = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/"
+                       "core/customsource/ScriptHealthProbe.kt")
+        self.assertIn("detachCleartextGuard = true", probe)
+        self.assertIn("viaCleartextFallback", probe)
+        self.assertIn("fallbackUrl: String?", probe)
+        page = src_of(ROOT / "core/customsource/src/main/java/com/yieyu/core/"
+                      "customsource/ui/CustomSourceSettingsPage.kt")
+        self.assertIn("resolved.fallbackUrl", page)
+
+
 class TypedSearchTest(unittest.TestCase):
     """MPDL 搜索结构吸收：四类搜索/能力声明/hasNext/版权标记透传。
 
@@ -5234,6 +5298,55 @@ class BatchBAppSearchUiNativeGuardTest(unittest.TestCase):
         # 搜索分页合并唯一实现：page<=1 只判一次
         self.assertEqual(joined["SearchReducer.kt"].count("page <= 1"), 1)
         self.assertIn("fun <T> mergePage(", joined["SearchReducer.kt"])
+
+
+class StemSeparationWiringGuardTest(unittest.TestCase):
+    """AI 分轨全链接线（2026-12-15）：入口/解码/落盘/切换真接上，
+    过期文案清零，冻结解析拉流层与底栏不被分轨触碰。"""
+
+    APP = ROOT / "app/src/main/java/com/yieyu/music"
+
+    def _src(self, name):
+        return (self.APP / name).read_text(encoding="utf-8")
+
+    def test_entry_progress_cancel_and_switch_wired(self):
+        settings = self._src("StemSettings.kt")
+        self.assertNotIn("入口接入本地歌曲后开放", settings)
+        self.assertIn("分离当前歌曲（人声/伴奏）", settings)
+        self.assertIn("取消分离", settings)
+        self.assertIn("StemPlaybackChoice.entries", settings)
+        self.assertIn("在线歌曲，先下载到本机再回来分离", settings)
+        screen = self._src("PracticeHearingScreen.kt")
+        self.assertIn("StemSeparationSection(viewModel, state)", screen)
+        self.assertIn("viewModel.refreshStemEntry()", screen)
+
+    def test_pipeline_decode_engine_cache_wired(self):
+        separator = self._src("StemSeparator.kt")
+        for token in ("StemAudioDecoder.decode", "StemEngine.separate",
+                      "encodePcmToM4a", "writeMeta", "evictCache",
+                      "lookupCached", "OutOfMemoryError"):
+            self.assertIn(token, separator, token)
+        decoder = self._src("StemAudioDecoder.kt")
+        self.assertIn("MediaExtractor", decoder)
+        self.assertIn("StemSeparation.maxFrames", decoder)
+        store = self._src("StemModelStore.kt")
+        for token in ("completeMeta", "cacheEntries", "evictCache",
+                      "CACHE_BUDGET_BYTES"):
+            self.assertIn(token, store, token)
+
+    def test_viewmodel_resolves_local_and_downloaded(self):
+        vm = self._src("PracticeHearingViewModel.kt")
+        for token in ("downloadedUriFor", "DownloadState.DONE",
+                      "StemSeparation.classify", "playAtPosition",
+                      "cancelStemSeparation", "isStemCacheUri"):
+            self.assertIn(token, vm, token)
+
+    def test_frozen_layers_untouched_by_stem(self):
+        for rel in ("core/player/src/main/java/com/yieyu/core/player/ExoMusicPlayer.kt",
+                    "core/player/src/main/java/com/yieyu/core/player/playback/UrlResolver.kt"):
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("StemSeparator", src, rel)
+            self.assertNotIn("stem-cache", src, rel)
 
 
 if __name__ == "__main__":

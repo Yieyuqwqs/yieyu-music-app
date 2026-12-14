@@ -1,6 +1,7 @@
 package com.yieyu.core.network.net
 
 import com.yieyu.core.domain.repository.RemoteApiSettings
+import com.yieyu.core.domain.util.CleartextGuard
 import com.yieyu.core.domain.util.CleartextPolicy
 import java.io.IOException
 import okhttp3.Interceptor
@@ -16,7 +17,7 @@ class OriginalHostTag(val host: String)
 class CleartextGuardInterceptor(
     private val allowCleartext: () -> Boolean,
     private val keyHeader: () -> String = { "" },
-) : Interceptor {
+) : Interceptor, CleartextGuard {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()

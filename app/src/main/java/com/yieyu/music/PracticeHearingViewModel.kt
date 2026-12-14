@@ -10,10 +10,22 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.yieyu.core.domain.model.DownloadState
+import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.model.StemModelTier
+import com.yieyu.core.domain.model.StemPhase
+import com.yieyu.core.domain.model.StemPlaybackChoice
+import com.yieyu.core.domain.model.StemSeparation
+import com.yieyu.core.domain.model.StemSourceKind
+import com.yieyu.core.domain.model.StemTrack
 import com.yieyu.core.domain.repository.AudioEffectSettings
+import com.yieyu.core.domain.repository.DownloadRepository
+import com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX
+import com.yieyu.core.domain.repository.localUriString
 import com.yieyu.core.domain.util.HearingCare
 import com.yieyu.core.domain.util.LiveMode
 import com.yieyu.core.domain.util.PitchDetection
@@ -47,6 +59,7 @@ class PracticeHearingViewModel @Inject constructor(
     private val player: MusicPlayer,
     private val audioEffectSettings: AudioEffectSettings,
     private val lyricStore: NowPlayingLyricStore,
+    private val downloads: DownloadRepository,
 ) : ViewModel() {
 
     enum class HearingPhase { IDLE, PLAYING_TONE, AWAITING_ANSWER, DONE }
@@ -87,6 +100,15 @@ class PracticeHearingViewModel @Inject constructor(
         val thresholdsSummary: String? = null,
         val personalEqApplied: Boolean = false,
         val message: String? = null,
+        // AI 分轨：当前曲来源/模型/任务/双轨就绪/播放选择
+        val stemKind: StemSourceKind? = null,
+        val stemChecking: Boolean = false,
+        val stemModelReady: Boolean = false,
+        val stemBusyPhase: StemPhase? = null,
+        val stemProgress: Float = 0f,
+        val stemReady: Boolean = false,
+        val stemChoice: StemPlaybackChoice = StemPlaybackChoice.ORIGINAL,
+        val stemError: String? = null,
     )
 
     private val _state = MutableStateFlow(loadInitial())
@@ -106,6 +128,12 @@ class PracticeHearingViewModel @Inject constructor(
     private var recordingPlayer: MediaPlayer? = null
     private var hearingSession: HearingCare.HearingTestSession? = null
     private var toneTrack: AudioTrack? = null
+    private var stemOriginal: Song? = null
+    private var stemSourceUri: Uri? = null
+    private var stemReadyDir: File? = null
+    private var stemSongKey: String? = null
+    private var stemResolveJob: Job? = null
+    private var stemJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -122,6 +150,7 @@ class PracticeHearingViewModel @Inject constructor(
                         hearingCapDb = playback.hearingCapDb,
                     )
                 }
+                onSongChanged(playback.currentSong)
             }
         }
         refreshSystemVolume()
@@ -159,6 +188,268 @@ class PracticeHearingViewModel @Inject constructor(
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
     private fun message(text: String) = _state.update { it.copy(message = text) }
+
+    // ------------------------------------------------------------ AI 分轨
+
+    private fun songKey(song: Song): String = "${song.source.name}|${song.id}"
+
+    private fun stemSongId(track: StemTrack): String? =
+        stemReadyDir?.let {
+            LOCAL_SONG_ID_PREFIX +
+                Uri.fromFile(StemModelStore.stemFile(it, track)).toString()
+        }
+
+    /** 当前曲变化时判定分轨入口：本地/已下载给分离入口，在线如实说明先下载。 */
+    private fun onSongChanged(song: Song?) {
+        val key = song?.let { songKey(it) }
+        val playingTrack = StemTrack.entries.firstOrNull { track ->
+            song != null && song.id == stemSongId(track)
+        }
+        when {
+            key == stemSongKey -> Unit
+            playingTrack != null -> {
+                stemSongKey = key
+                _state.update {
+                    it.copy(
+                        stemChoice = StemPlaybackChoice.entries
+                            .first { choice -> choice.track == playingTrack },
+                    )
+                }
+            }
+            song != null && stemOriginal?.let { songKey(it) } == key -> {
+                stemSongKey = key
+                _state.update {
+                    it.copy(stemChoice = StemPlaybackChoice.ORIGINAL)
+                }
+            }
+            else -> {
+                stemSongKey = key
+                stemOriginal = song
+                stemSourceUri = null
+                stemReadyDir = null
+                _state.update {
+                    it.copy(
+                        stemKind = null,
+                        stemReady = false,
+                        stemChoice = StemPlaybackChoice.ORIGINAL,
+                        stemError = null,
+                    )
+                }
+                resolveStemEntry(song)
+            }
+        }
+    }
+
+    /** 模型刚下载完/回到本页时重查入口（模型就绪态与缓存命中都可能变）。 */
+    fun refreshStemEntry() {
+        val song = player.state.value.currentSong
+        val original = stemOriginal
+        when {
+            song != null && original != null &&
+                songKey(song) == songKey(original) -> resolveStemEntry(song)
+            else -> {
+                stemSongKey = null
+                onSongChanged(song)
+            }
+        }
+    }
+
+    private fun resolveStemEntry(song: Song?) {
+        stemResolveJob?.cancel()
+        _state.update { it.copy(stemChecking = song != null) }
+        stemResolveJob = song?.let { current ->
+            viewModelScope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    resolveStemSource(current)
+                }
+                resolved.takeIf {
+                    stemOriginal?.let { songKey(it) } == songKey(current)
+                }?.let { applied ->
+                    stemSourceUri = applied.uri
+                    stemReadyDir = applied.readyDir
+                    _state.update {
+                        it.copy(
+                            stemKind = applied.kind,
+                            stemChecking = false,
+                            stemModelReady = applied.modelReady,
+                            stemReady = applied.readyDir != null,
+                            stemError = applied.note,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private data class StemResolved(
+        val kind: StemSourceKind?,
+        val uri: Uri?,
+        val readyDir: File?,
+        val modelReady: Boolean,
+        val note: String?,
+    )
+
+    private suspend fun resolveStemSource(song: Song): StemResolved {
+        val tier = StemModelTier.FAST_SPLEETER_2STEM
+        val modelReady = StemModelStore.isModelReady(context, tier)
+        val localUri = song.localUriString()
+        localUri?.takeIf { StemSeparation.isStemCacheUri(it) }?.let {
+            return StemResolved(
+                kind = null, uri = null, readyDir = null,
+                modelReady = modelReady,
+                note = "正在播放分轨文件；切回原曲后可管理分轨",
+            )
+        }
+        val downloadedUri = localUri?.let { null } ?: downloadedUriFor(song)
+        val kind = StemSeparation.classify(
+            isLocalFile = localUri != null,
+            hasDownloadedFile = downloadedUri != null,
+        )
+        val uri = (localUri ?: downloadedUri)?.let(Uri::parse)
+        val readyDir = uri
+            ?.takeIf { StemSeparation.eligible(kind) }
+            ?.let { StemSeparator.lookupCached(context, it, tier)?.dir }
+        return StemResolved(kind, uri, readyDir, modelReady, note = null)
+    }
+
+    /** 当前在线曲的已下载文件：同平台同 id、任务完成、文件还在才算。 */
+    private fun downloadedUriFor(song: Song): String? {
+        val infos = runCatching { downloads.downloadedFiles() }
+            .getOrDefault(emptyList()).associateBy { it.taskId }
+        return downloads.tasks.value
+            .filter { task ->
+                task.state == DownloadState.DONE &&
+                    task.song.source == song.source &&
+                    task.song.id == song.id
+            }
+            .firstNotNullOfOrNull { task ->
+                infos[task.id]
+                    ?.takeIf { it.exists }
+                    ?.documentUri
+            }
+    }
+
+    fun startStemSeparation() {
+        val song = stemOriginal
+        val uri = stemSourceUri
+        val kind = _state.value.stemKind
+        when {
+            stemJob?.isActive == true -> return
+            song == null -> message("先选一首歌，再分离")
+            uri == null || kind == null || !StemSeparation.eligible(kind) ->
+                message("在线歌曲先下载到本机，再回来分离")
+            !_state.value.stemModelReady ->
+                message("分轨模型未下载完整，先在上方下载模型")
+            else -> {
+                _state.update {
+                    it.copy(
+                        stemBusyPhase = StemPhase.HASHING,
+                        stemProgress = 0f,
+                        stemError = null,
+                    )
+                }
+                stemJob = viewModelScope.launch {
+                    runStemSeparation(song, uri, kind)
+                }
+            }
+        }
+    }
+
+    private suspend fun runStemSeparation(
+        song: Song,
+        uri: Uri,
+        kind: StemSourceKind,
+    ) {
+        try {
+            val outcome = StemSeparator.separate(
+                context = context,
+                song = song,
+                uri = uri,
+                kind = kind,
+                tier = StemModelTier.FAST_SPLEETER_2STEM,
+                protectedDirNames =
+                    setOfNotNull(stemReadyDir?.name),
+            ) { phase, fraction ->
+                _state.update {
+                    it.copy(
+                        stemBusyPhase = phase,
+                        stemProgress =
+                            StemSeparation.phaseProgress(phase, fraction),
+                    )
+                }
+            }
+            when (outcome) {
+                is StemSeparator.Outcome.Success -> {
+                    val stillCurrent =
+                        stemOriginal?.let { songKey(it) } == songKey(song)
+                    outcome.ready.dir.takeIf { stillCurrent }
+                        ?.let { stemReadyDir = it }
+                    _state.update {
+                        it.copy(
+                            stemBusyPhase = null,
+                            stemProgress = 1f,
+                            stemReady = it.stemReady || stillCurrent,
+                        )
+                    }
+                    message(
+                        if (outcome.ready.fromCache) {
+                            "《${song.title}》双轨已在缓存，可直接切换人声/伴奏"
+                        } else {
+                            "《${song.title}》分离完成，可切换人声/伴奏"
+                        },
+                    )
+                }
+                is StemSeparator.Outcome.Failure -> _state.update {
+                    it.copy(stemBusyPhase = null, stemError = outcome.message)
+                }
+            }
+        } catch (e: CancellationException) {
+            _state.update { it.copy(stemBusyPhase = null, stemProgress = 0f) }
+            message("已取消分离")
+        }
+    }
+
+    fun cancelStemSeparation() {
+        stemJob?.cancel()
+    }
+
+    /** 原曲/人声/伴奏切换：复用现有播放器播本地分轨文件，保队列与进度。 */
+    fun playStemChoice(choice: StemPlaybackChoice) {
+        val original = stemOriginal ?: return
+        val track = choice.track
+        val target = when {
+            track == null -> original
+            stemReadyDir == null -> {
+                message("双轨还没分离好，先分离这首歌")
+                return
+            }
+            else -> original.copy(
+                id = stemSongId(track) ?: return,
+                title = StemSeparation.stemTitle(original.title, track),
+            )
+        }
+        val playback = player.state.value
+        val queue = playback.queue
+        val index = playback.index
+        val currentInQueue = queue.getOrNull(index)
+        val replaceable = currentInQueue != null &&
+            (songKey(currentInQueue) == songKey(original) ||
+                StemTrack.entries.any { currentInQueue.id == stemSongId(it) })
+        val newQueue = queue.takeIf { replaceable }
+            ?.toMutableList()
+            ?.apply { this[index] = target }
+            ?: listOf(target)
+        track?.takeIf {
+            _state.value.accompanimentOn && !_state.value.karaokeOn
+        }?.let { setAccompaniment(false) }
+        stemReadyDir?.let { dir ->
+            viewModelScope.launch(Dispatchers.IO) {
+                StemModelStore.touch(dir)
+            }
+        }
+        _state.update { it.copy(stemChoice = choice) }
+        player.playAtPosition(target, newQueue, player.positionMs.value)
+    }
 
     // ------------------------------------------------------------ 练歌
 
@@ -715,6 +1006,7 @@ class PracticeHearingViewModel @Inject constructor(
         }
         stopRequested = true
         recordJob?.cancel()
+        stemResolveJob?.cancel()
         stopRecordingPlayback()
         stopTone()
         super.onCleared()

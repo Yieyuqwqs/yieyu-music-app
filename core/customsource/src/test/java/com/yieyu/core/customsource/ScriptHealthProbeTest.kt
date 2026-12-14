@@ -3,6 +3,16 @@ package com.yieyu.core.customsource
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.model.Song
+import com.yieyu.core.domain.util.CleartextGuard
+import com.yieyu.core.domain.util.CleartextPolicy
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -140,6 +150,141 @@ class ScriptHealthProbeTest {
         assertFalse(clean.contains("/a/b.flac"))
         assertTrue(clean.contains("cdn.example.com"))
         assertTrue(clean.contains("timeout"))
+    }
+
+    /** 基础客户端上的明文守卫替身：与 network 的 CleartextGuardInterceptor 同口径
+     * （开关关、公网 http 抛 explain），只多带 [CleartextGuard] 标记供探活摘除。 */
+    private class FakeBaseGuard : Interceptor, CleartextGuard {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val url = chain.request().url
+            if (CleartextPolicy.shouldBlock(url.isHttps, false, url.host)) {
+                throw IOException(CleartextPolicy.explain(url.toString()))
+            }
+            return chain.proceed(chain.request())
+        }
+    }
+
+    /** 终端假应答：记录实际发出的地址，按 handler 给状态/头/体，不联网 */
+    private class FakeTerminal(
+        private val handler: (String) -> Triple<Int, Map<String, String>, ByteArray>,
+    ) : Interceptor {
+        val requested = mutableListOf<String>()
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            requested += request.url.toString()
+            val (code, headers, body) = handler(request.url.toString())
+            val builder = Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message("fake")
+                .body(body.toResponseBody("audio/mpeg".toMediaType()))
+            headers.forEach { (name, value) -> builder.header(name, value) }
+            return builder.build()
+        }
+    }
+
+    private fun proberWith(terminal: FakeTerminal): ScriptHealthProber =
+        ScriptHealthProber(
+            OkHttpClient.Builder()
+                .addInterceptor(FakeBaseGuard())
+                .addNetworkInterceptor(FakeBaseGuard())
+                .addInterceptor(terminal)
+                .build(),
+        )
+
+    private fun audioOk(): Triple<Int, Map<String, String>, ByteArray> = Triple(
+        206,
+        mapOf(
+            "Content-Type" to "audio/mpeg",
+            "Content-Range" to "bytes 0-63/9600000",
+        ),
+        mp3Head(),
+    )
+
+    @Test
+    fun probe_publicHttpNotBlockedByBaseGuard() = runBlocking {
+        // 真机形态：基础守卫开关关着，探活仍须探到明文直链本身
+        val terminal = FakeTerminal { audioOk() }
+        val facts = proberWith(terminal)
+            .probeFacts("http://m8.music.126.net/abc/song.mp3")
+        assertEquals(206, facts.httpCode)
+        assertEquals(
+            listOf("http://m8.music.126.net/abc/song.mp3"),
+            terminal.requested,
+        )
+    }
+
+    @Test
+    fun probe_httpOnlyCdnFallsBackToCleartext() = runBlocking {
+        // https 升级版拉不动、原 http 可播：与真实拉流回退同口径，不判死好结果
+        val terminal = FakeTerminal { url ->
+            if (url.startsWith("https://")) {
+                Triple(403, emptyMap(), ByteArray(0))
+            } else {
+                audioOk()
+            }
+        }
+        val prober = proberWith(terminal)
+        val facts = prober.probeFacts(
+            "https://cdn.example.com/song.mp3",
+            fallbackUrl = "http://cdn.example.com/song.mp3",
+        )
+        assertEquals(206, facts.httpCode)
+        assertTrue(facts.viaCleartextFallback)
+        assertEquals(
+            listOf(
+                "https://cdn.example.com/song.mp3",
+                "http://cdn.example.com/song.mp3",
+            ),
+            terminal.requested,
+        )
+        val health = ScriptHealthScorer.score(facts, song, AudioQuality.HIGH)
+        assertTrue(health.score >= 60)
+        assertTrue(health.detail.contains("回退明文"))
+    }
+
+    @Test
+    fun probe_httpsSuccessSkipsFallback() = runBlocking {
+        val terminal = FakeTerminal { audioOk() }
+        val facts = proberWith(terminal).probeFacts(
+            "https://cdn.example.com/song.mp3",
+            fallbackUrl = "http://cdn.example.com/song.mp3",
+        )
+        assertEquals(206, facts.httpCode)
+        assertFalse(facts.viaCleartextFallback)
+        assertEquals(listOf("https://cdn.example.com/song.mp3"), terminal.requested)
+    }
+
+    @Test
+    fun probe_blockedAddressStillRejectedAfterGuardDetach() = runBlocking {
+        // 摘基础守卫不放行封禁地址：元数据端点在发请求前就被拦
+        val terminal = FakeTerminal { audioOk() }
+        val facts = proberWith(terminal)
+            .probeFacts("http://169.254.169.254/latest/meta-data/")
+        assertEquals(0, facts.httpCode)
+        assertTrue(facts.networkError!!.contains("封禁"))
+        assertTrue(terminal.requested.isEmpty())
+    }
+
+    @Test
+    fun probe_redirectDowngradeToHttpFollowed() = runBlocking {
+        // 真实拉流跟随跨协议重定向，探活同口径
+        val terminal = FakeTerminal { url ->
+            if (url.startsWith("https://")) {
+                Triple(
+                    302,
+                    mapOf("Location" to "http://cdn.example.com/song.mp3"),
+                    ByteArray(0),
+                )
+            } else {
+                audioOk()
+            }
+        }
+        val facts = proberWith(terminal)
+            .probeFacts("https://cdn.example.com/song.mp3")
+        assertEquals(206, facts.httpCode)
+        assertEquals(1, facts.redirectHops)
     }
 
     @Test

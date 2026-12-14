@@ -264,13 +264,8 @@ object SourceProtocol {
     fun isErrorPlaceholder(url: String?): Boolean =
         url.isNullOrBlank() || TextScan.containsErrorPlaceholderMp3(url)
 
-    /** 音频直链统一走 https（公网 CDN 实测同样 206）。 */
-    fun toHttps(url: String): String {
-        if (!url.startsWith("http://", ignoreCase = true)) return url
-        val host = runCatching { java.net.URI(url).host }.getOrNull()
-        if (host != null && CleartextPolicy.isLocalOrPrivateHost(host)) return url
-        return "https://" + url.substring("http://".length)
-    }
+    /** 音频直链统一走 https：口径本体在 domain 的 [CleartextPolicy.toHttps]，网关/直连/脚本三处共用。 */
+    fun toHttps(url: String): String = CleartextPolicy.toHttps(url)
 
     // ------------------------------------------------------------ 音质词汇
 

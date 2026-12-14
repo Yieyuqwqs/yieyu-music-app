@@ -6,6 +6,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.ChannelPlayUrlProvider
 import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.domain.repository.ScriptContentProvider
+import com.yieyu.core.domain.util.CleartextPolicy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -75,15 +76,19 @@ class CustomSourceResolver(
             val result: LxProtocol.ScriptPlayResult,
             val qualityWord: String,
         ) : SourceOutcome {
-            /** 脚本结果 → PlayUrl：ekey/headers/expires 原样进管道，加密仍兜底 */
-            fun playUrl(requested: AudioQuality): PlayUrl = PlayUrl(
-                url = result.url,
-                quality = LxProtocol.qualityOf(qualityWord, requested),
-                expiresAt = result.expiresAtMs,
-                headers = result.headers,
-                encrypted = result.encrypted,
-                ekey = result.ekey,
-            )
+            /** 脚本结果 → PlayUrl：公网 http 与网关同口径升级 https、原链存 fallbackUrl，本地原样。 */
+            fun playUrl(requested: AudioQuality): PlayUrl {
+                val https = CleartextPolicy.toHttps(result.url)
+                return PlayUrl(
+                    url = https,
+                    quality = LxProtocol.qualityOf(qualityWord, requested),
+                    expiresAt = result.expiresAtMs,
+                    headers = result.headers,
+                    encrypted = result.encrypted,
+                    fallbackUrl = result.url.takeIf { it != https },
+                    ekey = result.ekey,
+                )
+            }
         }
         data class Failed(
             val error: CustomSourceException,

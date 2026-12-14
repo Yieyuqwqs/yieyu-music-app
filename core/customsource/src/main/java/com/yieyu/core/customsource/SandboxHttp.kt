@@ -1,5 +1,6 @@
 package com.yieyu.core.customsource
 
+import com.yieyu.core.domain.util.CleartextGuard
 import com.yieyu.core.domain.util.TextScan
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -603,13 +604,21 @@ class OkHttpSandboxExecutor(
 }
 
 /** 沙箱同款硬化客户端脚本请求与脚本探活共用同一把锁：不自动跟重定向逐跳手动校验、NO_COOKIES、
- * 无 authenticator、无 cache、DNS 解析结果过封禁校验防 rebinding。 */
+ * 无 authenticator、无 cache、DNS 解析结果过封禁校验防 rebinding。探活另摘基础明文守卫对齐真实拉流，
+ * 封禁仍由本链的 validate 与 DNS 校验把关，不放行封禁地址。 */
 internal fun OkHttpClient.sandboxHardened(
     remainingMs: Long,
     allowCleartext: () -> Boolean,
+    detachCleartextGuard: Boolean = false,
 ): OkHttpClient {
     val delegateDns = dns
     return newBuilder()
+        .apply {
+            if (detachCleartextGuard) {
+                interceptors().removeAll { it is CleartextGuard }
+                networkInterceptors().removeAll { it is CleartextGuard }
+            }
+        }
         .followRedirects(false)
         .followSslRedirects(false)
         .cookieJar(CookieJar.NO_COOKIES)

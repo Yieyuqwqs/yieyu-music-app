@@ -4,6 +4,7 @@ import android.content.Context
 import com.yieyu.core.domain.model.StemModelFile
 import com.yieyu.core.domain.model.StemModelTier
 import com.yieyu.core.domain.model.StemSeparation
+import com.yieyu.core.domain.model.StemTrack
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -46,6 +47,62 @@ object StemModelStore {
 
     fun clearCache(context: Context): Boolean =
         cacheRoot(context).listFiles()?.all { it.deleteRecursively() } ?: true
+
+    fun stemFile(dir: File, track: StemTrack): File = File(dir, track.fileName)
+
+    fun readMeta(dir: File): StemSeparation.CacheMeta? =
+        File(dir, StemSeparation.META_FILE_NAME)
+            .takeIf { it.isFile }
+            ?.let { runCatching { it.readText() }.getOrNull() }
+            ?.let { StemSeparation.decodeMeta(it) }
+
+    fun writeMeta(dir: File, meta: StemSeparation.CacheMeta) {
+        dir.mkdirs()
+        File(dir, StemSeparation.META_FILE_NAME)
+            .writeText(StemSeparation.encodeMeta(meta))
+    }
+
+    /** 完整缓存才回 meta：半截双轨/字节对不上按无缓存，重新分离覆盖。 */
+    fun completeMeta(dir: File): StemSeparation.CacheMeta? =
+        readMeta(dir)?.takeIf { meta ->
+            StemSeparation.cacheComplete(
+                meta,
+                stemFile(dir, StemTrack.VOCALS).length(),
+                stemFile(dir, StemTrack.ACCOMPANIMENT).length(),
+            )
+        }
+
+    /** 命中/播放时刷新最近使用：meta 与目录 mtime 双写，LRU 据此淘汰。 */
+    fun touch(dir: File, nowMs: Long = System.currentTimeMillis()) {
+        readMeta(dir)?.let { writeMeta(dir, it.copy(lastUsedMs = nowMs)) }
+        dir.setLastModified(nowMs)
+    }
+
+    /** 全部缓存条目：占用按目录实测字节，最近使用取 meta（无 meta 退目录 mtime）。 */
+    fun cacheEntries(context: Context): List<StemSeparation.CacheEntry> =
+        cacheRoot(context).listFiles()
+            ?.filter { it.isDirectory }
+            ?.map { dir ->
+                StemSeparation.CacheEntry(
+                    dirName = dir.name,
+                    bytes = dir.walkTopDown()
+                        .filter { it.isFile }.sumOf { it.length() },
+                    lastUsedMs = readMeta(dir)?.lastUsedMs ?: dir.lastModified(),
+                )
+            }
+            ?: emptyList()
+
+    /** 按预算 LRU 淘汰，[protectedDirNames]（正在播/正在分离）永不删；回实际删掉的目录名。 */
+    fun evictCache(
+        context: Context,
+        protectedDirNames: Set<String>,
+    ): List<String> = StemSeparation.evictionPlan(
+        cacheEntries(context),
+        StemSeparation.CACHE_BUDGET_BYTES,
+        protectedDirNames,
+    ).filter { dirName ->
+        File(cacheRoot(context), dirName).deleteRecursively()
+    }
 
     sealed interface DownloadResult {
         data object Success : DownloadResult

@@ -1,5 +1,8 @@
 package com.yieyu.core.domain.util
 
+/** 明文守卫拦截器的标记：探活派生客户端按此摘除基础守卫（真实拉流不挂守卫，探活对齐），封禁校验不受影响。 */
+interface CleartextGuard
+
 /** 明文 http 策略（纯函数，network 网关请求与 player 直链播放共用同一口径）。 */
 object CleartextPolicy {
 
@@ -76,6 +79,14 @@ object CleartextPolicy {
             h.substringBefore(':').toIntOrNull(16)?.let { value ->
                 (value and 0xFFC0) == 0xFE80 || (value and 0xFE00) == 0xFC00
             } == true
+
+    /** 直链统一走 https（公网 CDN 实测同样 206）；本地/局域网无 https 可升，原样保留。 */
+    fun toHttps(url: String): String = when {
+        !url.startsWith("http://", ignoreCase = true) -> url
+        runCatching { java.net.URI(url).host }.getOrNull()
+            ?.let(::isLocalOrPrivateHost) == true -> url
+        else -> "https://" + url.substring("http://".length)
+    }
 
     /** 给人看的一句话：说明被拦的原因和怎么放行（本地地址不会走到这里） */
     fun explain(url: String): String =

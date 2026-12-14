@@ -3,10 +3,14 @@ package com.yieyu.music
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -19,6 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.StemModelTier
+import com.yieyu.core.domain.model.StemPlaybackChoice
+import com.yieyu.core.domain.model.StemSeparation
+import com.yieyu.core.domain.model.StemSourceKind
+import com.yieyu.core.ui.CapsuleChip
 import com.yieyu.core.ui.HighlightContainer
 import com.yieyu.core.ui.LocalYieYuTokens
 import kotlinx.coroutines.launch
@@ -26,10 +34,13 @@ import kotlinx.coroutines.launch
 /**
  * AI 分轨（插件式）：模型外置下载、不进安装包；只分离本地/已下载歌曲，
  * 结果双轨缓存。推理引擎已随包内置（onnxruntime-mobile），
- * 分离入口接本地歌曲列表前不摆能点的假分离按钮。
+ * 当前歌曲分离入口/进度/取消与原曲·人声·伴奏切换都在本小节。
  */
 @Composable
-internal fun StemSeparationSection() {
+internal fun StemSeparationSection(
+    viewModel: PracticeHearingViewModel,
+    state: PracticeHearingViewModel.UiState,
+) {
     val tokens = LocalYieYuTokens.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -40,8 +51,8 @@ internal fun StemSeparationSection() {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = "把本地/已下载歌曲离线分离成人声与伴奏双轨并缓存，练歌伴奏不再靠中置软掩蔽。" +
-                "模型不随包分发，点选后下载（官方源、哈希校验）；在线歌曲不分离。" +
-                "推理引擎已随包内置，模型下载后即可分离（入口接入本地歌曲后开放）。",
+                "模型不随包分发，点选后下载（官方源、哈希校验）；" +
+                "在线歌曲先下载到本机再分离。整曲分离上限 5 分钟。",
             style = MaterialTheme.typography.bodySmall,
             color = tokens.onBackgroundVariant,
         )
@@ -62,6 +73,7 @@ internal fun StemSeparationSection() {
                             }
                             progress.remove(tier)
                             refreshTick.intValue++
+                            viewModel.refreshStemEntry()
                             if (result is StemModelStore.DownloadResult.Failure) {
                                 errors[tier] = result.message
                             }
@@ -104,6 +116,7 @@ internal fun StemSeparationSection() {
                                 onClick = {
                                     StemModelStore.deleteModel(context, tier)
                                     refreshTick.intValue++
+                                    viewModel.refreshStemEntry()
                                 },
                             ) { Text("删除") }
                         }
@@ -125,6 +138,8 @@ internal fun StemSeparationSection() {
                 }
             }
         }
+        Spacer(Modifier.height(4.dp))
+        StemCurrentSongBlock(viewModel, state)
         val cacheMb = refreshTick.intValue.let {
             StemModelStore.cacheBytes(context) / 1024 / 1024
         }
@@ -133,7 +148,9 @@ internal fun StemSeparationSection() {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "双轨缓存已用 $cacheMb MB（每首约 15 MB，超限自动淘汰最久未用）",
+                text = "双轨缓存已用 $cacheMb MB（每首约 15 MB，上限 " +
+                    "${StemSeparation.CACHE_BUDGET_BYTES / 1024 / 1024} MB，" +
+                    "超限自动淘汰最久未用）",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.onBackgroundVariant,
                 modifier = Modifier.weight(1f),
@@ -151,6 +168,85 @@ internal fun StemSeparationSection() {
             text = "快速档权重为 Deezer Spleeter（MIT），ONNX 转换来自 sherpa-onnx（Apache-2.0）。",
             style = MaterialTheme.typography.bodySmall,
             color = tokens.onBackgroundVariant,
+        )
+    }
+}
+
+/** 当前歌曲分轨入口：来源判定/分离按钮/进度取消/双轨切换，状态全来自 ViewModel。 */
+@Composable
+private fun StemCurrentSongBlock(
+    viewModel: PracticeHearingViewModel,
+    state: PracticeHearingViewModel.UiState,
+) {
+    val tokens = LocalYieYuTokens.current
+    val busyPhase = state.stemBusyPhase
+    SettingsInfoRow(
+        "当前歌曲分轨",
+        when {
+            state.songTitle == null -> "未选歌，先去播一首本地/已下载歌曲"
+            state.stemChecking -> "正在确认这首歌的本机文件…"
+            state.stemKind == StemSourceKind.LOCAL_FILE ->
+                "本地文件，可分离"
+            state.stemKind == StemSourceKind.DOWNLOADED_FILE ->
+                "已下载文件，可分离"
+            state.stemKind == StemSourceKind.ONLINE_STREAM ->
+                "在线歌曲，先下载到本机再回来分离"
+            else -> "暂不可分离"
+        },
+    )
+    when {
+        busyPhase != null -> {
+            Text(
+                text = "${busyPhase.label}中 ${(state.stemProgress * 100).toInt()}%" +
+                    "（整首分离约需一到几分钟，请留在本页，可取消）",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onBackgroundVariant,
+            )
+            LinearProgressIndicator(
+                progress = { state.stemProgress },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            )
+            OutlinedButton(onClick = { viewModel.cancelStemSeparation() }) {
+                Text("取消分离")
+            }
+        }
+        state.stemReady -> {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StemPlaybackChoice.entries.forEach { choice ->
+                    CapsuleChip(
+                        selected = state.stemChoice == choice,
+                        onClick = { viewModel.playStemChoice(choice) },
+                    ) { Text(choice.label) }
+                }
+            }
+            SettingsNote("双轨已就绪，切换保进度；切到人声/伴奏会自动关掉中置消人声，避免叠加处理。")
+        }
+        state.stemKind != null &&
+            StemSeparation.eligible(state.stemKind) -> {
+            Button(
+                onClick = { viewModel.startStemSeparation() },
+                enabled = state.stemModelReady,
+            ) {
+                Text(
+                    if (state.stemModelReady) {
+                        "分离当前歌曲（人声/伴奏）"
+                    } else {
+                        "先下载上方模型再分离"
+                    },
+                )
+            }
+        }
+        else -> Unit
+    }
+    state.stemError?.let { error ->
+        Text(
+            text = error,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(top = 4.dp),
         )
     }
 }

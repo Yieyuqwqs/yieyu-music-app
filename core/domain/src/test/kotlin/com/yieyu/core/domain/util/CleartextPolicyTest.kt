@@ -1,5 +1,6 @@
 package com.yieyu.core.domain.util
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -134,6 +135,37 @@ class CleartextPolicyTest {
         // 非 http(s) / 解析不出 host：拦
         assertTrue(CleartextPolicy.shouldBlockUrl("file:///tmp/song.mp3", true))
         assertTrue(CleartextPolicy.shouldBlockUrl("not a url", true))
+    }
+
+    @Test
+    fun toHttps_upgradesPublicHttpOnly() {
+        // 脚本/网关回的公网 http 直链统一升级（真机形态：网易云 m8 CDN）
+        assertEquals(
+            "https://m8.music.126.net/abc/song.mp3",
+            CleartextPolicy.toHttps("http://m8.music.126.net/abc/song.mp3"),
+        )
+        assertEquals(
+            "https://cdn.example.com/song.mp3?sign=x",
+            CleartextPolicy.toHttps("HTTP://cdn.example.com/song.mp3?sign=x"),
+        )
+        // 本地/局域网没有 https 可升，原样保留
+        assertEquals(
+            "http://127.0.0.1:1101/song.mp3",
+            CleartextPolicy.toHttps("http://127.0.0.1:1101/song.mp3"),
+        )
+        assertEquals(
+            "http://192.168.1.10:1101/song.mp3",
+            CleartextPolicy.toHttps("http://192.168.1.10:1101/song.mp3"),
+        )
+        assertEquals(
+            "http://nas.local/song.mp3",
+            CleartextPolicy.toHttps("http://nas.local/song.mp3"),
+        )
+        // 已是 https 不动
+        assertEquals(
+            "https://cdn.example.com/song.mp3",
+            CleartextPolicy.toHttps("https://cdn.example.com/song.mp3"),
+        )
     }
 
     @Test

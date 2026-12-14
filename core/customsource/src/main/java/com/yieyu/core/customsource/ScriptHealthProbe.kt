@@ -26,6 +26,8 @@ data class ScriptProbeFacts(
     val elapsedMs: Long,
     /** 网络层失败原因（httpCode=0 时） */
     val networkError: String? = null,
+    /** https 升级版拉不动、回退原 http 才探通（与真实拉流回退同口径） */
+    val viaCleartextFallback: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean =
         other is ScriptProbeFacts && httpCode == other.httpCode &&
@@ -34,7 +36,8 @@ data class ScriptProbeFacts(
             totalBytes == other.totalBytes &&
             head.contentEquals(other.head) &&
             elapsedMs == other.elapsedMs &&
-            networkError == other.networkError
+            networkError == other.networkError &&
+            viaCleartextFallback == other.viaCleartextFallback
 
     override fun hashCode(): Int =
         31 * httpCode + head.contentHashCode()
@@ -138,6 +141,8 @@ object ScriptHealthScorer {
         }
         "重定向 ${facts.redirectHops} 跳"
             .takeIf { facts.redirectHops > 0 }?.let(reasons::add)
+        "https 拉不动，回退明文 http 可播"
+            .takeIf { facts.viaCleartextFallback }?.let(reasons::add)
         val clamped = points.coerceIn(0, 100)
         return ScriptHealth(
             score = clamped,
@@ -197,14 +202,38 @@ fun sanitizeHealthDetail(text: String): String {
 class ScriptHealthProber(
     private val client: OkHttpClient,
 ) {
-    suspend fun probe(url: String, song: Song, quality: AudioQuality): ScriptHealth {
-        val facts = probeFacts(url)
+    suspend fun probe(
+        url: String,
+        fallbackUrl: String?,
+        song: Song,
+        quality: AudioQuality,
+    ): ScriptHealth {
+        val facts = probeFacts(url, fallbackUrl)
         return ScriptHealthScorer.score(facts, song, quality)
     }
 
-    suspend fun probeFacts(url: String): ScriptProbeFacts {
+    /** 与真实拉流同顺序：先探升级后的 https，拉不动才探原 http 回退（http-only CDN 不判死好结果）。 */
+    suspend fun probeFacts(
+        url: String,
+        fallbackUrl: String? = null,
+    ): ScriptProbeFacts {
         val startedAt = System.currentTimeMillis()
         val deadlineMs = startedAt + TOTAL_BUDGET_MS
+        val primary = probeOne(url, startedAt, deadlineMs)
+        val fallback = fallbackUrl
+            ?.takeIf { it != url && primary.httpCode !in SUCCESS_CODES }
+            ?: return primary
+        return probeOne(fallback, startedAt, deadlineMs)
+            .takeIf { it.httpCode in SUCCESS_CODES }
+            ?.copy(viaCleartextFallback = true)
+            ?: primary
+    }
+
+    private suspend fun probeOne(
+        url: String,
+        startedAt: Long,
+        deadlineMs: Long,
+    ): ScriptProbeFacts {
         fun facts(networkError: String, hops: Int) = ScriptProbeFacts(
             httpCode = 0,
             redirectHops = hops,
@@ -238,8 +267,9 @@ class ScriptHealthProber(
                 .build()
             val hopClient = client.sandboxHardened(
                 remainingMs = minOf(remainingMs, CALL_TIMEOUT_MS),
-                // 返回直链口径与 validateReturnedUrl 一致放行明文
+                // 返回直链口径与 validateReturnedUrl 一致放行明文；摘基础守卫对齐真实拉流
                 allowCleartext = { true },
+                detachCleartextGuard = true,
             )
             val outcome = try {
                 executeCallCancellable(hopClient.newCall(request)) { response ->
@@ -299,6 +329,8 @@ class ScriptHealthProber(
     }
 
     companion object {
+        /** 与评分口径一致的探通状态码：不在此列才回退原 http */
+        private val SUCCESS_CODES = setOf(200, 206)
         const val MAX_REDIRECTS = 5
         const val HEAD_BYTES = 64 * 1024
         const val CALL_TIMEOUT_MS = 10_000L

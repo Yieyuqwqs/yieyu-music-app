@@ -697,6 +697,71 @@ object AudioTranscoder {
         }
     }
 
+    /**
+     * 整段交织 float PCM 编码落盘 M4A（AI 分轨双轨缓存用）：分片喂编码器，
+     * 待编码队列有界。阻塞式长任务，调用方放 IO 线程；取消在分片间感知，
+     * 半成品文件由调用方删。
+     */
+    suspend fun encodePcmToM4a(
+        interleaved: FloatArray,
+        sampleRate: Int,
+        channels: Int,
+        output: File,
+        aacBitrateBps: Int,
+        onProgress: (Float) -> Unit = {},
+    ) {
+        val format = MediaFormat.createAudioFormat(
+            MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels,
+        ).apply {
+            setInteger(
+                MediaFormat.KEY_AAC_PROFILE,
+                MediaCodecInfo.CodecProfileLevel.AACObjectLC,
+            )
+            setInteger(
+                MediaFormat.KEY_BIT_RATE,
+                TranscodePlanner.clampAacBitrate(aacBitrateBps),
+            )
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+        }
+        val encoder = try {
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+        } catch (e: Exception) {
+            throw IllegalStateException("系统 AAC 编码器不可用，双轨保存不了")
+        }
+        var muxer: MediaMuxer? = null
+        try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            val mux = MediaMuxer(
+                output.absolutePath,
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+            )
+            muxer = mux
+            val sink = AacSink(encoder, mux, sampleRate, channels)
+            val totalFrames = interleaved.size / channels
+            var doneFrames = 0
+            while (doneFrames < totalFrames) {
+                coroutineContext.ensureActive()
+                val take = minOf(ENCODE_SLICE_FRAMES, totalFrames - doneFrames)
+                sink.write(
+                    interleaved.copyOfRange(
+                        doneFrames * channels,
+                        (doneFrames + take) * channels,
+                    ),
+                )
+                doneFrames += take
+                onProgress(doneFrames.toFloat() / totalFrames.coerceAtLeast(1))
+            }
+            sink.finish()
+            onProgress(1f)
+        } finally {
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+        }
+    }
+
     // ------------------------------------------------------------ 铃声安装
 
     /** 能否直接改系统默认铃声（WRITE_SETTINGS 特殊权限） */
@@ -773,6 +838,7 @@ object AudioTranscoder {
     ) : IllegalStateException(message)
 
     private const val TIMEOUT_US = 10_000L
+    private const val ENCODE_SLICE_FRAMES = 44_100
 
     /** 循环上限：防坏文件让编解码死循环（正常文件远达不到） */
     private const val MAX_ITERATIONS = 2_000_000L
