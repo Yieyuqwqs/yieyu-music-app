@@ -7,25 +7,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/**
- * 本地音频指纹（Philips 式频谱差分指纹，纯 Kotlin 本地计算，不联网）。
- *
- * 原理：单声道 PCM 重采样到 11025Hz，2048 点 Hann STFT、hop 128
- * （每 11.6ms 一帧），频谱按 100Hz~5kHz 对数分 33 带，每帧算
- * 「相邻带对数能量差」相对上一帧的变化符号，得到 32 bit 子指纹。
- * 它对增益、码率/编码器差异、轻微时间偏移不敏感（比的是能量差的
- * 变化方向，不是绝对电平），同源不同码率的误码率远低于异曲。
- *
- * 主机原型验证（合成音乐，numpy 镜像同一算法）：同源 MP3 式退化
- * （低通+噪声+增益）相似度约 0.83，严苛退化（强低通+量化+噪声）
- * 约 0.76，0.3s 时间偏移 0.96；异曲约 0.51，同调同节奏不同旋律的
- * 硬负样本约 0.65。据此重复判定阈值取 [MATCH_THRESHOLD] = 0.70，
- * 并要求时长接近（见 [groupDuplicates]）双重把关，避免误删。
- *
- * 边界（如实）：只比对取样窗口内的内容——窗口外不同的版本
- * （如前奏不同、尾奏加长）可能判为重复，所以删除永远要用户确认；
- * 现场版/翻唱与原唱的频谱差结构不同，一般判为不重复。
- */
+/** 本地音频指纹（Philips 式频谱差分指纹，纯 Kotlin 本地计算，不联网）。 */
 object AudioFingerprint {
 
     /** 指纹采样率：分析带宽 5kHz 足够判同源，算力与存储都小 */
@@ -67,12 +49,8 @@ object AudioFingerprint {
         band
     }
 
-    /**
-     * 计算指纹。输入任意采样率的单声道浮点 PCM（-1..1），内部重采样
-     * 到 [SAMPLE_RATE]。样本太短（不足一帧）返回空数组，调用方如实
-     * 标注「无法指纹」而不是当作不重复。
-     * 每帧一个 Int（32 bit 子指纹），16 秒窗口约 1360 个。
-     */
+    /** 计算指纹。输入任意采样率的单声道浮点 PCM（-1..1），内部重采样到 [SAMPLE_RATE]。样本太
+     * 短（不足一帧）返回空数组，调用方如实标注「无法指纹」而不是当作不重复。 */
     fun compute(pcmMono: FloatArray, sampleRate: Int): IntArray {
         if (sampleRate <= 0 || pcmMono.isEmpty()) return IntArray(0)
         val pcm = resample(pcmMono, sampleRate)
@@ -112,11 +90,8 @@ object AudioFingerprint {
         return hashes
     }
 
-    /**
-     * 两份指纹的相似度 0..1（1 = 逐帧一致，异曲约 0.5）。
-     * 在 ±[MAX_OFFSET_FRAMES] 帧内搜索最佳对齐后算误码率；
-     * 任一为空或重叠不足六成返回 0（判不了就不判重复）。
-     */
+    /** 两份指纹的相似度 0..1（1 = 逐帧一致，异曲约 0.5）。在 ±[MAX_OFFSET_FRAMES]
+     * 帧内搜索最佳对齐后算误码率；任一为空或重叠不足六成返回 0（判不了就不判重复）。 */
     fun similarity(a: IntArray, b: IntArray): Float {
         if (a.isEmpty() || b.isEmpty()) return 0f
         val minOverlap = (min(a.size, b.size) * 0.6).toInt()
@@ -149,14 +124,8 @@ object AudioFingerprint {
     /** 片段最短帧数（约 3 秒）：再短区分度不够，宁可不判 */
     const val MIN_SNIPPET_FRAMES = 260
 
-    /**
-     * 在整首参考指纹里找一段查询指纹（听歌识曲：麦克风片段 vs 本地整曲）。
-     * 粗到细两段搜索：先以 4 帧步进、抽样比对定位候选偏移，
-     * 再在候选附近逐帧全量比对取最佳。复杂度约
-     * O(参考帧数/4 × 查询抽样数)，整曲 3 分钟 + 片段 10 秒约 40 万次
-     * bitCount，百首量级在后台线程可接受；不对每首做全偏移全量比对。
-     * 查询太短/参考为空返回 null（判不了就不判，不给假结果）。
-     */
+    /** 在整首参考指纹里找一段查询指纹（听歌识曲：麦克风片段 vs 本地整曲）。粗到细两段搜索：先以 4 帧步进、
+     * 抽样比对定位候选偏移，再在候选附近逐帧全量比对取最佳。 */
     fun matchSnippet(query: IntArray, reference: IntArray): SnippetMatch? {
         if (query.size < MIN_SNIPPET_FRAMES || reference.size < query.size / 2) {
             return null
@@ -237,12 +206,8 @@ object AudioFingerprint {
         val fingerprint: IntArray,
     )
 
-    /**
-     * 把条目按同源分组（并查集传递闭包：A≈B、B≈C 则三者一组）。
-     * 预筛：时长差超过 max(3 秒, 2%) 的不比对——同源不同码率时长
-     * 几乎一致，这一步既省算力也挡住「同名不同版」误判。
-     * 只返回成员 ≥2 的组，组内保持输入顺序。
-     */
+    /** 把条目按同源分组（并查集传递闭包：A≈B、B≈C 则三者一组）。预筛：
+     * 时长差超过 max(3 秒, 2%) 的不比对——同源不同码率时长几乎一致，这一步既省算力也挡住「同名不同版」误判。 */
     fun groupDuplicates(
         entries: List<Entry>,
         threshold: Float = MATCH_THRESHOLD,

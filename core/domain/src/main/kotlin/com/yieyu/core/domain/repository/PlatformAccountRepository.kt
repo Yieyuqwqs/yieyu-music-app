@@ -6,10 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 /** 登录方式：跳转官方网页登录 / 扫码登录，两种都给用户选（按平台能力） */
 enum class PlatformLoginMethod { WEB, QR }
 
-/**
- * 每个平台的登录能力（2026-12-11 调研+匿名实测，见实现注释）。
- * 没有的能力不给按钮，不留假入口。
- */
+/** 每个平台的登录能力（2026-12-11 调研+匿名实测，见实现注释）。没有的能力不给按钮，不留假入口。 */
 data class PlatformLoginCapability(
     val methods: Set<PlatformLoginMethod>,
     /** 行内说明：地区限定 / 实验性 / 无可用路径等如实标注 */
@@ -34,31 +31,16 @@ fun MusicPlatform.loginCapability(): PlatformLoginCapability = when (this) {
 
 enum class PlatformAccountState { LOGGED_OUT, LOGGED_IN, EXPIRED }
 
-/**
- * 登录凭据的用途（2026-12-14 夜雨拍板吸收 MPDL 凭据用途分离）：
- * 每平台两个开关，用户决定登录态能被拿去干什么。
- * - [SYNC_PLAYLISTS] 仅同步歌单：个人歌单拉取/导入，以及搜索完整度
- *   这类账号元数据（QQ 全量搜索）；关掉后同步入口如实报错。
- * - [RESOLVE] 用于解析：直连通道拿登录态取播放直链（QQ musickey、
- *   酷狗 VIP、汽水完整版、哔哩 Hi-Res、JOOX）；关掉后直连按匿名走，
- *   解析序列其余通道（网关/脚本）本就拿不到 cookie，不受影响。
- * 账号探活（昵称/过期标记）是登录态维护本身，不归任一用途门控。
- */
+/** 登录凭据的用途（2026-12-14 夜雨拍板吸收 MPDL 凭据用途分离）：每平台两个开关，
+ * 用户决定登录态能被拿去干什么。 */
 enum class CredentialPurpose { SYNC_PLAYLISTS, RESOLVE }
 
-/**
- * 「用于解析」用途对这个平台是否真有消费方：只有直连解析通道
- * （[MusicPlatform.directPlay]）拿登录态取链。网易云/酷我无直连，
- * 解析走网关/脚本（本就拿不到 cookie），开关拨动无任何效果——
- * 设置页据此不展示可拨开关、明确标注不适用，不留假开关。
- */
+/** 「用于解析」用途对这个平台是否真有消费方：只有直连解析通道（[MusicPlatform.
+ * directPlay]）拿登录态取链。 */
 val MusicPlatform.resolveCredentialApplicable: Boolean get() = directPlay
 
-/**
- * 一平台的凭据用途开关。默认双开 = 现状：登录态此前已用于直连解析
- * 且真机验证过（QQ 直连等），新开关只给用户关的权利，
- * 不悄悄改变已验证行为；用户关掉哪项，哪项立刻按匿名/不可用走。
- */
+/** 一平台的凭据用途开关。默认双开 = 现状：登录态此前已用于直连解析且真机验证过（QQ 直连等），新开关只给用户关的权利，
+ * 不悄悄改变已验证行为；用户关掉哪项，哪项立刻按匿名/不可用走。 */
 data class CredentialUse(
     val allowSyncPlaylists: Boolean = true,
     val allowResolve: Boolean = true,
@@ -81,12 +63,8 @@ data class PlatformAccount(
 /** 登录失败（人话原因，可直接给用户看）；不带 cookie/密钥等敏感内容 */
 class PlatformLoginException(message: String) : Exception(message)
 
-/**
- * 一次扫码登录会话。[qrContent] 是要编码成二维码的文本（本地生成图片），
- * [qrPng] 是平台直接返回的二维码图片（QQ）；两者至少一个非空。
- * [token]/[extra] 是轮询凭据，只活在内存里，不落盘、不进日志、不进 UI；
- * 因实现位于 core:network（跨模块），属性必须 public，调用方不得展示/记录。
- */
+/** 一次扫码登录会话。[qrContent] 是要编码成二维码的文本（本地生成图片），
+ * [qrPng] 是平台直接返回的二维码图片（QQ）；两者至少一个非空。 */
 class QrLoginSession(
     val platform: MusicPlatform,
     val qrContent: String?,
@@ -103,16 +81,7 @@ sealed interface QrPollResult {
     data class Failed(val message: String) : QrPollResult
 }
 
-/**
- * 平台账号登录。
- *
- * 红线：
- * - 密码只进各平台官方页面，本 App 不接触、不保存密码；
- * - 登录 cookie 只加密保存在本机，不上传、不进备份、不写日志；
- * - cookie 只发往平台自有域名，绝不带去解析网关 / CDN；
- * - 登录只解锁客户端直连能力（搜索完整度、个人歌单），
- *   不改变解析服务的 403（cookie 不出设备，网关拿不到）。
- */
+/** 平台账号登录。 */
 interface PlatformAccountRepository {
 
     /** 全部平台账号状态（未登录的平台也在表里） */
@@ -127,10 +96,8 @@ interface PlatformAccountRepository {
     /** 内嵌登录页 提取到的 cookie 串里是否已含该平台的登录关键 cookie */
     fun hasLoginCookie(platform: MusicPlatform, cookieHeader: String): Boolean
 
-    /**
-     * 跳转登录完成：校验并保存 cookie，顺带探昵称。
-     * cookie 里没有登录关键字段时抛 [PlatformLoginException]。
-     */
+    /** 跳转登录完成：校验并保存 cookie，顺带探昵称。cookie 里没有登录关键字段时抛 [
+     * PlatformLoginException]。 */
     suspend fun completeWebLogin(platform: MusicPlatform, cookieHeader: String): PlatformAccount
 
     /** 发起扫码登录；失败抛 [PlatformLoginException] */
@@ -145,12 +112,7 @@ interface PlatformAccountRepository {
     /** 退出：删加密存储（内嵌登录页 cookie 由 UI 层同步清） */
     suspend fun logout(platform: MusicPlatform)
 
-    /**
-     * 登录后「我的歌单」（我喜欢/自建/收藏夹）入口：
-     * 网易云/QQ/酷狗/酷我/哔哩。未登录/不支持的平台抛
-     * [PlatformLoginException]（人话原因）；拿到的是歌单元数据，
-     * 点开走既有歌单导入链路拉曲目（导入本机后可直接播）。
-     */
+    /** 登录后「我的歌单」（我喜欢/自建/收藏夹）入口：网易云/QQ/酷狗/酷我/哔哩。 */
     suspend fun myPlaylists(platform: MusicPlatform): List<OnlinePlaylist>
 
     /** 该平台凭据用途开关（未设置过 = 双开现状，见 [CredentialUse]） */

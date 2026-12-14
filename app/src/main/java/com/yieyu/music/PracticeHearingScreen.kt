@@ -45,11 +45,8 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/**
- * 「练歌与听力」大板块子页：内部分小板块——练歌模式 / 当前和弦 /
- * 现场模式 / 听力保护 / 听力测试个人 EQ，每块只放自己的控件。
- * 没有的功能不摆假开关；判不了/没权限/没结果都如实说。
- */
+/** 「练歌与听力」大板块子页：内部分小板块——练歌模式 / 当前和弦 /现场模式 / 听力保护 / 听力测试个人 EQ，
+ * 每块只放自己的控件。没有的功能不摆假开关；判不了/没权限/没结果都如实说。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PracticeHearingPage(
@@ -108,6 +105,10 @@ internal fun PracticeHearingPage(
             }
         }
     }
+
+    // ---------------------------------------------------------- AI 分轨
+    SettingsSectionTitle("AI 分轨（插件式）")
+    StemSeparationSection()
 
     // ---------------------------------------------------------- 练歌模式
     SettingsSectionTitle("练歌模式")
@@ -439,11 +440,8 @@ private fun PitchCurve(points: List<SingingScorer.CurvePoint>) {
     }
 }
 
-/**
- * K歌大字歌词：当前行大字、下一行预告、上一行淡显。
- * 数据源与播放页共用 NowPlayingLyricStore；没歌词如实显示，
- * 不编造。只收集 positionMs 叶子流，逐 tick 不重组整页。
- */
+/** K歌大字歌词：当前行大字、下一行预告、上一行淡显。数据源与播放页共用 NowPlayingLyricStore；
+ * 没歌词如实显示，不编造。只收集 positionMs 叶子流，逐 tick 不重组整页。 */
 @Composable
 private fun KaraokeBigLyric(viewModel: PracticeHearingViewModel) {
     val tokens = LocalYieYuTokens.current

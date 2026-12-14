@@ -3,22 +3,14 @@ package com.yieyu.core.customsource
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.util.LogRedactor
+import com.yieyu.core.domain.util.asBit
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/**
- * 脚本探活评分（2026-12-14 夜雨拍板吸收 MPDL 结构）：
- * 诊断路径专用——设置/脚本管理里手动触发，串行有界，
- * 绝不进播放热路径；评分只展示，绝不改用户排的脚本顺序。
- *
- * 探活形态：拿样本歌让单个脚本解析出直链，再对直链发一次
- * Range 请求（跟重定向逐跳校验、只读音频头），按真实响应
- * 事实评分：状态码/重定向跳数/内容类型/音频头魔数/总大小与
- * 时长码率合理性/耗时。事实与评分分离：[ScriptHealthScorer]
- * 是纯函数，单测喂真实格式头字节断言。
- */
+/** 脚本探活评分（2026-12-14 夜雨拍板吸收 MPDL 结构）：诊断路径专用——设置/脚本管理里手动触发，串行有界，
+ * 绝不进播放热路径；评分只展示，绝不改用户排的脚本顺序。 */
 
 /** 探活拿到的真实响应事实（评分输入，不含直链本身） */
 data class ScriptProbeFacts(
@@ -85,11 +77,8 @@ object ScriptHealthScorer {
             copyOfRange(0, bytes.size).contentEquals(bytes)
     }
 
-    /**
-     * 评分 0..100（纯函数）：出链且头是真音频、大小与时长码率
-     * 合理、响应快 = 高分；HTTP 失败/非音频头（占位、错误页）
-     * 直接低分。只展示，不参与任何排序/解析决策。
-     */
+    /** 评分 0..100（纯函数）：出链且头是真音频、大小与时长码率合理、响应快 = 高分；HTTP 失败/非音频头（占位、
+     * 错误页）直接低分。只展示，不参与任何排序/解析决策。 */
     fun score(facts: ScriptProbeFacts, song: Song, quality: AudioQuality): ScriptHealth {
         val headKind = sniffHead(facts.head)
         val reasons = mutableListOf<String>()
@@ -132,12 +121,12 @@ object ScriptHealthScorer {
             }
             else -> {
                 val kbps = total * 8.0 / durationSec / 1000.0
-                if (kbps in PLAUSIBLE_KBPS) {
-                    points += 15
-                    reasons += "大小与时长吻合（约 ${kbps.toInt()}kbps）"
-                } else {
-                    reasons += "大小与时长对不上（约 ${kbps.toInt()}kbps，疑似试听/截断）"
-                }
+                val plausible = kbps in PLAUSIBLE_KBPS
+                points += plausible.asBit() * 15
+                reasons += listOf(
+                    "大小与时长对不上（约 ${kbps.toInt()}kbps，疑似试听/截断）",
+                    "大小与时长吻合（约 ${kbps.toInt()}kbps）",
+                )[plausible.asBit()]
             }
         }
         when {
@@ -147,9 +136,8 @@ object ScriptHealthScorer {
             }
             else -> reasons += "响应偏慢 ${facts.elapsedMs}ms"
         }
-        if (facts.redirectHops > 0) {
-            reasons += "重定向 ${facts.redirectHops} 跳"
-        }
+        "重定向 ${facts.redirectHops} 跳"
+            .takeIf { facts.redirectHops > 0 }?.let(reasons::add)
         val clamped = points.coerceIn(0, 100)
         return ScriptHealth(
             score = clamped,
@@ -172,12 +160,8 @@ object ScriptHealthScorer {
     const val FAST_MS = 3_000L
 }
 
-/**
- * 探活 detail 脱敏：异常 message 常带完整签名直链
- * （OkHttp 失败文案含 URL），detail 会落盘展示，完整直链
- * （路径+签名查询串）绝不进 detail。只留 scheme://host，
- * 其余文本过 [LogRedactor] 抹凭据键值。手工扫描不用正则。
- */
+/** 探活 detail 脱敏：异常 message 常带完整签名直链（OkHttp 失败文案含 URL），
+ * detail 会落盘展示，完整直链（路径+签名查询串）绝不进 detail。 */
 fun sanitizeHealthDetail(text: String): String {
     val out = StringBuilder(text.length)
     var index = 0
@@ -208,17 +192,8 @@ fun sanitizeHealthDetail(text: String): String {
     return LogRedactor.redact(out.toString())
 }
 
-/**
- * 直链探活执行器：手动跟重定向（逐跳过返回地址封禁校验，
- * 与脚本返回直链同一把锁）、Range 只读头、不带任何 cookie。
- * 客户端与沙箱请求同款硬化（[sandboxHardened]：DNS 解析结果
- * 封禁校验防 rebinding、NO_COOKIES、Authenticator.NONE）——
- * 此前探活只查主机字面、挂共享客户端默认配置，公网域名解析
- * 到元数据 IP 能绕过，共享客户端将来挂 cookie jar 也会沾上。
- * 一次探活至多 [MAX_REDIRECTS]+1 个请求，总时长预算
- * [TOTAL_BUDGET_MS] 跨跳共享（不是每跳一份 callTimeout），
- * 协程取消真断连接（[executeCallCancellable]），串行由调用方门控。
- */
+/** 直链探活执行器：手动跟重定向（逐跳过返回地址封禁校验，与脚本返回直链同一把锁）、Range 只读头、
+ * 不带任何 cookie。 */
 class ScriptHealthProber(
     private val client: OkHttpClient,
 ) {
@@ -301,9 +276,7 @@ class ScriptHealthProber(
             when (outcome) {
                 is ScriptProbeFacts -> return outcome
                 is RedirectTarget -> {
-                    // 每一跳重新过封禁校验：重定向不能把探活带去
-                    // 元数据端点；撞封禁走事实评分如实归因，
-                    // 不冒充解析失败
+                    // 每一跳重新过封禁校验：重定向不能把探活带去元数据端点；撞封禁走事实评分如实归因，不冒充解析失败
                     current = try {
                         SandboxHttpPolicy.validateReturnedUrl(outcome.url)
                     } catch (e: CustomSourceException) {

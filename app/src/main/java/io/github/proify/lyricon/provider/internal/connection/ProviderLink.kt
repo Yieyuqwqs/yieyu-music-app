@@ -27,14 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArraySet
 
-/**
- * 提供端与中心服务的连接端点。
- *
- * 连接状态由 [ConnectionStateMachine] 统一决策；该类负责把状态转移翻译成实际的
- * Binder 操作（绑定、死亡监听、拆除），并向外提供带重放缓存的 [RemotePlayer]。
- *
- * @property provider 用于连接监听器回调的提供端实例。
- */
+/** 提供端与中心服务的连接端点。 */
 @RequiresApi(Build.VERSION_CODES.O_MR1)
 internal class ProviderLink(
     private val provider: LyriconProvider,
@@ -75,12 +68,8 @@ internal class ProviderLink(
     override val connectionStatus: ConnectionStatus
         get() = machine.status
 
-    /**
-     * 尝试进入连接状态；返回是否真正启动了一次注册。
-     *
-     * 状态机是权威判定：已在连接中或已连接时返回 false，调用方必须据此放弃
-     * 发送注册广播，避免破坏现有连接。
-     */
+    /** 尝试进入连接状态；返回是否真正启动了一次注册。状态机是权威判定：已在连接中或已连接时返回 false，
+     * 调用方必须据此放弃发送注册广播，避免破坏现有连接。 */
     fun beginRegistration(): Boolean {
         return machine.status.isDisconnected() && transition(ConnectionTrigger.REGISTER).status == ConnectionStatus.CONNECTING
     }
@@ -149,12 +138,8 @@ internal class ProviderLink(
     override fun removeConnectionListener(listener: ConnectionListener): Boolean =
         listeners.remove(listener)
 
-    /**
-     * 执行一次状态转移并分发通知。
-     *
-     * 状态与 Binder 操作在同一把锁内完成，保证转移的原子性；
-     * 监听器通知在锁外发往主线程，维持原有回调线程模型。
-     */
+    /** 执行一次状态转移并分发通知。状态与 Binder 操作在同一把锁内完成，保证转移的原子性；监听器通知在锁外发往主线程，
+     * 维持原有回调线程模型。 */
     private fun transition(trigger: ConnectionTrigger): TransitionResult {
         val result = synchronized(transitionLock) {
             val transition = machine.on(trigger, remoteService != null)
@@ -193,11 +178,7 @@ internal class ProviderLink(
             .onFailure { Log.e(TAG, "Failed to disconnect remote service", it) }
     }
 
-    /**
-     * 在主线程向所有监听器分发一次连接通知。
-     *
-     * @param notice 通知类型，null 表示无需分发。
-     */
+    /** 在主线程向所有监听器分发一次连接通知。@param notice 通知类型，null 表示无需分发。 */
     private fun dispatchNotice(notice: ConnectionEvent?) {
         if (notice == null) return
 

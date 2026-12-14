@@ -3,10 +3,8 @@ package com.yieyu.core.domain.repository
 import com.yieyu.core.domain.model.ThemeSettings
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 主题配置的唯一真相源：设置页改、根布局读，同一条 [StateFlow]，
- * 改动即时预览，不用重启、不用手动刷新。
- */
+/** 主题配置的唯一真相源：设置页改、根布局读，同一条 [StateFlow]，改动即时预览，不用重启、
+ * 不用手动刷新。 */
 interface ThemeSettingsRepository {
 
     val settings: StateFlow<ThemeSettings>

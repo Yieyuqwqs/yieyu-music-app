@@ -25,9 +25,8 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-// 桌面 JVM 加载不了 Android 的 native 库：单测时把引擎工件换成同版本的
-// -jvm 工件，这样沙箱逃逸/musicUrl 全链单测能在 CI 上真跑引擎，
-// 而不是只测纯函数、把最危险的那层留给真机碰运气。
+// 桌面 JVM 加载不了 Android 的 native 库：单测时把引擎工件换成同版本的-jvm 工件，
+// 这样沙箱逃逸/musicUrl 全链单测能在 CI 上真跑引擎，而不是只测纯函数、把最危险的那层留给真机碰运气。
 configurations.matching { it.name.endsWith("UnitTestRuntimeClasspath") }.configureEach {
     resolutionStrategy.dependencySubstitution {
         substitute(module("io.github.dokar3:quickjs-kt-android"))

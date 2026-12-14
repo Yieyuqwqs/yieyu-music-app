@@ -6,11 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 版本更新比较：剥 v 前缀与预发布/构建后缀、按段比数字、段数不等补零；
- * 解析不了的版本号一律不算新版（宁可不提示，不能把用户导去装错包）。
- * 网络检查本身不在单测范围（真机/CI 网络不可控）。
- */
+/** 版本更新比较：剥 v 前缀与预发布/构建后缀、按段比数字、段数不等补零；解析不了的版本号一律不算新版（宁可不提示，
+ * 不能把用户导去装错包）。网络检查本身不在单测范围（真机/CI 网络不可控）。 */
 class UpdateCheckerTest {
 
     @Test

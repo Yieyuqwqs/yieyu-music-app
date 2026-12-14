@@ -14,9 +14,6 @@ import com.yieyu.core.domain.repository.ListeningStatsRepository
 import com.yieyu.core.player.OfflineAudioCache
 import com.yieyu.core.player.PlayUrlProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -34,18 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
-/**
- * 智能离线缓存引擎：常听歌（有效播放 ≥3 次）自动下载到
- * [OfflineAudioCache]；播放仍联网优先，本地文件只在联网解析
- * 失败时兜底（见 UrlResolver 旧版口径，不优先本地）。
- *
- * 策略全部走 domain 纯逻辑 [SmartCachePolicy]：候选选择、网络判定
- * （仅 WiFi = 系统非计费标记）、超上限按最久没听淘汰。
- * 触发：启动、听歌统计变化（新歌变常听）、设置变化、网络恢复；
- * 单轮串行下载（一次一首，不抢播放带宽），失败 6 小时内不自动重试
- * （手动「立即缓存」可强制）。取链走与播放同一条 [PlayUrlProvider]
- * 链（直连/网关/自定义源），加密/试听链不缓存并如实记录原因。
- */
+/** 智能离线缓存引擎：常听歌（有效播放 ≥3 次）自动下载到[OfflineAudioCache]；播放仍联网优先，
+ * 本地文件只在联网解析失败时兜底（见 UrlResolver 旧版口径，不优先本地）。 */
 @Singleton
 class SmartCacheManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -226,9 +213,8 @@ class SmartCacheManager @Inject constructor(
                     if (error == null) {
                         done++
                         evictOverLimit(settings)
-                        // 平台只给低档时登记音质仍低于所选档：进 6 小时
-                        // 退避，自动轮次不反复重下同一首；手动「立即
-                        // 缓存」清退避后可再试升级
+                        // 平台只给低档时登记音质仍低于所选档：进 6 小时退避，自动轮次不反复重下同一首；
+                        // 手动「立即缓存」清退避后可再试升级
                         val committed =
                             store.entryForKey(song.source.name, song.id)
                         if (committed == null ||
@@ -283,7 +269,8 @@ class SmartCacheManager @Inject constructor(
         return withContext(Dispatchers.IO) {
             try {
                 part.parentFile?.mkdirs()
-                downloadToFile(
+                // 断点续传：已有 .part 带 Range 续下（见 SmartCacheDownloader）
+                SmartCacheDownloader.download(
                     url = resolved.url,
                     headers = resolved.headers,
                     target = part,
@@ -295,78 +282,17 @@ class SmartCacheManager @Inject constructor(
                     nowMs = System.currentTimeMillis(),
                 )
                 if (entry == null) {
-                    part.delete()
+                    // 登记失败也保留 .part：下轮 416 确认完整后重试登记
                     "「${song.title}」下载不完整，未缓存"
                 } else {
+                    SmartCacheDownloader.clearMeta(part)
                     null
                 }
             } catch (e: CancellationException) {
-                part.delete()
+                // 取消/失败都不删 .part：进度保留，下轮带 Range 续下
                 throw e
             } catch (e: Exception) {
-                part.delete()
                 "「${song.title}」缓存失败：${e.message ?: "网络错误"}"
-            }
-        }
-    }
-
-    /**
-     * 流式下载到文件：跟随重定向（≤5 跳）、带解析请求头防 403、
-     * 超过空间上限直接中止（单首比上限还大缓存了也会被淘汰）。
-     * Content-Length 已知时校验写满，未知时要求非空。
-     */
-    private fun downloadToFile(
-        url: String,
-        headers: Map<String, String>,
-        target: java.io.File,
-        maxBytes: Long,
-    ) {
-        var currentUrl = url
-        var redirects = 0
-        while (true) {
-            val connection = URL(currentUrl).openConnection() as HttpURLConnection
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = false
-            headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
-            try {
-                val code = connection.responseCode
-                if (code in 300..399) {
-                    val location = connection.getHeaderField("Location")
-                        ?: throw IllegalStateException("重定向没有目标地址")
-                    if (++redirects > 5) throw IllegalStateException("重定向次数过多")
-                    currentUrl = URL(URL(currentUrl), location).toString()
-                    continue
-                }
-                if (code !in 200..299) {
-                    throw IllegalStateException("服务器返回 $code")
-                }
-                val total = connection.contentLengthLong
-                if (total > maxBytes) {
-                    throw IllegalStateException("文件超过智能缓存空间上限")
-                }
-                var written = 0L
-                connection.inputStream.use { input ->
-                    FileOutputStream(target).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            written += count
-                            if (written > maxBytes) {
-                                throw IllegalStateException("文件超过智能缓存空间上限")
-                            }
-                            output.write(buffer, 0, count)
-                        }
-                    }
-                }
-                if (written <= 0L) throw IllegalStateException("下载到的是空文件")
-                if (total > 0L && written < total) {
-                    throw IllegalStateException("下载中断（$written/$total 字节）")
-                }
-                return
-            } finally {
-                connection.disconnect()
             }
         }
     }

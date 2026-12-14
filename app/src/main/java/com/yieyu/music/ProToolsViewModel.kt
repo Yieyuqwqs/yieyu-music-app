@@ -91,12 +91,7 @@ data class MetronomeUiState(
     val error: String? = null,
 )
 
-/**
- * 专业工具大板块 ViewModel：歌词情绪曲线 / DJ 双碟 / 调音器+节拍器 /
- * 频谱相位分析仪。重活都在 C++ 内核与各控制器，这里接数据与节流：
- * 分析仪 15fps 轮询、调音器录音线程、节拍器 AudioTrack 拉取线程，
- * 离开页面即停（界面 DisposableEffect 调 stop），不常驻耗电。
- */
+/** 专业工具大板块 ViewModel：歌词情绪曲线 / DJ 双碟 / 调音器+节拍器 /频谱相位分析仪。 */
 @HiltViewModel
 class ProToolsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -244,17 +239,14 @@ class ProToolsViewModel @Inject constructor(
     }
 
     fun stopTuner() {
-        // 只置停止标志、running 由录音循环 finally 复位：立刻置 false 会让
-        // 用户在旧循环退出前重启，旧循环随后把新会话的 running 误清、
-        // 两支 AudioRecord 并存。cancel 也打不断阻塞中的 read，无意义
+        // 只置停止标志、running 由录音循环 finally 复位：立刻置 false 会让用户在旧循环退出前重启，
+        // 旧循环随后把新会话的 running 误清、两支 AudioRecord 并存。
         tunerStopRequested = true
         _tuner.update { it.copy(hz = 0f, clarity = 0f, rms = 0f) }
     }
 
-    /**
-     * 录音线程：44.1k 单声道，4096 帧窗 / 2048 步进喂 C++ YIN
-     * （贝斯低音 E1 也测得到），约 21fps 更新 UI 状态。
-     */
+    /** 录音线程：44.1k 单声道，4096 帧窗 / 2048 步进喂 C++ YIN （贝斯低音 E1 也测得到），
+     * 约 21fps 更新 UI 状态。 */
     private suspend fun runTuner() {
         val sampleRate = 44_100
         val frameSize = 4096
@@ -362,12 +354,7 @@ class ProToolsViewModel @Inject constructor(
 
     private var tapTimesMs: List<Long> = emptyList()
 
-    /**
-     * 点按测 BPM：跟着节拍连点，满 3 下起把测得 BPM 实时设进节拍器
-     * （运行中也不跳拍，内核改参即可）。停顿超过可测间隔上限
-     * （[TunerLogic.tapTempoBpm] 只认 200–2000ms 间隔）视为新一轮，
-     * 只保留最近几下，节奏变了能跟上。
-     */
+    /** 点按测 BPM：跟着节拍连点，满 3 下起把测得 BPM 实时设进节拍器（运行中也不跳拍，内核改参即可）。 */
     fun tapTempo(nowMs: Long = SystemClock.elapsedRealtime()) {
         val continuing = tapTimesMs.lastOrNull()
             ?.let { nowMs - it <= TAP_MAX_GAP_MS } == true
@@ -434,10 +421,8 @@ class ProToolsViewModel @Inject constructor(
         }
     }
 
-    /**
-     * AudioTrack 拉取线程：C++ 内核样本级排程渲染咔哒声，
-     * 这里只搬运 PCM + 约 30fps 回报拍点给 UI 闪烁。
-     */
+    /** AudioTrack 拉取线程：C++ 内核样本级排程渲染咔哒声，
+     * 这里只搬运 PCM + 约 30fps 回报拍点给 UI 闪烁。 */
     private suspend fun runMetronome(core: NativeMetronome) {
         val minBuffer = AudioTrack.getMinBufferSize(
             METRONOME_SAMPLE_RATE,

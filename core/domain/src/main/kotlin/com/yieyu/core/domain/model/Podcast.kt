@@ -1,17 +1,9 @@
 package com.yieyu.core.domain.model
 
-/**
- * 播客 / 有声书模式的纯逻辑：进度记忆、书签、章节。
- *
- * 只对本地文件 / 已下载内容记进度（在线流的「进度」由播放快照管队列，
- * 且直链会过期，播客语义不成立）。条目以歌曲复合键 source|id 为身份，
- * 本地文件的 id 里带 SAF Uri，重启后靠持久授权继续可播。
- *
- * 章节两个来源合并展示：
- * - 内嵌章节：MP3 的 ID3v2 CHAP 帧（[Id3ChapterParser] 解析文件头）；
- * - 手动章节：用户在当前进度加的，存在条目里。
- * 没有内嵌章节的格式（M4B 章节轨等）不猜——界面如实说可手动加。
- */
+import com.yieyu.core.domain.util.asBit
+
+/** 播客 / 有声书模式的纯逻辑：进度记忆、书签、章节。只对本地文件 / 已下载内容记进度（在线流的「进度」由播放快照管队列，
+ * 且直链会过期，播客语义不成立）。 */
 
 /** 书签：某集某时刻的一个标记，可带备注 */
 data class PodcastBookmark(
@@ -27,10 +19,8 @@ data class PodcastChapter(
     val embedded: Boolean = false,
 )
 
-/**
- * 一集的播客记录。[songId] 是完整歌曲 id（本地文件为 local:<uri>），
- * 标题/歌手/时长随条目存，资料库「继续听」列表不用再读文件元数据。
- */
+/** 一集的播客记录。[songId] 是完整歌曲 id（本地文件为 local:<uri>），标题/歌手/时长随条目存，
+ * 资料库「继续听」列表不用再读文件元数据。 */
 data class PodcastEntry(
     val songId: String,
     val title: String,
@@ -46,11 +36,8 @@ data class PodcastEntry(
 ) {
     /** 听了多少 0..1；时长未知为 0，不编造百分比 */
     val progressFraction: Float
-        get() = if (durationMs > 0L) {
-            (progressMs.toFloat() / durationMs).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
+        get() = (progressMs.toFloat() / durationMs.coerceAtLeast(1L))
+            .coerceIn(0f, 1f).takeIf { durationMs > 0L } ?: 0f
 }
 
 object PodcastLogic {
@@ -66,20 +53,14 @@ object PodcastLogic {
     const val MAX_CHAPTERS = 500
     const val MAX_ENTRIES = 200
 
-    /**
-     * 续播决策：返回应 seek 到的位置，null = 从头播。
-     * 时长未知（0）时只要进度够深就续——本地文件时长一般读得到，
-     * 读不到时续播仍比从头好，ExoPlayer 会钳制越界 seek。
-     */
-    fun resumePositionMs(entry: PodcastEntry?): Long? {
-        if (entry == null || entry.finished) return null
-        val progress = entry.progressMs
-        if (progress < MIN_RESUME_MS) return null
-        if (entry.durationMs > 0L && progress >= entry.durationMs - FINISH_TAIL_MS) {
-            return null
-        }
-        return progress
-    }
+    /** 续播决策：返回应 seek 到的位置，null = 从头播。时长未知（0）时只要进度够深就续——本地文件时长一般读得到，
+     * 读不到时续播仍比从头好，ExoPlayer 会钳制越界 seek。 */
+    fun resumePositionMs(entry: PodcastEntry?): Long? =
+        entry?.takeIf {
+            !it.finished && it.progressMs >= MIN_RESUME_MS &&
+                !(it.durationMs > 0L &&
+                    it.progressMs >= it.durationMs - FINISH_TAIL_MS)
+        }?.progressMs
 
     /** 某位置是否算播完（进度落盘时据此清零 + 标记） */
     fun isFinishedAt(positionMs: Long, durationMs: Long): Boolean =
@@ -89,63 +70,59 @@ object PodcastLogic {
     fun addBookmark(
         bookmarks: List<PodcastBookmark>,
         bookmark: PodcastBookmark,
-    ): List<PodcastBookmark> {
-        if (bookmarks.size >= MAX_BOOKMARKS) return bookmarks
-        if (bookmarks.any { kotlin.math.abs(it.positionMs - bookmark.positionMs) < 1_000L }) {
-            return bookmarks
-        }
-        return (bookmarks + bookmark.copy(note = bookmark.note.trim().take(80)))
+    ): List<PodcastBookmark> =
+        (bookmarks + bookmark.copy(note = bookmark.note.trim().take(80)))
             .sortedBy { it.positionMs }
-    }
+            .takeIf {
+                bookmarks.size < MAX_BOOKMARKS && bookmarks.none {
+                    kotlin.math.abs(it.positionMs - bookmark.positionMs) < 1_000L
+                }
+            } ?: bookmarks
 
     /** 加手动章节：同起点 ±1s 内已有章节（手动或内嵌）则不加，避免列表里两个同点 */
     fun addChapter(
         chapters: List<PodcastChapter>,
         chapter: PodcastChapter,
         embedded: List<PodcastChapter> = emptyList(),
-    ): List<PodcastChapter> {
-        if (chapters.size >= MAX_CHAPTERS) return chapters
-        val all = chapters + embedded
-        if (all.any { kotlin.math.abs(it.startMs - chapter.startMs) < 1_000L }) {
-            return chapters
-        }
-        return (chapters + chapter.copy(
+    ): List<PodcastChapter> =
+        (chapters + chapter.copy(
             title = chapter.title.trim().take(80).ifBlank { "章节" },
             embedded = false,
         )).sortedBy { it.startMs }
-    }
+            .takeIf {
+                chapters.size < MAX_CHAPTERS && (chapters + embedded).none {
+                    kotlin.math.abs(it.startMs - chapter.startMs) < 1_000L
+                }
+            } ?: chapters
 
     /** 内嵌 + 手动合并排序（同点去重，内嵌优先——它是文件自带的事实） */
     fun mergeChapters(
         embedded: List<PodcastChapter>,
         manual: List<PodcastChapter>,
     ): List<PodcastChapter> {
-        val merged = mutableListOf<PodcastChapter>()
-        for (chapter in (embedded + manual).sortedBy { it.startMs }) {
-            if (merged.none { kotlin.math.abs(it.startMs - chapter.startMs) < 1_000L }) {
-                merged += chapter
+        return (embedded + manual).sortedBy { it.startMs }
+            .fold(mutableListOf<PodcastChapter>()) { merged, chapter ->
+                merged.also {
+                    chapter.takeIf {
+                        merged.none {
+                            kotlin.math.abs(it.startMs - chapter.startMs) < 1_000L
+                        }
+                    }?.let(merged::add)
+                }
             }
-        }
-        return merged
     }
 
     /** 当前所在章节下标；还没到第一章为 -1 */
     fun chapterIndexAt(chapters: List<PodcastChapter>, positionMs: Long): Int =
         chapters.indexOfLast { it.startMs <= positionMs }
 
-    /**
-     * 「上一章」目标：本章已播超过 3 秒先回本章开头（播客 App 通例），
-     * 否则去上一章；没有上一章回 0。
-     */
+    /** 「上一章」目标：本章已播超过 3 秒先回本章开头（播客 App 通例），否则去上一章；没有上一章回 0。 */
     fun previousChapterTargetMs(chapters: List<PodcastChapter>, positionMs: Long): Long {
         val index = chapterIndexAt(chapters, positionMs)
-        if (index < 0) return 0L
-        val currentStart = chapters[index].startMs
-        return if (positionMs - currentStart > 3_000L) {
-            currentStart
-        } else {
-            chapters.getOrNull(index - 1)?.startMs ?: 0L
-        }
+        return chapters.getOrNull(index)?.let { current ->
+            current.startMs.takeIf { positionMs - it > 3_000L }
+                ?: chapters.getOrNull(index - 1)?.startMs ?: 0L
+        } ?: 0L
     }
 
     /** 「下一章」目标；已在最后一章为 null（按钮禁用，不假装能跳） */
@@ -159,13 +136,7 @@ object PodcastLogic {
         entries.sortedByDescending { it.updatedAtMs }.take(MAX_ENTRIES)
 }
 
-/**
- * 条目表 ↔ 单串文本的编解码（SharedPreferences 一键存整表）。
- *
- * 格式：一行一条，字段以 \t 分隔，文本字段做 % 转义（% \t \n \r），
- * 书签/章节是行内子字段（; 分隔条目、, 分隔字段，文本同样转义）。
- * 纯 Kotlin 可单测；坏行跳过不整表作废——一份记录坏了不该丢全部进度。
- */
+/** 条目表 ↔ 单串文本的编解码（SharedPreferences 一键存整表）。 */
 object PodcastEntryCodec {
 
     fun encode(entries: List<PodcastEntry>): String =
@@ -176,7 +147,7 @@ object PodcastEntryCodec {
                 escape(entry.artist),
                 entry.durationMs.toString(),
                 entry.progressMs.toString(),
-                if (entry.finished) "1" else "0",
+                entry.finished.asBit().toString(),
                 entry.updatedAtMs.toString(),
                 entry.bookmarks.joinToString(";") { bookmark ->
                     "${bookmark.positionMs},${bookmark.createdAtMs},${escape(bookmark.note)}"
@@ -187,26 +158,24 @@ object PodcastEntryCodec {
             ).joinToString("\t")
         }
 
-    fun decode(raw: String?): List<PodcastEntry> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return raw.split('\n').mapNotNull { line ->
-            val fields = line.split('\t')
-            if (fields.size < 9) return@mapNotNull null
-            val songId = unescape(fields[0])
-            if (songId.isBlank()) return@mapNotNull null
-            PodcastEntry(
-                songId = songId,
-                title = unescape(fields[1]),
-                artist = unescape(fields[2]),
-                durationMs = fields[3].toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
-                progressMs = fields[4].toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
-                finished = fields[5] == "1",
-                updatedAtMs = fields[6].toLongOrNull() ?: 0L,
-                bookmarks = decodeBookmarks(fields[7]),
-                chapters = decodeChapters(fields[8]),
-            )
+    fun decode(raw: String?): List<PodcastEntry> =
+        raw.orEmpty().split('\n').mapNotNull { line ->
+            line.split('\t').takeIf { it.size >= 9 }?.let { fields ->
+                val songId = unescape(fields[0])
+                    .takeIf { it.isNotBlank() } ?: return@let null
+                PodcastEntry(
+                    songId = songId,
+                    title = unescape(fields[1]),
+                    artist = unescape(fields[2]),
+                    durationMs = fields[3].toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
+                    progressMs = fields[4].toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
+                    finished = fields[5] == "1",
+                    updatedAtMs = fields[6].toLongOrNull() ?: 0L,
+                    bookmarks = decodeBookmarks(fields[7]),
+                    chapters = decodeChapters(fields[8]),
+                )
+            }
         }
-    }
 
     private fun decodeBookmarks(raw: String): List<PodcastBookmark> =
         raw.split(';').filter { it.isNotBlank() }.mapNotNull { item ->
@@ -264,13 +233,7 @@ object PodcastEntryCodec {
     }
 }
 
-/**
- * ID3v2 CHAP 帧解析（MP3 播客/有声书内嵌章节）。
- *
- * 只解析文件头字节（调用方读前几 MB 传入）：ID3v2.3/2.4 头 + 帧表，
- * CHAP 帧内含 elementID、起止毫秒、子帧 TIT2 标题。
- * 解析不出的文件返回空表——没有内嵌章节是常态，不报错、不猜。
- */
+/** ID3v2 CHAP 帧解析（MP3 播客/有声书内嵌章节）。 */
 object Id3ChapterParser {
 
     fun parse(bytes: ByteArray): List<PodcastChapter> {

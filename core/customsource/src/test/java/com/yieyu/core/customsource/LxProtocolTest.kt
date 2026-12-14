@@ -6,6 +6,8 @@ import com.yieyu.core.domain.repository.MusicPlatform
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -246,5 +248,81 @@ class ScriptHeaderTest {
         val meta = ScriptHeader.parseMeta(script, "兜底名")
         assertEquals("真正的音源名", meta.name)
         assertEquals("2.0.0", meta.version)
+    }
+
+    @Test
+    fun scriptPlayResult_regressionMatrixNeverRejectsWholeResult() {
+        // 回归矩阵：url 合法时 ekey/expires/headers 类型不对只忽略该字段，
+        // 绝不整份拒绝（旧白名单整份拒绝正是脚本有链却无声的根因形态）
+        val url = "https://cdn.example.com/a.m4a"
+        val matrix = listOf(
+            """{"url":"$url","ekey":""}""" to "",
+            """{"url":"$url","ekey":null}""" to null,
+            """{"url":"$url","ekey":123}""" to null,
+            """{"url":"$url","ekey":false}""" to null,
+            """{"url":"$url","expires_in":"0"}""" to null,
+            """{"url":"$url","expires_in":0}""" to null,
+            """{"url":"$url","headers":"nope"}""" to null,
+            """{"url":"$url","headers":{"Referer":123,"X-Ok":"1"}}""" to null,
+        )
+        for ((raw, expectedEkey) in matrix) {
+            val result = LxProtocol.parseScriptPlayResult(raw, nowMs = 1_000L)
+            assertEquals(raw, url, result.url)
+            assertEquals(raw, expectedEkey, result.ekey)
+            assertFalse(raw, result.encrypted)
+        }
+        val stringExpiry = LxProtocol.parseScriptPlayResult(
+            """{"url":"$url","expires_in":"0"}""", nowMs = 1_000L,
+        )
+        assertNull(stringExpiry.expiresAtMs)
+        val badHeaders = LxProtocol.parseScriptPlayResult(
+            """{"url":"$url","headers":{"Referer":123,"X-Ok":"1"}}""", nowMs = 1_000L,
+        )
+        assertEquals(mapOf("X-Ok" to "1"), badHeaders.headers)
+    }
+
+    @Test
+    fun scriptPlayResult_acceptsTypedFieldsAndFiltersDangerousHeaders() {
+        val result = LxProtocol.parseScriptPlayResult(
+            """{"url":"https://cdn.example.com/a.m4a","ekey":" abc ","expires_in":600,""" +
+                """"headers":{"Referer":"https://y.qq.com/","Host":"evil.example",""" +
+                """"Content-Length":"1","Range":"bytes=0-1","Connection":"close",""" +
+                """"Accept-Encoding":"gzip","X-Bad":"a\r\nb"}}""",
+            nowMs = 1_000L,
+        )
+        // ekey 原样收（不 trim 不规范化），加密判定只看非空形态
+        assertEquals(" abc ", result.ekey)
+        assertTrue(result.encrypted)
+        assertEquals(1_000L + 600_000L, result.expiresAtMs)
+        assertEquals(mapOf("Referer" to "https://y.qq.com/"), result.headers)
+        // qmc2_ekey 别名（落雪系脚本形态）；ekey 在场时 ekey 优先
+        assertEquals(
+            "qq-key",
+            LxProtocol.parseScriptPlayResult(
+                """{"url":"https://cdn.example.com/a.m4a","qmc2_ekey":"qq-key"}""", 0L,
+            ).ekey,
+        )
+        // 纯字符串老形态照常
+        val plain = LxProtocol.parseScriptPlayResult("https://cdn.example.com/b.mp3", 0L)
+        assertEquals("https://cdn.example.com/b.mp3", plain.url)
+        assertNull(plain.ekey)
+        assertFalse(plain.encrypted)
+    }
+
+    @Test
+    fun scriptPlayResult_onlyUrlIsEnforced() {
+        for (bad in listOf(
+            """{"ekey":"abc"}""",
+            """{"url":123,"ekey":"abc"}""",
+            """{"url":null}""",
+            "",
+        )) {
+            try {
+                LxProtocol.parseScriptPlayResult(bad, nowMs = 0L)
+                fail("url 不是合法字符串应拒绝：$bad")
+            } catch (e: CustomSourceException) {
+                assertTrue(e.message!!.isNotBlank())
+            }
+        }
     }
 }

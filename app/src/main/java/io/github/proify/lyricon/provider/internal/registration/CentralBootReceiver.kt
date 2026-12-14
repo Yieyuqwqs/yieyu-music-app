@@ -14,11 +14,8 @@ import androidx.core.content.ContextCompat
 import io.github.proify.lyricon.provider.ProviderConstants
 import java.util.concurrent.CopyOnWriteArraySet
 
-/**
- * 中央服务启动完成广播接收器，用于协调服务重启后的恢复注册。
- *
- * 全局单例：只注册一次系统广播接收器，向所有 [BootListener] 分发启动完成事件。
- */
+/** 中央服务启动完成广播接收器，用于协调服务重启后的恢复注册。全局单例：只注册一次系统广播接收器，
+ * 向所有 [BootListener] 分发启动完成事件。 */
 internal object CentralBootReceiver {
 
     /** 是否已完成系统广播注册。 */
@@ -29,9 +26,7 @@ internal object CentralBootReceiver {
     /** 启动完成事件监听器集合。 */
     private val listeners = CopyOnWriteArraySet<BootListener>()
 
-    /**
-     * 内部广播处理器，过滤并分发中央服务启动完成的广播。
-     */
+    /** 内部广播处理器，过滤并分发中央服务启动完成的广播。 */
     private val innerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == ProviderConstants.ACTION_CENTRAL_BOOT_COMPLETED) {
@@ -50,13 +45,8 @@ internal object CentralBootReceiver {
         listeners.remove(listener)
     }
 
-    /**
-     * 执行广播接收器的初始化与系统注册。
-     *
-     * 幂等：重复调用不生效。
-     *
-     * @param context 建议传入 Application Context。
-     */
+    /** 执行广播接收器的初始化与系统注册。幂等：重复调用不生效。@param context 建议传入
+     * Application Context。 */
     fun initialize(context: Context) {
         if (isInitialized) return
 
@@ -74,9 +64,7 @@ internal object CentralBootReceiver {
         }
     }
 
-    /**
-     * 遍历并回调所有已注册监听器的启动完成事件。
-     */
+    /** 遍历并回调所有已注册监听器的启动完成事件。 */
     private fun notifyBootCompleted() {
         for (listener in listeners) {
             listener.onBootCompleted()

@@ -26,16 +26,8 @@ sealed interface UpdateCheckResult {
     data class Failed(val reason: String) : UpdateCheckResult
 }
 
-/**
- * 查 GitHub Releases 最新版（Yieyuqwqs/yieyu-music-app）。
- * 只提示 + 给出按本机 ABI 选好的 APK 直链（选不到退回发布页），
- * 绝不自动下载/安装——装不装由用户自己决定。ABI 分包后发布页有
- * 四个包，让用户自己认架构容易装错，所以选包在代码里按
- * [Build.SUPPORTED_ABIS] 顺序做，选不到只回退 universal，
- * 绝不拿错架构包凑数。仓库还没有 release 时 GitHub 回 404，
- * 如实报「还没有发布版本」，不编造。
- */
-/** GitHub release 附件（只取 APK 选包需要的名字与直链） */
+/** 查 GitHub Releases 最新版（Yieyuqwqs/yieyu-music-app）。只提示 +
+ * 给出按本机 ABI 选好的 APK 直链（选不到退回发布页），绝不自动下载/安装——装不装由用户自己决定。 */
 internal data class ApkAsset(val name: String, val downloadUrl: String)
 
 object UpdateChecker {
@@ -116,14 +108,8 @@ object UpdateChecker {
     /** 分包架构全集：名字里带这些词的包只许给对应架构的设备 */
     private val KNOWN_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 
-    /**
-     * 按设备 ABI 选包：[supportedAbis] 是系统给的优先顺序（64 位在前），
-     * 逐个找名字带该架构的 APK；一个都对不上（未知架构/发布页没传
-     * 分包）回退 universal 包；连 universal 都没有时，认分包前那种
-     * 不带架构词的旧 universal 包名。错架构包永远不选——装错架构
-     * 轻则装不上，重则 native 库缺失闪退。选不出返回 null，
-     * 上层退回发布页让用户自己看。
-     */
+    /** 按设备 ABI 选包：[supportedAbis] 是系统给的优先顺序（64 位在前），逐个找名字带该架构的 APK；
+     * 一个都对不上（未知架构/发布页没传分包）回退 universal 包。 */
     internal fun selectApkAsset(
         assets: List<ApkAsset>,
         supportedAbis: List<String>,

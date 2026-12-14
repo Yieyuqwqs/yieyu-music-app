@@ -13,11 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * 时间戳音乐笔记落盘：SharedPreferences 一份文本（编解码在 domain）。
- * 只存本机、不上传；写入只发生在用户亲手增删改时。进备份
- * （ExtraAppSettings.songNotesText），恢复时整体替换。
- */
+/** 时间戳音乐笔记落盘：SharedPreferences 一份文本（编解码在 domain）。只存本机、不上传；
+ * 写入只发生在用户亲手增删改时。 */
 @Singleton
 class SongNoteStore @Inject constructor(
     @ApplicationContext context: Context,

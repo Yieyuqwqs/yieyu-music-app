@@ -9,12 +9,8 @@ package io.github.proify.lyricon.core.connection
 import android.os.IBinder
 import android.util.Log
 
-/**
- * 为当前 Binder 维护死亡监听，并支持换绑。
- *
- * 死亡回调携带死去的 Binder；只有死者仍是当前 Binder 时才触发，
- * 旧 Binder 的迟到死亡通知不会误触发回调。
- */
+/** 为当前 Binder 维护死亡监听，并支持换绑。死亡回调携带死去的 Binder；只有死者仍是当前 Binder 时才触发，
+ * 旧 Binder 的迟到死亡通知不会误触发回调。 */
 class BinderDeathTracker {
 
     /** 当前 Binder 死亡时触发，参数为死去的 Binder。 */

@@ -8,11 +8,8 @@ import com.yieyu.core.player.MusicPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
-/**
- * 歌曲菜单「选择分P」的接线（哔哩多P视频）：各列表共用一份，
- * 不必每个页面 VM 都重复注入分P仓库。点选一P以全部分P为队列
- * 从该P开始连播，与哔哩站内多P连播一致。
- */
+/** 歌曲菜单「选择分P」的接线（哔哩多P视频）：各列表共用一份，不必每个页面 VM 都重复注入分P仓库。点选一P
+ * 以全部分P为队列从该P开始连播，与哔哩站内多P连播一致。 */
 @HiltViewModel
 class SongPartsViewModel @Inject constructor(
     private val partsRepository: SongPartsRepository,

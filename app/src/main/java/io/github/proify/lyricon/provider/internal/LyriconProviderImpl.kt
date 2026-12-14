@@ -26,17 +26,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 默认提供端实现。
- *
- * 只负责装配与生命周期：注册流程交给 [RegistrationFlow]，
- * 远端连接交给 [ProviderLink]；自动同步由 [autoSync] 策略驱动。
- *
- * @property context 注册广播与进程信息所需的上下文。
- * @property providerInfo 提供端注册信息。
- * @property providerService 暴露给中心服务调用的本地命令处理器。
- * @property centralPackageName 中心服务所在包名。
- */
+/** 默认提供端实现。只负责装配与生命周期：注册流程交给 [RegistrationFlow]，
+ * 远端连接交给 [ProviderLink]；自动同步由 [autoSync] 策略驱动。 */
 @RequiresApi(Build.VERSION_CODES.O_MR1)
 internal class LyriconProviderImpl(
     private val context: Context,

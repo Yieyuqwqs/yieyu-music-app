@@ -35,19 +35,7 @@ data class SmartRadioExtension(
     val automatic: Boolean,
 )
 
-/**
- * 智能续播电台控制器：开关默认关（关时不挂轮询、零常驻开销）。
- *
- * 触发时机：列表循环模式下播到队列最后一首、剩余约 20 秒内时，
- * 按最后一首的风格（同歌手 / BPM / 调性 / 能量，见 [SmartRadio]）
- * 从资料库挑一批相似曲追加到队尾——在播完之前接上，不等绕回第一首
- * 才补救。单曲循环/随机模式不自动触发（随机下「最后一首」不是播放
- * 顺序的末尾，硬触发会乱续），界面如实说明；手动「立即续播」不限模式。
- *
- * 没有真实依据就不续：种子歌没分析数据且资料库里没有同歌手时，
- * [SmartRadio.build] 返回空，队列照常绕回，不拿随机歌冒充相似。
- * 续播只从用户自己的资料库（收藏+歌单+最近）选，不联网、不编推荐。
- */
+/** 智能续播电台控制器：开关默认关（关时不挂轮询、零常驻开销）。 */
 @Singleton
 class SmartRadioController @Inject constructor(
     @ApplicationContext context: Context,
@@ -72,10 +60,8 @@ class SmartRadioController @Inject constructor(
     /** 已触发过的「种子+队列长度」，防剩余窗口内每秒重复触发 */
     private var lastTriggerMark: String? = null
 
-    /**
-     * 构建+入队串行化：手动连点与自动触发并发构建时，
-     * 两批会读到同一份 extendedKeys 把同一批歌续两遍。
-     */
+    /** 构建+入队串行化：手动连点与自动触发并发构建时，两批会读到同一份 extendedKeys 把同一批歌续两遍
+     * 。 */
     private val extendMutex = Mutex()
 
     fun start() {
@@ -93,9 +79,8 @@ class SmartRadioController @Inject constructor(
 
     private fun startWatching() {
         if (watchJob?.isActive == true) return
-        // 事件驱动 + 播放中轮询：剩余窗口靠位置推进、只能轮询，
-        // 但暂停/播完/没歌时不每秒醒来。playWhenReady 落下时补查
-        // 一次，覆盖「队列播完（isCompleted）」的触发。
+        // 事件驱动 + 播放中轮询：剩余窗口靠位置推进、只能轮询，但暂停/播完/没歌时不每秒醒来。
+        // playWhenReady 落下时补查一次，覆盖「队列播完（isCompleted）」的触发。
         watchJob = scope.launch {
             var pollJob: Job? = null
             player.state.map { it.playWhenReady }.distinctUntilChanged()

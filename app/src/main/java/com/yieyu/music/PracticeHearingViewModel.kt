@@ -40,19 +40,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 「练歌与听力」大板块的接线：练歌（伴奏+录音+音高打分）/ 现场模式 /
- * 听力保护 / 听力测试个人 EQ。和弦是只读展示（播放器状态里的
- * 实时估计），不在这里算。
- *
- * 共同原则：
- * - 借用现有音效链的功能（伴奏/现场/个人 EQ）进入前先快照用户
- *   原设置，退出/恢复时原样还回去，不冲掉用户调好的音效；
- * - 录音只存本机 cache（只留最近一次），不上传；没麦克风权限
- *   如实报错并由界面引导授权，不假装在录；
- * - 听力测试纯音有硬电平上限（[HearingCare.TONE_MAX_DB]），
- *   测试前暂停音乐，避免伴奏干扰阈值判断。
- */
+/** 「练歌与听力」大板块的接线：练歌（伴奏+录音+音高打分）/ 现场模式 /听力保护 / 听力测试个人 EQ。 */
 @HiltViewModel
 class PracticeHearingViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -207,12 +195,7 @@ class PracticeHearingViewModel @Inject constructor(
     /** 进入 K歌前伴奏是否本来就开着（退出时据此决定是否恢复） */
     private var karaokePrevAccompaniment = false
 
-    /**
-     * 一键 K歌：伴奏（人声消除）+ 大字歌词（界面）+ 录音打分
-     * 一键组合进入。进入前的人声设置由 [setAccompaniment] 快照，
-     * 退出时原样恢复；没麦克风权限时只开伴奏+大字歌词并如实
-     * 提示，界面引导授权后可再点录音。
-     */
+    /** 一键 K歌：伴奏（人声消除）+ 大字歌词（界面）+ 录音打分一键组合进入。 */
     fun enterKaraoke() {
         if (_state.value.karaokeOn) return
         karaokePrevAccompaniment = _state.value.accompanimentOn
@@ -265,11 +248,8 @@ class PracticeHearingViewModel @Inject constructor(
         stopRequested = true
     }
 
-    /**
-     * 录音线程：AudioRecord 44.1k 单声道，2048 帧窗 / 1024 步进测音高，
-     * 同步写 WAV（只留最近一次）。UI 状态约 10Hz 更新、分数/曲线 2Hz，
-     * 不逐帧重组。最长 10 分钟自动停（防文件无限涨）。
-     */
+    /** 录音线程：AudioRecord 44.1k 单声道，2048 帧窗 / 1024 步进测音高，
+     * 同步写 WAV（只留最近一次）。 */
     private suspend fun runRecording() {
         val sampleRate = 44_100
         val frameSize = 2048

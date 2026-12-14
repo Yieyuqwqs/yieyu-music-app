@@ -1,18 +1,11 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.asBit
+
 import kotlin.math.roundToInt
 
-/**
- * 一首歌的本地音频特征（BPM / 调性 / 能量），由 C++ 内核在播放时
- * 流式分析得出（频谱通量自相关 + 色度图模板相关），结果按歌曲缓存，
- * 不重复算。未知字段为 null——数据不足就如实未知，绝不编数。
- *
- * 这是给后续功能打底的数据结构：
- * - 配速歌单：[bpm] + [bpmConfidence]（跑步步频匹配）；
- * - 情绪歌单：[energy] + [keyMinor]（能量高低 × 大小调粗分情绪）；
- * - 调性相容混音/续播：[keyPc] + [keyMinor]（五度圈距离）。
- * 用之前先看置信度：低置信的数只配展示，不配拿去做歌单决策。
- */
+/** 一首歌的本地音频特征（BPM / 调性 / 能量），由 C++ 内核在播放时流式分析得出（频谱通量自相关 +
+ * 色度图模板相关），结果按歌曲缓存，不重复算。 */
 data class SongAudioFeatures(
     /** BPM；null = 未知（数据不足/节拍不明显） */
     val bpm: Float? = null,
@@ -45,20 +38,16 @@ data class SongAudioFeatures(
 
     /** 歌曲信息一行摘要，如「128 BPM · 置信 82%」；未知如实说 */
     val bpmSummary: String
-        get() = if (hasBpm) {
-            "${bpm!!.roundToInt()} BPM · 置信 ${(bpmConfidence * 100).roundToInt()}%"
-        } else {
-            "未知（节拍不明显）"
-        }
+        get() = bpm?.takeIf { hasBpm }?.let {
+            "${it.roundToInt()} BPM · 置信 ${(bpmConfidence * 100).roundToInt()}%"
+        } ?: "未知（节拍不明显）"
 
     /** 歌曲信息一行摘要，如「C 大调 · 置信 76%」；未知如实说 */
     val keySummary: String
-        get() = if (hasKey) {
-            "${KEY_NAMES[keyPc!!]} ${if (keyMinor) "小调" else "大调"}" +
+        get() = keyPc?.takeIf { hasKey }?.let {
+            "${KEY_NAMES[it]} ${listOf("大调", "小调")[keyMinor.asBit()]}" +
                 " · 置信 ${(keyConfidence * 100).roundToInt()}%"
-        } else {
-            "未知（调性不明显）"
-        }
+        } ?: "未知（调性不明显）"
 
     companion object {
         const val CURRENT_ALGORITHM_VERSION = 1

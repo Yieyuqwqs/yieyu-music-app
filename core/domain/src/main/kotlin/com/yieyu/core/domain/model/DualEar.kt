@@ -1,20 +1,15 @@
 package com.yieyu.core.domain.model
 
-/**
- * 双耳双歌：左耳一首、右耳一首，两首不同的歌同时播。
- *
- * 实现形态：两个独立播放器，各自把立体声下混为单声道后只送一侧
- * 声道（[mixToEar]）。下混而不是只取一侧声道——只取左声道会把
- * 右声道里的乐器整段丢掉，听感是残的；下混 (L+R)/2 两边内容都在。
- *
- * 纯逻辑（混音数学/音量钳制/左右互换）放 domain 单测；
- * 播放器与声道处理器在 core:player。
- */
+import com.yieyu.core.domain.util.asBit
+import com.yieyu.core.domain.util.finiteCoerceIn
+
+/** 双耳双歌：左耳一首、右耳一首，两首不同的歌同时播。实现形态：两个独立播放器，
+ * 各自把立体声下混为单声道后只送一侧声道（[mixToEar]）。 */
 enum class EarSide(val label: String) {
     LEFT("左耳"),
     RIGHT("右耳");
 
-    val other: EarSide get() = if (this == LEFT) RIGHT else LEFT
+    val other: EarSide get() = entries[(ordinal + 1) % entries.size]
 }
 
 object DualEarLogic {
@@ -25,31 +20,22 @@ object DualEarLogic {
     const val DEFAULT_VOLUME = 0.8f
 
     fun clampVolume(volume: Float): Float =
-        if (volume.isFinite()) volume.coerceIn(MIN_VOLUME, MAX_VOLUME) else DEFAULT_VOLUME
+        volume.finiteCoerceIn(MIN_VOLUME, MAX_VOLUME, DEFAULT_VOLUME)
 
-    /**
-     * PCM16 一帧下混到目标耳：输入 1 声道（单声道）或 2 声道，
-     * 输出恒立体声一帧 [left, right]，非目标侧为 0。
-     * (L+R)/2 用 Int 运算防溢出；结果钳回 Short 范围。
-     */
+    /** PCM16 一帧下混到目标耳：输入 1 声道（单声道）或 2 声道，输出恒立体声一帧 [left, right]，
+     * 非目标侧为 0。(L+R)/2 用 Int 运算防溢出；结果钳回 Short 范围。 */
     fun mixFrameToEar(left: Short, right: Short, side: EarSide): IntArray {
         val mono = ((left.toInt() + right.toInt()) / 2)
             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-        return if (side == EarSide.LEFT) intArrayOf(mono, 0) else intArrayOf(0, mono)
+        return IntArray(2).also { it[side.ordinal] = mono }
     }
 
     /** 单声道一帧送到目标耳 */
     fun mixMonoFrameToEar(sample: Short, side: EarSide): IntArray =
-        if (side == EarSide.LEFT) {
-            intArrayOf(sample.toInt(), 0)
-        } else {
-            intArrayOf(0, sample.toInt())
-        }
+        IntArray(2).also { it[side.ordinal] = sample.toInt() }
 
-    /**
-     * 左右两首是不是同一首（同一首双耳播没有意义，界面应提示换一首；
-     * 判定用复合身份 平台+id，与全 App 一致）。
-     */
+    /** 左右两首是不是同一首（同一首双耳播没有意义，界面应提示换一首；判定用复合身份 平台+id，
+     * 与全 App 一致）。 */
     fun isSameSong(a: Song?, b: Song?): Boolean =
         a != null && b != null && a.source == b.source && a.id == b.id
 }
@@ -64,20 +50,14 @@ enum class DualEarPlayMode(val label: String) {
     fun next(): DualEarPlayMode = entries[(ordinal + 1) % entries.size]
 }
 
-/**
- * 双耳每只耳朵自己的队列逻辑（纯逻辑）：队列从哪来、播完下一首是谁、
- * 手动下一首是谁、通知栏写什么、通知动作怎么解析。
- * 播放器与前台服务在 core:player，这里不碰 Android。
- */
+/** 双耳每只耳朵自己的队列逻辑（纯逻辑）：队列从哪来、播完下一首是谁、手动下一首是谁、通知栏写什么、
+ * 通知动作怎么解析。播放器与前台服务在 core:player，这里不碰 Android。 */
 object DualEarQueueLogic {
 
     data class EarQueue(val songs: List<Song>, val index: Int)
 
-    /**
-     * 给一只耳朵组队列：来源池（收藏/歌单/最近并集）去重后整池作队列，
-     * 选中的歌为当前下标，播完顺着池子续播；选的歌不在池里
-     * （如刚搜到就选）则单曲成队，如实只有一首、不编造续播来源。
-     */
+    /** 给一只耳朵组队列：来源池（收藏/歌单/最近并集）去重后整池作队列，选中的歌为当前下标，播完顺着池子续播；
+     * 选的歌不在池里（如刚搜到就选）则单曲成队，如实只有一首、不编造续播来源。 */
     fun buildQueue(pool: List<Song>, picked: Song): EarQueue {
         val seen = HashSet<Pair<String, String>>()
         val songs = pool.filter { song ->
@@ -86,57 +66,49 @@ object DualEarQueueLogic {
         val index = songs.indexOfFirst {
             it.source == picked.source && it.id == picked.id
         }
-        return if (index >= 0) {
-            EarQueue(songs, index)
-        } else {
-            EarQueue(listOf(picked), 0)
-        }
+        return songs.takeIf { index >= 0 }
+            ?.let { EarQueue(it, index) }
+            ?: EarQueue(listOf(picked), 0)
     }
 
-    /**
-     * 播完自动下一首的下标；null = 这只耳朵播完了（顺序模式到队尾）。
-     * SHUFFLE 的随机候选由调用方给，判定可复现；候选撞当前曲顺延。
-     */
+    /** 播完自动下一首的下标；null = 这只耳朵播完了（顺序模式到队尾）。SHUFFLE 的随机候选由调用方给，判定可复现；
+     * 候选撞当前曲顺延。 */
     fun autoNextIndex(
         currentIndex: Int,
         queueSize: Int,
         mode: DualEarPlayMode,
         shuffleCandidate: Int = -1,
-    ): Int? {
-        if (queueSize <= 0) return null
-        val current = currentIndex.coerceIn(0, queueSize - 1)
-        return when (mode) {
+    ): Int? = queueSize.takeIf { it > 0 }?.let { size ->
+        val current = currentIndex.coerceIn(0, size - 1)
+        when (mode) {
             DualEarPlayMode.SINGLE_LOOP -> current
             DualEarPlayMode.SEQUENCE ->
-                if (current < queueSize - 1) current + 1 else null
-            DualEarPlayMode.LIST_LOOP -> (current + 1) % queueSize
-            DualEarPlayMode.SHUFFLE -> shuffleIndex(current, queueSize, shuffleCandidate)
+                (current + 1).takeIf { it < size }
+            DualEarPlayMode.LIST_LOOP -> (current + 1) % size
+            DualEarPlayMode.SHUFFLE -> shuffleIndex(current, size, shuffleCandidate)
         }
     }
 
-    /**
-     * 手动点「下一首」：单曲循环下手动切也要真的换歌（不是重播本首）；
-     * 顺序模式队尾手动切绕回队首（用户明确点了，不装死）。
-     * 队列只有一首时返回当前下标（重播本首）。
-     */
+    /** 手动点「下一首」：单曲循环下手动切也要真的换歌（不是重播本首）；顺序模式队尾手动切绕回队首（用户明确点了，
+     * 不装死）。队列只有一首时返回当前下标（重播本首）。 */
     fun manualNextIndex(
         currentIndex: Int,
         queueSize: Int,
         mode: DualEarPlayMode,
         shuffleCandidate: Int = -1,
-    ): Int? {
-        if (queueSize <= 0) return null
-        val current = currentIndex.coerceIn(0, queueSize - 1)
-        return when (mode) {
-            DualEarPlayMode.SHUFFLE -> shuffleIndex(current, queueSize, shuffleCandidate)
-            else -> (current + 1) % queueSize
+    ): Int? = queueSize.takeIf { it > 0 }?.let { size ->
+        val current = currentIndex.coerceIn(0, size - 1)
+        when (mode) {
+            DualEarPlayMode.SHUFFLE -> shuffleIndex(current, size, shuffleCandidate)
+            else -> (current + 1) % size
         }
     }
 
     private fun shuffleIndex(current: Int, queueSize: Int, candidate: Int): Int {
-        if (queueSize == 1) return current
+        // 撞当前曲顺延一位；queueSize == 1 时 picked == current == 0，
+        // (0 + 1) % 1 == 0 自然落回本首，不必单设分叉
         val picked = candidate.mod(queueSize)
-        return if (picked == current) (picked + 1) % queueSize else picked
+        return (picked + (picked == current).asBit()) % queueSize
     }
 }
 
@@ -181,19 +153,14 @@ object DualEarNotificationLogic {
 
     private fun line(side: EarSide, ear: EarLine): String {
         val song = ear.song ?: return "${side.label}：未选歌"
-        val state = if (ear.isPlaying) "播放中" else "已暂停"
-        val queue = if (ear.queueSize > 1 && ear.queueIndex in 0 until ear.queueSize) {
-            "（队列 ${ear.queueIndex + 1}/${ear.queueSize} · ${ear.mode.label}）"
-        } else {
-            ""
-        }
+        val state = listOf("已暂停", "播放中")[ear.isPlaying.asBit()]
+        val queue = "（队列 ${ear.queueIndex + 1}/${ear.queueSize} · ${ear.mode.label}）"
+            .takeIf { ear.queueSize > 1 && ear.queueIndex in 0 until ear.queueSize }
+            .orEmpty()
         return "${side.label}：${song.title} · ${song.artist}（$state）$queue"
     }
 
-    /**
-     * 通知内容指纹：只有它变了才重发通知。
-     * 进度逐 tick 变化不进指纹——通知不刷进度，省电不闪烁。
-     */
+    /** 通知内容指纹：只有它变了才重发通知。进度逐 tick 变化不进指纹——通知不刷进度，省电不闪烁。 */
     fun contentKey(left: EarLine, right: EarLine): String =
         listOf(left, right).joinToString("|") { ear ->
             "${ear.song?.source?.apiValue}:${ear.song?.id}:${ear.isPlaying}:" +

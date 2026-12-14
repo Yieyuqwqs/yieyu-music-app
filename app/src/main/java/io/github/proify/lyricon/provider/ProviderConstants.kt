@@ -5,11 +5,7 @@
  */
 package io.github.proify.lyricon.provider
 
-/**
- * 提供端与中心服务交互使用的常量。
- *
- * @since 0.1.80
- */
+/** 提供端与中心服务交互使用的常量。@since 0.1.80； */
 object ProviderConstants {
 
     /** 默认播放进度写入间隔，30 FPS。 */

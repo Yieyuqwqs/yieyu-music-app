@@ -1,12 +1,6 @@
 package com.yieyu.core.domain.model
 
-/**
- * 在线内容（歌单 / 专辑 / 歌手 / 榜单）。
- *
- * 这一组模型只描述**线上目录**，和 [LibrarySnapshot] 那组用户自己的数据严格分开：
- * 线上目录是只读的、会变的、可能随时 404；用户库是本地的、要能持久化、不能丢。
- * 混在一起是很多播放器最后数据打架的根因。
- */
+/** 在线内容（歌单 / 专辑 / 歌手 / 榜单）。 */
 
 /** 歌单 / 榜单的元信息（不含歌曲，歌曲按需分页取） */
 data class OnlinePlaylist(
@@ -77,16 +71,7 @@ data class ArtistSummary(
         com.yieyu.core.domain.repository.MusicPlatform.NETEASE,
 )
 
-/**
- * 歌手详情：热门歌曲 + 专辑 + 百科 + 相似歌手。
- *
- * 百科字段全部来自平台真实数据（网易云歌手详情自带 briefDesc/alias/
- * musicSize/mvSize，另有 introduction 接口给分节介绍）；平台不给的
- * 字段保持空/null，UI 如实显示「暂未提供」，绝不编造生平。
- * 相似歌手：各平台均未公开匿名相似歌手接口（网易云 similarArtist
- * 只有 weapi 加密通道），这里按热门歌曲的真实合作关系派生并标注
- * 关系（见 SimilarArtists），不冒充平台算法推荐。
- */
+/** 歌手详情：热门歌曲 + 专辑 + 百科 + 相似歌手。 */
 data class ArtistDetail(
     val id: String,
     val name: String,
@@ -110,22 +95,14 @@ data class ArtistDetail(
     val similarArtists: List<ArtistSummary> = emptyList(),
 )
 
-/**
- * 一页歌曲。
- *
- * [hasMore] 由调用方决定（数据层知道总数），UI 不需要自己算 offset 边界——
- * 算错一次就会重复加载或者永远加载不完。
- */
+/** 一页歌曲。[hasMore] 由调用方决定（数据层知道总数），UI 不需要自己算 offset 边界——算错
+ * 一次就会重复加载或者永远加载不完。 */
 data class SongPage(
     val songs: List<Song> = emptyList(),
     val hasMore: Boolean = false,
 )
 
-/**
- * 搜索类型（结构吸收自参考包的 SearchType 四分法）。
- * 每平台声明自己支持哪几类（PlatformSearchProvider.supportedSearchKinds），
- * 不支持的不展示入口、不发请求，不拿歌曲结果冒充专辑/歌手/歌单。
- */
+/** 搜索类型（结构吸收自参考包的 SearchType 四分法）。 */
 enum class SearchKind(val label: String) {
     SONG("歌曲"),
     ARTIST("歌手"),
@@ -150,12 +127,7 @@ sealed interface CatalogEntry {
     }
 }
 
-/**
- * 一页目录搜索结果。[total] 是平台报的绝对总数，0 = 没给（未知）；
- * [hasNext] 由数据层推导：总数已知按总数（部分平台不给 hasMore
- * 字段，UI 不拿「本页满不满」猜——总数恰为整页倍数时会多打一页
- * 空请求），总数未知才退回满页估法，不把未知当到底截断。
- */
+/** 一页目录搜索结果。 */
 data class CatalogSearchPage<T>(
     val items: List<T> = emptyList(),
     val total: Int = 0,

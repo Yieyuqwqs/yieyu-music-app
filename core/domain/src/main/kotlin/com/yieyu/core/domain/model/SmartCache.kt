@@ -2,14 +2,8 @@ package com.yieyu.core.domain.model
 
 import com.yieyu.core.domain.repository.isLocalFile
 
-/**
- * 智能离线缓存：常听的歌自动下到 App 缓存目录，联网解析失败
- * 时用本地文件兜底（断网也能播），空间上限与流量策略由用户控制。
- *
- * 本文件是全部纯策略（候选选择/淘汰/网络判定/索引编解码），放
- * domain 是为了 JVM 单测能钉住边界；真正的下载与文件 IO 在
- * app 层 SmartCacheManager 与 core:player OfflineAudioCache。
- */
+/** 智能离线缓存：常听的歌自动下到 App 缓存目录，联网解析失败时用本地文件兜底（断网也能播），
+ * 空间上限与流量策略由用户控制。 */
 
 /** 智能缓存的网络策略 */
 enum class SmartCacheNetworkPolicy(val label: String, val note: String) {
@@ -75,13 +69,8 @@ object SmartCachePolicy {
     /** 单轮最多新缓存几首（后台慢慢补，不一口气打满网络/磁盘） */
     const val MAX_PER_ROUND = 10
 
-    /**
-     * 选本轮要缓存的候选：常听（次数达标）且不在 [cachedKeys]、
-     * 不是本地文件，按「次数 → 收听时长 → 最近」排序，与听歌
-     * 统计榜单同口径。调用方传「音质已达所选档」的键集（见
-     * [preferCached]），低于所选档的已缓存歌由此重新进候选升级；
-     * 全部已缓存键的 lastUsedAt 刷新也由调用方负责。
-     */
+    /** 选本轮要缓存的候选：常听（次数达标）且不在 [cachedKeys]、不是本地文件，按「次数 → 收听时长 → 最近」排序，
+     * 与听歌统计榜单同口径。 */
     fun candidates(
         stats: ListeningStatsSnapshot,
         cachedKeys: Set<String>,
@@ -93,11 +82,8 @@ object SmartCachePolicy {
         .filterNot { "${it.source.name}|${it.id}" in cachedKeys }
         .take(limit.coerceAtLeast(0))
 
-    /**
-     * 网络判定：[metered] 是系统计费标记（移动数据/计费热点），
-     * [online] 无网络时什么都不下。手动「立即缓存」也走同一判定——
-     * 用户选了仅 WiFi，手动点也不能偷跑流量，UI 要把原因说清。
-     */
+    /** 网络判定：[metered] 是系统计费标记（移动数据/计费热点），
+     * [online] 无网络时什么都不下。手动「立即缓存」也走同一判定——用户选了仅 WiFi，手动点也不能偷跑流量，UI 要把原因说清。 */
     fun networkAllowed(
         policy: SmartCacheNetworkPolicy,
         online: Boolean,
@@ -122,12 +108,8 @@ object SmartCachePolicy {
         else -> null
     }
 
-    /**
-     * 淘汰计划：总占用超过 [limitBytes] 时，按 lastUsedAt 最旧优先
-     * 逐条淘汰到上限以内，返回要删的条目。刚缓存/刚听的不会被误删；
-     * 单首比上限还大时它自己也会被淘汰（上限是硬约束，不留例外）。
-     * limitBytes<=0 视为不限（防御，正常设置走档位不会出现）。
-     */
+    /** 淘汰计划：总占用超过 [limitBytes] 时，按 lastUsedAt 最旧优先逐条淘汰到上限以内，
+     * 返回要删的条目。 */
     fun evictionPlan(
         entries: List<SmartCacheEntry>,
         limitBytes: Long,
@@ -144,21 +126,14 @@ object SmartCachePolicy {
         return plan
     }
 
-    /**
-     * 这份缓存音质是否已达所选档：不低于所选时无需重缓存；低于
-     * 时重新进候选升级（如调高缓存音质后的旧 STANDARD）。只判定
-     * 缓存达标与否，不改变播放顺序——播放联网优先、解析失败才
-     * 用本地文件兜底并标注实际音质（UrlResolver 旧版口径）。
-     */
+    /** 这份缓存音质是否已达所选档：不低于所选时无需重缓存；低于时重新进候选升级（如调高缓存音质后的旧
+     * STANDARD）。 */
     fun preferCached(cachedQuality: AudioQuality, requested: AudioQuality): Boolean =
         cachedQuality.ordinal >= requested.ordinal
 }
 
-/**
- * 缓存索引编解码：行式文本（与分享码同风格），不引入 JSON 依赖到
- * core:player。字段含分隔符时转义；坏行跳过不整表丢弃（索引坏一
- * 行不该让全部缓存失效，文件还在就能重建对应条目之外的部分）。
- */
+/** 缓存索引编解码：行式文本（与分享码同风格），不引入 JSON 依赖到 core:player。字段含分隔符时转义；
+ * 坏行跳过不整表丢弃（索引坏一行不该让全部缓存失效，文件还在就能重建对应条目之外的部分）。 */
 object SmartCacheIndexCodec {
 
     fun encode(entries: List<SmartCacheEntry>): String =

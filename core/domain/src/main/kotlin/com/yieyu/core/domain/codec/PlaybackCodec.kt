@@ -3,14 +3,8 @@ package com.yieyu.core.domain.codec
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 
-/**
- * 队列的纯文本编解码（不依赖 Android API，便于单测）。
- * 字段用 0x1F 分隔、记录用 0x1E 分隔，字段内的分隔符会被转义。
- *
- * 兼容性：老版本只写了 6 个字段（没有 [Song.source]）。解码时第 7 个字段缺失就按
- * [MusicPlatform.NETEASE] 兜底 —— 宁可让升级后的老队列"平台猜错"，也不能让用户的
- * 播放队列整体丢失。
- */
+/** 队列的纯文本编解码（不依赖 Android API，便于单测）。字段用 0x1F 分隔、记录用 0x1E 分隔，
+ * 字段内的分隔符会被转义。 */
 object PlaybackCodec {
 
     private const val FIELD = '\u001F'
@@ -52,7 +46,7 @@ object PlaybackCodec {
                     album = f[3].ifBlank { null },
                     coverUrl = f[4].ifBlank { null },
                     durationMs = (f[5].toLongOrNull() ?: 0L).coerceAtLeast(0L),
-                    source = if (f.size >= 7) platformOf(f[6]) else MusicPlatform.NETEASE,
+                    source = f.getOrNull(6)?.let(::platformOf) ?: MusicPlatform.NETEASE,
                     albumId = f.getOrNull(7)?.ifBlank { null },
                     artistId = f.getOrNull(8)?.ifBlank { null },
                     releaseYear = f.getOrNull(9)?.toIntOrNull()

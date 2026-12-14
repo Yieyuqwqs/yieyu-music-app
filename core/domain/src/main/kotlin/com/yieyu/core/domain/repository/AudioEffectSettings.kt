@@ -1,19 +1,9 @@
 package com.yieyu.core.domain.repository
 
-/**
- * 音效调音参数（EQ / 混响 / 环绕 / Vinyl / Hi-Res / 主增益 / HRTF 意图）。
- *
- * 以前这些只活在播放页 UiState + 进程内快照里，进程一死全部回默认，
- * 而 native 侧重启后也是默认——用户调好的音效每次冷启动都要重调。
- * 现在统一落这一份偏好：播放器 setter 每次改动都写，播放器初始化时按
- * 「主增益 → EQ → 混响(+干湿) → 环绕 → Vinyl → Hi-Res」的顺序下发恢复，
- * 第一次 prepare 之前就已就位，不会先以默认音效出声再跳变。
- *
- * HRTF 例外：只持久化「上次开着」的意图 [hrtfWanted]，**不自动恢复开启**。
- * 取舍：HRTF 依赖传感器姿态与耳机佩戴状态，冷启动自动开会启动传感器
- * 持续耗电，且没戴耳机时双耳渲染只会把声场弄怪；手动开一次的成本低，
- * 界面会明确提示「上次开着，需手动打开」，不假装已恢复。
- */
+import com.yieyu.core.domain.util.finiteCoerceIn
+import com.yieyu.core.domain.util.finiteOr
+
+/** 音效调音参数（EQ / 混响 / 环绕 / Vinyl / Hi-Res / 主增益 / HRTF 意图）。 */
 data class AudioEffectOptions(
     /** EQ 开关（与预设独立，允许自定义曲线时开着但预设为 OFF） */
     val eqEnabled: Boolean = false,
@@ -47,11 +37,8 @@ data class AudioEffectOptions(
     val vocalStrength: Float = 0.8f,
     /** 四段压缩开关（LR4 分频 + 激励 + 软限幅，EQ 后混响前） */
     val multibandEnabled: Boolean = false,
-    /**
-     * 多段压缩预设：0 平坦 1 低音增强 2 人声清晰 3 高频空气感 4 自定义。
-     * 预设只是参数的来源标记（高亮用），声音由下面四组显式参数决定，
-     * 手改任一推子后变自定义，重启恢复的曲线与选预设时逐值一致。
-     */
+    /** 多段压缩预设：0 平坦 1 低音增强 2 人声清晰 3 高频空气感 4 自定义。预设只是参数的来源标记（高亮用），
+     * 声音由下面四组显式参数决定，手改任一推子后变自定义，重启恢复的曲线与选预设时逐值一致。 */
     val multibandPreset: Int = 0,
     /** 每段 makeup 增益 dB（低/中低/中高/高，恒 4 个，±12） */
     val multibandGainDb: List<Float> = List(MULTIBAND_BANDS) { 0f },
@@ -63,10 +50,8 @@ data class AudioEffectOptions(
     val multibandExciter: Float = 0f,
     /** 耳机校正 EQ 开关（AutoEq 参数曲线，型号见 [headphoneProfile]） */
     val headphoneEqEnabled: Boolean = false,
-    /**
-     * 耳机型号 id（native 曲线表下标，目录见 NativeHeadphoneEq.PROFILES）。
-     * 表只许往后追加，id 含义永不变；越界值由 native 拒绝、界面不选。
-     */
+    /** 耳机型号 id（native 曲线表下标，目录见 NativeHeadphoneEq.PROFILES）。表只许往后追加，
+     * id 含义永不变；越界值由 native 拒绝、界面不选。 */
     val headphoneProfile: Int = 0,
     /** 耳机校正强度 0..1（缩放全部增益，1 = 原样曲线） */
     val headphoneStrength: Float = 1f,
@@ -90,18 +75,11 @@ data class AudioEffectOptions(
     val hiresTarget: Int = 0,
     /** 上次 HRTF 开关意图；重启只提示手动开，不自动开启（理由见类注释） */
     val hrtfWanted: Boolean = false,
-    /**
-     * 主增益（1.0 = 原样）。
-     *
-     * null = 这份偏好里从没存过：老版本主增益只存在播放快照里，
-     * 首次升级时播放器会从快照迁移过来再落盘，之后以这里为准
-     * （快照只在有队列时才写，空队列改增益以前根本存不下）。
-     */
+    /** 主增益（1.0 = 原样）。null = 这份偏好里从没存过：老版本主增益只存在播放快照里，
+     * 首次升级时播放器会从快照迁移过来再落盘，之后以这里为准（快照只在有队列时才写，空队列改增益以前根本存不下）。 */
     val masterGain: Float? = null,
-    /**
-     * 头部追踪上次开关意图（与 [hrtfWanted] 同理：重启不自动开传感器，
-     * 界面提示手动打开；默认关零耗电）。灵敏度 0.5–1.5 正常持久化恢复。
-     */
+    /** 头部追踪上次开关意图（与 [hrtfWanted] 同理：重启不自动开传感器，界面提示手动打开；
+     * 默认关零耗电）。灵敏度 0.5–1.5 正常持久化恢复。 */
     val headTrackingWanted: Boolean = false,
     val headTrackingSensitivity: Float = 1f,
     /** 个人 HRTF（参数化近似）开关；A/B：true = 个人档案，false = 通用档案 */
@@ -131,6 +109,10 @@ data class AudioEffectOptions(
     val expanderAttackMs: Float = 5f,
     /** 扩展包络 release ms（10..1000） */
     val expanderReleaseMs: Float = 150f,
+    /** 空气感激励开关（默认关；侧链高通+饱和+谱折叠补高频亮度，不是无损还原） */
+    val airEnabled: Boolean = false,
+    /** 空气感强度 0..1（满强度混回上限 20%，动态高频保护自动退让） */
+    val airAmount: Float = 0.5f,
     /** 房间声学修正开关（扫频测量生成的校正曲线，链尾独立 EQ31 实例） */
     val roomEqEnabled: Boolean = false,
     /** 当前应用的房间档案名（仅界面标识；声音由 [roomEqGainsDb] 决定） */
@@ -139,11 +121,8 @@ data class AudioEffectOptions(
     val roomEqGainsDb: List<Float> = List(EQ_BAND_COUNT) { 0f },
     /** 房间校正强度 0..1（缩放全部校正增益，1 = 全额） */
     val roomEqStrength: Float = 1f,
-    /**
-     * 卷积 IR 来源：0 内置房间（[reverbPreset]） 1 合成场馆（[irSynthId]）
-     * 2 用户导入（[irImportedId]）。合成/导入时 [reverbPreset] 保持
-     * 载体值（大厅 3）驱动卷积路径，界面按来源显示、不冒充内置房间。
-     */
+    /** 卷积 IR 来源：0 内置房间（[reverbPreset]） 1 合成场馆（[irSynthId]） 2
+     * 用户导入（[irImportedId]）。 */
     val irSourceKind: Int = IR_SOURCE_BUILTIN,
     /** 合成场馆 id（IrLibrary.SYNTH_VENUES 的 id） */
     val irSynthId: String? = null,
@@ -158,67 +137,66 @@ data class AudioEffectOptions(
         eqCustomName = eqCustomName?.takeIf { it.isNotBlank() }?.take(MAX_NAME_LENGTH),
         eqGainsDb = List(EQ_BAND_COUNT) { index ->
             val db = eqGainsDb.getOrNull(index) ?: 0f
-            if (db.isFinite()) db.coerceIn(-EQ_MAX_DB, EQ_MAX_DB) else 0f
+            db.finiteCoerceIn(-EQ_MAX_DB, EQ_MAX_DB, 0f)
         },
         reverbPreset = reverbPreset.coerceIn(0, MAX_REVERB_PRESET),
-        reverbWet = finiteOr(reverbWet, 0.35f).coerceIn(0f, 1f),
-        reverbDry = finiteOr(reverbDry, 1f).coerceIn(0f, 2f),
-        reverbWetGain = finiteOr(reverbWetGain, 0.84f).coerceIn(0f, 2.4f),
+        reverbWet = reverbWet.finiteOr(0.35f).coerceIn(0f, 1f),
+        reverbDry = reverbDry.finiteOr(1f).coerceIn(0f, 2f),
+        reverbWetGain = reverbWetGain.finiteOr(0.84f).coerceIn(0f, 2.4f),
         surroundMode = surroundMode.coerceIn(0, 3),
-        surroundAmount = finiteOr(surroundAmount, 0.35f).coerceIn(0f, 1f),
-        surroundSpeedHz = finiteOr(surroundSpeedHz, 0.12f).coerceIn(0f, 2f),
-        vinylAmount = finiteOr(vinylAmount, 0.35f).coerceIn(0f, 1f),
+        surroundAmount = surroundAmount.finiteOr(0.35f).coerceIn(0f, 1f),
+        surroundSpeedHz = surroundSpeedHz.finiteOr(0.12f).coerceIn(0f, 2f),
+        vinylAmount = vinylAmount.finiteOr(0.35f).coerceIn(0f, 1f),
         vocalMode = vocalMode.coerceIn(0, 2),
-        vocalStrength = finiteOr(vocalStrength, 0.8f).coerceIn(0f, 1f),
+        vocalStrength = vocalStrength.finiteOr(0.8f).coerceIn(0f, 1f),
         multibandPreset = multibandPreset.coerceIn(0, MULTIBAND_PRESET_CUSTOM),
         multibandGainDb = List(MULTIBAND_BANDS) { i ->
-            finiteOr(multibandGainDb.getOrNull(i) ?: 0f, 0f).coerceIn(-12f, 12f)
+            (multibandGainDb.getOrNull(i) ?: 0f).finiteOr(0f).coerceIn(-12f, 12f)
         },
         multibandThresholdDb = List(MULTIBAND_BANDS) { i ->
-            finiteOr(multibandThresholdDb.getOrNull(i) ?: 0f, 0f).coerceIn(-48f, 0f)
+            (multibandThresholdDb.getOrNull(i) ?: 0f).finiteOr(0f).coerceIn(-48f, 0f)
         },
         multibandRatio = List(MULTIBAND_BANDS) { i ->
-            finiteOr(multibandRatio.getOrNull(i) ?: 1f, 1f).coerceIn(1f, 20f)
+            (multibandRatio.getOrNull(i) ?: 1f).finiteOr(1f).coerceIn(1f, 20f)
         },
-        multibandExciter = finiteOr(multibandExciter, 0f).coerceIn(0f, 1f),
+        multibandExciter = multibandExciter.finiteOr(0f).coerceIn(0f, 1f),
         headphoneProfile = headphoneProfile.coerceIn(0, MAX_HEADPHONE_PROFILE),
-        headphoneStrength = finiteOr(headphoneStrength, 1f).coerceIn(0f, 1f),
-        crossfeedStrength = finiteOr(crossfeedStrength, 0f).coerceIn(0f, 1f),
-        orbit8dSpeedHz = finiteOr(orbit8dSpeedHz, 0.08f).coerceIn(0.02f, 0.5f),
-        orbit8dStrength = finiteOr(orbit8dStrength, 0.8f).coerceIn(0f, 1f),
-        declipStrength = finiteOr(declipStrength, 0.7f).coerceIn(0f, 1f),
-        denoiseStrength = finiteOr(denoiseStrength, 0.5f).coerceIn(0f, 1f),
+        headphoneStrength = headphoneStrength.finiteOr(1f).coerceIn(0f, 1f),
+        crossfeedStrength = crossfeedStrength.finiteOr(0f).coerceIn(0f, 1f),
+        orbit8dSpeedHz = orbit8dSpeedHz.finiteOr(0.08f).coerceIn(0.02f, 0.5f),
+        orbit8dStrength = orbit8dStrength.finiteOr(0.8f).coerceIn(0f, 1f),
+        declipStrength = declipStrength.finiteOr(0.7f).coerceIn(0f, 1f),
+        denoiseStrength = denoiseStrength.finiteOr(0.5f).coerceIn(0f, 1f),
         hiresTarget = when (hiresTarget) { 96_000, 192_000 -> hiresTarget else -> 0 },
-        masterGain = masterGain?.let { gain ->
-            if (gain.isFinite()) gain.coerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN) else 1f
-        },
+        masterGain = masterGain?.finiteCoerceIn(MIN_MASTER_GAIN, MAX_MASTER_GAIN, 1f),
         headTrackingSensitivity = com.yieyu.core.domain.model.HeadTrackingLogic
             .clampSensitivity(headTrackingSensitivity),
-        personalHrtfHeadCircumferenceCm = finiteOr(personalHrtfHeadCircumferenceCm, 57f)
+        personalHrtfHeadCircumferenceCm = personalHrtfHeadCircumferenceCm.finiteOr(57f)
             .coerceIn(50f, 65f),
-        personalHrtfEarHeightMm = finiteOr(personalHrtfEarHeightMm, 65f)
+        personalHrtfEarHeightMm = personalHrtfEarHeightMm.finiteOr(65f)
             .coerceIn(52f, 78f),
-        personalHrtfEarWidthMm = finiteOr(personalHrtfEarWidthMm, 32f)
+        personalHrtfEarWidthMm = personalHrtfEarWidthMm.finiteOr(32f)
             .coerceIn(24f, 42f),
         channelBalance = com.yieyu.core.domain.model.ChannelBalanceLogic
             .clampBalance(channelBalance),
         monoMode = monoMode.coerceIn(0, 3),
         expanderMode = expanderMode.coerceIn(0, 1),
-        expanderThresholdDb = finiteOr(expanderThresholdDb, -24f)
+        expanderThresholdDb = expanderThresholdDb.finiteOr(-24f)
             .coerceIn(-60f, 0f),
-        expanderRatio = finiteOr(expanderRatio, 2f).coerceIn(1f, 10f),
-        expanderAttackMs = finiteOr(expanderAttackMs, 5f)
+        expanderRatio = expanderRatio.finiteOr(2f).coerceIn(1f, 10f),
+        expanderAttackMs = expanderAttackMs.finiteOr(5f)
             .coerceIn(0.1f, 100f),
-        expanderReleaseMs = finiteOr(expanderReleaseMs, 150f)
+        expanderReleaseMs = expanderReleaseMs.finiteOr(150f)
             .coerceIn(10f, 1000f),
+        airAmount = airAmount.finiteOr(0.5f).coerceIn(0f, 1f),
         roomEqProfileName = roomEqProfileName
             ?.takeIf { it.isNotBlank() }?.take(MAX_NAME_LENGTH),
         roomEqGainsDb = List(EQ_BAND_COUNT) { index ->
             val db = roomEqGainsDb.getOrNull(index) ?: 0f
             // 与 RoomCorrection 的校正限幅一致：脏数据也不能把增益推过防爆线
-            if (db.isFinite()) db.coerceIn(-12f, 6f) else 0f
+            db.finiteCoerceIn(-12f, 6f, 0f)
         },
-        roomEqStrength = finiteOr(roomEqStrength, 1f).coerceIn(0f, 1f),
+        roomEqStrength = roomEqStrength.finiteOr(1f).coerceIn(0f, 1f),
         irSourceKind = irSourceKind.coerceIn(
             IR_SOURCE_BUILTIN, IR_SOURCE_IMPORTED,
         ),
@@ -235,11 +213,8 @@ data class AudioEffectOptions(
         const val MULTIBAND_BANDS = 4
         /** 多段压缩预设上限：4 = 自定义（0..3 为内核预设表） */
         const val MULTIBAND_PRESET_CUSTOM = 4
-        /**
-         * 持久化钳制 ±16dB：比调音面板推子（±12dB）宽一档，
-         * 因为 C 层内置预设最高到 12.5dB，钳到 12 会让恢复的曲线和选预设时不一样。
-         * native 侧另有 ±48 的硬钳。
-         */
+        /** 持久化钳制 ±16dB：比调音面板推子（±12dB）宽一档，因为 C 层内置预设最高到 12.5dB，
+         * 钳到 12 会让恢复的曲线和选预设时不一样。native 侧另有 ±48 的硬钳。 */
         const val EQ_MAX_DB = 16f
         const val MAX_REVERB_PRESET = 13
         /** 型号 id 的持久化上限（防脏值；真实表长以 native 目录为准） */
@@ -252,8 +227,6 @@ data class AudioEffectOptions(
         const val MAX_MASTER_GAIN = 4f
         private const val MAX_NAME_LENGTH = 64
 
-        private fun finiteOr(value: Float, fallback: Float): Float =
-            if (value.isFinite()) value else fallback
     }
 }
 

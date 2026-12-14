@@ -79,14 +79,8 @@ import com.yieyu.core.ui.HighlightContainer
 import com.yieyu.core.ui.YieYuLayout
 import com.yieyu.core.ui.YieYuShapes
 
-/**
- * 设置页：大标题 + 搜索 + 分组条目列表，点条目进内部子页。
- *
- * 结构：大圆角白 sheet 卡片分组叠自定义背景，
- * 图标 + 标题 + 副标题 + 右箭头。子页用本页内部状态导航
- * （rememberSaveable 当前子页 + BackHandler 返回列表），不改 NavHost。
- * 没有的功能在子页里如实标注「未接入」+ 原因，不做假开关。
- */
+/** 设置页：大标题 + 搜索 + 分组条目列表，点条目进内部子页。结构：大圆角白 sheet 卡片分组叠自定义背景，
+ * 图标 + 标题 + 副标题 + 右箭头。 */
 enum class SettingsPage(val title: String, val titleEn: String) {
     GENERAL("通用设置", "General"),
     THEME("主题与背景", "Theme & background"),
@@ -401,11 +395,8 @@ fun SettingsRoute(
     }
 }
 
-/**
- * 设置圆角卡片分组（全设置统一）：真毛玻璃面（采样背景模糊 +
- * 半透明底 + 细描边），不要不透明白框——背景透出来才有层次。
- * 列表分组与子页内容共用一处，页面不各自写底色圆角。
- */
+/** 设置圆角卡片分组（全设置统一）：真毛玻璃面（采样背景模糊 +半透明底 + 细描边），
+ * 不要不透明白框——背景透出来才有层次。列表分组与子页内容共用一处，页面不各自写底色圆角。 */
 @Composable
 internal fun SettingsCard(
     modifier: Modifier = Modifier,
@@ -634,9 +625,7 @@ private fun SettingsSubPageScaffold(
     }
 }
 
-// ---------------------------------------------------------------------------
 // 子页共用小组件（SettingsSubPages.kt 用）
-// ---------------------------------------------------------------------------
 
 @Composable
 internal fun SettingsSectionTitle(text: String) {
@@ -757,9 +746,8 @@ internal fun SettingsTechField(
     isPassword: Boolean = false,
 ) {
     val tokens = LocalYieYuTokens.current
-    // 故意不用 rememberSaveable：显隐状态不许跨页面/进程恢复，
-    // 每次进入都回到默认打码，避免密钥明文残留在截图/录屏里。
-    // 以 label 为键隔离各密码框，互不串状态。
+    // 故意不用 rememberSaveable：显隐状态不许跨页面/进程恢复，每次进入都回到默认打码，
+    // 避免密钥明文残留在截图/录屏里。以 label 为键隔离各密码框，互不串状态。
     var passwordVisible by remember(label) { mutableStateOf(false) }
     Column {
         Text(

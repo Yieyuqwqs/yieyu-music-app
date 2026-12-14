@@ -1,5 +1,6 @@
 package com.yieyu.core.customsource
 
+import com.yieyu.core.domain.util.TextScan
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
@@ -7,33 +8,33 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.util.Base64
 import java.util.zip.GZIPInputStream
+import kotlin.math.sign
 
-/**
- * 脚本导入前的纯文本处理：解包、限长、读头注释元信息。
- *
- * 落雪脚本的公开格式：文件头一段块注释写 @name/@description/@version/
- * @author/@homepage；正文是普通 JS，靠全局 lx 对象与宿主通信。
- * 另有社区常见的 gz_ 前缀压缩形态（base64 的 gzip），导入时在这里解开，
- * 之后存的永远是明文——用户能审查自己导入了什么，不存黑盒。
- */
+/** 脚本导入前的纯文本处理：解包、限长、读头注释元信息。 */
 object ScriptHeader {
 
-    private val FIELD = Regex("""@(\w+)\s+([^\r\n*]+)""")
     private val KNOWN_FIELDS = setOf("name", "description", "version", "author", "homepage")
 
     /** 元信息字段落盘/UI 上限：头注释也是不可信输入，8KB 的 @name 不能原样进卡片 */
+    /** UTF-32 BOM 头四字节表（与 UTF-16 前两字节相同，必须先认） */
+    private val UTF32_BOMS = setOf(
+        listOf(0xFF, 0xFE, 0x00, 0x00),
+        listOf(0x00, 0x00, 0xFE, 0xFF),
+    )
+
+    /** UTF-16 BOM 前两字节 → 字符集表 */
+    private val BOM_CHARSETS: Map<Pair<Int?, Int?>, Charset> = mapOf(
+        (0xFF to 0xFE) to Charsets.UTF_16LE,
+        (0xFE to 0xFF) to Charsets.UTF_16BE,
+    )
+
     private val FIELD_CAPS = mapOf(
         "name" to 120, "description" to 500, "version" to 64,
         "author" to 120, "homepage" to 500,
     )
 
-    /**
-     * 导入字节 → 文本（文件/链接两条路共用）：按 BOM 认 UTF-16LE/BE 与
-     * UTF-8，无 BOM 先严格 UTF-8、失败再 GB18030 兜底。社区脚本文件
-     * 有 Windows 记事本存的 UTF-16、也有 GBK 存的中文注释；以前一律
-     * 按 UTF-8 宽容解码，坏字节被替换成 � 后只剩一句莫名其妙的语法
-     * 错误，用户根本看不出是编码问题。两种都解不开才报错并点名编码。
-     */
+    /** 导入字节 → 文本（文件/链接两条路共用）：按 BOM 认 UTF-16LE/BE 与 UTF-8，
+     * 无 BOM 先严格 UTF-8、失败再 GB18030 兜底。 */
     fun decodeImportedBytes(bytes: ByteArray): String {
         if (bytes.size > SandboxLimits.MAX_IMPORTED_BYTES) {
             throw CustomSourceException(
@@ -41,81 +42,64 @@ object ScriptHeader {
                     "${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB）",
             )
         }
-        if (bytes.size >= 4) {
-            val head = bytes.take(4).map { it.toInt() and 0xFF }
-            // UTF-32 的 BOM 前两字节与 UTF-16 相同，不先认出来会被当
-            // UTF-16 解出一堆空字节，最后只报一句看不懂的语法错误
-            if (head == listOf(0xFF, 0xFE, 0x00, 0x00) ||
-                head == listOf(0x00, 0x00, 0xFE, 0xFF)
-            ) {
+        // UTF-32 的 BOM 前两字节与 UTF-16 相同，不先认出来会被当
+        // UTF-16 解出一堆空字节，最后只报一句看不懂的语法错误；
+        // 不足 4 字节时 take(4) 长度不够、自然不命中表
+        bytes.take(4).map { it.toInt() and 0xFF }
+            .takeIf { it in UTF32_BOMS }
+            ?.let {
                 throw CustomSourceException(
                     "脚本文件是 UTF-32 编码，请另存为 UTF-8 后再导入",
                 )
             }
+        val bomCharset = BOM_CHARSETS[
+            (bytes.getOrNull(0)?.toInt()?.and(0xFF)) to
+                (bytes.getOrNull(1)?.toInt()?.and(0xFF)),
+        ]
+        bomCharset?.let { charset ->
+            // 严格解码：截断的 UTF-16（奇数字节/孤代理）以前被宽容
+            // 解码替换成 � 后进引擎报语法错误，看不出是文件坏了
+            return decodeStrict(bytes, charset) ?: throw encodingError()
         }
-        if (bytes.size >= 2) {
-            val b0 = bytes[0].toInt() and 0xFF
-            val b1 = bytes[1].toInt() and 0xFF
-            val bomCharset = when {
-                b0 == 0xFF && b1 == 0xFE -> Charsets.UTF_16LE
-                b0 == 0xFE && b1 == 0xFF -> Charsets.UTF_16BE
-                else -> null
-            }
-            if (bomCharset != null) {
-                // 严格解码：截断的 UTF-16（奇数字节/孤代理）以前被宽容
-                // 解码替换成 � 后进引擎报语法错误，看不出是文件坏了
-                return decodeStrict(bytes, bomCharset) ?: throw encodingError()
-            }
-        }
-        // 合法 JS 源码不含空字节。带空字节又没有 BOM，基本是没带 BOM
-        // 的 UTF-16：ASCII 字符的 UTF-16LE 字节恰好是合法 UTF-8，
-        // 严格 UTF-8 也会「成功」解出一串带空字节的文本，必须先认它。
+        // 合法 JS 源码不含空字节。
         if (bytes.any { it == 0.toByte() }) {
             return decodeUtf16WithoutBom(bytes) ?: throw encodingError()
         }
-        val utf8 = decodeStrict(bytes, Charsets.UTF_8)
-        if (utf8 != null) return utf8
         // GB18030 是 GBK/GB2312 的超集，Android ICU 与桌面 JVM 都提供
-        val gb = runCatching { Charset.forName("GB18030") }.getOrNull()
-            ?.let { decodeStrict(bytes, it) }
-        if (gb != null && '\u0000' !in gb) return gb
-        throw encodingError()
+        return decodeStrict(bytes, Charsets.UTF_8)
+            ?: runCatching { Charset.forName("GB18030") }.getOrNull()
+                ?.let { decodeStrict(bytes, it) }
+                ?.takeIf { '\u0000' !in it }
+            ?: throw encodingError()
     }
 
     private fun encodingError() = CustomSourceException(
         "脚本文件编码解不开（不是 UTF-8 / UTF-16 / GBK 文本），请另存为 UTF-8 后再导入",
     )
 
-    /**
-     * 无 BOM 的 UTF-16：空字节落在奇数位是 LE、偶数位是 BE
-     * （ASCII 字符的高字节为 0）。两种都试着严格解，只接受解出
-     * 不带空字符的那种；都不行返回 null 交给调用方点名编码。
-     */
+    /** 无 BOM 的 UTF-16：空字节落在奇数位是 LE、偶数位是 BE （ASCII 字符的高字节为 0）。两种都试着严格解，
+     * 只接受解出不带空字符的那种；都不行返回 null 交给调用方点名编码。 */
     private fun decodeUtf16WithoutBom(bytes: ByteArray): String? {
-        if (bytes.size % 2 != 0) return null
-        var leScore = 0
-        var beScore = 0
-        var i = 0
-        while (i + 1 < bytes.size) {
-            val lo = bytes[i]
-            val hi = bytes[i + 1]
-            if (hi == 0.toByte() && lo != 0.toByte()) leScore++
-            if (lo == 0.toByte() && hi != 0.toByte()) beScore++
-            i += 2
+        val present = bytes.takeIf { it.size % 2 == 0 } ?: return null
+        val pairStarts = present.indices step 2
+        val leScore = pairStarts.count {
+            present[it + 1] == 0.toByte() && present[it] != 0.toByte()
         }
-        // 只试空字节格局指向的那一种字节序：两种都试时，纯二进制
-        // 在错误字节序下也能严格解成无控制字符的怪字被放行
-        // （00 9F FF 01 按 BE 是控制字符、按 LE 却「合法」）。
-        val candidates = when {
-            leScore > beScore -> listOf(Charsets.UTF_16LE)
-            beScore > leScore -> listOf(Charsets.UTF_16BE)
-            else -> listOf(Charsets.UTF_16LE, Charsets.UTF_16BE)
+        val beScore = pairStarts.count {
+            present[it] == 0.toByte() && present[it + 1] != 0.toByte()
         }
+        // 只试空字节格局指向的那一种字节序：两种都试时，纯二进制在错误字节序下也能严格解成无控制字符的怪字被放行（00
+        // 9F FF 01 按 BE 是控制字符、按 LE 却「合法」）。符号表选候选：
+        // le>be 取 LE、be>le 取 BE、打平两种都试
+        val candidates = listOf(
+            listOf(Charsets.UTF_16BE),
+            listOf(Charsets.UTF_16LE, Charsets.UTF_16BE),
+            listOf(Charsets.UTF_16LE),
+        )[(leScore - beScore).sign + 1]
         return candidates.firstNotNullOfOrNull { charset ->
-            decodeStrict(bytes, charset)?.takeIf { text ->
-                // 纯二进制也能「严格解」成一串无空字符的怪字（如
-                // 00 9F FF 01 → U+009F U+FF01）：真脚本不会带
-                // 控制字符（制表/回车/换行除外），带了就不是 UTF-16 文本
+            decodeStrict(present, charset)?.takeIf { text ->
+                // 纯二进制也能「严格解」成一串无空字符的怪字（如 00 9F FF 01 → U+009F U+FF01）：
+                // 真脚本不会带控制字符（制表/回车/换行除外），带了就不是 UTF-16 文本
                 '\u0000' !in text && text.none {
                     it.isISOControl() && it != '\t' && it != '\r' && it != '\n'
                 }
@@ -144,12 +128,15 @@ object ScriptHeader {
         }
         // BOM 可能在空白之后（UTF-16 解码、编辑器拼接都会），连同空白一起剥；
         // shebang 行（#!…）不是 JS，个别 .js 文件带它，剥掉再进引擎
-        var text = raw.trim { it.isWhitespace() || it == '\uFEFF' }
-        if (text.startsWith("#!")) {
-            text = text.substringAfter('\n', "").trim { it.isWhitespace() || it == '\uFEFF' }
-        }
-        if (text.isEmpty()) throw CustomSourceException("脚本内容是空的")
-        val script = if (text.startsWith("gz_")) decodeGz(text.removePrefix("gz_")) else text
+        val trimmed = raw.trim { it.isWhitespace() || it == '\uFEFF' }
+        val text = trimmed.takeIf { it.startsWith("#!") }
+            ?.substringAfter('\n', "")
+            ?.trim { it.isWhitespace() || it == '\uFEFF' }
+            ?: trimmed
+        text.takeIf { it.isEmpty() }
+            ?.let { throw CustomSourceException("脚本内容是空的") }
+        val script = text.takeIf { it.startsWith("gz_") }
+            ?.let { decodeGz(it.removePrefix("gz_")) } ?: text
         if ('\u0000' in script) {
             throw CustomSourceException(
                 "脚本里混有空字节，看起来不是纯文本（可能是 UTF-16 文件被直接粘贴），" +
@@ -176,16 +163,18 @@ object ScriptHeader {
                 // 限长读：压缩包能膨胀出任意大文本，不能先全读进内存再判大小
                 val buffer = ByteArray(64 * 1024)
                 val out = java.io.ByteArrayOutputStream()
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    if (out.size() > SandboxLimits.MAX_IMPORTED_BYTES) {
-                        throw CustomSourceException(
-                            "脚本解压后太大（上限 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB）",
-                        )
+                generateSequence { input.read(buffer).takeIf { it >= 0 } }
+                    .forEach { read ->
+                        out.write(buffer, 0, read)
+                        out.size()
+                            .takeIf { it > SandboxLimits.MAX_IMPORTED_BYTES }
+                            ?.let {
+                                throw CustomSourceException(
+                                    "脚本解压后太大（上限 " +
+                                        "${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB）",
+                                )
+                            }
                     }
-                }
                 out.toByteArray()
             }
         } catch (e: CustomSourceException) {
@@ -201,28 +190,24 @@ object ScriptHeader {
 
     /** 读头注释元信息；没有 @name 时用调用方给的兜底名（文件名/链接尾巴） */
     fun parseMeta(script: String, fallbackName: String): ScriptMeta {
-        // 只看文件头附近的块注释，避免把正文里 @version 之类的字符串
-        // 当元信息。头部可能先有一段许可证注释再跟 @name 头；许可证
-        // 里偶然提到一句 @name 也不能抢走真正的头——按认识的字段数
-        // 打分，字段最全的那段才是头注释（同分取靠前的）。
+        // 只看文件头附近的块注释，避免把正文里 @version 之类的字符串当元信息。
         val head = script.take(8192)
-        val comments = Regex("""/\*[\s\S]*?\*/""").findAll(head).map { it.value }.toList()
+        val comments = blockComments(head)
         val comment = comments.maxByOrNull { candidate ->
-            FIELD.findAll(candidate)
-                .map { it.groupValues[1].lowercase() }
+            headerFields(candidate)
+                .map { it.first.lowercase() }
                 .filter { it in KNOWN_FIELDS }
                 .distinct().count()
         }.orEmpty()
         // 同一字段写两次取第一次：头注释的正文里再提一句 @name
         // 不该把脚本名改掉
-        val fields = LinkedHashMap<String, String>()
-        for (match in FIELD.findAll(comment)) {
-            val key = match.groupValues[1].lowercase()
-            if (key !in fields) {
-                val value = match.groupValues[2].trim().trimEnd('*').trim()
-                fields[key] = value.take(FIELD_CAPS[key] ?: 500)
+        val fields = headerFields(comment)
+            .distinctBy { it.first.lowercase() }
+            .associate { match ->
+                val key = match.first.lowercase()
+                key to match.second.trim().trimEnd('*').trim()
+                    .take(FIELD_CAPS[key] ?: 500)
             }
-        }
         return ScriptMeta(
             name = fields["name"]?.takeIf { it.isNotBlank() } ?: fallbackName.ifBlank { "未命名音源" },
             description = fields["description"].orEmpty(),
@@ -230,5 +215,45 @@ object ScriptHeader {
             author = fields["author"].orEmpty(),
             homepage = fields["homepage"].orEmpty(),
         )
+    }
+
+    /** 块注释逐段：/* 到第一个 */，不重叠 */
+    private fun blockComments(head: String): List<String> =
+        TextScan.collect(head) { index ->
+            val close = head.indexOf("*/", index + 2)
+            (close + 2 to head.substring(index, maxOf(close + 2, index)))
+                .takeIf { head.startsWith("/*", index) && close >= 0 }
+        }.map { it.second }
+
+    /**
+     * 头注释字段 @名 值 逐个：名是 ASCII 词字符段，名后空白段，
+     * 值取到行尾或 * 之前。空白段后紧跟 * 或行尾时原口径回退一格
+     * 空白作值（trim 后为空），这里同口径。
+     */
+    private fun headerFields(comment: String): List<Pair<String, String>> =
+        TextScan.collect(comment) { index ->
+            headerFieldAt(comment, index)
+                ?.let { (field, end) -> end to field }
+                .takeIf { comment[index] == '@' }
+        }.map { it.second }
+
+    /** [at] 处一个字段：返回 ((名, 值), 字段后下标)，形态不成立 null */
+    private fun headerFieldAt(
+        comment: String,
+        at: Int,
+    ): Pair<Pair<String, String>, Int>? {
+        val nameEnd = TextScan.runEnd(comment, at + 1, TextScan::isWord)
+        val spacesEnd = TextScan.skipSpaces(comment, nameEnd)
+        var valueStart = spacesEnd
+        while (valueStart > nameEnd + 1 &&
+            (valueStart >= comment.length || comment[valueStart] in "\r\n*")
+        ) {
+            valueStart--
+        }
+        val valueEnd = TextScan.runEnd(comment, valueStart) { it !in "\r\n*" }
+        val valid = nameEnd > at + 1 && spacesEnd > nameEnd && valueEnd > valueStart
+        val name = comment.substring(at + 1, nameEnd)
+        return ((name to comment.substring(valueStart, valueEnd)) to valueEnd)
+            .takeIf { valid }
     }
 }

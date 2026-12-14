@@ -12,17 +12,8 @@ import com.yieyu.core.ui.LocalYieYuTokens
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
-/**
- * USB DAC 直通与 DSD 设置页（设置 → 播放与歌词 → USB DAC 与 DSD）：
- * 设备 / 直通 / DoP / DSD 播放四小节，状态全部读播放器实测值，
- * 能力边界文案来自 BitPerfectLogic，界面不另编一套口径。
- *
- * 如实边界（页内也写明）：
- * - 直通是系统混音直通，不是硬件独占（Android 公开 API 拿不到独占通道）；
- * - 没检测到 DAC 时开关只是意图，不生效、不旁路音效；
- * - DoP 只在直通生效且 DAC 报告载波率+24bit 时给开，认不出就是噪声；
- * - DSD 默认转 176.4kHz PCM 播放，多声道只取前两声道，DST 不支持。
- */
+/** USB DAC 直通与 DSD 设置页（设置 → 播放与歌词 → USB DAC 与 DSD）：
+ * 设备 / 直通 / DoP / DSD 播放四小节，状态全部读播放器实测值。 */
 @HiltViewModel
 class UsbDacDsdViewModel @Inject constructor(
     private val player: MusicPlayer,

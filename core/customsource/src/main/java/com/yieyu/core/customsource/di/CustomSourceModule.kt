@@ -20,11 +20,8 @@ import java.io.File
 import javax.inject.Singleton
 import okhttp3.OkHttpClient
 
-/**
- * 自定义源装配。网络出口复用全 App 的 OkHttpClient：明文守卫拦截器挂在
- * 它上面，脚本请求与其它请求同一把锁；不另建客户端，就没有第二条
- * 绕过守卫的通道。脚本文件放 App 私有目录，不与账号数据混放。
- */
+/** 自定义源装配。网络出口复用全 App 的 OkHttpClient：明文守卫拦截器挂在它上面，脚本请求与其它请求同一把锁；
+ * 不另建客户端，就没有第二条绕过守卫的通道。脚本文件放 App 私有目录，不与账号数据混放。 */
 @Module
 @InstallIn(SingletonComponent::class)
 object CustomSourceModule {
@@ -70,12 +67,8 @@ object CustomSourceModule {
     fun provideScriptContent(resolver: CustomSourceResolver): ScriptContentProvider = resolver
 }
 
-/**
- * 设置页入口预检用：非 composable 层先把单例 [CustomSourceStore] 构造出来，
- * 注入/类加载失败在进组合前就暴露，入口只降级这一小节。
- * Compose 不支持 try-catch 包裹 composable 调用，兜底只能放在这一层；
- * 预检通过后 ViewModel 拿到的是同一个已构造单例，组合期不再有注入风险。
- */
+/** 设置页入口预检用：非 composable 层先把单例 [CustomSourceStore] 构造出来，
+ * 注入/类加载失败在进组合前就暴露，入口只降级这一小节。 */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface CustomSourceEntryPoint {

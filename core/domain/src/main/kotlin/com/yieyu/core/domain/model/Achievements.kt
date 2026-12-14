@@ -1,9 +1,7 @@
 package com.yieyu.core.domain.model
 
-/**
- * 一枚听歌成就徽章。[current]/[target] 是同一单位的真实统计值，
- * 未解锁时界面显示进度，解锁了显示达成——不预发、不假装。
- */
+/** 一枚听歌成就徽章。[current]/[target] 是同一单位的真实统计值，未解锁时界面显示进度，
+ * 解锁了显示达成——不预发、不假装。 */
 data class Achievement(
     val id: String,
     val title: String,
@@ -20,24 +18,14 @@ data class Achievement(
         else (current.toDouble() / target).toFloat().coerceIn(0f, 1f)
 }
 
-/**
- * 听歌成就：全部由本地听歌统计快照真实派生，不单独记账、
- * 不联网。统计被清空，成就随之回到未解锁——账实相符。
- *
- * 深夜/清晨时长只从带时段记录的版本起累积（见
- * [DayPlayStat.nightListenedMs]），老历史不回填，界面会如实标注。
- */
+/** 听歌成就：全部由本地听歌统计快照真实派生，不单独记账、不联网。统计被清空，成就随之回到未解锁——账实相符。 */
 object AchievementsLogic {
 
     /** 计入「听歌日」的最低收听时长（路过点开不算一天） */
     const val ACTIVE_DAY_MIN_MS = 60_000L
 
-    /**
-     * 评估全部徽章。[recentDayStarts] 是调用方按本地时区算好的
-     * 「今天、昨天…」00:00 列表（新→旧），连续天数以它为准
-     * （不用固定 86400000ms 推，夏令时切换日不是 24 小时）。
-     * 今天还没听够时从昨天起算，不在午夜刚过就把连续天数清零。
-     */
+    /** 评估全部徽章。[recentDayStarts] 是调用方按本地时区算好的「今天、昨天…」00:00 列表（新→旧），
+     * 连续天数以它为准（不用固定 86400000ms 推，夏令时切换日不是 24 小时）。 */
     fun evaluate(
         snapshot: ListeningStatsSnapshot,
         recentDayStarts: List<Long>,

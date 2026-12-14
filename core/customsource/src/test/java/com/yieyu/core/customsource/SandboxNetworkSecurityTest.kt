@@ -29,11 +29,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 网络安全回归：元数据封禁的三层（字面异形/DNS 解析/重定向逐跳）、
- * 跨源重定向剥凭据头、取消真断连接、多脚本回退与音质梯子的边界。
- * 假拦截器应答，不联网。
- */
+/** 网络安全回归：元数据封禁的三层（字面异形/DNS 解析/重定向逐跳）、跨源重定向剥凭据头、取消真断连接、
+ * 多脚本回退与音质梯子的边界。假拦截器应答，不联网。 */
 class SandboxNetworkSecurityTest {
 
     private class FakeServer(
@@ -427,9 +424,8 @@ class CustomSourceResolverFallbackTest {
             }
             val store = CustomSourceStore(dir, http)
             store.importScript(scriptReturning("好源", "'https://cdn.example.com/good.mp3'", "['128k']"))
-            // 坏源靠请求拿配置才注册 handler+声明；探活时配置通、解析时配置挂。
-            // 解析探活不判死的前提是 handler 已注册——这里 handler 也没注册，
-            // 初始化真失败，且不该逐档重试。
+            // 坏源靠请求拿配置才注册 handler+声明；探活时配置通、解析时配置挂。解析探活不判死的前提是
+            // handler 已注册——这里 handler 也没注册，初始化真失败，且不该逐档重试。
             store.importScript(
                 """
                 /** @name 配置源 */

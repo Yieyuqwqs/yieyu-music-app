@@ -45,26 +45,15 @@ internal enum class ConnectionEvent {
     CONNECT_TIMEOUT,
 }
 
-/**
- * 一次状态转移的结果。
- *
- * @property status 转移后的连接状态。
- * @property notice 需要分发给监听器的通知，null 表示无通知。
- */
+/** 一次状态转移的结果。@property status 转移后的连接状态。@property notice 需
+ * 要分发给监听器的通知，null 表示无通知。 */
 internal data class TransitionResult(
     val status: ConnectionStatus,
     val notice: ConnectionEvent?,
 )
 
-/**
- * 提供端连接状态机（纯 Kotlin，可单元测试）。
- *
- * 所有状态转移都经由 [on] 完成：状态与监听器通知在同一处决定，
- * [ProviderLink] 只负责把转移翻译成实际的 Binder 操作。
- */
-/**
- * @property initialStatus 初始连接状态，默认 [ConnectionStatus.DISCONNECTED]（用于测试或恢复）。
- */
+/** 提供端连接状态机（纯 Kotlin，可单元测试）。所有状态转移都经由 [on] 完成：状态与监听器通知在同一处决定，
+ * [ProviderLink] 只负责把转移翻译成实际的 Binder 操作。 */
 internal class ConnectionStateMachine(
     initialStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
 ) {
@@ -77,25 +66,15 @@ internal class ConnectionStateMachine(
     var hasConnectedBefore: Boolean = false
         private set
 
-    /**
-     * 处理一次事件。
-     *
-     * @param trigger 触发事件。
-     * @param serviceWasBound 拆除旧连接时是否有已绑定的远端服务；
-     *   决定是否产生 [ConnectionEvent.DISCONNECTED] 通知，与原有实现保持一致。
-     */
+    /** 处理一次事件。@param trigger 触发事件。 */
     fun on(trigger: ConnectionTrigger, serviceWasBound: Boolean = false): TransitionResult {
         val transition = transitionFor(trigger, serviceWasBound)
         status = transition.status
         return transition
     }
 
-    /**
-     * 计算一次触发对应的转移结果（不修改本机状态）。
-     *
-     * @param trigger 触发事件。
-     * @param serviceWasBound 拆除旧连接时是否有已绑定的远端服务。
-     */
+    /** 计算一次触发对应的转移结果（不修改本机状态）。@param trigger 触发事件。@param
+     * serviceWasBound 拆除旧连接时是否有已绑定的远端服务。 */
     private fun transitionFor(
         trigger: ConnectionTrigger,
         serviceWasBound: Boolean,

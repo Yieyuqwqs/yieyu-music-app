@@ -6,12 +6,8 @@
 
 package io.github.proify.lyricon.core.binding
 
-/**
- * 至多一个待处理项的槽位。
- *
- * [consume] 在锁内取用并清空，保证中心回调至多被消费一次：
- * 迟到的回调（尝试已结束）与重复回调都会拿到 null 而被拦截。
- */
+/** 至多一个待处理项的槽位。[consume] 在锁内取用并清空，保证中心回调至多被消费一次：
+ * 迟到的回调（尝试已结束）与重复回调都会拿到 null 而被拦截。 */
 class PendingAttemptSlot<T> {
 
     @Volatile

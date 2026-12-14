@@ -3,13 +3,7 @@ package com.yieyu.core.domain.model
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/**
- * A 线纯逻辑：摇一摇切歌 / 耳机断开暂停续播 / 隔空挥手 / 变速训练。
- *
- * 全部是无 Android 依赖的状态机/函数，传感器、相机、音频路由的
- * 接线在 app 层控制器；这里只做「喂样本 → 判定」，方便单测把
- * 防误触形态钉死（走路、放桌子、光线突变都不该误触发）。
- */
+/** A 线纯逻辑：摇一摇切歌 / 耳机断开暂停续播 / 隔空挥手 / 变速训练。 */
 
 // ------------------------------------------------------------------ 摇一摇
 
@@ -20,22 +14,7 @@ enum class ShakeSensitivity(val label: String, val threshold: Float) {
     HIGH("高", 10f),
 }
 
-/**
- * 摇一摇检测（喂加速度计原始值，含重力）。
- *
- * 摇的物理形态是**往复振荡**，不是单次冲量，这里逐项用上：
- *
- * 1. **峰值门槛远高于走路**：走路线性加速度峰值通常 <6 m/s²，
- *    中档门槛 14；放桌子的顿挫只有一个峰；
- * 2. **至少 3 个峰且方向交替反转**（相邻峰方向余弦 < -0.3）：
- *    往—返—往才算摇，单次碰撞/回弹（同向或弱峰）过不了；
- * 3. **峰间隔 80–380ms、峰宽有限**：持续推挤/宽峰直接作废；
- * 4. **起始前相对平静**（前 600ms 幅值 < 门槛 60%）：跑步等
- *    持续剧烈运动里不攒序列；走路幅值低，不影响边走边摇；
- * 5. 触发后 1.5s 冷却，一次摇不会连切。
- *
- * 重力低通估计同 [TapSkipDetector]；采样节拍不假设固定。
- */
+/** 摇一摇检测（喂加速度计原始值，含重力）。 */
 class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM) {
 
     var sensitivity: ShakeSensitivity = sensitivity
@@ -230,24 +209,8 @@ class ShakeSkipDetector(sensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM)
 
 // ------------------------------------------------------- 耳机断开暂停/续播
 
-/**
- * 耳机在位判定逻辑（纯状态机）。
- *
- * 平台事实：Android 公开 API 拿不到通用蓝牙耳机的「真入耳」信号
- * （摘下一只但仍连接时系统不通知 App）。能真实拿到的是**音频路由
- * 在位**：耳机断开/入盒/拔线时输出设备消失，重新连接时出现。
- * 本逻辑只对路由在位变化做暂停/续播，界面如实标注这一降级。
- *
- * 规则：
- * - 路由变化先等 [DEBOUNCE_MS] 稳定（蓝牙重连抖动不误判）；
- * - 耳机消失且正在播（或刚被系统 noisy 暂停，[msSincePlaying]
- *   很小）→ 暂停并记 autoPaused；
- * - 耳机回来且 autoPaused、且在 [RESUME_WINDOW_MS] 内、且期间
- *   用户没手动播放/暂停过 → 续播；
- * - 用户手动干预（[onManualPlay]/[onManualPause]）清 autoPaused，
- *   之后耳机回来不擅自续播；手动暂停还压掉紧随其后的 noisy 宽限
- *   判定——先手动暂停、几秒内拔耳机，不许被误认成 noisy 而续播。
- */
+/** 耳机在位判定逻辑（纯状态机）。平台事实：Android 公开 API 拿不到通用蓝牙耳机的「真入耳」信号（摘
+ * 下一只但仍连接时系统不通知 App）。 */
 class EarPresenceLogic(
     private val debounceMs: Long = DEBOUNCE_MS,
     private val resumeWindowMs: Long = RESUME_WINDOW_MS,
@@ -266,12 +229,8 @@ class EarPresenceLogic(
     private var pendingSinceMs = 0L
     private var autoPausedAtMs = 0L
 
-    /**
-     * 用户刚手动暂停：下一次耳机消失时不许走 noisy 宽限
-     * （[NOISY_GRACE_MS] 内停播会被误认成系统抢先暂停）。
-     * 只压宽限、不压「消失时正在播」——手动暂停后又自己播起来、
-     * 播着拔耳机，照常自动暂停+续播。耳机消失判定后即消费。
-     */
+    /** 用户刚手动暂停：下一次耳机消失时不许走 noisy 宽限（[NOISY_GRACE_MS] 内停播会被误认成
+     * 系统抢先暂停）。 */
     private var manualPauseSuppress = false
 
     fun reset() {
@@ -281,12 +240,8 @@ class EarPresenceLogic(
         manualPauseSuppress = false
     }
 
-    /**
-     * 路由观测（控制器在设备增删/启动时喂当前在位）。
-     * [isPlaying] 当前是否在播；[msSincePlaying] 距上次在播多久
-     * （系统 noisy 可能抢先暂停，靠它把「刚被系统停」认成在播）。
-     * 返回需要执行的动作；去抖未满时返回 NONE，等 [tick] 确认。
-     */
+    /** 路由观测（控制器在设备增删/启动时喂当前在位）。[isPlaying] 当前是否在播；
+     * [msSincePlaying] 距上次在播多久（系统 noisy 可能抢先暂停，靠它把「刚被系统停」认成在播）。 */
     fun onRouteObserved(
         nowMs: Long,
         present: Boolean,
@@ -362,11 +317,8 @@ class EarPresenceLogic(
         manualPauseSuppress = false
     }
 
-    /**
-     * 用户手动暂停：清续播资格，并压掉下一次耳机消失的 noisy 宽限。
-     * 调用方（控制器）只在「停播且耳机路由还在」时喂这个信号——
-     * 路由已消失时的停播分不清是手动还是 noisy，宁可保留宽限。
-     */
+    /** 用户手动暂停：清续播资格，并压掉下一次耳机消失的 noisy 宽限。调用方（控制器）只在「停播且耳机路由还在
+     * 」时喂这个信号——路由已消失时的停播分不清是手动还是 noisy，宁可保留宽限。 */
     fun onManualPause() {
         autoPaused = false
         manualPauseSuppress = true
@@ -385,23 +337,8 @@ class EarPresenceLogic(
 /** 挥手方向（图像坐标：x 从左到右） */
 enum class WaveDirection { LEFT_TO_RIGHT, RIGHT_TO_LEFT }
 
-/**
- * 隔空挥手检测（纯算法，喂降采样灰度帧）。
- *
- * 帧差法：与上一帧逐像素差 > 门槛的像素记为运动像素，算运动
- * 质心 x（归一化 0..1）。挥手 = 质心在 [WINDOW_MS] 内从一侧
- * 区（<0.35 或 >0.65）穿过中区到另一侧区，且每帧运动量在
- * 合理带内：
- * - 运动太少（<0.8% 像素）= 噪声/静止，忽略；
- * - 运动太多（>55%）= 光线突变/手机晃动/整屏变化，作废重置，
- *   不把环境变化误判成手；
- * - 质心必须单调大体朝一个方向走（允许小回退），原地晃手
- *   （质心左右摆但不到对侧区）不触发；
- * - 触发后冷却，挥一次只切一首。
- *
- * 输入帧由控制器降到约 64×48、约 10fps，单帧计算是几千次
- * 整数运算，内存只留上一帧。
- */
+/** 隔空挥手检测（纯算法，喂降采样灰度帧）。帧差法：与上一帧逐像素差 > 门槛的像素记为运动像素，
+ * 算运动质心 x（归一化 0..1）。 */
 class WaveGestureDetector(
     private val diffThreshold: Int = DIFF_THRESHOLD,
 ) {
@@ -456,10 +393,8 @@ class WaveGestureDetector(
         else -> 0
     }
 
-    /**
-     * 喂一帧灰度（0..255，行优先，长度 = [frameWidth]×[frameHeight]）。
-     * 返回非 null = 确认一次挥手。
-     */
+    /** 喂一帧灰度（0..255，行优先，长度 = [frameWidth]×[frameHeight]）。返回非
+     * null = 确认一次挥手。 */
     fun onFrame(
         nowMs: Long,
         gray: IntArray,
@@ -552,14 +487,8 @@ class WaveGestureDetector(
 
 // ---------------------------------------------------------------- 变速训练
 
-/**
- * 变速训练（tempo ramp）计划：从 [fromSpeed] 平滑渐变到
- * [toSpeed]，历时 [durationMs]，到点保持目标速度。
- *
- * 曲线用 smoothstep（两端斜率 0）：起步和收尾都不突兀，
- * 练琴/练舞跟拍时速度变化感知最平。速度范围与播放器倍速
- * 一致 0.5–2.0（保调由播放器 Sonic/声码器负责，这里只调度）。
- */
+/** 变速训练（tempo ramp）计划：从 [fromSpeed] 平滑渐变到[toSpeed]，
+ * 历时 [durationMs]，到点保持目标速度。 */
 data class TempoRampPlan(
     val fromSpeed: Float,
     val toSpeed: Float,
@@ -605,10 +534,7 @@ data class TempoRampPlan(
 
 // ------------------------------------------------------------ 设置与备份
 
-/**
- * A 线设置（全部默认关：传感器/相机/路由监听零常驻开销）。
- * 变速训练的计划参数也在这里，方便下次打开沿用。
- */
+/** A 线设置（全部默认关：传感器/相机/路由监听零常驻开销）。变速训练的计划参数也在这里，方便下次打开沿用。 */
 data class GestureSettings(
     val shakeEnabled: Boolean = false,
     val shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,

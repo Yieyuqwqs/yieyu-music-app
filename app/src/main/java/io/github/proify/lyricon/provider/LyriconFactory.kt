@@ -13,28 +13,11 @@ import android.os.Build
 import io.github.proify.lyricon.provider.internal.LyriconProviderImpl
 import io.github.proify.lyricon.provider.internal.registration.CentralBootReceiver
 
-/**
- * 创建 [LyriconProvider] 的工厂。
- *
- * @since 0.1.80
- */
+/** 创建 [LyriconProvider] 的工厂。@since 0.1.80； */
 object LyriconFactory {
 
-    /**
-     * 使用基础字段创建歌词提供端。
-     *
-     * Android 8.1 以下系统不支持当前 Binder/SharedMemory 通道，会返回空实现。
-     *
-     * @param context 用于注册中心服务广播接收器和读取进程信息的上下文。
-     * @param providerPackageName 提供端应用包名，默认使用当前应用包名。
-     * @param playerPackageName 播放器应用包名，默认与 [providerPackageName] 相同。
-     * @param logo 提供端或播放器图标。
-     * @param metadata 提供端附加元数据。
-     * @param processName 播放器进程名，默认读取当前进程名。
-     * @param providerService 暴露给中心服务调用的本地命令处理器。
-     * @param centralPackageName 中心服务所在包名。
-     * @return 可用于注册中心服务的提供端实例；Android 8.1 以下为空实现
-     */
+    /** 使用基础字段创建歌词提供端。Android 8.1 以下系统不支持当前 Binder/SharedMemory 通道，
+     * 会返回空实现。 */
     fun createProvider(
         context: Context,
         providerPackageName: String = context.packageName,
@@ -57,15 +40,8 @@ object LyriconFactory {
         centralPackageName
     )
 
-    /**
-     * 使用完整 [ProviderInfo] 创建歌词提供端。
-     *
-     * @param context 用于注册中心服务广播接收器的上下文。
-     * @param providerInfo 提供端注册信息。
-     * @param providerService 暴露给中心服务调用的本地命令处理器。
-     * @param centralPackageName 中心服务所在包名。
-     * @return 可用于注册中心服务的提供端实例。
-     */
+    /** 使用完整 [ProviderInfo] 创建歌词提供端。@param context 用于注册中心服务广播接
+     * 收器的上下文。 */
     fun createProvider(
         context: Context,
         providerInfo: ProviderInfo,

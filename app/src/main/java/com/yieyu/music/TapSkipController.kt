@@ -29,16 +29,8 @@ data class TapSkipState(
     val triggeredCount: Int = 0,
 )
 
-/**
- * 敲击手机切歌：加速度传感器双敲检测（算法与防误触见
- * [TapSkipDetector]：敲前安静、短峰、双敲方向/力度一致，
- * 走路与放桌子不误切）。
- *
- * 开关默认关，关时传感器不注册、线程不创建，零常驻开销。
- * 开时采样跑在独立 HandlerThread 上，不占主线程；
- * 确认双敲且队列有下一首才切歌 + 短震动反馈，
- * 没下一首时什么都不做（不假装切了）。
- */
+/** 敲击手机切歌：加速度传感器双敲检测（算法与防误触见[TapSkipDetector]：敲前安静、短峰、双敲方向/力度一致，
+ * 走路与放桌子不误切）。 */
 @Singleton
 class TapSkipController @Inject constructor(
     @ApplicationContext private val context: Context,

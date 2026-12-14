@@ -59,12 +59,8 @@ class SearchMusicUseCase @Inject constructor(
 class GetPlayUrlUseCase @Inject constructor(
     private val repository: MusicRepository,
 ) {
-    /**
-     * 取直链。
-     *
-     * 收整个 [Song] 而不是只有 id：解析必须用「歌自己的平台」（[Song.source]），
-     * 只拿 id 就必然会退回全局平台设置，切平台即出错。
-     */
+    /** 取直链。收整个 [Song] 而不是只有 id：解析必须用「歌自己的平台」（[Song.source]），
+     * 只拿 id 就必然会退回全局平台设置，切平台即出错。 */
     suspend operator fun invoke(
         song: Song,
         quality: AudioQuality = AudioQuality.HIGH,

@@ -1,11 +1,10 @@
 package com.yieyu.core.domain.model
 
-import kotlin.math.abs
+import com.yieyu.core.domain.util.finiteCoerceIn
 
-/**
- * 空间声场手动定位的一组渲染参数（由 [SpatialPlacementLogic] 从
- * 用户拖动的二维位置算出，音频处理器逐采样平滑套用）。
- */
+
+/** 空间声场手动定位的一组渲染参数（由 [SpatialPlacementLogic] 从用户拖动的二维位置算出，
+ * 音频处理器逐采样平滑套用）。 */
 data class SpatialParams(
     val leftGain: Float = 1f,
     val rightGain: Float = 1f,
@@ -28,20 +27,8 @@ data class SpatialParams(
             reflectionGain == 0f && monoBlend == 0f
 }
 
-/**
- * 空间声场定位的纯数学：二维位置 → 双耳渲染参数。
- *
- * 坐标：[x] -1（正左）.. 1（正右），[y] -1（脑后远处）.. 1（正前近处），
- * 原点 (0,0) 是「原样」——参数全中性，处理器旁路。
- *
- * 实现方式如实标注：这不是 HRTF 卷积（那条链是头追空间音频，
- * 需要 Steam Audio SDK），而是双耳定位的经典近似三件套——
- * ① 声像（balance 法则，居中不衰减）定左右；
- * ② ITD 双耳时间差（最大 0.65ms，约人头宽度对应的真实量级）+
- *    头影低通（对侧耳高频被头挡住）定方位感；
- * ③ 距离增益 + 低通变暗 + 早期反射（几条延时抽头模拟房间反射）+
- *    双耳趋同定前后/远近。戴耳机时方位感明确；外放时以声像与远近为主。
- */
+/** 空间声场定位的纯数学：二维位置 → 双耳渲染参数。坐标：[x] -1（正左）.. 1（正右），
+ * [y] -1（脑后远处）.. 1（正前近处），原点 (0,0) 是「原样」——参数全中性，处理器旁路。 */
 object SpatialPlacementLogic {
 
     /** ITD 上限（毫秒）：声源正侧方时双耳到达时间差的真实量级 */
@@ -62,27 +49,27 @@ object SpatialPlacementLogic {
     fun params(x: Float, y: Float): SpatialParams {
         val cx = finiteClamp(x)
         val cy = finiteClamp(y)
-        if (cx == 0f && cy == 0f) return SpatialParams()
 
-        // 声像 balance 法则：居中双耳都是 1（不衰减），偏一侧只压对侧
-        val leftPan = if (cx > 0f) 1f - cx else 1f
-        val rightPan = if (cx < 0f) 1f + cx else 1f
+        // 声像 balance 法则：居中双耳都是 1（不衰减），偏一侧只压对侧。
+        // 正/负半轴用 coerce 切开，原点 (0,0) 各式自然落回中性参数，
+        // 与直通 SpatialParams() 逐字段一致，不必单设原点分叉。
+        val rightward = cx.coerceAtLeast(0f)
+        val leftward = -cx.coerceAtMost(0f)
+        val leftPan = 1f - rightward
+        val rightPan = 1f - leftward
 
         // 距离增益：前方近处略响、脑后远处略轻（幅度克制，防爆/防忽大忽小）
         val distanceGain = 1f + 0.18f * cy
 
         // ITD：声源偏左 → 右耳晚到，反之亦然
-        val itd = abs(cx) * MAX_ITD_MS
-        val leftDelay = if (cx > 0f) itd else 0f
-        val rightDelay = if (cx < 0f) itd else 0f
+        val leftDelay = rightward * MAX_ITD_MS
+        val rightDelay = leftward * MAX_ITD_MS
 
         // 头影：对侧耳变暗；脑后（cy<0）双耳一起变暗
-        val shadow = 1f - (1f - HEAD_SHADOW_MIN) * abs(cx)
-        val behind = if (cy < 0f) 1f - (1f - BEHIND_LOWPASS_MIN) * (-cy) else 1f
-        val leftLowpass = (if (cx > 0f) shadow else 1f) * behind
-        val rightLowpass = (if (cx < 0f) shadow else 1f) * behind
-
-        val behindAmount = if (cy < 0f) -cy else 0f
+        val behindAmount = (-cy).coerceAtLeast(0f)
+        val behind = 1f - (1f - BEHIND_LOWPASS_MIN) * behindAmount
+        val leftLowpass = (1f - (1f - HEAD_SHADOW_MIN) * rightward) * behind
+        val rightLowpass = (1f - (1f - HEAD_SHADOW_MIN) * leftward) * behind
         return SpatialParams(
             leftGain = leftPan * distanceGain,
             rightGain = rightPan * distanceGain,
@@ -122,5 +109,5 @@ object SpatialPlacementLogic {
     }
 
     private fun finiteClamp(value: Float): Float =
-        if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+        value.finiteCoerceIn(-1f, 1f, 0f)
 }

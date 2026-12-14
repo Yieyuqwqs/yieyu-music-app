@@ -19,11 +19,8 @@ import io.github.proify.lyricon.provider.RemotePlayer
 import java.nio.ByteBuffer
 import kotlinx.serialization.encodeToString
 
-/**
- * [RemotePlayer] 的 Binder 通道实现。
- *
- * 普通播放器命令通过 [IRemotePlayer] 发送，播放进度写入共享内存，减少高频 Binder 调用。
- */
+/** [RemotePlayer] 的 Binder 通道实现。普通播放器命令通过 [IRemotePlayer] 发送，
+ * 播放进度写入共享内存，减少高频 Binder 调用。 */
 @RequiresApi(Build.VERSION_CODES.O_MR1)
 internal class AidlRemotePlayer : RemotePlayer {
 
@@ -43,13 +40,8 @@ internal class AidlRemotePlayer : RemotePlayer {
     override val isActive: Boolean
         get() = remotePlayer?.asBinder()?.isBinderAlive == true
 
-    /**
-     * 绑定或清空远端播放器 Binder。
-     *
-     * 会同时重建位置共享内存映射；映射失败时立即关闭已取得的共享内存，避免泄漏。
-     *
-     * @param player 远端播放器，null 表示清空。
-     */
+    /** 绑定或清空远端播放器 Binder。会同时重建位置共享内存映射；映射失败时立即关闭已取得的共享内存，
+     * 避免泄漏。@param player 远端播放器，null 表示清空。 */
     fun attachPlayer(player: IRemotePlayer?) {
         detachPositionMemory()
         remotePlayer = player
@@ -108,11 +100,7 @@ internal class AidlRemotePlayer : RemotePlayer {
         setPlaybackState2(state)
     }
 
-    /**
-     * 在允许发送且已连接时执行一次远端命令。
-     *
-     * @return 命令是否成功发出。
-     */
+    /** 在允许发送且已连接时执行一次远端命令。@return 命令是否成功发出。 */
     private inline fun send(block: IRemotePlayer.() -> Unit): Boolean {
         val player = remotePlayer
         return !(!isSendingEnabled || player == null) && try {

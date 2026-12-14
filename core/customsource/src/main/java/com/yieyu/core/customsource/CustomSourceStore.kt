@@ -25,19 +25,11 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/**
- * 自定义源的落盘与生命周期：脚本正文一份一个文件（明文，用户可审查），
- * 索引存 index.json；解析通道排序由设置层统一管（domain 的 ResolveChannel）。全部在 App 私有目录，不进备份的
- * 账号数据、也不与平台 cookie 混放。
- *
- * 导入即探活：先在沙箱里跑一遍顶层拿到 inited 声明，跑不通就不落盘，
- * 错误原样返回给 UI——不存一份「装上了但用不了」的假状态。
- *
- * 一致性约定：探活在锁外（慢、可取消），落盘在锁内一次性提交且不可
- * 取消——脚本文件先写临时文件再 rename 替换，索引同理并保留上一份
- * 好索引作 .bak；任何一步失败都把内存列表与脚本文件回滚到提交前，
- * 界面报失败时状态就真的没变，报成功时重启后也一定还在。
- */
+/** 同时启用的自定义源脚本上限（导入不限；解析按列表优先级串行试）。 */
+const val MAX_ENABLED_SOURCES = 5
+
+/** 自定义源的落盘与生命周期：脚本正文一份一个文件（明文，用户可审查），索引存 index.json；
+ * 解析通道排序由设置层统一管（domain 的 ResolveChannel）。 */
 class CustomSourceStore(
     private val directory: File,
     private val http: SandboxHttpExecutor,
@@ -53,15 +45,8 @@ class CustomSourceStore(
 
     // ---------------------------------------------------------------- 导入
 
-    /**
-     * 从文本导入（粘贴/文件内容都走这里）。[originUrl] 非空表示链接导入，
-     * 之后可手动更新。探活失败抛 [CustomSourceException] 且不落盘。
-     *
-     * 重复导入不叠份：内容一模一样（指纹相同）或来自同一链接的，
-     * 原地刷新那一份并启用、排到最前——用户重装同一份脚本想要的是
-     * 「就是它」，不是列表里多一个双胞胎、解析时还试两遍。
-     * [replaceId] 是链接手动更新的原地替换：保留启用状态与位置。
-     */
+    /** 从文本导入（粘贴/文件内容都走这里）。[originUrl] 非空表示链接导入，
+     * 之后可手动更新。探活失败抛 [CustomSourceException] 且不落盘。 */
     suspend fun importScript(
         rawText: String,
         fallbackName: String = "",
@@ -104,12 +89,7 @@ class CustomSourceStore(
         }
     }
 
-    /**
-     * 链接导入与手动更新共用的下载：同一套状态码/编码/网页误报判定。
-     * 以前更新走自己的一份简版，只看 bodyText——GBK/UTF-16 的新版
-     * 脚本在更新时会被误报「内容是空的」，链接返回网页时报的也是
-     * 一句看不懂的语法错误。
-     */
+    /** 链接导入与手动更新共用的下载：同一套状态码/编码/网页误报判定。 */
     private suspend fun downloadScript(url: String, action: String): String {
         val response = try {
             http.execute(
@@ -126,14 +106,15 @@ class CustomSourceStore(
         if (response.statusCode !in 200..299) {
             throw CustomSourceException(
                 "${action}失败（下载脚本）：HTTP ${response.statusCode}" +
-                    if (response.statusMessage.isBlank()) "" else " ${response.statusMessage}",
+                    " ${response.statusMessage}"
+                        .takeIf { response.statusMessage.isNotBlank() }.orEmpty(),
             )
         }
         // 非 UTF-8 响应走 bodyBase64 通道（UTF-16/GBK 脚本文件），
         // 以前直接看 bodyText 会误报「链接里没有脚本内容」
-        val text = if (response.bodyBase64 != null) {
+        val text = response.bodyBase64?.let { encoded ->
             val bytes = runCatching {
-                java.util.Base64.getMimeDecoder().decode(response.bodyBase64)
+                java.util.Base64.getMimeDecoder().decode(encoded)
             }.getOrElse {
                 throw CustomSourceException("${action}失败：下载到的内容解不开")
             }
@@ -142,9 +123,7 @@ class CustomSourceStore(
             } catch (e: CustomSourceException) {
                 throw CustomSourceException("${action}失败：${e.message}")
             }
-        } else {
-            response.bodyText
-        }
+        } ?: response.bodyText
         if (text.isBlank()) throw CustomSourceException("${action}失败：链接里没有脚本内容")
         if (text.trimStart { it.isWhitespace() || it == '\uFEFF' }.startsWith("<")) {
             throw CustomSourceException(
@@ -155,12 +134,8 @@ class CustomSourceStore(
         return text
     }
 
-    /**
-     * 导入链接归一：用户常粘不带协议的地址（example.com/x.js），
-     * 补 https 而不是让沙箱策略回一句「已拒绝未知协议」；带了别的
-     * 协议或混有空格则点名说清。归一后的地址才是落盘的 originUrl，
-     * 之后更新与去重都以它为准。
-     */
+    /** 导入链接归一：用户常粘不带协议的地址（example.com/x.js），
+     * 补 https 而不是让沙箱策略回一句「已拒绝未知协议」；带了别的协议或混有空格则点名说清。 */
     private fun normalizeImportUrl(url: String): String {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) throw CustomSourceException("链接导入失败：链接是空的")
@@ -218,12 +193,7 @@ class CustomSourceStore(
             }
         }
 
-    /**
-     * 探活通过后的落盘提交（锁内、不可取消、失败全回滚）。
-     * 去重与「更新目标还在不在」都在这里以提交时刻的列表为准判：
-     * 探活要跑几秒，期间用户可能禁用/删除/重排了这个源，
-     * 拿探活前的快照做决定会把已删的源复活、把刚禁用的又启用。
-     */
+    /** 探活通过后的落盘提交（锁内、不可取消、失败全回滚）。 */
     private suspend fun commitImport(
         script: String,
         meta: ScriptMeta,
@@ -246,8 +216,11 @@ class CustomSourceStore(
             val source = CustomSource(
                 id = target?.id ?: UUID.randomUUID().toString(),
                 meta = meta,
-                // 手动更新保留用户当下的启用状态；显式导入就是要用它
-                enabled = if (replaceId != null) target!!.enabled else true,
+                // 手动更新保留启用状态；新导入默认启用，但同时启用上限
+                // 5 个已满时先落盘为禁用（导入不限，启用排队由用户开关）
+                enabled = target?.enabled?.takeIf { replaceId != null }
+                    ?: (current.count { it.enabled && it.id != target?.id } <
+                        MAX_ENABLED_SOURCES),
                 originUrl = originUrl.ifBlank { target?.originUrl.orEmpty() },
                 declaredSources = sanitizeDeclared(outcome.declaredSources),
                 // updateAlert 只落盘展示，绝不自动下载执行它指向的代码
@@ -258,13 +231,12 @@ class CustomSourceStore(
                 scriptHash = hash,
             )
             val rest = current.filter { it.id != source.id }
-            val newList = if (replaceId != null) {
-                // 原地替换：位置不变，更新不该悄悄改解析优先级
-                val index = current.indexOfFirst { it.id == source.id }
-                rest.toMutableList().apply { add(index.coerceAtMost(size), source) }
-            } else {
-                // 新导入（含重复导入刷新）的排最前：用户刚装的源通常就想先用它
-                listOf(source) + rest
+            // 原地替换位置不变（更新不该悄悄改解析优先级）；新导入（含重复
+            // 导入刷新）排最前——插入下标一式覆盖：替换取原位、新导入取 0
+            val insertIndex = current.indexOfFirst { it.id == source.id }
+                .takeIf { replaceId != null } ?: 0
+            val newList = rest.toMutableList().apply {
+                add(insertIndex.coerceAtMost(size), source)
             }
             writeScriptAndIndex(source, script, newList)
             source
@@ -272,21 +244,20 @@ class CustomSourceStore(
     }
 
     /** 已存源的指纹：索引里没有（旧版本导入的）就按脚本文件现算，文件丢了返回空 */
-    private fun existingHash(source: CustomSource): String {
-        if (source.scriptHash.isNotBlank()) return source.scriptHash
-        val file = scriptFile(source.id)
-        if (!file.isFile || file.length() > SandboxLimits.MAX_SCRIPT_BYTES) return ""
-        return runCatching {
-            sha256Hex(ScriptHeader.decodeImportedBytes(file.readBytes()))
-        }.getOrDefault("")
-    }
+    private fun existingHash(source: CustomSource): String =
+        source.scriptHash.ifBlank {
+            scriptFile(source.id)
+                .takeIf {
+                    it.isFile && it.length() <= SandboxLimits.MAX_SCRIPT_BYTES
+                }
+                ?.let { file ->
+                    runCatching {
+                        sha256Hex(ScriptHeader.decodeImportedBytes(file.readBytes()))
+                    }.getOrDefault("")
+                }.orEmpty()
+        }
 
-    /**
-     * 脚本文件 + 索引的原子提交：临时文件写满再 rename 替换，
-     * 任一步失败回滚内存列表与旧脚本文件。以前是先直写覆盖脚本、
-     * 再改内存、最后写索引——索引写失败时界面报失败、列表里却
-     * 躺着一个重启就消失的源；更新时覆盖到一半失败则旧版也毁了。
-     */
+    /** 脚本文件 + 索引的原子提交：临时文件写满再 rename 替换，任一步失败回滚内存列表与旧脚本文件。 */
     private fun writeScriptAndIndex(
         source: CustomSource,
         script: String,
@@ -295,13 +266,11 @@ class CustomSourceStore(
         val previousList = _sources.value
         val targetFile = scriptFile(source.id)
         val tmpFile = File(directory, targetFile.name + ".tmp")
-        val previousBytes = if (
-            targetFile.isFile && targetFile.length() <= SandboxLimits.MAX_IMPORTED_BYTES
-        ) {
-            runCatching { targetFile.readBytes() }.getOrNull()
-        } else {
-            null
-        }
+        val previousBytes = targetFile
+            .takeIf {
+                it.isFile && it.length() <= SandboxLimits.MAX_IMPORTED_BYTES
+            }
+            ?.let { runCatching { it.readBytes() }.getOrNull() }
         try {
             directory.mkdirs()
             writeTextSynced(tmpFile, script)
@@ -311,11 +280,8 @@ class CustomSourceStore(
         } catch (e: Exception) {
             _sources.value = previousList
             runCatching {
-                if (previousBytes != null) {
-                    targetFile.writeBytes(previousBytes)
-                } else {
-                    targetFile.delete()
-                }
+                previousBytes?.let { targetFile.writeBytes(it) }
+                    ?: targetFile.delete()
                 tmpFile.delete()
             }
             throw CustomSourceException(
@@ -327,12 +293,22 @@ class CustomSourceStore(
     // ---------------------------------------------------------------- 生命周期
 
     suspend fun setEnabled(id: String, enabled: Boolean) = mutate { current ->
-        current.map {
-            if (it.id == id) {
-                it.copy(enabled = enabled, lastError = if (enabled) null else it.lastError)
-            } else {
-                it
-            }
+        // 最多同时启用 5 个：超限如实报错，不静默关掉别人的脚本
+        val enabling = enabled &&
+            current.firstOrNull { it.id == id }?.enabled != true
+        val full = current.count { it.enabled } >= MAX_ENABLED_SOURCES
+        when {
+            enabling && full -> throw CustomSourceException(
+                "最多同时启用 $MAX_ENABLED_SOURCES 个脚本，" +
+                    "先关掉一个再启用这个（导入数量不限）",
+            )
+            else -> Unit
+        }
+        current.mapById(id) {
+            it.copy(
+                enabled = enabled,
+                lastError = it.lastError.takeUnless { enabled },
+            )
         }
     }
 
@@ -351,21 +327,22 @@ class CustomSourceStore(
 
     /** 脚本间优先级：列表顺序即尝试顺序，上移一位 */
     suspend fun moveUp(id: String) = mutate { current ->
-        val list = current.toMutableList()
-        val index = list.indexOfFirst { it.id == id }
-        if (index > 0) {
-            val item = list.removeAt(index)
-            list.add(index - 1, item)
+        current.toMutableList().apply {
+            indexOfFirst { it.id == id }.takeIf { it > 0 }
+                ?.let { index -> add(index - 1, removeAt(index)) }
         }
-        list
     }
 
-    /**
-     * 记录最近失败（解析层调用），成功时清掉。诊断信息尽力而为：
-     * 落盘失败只保留内存值，绝不抛错盖掉调用方正在处理的真失败
-     * （解析成功后清错误失败，更不能把成功变成失败）。
-     */
-    /** 记录探活评分（只展示不改排序）；落盘失败保留内存值不抛 */
+    /** 脚本间优先级下移一位（与上移同一落盘路径） */
+    suspend fun moveDown(id: String) = mutate { current ->
+        current.toMutableList().apply {
+            indexOfFirst { it.id == id }.takeIf { it in 0 until lastIndex }
+                ?.let { index -> add(index + 1, removeAt(index)) }
+        }
+    }
+
+    /** 记录最近失败（解析层调用），成功时清掉。诊断信息尽力而为：落盘失败只保留内存值，
+     * 绝不抛错盖掉调用方正在处理的真失败（解析成功后清错误失败，更不能把成功变成失败）。记录探活评分（只展示不改排序）；落盘失败保留内存值不抛 */
     suspend fun recordHealth(id: String, health: ScriptHealth) {
         val capped = health.copy(
             score = health.score.coerceIn(0, 100),
@@ -376,22 +353,27 @@ class CustomSourceStore(
             qualityLabel = health.qualityLabel.take(32),
         )
         mutate(bestEffort = true) { current ->
-            current.map { if (it.id == id) it.copy(health = capped) else it }
+            current.mapById(id) { it.copy(health = capped) }
         }
     }
 
     suspend fun recordError(id: String, message: String?) {
         val capped = message?.take(SandboxLimits.MAX_UPDATE_ALERT_CHARS)
         mutate(bestEffort = true) { current ->
-            current.map { if (it.id == id) it.copy(lastError = capped) else it }
+            current.mapById(id) { it.copy(lastError = capped) }
         }
     }
 
-    /**
-     * 列表变更的统一提交：锁内改内存 + 落索引，落盘失败回滚内存
-     * 并把原因抛给调用方；无实际变化（重复开关/已删/已在最前）
-     * 不写盘。提交段不可取消，免得取消落在改内存与写索引之间。
-     */
+    /** 按 id 改一个源、其余原样：开关/健康/错误记录的统一形态 */
+    private fun List<CustomSource>.mapById(
+        id: String,
+        transform: (CustomSource) -> CustomSource,
+    ): List<CustomSource> = map { source ->
+        source.takeIf { it.id != id } ?: transform(source)
+    }
+
+    /** 列表变更的统一提交：锁内改内存 + 落索引，落盘失败回滚内存并把原因抛给调用方；
+     * 无实际变化（重复开关/已删/已在最前）不写盘。提交段不可取消，免得取消落在改内存与写索引之间。 */
     private suspend fun mutate(
         bestEffort: Boolean = false,
         transform: (List<CustomSource>) -> List<CustomSource>,
@@ -475,9 +457,8 @@ class CustomSourceStore(
                 if (scriptFile(source.id).isFile) {
                     source
                 } else {
-                    // 脚本文件丢了如实留着这条（禁用 + 点名原因），
-                    // 用户还能更新恢复或删除；以前静默过滤，源凭空
-                    // 消失且下次落盘把索引里的痕迹也抹掉
+                    // 脚本文件丢了如实留着这条（禁用 + 点名原因），用户还能更新恢复或删除；以前静默过滤，
+                    // 源凭空消失且下次落盘把索引里的痕迹也抹掉
                     source.copy(
                         enabled = false,
                         lastError = source.lastError
@@ -508,9 +489,8 @@ class CustomSourceStore(
         directory.mkdirs()
         val tmp = File(directory, "index.json.tmp")
         writeTextSynced(tmp, payload)
-        // 替换前把当前这份好索引轮换成 .bak：新索引写坏/写一半
-        // 断电时，启动还能按上一份恢复，而不是全部源凭空消失。
-        // 当前索引本身已坏时不轮换，免得把好备份冲掉。
+        // 替换前把当前这份好索引轮换成 .bak：新索引写坏/写一半断电时，启动还能按上一份恢复，
+        // 而不是全部源凭空消失。当前索引本身已坏时不轮换，免得把好备份冲掉。
         val index = indexFile()
         if (index.isFile && readIndex(index) != null) {
             runCatching { index.copyTo(backupIndexFile(), overwrite = true) }
@@ -518,11 +498,8 @@ class CustomSourceStore(
         replaceFile(tmp, index)
     }
 
-    /**
-     * 临时文件替换目标：rename 在同目录内是原子的。个别文件系统
-     * 不允许覆盖 rename 时退回删后 rename——中间断电也还有 .bak
-     * 兜底；绝不直写截断目标文件，那正是索引写坏一半的来源。
-     */
+    /** 临时文件替换目标：rename 在同目录内是原子的。个别文件系统不允许覆盖 rename 时退回删后
+     * rename——中间断电也还有 .bak 兜底；绝不直写截断目标文件，那正是索引写坏一半的来源。 */
     private fun replaceFile(tmp: File, target: File) {
         if (tmp.renameTo(target)) return
         target.delete()

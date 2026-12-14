@@ -11,27 +11,8 @@ import com.yieyu.core.domain.util.SecurityState
 import com.yieyu.core.nativebridge.NativeSecurity
 import java.security.MessageDigest
 
-/**
- * 启动防篡改自检：签名证书指纹 / 调试器 / ptrace / 注入框架。
- *
- * 处置口径（与 [SecurityState] 一致，宁可放过不可误杀）：
- * - **确凿信号才降级**：只有签名与预期指纹不符（重打包）一条。
- *   降级 = 网络层摘凭据头，App 照常可用，不崩不锁。
- * - **软信号只记日志**：注入框架特征（Frida/Xposed/LSPosed）、
- *   调试器附着、TracerPid、debuggable 构建。尤其 LSPosed：
- *   Lyricon 歌词推送要求用户装它，进程里有其特征是正常状态；
- *   拿它摘头会让玩机用户解析全灭（「放不了歌」真机报告）。
- * - **debug 构建永不降级**：本地签名与正式指纹必然不同，强制校验
- *   只会让开发版自废武功。判定同时认 FLAG_DEBUGGABLE 与
- *   BuildConfig.DEBUG，任一为真即按 debug 处理。
- * - **预期指纹未注入时签名项不判**：正式 keystore 就绪前
- *   BuildConfig.EXPECTED_CERT_SHA256 为空，此时只记录实际指纹
- *   前缀供配置时抄录，绝不凭空判篡改。
- *
- * 诚实边界：自检代码本身在包里，Frida hook 掉返回值就能绕过；
- * 它的价值是让「重打包塞广告/偷 cookie」的低成本分发失效，
- * 不是防住定向攻击。真正的防线仍是客户端不放秘密。
- */
+/** 启动防篡改自检：签名证书指纹 / 调试器 / ptrace / 注入框架。处置口径（与 [SecurityState] 一致，
+ * 宁可放过不可误杀）：确凿信号才降级：只有签名与预期指纹不符（重打包）一条。 */
 object TamperCheck {
 
     private const val TAG = "yieyu-security"
@@ -95,11 +76,8 @@ object TamperCheck {
         )
     }
 
-    /**
-     * 实际签名证书 SHA-256 是否在预期集合内。
-     * 预期集合构建期注入（EXPECTED_CERT_SHA256，逗号分隔，冒号/大小写
-     * 不敏感）；为空返回 null（未判定）。多证书（轮换期）任一命中即过。
-     */
+    /** 实际签名证书 SHA-256 是否在预期集合内。预期集合构建期注入（EXPECTED_CERT_SHA256，逗号分隔，
+     * 冒号/大小写不敏感）；为空返回 null（未判定）。多证书（轮换期）任一命中即过。 */
     private fun signatureMatches(context: Context): Boolean? {
         val expected = BuildConfig.EXPECTED_CERT_SHA256.split(',')
             .map { it.replace(":", "").trim().lowercase() }

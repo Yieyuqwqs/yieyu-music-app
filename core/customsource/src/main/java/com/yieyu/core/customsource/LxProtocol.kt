@@ -4,6 +4,8 @@ import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.normalizeMusicId
+import com.yieyu.core.domain.util.TextScan
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,23 +14,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-/**
- * 宿主与落雪脚本之间的协议翻译层（纯函数，可单测）。
- *
- * 脚本侧的公开约定：
- * - 顶层调 `lx.send(lx.EVENT_NAMES.inited, { sources: { wy: { name, type: 'music',
- *   actions: ['musicUrl'], qualitys: ['128k', ...] }, ... } })` 声明能力
- * - `lx.on(lx.EVENT_NAMES.request, handler)` 收 `{ action, source, info }`，
- *   musicUrl 时 info = `{ type: 音质词, musicInfo: {...} }`，handler 返回
- *   Promise<string>（直链）或直接返回字符串
- * - 平台码 wy/tx/kg/kw/mg，音质词 128k/320k/flac/flac24bit/hires/
- *   atmos/atmos_plus/master（脚本声明什么词就原样用什么词派发，
- *   不压扁、不替脚本降档——它自己的服务端认它声明的词）
- *
- * musicUrl/lyric/pic 三个动作都接：歌词走脚本兜底（本平台无词时），
- * 封面同理。安全边界不在动作面收紧，在网络面：脚本只能经沙箱
- * 发受限 http/https 请求，交回的地址过形态校验+元数据封禁。
- */
+/** 宿主与落雪脚本之间的协议翻译层（纯函数，可单测）。 */
 object LxProtocol {
 
     /** 客户端平台 → 落雪平台码；没有对应码的平台返回 null（脚本帮不上忙） */
@@ -49,11 +35,8 @@ object LxProtocol {
         AudioQuality.MASTER -> "master"
     }
 
-    /**
-     * 音质词归一：只归一拼写变体（FLAC24 / 320 / atmos-plus），
-     * hires/atmos/master 是脚本服务端真实存在的独立档位，
-     * 压成 flac24bit 等于替脚本把拉流档位砍掉。认不出的返回 null。
-     */
+    /** 音质词归一：只归一拼写变体（FLAC24 / 320 / atmos-plus），
+     * hires/atmos/master 是脚本服务端真实存在的独立档位，压成 flac24bit 等于替脚本把拉流档位砍掉。 */
     fun normalizeQualityWord(word: String): String? =
         when (word.trim().lowercase().replace("-", "_").replace(" ", "")) {
             "128k", "128" -> "128k"
@@ -84,18 +67,11 @@ object LxProtocol {
         "hires" to 5, "atmos" to 6, "atmos_plus" to 7, "master" to 8,
     )
 
-    /**
-     * 给某脚本的音质尝试梯子：从请求档往下，只试脚本声明过的档。
-     * 脚本没声明 qualitys 时按请求档试一次（老脚本常见，失败再由上层换脚本）；
-     * 声明了但全是认不出的词时同样按请求档试一次——以前这种声明会得到
-     * 空梯子，解析层一次都不试就报笼统失败。
-     */
+    /** 给某脚本的音质尝试梯子：从请求档往下，只试脚本声明过的档。 */
     fun qualityLadder(requested: AudioQuality, declared: List<String>): List<String> {
         val want = qualityWord(requested)
-        // 声明词原样派发（大小写不改，服务端可能敏感），排序看归一
-        // 后的档位；同档异写（320k/320）只留第一个，不重跑脚本。
-        // 认不出的词排在已知梯子之后也试：脚本声明 jymaster/sky
-        // 这类自有词时，派发宿主造的词永远对不上它自己的服务端。
+        // 声明词原样派发（大小写不改，服务端可能敏感），排序看归一后的档位；同档异写（320k/320）只留第一个，
+        // 不重跑脚本。
         val known = declared
             .mapNotNull { word -> normalizeQualityWord(word)?.let { word to it } }
             .distinctBy { it.second }
@@ -119,13 +95,8 @@ object LxProtocol {
         return ladder + unknown
     }
 
-    /**
-     * 组 musicInfo。字段名按落雪公开格式给全：各平台 id 形态不同，
-     * songmid/hash/copyrightId 都填同一归一 id，脚本取它认的那个；
-     * name/singer/albumName/img/interval 有就给，脚本的按名兜底线靠它们。
-     * 第二种 id 形态（platformAltId）按平台落到脚本认的字段名上：
-     * QQ 是数字 songid、酷狗是 album_audio_id，混填会让脚本拿错形态去请求。
-     */
+    /** 组 musicInfo：id 各形态字段都填归一 id 让脚本取它认的那个，platformAltId
+     * 按平台落对字段名，混填会让脚本拿错形态去请求。 */
     fun musicInfoJson(song: Song, code: String): JsonObject {
         val id = song.source.normalizeMusicId(song.id)
         return buildJsonObject {
@@ -170,13 +141,7 @@ object LxProtocol {
         return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
     }
 
-    /**
-     * 一次动作派发的请求信封（宿主 → 脚本 handler）。
-     * musicUrl 的 info = {type, musicInfo}；lyric/pic 按落雪约定
-     * info 就是 musicInfo 本身——两种读法都给：字段平铺在 info 上、
-     * 同时嵌一份 musicInfo，handler 取 info.songmid 或
-     * info.musicInfo.songmid 都能拿到，不因信封形态对不上取不到词。
-     */
+    /** 一次动作派发的请求信封（宿主 → 脚本 handler）。 */
     fun requestEnvelopeJson(
         song: Song,
         code: String,
@@ -197,9 +162,8 @@ object LxProtocol {
             }
         }.toString()
 
-    // inited 声明来自不可信脚本：条目数与字段长度都封顶，防一份声明把
-    // 索引文件撑爆；同一平台码大小写两种写法只保留一份（优先能出
-    // musicUrl 的那份），免得解析层 firstOrNull 挑中没动作的那份。
+    // inited 声明来自不可信脚本：条目数与字段长度都封顶，防一份声明把索引文件撑爆；
+    // 同一平台码大小写两种写法只保留一份（优先能出 musicUrl 的那份），免得解析层 firstOrNull 挑中没动作的那份。
     private const val MAX_DECLARED_SOURCES = 32
     private const val MAX_DECLARED_LIST = 16
 
@@ -215,9 +179,8 @@ object LxProtocol {
                 code = code,
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),
                 actions = stringList(obj["actions"]).map { canonicalAction(it) }.distinct(),
-                // 落雪拼写是 qualitys；少数脚本写 qualities，两个都认，qualitys 优先
-                // 声明词原样保留（只去空白、不改大小写）：派发时用脚本
-                // 自己的词，归一只用于梯子排序，服务端认的是声明词本身
+                // 落雪拼写是 qualitys；少数脚本写 qualities，两个都认，qualitys 优先声明词原样保留（只去空白、
+                // 不改大小写）：派发时用脚本自己的词，归一只用于梯子排序，服务端认的是声明词本身
                 qualitys = stringList(obj["qualitys"]).ifEmpty { stringList(obj["qualities"]) }
                     .map { it.trim() }
                     .distinct(),
@@ -245,18 +208,28 @@ object LxProtocol {
             ?.filter { it.isNotEmpty() }
             ?: emptyList()
 
-    private val PLAY_URL = Regex("""^(https?)://([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$""", RegexOption.IGNORE_CASE)
     private const val MAX_PLAY_URL_CHARS = 16 * 1024
 
     /**
-     * 校验脚本交回的直链：只认带 host 的 http/https、无 userinfo、
-     * 不是解析服务常见的错误占位音频。脚本返回什么都不能直达播放器，
-     * 这一关与网关直链同一标准（core:network 的 SourceProtocol）。
-     *
-     * 不用 java.net.URI 的 host 判据：它对下划线主机名（cdn_1.example.com，
-     * 播放器与 OkHttp 都能连）返回 null host，会把合法直链误杀；改按
-     * authority 形态自己判，端口也要合法。
+     * 直链拆 (authority, path)：http/https 协议（大小写不敏感）后
+     * authority 至少一字且不含 /?#，path 止于 ? 或 #。形态不成立 null。
+     * 入参已在调用方拦过空白/控制字符，fragment 段不另查行终止符。
      */
+    private fun playUrlParts(url: String): Pair<String, String>? {
+        val authorityStart = when {
+            TextScan.startsWithIgnoreCase(url, 0, "https://") -> 8
+            TextScan.startsWithIgnoreCase(url, 0, "http://") -> 7
+            else -> return null
+        }
+        val authorityEnd = TextScan.runEnd(url, authorityStart) { it !in "/?#" }
+        if (authorityEnd == authorityStart) return null
+        val pathEnd = TextScan.runEnd(url, authorityEnd) { it != '?' && it != '#' }
+        return url.substring(authorityStart, authorityEnd) to
+            url.substring(authorityEnd, pathEnd)
+    }
+
+    /** 校验脚本交回的直链：只认带 host 的 http/https、无 userinfo、
+     * 不是解析服务常见的错误占位音频。 */
     fun validatePlayUrl(raw: String?): String {
         val url = raw?.trim().orEmpty()
         if (url.isEmpty()) throw CustomSourceException("自定义源没有返回播放地址")
@@ -266,10 +239,8 @@ object LxProtocol {
         if (url.any { it.isWhitespace() || it.isISOControl() }) {
             throw CustomSourceException("自定义源返回的播放地址不合法")
         }
-        val match = PLAY_URL.matchEntire(url)
+        val (authority, path) = playUrlParts(url)
             ?: throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
-        val authority = match.groupValues[2]
-        val path = match.groupValues[3]
         if ('@' in authority) {
             throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
         }
@@ -282,21 +253,15 @@ object LxProtocol {
         if (host.isBlank()) {
             throw CustomSourceException("自定义源返回的不是 http/https 直链，已拒绝")
         }
-        if (Regex("""/er{1,2}or\.mp3""", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+        if (TextScan.containsErrorPlaceholderMp3(url)) {
             throw CustomSourceException("自定义源返回的是错误占位音频")
         }
         return url
     }
 
 
-    /**
-     * 脚本交回的地址解析：本地网关形态的脚本常交回相对代理路径
-     * （/api/v1/file/...），与网关通道同一口径——按脚本自己最后
-     * 一次请求的基准解析成绝对地址再过 [validatePlayUrl]。
-     * 这不放宽安全边界：解析出的绝对地址脚本本来就能直接交回，
-     * 形态校验与元数据封禁（调用方 validateReturnedUrl）照常全过；
-     * javascript:/file:/userinfo/占位音频在解析后仍被拒。
-     */
+    /** 脚本交回的地址解析：本地网关形态的脚本常交回相对代理路径（/api/v1/file/...），
+     * 与网关通道同一口径——按脚本自己最后一次请求的基准解析成绝对地址再过 [validatePlayUrl]。 */
     fun resolveReturnedUrl(raw: String?, baseUrl: String?): String {
         val url = raw?.trim().orEmpty()
         if (url.isEmpty()) throw CustomSourceException("自定义源没有返回播放地址")
@@ -313,6 +278,64 @@ object LxProtocol {
         }
         return validatePlayUrl(absolute)
     }
+
+    /** 脚本 musicUrl 交回的完整结果（宿主拆字段后的形态） */
+    data class ScriptPlayResult(
+        val url: String,
+        /** 原样 ekey（不规范化/不解析）；类型不对时为 null */
+        val ekey: String? = null,
+        val headers: Map<String, String> = emptyMap(),
+        val expiresAtMs: Long? = null,
+    ) {
+        /** 是否按加密链处理：与网关 hasEkey 同口径（非空且不是字符串 "null"）。只决定排序兜底，
+         * 带 ekey 不提权。 */
+        val encrypted: Boolean
+            get() = ekey?.trim().let { !it.isNullOrEmpty() && !it.equals("null", true) }
+    }
+
+    /** 拆脚本 musicUrl 结果：只强制 url 合法，ekey/headers/expires_in 逐字段容错；
+     * 整份拒绝会让脚本明明出链却无声（旧白名单根因），绝不整份拒绝。 */
+    fun parseScriptPlayResult(raw: String, nowMs: Long): ScriptPlayResult {
+        val text = raw.trim()
+        val obj = text.takeIf { it.startsWith("{") }?.let {
+            runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
+        }
+        return when {
+            obj != null -> ScriptPlayResult(
+                url = obj.stringField("url")?.takeIf { it.isNotBlank() }
+                    ?: throw CustomSourceException("自定义源没有返回播放地址"),
+                ekey = listOf("ekey", "qmc2_ekey")
+                    .firstNotNullOfOrNull { obj.stringField(it) },
+                headers = SandboxHttpPolicy.sanitizeReturnedHeaders(
+                    (obj["headers"] as? JsonObject)?.entries
+                        ?.mapNotNull { (name, value) ->
+                            (value as? JsonPrimitive)?.takeIf { it.isString }
+                                ?.let { name to it.content }
+                        }
+                        ?.toMap()
+                        .orEmpty(),
+                ),
+                expiresAtMs = obj.expiresAtMs(nowMs),
+            )
+            text.isNotEmpty() && !text.startsWith("{") ->
+                ScriptPlayResult(url = text)
+            else -> throw CustomSourceException("自定义源没有返回播放地址")
+        }
+    }
+
+    /** 字符串字段原样取：只认 JSON 字符串类型，内容一字不改 */
+    private fun JsonObject.stringField(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    /** expires_in（数字秒）→ 绝对过期时刻；类型错/非正忽略，封顶 30 天防溢出 */
+    private fun JsonObject.expiresAtMs(nowMs: Long): Long? =
+        (this["expires_in"] as? JsonPrimitive)
+            ?.takeIf { !it.isString }
+            ?.content?.toDoubleOrNull()
+            ?.takeIf { it > 0.0 }
+            ?.let { nowMs + (it.coerceAtMost(MAX_EXPIRES_IN_SECONDS) * 1000).toLong() }
+
+    private const val MAX_EXPIRES_IN_SECONDS = 30.0 * 24 * 3600
 
     /** authority → host；端口存在时必须合法，IPv6 必须带方括号且闭合 */
     private fun parseAuthorityHost(authority: String): String? {

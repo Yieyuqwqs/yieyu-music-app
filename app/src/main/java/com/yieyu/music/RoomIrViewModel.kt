@@ -31,17 +31,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 「房间与空间音效」大板块的接线：房间声学修正（扫频测量 +
- * 多房间档案）与音乐厅卷积 IR 库（合成场馆 + 导入管理）。
- *
- * 共同原则（与项目铁律一致）：
- * - 测量无效如实报错并给具体引导，绝不生成假曲线；
- * - 手机麦克风未校准、合成 IR 是模型生成，界面如实标注近似/模型；
- * - 切换 IR/应用校正都走播放器既有音效链（卷积引擎 / 链尾
- *   独立 EQ31），参数进 AudioEffectOptions 持久化、重启恢复；
- * - 录音只在本机内存里分析，不落盘、不上传。
- */
+/** 「房间与空间音效」大板块的接线：房间声学修正（扫频测量 +多房间档案）与音乐厅卷积 IR 库（合成场馆 +
+ * 导入管理）。 */
 @HiltViewModel
 class RoomIrViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -219,12 +210,7 @@ class RoomIrViewModel @Inject constructor(
             "测量无效：录音被打断了，请完整测完约 7 秒"
     }
 
-    /**
-     * 测量执行（IO 线程）：先开录音、再播扫频，录满协议长度
-     * +0.3s 余量后反卷积分析。取消时返回 null。
-     * 录音源优先 UNPROCESSED（绕过 AGC/降噪，频响不被处理链扭曲），
-     * 设备不支持时回退 MIC——回退是真实能力边界，分析指标会如实体现。
-     */
+    /** 测量执行（IO 线程）：先开录音、再播扫频，录满协议长度+0.3s 余量后反卷积分析。取消时返回 null。 */
     private suspend fun runMeasurement(): RoomCorrection.AnalysisResult? {
         val spec = RoomCorrection.SweepSpec()
         val signal = RoomCorrection.generateMeasurementSignal(spec)

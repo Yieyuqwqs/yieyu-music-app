@@ -1,17 +1,6 @@
 package com.yieyu.core.customsource
 
-/**
- * 注入每个脚本上下文的兼容层：脚本看到的全部世界就是这里定义的 lx 对象
- * 加上标准 JS 内置。宿主桥函数（__host_*）在 shim 里被捕获进闭包后立刻
- * 从 globalThis 删除，脚本连名字都摸不到；即便摸到，也只有发请求/报结果
- * 这几件本来就允许的事。
- *
- * 兼容面按落雪公开格式：lx.request / lx.on / lx.send / EVENT_NAMES /
- * currentScriptInfo / env / version / utils.{crypto,buffer,zlib}，
- * 外加脚本常假设存在的 console、setTimeout、atob/btoa、TextEncoder、
- * URLSearchParams、fetch（转到 lx.request，同一条受限通道）。
- * process / require / module / fs 故意不存在——不存在就是最硬的沙箱。
- */
+/** 注入每个脚本上下文的兼容层：脚本看到的全部世界就是这里定义的 lx 对象加上标准 JS 内置。 */
 internal object LxShim {
 
     /** [scriptInfoJson] 是 currentScriptInfo 的 JSON 对象文本 */
@@ -849,11 +838,12 @@ internal object LxShim {
         return;
       }
       Promise.resolve(outcome).then(function (value) {
-        // musicUrl 交回字符串或 {url}；lyric 交回字符串或 {lyric,tlyric}
-        // 对象——对象整体序列化给宿主拆，不在这里替脚本砍字段
+        // musicUrl 交回字符串或 {url,ekey,headers,expires_in,...}；
+        // lyric 交回字符串或 {lyric,tlyric}。对象一律整体序列化给
+        // 宿主拆字段，不在这里只摘 url 把 ekey/headers 砍掉——
+        // 字段类型对不对由宿主逐字段容错，shim 不做白名单拒绝
         var text = typeof value === 'string' ? value
-          : (value && typeof value.url === 'string' ? value.url
-          : (value && typeof value === 'object' ? JSON.stringify(value) : null));
+          : (value && typeof value === 'object' ? JSON.stringify(value) : null);
         if (text) sendResult({ ok: true, value: text });
         else sendResult({ ok: false, error: '脚本没有返回结果' });
       }, function (e) {

@@ -14,10 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 导入/管理链审计回归：重复导入、更新保状态、并发竞态、落盘失败
- * 回滚、索引损坏恢复、编码与大小上限。脚本全部自写最小样例。
- */
+/** 导入/管理链审计回归：重复导入、更新保状态、并发竞态、落盘失败回滚、索引损坏恢复、
+ * 编码与大小上限。脚本全部自写最小样例。 */
 class CustomSourceImportAuditTest {
 
     private class FakeHttp(

@@ -9,31 +9,8 @@ import io.github.proify.lyricon.lyric.model.LyricWord
 import io.github.proify.lyricon.lyric.model.hasValidTiming
 import io.github.proify.lyricon.lyric.model.resolveDuration
 
-/**
- * 规范化歌词单词列表。
- *
- * 处理无效的时间戳、修正持续时间、合并碎片单词以及填充空隙，返回新列表，
- * **不修改原列表及原单词**（内部先对输入逐词深拷贝，所有修正只作用于副本）。
- * 常作为 [io.github.proify.lyricon.lyric.model.LyricLine.normalize]
- * 等规范化流程的中间步骤。
- *
- * 规则说明：
- * - 空文本单词会被丢弃，空白文本会保留为分隔符；
- * - 先按 `begin` 稳定排序再合并无效词；无时间词的排序锚点为其后第一个有效词，
- *   末尾无时间词排在最后，因此乱序输入不会把分隔符拼到错误的词上；
- * - 时间有效的单词必须满足 `begin >= 0` 且 `end > begin`；
- * - 行首无时间词：纯空白没有承载位置，直接丢弃；含非空白文本时并入首个有效词前缀；
- * - 行内无时间词：与前一有效词之间存在空隙时，用
- *   `[前一有效词 end, 当前词 begin)` 生成分隔词承载文本；没有空隙时并入前一有效词后缀；
- * - 列表末尾残留的无时间词并入最后一个有效词后缀；
- * - 整组词都没有有效时间时丢弃全部词，返回空列表（不构造占位词）；
- * - `duration > 0` 会保留；`duration <= 0` 时使用 `end - begin` 兜底；
- * - ASCII 字母/数字片段之间如果没有空白分隔符，会按同一个英文单词合并。
- *
- * @return 规范化后的新列表；原列表不含任何文本，或所有词都无有效时间时返回空列表
- *
- * @see LyricWord
- */
+/** 规范化歌词单词列表。处理无效的时间戳、修正持续时间、合并碎片单词以及填充空隙，返回新列表，
+ * 不修改原列表及原单词（内部先对输入逐词深拷贝，所有修正只作用于副本）。 */
 fun List<LyricWord>.normalize(): List<LyricWord> {
     // 0. 只处理副本：本函数承诺不修改调用方传入的单词对象
     val words = mapNotNull { word ->
@@ -106,12 +83,8 @@ fun List<LyricWord>.normalize(): List<LyricWord> {
     return result.mergeAsciiFragments()
 }
 
-/**
- * 按 `begin` 稳定排序，同时保持无时间词与相邻有效词的相对位置。
- *
- * 无时间词（分隔符）以**其后第一个有效词**的 `begin` 作为排序锚点，末尾无时间词
- * 排在最后。有序输入直接返回当前列表，避免多余分配；乱序输入才生成新列表。
- */
+/** 按 `begin` 稳定排序，同时保持无时间词与相邻有效词的相对位置。无时间词（分隔符）以其后第一个有效词的
+ * `begin` 作为排序锚点，末尾无时间词排在最后。 */
 private fun List<LyricWord>.sortedByBeginKeepingSeparators(): List<LyricWord> {
     if (size < 2) return this
 
@@ -140,12 +113,8 @@ private fun List<LyricWord>.sortedByBeginKeepingSeparators(): List<LyricWord> {
     return indices.sortedBy { keys[it] }.map { this[it] }
 }
 
-/**
- * 合并没有空白分隔的 ASCII 字母/数字片段。
- *
- * 部分歌词源会把英文复合词拆成多个有时间戳的片段，例如 under + ground。
- * 这些片段之间没有独立空格词，因此规范化后应作为同一个词显示。
- */
+/** 合并没有空白分隔的 ASCII 字母/数字片段。部分歌词源会把英文复合词拆成多个有时间戳的片段，
+ * 例如 under + ground。这些片段之间没有独立空格词，因此规范化后应作为同一个词显示。 */
 private fun List<LyricWord>.mergeAsciiFragments(): List<LyricWord> {
     if (size < 2) return this
 

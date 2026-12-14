@@ -24,23 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
-/**
- * 注册协调器：发送注册广播、管理连接超时与失败重试，并在中心服务重启后恢复注册。
- *
- * 每次 [start] 建立一次注册尝试；[cancel] 结束尝试并停止重试，之后到达的中心回调
- * 会被 [RegistrationBinder] 忽略，从而同时覆盖"断开已连接"与"取消连接中"两种语义。
- *
- * [wantsConnection] 记录提供端是否期望保持连接：为 true 时，
- * - 中心服务启动广播触发重新注册；
- * - 注册失败/超时按指数退避自动重试（1s 起，封顶 [MAX_RETRY_DELAY_MS]），
- *   覆盖中心暂时不可用、广播丢失等场景，无需等待下一次中心启动。
- *
- * @property context 发送注册广播的上下文。
- * @property centralPackageName 中心服务所在包名。
- * @property registrationBinder 注册 AIDL 桩。
- * @property connection 连接端点。
- * @property scope 超时与重试协程的宿主作用域。
- */
+/** 注册协调器：发送注册广播、管理连接超时与失败重试，并在中心服务重启后恢复注册。 */
 @RequiresApi(Build.VERSION_CODES.O_MR1)
 internal class RegistrationFlow(
     private val context: Context,
@@ -88,11 +72,8 @@ internal class RegistrationFlow(
         CentralBootReceiver.addBootListener(this)
     }
 
-    /**
-     * 发出注册广播；返回是否真正启动了一次注册。
-     *
-     * @param manual 是否为用户主动触发；仅主动触发会重置指数退避
-     */
+    /** 发出注册广播；返回是否真正启动了一次注册。@param manual 是否为用户主动触发；仅主动触发会重置指数退避；
+     *  */
     @Synchronized
     fun start(manual: Boolean = true): Boolean {
         if (centralPackageName.isBlank()) return false

@@ -56,10 +56,8 @@ data class SettingsUiState(
     val remoteNote: String? = null,
     val remoteChecked: String = "从未",
     val remoteUrl: String = "",
-    /**
-     * 远程配置下发的解析地址（原始值）。是否实际生效看 [customized]：
-     * 用户已保存自定义地址时用户优先、远程不覆盖（见 SourceProtocol.effectiveBaseUrl）。
-     */
+    /** 远程配置下发的解析地址（原始值）。是否实际生效看 [customized]：用户已保存自定义地址时用户优先、
+     * 远程不覆盖（见 SourceProtocol.effectiveBaseUrl）。 */
     val remoteOverrideBaseUrl: String? = null,
     /** 远程配置是否下发了 API_KEY（只报有无，不把密钥本身进 UI 状态；生效规则同上） */
     val remoteOverrideApiKey: Boolean = false,
@@ -69,6 +67,8 @@ data class SettingsUiState(
     /** 失败三步策略（换服务/降质/跳歌顺序与开关，解析子页小节编辑） */
     val failurePolicy: FailurePolicy = FailurePolicy.DEFAULT,
     val audioFocusBehavior: AudioFocusBehavior = AudioFocusBehavior.PAUSE,
+    /** DUCK 档压低到的音量百分比（0..100，常显滑块、非 DUCK 灰掉） */
+    val duckVolumePercent: Int = 20,
     val pauseOnNoisy: Boolean = true,
     val autoPlayOnStart: Boolean = false,
     val gaplessEnabled: Boolean = true,
@@ -160,6 +160,7 @@ class SettingsViewModel @Inject constructor(
         autoSkipOnError = playbackSettings.options().autoSkipOnError,
         failurePolicy = playbackSettings.options().failurePolicy,
         audioFocusBehavior = playbackSettings.options().audioFocus,
+        duckVolumePercent = playbackSettings.options().duckVolumePercent,
         pauseOnNoisy = playbackSettings.options().pauseOnNoisy,
         autoPlayOnStart = playbackSettings.options().autoPlayOnStart,
         gaplessEnabled = playbackSettings.options().gaplessEnabled,
@@ -204,11 +205,8 @@ class SettingsViewModel @Inject constructor(
         return if (parts.isEmpty()) "全部关闭" else parts.joinToString(" · ")
     }
 
-    /**
-     * 只刷新只读字段，保留用户正在编辑、还没保存的输入。
-     * 以前任何操作都整表 load()，改了 BASE_URL/API_KEY/网关卡密没点应用，
-     * 拨一下播放开关或拉一次远程配置，输入就被持久层的值抹掉了。
-     */
+    /** 只刷新只读字段，保留用户正在编辑、还没保存的输入。以前任何操作都整表 load()，
+     * 改了 BASE_URL/API_KEY/网关卡密没点应用，拨一下播放开关或拉一次远程配置，输入就被持久层的值抹掉了。 */
     private fun refreshReadOnly(
         message: String? = null,
         autoDismiss: Boolean = true,
@@ -309,7 +307,10 @@ class SettingsViewModel @Inject constructor(
 
     /** 声音打断策略走播放器 setter：持久化 + 立即生效（正在播也当场切换） */
     fun onAudioFocusBehavior(behavior: AudioFocusBehavior) {
-        player.setAudioFocusBehavior(behavior, playbackSettings.options().pauseOnNoisy)
+        val options = playbackSettings.options()
+        player.setAudioFocusBehavior(
+            behavior, options.pauseOnNoisy, options.duckVolumePercent,
+        )
         refreshReadOnly(
             message = when (behavior) {
                 AudioFocusBehavior.PAUSE -> "其他应用出声时暂停，临时打断结束后自动续播"
@@ -321,7 +322,10 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onPauseOnNoisy(value: Boolean) {
-        player.setAudioFocusBehavior(playbackSettings.options().audioFocus, value)
+        val options = playbackSettings.options()
+        player.setAudioFocusBehavior(
+            options.audioFocus, value, options.duckVolumePercent,
+        )
         refreshReadOnly(
             message = if (value) {
                 "耳机拔出 / 蓝牙断开时自动暂停，重新插上不自动出声"
@@ -329,6 +333,17 @@ class SettingsViewModel @Inject constructor(
                 "耳机拔出不暂停，声音会切到外放继续播"
             },
             anchor = SettingsMessageAnchor.PLAYBACK,
+        )
+    }
+
+    /** DUCK 压低百分比：拖动中逐值下发（持久化 + 压低中即时 animate 到新系数），状态先行更新让滑块跟手，
+     * 不发消息刷屏。 */
+    fun onDuckVolumePercent(percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        _state.update { it.copy(duckVolumePercent = clamped) }
+        val options = playbackSettings.options()
+        player.setAudioFocusBehavior(
+            options.audioFocus, options.pauseOnNoisy, clamped,
         )
     }
 
@@ -436,11 +451,8 @@ class SettingsViewModel @Inject constructor(
         _state.update { it.copy(allowCleartext = value) }
     }
 
-    /**
-     * 解析页输入统一落盘（保存/连接测试共用，免得两处漏字段）。
-     * 卡密先写：加密存储不可用时整单报错，不出现「其他都存了、
-     * 卡密没存上却报已保存」的半截状态。
-     */
+    /** 解析页输入统一落盘（保存/连接测试共用，免得两处漏字段）。卡密先写：加密存储不可用时整单报错，不出现「其他都存了、
+     * 卡密没存上却报已保存」的半截状态。 */
     private fun persistResolverInputs(snapshot: SettingsUiState) {
         remoteApi.updateGatewayCardKey(snapshot.gatewayCardKey)
         remoteApi.update(snapshot.baseUrl, snapshot.apiKey, snapshot.keyHeader, snapshot.keyInQuery)
@@ -488,14 +500,8 @@ class SettingsViewModel @Inject constructor(
             }
     }
 
-    /**
-     * 三层连接测试，逐层定位「放不了歌」断在哪：
-     * 1. **搜索**：客户端直接打网易云公开接口（跟解析服务无关）
-     * 2. **取链**：解析服务按 id 给直链
-     * 3. **直链可播**：真去拉 1KB，确认那台 CDN 对本机可达且没防盗链
-     *
-     * 以前只测了 1 和 2，所以「取到地址但播不出声」这种情况完全看不出来。
-     */
+    /** 三层连接测试，逐层定位「放不了歌」断在哪：搜索：客户端直接打网易云公开接口（跟解析服务无关）取链：
+     * 解析服务按 id 给直链直链可播：真去拉 1KB，确认那台 CDN 对本机可达且没防盗链。 */
     fun testConnection() {
         if (_state.value.testingConnection) return
         // 先把输入框里的值落盘，这样「测试」测的就是屏幕上看到的东西
@@ -585,11 +591,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    /**
-     * 统一清缓存：播放链接缓存 + 封面/图片缓存 + 其他缓存 + 搜索历史。
-     * **不删下载文件**（那是单独确认的 [deleteFinishedDownloads]），
-     * 正在播放的封面与正在写的文件由 CacheManager 跳过。
-     */
+    /** 统一清缓存：播放链接缓存 + 封面/图片缓存 + 其他缓存 + 搜索历史。 */
     fun clearCache() {
         if (_state.value.clearingCache) return
         _state.update { it.copy(clearingCache = true) }

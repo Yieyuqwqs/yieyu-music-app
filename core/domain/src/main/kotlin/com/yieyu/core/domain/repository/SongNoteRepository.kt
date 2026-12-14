@@ -4,12 +4,7 @@ import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.model.SongNote
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 时间戳音乐笔记的存取端口（实现在 app 层，SharedPreferences 一份文本）。
- *
- * 写入口只有用户亲手增删改时才调用，不节流问题；全量进备份
- * （见 ExtraAppSettings.songNotesText），不上传。
- */
+/** 时间戳音乐笔记的存取端口（实现在 app 层，SharedPreferences 一份文本）。 */
 interface SongNoteRepository {
 
     /** 全部笔记（已清洗、按最近编辑倒序）；UI 按歌过滤用 SongNoteLogic.forSong */

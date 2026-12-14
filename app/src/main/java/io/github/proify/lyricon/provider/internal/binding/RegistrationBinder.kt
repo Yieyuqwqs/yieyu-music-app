@@ -16,19 +16,8 @@ import io.github.proify.lyricon.provider.ProviderInfo
 import io.github.proify.lyricon.provider.internal.connection.RemoteServiceReceiver
 import kotlinx.serialization.encodeToString
 
-/**
- * 提供端暴露给中心服务的注册 AIDL 适配器。
- *
- * 该桩负责向中心服务提供注册信息与本地命令 Binder，并接收中心服务返回的远端服务 Binder。
- *
- * 每次注册广播对应一次 [RegistrationCallback]；尝试被取消（用户断开、销毁或超时）后，
- * 迟到的注册回调将被忽略，不会建立连接。尝试由 [PendingAttemptSlot] 托管，
- * 保证回调至多被消费一次。
- *
- * @property providerInfo 注册信息，序列化后通过 [getProviderInfo] 交给中心服务。
- * @property providerCommand 中心服务调用本地命令的桩。
- * @property remoteServiceSink 连接端点，接收中心服务返回的远端服务。
- */
+/** 提供端暴露给中心服务的注册 AIDL 适配器。该桩负责向中心服务提供注册信息与本地命令 Binder，
+ * 并接收中心服务返回的远端服务 Binder。 */
 internal class RegistrationBinder(
     providerInfo: ProviderInfo,
     private val providerCommand: ProviderServiceStub,
@@ -69,11 +58,7 @@ internal class RegistrationBinder(
 
     /** 一次注册回调：中心服务回调返回并处理完成后触发。 */
     interface RegistrationCallback {
-        /**
-         * 回调已处理完成。
-         *
-         * @param connected 是否成功建立连接；false 时调用方可安排重试。
-         */
+        /** 回调已处理完成。@param connected 是否成功建立连接；false 时调用方可安排重试。 */
         fun onCompleted(connected: Boolean)
     }
 

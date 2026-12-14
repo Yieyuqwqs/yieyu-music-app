@@ -1,14 +1,6 @@
 package com.yieyu.core.domain.model
 
-/**
- * 听歌日记：每天一条——当天听了多久/几首/最常听哪首（自动汇总）
- * + 用户自己写的一句心情。只存本机，不上传。
- *
- * 汇总数在写日记那一刻从听歌统计快照进来（[summarize]），
- * 之后统计被清空也不影响已写的日记；没写过心情的日子不自动生成
- * 条目——日记是用户亲手记的，系统只负责把当天的数备好。
- * 文案边界：提示语温柔、不催、不评判心情好坏。
- */
+/** 听歌日记：每天一条——当天听了多久/几首/最常听哪首（自动汇总）+ 用户自己写的一句心情。只存本机，不上传。 */
 data class DiaryEntry(
     /** 本地时区当天 00:00 的 epoch 毫秒（与统计 DayPlayStat 同口径） */
     val dayStartMs: Long,
@@ -30,11 +22,8 @@ object ListeningDiaryLogic {
     const val MAX_ENTRIES = 730
     const val MAX_NOTE_LENGTH = 140
 
-    /**
-     * 从统计 + 最近播放汇总某一天。最近播放只有最近 200 条，
-     * 「当天最常听」只在那天记录还在窗口内时才有——没有就如实 null，
-     * 不拿全时段榜首冒充当天。
-     */
+    /** 从统计 + 最近播放汇总某一天。最近播放只有最近 200 条，「当天最常听」只在那天记录还在窗口内时才有——
+     * 没有就如实 null，不拿全时段榜首冒充当天。 */
     fun summarize(
         dayStartMs: Long,
         nextDayStartMs: Long,
@@ -105,10 +94,8 @@ object ListeningDiaryLogic {
     }
 }
 
-/**
- * 日记落盘编解码（纯文本，一行一条，字段以制表符分隔并转义）。
- * 不用 JSON 是为了 domain 零依赖可单测；格式与播放队列编解码同风格。
- */
+/** 日记落盘编解码（纯文本，一行一条，字段以制表符分隔并转义）。不用 JSON 是为了 domain 零依赖可单测；
+ * 格式与播放队列编解码同风格。 */
 object ListeningDiaryCodec {
 
     private const val FIELD = '\t'

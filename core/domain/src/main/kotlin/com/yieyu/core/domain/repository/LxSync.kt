@@ -5,37 +5,12 @@ import java.net.URI
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * LX Music 数据同步（lx-music-sync-server 协议）的客户端预留接口。
- *
- * 现状如实说：**只有接口与纯逻辑（地址校验/同步模式/状态），没有真实连接实现**。
- * [UnavailableLxSyncClient] 是唯一实现，调用即报「尚未接通」，绝不假装连上。
- * 协议细节、服务端自建方案与接通前必须实测的清单见仓库根目录
- * `LX-SYNC-SELFHOST.md`。本文件不碰解析/拉流层：同步的只是歌单/收藏的
- * 歌曲引用（平台 + id + 元数据快照），播放仍走既有链路。
- *
- * 协议骨架（上游 lyswhut/lx-music-sync-server，部署/安全见报告）：
- * 1. HTTP 握手：`GET {base}/hello` 探活、`GET {base}/id` 取服务器 id；
- * 2. `POST {base}/ah` 认证协商：首次用「连接码」（服务端给该用户设的密码，
- *    不是软件授权卡密）配对，服务端下发本机专属的 clientId + 密钥；
- *    之后凭这份设备凭据认证，连接码不再保存、不再发送；
- * 3. WebSocket 升级到同一 base 路径，消息经设备密钥 AES 加密、
- *    message2call 风格 RPC；list 模块同步歌单，dislike 模块同步不喜欢规则；
- * 4. 冲突处理是快照三方合并：服务端按设备记上次同步的快照 MD5，
- *    首次同步由用户选 [LxSyncMode]（合并/覆盖方向），之后增量广播。
- */
+/** LX Music 数据同步（lx-music-sync-server 协议）的客户端预留接口。现状如实说：
+ * 只有接口与纯逻辑（地址校验/同步模式/状态），没有真实连接实现。 */
 
 // ------------------------------------------------------------ 服务器地址
 
-/**
- * 用户填的同步服务器地址（规范化后）。
- *
- * 两种上游形态都认：原版根路径 `https://sync.example.com`（用户靠连接码
- * 本身区分，各用户连接码必须互不相同）；增强版（lxserver）用户路径
- * `https://sync.example.com/user1`（路径即用户名，连接码可重名）。
- * 反代子路径同理保留。地址里不许带账号密码/query/fragment——连接码
- * 只走认证协商，绝不进 URL（URL 会进日志、历史、截图）。
- */
+/** 用户填的同步服务器地址（规范化后）。 */
 data class LxSyncServerConfig(
     /** 规范化 base：scheme://host[:port][/path]，无尾斜杠 */
     val baseUrl: String,
@@ -53,11 +28,8 @@ data class LxSyncServerConfig(
     val webSocketUrl: String
         get() = "ws" + baseUrl.removePrefix("http")
 
-    /**
-     * 明文守卫与全 App 同一口径（[CleartextPolicy]）：本机/局域网 http
-     * 自动放行，公网 http 默认拦、用户显式允许才放行。同步流量带歌单
-     * 与认证协商，公网明文的风险比直链更大，UI 必须把这条说在前面。
-     */
+    /** 明文守卫与全 App 同一口径（[CleartextPolicy]）：本机/局域网 http 自动放行，
+     * 公网 http 默认拦、用户显式允许才放行。 */
     fun cleartextBlocked(allowCleartext: Boolean): Boolean =
         CleartextPolicy.shouldBlock(isHttps, allowCleartext, host)
 
@@ -103,13 +75,7 @@ data class LxSyncServerConfig(
 
 // ------------------------------------------------------------ 同步模式
 
-/**
- * 首次同步（或快照对不上）时让用户选的冲突处理方式。
- * [wireValue] 是 LX 客户端发给服务端的模式名（服务端 TRANS_MODE 再翻译
- * 成它视角的动作）；语义按**本机视角**命名：local = 本机，remote = 服务器。
- * 方向映射接通前须对着上游 constants.ts 实测一遍（见报告清单），
- * 在此之前任何实现都不许凭这张表直接上线覆盖用户歌单。
- */
+/** 首次同步（或快照对不上）时让用户选的冲突处理方式。 */
 enum class LxSyncMode(val wireValue: String, val label: String, val destructive: Boolean) {
     MERGE_LOCAL_REMOTE("merge_local_remote", "合并（本机优先）", false),
     MERGE_REMOTE_LOCAL("merge_remote_local", "合并（服务器优先）", false),
@@ -167,11 +133,8 @@ data class LxSyncProbeResult(
     val serverName: String?,
 )
 
-/**
- * 配对后服务端下发的设备凭据：之后认证靠它，连接码用完即弃。
- * [key] 是消息加密密钥，存储必须走 Keystore 加密（与平台账号同一口径），
- * 绝不进日志/备份/截图；换服务器或服务器重置后整份作废、重新配对。
- */
+/** 配对后服务端下发的设备凭据：之后认证靠它，连接码用完即弃。[key] 是消息加密密钥，
+ * 存储必须走 Keystore 加密（与平台账号同一口径），绝不进日志/备份/截图；换服务器或服务器重置后整份作废、重新配对。 */
 data class LxSyncDeviceCredential(
     val serverId: String,
     val clientId: String,
@@ -188,26 +151,14 @@ interface LxSyncCredentialStore {
 
 // ------------------------------------------------------------ 客户端契约
 
-/**
- * 同步客户端契约。真实实现（OkHttp WebSocket + 加密 RPC）接通时：
- * - 本机数据只经 [LibraryRepository.snapshot] 读、[LibraryRepository.replaceSnapshot]
- *   写（合并结果先算好再整体替换，与 LX 文件导入同一口径），不另开数据通道；
- * - 列表编解码复用 network 层的 LxSyncListCodec / LxPlaylistImport，
- *   不为同步再写第二套 LX 歌曲映射；
- * - 连接码只在 [connect] 的认证协商里用一次，不落盘、不进日志；
- * - 断线重连、重复设备顶替、心跳都归实现管，状态只经 [state] 暴露。
- */
+/** 同步客户端契约。 */
 interface LxSyncClient {
     val state: StateFlow<LxSyncState>
 
     /** 探活：不带连接码，只确认对面是 LX 同步服务器 */
     suspend fun probe(config: LxSyncServerConfig): Result<LxSyncProbeResult>
 
-    /**
-     * 连接并同步。[authCode] 仅首次配对需要（已有设备凭据时传空串）；
-     * 首次冲突时实现把状态推进到 [LxSyncState.AwaitingModeChoice] 并挂起，
-     * 等 [chooseMode] 给出用户选择后继续。成功返回后保持长连接。
-     */
+    /** 连接并同步。 */
     suspend fun connect(config: LxSyncServerConfig, authCode: String): Result<Unit>
 
     /** 回应 [LxSyncState.AwaitingModeChoice]；非等待态调用是无操作 */
@@ -220,11 +171,8 @@ interface LxSyncClient {
     suspend fun unpair()
 }
 
-/**
- * 当前唯一实现：协议未接通，如实报 [LxSyncState.Unsupported]。
- * 存在的意义是让设置页/DI 先按真契约接线、文案先说实话，
- * 而不是先造一个假装连上的开关。真实实现落地后整类删除。
- */
+/** 当前唯一实现：协议未接通，如实报 [LxSyncState.Unsupported]。存在的意义是让设置页/
+ * DI 先按真契约接线、文案先说实话，而不是先造一个假装连上的开关。真实实现落地后整类删除。 */
 class UnavailableLxSyncClient : LxSyncClient {
     private val reason = "LX 同步协议尚未接通：目前只能用 LX 导出文件导入歌单，" +
         "自建服务器方案见 LX-SYNC-SELFHOST.md"

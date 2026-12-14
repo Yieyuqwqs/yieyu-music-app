@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.TextScan
+
 /** 流量类别：播放流 / 下载文件 / 接口与封面（搜索、歌词、解析、图片） */
 enum class DataCategory(val label: String) {
     PLAYBACK("播放"),
@@ -7,12 +9,7 @@ enum class DataCategory(val label: String) {
     API("接口与封面"),
 }
 
-/**
- * 一天 × 一个平台 × 一个类别的流量聚合。
- * [bytes] 是本地实测的真实字节（播放 DataSource 读到的、
- * OkHttp 响应体流过的），不是按码率估的；
- * 只有 [savedBytesEstimate] 是估算（见 [DataUsageLogic.savedEstimate]）。
- */
+/** 一天 × 一个平台 × 一个类别的流量聚合。 */
 data class DataUsageEntry(
     /** 本地时区当天 00:00，由计量方算好传入 */
     val dayStartMs: Long,
@@ -40,18 +37,7 @@ data class DataUsageSnapshot(
     }
 }
 
-/**
- * 流量报告的纯逻辑：合并计量、按时段/平台/类别汇总、
- * 省流量节省估算、域名→平台归类。
- *
- * 计量口径（如实标注，界面同文案）：
- * - 播放：ExoPlayer DataSource 实际读到的字节（预缓冲、seek 重拉都算，
- *   因为流量确实花了）；本地文件播放不计（没走网络）；
- * - 下载/接口/封面：OkHttp 响应体实际流过的字节 + 请求体字节；
- *   响应头、TLS 握手等协议开销不计，所以会比运营商账单略小；
- * - 平台归类：播放/下载按歌曲实际来源平台（换源后按实际播的平台），
- *   接口按域名后缀匹配，认不出的（解析网关等）归「其他/解析服务」。
- */
+/** 流量报告的纯逻辑：合并计量、按时段/平台/类别汇总、省流量节省估算、域名→平台归类。 */
 object DataUsageLogic {
 
     const val OTHER_PLATFORM = "other"
@@ -69,10 +55,8 @@ object DataUsageLogic {
         else -> "其他/解析服务"
     }
 
-    /**
-     * 域名 → 平台键（接口流量归类）。后缀匹配，认不出回 [OTHER_PLATFORM]，
-     * 不硬猜：解析网关域名是用户可改的，归「其他」才是实话。
-     */
+    /** 域名 → 平台键（接口流量归类）。后缀匹配，认不出回 [OTHER_PLATFORM]，不硬猜：解析网关域名是用户可改的，
+     * 归「其他」才是实话。 */
     fun platformKeyForHost(host: String?): String {
         val h = host?.lowercase()?.trim().orEmpty()
         if (h.isEmpty()) return OTHER_PLATFORM
@@ -102,12 +86,8 @@ object DataUsageLogic {
         AudioQuality.MASTER -> 3_000
     }
 
-    /**
-     * 省流量节省估算：封顶后实测走了 [cappedBytes]，
-     * 若按用户原档位播同一段内容，按名义码率比推算要走
-     * cappedBytes × 原档码率/封顶码率，差值即估算节省。
-     * 原档不高于封顶（没真正封顶）时为 0。界面必须标注「估算」。
-     */
+    /** 省流量节省估算：封顶后实测走了 [cappedBytes]，若按用户原档位播同一段内容，
+     * 按名义码率比推算要走 cappedBytes × 原档码率/封顶码率，差值即估算节省。 */
     fun savedEstimate(
         cappedBytes: Long,
         userQuality: AudioQuality,
@@ -142,7 +122,7 @@ object DataUsageLogic {
             category = category,
             bytes = (existing?.bytes ?: 0L) + bytes,
             meteredBytes = (existing?.meteredBytes ?: 0L) +
-                if (metered) bytes else 0L,
+                (bytes.takeIf { metered } ?: 0L),
             savedBytesEstimate = (existing?.savedBytesEstimate ?: 0L) +
                 savedBytesEstimate.coerceAtLeast(0L),
         )
@@ -155,26 +135,30 @@ object DataUsageLogic {
 
     /** 清洗磁盘数据：去非法、合并同键、钳制、淘汰旧天 */
     fun sanitize(snapshot: DataUsageSnapshot): DataUsageSnapshot {
-        val merged = LinkedHashMap<Triple<Long, String, DataCategory>, DataUsageEntry>()
-        for (entry in snapshot.entries) {
-            if (entry.dayStartMs <= 0L || entry.bytes <= 0L) continue
-            val key = Triple(
-                entry.dayStartMs,
-                entry.platformKey.ifBlank { OTHER_PLATFORM },
-                entry.category,
-            )
-            val old = merged[key]
-            merged[key] = DataUsageEntry(
-                dayStartMs = entry.dayStartMs,
-                platformKey = key.second,
-                category = entry.category,
-                bytes = (old?.bytes ?: 0L) + entry.bytes,
-                meteredBytes = ((old?.meteredBytes ?: 0L) + entry.meteredBytes)
-                    .coerceIn(0L, (old?.bytes ?: 0L) + entry.bytes),
-                savedBytesEstimate = (old?.savedBytesEstimate ?: 0L) +
-                    entry.savedBytesEstimate.coerceAtLeast(0L),
-            )
-        }
+        // fold 逐步合并（meteredBytes 每步钳制口径不变，不可换成 groupBy 求和）
+        val merged = snapshot.entries
+            .filter { it.dayStartMs > 0L && it.bytes > 0L }
+            .fold(
+                LinkedHashMap<Triple<Long, String, DataCategory>, DataUsageEntry>(),
+            ) { acc, entry ->
+                val key = Triple(
+                    entry.dayStartMs,
+                    entry.platformKey.ifBlank { OTHER_PLATFORM },
+                    entry.category,
+                )
+                val old = acc[key]
+                acc[key] = DataUsageEntry(
+                    dayStartMs = entry.dayStartMs,
+                    platformKey = key.second,
+                    category = entry.category,
+                    bytes = (old?.bytes ?: 0L) + entry.bytes,
+                    meteredBytes = ((old?.meteredBytes ?: 0L) + entry.meteredBytes)
+                        .coerceIn(0L, (old?.bytes ?: 0L) + entry.bytes),
+                    savedBytesEstimate = (old?.savedBytesEstimate ?: 0L) +
+                        entry.savedBytesEstimate.coerceAtLeast(0L),
+                )
+                acc
+            }
         return DataUsageSnapshot(entries = prune(merged.values.toList()))
     }
 
@@ -211,26 +195,18 @@ object DataUsageLogic {
             .mapValues { (_, group) -> group.sumOf { it.bytes } }
 
     private fun prune(entries: List<DataUsageEntry>): List<DataUsageEntry> {
-        val days = entries.map { it.dayStartMs }.distinct().sortedDescending()
-        if (days.size <= DataUsageSnapshot.MAX_DAYS) {
-            return entries.sortedByDescending { it.dayStartMs }
-        }
-        val keep = days.take(DataUsageSnapshot.MAX_DAYS).toSet()
+        // 天数未超限时 keep = 全部天，过滤自然无-op，不必分叉
+        val keep = entries.map { it.dayStartMs }.distinct()
+            .sortedDescending().take(DataUsageSnapshot.MAX_DAYS).toSet()
         return entries.filter { it.dayStartMs in keep }
             .sortedByDescending { it.dayStartMs }
     }
 }
 
-/**
- * 流量聚合的备份编解码：一行一条
- * `dayStartMs,platformKey,category,bytes,meteredBytes,savedBytesEstimate`。
- * 平台键只接受小写字母/数字/下划线/连字符（其余整行丢弃），
- * 解码后走 [DataUsageLogic.sanitize] 合并同键、钳制、淘汰旧天——
- * 备份文件不可信，脏行不进账。只含聚合字节，不含 URL/歌曲明细。
- */
+/** 流量聚合的备份编解码：一行一条`dayStartMs,platformKey,category,bytes,
+ * meteredBytes,savedBytesEstimate`。 */
 object DataUsageCodec {
 
-    private val PLATFORM_KEY = Regex("[a-z0-9_-]{1,32}")
 
     fun encode(snapshot: DataUsageSnapshot): String =
         DataUsageLogic.sanitize(snapshot).entries.joinToString("\n") { entry ->
@@ -245,26 +221,29 @@ object DataUsageCodec {
         }
 
     fun decode(text: String?): DataUsageSnapshot {
-        if (text.isNullOrBlank()) return DataUsageSnapshot()
-        val entries = text.lineSequence().mapNotNull { line ->
-            val parts = line.trim().split(',')
-            if (parts.size != 6) return@mapNotNull null
-            val platformKey = parts[1].trim().lowercase()
-            if (!PLATFORM_KEY.matches(platformKey)) return@mapNotNull null
-            val category = DataCategory.entries
-                .firstOrNull { it.name == parts[2].trim() }
-                ?: return@mapNotNull null
-            DataUsageEntry(
-                dayStartMs = parts[0].trim().toLongOrNull()
-                    ?: return@mapNotNull null,
-                platformKey = platformKey,
-                category = category,
-                bytes = parts[3].trim().toLongOrNull()
-                    ?: return@mapNotNull null,
-                meteredBytes = parts[4].trim().toLongOrNull() ?: 0L,
-                savedBytesEstimate = parts[5].trim().toLongOrNull() ?: 0L,
-            )
+        val entries = text.orEmpty().lineSequence().mapNotNull { line ->
+            line.trim().split(',').takeIf { it.size == 6 }?.let { parts ->
+                val platformKey = parts[1].trim().lowercase()
+                    .takeIf(::isPlatformKey) ?: return@let null
+                val category = DataCategory.entries
+                    .firstOrNull { it.name == parts[2].trim() }
+                    ?: return@let null
+                DataUsageEntry(
+                    dayStartMs = parts[0].trim().toLongOrNull()
+                        ?: return@let null,
+                    platformKey = platformKey,
+                    category = category,
+                    bytes = parts[3].trim().toLongOrNull()
+                        ?: return@let null,
+                    meteredBytes = parts[4].trim().toLongOrNull() ?: 0L,
+                    savedBytesEstimate = parts[5].trim().toLongOrNull() ?: 0L,
+                )
+            }
         }.toList()
         return DataUsageLogic.sanitize(DataUsageSnapshot(entries = entries))
     }
+
+    /** 平台键形态：1..32 位小写字母/数字/下划线/连字符 */
+    private fun isPlatformKey(key: String): Boolean =
+        TextScan.allMatch(key, 1, 32) { it in 'a'..'z' || TextScan.isDigit(it) || it == '_' || it == '-' }
 }

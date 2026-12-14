@@ -15,26 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * 自定义源解析通道：实现 domain 的 [ChannelPlayUrlProvider] 并以
- * Hilt @IntoSet 注册，组装层（app 的 AppModule）按用户在设置里排的
- * 解析优先级调用；本类只管「脚本能不能出这首歌的直链」。
- *
- * 返回 null = 没有启用且声明该平台的脚本（通道无能为力，继续下一条）；
- * 抛 [CustomSourceException] = 脚本试了但失败（各脚本原因汇总给用户）。
- * 顺序语义：脚本按 store 列表顺序（用户排的优先级）逐个试；单个脚本
- * 内按音质梯子降档。交回的直链过 [LxProtocol.validatePlayUrl] 形态
- * 校验后再过 [SandboxHttpPolicy.validateReturnedUrl] 目标封禁，组装成
- * 与网关同形态的 [PlayUrl]，走现有播放链，不另开后门。
- *
- * lyric/pic 同样真调用（[ScriptContentProvider]）：歌词链在本平台
- * 无词时用脚本兜底，封面同理；声明了不用等于没接。
- *
- * 总预算：[SandboxLimits.RESOLVE_TIMEOUT_MS] 是「一次解析」的总超时，
- * 不是每个脚本×每个音质各一份——旧实现梯子每档重跑一遍脚本、每档
- * 又有自己的 30 秒，第一个脚本慢失败就能把预算吃光，后面的脚本
- * 永远轮不到。初始化失败/超时与音质无关，同样不再降档重试同一脚本。
- */
+/** 自定义源解析通道：实现 domain 的 [ChannelPlayUrlProvider] 并以 Hilt
+ * @IntoSet 注册，组装层（app 的 AppModule）按用户在设置里排的解析优先级调用。 */
 class CustomSourceResolver(
     private val store: CustomSourceStore,
     private val http: SandboxHttpExecutor,
@@ -44,7 +26,9 @@ class CustomSourceResolver(
 
     override suspend fun resolve(song: Song, quality: AudioQuality): PlayUrl? {
         val code = LxProtocol.codeOf(song.source) ?: return null
-        val candidates = store.sources.value.filter { it.enabled && code in it.musicUrlCodes }
+        val candidates = store.sources.value
+            .filter { it.enabled && code in it.musicUrlCodes }
+            .take(MAX_ENABLED_SOURCES)
         if (candidates.isEmpty()) return null
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         // 每个脚本的最终失败原因都留着：只报最后一个脚本的错，用户
@@ -52,10 +36,7 @@ class CustomSourceResolver(
         val failures = mutableListOf<String>()
         for (source in candidates) {
             when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
-                is SourceOutcome.Success -> return PlayUrl(
-                    url = outcome.url,
-                    quality = LxProtocol.qualityOf(outcome.qualityWord, quality),
-                )
+                is SourceOutcome.Success -> return outcome.playUrl(quality)
                 is SourceOutcome.Failed -> {
                     failures += "「${source.meta.name}」${outcome.error.message}"
                     // 总预算耗尽：再试别的脚本也没有时间，直接汇总
@@ -71,11 +52,8 @@ class CustomSourceResolver(
         )
     }
 
-    /**
-     * 诊断入口：只让指定脚本解析这首歌（设置页手动探活/排查用，
-     * 不进播放热路径）。未启用的脚本也能探——探完再决定开不开；
-     * 失败原样抛，不汇总别的脚本。顺序/启用状态都不被它改动。
-     */
+    /** 诊断入口：只让指定脚本解析这首歌（设置页手动探活/排查用，不进播放热路径）。未启用的脚本也能探——探完再决定开不开；
+     * 失败原样抛，不汇总别的脚本。顺序/启用状态都不被它改动。 */
     suspend fun resolveSingleSource(
         sourceId: String,
         song: Song,
@@ -87,16 +65,26 @@ class CustomSourceResolver(
             ?: throw CustomSourceException("${song.source.label}没有落雪平台码，脚本帮不上忙")
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         return when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
-            is SourceOutcome.Success -> PlayUrl(
-                url = outcome.url,
-                quality = LxProtocol.qualityOf(outcome.qualityWord, quality),
-            )
+            is SourceOutcome.Success -> outcome.playUrl(quality)
             is SourceOutcome.Failed -> throw outcome.error
         }
     }
 
     private sealed interface SourceOutcome {
-        data class Success(val url: String, val qualityWord: String) : SourceOutcome
+        data class Success(
+            val result: LxProtocol.ScriptPlayResult,
+            val qualityWord: String,
+        ) : SourceOutcome {
+            /** 脚本结果 → PlayUrl：ekey/headers/expires 原样进管道，加密仍兜底 */
+            fun playUrl(requested: AudioQuality): PlayUrl = PlayUrl(
+                url = result.url,
+                quality = LxProtocol.qualityOf(qualityWord, requested),
+                expiresAt = result.expiresAtMs,
+                headers = result.headers,
+                encrypted = result.encrypted,
+                ekey = result.ekey,
+            )
+        }
         data class Failed(
             val error: CustomSourceException,
             val budgetExhausted: Boolean = false,
@@ -129,9 +117,8 @@ class CustomSourceResolver(
             recordErrorQuietly(source.id, error.message)
             return SourceOutcome.Failed(error)
         }
-        // 同一平台码可能声明两次（WY/wy 大小写变体归一后同码）：
-        // 必须挑声明了 musicUrl 的那条，它的 qualitys 才作数，
-        // 挑到只声明 lyric 的那条会拿错音质梯子。
+        // 同一平台码可能声明两次（WY/wy 大小写变体归一后同码）：必须挑声明了 musicUrl 的那条，
+        // 它的 qualitys 才作数，挑到只声明 lyric 的那条会拿错音质梯子。
         val declared = source.declaredSources
             .firstOrNull { it.code == code && it.supportsMusicUrl }
         // 梯子永不为空：没声明 qualitys 按请求档试，声明了
@@ -158,9 +145,9 @@ class CustomSourceResolver(
                 recordErrorQuietly(source.id, error.message)
                 return SourceOutcome.Failed(error, budgetExhausted = true)
             }
-            attempt.onSuccess { url ->
+            attempt.onSuccess { result ->
                 recordErrorQuietly(source.id, null)
-                return SourceOutcome.Success(url, word)
+                return SourceOutcome.Success(result, word)
             }
             val failure = attempt.exceptionOrNull() as AttemptFailure
             sourceError = failure.error
@@ -180,7 +167,9 @@ class CustomSourceResolver(
         val retryLowerQuality: Boolean,
     ) : Exception(error.message)
 
-    private suspend fun runCatchingAttempt(block: suspend () -> String): Result<String> =
+    private suspend fun runCatchingAttempt(
+        block: suspend () -> LxProtocol.ScriptPlayResult,
+    ): Result<LxProtocol.ScriptPlayResult> =
         try {
             Result.success(block())
         } catch (e: CancellationException) {
@@ -208,12 +197,9 @@ class CustomSourceResolver(
         song: Song,
         code: String,
         qualityWord: String,
-    ): String = withContext(Dispatchers.Default) {
-        // 播放解析协程跑在 Main（ExoMusicPlayer scope）：沙箱 close()
-        // 是同步等 native 关完（最坏 CLOSE_TIMEOUT 2 秒），留在调用
-        // 线程就是冻 Main、连带堵住 prepare/playWhenReady 与状态回调。
-        // 整段会话切 Default，close 阻塞的只是后台线程；取消时
-        // finally 仍在本上下文执行，门照常释放后才返回。
+    ): LxProtocol.ScriptPlayResult = withContext(Dispatchers.Default) {
+        // 播放解析协程跑在 Main（ExoMusicPlayer scope）：
+        // 沙箱 close() 是同步等 native 关完（最坏 CLOSE_TIMEOUT 2 秒），留在调用线程就是冻 Main。
         val sandbox = QuickJsSandbox(script, source.meta, http)
         try {
             try {
@@ -236,12 +222,15 @@ class CustomSourceResolver(
                 val timedOut = e.message?.contains("超时") == true
                 throw AttemptFailure(e, retryLowerQuality = !timedOut)
             }
-            // 相对代理路径按脚本最后请求的网关基准解析（与网关通道
-            // 同一口径），再过形态校验（scheme/host/占位音频）+ 目标
-            // 封禁（元数据端点）：返回的直链与脚本自己发的请求同一把
-            // 锁，不能让播放器替它去连沙箱不许连的地址。
-            return@withContext SandboxHttpPolicy.validateReturnedUrl(
-                LxProtocol.resolveReturnedUrl(raw, sandbox.lastRequestUrl),
+            // shim 对象整体交回、宿主逐字段容错拆（只强制 url 合法字符串，
+            // ekey/headers/expires 类型错只忽略该字段）。
+            val result = LxProtocol.parseScriptPlayResult(
+                raw, System.currentTimeMillis(),
+            )
+            return@withContext result.copy(
+                url = SandboxHttpPolicy.validateReturnedUrl(
+                    LxProtocol.resolveReturnedUrl(result.url, sandbox.lastRequestUrl),
+                ),
             )
         } finally {
             closeDetached(sandbox)
@@ -272,11 +261,8 @@ class CustomSourceResolver(
             }
     }
 
-    /**
-     * lyric/pic 串行试脚本：声明该动作且启用的才进，成功即停；
-     * 全部失败返回 null 让上层继续自己的兜底链，不抛错堵路。
-     * 总预算与 musicUrl 同一份，探活失败不判死（声明导入时已存）。
-     */
+    /** lyric/pic 串行试脚本：声明该动作且启用的才进，成功即停；全部失败返回 null 让上层继续自己的兜底链，
+     * 不抛错堵路。总预算与 musicUrl 同一份，探活失败不判死（声明导入时已存）。 */
     private suspend fun runContentAction(
         song: Song,
         action: String,
@@ -287,7 +273,7 @@ class CustomSourceResolver(
             source.enabled && source.declaredSources.any {
                 it.code == code && action in it.actions
             }
-        }
+        }.take(MAX_ENABLED_SOURCES)
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         for (source in candidates) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
@@ -331,22 +317,15 @@ class CustomSourceResolver(
         return null
     }
 
-    /**
-     * 关沙箱走后台线程：close 同步等 native 关完（最坏 2 秒），
-     * 留在预算协程里会让总预算在 close 期间到期、取消异常取代
-     * 已拿到的直链——终端回了数据、播放器没收到。引擎门在 close
-     * 完成前仍被占着，后续脚本照常排队，隔离不打折。
-     */
+    /** 关沙箱走后台线程：close 同步等 native 关完（最坏 2 秒），留在预算协程里会让总预算在 close 期间到期、
+     * 取消异常取代已拿到的直链——终端回了数据、播放器没收到。 */
     private fun closeDetached(sandbox: QuickJsSandbox) {
         Thread { runCatching { sandbox.close() } }
             .apply { isDaemon = true }
             .start()
     }
 
-    /**
-     * 记错误是旁路动作：落盘失败不能把一次成功解析变成失败，
-     * 也不能中断后续脚本的回退。取消不吞。
-     */
+    /** 记错误是旁路动作：落盘失败不能把一次成功解析变成失败，也不能中断后续脚本的回退。取消不吞。 */
     private suspend fun recordErrorQuietly(id: String, message: String?) {
         try {
             store.recordError(id, message)

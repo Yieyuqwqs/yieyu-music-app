@@ -2,24 +2,7 @@ package com.yieyu.core.domain.util
 
 import java.io.ByteArrayOutputStream
 
-/**
- * 音频文件标签（元数据）读写：纯字节逻辑，domain 单测钉住。
- *
- * 支持范围如实划界——只写自己能完整解析并重建头部的格式：
- * - MP3：ID3v2（读 2.3/2.4，写 2.3 + UTF-16，兼容性最好）；
- * - FLAC：Vorbis Comment + PICTURE 元数据块；
- * - 其余（M4A/AAC、OGG/Opus、WAV、APE、DSF…）只识别不写，
- *   [TagInspection.unsupportedReason] 给出人话原因，UI 如实展示，
- *   绝不往不认识的格式里硬塞字节把文件写坏。
- *
- * 模型：执行层读文件头部一段字节（上限见 [MAX_HEADER_BYTES]）交给
- * [AudioTagCodec.inspect]，拿到格式、音频数据偏移与现有标签；
- * 编辑后 [AudioTagCodec.buildHeader] 生成新头部，执行层把
- * 「新头部 + 原文件 [TagInspection.audioOffset] 之后的全部字节」
- * 流式写到临时文件、校验后再决定写回原文件还是导出副本。
- * 未知 ID3 帧 / FLAC 块 / Vorbis 条目一律保留——编辑标题不该
- * 把歌词帧、ReplayGain 等别人写的东西弄丢。
- */
+/** 音频文件标签（元数据）读写：纯字节逻辑，domain 单测钉住。 */
 
 data class AudioTags(
     val title: String = "",
@@ -68,10 +51,8 @@ enum class AudioTagFormat(val label: String) {
     UNSUPPORTED("不支持写入"),
 }
 
-/**
- * 头部解析结果。[audioOffset] 之后是原样保留的音频数据；
- * [coverBytes] 是现有内嵌封面（可能为 null = 没有或大到不值得读进内存）。
- */
+/** 头部解析结果。[audioOffset] 之后是原样保留的音频数据；
+ * [coverBytes] 是现有内嵌封面（可能为 null = 没有或大到不值得读进内存）。 */
 class TagInspection(
     val format: AudioTagFormat,
     val audioOffset: Long,
@@ -127,12 +108,8 @@ object AudioTagCodec {
         3 to Charsets.UTF_8,
     )
 
-    /**
-     * 解析文件头部。[header] 是文件开头的一段字节（执行层最多读
-     * [MAX_HEADER_BYTES]），[fileSize] 是文件总长（未知传 -1）。
-     * 头部不足以判定/装不下完整标签头时返回 UNSUPPORTED + 原因，
-     * 不猜。
-     */
+    /** 解析文件头部。[header] 是文件开头的一段字节（执行层最多读[MAX_HEADER_BYTES]），
+     * [fileSize] 是文件总长（未知传 -1）。 */
     fun inspect(header: ByteArray, fileSize: Long): TagInspection =
         when {
             header.size < 12 -> unsupported("文件太小，读不出格式")
@@ -161,14 +138,7 @@ object AudioTagCodec {
             else -> unsupported("认不出这个文件的格式，不敢写入标签")
         }
 
-    /**
-     * 生成编辑后的新头部字节。
-     *
-     * @param inspection [inspect] 的结果（必须 writable）
-     * @param originalHeader 与 inspect 时同一段头部字节（保留未知帧/块要用）
-     * @param newTags 编辑后的标签（内部会 cleaned + validate，不合法抛异常）
-     * @param cover 封面动作：保留原封面 / 换新封面 / 移除封面
-     */
+    /** 生成编辑后的新头部字节。 */
     fun buildHeader(
         inspection: TagInspection,
         originalHeader: ByteArray,

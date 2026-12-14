@@ -15,11 +15,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 引擎真跑的单测（-jvm 工件）：自写最小脚本 + 本地 mock 响应验证
- * musicUrl 全链，并逐条试沙箱逃逸。脚本是本文件自写的，不含任何
- * 第三方音源内容。
- */
+/** 引擎真跑的单测（-jvm 工件）：自写最小脚本 + 本地 mock 响应验证 musicUrl 全链，
+ * 并逐条试沙箱逃逸。脚本是本文件自写的，不含任何第三方音源内容。 */
 class SandboxEngineTest {
 
     /** 本地 mock：先过与真执行器相同的准入策略，再按 URL 回固定响应 */
@@ -109,12 +106,7 @@ class SandboxEngineTest {
         }
     }
 
-    /**
-     * 回归：alpha13 native 只有一个全局 JavaVM 缓存，任一引擎 close
-     * 都会清掉它。旧实现 close 异步排队，上个会话的关闭可能落到下个
-     * 引擎创建之后，宿主回调报 "vm is not cached"、请求投递不进去。
-     * 连续会话与并发会话都必须完整跑通带 request 的全链。
-     */
+    /** 回归：alpha13 native 只有一个全局 JavaVM 缓存，任一引擎 close 都会清掉它。 */
     @Test
     fun sandbox_sequentialAndConcurrentSessionsKeepHostCallbacks() = runBlocking {
         val script = """
@@ -401,11 +393,7 @@ class SandboxEngineTest {
         }
     }
 
-    /**
-     * 回归（探活误杀）：脚本先发请求拿配置、回调里才 send inited，
-     * 且请求慢于探活宽限（800ms）。旧实现 deliver 只是 launch 就减
-     * pendingWork，awaitInited 抢在回调投递前判定「未声明 inited」。
-     */
+    /** 回归（探活误杀）：脚本先发请求拿配置、回调里才 send inited，且请求慢于探活宽限（800ms）。 */
     @Test
     fun import_asyncInitViaSlowRequestIsNotRejected() = runBlocking {
         val dir = Files.createTempDirectory("custom-source-test").toFile()
@@ -433,18 +421,12 @@ class SandboxEngineTest {
         }
     }
 
-    /**
-     * 最小落雪格式样例（按公开规范自写）：字面量事件名注册 handler、
-     * async 顶层 await send(inited)、musicUrl 同步返回字符串。
-     * send 返回 Promise、on 返回 lx，都是常见脚本会依赖的形态。
-     */
+    /** 最小落雪格式样例（按公开规范自写）：字面量事件名注册 handler、
+     * async 顶层 await send(inited)、musicUrl 同步返回字符串。 */
     @Test
     fun import_minimalLxSampleWithAwaitedSend() = runBlocking {
         val script = """
-            /**
-             * @name 最小样例源
-             * @version 0.1.0
-             */
+            /** @name 最小样例源@version 0.1.0； */
             lx.on('request', ({ action, source, info }) => {
               if (action === 'musicUrl') {
                 return 'https://cdn.example.com/' + source + '/' +

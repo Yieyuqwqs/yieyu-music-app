@@ -5,17 +5,7 @@ import com.yieyu.core.domain.model.DownloadTask
 import com.yieyu.core.domain.model.Song
 import kotlinx.coroutines.flow.StateFlow
 
-/**
- * 离线下载。
- *
- * 几条对 UI 的承诺：
- * 1. [tasks] 是唯一事实来源，新的在前；进度变化直接反映在里面，不需要轮询；
- * 2. 所有方法同步返回、立即生效，真正的网络与写盘在后台队列里；
- * 3. **不抛异常**——下载失败写进任务的 `error` 字段，由 UI 展示；
- * 4. 进程被杀后重启：当时 RUNNING 的任务会被改成 PAUSED，用户点「继续」即可，
- *    已下载的部分靠断点续传保留（不支持续传的服务端会从头下，进度会回退，这是如实的）。
- */
-/** 下载文件占用（设置页缓存统计用）：字节数以 SAF 目录里真实文件大小为准 */
+/** 离线下载。 */
 data class DownloadFilesUsage(
     val bytes: Long = 0L,
     /** 目录里对得上任务的文件数 */
@@ -26,11 +16,8 @@ data class DownloadFilesUsage(
     val finishedCount: Int = 0,
 )
 
-/**
- * 一个下载任务对应的真实文件状态（下载页文件管理用）。
- * [sizeBytes] 为 null = 查不到（没选目录/授权失效），与「文件不存在」
- * （[exists]=false）严格区分，不把未知显示成 0 或已删除。
- */
+/** 一个下载任务对应的真实文件状态（下载页文件管理用）。[sizeBytes] 为 null = 查不到（没选目录/授权失效），
+ * 与「文件不存在」（[exists]=false）严格区分，不把未知显示成 0 或已删除。 */
 data class DownloadedFileInfo(
     val taskId: String,
     val fileName: String?,
@@ -72,16 +59,8 @@ interface DownloadRepository {
 
     val hasTargetDir: Boolean
 
-    /**
-     * 下载音质偏好：与播放音质完全解耦，单独持久化。
-     * 播放时切 FLAC 不会让下载也跟着下 FLAC（费流量），反之亦然。
-     * 默认 HIGH（320k）。
-     *
-     * 它同时是「上次选择」的记忆：设置页的默认音质和三点菜单里选的音质
-     * 是同一份存储、同一个值，不维护第二份记忆免得两边对不上。
-     * 菜单里选了哪档，[downloadQuality] 就变成哪档，下次菜单默认高亮它，
-     * 设置页看到的也是它；反过来在设置页改了，菜单高亮跟着变。
-     */
+    /** 下载音质偏好：与播放音质完全解耦，单独持久化。播放时切 FLAC 不会让下载也跟着下 FLAC（费流量），
+     * 反之亦然。 */
     val downloadQuality: StateFlow<AudioQuality>
 
     fun setDownloadQuality(quality: AudioQuality)
@@ -93,18 +72,11 @@ interface DownloadRepository {
     /** 用户选好 SAF 目录后调用；传 null 表示清除 */
     fun setTargetDir(treeUri: String?, label: String?)
 
-    /**
-     * 批量入队；返回实际新增的数量（已在队列/已完成的不重复加）。
-     * [quality] 为 null 时用 [downloadQuality] 偏好（下载全部等批量入口走这条）；
-     * 显式传档位只用于「撤销移除时按原任务档位恢复」这类场景，
-     * 不更新偏好记忆——撤销不该顺手改掉用户的默认音质。
-     */
+    /** 批量入队；返回实际新增的数量（已在队列/已完成的不重复加）。 */
     fun enqueue(songs: List<Song>, quality: AudioQuality? = null): Int
 
-    /**
-     * 用户在三点菜单里亲手选了音质时走这条：菜单选择优先，
-     * 本次按所选档位入队，并把选择记进 [downloadQuality]（与设置页默认音质同一份）。
-     */
+    /** 用户在三点菜单里亲手选了音质时走这条：菜单选择优先，本次按所选档位入队，
+     * 并把选择记进 [downloadQuality]（与设置页默认音质同一份）。 */
     fun enqueueRememberingQuality(songs: List<Song>, quality: AudioQuality): Int {
         setDownloadQuality(quality)
         return enqueue(songs, quality)
@@ -121,31 +93,20 @@ interface DownloadRepository {
 
     fun clearFinished()
 
-    /**
-     * 下载文件真实占用。查 SAF 目录一次（同步 IO，调用方放 IO 线程）；
-     * 目录没选/查不到时退回任务记录的已下载字节，不编造数字。
-     */
+    /** 下载文件真实占用。查 SAF 目录一次（同步 IO，调用方放 IO 线程）；目录没选/查不到时退回任务记录的已下载字节，
+     * 不编造数字。 */
     fun downloadFilesUsage(): DownloadFilesUsage
 
-    /**
-     * 删除**已完成**的下载文件并移除对应任务，返回删除的任务数。
-     * 排队/下载中/暂停/失败的任务及其文件一律不动——正在写的和等续传的
-     * 不能被「清理」误删。同步 IO，调用方放 IO 线程。
-     */
+    /** 删除已完成的下载文件并移除对应任务，返回删除的任务数。排队/下载中/暂停/失败的任务及其文件一律不动——正在
+     * 写的和等续传的不能被「清理」误删。同步 IO，调用方放 IO 线程。 */
     fun deleteFinishedFiles(): Int
 
-    /**
-     * 每个任务的真实文件状态（一次查 SAF 目录）。同步 IO，调用方放 IO 线程。
-     * 没选目录时全部 sizeBytes=null（未知），不编造。
-     */
+    /** 每个任务的真实文件状态（一次查 SAF 目录）。同步 IO，调用方放 IO 线程。没选目录时全部
+     * sizeBytes=null（未知），不编造。 */
     fun downloadedFiles(): List<DownloadedFileInfo>
 
-    /**
-     * 删除指定任务的文件并移除任务，返回实际删除数。
-     * 只删已完成/失败的：排队/下载中/暂停的受保护（正在写/等续传），
-     * 混在 [ids] 里也会被跳过。文件本就不存在时只移除任务。
-     * 同步 IO，调用方放 IO 线程。
-     */
+    /** 删除指定任务的文件并移除任务，返回实际删除数。只删已完成/失败的：排队/下载中/暂停的受保护（正在写/等续传），
+     * 混在 [ids] 里也会被跳过。文件本就不存在时只移除任务。同步 IO，调用方放 IO 线程。 */
     fun deleteDownloadFiles(ids: Collection<String>): Int
 
 

@@ -1,14 +1,14 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.asBit
+import com.yieyu.core.domain.util.finiteCoerceIn
+
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
 
-/**
- * 混音底噪种类：全部本地实时合成，零素材文件。
- * 雨声是合成近似（低通噪声底 + 稀疏水滴 ping），界面如实标「合成」，
- * 不冒充录音素材。
- */
+/** 混音底噪种类：全部本地实时合成，零素材文件。雨声是合成近似（低通噪声底 + 稀疏水滴 ping），界面如实标「合成」，
+ * 不冒充录音素材。 */
 enum class NoiseMixKind(val label: String) {
     WHITE("白噪音"),
     PINK("粉噪音"),
@@ -22,18 +22,15 @@ enum class NoiseMixKind(val label: String) {
     }
 }
 
-/**
- * 白噪音混音设置：播放音乐时叠加一层合成底噪。
- * [volume] 是底噪自己的音量 0..1（与音乐主增益独立）；
- * 0 = 听不见但开关还开着（静音靠音量 0，不碰增益契约）。
- */
+/** 白噪音混音设置：播放音乐时叠加一层合成底噪。[volume] 是底噪自己的音量 0..1（与音乐主增益独立）；
+ * 0 = 听不见但开关还开着（静音靠音量 0，不碰增益契约）。 */
 data class NoiseMixSettings(
     val enabled: Boolean = false,
     val kind: NoiseMixKind = NoiseMixKind.PINK,
     val volume: Float = DEFAULT_VOLUME,
 ) {
     fun normalized(): NoiseMixSettings = copy(
-        volume = if (volume.isFinite()) volume.coerceIn(0f, 1f) else DEFAULT_VOLUME,
+        volume = volume.finiteCoerceIn(0f, 1f, DEFAULT_VOLUME),
     )
 
     companion object {
@@ -46,33 +43,23 @@ object NoiseMixCodec {
 
     fun encode(settings: NoiseMixSettings): String {
         val s = settings.normalized()
-        return "${if (s.enabled) 1 else 0};${s.kind.name};${s.volume}"
+        return "${s.enabled.asBit()};${s.kind.name};${s.volume}"
     }
 
-    fun decode(raw: String?): NoiseMixSettings {
-        if (raw.isNullOrBlank()) return NoiseMixSettings()
-        val parts = raw.split(';')
-        if (parts.size != 3) return NoiseMixSettings()
-        return NoiseMixSettings(
-            enabled = parts[0] == "1",
-            kind = NoiseMixKind.fromName(parts[1]),
-            volume = parts[2].toFloatOrNull() ?: NoiseMixSettings.DEFAULT_VOLUME,
-        ).normalized()
-    }
+    fun decode(raw: String?): NoiseMixSettings =
+        raw?.takeIf { it.isNotBlank() }?.split(';')
+            ?.takeIf { it.size == 3 }
+            ?.let { parts ->
+                NoiseMixSettings(
+                    enabled = parts[0] == "1",
+                    kind = NoiseMixKind.fromName(parts[1]),
+                    volume = parts[2].toFloatOrNull()
+                        ?: NoiseMixSettings.DEFAULT_VOLUME,
+                ).normalized()
+            } ?: NoiseMixSettings()
 }
 
-/**
- * 合成底噪发生器（纯逻辑，可单测）：逐样本产出 [-1, 1] 附近的浮点。
- *
- * - 白：均匀白噪（平坦）
- * - 粉：Paul Kellet 滤波（与专注噪声同一套系数，听感柔和）
- * - 棕：积分泄漏（低频厚，像远处海浪）
- * - 雨：白噪过一阶低通做雨幕底 + 随机稀疏水滴（衰减正弦 ping，
- *   频率随机 1200–3200Hz）+ 缓慢起伏调制。合成近似，不是录音。
- *
- * 种子固定时输出确定（单测可复现）；正式播放传随机种子。
- * 状态只有几个 Double，内存可忽略；逐样本计算量小，不掉帧。
- */
+/** 合成底噪发生器（纯逻辑，可单测）：逐样本产出 [-1, 1] 附近的浮点。 */
 class NoiseSynth(
     private val kind: NoiseMixKind,
     seed: Long,

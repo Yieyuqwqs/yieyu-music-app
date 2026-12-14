@@ -1,12 +1,9 @@
 package com.yieyu.core.customsource
 
 // ALLOW_QUICKJS：用户 2026-12-11 批准落雪式 JS 自定义源。
-// 本文件是全仓唯一允许出现 QuickJS 的地方（preflight 红线认这个标记）：
-// 引擎只在这里创建，脚本上下文只注入 LxShim 定义的 lx 对象与受限网络通道，
-// 不暴露文件/账号 cookie/SharedPreferences/反射/Java 类。
-// 其它 JS 引擎仍然禁止；内嵌网页仍只限官方登录页的既有标记。
 
 import com.dokar.quickjs.QuickJs
+import com.yieyu.core.domain.util.TextScan
 import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CancellationException
@@ -47,45 +44,8 @@ data class SandboxInitOutcome(
     val logs: List<String>,
 )
 
-/**
- * 一个脚本的一次性沙箱会话：新建引擎上下文 → 注入 shim → 跑脚本顶层 →
- * （可选）派发一次 musicUrl → 关闭。每次解析都新建会话，脚本之间、
- * 同一脚本的两次解析之间没有任何共享状态可串扰；代价是顶层代码每次
- * 重跑，这正是落雪脚本的预期模型（它们本就按次请求设计）。
- * 会话严格单次使用：initialize / dispatchMusicUrl 各至多一次，
- * close 幂等且可并发调用。
- *
- * 线程模型：所有 evaluate 在本会话的专用单线程上串行；HTTP/定时器完成时
- * 在会话作用域里排队投递回调。pendingWork 的增减只走 Job 的
- * invokeOnCompletion——协程在启动前被取消时 finally 不执行，靠 finally
- * 记账会漏减、让探活误判「还有待办」干等到超时。
- *
- * 死循环：钉死的 quickjs-kt 1.0.0-alpha13 没有中断处理器（新版有，但与
- * 项目 Kotlin 2.0 不兼容，见 libs.versions.toml），native evaluate 一旦
- * 进入死循环，协程取消也停不下它。所以 evaluate 隔离在专用守护线程上，
- * 调用方超时即放弃等待、把该线程降到最低优先级并标记会话中毒（不再
- * close 引擎——close 会等 native 锁，同样挂死）；中毒线程会空转到进程
- * 结束，这是降级引擎的已知代价，全局中毒数有上限防 CPU 被逐个吃光。
- * 中毒只计数一次（CAS）：排队中的回调 evaluate 与 close 都会跟着超时，
- * 以前每个都给全局计数 +1，一个死循环脚本就能把上限吃满、让所有
- * 自定义源永久停摆。排队的 evaluate 在真正执行前复查中毒/关闭状态，
- * 绝不在已放弃的引擎上再跑脚本代码（那时全局 JavaVM 缓存可能已
- * 属于下一个引擎）。evaluate 的超时从真正开始执行起算，排队时间
- * 不算——否则一个慢回调会把后面排队的正常回调连环误杀成中毒。
- * 会话正常结束直接 close 整个上下文，不试图「修复」一个跑坏的脚本。
- *
- * 引擎生命周期全局串行（[engineGate]）：alpha13 的 native 层只有一个
- * 全局 JavaVM 缓存，initGlobals 时写入、releaseGlobals（close）时
- * 无条件清掉（jni_globals.c 的 clear_java_vm_cache）。两个引擎只要
- * 生命周期重叠，先 close 的那个就会把后者的宿主回调（__host_request
- * 等 binding_bridge 走 get_jni_env）打成 "vm is not cached"，请求
- * 永远投递不进去。所以同一时刻进程内只允许一个存活引擎：initialize
- * 拿门才建引擎，close 同步等 native 真关完才放门。自定义源解析本就
- * 低频，串行无感；这也顺带消除了旧 close 异步排队时「上个会话的
- * 关闭落到下个会话头上」的竞态（CI 单测即因此挂）。门的释放同样
- * CAS 只放一次：重复 close / 失败后重进 initialize 都不能把下一个
- * 会话的门误放或把门泄漏成全局死锁。
- */
+/** 一个脚本的一次性沙箱会话：新建引擎上下文 → 注入 shim → 跑脚本顶层 →（可选）派发一次
+ * musicUrl → 关闭。 */
 class QuickJsSandbox(
     private val script: String,
     private val meta: ScriptMeta,
@@ -124,17 +84,13 @@ class QuickJsSandbox(
     // 脚本 inited 里自报的失败（status=false 的 msg）：探活文案点名它，
     // 比如本地网关没开时脚本探活失败，不再笼统报「没有声明」
     @Volatile private var initStatusMessage: String? = null
-    /**
-     * 脚本最后一次请求的地址：它交回相对代理路径时按这个基准解析
-     * （与网关通道同一口径）。基准本身过过请求准入策略，解析出的
-     * 绝对地址再过形态校验+元数据封禁，安全边界不放松。
-     */
+    /** 脚本最后一次请求的地址：它交回相对代理路径时按这个基准解析（与网关通道同一口径）。基准本身过过请求准入策略，
+     * 解析出的绝对地址再过形态校验+元数据封禁，安全边界不放松。 */
     @Volatile var lastRequestUrl: String? = null
         private set
     @Volatile private var updateAlert: ScriptUpdateAlert? = null
-    // 后台请求/定时器回调里未捕获的错误：只记录供超时文案点名，
-    // 绝不直接判 musicUrl 失败——handler 的 Promise 才是权威结果，
-    // 一个与本次解析无关的后台回调抛错不该把正常解析打死
+    // 后台请求/定时器回调里未捕获的错误：只记录供超时文案点名，绝不直接判 musicUrl 失败——
+    // handler 的 Promise 才是权威结果，一个与本次解析无关的后台回调抛错不该把正常解析打死
     @Volatile private var lastCallbackError: String? = null
     private val resultDeferred = CompletableDeferred<JsonObject>()
     private var requestCount = 0
@@ -181,22 +137,15 @@ class QuickJsSandbox(
         }
     }
 
-    /**
-     * 跑 shim + 脚本顶层，等 inited 声明；语法/运行时错误原样抛给调用方展示。
-     * [requireDeclared] 导入探活为 true（必须拿到能力声明才算合格）；
-     * 解析时为 false——声明导入时已存下，脚本顶层探活（比如请求本地
-     * 网关）一时失败不该把整条脚本通道判死，handler 注册了就派发，
-     * 成败由 handler 自己的结果说了算。
-     */
+    /** 跑 shim + 脚本顶层，等 inited 声明；语法/运行时错误原样抛给调用方展示。 */
     suspend fun initialize(requireDeclared: Boolean = true): SandboxInitOutcome {
         if (!initStarted.compareAndSet(false, true)) {
             throw CustomSourceException("脚本沙箱会话只能初始化一次")
         }
         engineGate.lock()
         gateHeld.set(true)
-        // INIT_TIMEOUT 是探活总预算（顶层 + 等 inited），不是等 inited
-        // 一段的预算；以前两段各算各的，最坏能占门 35 秒堵住所有解析。
-        // 排队等门的时长不算脚本的账，拿到门才开始计时。
+        // INIT_TIMEOUT 是探活总预算（顶层 + 等 inited），不是等 inited 一段的预算；以前两段各算各的，
+        // 最坏能占门 35 秒堵住所有解析。排队等门的时长不算脚本的账，拿到门才开始计时。
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.INIT_TIMEOUT_MS
         try {
             if (closed.get()) {
@@ -236,12 +185,7 @@ class QuickJsSandbox(
         }
     }
 
-    /**
-     * 探活失败文案：点名断在哪一步。脚本顶层跑完了却没声明，常见原因
-     * 各不相同（没注册 handler / 注册了但没 send inited / inited 形态
-     * 不对 / 声明了平台但没 musicUrl 动作 / 脚本自己 console 报错后
-     * 放弃），笼统报「没有声明」用户无从下手；日志尾巴一并带上。
-     */
+    /** 探活失败文案：点名断在哪一步。 */
     private fun initFailureMessage(declared: List<DeclaredSource>): String {
         val reason = when {
             initStatusMessage != null ->
@@ -271,11 +215,8 @@ class QuickJsSandbox(
     suspend fun dispatchMusicUrl(envelopeJson: String): String =
         dispatchAction(envelopeJson, "musicUrl")
 
-    /**
-     * 派发一次动作（musicUrl/lyric/pic）并等脚本交回字符串结果：
-     * lyric 的对象形态（{lyric,tlyric}）由 shim 序列化成 JSON 字符串，
-     * 宿主再拆。会话仍只派发一次，限额与超时同 musicUrl。
-     */
+    /** 派发一次动作（musicUrl/lyric/pic）并等脚本交回字符串结果：
+     * lyric 的对象形态（{lyric,tlyric}）由 shim 序列化成 JSON 字符串，宿主再拆。 */
     suspend fun dispatchAction(envelopeJson: String, action: String): String {
         if (!initialized) {
             throw CustomSourceException("脚本沙箱尚未初始化完成，不能派发 $action")
@@ -340,15 +281,8 @@ class QuickJsSandbox(
         }
     }
 
-    /**
-     * 同步等 native 真关完才返回（调用方随后才放门）：alpha13 的 close
-     * 会清全局 JavaVM 缓存，异步关闭一旦落到下一个引擎创建之后，
-     * 下一个引擎的宿主回调就全断。关闭排队在 evaluate 线程上与
-     * evaluate 串行；evaluate 自带超时并在超时时标中毒，所以这里
-     * 等到的一定是已结束的 evaluate。超时兜底防极端挂死，按中毒
-     * 放弃计数；close 抛错 = native 状态未知，同样按中毒放弃，
-     * 不能当作正常关闭让下一个引擎踩雷。
-     */
+    /** 同步等 native 真关完才返回（调用方随后才放门）：alpha13 的 close 会清全局 JavaVM 缓存，
+     * 异步关闭一旦落到下一个引擎创建之后，下一个引擎的宿主回调就全断。 */
     private fun closeEngineAndWait(current: QuickJs) {
         val closing = evalExecutor.submit {
             if (!poisoned.get()) {
@@ -358,12 +292,8 @@ class QuickJsSandbox(
         awaitClosing(closing)
     }
 
-    /**
-     * 等待期间被中断也不能提前返回（调用方随即放门）：close 任务
-     * 可能正在 native 里跑，放门后下一个引擎建好、这边迟到的
-     * releaseGlobals 就会清掉它的 JavaVM 缓存。忍到超时为止，
-     * 之后恢复中断标记。
-     */
+    /** 等待期间被中断也不能提前返回（调用方随即放门）：close 任务可能正在 native 里跑，放门后下一个引擎建好、
+     * 这边迟到的 releaseGlobals 就会清掉它的 JavaVM 缓存。 */
     private fun awaitClosing(closing: java.util.concurrent.Future<*>) {
         var interrupted = false
         val waitDeadline = System.currentTimeMillis() + CLOSE_TIMEOUT_MS
@@ -394,22 +324,8 @@ class QuickJsSandbox(
 
     private fun Array<*>.stringArg(index: Int): String? = getOrNull(index) as? String
 
-    /**
-     * 全部宿主绑定（只有这 8 条 function，无 define/property/asyncFunction，
-     * 故无 Promise resolve 值跨桥；回调投递走 evaluate 字符串）。
-     *
-     * 返回类型纪律（release 真机血泪）：alpha13 的 native 转换层
-     * （jobject_to_js_value.c）对 Boolean/String 等平台类走 IsInstanceOf，
-     * 唯独 Unit 靠类名字符串 strcmp("kotlin.Unit") 识别。R8 把
-     * kotlin.Unit 改名（如 I4.y）后识别失败，脚本第一次调 lx.send /
-     * console.log 就抛 "Cannot convert java type 'I4.y' to a js value"，
-     * debug/单测不混淆所以全绿。所以无返回值一律回 null（native 直接
-     * 映射 JS null，shim 本就忽略这些返回值），绝不回 Unit；有返回值的
-     * 只有 String/Boolean 两个 java.lang 平台类，改名改不到它们头上。
-     * 入参同理：args 元素只按 String/Number 平台类提取。
-     * 每条绑定显式写返回类型，preflight 守卫盯着这份白名单防回归；
-     * kotlin.Unit 的 keep 规则另在 proguard/consumer rules 里做纵深防御。
-     */
+    /** 全部宿主绑定（只有这 8 条 function，无 define/property/asyncFunction，
+     * 故无 Promise resolve 值跨桥；回调投递走 evaluate 字符串）。 */
     private fun bindHostFunctions(engine: QuickJs) {
         engine.function<Any?>("__host_send") { args ->
             onScriptSend(args.stringArg(0))
@@ -518,11 +434,8 @@ class QuickJsSandbox(
         }
     }
 
-    /**
-     * pendingWork 记账的唯一入口：启动前 +1，Job 完成（包括启动前被
-     * 取消）时经 invokeOnCompletion -1 并摘掉登记。finally 记账在
-     * 启动前取消时不执行，是探活干等/误判的根源，不能用。
-     */
+    /** pendingWork 记账的唯一入口：启动前 +1，Job 完成（包括启动前被取消）时经
+     * invokeOnCompletion -1 并摘掉登记。 */
     private fun trackJob(
         registry: MutableMap<Long, Job>,
         id: Long,
@@ -562,13 +475,8 @@ class QuickJsSandbox(
         else -> "请求参数不是合法 JSON"
     }
 
-    /**
-     * 执行请求并等回调真正投递进脚本（回调里可能 send inited 或再发
-     * 下一个请求）才返回，pendingWork 随 Job 结束才减：以前 deliver
-     * 只是 launch 就立刻减，awaitInited 看到 pending=0 且宽限已过就
-     * 判定「未声明 inited」，把靠请求拿配置再声明的正常脚本误杀——
-     * 请求越慢（>800ms 宽限）越必挂。
-     */
+    /** 执行请求并等回调真正投递进脚本（回调里可能 send inited 或再发下一个请求）才返回，
+     * pendingWork 随 Job 结束才减：以前 deliver 只是 launch 就立刻减。 */
     private suspend fun executeAndDeliver(id: Long, payload: JsonObject) {
         try {
             val request = parseRequest(payload)
@@ -603,10 +511,7 @@ class QuickJsSandbox(
             if (timerJobs.size >= SandboxLimits.MAX_TIMERS && id !in timerJobs) return false
         }
         // interval 重装是同一个 id：旧 Job 就是当前正在投递回调的那个，
-        // 取消它会把正在跑的 evaluate 协程打断、且它的收尾还会把新
-        // Job 从登记表里摘掉——clearInterval 从此再也停不掉这个
-        // interval。正确做法：不取消旧 Job（它投递完自然结束），
-        // 登记表以新 Job 为准，摘除时按身份比对（trackJob）。
+        // 取消它会把正在跑的 evaluate 协程打断。
         synchronized(this) { pendingWork++ }
         val job = sessionScope.launch {
             try {
@@ -661,16 +566,11 @@ class QuickJsSandbox(
                 throw CustomSourceException("脚本沙箱已关闭，回调不再投递")
             }
             started.complete(Unit)
-            // 必须用 Any? 接返回值：脚本顶层尾表达式可以是任何东西
-            // （lx.send 返回 Promise、定时器回调返回字符串……），
-            // evaluate<Unit> 会在 alpha13 的转换层抛
-            // "No such type converter to convert ... to kotlin.Unit"，
-            // 把正常脚本误杀成初始化失败。结果本就不看，丢弃即可。
+            // 必须用 Any? 接返回值：脚本顶层尾表达式可以是任何东西（lx.send 返回 Promise、
+            // 定时器回调返回字符串……）。
             current.evaluate<Any?>(code, filename = filename)
-            // 显式返回 Unit：evaluate 的结果可以是 null（shim 顶层
-            // 就返回 null），若让 async 直接透传 Any?，下面的
-            // withTimeoutOrNull 会把「正常返回 null」误判成超时，
-            // 每个会话初始化即中毒——40 个单测全灭就是这么来的。
+            // 显式返回 Unit：evaluate 的结果可以是 null（shim 顶层就返回 null），
+            // 若让 async 直接透传 Any?。
             Unit
         }
         try {
@@ -693,10 +593,8 @@ class QuickJsSandbox(
         }
     }
 
-    /**
-     * 等 evaluate 真正开始执行：超时从执行起算，排队不算。排队期间
-     * 中毒/关闭则直接放弃等待，不重复计中毒名额。
-     */
+    /** 等 evaluate 真正开始执行：超时从执行起算，排队不算。排队期间中毒/关闭则直接放弃等待，
+     * 不重复计中毒名额。 */
     private suspend fun awaitEvalStart(
         started: CompletableDeferred<Unit>,
         done: Deferred<*>,
@@ -715,17 +613,15 @@ class QuickJsSandbox(
     private fun formatScriptError(e: QuickJsException, filename: String): String {
         // alpha13 的异常只有 message（可能带 JS 栈），行号从栈文本里取。
         val raw = e.message.orEmpty()
-        val line = SCRIPT_LOCATION.find(raw)?.groupValues?.get(1)
+        val line = TextScan.digitsAfter(raw, ".js:")
         val where = line?.let { "，第 $it 行" }.orEmpty()
         val message = raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(300)
             ?: "脚本执行出错"
         return "脚本错误（${stageOf(filename)}$where）：$message"
     }
 
-    /**
-     * 等 inited：脚本可能先发请求/挂定时器拿配置再声明。没有待办工作
-     * 时短暂宽限后就判定未声明，不让导入/解析干等满总预算。
-     */
+    /** 等 inited：脚本可能先发请求/挂定时器拿配置再声明。没有待办工作时短暂宽限后就判定未声明，
+     * 不让导入/解析干等满总预算。 */
     private suspend fun awaitInited(deadlineMs: Long) {
         val graceDeadline = System.currentTimeMillis() + INIT_GRACE_MS
         while (initedData == null) {
@@ -799,7 +695,6 @@ class QuickJsSandbox(
         /** 死循环放弃的引擎上限：再多就暂停沙箱，防空转线程吃光 CPU */
         const val MAX_POISONED_ENGINES = 4
         val poisonedEngines = AtomicInteger(0)
-        val SCRIPT_LOCATION = Regex("""\.js:(\d+)""")
 
         val STAGE_NAMES = mapOf(
             "lx-shim.js" to "沙箱兼容层初始化",

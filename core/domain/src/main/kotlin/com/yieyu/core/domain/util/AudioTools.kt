@@ -4,21 +4,12 @@ import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-/**
- * 铃声剪辑 / 转码的纯逻辑：片段规划、淡入淡出增益、输出规格校验、
- * WAV 头、线性重采样。全部放 domain 用纯 JVM 单测钉住边界——
- * 「淡出最后一样本是不是 0」「192kHz 转 AAC 要不要重采样」这类事
- * 不该靠真机听感验证。Android 侧只负责 MediaCodec 解码/编码的搬运。
- */
+/** 铃声剪辑 / 转码的纯逻辑：片段规划、淡入淡出增益、输出规格校验、 WAV 头、线性重采样。 */
 
-// ---------------------------------------------------------------------------
 // 铃声剪辑片段
-// ---------------------------------------------------------------------------
 
-/**
- * 一次剪辑的规划结果。所有时间已钳制到合法范围，执行层照着做即可，
- * 不再各自 clamp 一遍（两处钳制必然漂移）。
- */
+/** 一次剪辑的规划结果。所有时间已钳制到合法范围，执行层照着做即可，
+ * 不再各自 clamp 一遍（两处钳制必然漂移）。 */
 data class ClipPlan(
     val startMs: Long,
     val endMs: Long,
@@ -39,12 +30,8 @@ object ClipPlanner {
     /** 单侧淡入/淡出上限 */
     const val MAX_FADE_MS = 5_000L
 
-    /**
-     * 把用户选的起止/淡入淡出钳制成合法规划。
-     * [durationMs] <= 0 表示源时长未知：此时只钳制片段自身长度，
-     * 终点是否越界由执行层解码到文件尾自然结束（不编造时长）。
-     * 返回 null = 选区本身不成立（终点不晚于起点等），UI 应如实提示。
-     */
+    /** 把用户选的起止/淡入淡出钳制成合法规划。[durationMs] <= 0 表示源时长未知：此时只钳制片段自身长度，
+     * 终点是否越界由执行层解码到文件尾自然结束（不编造时长）。 */
     fun plan(
         startMs: Long,
         endMs: Long,
@@ -53,29 +40,23 @@ object ClipPlanner {
         durationMs: Long,
     ): ClipPlan? {
         val start = startMs.coerceAtLeast(0L)
-        var end = endMs
-        if (durationMs > 0L) end = end.coerceAtMost(durationMs)
-        if (end <= start) return null
-        if (end - start > MAX_CLIP_MS) end = start + MAX_CLIP_MS
-        if (end - start < MIN_CLIP_MS) return null
+        val end = endMs
+            .coerceAtMost(durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+            .coerceAtMost(start + MAX_CLIP_MS)
         val clipMs = end - start
-        // 淡入+淡出不能超过片段本身：先各钳到上限，再按比例缩到能放下
-        var fadeIn = fadeInMs.coerceIn(0L, MAX_FADE_MS)
-        var fadeOut = fadeOutMs.coerceIn(0L, MAX_FADE_MS)
-        val fadeTotal = fadeIn + fadeOut
-        if (fadeTotal > clipMs) {
-            fadeIn = fadeIn * clipMs / fadeTotal
-            fadeOut = clipMs - fadeIn
-        }
+        // 淡入+淡出不能超过片段本身：先各钳到上限，再按比例缩到能放下；
+        // 总淡长未超片段时分母取 clipMs，缩放式自然恒等
+        val rawFadeIn = fadeInMs.coerceIn(0L, MAX_FADE_MS)
+        val rawFadeOut = fadeOutMs.coerceIn(0L, MAX_FADE_MS)
+        val fadeTotal = rawFadeIn + rawFadeOut
+        val fadeIn = rawFadeIn * clipMs / maxOf(fadeTotal, clipMs).coerceAtLeast(1L)
+        val fadeOut = (clipMs - fadeIn).takeIf { fadeTotal > clipMs } ?: rawFadeOut
         return ClipPlan(startMs = start, endMs = end, fadeInMs = fadeIn, fadeOutMs = fadeOut)
+            .takeIf { clipMs >= MIN_CLIP_MS }
     }
 
-    /**
-     * 第 [frameIndex] 帧（0-based，相对片段起点）的增益 0..1。
-     * 等功率曲线（sin/cos）而不是线性：线性淡入淡出在听感上中段会凹陷，
-     * 等功率是音频剪辑的常规选择。片段总帧数 [totalFrames] 未知时传 <=0，
-     * 此时只算淡入（淡出要知道终点，猜终点等于编造）。
-     */
+    /** 第 [frameIndex] 帧（0-based，相对片段起点）的增益 0..1。等功率曲线（sin/cos）而不是线性：
+     * 线性淡入淡出在听感上中段会凹陷，等功率是音频剪辑的常规选择。 */
     fun gainAt(
         frameIndex: Long,
         totalFrames: Long,
@@ -107,12 +88,11 @@ object ClipPlanner {
 
     /** 毫秒 → 帧数（四舍五入），采样率非法返回 0 */
     fun msToFrames(ms: Long, sampleRate: Int): Long =
-        if (sampleRate <= 0 || ms <= 0L) 0L else (ms * sampleRate / 1000.0).roundToLong()
+        (ms * sampleRate / 1000.0).roundToLong()
+            .takeIf { sampleRate > 0 && ms > 0L } ?: 0L
 }
 
-// ---------------------------------------------------------------------------
 // 转码输出规格
-// ---------------------------------------------------------------------------
 
 /** 转码目标格式。能力边界如实写在这里，UI 直接引用，不另编一套说法。 */
 enum class TranscodeTarget(
@@ -160,10 +140,7 @@ object TranscodePlanner {
         val droppedChannels: Boolean,
     )
 
-    /**
-     * 由源格式推导输出规格。返回 null = 这个源转不了
-     * （采样率/声道数本身非法），执行层如实报错，不硬转。
-     */
+    /** 由源格式推导输出规格。返回 null = 这个源转不了（采样率/声道数本身非法），执行层如实报错，不硬转。 */
     fun outputSpec(
         target: TranscodeTarget,
         sourceSampleRate: Int,
@@ -215,12 +192,8 @@ object TranscodePlanner {
 
     const val WAV_HEADER_BYTES = 44
 
-    /**
-     * WAV（RIFF/PCM16）文件头。[dataBytes] 未知时先传 0 占位，
-     * 写完后用真实值重写头部（执行层 RandomAccessFile 回填）。
-     * data 超过 4GB 时 RIFF 32 位长度装不下，调用方必须先拦
-     * （[wavDataFits]），这里不静默截断。
-     */
+    /** WAV（RIFF/PCM16）文件头。[dataBytes] 未知时先传 0 占位，
+     * 写完后用真实值重写头部（执行层 RandomAccessFile 回填）。 */
     fun wavHeader(sampleRate: Int, channels: Int, dataBytes: Long): ByteArray {
         require(sampleRate > 0 && channels > 0) { "WAV 采样率/声道数必须为正" }
         require(wavDataFits(dataBytes)) { "WAV 数据超过 RIFF 4GB 上限" }
@@ -258,19 +231,9 @@ object TranscodePlanner {
         dataBytes in 0..(0xFFFF_FFFFL - 36L)
 }
 
-// ---------------------------------------------------------------------------
 // 线性重采样（流式）
-// ---------------------------------------------------------------------------
 
-/**
- * 流式线性插值重采样器：把解码 PCM 从源采样率转到目标采样率。
- *
- * 为什么够用：转码/铃声场景里 96/192kHz → 48kHz 是整数倍下采样，
- * 线性插值的高频衰减听感上可接受；它不冒充专业 SRC，UI 标注
- * 「高采样率会重采样到 48kHz」即可。内存恒定：只保留上一帧尾巴。
- *
- * 输入输出都是交织 float PCM（-1..1），声道数固定。
- */
+/** 流式线性插值重采样器：把解码 PCM 从源采样率转到目标采样率。 */
 class LinearResampler(
     private val sourceRate: Int,
     private val targetRate: Int,
@@ -296,16 +259,13 @@ class LinearResampler(
 
     val isIdentity: Boolean get() = sourceRate == targetRate
 
-    /**
-     * 处理一块交织 PCM，返回重采样后的交织 PCM。
-     * 恒等变换（同采样率）直接返回入参，不拷贝。
-     */
+    /** 处理一块交织 PCM，返回重采样后的交织 PCM。恒等变换（同采样率）直接返回入参，不拷贝。 */
     fun process(input: FloatArray, frameCount: Int): FloatArray {
         if (isIdentity) return input
         if (frameCount <= 0) return FloatArray(0)
         val tail = tailFrame
         // 可用源帧 = tail（位置 consumedFrames-1）+ 本块 frameCount 帧
-        val firstAvailablePos = if (tail != null) consumedFrames - 1 else consumedFrames
+        val firstAvailablePos = consumedFrames - (tail != null).asBit()
         val lastAvailablePos = consumedFrames + frameCount - 1
         val out = ArrayList<Float>(frameCount * channels)
         while (nextSourcePos <= lastAvailablePos) {
@@ -315,11 +275,11 @@ class LinearResampler(
             if (base + 1 > lastAvailablePos && frac > 0f) break
             for (ch in 0 until channels) {
                 val a = sampleAt(input, tail, firstAvailablePos, base, ch)
-                val b = if (base + 1 <= lastAvailablePos) {
-                    sampleAt(input, tail, firstAvailablePos, base + 1, ch)
-                } else {
-                    a
-                }
+                // base+1 未到时 frac 必为 0（循环守卫），钳到末帧取值不影响结果
+                val b = sampleAt(
+                    input, tail, firstAvailablePos,
+                    minOf(base + 1, lastAvailablePos), ch,
+                )
                 out += a + (b - a) * frac
             }
             nextSourcePos += step
@@ -339,42 +299,40 @@ class LinearResampler(
         pos: Long,
         channel: Int,
     ): Float {
-        if (tail != null && pos == firstAvailablePos) return tail[channel]
-        val indexInBlock = (pos - consumedFrames).toInt()
-        return input[indexInBlock * channels + channel]
+        return tail?.takeIf { pos == firstAvailablePos }?.get(channel)
+            ?: input[(pos - consumedFrames).toInt() * channels + channel]
     }
 }
 
-// ---------------------------------------------------------------------------
 // 文件名
-// ---------------------------------------------------------------------------
 
 object AudioFileNames {
 
-    /**
-     * 生成导出文件名：去掉路径分隔符与文件系统非法字符、压空白、限长。
-     * [baseName] 全被清掉时用 [fallback]，保证永远有可用名字。
-     */
+    /** 生成导出文件名：去掉路径分隔符与文件系统非法字符、压空白、限长。[baseName] 全被清掉时用 [fallback]，
+     * 保证永远有可用名字。 */
     fun sanitize(baseName: String, extension: String, fallback: String = "audio"): String {
         // 入参是歌名一类的显示名、不是路径：分隔符替换为空格保留全部信息
         // （AC/DC 不能被截成 DC），替换后也不存在路径穿越面。
-        val cleaned = baseName
-            .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), " ")
-            .replace(Regex("\\s+"), " ")
+        val cleaned = TextScan.collapseSpaces(
+            baseName.map { char ->
+                ' '.takeIf { char in "\\/:*?\"<>|" || char.code <= 0x1F } ?: char
+            }.joinToString(""),
+        )
             .trim()
             .trim('.')
             .take(MAX_BASE_CHARS)
             .trim()
         val base = cleaned.ifEmpty { fallback }
         val ext = extension.trim().trimStart('.').lowercase()
-        return if (ext.isEmpty()) base else "$base.$ext"
+        return "$base.$ext".takeIf { ext.isNotEmpty() } ?: base
     }
 
     /** 去掉已有扩展名（只去最后一个点之后且长度合理的一段） */
     fun stripExtension(fileName: String): String {
         val name = fileName.substringAfterLast('/').substringAfterLast('\\')
         val dot = name.lastIndexOf('.')
-        return if (dot > 0 && name.length - dot <= 6) name.substring(0, dot) else name
+        return name.substring(0, dot.coerceAtLeast(0))
+            .takeIf { dot > 0 && name.length - dot <= 6 } ?: name
     }
 
     private const val MAX_BASE_CHARS = 80

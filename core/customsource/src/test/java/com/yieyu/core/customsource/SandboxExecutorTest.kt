@@ -16,11 +16,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 沙箱 HTTP 执行器（假拦截器应答，不联网）：响应限长、非 UTF-8 走 base64 兜底、
- * 默认 UA / 脚本 UA、GET 不带 body、base64 请求体、网络错误包装成人话。
- * 策略层另有 SandboxHttpPolicyTest，这里钉执行层。
- */
+/** 沙箱 HTTP 执行器（假拦截器应答，不联网）：响应限长、非 UTF-8 走 base64 兜底、默认 UA / 脚本 UA、
+ * GET 不带 body、base64 请求体、网络错误包装成人话。 */
 class SandboxExecutorTest {
 
     private class FakeServer(

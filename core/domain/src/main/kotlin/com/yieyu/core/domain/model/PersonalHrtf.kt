@@ -1,5 +1,8 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.asBit
+import com.yieyu.core.domain.util.finiteOr
+
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -7,17 +10,7 @@ import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
 
-/**
- * 个人 HRTF（参数化近似）的身体参数。
- *
- * 如实标注：这是**参数模型**，不是实测 HRTF——没有在消声室用探针
- * 麦克风量过你的耳朵，也没有 Steam Audio 那条真 HRTF 卷积链
- * （SDK 未链入、如实不可用，见 NOTICE-steamaudio.txt）。
- * 它做的是把文献里稳定的统计规律参数化：头围 → ITD（Woodworth
- * 球头模型）与头影低通，耳高 → 耳廓凹陷频率（反比），耳宽 →
- * 凹陷深度。量一下自己的头围/耳廓填进来，双耳线索的尺度就从
- * 「平均人」变成「接近你」；A/B 开关可与通用参数即时对比。
- */
+/** 个人 HRTF（参数化近似）的身体参数。 */
 data class PersonalHrtfProfile(
     /** 头围 cm（眉弓上方绕头一周），成人常见 54–60 */
     val headCircumferenceCm: Float = GENERIC_HEAD_CIRCUMFERENCE_CM,
@@ -27,12 +20,12 @@ data class PersonalHrtfProfile(
     val earWidthMm: Float = GENERIC_EAR_WIDTH_MM,
 ) {
     fun normalized(): PersonalHrtfProfile = PersonalHrtfProfile(
-        headCircumferenceCm = finiteOr(
-            headCircumferenceCm, GENERIC_HEAD_CIRCUMFERENCE_CM,
-        ).coerceIn(MIN_HEAD_CIRCUMFERENCE_CM, MAX_HEAD_CIRCUMFERENCE_CM),
-        earHeightMm = finiteOr(earHeightMm, GENERIC_EAR_HEIGHT_MM)
+        headCircumferenceCm = headCircumferenceCm
+            .finiteOr(GENERIC_HEAD_CIRCUMFERENCE_CM)
+            .coerceIn(MIN_HEAD_CIRCUMFERENCE_CM, MAX_HEAD_CIRCUMFERENCE_CM),
+        earHeightMm = earHeightMm.finiteOr(GENERIC_EAR_HEIGHT_MM)
             .coerceIn(MIN_EAR_HEIGHT_MM, MAX_EAR_HEIGHT_MM),
-        earWidthMm = finiteOr(earWidthMm, GENERIC_EAR_WIDTH_MM)
+        earWidthMm = earWidthMm.finiteOr(GENERIC_EAR_WIDTH_MM)
             .coerceIn(MIN_EAR_WIDTH_MM, MAX_EAR_WIDTH_MM),
     )
 
@@ -60,15 +53,11 @@ data class PersonalHrtfProfile(
             "大头大耳" to PersonalHrtfProfile(60f, 70f, 35f),
         )
 
-        private fun finiteOr(value: Float, fallback: Float): Float =
-            if (value.isFinite()) value else fallback
     }
 }
 
-/**
- * 参数化双耳模型纯数学：身体参数 + 声源相对方位 → ITD / 头影 / 耳廓滤波。
- * 方位约定与 [HeadTrackingLogic] 一致：0 正前、+ 右、±π 脑后。
- */
+/** 参数化双耳模型纯数学：身体参数 + 声源相对方位 → ITD / 头影 / 耳廓滤波。方位约定与 [
+ * HeadTrackingLogic] 一致：0 正前、+ 右、±π 脑后。 */
 object PersonalHrtfLogic {
 
     /** 声速 m/s（20°C） */
@@ -78,30 +67,19 @@ object PersonalHrtfLogic {
     fun headRadiusM(profile: PersonalHrtfProfile): Float =
         profile.normalized().headCircumferenceCm / 100f / (2f * PI.toFloat())
 
-    /**
-     * Woodworth 球头模型 ITD（毫秒，带符号）：正 = 声源在右、左耳晚到。
-     * 前半球 ITD = (a/c)(θ + sinθ)；后半球绕头路径变短，
-     * ITD = (a/c)((π−|θ|) + sin|θ|)，正后方回到 0。
-     * 头围越大 ITD 单调越大——这正是「个人化」的第一条线索。
-     */
+    /** Woodworth 球头模型 ITD（毫秒，带符号）：正 = 声源在右、左耳晚到。 */
     fun itdMs(profile: PersonalHrtfProfile, azimuthRad: Float): Float {
-        if (!azimuthRad.isFinite()) return 0f
+        // wrapPi 对非有限回 0，path 随之为 0，不必单设守卫；
+        // 半圈内路径取 magnitude、脑后取 π-magnitude，即 min
         val theta = HeadTrackingLogic.wrapPi(azimuthRad)
         val magnitude = abs(theta)
-        val path = if (magnitude <= PI / 2) {
-            magnitude + sin(magnitude)
-        } else {
-            (PI.toFloat() - magnitude) + sin(magnitude)
-        }
-        val sign = if (theta < 0f) -1f else 1f
+        val path = minOf(magnitude, PI.toFloat() - magnitude) + sin(magnitude)
+        val sign = listOf(1f, -1f)[(theta < 0f).asBit()]
         return sign * headRadiusM(profile) / SPEED_OF_SOUND_MPS * path * 1000f
     }
 
-    /**
-     * 耳廓第一凹陷频率 Hz：耳廓是四分之一波长谐振腔的反面——
-     * 耳越大凹陷越低，f ∝ 1/耳高。常数按通用耳高 65mm → 6.5kHz
-     * （文献里成人第一凹陷常见 6–8kHz）标定，属模型标定非实测。
-     */
+    /** 耳廓第一凹陷频率 Hz：耳廓是四分之一波长谐振腔的反面——耳越大凹陷越低，
+     * f ∝ 1/耳高。常数按通用耳高 65mm → 6.5kHz （文献里成人第一凹陷常见 6–8kHz）标定，属模型标定非实测。 */
     fun pinnaNotchHz(profile: PersonalHrtfProfile): Float =
         NOTCH_CONSTANT / profile.normalized().earHeightMm
 
@@ -117,25 +95,25 @@ object PersonalHrtfLogic {
         return 6f + 8f * t.coerceIn(0f, 1f)
     }
 
-    /**
-     * 头影一阶低通系数 alpha（1 = 全开）：远耳高频被头挡住，
-     * 头越大、方位越侧，截止越低。近耳恒全开（不给直达声染色）。
-     * [earIsLeft] 与方位同侧 = 近耳。
-     */
+    /** 头影一阶低通系数 alpha（1 = 全开）：远耳高频被头挡住，头越大、方位越侧，
+     * 截止越低。近耳恒全开（不给直达声染色）。[earIsLeft] 与方位同侧 = 近耳。 */
     fun headShadowAlpha(
         profile: PersonalHrtfProfile,
         azimuthRad: Float,
         earIsLeft: Boolean,
         sampleRate: Int,
     ): Float {
-        if (!azimuthRad.isFinite() || sampleRate <= 0) return 1f
         val sinAz = sin(HeadTrackingLogic.wrapPi(azimuthRad))
-        // 远耳程度：声源在右时左耳最远（1），正前/正后为 0
-        val farAmount = if (earIsLeft) maxOf(0f, sinAz) else maxOf(0f, -sinAz)
-        if (farAmount <= 0f) return 1f
+        // 远耳程度：声源在右时左耳最远（1），正前/正后为 0；
+        // 左耳取 sinAz 正半、右耳取负半，符号表 + coerce 切半轴
+        val farAmount = (sinAz * listOf(-1f, 1f)[earIsLeft.asBit()])
+            .coerceAtLeast(0f)
         val radiusScale = headRadiusM(profile) / headRadiusM(PersonalHrtfProfile.GENERIC)
         val cutoffHz = 18_000f / (1f + 2.2f * radiusScale * farAmount.pow(1.5f))
-        return (1f - exp(-2f * PI.toFloat() * cutoffHz / sampleRate)).coerceIn(0.01f, 1f)
+        return (1f - exp(-2f * PI.toFloat() * cutoffHz / sampleRate))
+            .coerceIn(0.01f, 1f)
+            .takeIf { azimuthRad.isFinite() && sampleRate > 0 && farAmount > 0f }
+            ?: 1f
     }
 
     /** RBJ peaking 双二阶系数（b0,b1,b2,a1,a2，a0 已归一） */
@@ -165,17 +143,8 @@ object PersonalHrtfLogic {
     private const val NOTCH_CONSTANT = 422_500f // 65mm × 6500Hz
 }
 
-/**
- * 个人 HRTF 双耳 DSP 内核（纯 Kotlin，交错立体声 Float 原地处理，
- * JVM 单测可验；Media3 处理器只做 PCM16 编解码）。
- *
- * 每耳链：分数延时（Woodworth ITD，远耳晚到）→ 头影一阶低通 →
- * 耳廓滤波组（存在感隆起 + 两道凹陷 peaking）。参数（方位/档案）
- * 变化时系数逐块插值、延时逐采样平滑，转头/拖滑杆无拉链声。
- * [enabled] = false 时 [process] 逐样本原样不动（上层据此字节直通）；
- * 开着但档案是通用参数时仍套用通用模型（界面如实标注，非直通）。
- * 输出整体 ×[MAKEUP_GAIN] 给隆起留余量，增益契约：恒正有限。
- */
+/** 个人 HRTF 双耳 DSP 内核（纯 Kotlin，交错立体声 Float 原地处理， JVM 单测可验；
+ * Media3 处理器只做 PCM16 编解码）。 */
 class PersonalHrtfDsp(private val sampleRate: Int) {
 
     @Volatile
@@ -214,11 +183,7 @@ class PersonalHrtfDsp(private val sampleRate: Int) {
     fun setConfig(enabled: Boolean, profile: PersonalHrtfProfile, azimuthRad: Float) {
         this.enabled = enabled
         targetProfile = profile.normalized()
-        targetAzimuthRad = if (azimuthRad.isFinite()) {
-            HeadTrackingLogic.wrapPi(azimuthRad)
-        } else {
-            0f
-        }
+        targetAzimuthRad = HeadTrackingLogic.wrapPi(azimuthRad)
         targetCoeffs = earCoeffs(targetProfile)
     }
 
@@ -236,10 +201,8 @@ class PersonalHrtfDsp(private val sampleRate: Int) {
         currentAlphaRight = 1f
     }
 
-    /**
-     * 交错立体声原地处理（[samples] 长度为偶数帧×2）。
-     * 关时逐样本原样返回；非有限样本清零防污染滤波状态。
-     */
+    /** 交错立体声原地处理（[samples] 长度为偶数帧×2）。关时逐样本原样返回；
+     * 非有限样本清零防污染滤波状态。 */
     fun process(samples: FloatArray) = process(samples, samples.size / 2)
 
     /** 只处理前 [frameCount] 帧（缓冲复用时不碰尾部旧数据） */
@@ -275,8 +238,8 @@ class PersonalHrtfDsp(private val sampleRate: Int) {
             currentAlphaLeft += smooth * (targetAlphaLeft - currentAlphaLeft)
             currentAlphaRight += smooth * (targetAlphaRight - currentAlphaRight)
 
-            val rawLeft = finiteOrZero(samples[index])
-            val rawRight = finiteOrZero(samples[index + 1])
+            val rawLeft = samples[index].finiteOr(0f)
+            val rawRight = samples[index + 1].finiteOr(0f)
             ringLeft[ringPos] = rawLeft
             ringRight[ringPos] = rawRight
             val delayedLeft = readRing(ringLeft, currentDelayLeftSamples)
@@ -324,7 +287,7 @@ class PersonalHrtfDsp(private val sampleRate: Int) {
             state[base + 1] = state[base]
             state[base] = value
             state[base + 3] = state[base + 2]
-            state[base + 2] = if (out.isFinite()) out else 0f
+            state[base + 2] = out.finiteOr(0f)
             value = state[base + 2]
         }
         return value
@@ -346,7 +309,6 @@ class PersonalHrtfDsp(private val sampleRate: Int) {
         }
     }
 
-    private fun finiteOrZero(value: Float): Float = if (value.isFinite()) value else 0f
 
     companion object {
         /** 整体余量增益（恒正有限，满足增益契约） */

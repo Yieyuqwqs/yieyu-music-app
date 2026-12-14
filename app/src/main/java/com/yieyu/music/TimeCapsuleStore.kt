@@ -20,17 +20,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 
-/**
- * 时间胶囊落盘与到期提醒。存储与听歌日记同构：SharedPreferences 一份
- * 文本（编解码在 domain [TimeCapsuleCodec]），进备份走 Extra 通道。
- *
- * 到期提醒三路（任一到达即可，notified 标记去重）：
- * 1. AlarmManager 非精确窗口闹钟（不需要精确闹钟权限，到期后
- *    一小时窗口内触发，界面如实标注不是秒级准时）；
- * 2. 开机/改时区后重排程并补发已到期未提醒的；
- * 3. App 打开时检查（胶囊页横幅 + 补发通知）。
- * 通知权限被关时系统不展示，胶囊页会如实提示并引导开启。
- */
+/** 时间胶囊落盘与到期提醒。存储与听歌日记同构：SharedPreferences 一份文本（编解码在
+ * domain [TimeCapsuleCodec]），进备份走 Extra 通道。 */
 @Singleton
 class TimeCapsuleStore @Inject constructor(
     @ApplicationContext private val context: Context,

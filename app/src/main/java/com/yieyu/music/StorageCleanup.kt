@@ -66,12 +66,7 @@ data class StorageUsage(
         get() = backgroundImageBytes + videoWallpaperBytes + videoPosterBytes
 }
 
-/**
- * 存储清理：字体、视频壁纸/背景图、主题残留、崩溃日志的占用与删除。
- * 与 CacheManager 分工：那边只管 cacheDir 的可清理缓存，这边管
- * filesDir 里用户主动下载/导入的东西——每项单独确认、单独删，
- * 不做一键全清误伤正在用的字体与壁纸。
- */
+/** 存储清理：字体、视频壁纸/背景图、主题残留、崩溃日志的占用与删除。 */
 @HiltViewModel
 class StorageCleanupViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -198,10 +193,8 @@ class StorageCleanupViewModel @Inject constructor(
         )
     }
 
-    /**
-     * 主题目录里不被当前主题引用的文件。10 分钟内动过的不算残留：
-     * 导入进行中文件还没写进主题，误删会让这次导入白做。
-     */
+    /** 主题目录里不被当前主题引用的文件。10 分钟内动过的不算残留：导入进行中文件还没写进主题，
+     * 误删会让这次导入白做。 */
     private fun orphanThemeFiles(): List<File> {
         val theme = themeRepository.settings.value
         val referenced = setOfNotNull(

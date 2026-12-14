@@ -1,12 +1,6 @@
 package com.yieyu.core.domain.util
 
-/**
- * 背景图格式魔数判定（纯函数，可主机单测）。
- *
- * 用途：BitmapFactory/ImageDecoder 都解不了时，只要魔数是普通图片格式，
- * 就把原文件直存为背景（渲染侧 Coil 还能再试一次解码），
- * 普通 jpg/png 导入必成功，不因解码器挑食被拒。
- */
+/** 背景图格式魔数判定（纯函数，可主机单测）。 */
 object BackgroundImageMagic {
 
     enum class Format(val extension: String) {

@@ -1,5 +1,7 @@
 package com.yieyu.core.customsource
 
+import com.yieyu.core.domain.util.TextScan
+import com.yieyu.core.domain.util.asBit
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.security.KeyFactory
@@ -22,23 +24,21 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 
-/**
- * lx.utils 的宿主实现：crypto / buffer / zlib。
- *
- * 这些是落雪脚本的公开工具面（签名、加密参数、解压响应都要用），
- * 全部是纯计算、不碰任何宿主状态，所以可以安全地给。桥接统一走
- * JSON + base64，输入输出都限长；未知操作直接报错，不猜。
- */
+/** lx.utils 的宿主实现：crypto / buffer / zlib。这些是落雪脚本的公开工具面（签名、加密参数、
+ * 解压响应都要用），全部是纯计算、不碰任何宿主状态，所以可以安全地给。 */
 object HostCrypto {
+
+    /** AES 方向表：下标 = encrypt.asBit()（0 解密 / 1 加密） */
+    private val AES_OPS = listOf(
+        "解密" to Cipher.DECRYPT_MODE,
+        "加密" to Cipher.ENCRYPT_MODE,
+    )
 
     private val json = Json { ignoreUnknownKeys = true }
     private val random = SecureRandom()
 
-    /**
-     * 桥接请求文本上限：合法请求最大是 1MB 字节的 base64（约 1.4MB）
-     * 或 1MB 文本（含 JSON 转义膨胀），8MB 之外必是脚本在灌数据，
-     * 先于 JSON 解析拦下，不让宿主替它分配几十 MB 字符串。
-     */
+    /** 桥接请求文本上限：合法请求最大是 1MB 字节的 base64（约 1.4MB）或 1MB 文本（含 JSON 转义膨胀），
+     * 8MB 之外必是脚本在灌数据，先于 JSON 解析拦下，不让宿主替它分配几十 MB 字符串。 */
     private const val MAX_REQUEST_CHARS = 8 * 1024 * 1024
 
     /** 入口：JSON 请求 → JSON 响应；失败抛 [CustomSourceException]，shim 转成 JS Error */
@@ -53,8 +53,10 @@ object HostCrypto {
             "md5" -> buildJsonObject {
                 // 文本与字节两种入参都认：脚本对 Buffer 求 md5 时 shim 传 dataB64，
                 // 以前会被 String(buffer) 成逗号数字串，摘要全错还不报错
-                val dataB64 = req.str("dataB64")
-                put("hex", if (dataB64 != null) md5Bytes(req.bytes("dataB64")) else md5(req.str("text").orEmpty()))
+                val hex = req.str("dataB64")
+                    ?.let { md5Bytes(req.bytes("dataB64")) }
+                    ?: md5(req.str("text").orEmpty())
+                put("hex", hex)
             }
             "aesEncrypt" -> buildJsonObject {
                 put(
@@ -143,9 +145,8 @@ object HostCrypto {
             "ecb" -> "ECB"
             else -> throw CustomSourceException("不支持的 AES 模式：${mode.take(64)}")
         }
-        // 密钥长度必须与模式声明的位数一致：aes-128 配 32 字节密钥在
-        // 落雪桌面端（Node）直接报错，这里以前默默按 AES-256 算，
-        // 密文与服务端对不上还查不出原因
+        // 密钥长度必须与模式声明的位数一致：aes-128 配 32 字节密钥在落雪桌面端（Node）直接报错，
+        // 这里以前默默按 AES-256 算，密文与服务端对不上还查不出原因
         val expectedKeyBytes = when (parts[1]) {
             "128" -> 16
             "192" -> 24
@@ -157,11 +158,10 @@ object HostCrypto {
                 "AES-${parts[1]} 密钥必须是 $expectedKeyBytes 字节（实际 ${key.size} 字节）",
             )
         }
-        val opName = if (encrypt) "加密" else "解密"
+        val (opName, cipherOp) = AES_OPS[encrypt.asBit()]
         return try {
             val cipher = Cipher.getInstance("AES/$cipherMode/PKCS5Padding")
             val keySpec = SecretKeySpec(key, "AES")
-            val cipherOp = if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE
             if (cipherMode == "CBC") {
                 if (iv.size != 16) throw CustomSourceException("AES-CBC 的 IV 必须是 16 字节")
                 cipher.init(cipherOp, keySpec, IvParameterSpec(iv))
@@ -176,16 +176,11 @@ object HostCrypto {
         }
     }
 
-    /**
-     * RSA 公钥加密（PKCS#1 v1.5）。key 认 PEM / 裸 base64 的 X.509
-     * 公钥，也认 PKCS#1 的 RSAPublicKey（BEGIN RSA PUBLIC KEY）——
-     * 脚本从服务端拿到的公钥两种形态都有，以前只认 X.509 会误杀一半。
-     */
+    /** RSA 公钥加密（PKCS#1 v1.5）。 */
     fun rsaEncrypt(data: ByteArray, key: String): ByteArray {
         checkSize(data.size)
         val keyBytes = decodeBase64Lenient(
-            key.replace(Regex("-----BEGIN [^-]+-----"), "")
-                .replace(Regex("-----END [^-]+-----"), "")
+            stripPemArmor(stripPemArmor(key, "-----BEGIN "), "-----END ")
                 .trim(),
         ) ?: throw CustomSourceException("RSA 公钥不是合法的 PEM/base64")
         val publicKey = parseRsaPublicKey(keyBytes)
@@ -268,11 +263,7 @@ object HostCrypto {
         }
     }
 
-    /**
-     * zlib 解压；先按带 zlib 头试，失败再按 raw deflate 试（两种形态
-     * 脚本都可能给）。必须以流真正结束（finished）为准：以前截断的流
-     * 也会把已解出的半截数据当成功返回，脚本拿残缺 JSON 还以为是服务端问题。
-     */
+    /** zlib 解压；先按带 zlib 头试，失败再按 raw deflate 试（两种形态脚本都可能给）。 */
     fun inflate(data: ByteArray): ByteArray {
         checkSize(data.size)
         for (nowrap in listOf(false, true)) {
@@ -351,10 +342,8 @@ object HostCrypto {
         }
     }
 
-    /**
-     * 编码名归一。认不出的编码以前默默按 utf-8 算，字节全错还不报错
-     * （base64url / utf16le 都中招）；现在支持常用别名，未知直接点名。
-     */
+    /** 编码名归一。认不出的编码以前默默按 utf-8 算，字节全错还不报错（base64url / utf16le 都中招）；
+     * 现在支持常用别名，未知直接点名。 */
     private fun normalizeEncoding(encoding: String?): String =
         when (encoding?.trim()?.lowercase()) {
             null, "", "utf-8", "utf8" -> "utf-8"
@@ -367,32 +356,24 @@ object HostCrypto {
             else -> throw CustomSourceException("沙箱不支持的 buffer 编码：${encoding.take(64)}")
         }
 
-    /**
-     * Node 的 hex 解码是宽容的：奇数长度截掉末位、遇到非法字符对就停。
-     * 脚本按 Node 行为写（比如拼签名时截断），严格报错只会误杀。
-     */
-    private fun decodeHex(text: String): ByteArray {
-        val clean = text.trim()
-        val out = ByteArrayOutputStream()
-        var i = 0
-        while (i + 1 < clean.length) {
-            val hi = Character.digit(clean[i], 16)
-            val lo = Character.digit(clean[i + 1], 16)
-            if (hi < 0 || lo < 0) break
-            out.write((hi shl 4) or lo)
-            i += 2
-        }
-        return out.toByteArray()
-    }
+    /** Node 的 hex 解码是宽容的：奇数长度截掉末位、遇到非法字符对就停。脚本按 Node 行为写（比如拼签名时截断），
+     * 严格报错只会误杀。 */
+    private fun decodeHex(text: String): ByteArray =
+        text.trim().chunked(2)
+            .takeWhile { it.length == 2 }
+            .map {
+                Character.digit(it[0], 16) to Character.digit(it[1], 16)
+            }
+            .takeWhile { (hi, lo) -> hi >= 0 && lo >= 0 }
+            .map { (hi, lo) -> ((hi shl 4) or lo).toByte() }
+            .toByteArray()
 
-    /**
-     * 宽容 base64：容忍缺填充、urlsafe 字母表与空白（Node Buffer 同样
-     * 宽容）。完全解不开返回 null 由调用方点名。
-     */
+    /** 宽容 base64：容忍缺填充、urlsafe 字母表与空白（Node Buffer 同样宽容）。完全解不开
+     * 返回 null 由调用方点名。 */
     private fun decodeBase64Lenient(text: String): ByteArray? {
         val clean = text.filter { !it.isWhitespace() }
             .replace('-', '+').replace('_', '/')
-        if (clean.isEmpty()) return ByteArray(0)
+        // 空串补齐后仍是空串，解码自然得空字节数组，不必单设分叉
         val padded = clean + "=".repeat((4 - clean.length % 4) % 4)
         return runCatching { Base64.getMimeDecoder().decode(padded) }.getOrNull()
     }
@@ -418,3 +399,14 @@ object HostCrypto {
         return bytes
     }
 }
+
+/** 剥 PEM 头尾行：标记后非连字符段再到 -----，逐处剥（与原替换同口径） */
+private fun stripPemArmor(key: String, marker: String): String =
+    TextScan.splice(key) { index ->
+        val labelStart = index + marker.length
+        val labelEnd = TextScan.runEnd(key, labelStart) { it != '-' }
+        (labelEnd + 5 to "").takeIf {
+            key.startsWith(marker, index) && labelEnd > labelStart &&
+                key.startsWith("-----", labelEnd)
+        }
+    }

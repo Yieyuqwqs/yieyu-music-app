@@ -1,14 +1,7 @@
 package com.yieyu.core.domain.model
 
-/**
- * 歌单时光机：按发行年份 / 年代给资料库里的歌分组。
- *
- * 年份只认真元数据（[Song.releaseYear]：网易云专辑 publishTime、
- * 本地文件内嵌标签）。没有年份的歌如实进「年份未知」组并标注数量，
- * 不按歌名、歌手活跃年代去猜——猜出来的时光机是假功能。
- * 老收藏/歌单里的歌多半没年份（存的时候还没这个字段），
- * 重新收藏或从专辑页加入后会带上；界面要把这件事说清楚。
- */
+/** 歌单时光机：按发行年份 / 年代给资料库里的歌分组。年份只认真元数据（[Song.releaseYear]：
+ * 网易云专辑 publishTime、本地文件内嵌标签）。 */
 object TimeMachine {
 
     /** 合法年份范围：范围外视为脏数据，按未知处理 */
@@ -42,10 +35,7 @@ object TimeMachine {
         val poolCount: Int,
     )
 
-    /**
-     * 按年代分组。组内按年份从新到旧、同年保持资料库原序
-     * （稳定排序，不打乱用户自己的顺序感）。
-     */
+    /** 按年代分组。组内按年份从新到旧、同年保持资料库原序（稳定排序，不打乱用户自己的顺序感）。 */
     fun groupByDecade(pool: List<Song>): Result {
         val known = pool.filter { validYear(it.releaseYear) != null }
         val unknown = pool.filter { validYear(it.releaseYear) == null }
@@ -93,10 +83,8 @@ object TimeMachine {
             .entries.sortedByDescending { it.key }
             .map { it.key to it.value }
 
-    /**
-     * 解析本地文件年份标签：标签形态五花八门（"1994"、"1994-05-01"、
-     * "1994/05"），只取开头的四位年且在合法范围内，其余如实未知。
-     */
+    /** 解析本地文件年份标签：标签形态五花八门（"1994"、"1994-05-01"、"1994/05"），
+     * 只取开头的四位年且在合法范围内，其余如实未知。 */
     fun parseYearTag(raw: String?): Int? {
         val text = raw?.trim().orEmpty()
         if (text.length < 4) return null

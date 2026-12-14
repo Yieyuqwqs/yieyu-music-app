@@ -1,11 +1,7 @@
 package com.yieyu.core.domain.model
 
-/**
- * 反斜杠转义编解码（几个行式文本格式共用，区别只在转义表）：
- * [escapes] 是「原字符 -> 反斜杠后字符」，反斜杠自身必须在表里。
- * 解码时表外转义原样保留反斜杠（旧数据/手改文件不被吞字符），
- * 末尾孤反斜杠也原样保留。
- */
+/** 反斜杠转义编解码（几个行式文本格式共用，区别只在转义表）：[escapes] 是「原字符 -> 反斜杠后字符」，
+ * 反斜杠自身必须在表里。 */
 internal class BackslashCodec(private val escapes: Map<Char, Char>) {
 
     private val unescapes: Map<Char, Char> =

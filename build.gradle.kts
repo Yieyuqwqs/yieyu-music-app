@@ -10,7 +10,6 @@ plugins {
     alias(libs.plugins.hilt) apply false
     // 覆盖率聚合在根项目：各模块各自 apply 同一插件（见各 build.gradle.kts），
     // 根项目用 kover(project(...)) 把全部模块并成一份总报告。
-    // 版本钉死理由见 version catalog 的 kover 注释。
     alias(libs.plugins.kover)
 }
 
@@ -33,9 +32,8 @@ kover {
     reports {
         filters {
             excludes {
-                // 生成代码不进分母：Hilt 工厂/注入器、BuildConfig、序列化生成类；
-                // 它们永远不会被单测直接覆盖，算进去只会把数字灌水。
-                // Lyricon 是 vendoring 的第三方协议实现（见 catalog 说明），同样排除。
+                // 生成代码不进分母：Hilt 工厂/注入器、BuildConfig、序列化生成类；它们永远不会被单测直接覆盖，
+                // 算进去只会把数字灌水。
                 classes(
                     "*.BuildConfig",
                     "*_HiltModules*",

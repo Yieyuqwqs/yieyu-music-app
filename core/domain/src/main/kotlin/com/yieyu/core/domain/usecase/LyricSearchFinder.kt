@@ -10,20 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
-/**
- * 歌词搜歌：拿歌词片段去各可搜索平台真实查询，再逐首取歌词校验
- * 片段是否真在歌词里。两条诚实纪律：
- * - 校验通过的标「已校验」并附命中行；取不到歌词的平台/歌曲标
- *   「未校验」单独排在后面，绝不把关键词搜索结果冒充歌词命中；
- * - 校验不通过的直接丢弃（搜到了但歌词里没有这句，就是不是）。
- *
- * 平台差异如实：网易云有真歌词搜索（type=1006，数据层实现）；
- * 其余平台是关键词搜索 + 取词校验，片段不是歌名/歌手时可能搜不到，
- * 这是接口能力边界，结果里按平台回报搜过/失败，不假装全平台等强。
- *
- * 搜索与取词函数由调用方注入（MusicRepository），本类只管平台顺序、
- * 并行、校验与排序，方便单测用假实现覆盖。
- */
+/** 歌词搜歌：拿歌词片段去各可搜索平台真实查询，再逐首取歌词校验片段是否真在歌词里。 */
 class LyricSearchFinder(
     private val searchByLyric: suspend (platform: MusicPlatform, fragment: String) -> List<Song>,
     private val lyricOf: suspend (song: Song) -> Lyric?,
@@ -113,11 +100,8 @@ class LyricSearchFinder(
         const val VERIFY_PER_PLATFORM = 8
         const val MAX_UNVERIFIED_PER_PLATFORM = 5
 
-        /**
-         * 搜索平台顺序：网易云（真歌词搜索）最前，完整搜索平台其次，
-         * 降级搜索靠后，哔哩（视频标题、无歌词）最后。未接入搜索的
-         * 平台（番茄）不搜、不假装。
-         */
+        /** 搜索平台顺序：网易云（真歌词搜索）最前，完整搜索平台其次，降级搜索靠后，哔哩（视频标题、
+         * 无歌词）最后。未接入搜索的平台（番茄）不搜、不假装。 */
         fun platformOrder(): List<MusicPlatform> =
             MusicPlatform.entries
                 .filter { it.searchable }

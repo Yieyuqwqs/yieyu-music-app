@@ -39,12 +39,8 @@ fun ByteArray.deflate(): ByteArray {
     }
 }
 
-/**
- * 使用 Deflate 算法解压当前字节数组。
- *
- * @return 解压后的字节数组
- * @throws DataFormatException 当压缩数据格式非法时抛出
- */
+/** 使用 Deflate 算法解压当前字节数组。@return 解压后的字节数组@throws
+ * DataFormatException 当压缩数据格式非法时抛出； */
 @Throws(DataFormatException::class)
 fun ByteArray.inflate(): ByteArray {
     if (isEmpty()) return ByteArray(0)

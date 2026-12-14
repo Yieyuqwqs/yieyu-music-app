@@ -33,30 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
-/**
- * 桌面小组件的更新器：观察播放状态 + 当前歌词，把 RemoteViews 推给桌面。
- *
- * ## 节流（小组件最容易做成电量杀手的地方）
- * - 进度流约 250ms 一帧，但只有渲染指纹（歌/播放意图/上下首可用性/
- *   当前歌词行文本/封面 URL）变化才真正推 RemoteViews；
- *   一行歌词唱几秒就只推一次，间奏/长行不推。
- * - 歌词行连跳时再加一道最小间隔（[MIN_PUSH_INTERVAL_MS]）：
- *   切歌/播放暂停是用户动作，立即推；纯歌词行变化可以等一等。
- * - updatePeriodMillis=0：不靠系统周期唤醒。进程活着时靠这里的观察，
- *   进程死了小组件停在最后一帧，点控制按钮会冷启动进程
- *   （MusicApp.onCreate 里 start 本类）并恢复观察。
- *
- * ## 为什么用 Provider 懒注入
- * MusicApp 每次冷启动都会碰到本类。没放小组件的用户不该为此
- * 提前创建播放器/歌词仓库（SessionMusicPlayer 一创建就连会话拉服务）。
- * 所以 [start] 先查桌面上有没有小组件，没有就直接返回、什么都不碰。
- *
- * ## 控制走哪条路
- * 播放/暂停/上一首/下一首发显式广播给现有的 [NotificationActionReceiver]
- * （与通知栏按钮同一入口、同一语义，exported=false 外部伪造不了）。
- * 点小组件本体打开播放页：MainActivity + EXTRA_OPEN_PLAYER，
- * 与通知点击同一契约。
- */
+/** 桌面小组件的更新器：观察播放状态 + 当前歌词，把 RemoteViews 推给桌面。 */
 @Singleton
 class NowPlayingWidgetUpdater @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -155,10 +132,8 @@ class NowPlayingWidgetUpdater @Inject constructor(
         lastRender = null
     }
 
-    /**
-     * 系统要求刷新（onUpdate/onEnabled/开机恢复）：
-     * 确保观察在跑，并把当前状态立刻推一帧（不等下一次指纹变化）。
-     */
+    /** 系统要求刷新（onUpdate/onEnabled/开机恢复）：确保观察在跑，
+     * 并把当前状态立刻推一帧（不等下一次指纹变化）。 */
     fun refreshNow() {
         if (widgetIds().isEmpty()) return
         start()
@@ -253,12 +228,8 @@ class NowPlayingWidgetUpdater @Inject constructor(
         }
     }
 
-    /**
-     * 封面：先查现有磁盘缓存（播放链路预取过的大概率命中），
-     * 解码采样到小组件尺寸并缓存位图；没命中先给占位图，
-     * 后台补下载（走 ArtworkCache.ensure 的 single-flight/负缓存），
-     * 下完且还是当前曲再重推一帧——不为一张图阻塞推送。
-     */
+    /** 封面：先查现有磁盘缓存（播放链路预取过的大概率命中），解码采样到小组件尺寸并缓存位图；没命中先给占位图，
+     * 后台补下载（走 ArtworkCache.ensure 的 single-flight/负缓存）。 */
     private fun coverBitmap(url: String?): Bitmap {
         if (url.isNullOrBlank()) return placeholder()
         if (url == cachedCoverUrl) cachedCover?.let { return it }
@@ -301,9 +272,8 @@ class NowPlayingWidgetUpdater @Inject constructor(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-        // 最长边封顶 COVER_PX*2：RemoteViews 位图经 Binder 送
-        // 小组件宿主，此前放行 768px 方图（2.3MB parcel）；
-        // 显示位 192px，384 已是 2 倍锐度，足够且事务安全。
+        // 最长边封顶 COVER_PX*2：RemoteViews 位图经 Binder 送小组件宿主，
+        // 此前放行 768px 方图（2.3MB parcel）；显示位 192px，384 已是 2 倍锐度，足够且事务安全。
         val maxPx = COVER_PX * 2
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) {

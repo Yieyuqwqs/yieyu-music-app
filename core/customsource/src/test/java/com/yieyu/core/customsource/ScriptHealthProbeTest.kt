@@ -8,11 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * 脚本探活评分：喂真实格式的音频头字节形态（FLAC STREAMINFO /
- * MP3 ID3+帧同步 / M4A ftyp / OggS / HTML 错误页），
- * 断言识别与评分分层。网络探活本身靠真机，本地不冒充。
- */
+/** 脚本探活评分：喂真实格式的音频头字节形态（FLAC STREAMINFO /MP3 ID3+帧同步 /
+ * M4A ftyp / OggS / HTML 错误页），断言识别与评分分层。网络探活本身靠真机，本地不冒充。 */
 class ScriptHealthProbeTest {
 
     private val song = Song(
@@ -74,10 +71,8 @@ class ScriptHealthProbeTest {
 
     @Test
     fun sniff_realCapturedDashAudioHead() {
-        // 实抓真实字节（2026-12-14 18:52 CST，哔哩直连链
-        // BV1ng4y1g7ZS Range 读头前 64 字节，来源与 sha256 见
-        // scripts/fixtures/README.md）：ftyp iso5 + dash 盒，
-        // 不是手工拼的魔数
+        // 实抓真实字节（2026-12-14 18:52 CST，哔哩直连链 BV1ng4y1g7ZS Range 读头前 64 字节，
+        // 来源与 sha256 见 scripts/fixtures/README.md）。
         val head = byteArrayOf(
             0x00, 0x00, 0x00, 0x24, 0x66, 0x74, 0x79, 0x70,
             0x69, 0x73, 0x6F, 0x35, 0x00, 0x00, 0x00, 0x01,

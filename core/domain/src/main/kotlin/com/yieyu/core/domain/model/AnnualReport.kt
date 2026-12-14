@@ -1,21 +1,6 @@
 package com.yieyu.core.domain.model
 
-/**
- * 年度听歌报告（本地统计派生，纯逻辑可单测）。
- *
- * 数据口径必须如实——这是这份报告不编造数字的根基：
- * - 按天聚合（[ListeningStatsSnapshot.days]，保留约 400 天）是逐日真实记录，
- *   所以「今年听了多久 / 多少次 / 活跃多少天 / 每月分布 / 最忙的一天」
- *   全部只从落在该年内的天记录算，没记录就是 0，不拿累计数冒充年度数；
- * - 按歌聚合只有累计次数 + 最近播放时间，没有逐年拆分。所以榜单的口径是
- *   「该年内听过（lastPlayedAt 落在该年）的歌，按累计有效播放次数排」，
- *   [AnnualReport.songRankingIsCumulative] 恒为 true，UI 与分享图脚注
- *   必须把这句话写明，不许让用户以为榜单次数是单年次数。
- *
- * 年界/月界/日界全部由调用方按本地时区算好传入（同
- * [ListeningStatsLogic.weekSeries] 的约定）：domain 不碰时区，
- * 夏令时切换日不是 24 小时这种事只有调用方的 Calendar 知道。
- */
+/** 年度听歌报告（本地统计派生，纯逻辑可单测）。 */
 data class AnnualReport(
     val year: Int,
     /** 该年内逐日记录汇总的收听时长（毫秒） */
@@ -50,16 +35,7 @@ data class AnnualReport(
 
 object AnnualReportLogic {
 
-    /**
-     * 从统计快照派生 [year] 年的报告。
-     *
-     * @param yearStartMs 该年 1 月 1 日 00:00（本地时区）的 epoch 毫秒
-     * @param yearEndMs 次年 1 月 1 日 00:00 的 epoch 毫秒（开区间）
-     * @param monthStartsMs 12 个月各自 1 日 00:00 的 epoch 毫秒，升序
-     * @param yearDayStartsMs 该年每一天 00:00 的 epoch 毫秒，升序；
-     *   只用于判定「连续天数」，传空则 streak 退化为活跃天数封顶 1 天逻辑
-     *   （实际上调用方应传全，空时 longestStreakDays 只会是 0/1）
-     */
+    /** 从统计快照派生 [year] 年的报告。 */
     fun build(
         snapshot: ListeningStatsSnapshot,
         year: Int,
@@ -132,11 +108,8 @@ object AnnualReportLogic {
         return -1
     }
 
-    /**
-     * 最长连续收听天数。连续的判定走调用方给的日界序列下标相邻，
-     * 不用固定 86400000ms 推算（夏令时日长不是 24 小时）。
-     * 日界序列为空时无法判定连续，退化为「有记录记 1 天」。
-     */
+    /** 最长连续收听天数。连续的判定走调用方给的日界序列下标相邻，不用固定 86400000ms 推算（夏令时日长不
+     * 是 24 小时）。日界序列为空时无法判定连续，退化为「有记录记 1 天」。 */
     private fun longestStreak(
         daysInYear: List<DayPlayStat>,
         yearDayStartsMs: List<Long>,

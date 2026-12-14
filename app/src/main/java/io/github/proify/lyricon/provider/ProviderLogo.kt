@@ -26,16 +26,8 @@ import kotlinx.parcelize.Parcelize
 import kotlinx.serialization.Serializable
 import java.io.ByteArrayOutputStream
 
-/**
- * 提供端图标数据。
- *
- * 支持位图和 SVG 两种格式。该类会跨进程传输，因此只保存原始字节和格式标记。
- *
- * @property data 图标原始字节数据。
- * @property type 图标类型，取值见 [TYPE_BITMAP]、[TYPE_SVG]。
- * @property colorful 是否为彩色图标；中心服务可据此决定是否应用着色。
- * @since 0.1.80
- */
+/** 提供端图标数据。支持位图和 SVG 两种格式。该类会跨进程传输，
+ * 因此只保存原始字节和格式标记。@property data 图标原始字节数据。 */
 @Serializable
 @Parcelize
 data class ProviderLogo(
@@ -66,12 +58,7 @@ data class ProviderLogo(
         /** SVG 文本图标。 */
         const val TYPE_SVG: Int = 1
 
-        /**
-         * 由 [Bitmap] 构建 [ProviderLogo]。
-         *
-         * @param bitmap 源 Bitmap
-         * @param recycle 是否回收源 Bitmap
-         */
+        /** 由 [Bitmap] 构建 [ProviderLogo]；recycle 为 true 时回收源 Bitmap。 */
         fun fromBitmap(bitmap: Bitmap, recycle: Boolean = true): ProviderLogo =
             ProviderLogo(bitmap.toPngBytes(recycle), TYPE_BITMAP)
 

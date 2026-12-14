@@ -1,11 +1,9 @@
 package com.yieyu.core.domain.model
 
-/**
- * 听歌统计（本地）：一首歌累计被「有效播放」了几次、真正听了多久。
- *
- * [song] 存快照（理由同 [UserPlaylist.songs]）：统计页要能直接点播，
- * 只存 id 的话下架/换封面后榜单就变成一堆空条目。
- */
+import com.yieyu.core.domain.util.asBit
+
+/** 听歌统计（本地）：一首歌累计被「有效播放」了几次、真正听了多久。[song] 存快照（理由同 [
+ * UserPlaylist.songs]）：统计页要能直接点播，只存 id 的话下架/换封面后榜单就变成一堆空条目。 */
 data class SongPlayStat(
     val song: Song,
     /** 有效播放次数（判定见 [ListeningStatsLogic.isEffectivePlay]） */
@@ -20,10 +18,8 @@ data class DayPlayStat(
     val dayStartMs: Long,
     val listenedMs: Long = 0L,
     val playCount: Int = 0,
-    /**
-     * 深夜（23:00–04:59）收听时长，成就「夜猫子」的数据源。
-     * 只从带时段记录的版本起累积，之前的历史是 0——不回填、不猜。
-     */
+    /** 深夜（23:00–04:59）收听时长，成就「夜猫子」的数据源。只从带时段记录的版本起累积，之前的历史是 0——不回填、
+     * 不猜。 */
     val nightListenedMs: Long = 0L,
     /** 清晨（05:00–07:59）收听时长，成就「早起的鸟儿」的数据源，口径同上 */
     val morningListenedMs: Long = 0L,
@@ -54,12 +50,8 @@ data class ArtistPlayStat(
     val songCount: Int,
 )
 
-/**
- * 统计的全部纯逻辑：有效播放判定、结算合并、榜单、周视图。
- *
- * 放 domain 是为了能在纯 JVM 上单测——「听了 29 秒算不算一次」这类边界
- * 不该靠真机手感验证。
- */
+/** 统计的全部纯逻辑：有效播放判定、结算合并、榜单、周视图。放 domain 是为了能在纯 JVM 上单测——「
+ * 听了 29 秒算不算一次」这类边界不该靠真机手感验证。 */
 object ListeningStatsLogic {
 
     /** 有效播放的绝对门槛：听满 30 秒 */
@@ -71,27 +63,16 @@ object ListeningStatsLogic {
     /** 相对门槛的下限：5 秒的铃声听一半不算一次有效播放 */
     const val EFFECTIVE_RATIO_FLOOR_MS = 10_000L
 
-    /**
-     * 一次连续收听算不算「有效播放」：
-     * 听满 [EFFECTIVE_MIN_MS]，或听满整曲一半且至少 [EFFECTIVE_RATIO_FLOOR_MS]。
-     * 时长未知（0）时只认绝对门槛。
-     */
-    fun isEffectivePlay(listenedMs: Long, durationMs: Long): Boolean {
-        if (listenedMs >= EFFECTIVE_MIN_MS) return true
-        if (durationMs <= 0L) return false
-        return listenedMs >= EFFECTIVE_RATIO_FLOOR_MS &&
-            listenedMs.toDouble() >= durationMs * EFFECTIVE_RATIO
-    }
+    /** 一次连续收听算不算「有效播放」：听满 [EFFECTIVE_MIN_MS]，
+     * 或听满整曲一半且至少 [EFFECTIVE_RATIO_FLOOR_MS]。时长未知（0）时只认绝对门槛。 */
+    fun isEffectivePlay(listenedMs: Long, durationMs: Long): Boolean =
+        listenedMs >= EFFECTIVE_MIN_MS || (durationMs > 0L &&
+            listenedMs >= EFFECTIVE_RATIO_FLOOR_MS &&
+            listenedMs.toDouble() >= durationMs * EFFECTIVE_RATIO)
 
     private fun keyOf(song: Song): Pair<String, String> = song.source.apiValue to song.id
 
-    /**
-     * 结算一段收听：把 [listenedDeltaMs] 与（可选的）一次有效播放并进快照。
-     *
-     * 调用方负责节流（切歌/暂停/每 30 秒检查点），这里只保证合并语义：
-     * 同歌更新快照与最近时间、按天累加、超限淘汰最久没听的歌与最旧的天。
-     */
-    /** 深夜时段：23:00–04:59（本地小时） */
+    /** 结算一段收听：把 [listenedDeltaMs] 与（可选的）一次有效播放并进快照。 */
     fun isNightHour(hourOfDay: Int): Boolean = hourOfDay >= 23 || hourOfDay in 0..4
 
     /** 清晨时段：05:00–07:59（本地小时） */
@@ -116,7 +97,7 @@ object ListeningStatsLogic {
         val updated = SongPlayStat(
             // 快照以最新一次为准（封面/专辑名可能被平台修正过）
             song = song,
-            playCount = (existing?.playCount ?: 0) + if (effectivePlay) 1 else 0,
+            playCount = (existing?.playCount ?: 0) + effectivePlay.asBit(),
             listenedMs = (existing?.listenedMs ?: 0L) + delta,
             lastPlayedAt = maxOf(existing?.lastPlayedAt ?: 0L, nowMs),
         )
@@ -128,11 +109,11 @@ object ListeningStatsLogic {
         val updatedDay = DayPlayStat(
             dayStartMs = dayStartMs,
             listenedMs = (day?.listenedMs ?: 0L) + delta,
-            playCount = (day?.playCount ?: 0) + if (effectivePlay) 1 else 0,
+            playCount = (day?.playCount ?: 0) + effectivePlay.asBit(),
             nightListenedMs = (day?.nightListenedMs ?: 0L) +
-                if (isNightHour(hourOfDay)) delta else 0L,
+                (delta.takeIf { isNightHour(hourOfDay) } ?: 0L),
             morningListenedMs = (day?.morningListenedMs ?: 0L) +
-                if (isMorningHour(hourOfDay)) delta else 0L,
+                (delta.takeIf { isMorningHour(hourOfDay) } ?: 0L),
         )
         val days = (listOf(updatedDay) + snapshot.days.filterNot { it.dayStartMs == dayStartMs })
             .sortedByDescending { it.dayStartMs }
@@ -184,29 +165,27 @@ object ListeningStatsLogic {
             )
             .take(limit.coerceAtLeast(0))
 
-    /**
-     * 最常听的歌手。歌曲的 artist 是「/」拼的展示串，这里按「/」拆开逐个计：
-     * 合唱曲给每位歌手都记一次（榜单语义是「这位歌手出现过几次」），
-     * 代价是歌手名本身带「/」时会被拆错——展示串没有结构信息，这是已知取舍。
-     */
+    /** 最常听的歌手。歌曲的 artist 是「/」拼的展示串，这里按「/」拆开逐个计：
+     * 合唱曲给每位歌手都记一次（榜单语义是「这位歌手出现过几次」），代价是歌手名本身带「/」时会被拆错——展示串没有结构信息，这是已知取舍。 */
     fun topArtists(snapshot: ListeningStatsSnapshot, limit: Int = 10): List<ArtistPlayStat> {
-        val byArtist = LinkedHashMap<String, ArtistPlayStat>()
-        for (stat in snapshot.songs) {
-            if (stat.playCount <= 0) continue
-            val names = stat.song.artist.split('/').map { it.trim() }
-                .filter { it.isNotEmpty() }.distinct()
-                .ifEmpty { listOf("未知歌手") }
-            for (name in names) {
-                val old = byArtist[name]
-                byArtist[name] = ArtistPlayStat(
+        val byArtist = snapshot.songs
+            .filter { it.playCount > 0 }
+            .flatMap { stat ->
+                stat.song.artist.split('/').map { it.trim() }
+                    .filter { it.isNotEmpty() }.distinct()
+                    .ifEmpty { listOf("未知歌手") }
+                    .map { name -> name to stat }
+            }
+            .groupBy { it.first }
+            .map { (name, entries) ->
+                ArtistPlayStat(
                     artist = name,
-                    playCount = (old?.playCount ?: 0) + stat.playCount,
-                    listenedMs = (old?.listenedMs ?: 0L) + stat.listenedMs,
-                    songCount = (old?.songCount ?: 0) + 1,
+                    playCount = entries.sumOf { it.second.playCount },
+                    listenedMs = entries.sumOf { it.second.listenedMs },
+                    songCount = entries.size,
                 )
             }
-        }
-        return byArtist.values
+        return byArtist
             .sortedWith(
                 compareByDescending<ArtistPlayStat> { it.playCount }
                     .thenByDescending { it.listenedMs },
@@ -214,11 +193,8 @@ object ListeningStatsLogic {
             .take(limit.coerceAtLeast(0))
     }
 
-    /**
-     * 周视图数据：[dayStarts] 是调用方按本地时区算好的 7 个「当天 00:00」
-     * （从旧到新）。不用固定 86400000ms 往前推——夏令时切换日不是 24 小时。
-     * 没有记录的天补 0，柱状图才不会缺柱。
-     */
+    /** 周视图数据：[dayStarts] 是调用方按本地时区算好的 7 个「当天 00:00」（从旧到新）。不用固
+     * 定 86400000ms 往前推——夏令时切换日不是 24 小时。没有记录的天补 0，柱状图才不会缺柱。 */
     fun weekSeries(
         snapshot: ListeningStatsSnapshot,
         dayStarts: List<Long>,

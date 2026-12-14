@@ -18,10 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
-/**
- * 沙箱/LX 兼容审计的回归单测：每条对应一个修掉的真 bug。
- * 脚本均为本文件自写，响应均为本地 mock。
- */
+/** 沙箱/LX 兼容审计的回归单测：每条对应一个修掉的真 bug。脚本均为本文件自写，响应均为本地 mock。 */
 class HostCryptoAuditTest {
 
     @Test
@@ -335,10 +332,8 @@ class SandboxAuditEngineTest {
         }
     }
 
-    /**
-     * 回归：与本次解析无关的后台请求回调抛错，以前会直接把
-     * resultDeferred 判失败，handler 明明能正常返回直链也被打死。
-     */
+    /** 回归：与本次解析无关的后台请求回调抛错，以前会直接把 resultDeferred 判失败，
+     * handler 明明能正常返回直链也被打死。 */
     @Test
     fun sandbox_backgroundCallbackErrorDoesNotFailDispatch() = runBlocking {
         val script = """
@@ -432,10 +427,8 @@ class SandboxAuditEngineTest {
         }
     }
 
-    /**
-     * 回归：脚本取消了请求却不发 inited，探活以前为已取消的请求
-     * 干等到请求回来/总超时；取消通知宿主后应按宽限快速判定。
-     */
+    /** 回归：脚本取消了请求却不发 inited，探活以前为已取消的请求干等到请求回来/总超时；
+     * 取消通知宿主后应按宽限快速判定。 */
     @Test
     fun sandbox_cancelledRequestDoesNotBlockProbe() = runBlocking {
         val slowHttp = MockHttp {

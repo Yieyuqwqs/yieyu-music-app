@@ -6,18 +6,9 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * C 线「发现与歌单智能」的纯逻辑：歌词搜歌的片段校验、BPM 配速组单、
- * 时间胶囊、失效替换、智能续播打分。全部不联网、不碰 Android，
- * 网络/落盘/播放由 app 层接线，判定标准只有这一份且可单测。
- *
- * 共同诚实边界：没有真实数据就不出结果——没分析过的歌不进配速单、
- * 歌词没校验过就标未校验、续播没有依据就不续，绝不拿随机/热门冒充智能。
- */
+/** C 线「发现与歌单智能」的纯逻辑：歌词搜歌的片段校验、BPM 配速组单、时间胶囊、失效替换、智能续播打分。 */
 
-// ---------------------------------------------------------------------------
 // 歌词搜歌：片段归一与命中判定
-// ---------------------------------------------------------------------------
 
 object LyricFragment {
 
@@ -25,21 +16,16 @@ object LyricFragment {
     const val MIN_LENGTH = 4
     const val MAX_LENGTH = 60
 
-    /**
-     * 归一化：只保留字母数字并转小写（与 SongMatcher 同口径）。
-     * 歌词里的标点/空格/换行不该让同一句对不上；繁简不互转（猜错就是错歌）。
-     */
+    /** 归一化：只保留字母数字并转小写（与 SongMatcher 同口径）。歌词里的标点/空格/换行不该让同一句对不上；
+     * 繁简不互转（猜错就是错歌）。 */
     fun normalize(raw: String): String = SongMatcher.normalize(raw)
 
     /** 用户输入是否够格搜：归一后长度在 [MIN_LENGTH]..[MAX_LENGTH] */
     fun isSearchable(raw: String): Boolean =
         normalize(raw).length in MIN_LENGTH..MAX_LENGTH
 
-    /**
-     * 在一份歌词里找含片段的行，返回命中的原文行（给界面展示依据）；
-     * 找不到返回 null。逐行比对而不是整篇拼接：跨行拼出来的「命中」
-     * 不是任何一句真歌词，不能拿来冒充。
-     */
+    /** 在一份歌词里找含片段的行，返回命中的原文行（给界面展示依据）；找不到返回 null。逐行比对而不是整篇拼接：
+     * 跨行拼出来的「命中」不是任何一句真歌词，不能拿来冒充。 */
     fun matchedLine(fragment: String, lyric: Lyric): String? {
         val needle = normalize(fragment)
         needle.takeIf { it.length >= MIN_LENGTH } ?: return null
@@ -60,9 +46,7 @@ data class LyricSearchHit(
     val sourceLabel: String get() = song.source.label
 }
 
-// ---------------------------------------------------------------------------
 // BPM 配速歌单
-// ---------------------------------------------------------------------------
 
 /** 配速单里的一首 + 入选依据（步频差/半拍匹配如实写） */
 data class PaceTrack(
@@ -104,11 +88,8 @@ object PacePlaylist {
     const val MAX_CADENCE = 210
     const val DEFAULT_TOLERANCE = 6
 
-    /**
-     * 按目标步频组单：只用 BPM 置信过线（[SongAudioFeatures.usableForPace]）
-     * 的歌；全拍（bpm≈步频）与半拍（bpm×2≈步频）都算匹配并标注，
-     * 按步频差升序（最贴合的在前，跑起来不用挑）。
-     */
+    /** 按目标步频组单：只用 BPM 置信过线（[SongAudioFeatures.usableForPace]）的歌；
+     * 全拍（bpm≈步频）与半拍（bpm×2≈步频）都算匹配并标注，按步频差升序（最贴合的在前，跑起来不用挑）。 */
     fun build(
         targetCadence: Int,
         tolerance: Int = DEFAULT_TOLERANCE,
@@ -150,15 +131,10 @@ object PacePlaylist {
     }
 }
 
-// ---------------------------------------------------------------------------
 // 时间胶囊歌单
-// ---------------------------------------------------------------------------
 
-/**
- * 一只时间胶囊：封存时的歌曲快照 + 解锁时刻。
- * 到期前界面只露名字/首数/解锁日，歌曲不可见不可播（本地实现，
- * 不加密——如实说：这是仪式感不是保险箱，备份文件里同样是明文快照）。
- */
+/** 一只时间胶囊：封存时的歌曲快照 + 解锁时刻。到期前界面只露名字/首数/解锁日，歌曲不可见不可播（本地实现，不加密——如实说：
+ * 这是仪式感不是保险箱，备份文件里同样是明文快照）。 */
 data class TimeCapsule(
     val id: String,
     val name: String,
@@ -238,12 +214,7 @@ object TimeCapsules {
         capsules.filter { it.isUnlocked(nowMs) && !it.notified }
 }
 
-/**
- * 胶囊落盘/备份编解码（纯文本，与听歌日记同风格：domain 零依赖可单测）。
- * 格式：一只胶囊一块——首行 `C\tid\tname\tnote\tcreated\tunlock\tnotified`，
- * 随后每首歌一行 `S\t平台apiValue\tid\ttitle\tartist\talbum\tcover\tdurationMs`，
- * 字段转义 \\ \t \n \r。坏行跳过，坏块整只丢。
- */
+/** 胶囊落盘/备份编解码（纯文本，与听歌日记同风格：domain 零依赖可单测）。 */
 object TimeCapsuleCodec {
 
     fun encode(capsules: List<TimeCapsule>): String = buildString {
@@ -348,9 +319,7 @@ object TimeCapsuleCodec {
     private fun unescape(value: String): String = TabFieldCodec.unescape(value)
 }
 
-// ---------------------------------------------------------------------------
 // 失效歌曲：判定分类与确认后替换
-// ---------------------------------------------------------------------------
 
 /** 一首歌的解析探活结论。解析失败 ≠ 一定下架（也可能是付费/登录/网络），文案如实。 */
 enum class SongHealth(val label: String) {
@@ -369,12 +338,8 @@ enum class SongHealth(val label: String) {
 
 object DeadSongRepair {
 
-    /**
-     * 用户确认替换后，把收藏与全部歌单里的 [old] 原地换成 [new]
-     * （保持位置；某处已有 [new] 时只删 [old] 不重复插入）。
-     * 最近播放不动——那是历史记录，不改写过去。
-     * 返回新快照与实际替换处数；处数为 0 时快照原样。
-     */
+    /** 用户确认替换后，把收藏与全部歌单里的 [old] 原地换成 [new] （保持位置；
+     * 某处已有 [new] 时只删 [old] 不重复插入）。 */
     fun replaceEverywhere(
         snapshot: LibrarySnapshot,
         old: Song,
@@ -416,9 +381,7 @@ object DeadSongRepair {
     }
 }
 
-// ---------------------------------------------------------------------------
 // 智能续播电台：按当前歌的真实依据挑相似曲
-// ---------------------------------------------------------------------------
 
 /** 续播候选 + 依据（界面逐首展示，不装玄学） */
 data class RadioTrack(
@@ -442,13 +405,8 @@ object SmartRadio {
 
     const val DEFAULT_LIMIT = 10
 
-    /**
-     * 从资料库并集里挑与 [seed] 相似的歌。维度与权重：
-     * 同歌手（最强信号）、BPM 接近、调性五度圈距离近、能量接近（情绪粗分）。
-     * 缺哪个维度就只用剩下的重新归一——但一个真实维度都没有的歌
-     * （不同歌手且双方都没分析数据）直接排除，不拿随机歌冒充相似。
-     * [exclude] 是当前队列+刚续播过的歌，避免重复续同一批。
-     */
+    /** 从资料库并集里挑与 [seed] 相似的歌。维度与权重：同歌手（最强信号）、BPM 接近、调性五度圈距离近、
+     * 能量接近（情绪粗分）。 */
     fun build(
         seed: Song,
         pool: List<Song>,
@@ -495,11 +453,8 @@ object SmartRadio {
         val reason: String?,
     )
 
-    /**
-     * 单首候选打分：维度表里有真实数据的维度才入表，缺哪个就用
-     * 剩下的重新归一；一个真实维度都没有、或归一分太低，返回 null
-     * （不拿随机歌冒充相似，续错风格比停下来更讨厌）。
-     */
+    /** 单首候选打分：维度表里有真实数据的维度才入表，缺哪个就用剩下的重新归一；一个真实维度都没有、或归一分太低，
+     * 返回 null （不拿随机歌冒充相似，续错风格比停下来更讨厌）。 */
     private fun scoreTrack(
         seedArtists: Set<String>,
         seedFeatures: SongAudioFeatures?,

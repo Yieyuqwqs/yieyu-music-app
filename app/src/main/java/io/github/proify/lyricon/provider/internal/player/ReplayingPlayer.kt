@@ -10,14 +10,8 @@ import android.media.session.PlaybackState
 import io.github.proify.lyricon.lyric.model.Song
 import io.github.proify.lyricon.provider.RemotePlayer
 
-/**
- * [RemotePlayer] 的装饰器实现，支持断线重连后的状态恢复。
- *
- * 内部维护不可变的 [ReplaySnapshot]。当远程连接断开时，外部调用仍能更新快照；
- * 当连接恢复并调用 [sync] 时，快照会被整体回放到远端通道。
- *
- * @property channel 实际的远端播放器通道。
- */
+/** [RemotePlayer] 的装饰器实现，支持断线重连后的状态恢复。内部维护不可变的 [
+ * ReplaySnapshot]。 */
 internal class ReplayingPlayer(
     private val channel: RemotePlayer,
 ) : RemotePlayer {
@@ -29,11 +23,7 @@ internal class ReplayingPlayer(
     /** 快照读改写互斥锁，防止并发写入丢更新。 */
     private val updateLock = Any()
 
-    /**
-     * 串行化地执行一次快照更新。
-     *
-     * @param transform 基于当前快照产生新快照的转换函数。
-     */
+    /** 串行化地执行一次快照更新。@param transform 基于当前快照产生新快照的转换函数。 */
     private inline fun commit(transform: (ReplaySnapshot) -> ReplaySnapshot) {
         synchronized(updateLock) {
             snapshot = transform(snapshot)

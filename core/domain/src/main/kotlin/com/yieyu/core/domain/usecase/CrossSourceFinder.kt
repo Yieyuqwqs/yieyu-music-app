@@ -11,16 +11,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
-/**
- * 跨平台同曲查找：拿歌名+歌手去其他已接入平台搜，再用 [SongMatcher]
- * 严格判定同曲。自动换源（播放失败兜底）与手动换源（歌曲菜单）共用
- * 这一条链，判定标准只有一份，不会一边严一边松。
- *
- * 性能：各平台搜索并行发起、在数据层 IO 调度器上挂起等待（不占主线程、
- * 不阻塞手势）；匹配是纯 CPU，放 [Dispatchers.Default] 算，UI 只收结果。
- * 搜索函数由调用方注入（数据层的 MusicRepository.search），本类只管
- * 平台顺序、关键词与匹配排序，方便单测用假搜索覆盖。
- */
+/** 跨平台同曲查找：拿歌名+歌手去其他已接入平台搜，再用 [SongMatcher] 严格判定同曲。自动换源（播
+ * 放失败兜底）与手动换源（歌曲菜单）共用这一条链，判定标准只有一份，不会一边严一边松。 */
 class CrossSourceFinder(
     private val search: suspend (platform: MusicPlatform, keyword: String) -> List<Song>,
 ) {
@@ -32,14 +24,9 @@ class CrossSourceFinder(
         val failedPlatforms: List<MusicPlatform>,
     )
 
-    /**
-     * 查找 [target] 在其他平台的同曲候选。
-     *
-     * 平台顺序：完整搜索的平台优先（字段全、时长可校验），降级搜索
-     * （QQ smartbox 无时长）靠后，哔哩是视频标题最容易误判放最后。
-     * 各平台并行搜，单个平台失败不拖垮整批（记进 failedPlatforms）。
-     */
-    suspend fun find(target: Song): Result {
+    /** 查找 [target] 在其他平台的同曲候选。平台权重见 [candidateWeight]：酷我最前，
+     * QQ 仅候选有时长才提前（登录全量搜索给时长、匿名 smartbox 不给），哔哩垫底。 */
+    suspend fun find(target: Song, auto: Boolean = false): Result {
         val platforms = platformOrder(target.source)
         if (platforms.isEmpty() || target.title.isBlank()) {
             return Result(emptyList(), emptyList(), emptyList())
@@ -59,11 +46,14 @@ class CrossSourceFinder(
             }.map { it.await() }
         }
         val failed = outcomes.filter { it.second == null }.map { it.first }
-        val songs = outcomes.flatMap { it.second.orEmpty() }
-        // 平台顺序即候选同档时的优先序：rank 只按置信排，
-        // 这里先按平台序稳定排一遍，rank 的排序是稳定的
-        val platformRank = platforms.withIndex().associate { it.value to it.index }
-        val ordered = songs.sortedBy { platformRank[it.source] ?: Int.MAX_VALUE }
+        val perPlatformLimit = when (auto) {
+            true -> AUTO_PER_PLATFORM_LIMIT
+            false -> Int.MAX_VALUE
+        }
+        val songs = outcomes.flatMap { it.second.orEmpty().take(perPlatformLimit) }
+        // 平台权重即候选同档时的优先序：rank 只按置信排，
+        // 这里先按权重稳定排一遍，rank 的排序是稳定的
+        val ordered = songs.sortedBy { candidateWeight(it) }
         // 匹配是纯 CPU（归一化+判定上百条），放 Default 不占主线程帧时间；
         // 候选截到 12 个：手动列表再长没人翻，组合成本也封顶
         val candidates = withContext(Dispatchers.Default) {
@@ -79,16 +69,31 @@ class CrossSourceFinder(
     companion object {
         const val MAX_CANDIDATES = 12
 
-        /** 换源可达的平台顺序（不含原平台）；未接入搜索的平台不搜、不假装 */
+        /** 自动路径每平台只看搜索结果前几条（手动不截） */
+        const val AUTO_PER_PLATFORM_LIMIT = 5
+
+        /** 候选平台权重（越小越优先，同档同时长差时按它排）：酷我字段全且直连稳定最前；
+         * QQ 仅候选带时长（登录全量搜索）才提前到完整搜索之前，匿名 smartbox 无时长靠后；其余完整搜索居中，降级搜索靠后。 */
+        fun candidateWeight(song: Song): Int = when {
+            song.source == MusicPlatform.KUWO -> 0
+            song.source == MusicPlatform.QQ && song.durationMs > 0L -> 1
+            song.source == MusicPlatform.BILIBILI -> 4
+            song.source.searchLevel == PlatformSearchLevel.FULL -> 2
+            else -> 3
+        }
+
+        /** 换源可达的平台顺序（不含原平台）；未接入搜索的平台不搜、不假装。搜索阶段还不知道 QQ 候选有没有时长，QQ 在此仍按降级排，
+         * 候选级提前由 [candidateWeight] 在结果里完成。 */
         fun platformOrder(origin: MusicPlatform): List<MusicPlatform> =
             MusicPlatform.entries
                 .filter { it != origin && it.searchable }
                 .sortedWith(
                     compareBy<MusicPlatform> {
                         when {
-                            it == MusicPlatform.BILIBILI -> 2
-                            it.searchLevel == PlatformSearchLevel.FULL -> 0
-                            else -> 1
+                            it == MusicPlatform.KUWO -> 0
+                            it == MusicPlatform.BILIBILI -> 3
+                            it.searchLevel == PlatformSearchLevel.FULL -> 1
+                            else -> 2
                         }
                     }.thenBy { it.ordinal },
                 )

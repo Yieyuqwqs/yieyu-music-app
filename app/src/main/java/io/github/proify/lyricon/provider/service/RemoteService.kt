@@ -11,11 +11,7 @@ import io.github.proify.lyricon.provider.ConnectionStatus
 import io.github.proify.lyricon.provider.LyriconProvider
 import io.github.proify.lyricon.provider.RemotePlayer
 
-/**
- * 提供端连接中心服务后的远端服务入口。
- *
- * @since 0.1.80
- */
+/** 提供端连接中心服务后的远端服务入口。@since 0.1.80； */
 interface RemoteService {
 
     /** 播放器状态发送接口。 */
@@ -27,28 +23,16 @@ interface RemoteService {
     /** 当前连接状态。 */
     val connectionStatus: ConnectionStatus
 
-    /**
-     * 注册连接状态监听器。
-     *
-     * @param listener 监听器实例。
-     * @return 是否成功添加。
-     */
+    /** 注册连接状态监听器。@param listener 监听器实例。@return 是否成功添加。 */
     fun addConnectionListener(listener: ConnectionListener): Boolean
 
-    /**
-     * 移除已注册的连接状态监听器。
-     *
-     * @param listener 之前注册的监听器实例。
-     * @return 是否成功移除。
-     */
+    /** 移除已注册的连接状态监听器。@param listener 之前注册的监听器实例。@return 是否成功移
+     * 除。 */
     fun removeConnectionListener(listener: ConnectionListener): Boolean
 }
 
-/**
- * 构建连接状态监听器的便捷函数。
- *
- * 使用 [ConnectionListenerBuilder] 定义各类事件回调。
- */
+/** 构建连接状态监听器的便捷函数。使用 [ConnectionListenerBuilder] 定义各类事件回调
+ * 。 */
 fun buildConnectionListener(block: ConnectionListenerBuilder.() -> Unit): ConnectionListener {
     val builder = ConnectionListenerBuilder().apply(block)
     return object : ConnectionListener {
@@ -70,12 +54,8 @@ fun buildConnectionListener(block: ConnectionListenerBuilder.() -> Unit): Connec
     }
 }
 
-/**
- * 向 [RemoteService] 注册由 DSL 构建的连接状态监听器。
- *
- * @param block 使用 [ConnectionListenerBuilder] 定义回调
- * @return 注册的监听器实例
- */
+/** 向 [RemoteService] 注册由 DSL 构建的连接状态监听器。@param block 使用 [
+ * ConnectionListenerBuilder] 定义回调@return 注册的监听器实例； */
 fun RemoteService.addConnectionListener(block: ConnectionListenerBuilder.() -> Unit)
         : ConnectionListener {
     val listener = buildConnectionListener(block)
@@ -83,16 +63,7 @@ fun RemoteService.addConnectionListener(block: ConnectionListenerBuilder.() -> U
     return listener
 }
 
-/**
- * 连接状态监听器构建器。
- *
- * 用于按需设置各类连接状态回调。
- *
- * @property onConnected 服务首次连接回调
- * @property onReconnected 服务重连回调
- * @property onDisconnected 服务断开回调
- * @property onConnectTimeout 连接超时回调
- */
+/** 连接状态监听器构建器。用于按需设置各类连接状态回调。 */
 class ConnectionListenerBuilder(
     var onConnected: ((LyriconProvider) -> Unit)? = null,
     var onReconnected: ((LyriconProvider) -> Unit)? = null,

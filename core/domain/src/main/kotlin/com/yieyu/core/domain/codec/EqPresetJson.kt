@@ -3,22 +3,7 @@ package com.yieyu.core.domain.codec
 import com.yieyu.core.domain.model.EqCurve
 import com.yieyu.core.domain.model.EqCurves
 
-/**
- * 31 段 EQ 预设的文件导入/导出（JSON）。
- *
- * 与已有预设结构兼容：一条预设就是 [EqCurve]（name + 31 个 gainsDb），
- * 校验走 [EqCurves.normalize] 同一套规则（段数必须 31、±12dB 夹回、
- * 名字清洗限长），导入进来的曲线和手存的曲线没有任何区别。
- *
- * 导出格式：
- * `{"format":"yieyu-eq-presets","version":1,"bands":31,
- *   "presets":[{"name":"…","gainsDb":[31 个数]}]}`
- * 导入还认两种宽容形态：单个预设对象 `{"name":…,"gainsDb":[…]}`、
- * 预设数组 `[{…},{…}]`。认不出的结构如实报错，不猜。
- *
- * domain 零序列化依赖，所以这里带一个只够用的 JSON 解析器；
- * 它只解析、不执行，输入上限 [MAX_INPUT_CHARS] 防超大文件卡死。
- */
+/** 31 段 EQ 预设的文件导入/导出（JSON）。 */
 object EqPresetJson {
 
     const val FORMAT = "yieyu-eq-presets"
@@ -27,11 +12,8 @@ object EqPresetJson {
     const val MAX_PRESETS = 200
 
     sealed interface ImportResult {
-        /**
-         * 解析成功。[curves] 是可直接存的曲线（同名后者赢）；
-         * [skipped] 是被跳过的条目及原因（逐条如实报，不静默丢）；
-         * [clampedCount] 是增益被夹回 ±12dB 的条数。
-         */
+        /** 解析成功。[curves] 是可直接存的曲线（同名后者赢）；[skipped] 是被跳过的条目及原因（逐条如实报，不静默丢）；
+         * [clampedCount] 是增益被夹回 ±12dB 的条数。 */
         data class Success(
             val curves: List<EqCurve>,
             val skipped: List<String>,
@@ -107,10 +89,8 @@ object EqPresetJson {
         data class Failure(val reason: String) : EntriesResult
     }
 
-    /**
-     * 三种宽容形态归一成条目列表：带头对象 / 单个预设对象 / 预设数组。
-     * 带头对象先过文件头校验表（format/version/bands，缺字段不拦）。
-     */
+    /** 三种宽容形态归一成条目列表：带头对象 / 单个预设对象 / 预设数组。带头对象先过文件头校验表（format
+     * /version/bands，缺字段不拦）。 */
     private fun extractEntries(root: Any?): EntriesResult = when (root) {
         is List<*> -> EntriesResult.Entries(root)
         is Map<*, *> -> {
@@ -211,11 +191,8 @@ object EqPresetJson {
 
 private class JsonException(message: String) : Exception(message)
 
-/**
- * 最小 JSON 解析器：对象/数组/字符串/数字/布尔/null。
- * 数字统一 Double；深度上限防嵌套炸栈。只为预设文件服务，
- * 不做通用 JSON 库的事。
- */
+/** 最小 JSON 解析器：对象/数组/字符串/数字/布尔/null。数字统一 Double；
+ * 深度上限防嵌套炸栈。只为预设文件服务，不做通用 JSON 库的事。 */
 private class JsonParser(private val text: String) {
     private var pos = 0
 
@@ -276,10 +253,8 @@ private class JsonParser(private val text: String) {
         return result
     }
 
-    /**
-     * 容器元素后的分隔符：逗号返回 false（还有下一个），
-     * [close] 返回 true（容器结束），其余以 [message] 失败。
-     */
+    /** 容器元素后的分隔符：逗号返回 false（还有下一个），[close] 返回 true（容器结束），
+     * 其余以 [message] 失败。 */
     private fun consumeSeparator(close: Char, message: () -> String): Boolean =
         when (peek()) {
             ',' -> false.also { pos++ }

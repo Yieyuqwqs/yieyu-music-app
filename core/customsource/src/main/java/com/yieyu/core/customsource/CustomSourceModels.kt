@@ -2,24 +2,14 @@ package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.repository.CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 
-/**
- * 落雪式 JS 自定义源的数据模型与沙箱限额。
- *
- * 安全模型一句话：脚本是**不可信代码**，宿主只给它一条能力——
- * 经 [SandboxHttp] 发受限的 http/https 请求。文件、账号 cookie、
- * SharedPreferences、反射、Java 类一律不暴露（引擎里根本没有这些绑定，
- * 不是靠黑名单拦名字）。限额全部收在这里，改限额只改这一处。
- */
+/** 落雪式 JS 自定义源的数据模型与沙箱限额。安全模型一句话：脚本是不可信代码，
+ * 宿主只给它一条能力——经 [SandboxHttp] 发受限的 http/https 请求。 */
 object SandboxLimits {
     /** 脚本体大小上限（导入时拦，防把几十 MB 文本塞进引擎） */
     const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 
-    /**
-     * 导入原文（粘贴文本 / 文件字节）的上限：gz_ 的 base64 膨胀约 4/3、
-     * UTF-16 存的脚本字节翻倍，给脚本上限两倍的余量；解码后的正文
-     * 上限仍由 [MAX_SCRIPT_BYTES] 判。先按原文长度拦，免得超大粘贴
-     * 在判大小之前就先把内存吃满。
-     */
+    /** 导入原文（粘贴文本 / 文件字节）的上限：gz_ 的 base64 膨胀约 4/3、 UTF-16 存的脚本字节翻倍，
+     * 给脚本上限两倍的余量；解码后的正文上限仍由 [MAX_SCRIPT_BYTES] 判。 */
     const val MAX_IMPORTED_BYTES = MAX_SCRIPT_BYTES * 2
     const val MAX_IMPORTED_CHARS = MAX_SCRIPT_BYTES * 2
 
@@ -27,28 +17,19 @@ object SandboxLimits {
     const val MAX_DECLARED_SOURCES = 32
     const val MAX_UPDATE_ALERT_CHARS = 1000
 
-    /**
-     * 引擎堆内存上限（每脚本独立上下文，且全局只活一个引擎）。
-     * 社区脚本多为混淆打包，字符串表展开后 32MB 容易在探活解析期
-     * 就 OOM 被误杀；64MB 仍是硬上限，内存炸弹照样拦得住。
-     */
+    /** 引擎堆内存上限（每脚本独立上下文，且全局只活一个引擎）。社区脚本多为混淆打包，
+     * 字符串表展开后 32MB 容易在探活解析期就 OOM 被误杀；64MB 仍是硬上限，内存炸弹照样拦得住。 */
     const val MEMORY_LIMIT_BYTES = 64L * 1024 * 1024
 
     /** 引擎栈上限：与引擎默认一致，避免 native 栈溢出变崩溃而不是 JS 错误 */
     const val MAX_STACK_BYTES = 256L * 1024
 
-    /**
-     * 单次 evaluate 的硬超时（顶层初始化 / 回调投递），死循环靠它中断。
-     * 大体积混淆脚本在中低端机上顶层解析+初始化可能超过 5 秒，
-     * 超时即中毒放弃属于误杀；10 秒仍远小于探活/解析总超时。
-     */
+    /** 单次 evaluate 的硬超时（顶层初始化 / 回调投递），死循环靠它中断。大体积混淆脚本在中低端机上顶层
+     * 解析+初始化可能超过 5 秒，超时即中毒放弃属于误杀；10 秒仍远小于探活/解析总超时。 */
     const val EVALUATE_TIMEOUT_MS = 10_000L
 
-    /**
-     * 一次 musicUrl 解析的总超时（含全部脚本 × 音质梯子、脚本内多次请求）。
-     * 与组装层自定义通道预算同源（domain 常量）：通道预算在此之上加余量，
-     * 脚本不会被通道预算先掐死。
-     */
+    /** 一次 musicUrl 解析的总超时（含全部脚本 × 音质梯子、
+     * 脚本内多次请求）。与组装层自定义通道预算同源（domain 常量）：通道预算在此之上加余量，脚本不会被通道预算先掐死。 */
     const val RESOLVE_TIMEOUT_MS = CUSTOM_SOURCE_RESOLVE_TIMEOUT_MS
 
     /** 导入探活（跑顶层 + 等 inited）的总超时 */
@@ -109,11 +90,8 @@ data class ScriptUpdateAlert(
     val updateUrl: String = "",
 )
 
-/**
- * 脚本探活健康评分（诊断路径手动触发，见 ScriptHealthProbe）：
- * 只展示给用户看，绝不参与脚本排序/解析决策——用户排的顺序
- * 永远说了算，评分低也不会被自动降级或禁用。
- */
+/** 脚本探活健康评分（诊断路径手动触发，见 ScriptHealthProbe）：只展示给用户看，
+ * 绝不参与脚本排序/解析决策——用户排的顺序永远说了算，评分低也不会被自动降级或禁用。 */
 data class ScriptHealth(
     /** 0..100 */
     val score: Int,
@@ -138,11 +116,8 @@ data class CustomSource(
     /** 最近一次失败原因（导入探活或解析），给用户看的原文，不吞 */
     val lastError: String? = null,
     val importedAtMs: Long = 0L,
-    /**
-     * 归一后脚本正文的 SHA-256（全长 hex）：重复导入同一份脚本靠它
-     * 认出来并原地刷新，而不是再叠一份一模一样的源。旧索引没有
-     * 这个字段时为空，导入去重时按脚本文件现算。
-     */
+    /** 归一后脚本正文的 SHA-256（全长 hex）：重复导入同一份脚本靠它认出来并原地刷新，
+     * 而不是再叠一份一模一样的源。旧索引没有这个字段时为空，导入去重时按脚本文件现算。 */
     val scriptHash: String = "",
     /** 最近一次手动探活评分；从没探过为 null（不编造健康状态） */
     val health: ScriptHealth? = null,

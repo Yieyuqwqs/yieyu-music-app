@@ -1,5 +1,7 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.asBit
+
 /** 番茄专注的陪伴声音：歌单 / 本地合成噪声 / 不动当前播放 */
 enum class FocusSoundMode(val label: String) {
     PLAYLIST("专注歌单"),
@@ -32,10 +34,8 @@ data class FocusStats(
     val streakDays: Int = 0,
 )
 
-/**
- * 番茄专注的纯逻辑：时长档位、剩余/进度、统计、记录编解码。
- * 计时与出声在 app 层控制器，这里只管能单测的账。
- */
+/** 番茄专注的纯逻辑：时长档位、剩余/进度、统计、记录编解码。计时与出声在 app 层控制器，
+ * 这里只管能单测的账。 */
 object FocusLogic {
 
     /** 提供的专注时长档位（分钟） */
@@ -51,43 +51,29 @@ object FocusLogic {
         (endAtMs - nowMs).coerceAtLeast(0L)
 
     /** 0..1 进度；总时长非法时回 0，不除零 */
-    fun progress(elapsedMs: Long, plannedMs: Long): Float {
-        if (plannedMs <= 0L) return 0f
-        return (elapsedMs.toDouble() / plannedMs).toFloat().coerceIn(0f, 1f)
-    }
+    fun progress(elapsedMs: Long, plannedMs: Long): Float =
+        (elapsedMs.toDouble() / plannedMs.coerceAtLeast(1L))
+            .toFloat().coerceIn(0f, 1f)
+            .takeIf { plannedMs > 0L } ?: 0f
 
-    /**
-     * 汇总统计。[recentDayStarts] 是调用方按本地时区算好的
-     * 「今天、昨天、前天…」的 00:00 列表（新→旧），连续天数与
-     * 本周（近 7 天）都以它为准，不用固定 86400000ms 推算（夏令时）。
-     */
+    /** 汇总统计。[recentDayStarts] 是调用方按本地时区算好的「今天、昨天、前天…」的 00:00 列表（新→旧），
+     * 连续天数与本周（近 7 天）都以它为准，不用固定 86400000ms 推算（夏令时）。 */
     fun stats(
         records: List<FocusRecord>,
         recentDayStarts: List<Long>,
     ): FocusStats {
-        if (records.isEmpty()) return FocusStats()
         val todayStart = recentDayStarts.firstOrNull()
         val weekStarts = recentDayStarts.take(7).toSet()
         val focusedByDay = records.groupBy { it.dayStartMs }
             .mapValues { (_, dayRecords) -> dayRecords.sumOf { it.focusedMs } }
 
-        var streak = 0
-        var index = 0
-        // 今天还没专注（或没到门槛）时从昨天起算：一天没结束不该断签
-        if (todayStart != null &&
-            (focusedByDay[todayStart] ?: 0L) < STREAK_MIN_MS
-        ) {
-            index = 1
-        }
-        while (index < recentDayStarts.size) {
-            val day = recentDayStarts[index]
-            if ((focusedByDay[day] ?: 0L) >= STREAK_MIN_MS) {
-                streak++
-                index++
-            } else {
-                break
-            }
-        }
+        // 今天还没专注（或没到门槛）时从昨天起算：一天没结束不该断签；
+        // 空 records 时各汇总自然为 0，与 FocusStats() 一致
+        val startIndex = (todayStart != null &&
+            (focusedByDay[todayStart] ?: 0L) < STREAK_MIN_MS).asBit()
+        val streak = recentDayStarts.drop(startIndex)
+            .takeWhile { (focusedByDay[it] ?: 0L) >= STREAK_MIN_MS }
+            .size
 
         return FocusStats(
             totalSessions = records.size,
@@ -122,27 +108,22 @@ object FocusLogic {
                 record.dayStartMs.toString(),
                 record.plannedMinutes.toString(),
                 record.focusedMs.toString(),
-                if (record.completed) "1" else "0",
+                record.completed.asBit().toString(),
                 record.endedAtMs.toString(),
             ).joinToString(",")
         }
 
     fun decode(text: String?): List<FocusRecord> {
-        if (text.isNullOrBlank()) return emptyList()
-        val records = text.lineSequence().mapNotNull { line ->
-            val parts = line.trim().split(',')
-            if (parts.size != 5) return@mapNotNull null
-            val day = parts[0].toLongOrNull() ?: return@mapNotNull null
-            val planned = parts[1].toIntOrNull() ?: return@mapNotNull null
-            val focused = parts[2].toLongOrNull() ?: return@mapNotNull null
-            val ended = parts[4].toLongOrNull() ?: return@mapNotNull null
-            FocusRecord(
-                dayStartMs = day,
-                plannedMinutes = planned,
-                focusedMs = focused,
-                completed = parts[3] == "1",
-                endedAtMs = ended,
-            )
+        val records = text.orEmpty().lineSequence().mapNotNull { line ->
+            line.trim().split(',').takeIf { it.size == 5 }?.let { parts ->
+                FocusRecord(
+                    dayStartMs = parts[0].toLongOrNull() ?: return@let null,
+                    plannedMinutes = parts[1].toIntOrNull() ?: return@let null,
+                    focusedMs = parts[2].toLongOrNull() ?: return@let null,
+                    completed = parts[3] == "1",
+                    endedAtMs = parts[4].toLongOrNull() ?: return@let null,
+                )
+            }
         }.toList()
         return sanitize(records)
     }

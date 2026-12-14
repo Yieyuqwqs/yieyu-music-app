@@ -47,15 +47,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * 「房间与空间音效」子页：大板块下两个小板块——
- * 房间声学修正（扫频测量/档案/开关强度）与音乐厅卷积 IR 库
- * （合成场馆/导入管理/试听切换）。动态范围扩展在播放页调音
- * 面板（紧跟多段压缩），这里只指路不重复放一套控件。
- *
- * 能力边界如实标注：手机麦克风未校准（近似修正）、合成 IR
- * 模型生成非实测、导入 IR 的格式/时长上限。
- */
+/** 「房间与空间音效」子页：大板块下两个小板块——房间声学修正（扫频测量/档案/开关强度）与音乐厅卷积 IR 库
+ * （合成场馆/导入管理/试听切换）。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RoomIrPage(
@@ -421,11 +414,8 @@ internal fun RoomIrPage(
     }
 }
 
-/**
- * 读导入文件（后台线程）：名字取显示名，字节最多读上限+1
- * （超限让 IrLibrary 判定 TOO_LARGE，不把大文件整个读进内存）。
- * 读失败返回空字节，VM 侧按 NOT_WAV 如实报错。
- */
+/** 读导入文件（后台线程）：名字取显示名，字节最多读上限+1 （超限让 IrLibrary 判定 TOO_LARGE，
+ * 不把大文件整个读进内存）。读失败返回空字节，VM 侧按 NOT_WAV 如实报错。 */
 private fun readImportFile(
     context: android.content.Context,
     uri: Uri,

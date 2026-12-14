@@ -1,5 +1,6 @@
 package com.yieyu.core.customsource
 
+import com.yieyu.core.domain.util.TextScan
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetAddress
@@ -30,12 +31,8 @@ data class SandboxRequest(
     /** body 是 base64 编码的二进制时为 true */
     val bodyBase64: Boolean = false,
     val timeoutMs: Long = SandboxLimits.DEFAULT_REQUEST_TIMEOUT_MS,
-    /**
-     * 响应体上限。默认是脚本请求的限额；宿主自己下载脚本（链接导入/
-     * 更新）时放宽到导入原文上限——gz_/UTF-16 脚本原文可达脚本上限
-     * 两倍，用脚本限额会在下载阶段误杀。脚本侧构造请求时不设此字段，
-     * validate 再钳到导入上限封顶，脚本无从放大。
-     */
+    /** 响应体上限。默认是脚本请求的限额；宿主自己下载脚本（链接导入/更新）时放宽到导入原文上限——gz_/UTF-
+     * 16 脚本原文可达脚本上限两倍，用脚本限额会在下载阶段误杀。 */
     val maxResponseBytes: Long = SandboxLimits.MAX_RESPONSE_BYTES,
 )
 
@@ -54,53 +51,22 @@ interface SandboxHttpExecutor {
     suspend fun execute(request: SandboxRequest): SandboxResponse
 }
 
-/**
- * 请求准入策略（纯函数，可单测）。
- *
- * 原则：脚本只能发 http/https；公网明文 http 与全 App 同一把锁——用户在
- * 设置里显式允许明文才放行（allowCleartext 由宿主注入，脚本改不了）。
- * 例外：localhost / 回环 / 局域网地址的 http 自动放行——落雪脚本常
- * 请求用户本机或局域网自建网关（如 http://127.0.0.1:1101），这类
- * 地址不出设备/内网、没有证书可言，要求用户先开 ALLOW_HTTP 只会
- * 让脚本导入成功却解析不了。元数据封禁优先于本地放行（见下）。
- * 账号 cookie 永不注入：执行器显式挂 NO_COOKIES（不依赖共享客户端
- * 当前恰好没挂 jar），脚本自己写的 Cookie 头是它自带的数据（比如
- * 用户填进脚本的平台 cookie），与 App 账号无关；跨源重定向时连这份
- * 自带 cookie 也剥掉，服务端一个 302 不能把脚本的平台 cookie 送到
- * 第三方主机。
- * 局域网地址不拦：自建网关是正经用法，风险在导入页明示；只拦云元数据
- * 这类对手机毫无正当用途的地址。封禁要看三层，少一层都有绕过：
- * 1. 主机名字面（异形 IP/映射 IPv6/NAT64 内嵌先还原再比对）；
- * 2. DNS 解析结果（公网域名解析到元数据 IP 是经典 rebinding，
- *    只查名字等于没查）；
- * 3. 重定向每一跳在发请求前查（OkHttp network 拦截器在建连之后才
- *    跑，靠它查等于先连上元数据端点再拒绝——所以执行器手动跟随
- *    重定向，逐跳先过本策略再发）。
- */
+/** 请求准入策略（纯函数，可单测）。原则：脚本只能发 http/https；
+ * 公网明文 http 与全 App 同一把锁——用户在设置里显式允许明文才放行（allowCleartext 由宿主注入，脚本改不了）；ALLOW_HTTP。 */
 object SandboxHttpPolicy {
 
     private val ALLOWED_SCHEMES = setOf("http", "https")
     private val ALLOWED_METHODS = setOf("GET", "POST", "PUT", "DELETE", "HEAD", "PATCH")
 
-    /**
-     * 这些头由 HTTP 栈自己管，脚本写了只会造成请求走私式的不一致。
-     * accept-encoding 同理：脚本照浏览器抄 `gzip, deflate, br` 时
-     * OkHttp 的透明 gzip 解压被关掉，响应体以压缩字节回给脚本，
-     * 脚本拿到的不是 JSON 对象、每条回退线都判失败；剥掉后由
-     * OkHttp 自己协商并解压，与落雪原生请求行为一致。
-     */
+    /** 这些头由 HTTP 栈自己管，脚本写了只会造成请求走私式的不一致。 */
     private val FORBIDDEN_HEADERS = setOf(
         "host", "content-length", "connection", "transfer-encoding",
         "keep-alive", "te", "trailer", "upgrade", "proxy-authorization",
         "proxy-connection", "accept-encoding",
     )
 
-    /**
-     * 云元数据端点（规范化后的形态）：AWS/GCP/Azure 链路本地、阿里云、
-     * ECS/EKS 任务元数据、AWS IMDS IPv6、GCP 两个元数据主机名。
-     * 对手机毫无正当用途，整组封禁。
-     * IPv6 写展开形态，与 [canonicalHost] 的输出对齐。
-     */
+    /** 云元数据端点（规范化后的形态）：AWS/GCP/Azure 链路本地、阿里云、 ECS/EKS 任务元数据、
+     * AWS IMDS IPv6、GCP 两个元数据主机名。 */
     private val BLOCKED_HOSTS = setOf(
         "169.254.169.254",
         "169.254.170.2",
@@ -118,22 +84,16 @@ object SandboxHttpPolicy {
     private const val MAX_HEADERS = 100
     private const val MAX_HEADER_BYTES = 64 * 1024
 
-    private val HEADER_NAME = Regex("""^[!#${'$'}%&'*+\-.^_`|~0-9A-Za-z]+${'$'}""")
+    /** 请求头名形态：RFC token 字符集，至少一字 */
+    private fun isHeaderName(name: String): Boolean =
+        TextScan.allMatch(name, 1, Int.MAX_VALUE) {
+            TextScan.isAlnum(it) || it in "!#\$%&'*+-.^_`|~"
+        }
 
     /** 已过地址准入的 URL：scheme/host 供明文守卫与文案使用 */
     private data class CheckedUrl(val url: String, val scheme: String, val host: String)
 
-    /**
-     * 地址准入：长度/scheme/userinfo/主机存在性/元数据封禁。
-     * 双解析器各看一面：java.net.URI 判 scheme/userinfo/authority，
-     * OkHttp（实际要连的那个）判可连性与 host——URI 对 169.254.43518
-     * 这类异形 IP 的 host 为 null，不能拿它当主机存在性的判据；
-     * authority 为空（如 https:///path-only）必须拒绝，OkHttp 会宽容地
-     * 把 path-only 当主机名放行。封禁判定看规范化后的主机：OkHttp 只
-     * 规范化大小写/IDN/百分号编码，inet_aton 异形 IP（0xA9FEA9FE /
-     * 169.254.43518 / 八进制）它原样交给系统解析器还原成被封地址，
-     * 只比对 OkHttp 的 host 字符串会被绕过，必须自己还原再比对。
-     */
+    /** 地址准入：长度/scheme/userinfo/主机存在性/元数据封禁。 */
     private fun parseCheckedUrl(rawUrl: String): CheckedUrl {
         val url = rawUrl.trim()
         if (url.length > MAX_URL_CHARS) {
@@ -163,20 +123,8 @@ object SandboxHttpPolicy {
         return CheckedUrl(url, scheme, host)
     }
 
-    /**
-     * 本地/局域网主机判定（明文自动放行用）：看规范化后的主机
-     * （inet_aton 异形 IP、IPv4 映射 IPv6 已在 [canonicalHost] 还原，
-     * 0x7f000001 / 2130706433 / [::ffff:127.0.0.1] 都还原成 127.0.0.1
-     * 再判，不会被异形写法绕成「本地」或漏判）。
-     * 放行面：localhost（含子域）、*.local（mDNS）、回环 127/8 与
-     * ::1、私网 10/8、172.16/12、192.168/16、CGNAT 100.64/10
-     * （Tailscale 等组网）、链路本地 169.254/16 与 fe80::/10、
-     * IPv6 唯一本地 fc00::/7、未指定地址 0.0.0.0/8 与 ::。
-     * 元数据端点不在放行面内：[parseCheckedUrl] 先查封禁表，
-     * 169.254.169.254 等在走到这里之前已被拒绝。
-     * 公网域名即使解析到内网 IP 也不算本地（只看主机字面）：
-     * 那是 rebinding 形态，公网 http 仍须用户开 ALLOW_HTTP。
-     */
+    /** 本地/局域网主机判定明文自动放行用：看规范化后的主机inet_aton 异形 IP、
+     * IPv4 映射 IPv6 已在 [canonicalHost] 还原；ALLOW_HTTP。 */
     fun isLocalOrPrivateHost(rawHost: String): Boolean {
         val host = canonicalHost(rawHost)
         if (host == "localhost" || host.endsWith(".localhost") ||
@@ -229,34 +177,42 @@ object SandboxHttpPolicy {
         )
     }
 
-    /**
-     * 脚本交回的播放直链也要过同一套目标封禁：只查脚本「请求」的地址、
-     * 不查它「返回」的地址，等于留了一条让播放器直连元数据端点的后门
-     * （validatePlayUrl 只看 scheme/host 形态，不认识封禁表）。
-     * 明文与否不在这里判：直链的明文守卫在播放层（共享客户端的
-     * CleartextGuard 按用户设置拦），这里只封元数据/userinfo/异形主机。
-     */
+    /** 脚本交回的播放直链也要过同一套目标封禁：只查脚本「请求」的地址、不查它「返回」的地址，
+     * 等于留了一条让播放器直连元数据端点的后门（validatePlayUrl 只看 scheme/host 形态，不认识封禁表）。 */
     fun validateReturnedUrl(url: String): String =
         validate(SandboxRequest(url = url), allowCleartext = true).url
 
-    /**
-     * DNS 解析结果封禁：名字看着无害、解析到元数据 IP 的域名在这里拦。
-     * 执行器把本检查挂在 Dns 包装里，检查的正是 OkHttp 接下来要连的
-     * 那组地址（同一组，不存在查完再解析一次的 TOCTOU 窗口）。
-     * 任一地址命中整组拒绝——OkHttp 会逐个尝试，留一个就是留一条路。
-     */
+    /** 脚本随直链交回的请求头过滤（容错版，不抛错）：危险头与形态不合法的头逐条丢弃、其余原样保留，
+     * 绝不因一个坏头整份拒绝直链。 */
+    fun sanitizeReturnedHeaders(raw: Map<String, String>): Map<String, String> =
+        raw.entries
+            .map { (rawName, value) -> rawName.trim() to value }
+            .filter { (name, value) ->
+                name.lowercase() !in FORBIDDEN_HEADERS &&
+                    name.lowercase() != "range" &&
+                    isHeaderName(name) &&
+                    value.none { it == '\r' || it == '\n' || it == '\u0000' }
+            }
+            .fold(LinkedHashMap<String, Pair<String, String>>()) { acc, (name, value) ->
+                acc.apply {
+                    remove(name.lowercase())
+                    put(name.lowercase(), name to value)
+                }
+            }
+            .values
+            .take(MAX_HEADERS)
+            .toMap()
+
+    /** DNS 解析结果封禁：名字看着无害、解析到元数据 IP 的域名在这里拦。执行器把本检查挂在 Dns 包装里，
+     * 检查的正是 OkHttp 接下来要连的那组地址（同一组，不存在查完再解析一次的 TOCTOU 窗口）。 */
     fun checkResolvedAddresses(hostname: String, addresses: List<InetAddress>) {
         addresses.firstOrNull { canonicalAddress(it) in BLOCKED_HOSTS }?.let {
             throw IOException("脚本请求的目标地址已被沙箱拒绝（$hostname）")
         }
     }
 
-    /**
-     * 头归一：去禁头、大小写不敏感去重（后写胜出，与 OkHttp
-     * builder.header 的替换语义一致——不去重的话 Content-Type 查到
-     * 第一个、实际发出第二个，脚本和服务端看到的不是一回事）、
-     * 名字/值形态与总量限额在这里一次查清，给人话而不是 builder 裸抛。
-     */
+    /** 头归一：去禁头、大小写不敏感去重（后写胜出，与 OkHttp builder.header 的替换语义一致—
+     * —不去重的话 Content-Type 查到第一个、实际发出第二个，脚本和服务端看到的不是一回事）。 */
     private fun normalizeHeaders(raw: Map<String, String>): Map<String, String> {
         // 流水线顺序即语义：先滤空名/禁头（禁头连值都不查、静默丢弃），
         // 再校验形态，最后大小写不敏感去重（后写胜出且移到末尾）。
@@ -264,7 +220,7 @@ object SandboxHttpPolicy {
             .map { (rawName, value) -> rawName.trim() to value }
             .filter { (name, _) -> name.isNotEmpty() && name.lowercase() !in FORBIDDEN_HEADERS }
             .onEach { (name, value) ->
-                val wellFormed = HEADER_NAME.matches(name) &&
+                val wellFormed = isHeaderName(name) &&
                     value.none { it == '\r' || it == '\n' || it == '\u0000' }
                 if (!wellFormed) throw CustomSourceException("脚本请求头不合法：$name")
             }
@@ -306,12 +262,8 @@ object SandboxHttpPolicy {
     private fun dottedQuad(address: Int): String =
         (3 downTo 0).joinToString(".") { ((address shr (8 * it)) and 0xFF).toString() }
 
-    /**
-     * 主机规范化：小写、Unicode 点号归一、去尾随点，再把 inet_aton 异形
-     * IPv4 与 IPv4 映射/兼容/翻译 IPv6 还原成点分十进制，普通 IPv6 展开。
-     * 全数字段但超出 inet_aton 合法范围的直接拒绝——这类地址各解析器
-     * 语义不一致，留着就是绕过面。
-     */
+    /** 主机规范化：小写、Unicode 点号归一、去尾随点，再把 inet_aton 异形 IPv4 与 IPv4
+     * 映射/兼容/翻译 IPv6 还原成点分十进制，普通 IPv6 展开。 */
     private fun canonicalHost(rawHost: String): String {
         val host = rawHost.lowercase()
             .replace('。', '.').replace('．', '.').replace('｡', '.')
@@ -339,13 +291,7 @@ object SandboxHttpPolicy {
         return dottedQuad(address.toInt())
     }
 
-    /**
-     * inet_aton 单段：0x 十六进制、前导 0 八进制、其余十进制；非数字段
-     * 返回 null。数字形但读不出的（溢出 Long、前导 0 带 8/9 的八/十进制
-     * 歧义形）必须抛错拒绝而不是当主机名放行：7147006462 这种
-     * 「元数据地址 + 2^32」在会截断的解析器里正好绕回被封地址，
-     * 0169 这类歧义形各解析器读法不同，留着都是绕过面。
-     */
+    /** inet_aton 单段：0x 十六进制、前导 0 八进制、其余十进制；非数字段返回 null。 */
     private fun parseAtonPart(part: String): Long? {
         if (part.isEmpty()) return null
         val rejected = { throw CustomSourceException("脚本请求的目标地址已被沙箱拒绝") }
@@ -429,18 +375,7 @@ object SandboxHttpPolicy {
     }
 }
 
-/**
- * OkHttp 执行器。注入的是全 App 共用的客户端——明文守卫拦截器挂在它
- * 上面，脚本请求与其它请求同一把锁（本地/局域网 http 自动放行须
- * 与 CleartextGuard 同口径，否则这里放行了、守卫层仍会拦）；但凭据面在这里收死，不靠共享
- * 客户端「当前恰好」的配置：NO_COOKIES + 无 authenticator + 无 cache，
- * 将来共享客户端挂了账号 CookieJar，脚本请求也沾不到。
- *
- * 重定向手动跟随（关掉 OkHttp 自动跟随）：自动跟随时 network 拦截器
- * 在建连之后才跑，302 到元数据端点会先把 TCP/TLS 连上再被拒；
- * 手动跟随每一跳先过 [SandboxHttpPolicy] 再发，跨源剥 Cookie/
- * Authorization，总超时跨跳共享（不是每跳重置一份）。
- */
+/** OkHttp 执行器。 */
 class OkHttpSandboxExecutor(
     private val client: OkHttpClient,
     private val allowCleartext: () -> Boolean,
@@ -503,13 +438,7 @@ class OkHttpSandboxExecutor(
         val bodyBytes: ByteArray?,
     )
 
-    /**
-     * 重定向迁移：下一跳先过同一套准入（元数据/明文/userinfo，这是
-     * 手动跟随的全部意义，不许省），再按源与状态码收窄请求形态——
-     * 跨源（含 https→http 降级）剥脚本自带的 Cookie/Authorization，
-     * 不让它们跟着服务端 302 去第三方主机；方法改写与浏览器/OkHttp
-     * 一致：303（HEAD 除外）与 301/302 的 POST 降为 GET 并丢请求体。
-     */
+    /** 重定向迁移：下一跳先过同一套准入（元数据/明文/userinfo，这是手动跟随的全部意义，不许省）。 */
     private fun nextHop(current: HopState, redirect: HopOutcome.Redirect): HopState {
         val nextUrl = current.url.toHttpUrlOrNull()?.resolve(redirect.location)
             ?: throw CustomSourceException("脚本请求重定向到的地址不合法")
@@ -581,18 +510,13 @@ class OkHttpSandboxExecutor(
         return builder.build()
     }
 
-    /**
-     * 每一跳的客户端：共享连接池/拦截器，但凭据与跟随策略收死。
-     * DNS 包装查解析结果（rebinding），network 拦截器留作纵深防御
-     * （它在建连后跑，挡不住连接本身，但能挡住任何漏过手动校验的路）。
-     */
+    /** 每一跳的客户端：共享连接池/拦截器，但凭据与跟随策略收死。DNS 包装查解析结果（rebinding），
+     * network 拦截器留作纵深防御（它在建连后跑，挡不住连接本身，但能挡住任何漏过手动校验的路）。 */
     private fun hopClient(remainingMs: Long): OkHttpClient =
         client.sandboxHardened(remainingMs, allowCleartext)
 
-    /**
-     * 沙箱口径的取消联动执行：原始异常映射成脚本可读的
-     * [CustomSourceException]（超时/失败分开报），取消原样传导。
-     */
+    /** 沙箱口径的取消联动执行：原始异常映射成脚本可读的[CustomSourceException]（超时/失败分开报），
+     * 取消原样传导。 */
     private suspend fun <T> executeCancellable(call: Call, block: (Response) -> T): T =
         try {
             executeCallCancellable(call, block)
@@ -645,13 +569,8 @@ class OkHttpSandboxExecutor(
         )
     }
 
-    /**
-     * 响应头归一：名字小写（服务端回 X-From 还是 x-from 不该让脚本
-     * 查不到）；同名多值合并而不是后值覆盖前值——多个 Set-Cookie
-     * 被 toMap 吞掉只剩最后一个，脚本的登录态维护直接断。
-     * Set-Cookie 用换行分隔（值里本身有逗号，逗号分隔拆不回来），
-     * 其余头按 HTTP 惯例逗号合并。
-     */
+    /** 响应头归一：名字小写（服务端回 X-From 还是 x-from 不该让脚本查不到）；
+     * 同名多值合并而不是后值覆盖前值——多个 Set-Cookie 被 toMap 吞掉只剩最后一个，脚本的登录态维护直接断。 */
     private fun combineHeaders(response: Response): Map<String, String> {
         val combined = LinkedHashMap<String, String>()
         val headers = response.headers
@@ -683,16 +602,8 @@ class OkHttpSandboxExecutor(
     }
 }
 
-/**
- * 沙箱同款硬化客户端（脚本请求与脚本探活共用同一把锁）：
- * 不自动跟重定向（逐跳手动校验）、NO_COOKIES、无 authenticator、
- * 无 cache、DNS 解析结果过封禁校验（防 rebinding：名字无害、
- * 解析到元数据 IP 也拦，查的正是接下来要连的那组地址）、
- * network 拦截器纵深防御、超时按剩余预算收口。
- * [allowCleartext] 由宿主决定（探活的返回直链与
- * [SandboxHttpPolicy.validateReturnedUrl] 同口径放行明文，
- * 明文守卫在播放层不在这里）。
- */
+/** 沙箱同款硬化客户端脚本请求与脚本探活共用同一把锁：不自动跟重定向逐跳手动校验、NO_COOKIES、
+ * 无 authenticator、无 cache、DNS 解析结果过封禁校验防 rebinding。 */
 internal fun OkHttpClient.sandboxHardened(
     remainingMs: Long,
     allowCleartext: () -> Boolean,
@@ -725,24 +636,14 @@ internal fun OkHttpClient.sandboxHardened(
         .build()
 }
 
-/**
- * 阻塞 execute + 协程取消联动（沙箱请求与探活共用）：调用方
- * 取消时必须真断连接，否则 IO 线程与连接挂到 callTimeout 才
- * 释放。响应体读取（[block]）也在取消联动范围内。
- * 原始异常原样上抛，映射口径由调用方决定。
- */
+/** 阻塞 execute + 协程取消联动（沙箱请求与探活共用）：调用方取消时必须真断连接，
+ * 否则 IO 线程与连接挂到 callTimeout 才释放。 */
 internal suspend fun <T> executeCallCancellable(
     call: Call,
     block: (Response) -> T,
 ): T = withContext(Dispatchers.IO) {
     // 取消联动只能走 CancellableContinuation.invokeOnCancellation：
-    // Job.invokeOnCompletion 默认只在 Job 最终完成时触发，而阻塞
-    // execute 不返回 Job 就不完成，取消永远传不到 socket
-    // （带 onCancelling 的重载是 coroutines 内部 API，不能用）。
-    // 这里在 IO 线程上同步跑阻塞 execute，continuation 的取消
-    // 回调从取消方线程触发 call.cancel() 断连接，execute 随即
-    // 抛 IOException；continuation 已取消时结果直接丢弃，
-    // 挂起点以 CancellationException 恢复。
+    // Job.invokeOnCompletion 默认只在 Job 最终完成时触发。
     suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { call.cancel() }
         // 已取消时结果/错误一律丢弃，挂起点以 CancellationException

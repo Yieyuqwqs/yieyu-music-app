@@ -30,11 +30,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import com.yieyu.core.domain.model.UserPlaylist
 
-/**
- * 列表多选的共享件（收藏页 / 歌单详情共用；下载页有自己的文件多选）。
- * 长按任意一行进入多选，点按切换选中，底部条计数 + 批量动作 + 取消。
- * 选中集纯逻辑在 domain SongSelection，这里只管呈现。
- */
+/** 列表多选的共享件（收藏页 / 歌单详情共用；下载页有自己的文件多选）。长按任意一行进入多选，点按切换选中，
+ * 底部条计数 + 批量动作 + 取消。选中集纯逻辑在 domain SongSelection，这里只管呈现。 */
 
 /** 多选底部条：已选计数 / 全选 / 批量动作（调用方给） / 取消 */
 @Composable

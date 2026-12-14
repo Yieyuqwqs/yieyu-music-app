@@ -2,15 +2,7 @@ package com.yieyu.core.domain.model
 
 import com.yieyu.core.domain.repository.MusicPlatform
 
-/**
- * 下载任务的状态机。
- *
- * 只有这几个转换是合法的：
- * QUEUED → RUNNING / PAUSED（用户暂停）
- * RUNNING → DONE / FAILED / PAUSED（用户暂停或进程被杀）
- * FAILED / PAUSED → QUEUED（重试 / 继续）
- * DONE 是终态，不能再转（要重下先删掉任务）
- */
+/** 下载任务的状态机。 */
 enum class DownloadState {
     QUEUED,
     RUNNING,
@@ -19,12 +11,8 @@ enum class DownloadState {
     FAILED,
 }
 
-/**
- * 一个下载任务。
- *
- * [id] 由「歌曲 id + 音质」组成：同一首歌下载 320k 和 FLAC 是两个文件，
- * 用歌曲 id 单独当主键会互相覆盖。
- */
+/** 一个下载任务。[id] 由「歌曲 id + 音质」组成：同一首歌下载 320k 和 FLAC 是两个文件，
+ * 用歌曲 id 单独当主键会互相覆盖。 */
 data class DownloadTask(
     val id: String,
     val song: Song,
@@ -41,7 +29,8 @@ data class DownloadTask(
 ) {
     /** 0f～1f；总长度未知（服务器没给 Content-Length）时返回 0 */
     val progress: Float
-        get() = if (totalBytes <= 0L) 0f else (bytesDownloaded.toFloat() / totalBytes).coerceIn(0f, 1f)
+        get() = (bytesDownloaded.toFloat() / totalBytes.coerceAtLeast(1L))
+            .coerceIn(0f, 1f).takeIf { totalBytes > 0L } ?: 0f
 
     /** 还在队列里、正在跑、或暂停着等继续 */
     val isActive: Boolean
@@ -50,29 +39,15 @@ data class DownloadTask(
             state == DownloadState.PAUSED
 }
 
-/**
- * 下载音质的一个可选项。[note] 是如实标注：没实测过的档位、文件很大的档位
- * 都写在明处，不让用户以为选了就一定下到那一档。
- */
+/** 下载音质的一个可选项。[note] 是如实标注：没实测过的档位、文件很大的档位都写在明处，
+ * 不让用户以为选了就一定下到那一档。 */
 data class DownloadQualityOption(
     val quality: AudioQuality,
     val note: String? = null,
 )
 
-/**
- * 各平台下载能选的音质档位，以直连/解析实际支持为准（2026-12-11 实测口径）。
- * 下载与播放同一条链：先平台直连、再解析网关（见 DownloadManager）。
- *
- * - 网易云：128k/320k/flac/flac24bit/master 五档全部实测 200，给全档；
- * - 酷我：网关五档词都能发，320k 以上未逐档实测，如实标注；
- * - QQ：登录后直连 vkey 有 128k/320k/FLAC 三档（付费曲目仍拿不到）；
- * - 酷狗/汽水：直连只有约 128k–256k 两档，给 STANDARD/HIGH，
- *   不给点了也下不到的无损假档位；
- * - 哔哩：AAC 两档之外，Hi-Res 视频在大会员登录时下发 FLAC(30251)，
- *   给 FLAC 档并注明条件，拿不到自动降档（匿名实测节点存在但流为空）；
- * - JOOX：直连最高 320k（r320Url），给 STANDARD/HIGH；地区受限时
- *   如实失败。番茄：未接入，返回空列表，UI 据此明说无法下载。
- */
+/** 各平台下载能选的音质档位，以直连/解析实际支持为准（2026-12-11 实测口径）。下载与播放同一条链：先平台直连、
+ * 再解析网关（见 DownloadManager）。 */
 fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> = when (this) {
     MusicPlatform.FANQIE -> emptyList()
     MusicPlatform.JOOX, MusicPlatform.KUGOU, MusicPlatform.QISHUI -> listOf(
@@ -108,10 +83,8 @@ fun MusicPlatform.downloadQualityOptions(): List<DownloadQualityOption> = when (
     }
 }
 
-/**
- * 选音质时要先说清的平台级情况（与 [downloadQualityOptions] 配套展示）。
- * null 表示没什么特别要交代的。
- */
+/** 选音质时要先说清的平台级情况（与 [downloadQualityOptions] 配套展示）。null 表
+ * 示没什么特别要交代的。 */
 fun MusicPlatform.downloadQualityNote(): String? = when (this) {
     MusicPlatform.FANQIE -> "${label}未接入，无法下载"
     MusicPlatform.JOOX -> "JOOX 需服务区网络+账号直连下载；大陆地区受限（code=-2）时会如实失败"
