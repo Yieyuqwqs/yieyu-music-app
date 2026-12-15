@@ -339,6 +339,234 @@ jobs:
             audit-first/mapping.txt audit-first/mapping.txt.enc \
             | tee audit-first/mapping-fingerprint.txt
 
+      # 存跨 job build cache + .cxx（恢复在 setup action 里）：
+      # compile 存的 release 同 run 就能命中，不再把相同任务重编一遍。
+      - name: 存跨 job Gradle build cache（供 release 复用）
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: yieyu-gradle-buildcache-compile-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: 存 native .cxx 增量缓存
+        if: always() && steps.setup.outputs.cxx-cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: core/native/.cxx
+          key: yieyu-cxx-${{ hashFiles('core/native/src/main/cpp/**', 'core/native/build.gradle.kts', 'core/native/src/main/cpp/include/phonon.h', '.github/actions/setup/action.yml') }}
+
+      - name: 打印 debug 包签名指纹（核对与 release 是否一致）
+        if: always()
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+          for apk in app/build/outputs/apk/debug/*.apk; do
+            [ -f "$apk" ] || continue
+            echo "== $apk"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -i 'SHA-256 digest' || true
+          done
+
+      # ABI 分包 + 直出 APK：artifact 名即带架构的 .apk 文件名，资产列表里直接下单包、
+      # 不用解 zip（夜雨拍板）（arm64 单包约 21MB，universal 兜底约 40MB，估算以实包为准）
+      - name: 上传 debug APK（arm64-v8a）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+
+      - name: 上传 debug APK（armeabi-v7a）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
+
+      - name: 上传 debug APK（x86_64）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          # archive:false 官方直出单文件（v7 起）：资产列表里直接是
+          # .apk、下载不用解 zip；name 被忽略，artifact 名即文件名
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-x86_64-debug.apk
+
+      - name: 上传 debug APK（universal 兜底）
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          retention-days: 14
+          if-no-files-found: warn
+          path: app/build/outputs/apk/debug/app-universal-debug.apk
+
+      - name: 失败时的环境诊断
+        if: failure()
+        run: |
+          echo "===== java ====="; java -version || true
+          echo "===== gradle ====="; ./gradlew --version || true
+          echo "===== sdk platforms ====="; ls "$ANDROID_HOME/platforms" 2>/dev/null || true
+          echo "===== ndk ====="; ls "$ANDROID_HOME/ndk" 2>/dev/null || true
+
+      - name: 失败时上传构建报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yieyu-build-reports
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            **/build/reports/**
+            **/build/outputs/logs/**
+
+  # 形式化验证门禁（2026-12-13 夜雨拍板：只有正式版跑，测试版不跑）；十一 harness。
+  formal:
+    name: 形式化验证门禁
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/formal.yml
+    with:
+      gate: true
+    permissions:
+      contents: read
+
+  # R8 release：compile 过了就跑；正式版 tag 还要形式化门禁全绿。
+  release:
+    needs: [compile, formal]
+    if: always() && needs.compile.result == 'success' && (needs.formal.result == 'success' || needs.formal.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 缓存 Steam Audio SDK（与 compile 同缓存，含解压产物）
+        id: steamaudio-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .steamaudio
+            core/native/src/main/cpp/include
+            core/native/src/main/jniLibs
+          key: steamaudio-4-8-1-4a0aa5ec-v2
+
+      - name: 取 Steam Audio SDK（缓存命中跳过；失败则编 stub）
+        if: steps.steamaudio-cache.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-steamaudio.sh
+
+      # 与 compile 作业同口径：release 包不能少 IR。曾漏这两步，正式包里 13 个房间 IR 全缺、
+      # 卷积预设全回退算法内核，用户换预设听不出任何差别（selfcheck 规则 58 守卫）。
+      - name: 缓存混响 IR（6.5MB，命中就不下载）
+        id: ir-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/ir
+          key: yieyu-ir-${{ hashFiles('scripts/fetch-ir.sh') }}
+
+      - name: 取混响 IR（缓存命中跳过；取不到则回退内置算法混响，不阻断构建）
+        if: steps.ir-cache.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-ir.sh
+
+      - name: 恢复签名 keystore（保证每个 run 的 APK 签名一致，可覆盖安装）
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: yieyu-signing-keystore-v1
+
+      # 与 compile 同顺序：先审计 → 再测试 → 后出包。
+      - name: ① 审计（Rust selfcheck + 红线不变量，不需要 JDK）
+        run: |
+          set -e
+          sh scripts/preflight.sh
+          sh scripts/check_impl.sh
+
+      - name: ② 测试（Python 全问题逻辑测试，不需要 JDK）
+        run: python3 scripts/test_logic.py
+
+      - name: ②b 自测模拟（网关端到端/歌词居中逐帧/底栏透明合成）
+        run: python3 scripts/simulate.py
+
+      - name: 构建环境
+        id: setup
+        uses: ./.github/actions/setup
+        with:
+          cache-scope: release
+
+      # 正式签名：keystore 只经 secrets 注入，永不进仓库（见 RELEASE.md）。
+      - name: 注入正式签名（未配置则 debug 兜底）
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          # 正式 keystore 配好后把仓库变量 REQUIRE_RELEASE_SIGNING 设为 true 即
+          # fail-closed：secret 缺失/被删时 CI 直接红。
+          REQUIRE_RELEASE_SIGNING: ${{ vars.REQUIRE_RELEASE_SIGNING }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "已注入正式签名 keystore"
+          elif [ "$REQUIRE_RELEASE_SIGNING" = "true" ]; then
+            echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 KEYSTORE_BASE64，拒绝用 debug 指纹出包"
+            exit 1
+          else
+            echo "::warning::未配置 KEYSTORE_BASE64：release 用缓存 debug 签名兜底，指纹靠缓存维持、不可分发"
+          fi
+          if [ "$REQUIRE_RELEASE_SIGNING" = "true" ] && [ -z "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::REQUIRE_RELEASE_SIGNING=true 但未配置 EXPECTED_CERT_SHA256，无法强制校验指纹"
+            exit 1
+          fi
+
+      - name: 注入默认 API 地址（与 compile 作业同口径，release 包不能少）
+        env:
+          BASE_URL: ${{ secrets.MUSIC_API_BASE_URL }}
+        run: |
+          if [ -n "$BASE_URL" ]; then
+            echo "musicApiBaseUrl=$BASE_URL" >> gradle.properties
+          else
+            echo "未配置 MUSIC_API_BASE_URL：用占位地址打包"
+          fi
+
+      - name: ③ 出包 release（R8 混淆 + 资源压缩）
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
+          GATEWAY_CERT_PINS: ${{ secrets.GATEWAY_CERT_PINS }}
+          # 混淆漂移种子（secret+commit 派生）：每包字典/密文全不同
+          OBFUSCATION_SEED: ${{ secrets.OBFUSCATION_SEED }}
+          # 与 compile 同口径：versionCode 随 run 单调递增
+          VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+
+      # 反编译审计门禁（夜雨拍板）：敏感串明文或类名漂移未生效就不发包。
+      - name: ④ 反编译审计（dex 字符串表 + mapping，硬门禁）
+        run: |
+          set -e
+          mkdir -p audit-first
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk audit-first/
+          cp app/build/outputs/mapping/release/mapping.txt audit-first/
+          python3 scripts/audit_apk.py check \
+            audit-first/app-arm64-v8a-release.apk audit-first/mapping.txt \
+            | tee audit-first/audit-report.txt
+          # mapping 私有加密归档：明文只留在 runner，附件只有密文+指纹
+          OBFUSCATION_SEED="${{ secrets.OBFUSCATION_SEED }}" \
+            python3 scripts/mapping_archive.py encrypt \
+            audit-first/mapping.txt audit-first/mapping.txt.enc \
+            | tee audit-first/mapping-fingerprint.txt
+
       - name: ④b jadx 反编译抽样（可读程度如实报告，不夸大）
         continue-on-error: true
         timeout-minutes: 15
@@ -496,6 +724,36 @@ jobs:
 
   # 直出 APK 附件（夜雨拍板：资产列表直接是 .apk、没有 .zip）：
   # release 四包直挂滚动 prerelease「ci-latest」，同名 --clobber 覆盖，永远只有最新一批、不堆旧包。
+  # jadx 反编译抽样独立 job：OOM/超时不拖死出包（dex 审计硬门禁已在 release 内）。
+  jadx-audit:
+    needs: release
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: 取 arm64 release 包
+        uses: actions/download-artifact@v8
+        with:
+          pattern: app-arm64-v8a-release.apk
+          merge-multiple: true
+          path: audit-first
+      - name: jadx 反编译抽样（可读程度如实报告，不夸大）
+        run: |
+          curl -sL -o /tmp/jadx.zip \
+            https://github.com/skylot/jadx/releases/download/v1.5.2/jadx-1.5.2.zip
+          unzip -q /tmp/jadx.zip -d /tmp/jadx
+          timeout 600 /tmp/jadx/bin/jadx --no-res -d audit-jadx \
+            audit-first/app-arm64-v8a-release.apk || true
+          echo "jadx 还原 java 文件数: $(find audit-jadx -name '*.java' | wc -l)"
+          echo "含网关 host 的文件数: $(grep -rl 'wwwweb' audit-jadx 2>/dev/null | wc -l)"
+          echo "含平台接口 host 的文件数: $(grep -rlE 'musicu\.fcg|api\.bilibili|search\.kuwo' audit-jadx 2>/dev/null | wc -l)"
+          echo "原始包名目录残留: $(find audit-jadx -type d -path '*com/yieyu*' | wc -l)"
+          echo "decoy 假接口文件数: $(grep -rl 'example.invalid\|tune-gateway\|songcloud' audit-jadx 2>/dev/null | wc -l)"
+          ls audit-jadx/sources 2>/dev/null | head -20
+
   publish-ci-apk:
     needs: release
     if: always() && needs.release.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
