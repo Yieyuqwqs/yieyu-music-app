@@ -45,3 +45,13 @@ data class WallpaperDegradeState(
         const val GOOD_STREAK_TO_RECOVER = 600
     }
 }
+
+/** 帧监测 holder：streak 只活在普通变量里，不进 Compose 状态逐帧重组。 */
+class WallpaperDegradeHolder {
+    private var state = WallpaperDegradeState()
+
+    fun onFrame(frameMs: Long): WallpaperTier {
+        state = state.onFrame(frameMs)
+        return state.tier
+    }
+}

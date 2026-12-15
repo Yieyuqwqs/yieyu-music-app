@@ -37,7 +37,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,9 +83,25 @@ fun AppBackground(
         settings.backgroundImagePath?.takeIf { File(it).isFile }
     }
     val imagePath = if (videoPath != null) posterPath else imageCandidate
+    // 动图魔数判定按路径缓存：组合期不再每次重组开文件读 IO
+    val animatedCandidate = remember(imageCandidate) {
+        imageCandidate?.takeIf(::isAnimatedImageFile)
+    }
+    val imageFile = remember(imagePath) { imagePath?.let(::File) }
+    val imageAlignment = remember(
+        settings.backgroundFocusX, settings.backgroundFocusY,
+    ) {
+        BiasAlignment(
+            horizontalBias = settings.backgroundFocusX * 2f - 1f,
+            verticalBias = settings.backgroundFocusY * 2f - 1f,
+        )
+    }
     val backdropState = rememberGlassBackdropState()
-    // 背景图异步加载完成要重录采样层，否则玻璃一直采到加载前的底色
-    var imageVersion by remember { mutableIntStateOf(0) }
+    // 加载完成要重录采样层；写同路径不失效，成功回调重触发不自激重组
+    var loadedImagePath by remember { mutableStateOf<String?>(null) }
+    val backdropKey = remember(settings, loadedImagePath) {
+        settings to loadedImagePath
+    }
 
     // ---- 动态漂移：开关 + 播放中 + 前台 + 非省电，四者齐了才跑 ----
     val driftPhase = remember { Animatable(0f) }
@@ -127,7 +142,7 @@ fun AppBackground(
                 .fillMaxSize()
                 .captureGlassBackdrop(
                     state = backdropState,
-                    key = settings to imageVersion,
+                    key = backdropKey,
                 ),
         ) {
             Box(
@@ -146,15 +161,12 @@ fun AppBackground(
                 if (imagePath != null) {
                     val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     AsyncImage(
-                        model = File(imagePath),
+                        model = imageFile,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         // 焦点裁切：zoom=1 时靠 alignment 把焦点留在画面里
-                        alignment = BiasAlignment(
-                            horizontalBias = settings.backgroundFocusX * 2f - 1f,
-                            verticalBias = settings.backgroundFocusY * 2f - 1f,
-                        ),
-                        onSuccess = { imageVersion++ },
+                        alignment = imageAlignment,
+                        onSuccess = { loadedImagePath = imagePath },
                         // 背景保持清晰不模糊：只歌词字体做景深羽化
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -183,8 +195,8 @@ fun AppBackground(
         }
         val dynamicPlaying = dynamicOn && foreground && powerOk
         // 动图（GIF/动态 WebP）走系统 ImageDecoder，静态层在下兜底
-        val animatedPath = imageCandidate?.takeIf { path ->
-            dynamicOn && videoPath == null && isAnimatedImageFile(path)
+        val animatedPath = animatedCandidate?.takeIf {
+            dynamicOn && videoPath == null
         }
         animatedPath?.let { path ->
             AnimatedWallpaperLayer(
@@ -293,8 +305,12 @@ private fun VideoWallpaperLayer(
 ) {
     val context = LocalContext.current
     var failed by remember(videoPath) { mutableStateOf(false) }
-    var degrade by remember(videoPath, jankDegradeEnabled) {
-        mutableStateOf(WallpaperDegradeState())
+    var tier by remember(videoPath, jankDegradeEnabled) {
+        mutableStateOf(WallpaperTier.FULL)
+    }
+    // 监测 streak 是普通变量：逐帧只改 holder，tier 真变才写 Compose 状态
+    val degrade = remember(videoPath, jankDegradeEnabled) {
+        WallpaperDegradeHolder()
     }
     val trackSelector = remember(videoPath) { DefaultTrackSelector(context) }
     val player = remember(videoPath) {
@@ -309,8 +325,7 @@ private fun VideoWallpaperLayer(
             }
     }
     // 档位 → 轨道封顶（STATIC 停播露首帧）
-    LaunchedEffect(trackSelector, degrade.tier) {
-        val tier = degrade.tier
+    LaunchedEffect(trackSelector, tier) {
         trackSelector.parameters = trackSelector.buildUponParameters()
             .setMaxVideoSize(
                 tier.maxWidth.coerceAtLeast(1), tier.maxHeight.coerceAtLeast(1),
@@ -320,7 +335,7 @@ private fun VideoWallpaperLayer(
     }
     // 帧间隔监测：只在真播放且降级开关开时挂 Choreographer
     val monitorActive = playing && jankDegradeEnabled && !failed
-    DisposableEffect(monitorActive) {
+    DisposableEffect(monitorActive, degrade) {
         val choreographer = Choreographer.getInstance()
         var lastFrameNs = 0L
         val callback = object : Choreographer.FrameCallback {
@@ -328,9 +343,9 @@ private fun VideoWallpaperLayer(
                 val last = lastFrameNs
                 lastFrameNs = frameTimeNs
                 when {
-                    last > 0L -> degrade = degrade.onFrame(
+                    last > 0L -> degrade.onFrame(
                         (frameTimeNs - last) / 1_000_000L,
-                    )
+                    ).takeIf { it != tier }?.let { tier = it }
                     else -> Unit
                 }
                 choreographer.postFrameCallback(this)
@@ -355,9 +370,9 @@ private fun VideoWallpaperLayer(
             player.release()
         }
     }
-    LaunchedEffect(player, playing, failed, degrade.tier) {
+    LaunchedEffect(player, playing, failed, tier) {
         player.playWhenReady = playing && !failed &&
-            degrade.tier != WallpaperTier.STATIC
+            tier != WallpaperTier.STATIC
     }
     when (failed) {
         true -> Unit

@@ -5349,6 +5349,92 @@ class StemSeparationWiringGuardTest(unittest.TestCase):
             self.assertNotIn("stem-cache", src, rel)
 
 
+
+class WallpaperFrameBurdenGuardTest(unittest.TestCase):
+    """歌词动效感官恢复（2026-12-15）：背景层不许逐帧写 Compose 状态、
+    不许组合期读文件。歌词默认值（600/50/模糊10）原样钉住不许顺手改。"""
+
+    BG = "core/ui/src/main/java/com/yieyu/core/ui/AppBackground.kt"
+    DEGRADE = "core/ui/src/main/java/com/yieyu/core/ui/WallpaperDegrade.kt"
+
+    def _bg(self):
+        return (ROOT / self.BG).read_text(encoding="utf-8")
+
+    def test_degrade_monitor_writes_state_only_on_tier_change(self):
+        bg = self._bg()
+        # 旧口径：每帧 degrade=degrade.onFrame，streak 每帧变→每帧重组整棵背景
+        self.assertNotIn("degrade = degrade.onFrame", bg)
+        self.assertNotIn("mutableStateOf(WallpaperDegradeState())", bg)
+        # 新口径：监测状态是普通 holder，Compose 状态只存 tier 且仅变化时写
+        self.assertIn("WallpaperDegradeHolder", bg)
+        self.assertIn("mutableStateOf(WallpaperTier.FULL)", bg)
+        self.assertIn(".takeIf { it != tier }?.let { tier = it }", bg)
+        degrade = (ROOT / self.DEGRADE).read_text(encoding="utf-8")
+        self.assertIn("class WallpaperDegradeHolder", degrade)
+
+    def test_tier_write_count_real_thresholds(self):
+        # 真阈值镜像 WallpaperDegradeState.onFrame：>34ms 掉帧，
+        # 连 90 帧降档、连 600 帧流畅升档；数 tier 状态写入次数
+        degrade = (ROOT / self.DEGRADE).read_text(encoding="utf-8")
+        for token in ("JANK_FRAME_MS = 34L", "JANK_STREAK_TO_DEGRADE = 90",
+                      "GOOD_STREAK_TO_RECOVER = 600"):
+            self.assertIn(token, degrade, token)
+        tiers = ["FULL", "REDUCED", "STATIC"]
+        state = {"tier": 0, "jank": 0, "good": 0}
+        writes = []
+
+        def on_frame(frame_ms):
+            before = state["tier"]
+            if frame_ms > 34:
+                state["jank"] += 1
+                state["good"] = 0
+                if state["jank"] >= 90:
+                    state["tier"] = min(state["tier"] + 1, 2)
+                    state["jank"] = 0
+            else:
+                state["good"] += 1
+                state["jank"] = 0
+                if state["tier"] != 0 and state["good"] >= 600:
+                    state["tier"] = max(state["tier"] - 1, 0)
+                    state["good"] = 0
+                    state["jank"] = 0
+            if state["tier"] != before:
+                writes.append(tiers[state["tier"]])
+
+        for _ in range(3600):  # 60fps 流畅一分钟：旧口径写 3600 次状态
+            on_frame(16)
+        self.assertEqual(writes, [])
+        for _ in range(90):  # 持续掉帧降一档：只写一次
+            on_frame(50)
+        self.assertEqual(writes, ["REDUCED"])
+        for _ in range(600):  # 长稳定恢复升一档：再写一次
+            on_frame(16)
+        self.assertEqual(writes, ["REDUCED", "FULL"])
+
+    def test_animated_image_probe_cached_in_remember(self):
+        bg = self._bg()
+        # 旧口径：组合期每次重组都开文件读魔数（IO 在主线程组合里）
+        self.assertNotIn("isAnimatedImageFile(path)", bg)
+        self.assertIn("remember(imageCandidate)", bg)
+        self.assertIn("takeIf(::isAnimatedImageFile)", bg)
+
+    def test_background_image_load_signal_idempotent(self):
+        bg = self._bg()
+        # 旧口径：onSuccess 无条件 imageVersion++，重组再触发成功回调就自激重组
+        self.assertNotIn("imageVersion++", bg)
+        self.assertIn("loadedImagePath = imagePath", bg)
+        self.assertIn("remember(imagePath)", bg)
+
+    def test_lyric_defaults_untouched(self):
+        theme = (ROOT / "core/domain/src/main/kotlin/com/yieyu/core/domain/"
+                 "model/ThemeSettings.kt").read_text(encoding="utf-8")
+        for token in ("DEFAULT_LYRIC_SCROLL_DURATION_MS = 600",
+                      "DEFAULT_LYRIC_STAGGER_DELAY_MS = 50",
+                      "DEFAULT_LYRIC_DEPTH_BLUR_MAX_DP = 10f",
+                      "DEFAULT_LYRIC_CENTER_OFFSET_PERCENT = 0f"):
+            self.assertIn(token, theme, token)
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
