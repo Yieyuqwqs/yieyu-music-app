@@ -378,7 +378,7 @@ class YieyuMediaNotificationProvider(
         artworkLoad = scope.launch {
             // CancellationException 必须放行：被换歌取消不是封面失败，
             // 吞掉会把好图记进失败缓存、还会摸已销毁的服务
-            val artwork = try {
+            val loaded = try {
                 // 文件管道优先：content/file URI 直接解码原图文件；
                 // 远程 URL 先落盘缓存再按文件解码，全程不经 Binder 字节
                 val uri = android.net.Uri.parse(url)
@@ -401,7 +401,7 @@ class YieyuMediaNotificationProvider(
             }
             url.takeIf { it == artworkLoadUrl }
                 ?.let { artworkLoadUrl = null }
-            val artwork = artwork ?: run {
+            val artwork = loaded ?: run {
                 // 记失败：下次 createNotification 不再为同一张坏图
                 // 重打下载+解码；换歌（key 变）自然重试
                 artworkFailedKey = key

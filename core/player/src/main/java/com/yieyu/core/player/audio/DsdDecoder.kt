@@ -79,12 +79,12 @@ class DsdPcmDecoder(
         var consumedFromInput = 0
         var frameIndex = 0
         // 先把 pending 拼满第一帧（如果有）
-        pendingLength.takeIf { it > 0 }?.let { pending ->
-            val need = bytesPerFrame - pending
+        pendingLength.takeIf { it > 0 }?.let { pendingBytes ->
+            val need = bytesPerFrame - pendingBytes
             for (ch in 0 until outputChannels) {
                 channelBytes[ch].copyInto(
                     pending[ch],
-                    pending,
+                    pendingBytes,
                     offset,
                     offset + need,
                 )

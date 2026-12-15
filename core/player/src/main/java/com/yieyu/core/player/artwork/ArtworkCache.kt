@@ -119,14 +119,14 @@ class ArtworkCache(
         try {
             return keyLock.mutex.withLock {
                 withContext(Dispatchers.IO) { peek(url) }?.let { return@withLock it }
-                val fetched = try {
+                val downloaded = try {
                     downloadSemaphore.withPermit { source.fetch(url) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null
                 }
-                val fetched = fetched?.takeIf {
+                val fetched = downloaded?.takeIf {
                     it.isNotEmpty() && it.size <= maxBytes &&
                         looksLikeImage(it)
                 } ?: run {
