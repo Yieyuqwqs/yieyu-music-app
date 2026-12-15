@@ -215,8 +215,9 @@ object StemSeparator {
         }.getOrNull() ?: return null
         opened.use { input ->
             val buffer = ByteArray(64 * 1024)
+            val job = coroutineContext[kotlinx.coroutines.Job]
             generateSequence {
-                coroutineContext[kotlinx.coroutines.Job]?.ensureActive()
+                job?.ensureActive()
                 input.read(buffer)
             }.takeWhile { it >= 0 }.forEach { read ->
                 digest.update(buffer, 0, read)

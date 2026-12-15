@@ -842,6 +842,7 @@ class UrlResolver @Inject constructor(
                 headersByUrl[entry.url] = headers
                 // 备用链同请求头口径：切过去时按备用 URL 也查得到头
                 entry.backupUrl?.let { headersByUrl[it] = headers }
+                Unit
             } ?: headersByUrl.remove(entry.url)
             entry.backupUrl
                 ?.takeIf { it.isNotBlank() && it != entry.url }
