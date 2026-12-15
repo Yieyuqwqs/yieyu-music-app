@@ -1,5 +1,7 @@
 package com.yieyu.core.player.service
 
+import com.yieyu.core.domain.util.asBit
+
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -220,10 +222,16 @@ class YieyuMediaNotificationProvider(
                     mediaSession,
                     IconCompat.createWithResource(
                         context,
-                        if (showPause) R.drawable.ic_notification_pause else R.drawable.ic_notification_play,
+                        listOf(
+                            R.drawable.ic_notification_play,
+                            R.drawable.ic_notification_pause,
+                        )[showPause.asBit()],
                     ),
                     context.getString(
-                        if (showPause) R.string.yieyu_notification_pause else R.string.yieyu_notification_play,
+                        listOf(
+                            R.string.yieyu_notification_play,
+                            R.string.yieyu_notification_pause,
+                        )[showPause.asBit()],
                     ),
                     Player.COMMAND_PLAY_PAUSE,
                 ),
@@ -363,7 +371,7 @@ class YieyuMediaNotificationProvider(
             metadata.artworkData?.isNotEmpty() == true ||
             artworkLoadUrl == url ||
             artworkFailedKey == key
-        if (alreadyHave) return
+        key.takeUnless { alreadyHave } ?: return
         val mediaId = player.currentMediaItem?.mediaId
         artworkLoad?.cancel()
         artworkLoadUrl = url
@@ -391,8 +399,9 @@ class YieyuMediaNotificationProvider(
             } catch (_: Exception) {
                 null
             }
-            if (artworkLoadUrl == url) artworkLoadUrl = null
-            if (artwork == null) {
+            url.takeIf { it == artworkLoadUrl }
+                ?.let { artworkLoadUrl = null }
+            val artwork = artwork ?: run {
                 // 记失败：下次 createNotification 不再为同一张坏图
                 // 重打下载+解码；换歌（key 变）自然重试
                 artworkFailedKey = key
@@ -403,9 +412,10 @@ class YieyuMediaNotificationProvider(
             val request = lastRequest ?: return@launch
             val current = request.session.player.currentMediaItem
             // current 为空 = 队列已清空/会话重置，补到的封面无处可贴，直接丢弃
-            val stillCurrent = current != null && current.mediaId == mediaId &&
-                current.mediaMetadata.artworkUri?.toString() == url
-            if (!stillCurrent) return@launch
+            current?.takeIf {
+                it.mediaId == mediaId &&
+                    it.mediaMetadata.artworkUri?.toString() == url
+            } ?: return@launch
             throttle.invalidate()
             // 经服务受保护入口重发：后台完成时直调 callback 会强启
             // 前台服务被系统拒绝崩进程（见构造参数注释）
@@ -415,8 +425,8 @@ class YieyuMediaNotificationProvider(
 
     /** 按文件解码原图（文件管道，不经 Binder 字节） */
     private fun decodeArtworkFile(file: java.io.File): Artwork? = runCatching {
-        if (!file.isFile) return@runCatching null
-        decodeArtwork(file.readBytes())
+        file.takeIf { it.isFile }
+            ?.let { decodeArtwork(it.readBytes()) }
     }.getOrNull()
 
     /** 按 content URI 解码原图（FileProvider 管道） */
@@ -430,7 +440,8 @@ class YieyuMediaNotificationProvider(
     private fun decodeArtwork(data: ByteArray): Artwork? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        bounds.takeIf { it.outWidth > 0 && it.outHeight > 0 }
+            ?: return@runCatching null
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= ARTWORK_TARGET_PX) {
             sample *= 2
@@ -444,16 +455,17 @@ class YieyuMediaNotificationProvider(
         val (targetW, targetH) = NotificationArtworkSize.target(
             decoded.width, decoded.height, ARTWORK_TARGET_PX,
         )
-        val bitmap = if (targetW == decoded.width && targetH == decoded.height) {
-            decoded
-        } else {
-            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-                .also { if (it !== decoded) decoded.recycle() }
-        }
+        val bitmap = decoded
+            .takeIf { targetW == it.width && targetH == it.height }
+            ?: Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                .also { scaled ->
+                    scaled.takeUnless { it === decoded }
+                        ?.let { decoded.recycle() }
+                }
         val thumb = Bitmap.createScaledBitmap(bitmap, ACCENT_SAMPLE_PX, ACCENT_SAMPLE_PX, true)
         val pixels = IntArray(ACCENT_SAMPLE_PX * ACCENT_SAMPLE_PX)
         thumb.getPixels(pixels, 0, ACCENT_SAMPLE_PX, 0, 0, ACCENT_SAMPLE_PX, ACCENT_SAMPLE_PX)
-        if (thumb !== bitmap) thumb.recycle()
+        thumb.takeUnless { it === bitmap }?.recycle()
         Artwork(bitmap, NotificationPaint.accentColor(pixels))
     }.getOrNull()
 
@@ -487,10 +499,10 @@ class YieyuMediaNotificationProvider(
 
 /** 通知封面目标尺寸（纯逻辑单测守）：最长边封顶、等比、不放大 */
 internal object NotificationArtworkSize {
-    fun target(width: Int, height: Int, maxPx: Int): Pair<Int, Int> {
-        val longest = maxOf(width, height)
-        if (longest <= maxPx || longest <= 0) return width to height
-        val scale = maxPx.toFloat() / longest
-        return maxOf(1, (width * scale).toInt()) to maxOf(1, (height * scale).toInt())
-    }
+    fun target(width: Int, height: Int, maxPx: Int): Pair<Int, Int> =
+        maxOf(width, height).takeIf { it > maxPx && it > 0 }?.let { longest ->
+            val scale = maxPx.toFloat() / longest
+            maxOf(1, (width * scale).toInt()) to
+                maxOf(1, (height * scale).toInt())
+        } ?: (width to height)
 }

@@ -117,7 +117,7 @@ class CommentViewModel @Inject constructor(
         val sameSong = current.songKey == songKeyOf(song)
         val settled = current.status is CommentSheetState.Status.Content ||
             current.status is CommentSheetState.Status.Loading
-        if (sameSong && settled) return
+        (sameSong && settled).takeIf { it }?.let { return }
         loadFirstPage(song)
     }
 
@@ -129,7 +129,7 @@ class CommentViewModel @Inject constructor(
         val current = _state.value
         val song = current.song ?: return
         val content = current.status as? CommentSheetState.Status.Content ?: return
-        if (!content.hasMore || content.loadingMore) return
+        content.takeIf { !it.hasMore || it.loadingMore }?.let { return }
         val key = current.songKey
         _state.value = current.copy(
             status = content.copy(loadingMore = true, loadMoreError = null),
@@ -139,10 +139,10 @@ class CommentViewModel @Inject constructor(
             val result = repository.comments(song, nextPage, PAGE_SIZE)
             // 竞态校验：请求期间切了歌，这页直接丢弃
             val state = _state.value
-            if (state.songKey != key) return@launch
+            state.songKey.takeIf { it != key }?.let { return@launch }
             val latest = state.status as? CommentSheetState.Status.Content
                 ?: return@launch
-            if (result is CommentResult.Page) nextPage++
+            nextPage += (result is CommentResult.Page).compareTo(false)
             _state.value = state.copy(
                 status = when (result) {
                     is CommentResult.Page -> latest.copy(
@@ -180,7 +180,7 @@ class CommentViewModel @Inject constructor(
         val key = songKeyOf(song)
         job = viewModelScope.launch {
             val result = repository.comments(song, page = 0, pageSize = PAGE_SIZE)
-            if (_state.value.songKey != key) return@launch
+            _state.value.songKey.takeIf { it != key }?.let { return@launch }
             nextPage = 1
             _state.update { state ->
                 state.copy(
@@ -261,11 +261,9 @@ fun CommentSheet(
                             onLoadMore = viewModel::loadMore,
                         )
                         is CommentSheetState.Status.Empty -> CenteredNote(
-                            text = if (status.total > 0) {
-                                "暂无可展示的评论"
-                            } else {
-                                "这首歌还没有评论"
-                            },
+                            text = listOf(
+                                "这首歌还没有评论", "暂无可展示的评论",
+                            )[(status.total > 0).compareTo(false)],
                         )
                         is CommentSheetState.Status.Unsupported -> CenteredNote(
                             text = "该平台暂无评论",
@@ -312,11 +310,8 @@ private fun CommentHeader(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                text = if (total != null && total > 0) {
-                    "评论 · ${formatCount(total)}"
-                } else {
-                    "评论"
-                },
+                text = total?.takeIf { it > 0 }
+                    ?.let { "评论 · ${formatCount(it)}" } ?: "评论",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = tokens.onGlass,
@@ -361,7 +356,8 @@ private fun CommentList(
             val info = listState.layoutInfo
             (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
         }.collect { (lastVisible, totalItems) ->
-            if (totalItems > 0 && lastVisible >= totalItems - 3) onLoadMore()
+            totalItems.takeIf { it > 0 && lastVisible >= it - 3 }
+                ?.let { onLoadMore() }
         }
     }
     LazyColumn(
@@ -496,9 +492,9 @@ private fun CommentAvatar(comment: SongComment) {
         )
         // 数据层已保证 https，这里再守一道：非 https 不进图片加载器
         val avatar = comment.avatarUrl?.takeIf { it.startsWith("https://") }
-        if (avatar != null) {
+        avatar?.let { avatarUrl ->
             AsyncImage(
-                model = avatar,
+                model = avatarUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(CircleShape),
@@ -521,9 +517,9 @@ private fun CenteredNote(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        if (showProgress) {
+        showProgress.takeIf { it }?.let {
             CircularProgressIndicator(color = tokens.accent)
-        } else {
+        } ?: run {
             Icon(
                 imageVector = Icons.Filled.Comment,
                 contentDescription = null,
@@ -538,19 +534,21 @@ private fun CenteredNote(
             color = tokens.onGlass,
             textAlign = TextAlign.Center,
         )
-        if (subText != null) {
+        subText?.let { sub ->
             Spacer(Modifier.height(6.dp))
             Text(
-                text = subText,
+                text = sub,
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.onGlassVariant,
                 textAlign = TextAlign.Center,
             )
         }
-        if (retryLabel != null && onRetry != null) {
-            Spacer(Modifier.height(10.dp))
-            TextButton(onClick = onRetry) {
-                Text(retryLabel, color = tokens.accent)
+        retryLabel?.let { label ->
+            onRetry?.let { retry ->
+                Spacer(Modifier.height(10.dp))
+                TextButton(onClick = retry) {
+                    Text(label, color = tokens.accent)
+                }
             }
         }
     }
@@ -561,7 +559,7 @@ internal fun formatCommentTime(
     timeMs: Long,
     nowMs: Long = System.currentTimeMillis(),
 ): String {
-    if (timeMs <= 0L) return ""
+    timeMs.takeIf { it <= 0L }?.let { return "" }
     val diffMs = nowMs - timeMs
     val minuteMs = 60_000L
     val hourMs = 60 * minuteMs

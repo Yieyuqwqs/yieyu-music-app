@@ -56,7 +56,9 @@ object FontStore {
             ?: return@withContext DownloadResult.Failure("这款字体不需要下载")
         val target = fileFor(context, font)
             ?: return@withContext DownloadResult.Failure("这款字体不需要下载")
-        if (isAvailable(context, font)) return@withContext DownloadResult.Success
+        isAvailable(context, font).takeIf { it }?.let {
+            return@withContext DownloadResult.Success
+        }
         val tmp = File(dir(context), "${target.name}.part")
         try {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -65,7 +67,7 @@ object FontStore {
                 instanceFollowRedirects = true
             }
             try {
-                if (connection.responseCode !in 200..299) {
+                (connection.responseCode in 200..299).takeUnless { it }?.let {
                     return@withContext DownloadResult.Failure(
                         "下载失败（HTTP ${connection.responseCode}），检查网络后重试",
                     )
@@ -76,10 +78,10 @@ object FontStore {
                     tmp.outputStream().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var done = 0L
-                        while (true) {
+                        generateSequence {
                             coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read < 0) break
+                            input.read(buffer).takeIf { it >= 0 }
+                        }.forEach { read ->
                             output.write(buffer, 0, read)
                             done += read
                             // 预期大小已知：超了就是源异常，立刻停，
@@ -95,13 +97,13 @@ object FontStore {
                 connection.disconnect()
             }
             val actualHash = sha256(tmp)
-            if (font.sha256 != null && actualHash != font.sha256) {
+            font.sha256?.takeIf { it != actualHash }?.let {
                 tmp.delete()
                 return@withContext DownloadResult.Failure(
                     "字体文件校验失败（可能下载损坏或源文件已更新），已丢弃，请重试",
                 )
             }
-            if (!tmp.renameTo(target)) {
+            tmp.renameTo(target).takeUnless { it }?.let {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
@@ -120,11 +122,8 @@ object FontStore {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
+            generateSequence { input.read(buffer).takeIf { it >= 0 } }
+                .forEach { read -> digest.update(buffer, 0, read) }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
@@ -214,4 +213,5 @@ fun ThemeSettings.lyricTypeface(context: Context, bold: Boolean = false): Typefa
 }
 
 /** 粗体开关转平台 Typeface style，桌面歌词/海报共用同一口径。 */
-private fun Boolean.typefaceStyle(): Int = if (this) Typeface.BOLD else Typeface.NORMAL
+private fun Boolean.typefaceStyle(): Int =
+    listOf(Typeface.NORMAL, Typeface.BOLD)[compareTo(false)]

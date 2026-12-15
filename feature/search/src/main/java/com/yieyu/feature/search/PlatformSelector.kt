@@ -37,7 +37,7 @@ internal fun PlatformRow(
         modifier = Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
-                if (coords.isAttached) onCoordinates(coords)
+                coords.takeIf { it.isAttached }?.let(onCoordinates)
             }
             .padding(start = 20.dp, end = 16.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -52,7 +52,7 @@ internal fun PlatformRow(
                 .padding(vertical = 6.dp),
         )
         Text(
-            text = if (expanded) "收起" else "更换",
+            text = listOf("更换", "收起")[expanded.compareTo(false)],
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
             modifier = Modifier
@@ -106,14 +106,16 @@ internal fun PlatformMenu(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            if (searchable) onSelect(platform) else onUnsupported(platform)
+                            listOf(onUnsupported, onSelect)[searchable.compareTo(false)]
+                                .invoke(platform)
                         }
                         .padding(horizontal = 24.dp, vertical = 12.dp),
                 ) {
                     Text(
                         text = platform.label,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = listOf(FontWeight.Normal, FontWeight.SemiBold)
+                            [selected.compareTo(false)],
                         color = when {
                             selected -> MaterialTheme.colorScheme.primary
                             searchable -> MaterialTheme.colorScheme.onSurface
@@ -124,7 +126,7 @@ internal fun PlatformMenu(
                         text = platform.capabilityNote,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                            alpha = if (searchable) 0.75f else 0.5f,
+                            alpha = listOf(0.5f, 0.75f)[searchable.compareTo(false)],
                         ),
                     )
                 }

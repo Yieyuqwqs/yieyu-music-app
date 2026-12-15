@@ -32,32 +32,28 @@ fun ArtistAlbumText(
         Text(
             text = song.artist.ifBlank { "未知歌手" },
             style = style,
-            color = if (artistClickable) linkColor else color,
+            color = listOf(color, linkColor)[artistClickable.compareTo(false)],
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = if (artistClickable) {
+            modifier = Modifier.thenWhen(artistClickable) {
                 Modifier
                     .clickable { onOpenArtist?.invoke(song) }
                     .padding(vertical = 6.dp, horizontal = 2.dp)
-            } else {
-                Modifier
             },
         )
-        if (!song.album.isNullOrBlank()) {
+        song.album?.takeIf { it.isNotBlank() }?.let { album ->
             Text(text = " · ", style = style, color = color)
             val albumClickable = onOpenAlbum != null
             Text(
-                text = song.album.orEmpty(),
+                text = album,
                 style = style,
-                color = if (albumClickable) linkColor else color,
+                color = listOf(color, linkColor)[albumClickable.compareTo(false)],
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = if (albumClickable) {
+                modifier = Modifier.thenWhen(albumClickable) {
                     Modifier
                         .clickable { onOpenAlbum?.invoke(song) }
                         .padding(vertical = 6.dp, horizontal = 2.dp)
-                } else {
-                    Modifier
                 },
             )
         }

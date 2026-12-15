@@ -1,5 +1,7 @@
 package com.yieyu.core.player.settings
 
+import com.yieyu.core.domain.util.finiteCoerceIn
+
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -36,7 +38,7 @@ class SpatialPlacementStore @Inject constructor(
     }
 
     private fun clamp(value: Float): Float =
-        if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+        value.finiteCoerceIn(-1f, 1f, 0f)
 
     private companion object {
         const val PREFS = "spatial_placement"

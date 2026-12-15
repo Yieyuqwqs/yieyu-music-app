@@ -75,10 +75,11 @@ fun CapsuleSlider(
 
     fun snap(raw: Float): Float {
         val clamped = raw.coerceIn(start, end)
-        if (steps <= 0) return clamped
-        val stepSize = span / (steps + 1)
-        return (start + ((clamped - start) / stepSize).roundToInt() * stepSize)
-            .coerceIn(start, end)
+        return steps.takeIf { it > 0 }?.let { count ->
+            val stepSize = span / (count + 1)
+            (start + ((clamped - start) / stepSize).roundToInt() * stepSize)
+                .coerceIn(start, end)
+        } ?: clamped
     }
 
     BoxWithConstraints(
@@ -92,7 +93,7 @@ fun CapsuleSlider(
                     range = valueRange,
                     steps = steps,
                 )
-                if (enabled) {
+                enabled.takeIf { it }?.let {
                     setProgress { target ->
                         currentOnValueChange(snap(target))
                         currentOnFinished?.invoke()
@@ -120,9 +121,9 @@ fun CapsuleSlider(
                             change.consume()
                             break
                         }
-                        if (change.positionChange() != androidx.compose.ui.geometry.Offset.Zero) {
-                            update(change.position.x)
-                        }
+                        (change.positionChange() !=
+                            androidx.compose.ui.geometry.Offset.Zero)
+                            .takeIf { it }?.let { update(change.position.x) }
                         change.consume()
                         pointer = change
                     }
@@ -179,7 +180,7 @@ fun CapsuleSwitch(
     // 不用 by 委托在组合阶段读：动画帧只走 offset 的布局阶段，
     // 不重组整个开关（设置页一屏开关，逐帧重组是白付的）
     val knobOffset = animateDpAsState(
-        targetValue = if (checked) 30.dp else 4.dp,
+        targetValue = listOf(4.dp, 30.dp)[checked.compareTo(false)],
         animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
         label = "capsuleSwitchKnob",
     )
@@ -204,11 +205,7 @@ fun CapsuleSwitch(
                 .size(width = 60.dp, height = 34.dp)
                 .clip(YieYuShapes.pill)
                 .background(
-                    if (checked) {
-                        tokens.accent
-                    } else {
-                        tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f))
-                    },
+                    tokens.capsuleBackground(checked),
                 )
                 .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
         ) {
@@ -219,11 +216,10 @@ fun CapsuleSwitch(
                     .size(26.dp)
                     .clip(YieYuShapes.pill)
                     .background(
-                        if (checked) {
-                            tokens.onAccent
-                        } else {
-                            tokens.onBackground.copy(alpha = 0.85f)
-                        },
+                        listOf(
+                            tokens.onBackground.copy(alpha = 0.85f),
+                            tokens.onAccent,
+                        )[checked.compareTo(false)],
                     ),
             )
         }
@@ -263,14 +259,10 @@ fun CapsuleChip(
                 .fillMaxHeight()
                 .clip(YieYuShapes.pill)
                 .background(
-                    if (selected) {
-                        tokens.accent
-                    } else {
-                        tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f))
-                    },
+                    tokens.capsuleBackground(selected),
                 )
                 .border(
-                    width = if (selected) 0.dp else 1.dp,
+                    width = listOf(1.dp, 0.dp)[selected.compareTo(false)],
                     color = tokens.glassBorder,
                     shape = YieYuShapes.pill,
                 )
@@ -278,11 +270,10 @@ fun CapsuleChip(
             contentAlignment = Alignment.Center,
         ) {
             CompositionLocalProvider(
-                LocalContentColor provides if (selected) {
-                    tokens.onAccent
-                } else {
-                    tokens.onBackground
-                },
+                LocalContentColor provides listOf(
+                    tokens.onBackground,
+                    tokens.onAccent,
+                )[selected.compareTo(false)],
             ) {
                 label()
             }
@@ -352,11 +343,10 @@ fun CapsuleSegmented(
                     Text(
                         text = option,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (index == selectedIndex) {
-                            tokens.onAccent
-                        } else {
-                            tokens.onBackground
-                        },
+                        color = listOf(
+                            tokens.onBackground,
+                            tokens.onAccent,
+                        )[(index == selectedIndex).compareTo(false)],
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 6.dp),
@@ -383,11 +373,7 @@ fun CapsuleRadio(
                 .size(width = 44.dp, height = 26.dp)
                 .clip(YieYuShapes.pill)
                 .background(
-                    if (selected) {
-                        tokens.accent
-                    } else {
-                        tokens.glassTint.copy(alpha = maxOf(tokens.glassAlpha, 0.38f))
-                    },
+                    tokens.capsuleBackground(selected),
                 )
                 .border(1.dp, tokens.glassBorder, YieYuShapes.pill),
             contentAlignment = Alignment.Center,
@@ -405,4 +391,11 @@ fun CapsuleRadio(
 }
 
 /** 胶囊控件禁用态统一透明度：启用全不透明，禁用压到 0.4。 */
-private fun Boolean.controlAlpha(): Float = if (this) 1f else 0.4f
+private fun Boolean.controlAlpha(): Float =
+    listOf(0.4f, 1f)[compareTo(false)]
+
+/** 胶囊选中态底色表：选中强调色实心，未选玻璃底（开关/芯片/单选钮共用） */
+private fun YieYuTokens.capsuleBackground(active: Boolean): Color = listOf(
+    glassTint.copy(alpha = maxOf(glassAlpha, 0.38f)),
+    accent,
+)[active.compareTo(false)]

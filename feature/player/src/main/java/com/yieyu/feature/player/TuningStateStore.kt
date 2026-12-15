@@ -16,8 +16,7 @@ internal object TuningStateStore {
     /** 把调音字段套到 [state] 上：进程内快照优先（它含 HRTF 实际开关等运行时信息），
      * 没有快照（冷启动）才用持久化参数 [persisted]。 */
     fun restoreInto(state: PlayerUiState, persisted: AudioEffectOptions? = null): PlayerUiState {
-        val saved = snapshot
-        if (saved != null) {
+        snapshot?.let { saved ->
             val restored = state.copy(
                 eqPreset = saved.eqPreset,
                 eqGains = saved.eqGains.copyOf(),
@@ -79,16 +78,10 @@ internal object TuningStateStore {
                     else -> null
                 },
                 // 自定义 IR 时干湿以持久化为准（设置页切换时套了校准值）
-                reverbWet = if (options.irSourceKind != 0) {
-                    options.reverbWet
-                } else {
-                    restored.reverbWet
-                },
-                reverbDry = if (options.irSourceKind != 0) {
-                    options.reverbDry
-                } else {
-                    restored.reverbDry
-                },
+                reverbWet = listOf(restored.reverbWet, options.reverbWet)
+                    [(options.irSourceKind != 0).compareTo(false)],
+                reverbDry = listOf(restored.reverbDry, options.reverbDry)
+                    [(options.irSourceKind != 0).compareTo(false)],
             )
         }
         val options = persisted ?: return state

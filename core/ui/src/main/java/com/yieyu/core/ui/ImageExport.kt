@@ -28,14 +28,14 @@ fun darkenArgb(argb: Int, factor: Float): Int = AndroidColor.rgb(
 )
 
 /** 超宽文本逐字截断加省略号（Canvas 绘制用） */
-fun ellipsizeText(text: String, paint: TextPaint, maxWidth: Float): String {
-    if (paint.measureText(text) <= maxWidth) return text
-    var result = text
-    while (result.isNotEmpty() && paint.measureText("$result…") > maxWidth) {
-        result = result.dropLast(1)
+fun ellipsizeText(text: String, paint: TextPaint, maxWidth: Float): String =
+    text.takeIf { paint.measureText(it) <= maxWidth } ?: run {
+        var result = text
+        while (result.isNotEmpty() && paint.measureText("$result…") > maxWidth) {
+            result = result.dropLast(1)
+        }
+        "$result…"
     }
-    return "$result…"
-}
 
 /** 写缓存并拉起系统分享图片（FileProvider 授权读） */
 fun shareImageBitmap(
@@ -76,35 +76,46 @@ fun saveImageBitmapToGallery(
     baseName: String,
 ): String {
     val fileName = "$baseName-${System.currentTimeMillis()}.jpg"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(
-                MediaStore.Images.Media.RELATIVE_PATH,
-                Environment.DIRECTORY_PICTURES + "/YieYuMusic",
-            )
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri: Uri = resolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values,
-        ) ?: return "保存失败：相册不接受写入"
-        val written = runCatching {
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-            } ?: error("no output stream")
-        }.isSuccess
-        if (!written) {
-            runCatching { resolver.delete(uri, null, null) }
-            return "保存失败，请重试"
-        }
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        return "已保存到相册 Pictures/YieYuMusic"
+    return when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+            saveViaMediaStore(context, bitmap, fileName)
+        else -> saveViaExternalDir(context, bitmap, fileName)
     }
+}
+
+/** API 29+ 写 MediaStore（无需存储权限） */
+private fun saveViaMediaStore(context: Context, bitmap: Bitmap, fileName: String): String {
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+        put(
+            MediaStore.Images.Media.RELATIVE_PATH,
+            Environment.DIRECTORY_PICTURES + "/YieYuMusic",
+        )
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val uri: Uri = resolver.insert(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        values,
+    ) ?: return "保存失败：相册不接受写入"
+    val written = runCatching {
+        resolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        } ?: error("no output stream")
+    }.isSuccess
+    written.takeUnless { it }?.let {
+        runCatching { resolver.delete(uri, null, null) }
+        return "保存失败，请重试"
+    }
+    values.clear()
+    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+    resolver.update(uri, values, null, null)
+    return "已保存到相册 Pictures/YieYuMusic"
+}
+
+/** 低版本没有免权限写公共相册的路，落到 App 外部目录并如实告知路径 */
+private fun saveViaExternalDir(context: Context, bitmap: Bitmap, fileName: String): String {
     val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
         ?: return "保存失败：外部存储不可用"
     val file = File(dir, fileName)
@@ -113,9 +124,8 @@ fun saveImageBitmapToGallery(
             bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
         }
     }.isSuccess
-    return if (written) {
-        "已保存到 ${file.absolutePath}（本机系统版本无法免权限写公共相册）"
-    } else {
-        "保存失败，请重试"
-    }
+    return listOf(
+        "保存失败，请重试",
+        "已保存到 ${file.absolutePath}（本机系统版本无法免权限写公共相册）",
+    )[written.compareTo(false)]
 }

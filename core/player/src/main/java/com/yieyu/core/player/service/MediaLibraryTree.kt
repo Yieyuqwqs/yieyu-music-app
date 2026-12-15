@@ -52,9 +52,9 @@ class YieyuLibraryCallback(
     ): ListenableFuture<LibraryResult<MediaItem>> {
         // 车机「最近播放」入口（recent root hint）：直接把最近播放当根，
         // 否则车机首页的最近播放卡片会是空的。
-        val root = if (params?.isRecent == true) {
+        val root = params?.takeIf { it.isRecent }?.let {
             folderItem(RECENTS, "最近播放", library.recents.size)
-        } else {
+        } ?: run {
             MediaItem.Builder()
                 .setMediaId(ROOT)
                 .setMediaMetadata(
@@ -177,8 +177,7 @@ class YieyuLibraryCallback(
         pageSize: Int,
         params: MediaLibraryService.LibraryParams?,
     ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-        val cached = searchCache?.takeIf { it.first == query }?.second
-        if (cached != null) {
+        searchCache?.takeIf { it.first == query }?.second?.let { cached ->
             return Futures.immediateFuture(
                 LibraryResult.ofItemList(
                     pageOf(searchItems(query, cached), page, pageSize),
@@ -204,8 +203,7 @@ class YieyuLibraryCallback(
     /** 真搜索：平台传 null = 全局设置当前平台（与搜索页默认一致）。失败回空列表而不是抛错：
      * 车机上显示「无结果」比弹错误码可读，且搜索失败不该影响正在播放的队列。 */
     private suspend fun search(query: String): List<Song> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
+        val trimmed = query.trim().takeIf { it.isNotEmpty() } ?: run {
             searchCache = query to emptyList()
             return emptyList()
         }
@@ -233,20 +231,18 @@ class YieyuLibraryCallback(
         val first = mediaItems.firstOrNull()
             ?: return Futures.immediateFuture(mediaItems)
         // 语音「播放某某」：条目没有 mediaId，只有 searchQuery
-        val searchQuery = first.requestMetadata.searchQuery
-        if (!searchQuery.isNullOrBlank()) {
-            val future = SettableFuture.create<MutableList<MediaItem>>()
-            scope.launch {
-                val results = search(searchQuery)
-                if (results.isEmpty()) {
-                    future.set(mutableListOf())
-                } else {
-                    player.setQueue(results, 0)
-                    future.set(queueItems(results).toMutableList())
+        first.requestMetadata.searchQuery
+            ?.takeUnless { it.isBlank() }?.let { searchQuery ->
+                val future = SettableFuture.create<MutableList<MediaItem>>()
+                scope.launch {
+                    val results = search(searchQuery)
+                    results.takeIf { it.isNotEmpty() }?.let {
+                        player.setQueue(it, 0)
+                        future.set(queueItems(it).toMutableList())
+                    } ?: future.set(mutableListOf())
                 }
+                return future
             }
-            return future
-        }
         val resolved = resolvePlayable(first)
             ?: return Futures.immediateFuture(mediaItems)
         player.setQueue(resolved.songs, resolved.startIndex)
@@ -264,24 +260,27 @@ class YieyuLibraryCallback(
             ?: return Futures.immediateFuture(
                 MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs),
             )
-        val searchQuery = target.requestMetadata.searchQuery
-        if (!searchQuery.isNullOrBlank()) {
-            val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
-            scope.launch {
-                val results = search(searchQuery)
-                if (results.isEmpty()) {
-                    future.set(
-                        MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L),
-                    )
-                } else {
-                    player.setQueue(results, 0)
-                    future.set(
-                        MediaSession.MediaItemsWithStartPosition(queueItems(results), 0, 0L),
+        target.requestMetadata.searchQuery
+            ?.takeUnless { it.isBlank() }?.let { searchQuery ->
+                val future =
+                    SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                scope.launch {
+                    val results = search(searchQuery)
+                    results.takeIf { it.isNotEmpty() }?.let {
+                        player.setQueue(it, 0)
+                        future.set(
+                            MediaSession.MediaItemsWithStartPosition(
+                                queueItems(it), 0, 0L,
+                            ),
+                        )
+                    } ?: future.set(
+                        MediaSession.MediaItemsWithStartPosition(
+                            emptyList(), 0, 0L,
+                        ),
                     )
                 }
+                return future
             }
-            return future
-        }
         val resolved = resolvePlayable(target)
             ?: return Futures.immediateFuture(
                 MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs),
@@ -306,25 +305,25 @@ class YieyuLibraryCallback(
         val mediaId = item.mediaId
         // 文件夹被要求播放（语音「播放我的收藏」等）：整夹成队，从头播
         folderSongs(mediaId)?.let { songs ->
-            if (songs.isNotEmpty()) return ResolvedQueue(songs, 0)
-            return null
+            return songs.takeIf { it.isNotEmpty() }
+                ?.let { ResolvedQueue(it, 0) }
         }
         val parts = mediaId.split("|")
-        if (parts.size != 5 || parts[0] != "song") return null
+            .takeIf { it.size == 5 && it[0] == "song" } ?: return null
         val context = parts[1]
         val index = parts[2].toIntOrNull() ?: return null
         val platform = MusicPlatform.entries.firstOrNull { it.name == parts[3] } ?: return null
         val songId = Uri.decode(parts[4])
         val songs = contextSongs(context)
-        if (songs.isNotEmpty()) {
-            val atIndex = songs.getOrNull(index)
-            if (atIndex != null && atIndex.id == songId && atIndex.source == platform) {
-                return ResolvedQueue(songs, index)
-            }
-            // 列表在浏览后变过：按平台+id 重新定位，别按旧下标播错歌
-            val relocated = songs.indexOfFirst { it.id == songId && it.source == platform }
-            if (relocated >= 0) return ResolvedQueue(songs, relocated)
-        }
+        // 下标对上直接用；列表在浏览后变过则按平台+id 重新定位，
+        // 别按旧下标播错歌（候选序列取第一个命中的下标）
+        listOfNotNull(
+            songs.getOrNull(index)
+                ?.takeIf { it.id == songId && it.source == platform }
+                ?.let { index },
+            songs.indexOfFirst { it.id == songId && it.source == platform }
+                .takeIf { it >= 0 },
+        ).firstOrNull()?.let { return ResolvedQueue(songs, it) }
         // 上下文已失效（搜索缓存丢了/歌被删了）：用条目自带 metadata 拼一首兜底，
         // 至少点了能响，而不是无反应。
         val metadata = item.mediaMetadata
@@ -392,7 +391,7 @@ class YieyuLibraryCallback(
         }
         mediaId.startsWith("song|") -> {
             val parts = mediaId.split("|")
-            if (parts.size != 5) return null
+                .takeIf { it.size == 5 } ?: return null
             val index = parts[2].toIntOrNull() ?: return null
             val platform = MusicPlatform.entries.firstOrNull { it.name == parts[3] }
                 ?: return null
@@ -442,9 +441,9 @@ class YieyuLibraryCallback(
         page: Int,
         pageSize: Int,
     ): ImmutableList<MediaItem> {
-        if (pageSize <= 0) return ImmutableList.of()
-        val from = page.toLong() * pageSize.toLong()
-        if (from >= items.size) return ImmutableList.of()
+        pageSize.takeIf { it > 0 } ?: return ImmutableList.of()
+        val from = (page.toLong() * pageSize.toLong())
+            .takeIf { it < items.size } ?: return ImmutableList.of()
         val to = minOf(items.size.toLong(), from + pageSize.toLong()).toInt()
         return ImmutableList.copyOf(items.subList(from.toInt(), to))
     }
@@ -462,7 +461,7 @@ class YieyuLibraryCallback(
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)
-                .setSubtitle(if (count > 0) "$count 首" else "暂无歌曲")
+                .setSubtitle(count.takeIf { it > 0 }?.let { "$it 首" } ?: "暂无歌曲")
                 .setArtworkUri(coverUrl?.takeIf { it.isNotBlank() }?.let(Uri::parse))
                 .setIsBrowsable(true)
                 .setIsPlayable(false)

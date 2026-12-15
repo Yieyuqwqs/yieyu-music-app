@@ -82,7 +82,7 @@ fun AppBackground(
     val imageCandidate = remember(settings.backgroundImagePath) {
         settings.backgroundImagePath?.takeIf { File(it).isFile }
     }
-    val imagePath = if (videoPath != null) posterPath else imageCandidate
+    val imagePath = listOf(imageCandidate, posterPath)[(videoPath != null).compareTo(false)]
     // 动图魔数判定按路径缓存：组合期不再每次重组开文件读 IO
     val animatedCandidate = remember(imageCandidate) {
         imageCandidate?.takeIf(::isAnimatedImageFile)
@@ -116,23 +116,24 @@ fun AppBackground(
     val driftRunning = settings.backgroundDriftEnabled && driftActive &&
         foreground && !powerSave
     LaunchedEffect(driftRunning) {
-        if (!driftRunning) return@LaunchedEffect
-        // 暂停时 effect 取消、相位停在原地；恢复按剩余比例续跑，不跳变
-        while (true) {
-            val remaining = 1f - driftPhase.value
-            if (remaining <= 0.001f) {
+        driftRunning.takeIf { it }?.let {
+            // 暂停时 effect 取消、相位停在原地；恢复按剩余比例续跑，不跳变
+            while (true) {
+                val remaining = (1f - driftPhase.value).takeIf { it > 0.001f }
+                    ?: run {
+                        driftPhase.snapTo(0f)
+                        1f
+                    }
+                driftPhase.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = (DRIFT_PERIOD_MS * remaining).toInt()
+                            .coerceAtLeast(1),
+                        easing = LinearEasing,
+                    ),
+                )
                 driftPhase.snapTo(0f)
-                continue
             }
-            driftPhase.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = (DRIFT_PERIOD_MS * remaining).toInt()
-                        .coerceAtLeast(1),
-                    easing = LinearEasing,
-                ),
-            )
-            driftPhase.snapTo(0f)
         }
     }
 
@@ -154,7 +155,8 @@ fun AppBackground(
                         zoom = settings.backgroundZoom,
                         // 开关关 = 无漂移余量；开着但暂停 = 停在当前相位不跳回
                         driftPhase = {
-                            if (settings.backgroundDriftEnabled) driftStep else -1f
+                            settings.backgroundDriftEnabled.takeIf { it }
+                                ?.let { driftStep } ?: -1f
                         },
                     ),
             ) {
@@ -403,22 +405,19 @@ private fun applyCenterCrop(
     viewWidth: Int,
     viewHeight: Int,
 ) {
-    if (viewWidth <= 0 || viewHeight <= 0 ||
-        videoSize.width <= 0 || videoSize.height <= 0
-    ) {
-        return
+    (viewWidth > 0 && viewHeight > 0 &&
+        videoSize.width > 0 && videoSize.height > 0).takeIf { it }?.let {
+        val videoAspect = videoSize.width.toFloat() / videoSize.height
+        val viewAspect = viewWidth.toFloat() / viewHeight
+        val matrix = android.graphics.Matrix()
+        matrix.setScale(
+            maxOf(1f, videoAspect / viewAspect),
+            maxOf(1f, viewAspect / videoAspect),
+            viewWidth / 2f,
+            viewHeight / 2f,
+        )
+        view.setTransform(matrix)
     }
-    val videoAspect = videoSize.width.toFloat() / videoSize.height
-    val viewAspect = viewWidth.toFloat() / viewHeight
-    val matrix = android.graphics.Matrix()
-    if (videoAspect > viewAspect) {
-        val scaleX = videoAspect / viewAspect
-        matrix.setScale(scaleX, 1f, viewWidth / 2f, viewHeight / 2f)
-    } else {
-        val scaleY = viewAspect / videoAspect
-        matrix.setScale(1f, scaleY, viewWidth / 2f, viewHeight / 2f)
-    }
-    view.setTransform(matrix)
 }
 
 /** 低电量（<20% 且未充电）：视频壁纸暂停用首帧，省电优先 */
@@ -465,7 +464,9 @@ private fun InkScene(tokens: YieYuTokens) {
         drawRect(
             brush = Brush.verticalGradient(
                 0f to base,
-                0.55f to accent.copy(alpha = if (tokens.darkText) 0.16f else 0.28f),
+                0.55f to accent.copy(
+                    alpha = listOf(0.28f, 0.16f)[tokens.darkText.compareTo(false)],
+                ),
                 1f to base,
             ),
         )
@@ -535,17 +536,19 @@ fun Modifier.backgroundImageTransform(
 ): Modifier = graphicsLayer {
     val phase = driftPhase()
     val drifting = phase >= 0f
-    val scale = zoom.coerceAtLeast(1f) * if (drifting) DRIFT_HEADROOM else 1f
+    val driftFactor = drifting.compareTo(false).toFloat()
+    val scale = zoom.coerceAtLeast(1f) *
+        listOf(1f, DRIFT_HEADROOM)[drifting.compareTo(false)]
     scaleX = scale
     scaleY = scale
-    val ampX = if (drifting) DRIFT_AMP_X else 0f
-    val ampY = if (drifting) DRIFT_AMP_Y else 0f
+    val ampX = DRIFT_AMP_X * driftFactor
+    val ampY = DRIFT_AMP_Y * driftFactor
     val maxTx = ((scale - 1f) / 2f - ampX).coerceAtLeast(0f)
     val maxTy = ((scale - 1f) / 2f - ampY).coerceAtLeast(0f)
     val focusTx = (-(focusX - 0.5f) * scale).coerceIn(-maxTx, maxTx)
     val focusTy = (-(focusY - 0.5f) * scale).coerceIn(-maxTy, maxTy)
-    val driftTx = if (drifting) sin(phase * 2f * PI.toFloat()) * ampX else 0f
-    val driftTy = if (drifting) sin(phase * 4f * PI.toFloat()) * ampY * 0.5f else 0f
+    val driftTx = sin(phase * 2f * PI.toFloat()) * ampX
+    val driftTy = sin(phase * 4f * PI.toFloat()) * ampY * 0.5f
     translationX = (focusTx + driftTx) * size.width
     translationY = (focusTy + driftTy) * size.height
 }
@@ -585,11 +588,13 @@ private fun rememberIsPowerSaveMode(): Boolean {
             }
         }
         val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else -> {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, filter)
+            }
         }
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }

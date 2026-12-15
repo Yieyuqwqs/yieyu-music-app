@@ -84,11 +84,8 @@ class AudioEffectSettingsImpl @Inject constructor(
         irSynthId = prefs.getString(KEY_IR_SYNTH_ID, null),
         irImportedId = prefs.getString(KEY_IR_IMPORTED_ID, null),
         irImportedName = prefs.getString(KEY_IR_IMPORTED_NAME, null),
-        masterGain = if (prefs.contains(KEY_MASTER_GAIN)) {
-            prefs.getFloat(KEY_MASTER_GAIN, 1f)
-        } else {
-            null
-        },
+        masterGain = KEY_MASTER_GAIN.takeIf { prefs.contains(it) }
+            ?.let { prefs.getFloat(it, 1f) },
     ).normalized()
 
     override fun update(options: AudioEffectOptions) {
@@ -163,8 +160,7 @@ class AudioEffectSettingsImpl @Inject constructor(
             .apply {
                 // null 不写键：保留「从没存过」的迁移信号，别被一次无关调音抹掉
                 // 跨模块 public 属性不能 smart cast，先落本地变量
-                val masterGain = safe.masterGain
-                if (masterGain != null) putFloat(KEY_MASTER_GAIN, masterGain)
+                safe.masterGain?.let { putFloat(KEY_MASTER_GAIN, it) }
             }
             .apply()
     }
@@ -178,10 +174,11 @@ class AudioEffectSettingsImpl @Inject constructor(
         raw: String?,
         fallback: Float,
         count: Int = AudioEffectOptions.MULTIBAND_BANDS,
-    ): List<Float> {
-        if (raw.isNullOrBlank()) return List(count) { fallback }
-        return raw.split(',').map { it.trim().toFloatOrNull() ?: fallback }
-    }
+    ): List<Float> =
+        raw?.takeUnless { it.isBlank() }
+            ?.let { text ->
+                text.split(',').map { it.trim().toFloatOrNull() ?: fallback }
+            } ?: List(count) { fallback }
 
     private companion object {
         const val PREFS = "audio_effect_options"

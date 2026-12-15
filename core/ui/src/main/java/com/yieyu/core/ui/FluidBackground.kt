@@ -43,15 +43,16 @@ fun FluidBackground(
     val drift = remember { Animatable(0f) }
     var driftTarget by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+        isPlaying.takeIf { it } ?: return@LaunchedEffect
         // 往返漂移；暂停时本 effect 被取消，Animatable 停在当前值，
         // 恢复时按剩余距离比例续跑同一方向，不跳变、不反向。
         while (true) {
-            val distance = abs(driftTarget - drift.value)
-            if (distance < 0.001f) {
-                driftTarget = 1f - driftTarget
-                continue
-            }
+            // 到达端点先翻向再按全程距离续跑，与原 continue 重算等价
+            val distance = abs(driftTarget - drift.value).takeIf { it >= 0.001f }
+                ?: run {
+                    driftTarget = 1f - driftTarget
+                    abs(driftTarget - drift.value)
+                }
             drift.animateTo(
                 targetValue = driftTarget,
                 animationSpec = tween(
@@ -78,19 +79,17 @@ fun FluidBackground(
         else -> 1f
     }
     // 透视频时光斑只留氛围、不抢画面；其余两档保持原强度，UI 不降质
-    val blobScale = if (showVideoWallpaper) VIDEO_BLOB_SCALE else 1f
+    val blobScale = listOf(1f, VIDEO_BLOB_SCALE)[showVideoWallpaper.compareTo(false)]
     val veilColor = tokens.scrimColor
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     val brushes = remember(animated, baseAlpha, blobScale, veilColor, canvasSize, driftStep) {
-        if (canvasSize == IntSize.Zero) {
-            null
-        } else {
-            val w = canvasSize.width.toFloat()
-            val h = canvasSize.height.toFloat()
+        canvasSize.takeIf { it != IntSize.Zero }?.let { size ->
+            val w = size.width.toFloat()
+            val h = size.height.toFloat()
             FluidBrushes(
                 base = Brush.verticalGradient(
-                    if (baseAlpha == 0f) {
+                    (baseAlpha == 0f).takeIf { it }?.let {
                         // 透视频档：底色全透明，只叠轻纱（上/下略厚、
                         // 中间略薄，顶栏与控制区文字底更稳，封面区更透）
                         listOf(
@@ -98,17 +97,15 @@ fun FluidBackground(
                             veilColor.copy(alpha = VIDEO_VEIL_ALPHA * 0.6f),
                             veilColor.copy(alpha = VIDEO_VEIL_ALPHA),
                         )
-                    } else {
-                        listOf(
-                            animated.copy(alpha = 0.55f)
-                                .compositeOver(Color(0xFF10131A))
-                                .copy(alpha = baseAlpha),
-                            Color(0xFF0B0E14).copy(alpha = baseAlpha),
-                            animated.copy(alpha = 0.35f)
-                                .compositeOver(Color(0xFF0B0E14))
-                                .copy(alpha = baseAlpha),
-                        )
-                    },
+                    } ?: listOf(
+                        animated.copy(alpha = 0.55f)
+                            .compositeOver(Color(0xFF10131A))
+                            .copy(alpha = baseAlpha),
+                        Color(0xFF0B0E14).copy(alpha = baseAlpha),
+                        animated.copy(alpha = 0.35f)
+                            .compositeOver(Color(0xFF0B0E14))
+                            .copy(alpha = baseAlpha),
+                    ),
                 ),
                 blobA = Brush.radialGradient(
                     colors = listOf(

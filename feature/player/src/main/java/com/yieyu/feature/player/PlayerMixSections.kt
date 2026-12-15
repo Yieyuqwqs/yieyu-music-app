@@ -140,7 +140,7 @@ internal fun LyricOffsetSection(
 }
 
 private fun formatOffsetMs(offsetMs: Long): String {
-    val sign = if (offsetMs > 0) "+" else ""
+    val sign = listOf("", "+")[(offsetMs > 0).compareTo(false)]
     return "$sign${offsetMs} ms"
 }
 

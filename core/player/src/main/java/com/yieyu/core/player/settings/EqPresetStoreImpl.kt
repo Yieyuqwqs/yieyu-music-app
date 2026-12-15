@@ -33,9 +33,10 @@ class EqPresetStoreImpl @Inject constructor(
     override fun delete(name: String): Boolean {
         val current = all()
         val next = current.filterNot { it.name == EqCurves.sanitizeName(name) }
-        if (next.size == current.size) return false
-        write(next)
-        return true
+        return next.takeIf { it.size != current.size }?.let {
+            write(it)
+            true
+        } ?: false
     }
 
     override fun exists(name: String): Boolean {

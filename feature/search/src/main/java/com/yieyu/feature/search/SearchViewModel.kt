@@ -83,7 +83,9 @@ class SearchViewModel @Inject constructor(
         when (intent) {
             is SearchIntent.KeywordChanged -> {
                 // 改词使在途搜索失效：取消任务，Reducer 已用代次兜底
-                if (after.requestId != before.requestId) searchJob?.cancel()
+                (after.requestId != before.requestId).takeIf { it }?.let {
+                    searchJob?.cancel()
+                }
                 // 旧结果的预解析也作废：用户已经在改词了，别为旧列表打解析
                 prefetchJob?.cancel()
                 loadSuggestions(intent.value)
@@ -91,18 +93,19 @@ class SearchViewModel @Inject constructor(
 
             is SearchIntent.Submit, is SearchIntent.Retry, is SearchIntent.HistoryClicked,
             is SearchIntent.KindChanged -> {
-                if (after.requestId != before.requestId && after.isSearching) {
-                    startSearch(
-                        page = 1,
-                        keyword = after.searchedKeyword,
-                        platform = after.platform,
-                        requestId = after.requestId,
-                    )
-                }
+                (after.requestId != before.requestId && after.isSearching)
+                    .takeIf { it }?.let {
+                        startSearch(
+                            page = 1,
+                            keyword = after.searchedKeyword,
+                            platform = after.platform,
+                            requestId = after.requestId,
+                        )
+                    }
             }
 
             is SearchIntent.LoadMore, is SearchIntent.LoadMoreRetry -> {
-                if (!before.isLoadingMore && after.isLoadingMore) {
+                (!before.isLoadingMore && after.isLoadingMore).takeIf { it }?.let {
                     startSearch(
                         page = after.page + 1,
                         keyword = after.searchedKeyword,
@@ -136,7 +139,9 @@ class SearchViewModel @Inject constructor(
                     )
                     sendEffect(SearchEffect.ShowMessage("已切换到${currentState().platform.label}"))
                     // 换源后立刻用新平台重搜：否则用户切了平台还看着上一份（或空白）结果
-                    if (currentState().keyword.isNotBlank()) dispatch(SearchIntent.Submit)
+                    currentState().keyword.isNotBlank().takeIf { it }?.let {
+                        dispatch(SearchIntent.Submit)
+                    }
                 }
 
                 is SearchIntent.LoadHistory ->
@@ -180,11 +185,9 @@ class SearchViewModel @Inject constructor(
                     val isCurrent = current != null &&
                         current.source == intent.original.source &&
                         current.id == intent.original.id
-                    if (isCurrent) {
+                    isCurrent.takeIf { it }?.let {
                         player.replaceCurrent(intent.candidate.song)
-                    } else {
-                        player.play(intent.candidate.song)
-                    }
+                    } ?: player.play(intent.candidate.song)
                     sendEffect(
                         SearchEffect.ShowMessage(
                             "已换源：${intent.candidate.song.source.label} · ${intent.candidate.song.title}",
@@ -221,15 +224,12 @@ class SearchViewModel @Inject constructor(
             searchMusic(keyword, page = 1, pageSize = 20, platform = platform).getOrThrow()
         }
         val result = finder.find(song)
-        if (result.candidates.isEmpty() &&
-            result.failedPlatforms.isNotEmpty() &&
-            result.failedPlatforms.size == result.searchedPlatforms.size
-        ) {
-            throw IllegalStateException(
-                "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
-            )
-        }
-        return result.candidates
+        return result.takeUnless {
+            it.candidates.isEmpty() && it.failedPlatforms.isNotEmpty() &&
+                it.failedPlatforms.size == it.searchedPlatforms.size
+        }?.candidates ?: throw IllegalStateException(
+            "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
+        )
     }
 
     fun playNext(song: Song) = dispatch(SearchIntent.PlayNext(song))
@@ -245,21 +245,27 @@ class SearchViewModel @Inject constructor(
         )
         sendEffect(
             SearchEffect.ShowMessage(
-                if (favorites.isFavorite(song)) "已收藏：${song.title}" else "已取消收藏：${song.title}",
+                listOf(
+                    "已取消收藏：${song.title}",
+                    "已收藏：${song.title}",
+                )[favorites.isFavorite(song).compareTo(false)],
             ),
         )
     }
 
     fun downloadSong(song: Song, quality: AudioQuality) {
-        if (!downloads.hasTargetDir) {
-            sendEffect(SearchEffect.ShowMessage("还没有选择下载目录，先去下载页选一个"))
-            return
-        }
-        val added = downloads.enqueueRememberingQuality(listOf(song), quality)
-        sendEffect(
-            SearchEffect.ShowMessage(
-                if (added > 0) "已加入下载队列（${quality.label}）：${song.title}" else "已在下载队列或已下载：${song.title}",
-            ),
+        downloads.hasTargetDir.takeIf { it }?.let {
+            val added = downloads.enqueueRememberingQuality(listOf(song), quality)
+            sendEffect(
+                SearchEffect.ShowMessage(
+                    listOf(
+                        "已在下载队列或已下载：${song.title}",
+                        "已加入下载队列（${quality.label}）：${song.title}",
+                    )[(added > 0).compareTo(false)],
+                ),
+            )
+        } ?: sendEffect(
+            SearchEffect.ShowMessage("还没有选择下载目录，先去下载页选一个"),
         )
     }
 
@@ -268,32 +274,48 @@ class SearchViewModel @Inject constructor(
     private fun loadSuggestions(rawKeyword: String) {
         suggestionJob?.cancel()
         val keyword = rawKeyword.trim()
-        if (keyword.length < 2) {
-            dispatch(SearchIntent.SuggestionsLoaded(emptyList(), keyword))
-            return
-        }
-        suggestionJob = viewModelScope.launch {
-            delay(SUGGEST_DEBOUNCE_MS)
-            val items = try {
-                getSuggestions(keyword, currentState().platform)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                emptyList()
+        keyword.takeIf { it.length >= 2 }?.let {
+            suggestionJob = viewModelScope.launch {
+                delay(SUGGEST_DEBOUNCE_MS)
+                val items = try {
+                    getSuggestions(keyword, currentState().platform)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emptyList()
+                }
+                // 联想接口不响应取消时，旧结果靠关键词比对在 Reducer 里被丢弃
+                ensureActive()
+                dispatch(SearchIntent.SuggestionsLoaded(items, keyword))
             }
-            // 联想接口不响应取消时，旧结果靠关键词比对在 Reducer 里被丢弃
-            ensureActive()
-            dispatch(SearchIntent.SuggestionsLoaded(items, keyword))
-        }
+        } ?: dispatch(SearchIntent.SuggestionsLoaded(emptyList(), keyword))
     }
 
     private fun startSearch(page: Int, keyword: String, platform: MusicPlatform, requestId: Long) {
-        if (keyword.isBlank()) return
-        val kind = currentState().kind
-        if (kind != SearchKind.SONG) {
-            startCatalogSearch(page, keyword, platform, requestId, kind)
-            return
+        keyword.takeIf { it.isNotBlank() }?.let {
+            startSearchByKind(page, keyword, platform, requestId)
         }
+    }
+
+    private fun startSearchByKind(
+        page: Int,
+        keyword: String,
+        platform: MusicPlatform,
+        requestId: Long,
+    ) {
+        val kind = currentState().kind
+        when (kind) {
+            SearchKind.SONG -> startSongSearch(page, keyword, platform, requestId)
+            else -> startCatalogSearch(page, keyword, platform, requestId, kind)
+        }
+    }
+
+    private fun startSongSearch(
+        page: Int,
+        keyword: String,
+        platform: MusicPlatform,
+        requestId: Long,
+    ) {
         // 单一搜索 Job：新请求取消旧的，旧请求即使不响应取消，
         // 结果也会被 Reducer 的代次校验丢弃
         searchJob?.cancel()
@@ -321,38 +343,43 @@ class SearchViewModel @Inject constructor(
                     )
                     // 秒播预解析：第一页结果被接受后，防抖一小段时间再预解析排在最前的候选（节流/计费口径在播放器内）。防抖是为了
                     // 躲开「结果刚出用户立刻改词重搜」——那批结果根本不会被点，预解析纯属浪费解析通道。
-                    if (page == 1 && songs.isNotEmpty() &&
-                        currentState().requestId == requestId
-                    ) {
+                    (page == 1 && songs.isNotEmpty() &&
+                        currentState().requestId == requestId).takeIf { it }?.let {
                         prefetchJob?.cancel()
                         prefetchJob = viewModelScope.launch {
                             delay(PREFETCH_DEBOUNCE_MS)
-                            if (currentState().requestId == requestId) {
-                                runCatching { player.prefetchCandidates(songs) }
-                            }
+                            (currentState().requestId == requestId).takeIf { it }
+                                ?.let {
+                                    runCatching { player.prefetchCandidates(songs) }
+                                }
                         }
                     }
                     // 只有结果被接受（代次仍是当前）才写历史/弹提示
-                    if (page == 1 && currentState().requestId == requestId) {
-                        if (songs.isEmpty()) {
-                            sendEffect(SearchEffect.ShowMessage("没有找到结果"))
-                        } else {
-                            runCatching { historyRepository.add(keyword) }
-                                .onFailure { if (it is CancellationException) throw it }
-                            dispatch(
-                                SearchIntent.HistoryLoaded(
-                                    runCatching { historyRepository.history() }
-                                        .getOrElse {
-                                            if (it is CancellationException) throw it
-                                            currentState().history
-                                        },
-                                ),
+                    (page == 1 && currentState().requestId == requestId)
+                        .takeIf { it }?.let {
+                            songs.takeIf { it.isNotEmpty() }?.let {
+                                runCatching { historyRepository.add(keyword) }
+                                    .onFailure { error ->
+                                        (error as? CancellationException)
+                                            ?.let { throw it }
+                                    }
+                                dispatch(
+                                    SearchIntent.HistoryLoaded(
+                                        runCatching { historyRepository.history() }
+                                            .getOrElse { error ->
+                                                (error as? CancellationException)
+                                                    ?.let { throw it }
+                                                currentState().history
+                                            },
+                                    ),
+                                )
+                            } ?: sendEffect(
+                                SearchEffect.ShowMessage("没有找到结果"),
                             )
                         }
-                    }
                 }
                 .onFailure { error ->
-                    if (error is CancellationException) throw error
+                    (error as? CancellationException)?.let { throw it }
                     dispatch(
                         SearchIntent.Failed(
                             message = error.message ?: "搜索失败",
@@ -360,9 +387,12 @@ class SearchViewModel @Inject constructor(
                             page = page,
                         ),
                     )
-                    if (page == 1 && currentState().requestId == requestId) {
-                        sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
-                    }
+                    (page == 1 && currentState().requestId == requestId)
+                        .takeIf { it }?.let {
+                            sendEffect(
+                                SearchEffect.ShowMessage(error.message ?: "搜索失败"),
+                            )
+                        }
                 }
         }
     }
@@ -399,14 +429,13 @@ class SearchViewModel @Inject constructor(
                             kind = kind,
                         ),
                     )
-                    if (page == 1 && catalogPage.items.isEmpty() &&
-                        currentState().requestId == requestId
-                    ) {
+                    (page == 1 && catalogPage.items.isEmpty() &&
+                        currentState().requestId == requestId).takeIf { it }?.let {
                         sendEffect(SearchEffect.ShowMessage("没有找到结果"))
                     }
                 }
                 .onFailure { error ->
-                    if (error is CancellationException) throw error
+                    (error as? CancellationException)?.let { throw it }
                     dispatch(
                         SearchIntent.Failed(
                             message = error.message ?: "搜索失败",
@@ -414,9 +443,12 @@ class SearchViewModel @Inject constructor(
                             page = page,
                         ),
                     )
-                    if (page == 1 && currentState().requestId == requestId) {
-                        sendEffect(SearchEffect.ShowMessage(error.message ?: "搜索失败"))
-                    }
+                    (page == 1 && currentState().requestId == requestId)
+                        .takeIf { it }?.let {
+                            sendEffect(
+                                SearchEffect.ShowMessage(error.message ?: "搜索失败"),
+                            )
+                        }
                 }
         }
     }
@@ -428,11 +460,8 @@ class SearchViewModel @Inject constructor(
             .takeIf { it in songs.indices && songs[it].isSameSong(intent.song) }
             ?: songs.indexOfFirst { it.isSameSong(intent.song) }
 
-        if (index < 0) {
-            player.play(intent.song)
-        } else {
-            player.setQueue(songs, index)
-        }
+        index.takeIf { it >= 0 }?.let { player.setQueue(songs, it) }
+            ?: player.play(intent.song)
     }
 
     private fun com.yieyu.core.domain.model.Song.isSameSong(

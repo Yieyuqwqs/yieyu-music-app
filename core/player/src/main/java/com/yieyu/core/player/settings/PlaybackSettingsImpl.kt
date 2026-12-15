@@ -86,15 +86,15 @@ class PlaybackSettingsImpl @Inject constructor(
         val orderRaw = prefs.getString(KEY_FAILURE_ORDER, null)
         val disabledRaw = prefs.getString(KEY_FAILURE_DISABLED, null)
         // 结构边界：新键从没写过才走旧键迁移，写过以新键为准
-        if (orderRaw == null && disabledRaw == null) {
-            return FailurePolicy(
-                disabled = when {
-                    prefs.getBoolean(KEY_AUTO_SKIP, true) -> emptySet()
-                    else -> setOf(FailureStep.SKIP_SONG)
-                },
-            )
-        }
-        return FailurePolicy.parse(orderRaw, disabledRaw)
+        return listOfNotNull(orderRaw, disabledRaw)
+            .takeIf { it.isEmpty() }?.let {
+                FailurePolicy(
+                    disabled = when {
+                        prefs.getBoolean(KEY_AUTO_SKIP, true) -> emptySet()
+                        else -> setOf(FailureStep.SKIP_SONG)
+                    },
+                )
+            } ?: FailurePolicy.parse(orderRaw, disabledRaw)
     }
 
     private companion object {

@@ -74,14 +74,15 @@ fun Modifier.captureGlassBackdrop(
             size.width.roundToInt().coerceAtLeast(1),
             size.height.roundToInt().coerceAtLeast(1),
         )
-        if (state.recordedKey != key || state.recordedSize != layerSize) {
+        (state.recordedKey != key || state.recordedSize != layerSize)
+            .takeIf { it }?.let {
             state.recordedKey = key
             state.recordedSize = layerSize
             state.layer.record(layerSize) {
-                if (underlay != null && underlay.layer.size != IntSize.Zero) {
-                    val dx = underlay.positionInWindow.x - state.positionInWindow.x
-                    val dy = underlay.positionInWindow.y - state.positionInWindow.y
-                    withTransform({ translate(dx, dy) }) { drawLayer(underlay.layer) }
+                underlay?.takeIf { it.layer.size != IntSize.Zero }?.let { source ->
+                    val dx = source.positionInWindow.x - state.positionInWindow.x
+                    val dy = source.positionInWindow.y - state.positionInWindow.y
+                    withTransform({ translate(dx, dy) }) { drawLayer(source.layer) }
                 }
                 this@drawWithContent.drawContent()
             }
@@ -103,7 +104,7 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
     }
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val effect = remember(radiusPx, supported) {
-        if (supported && radiusPx > 0f) blurEffect(radiusPx) else null
+        supported.takeIf { it && radiusPx > 0f }?.let { blurEffect(radiusPx) }
     }
     // 模糊采样层：把对齐后的背景录进本玻璃面大小的 GraphicsLayer，
     // 靠 layer.renderEffect 在合成时模糊（android.graphics.Paint 没有 setRenderEffect，那是 View/RenderNode 的 API，saveLayer+Paint 走不通）
@@ -111,12 +112,13 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
     // 位置用普通 holder 不用 snapshot state：旧实现 position 是
     // mutableStateOf。
     val holder = remember { GlassSampleHolder() }
-    if (effect == null || backdrop == null) return this
+    val blurEffectValue = effect ?: return this
+    val backdropValue = backdrop ?: return this
     return this
         .onGloballyPositioned { holder.position = it.positionInWindow() }
         .drawBehind {
-            val layer = backdrop.layer
-            if (layer.size == IntSize.Zero) return@drawBehind
+            val layer = backdropValue.layer
+            layer.size.takeIf { it != IntSize.Zero } ?: return@drawBehind
             val outline = shape.createOutline(size, layoutDirection, this)
             val path = Path().apply { addOutline(outline) }
             // 采样层只录本玻璃面大小：模糊成本与玻璃面积成正比，
@@ -125,19 +127,19 @@ fun Modifier.glassBackdrop(shape: Shape = RectangleShape): Modifier {
                 size.width.roundToInt().coerceAtLeast(1),
                 size.height.roundToInt().coerceAtLeast(1),
             )
-            val dx = backdrop.positionInWindow.x - holder.position.x
-            val dy = backdrop.positionInWindow.y - holder.position.y
+            val dx = backdropValue.positionInWindow.x - holder.position.x
+            val dy = backdropValue.positionInWindow.y - holder.position.y
             // 尺寸/偏移/背景版本都没变就不重录：重组/重绘不等于重采样偏移量化到 32px 档再进 recordKey：
             // 滚动/转场时不对每像素移动重录采样层，模糊后 ≤32px 对齐偏差不可见
             val recordKey = listOf(
                 sampleSize,
                 (dx / SAMPLE_OFFSET_QUANTUM_PX).roundToInt(),
                 (dy / SAMPLE_OFFSET_QUANTUM_PX).roundToInt(),
-                backdrop.recordedKey,
+                backdropValue.recordedKey,
             )
-            if (holder.recordedKey != recordKey) {
+            (holder.recordedKey != recordKey).takeIf { it }?.let {
                 holder.recordedKey = recordKey
-                blurLayer.renderEffect = effect
+                blurLayer.renderEffect = blurEffectValue
                 blurLayer.record(sampleSize) {
                     withTransform({ translate(dx, dy) }) { drawLayer(layer) }
                 }

@@ -368,14 +368,14 @@ internal fun pagerShouldFlip(
     flingVelocityPx: Float,
     minFlingOffsetPx: Float,
 ): Boolean {
-    if (widthPx <= 0f) return false
-    return if (showLyrics) {
-        offset > widthPx * PAGER_FLIP_FRACTION ||
-            (velocityX > flingVelocityPx && offset > minFlingOffsetPx)
-    } else {
-        offset < -widthPx * PAGER_FLIP_FRACTION ||
-            (velocityX < -flingVelocityPx && offset < -minFlingOffsetPx)
-    }
+    // 朝翻页方向归一符号：歌词页右滑为正、封面页左滑为正
+    val direction = listOf(-1f, 1f)[showLyrics.compareTo(false)]
+    val directedOffset = offset * direction
+    return widthPx.takeIf { it > 0f }?.let {
+        directedOffset > it * PAGER_FLIP_FRACTION ||
+            (velocityX * direction > flingVelocityPx &&
+                directedOffset > minFlingOffsetPx)
+    } ?: false
 }
 
 /** 单层横移量：名义位置（当前页为 [offset]、邻页再错开一整页宽）朝接缝补偿缩放内缩 (1-[scale
@@ -465,17 +465,18 @@ fun PlayerScreen(
         lastWakeMs = System.currentTimeMillis()
     }
     LaunchedEffect(showLyrics) {
-        if (showLyrics) wakeControls()
+        showLyrics.takeIf { it }?.let { wakeControls() }
     }
     LaunchedEffect(showLyrics, controlsVisible, lastWakeMs) {
-        if (showLyrics && controlsVisible) {
+        (showLyrics && controlsVisible).takeIf { it }?.let {
             delay(3_000)
             controlsVisible = false
         }
     }
     // 出错/歌词失败时唤回控制区，错误行不能藏在隐藏层里
     LaunchedEffect(state.error, state.lyricFailed) {
-        if (state.error != null || state.lyricFailed) wakeControls()
+        (state.error != null || state.lyricFailed).takeIf { it }
+            ?.let { wakeControls() }
     }
     val currentWake by rememberUpdatedState { wakeControls() }
 
@@ -513,7 +514,7 @@ fun PlayerScreen(
     fun settlePage(velocityX: Float) {
         val width = pageWidthPxState.intValue.toFloat()
         val offset = pageOffsetState.floatValue
-        if (width <= 0f || offset == 0f) {
+        (width <= 0f || offset == 0f).takeIf { it }?.let {
             pageOffsetState.floatValue = 0f
             pageTransitioningState.value = false
             return
@@ -527,7 +528,8 @@ fun PlayerScreen(
             flingVelocityPx = with(density) { 700.dp.toPx() },
             minFlingOffsetPx = with(density) { 24.dp.toPx() },
         )
-        val target = if (flip) (if (lyrics) width else -width) else 0f
+        val target = width * listOf(-1f, 1f)[lyrics.compareTo(false)] *
+            flip.compareTo(false)
         pageSettleJobState.value?.cancel()
         pageSettleJobState.value = scope.launch {
             animate(
@@ -542,7 +544,7 @@ fun PlayerScreen(
                     visibilityThreshold = 1f,
                 ),
             ) { value, _ -> pageOffsetState.floatValue = value }
-            if (flip) currentSetShowLyrics(!lyrics)
+            flip.takeIf { it }?.let { currentSetShowLyrics(!lyrics) }
             pageOffsetState.floatValue = 0f
             pageTransitioningState.value = false
         }
@@ -621,7 +623,7 @@ fun PlayerScreen(
                 // 歌词模式点按唤回控制区：只在 Initial 通道观察、不消费事件，
                 // 点行 seek / 歌词滚动 / 按钮都不受影响；拖动（位移超 slop）不算点按
                 .pointerInput(showLyrics) {
-                    if (!showLyrics) return@pointerInput
+                    showLyrics.takeIf { it } ?: return@pointerInput
                     awaitPointerEventScope {
                         while (true) {
                             val downEvent = awaitPointerEvent(PointerEventPass.Initial)
@@ -634,17 +636,14 @@ fun PlayerScreen(
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes
                                     .firstOrNull { it.id == down.id } ?: break
-                                if ((change.position - startPos).getDistance() >
-                                    viewConfiguration.touchSlop
-                                ) {
-                                    moved = true
-                                }
-                                if (!change.pressed) {
-                                    if (!moved &&
-                                        change.uptimeMillis - startTime < 500L
-                                    ) {
-                                        currentWake()
-                                    }
+                                ((change.position - startPos).getDistance() >
+                                    viewConfiguration.touchSlop)
+                                    .takeIf { it }?.let { moved = true }
+                                change.pressed.takeUnless { it }?.let {
+                                    (!moved &&
+                                        change.uptimeMillis - startTime < 500L)
+                                        .takeIf { tap -> tap }
+                                        ?.let { currentWake() }
                                     break
                                 }
                             }
@@ -682,9 +681,8 @@ fun PlayerScreen(
                                     pass = PointerEventPass.Initial,
                                 )
                                 // 落位动画中按下：打断弹簧，从当前位移接管
-                                if (pageSettleJobState.value?.isActive == true) {
-                                    pageSettleJobState.value?.cancel()
-                                }
+                                pageSettleJobState.value
+                                    ?.takeIf { it.isActive }?.cancel()
                                 val baseOffset = pageOffsetState.floatValue
                                 val start = down.position
                                 val tracker = VelocityTracker()
@@ -705,51 +703,55 @@ fun PlayerScreen(
                                     )
                                     val dx = change.position.x - start.x
                                     val dy = change.position.y - start.y
-                                    if (!locked && !vertical) {
+                                    (!locked && !vertical).takeIf { it }?.let {
                                         // 横纵同距锁定（见 pagerDirectionLock）：
                                         // 纵向占优归歌词滚动/下拉收起整段让路
                                         when (pagerDirectionLock(dx, dy, lockThreshold)) {
                                             PagerDirection.VERTICAL -> vertical = true
                                             PagerDirection.HORIZONTAL -> {
                                                 locked = true
-                                                lockDx = if (dx > 0f) {
-                                                    lockThreshold
-                                                } else {
-                                                    -lockThreshold
-                                                }
+                                                lockDx = lockThreshold *
+                                                    listOf(-1f, 1f)
+                                                        [(dx > 0f).compareTo(false)]
                                                 pageTransitioningState.value = true
                                             }
                                             PagerDirection.UNDECIDED -> Unit
                                         }
                                     }
-                                    if (locked) {
+                                    locked.takeIf { it }?.let {
                                         val width =
                                             pageWidthPxState.intValue.toFloat()
                                         val raw = baseOffset + (dx - lockDx)
                                         // 有效方向 1:1；越界（封面右滑/歌词
                                         // 左滑）橡皮筋阻尼，松手弹回
-                                        val offset = if (width > 0f) {
-                                            if (currentShowLyrics) {
-                                                pagerRubberOffset(raw, 0f, width)
-                                            } else {
-                                                pagerRubberOffset(raw, -width, 0f)
-                                            }
-                                        } else {
-                                            raw
-                                        }
+                                        val offset = width.takeIf { it > 0f }
+                                            ?.let { pageWidth ->
+                                                pagerRubberOffset(
+                                                    raw,
+                                                    listOf(-pageWidth, 0f)[
+                                                        currentShowLyrics
+                                                            .compareTo(false)
+                                                    ],
+                                                    listOf(0f, pageWidth)[
+                                                        currentShowLyrics
+                                                            .compareTo(false)
+                                                    ],
+                                                )
+                                            } ?: raw
                                         pageOffsetState.floatValue = offset
-                                        if (!thresholdFired && width > 0f &&
-                                            abs(offset) > width * PAGER_FLIP_FRACTION
-                                        ) {
-                                            thresholdFired = true
-                                            haptic.performHapticFeedback(
-                                                HapticFeedbackType.TextHandleMove,
-                                            )
-                                        }
+                                        (!thresholdFired && width > 0f &&
+                                            abs(offset) > width * PAGER_FLIP_FRACTION)
+                                            .takeIf { crossed -> crossed }?.let {
+                                                thresholdFired = true
+                                                haptic.performHapticFeedback(
+                                                    HapticFeedbackType.TextHandleMove,
+                                                )
+                                            }
                                         change.consume()
                                     }
-                                    if (!change.pressed) {
-                                        if (locked) change.consume()
+                                    change.pressed.takeUnless { it }?.let {
+                                        locked.takeIf { drag -> drag }
+                                            ?.let { change.consume() }
                                         // 无论是否锁定都收口落位：打断动画后点按/纵滑松手也要按当前位移落稳并关 transitioning，
                                         // 旧实现位移恰为 0 时不收口，双层永久同组合白耗性能
                                         settlePage(
@@ -766,7 +768,7 @@ fun PlayerScreen(
                         // 纵向下拖收起：歌词模式纵拖归歌词列表滚动，
                         // 本手势不启用，收起靠顶栏按钮，避免与滚动抢手势。
                         .pointerInput(showLyrics) {
-                            if (showLyrics) return@pointerInput
+                            showLyrics.takeUnless { it } ?: return@pointerInput
                             val dismissThreshold = 96.dp.toPx()
                             val flingVelocity = 800.dp.toPx()
                             var totalY = 0f
@@ -785,7 +787,7 @@ fun PlayerScreen(
                                         offsetY.value > dismissThreshold ||
                                             (velocity.y > flingVelocity &&
                                                 offsetY.value > 32.dp.toPx())
-                                    if (shouldDismiss) {
+                                    shouldDismiss.takeIf { it }?.let {
                                         // 滑出后直接返回：导航转场已改纯淡出，
                                         // 不再叠加整页下滑（旧叠加会先跳回再滑出=抖）
                                         scope.launch {
@@ -795,19 +797,17 @@ fun PlayerScreen(
                                             )
                                             currentOnBack()
                                         }
-                                    } else {
-                                        scope.launch {
-                                            offsetY.animateTo(
-                                                0f,
-                                                spring(
-                                                    dampingRatio =
-                                                        Spring.DampingRatioMediumBouncy,
-                                                    stiffness =
-                                                        Spring.StiffnessMediumLow,
-                                                ),
-                                                initialVelocity = velocity.y,
-                                            )
-                                        }
+                                    } ?: scope.launch {
+                                        offsetY.animateTo(
+                                            0f,
+                                            spring(
+                                                dampingRatio =
+                                                    Spring.DampingRatioMediumBouncy,
+                                                stiffness =
+                                                    Spring.StiffnessMediumLow,
+                                            ),
+                                            initialVelocity = velocity.y,
+                                        )
                                     }
                                 },
                                 onDragCancel = {
@@ -815,21 +815,21 @@ fun PlayerScreen(
                                 },
                             ) { change, dragAmount ->
                                 // 横滑分页已锁定：对角拖动不许再叠加下拉位移
-                                if (pageTransitioningState.value) {
-                                    change.consume()
-                                    return@detectVerticalDragGestures
-                                }
+                                pageTransitioningState.value.takeIf { it }
+                                    ?.let {
+                                        change.consume()
+                                        return@detectVerticalDragGestures
+                                    }
                                 tracker.addPosition(change.uptimeMillis, change.position)
                                 totalY += dragAmount
                                 // 只认下拉；超过阈值后橡皮筋阻尼
                                 val raw = totalY.coerceAtLeast(0f)
-                                val damped = if (raw <= dismissThreshold) {
-                                    raw
-                                } else {
-                                    dismissThreshold + (raw - dismissThreshold) * 0.5f
-                                }
+                                val damped = raw -
+                                    (raw - dismissThreshold)
+                                        .coerceAtLeast(0f) * 0.5f
                                 scope.launch { offsetY.snapTo(damped) }
-                                if (!thresholdFired && damped >= dismissThreshold) {
+                                (!thresholdFired && damped >= dismissThreshold)
+                                    .takeIf { it }?.let {
                                     thresholdFired = true
                                     haptic.performHapticFeedback(
                                         HapticFeedbackType.TextHandleMove,
@@ -1030,25 +1030,18 @@ private fun PagerPageLayer(
                 val width = pageWidthPx.value.toFloat().coerceAtLeast(1f)
                 val offset = pageOffset.value
                 val progress = (abs(offset) / width).coerceIn(0f, 1f)
-                alpha = if (isCurrentPage) {
-                    1f - 0.25f * progress
-                } else {
-                    0.75f + 0.25f * progress
-                }
-                val scale = if (isCurrentPage) {
-                    1f - 0.03f * progress
-                } else {
-                    0.97f + 0.03f * progress
-                }
+                // 当前页随进度淡出缩小、邻页反之，线性插值一式
+                alpha = 0.75f + 0.25f * progress +
+                    isCurrentPage.compareTo(false) *
+                    (0.25f - 0.5f * progress)
+                val scale = 0.97f + 0.03f * progress +
+                    isCurrentPage.compareTo(false) *
+                    (0.03f - 0.06f * progress)
                 // 横移含接缝补偿（见 pagerLayerTranslationX），
                 // 缩放后的相邻边重合、落位恰为 0，不露边
                 translationX = pagerLayerTranslationX(
                     sideIndex = side.ordinal,
-                    currentIndex = (if (showLyrics) {
-                        PagerSide.LYRICS
-                    } else {
-                        PagerSide.COVER
-                    }).ordinal,
+                    currentIndex = showLyrics.compareTo(false),
                     offset = offset,
                     widthPx = width,
                     scale = scale,
@@ -1092,7 +1085,8 @@ private fun CoverBottomControls(
                     val progress =
                         (abs(pageOffset.value) / width)
                             .coerceIn(0f, 1f)
-                    alpha = if (showLyrics) 1f else 1f - progress
+                    alpha = 1f - progress *
+                        (showLyrics.compareTo(false) xor 1)
                 },
         ) {
             StatusSlot(
@@ -1564,7 +1558,7 @@ private fun CoverTopBar(
                 imageVector = Icons.Filled.Share,
                 contentDescription = "分享",
                 tint = tokens.onBackground.copy(
-                    alpha = if (hasMedia) 1f else 0.35f,
+                    alpha = listOf(0.35f, 1f)[hasMedia.compareTo(false)],
                 ),
                 modifier = Modifier.size(24.dp),
             )
@@ -1697,8 +1691,7 @@ private fun CoverModeContent(
             modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            val playingSong = song
-            if (playingSong != null) {
+            song?.let { playingSong ->
                 // 歌手名/专辑名可点进详情页（没 id 靠名字降级搜）
                 ArtistAlbumText(
                     song = playingSong,
@@ -1831,7 +1824,7 @@ private fun ProgressSection(
             },
         contentAlignment = Alignment.BottomStart,
     ) {
-        if (dragMs != null) {
+        dragMs?.let {
             val bubbleFraction = (displayMs.toFloat() / duration.toFloat())
                 .coerceIn(0f, 1f)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -1907,7 +1900,7 @@ private fun ThinProgressSlider(
                     current = clamped,
                     range = 0f..1f,
                 )
-                if (enabled) {
+                enabled.takeIf { it }?.let {
                     setProgress { target ->
                         currentOnScrub(target.coerceIn(0f, 1f))
                         currentOnFinished()
@@ -1916,7 +1909,7 @@ private fun ThinProgressSlider(
                 }
             }
             .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
+                enabled.takeIf { it } ?: return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     fun update(x: Float) {
@@ -1933,13 +1926,12 @@ private fun ThinProgressSlider(
                             .firstOrNull { it.id == pointer.id }
                             ?: event.changes.firstOrNull()
                             ?: break
-                        if (!change.pressed) {
+                        change.pressed.takeUnless { it }?.let {
                             change.consume()
                             break
                         }
-                        if (change.positionChange() != Offset.Zero) {
-                            update(change.position.x)
-                        }
+                        change.positionChange().takeIf { it != Offset.Zero }
+                            ?.let { update(change.position.x) }
                         change.consume()
                         pointer = change
                     }
@@ -1948,12 +1940,13 @@ private fun ThinProgressSlider(
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val alpha = if (enabled) 1f else 0.4f
+        val alpha = listOf(0.4f, 1f)[enabled.compareTo(false)]
         // 波形渲染（叶子收集独立流，1Hz 更新不重组整页）：已播强调色、未播淡色、未知桶细线占位（不假波形）、真静音小高度；
         // 无波形/全未知回退细轨。
         val waveform by waveformFlow.collectAsStateWithLifecycle()
         val peaks = waveform.peaks
-        if (peaks.isNotEmpty() && peaks.any { it >= 0f }) {
+        peaks.takeIf { it.isNotEmpty() && it.any { peak -> peak >= 0f } }
+            ?.let {
             Canvas(Modifier.fillMaxWidth().height(36.dp)) {
                 val barCount = peaks.size
                 val step = size.width / barCount
@@ -1961,16 +1954,14 @@ private fun ThinProgressSlider(
                 for (i in peaks.indices) {
                     val peak = peaks[i]
                     val played = (i + 0.5f) / barCount <= clamped
-                    val color = if (played) {
-                        tokens.accent.copy(alpha = alpha)
-                    } else {
-                        tokens.onBackground.copy(alpha = 0.35f * alpha)
-                    }
-                    val h = if (peak < 0f) {
-                        2f // 未知：细线占位
-                    } else {
-                        (peak.coerceIn(0f, 1f) * size.height).coerceAtLeast(3f)
-                    }
+                    val color = listOf(
+                        tokens.onBackground.copy(alpha = 0.35f * alpha),
+                        tokens.accent.copy(alpha = alpha),
+                    )[played.compareTo(false)]
+                    // 未知桶细线占位，真值按高度比例
+                    val h = peak.takeIf { it < 0f }?.let { 2f }
+                        ?: (peak.coerceIn(0f, 1f) * size.height)
+                            .coerceAtLeast(3f)
                     drawRoundRect(
                         color = color,
                         topLeft = Offset(i * step, (size.height - h) / 2f),
@@ -1981,16 +1972,15 @@ private fun ThinProgressSlider(
                     )
                 }
             }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(tokens.onBackground.copy(alpha = 0.25f * alpha)),
-            )
-        }
-        if (peaks.isEmpty() || peaks.none { it >= 0f }) {
+        } ?: Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(tokens.onBackground.copy(alpha = 0.25f * alpha)),
+        )
+        peaks.takeIf { it.isEmpty() || it.none { peak -> peak >= 0f } }
+            ?.let {
             Box(
                 modifier = Modifier
                     .width((maxWidth * clamped).coerceAtLeast(4.dp))
@@ -2042,12 +2032,11 @@ private fun MainControlRow(
             modifier = Modifier.size(56.dp),
         ) {
             Icon(
-                imageVector = if (isFavorite) {
-                    Icons.Filled.Favorite
-                } else {
-                    Icons.Filled.FavoriteBorder
-                },
-                contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                imageVector = listOf(
+                    Icons.Filled.FavoriteBorder, Icons.Filled.Favorite,
+                )[isFavorite.compareTo(false)],
+                contentDescription = listOf("收藏", "取消收藏")
+                    [isFavorite.compareTo(false)],
                 tint = when {
                     !hasMedia -> tokens.onBackground.copy(alpha = 0.35f)
                     isFavorite -> Color(0xFFFF6B8A)
@@ -2068,7 +2057,7 @@ private fun MainControlRow(
                 imageVector = Icons.Filled.SkipPrevious,
                 contentDescription = "上一首",
                 tint = tokens.onBackground.copy(
-                    alpha = if (hasPrevious) 1f else 0.35f,
+                    alpha = listOf(0.35f, 1f)[hasPrevious.compareTo(false)],
                 ),
                 modifier = Modifier.size(36.dp),
             )
@@ -2078,23 +2067,20 @@ private fun MainControlRow(
             enabled = hasMedia,
             modifier = Modifier.size(72.dp),
         ) {
-            if (isBuffering) {
+            isBuffering.takeIf { it }?.let {
                 // 缓冲中 spinner 占播放键（仍可点暂停）
                 BufferingSpinner(color = tokens.accent, size = 36.dp)
-            } else {
-                Icon(
-                    imageVector = if (playWhenReady) {
-                        Icons.Filled.Pause
-                    } else {
-                        Icons.Filled.PlayArrow
-                    },
-                    contentDescription = if (playWhenReady) "暂停" else "播放",
-                    tint = tokens.accent.copy(
-                        alpha = if (hasMedia) 1f else 0.35f,
-                    ),
-                    modifier = Modifier.size(52.dp),
-                )
-            }
+            } ?: Icon(
+                imageVector = listOf(
+                    Icons.Filled.PlayArrow, Icons.Filled.Pause,
+                )[playWhenReady.compareTo(false)],
+                contentDescription = listOf("播放", "暂停")
+                    [playWhenReady.compareTo(false)],
+                tint = tokens.accent.copy(
+                    alpha = listOf(0.35f, 1f)[hasMedia.compareTo(false)],
+                ),
+                modifier = Modifier.size(52.dp),
+            )
         }
         IconButton(
             onClick = {
@@ -2108,7 +2094,7 @@ private fun MainControlRow(
                 imageVector = Icons.Filled.SkipNext,
                 contentDescription = "下一首",
                 tint = tokens.onBackground.copy(
-                    alpha = if (hasNext) 1f else 0.35f,
+                    alpha = listOf(0.35f, 1f)[hasNext.compareTo(false)],
                 ),
                 modifier = Modifier.size(36.dp),
             )
@@ -2147,11 +2133,8 @@ private fun SecondaryControlRow(
     ) {
         SecondaryButton(
             icon = Icons.Filled.HighQuality,
-            label = if (isQualitySwitching) {
-                "切换中"
-            } else {
-                qualityShortLabel(actualQuality ?: quality)
-            },
+            label = isQualitySwitching.takeIf { it }?.let { "切换中" }
+                ?: qualityShortLabel(actualQuality ?: quality),
             contentDescription = "音质：${quality.label}，点按选择",
             onClick = onQuality,
         )
@@ -2201,7 +2184,9 @@ private fun SecondaryButton(
     tint: Color? = null,
 ) {
     val tokens = LocalYieYuTokens.current
-    val color = (tint ?: tokens.onBackground).copy(alpha = if (enabled) 1f else 0.35f)
+    val color = (tint ?: tokens.onBackground).copy(
+        alpha = listOf(0.35f, 1f)[enabled.compareTo(false)],
+    )
     Column(
         modifier = Modifier
             .size(width = 56.dp, height = PlayerLayoutSpec.SECONDARY_ROW_DP.dp)
@@ -2316,10 +2301,12 @@ private fun SpectrumLeaf(
     SpectrumView(
         bins = spectrum,
         style = style,
-        modifier = if (onTap != null) Modifier.clickable { onTap() } else Modifier,
+        modifier = onTap?.let { tap -> Modifier.clickable { tap() } }
+            ?: Modifier,
         barHeight = barHeight
-            ?: if (style == SpectrumStyle.RING) 104.dp else 48.dp,
-        beatPulse = if (beatPulseEnabled) beatPulse else 0f,
+            ?: listOf(48.dp, 104.dp)
+                [(style == SpectrumStyle.RING).compareTo(false)],
+        beatPulse = beatPulse * beatPulseEnabled.compareTo(false),
     )
 }
 
@@ -2333,16 +2320,13 @@ private fun PlaybackFeatureStatus(speed: Float,
     abLoopB: Long?) {
     val tokens = LocalYieYuTokens.current
     val parts = buildList {
-        if (kotlin.math.abs(speed - 1f) > 0.01f) {
-            add(String.format(java.util.Locale.US, "%.2fx", speed))
+        speed.takeIf { kotlin.math.abs(it - 1f) > 0.01f }?.let {
+            add(String.format(java.util.Locale.US, "%.2fx", it))
         }
-        if (pitchSemitones != 0) {
+        pitchSemitones.takeIf { it != 0 }?.let { semi ->
             add(
-                if (pitchSemitones > 0) {
-                    "+" + pitchSemitones + " 半音"
-                } else {
-                    pitchSemitones.toString() + " 半音"
-                },
+                listOf("", "+")[(semi > 0).compareTo(false)] +
+                    semi + " 半音",
             )
         }
         when {
@@ -2351,16 +2335,16 @@ private fun PlaybackFeatureStatus(speed: Float,
                 "定时 " + formatDuration(sleepRemainingMs),
             )
         }
-        if (abLoopA != null && abLoopB != null) {
+        abLoopA?.let { loopA ->
             add(
-                "A-B " + formatDuration(abLoopA) +
-                    "-" + formatDuration(abLoopB),
+                abLoopB?.let { loopB ->
+                    "A-B " + formatDuration(loopA) +
+                        "-" + formatDuration(loopB)
+                } ?: ("A=" + formatDuration(loopA)),
             )
-        } else if (abLoopA != null) {
-            add("A=" + formatDuration(abLoopA))
         }
     }
-    if (parts.isEmpty()) return
+    parts.takeIf { it.isEmpty() }?.let { return }
     Text(
         text = parts.joinToString(" · "),
         style = MaterialTheme.typography.labelSmall,
@@ -2413,8 +2397,8 @@ private fun SheetHeader(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (onBack != null) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+        onBack?.let { back ->
+            IconButton(onClick = back, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "返回上一层",
@@ -2429,7 +2413,10 @@ private fun SheetHeader(
             color = tokens.onBackground,
             modifier = Modifier
                 .weight(1f)
-                .padding(start = if (onBack == null) 4.dp else 0.dp),
+                .padding(
+                    start = listOf(0.dp, 4.dp)
+                        [(onBack == null).compareTo(false)],
+                ),
         )
         IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
             Icon(
@@ -2459,9 +2446,9 @@ private fun PanelRowText(
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
         )
-        if (sublabel != null) {
+        sublabel?.let { sub ->
             Text(
-                text = sublabel,
+                text = sub,
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.onBackgroundVariant.copy(alpha = alpha),
                 maxLines = maxLines,
@@ -2482,7 +2469,7 @@ private fun MenuRow(
     chevron: Boolean = false,
 ) {
     val tokens = LocalYieYuTokens.current
-    val alpha = if (enabled) 1f else 0.35f
+    val alpha = listOf(0.35f, 1f)[enabled.compareTo(false)]
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2558,7 +2545,7 @@ private fun CrossSourceSheet(
     }
     var retry by remember(song.source, song.id) { mutableStateOf(0) }
     LaunchedEffect(retry) {
-        if (result == null) {
+        result.takeIf { it == null }?.let {
             result = try {
                 Result.success(onLoad())
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -2572,7 +2559,7 @@ private fun CrossSourceSheet(
         SheetHeader(title = "换源", onClose = onDismiss)
         Text(
             text = "「${song.title}」原平台 ${song.source.label}" +
-                (actualSource?.takeIf { it != song.source }
+                (actualSource?.takeIf { it != currentSong.source }
                     ?.let { "，当前实际来源 ${it.label}" } ?: "") +
                 "。点选后以该平台版本继续播，进度保留。",
             style = MaterialTheme.typography.bodySmall,
@@ -2668,11 +2655,8 @@ private fun MoreSheet(
     PlayerSheet(onDismiss = onDismiss) {
         SheetHeader(
             title = section.title,
-            onBack = if (section == MoreSection.ROOT) {
-                null
-            } else {
-                { onSectionChange(MoreSection.ROOT) }
-            },
+            onBack = section.takeUnless { it == MoreSection.ROOT }
+                ?.let { { onSectionChange(MoreSection.ROOT) } },
             onClose = onDismiss,
         )
         when (section) {
@@ -3058,11 +3042,9 @@ private fun VolumeDialog(onDismiss: () -> Unit) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = if (volume <= 0f) {
-                            Icons.Filled.VolumeOff
-                        } else {
-                            Icons.Filled.VolumeUp
-                        },
+                        imageVector = listOf(
+                            Icons.Filled.VolumeUp, Icons.Filled.VolumeOff,
+                        )[(volume <= 0f).compareTo(false)],
                         contentDescription = null,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -3104,15 +3086,13 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                     .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
             ) {
-                if (song == null) {
-                    Text("未在播放")
-                } else {
-                    InfoRow("歌名", song.title)
-                    InfoRow("歌手", song.artist.ifBlank { "未知歌手" })
-                    InfoRow("专辑", song.album?.takeIf { it.isNotBlank() } ?: "—")
+                song?.let { currentSong ->
+                    InfoRow("歌名", currentSong.title)
+                    InfoRow("歌手", currentSong.artist.ifBlank { "未知歌手" })
+                    InfoRow("专辑", currentSong.album?.takeIf { it.isNotBlank() } ?: "—")
                     InfoRow(
                         "平台",
-                        song.source.label + (
+                        currentSong.source.label + (
                             state.actualSource
                                 ?.takeIf { it != song.source }
                                 ?.let { " · 实际播放来源 ${it.label}（已换源）" }
@@ -3155,14 +3135,11 @@ private fun SongInfoDialog(state: PlayerUiState, onDismiss: () -> Unit) {
                     InfoRow(
                         "时长",
                         formatDuration(
-                            if (state.durationMs > 0L) {
-                                state.durationMs
-                            } else {
-                                song.durationMs
-                            },
+                            state.durationMs.takeIf { it > 0L }
+                                ?: currentSong.durationMs,
                         ),
                     )
-                }
+                } ?: Text("未在播放")
             }
         },
         confirmButton = {

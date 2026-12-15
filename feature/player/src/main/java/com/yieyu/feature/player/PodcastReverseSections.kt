@@ -69,7 +69,9 @@ internal fun ChannelSection(
                 value = state.channelBalance,
                 onValueChange = { value ->
                     // 靠近中心吸附居中，免得想回正却总差一点
-                    val snapped = if (kotlin.math.abs(value) < 0.04f) 0f else value
+                    val snapped = value.takeUnless {
+                        kotlin.math.abs(it) < 0.04f
+                    } ?: 0f
                     onIntent(
                         PlayerIntent.ChannelBalanceChanged(snapped, state.monoMode),
                     )
@@ -157,7 +159,7 @@ internal fun PodcastSection(
             style = hintStyle, color = labelColor,
             modifier = Modifier.padding(top = 4.dp),
         )
-        if (!state.podcastMode) return@Column
+        state.podcastMode.takeIf { it } ?: return@Column
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -181,7 +183,8 @@ internal fun PodcastSection(
         Text(
             text = "倍速（保清晰）：" +
                 String.format(Locale.US, "%.2fx", state.speed) +
-                if (state.hqStretch) " · 高质量变速开" else " · 高质量变速关",
+                listOf(" · 高质量变速关", " · 高质量变速开")
+                    [state.hqStretch.compareTo(false)],
             style = labelStyle, color = labelColor,
             modifier = Modifier.padding(top = 16.dp),
         )
@@ -217,11 +220,8 @@ internal fun PodcastSection(
 
         // ---- 章节 ----
         Text(
-            text = "章节" + if (state.podcastChapters.isEmpty()) {
-                "（暂无）"
-            } else {
-                "（${state.podcastChapters.size} 章）"
-            },
+            text = "章节" + state.podcastChapters.takeIf { it.isNotEmpty() }
+                ?.let { "（${it.size} 章）" } ?: "（暂无）",
             style = labelStyle, color = labelColor,
             modifier = Modifier.padding(top = 16.dp),
         )
@@ -249,22 +249,19 @@ internal fun PodcastSection(
                     Text(
                         text = formatDuration(chapter.startMs),
                         style = hintStyle,
-                        color = if (index == currentIndex) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            labelColor
-                        },
+                        color = listOf(
+                            labelColor, MaterialTheme.colorScheme.primary,
+                        )[(index == currentIndex).compareTo(false)],
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
                         text = chapter.title +
-                            if (chapter.embedded) "" else "（手动）",
+                            listOf("（手动）", "")[chapter.embedded.compareTo(false)],
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (index == currentIndex) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.onSurface,
+                            MaterialTheme.colorScheme.primary,
+                        )[(index == currentIndex).compareTo(false)],
                         modifier = Modifier.weight(1f),
                     )
                     if (!chapter.embedded) {
@@ -310,11 +307,8 @@ internal fun PodcastSection(
 
         // ---- 书签 ----
         Text(
-            text = "书签" + if (state.podcastBookmarks.isEmpty()) {
-                "（暂无）"
-            } else {
-                "（${state.podcastBookmarks.size} 个）"
-            },
+            text = "书签" + state.podcastBookmarks.takeIf { it.isNotEmpty() }
+                ?.let { "（${it.size} 个）" } ?: "（暂无）",
             style = labelStyle, color = labelColor,
             modifier = Modifier.padding(top = 16.dp),
         )
@@ -428,10 +422,10 @@ internal fun ReverseSection(
                 onCheckedChange = { onIntent(PlayerIntent.ReverseToggle) },
                 enabled = rendering == null && state.song != null,
             )
-            if (rendering != null) {
+            rendering?.let { progress ->
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "渲染倒放版 ${(rendering * 100).toInt()}%…",
+                    text = "渲染倒放版 ${(progress * 100).toInt()}%…",
                     style = hintStyle, color = labelColor,
                 )
             }

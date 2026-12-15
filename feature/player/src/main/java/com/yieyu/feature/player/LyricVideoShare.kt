@@ -115,10 +115,12 @@ fun LyricVideoDialog(
 
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) {
-        if (startIndex > 0) listState.scrollToItem(startIndex)
+        startIndex.takeIf { it > 0 }?.let { listState.scrollToItem(it) }
     }
 
-    Dialog(onDismissRequest = { if (!encoding) onDismiss() }) {
+    Dialog(onDismissRequest = {
+        encoding.takeUnless { it }?.let { onDismiss() }
+    }) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -150,28 +152,24 @@ fun LyricVideoDialog(
                         Text(
                             text = "${SongNoteLogic.formatPosition(line.timeMs)}  ${line.text}",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (selected) {
-                                FontWeight.SemiBold
-                            } else {
-                                FontWeight.Normal
-                            },
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
+                            fontWeight = listOf(
+                                FontWeight.Normal, FontWeight.SemiBold,
+                            )[selected.compareTo(false)],
+                            color = listOf(
+                                MaterialTheme.colorScheme.onSurface,
+                                MaterialTheme.colorScheme.primary,
+                            )[selected.compareTo(false)],
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (selected) {
+                                    listOf(
+                                        Color.Transparent,
                                         MaterialTheme.colorScheme.primary
-                                            .copy(alpha = 0.14f)
-                                    } else {
-                                        Color.Transparent
-                                    },
+                                            .copy(alpha = 0.14f),
+                                    )[selected.compareTo(false)],
                                 )
                                 .clickable(enabled = !encoding) { startIndex = index }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -191,7 +189,8 @@ fun LyricVideoDialog(
                             enabled = !encoding,
                             onClick = { durationSec = option },
                         ) {
-                            Text(if (option == 0) "到结尾" else "${option} 秒")
+                            Text(option.takeIf { it == 0 }?.let { "到结尾" }
+                                ?: "${option} 秒")
                         }
                     }
                 }
@@ -240,11 +239,9 @@ fun LyricVideoDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (encoding) {
+                    encoding.takeIf { it }?.let {
                         TextButton(onClick = { encodeJob?.cancel() }) { Text("取消编码") }
-                    } else {
-                        TextButton(onClick = onDismiss) { Text("关闭") }
-                    }
+                    } ?: TextButton(onClick = onDismiss) { Text("关闭") }
                     Spacer(Modifier.weight(1f))
                     if (resultFile != null && !encoding) {
                         TextButton(onClick = {
@@ -258,7 +255,7 @@ fun LyricVideoDialog(
                         }) { Text("保存到相册") }
                         Button(onClick = {
                             val file = resultFile ?: return@Button
-                            if (!shareVideo(context, file)) {
+                            shareVideo(context, file).takeUnless { it }?.let {
                                 Toast.makeText(
                                     context,
                                     "分享失败，可以先保存到相册",
@@ -294,11 +291,11 @@ fun LyricVideoDialog(
                                     encoding = false
                                     outcome.onSuccess { file -> resultFile = file }
                                         .onFailure { error ->
-                                            errorText = if (error is CancellationException) {
-                                                "已取消编码"
-                                            } else {
-                                                "编码失败：${error.message ?: error.javaClass.simpleName}"
-                                            }
+                                            errorText = (error as? CancellationException)
+                                                ?.let { "已取消编码" }
+                                                ?: "编码失败：" +
+                                                (error.message
+                                                    ?: error.javaClass.simpleName)
                                         }
                                 }
                             },
@@ -362,7 +359,10 @@ internal suspend fun encodeLyricVideo(
 
         fun drain(endOfStream: Boolean) {
             while (true) {
-                val index = codec!!.dequeueOutputBuffer(bufferInfo, if (endOfStream) 10_000 else 0)
+                val index = codec!!.dequeueOutputBuffer(
+                    bufferInfo,
+                    listOf(0L, 10_000L)[endOfStream.compareTo(false)],
+                )
                 when {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         check(!muxerStarted) { "编码器输出格式重复变化" }
@@ -372,15 +372,18 @@ internal suspend fun encodeLyricVideo(
                     }
                     index >= 0 -> {
                         val buffer = codec!!.getOutputBuffer(index)
-                        if (buffer != null && bufferInfo.size > 0 && muxerStarted) {
-                            buffer.position(bufferInfo.offset)
-                            buffer.limit(bufferInfo.offset + bufferInfo.size)
-                            muxer!!.writeSampleData(trackIndex, buffer, bufferInfo)
-                        }
+                        buffer?.takeIf { bufferInfo.size > 0 && muxerStarted }
+                            ?.let { output ->
+                                output.position(bufferInfo.offset)
+                                output.limit(bufferInfo.offset + bufferInfo.size)
+                                muxer!!.writeSampleData(
+                                    trackIndex, output, bufferInfo,
+                                )
+                            }
                         val eos = bufferInfo.flags and
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         codec!!.releaseOutputBuffer(index, false)
-                        if (eos) return
+                        eos.takeIf { it }?.let { return }
                     }
                     else -> return
                 }
@@ -460,7 +463,7 @@ internal fun fillYuv420(
             val b = pixel and 0xFF
             val y = ((66 * r + 129 * g + 25 * b + 128) shr 8) + 16
             yBuffer.put(yRowOffset + col * yPlane.pixelStride, y.toByte())
-            if (row % 2 == 0 && col % 2 == 0) {
+            (row % 2 == 0 && col % 2 == 0).takeIf { it }?.let {
                 val u = ((-38 * r - 74 * g + 112 * b + 128) shr 8) + 128
                 val v = ((112 * r - 94 * g - 18 * b + 128) shr 8) + 128
                 val chromaIndex = (row / 2) * uPlane.rowStride +
@@ -484,9 +487,9 @@ private suspend fun renderVideoStaticLayer(
     val bitmap = Bitmap.createBitmap(VIDEO_WIDTH, VIDEO_HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val background = loadLyricBackgroundBitmap(context, song, settings)
-    if (background != null) {
-        drawBlurredCoverFill(canvas, background, VIDEO_WIDTH, VIDEO_HEIGHT)
-    } else {
+    background?.let {
+        drawBlurredCoverFill(canvas, it, VIDEO_WIDTH, VIDEO_HEIGHT)
+    } ?: run {
         val paint = Paint().apply {
             shader = LinearGradient(
                 0f,
@@ -518,12 +521,12 @@ private suspend fun renderVideoStaticLayer(
         addRoundRect(coverRect, 36f, 36f, android.graphics.Path.Direction.CW)
     }
     canvas.clipPath(clipPath)
-    if (background != null) {
-        val scale = maxOf(coverSize / background.width, coverSize / background.height)
-        val drawWidth = background.width * scale
-        val drawHeight = background.height * scale
+    background?.let { cover ->
+        val scale = maxOf(coverSize / cover.width, coverSize / cover.height)
+        val drawWidth = cover.width * scale
+        val drawHeight = cover.height * scale
         canvas.drawBitmap(
-            background,
+            cover,
             null,
             RectF(
                 coverLeft + (coverSize - drawWidth) / 2f,
@@ -546,7 +549,7 @@ private suspend fun renderVideoStaticLayer(
         canvas.drawText("♪", VIDEO_WIDTH / 2f, coverTop + coverSize / 2f + 64f, notePaint)
     }
     canvas.restore()
-    if (background != null && background != bitmap) background.recycle()
+    background?.recycleUnlessSameAs(bitmap)
 
     val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = AndroidColor.WHITE
@@ -634,7 +637,7 @@ private class LyricVideoFrameRenderer(
     fun draw(canvas: Canvas, offsetMs: Long) {
         val active = segment.activeLineIndexAt(offsetMs)
         val centerY = VIDEO_HEIGHT * 0.62f
-        if (active >= 0) {
+        active.takeIf { it >= 0 }?.let {
             // 换行入场：300ms 内从下方 24px 升到位置（只动 translate，不重排版）
             val sinceLineMs = offsetMs - segment.lines[active].timeMs
             val rise = (1f - (sinceLineMs / 300f).coerceIn(0f, 1f)) * 24f
@@ -672,8 +675,8 @@ private class LyricVideoFrameRenderer(
         val barY = VIDEO_HEIGHT - 210f
         canvas.drawRoundRect(barLeft, barY, barRight, barY + 6f, 3f, 3f, trackPaint)
         val filled = barLeft + (barRight - barLeft) * segment.progressAt(offsetMs)
-        if (filled > barLeft) {
-            canvas.drawRoundRect(barLeft, barY, filled, barY + 6f, 3f, 3f, accentPaint)
+        filled.takeIf { it > barLeft }?.let {
+            canvas.drawRoundRect(barLeft, barY, it, barY + 6f, 3f, 3f, accentPaint)
         }
     }
 }
@@ -682,7 +685,7 @@ private class LyricVideoFrameRenderer(
 private fun saveVideoToGallery(context: Context, file: File, song: Song?): String {
     val fileName = "YieYuMusic-${song?.title?.take(24) ?: "lyric"}-" +
         "${System.currentTimeMillis()}.mp4"
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    Build.VERSION.SDK_INT.takeIf { it >= Build.VERSION_CODES.Q }?.let {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -702,7 +705,7 @@ private fun saveVideoToGallery(context: Context, file: File, song: Song?): Strin
                 file.inputStream().use { input -> input.copyTo(out) }
             } ?: error("no output stream")
         }.isSuccess
-        if (!written) {
+        written.takeUnless { it }?.let {
             runCatching { resolver.delete(uri, null, null) }
             return "保存失败，请重试"
         }
@@ -715,11 +718,9 @@ private fun saveVideoToGallery(context: Context, file: File, song: Song?): Strin
         ?: return "保存失败：外部存储不可用"
     val target = File(dir, fileName)
     val written = runCatching { file.copyTo(target, overwrite = true) }.isSuccess
-    return if (written) {
+    return written.takeIf { it }?.let {
         "已保存到 ${target.absolutePath}（本机系统版本无法免权限写公共相册）"
-    } else {
-        "保存失败，请重试"
-    }
+    } ?: "保存失败，请重试"
 }
 
 private fun shareVideo(context: Context, file: File): Boolean = runCatching {

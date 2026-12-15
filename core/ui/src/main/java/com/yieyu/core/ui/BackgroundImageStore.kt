@@ -72,11 +72,13 @@ class BackgroundImageStore @Inject constructor(
             var rotated: Bitmap? = null
             var rawFile: File? = null
             try {
-                if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
-                    return@withContext BackgroundImportResult.Failure(
-                        BackgroundImportFailure.WRITE_FAILED, "mkdirs ${dir.absolutePath}",
-                    )
-                }
+                (dir.isDirectory || dir.mkdirs() || dir.isDirectory)
+                    .takeUnless { it }?.let {
+                        return@withContext BackgroundImportResult.Failure(
+                            BackgroundImportFailure.WRITE_FAILED,
+                            "mkdirs ${dir.absolutePath}",
+                        )
+                    }
                 // 第一步只打开一次 Uri 流、整文件复制落盘，后续解码/EXIF 全部读本地文件。
                 rawFile = copyRawToTemp(uri)
                     ?: return@withContext BackgroundImportResult.Failure(
@@ -88,22 +90,17 @@ class BackgroundImageStore @Inject constructor(
                     // 渲染侧 Coil 再试解码——普通图导入必成功
                     val head = ByteArray(16)
                     val read = rawFile.inputStream().use { it.read(head) }
-                    val format = if (read > 0) {
-                        BackgroundImageMagic.detect(head.copyOf(read))
-                    } else {
-                        null
-                    }
-                    if (format == null) {
-                        return@withContext BackgroundImportResult.Failure(
-                            BackgroundImportFailure.UNSUPPORTED,
-                        )
-                    }
+                    val format = read.takeIf { it > 0 }?.let {
+                        BackgroundImageMagic.detect(head.copyOf(it))
+                    } ?: return@withContext BackgroundImportResult.Failure(
+                        BackgroundImportFailure.UNSUPPORTED,
+                    )
                     val dest = File(
                         dir,
                         "background_${System.currentTimeMillis()}_" +
                             "${(0..Int.MAX_VALUE).random()}.${format.extension}",
                     )
-                    if (!rawFile.renameTo(dest)) {
+                    rawFile.renameTo(dest).takeUnless { it }?.let {
                         rawFile.copyTo(dest, overwrite = true)
                         rawFile.delete()
                     }
@@ -137,14 +134,14 @@ class BackgroundImageStore @Inject constructor(
                 // 落盘自检：写出的文件必须能再解出尺寸，否则不算成功
                 val verify = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, verify)
-                if (!written || file.length() <= 0L ||
-                    verify.outWidth <= 0 || verify.outHeight <= 0
-                ) {
-                    file.delete()
-                    return@withContext BackgroundImportResult.Failure(
-                        BackgroundImportFailure.WRITE_FAILED, "compress=$written",
-                    )
-                }
+                (written && file.length() > 0L &&
+                    verify.outWidth > 0 && verify.outHeight > 0)
+                    .takeUnless { it }?.let {
+                        file.delete()
+                        return@withContext BackgroundImportResult.Failure(
+                            BackgroundImportFailure.WRITE_FAILED, "compress=$written",
+                        )
+                    }
                 BackgroundImportResult.Success(
                     ImportedBackground(
                         path = file.absolutePath,
@@ -176,23 +173,25 @@ class BackgroundImageStore @Inject constructor(
                 FileOutputStream(temp).use { out ->
                     val buffer = ByteArray(64 * 1024)
                     var total = 0L
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read <= 0) break
+                    val exceeded = generateSequence {
+                        stream.read(buffer).takeIf { it > 0 }
+                    }.any { read ->
                         total += read
-                        if (total > MAX_RAW_BYTES) {
-                            temp.delete()
-                            return null
+                        (total > MAX_RAW_BYTES).also { over ->
+                            over.takeUnless { it }?.let {
+                                out.write(buffer, 0, read)
+                            }
                         }
-                        out.write(buffer, 0, read)
+                    }
+                    exceeded.takeIf { it }?.let {
+                        temp.delete()
+                        return null
                     }
                 }
             }
-            if (temp.length() <= 0L) {
+            temp.takeIf { it.length() > 0L } ?: run {
                 temp.delete()
                 null
-            } else {
-                temp
             }
         } catch (e: SecurityException) {
             temp.delete()
@@ -231,9 +230,8 @@ class BackgroundImageStore @Inject constructor(
             try {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                    return@withContext null
-                }
+                (bounds.outWidth > 0 && bounds.outHeight > 0)
+                    .takeUnless { it }?.let { return@withContext null }
                 var sample = 1
                 while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 256) {
                     sample *= 2
@@ -270,16 +268,14 @@ class BackgroundImageStore @Inject constructor(
             }
             y += stepY
         }
-        if (samples.isEmpty()) {
-            null
-        } else {
-            samples.sort()
+        samples.takeIf { it.isNotEmpty() }?.let { sorted ->
+            sorted.sort()
             BackgroundLuminance(
-                mean = samples.average().toFloat(),
-                low = samples[(samples.size * 0.10f).toInt()
-                    .coerceIn(0, samples.lastIndex)],
-                high = samples[(samples.size * 0.90f).toInt()
-                    .coerceIn(0, samples.lastIndex)],
+                mean = sorted.average().toFloat(),
+                low = sorted[(sorted.size * 0.10f).toInt()
+                    .coerceIn(0, sorted.lastIndex)],
+                high = sorted[(sorted.size * 0.90f).toInt()
+                    .coerceIn(0, sorted.lastIndex)],
             )
         }
     } catch (e: Exception) {
@@ -289,11 +285,8 @@ class BackgroundImageStore @Inject constructor(
     private fun relativeLuminance(argb: Int): Float {
         fun channel(shift: Int): Double {
             val srgb = ((argb shr shift) and 0xFF) / 255.0
-            return if (srgb <= 0.04045) {
-                srgb / 12.92
-            } else {
-                Math.pow((srgb + 0.055) / 1.055, 2.4)
-            }
+            return srgb.takeIf { it <= 0.04045 }?.div(12.92)
+                ?: Math.pow((srgb + 0.055) / 1.055, 2.4)
         }
         return (0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0))
             .toFloat()
@@ -302,7 +295,7 @@ class BackgroundImageStore @Inject constructor(
     private fun decodeDownsampledFile(file: File): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        (bounds.outWidth > 0 && bounds.outHeight > 0).takeUnless { it }?.let {
             // HEIC/AVIF 等 BitmapFactory 不认的格式走系统 ImageDecoder
             return decodeWithImageDecoder(file)
         }
@@ -319,15 +312,7 @@ class BackgroundImageStore @Inject constructor(
             ?: return decodeWithImageDecoder(file)
 
         // 采样是 2 的幂，长边可能还略超上限，再精确缩一次
-        val longEdge = max(decoded.width, decoded.height)
-        if (longEdge <= MAX_EDGE_PX) return decoded
-        val scale = MAX_EDGE_PX.toFloat() / longEdge
-        val scaled = Bitmap.createScaledBitmap(
-            decoded,
-            (decoded.width * scale).toInt().coerceAtLeast(1),
-            (decoded.height * scale).toInt().coerceAtLeast(1),
-            true,
-        )
+        val scaled = decoded.scaledToLongEdge(MAX_EDGE_PX)
         decoded.recycleUnlessSameAs(scaled)
         return scaled
     }
@@ -360,41 +345,31 @@ class BackgroundImageStore @Inject constructor(
     }
 
     /** 系统解码兜底（HEIC/AVIF，API 28+）；目标长边钳到上限防 OOM */
-    private fun decodeWithImageDecoder(file: File): Bitmap? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
-        return try {
-            val source = ImageDecoder.createSource(file)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                val longEdge = max(info.size.width, info.size.height)
-                if (longEdge > MAX_EDGE_PX) {
-                    val scale = MAX_EDGE_PX.toFloat() / longEdge
-                    decoder.setTargetSize(
-                        (info.size.width * scale).toInt().coerceAtLeast(1),
-                        (info.size.height * scale).toInt().coerceAtLeast(1),
-                    )
+    private fun decodeWithImageDecoder(file: File): Bitmap? =
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P).takeIf { it }?.let {
+            try {
+                val source = ImageDecoder.createSource(file)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val longEdge = max(info.size.width, info.size.height)
+                    longEdge.takeIf { it > MAX_EDGE_PX }?.let { edge ->
+                        val scale = MAX_EDGE_PX.toFloat() / edge
+                        decoder.setTargetSize(
+                            (info.size.width * scale).toInt().coerceAtLeast(1),
+                            (info.size.height * scale).toInt().coerceAtLeast(1),
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
+                null
             }
-        } catch (e: Exception) {
-            null
-        } catch (e: OutOfMemoryError) {
-            null
         }
-    }
 
     private fun extractAccent(bitmap: Bitmap): Int? = try {
         // Palette 只需要小图：2048px 原图直接喂是导入 OOM/慢的来源之一
-        val small = if (max(bitmap.width, bitmap.height) > 256) {
-            val scale = 256f / max(bitmap.width, bitmap.height)
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * scale).toInt().coerceAtLeast(1),
-                (bitmap.height * scale).toInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            bitmap
-        }
+        val small = bitmap.scaledToLongEdge(256)
         val palette = Palette.from(small).clearFilters().maximumColorCount(16).generate()
         small.recycleUnlessSameAs(bitmap)
         val swatch = palette.vibrantSwatch
@@ -415,14 +390,27 @@ class BackgroundImageStore @Inject constructor(
 
 /** 换图/换视频成功后删旧文件；只删自己目录里的，防误删外部路径（图片/视频 store 共用） */
 internal fun File.deleteChildIfOurs(path: String?) {
-    if (path.isNullOrBlank()) return
-    val file = File(path)
-    if (file.parentFile?.absolutePath == absolutePath) {
-        runCatching { file.delete() }
+    path?.takeIf { it.isNotBlank() }?.let { childPath ->
+        File(childPath).takeIf { it.parentFile?.absolutePath == absolutePath }
+            ?.let { runCatching { it.delete() } }
     }
 }
 
 /** 与 [other] 是同一块图时不回收（调用方还要用），不同才回收自己。 */
 private fun Bitmap?.recycleUnlessSameAs(other: Bitmap?) {
-    if (this !== other) this?.recycle()
+    takeUnless { it === other }?.recycle()
+}
+
+/** 长边超 [maxEdge] 才等比缩到上限，否则原样返回（调用方据同一性决定回收） */
+private fun Bitmap.scaledToLongEdge(maxEdge: Int): Bitmap {
+    val longEdge = maxOf(width, height)
+    return longEdge.takeIf { it > maxEdge }?.let { edge ->
+        val scale = maxEdge.toFloat() / edge
+        Bitmap.createScaledBitmap(
+            this,
+            (width * scale).toInt().coerceAtLeast(1),
+            (height * scale).toInt().coerceAtLeast(1),
+            true,
+        )
+    } ?: this
 }

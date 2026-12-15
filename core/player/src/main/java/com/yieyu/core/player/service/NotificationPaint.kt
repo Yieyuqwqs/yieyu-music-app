@@ -40,9 +40,7 @@ object NotificationPaint {
         var red = 0.0
         var green = 0.0
         var blue = 0.0
-        for (pixel in pixels) {
-            val alpha = pixel ushr 24
-            if (alpha < 128) continue
+        for (pixel in pixels.filter { it ushr 24 >= 128 }) {
             val r = (pixel shr 16) and 0xFF
             val g = (pixel shr 8) and 0xFF
             val b = pixel and 0xFF
@@ -53,7 +51,7 @@ object NotificationPaint {
             green += g * weight
             blue += b * weight
         }
-        if (weightSum == 0.0) return null
+        weightSum.takeIf { it != 0.0 } ?: return null
         var r = red / weightSum
         var g = green / weightSum
         var b = blue / weightSum

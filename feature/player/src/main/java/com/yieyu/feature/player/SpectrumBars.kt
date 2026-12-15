@@ -55,7 +55,7 @@ fun SpectrumBars(
     val colors = spectrumColors()
 
     Canvas(modifier = modifier.fillMaxWidth().height(barHeight)) {
-        if (bins.isEmpty()) return@Canvas
+        bins.takeIf { it.isEmpty() }?.let { return@Canvas }
 
         val gap = 3.dp.toPx()
         val barWidth = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(1f)
@@ -93,7 +93,7 @@ private fun SpectrumRing(
         }
     }
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
-        if (bins.isEmpty()) return@Canvas
+        bins.takeIf { it.isEmpty() }?.let { return@Canvas }
         val spokes = 48
         val center = Offset(size.width / 2f, size.height / 2f)
         val outer = size.minDimension / 2f
@@ -102,7 +102,7 @@ private fun SpectrumRing(
         val stroke = (2f * PI.toFloat() * outer / spokes * 0.55f).coerceAtLeast(1.5f)
         for (i in 0 until spokes) {
             // 镜像排布：左右对称，低频在顶部、高频在底部汇合，不显断口
-            val mirrored = if (i <= spokes / 2) i else spokes - i
+            val mirrored = minOf(i, spokes - i)
             val v = bins.sampleAt(mirrored, spokes / 2 + 1)
             val len = (v * pulseGain * maxLen).coerceIn(2.dp.toPx(), maxLen)
             val dir = dirs[i]
@@ -140,7 +140,7 @@ private fun SpectrumWave(
     val fill = remember { Path() }
     val bottom = remember { Path() }
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
-        if (bins.isEmpty()) return@Canvas
+        bins.takeIf { it.isEmpty() }?.let { return@Canvas }
         val points = 48
         val midY = size.height / 2f
         val amp = size.height / 2f * 0.92f * pulseGain
@@ -154,11 +154,11 @@ private fun SpectrumWave(
             val edge = sin(PI.toFloat() * i / (points - 1)).coerceIn(0f, 1f)
             val y = midY - v * amp * (0.25f + 0.75f * edge)
             val x = i * stepX
-            if (i == 0) {
+            i.takeIf { it == 0 }?.let {
                 top.moveTo(x, y)
                 fill.moveTo(x, midY)
                 fill.lineTo(x, y)
-            } else {
+            } ?: run {
                 val prevX = (i - 1) * stepX
                 top.quadraticTo(prevX + stepX / 2f, (prevY + y) / 2f, x, y)
                 fill.lineTo(x, y)
@@ -179,7 +179,8 @@ private fun SpectrumWave(
             val v = bins.sampleAt(i, points)
             val edge = sin(PI.toFloat() * i / (points - 1)).coerceIn(0f, 1f)
             val y = midY + v * amp * (0.25f + 0.75f * edge)
-            if (i == 0) bottom.moveTo(0f, y) else bottom.lineTo(i * stepX, y)
+            i.takeIf { it == 0 }?.let { bottom.moveTo(0f, y) }
+                ?: bottom.lineTo(i * stepX, y)
         }
         drawPath(
             bottom,
@@ -209,7 +210,7 @@ private fun SpectrumParticles(
         FloatArray(72 * 3) { nextFrac() }
     }
     Canvas(modifier = modifier.fillMaxWidth().height(height)) {
-        if (bins.isEmpty()) return@Canvas
+        bins.takeIf { it.isEmpty() }?.let { return@Canvas }
         val count = 72
         for (i in 0 until count) {
             val xFrac = seeds[i * 3]
@@ -257,7 +258,9 @@ private fun spectrumColors(): SpectrumColors = SpectrumColors(
 
 /** 把 bins 线性重采样到 [count] 个点（32 bins → 48 点时平滑插值，不跳格） */
 private fun FloatArray.sampleAt(index: Int, count: Int): Float {
-    if (isEmpty() || count <= 1) return firstOrNull()?.coerceIn(0f, 1f) ?: 0f
+    (isEmpty() || count <= 1).takeIf { it }?.let {
+        return firstOrNull()?.coerceIn(0f, 1f) ?: 0f
+    }
     val pos = index.toFloat() / (count - 1) * (size - 1)
     val lo = pos.toInt().coerceIn(0, size - 1)
     val hi = (lo + 1).coerceAtMost(size - 1)

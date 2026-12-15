@@ -25,11 +25,8 @@ fun rememberCoverColor(url: String?, fallback: Color): State<Color> {
     val state = remember(url) { mutableStateOf(fallback) }
 
     LaunchedEffect(url, fallback, context) {
-        if (url.isNullOrBlank()) {
-            state.value = fallback
-            return@LaunchedEffect
-        }
-        state.value = extractDominantColor(context, url) ?: fallback
+        state.value = url?.takeIf { it.isNotBlank() }
+            ?.let { extractDominantColor(context, it) } ?: fallback
     }
     return state
 }
@@ -39,7 +36,7 @@ private suspend fun extractDominantColor(context: Context, url: String): Color? 
         try {
             val request = ImageRequest.Builder(context).data(url).size(96).build()
             val result = context.imageLoader.execute(request)
-            if (result !is SuccessResult) return@withContext null
+            (result as? SuccessResult) ?: return@withContext null
             val bitmap = result.drawable.toBitmap()
             val palette = Palette.from(bitmap).clearFilters().generate()
             val swatch = palette.dominantSwatch
@@ -55,7 +52,7 @@ private suspend fun extractDominantColor(context: Context, url: String): Color? 
     }
 
 private fun android.graphics.drawable.Drawable.toBitmap(): android.graphics.Bitmap {
-    if (this is android.graphics.drawable.BitmapDrawable) return bitmap
+    (this as? android.graphics.drawable.BitmapDrawable)?.let { return it.bitmap }
     val width = intrinsicWidth.coerceAtLeast(1)
     val height = intrinsicHeight.coerceAtLeast(1)
     val bitmap = android.graphics.Bitmap.createBitmap(

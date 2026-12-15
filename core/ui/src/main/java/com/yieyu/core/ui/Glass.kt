@@ -35,7 +35,7 @@ fun GlassSurface(
         blurOn = blurOn,
         // 独立窗口传 backdrop=false 时按「想要模糊但拿不到」加重底色；
         // 用户把半径调到 0 是主动关，尊重其透明度原值
-        blurRadiusDp = if (backdrop) tokens.glassBlurRadius.value else 1f,
+        blurRadiusDp = listOf(1f, tokens.glassBlurRadius.value)[backdrop.compareTo(false)],
     )
     val resolvedBorder = tokens.glassBorder.copy(
         alpha = borderAlpha ?: tokens.glassBorder.alpha,
@@ -55,7 +55,7 @@ fun GlassSurface(
             .clip(shape)
             // 模糊采样层：只占玻璃面本身，成本与面积成正比；挂在外层链上与旧 matchParentSize 子 Box
             // 同 bounds （调用方 padding 在链首，采样区不含 padding，与旧一致）
-            .then(if (blurOn) Modifier.glassBackdrop(shape) else Modifier)
+            .thenWhen(blurOn) { Modifier.glassBackdrop(shape) }
             .drawBehind {
                 drawRect(tintColor)
                 drawRect(highlightBrush)
@@ -81,3 +81,9 @@ fun GlassSurface(
         content()
     }
 }
+
+/** 条件 Modifier 骨架：条件成立才拼上附加链，否则原样 */
+internal fun Modifier.thenWhen(
+    condition: Boolean,
+    modifier: () -> Modifier,
+): Modifier = condition.takeIf { it }?.let { then(modifier()) } ?: this

@@ -53,7 +53,7 @@ class FluidField(val particleCount: Int) {
      * 内部重采样到 [BIN_COUNT]）；[pulse] 是节拍脉冲 0..1（鼓点时给粒子一个径向冲击）。 */
     fun step(dtSec: Float, bins: FloatArray, pulse: Float) {
         val dt = dtSec.coerceIn(0f, MAX_DT_SEC)
-        if (dt <= 0f) return
+        dt.takeIf { it <= 0f }?.let { return }
         timeSec += dt
 
         // 频谱平滑：攻击快、释放慢（鼓点跟得上，衰减不闪烁）
@@ -62,11 +62,12 @@ class FluidField(val particleCount: Int) {
         for (i in 0 until BIN_COUNT) {
             val target = sampleBins(bins, i)
             val current = smoothedBins[i]
-            val rate = if (target > current) ATTACK_RATE else RELEASE_RATE
+            val rate = (target > current).takeIf { it }?.let { ATTACK_RATE }
+                ?: RELEASE_RATE
             val next = current + (target - current) * (1f - kotlin.math.exp(-rate * dt))
             smoothedBins[i] = next.coerceIn(0f, 1f)
             energySum += smoothedBins[i]
-            if (i < BASS_BINS) bassSum += smoothedBins[i]
+            bassSum += smoothedBins[i] * (i < BASS_BINS).compareTo(false)
         }
         energy = (energySum / BIN_COUNT).coerceIn(0f, 1f)
         bass = (bassSum / BASS_BINS).coerceIn(0f, 1f)
@@ -88,7 +89,7 @@ class FluidField(val particleCount: Int) {
             vy[i] += sin(angle) * drive * dt
 
             // 鼓点冲击：从中心向外推，脉冲越强推得越远
-            if (pulseGain > 0.01f) {
+            pulseGain.takeIf { it > 0.01f }?.let {
                 val dx = x[i] - 0.5f
                 val dy = y[i] - 0.5f
                 val dist = sqrt(dx * dx + dy * dy).coerceAtLeast(0.05f)
@@ -102,22 +103,25 @@ class FluidField(val particleCount: Int) {
             vx[i] *= damping
             vy[i] *= damping
             val speed = sqrt(vx[i] * vx[i] + vy[i] * vy[i])
-            if (speed > MAX_SPEED) {
-                val scale = MAX_SPEED / speed
-                vx[i] *= scale
-                vy[i] *= scale
-            }
+            // 未超速时缩放因子为 1，原样通过
+            val scale = minOf(1f, MAX_SPEED / speed)
+            vx[i] *= scale
+            vy[i] *= scale
 
             x[i] = wrap(x[i] + vx[i] * dt)
             y[i] = wrap(y[i] + vy[i] * dt)
             // 穿越边界时轨迹线会横贯全屏：把 prev 同步到新位置断开轨迹
-            if (kotlin.math.abs(x[i] - prevX[i]) > 0.5f) prevX[i] = x[i]
-            if (kotlin.math.abs(y[i] - prevY[i]) > 0.5f) prevY[i] = y[i]
+            prevX[i] = prevX[i].takeUnless {
+                kotlin.math.abs(x[i] - it) > 0.5f
+            } ?: x[i]
+            prevY[i] = prevY[i].takeUnless {
+                kotlin.math.abs(y[i] - it) > 0.5f
+            } ?: y[i]
         }
     }
 
     private fun sampleBins(bins: FloatArray, index: Int): Float {
-        if (bins.isEmpty()) return 0f
+        bins.takeIf { it.isEmpty() }?.let { return 0f }
         val pos = index.toFloat() / (BIN_COUNT - 1) * (bins.size - 1)
         val lo = pos.toInt().coerceIn(0, bins.size - 1)
         val hi = (lo + 1).coerceAtMost(bins.size - 1)
@@ -127,7 +131,7 @@ class FluidField(val particleCount: Int) {
 
     private fun wrap(value: Float): Float {
         val wrapped = value - kotlin.math.floor(value)
-        return if (wrapped < 0f) wrapped + 1f else wrapped
+        return wrapped + (wrapped < 0f).compareTo(false)
     }
 
     companion object {
@@ -164,13 +168,11 @@ enum class FluidQuality(val particleCount: Int, val minFrameIntervalMs: Long) {
             powerSaveMode: Boolean,
             batteryPercent: Int,
             charging: Boolean,
-        ): FluidQuality = if (
-            powerSaveMode || (!charging && batteryPercent in 0 until LOW_BATTERY_PERCENT)
-        ) {
-            POWER_SAVER
-        } else {
-            FULL
-        }
+        ): FluidQuality = listOf(FULL, POWER_SAVER)[
+            (powerSaveMode ||
+                (!charging && batteryPercent in 0 until LOW_BATTERY_PERCENT))
+                .compareTo(false)
+        ]
 
         /** 帧节流判定：距上一帧不足最小间隔就跳过本帧绘制 */
         fun shouldDrawFrame(

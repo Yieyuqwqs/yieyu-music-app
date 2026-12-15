@@ -21,9 +21,7 @@ internal object QueueReducer : Reducer<QueueUiState, QueueIntent> {
         // 以下三项乐观更新本地队列（播放器状态回派会以权威值覆盖，内容一致）：
         // 删除/拖拽不等异步回派，手指跟随才不卡一帧
         is QueueIntent.Remove -> {
-            if (intent.index !in current.queue.indices) {
-                current
-            } else {
+            current.gated(intent.index in current.queue.indices) {
                 val newQueue = current.queue.toMutableList().apply { removeAt(intent.index) }
                 val newIndex = when {
                     newQueue.isEmpty() -> -1
@@ -37,12 +35,11 @@ internal object QueueReducer : Reducer<QueueUiState, QueueIntent> {
         }
 
         is QueueIntent.Move -> {
-            if (intent.from !in current.queue.indices ||
-                intent.to !in current.queue.indices ||
-                intent.from == intent.to
+            current.gated(
+                intent.from in current.queue.indices &&
+                    intent.to in current.queue.indices &&
+                    intent.from != intent.to,
             ) {
-                current
-            } else {
                 val newQueue = current.queue.toMutableList()
                     .apply { add(intent.to, removeAt(intent.from)) }
                 val newIndex = when {
@@ -58,12 +55,16 @@ internal object QueueReducer : Reducer<QueueUiState, QueueIntent> {
         }
 
         QueueIntent.ClearQueue -> {
-            val song = current.queue.getOrNull(current.currentIndex)
-            if (song == null || current.queue.size <= 1) {
-                current
-            } else {
-                current.copy(queue = listOf(song), currentIndex = 0)
-            }
+            current.queue.getOrNull(current.currentIndex)
+                ?.takeIf { current.queue.size > 1 }
+                ?.let { current.copy(queue = listOf(it), currentIndex = 0) }
+                ?: current
         }
     }
+
+    /** 状态机门控：条件不成立原样返回，成立才走 [block] 的状态迁移 */
+    private inline fun QueueUiState.gated(
+        valid: Boolean,
+        block: (QueueUiState) -> QueueUiState,
+    ): QueueUiState = takeIf { valid }?.let(block) ?: this
 }

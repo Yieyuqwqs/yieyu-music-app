@@ -153,13 +153,11 @@ fun SearchScreen(
     }
     val density = LocalDensity.current
     fun menuTopOffset(): androidx.compose.ui.unit.Dp = with(density) {
-        val box = coordinates.box
-        val row = coordinates.row
-        if (box != null && row != null && box.isAttached && row.isAttached) {
-            (box.localPositionOf(row, Offset.Zero).y + row.size.height).toDp()
-        } else {
-            56.dp
-        }
+        coordinates.box?.takeIf { it.isAttached }?.let { box ->
+            coordinates.row?.takeIf { it.isAttached }?.let { row ->
+                (box.localPositionOf(row, Offset.Zero).y + row.size.height).toDp()
+            }
+        } ?: 56.dp
     }
 
     // 长按 / ⋯ 打开的歌曲操作菜单
@@ -171,8 +169,13 @@ fun SearchScreen(
     }
 
     // 滚动位置按语义键保留：进详情/切 Tab 返回不回顶部（见 rememberRetainedLazyListState）
-    val listState = rememberRetainedLazyListState("search:results", itemCount = (if (state.kind == SearchKind.SONG) state.songs.size
-            else state.catalogEntries.size) + 1)
+    val listState = rememberRetainedLazyListState(
+        "search:results",
+        itemCount = when (state.kind) {
+            SearchKind.SONG -> state.songs.size
+            else -> state.catalogEntries.size
+        } + 1,
+    )
     val currentState by rememberUpdatedState(state)
     val currentOnIntent by rememberUpdatedState(onIntent)
 
@@ -180,7 +183,7 @@ fun SearchScreen(
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .distinctUntilChanged()
-            .collect { scrolling -> if (scrolling) dismissKeyboard() }
+            .collect { scrolling -> scrolling.takeIf { it }?.let { dismissKeyboard() } }
     }
 
     // 距底 5 项触发加载更多：只看滚动位置，不靠页脚进组合
@@ -198,26 +201,25 @@ fun SearchScreen(
                 stale = s.isStale,
                 failed = s.loadMoreFailed,
                 page = s.page,
-                songCount = if (s.kind == SearchKind.SONG) s.songs.size
-                        else s.catalogEntries.size,
+                songCount = when (s.kind) {
+                    SearchKind.SONG -> s.songs.size
+                    else -> s.catalogEntries.size
+                },
             )
         }
             .distinctUntilChanged()
             .collect { signal ->
-                if (signal.nearEnd && signal.canLoadMore && !signal.busy &&
-                    !signal.stale && !signal.failed
-                ) {
-                    currentOnIntent(SearchIntent.LoadMore)
-                }
+                signal.takeIf {
+                    it.nearEnd && it.canLoadMore && !it.busy && !it.stale && !it.failed
+                }?.let { currentOnIntent(SearchIntent.LoadMore) }
             }
     }
 
     // 新搜索提交时把旧列表滚回顶部（结果回来直接从头看）；
     // 只在 isSearching 的那一刻触发，从别的页面返回不丢滚动位置
     LaunchedEffect(state.searchedKeyword, state.platform) {
-        if (state.isSearching && !state.currentKindEmpty) {
-            listState.scrollToItem(0)
-        }
+        state.takeIf { it.isSearching && !it.currentKindEmpty }
+            ?.let { listState.scrollToItem(0) }
     }
 
     // 平台菜单展开时按返回只收菜单，不退出 App
@@ -263,9 +265,9 @@ fun SearchScreen(
                 current = state.platform,
                 expanded = state.showPlatformDialog,
                 onToggle = {
-                    if (state.showPlatformDialog) {
+                    state.showPlatformDialog.takeIf { it }?.let {
                         onIntent(SearchIntent.DismissPlatformDialog)
-                    } else {
+                    } ?: run {
                         dismissKeyboard()
                         onIntent(SearchIntent.OpenPlatformDialog)
                     }
@@ -290,7 +292,7 @@ fun SearchScreen(
                 singleLine = true,
                 placeholder = { Text(tr("搜索歌曲、歌手、专辑", "Search songs, artists, albums"), style = MaterialTheme.typography.bodyLarge) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = if (state.keyword.isNotEmpty()) {
+                trailingIcon = state.keyword.takeIf { it.isNotEmpty() }?.let {
                     {
                         IconButton(
                             // 清除只清关键词/结果，不收键盘：接着就能打新词，不闪烁
@@ -299,8 +301,6 @@ fun SearchScreen(
                             Icon(Icons.Default.Close, contentDescription = "清除关键词")
                         }
                     }
-                } else {
-                    null
                 },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
@@ -480,7 +480,7 @@ fun SearchScreen(
                         // 改词/新搜索时旧结果置灰，动画过渡不跳变；alpha 在 graphicsLayer 里读，
                         // 动画帧只重绘不重组整列（旧实现 Modifier.alpha 在组合阶段读，逐帧重组 LazyColumn）
                         val listAlpha = animateFloatAsState(
-                            targetValue = if (state.isStale) 0.45f else 1f,
+                            targetValue = listOf(1f, 0.45f)[state.isStale.compareTo(false)],
                             label = "staleResultsAlpha",
                         )
                         LazyColumn(
@@ -532,7 +532,7 @@ fun SearchScreen(
                     state.kind != SearchKind.SONG &&
                         state.catalogEntries.isNotEmpty() -> {
                         val catalogAlpha = animateFloatAsState(
-                            targetValue = if (state.isStale) 0.45f else 1f,
+                            targetValue = listOf(1f, 0.45f)[state.isStale.compareTo(false)],
                             label = "staleCatalogAlpha",
                         )
                         LazyColumn(
@@ -674,48 +674,40 @@ fun SearchScreen(
                     onIntent(SearchIntent.DownloadSong(song, quality))
                 },
                 downloadQuality = downloadQuality,
-                onOpenArtist = if (song.artistId.isNullOrBlank() && song.artist.isBlank()) {
-                    null
-                } else {
+                onOpenArtist = song.takeUnless {
+                    it.artistId.isNullOrBlank() && it.artist.isBlank()
+                }?.let {
                     {
                         sheetSong = null
                         onOpenArtist(song)
                     }
                 },
-                onOpenAlbum = if (song.albumId.isNullOrBlank() && song.album.isNullOrBlank()) {
-                    null
-                } else {
+                onOpenAlbum = song.takeUnless {
+                    it.albumId.isNullOrBlank() && it.album.isNullOrBlank()
+                }?.let {
                     {
                         sheetSong = null
                         onOpenAlbum(song)
                     }
                 },
                 // 分P入口只给哔哩歌（多P视频），其余平台不给假入口
-                onLoadParts = if (
-                    song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
-                ) {
-                    onLoadParts?.let { load -> { load(song) } }
-                } else {
-                    null
-                },
-                onPlayPart = if (
-                    song.source == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
-                ) {
+                onLoadParts = song.source.takeIf {
+                    it == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
+                }?.let { onLoadParts?.let { load -> { load(song) } } },
+                onPlayPart = song.source.takeIf {
+                    it == com.yieyu.core.domain.repository.MusicPlatform.BILIBILI
+                }?.let {
                     { part, parts ->
                         sheetSong = null
                         onIntent(SearchIntent.PlayPart(part, parts))
                     }
-                } else {
-                    null
                 },
                 onLoadCrossSource = onLoadCrossSource?.let { load -> { load(song) } },
-                onPlayCrossSource = if (onLoadCrossSource != null) {
+                onPlayCrossSource = onLoadCrossSource?.let {
                     { candidate ->
                         sheetSong = null
                         onIntent(SearchIntent.PlayCrossSource(song, candidate))
                     }
-                } else {
-                    null
                 },
             )
         }
@@ -737,7 +729,9 @@ private fun SongCard(
     val shape = RoundedCornerShape(16.dp)
     Surface(
         shape = shape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = if (isActive) 0.92f else 0.82f),
+        color = MaterialTheme.colorScheme.surface.copy(
+            alpha = listOf(0.82f, 0.92f)[isActive.compareTo(false)],
+        ),
         tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -766,17 +760,18 @@ private fun SongCard(
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isActive) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    fontWeight = listOf(FontWeight.Normal, FontWeight.SemiBold)
+                        [isActive.compareTo(false)],
+                    color = listOf(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.primary,
+                    )[isActive.compareTo(false)],
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     // 长标题跑马灯只给正在播的那行（与歌单/下载/曲库三处 SongLine 口径一致）：全列表长标题一起滚，
                     // 每行一份 marquee 动画+文本重排，滚动时叠加掉帧
-                    modifier = if (isActive) Modifier.basicMarquee() else Modifier,
+                    modifier = listOf(Modifier, Modifier.basicMarquee())
+                        [isActive.compareTo(false)],
                 )
                 if (song.tags.isNotEmpty()) {
                     Text(
@@ -916,7 +911,9 @@ private fun Footer(state: SearchUiState, onLoadMore: () -> Unit, onRetryLoadMore
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (state.isSearching) "正在搜索…" else "结果已过期，提交新关键词后更新",
+                text = listOf(
+                    "结果已过期，提交新关键词后更新", "正在搜索…",
+                )[state.isSearching.compareTo(false)],
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

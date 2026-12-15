@@ -126,7 +126,7 @@ internal fun EqEditor(
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         // 导出全部自存曲线；一条都没有时导出当前曲线（不导出空文件装样子）
         val curves = customPresets.ifEmpty {
             listOf(
@@ -154,7 +154,7 @@ internal fun EqEditor(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        uri ?: return@rememberLauncherForActivityResult
         scope.launch {
             val text = withContext(Dispatchers.IO) {
                 runCatching {
@@ -162,41 +162,40 @@ internal fun EqEditor(
                         ?.bufferedReader()?.use { it.readText() }
                 }.getOrNull()
             }
-            fileMessage = if (text == null) {
-                "导入失败：读不到所选文件"
-            } else {
-                when (val parsed = EqPresetJson.import(text)) {
+            fileMessage = text?.let { importText ->
+                when (val parsed = EqPresetJson.import(importText)) {
                     is EqPresetJson.ImportResult.Failure ->
                         "导入失败：${parsed.reason}"
                     is EqPresetJson.ImportResult.Success -> {
                         val saved = onImportCurves(parsed.curves)
                         buildString {
                             append("已导入 $saved 条 EQ 预设（同名覆盖）")
-                            if (parsed.clampedCount > 0) {
+                            parsed.clampedCount.takeIf { it > 0 }?.let {
                                 append(
-                                    "\n${parsed.clampedCount} 条增益超出 " +
+                                    "\n$it 条增益超出 " +
                                         "±12dB，已夹回",
                                 )
                             }
-                            if (parsed.skipped.isNotEmpty()) {
-                                append("\n跳过 ${parsed.skipped.size} 条：")
-                                parsed.skipped.take(5).forEach {
-                                    append("\n· $it")
+                            parsed.skipped.takeIf { it.isNotEmpty() }
+                                ?.let { skipped ->
+                                    append("\n跳过 ${skipped.size} 条：")
+                                    skipped.take(5).forEach {
+                                        append("\n· $it")
+                                    }
+                                    skipped.size.takeIf { it > 5 }?.let {
+                                        append("\n· …其余略")
+                                    }
                                 }
-                                if (parsed.skipped.size > 5) {
-                                    append("\n· …其余略")
-                                }
-                            }
                         }
                     }
                 }
-            }
+            } ?: "导入失败：读不到所选文件"
         }
     }
 
     // 预设/自定义/归零从外部换曲线时同步进来；拖动中以手指为准，不被回流打断
     LaunchedEffect(gains) {
-        if (!dragging) localGains = gains.copyOf()
+        dragging.takeUnless { it }?.let { localGains = gains.copyOf() }
     }
 
     Dialog(
@@ -445,7 +444,7 @@ private fun EqDrawCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(if (enabled) 1f else 0.45f)
+                .alpha(listOf(0.45f, 1f)[enabled.compareTo(false)])
                 .pointerInput(Unit) {
                     val padL = EQ_PAD_LEFT.toPx()
                     val padR = EQ_PAD_RIGHT.toPx()
@@ -469,12 +468,13 @@ private fun EqDrawCanvas(
                             downMs - lastTapUpMs in 1..320 &&
                             (down.position - lastTapPos).getDistance() < 56.dp.toPx()
 
-                        if (isDoubleTap) {
+                        isDoubleTap.takeIf { it }?.let {
                             // 双击单段归零：直接提交，剩余手势吞掉
                             val band = indexFloatAt(down.position.x).roundToInt()
                                 .coerceIn(0, EQ_BAND_HZ.lastIndex)
                             val next = gainsState.value.copyOf()
-                            if (band in next.indices) next[band] = 0f
+                            band.takeIf { it in next.indices }
+                                ?.let { next[it] = 0f }
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onLocalState.value(next, band)
                             onDispatchState.value(next, true)
@@ -505,13 +505,14 @@ private fun EqDrawCanvas(
                         while (change.pressed) {
                             val event = awaitPointerEvent()
                             change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
+                            change.pressed.takeUnless { it }?.let { break }
                             change.consume()
                             totalMove += (change.position - lastPos).getDistance()
                             lastPos = change.position
                             val idx = indexFloatAt(change.position.x)
                             val db = dbAt(change.position.y)
-                            if (idx == prevIndex && db == prevDb) continue
+                            (idx == prevIndex && db == prevDb)
+                                .takeIf { it }?.let { continue }
                             val next = current.copyOf()
                             band = eqApplyStroke(next, prevIndex, prevDb, idx, db)
                             current = next
@@ -519,16 +520,17 @@ private fun EqDrawCanvas(
                             prevDb = db
                             // 吸到 0dB 给一记触感，盲调也知道过中线了
                             val atZero = current.getOrElse(band) { 0f } == 0f
-                            if (atZero && !snappedToZero) {
+                            (atZero && !snappedToZero).takeIf { it }?.let {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                             snappedToZero = atZero
                             // 画布本地同帧跟随；下发引擎节流到约 30fps，抬起必发
                             onLocalState.value(current, band)
-                            if (change.uptimeMillis - lastSentMs >= 32L) {
-                                lastSentMs = change.uptimeMillis
-                                onDispatchState.value(current, false)
-                            }
+                            (change.uptimeMillis - lastSentMs >= 32L)
+                                .takeIf { it }?.let {
+                                    lastSentMs = change.uptimeMillis
+                                    onDispatchState.value(current, false)
+                                }
                         }
                         val upMs = change.uptimeMillis
                         lastTapWasShort = upMs - downMs < 220 && totalMove < 14.dp.toPx()
@@ -557,12 +559,15 @@ private fun EqDrawCanvas(
             listOf(12f, 6f, 0f, -6f, -12f).forEach { db ->
                 val y = yAt(db)
                 drawLine(
-                    color = onSurfaceVariant.copy(alpha = if (db == 0f) 0.55f else 0.18f),
+                    color = onSurfaceVariant.copy(
+                        alpha = listOf(0.18f, 0.55f)[(db == 0f).compareTo(false)],
+                    ),
                     start = Offset(padL, y),
                     end = Offset(padL + plotW, y),
-                    strokeWidth = if (db == 0f) 1.6f else 1f,
+                    strokeWidth = listOf(1f, 1.6f)[(db == 0f).compareTo(false)],
                 )
-                val text = if (db > 0f) "+${db.toInt()}" else "${db.toInt()}"
+                val text = listOf("", "+")[(db > 0f).compareTo(false)] +
+                    db.toInt()
                 val measured = measurer.measure(text, labelStyle)
                 drawText(
                     textMeasurer = measurer,
@@ -581,7 +586,9 @@ private fun EqDrawCanvas(
                 val cx = xAt(index)
                 val active = index == activeBand
                 drawRoundRect(
-                    color = trackColor.copy(alpha = if (active) 0.95f else 0.55f),
+                    color = trackColor.copy(
+                        alpha = listOf(0.55f, 0.95f)[active.compareTo(false)],
+                    ),
                     topLeft = Offset(cx - trackW / 2f, padT),
                     size = Size(trackW, plotH),
                     cornerRadius = CornerRadius(trackW / 2f, trackW / 2f),
@@ -589,33 +596,39 @@ private fun EqDrawCanvas(
                 val valueY = yAt(db)
                 val fillHeight = maxOf(abs(valueY - midY), trackW)
                 // 接近 0dB 时胶囊以中线为中心，不偏到一侧
-                val fillTop = if (abs(valueY - midY) < trackW) {
-                    (valueY + midY) / 2f - trackW / 2f
-                } else {
-                    minOf(valueY, midY)
-                }
+                val fillTop = (abs(valueY - midY) < trackW).takeIf { it }
+                    ?.let { (valueY + midY) / 2f - trackW / 2f }
+                    ?: minOf(valueY, midY)
                 drawRoundRect(
-                    color = (if (db >= 0f) primary else secondary)
-                        .copy(alpha = if (active) 1f else 0.72f),
+                    color = listOf(secondary, primary)
+                        [(db >= 0f).compareTo(false)]
+                        .copy(
+                            alpha = listOf(0.72f, 1f)[active.compareTo(false)],
+                        ),
                     topLeft = Offset(cx - trackW / 2f, fillTop),
                     size = Size(trackW, fillHeight),
                     cornerRadius = CornerRadius(trackW / 2f, trackW / 2f),
                 )
-                val handleW = minOf(bandW * 0.94f, if (active) 22.dp.toPx() else 18.dp.toPx())
-                val handleH = if (active) 12.dp.toPx() else 9.dp.toPx()
+                val handleW = minOf(
+                    bandW * 0.94f,
+                    listOf(18.dp, 22.dp)[active.compareTo(false)].toPx(),
+                )
+                val handleH = listOf(9.dp, 12.dp)[active.compareTo(false)]
+                    .toPx()
                 drawRoundRect(
-                    color = if (active) primary else primary.copy(alpha = 0.9f),
+                    color = listOf(primary.copy(alpha = 0.9f), primary)
+                        [active.compareTo(false)],
                     topLeft = Offset(cx - handleW / 2f, valueY - handleH / 2f),
                     size = Size(handleW, handleH),
                     cornerRadius = CornerRadius(handleH / 2f, handleH / 2f),
                 )
-                if (active) {
+                active.takeIf { it }?.let {
                     drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(cx, valueY))
                 }
             }
 
             // 平滑曲线叠加（一眼看形状）
-            if (gains.isNotEmpty()) {
+            gains.takeIf { it.isNotEmpty() }?.let {
                 val points = gains.mapIndexed { index, db -> Offset(xAt(index), yAt(db)) }
                 val fill = Path().apply {
                     moveTo(points.first().x, midY)
@@ -662,14 +675,14 @@ private fun EqDrawCanvas(
         }
 
         // 数值气泡跟随当前段（胶囊形）
-        val band = activeBand
-        if (band != null && band in gains.indices) {
+        activeBand?.takeIf { it in gains.indices }?.let { band ->
             val bandWdp = (maxWidth - EQ_PAD_LEFT - EQ_PAD_RIGHT) / EQ_BAND_HZ.size
             val centerX = EQ_PAD_LEFT + bandWdp * (band + 0.5f)
             val plotHdp = maxHeight - EQ_PAD_TOP - EQ_PAD_BOTTOM
             val valueY = EQ_PAD_TOP + plotHdp * (0.5f - gains[band].coerceIn(EQ_MIN_DB, EQ_MAX_DB) / 24f)
             val bubbleX = (centerX - 38.dp).coerceIn(0.dp, maxWidth - 76.dp)
-            val bubbleY = if (valueY > 58.dp) valueY - 46.dp else valueY + 22.dp
+            val bubbleY = listOf(valueY + 22.dp, valueY - 46.dp)
+                [(valueY > 58.dp).compareTo(false)]
             Surface(
                 shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.primary,
@@ -690,20 +703,21 @@ private fun EqDrawCanvas(
 
 /** x 像素 → 频段浮点位置（0 = 第一段中心，30 = 最后一段中心） */
 internal fun eqIndexFloatAt(x: Float, plotLeft: Float, plotWidth: Float, bands: Int): Float {
-    if (bands <= 1 || plotWidth <= 0f) return 0f
+    (bands <= 1 || plotWidth <= 0f).takeIf { it }?.let { return 0f }
     val bandW = plotWidth / bands
     return ((x - plotLeft) / bandW - 0.5f).coerceIn(0f, (bands - 1).toFloat())
 }
 
 /** y 像素 → dB（绘图区上下沿 = ±12dB），中线附近吸附 0 */
 internal fun eqDbAt(y: Float, plotTop: Float, plotHeight: Float): Float {
-    if (plotHeight <= 0f) return 0f
+    plotHeight.takeIf { it <= 0f }?.let { return 0f }
     val mid = plotTop + plotHeight / 2f
     val db = (mid - y) / (plotHeight / 2f) * EQ_MAX_DB
     return eqSnapDb(db.coerceIn(EQ_MIN_DB, EQ_MAX_DB))
 }
 
-internal fun eqSnapDb(db: Float): Float = if (abs(db) < EQ_ZERO_SNAP_DB) 0f else db
+internal fun eqSnapDb(db: Float): Float =
+    db.takeUnless { abs(it) < EQ_ZERO_SNAP_DB } ?: 0f
 
 /** 把一笔从 (fromIndex, fromDb) 到 (toIndex, toDb) 的轨迹写进 [gains]：
  * 扫过的每段按轨迹线性插值（一划成线，不跳格），返回当前段下标。 */
@@ -714,7 +728,7 @@ internal fun eqApplyStroke(
     toIndex: Float,
     toDb: Float,
 ): Int {
-    if (gains.isEmpty()) return 0
+    gains.takeIf { it.isEmpty() }?.let { return 0 }
     val lo = minOf(fromIndex, toIndex)
     val hi = maxOf(fromIndex, toIndex)
     val span = toIndex - fromIndex
@@ -724,15 +738,12 @@ internal fun eqApplyStroke(
     )
     var i = ceil(lo).toInt()
     while (i <= floor(hi).toInt()) {
-        if (i in gains.indices) indices += i
+        i.takeIf { it in gains.indices }?.let { indices += it }
         i++
     }
     for (index in indices) {
-        val fraction = if (abs(span) < 0.001f) {
-            1f
-        } else {
-            ((index - fromIndex) / span).coerceIn(0f, 1f)
-        }
+        val fraction = span.takeIf { abs(it) < 0.001f }?.let { 1f }
+            ?: ((index - fromIndex) / span).coerceIn(0f, 1f)
         val db = fromDb + (toDb - fromDb) * fraction
         gains[index] = eqSnapDb(db.coerceIn(EQ_MIN_DB, EQ_MAX_DB))
     }

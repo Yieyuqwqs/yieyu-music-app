@@ -186,11 +186,9 @@ data class PlayerUiState(
     // 拖进度是 ProgressSection 的本地状态（松手才 SeekCommit），
     // 不进 UiState：逐帧派发 intent 只会让整页跟着手指重组
     val progress: Float
-        get() = if (durationMs > 0L) {
-            (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
+        get() = durationMs.takeIf { it > 0L }?.let {
+            (positionMs.toFloat() / it).coerceIn(0f, 1f)
+        } ?: 0f
 
     val hasMedia: Boolean get() = song != null
 }

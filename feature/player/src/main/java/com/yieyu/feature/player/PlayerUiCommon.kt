@@ -69,7 +69,7 @@ internal fun rememberSmoothPositionState(
         display.longValue = positionFlow.value
         positionFlow.collect { sample ->
             val now = SystemClock.uptimeMillis()
-            if (clock.calibrate(sample, now)) {
+            clock.calibrate(sample, now).takeIf { it }?.let {
                 display.longValue = clock.positionAt(now)
             }
         }
@@ -82,7 +82,7 @@ internal fun rememberSmoothPositionState(
     }
     // 帧级外推：只在播放时请求帧，暂停不空转 Choreographer
     LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
+        isPlaying.takeIf { it } ?: return@LaunchedEffect
         while (true) {
             withFrameMillis { frameTime ->
                 display.longValue = clock.positionAt(frameTime)
@@ -100,11 +100,9 @@ internal class PositionClock(initialMs: Long, nowUptimeMs: Long) {
     private var speed: Float = 1f
 
     fun positionAt(uptimeMs: Long): Long {
-        val pos = if (playing) {
-            anchorPosMs + (uptimeMs - anchorUptimeMs) * speed.toDouble()
-        } else {
-            anchorPosMs
-        }
+        // 暂停时推进因子为 0，锚点原样；播放时按倍速外推
+        val pos = anchorPosMs + (uptimeMs - anchorUptimeMs) *
+            speed.toDouble() * playing.compareTo(false)
         return pos.toLong().coerceAtLeast(0L)
     }
 
@@ -117,16 +115,16 @@ internal class PositionClock(initialMs: Long, nowUptimeMs: Long) {
     /** 用播放器真实采样校准。返回是否需要立刻刷新显示（暂停落点/大漂移落点时为 true；
      * 小漂移修正锚点后由帧外推自然带出）。 */
     fun calibrate(sampleMs: Long, uptimeMs: Long): Boolean {
-        if (!playing) {
+        playing.takeUnless { it }?.let {
             snapTo(sampleMs, uptimeMs)
             return true
         }
         val predicted = anchorPosMs + (uptimeMs - anchorUptimeMs) * speed.toDouble()
         val error = sampleMs - predicted
-        return if (abs(error) > SNAP_THRESHOLD_MS) {
+        return abs(error).takeIf { it > SNAP_THRESHOLD_MS }?.let {
             snapTo(sampleMs, uptimeMs)
             true
-        } else {
+        } ?: run {
             // 只修正一部分：采样本身带几 ms 传输延迟，全量修正会把延迟抖动
             // 原样放大成显示抖动；65% 收敛两三个 tick 就贴回真实位置
             anchorPosMs = predicted + error * CORRECTION_RATIO
@@ -137,14 +135,11 @@ internal class PositionClock(initialMs: Long, nowUptimeMs: Long) {
 
     /** 播放状态/倍速变化：按旧参数结算到此刻，再切换参数 */
     fun rebase(uptimeMs: Long, playing: Boolean, speed: Float) {
-        anchorPosMs = if (this.playing) {
-            anchorPosMs + (uptimeMs - anchorUptimeMs) * this.speed.toDouble()
-        } else {
-            anchorPosMs
-        }
+        anchorPosMs += (uptimeMs - anchorUptimeMs) *
+            this.speed.toDouble() * this.playing.compareTo(false)
         anchorUptimeMs = uptimeMs
         this.playing = playing
-        this.speed = if (speed.isFinite() && speed > 0f) speed else 1f
+        this.speed = speed.takeIf { it.isFinite() && it > 0f } ?: 1f
     }
 
     private companion object {

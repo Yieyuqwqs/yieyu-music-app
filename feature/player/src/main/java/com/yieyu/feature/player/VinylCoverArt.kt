@@ -61,7 +61,7 @@ fun VinylCoverArt(
     var firstSong by remember { mutableStateOf(true) }
     val discPulse = remember { Animatable(1f) }
     LaunchedEffect(songKey) {
-        if (firstSong) {
+        firstSong.takeIf { it }?.let {
             firstSong = false
             return@LaunchedEffect
         }
@@ -74,7 +74,8 @@ fun VinylCoverArt(
 
     // 唱针角度：0 = 落针在纹路上，REST = 抬起旋出盘面
     val armAngle by animateFloatAsState(
-        targetValue = if (isPlaying && !needleLifted) 0f else ARM_REST_DEG,
+        targetValue = listOf(ARM_REST_DEG, 0f)
+            [(isPlaying && !needleLifted).compareTo(false)],
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "tonearm",
     )
@@ -93,7 +94,8 @@ fun VinylCoverArt(
             .pointerInput(vinylDecor) {
                 // 热区只认圆盘内：方盒四角空白不算点封面，
                 // 免得随便点屏幕中部就跳全屏歌词
-                val discFraction = if (vinylDecor) DISC_FRACTION else 1f
+                val discFraction = listOf(1f, DISC_FRACTION)
+                    [vinylDecor.compareTo(false)]
                 fun insideDisc(offset: Offset): Boolean {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     // pointerInput 的 size 是 IntSize，无 minDimension（那是绘制 Size 的）
@@ -101,9 +103,13 @@ fun VinylCoverArt(
                     return (offset - center).getDistance() <= radius
                 }
                 detectTapGestures(
-                    onTap = { offset -> if (insideDisc(offset)) currentOnTap() },
+                    onTap = { offset ->
+                        insideDisc(offset).takeIf { it }
+                            ?.let { currentOnTap() }
+                    },
                     onDoubleTap = { offset ->
-                        if (insideDisc(offset)) currentOnDoubleTap()
+                        insideDisc(offset).takeIf { it }
+                            ?.let { currentOnDoubleTap() }
                     },
                 )
             },
@@ -113,7 +119,9 @@ fun VinylCoverArt(
         // 大图形态封面整圆铺满盒子
         Box(
             modifier = Modifier
-                .fillMaxSize(if (vinylDecor) DISC_FRACTION else 1f)
+                .fillMaxSize(
+                    listOf(1f, DISC_FRACTION)[vinylDecor.compareTo(false)],
+                )
                 .graphicsLayer {
                     rotationZ = angle.floatValue
                     scaleX = discPulse.value
@@ -149,7 +157,8 @@ fun VinylCoverArt(
                 while (r > radius * 0.46f) {
                     drawCircle(
                         color = Color.White.copy(
-                            alpha = if (ring % 3 == 0) 0.10f else 0.045f,
+                            alpha = (ring % 3 == 0).takeIf { it }
+                                ?.let { 0.10f } ?: 0.045f,
                         ),
                         radius = r,
                         center = center,

@@ -75,14 +75,8 @@ fun SongActionsSheet(
     }
     var partsRetry by remember(song.source, song.id) { mutableStateOf(0) }
     androidx.compose.runtime.LaunchedEffect(showParts, partsRetry) {
-        if (showParts && onLoadParts != null && partsResult == null) {
-            partsResult = try {
-                Result.success(onLoadParts())
-            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        onLoadParts?.takeIf { showParts && partsResult == null }?.let { load ->
+            partsResult = loadSectionResult(load)
         }
     }
     // 换源板块状态：与分P同构（null=未拉/拉取中）
@@ -91,15 +85,8 @@ fun SongActionsSheet(
     }
     var crossRetry by remember(song.source, song.id) { mutableStateOf(0) }
     androidx.compose.runtime.LaunchedEffect(showCrossSource, crossRetry) {
-        if (showCrossSource && onLoadCrossSource != null && crossResult == null) {
-            crossResult = try {
-                Result.success(onLoadCrossSource())
-            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
+        onLoadCrossSource?.takeIf { showCrossSource && crossResult == null }
+            ?.let { load -> crossResult = loadSectionResult(load) }
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -163,7 +150,7 @@ fun SongActionsSheet(
                 trailing: String? = null,
                 destructive: Boolean = false,
             ) {
-                if (action == null) return
+                action ?: return
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -178,16 +165,15 @@ fun SongActionsSheet(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = if (destructive) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        color = listOf(
+                            MaterialTheme.colorScheme.onSurface,
+                            MaterialTheme.colorScheme.error,
+                        )[destructive.compareTo(false)],
                         modifier = Modifier.weight(1f),
                     )
-                    if (trailing != null) {
+                    trailing?.let { trailingText ->
                         Text(
-                            text = trailing,
+                            text = trailingText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -195,7 +181,9 @@ fun SongActionsSheet(
                 }
             }
 
-            if (showCrossSource && onLoadCrossSource != null && onPlayCrossSource != null) {
+            when {
+                showCrossSource && onLoadCrossSource != null &&
+                    onPlayCrossSource != null -> {
                 // ---- 第二级：换源（跨平台同曲候选）----
                 actionRow("‹ 换源", { showCrossSource = false }, trailing = song.source.label)
                 val result = crossResult
@@ -269,9 +257,10 @@ fun SongActionsSheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    if (candidate.song.durationMs > 0) {
+                                    candidate.song.durationMs.takeIf { it > 0 }
+                                        ?.let { durationMs ->
                                         Text(
-                                            text = formatDuration(candidate.song.durationMs),
+                                            text = formatDuration(durationMs),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -281,7 +270,8 @@ fun SongActionsSheet(
                         }
                     }
                 }
-            } else if (showParts && onLoadParts != null && onPlayPart != null) {
+                }
+                showParts && onLoadParts != null && onPlayPart != null -> {
                 // ---- 第二级：选择分P（哔哩多P视频）----
                 actionRow("‹ 选择分P", { showParts = false }, trailing = song.source.label)
                 val result = partsResult
@@ -360,9 +350,10 @@ fun SongActionsSheet(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (part.durationMs > 0) {
+                                    part.durationMs.takeIf { it > 0 }
+                                        ?.let { durationMs ->
                                         Text(
-                                            text = formatDuration(part.durationMs),
+                                            text = formatDuration(durationMs),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -372,11 +363,11 @@ fun SongActionsSheet(
                         }
                     }
                 }
-            } else if (showQuality && onDownload != null) {
+                }
+                showQuality && onDownload != null -> {
                 // ---- 第二级：选择下载音质 ----
                 actionRow("‹ 选择下载音质", { showQuality = false }, trailing = song.source.label)
-                val platformNote = song.source.downloadQualityNote()
-                if (platformNote != null) {
+                song.source.downloadQualityNote()?.let { platformNote ->
                     Text(
                         text = platformNote,
                         style = MaterialTheme.typography.bodySmall,
@@ -444,7 +435,8 @@ fun SongActionsSheet(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
-            } else {
+                }
+                else -> {
                 // ---- 第一级：歌曲动作 ----
                 // 除下载（先展开音质板块）外，点任意一项先关菜单再执行
                 fun dismissThen(action: (() -> Unit)?): (() -> Unit)? =
@@ -453,7 +445,7 @@ fun SongActionsSheet(
                 actionRow("下一首播放", dismissThen(onPlayNext))
                 actionRow("加入播放队列", dismissThen(onEnqueue))
                 actionRow(
-                    if (isFavorite) "取消收藏" else "收藏",
+                    listOf("收藏", "取消收藏")[isFavorite.compareTo(false)],
                     dismissThen(onToggleFavorite),
                 )
                 actionRow(
@@ -464,20 +456,16 @@ fun SongActionsSheet(
                 // 分P入口只给带分P能力的歌曲（哔哩），展开才拉列表
                 actionRow(
                     label = "选择分P",
-                    action = if (onLoadParts != null && onPlayPart != null) {
-                        { showParts = true }
-                    } else {
-                        null
+                    action = onLoadParts?.let {
+                        onPlayPart?.let { { showParts = true } }
                     },
                     trailing = "›",
                 )
                 // 换源入口：本地文件没法跨平台匹配，调用方传 null 不显示
                 actionRow(
                     label = "换源",
-                    action = if (onLoadCrossSource != null && onPlayCrossSource != null) {
-                        { showCrossSource = true }
-                    } else {
-                        null
+                    action = onLoadCrossSource?.let {
+                        onPlayCrossSource?.let { { showCrossSource = true } }
                     },
                     trailing = "其他平台同曲 ›",
                 )
@@ -499,6 +487,7 @@ fun SongActionsSheet(
                     ),
                 )
                 actionRow(removeLabel, dismissThen(onRemove), destructive = true)
+                }
             }
         }
         }
@@ -507,9 +496,18 @@ fun SongActionsSheet(
 
 /** 当前行/选中档的强调字重：命中 SemiBold，否则 Normal。 */
 private fun Boolean.emphasisWeight(): FontWeight =
-    if (this) FontWeight.SemiBold else FontWeight.Normal
+    listOf(FontWeight.Normal, FontWeight.SemiBold)[compareTo(false)]
 
 /** 当前行/选中档的强调色：命中主题 primary，否则调用方给的常态色。 */
 @Composable
 private fun emphasisColor(active: Boolean, inactive: Color): Color =
-    if (active) MaterialTheme.colorScheme.primary else inactive
+    listOf(inactive, MaterialTheme.colorScheme.primary)[active.compareTo(false)]
+
+/** 板块数据加载骨架：取消原样上抛，其余失败包成 Result 如实呈现 */
+private suspend fun <T> loadSectionResult(load: suspend () -> T): Result<T> = try {
+    Result.success(load())
+} catch (e: kotlin.coroutines.cancellation.CancellationException) {
+    throw e
+} catch (e: Exception) {
+    Result.failure(e)
+}

@@ -94,14 +94,17 @@ fun QueueScreen(
     var programmaticScroll by remember { mutableStateOf(false) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling && !programmaticScroll) userBrowsing = true
+            (scrolling && !programmaticScroll).takeIf { it }
+                ?.let { userBrowsing = true }
         }
     }
     LaunchedEffect(state.currentIndex) {
-        if (userBrowsing || listState.isScrollInProgress) return@LaunchedEffect
-        if (state.currentIndex !in state.queue.indices) return@LaunchedEffect
+        (userBrowsing || listState.isScrollInProgress).takeIf { it }
+            ?.let { return@LaunchedEffect }
+        state.currentIndex.takeIf { it !in state.queue.indices }
+            ?.let { return@LaunchedEffect }
         val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == state.currentIndex }
-        if (!visible) {
+        visible.takeUnless { it }?.let {
             programmaticScroll = true
             try {
                 listState.animateScrollToItem(state.currentIndex)
@@ -151,7 +154,7 @@ fun QueueScreen(
                 onClick = {
                     userBrowsing = false
                     val target = currentState.currentIndex
-                    if (target in currentState.queue.indices) {
+                    target.takeIf { it in currentState.queue.indices }?.let {
                         scope.launch {
                             programmaticScroll = true
                             try {
@@ -194,7 +197,7 @@ fun QueueScreen(
 
         HorizontalDivider()
 
-        if (!state.hasQueue) {
+        state.hasQueue.takeUnless { it }?.let {
             Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text("队列为空", style = MaterialTheme.typography.bodyMedium)
             }
@@ -216,11 +219,13 @@ fun QueueScreen(
                     playWhenReady = state.playWhenReady,
                     isBuffering = state.isBuffering,
                     isDragging = isDragging,
-                    dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                    dragOffsetY = dragOffsetY * isDragging.compareTo(false),
                     modifier = Modifier
                         .animateItem()
                         .onSizeChanged { size ->
-                            if (size.height > 0) itemHeightPx = size.height.toFloat()
+                            size.height.takeIf { it > 0 }?.let {
+                                itemHeightPx = it.toFloat()
+                            }
                         },
                     onClick = { onIntent(QueueIntent.SongClicked(index)) },
                     onRemove = {
@@ -233,14 +238,15 @@ fun QueueScreen(
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     },
                     onDrag = { dragAmount ->
-                        if (draggingIndex < 0 || itemHeightPx <= 0f) return@QueueRow
+                        (draggingIndex < 0 || itemHeightPx <= 0f)
+                            .takeIf { it }?.let { return@QueueRow }
                         dragOffsetY += dragAmount
                         val steps = (dragOffsetY / itemHeightPx).roundToInt()
-                        if (steps != 0) {
+                        steps.takeIf { it != 0 }?.let { stepCount ->
                             val from = draggingIndex
-                            val to = (from + steps)
+                            val to = (from + stepCount)
                                 .coerceIn(0, currentState.queue.lastIndex)
-                            if (to != from) {
+                            to.takeIf { it != from }?.let {
                                 currentOnIntent(QueueIntent.Move(from, to))
                                 draggingIndex = to
                                 // 位移回收一个行高，视觉上手指与行不脱节
@@ -315,7 +321,7 @@ private fun QueueRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (isDragging) Modifier.zIndex(1f) else Modifier),
+            .then(listOf(Modifier, Modifier.zIndex(1f))[isDragging.compareTo(false)]),
     ) {
         // 左滑删除的红色底（露出多少由滑动进度决定）
         val reveal = with(density) { (-swipeOffsetX.value / 96.dp.toPx()).coerceIn(0f, 1f) }
@@ -342,14 +348,13 @@ private fun QueueRow(
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
                     translationY = dragOffsetY
-                    shadowElevation = if (isDragging) 12.dp.toPx() else 0f
+                    shadowElevation = 12.dp.toPx() * isDragging.compareTo(false)
                 }
                 .background(
-                    if (isDragging) {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
+                    listOf(
+                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.surfaceVariant,
+                    )[isDragging.compareTo(false)],
                 )
                 .pointerInput(Unit) {
                     val threshold = 96.dp.toPx()
@@ -369,11 +374,11 @@ private fun QueueRow(
                             val shouldRemove = swipeOffsetX.value < -threshold ||
                                 (velocity.x < -flingVelocity &&
                                     swipeOffsetX.value < -32.dp.toPx())
-                            if (shouldRemove) {
+                            shouldRemove.takeIf { it }?.let {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 currentOnRemove()
-                            } else {
-                                scope.launch { swipeOffsetX.animateTo(0f, spring()) }
+                            } ?: scope.launch {
+                                swipeOffsetX.animateTo(0f, spring())
                             }
                         },
                         onDragCancel = {
@@ -385,7 +390,8 @@ private fun QueueRow(
                         totalX = (totalX + dragAmount).coerceAtMost(0f)
                         val capped = totalX.coerceAtLeast(-160.dp.toPx())
                         scope.launch { swipeOffsetX.snapTo(capped) }
-                        if (!thresholdFired && capped < -threshold) {
+                        (!thresholdFired && capped < -threshold)
+                            .takeIf { it }?.let {
                             thresholdFired = true
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
@@ -412,7 +418,8 @@ private fun QueueRow(
                         )
                         else -> Icon(
                             imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = if (playWhenReady) "缓冲中" else "已暂停",
+                            contentDescription = listOf("已暂停", "缓冲中")
+                                [playWhenReady.compareTo(false)],
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -441,11 +448,10 @@ private fun QueueRow(
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (isCurrent) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = listOf(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.primary,
+                    )[isCurrent.compareTo(false)],
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

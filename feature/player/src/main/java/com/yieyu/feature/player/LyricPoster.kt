@@ -97,7 +97,7 @@ fun LyricPosterDialog(
     }
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) {
-        if (selectedIndex > 0) listState.scrollToItem(selectedIndex)
+        selectedIndex.takeIf { it > 0 }?.let { listState.scrollToItem(it) }
     }
     var busy by remember { mutableStateOf(false) }
 
@@ -109,20 +109,20 @@ fun LyricPosterDialog(
         tokens.settings,
         coverColor,
     ) {
-        value = if (song != null && selectedLine != null) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    renderLyricPoster(
-                        context = context.applicationContext,
-                        song = song,
-                        line = selectedLine,
-                        settings = tokens.settings,
-                        fallbackColorArgb = coverColor.toArgb(),
-                    )
-                }.getOrNull()
+        value = song?.let { currentSong ->
+            selectedLine?.let { line ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        renderLyricPoster(
+                            context = context.applicationContext,
+                            song = currentSong,
+                            line = line,
+                            settings = tokens.settings,
+                            fallbackColorArgb = coverColor.toArgb(),
+                        )
+                    }.getOrNull()
+                }
             }
-        } else {
-            null
         }
     }
 
@@ -144,17 +144,14 @@ fun LyricPosterDialog(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val bitmap = poster
-                    if (bitmap != null) {
+                    poster?.let { bitmap ->
                         Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = "歌词海报预览",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
-                        CircularProgressIndicator()
-                    }
+                    } ?: CircularProgressIndicator()
                 }
 
                 Text(
@@ -174,28 +171,24 @@ fun LyricPosterDialog(
                         Text(
                             text = line.text,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (selected) {
-                                FontWeight.SemiBold
-                            } else {
-                                FontWeight.Normal
-                            },
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
+                            fontWeight = listOf(
+                                FontWeight.Normal, FontWeight.SemiBold,
+                            )[selected.compareTo(false)],
+                            color = listOf(
+                                MaterialTheme.colorScheme.onSurface,
+                                MaterialTheme.colorScheme.primary,
+                            )[selected.compareTo(false)],
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    if (selected) {
+                                    listOf(
+                                        Color.Transparent,
                                         MaterialTheme.colorScheme.primary
-                                            .copy(alpha = 0.14f)
-                                    } else {
-                                        Color.Transparent
-                                    },
+                                            .copy(alpha = 0.14f),
+                                    )[selected.compareTo(false)],
                                 )
                                 .clickable { selectedIndex = index }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -235,7 +228,7 @@ fun LyricPosterDialog(
                                     shareImageBitmap(context, bitmap, "lyric-poster", "分享歌词海报")
                                 }
                                 busy = false
-                                if (!ok) {
+                                ok.takeUnless { it }?.let {
                                     Toast.makeText(
                                         context,
                                         "分享失败，可以先保存到相册",
@@ -266,10 +259,10 @@ private suspend fun renderLyricPoster(
     val canvas = Canvas(bitmap)
 
     val background = loadLyricBackgroundBitmap(context, song, settings)
-    if (background != null) {
-        drawBlurredCoverFill(canvas, background)
-        if (background != bitmap) background.recycle()
-    } else {
+    background?.let {
+        drawBlurredCoverFill(canvas, it)
+        it.recycleUnlessSameAs(bitmap)
+    } ?: run {
         val paint = Paint().apply {
             shader = LinearGradient(
                 0f,
@@ -416,26 +409,25 @@ internal suspend fun loadLyricBackgroundBitmap(
             .size(POSTER_WIDTH, POSTER_HEIGHT)
             .allowHardware(false)
             .build()
-        val result = context.imageLoader.execute(request)
-        if (result !is SuccessResult) return@runCatching null
+        val result = context.imageLoader.execute(request) as? SuccessResult
+            ?: return@runCatching null
         val drawable = result.drawable
-        if (drawable is android.graphics.drawable.BitmapDrawable) {
-            drawable.bitmap
-        } else {
-            val width = drawable.intrinsicWidth.coerceAtLeast(1)
-            val height = drawable.intrinsicHeight.coerceAtLeast(1)
-            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
-                val canvas = Canvas(it)
-                drawable.setBounds(0, 0, canvas.width, canvas.height)
-                drawable.draw(canvas)
+        (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            ?: run {
+                val width = drawable.intrinsicWidth.coerceAtLeast(1)
+                val height = drawable.intrinsicHeight.coerceAtLeast(1)
+                Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    .also {
+                        val canvas = Canvas(it)
+                        drawable.setBounds(0, 0, canvas.width, canvas.height)
+                        drawable.draw(canvas)
+                    }
             }
-        }
     }.getOrNull()
 }
 
 private fun decodeSampledFile(path: String, targetWidth: Int): Bitmap? {
-    val file = File(path)
-    if (!file.isFile) return null
+    File(path).takeIf { it.isFile } ?: return null
     return runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
@@ -475,5 +467,10 @@ internal fun drawBlurredCoverFill(
         android.graphics.RectF(left, top, left + drawWidth, top + drawHeight),
         paint,
     )
-    if (small != source) small.recycle()
+    small.recycleUnlessSameAs(source)
+}
+
+/** 回收临时位图；与目标同一张时不回收（海报/故事卡/视频共用） */
+internal fun Bitmap.recycleUnlessSameAs(other: Bitmap) {
+    takeUnless { it === other }?.recycle()
 }

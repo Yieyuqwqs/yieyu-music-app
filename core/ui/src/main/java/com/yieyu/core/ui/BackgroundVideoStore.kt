@@ -52,8 +52,7 @@ class BackgroundVideoStore @Inject constructor(
                     "background_video_${System.currentTimeMillis()}_" +
                         "${(0..Int.MAX_VALUE).random()}.$ext",
                 )
-                val copied = copyUri(uri, dest)
-                if (!copied) {
+                copyUri(uri, dest).takeUnless { it }?.let {
                     dest.delete()
                     return@withContext BackgroundVideoImportResult.Failure(
                         "读不到这个视频（授权失效或文件太大），重新选一次试试",
@@ -90,13 +89,15 @@ class BackgroundVideoStore @Inject constructor(
             FileOutputStream(dest).use { out ->
                 val buffer = ByteArray(64 * 1024)
                 var total = 0L
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read <= 0) break
+                val exceeded = generateSequence {
+                    stream.read(buffer).takeIf { it > 0 }
+                }.any { read ->
                     total += read
-                    if (total > MAX_VIDEO_BYTES) return false
-                    out.write(buffer, 0, read)
+                    (total > MAX_VIDEO_BYTES).also { over ->
+                        over.takeUnless { it }?.let { out.write(buffer, 0, read) }
+                    }
                 }
+                exceeded.takeIf { it }?.let { return false }
             }
         }
         dest.length() > 0L
@@ -122,7 +123,7 @@ class BackgroundVideoStore @Inject constructor(
                 frame.compress(Bitmap.CompressFormat.JPEG, 85, out)
             }
             frame.recycle()
-            if (ok && poster.length() > 0L) poster.absolutePath else null
+            poster.takeIf { ok && it.length() > 0L }?.absolutePath
         } catch (e: Exception) {
             null
         } finally {

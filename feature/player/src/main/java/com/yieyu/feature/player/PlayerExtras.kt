@@ -99,11 +99,10 @@ internal fun QualitySection(
         // 实际音质以解析服务回报为准，可能低于请求档，如实显示
         state.actualQuality?.let { actual ->
             Text(
-                text = if (actual == state.quality) {
-                    "当前实际音质：${actual.label}"
-                } else {
-                    "当前实际音质：${actual.label}（请求 ${state.quality.label}，服务端降档）"
-                },
+                text = "当前实际音质：${actual.label}" +
+                    actual.takeIf { it != state.quality }
+                        ?.let { "（请求 ${state.quality.label}，服务端降档）" }
+                        .orEmpty(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
@@ -180,11 +179,10 @@ internal fun AudioSection(
         }
         val curvesReady = remember { NativeAudioBridge.eqPresetCount > 0 }
         Text(
-            text = if (curvesReady) {
-                "10 组曲线与老项目预设逐段对齐（峰峰 8~15dB）；「关」时完全旁路。"
-            } else {
-                "曲线表没加载（so 不可用）：均衡器暂时不能用，不会拿假曲线糊过去。"
-            },
+            text = listOf(
+                "曲线表没加载（so 不可用）：均衡器暂时不能用，不会拿假曲线糊过去。",
+                "10 组曲线与老项目预设逐段对齐（峰峰 8~15dB）；「关」时完全旁路。",
+            )[curvesReady.compareTo(false)],
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
@@ -267,11 +265,10 @@ internal fun AudioSection(
 
         Text(
             text = "混响（C 层处理）" +
-                if (state.reverbPreset != 0) {
-                    if (state.reverbIrReady) " · 真实 IR" else " · 算法内核（没取到 IR）"
-                } else {
-                    ""
-                },
+                state.reverbPreset.takeIf { it != 0 }?.let {
+                    listOf(" · 算法内核（没取到 IR）", " · 真实 IR")
+                        [state.reverbIrReady.compareTo(false)]
+                }.orEmpty(),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 16.dp),
@@ -303,13 +300,12 @@ internal fun AudioSection(
                 value = state.reverbWet,
                 onValueChange = {
                     // 自定义 IR 时只调效果量，不触发内置房间重装
-                    if (state.irSourceKind != 0) {
-                        onIntent(PlayerIntent.ReverbWetChanged(it))
-                    } else {
-                        onIntent(
+                    onIntent(
+                        listOf(
                             PlayerIntent.ReverbChanged(state.reverbPreset, it),
-                        )
-                    }
+                            PlayerIntent.ReverbWetChanged(it),
+                        )[(state.irSourceKind != 0).compareTo(false)],
+                    )
                 },
                 valueRange = 0f..1f,
             )
@@ -328,11 +324,8 @@ internal fun AudioSection(
         if (state.irSourceKind != 0) {
             Text(
                 text = "当前 IR：" + (state.irLabel ?: "自定义") +
-                    if (state.irSourceKind == 1) {
-                        "（合成场馆，模型生成非实测采样）"
-                    } else {
-                        "（用户导入）"
-                    } +
+                    listOf("（用户导入）", "（合成场馆，模型生成非实测采样）")
+                        [(state.irSourceKind == 1).compareTo(false)] +
                     "。在「设置 → 房间与空间音效 → 音乐厅 IR 库」切换/管理；" +
                     "点上方任一内置房间即切回内置 IR。",
                 style = MaterialTheme.typography.bodySmall,
@@ -634,7 +627,9 @@ internal fun PlaybackToolsSection(
             CapsuleChip(
                 selected = state.pitchSemitones == semi,
                 onClick = { onIntent(PlayerIntent.PitchChanged(semi)) },
-                label = { Text(if (semi > 0) "+$semi" else semi.toString()) },
+                label = {
+                    Text(listOf("", "+")[(semi > 0).compareTo(false)] + semi)
+                },
             )
         }
     }
@@ -650,24 +645,21 @@ internal fun PlaybackToolsSection(
         )
     }
     Text(
-        text = if (state.hqStretch) {
+        text = listOf(
+            "Media3 Sonic 时间拉伸：延迟低，幅度越大颤音与音质损失越明显。" +
+                "开高质量换相位声码器，音色更好但多约 93ms 延迟。",
             "相位声码器（C 层）：音色与谐波保持明显更好，代价是声音比进度/" +
                 "歌词晚约 93ms（44.1k），鼓点瞬态略涂抹。进度语义不变；" +
-                "native 不可用或个别格式时自动回退 Sonic，倍速/变调照常生效。"
-        } else {
-            "Media3 Sonic 时间拉伸：延迟低，幅度越大颤音与音质损失越明显。" +
-                "开高质量换相位声码器，音色更好但多约 93ms 延迟。"
-        },
+                "native 不可用或个别格式时自动回退 Sonic，倍速/变调照常生效。",
+        )[state.hqStretch.compareTo(false)],
         style = hintStyle, color = labelColor,
         modifier = Modifier.padding(top = 4.dp),
     )
 
     Text(
-        text = "切歌淡入淡出：" + if (state.crossfadeMs <= 0) {
-            "关"
-        } else {
-            String.format(Locale.US, "%.1f 秒", state.crossfadeMs / 1000f)
-        },
+        text = "切歌淡入淡出：" + state.crossfadeMs.takeIf { it > 0 }
+            ?.let { String.format(Locale.US, "%.1f 秒", it / 1000f) }
+            ?: "关",
         style = labelStyle, color = labelColor,
         modifier = Modifier.padding(top = 16.dp),
     )
@@ -781,7 +773,7 @@ internal fun PlaybackToolsSection(
             enabled = state.abLoopA != null,
             label = { Text("设 B 点") },
         )
-        if (state.abLoopA != null) {
+        state.abLoopA?.let {
             CapsuleChip(
                 selected = false,
                 onClick = { onIntent(PlayerIntent.AbLoopCleared) },
@@ -852,7 +844,8 @@ internal fun LoudnessSection(
 /** 保存对话框默认名：按当前预设给个能改的名字，省得每次都手打 */
 private fun suggestCurveName(state: PlayerUiState): String {
     val preset = state.eqCustomName ?: state.eqPreset.label
-    return if (preset == "关" || preset == "平坦") "我的曲线" else preset + "改"
+    return preset.takeIf { it == "关" || it == "平坦" }
+        ?.let { "我的曲线" } ?: (preset + "改")
 }
 
 /** "存当前曲线"对话框。只做一件事：给当前 31 段起个名字。去空白、限长由域层 [EqCurves] 负责，
@@ -871,7 +864,10 @@ private fun EqSaveDialog(
             Column {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { if (it.length <= EqCurves.NAME_MAX) name = it },
+                    onValueChange = {
+                        it.takeIf { text -> text.length <= EqCurves.NAME_MAX }
+                            ?.let { text -> name = text }
+                    },
                     label = { Text("名称") },
                     singleLine = true,
                 )

@@ -71,27 +71,25 @@ fun FluidVisualizer(
         while (true) {
             withFrameNanos { frameNanos ->
                 val nowMs = frameNanos / 1_000_000L
-                if (!FluidQuality.shouldDrawFrame(quality, lastFrameMs, nowMs)) {
-                    return@withFrameNanos
-                }
-                val dtSec = if (lastStepNanos == 0L) {
-                    1f / 60f
-                } else {
-                    (frameNanos - lastStepNanos) / 1_000_000_000f
-                }
+                FluidQuality.shouldDrawFrame(quality, lastFrameMs, nowMs)
+                    .takeUnless { it }?.let { return@withFrameNanos }
+                val dtSec = lastStepNanos.takeIf { it == 0L }?.let { 1f / 60f }
+                    ?: ((frameNanos - lastStepNanos) / 1_000_000_000f)
                 // 暂停且能量已衰减到零：跳过积分与重绘，只等频谱回来
                 // （帧回调本身很轻，不画 Canvas 才省电）
                 val binsNow = spectrumFlow.value
-                if (field.energy < 0.01f && binsNow.all { it < 0.01f }) {
-                    lastStepNanos = frameNanos
-                    return@withFrameNanos
-                }
+                (field.energy < 0.01f && binsNow.all { it < 0.01f })
+                    .takeIf { it }?.let {
+                        lastStepNanos = frameNanos
+                        return@withFrameNanos
+                    }
                 lastFrameMs = nowMs
                 lastStepNanos = frameNanos
                 field.step(
                     dtSec = dtSec,
                     bins = spectrumFlow.value,
-                    pulse = if (beatPulseEnabled) beatPulseFlow.value else 0f,
+                    pulse = beatPulseEnabled.takeIf { it }
+                        ?.let { beatPulseFlow.value } ?: 0f,
                 )
                 frameTick = frameNanos
             }
@@ -146,7 +144,7 @@ fun FluidVisualizer(
                     strokeWidth = (1.2f + value * 3.2f).dp.toPx() / 2f,
                     cap = StrokeCap.Round,
                 )
-                if (value > 0.55f) {
+                value.takeIf { it > 0.55f }?.let {
                     drawCircle(
                         color = color.copy(alpha = alpha * 0.7f),
                         radius = (1.5f + value * 3f).dp.toPx() / 2f,
@@ -163,9 +161,9 @@ fun FluidVisualizer(
                 .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!title.isNullOrBlank()) {
+            title?.takeIf { it.isNotBlank() }?.let { titleText ->
                 Text(
-                    text = title,
+                    text = titleText,
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White.copy(alpha = 0.92f),
                     maxLines = 1,
@@ -173,9 +171,9 @@ fun FluidVisualizer(
                     textAlign = TextAlign.Center,
                 )
             }
-            if (!artist.isNullOrBlank()) {
+            artist?.takeIf { it.isNotBlank() }?.let { artistText ->
                 Text(
-                    text = artist,
+                    text = artistText,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.65f),
                     maxLines = 1,
@@ -184,11 +182,10 @@ fun FluidVisualizer(
                 )
             }
             Text(
-                text = if (quality == FluidQuality.POWER_SAVER) {
-                    "省电档 · 30fps · 点按任意处退出"
-                } else {
-                    "点按任意处退出"
-                },
+                text = listOf(
+                    "点按任意处退出",
+                    "省电档 · 30fps · 点按任意处退出",
+                )[(quality == FluidQuality.POWER_SAVER).compareTo(false)],
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.45f),
                 modifier = Modifier.padding(top = 6.dp),
@@ -207,18 +204,14 @@ private fun detectFluidQuality(context: Context): FluidQuality {
     }.getOrNull()
     val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
     val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-    val percent = if (level >= 0 && scale > 0) level * 100 / scale else -1
+    val percent = scale.takeIf { level >= 0 && it > 0 }
+        ?.let { level * 100 / it } ?: -1
     val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
     val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
         status == BatteryManager.BATTERY_STATUS_FULL
     return FluidQuality.choose(powerSave, percent, charging)
 }
 
-private fun Context.findActivity(): Activity? {
-    var current: Context? = this
-    while (current is ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return current as? Activity
-}
+private fun Context.findActivity(): Activity? =
+    generateSequence<Context>(this) { (it as? ContextWrapper)?.baseContext }
+        .firstNotNullOfOrNull { it as? Activity }

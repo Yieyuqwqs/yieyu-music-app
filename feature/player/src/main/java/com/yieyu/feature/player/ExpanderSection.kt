@@ -82,11 +82,8 @@ internal fun ExpanderSection(
             Text(
                 text = "阈值 " + String.format(
                     Locale.US, "%.0f dB", state.expanderThresholdDb,
-                ) + if (state.expanderMode == 0) {
-                    "（以下信号被压低）"
-                } else {
-                    "（以上信号被抬高）"
-                },
+                ) + listOf("（以上信号被抬高）", "（以下信号被压低）")
+                    [(state.expanderMode == 0).compareTo(false)],
                 style = hintStyle, color = labelColor,
                 modifier = Modifier.padding(top = 6.dp),
             )
@@ -134,16 +131,15 @@ internal fun ExpanderSection(
             )
         }
         Text(
-            text = if (nativeReady) {
+            text = listOf(
+                "native 库不可用：动态范围扩展暂时不能用，不会拿假效果糊过去。",
                 "链路顺序：EQ → 扩展器 → 多段压缩 → 混响。先扩展再压缩：" +
                     "向下扩展先压底噪，多段压缩的增益才不会把底噪抬起来；" +
                     "向上扩展的峰值由多段压缩限幅兜底。两者可以同时开，" +
                     "但方向相反（放大动态 vs 压小动态），同时拉满会互相" +
                     "抵消甚至泵动。向下最大衰减 30dB（不做硬门限），" +
-                    "向上最大增益 +12dB 并软限幅防削波。关掉时逐字节直通。"
-            } else {
-                "native 库不可用：动态范围扩展暂时不能用，不会拿假效果糊过去。"
-            },
+                    "向上最大增益 +12dB 并软限幅防削波。关掉时逐字节直通。",
+            )[nativeReady.compareTo(false)],
             style = hintStyle, color = labelColor,
             modifier = Modifier.padding(top = 6.dp),
         )

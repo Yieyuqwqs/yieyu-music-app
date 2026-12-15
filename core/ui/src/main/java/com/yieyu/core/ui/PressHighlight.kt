@@ -64,10 +64,10 @@ fun Modifier.pressHighlight(
             scaleX = scale
             scaleY = scale
         }
-        .then(if (clip) Modifier.clip(shape) else Modifier)
+        .thenWhen(clip) { Modifier.clip(shape) }
         .drawBehind {
             val p = progress.value
-            if (p <= 0f) return@drawBehind
+            p.takeIf { it > 0f } ?: return@drawBehind
             drawOutline(
                 outline = shape.createOutline(size, layoutDirection, this),
                 color = tint.copy(alpha = HIGHLIGHT_ALPHA * p),

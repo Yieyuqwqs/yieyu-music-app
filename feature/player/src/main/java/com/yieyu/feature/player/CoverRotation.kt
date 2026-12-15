@@ -20,8 +20,8 @@ internal fun rememberCoverRotation(isPlaying: Boolean): FloatState {
         var lastMs = -1L
         while (isPlaying || spin.isSpinning) {
             val frameMs = withFrameMillis { it }
-            if (lastMs >= 0L) {
-                angle.floatValue = spin.advance(frameMs - lastMs, isPlaying)
+            lastMs.takeIf { it >= 0L }?.let {
+                angle.floatValue = spin.advance(frameMs - it, isPlaying)
             }
             lastMs = frameMs
         }
@@ -46,12 +46,12 @@ internal class DiscSpinState {
     /** 按一帧的真实间隔推进：转速先向目标（播放 1 / 暂停 0）缓动，角度按本帧平均转速积分。返回推进后的角度。 */
     fun advance(dtMs: Long, playing: Boolean): Float {
         val dt = dtMs.coerceIn(0L, MAX_FRAME_DT_MS).toFloat()
-        if (dt == 0f) return angleDeg
-        val target = if (playing) 1f else 0f
+        dt.takeIf { it == 0f }?.let { return angleDeg }
+        val target = playing.compareTo(false).toFloat()
         val before = speed
         speed += (target - speed) * (1f - exp(-dt / SPIN_TAU_MS))
         // 指数衰减永远到不了 0：低于阈值直接停稳，帧循环才能退出
-        if (!playing && speed <= STOP_EPSILON) speed = 0f
+        speed = speed.takeUnless { !playing && it <= STOP_EPSILON } ?: 0f
         val averageSpeed = (before + speed) / 2f
         angleDeg = (angleDeg + dt * 360f / REVOLUTION_MS * averageSpeed) % 360f
         return angleDeg

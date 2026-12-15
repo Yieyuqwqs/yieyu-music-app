@@ -145,10 +145,17 @@ class PlaybackService : MediaLibraryService() {
         // 队列空了连通知一起摘。真播起来时 media3 已用正式通知同 ID 接管，detach 保留它不闪烁。
         serviceScope.launch {
             musicPlayer.state.collect { state ->
-                if (!manualForeground || state.playWhenReady) return@collect
-                manualForeground = false
-                runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
-                if (state.queue.isEmpty()) notificationProvider?.cancelNotification()
+                state.takeIf { manualForeground && !it.playWhenReady }
+                    ?.let {
+                        manualForeground = false
+                        runCatching {
+                            stopForeground(STOP_FOREGROUND_DETACH)
+                        }
+                        it.queue.takeIf { queue -> queue.isEmpty() }
+                            ?.let {
+                                notificationProvider?.cancelNotification()
+                            }
+                    }
             }
         }
     }
@@ -156,26 +163,26 @@ class PlaybackService : MediaLibraryService() {
     /** 手动 startForegroundService（[PlaybackServiceStarter] 标记的
      * intent）必须在约 5 秒内 startForeground。 */
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_FOREGROUND_START) {
+        intent?.takeIf { it.action == ACTION_FOREGROUND_START }?.let {
             val song = musicPlayer.state.value.currentSong
-            val notification = notificationProvider?.foregroundPlaceholder(
+            notificationProvider?.foregroundPlaceholder(
                 title = song?.title,
                 artist = song?.artist,
                 contentIntent = mediaSession?.sessionActivity,
-            )
-            if (notification != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        YieyuMediaNotificationProvider.NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                    )
-                } else {
-                    startForeground(
-                        YieyuMediaNotificationProvider.NOTIFICATION_ID,
-                        notification,
-                    )
-                }
+            )?.let { notification ->
+                Build.VERSION.SDK_INT
+                    .takeIf { sdk -> sdk >= Build.VERSION_CODES.Q }
+                    ?.let {
+                        startForeground(
+                            YieyuMediaNotificationProvider.NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo
+                                .FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                        )
+                    } ?: startForeground(
+                    YieyuMediaNotificationProvider.NOTIFICATION_ID,
+                    notification,
+                )
                 manualForeground = true
             }
         }
@@ -188,13 +195,15 @@ class PlaybackService : MediaLibraryService() {
 
     /** 有队列且处于可播/暂停态时幂等重发一次媒体通知（同 ID 更新不闪烁）。 */
     fun refreshNotificationIfNeeded() {
-        val player = mediaSession?.player ?: return
-        if (player.mediaItemCount == 0) return
-        if (player.playbackState !in FOREGROUND_STATES) return
         // 没发过通知就不凭空造：亮屏不该给暂停的队列突然挂一条播控
-        if (notificationProvider?.hasPostedNotification != true) return
+        mediaSession?.player?.takeIf {
+            it.mediaItemCount > 0 &&
+                it.playbackState in FOREGROUND_STATES &&
+                notificationProvider?.hasPostedNotification == true
+        } ?: return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastNotificationRefreshMs < REFRESH_DEDUPE_MS) return
+            .takeIf { it - lastNotificationRefreshMs >= REFRESH_DEDUPE_MS }
+            ?: return
         lastNotificationRefreshMs = now
         updateNotificationSafely()
     }
@@ -220,15 +229,14 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val player = mediaSession?.player
-        if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
-            stopSelf()
-        }
+        mediaSession?.player?.takeIf {
+            it.playWhenReady && it.mediaItemCount > 0
+        } ?: stopSelf()
     }
 
     override fun onDestroy() {
         isRunning = false
-        if (liveInstance === this) liveInstance = null
+        liveInstance?.takeIf { it === this }?.let { liveInstance = null }
         runCatching { unregisterReceiver(screenReceiver) }
         // 封面加载协程随服务一起停：迟到完成不许摸已销毁的服务
         notificationProvider?.release()

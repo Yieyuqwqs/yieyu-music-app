@@ -49,7 +49,8 @@ fun YieYuTheme(
         }
     }
     val colorScheme = remember(tokens) {
-        val base = if (tokens.darkText) lightColorScheme() else darkColorScheme()
+        val base = tokens.darkText.takeIf { it }?.let { lightColorScheme() }
+            ?: darkColorScheme()
         // 对话框 / 菜单 / sheet 等 Material 表面走玻璃色半透明，不用不透明白框（真机反馈难看）；
         // 独立窗口采不到背景模糊， alpha 保持够高保对比度，透出压暗背景即可
         val surface = tokens.glassTint
@@ -111,8 +112,10 @@ private fun Typography.withFontFamily(family: FontFamily, darkText: Boolean): Ty
     // 静态保底：极轻的反相文字阴影，背景图局部明暗交界处字不糊；
     // 零运行时计算，高亮态另有衬底保证被点中的项绝对清晰
     val shadow = Shadow(
-        color = if (darkText) Color.White.copy(alpha = 0.35f)
-        else Color.Black.copy(alpha = 0.45f),
+        color = listOf(
+            Color.Black.copy(alpha = 0.45f),
+            Color.White.copy(alpha = 0.35f),
+        )[darkText.compareTo(false)],
         offset = Offset(0f, 1f),
         blurRadius = 2f,
     )
@@ -123,11 +126,8 @@ private fun Typography.withFontFamily(family: FontFamily, darkText: Boolean): Ty
         return copy(
             fontFamily = family,
             shadow = shadow,
-            lineHeight = if (lineHeight.value < minLineHeight.value) {
-                minLineHeight
-            } else {
-                lineHeight
-            },
+            lineHeight = lineHeight.takeIf { it.value >= minLineHeight.value }
+                ?: minLineHeight,
             platformStyle = PlatformTextStyle(includeFontPadding = true),
             lineHeightStyle = LineHeightStyle(
                 alignment = LineHeightStyle.Alignment.Center,

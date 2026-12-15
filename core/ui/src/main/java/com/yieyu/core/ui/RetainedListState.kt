@@ -10,11 +10,10 @@ import androidx.compose.runtime.remember
 @Composable
 fun rememberRetainedLazyListState(key: String, itemCount: Int? = null): LazyListState {
     val state = remember(key) { RetainedListStates.stateFor(key) }
-    if (itemCount != null) {
-        LaunchedEffect(state, itemCount) {
-            if (itemCount > 0 && state.firstVisibleItemIndex >= itemCount) {
-                state.scrollToItem(itemCount - 1)
-            }
+    itemCount?.let { count ->
+        LaunchedEffect(state, count) {
+            count.takeIf { it > 0 && state.firstVisibleItemIndex >= it }
+                ?.let { state.scrollToItem(it - 1) }
         }
     }
     return state

@@ -28,9 +28,10 @@ class NotificationThrottle {
     fun needsRender(key: Key): Boolean = key != lastKey
 
     fun commit(key: Key) {
-        if (key == lastKey) return
-        lastKey = key
-        rendered++
+        key.takeUnless { it == lastKey }?.let {
+            lastKey = it
+            rendered++
+        }
     }
 
     /** 异步封面到达这类"指纹外变化"：下一次 createNotification 强制重建一次 */

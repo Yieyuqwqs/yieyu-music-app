@@ -31,7 +31,8 @@ enum class EqPreset(val label: String, val nativeId: Int) {
 
     /** 31 段曲线（dB）。so 未加载 = null，调用方必须如实处理 */
     fun gainsOrNull(): FloatArray? =
-        if (nativeId < 0) FloatArray(EQ_BAND_HZ.size) else NativeAudioBridge.eqPresetGains(nativeId)
+        nativeId.takeIf { it < 0 }?.let { FloatArray(EQ_BAND_HZ.size) }
+            ?: NativeAudioBridge.eqPresetGains(nativeId)
 
     /** 兼容旧调用点的取值：要不到表时返回全 0（配合 [enabled] 就是旁路）。新代码请优先用 [gainsOrNull]，
      * 以便把"不可用"如实告诉用户。 */

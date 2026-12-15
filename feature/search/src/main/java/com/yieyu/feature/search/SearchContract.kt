@@ -56,8 +56,10 @@ data class SearchUiState(
 
     /** 当前 kind 的结果是否为空（另一类的残留不算当前类有结果） */
     val currentKindEmpty: Boolean
-        get() = if (kind == SearchKind.SONG) songs.isEmpty()
-        else catalogEntries.isEmpty()
+        get() = when (kind) {
+            SearchKind.SONG -> songs.isEmpty()
+            else -> catalogEntries.isEmpty()
+        }
     val showHistory: Boolean
         get() = history.isNotEmpty() && currentKindEmpty
     val showHotKeywords: Boolean

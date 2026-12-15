@@ -22,4 +22,4 @@ val LocalAppLanguage = compositionLocalOf { AppLanguage.ZH }
  * 不需重启。 */
 @Composable
 fun tr(zh: String, en: String): String =
-    if (LocalAppLanguage.current == AppLanguage.EN) en else zh
+    listOf(zh, en)[(LocalAppLanguage.current == AppLanguage.EN).compareTo(false)]

@@ -49,15 +49,12 @@ class PlayerViewModel @Inject constructor(
             musicRepository.search(keyword, page = 1, pageSize = 20, platform = platform)
         }
         val result = finder.find(song)
-        if (result.candidates.isEmpty() &&
-            result.failedPlatforms.isNotEmpty() &&
-            result.failedPlatforms.size == result.searchedPlatforms.size
-        ) {
-            throw IllegalStateException(
-                "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
-            )
-        }
-        return result.candidates
+        return result.takeUnless {
+            it.candidates.isEmpty() && it.failedPlatforms.isNotEmpty() &&
+                it.failedPlatforms.size == it.searchedPlatforms.size
+        }?.candidates ?: throw IllegalStateException(
+            "其他平台搜索都失败了（${result.failedPlatforms.joinToString("、") { it.label }}），检查网络后再试",
+        )
     }
 
 
@@ -66,15 +63,17 @@ class PlayerViewModel @Inject constructor(
     /** EQ 绘制的整条曲线同步下发引擎（reduce 之后、process 之前）：走 process 协程排队的话，
      * 手指划过去声音慢半拍；这里同帧生效才跟手。 */
     override fun onDispatch(intent: PlayerIntent, before: PlayerUiState, after: PlayerUiState) {
-        if (intent is PlayerIntent.EqGainsChanged && intent.gains.size == EQ_BAND_HZ.size) {
-            player.setEq(
-                true,
-                after.eqGains,
-                presetName = null,
-                customName = null,
-                persist = intent.commit,
-            )
-        }
+        (intent as? PlayerIntent.EqGainsChanged)
+            ?.takeIf { it.gains.size == EQ_BAND_HZ.size }
+            ?.let {
+                player.setEq(
+                    true,
+                    after.eqGains,
+                    presetName = null,
+                    customName = null,
+                    persist = it.commit,
+                )
+            }
     }
 
     override fun shouldProcess(
@@ -120,18 +119,13 @@ class PlayerViewModel @Inject constructor(
     /** EQ 预设文件导入：逐条存进自存曲线（同名覆盖，与手存同规则），
      * 返回实际存下的条数。存储是 SharedPreferences 同步写，条数上限已在解析层卡住，这里同步完成好让界面如实报数。 */
     fun importEqCurves(curves: List<EqCurve>): Int {
-        var saved = 0
-        for (curve in curves) {
-            if (runCatching { eqPresetStore.save(curve) }
-                    .getOrDefault(false)
-            ) {
-                saved++
-            }
+        val saved = curves.count { curve ->
+            runCatching { eqPresetStore.save(curve) }.getOrDefault(false)
         }
-        if (saved > 0) {
+        saved.takeIf { it > 0 }?.let {
             eqLoadGen++
-            runCatching { eqPresetStore.all() }.getOrNull()?.let {
-                dispatch(PlayerIntent.EqCustomLoaded(it))
+            runCatching { eqPresetStore.all() }.getOrNull()?.let { loaded ->
+                dispatch(PlayerIntent.EqCustomLoaded(loaded))
             }
         }
         return saved
@@ -164,6 +158,16 @@ class PlayerViewModel @Inject constructor(
 
     private fun songKey(song: Song?): String? = song?.let { "${it.source.name}|${it.id}" }
 
+    /** 开关/模式变了立刻下发（听感即时）；同键推子拖动合并 50ms 只发最后一个值 */
+    private fun dispatchImmediateOrSlider(
+        keyChanged: Boolean,
+        sliderKey: String,
+        action: () -> Unit,
+    ) {
+        keyChanged.takeIf { it }?.let { action() }
+            ?: dispatchSlider(sliderKey, action)
+    }
+
     private fun dispatchSlider(key: String, action: () -> Unit) {
         sliderJobs[key]?.cancel()
         sliderJobs[key] = viewModelScope.launch {
@@ -186,17 +190,23 @@ class PlayerViewModel @Inject constructor(
         // 不重复请求接口）；这里只把快照转成 intent 进状态
         viewModelScope.launch {
             lyricStore.snapshot.collect { snapshot ->
-                if (snapshot.failed) {
-                    dispatch(PlayerIntent.LyricFailed(snapshot.songKey))
-                    if (lyricFailedToastKey != snapshot.songKey) {
-                        lyricFailedToastKey = snapshot.songKey
-                        sendEffect(PlayerEffect.ShowMessage(LyricMessages.LOAD_FAILED))
+                when {
+                    snapshot.failed -> {
+                        dispatch(PlayerIntent.LyricFailed(snapshot.songKey))
+                        (lyricFailedToastKey != snapshot.songKey).takeIf { it }?.let {
+                            lyricFailedToastKey = snapshot.songKey
+                            sendEffect(
+                                PlayerEffect.ShowMessage(LyricMessages.LOAD_FAILED),
+                            )
+                        }
                     }
-                } else {
-                    if (snapshot.songKey != lyricFailedToastKey) {
-                        lyricFailedToastKey = null
+                    else -> {
+                        lyricFailedToastKey =
+                            lyricFailedToastKey.takeIf { it == snapshot.songKey }
+                        dispatch(
+                            PlayerIntent.LyricLoaded(snapshot.songKey, snapshot.lyric),
+                        )
                     }
-                    dispatch(PlayerIntent.LyricLoaded(snapshot.songKey, snapshot.lyric))
                 }
             }
         }
@@ -207,8 +217,8 @@ class PlayerViewModel @Inject constructor(
                 runCatching { eqPresetStore.all() }.getOrNull()
             }
             // 读取失败不 dispatch 空列表（会把已有曲线全清掉）；期间有保存/删除也不覆盖
-            if (curves != null && gen == eqLoadGen) {
-                dispatch(PlayerIntent.EqCustomLoaded(curves))
+            curves?.takeIf { gen == eqLoadGen }?.let {
+                dispatch(PlayerIntent.EqCustomLoaded(it))
             }
         }
     }
@@ -233,7 +243,7 @@ class PlayerViewModel @Inject constructor(
                  * 用用户给的值两者都下发到播放器，区别只在"用谁的值"。 */
                 val roomChanged = intent.preset != lastReverbPreset
                 lastReverbPreset = intent.preset
-                val room = if (roomChanged) ReverbIr.room(intent.preset) else null
+                val room = roomChanged.takeIf { it }?.let { ReverbIr.room(intent.preset) }
                 val wetGain = room?.wet ?: (intent.wet * 2.4f)
                 val dry = room?.dry ?: currentState().reverbDry
                 // IR 由播放器自己从 assets 读（core/player/ReverbIr）：界面只显示结果
@@ -260,16 +270,7 @@ class PlayerViewModel @Inject constructor(
                 }
 
             is PlayerIntent.EqPresetChanged -> {
-                val gains = intent.preset.gainsOrNull()
-                if (gains == null) {
-                    // so 表拿不到：如实提示并回滚选中态，不假装平坦曲线生效
-                    sendEffect(PlayerEffect.ShowMessage("EQ 曲线表不可用，预设未生效"))
-                    lastGoodEq?.let { (preset, oldGains, enabled) ->
-                        reduce {
-                            it.copy(eqPreset = preset, eqGains = oldGains.copyOf(), eqEnabled = enabled)
-                        }
-                    } ?: reduce { it.copy(eqPreset = EqPreset.OFF, eqEnabled = false) }
-                } else {
+                intent.preset.gainsOrNull()?.let { gains ->
                     player.setEq(
                         intent.preset.enabled,
                         gains,
@@ -277,6 +278,18 @@ class PlayerViewModel @Inject constructor(
                         customName = null,
                     )
                     lastGoodEq = Triple(intent.preset, gains.copyOf(), intent.preset.enabled)
+                } ?: run {
+                    // so 表拿不到：如实提示并回滚选中态，不假装平坦曲线生效
+                    sendEffect(PlayerEffect.ShowMessage("EQ 曲线表不可用，预设未生效"))
+                    lastGoodEq?.let { (preset, oldGains, enabled) ->
+                        reduce {
+                            it.copy(
+                                eqPreset = preset,
+                                eqGains = oldGains.copyOf(),
+                                eqEnabled = enabled,
+                            )
+                        }
+                    } ?: reduce { it.copy(eqPreset = EqPreset.OFF, eqEnabled = false) }
                 }
             }
 
@@ -286,30 +299,31 @@ class PlayerViewModel @Inject constructor(
                 val ok = withContext(Dispatchers.IO) {
                     runCatching { eqPresetStore.save(curve) }.getOrDefault(false)
                 }
-                if (ok) {
+                ok.takeIf { it }?.let {
                     eqLoadGen++
-                    val curves = withContext(Dispatchers.IO) {
+                    withContext(Dispatchers.IO) {
                         runCatching { eqPresetStore.all() }.getOrNull()
-                    }
-                    if (curves != null) dispatch(PlayerIntent.EqCustomLoaded(curves))
-                    sendEffect(PlayerEffect.ShowMessage("已存为「${com.yieyu.core.domain.model.EqCurves.sanitizeName(intent.name)}」"))
-                } else {
-                    sendEffect(PlayerEffect.ShowMessage("存不下这条曲线：名字不能为空，且必须正好 31 段"))
-                }
+                    }?.let { curves -> dispatch(PlayerIntent.EqCustomLoaded(curves)) }
+                    sendEffect(
+                        PlayerEffect.ShowMessage(
+                            "已存为「${com.yieyu.core.domain.model.EqCurves.sanitizeName(intent.name)}」",
+                        ),
+                    )
+                } ?: sendEffect(
+                    PlayerEffect.ShowMessage("存不下这条曲线：名字不能为空，且必须正好 31 段"),
+                )
             }
 
             is PlayerIntent.EqCustomApplied -> {
-                val curve = currentState().customEqPresets.firstOrNull { it.name == intent.name }
-                if (curve == null) {
-                    sendEffect(PlayerEffect.ShowMessage("这条曲线已经不存在了"))
-                } else {
-                    player.setEq(
-                        true,
-                        curve.gainsDb.toFloatArray(),
-                        presetName = null,
-                        customName = curve.name,
-                    )
-                }
+                currentState().customEqPresets.firstOrNull { it.name == intent.name }
+                    ?.let { curve ->
+                        player.setEq(
+                            true,
+                            curve.gainsDb.toFloatArray(),
+                            presetName = null,
+                            customName = curve.name,
+                        )
+                    } ?: sendEffect(PlayerEffect.ShowMessage("这条曲线已经不存在了"))
             }
 
             is PlayerIntent.EqCustomDeleted -> {
@@ -321,8 +335,8 @@ class PlayerViewModel @Inject constructor(
                 val curves = withContext(Dispatchers.IO) {
                     runCatching { eqPresetStore.all() }.getOrNull()
                 }
-                if (curves != null) dispatch(PlayerIntent.EqCustomLoaded(curves))
-                if (!removed) {
+                curves?.let { dispatch(PlayerIntent.EqCustomLoaded(it)) }
+                removed.takeUnless { it }?.let {
                     sendEffect(PlayerEffect.ShowMessage("没找到这条曲线"))
                 }
             }
@@ -347,11 +361,12 @@ class PlayerViewModel @Inject constructor(
                 // setHrtf 的返回值就是"这轮到底能不能用"。不可用时保持关闭并如实标记，
                 // 界面据此显示"不可用（没链上 Steam Audio）"，绝不假装打开了。
                 val ok = player.setHrtf(intent.enabled)
-                reduce {
-                    it.copy(
+                reduce { state ->
+                    state.copy(
                         hrtfEnabled = intent.enabled && ok,
                         // 关闭时 setHrtf(false) 的返回值不代表不可用
-                        hrtfAvailable = if (intent.enabled) ok else it.hrtfAvailable,
+                        hrtfAvailable = intent.enabled.takeIf { it }
+                            ?.let { ok } ?: state.hrtfAvailable,
                     )
                 }
             }
@@ -382,37 +397,25 @@ class PlayerViewModel @Inject constructor(
             is PlayerIntent.MultibandChanged -> {
                 // 开关/换预设立刻下发（听感即时）；推子拖动合并 50ms
                 val key = intent.enabled to intent.preset
-                if (key != lastMultibandKey) {
-                    lastMultibandKey = key
+                val keyChanged = key != lastMultibandKey
+                lastMultibandKey = key
+                dispatchImmediateOrSlider(keyChanged, "multiband") {
                     player.setMultiband(
                         intent.enabled, intent.preset, intent.gainDb,
                         intent.thresholdDb, intent.ratio, intent.exciter,
                     )
-                } else {
-                    dispatchSlider("multiband") {
-                        player.setMultiband(
-                            intent.enabled, intent.preset, intent.gainDb,
-                            intent.thresholdDb, intent.ratio, intent.exciter,
-                        )
-                    }
                 }
             }
             is PlayerIntent.ExpanderChanged -> {
                 // 开关/换模式立刻下发（听感即时）；推子拖动合并 50ms
                 val key = intent.enabled to intent.mode
-                if (key != lastExpanderKey) {
-                    lastExpanderKey = key
+                val keyChanged = key != lastExpanderKey
+                lastExpanderKey = key
+                dispatchImmediateOrSlider(keyChanged, "expander") {
                     player.setExpander(
                         intent.enabled, intent.mode, intent.thresholdDb,
                         intent.ratio, intent.attackMs, intent.releaseMs,
                     )
-                } else {
-                    dispatchSlider("expander") {
-                        player.setExpander(
-                            intent.enabled, intent.mode, intent.thresholdDb,
-                            intent.ratio, intent.attackMs, intent.releaseMs,
-                        )
-                    }
                 }
             }
             is PlayerIntent.AirChanged ->
@@ -425,27 +428,19 @@ class PlayerViewModel @Inject constructor(
                 }
             is PlayerIntent.VocalChanged -> {
                 // 模式切换立刻下发（听感即时）；强度拖动合并 50ms
-                if (intent.mode != lastVocalMode) {
-                    lastVocalMode = intent.mode
+                val modeChanged = intent.mode != lastVocalMode
+                lastVocalMode = intent.mode
+                dispatchImmediateOrSlider(modeChanged, "vocal") {
                     player.setVocal(intent.mode, intent.strength)
-                } else {
-                    dispatchSlider("vocal") {
-                        player.setVocal(intent.mode, intent.strength)
-                    }
                 }
             }
             is PlayerIntent.HeadphoneEqChanged -> {
                 // 开关/换型号立刻下发（听感即时）；强度拖动合并 50ms
                 val key = intent.enabled to intent.profile
-                if (key != lastHeadphoneKey) {
-                    lastHeadphoneKey = key
+                val keyChanged = key != lastHeadphoneKey
+                lastHeadphoneKey = key
+                dispatchImmediateOrSlider(keyChanged, "headphone") {
                     player.setHeadphoneEq(intent.enabled, intent.profile, intent.strength)
-                } else {
-                    dispatchSlider("headphone") {
-                        player.setHeadphoneEq(
-                            intent.enabled, intent.profile, intent.strength,
-                        )
-                    }
                 }
             }
             is PlayerIntent.CrossfeedChanged ->
@@ -477,22 +472,23 @@ class PlayerViewModel @Inject constructor(
             PlayerIntent.AbLoopSetB -> player.setAbLoopB()
             PlayerIntent.AbLoopCleared -> player.clearAbLoop()
             is PlayerIntent.AddToPlaylist -> {
-                val song = intent.song
-                if (song != null) {
+                intent.song?.let { song ->
                     val name = library.playlist(intent.playlistId)?.name ?: "歌单"
                     val added = runCatching {
                         library.addToPlaylist(intent.playlistId, song)
                     }.getOrDefault(false)
                     sendEffect(
                         PlayerEffect.ShowMessage(
-                            if (added) "已加入「$name」" else "「$name」里已经有这首歌了",
+                            listOf(
+                                "「$name」里已经有这首歌了",
+                                "已加入「$name」",
+                            )[added.compareTo(false)],
                         ),
                     )
                 }
             }
             is PlayerIntent.CreatePlaylistAndAdd -> {
-                val song = intent.song
-                if (song != null) {
+                intent.song?.let { song ->
                     val created = runCatching { library.createPlaylist(intent.name) }
                         .getOrNull()
                     val added = created != null && runCatching {
@@ -510,8 +506,7 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             is PlayerIntent.DownloadCurrent -> {
-                val song = intent.song
-                if (song != null) {
+                intent.song?.let { song ->
                     val added = runCatching { downloads.enqueue(listOf(song)) }
                     sendEffect(
                         PlayerEffect.ShowMessage(
@@ -536,7 +531,7 @@ class PlayerViewModel @Inject constructor(
                 }
             is PlayerIntent.PodcastModeChanged -> {
                 player.setPodcastMode(intent.enabled, intent.skipSilence)
-                if (intent.enabled) {
+                intent.enabled.takeIf { it }?.let {
                     sendEffect(
                         PlayerEffect.ShowMessage(
                             "播客模式开：跳过静音 + 本地/已下载进度记忆，" +
@@ -549,12 +544,11 @@ class PlayerViewModel @Inject constructor(
                 val added = player.addPodcastBookmark()
                 sendEffect(
                     PlayerEffect.ShowMessage(
-                        if (added) {
-                            "书签已加"
-                        } else {
+                        listOf(
                             "书签没加上：只有本地/已下载内容能加，" +
-                                "或附近 1 秒内已有书签"
-                        },
+                                "或附近 1 秒内已有书签",
+                            "书签已加",
+                        )[added.compareTo(false)],
                     ),
                 )
             }
@@ -565,12 +559,11 @@ class PlayerViewModel @Inject constructor(
                 val added = player.addPodcastChapter(intent.title)
                 sendEffect(
                     PlayerEffect.ShowMessage(
-                        if (added) {
-                            "章节已加"
-                        } else {
+                        listOf(
                             "章节没加上：只有本地/已下载内容能加，" +
-                                "或附近 1 秒内已有章节"
-                        },
+                                "或附近 1 秒内已有章节",
+                            "章节已加",
+                        )[added.compareTo(false)],
                     ),
                 )
             }
@@ -588,7 +581,7 @@ class PlayerViewModel @Inject constructor(
                 val chapters = currentState().podcastChapters
                 val target = com.yieyu.core.domain.model.PodcastLogic
                     .nextChapterTargetMs(chapters, player.positionMs.value)
-                if (target != null) player.seekToChapter(target)
+                target?.let { player.seekToChapter(it) }
             }
             PlayerIntent.ReverseToggle -> toggleReverse()
             // 渲染进度/进出倒放是 VM 内部回流，无副作用
@@ -606,10 +599,12 @@ class PlayerViewModel @Inject constructor(
             else -> Unit
         }
         // 只在调音类 intent 后存快照，播放 tick 不做无谓拷贝
-        if (intent !is PlayerIntent.PlaybackUpdated && intent !is PlayerIntent.LyricLoaded &&
-            intent !is PlayerIntent.LyricFailed && intent !is PlayerIntent.PlaylistsLoaded
-        ) {
-            TuningStateStore.save(currentState())
+        when (intent) {
+            is PlayerIntent.PlaybackUpdated,
+            is PlayerIntent.LyricLoaded,
+            is PlayerIntent.LyricFailed,
+            is PlayerIntent.PlaylistsLoaded -> Unit
+            else -> TuningStateStore.save(currentState())
         }
     }
 
@@ -627,79 +622,80 @@ class PlayerViewModel @Inject constructor(
         val durationMs = playback.durationMs.takeIf { it > 0L } ?: current.durationMs
         val positionMs = player.positionMs.value
 
-        val original = state.reverseOriginal
-        if (original != null) {
-            val targetQueue = queue.toMutableList().apply { this[index] = original }
-            val targetPosition = com.yieyu.core.domain.util.ReversePlaybackLogic
-                .toOriginalPositionMs(positionMs, durationMs)
-            dispatch(PlayerIntent.ReverseExited)
-            player.playAtPosition(original, targetQueue, targetPosition)
-            sendEffect(PlayerEffect.ShowMessage("已退出倒放，回到原曲同一位置"))
-            return
-        }
-        if (state.reverseRendering != null) return
-        if (com.yieyu.core.domain.util.ReversePlaybackLogic
-                .isReversedTitle(current.title)
-        ) {
-            sendEffect(
+        // 倒放状态机：已在倒放→退出；渲染中→忽略；倒放版文件→提示；否则进入渲染
+        when {
+            state.reverseOriginal != null -> {
+                val original = state.reverseOriginal ?: return
+                val targetQueue = queue.toMutableList().apply { this[index] = original }
+                val targetPosition = com.yieyu.core.domain.util.ReversePlaybackLogic
+                    .toOriginalPositionMs(positionMs, durationMs)
+                dispatch(PlayerIntent.ReverseExited)
+                player.playAtPosition(original, targetQueue, targetPosition)
+                sendEffect(PlayerEffect.ShowMessage("已退出倒放，回到原曲同一位置"))
+            }
+            state.reverseRendering != null -> Unit
+            com.yieyu.core.domain.util.ReversePlaybackLogic
+                .isReversedTitle(current.title) -> sendEffect(
                 PlayerEffect.ShowMessage(
                     "这首已经是倒放版文件了（原曲关系在重启后不保留），" +
                         "去本地列表播原曲即可",
                 ),
             )
-            return
-        }
-        // 找可渲染的本地源：本身是本地文件，或已下载完成的同一首
-        val localSource = if (current.isLocalFile()) {
-            current
-        } else {
-            withContext(Dispatchers.IO) { downloadedLocalVariant(current) }
-        }
-        if (localSource == null) {
-            sendEffect(
-                PlayerEffect.ShowMessage(
-                    "在线流不能直接倒放：先下载这首歌（下载完成后会自动用" +
-                        "下载文件倒放），或选本地文件",
-                ),
-            )
-            return
-        }
-        dispatch(PlayerIntent.ReverseRenderProgress(0f))
-        try {
-            var lastReported = -1f
-            val reversed = player.renderReversed(localSource) { progress ->
-                // 节流：解码块很密，每 2% 才回流一次，免得状态流被刷爆
-                if (progress >= 1f || progress - lastReported >= 0.02f) {
-                    lastReported = progress
-                    dispatch(PlayerIntent.ReverseRenderProgress(progress))
+            else -> {
+                // 找可渲染的本地源：本身是本地文件，或已下载完成的同一首
+                val localSource = current.takeIf { it.isLocalFile() }
+                    ?: withContext(Dispatchers.IO) { downloadedLocalVariant(current) }
+                    ?: run {
+                        sendEffect(
+                            PlayerEffect.ShowMessage(
+                                "在线流不能直接倒放：先下载这首歌（下载完成后会自动用" +
+                                    "下载文件倒放），或选本地文件",
+                            ),
+                        )
+                        return
+                    }
+                dispatch(PlayerIntent.ReverseRenderProgress(0f))
+                try {
+                    var lastReported = -1f
+                    val reversed = player.renderReversed(localSource) { progress ->
+                        // 节流：解码块很密，每 2% 才回流一次，免得状态流被刷爆
+                        (progress >= 1f || progress - lastReported >= 0.02f)
+                            .takeIf { it }?.let {
+                                lastReported = progress
+                                dispatch(PlayerIntent.ReverseRenderProgress(progress))
+                            }
+                    }
+                    // 渲染期间用户切了歌：不劫持新歌的播放
+                    (currentState().song?.let { songKey(it) } != songKey(current))
+                        .takeIf { it }?.let {
+                            dispatch(PlayerIntent.ReverseRenderProgress(null))
+                            sendEffect(
+                                PlayerEffect.ShowMessage(
+                                    "倒放版已渲染好并缓存，切回这首歌再开倒放即可",
+                                ),
+                            )
+                            return
+                        }
+                    val targetQueue = queue.toMutableList().apply { this[index] = reversed }
+                    val targetPosition = com.yieyu.core.domain.util.ReversePlaybackLogic
+                        .toReversedPositionMs(positionMs, durationMs)
+                    dispatch(PlayerIntent.ReverseEntered(current))
+                    player.playAtPosition(reversed, targetQueue, targetPosition)
+                    sendEffect(
+                        PlayerEffect.ShowMessage("倒放中：整首已翻转，进度条走的是倒放时间线"),
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    dispatch(PlayerIntent.ReverseRenderProgress(null))
+                    throw e
+                } catch (e: Exception) {
+                    dispatch(PlayerIntent.ReverseRenderProgress(null))
+                    sendEffect(
+                        PlayerEffect.ShowMessage(
+                            e.message ?: "倒放渲染失败",
+                        ),
+                    )
                 }
             }
-            // 渲染期间用户切了歌：不劫持新歌的播放
-            if (currentState().song?.let { songKey(it) } != songKey(current)) {
-                dispatch(PlayerIntent.ReverseRenderProgress(null))
-                sendEffect(
-                    PlayerEffect.ShowMessage("倒放版已渲染好并缓存，切回这首歌再开倒放即可"),
-                )
-                return
-            }
-            val targetQueue = queue.toMutableList().apply { this[index] = reversed }
-            val targetPosition = com.yieyu.core.domain.util.ReversePlaybackLogic
-                .toReversedPositionMs(positionMs, durationMs)
-            dispatch(PlayerIntent.ReverseEntered(current))
-            player.playAtPosition(reversed, targetQueue, targetPosition)
-            sendEffect(
-                PlayerEffect.ShowMessage("倒放中：整首已翻转，进度条走的是倒放时间线"),
-            )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            dispatch(PlayerIntent.ReverseRenderProgress(null))
-            throw e
-        } catch (e: Exception) {
-            dispatch(PlayerIntent.ReverseRenderProgress(null))
-            sendEffect(
-                PlayerEffect.ShowMessage(
-                    e.message ?: "倒放渲染失败",
-                ),
-            )
         }
     }
 
@@ -729,13 +725,14 @@ class PlayerViewModel @Inject constructor(
 
     private fun syncFavorite(song: Song?) {
         val key = songKey(song)
-        if (key == favoriteSongKey) return
-        favoriteSongKey = key
-        dispatch(
-            PlayerIntent.FavoriteLoaded(
-                key,
-                song != null && favorites.isFavorite(song),
-            ),
-        )
+        key.takeUnless { it == favoriteSongKey }?.let {
+            favoriteSongKey = key
+            dispatch(
+                PlayerIntent.FavoriteLoaded(
+                    key,
+                    song != null && favorites.isFavorite(song),
+                ),
+            )
+        }
     }
 }

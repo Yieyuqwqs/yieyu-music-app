@@ -157,19 +157,16 @@ fun SongStoryDialog(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val bitmap = card
-                    if (bitmap != null) {
+                    card?.let { bitmap ->
                         Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = "歌曲故事卡预览",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                    } else {
-                        CircularProgressIndicator()
-                    }
+                    } ?: CircularProgressIndicator()
                 }
-                if (story != null && !story.hasListeningData) {
+                story?.takeUnless { it.hasListeningData }?.let {
                     Text(
                         text = "这首歌还没留下收听记录，卡片上会如实标注；" +
                             "听完一次有效播放后再来，数据就有了。",
@@ -213,7 +210,7 @@ fun SongStoryDialog(
                                     shareImageBitmap(context, bitmap, "lyric-poster", "分享歌曲故事卡")
                                 }
                                 busy = false
-                                if (!ok) {
+                                ok.takeUnless { it }?.let {
                                     Toast.makeText(
                                         context,
                                         "分享失败，可以先保存到相册",
@@ -239,9 +236,7 @@ private suspend fun renderSongStoryCard(
     val bitmap = Bitmap.createBitmap(POSTER_WIDTH, POSTER_HEIGHT, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val background = loadLyricBackgroundBitmap(context, story.song, settings)
-    if (background != null) {
-        drawBlurredCoverFill(canvas, background)
-    } else {
+    background?.let { drawBlurredCoverFill(canvas, it) } ?: run {
         val paint = Paint().apply {
             shader = LinearGradient(
                 0f,
@@ -277,12 +272,12 @@ private suspend fun renderSongStoryCard(
             addRoundRect(coverRect, 40f, 40f, android.graphics.Path.Direction.CW)
         },
     )
-    if (background != null) {
-        val scale = maxOf(coverSize / background.width, coverSize / background.height)
-        val drawWidth = background.width * scale
-        val drawHeight = background.height * scale
+    background?.let { cover ->
+        val scale = maxOf(coverSize / cover.width, coverSize / cover.height)
+        val drawWidth = cover.width * scale
+        val drawHeight = cover.height * scale
         canvas.drawBitmap(
-            background,
+            cover,
             null,
             RectF(
                 coverLeft + (coverSize - drawWidth) / 2f,
@@ -305,7 +300,7 @@ private suspend fun renderSongStoryCard(
         canvas.drawText("♪", POSTER_WIDTH / 2f, coverTop + coverSize / 2f + 72f, notePaint)
     }
     canvas.restore()
-    if (background != null && background != bitmap) background.recycle()
+    background?.recycleUnlessSameAs(bitmap)
 
     var cursorY = coverTop + coverSize + 84f
 

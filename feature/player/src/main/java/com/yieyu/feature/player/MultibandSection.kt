@@ -94,7 +94,9 @@ internal fun MultibandSection(
                 CapsuleChip(
                     selected = state.multibandPreset == MULTIBAND_CUSTOM,
                     onClick = { manualOpen = !manualOpen },
-                    label = { Text(if (manualOpen) "收起手动" else "手动调节") },
+                    label = {
+                        Text(listOf("手动调节", "收起手动")[manualOpen.compareTo(false)])
+                    },
                 )
             }
             Text(
@@ -153,12 +155,11 @@ internal fun MultibandSection(
             }
         }
         Text(
-            text = if (nativeReady) {
+            text = listOf(
+                "native 库不可用：多段压缩暂时不能用，不会拿假效果糊过去。",
                 "Linkwitz-Riley 四分频（200Hz/1kHz/4kHz）分别压缩，激励器生成" +
-                    "谐波补空气感，末端软限幅防削波。关掉时逐字节直通。"
-            } else {
-                "native 库不可用：多段压缩暂时不能用，不会拿假效果糊过去。"
-            },
+                    "谐波补空气感，末端软限幅防削波。关掉时逐字节直通。",
+            )[nativeReady.compareTo(false)],
             style = hintStyle, color = labelColor,
             modifier = Modifier.padding(top = 6.dp),
         )

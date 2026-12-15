@@ -55,56 +55,43 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         }
 
         is SearchIntent.Submit ->
-            if (current.keyword.isBlank() || current.isSearching) {
-                current
-            } else {
-                current.startSearch(current.keyword.trim())
+            current.gated(current.keyword.isNotBlank() && !current.isSearching) {
+                it.startSearch(it.keyword.trim())
             }
 
         is SearchIntent.Retry ->
-            if (current.keyword.isBlank() || current.isSearching || current.isLoadingMore) {
-                current
-            } else {
-                current.startSearch(current.keyword.trim())
-            }
+            current.gated(
+                current.keyword.isNotBlank() && !current.isSearching && !current.isLoadingMore,
+            ) { it.startSearch(it.keyword.trim()) }
 
         is SearchIntent.HistoryClicked -> {
             val keyword = intent.keyword.trim().take(MAX_KEYWORD_LENGTH)
-            if (keyword.isEmpty()) {
-                current
-            } else {
-                // 历史词/联想词点击就是一次完整搜索：置 isSearching 并开新代次，
-                // 否则连点会并发多搜、旧结果覆盖新结果
-                current.copy(keyword = keyword).startSearch(keyword)
+            // 历史词/联想词点击就是一次完整搜索：置 isSearching 并开新代次，
+            // 否则连点会并发多搜、旧结果覆盖新结果
+            current.gated(keyword.isNotEmpty()) {
+                it.copy(keyword = keyword).startSearch(keyword)
             }
         }
 
         is SearchIntent.LoadMore ->
-            if (current.isSearching || current.isLoadingMore || !current.canLoadMore ||
-                current.loadMoreFailed || current.isStale
-            ) {
-                current
-            } else {
-                current.copy(isLoadingMore = true, error = null)
-            }
+            current.gated(
+                !current.isSearching && !current.isLoadingMore && current.canLoadMore &&
+                    !current.loadMoreFailed && !current.isStale,
+            ) { it.copy(isLoadingMore = true, error = null) }
 
         is SearchIntent.LoadMoreRetry ->
-            if (current.isSearching || current.isLoadingMore || !current.loadMoreFailed ||
-                current.isStale
-            ) {
-                current
-            } else {
-                current.copy(isLoadingMore = true, loadMoreFailed = false, error = null)
-            }
+            current.gated(
+                !current.isSearching && !current.isLoadingMore && current.loadMoreFailed &&
+                    !current.isStale,
+            ) { it.copy(isLoadingMore = true, loadMoreFailed = false, error = null) }
 
         is SearchIntent.ResultArrived -> {
-            if (intent.requestId != current.requestId ||
-                intent.keyword != current.searchedKeyword ||
-                intent.platform != current.platform
+            // 过期结果：丢弃，且不动 isSearching——那是新请求的状态
+            current.gated(
+                intent.requestId == current.requestId &&
+                    intent.keyword == current.searchedKeyword &&
+                    intent.platform == current.platform,
             ) {
-                // 过期结果：丢弃，且不动 isSearching——那是新请求的状态
-                current
-            } else {
                 val (merged, added) = mergePage(
                     intent.page, current.songs, intent.songs,
                 ) { it.identityKey() }
@@ -156,13 +143,12 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         }
 
         is SearchIntent.CatalogResultArrived -> {
-            if (intent.requestId != current.requestId ||
-                intent.keyword != current.searchedKeyword ||
-                intent.platform != current.platform ||
-                intent.kind != current.kind
+            current.gated(
+                intent.requestId == current.requestId &&
+                    intent.keyword == current.searchedKeyword &&
+                    intent.platform == current.platform &&
+                    intent.kind == current.kind,
             ) {
-                current
-            } else {
                 val (merged, added) = mergePage(
                     intent.page, current.catalogEntries, intent.entries,
                 ) { it.id }
@@ -182,28 +168,18 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
             }
         }
 
-        is SearchIntent.Failed -> {
-            if (intent.requestId != current.requestId) {
-                current
-            } else if (intent.page > 1) {
-                // 加载更多失败：保留已有列表，关掉自动加载，页脚给手动重试
-                current.copy(
+        is SearchIntent.Failed ->
+            current.gated(intent.requestId == current.requestId) {
+                // 加载更多失败（page>1）保留已有列表、关自动加载给手动重试；
+                // 首屏失败旧结果继续置灰留着，不把用户打回空白页
+                it.copy(
                     isSearching = false,
                     isLoadingMore = false,
-                    canLoadMore = false,
-                    loadMoreFailed = true,
-                    error = intent.message,
-                )
-            } else {
-                // 首屏失败：旧结果继续置灰留着（isStale 不动），错误行给重试，
-                // 不把用户打回空白页
-                current.copy(
-                    isSearching = false,
-                    isLoadingMore = false,
+                    canLoadMore = it.canLoadMore && intent.page <= 1,
+                    loadMoreFailed = it.loadMoreFailed || intent.page > 1,
                     error = intent.message,
                 )
             }
-        }
 
         is SearchIntent.HistoryLoaded -> current.copy(history = intent.items.distinct())
 
@@ -223,21 +199,24 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         is SearchIntent.DismissPlatformDialog -> current.copy(showPlatformDialog = false)
 
         is SearchIntent.PlatformLoaded ->
-            if (intent.platform == current.platform &&
-                intent.supportedKinds == current.supportedKinds
-            ) {
-                current
-            } else if (current.isSearching || current.isLoadingMore || current.hasSearched) {
-                // 启动时平台还没读回来用户就搜了：旧平台的结果/在途请求作废，否则结果会被平台校验丢弃、
-                // isSearching 永远不清。这条不自动重搜，留着置灰结果反而误导，所以整份清掉。
-                current.copy(
+            current.gated(
+                intent.platform != current.platform ||
+                    intent.supportedKinds != current.supportedKinds,
+            ) { state ->
+                val loaded = state.copy(
                     platform = intent.platform,
                     supportedKinds = intent.supportedKinds,
-                    kind = current.kind.takeIf { it in intent.supportedKinds }
+                    kind = state.kind.takeIf { it in intent.supportedKinds }
                         ?: SearchKind.SONG,
+                )
+                // 启动时平台还没读回来用户就搜了：旧平台的结果/在途请求作废，否则结果会被平台校验丢弃、
+                // isSearching 永远不清。这条不自动重搜，留着置灰结果反而误导，所以整份清掉。
+                loaded.takeIf {
+                    state.isSearching || state.isLoadingMore || state.hasSearched
+                }?.copy(
                     searchedKeyword = "",
                     isStale = false,
-                    requestId = current.requestId + 1,
+                    requestId = state.requestId + 1,
                     isSearching = false,
                     isLoadingMore = false,
                     hasSearched = false,
@@ -247,71 +226,49 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
                     canLoadMore = false,
                     loadMoreFailed = false,
                     error = null,
-                )
-            } else {
-                current.copy(
-                    platform = intent.platform,
-                    supportedKinds = intent.supportedKinds,
-                    kind = current.kind.takeIf { it in intent.supportedKinds }
-                        ?: SearchKind.SONG,
-                )
+                ) ?: loaded
             }
 
         is SearchIntent.SuggestionsLoaded ->
-            if (intent.keyword != current.keyword.trim() ||
-                current.isSearching || current.hasSearched
-            ) {
-                current
-            } else {
-                current.copy(suggestions = intent.items.distinct())
-            }
+            current.gated(
+                intent.keyword == current.keyword.trim() &&
+                    !current.isSearching && !current.hasSearched,
+            ) { it.copy(suggestions = intent.items.distinct()) }
 
         is SearchIntent.PlatformChanged -> current.copy(platform = intent.platform)
 
-        is SearchIntent.ApplyPlatform ->
-            if (current.keyword.isBlank()) {
-                // 没关键词就不会自动重搜，旧平台结果留着只会误导，清掉
-                current.copy(
-                    showPlatformDialog = false,
-                    searchedKeyword = "",
-                    isStale = false,
-                    requestId = current.requestId + 1,
-                    isSearching = false,
-                    isLoadingMore = false,
-                    songs = emptyList(),
-                    catalogEntries = emptyList(),
-                    hasSearched = false,
-                    page = 0,
-                    canLoadMore = false,
-                    loadMoreFailed = false,
-                    error = null,
-                    suggestions = emptyList(),
-                )
-            } else {
-                // 有关键词：ViewModel 紧接着用新平台重搜，旧结果先置灰留着，
-                // 不清屏转圈。searchedKeyword 保留旧词标记结果归属，重搜的 Submit 会把它换成当前词并开新代次。
-                current.copy(
-                    showPlatformDialog = false,
-                    isStale = current.songs.isNotEmpty() ||
-                        current.catalogEntries.isNotEmpty(),
-                    requestId = current.requestId + 1,
-                    isSearching = false,
-                    isLoadingMore = false,
-                    hasSearched = false,
-                    error = null,
-                    suggestions = emptyList(),
-                )
-            }
+        is SearchIntent.ApplyPlatform -> {
+            // 没关键词就不会自动重搜，旧平台结果留着只会误导，清掉；有关键词则旧结果
+            // 先置灰留着不清屏，ViewModel 紧接着用新平台重搜（Submit 换词开新代次）
+            val blank = current.keyword.isBlank()
+            current.copy(
+                showPlatformDialog = false,
+                searchedKeyword = current.searchedKeyword.takeUnless { blank }.orEmpty(),
+                isStale = !blank &&
+                    (current.songs.isNotEmpty() || current.catalogEntries.isNotEmpty()),
+                requestId = current.requestId + 1,
+                isSearching = false,
+                isLoadingMore = false,
+                songs = current.songs.takeUnless { blank }.orEmpty(),
+                catalogEntries = current.catalogEntries.takeUnless { blank }.orEmpty(),
+                hasSearched = false,
+                page = current.page.takeUnless { blank } ?: 0,
+                canLoadMore = current.canLoadMore && !blank,
+                loadMoreFailed = current.loadMoreFailed && !blank,
+                error = null,
+                suggestions = emptyList(),
+            )
+        }
 
         is SearchIntent.SongClicked -> {
             val sameSong = current.nowPlaying?.identityKey() == intent.song.identityKey()
-            if (sameSong) {
-                // 点当前曲是 toggle（播放器侧已改）：别乐观置 isPlaying=true，
-                // 否则暂停时高亮先闪一下再被播放状态纠正回来
-                current.copy(nowPlaying = intent.song)
-            } else {
-                current.copy(nowPlaying = intent.song, isPlaying = true, playWhenReady = true)
-            }
+            // 点当前曲是 toggle（播放器侧已改）：别乐观置 isPlaying=true，
+            // 否则暂停时高亮先闪一下再被播放状态纠正回来
+            current.copy(
+                nowPlaying = intent.song,
+                isPlaying = current.isPlaying || !sameSong,
+                playWhenReady = current.playWhenReady || !sameSong,
+            )
         }
 
         // 歌曲操作菜单：副作用在 ViewModel，这里不改状态
@@ -324,6 +281,12 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         is SearchIntent.RefreshFavorites -> current
         is SearchIntent.FavoritesLoaded -> current.copy(favoriteKeys = intent.keys)
     }
+
+    /** 状态机门控：条件不成立原样返回，成立才走 [block] 的状态迁移 */
+    private inline fun SearchUiState.gated(
+        valid: Boolean,
+        block: (SearchUiState) -> SearchUiState,
+    ): SearchUiState = takeIf { valid }?.let(block) ?: this
 
     private fun SearchUiState.startSearch(keyword: String): SearchUiState = copy(
         searchedKeyword = keyword,
@@ -350,7 +313,7 @@ internal object SearchReducer : Reducer<SearchUiState, SearchIntent> {
         incoming: List<T>,
         key: (T) -> Any,
     ): Pair<List<T>, Int> {
-        val base = if (page <= 1) emptyList() else current
+        val base = current.takeIf { page > 1 }.orEmpty()
         val merged = (base + incoming).distinctBy(key)
         return merged to merged.size - base.size
     }
