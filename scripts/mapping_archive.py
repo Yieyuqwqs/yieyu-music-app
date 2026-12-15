@@ -21,12 +21,13 @@ def _key(seed, commit):
 
 
 def _stream(key, nonce, length):
-    out = b""
+    # bytearray 累积：bytes += 在 MB 级 mapping 上是 O(n^2)，CI 审计步会挂死
+    out = bytearray()
     counter = 0
     while len(out) < length:
         out += hashlib.sha256(key + nonce + counter.to_bytes(4, "little")).digest()
         counter += 1
-    return out[:length]
+    return bytes(out[:length])
 
 
 def encrypt_bytes(seed, commit, plain):
