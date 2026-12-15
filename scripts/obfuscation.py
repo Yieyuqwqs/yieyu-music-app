@@ -435,7 +435,7 @@ object LegacyApiEndpoints {{
     const val RESOLVE_PATH = "{path}"
     const val SEARCH_PATH = "/cn/v2/search/song"
     const val LYRIC_PATH = "/cn/v2/song/lyric"
-    const val PLAYLIST_PATH = "/cn/v2/playlist/detail"
+    const val PLAYLIST_PATH = "/cn/v2/collection/detail"
     const val APP_ID = "{app_id}"
     const val SIGN_SALT = "{salt}"
     const val KEY_HEADER = "X-Api-Key"

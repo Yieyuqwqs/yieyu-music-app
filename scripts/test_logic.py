@@ -5755,9 +5755,16 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertNotEqual(decoy, other)
         self.assertLess(len(decoy), 4096)
         for entry in obf.load_inventory(ROOT):
-            self.assertNotIn(chr(34) + entry["value"] + chr(34), decoy)
+            self.assertNotIn(entry["value"], decoy)
         rules = src_of(ROOT / "app/proguard-rules.pro")
         self.assertIn("LegacyApiEndpoints", rules)
+        download = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/download/DownloadManager.kt")
+        self.assertIn("HttpDefaults.USER_AGENT", download)
+        self.assertNotIn("STREAM_USER_AGENT", download)
+        login = src_of(ROOT / "core/network/src/main/java/com/yieyu/core/network/account/PlatformLoginClient.kt")
+        self.assertIn("SensitiveStrings.qqQrsigField + \"=\"", login)
+        gradle = src_of(ROOT / "core/network/build.gradle.kts")
+        self.assertNotIn("STREAM_USER_AGENT", gradle)
 
 
 

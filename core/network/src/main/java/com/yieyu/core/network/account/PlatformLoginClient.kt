@@ -436,13 +436,13 @@ class PlatformLoginClient @Inject constructor(
                 "&t=${System.currentTimeMillis() / 1000.0}&daid=383&pt_3rd_aid=100497308",
             headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         )
-        val qrsig = CookieHeaders.value(
+        val sig = CookieHeaders.value(
             CookieHeaders.merge(null, resp.setCookies), SensitiveStrings.qqQrsigField,
         )?.takeIf { resp.code == 200 && resp.body.isNotEmpty() && it.isNotBlank() }
             ?: throw PlatformLoginException(
                 "QQ 二维码生成失败（HTTP ${resp.code}），可改用跳转登录",
             )
-        return QrLoginSession(MusicPlatform.QQ, null, resp.body, qrsig)
+        return QrLoginSession(MusicPlatform.QQ, null, resp.body, sig)
     }
 
     private suspend fun pollQqQr(session: QrLoginSession): QrPollResult {
@@ -456,7 +456,7 @@ class PlatformLoginClient @Inject constructor(
                 "&aid=716027609&daid=383&pt_3rd_aid=100497308",
             headers = mapOf(
                 "Referer" to SensitiveStrings.qqOrigin,
-                "Cookie" to "qrsig=${session.token}",
+                "Cookie" to SensitiveStrings.qqQrsigField + "=" + session.token,
             ),
         )
         val parsed = parsePtuiCallback(resp.text)
@@ -943,8 +943,8 @@ internal fun md5Hex(text: String): String =
         .joinToString("") { "%02x".format(it) }
 
 /** QQ ptlogin 的 ptqrtoken 算法（hash33） */
-internal fun hash33(qrsig: String): Int =
-    qrsig.fold(0) { hash, ch -> hash + (hash shl 5) + ch.code } and 0x7fffffff
+internal fun hash33(token: String): Int =
+    token.fold(0) { hash, ch -> hash + (hash shl 5) + ch.code } and 0x7fffffff
 
 internal data class PtuiResult(
     val code: String,

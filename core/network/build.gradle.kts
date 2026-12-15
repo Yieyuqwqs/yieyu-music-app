@@ -21,8 +21,6 @@ val musicApiKeyHeader: String = ((findProperty("musicApiKeyHeader") as String?) 
     // 网关（LX-Source 1.1.17）认的是 X-Request-Key；X-Api-Key 会 403
     .ifBlank { "X-Request-Key" }
 val musicApiKeyInQuery: Boolean = ((findProperty("musicApiKeyInQuery") as String?) ?: "false").toBoolean()
-val streamUserAgent: String = (findProperty("musicStreamUserAgent") as String?)
-    ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 val streamReferer: String = (findProperty("musicStreamReferer") as String?) ?: ""
 // 热更新（远程配置）地址：默认指向本仓库的 remote/config.json
 val remoteConfigUrl: String = (findProperty("remoteConfigUrl") as String?) ?: ""
@@ -37,7 +35,6 @@ android {
 
         buildConfigField("String", "GATEWAY_CERT_PINS", "\"$gatewayCertPins\"")
         buildConfigField("boolean", "MUSIC_API_KEY_IN_QUERY", "$musicApiKeyInQuery")
-        buildConfigField("String", "STREAM_USER_AGENT", "\"$streamUserAgent\"")
         buildConfigField("String", "STREAM_REFERER", "\"$streamReferer\"")
     }
 

@@ -18,7 +18,6 @@ import com.yieyu.core.domain.util.TextScan
 import com.yieyu.core.domain.repository.DownloadRulesSettings
 import com.yieyu.core.domain.repository.RemoteApiSettings
 import com.yieyu.core.domain.model.DataCategory
-import com.yieyu.core.network.BuildConfig
 import com.yieyu.core.network.net.DataUsageTag
 import com.yieyu.core.network.source.DirectPlayResolver
 import com.yieyu.core.network.source.ResolveClient
@@ -431,7 +430,7 @@ class DownloadManager @Inject constructor(
                 DataUsageTag(task.song.source.apiValue, DataCategory.DOWNLOAD),
             )
             .get()
-            .header("User-Agent", BuildConfig.STREAM_USER_AGENT)
+            .header("User-Agent", HttpDefaults.USER_AGENT)
         // 直连直链可能认 Referer（哔哩 dash 音频流缺了回 403）
         resolved.headers.forEach { (name, value) -> builder.header(name, value) }
         existing.takeIf { it > 0L }
