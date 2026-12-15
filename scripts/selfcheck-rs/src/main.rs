@@ -1055,6 +1055,12 @@ fn checkIncludeResolvable(files: &[SourceFile]) -> Vec<Problem> {
             if phononPrefix.is_match(base) {
                 continue;
             }
+            // key_share.h 是 Gradle 生成头（CMake 缺失即 FATAL）：仓库里
+            // 不许放占位同名头，引号 include 先搜同目录会抢生成头，
+            // native 密钥半边变假值、敏感串解密全乱（真机实证）。
+            if base == "key_share.h" {
+                continue;
+            }
             problems.push(problem(
                 "include-resolvable",
                 &file.path,
