@@ -35,7 +35,9 @@ class CustomSourceResolver(
         // 每个脚本的最终失败原因都留着：只报最后一个脚本的错，用户
         // 看不出排在前面的脚本为什么没出链，排查无从下手。
         val failures = mutableListOf<String>()
-        for (source in candidates) {
+        // 序列惰性求值：每试一个脚本前查总预算，耗尽就停（List.takeWhile 会急切全查，不能用）
+        for (source in candidates.asSequence()
+            .takeWhile { System.currentTimeMillis() < deadlineMs }) {
             when (val outcome = trySource(source, song, code, quality, deadlineMs)) {
                 is SourceOutcome.Success -> return outcome.playUrl(quality)
                 is SourceOutcome.Failed -> {
@@ -46,7 +48,6 @@ class CustomSourceResolver(
                     }
                 }
             }
-            (System.currentTimeMillis() >= deadlineMs).takeIf { it }?.let { break }
         }
         throw CustomSourceException(
             failures.ifEmpty { listOf("自定义源解析失败") }.joinToString("；"),
@@ -133,10 +134,11 @@ class CustomSourceResolver(
         for (word in ladder) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
             remainingMs.takeIf { it <= 0 }?.let {
-                sourceError = CustomSourceException(
-                    "自定义源解析超时（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
+                return SourceOutcome.Failed(
+                    CustomSourceException(
+                        "自定义源解析超时（总预算 ${SandboxLimits.RESOLVE_TIMEOUT_MS / 1000} 秒用完）",
+                    ),
                 )
-                break
             }
             val attempt = withTimeoutOrNull(remainingMs) {
                 runCatchingAttempt { runScript(source, scriptText, song, code, word) }
@@ -159,7 +161,9 @@ class CustomSourceResolver(
             recordErrorQuietly(source.id, failure.error.message)
             // 初始化失败/超时与音质档无关：降档重跑同一脚本只会
             // 把同样的失败再演一遍、把后面脚本的时间吃掉。
-            failure.retryLowerQuality.takeUnless { it }?.let { break }
+            failure.retryLowerQuality.takeUnless { it }?.let {
+                return SourceOutcome.Failed(failure.error)
+            }
         }
         return SourceOutcome.Failed(
             sourceError ?: CustomSourceException("自定义源解析失败"),
@@ -282,7 +286,7 @@ class CustomSourceResolver(
         val deadlineMs = System.currentTimeMillis() + SandboxLimits.RESOLVE_TIMEOUT_MS
         for (source in candidates) {
             val remainingMs = deadlineMs - System.currentTimeMillis()
-            remainingMs.takeIf { it <= 0 }?.let { break }
+            remainingMs.takeIf { it <= 0 }?.let { return null }
             val script = runCatching { store.readScript(source.id) }.getOrNull()
                 ?: continue
             val result = withTimeoutOrNull(remainingMs) {

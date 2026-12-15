@@ -174,7 +174,7 @@ object LxProtocol {
         for ((rawCode, value) in sources.entries.take(MAX_DECLARED_SOURCES)) {
             val obj = value as? JsonObject ?: continue
             val code = rawCode.trim().lowercase().take(16)
-            code.takeIf { it.isBlank() }?.let { continue }
+                .takeIf { it.isNotBlank() } ?: continue
             val declared = DeclaredSource(
                 code = code,
                 name = (obj["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().take(128),

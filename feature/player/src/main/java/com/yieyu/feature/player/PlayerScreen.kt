@@ -632,19 +632,20 @@ fun PlayerScreen(
                             val startPos = down.position
                             val startTime = down.uptimeMillis
                             var moved = false
-                            while (true) {
+                            var pressed = true
+                            while (pressed) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes
                                     .firstOrNull { it.id == down.id } ?: break
                                 ((change.position - startPos).getDistance() >
                                     viewConfiguration.touchSlop)
                                     .takeIf { it }?.let { moved = true }
-                                change.pressed.takeUnless { it }?.let {
+                                pressed = change.pressed
+                                pressed.takeUnless { it }?.let {
                                     (!moved &&
                                         change.uptimeMillis - startTime < 500L)
                                         .takeIf { tap -> tap }
                                         ?.let { currentWake() }
-                                    break
                                 }
                             }
                         }
@@ -691,7 +692,8 @@ fun PlayerScreen(
                                 var vertical = false
                                 var lockDx = 0f
                                 var thresholdFired = false
-                                while (true) {
+                                var pressed = true
+                                while (pressed) {
                                     val event = awaitPointerEvent(
                                         PointerEventPass.Initial,
                                     )
@@ -749,7 +751,8 @@ fun PlayerScreen(
                                             }
                                         change.consume()
                                     }
-                                    change.pressed.takeUnless { it }?.let {
+                                    pressed = change.pressed
+                                    pressed.takeUnless { it }?.let {
                                         locked.takeIf { drag -> drag }
                                             ?.let { change.consume() }
                                         // 无论是否锁定都收口落位：打断动画后点按/纵滑松手也要按当前位移落稳并关 transitioning，
@@ -760,7 +763,6 @@ fun PlayerScreen(
                                                 else -> 0f
                                             },
                                         )
-                                        break
                                     }
                                 }
                             }
@@ -1920,20 +1922,21 @@ private fun ThinProgressSlider(
                     update(down.position.x)
                     down.consume()
                     var pointer = down
-                    while (true) {
+                    var pressed = true
+                    while (pressed) {
                         val event = awaitPointerEvent()
                         val change = event.changes
                             .firstOrNull { it.id == pointer.id }
                             ?: event.changes.firstOrNull()
                             ?: break
-                        change.pressed.takeUnless { it }?.let {
+                        pressed = change.pressed
+                        pressed.takeUnless { it }?.let { change.consume() }
+                        pressed.takeIf { it }?.let {
+                            change.positionChange().takeIf { it != Offset.Zero }
+                                ?.let { update(change.position.x) }
                             change.consume()
-                            break
+                            pointer = change
                         }
-                        change.positionChange().takeIf { it != Offset.Zero }
-                            ?.let { update(change.position.x) }
-                        change.consume()
-                        pointer = change
                     }
                     currentOnFinished()
                 }

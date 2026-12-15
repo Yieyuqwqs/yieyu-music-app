@@ -505,32 +505,34 @@ private fun EqDrawCanvas(
                         while (change.pressed) {
                             val event = awaitPointerEvent()
                             change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            change.pressed.takeUnless { it }?.let { break }
-                            change.consume()
-                            totalMove += (change.position - lastPos).getDistance()
-                            lastPos = change.position
-                            val idx = indexFloatAt(change.position.x)
-                            val db = dbAt(change.position.y)
-                            (idx == prevIndex && db == prevDb)
-                                .takeIf { it }?.let { continue }
-                            val next = current.copyOf()
-                            band = eqApplyStroke(next, prevIndex, prevDb, idx, db)
-                            current = next
-                            prevIndex = idx
-                            prevDb = db
-                            // 吸到 0dB 给一记触感，盲调也知道过中线了
-                            val atZero = current.getOrElse(band) { 0f } == 0f
-                            (atZero && !snappedToZero).takeIf { it }?.let {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            snappedToZero = atZero
-                            // 画布本地同帧跟随；下发引擎节流到约 30fps，抬起必发
-                            onLocalState.value(current, band)
-                            (change.uptimeMillis - lastSentMs >= 32L)
-                                .takeIf { it }?.let {
-                                    lastSentMs = change.uptimeMillis
-                                    onDispatchState.value(current, false)
+                            // 松手那一帧不消费不处理，循环条件随即退出
+                            change.pressed.takeIf { it }?.let pressedBody@{
+                                change.consume()
+                                totalMove += (change.position - lastPos).getDistance()
+                                lastPos = change.position
+                                val idx = indexFloatAt(change.position.x)
+                                val db = dbAt(change.position.y)
+                                (idx == prevIndex && db == prevDb)
+                                    .takeIf { it }?.let { return@pressedBody }
+                                val next = current.copyOf()
+                                band = eqApplyStroke(next, prevIndex, prevDb, idx, db)
+                                current = next
+                                prevIndex = idx
+                                prevDb = db
+                                // 吸到 0dB 给一记触感，盲调也知道过中线了
+                                val atZero = current.getOrElse(band) { 0f } == 0f
+                                (atZero && !snappedToZero).takeIf { it }?.let {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
+                                snappedToZero = atZero
+                                // 画布本地同帧跟随；下发引擎节流到约 30fps，抬起必发
+                                onLocalState.value(current, band)
+                                (change.uptimeMillis - lastSentMs >= 32L)
+                                    .takeIf { it }?.let {
+                                        lastSentMs = change.uptimeMillis
+                                        onDispatchState.value(current, false)
+                                    }
+                            }
                         }
                         val upMs = change.uptimeMillis
                         lastTapWasShort = upMs - downMs < 220 && totalMove < 14.dp.toPx()

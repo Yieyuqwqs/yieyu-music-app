@@ -262,7 +262,7 @@ class DjPlayer @Inject constructor(
         return sync.takeIf { it.reachable }?.let {
             "已对齐到 ${"%.1f".format(targetBpm)} BPM"
         } ?: "超出 ±8% 推子行程，只能贴到 ${"%.1f".format(sync.effectiveBpm)} BPM，" +
-            "还差 ${"%.1f".format((targetBpm ?: 0f) - sync.effectiveBpm)}
+            "还差 ${"%.1f".format((targetBpm ?: 0f) - sync.effectiveBpm)}"
     }
 
     /** 停掉双碟并释放播放器（退出 DJ 台）；主播放器不自动恢复 */

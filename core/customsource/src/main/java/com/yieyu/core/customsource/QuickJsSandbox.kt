@@ -301,12 +301,8 @@ class QuickJsSandbox(
     private fun awaitClosing(closing: java.util.concurrent.Future<*>) {
         var interrupted = false
         val waitDeadline = System.currentTimeMillis() + CLOSE_TIMEOUT_MS
-        while (true) {
-            val remaining = waitDeadline - System.currentTimeMillis()
-            remaining.takeIf { it <= 0 }?.let {
-                markPoisoned()
-                break
-            }
+        var remaining = waitDeadline - System.currentTimeMillis()
+        while (remaining > 0) {
             try {
                 closing.get(remaining, TimeUnit.MILLISECONDS)
                 break
@@ -316,7 +312,10 @@ class QuickJsSandbox(
             } catch (e: InterruptedException) {
                 interrupted = true
             }
+            remaining = waitDeadline - System.currentTimeMillis()
         }
+        // 中断重试把预算耗完（或一开始就没预算）：close 没等到，毒化
+        remaining.takeIf { it <= 0 }?.let { markPoisoned() }
         interrupted.takeIf { it }?.let { Thread.currentThread().interrupt() }
     }
 

@@ -272,13 +272,16 @@ object HostCrypto {
                 inflater.setInput(data)
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(16 * 1024)
-                while (!inflater.finished()) {
+                // 读不出字节且缺输入/字典 = 这形态解不下去，停循环换下一种形态试
+                var stalled = false
+                while (!inflater.finished() && !stalled) {
                     val read = inflater.inflate(buffer)
                     read.takeIf { it > 0 }?.let {
                         out.write(buffer, 0, it)
                         checkSize(out.size())
-                    } ?: (inflater.needsInput() || inflater.needsDictionary())
-                        .takeIf { it }?.let { break }
+                    } ?: run {
+                        stalled = inflater.needsInput() || inflater.needsDictionary()
+                    }
                 }
                 inflater.finished().takeIf { it }?.let { return out.toByteArray() }
             } catch (e: CustomSourceException) {

@@ -559,13 +559,13 @@ class OkHttpSandboxExecutor(
         val source = body.source()
         val buffer = okio.Buffer()
         var total = 0L
-        while (true) {
-            val read = source.read(buffer, READ_CHUNK)
-            read.takeIf { it == -1L }?.let { break }
-            total += read
-            total.takeIf { it > maxResponseBytes }
-                ?.let { throw responseTooLarge(maxResponseBytes) }
-        }
+        generateSequence { source.read(buffer, READ_CHUNK) }
+            .takeWhile { it != -1L }
+            .forEach { read ->
+                total += read
+                total.takeIf { it > maxResponseBytes }
+                    ?.let { throw responseTooLarge(maxResponseBytes) }
+            }
         return buffer.readByteArray()
     }
 

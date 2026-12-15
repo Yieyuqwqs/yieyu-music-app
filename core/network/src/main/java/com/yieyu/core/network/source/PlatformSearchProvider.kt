@@ -314,8 +314,9 @@ internal suspend fun <T> OkHttpClient.executeCancellable(
             }
 
             override fun onResponse(call: Call, response: Response) {
-                continuation.takeIf { it.isActive }?.resume(response)
-                    ?: response.close()
+                val active: CancellableContinuation<Response>? =
+                    continuation.takeIf { it.isActive }
+                active?.resume(response) ?: response.close()
             }
         })
     }

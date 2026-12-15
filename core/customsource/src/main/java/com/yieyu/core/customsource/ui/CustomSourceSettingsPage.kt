@@ -195,23 +195,23 @@ class CustomSourceViewModel @Inject constructor(
         val bytes = input.use { stream ->
             val buffer = ByteArray(64 * 1024)
             val out = java.io.ByteArrayOutputStream()
-            while (true) {
-                val read = try {
+            generateSequence {
+                try {
                     stream.read(buffer)
                 } catch (e: Exception) {
                     throw CustomSourceException(
                         "文件导入失败（读取「$displayName」）：${e.message ?: e.javaClass.simpleName}",
                     )
                 }
-                read.takeIf { it < 0 }?.let { break }
+            }.takeWhile { it >= 0 }.forEach { read ->
                 out.write(buffer, 0, read)
                 out.size().takeIf { it > SandboxLimits.MAX_IMPORTED_BYTES }
                     ?.let {
-                    throw CustomSourceException(
-                        "文件导入失败：「$displayName」太大" +
-                            "（超过 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB 脚本上限）",
-                    )
-                }
+                        throw CustomSourceException(
+                            "文件导入失败：「$displayName」太大" +
+                                "（超过 ${SandboxLimits.MAX_SCRIPT_BYTES / 1024}KB 脚本上限）",
+                        )
+                    }
             }
             out.toByteArray()
         }

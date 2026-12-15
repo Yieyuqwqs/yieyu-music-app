@@ -82,8 +82,11 @@ fun GlassSurface(
     }
 }
 
-/** 条件 Modifier 骨架：条件成立才拼上附加链，否则原样 */
+/** 条件 Modifier 骨架：条件成立才拼上附加链，否则原样。
+ * 附加链本身可能是 @Composable（如 glassBackdrop），故骨架与 lambda 都标 @Composable；
+ * 条件不成立时不调用 lambda，与旧 if 分支同口径（hook 不白跑）。 */
+@Composable
 internal fun Modifier.thenWhen(
     condition: Boolean,
-    modifier: () -> Modifier,
+    modifier: @Composable () -> Modifier,
 ): Modifier = condition.takeIf { it }?.let { then(modifier()) } ?: this
