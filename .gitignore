@@ -23,3 +23,6 @@ local.properties
 
 # Rust 审计构建产物（二进制走缓存，不进仓库）
 scripts/selfcheck-rs/target/
+
+__pycache__/
+*.pyc

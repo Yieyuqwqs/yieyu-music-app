@@ -156,7 +156,11 @@ def check(apk, mapping):
         "cipher_total_chars": cipher_total,
         "static_cipher_candidates": len(cipher_candidates(strings, entries)),
         "shell_markers": shell_hits,
-        "decoy_present": any("example" in s and "legacy" in s.lower() or "oldtune" in s or "compat.example" in s for s in strings),
+        "decoy_present": any(".example.invalid" in s for s in strings),
+        "decoy_realism": {
+            marker: any(marker in s for s in strings)
+            for marker in ("/api/v", "song_id", "timestamp", "sign", "play_url")
+        },
         "sensitive_plaintext_hits": hits,
         "mapping_classes": len(pairs),
         "renamed_classes": len(renamed),
@@ -174,6 +178,7 @@ def check(apk, mapping):
         and report["static_cipher_candidates"] <= MAX_STATIC_CIPHER_CANDIDATES
         and "InMemoryDexClassLoader" not in shell_hits
         and report["decoy_present"]
+        and all(report["decoy_realism"].values())
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8
     )

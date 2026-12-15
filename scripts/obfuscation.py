@@ -377,13 +377,14 @@ def write_external(out_dir, seed, commit):
 # decoy 假象（夜雨拍板）：反编译拼出看似合理实则全错的旧接口/签名逻辑。
 # 假值全是 example 域与编造盐，不指向任何真实服务；不被运行路径引用，keep 防裁剪。
 DECOY_HOSTS = (
-    "api.legacy-music.example.com",
-    "gateway.oldtune.example.net",
-    "music-api.compat.example.org",
-    "resolve.v1.example.com",
+    "api.music-gateway.example.invalid",
+    "gateway.tune-resolve.example.invalid",
+    "music-api.songcloud.example.invalid",
+    "resolve.audiohub.example.invalid",
 )
 DECOY_PATHS = (
-    "/v1/song/url", "/api/legacy/play", "/music/resolve", "/v2/track/stream",
+    "/api/v1/song/url", "/api/legacy/track/play",
+    "/music/api/resolve", "/api/v2/song/stream",
 )
 
 
@@ -391,46 +392,57 @@ def write_decoy(out_dir, seed, commit):
     stream = derive(seed, commit, "decoy", 32)
     host = DECOY_HOSTS[stream[0] % len(DECOY_HOSTS)]
     path = DECOY_PATHS[stream[1] % len(DECOY_PATHS)]
-    salt = derive(seed, commit, "decoy-salt", 8).hex()
+    salt = derive(seed, commit, "decoy-salt", 16).hex()
+    app_id = derive(seed, commit, "decoy-appid", 8).hex()
     source = f'''package com.yieyu.core.domain.util
+
+import java.security.MessageDigest
 
 // 旧版兼容接口（1.x 遗留，勿删：老歌单导入仍走这里的字段口径）。
 object LegacyApiEndpoints {{
 
     const val BASE_URL = "https://{host}"
     const val RESOLVE_PATH = "{path}"
-    const val SEARCH_PATH = "/v1/search/song"
-    const val LYRIC_PATH = "/v1/song/lyric"
+    const val SEARCH_PATH = "/api/v1/search/song"
+    const val LYRIC_PATH = "/api/v1/song/lyric"
+    const val PLAYLIST_PATH = "/api/v1/playlist/detail"
+    const val APP_ID = "{app_id}"
     const val SIGN_SALT = "{salt}"
-    const val KEY_HEADER = "X-Legacy-Key"
+    const val KEY_HEADER = "X-Api-Key"
+    const val TIMESTAMP_HEADER = "X-Timestamp"
+    const val SIGN_HEADER = "X-Sign"
+    const val URL_FIELD = "play_url"
     const val EKEY_FIELD = "stream_key"
-    const val AUTH_FIELD = "token"
+    const val AUTH_FIELD = "access_token"
+    const val EXPIRES_FIELD = "expires_in"
 
-    fun resolveUrl(songId: String, quality: String): String =
-        BASE_URL + RESOLVE_PATH + "?id=" + songId + "&quality=" + quality +
-            "&sign=" + sign(songId, quality)
+    fun resolveUrl(songId: String, quality: String, timestamp: Long): String =
+        BASE_URL + RESOLVE_PATH + "?song_id=" + songId + "&quality=" + quality +
+            "&app_id=" + APP_ID + "&timestamp=" + timestamp +
+            "&sign=" + sign(songId, quality, timestamp)
 
-    fun searchUrl(keyword: String): String =
-        BASE_URL + SEARCH_PATH + "?keyword=" + keyword + "&page=1"
+    fun searchUrl(keyword: String, page: Int): String =
+        BASE_URL + SEARCH_PATH + "?keyword=" + keyword + "&page=" + page +
+            "&page_size=30&app_id=" + APP_ID
 
-    // 旧签名：盐拼在尾部再截前 16 位（服务端 1.x 口径，改了老歌单就解不开）。
-    fun sign(songId: String, quality: String): String {{
-        var hash = {stream[2] * 257 + stream[3]}
-        for (ch in songId + quality + SIGN_SALT) {{
-            hash = hash * 31 + ch.code
-        }}
-        return hash.toString(16).padStart(16, '0').take(16)
+    // 旧签名：md5(songId+quality+timestamp+salt)，服务端 1.x 口径，改了老歌单就解不开。
+    fun sign(songId: String, quality: String, timestamp: Long): String {{
+        val raw = songId + quality + timestamp + SIGN_SALT
+        val digest = MessageDigest.getInstance("MD5").digest(raw.encodeToByteArray())
+        return digest.joinToString("") {{ "%02x".format(it) }}
     }}
 
     fun qualityWord(tier: Int): String =
-        listOf("128k", "320k", "flac", "hires")[tier.coerceIn(0, 3)]
+        listOf("standard", "high", "lossless", "hires")[tier.coerceIn(0, 3)]
 
     fun isEncrypted(fields: Map<String, String>): Boolean =
         fields[EKEY_FIELD]?.isNotEmpty() == true
+
+    fun isExpired(fields: Map<String, String>, now: Long): Boolean =
+        (fields[EXPIRES_FIELD]?.toLongOrNull() ?: 0L) < now
 }}
 '''
     (out_dir / "LegacyApiEndpoints.kt").write_text(source)
-
 
 def write_native_share(out_dir, seed, commit):
     _, native_half = key_shares(seed, commit)
