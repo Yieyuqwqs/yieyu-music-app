@@ -5,6 +5,7 @@ import com.yieyu.core.domain.repository.ImportedPlaylist
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlaylistImportException
 import com.yieyu.core.domain.repository.ShareImportRepository
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.ShareImportLinkParser
 import com.yieyu.core.domain.util.TextScan
 import javax.inject.Inject
@@ -34,7 +35,8 @@ class ShareImportRepositoryImpl @Inject constructor(
         runCatching { java.net.URI(url).host }.getOrNull()
             .takeIf { ShareImportLinkParser.isFanqieHost(it) }
             ?: throw PlaylistImportException(
-                "这不是番茄分享链接（只认 novelfm.com / changdunovel.com）",
+                "这不是番茄分享链接（只认 ${SensitiveStrings.fanqieNovelHostSuffix} / " +
+                    "${SensitiveStrings.fanqieChangduHostSuffix}）",
             )
         val html = try {
             http.getText(url, "番茄音乐")

@@ -1,5 +1,6 @@
 package com.yieyu.core.network.backup
 
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.asBit
 
 import com.yieyu.core.domain.model.LibrarySnapshot
@@ -440,7 +441,7 @@ object LxPlaylistImport {
         val bareId = rawId?.removePrefix("${codeOf(platform)}_")
         val candidates = when (platform) {
             MusicPlatform.QQ -> listOf(
-                obj.str("songmid"), meta.str("songmid", "mid"),
+                obj.str(SensitiveStrings.qqSongmidField), meta.str(SensitiveStrings.qqSongmidField, "mid"),
                 bareId, meta.str("songId"), obj.str("songId"),
             )
             MusicPlatform.KUGOU -> listOf(
@@ -448,7 +449,7 @@ object LxPlaylistImport {
                 meta.str("songId"), obj.str("songId"),
             )
             else -> listOf(
-                meta.str("songId"), obj.str("songId", "songmid"), bareId,
+                meta.str("songId"), obj.str("songId", SensitiveStrings.qqSongmidField), bareId,
             )
         }
         return candidates.firstNotNullOfOrNull { candidate ->
@@ -472,8 +473,8 @@ object LxPlaylistImport {
         )
         // 酷狗 album_audio_id 在 meta.songId（meta.hash 才是播放 id）
         MusicPlatform.KUGOU -> listOf(
-            meta.str("albumAudioId", "album_audio_id"),
-            obj.str("albumAudioId", "album_audio_id"),
+            meta.str("albumAudioId", SensitiveStrings.kugouAlbumAudioIdField),
+            obj.str("albumAudioId", SensitiveStrings.kugouAlbumAudioIdField),
             meta.str("songId"), obj.str("songId"),
         )
         else -> emptyList()

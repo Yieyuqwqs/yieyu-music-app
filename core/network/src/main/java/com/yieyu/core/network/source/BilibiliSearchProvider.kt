@@ -57,8 +57,7 @@ class BilibiliSearchProvider @Inject constructor(
         val HEADERS = mapOf(
             // 移动端 UA 实测回错误页；桌面 UA 才回 JSON
             "User-Agent" to
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                SensitiveStrings.desktopChromeUserAgent,
             "Referer" to SensitiveStrings.searchBilibili,
         )
     }

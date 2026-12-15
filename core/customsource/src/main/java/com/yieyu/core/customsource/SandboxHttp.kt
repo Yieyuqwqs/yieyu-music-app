@@ -1,6 +1,7 @@
 package com.yieyu.core.customsource
 
 import com.yieyu.core.domain.util.CleartextGuard
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -614,9 +615,7 @@ class OkHttpSandboxExecutor(
         val CREDENTIAL_HEADERS = setOf("cookie", "authorization")
         val BODY_HEADERS = setOf("content-type", "content-length")
         val BODYLESS_METHODS = setOf("GET", "HEAD")
-        const val DEFAULT_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        val DEFAULT_USER_AGENT: String get() = SensitiveStrings.mobileChromeUserAgent
     }
 }
 

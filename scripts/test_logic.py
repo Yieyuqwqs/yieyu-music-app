@@ -5581,9 +5581,48 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         offenders = obf.unclassified_urls(ROOT)
         self.assertEqual(offenders, [])
         entries = obf.load_inventory(ROOT)
-        self.assertGreaterEqual(len(entries), 90)
+        # 半敏感扩围第一批后 148 条（95+53），清单只许涨不许缩
+        self.assertGreaterEqual(len(entries), 148)
         names = [e["name"] for e in entries]
         self.assertEqual(len(names), len(set(names)))
+
+    def test_plaintext_url_guard_turns_red(self):
+        # 明文 URL 守卫真红：新 URL / raw string 藏 URL / 无点内网名 /
+        # 清单值明文回潮都拦；公开白名单与动态拼装不误红。
+        import json
+        import tempfile
+        obf = self._mod("obfuscation")
+
+        def offenders_for(source):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "scripts").mkdir(parents=True)
+                (root / "scripts/sensitive_strings.json").write_text(
+                    json.dumps({"entries": [
+                        {"name": "gatewayDefault",
+                         "value": "https://c.wwwweb.top"},
+                    ]}))
+                main = root / "app/src/main/java"
+                main.mkdir(parents=True)
+                (main / "X.kt").write_text(source)
+                return obf.unclassified_urls(root)
+
+        self.assertTrue(offenders_for(
+            'val u = "https://api.secret-host.com/v1/song"'))
+        self.assertTrue(offenders_for(
+            'val u = """{"u":"https://api.secret-host.com/v1"}"""'))
+        self.assertTrue(offenders_for(
+            'val u = "https://intranet/api/song"'))
+        self.assertTrue(offenders_for(
+            'val u = "https://c.wwwweb.top"'))
+        self.assertTrue(offenders_for(
+            'val u = "https://github.com/Yieyuqwqs/x https://api.secret-host.com/v1"'))
+        self.assertEqual(offenders_for(
+            'val u = "https://github.com/Yieyuqwqs/yieyu-music-app"'), [])
+        self.assertEqual(offenders_for(
+            'val u = "https://$host/api"'), [])
+        self.assertEqual(offenders_for(
+            'val u = "地址要以 http:// 或 https:// 开头"'), [])
 
     def test_keep_rules_and_advanced_r8_wiring(self):
         rules = src_of(ROOT / "app/proguard-rules.pro")
@@ -5821,7 +5860,7 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertIn("sha256", sealed)
 
     def test_native_unseal_full_inventory_truth(self):
-        # 解密下沉 native 的真值门：编译 sealed.h 真跑，95 条清单密文
+        # 解密下沉 native 的真值门：编译 sealed.h 真跑，148 条清单密文
         # 经 GF 拼全密钥+SHA-256 密钥流逐字解回真值，构建/运行两侧一致。
         import shutil
         import subprocess

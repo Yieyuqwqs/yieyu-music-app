@@ -1,5 +1,6 @@
 package com.yieyu.core.domain.model
 
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.TextScan
 
 /** 流量类别：播放流 / 下载文件 / 接口与封面（搜索、歌词、解析、图片） */
@@ -59,14 +60,35 @@ object DataUsageLogic {
      * 归「其他」才是实话。 */
     // 域名归类表：顺序即优先级；空 host 无一命中，自然落 OTHER
     private val hostRules: List<Pair<(String) -> Boolean, String>> = listOf(
-        { h: String -> listOf("music.126.net", "music.163.com", ".163.com").any { h.endsWith(it) } } to "netease",
-        { h: String -> listOf("qq.com", "qpic.cn", "gtimg.cn").any { h.endsWith(it) } } to "qq",
+        { h: String ->
+            listOf(
+                SensitiveStrings.neteaseCdnHostSuffix, SensitiveStrings.neteaseHost,
+                SensitiveStrings.neteaseHostDotSuffix,
+            ).any { h.endsWith(it) }
+        } to "netease",
+        { h: String ->
+            listOf(
+                SensitiveStrings.qqHostSuffix, SensitiveStrings.qqPicHostSuffix,
+                SensitiveStrings.qqGtimgHostSuffix,
+            ).any { h.endsWith(it) }
+        } to "qq",
         { h: String -> h.endsWith("kugou.com") } to "kugou",
-        { h: String -> h.endsWith("kuwo.cn") } to "kuwo",
-        { h: String -> listOf("bilibili.com", "bilivideo.com", "hdslb.com").any { h.endsWith(it) } } to "bilibili",
-        { h: String -> listOf("qishui", "douyinvod").any { it in h } || h.endsWith("douyin.com") } to "qishui",
-        { h: String -> h.endsWith("joox.com") } to "joox",
-        { h: String -> listOf("novelfm.com", "changdunovel.com").any { h.endsWith(it) } } to "fanqie",
+        { h: String -> h.endsWith(SensitiveStrings.kuwoHostSuffix) } to "kuwo",
+        { h: String ->
+            listOf(
+                SensitiveStrings.bilibiliHostSuffix,
+                SensitiveStrings.bilibiliVideoHostSuffix,
+                SensitiveStrings.bilibiliHdslbHostSuffix,
+            ).any { h.endsWith(it) }
+        } to "bilibili",
+        { h: String -> listOf("qishui", "douyinvod").any { it in h } || h.endsWith(SensitiveStrings.douyinHostSuffix) } to "qishui",
+        { h: String -> h.endsWith(SensitiveStrings.jooxHostSuffix) } to "joox",
+        { h: String ->
+            listOf(
+                SensitiveStrings.fanqieNovelHostSuffix,
+                SensitiveStrings.fanqieChangduHostSuffix,
+            ).any { h.endsWith(it) }
+        } to "fanqie",
     )
 
     fun platformKeyForHost(host: String?): String {

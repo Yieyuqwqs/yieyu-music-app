@@ -90,12 +90,12 @@ object LogRedactor {
         listOf("secret"),
         listOf("session", "id"),
         listOf("music_u"),
-        listOf("qm_keyst"),
+        listOf(SensitiveStrings.qqQmKeystField),
         listOf("uin"),
         listOf("p_skey"),
         listOf("skey"),
         listOf("csrf", "token"),
-        listOf("qrsig"),
+        listOf(SensitiveStrings.qqQrsigField),
         listOf("dfid"),
     )
 
@@ -228,7 +228,7 @@ object LogRedactor {
         "token", "access_token", "sign", "signature", "auth", "authkey", SensitiveStrings.authstField,
         "gateway_card_key", "card_key", "cardkey", "key", "api_key",
         "cookie", "session", "expires", "ossaccesskeyid", "x-amz-signature",
-        "dfid", "qrsig", "uin",
+        "dfid", SensitiveStrings.qqQrsigField, "uin",
     )
 
     private fun maskUrlParams(text: String): String =

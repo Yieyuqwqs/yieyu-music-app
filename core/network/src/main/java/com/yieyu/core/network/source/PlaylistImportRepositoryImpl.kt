@@ -177,8 +177,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
                     "哔哩哔哩",
                     headers = mapOf(
                         "User-Agent" to
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                            SensitiveStrings.desktopChromeUserAgent,
                         "Referer" to SensitiveStrings.spaceBilibili,
                     ),
                 )
@@ -424,7 +423,7 @@ internal fun parseKugouSpecialPage(root: JsonObject): Pair<Int, List<Song>>? {
             albumId = item.str("album_id")?.takeIf { it != "0" },
             durationMs = (item.long("duration") ?: 0L).coerceAtLeast(0L) * 1000L,
             source = MusicPlatform.KUGOU,
-            platformAltId = item.str("album_audio_id")?.takeIf { it != "0" },
+            platformAltId = item.str(SensitiveStrings.kugouAlbumAudioIdField)?.takeIf { it != "0" },
         )
     }
     return (data.int("total") ?: songs.size).coerceAtLeast(songs.size) to songs
@@ -451,7 +450,7 @@ internal fun parseKugouCloudList(root: JsonObject, playlistId: String): Imported
             albumId = item.str("album_id")?.takeIf { it != "0" },
             durationMs = (item.long("duration") ?: 0L).coerceAtLeast(0L) * 1000L,
             source = MusicPlatform.KUGOU,
-            platformAltId = item.str("album_audio_id")?.takeIf { it != "0" },
+            platformAltId = item.str(SensitiveStrings.kugouAlbumAudioIdField)?.takeIf { it != "0" },
         )
     }.distinctBy { it.id }
     return ImportedPlaylist(

@@ -22,13 +22,13 @@ sealed interface PlaylistImportLink {
 object PlaylistImportLinkParser {
 
     /** 网易云歌单短链域名（id 藏在重定向目标里） */
-    const val NETEASE_SHORT_HOST = "163cn.tv"
+    val NETEASE_SHORT_HOST: String get() = SensitiveStrings.neteaseShortHost
 
     /** 网易云主站域名：歌单链接判定与短链落点校验共用 */
-    const val NETEASE_HOST = "music.163.com"
+    val NETEASE_HOST: String get() = SensitiveStrings.neteaseHost
 
     /** QQ 歌单 id 的 query 参数名：链接解析与拉详情拼 URL 共用 */
-    const val QQ_DISSTID_PARAM = "disstid"
+    val QQ_DISSTID_PARAM: String get() = SensitiveStrings.qqDisstidParam
 
 
     fun parse(raw: String): PlaylistImportLink {
@@ -62,15 +62,15 @@ object PlaylistImportLinkParser {
             isHostOrSubdomain(host, NETEASE_HOST) ->
                 parseNetease(url, lower)
 
-            host == "y.qq.com" || host.endsWith(".y.qq.com") ||
-                host == "c.y.qq.com" || host == "i.y.qq.com" ->
+            host == SensitiveStrings.qqMusicHost || host.endsWith(SensitiveStrings.qqMusicHostDotSuffix) ||
+                host == SensitiveStrings.qqMusicCHost || host == SensitiveStrings.qqMusicIHost ->
                 parseQq(url, lower)
 
             isHostOrSubdomain(host, "kugou.com") -> parseKugou(lower)
 
-            isHostOrSubdomain(host, "kuwo.cn") -> parseKuwo(lower)
+            isHostOrSubdomain(host, SensitiveStrings.kuwoHostSuffix) -> parseKuwo(lower)
 
-            isHostOrSubdomain(host, "bilibili.com") -> parseBilibili(url, lower)
+            isHostOrSubdomain(host, SensitiveStrings.bilibiliHostSuffix) -> parseBilibili(url, lower)
 
             host.contains("joox") ->
                 PlaylistImportLink.Invalid("JOOX 受地区/登录限制，暂不支持导入它的歌单")
@@ -101,7 +101,7 @@ object PlaylistImportLinkParser {
     private fun parseNetease(url: String, lower: String): PlaylistImportLink {
         // 形态：#/playlist?id=123、/playlist?id=123、/playlist/123、m/playlist?id=123
         val id = queryParam(url, "id")?.takeIf { it.all(Char::isDigit) }
-            ?: TextScan.digitsAfter(lower, "/playlist/")
+            ?: TextScan.digitsAfter(lower, SensitiveStrings.importPlaylistPath)
         return rejection(
             lower,
             listOf(
@@ -125,7 +125,7 @@ object PlaylistImportLinkParser {
         )
         // 形态：y.qq.com/n/ryqq/playlist/123456 y.qq.com/n/yqq/
         // playlist/123456.html i.y.qq.com/n2/m/share/details/taoge.html?id=123456 c.y.qq.com/...?disstid=123456
-        val id = TextScan.digitsAfter(lower, "/playlist/")
+        val id = TextScan.digitsAfter(lower, SensitiveStrings.importPlaylistPath)
             ?: queryParam(url, QQ_DISSTID_PARAM)?.takeIf { it.all(Char::isDigit) }
             ?: queryParam(url, "id")?.takeIf { it.all(Char::isDigit) }
         return rejected ?: parsed(
@@ -136,8 +136,8 @@ object PlaylistImportLinkParser {
 
     private fun parseKugou(lower: String): PlaylistImportLink {
         // 形态：www.kugou.com/yy/special/single/123.html、m.kugou.com/plist/list/123
-        val id = TextScan.digitsAfter(lower, "/special/single/")
-            ?: TextScan.digitsAfter(lower, "/plist/list/")
+        val id = TextScan.digitsAfter(lower, SensitiveStrings.kugouSpecialSinglePath)
+            ?: TextScan.digitsAfter(lower, SensitiveStrings.kugouPlistListPath)
         return rejection(
             lower,
             listOf(listOf("/song/", "#hash=") to "这是酷狗单曲链接，不是歌单链接"),
@@ -149,10 +149,10 @@ object PlaylistImportLinkParser {
 
     private fun parseKuwo(lower: String): PlaylistImportLink {
         // 形态：www.kuwo.cn/playlist_detail/123
-        val id = TextScan.digitsAfter(lower, "/playlist_detail/")
+        val id = TextScan.digitsAfter(lower, SensitiveStrings.kuwoPlaylistDetailPath)
         return rejection(
             lower,
-            listOf(listOf("/play_detail/") to "这是酷我单曲链接，不是歌单链接"),
+            listOf(listOf(SensitiveStrings.kuwoPlayDetailPath) to "这是酷我单曲链接，不是歌单链接"),
         ) ?: parsed(
             MusicPlatform.KUWO, id,
             "链接里没找到酷我歌单 ID，确认这是歌单分享链接",
@@ -162,11 +162,11 @@ object PlaylistImportLinkParser {
     private fun parseBilibili(url: String, lower: String): PlaylistImportLink {
         // 形态：space.bilibili.com/{uid}/favlist?fid=123、www.bilibili.com/list/ml123
         val id = queryParam(url, "fid")?.takeIf { it.all(Char::isDigit) }
-            ?: TextScan.digitsAfter(lower, "/list/ml")
+            ?: TextScan.digitsAfter(lower, SensitiveStrings.bilibiliListMlPath)
         return rejection(
             lower,
             listOf(
-                listOf("/video/bv", "/video/av") to
+                listOf(SensitiveStrings.bilibiliVideoBvPath, SensitiveStrings.bilibiliVideoAvPath) to
                     "这是哔哩视频链接，不是收藏夹链接；单曲可以直接在搜索里找",
             ),
         ) ?: parsed(

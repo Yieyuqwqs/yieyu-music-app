@@ -70,8 +70,8 @@ class DirectPlayResolver @Inject constructor(
     private suspend fun resolveQq(song: Song, quality: AudioQuality): ResolvedPlay {
         val mid = song.id.trim().idOrThrow("这首歌没有 QQ songmid")
         val cookie = accountStore.cookieForPurpose(MusicPlatform.QQ, CredentialPurpose.RESOLVE)
-        val musickey = CookieHeaders.value(cookie, "qm_keyst")
-            ?: CookieHeaders.value(cookie, "qqmusic_key")
+        val musickey = CookieHeaders.value(cookie, SensitiveStrings.qqQmKeystField)
+            ?: CookieHeaders.value(cookie, SensitiveStrings.qqMusicKeyField)
         val uin = accountStore.extra(MusicPlatform.QQ, "uin")
             ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
         // 门槛认凭据本身，不认派生登录态：expired 标志可能被瞬时失败毒化（cookie 完好却标过期），
@@ -406,12 +406,12 @@ internal fun qqVkeyRequestBody(
         // musickey 只发往 u.y.qq.com（本请求），不进网关/日志
         put(SensitiveStrings.authstField, musickey)
     })
-    put("req_0", buildJsonObject {
+    put(SensitiveStrings.qqReq0Field, buildJsonObject {
         put("module", "vkey.GetVkeyServer")
         put("method", "CgiGetVkey")
         put("param", buildJsonObject {
             put("guid", guid)
-            putJsonArray("songmid") {
+            putJsonArray(SensitiveStrings.qqSongmidField) {
                 tiers.forEach { add(kotlinx.serialization.json.JsonPrimitive(mid)) }
             }
             putJsonArray("songtype") {
@@ -440,7 +440,7 @@ internal data class QqVkeyBatch(val entries: List<QqVkeyEntry>, val retcode: Int
 
 /** vkey 响应 → 逐档结果。 */
 internal fun parseQqVkey(root: JsonObject, tiers: List<QqTier>): QqVkeyBatch {
-    val data = ((root["req_0"] as? JsonObject)?.get("data") as? JsonObject)
+    val data = ((root[SensitiveStrings.qqReq0Field] as? JsonObject)?.get("data") as? JsonObject)
         ?: return QqVkeyBatch(
             tiers.map { QqVkeyEntry(it, null) },
             root.int("code"),

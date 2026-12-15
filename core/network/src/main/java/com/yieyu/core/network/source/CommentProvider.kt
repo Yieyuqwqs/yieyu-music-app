@@ -134,8 +134,7 @@ class CommentProvider @Inject constructor(
             headers = mapOf(
                 // 移动端 UA 实测回错误页，与搜索同一讲究
                 "User-Agent" to
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                    SensitiveStrings.desktopChromeUserAgent,
                 "Referer" to "${SensitiveStrings.bilibiliVideo}${song.id.trim()}",
             ),
         ) ?: throw SourceError(502, "哔哩哔哩评论返回的不是 JSON")

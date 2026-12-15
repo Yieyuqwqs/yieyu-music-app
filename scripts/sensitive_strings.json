@@ -1,5 +1,5 @@
 {
- "comment": "敏感常量清单（B 窄加密）：网关地址/平台接口 host+path/协议字段。新增明文 URL 必须入此清单或公开白名单，否则守卫红。UI 文案与公开链接不入。",
+ "comment": "敏感常量清单（B 窄加密）：网关地址/平台接口 host+path/协议字段，含半敏感扩围第一批 host 后缀/导入 path/UA/JSON 键/cookie 名。新增明文 URL 必须入此清单或公开白名单，否则守卫红。UI 文案与公开链接不入。",
  "entries": [
   {
    "name": "neteaseArtistAlbums",
@@ -380,6 +380,218 @@
   {
    "name": "kugouRouterHeader",
    "value": "x-router"
+  },
+  {
+   "name": "neteaseCdnHostSuffix",
+   "value": "music.126.net"
+  },
+  {
+   "name": "neteaseHost",
+   "value": "music.163.com"
+  },
+  {
+   "name": "neteaseHostDotSuffix",
+   "value": ".163.com"
+  },
+  {
+   "name": "neteaseShortHost",
+   "value": "163cn.tv"
+  },
+  {
+   "name": "qqHostSuffix",
+   "value": "qq.com"
+  },
+  {
+   "name": "qqMusicHost",
+   "value": "y.qq.com"
+  },
+  {
+   "name": "qqMusicHostDotSuffix",
+   "value": ".y.qq.com"
+  },
+  {
+   "name": "qqMusicCHost",
+   "value": "c.y.qq.com"
+  },
+  {
+   "name": "qqMusicIHost",
+   "value": "i.y.qq.com"
+  },
+  {
+   "name": "qqPicHostSuffix",
+   "value": "qpic.cn"
+  },
+  {
+   "name": "qqGtimgHostSuffix",
+   "value": "gtimg.cn"
+  },
+  {
+   "name": "kuwoHostSuffix",
+   "value": "kuwo.cn"
+  },
+  {
+   "name": "bilibiliHostSuffix",
+   "value": "bilibili.com"
+  },
+  {
+   "name": "bilibiliVideoHostSuffix",
+   "value": "bilivideo.com"
+  },
+  {
+   "name": "bilibiliHdslbHostSuffix",
+   "value": "hdslb.com"
+  },
+  {
+   "name": "douyinHostSuffix",
+   "value": "douyin.com"
+  },
+  {
+   "name": "jooxHostSuffix",
+   "value": "joox.com"
+  },
+  {
+   "name": "fanqieNovelHostSuffix",
+   "value": "novelfm.com"
+  },
+  {
+   "name": "fanqieChangduHostSuffix",
+   "value": "changdunovel.com"
+  },
+  {
+   "name": "qishuiHostSuffix",
+   "value": "qishui.com"
+  },
+  {
+   "name": "qishuiHostDotSuffix",
+   "value": ".qishui.com"
+  },
+  {
+   "name": "neteaseRegHost",
+   "value": "reg.163.com"
+  },
+  {
+   "name": "neteaseIdHost",
+   "value": "id.163.com"
+  },
+  {
+   "name": "netease126HostSuffix",
+   "value": "126.net"
+  },
+  {
+   "name": "weixinOpenHost",
+   "value": "open.weixin.qq.com"
+  },
+  {
+   "name": "weixinWxHost",
+   "value": "wx.qq.com"
+  },
+  {
+   "name": "kugouSpecialSinglePath",
+   "value": "/special/single/"
+  },
+  {
+   "name": "kugouPlistListPath",
+   "value": "/plist/list/"
+  },
+  {
+   "name": "kuwoPlaylistDetailPath",
+   "value": "/playlist_detail/"
+  },
+  {
+   "name": "kuwoPlayDetailPath",
+   "value": "/play_detail/"
+  },
+  {
+   "name": "bilibiliListMlPath",
+   "value": "/list/ml"
+  },
+  {
+   "name": "bilibiliVideoBvPath",
+   "value": "/video/bv"
+  },
+  {
+   "name": "bilibiliVideoAvPath",
+   "value": "/video/av"
+  },
+  {
+   "name": "importPlaylistPath",
+   "value": "/playlist/"
+  },
+  {
+   "name": "desktopChromeUserAgent",
+   "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  },
+  {
+   "name": "mobileChromeUserAgent",
+   "value": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+  },
+  {
+   "name": "mobileChromeProbeUserAgent",
+   "value": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+  },
+  {
+   "name": "qishuiStubHeader",
+   "value": "x-ss-stub"
+  },
+  {
+   "name": "qqDisstidParam",
+   "value": "disstid"
+  },
+  {
+   "name": "qqQmKeystField",
+   "value": "qm_keyst"
+  },
+  {
+   "name": "qqMusicKeyField",
+   "value": "qqmusic_key"
+  },
+  {
+   "name": "qqQrsigField",
+   "value": "qrsig"
+  },
+  {
+   "name": "qqReq0Field",
+   "value": "req_0"
+  },
+  {
+   "name": "kugouAlbumAudioIdField",
+   "value": "album_audio_id"
+  },
+  {
+   "name": "kugouEncodeAlbumAudioIdField",
+   "value": "encode_album_audio_id"
+  },
+  {
+   "name": "qqSongmidField",
+   "value": "songmid"
+  },
+  {
+   "name": "qishuiSessionidSsField",
+   "value": "sessionid_ss"
+  },
+  {
+   "name": "qishuiSidTtField",
+   "value": "sid_tt"
+  },
+  {
+   "name": "qishuiSidGuardField",
+   "value": "sid_guard"
+  },
+  {
+   "name": "qqQmc2EkeyField",
+   "value": "qmc2_ekey"
+  },
+  {
+   "name": "neteaseMusicUField",
+   "value": "MUSIC_U"
+  },
+  {
+   "name": "bilibiliSessdataField",
+   "value": "SESSDATA"
+  },
+  {
+   "name": "kugouKuGooField",
+   "value": "KuGoo"
   }
  ]
 }

@@ -533,9 +533,11 @@ class ResolveClient internal constructor(
     }
 
     /** LX-Source 的 GET（源清单探测与正式取链共用）：密钥按 KEY_HEADER / KEY_IN_
-     * QUERY 二选一发送（见 [SourceProtocol.lxKeyHeader]）。 */
+     * QUERY 二选一发送（见 [SourceProtocol.lxKeyHeader]）。密钥取值与 IKUN 同口径
+     * （网关卡密优先、空回退 API_KEY）：用户只填了卡密框时 LX 通道也要认，
+     * 不能因为换了协议就把卡密丢在门外。 */
     private suspend fun getJson(url: String): JsonObject {
-        val key = apiKey()
+        val key = authst()
         val request = try {
             Request.Builder()
                 .url(SourceProtocol.lxKeyUrl(url, key, settings.keyInQuery()))

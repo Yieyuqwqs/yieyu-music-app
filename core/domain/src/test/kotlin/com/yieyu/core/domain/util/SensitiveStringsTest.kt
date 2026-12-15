@@ -15,6 +15,12 @@ class SensitiveStringsTest {
         assertEquals("ekey", SensitiveStrings.ekeyField)
         assertEquals("authst", SensitiveStrings.authstField)
         assertEquals("/api/v0", SensitiveStrings.lxGatewayPrefix)
+        // 半敏感扩围第一批：host / JSON 键 / UA 真值
+        assertEquals("music.163.com", SensitiveStrings.neteaseHost)
+        assertEquals("qm_keyst", SensitiveStrings.qqQmKeystField)
+        assertEquals("album_audio_id", SensitiveStrings.kugouAlbumAudioIdField)
+        assertTrue(SensitiveStrings.desktopChromeUserAgent.startsWith("Mozilla/5.0"))
+        assertTrue(SensitiveStrings.mobileChromeUserAgent.contains("Mobile Safari"))
     }
 
     @Test

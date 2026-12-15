@@ -22,8 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 /** 哔哩接口统一请求头：移动端 UA 实测回错误页，桌面 UA + Referer 才回 JSON */
 internal val BILIBILI_DESKTOP_HEADERS = mapOf(
     "User-Agent" to
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        SensitiveStrings.desktopChromeUserAgent,
     "Referer" to SensitiveStrings.bilibiliOrigin,
 )
 

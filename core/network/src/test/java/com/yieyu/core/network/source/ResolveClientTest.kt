@@ -36,11 +36,12 @@ class ResolveClientTest {
         private val key: String = "",
         private val customized: Boolean = false,
         private val cardKey: String = "",
+        private val inQuery: Boolean = false,
     ) : RemoteApiSettings {
         override fun baseUrl(): String = base
         override fun apiKey(): String = key
         override fun keyHeader(): String = RemoteApiSettings.DEFAULT_KEY_HEADER
-        override fun keyInQuery(): Boolean = false
+        override fun keyInQuery(): Boolean = inQuery
         override fun isCustomized(): Boolean = customized
         override fun update(baseUrl: String, apiKey: String, keyHeader: String, keyInQuery: Boolean) = Unit
         override fun reset() = Unit
@@ -302,6 +303,48 @@ class ResolveClientTest {
                 jsonResponse(request, ikunOk)
             }).resolve(MusicPlatform.NETEASE, "123", AudioQuality.HIGH).ekey,
         )
+    }
+
+    @Test
+    fun lxGateway_cardKeySentAsKeyHeaderAndQuery(): Unit = runBlocking {
+        // lx-source-next 协议：GET /api/v0/url/{wy}/{id}/{quality}，卡密走
+        // X-Request-Key 头或 ?key= 二选一。用户只填网关卡密框（API_KEY 空）
+        // 时 LX 通道必须认卡密，与 IKUN authst 同口径。
+        val headerGateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        client(
+            FakeSettings("http://127.0.0.1:1101", customized = true, cardKey = "card-1"),
+            headerGateway,
+        ).resolve(MusicPlatform.NETEASE, "26598946", AudioQuality.FLAC)
+        assertEquals("/api/v0/url/wy/26598946/flac", headerGateway.requests[0].url.encodedPath)
+        assertEquals("card-1", headerGateway.requests[0].header("X-Request-Key"))
+        assertNull(headerGateway.requests[0].url.queryParameter("key"))
+
+        val queryGateway = RecordingGateway { request, _ -> jsonResponse(request, lxOk) }
+        client(
+            FakeSettings(
+                "http://127.0.0.1:1101", customized = true, cardKey = "card-1", inQuery = true,
+            ),
+            queryGateway,
+        ).resolve(MusicPlatform.KUWO, "123", AudioQuality.HIGH)
+        assertEquals("/api/v0/url/kw/123/320k", queryGateway.requests[0].url.encodedPath)
+        assertEquals("card-1", queryGateway.requests[0].url.queryParameter("key"))
+        assertNull(queryGateway.requests[0].header("X-Request-Key"))
+    }
+
+    @Test
+    fun lxGateway_errorAudioPlaceholderRejected(): Unit = runBlocking {
+        // lx-source-next 出错时 data 是错误音频：哪怕 code 报成功也绝不交播放器
+        val gateway = RecordingGateway { request, _ ->
+            jsonResponse(
+                request,
+                """{"code":0,"data":"https://cdn.example.com/er/error.mp3","ext":{"qual":"128k"}}""",
+            )
+        }
+        val error = runCatching {
+            client(FakeSettings("http://127.0.0.1:1101", customized = true), gateway)
+                .resolve(MusicPlatform.NETEASE, "123", AudioQuality.STANDARD)
+        }.exceptionOrNull()
+        assertTrue(error is SourceError)
     }
 
     @Test

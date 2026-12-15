@@ -118,7 +118,7 @@ object LxProtocol {
             put("interval", formatInterval(song.durationMs))
             put("img", song.coverUrl.orEmpty())
             put("id", id)
-            put("songmid", id)
+            put(SensitiveStrings.qqSongmidField, id)
             put("hash", id)
             put("copyrightId", id)
             put("songId", id)
@@ -127,7 +127,7 @@ object LxProtocol {
                     "tx" -> put("songId", alt)
                     "kg" -> {
                         put("albumAudioId", alt)
-                        put("album_audio_id", alt)
+                        put(SensitiveStrings.kugouAlbumAudioIdField, alt)
                     }
                     else -> put("albumAudioId", alt)
                 }
@@ -307,7 +307,7 @@ object LxProtocol {
             obj != null -> ScriptPlayResult(
                 url = obj.stringField("url")?.takeIf { it.isNotBlank() }
                     ?: throw CustomSourceException("自定义源没有返回播放地址"),
-                ekey = listOf(SensitiveStrings.ekeyField, "qmc2_ekey")
+                ekey = listOf(SensitiveStrings.ekeyField, SensitiveStrings.qqQmc2EkeyField)
                     .firstNotNullOfOrNull { obj.stringField(it) },
                 headers = SandboxHttpPolicy.sanitizeReturnedHeaders(
                     (obj["headers"] as? JsonObject)?.entries

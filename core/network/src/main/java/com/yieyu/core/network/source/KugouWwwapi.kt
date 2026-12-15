@@ -35,14 +35,14 @@ internal object KugouWwwapi {
         uuid: String = md5Hex(UUID.randomUUID().toString()),
     ): String {
         require(encodeAlbumAudioIdOrNull(encodeAlbumAudioId) == encodeAlbumAudioId) {
-            "encode_album_audio_id 不可用，不发空值请求"
+            "${SensitiveStrings.kugouEncodeAlbumAudioIdField} 不可用，不发空值请求"
         }
         val params = linkedMapOf(
             "appid" to "1014",
             "clienttime" to clientTimeMs.toString(),
             "clientver" to "20000",
             "dfid" to dfid,
-            "encode_album_audio_id" to encodeAlbumAudioId,
+            SensitiveStrings.kugouEncodeAlbumAudioIdField to encodeAlbumAudioId,
             "mid" to mid,
             "platid" to "4",
             "srcappid" to "2919",

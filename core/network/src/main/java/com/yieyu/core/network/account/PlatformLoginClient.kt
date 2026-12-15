@@ -71,12 +71,18 @@ class PlatformLoginClient @Inject constructor(
     }
 
     override fun webLoginDomains(platform: MusicPlatform): List<String> = when (platform) {
-        MusicPlatform.NETEASE -> listOf("music.163.com", "reg.163.com", "id.163.com", "126.net")
-        MusicPlatform.QQ -> listOf("qq.com", "open.weixin.qq.com", "wx.qq.com")
+        MusicPlatform.NETEASE -> listOf(
+            SensitiveStrings.neteaseHost, SensitiveStrings.neteaseRegHost,
+            SensitiveStrings.neteaseIdHost, SensitiveStrings.netease126HostSuffix,
+        )
+        MusicPlatform.QQ -> listOf(
+            SensitiveStrings.qqHostSuffix, SensitiveStrings.weixinOpenHost,
+            SensitiveStrings.weixinWxHost,
+        )
         MusicPlatform.KUGOU -> listOf("kugou.com")
-        MusicPlatform.KUWO -> listOf("kuwo.cn")
-        MusicPlatform.JOOX -> listOf("joox.com")
-        MusicPlatform.BILIBILI -> listOf("bilibili.com", "hdslb.com")
+        MusicPlatform.KUWO -> listOf(SensitiveStrings.kuwoHostSuffix)
+        MusicPlatform.JOOX -> listOf(SensitiveStrings.jooxHostSuffix)
+        MusicPlatform.BILIBILI -> listOf(SensitiveStrings.bilibiliHostSuffix, SensitiveStrings.bilibiliHdslbHostSuffix)
         MusicPlatform.QISHUI, MusicPlatform.FANQIE -> emptyList()
     }
 
@@ -351,7 +357,7 @@ class PlatformLoginClient @Inject constructor(
             headers = buildMap {
                 session.extra["cookie"]?.takeIf { it.isNotBlank() }
                     ?.let { put("Cookie", it) }
-                put("x-ss-stub", md5Hex(body).uppercase())
+                put(SensitiveStrings.qishuiStubHeader, md5Hex(body).uppercase())
             },
             body = body,
             contentType = "application/x-www-form-urlencoded",
@@ -420,7 +426,7 @@ class PlatformLoginClient @Inject constructor(
         val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
         val host = uri.host?.lowercase() ?: return false
         return uri.scheme.equals("https", ignoreCase = true) &&
-            (host == "qishui.com" || host.endsWith(".qishui.com"))
+            (host == SensitiveStrings.qishuiHostSuffix || host.endsWith(SensitiveStrings.qishuiHostDotSuffix))
     }
 
     private suspend fun startQqQr(): QrLoginSession {
@@ -431,7 +437,7 @@ class PlatformLoginClient @Inject constructor(
             headers = mapOf("Referer" to SensitiveStrings.qqOrigin),
         )
         val qrsig = CookieHeaders.value(
-            CookieHeaders.merge(null, resp.setCookies), "qrsig",
+            CookieHeaders.merge(null, resp.setCookies), SensitiveStrings.qqQrsigField,
         )?.takeIf { resp.code == 200 && resp.body.isNotEmpty() && it.isNotBlank() }
             ?: throw PlatformLoginException(
                 "QQ 二维码生成失败（HTTP ${resp.code}），可改用跳转登录",
@@ -487,11 +493,11 @@ class PlatformLoginClient @Inject constructor(
             "POST",
             SensitiveStrings.uYQqMusicu,
             headers = mapOf("Referer" to SensitiveStrings.qqOrigin, "Cookie" to cookie),
-            body = """{"comm":{"ct":24,"cv":0},"req_0":{"module":"QQConnectLogin.LoginServer",""" +
+            body = """{"comm":{"ct":24,"cv":0},"${SensitiveStrings.qqReq0Field}":{"module":"QQConnectLogin.LoginServer",""" +
                 """"method":"QQLogin","param":{"code":"$code"}}}""",
             contentType = "application/json; charset=utf-8",
         )
-        val data = (parseJson(musicu.text)?.get("req_0") as? JsonObject)
+        val data = (parseJson(musicu.text)?.get(SensitiveStrings.qqReq0Field) as? JsonObject)
             ?.get("data") as? JsonObject
         val (musickey, uin) = listOf(
             data?.str("musickey"),
@@ -504,8 +510,8 @@ class PlatformLoginClient @Inject constructor(
         val loginCookie = CookieHeaders.format(
             CookieHeaders.parse(cookie) + mapOf(
                 "uin" to "o$uin",
-                "qm_keyst" to musickey,
-                "qqmusic_key" to musickey,
+                SensitiveStrings.qqQmKeystField to musickey,
+                SensitiveStrings.qqMusicKeyField to musickey,
             ),
         )
         store.save(

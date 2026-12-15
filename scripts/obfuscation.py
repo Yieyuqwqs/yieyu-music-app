@@ -131,7 +131,9 @@ def kotlin_literals(text):
             j = text.find("*/", i)
             i = len(text) if j < 0 else j + 2
         elif text.startswith('"""', i):
+            # raw string 内容同样进 dex，URL/敏感串藏这里也算明文，照扫
             j = text.find('"""', i + 3)
+            out.append(text[i + 3:len(text) if j < 0 else j])
             i = len(text) if j < 0 else j + 3
         elif text[i] == '"':
             j = i + 1
@@ -166,13 +168,20 @@ def unclassified_urls(root=ROOT):
                     at = literal.find(scheme)
                     while at >= 0:
                         rest = literal[at + len(scheme):]
-                        host = rest.split("/")[0].split("$")[0].split("?")[0]
+                        host = (rest.split("/")[0].split("?")[0]
+                                .split("#")[0].split('"')[0])
                         url = literal[at:]
+                        # 具体 host 才算明文 URL：动态拼装（$host）与文案里
+                        # 提及 scheme（host 含空格/中文）不是可达地址，不误红；
+                        # 无点内网名（https://intranet/…）同样是具体地址，照红。
+                        concrete = bool(host) and all(
+                            c.isascii() and (c.isalnum() or c in "-.:[]%_")
+                            for c in host
+                        )
                         known = (
-                            not host or "." not in host
+                            not concrete
                             or any(url.startswith(v) for v in values)
                             or any(url.startswith(p) for p in PUBLIC_URL_PREFIXES)
-                            or any(p in literal for p in PUBLIC_URL_PREFIXES)
                         )
                         if not known:
                             offenders.append(

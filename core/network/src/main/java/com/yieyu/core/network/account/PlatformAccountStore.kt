@@ -9,6 +9,7 @@ import com.yieyu.core.domain.repository.CredentialUse
 import com.yieyu.core.domain.repository.MusicPlatform
 import com.yieyu.core.domain.repository.PlatformAccount
 import com.yieyu.core.domain.repository.PlatformAccountState
+import com.yieyu.core.domain.util.SensitiveStrings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -253,26 +254,29 @@ class PlatformAccountStore @Inject constructor(
         /** cookie 可发往的域名后缀（平台自有域名）。注意不含解析网关与任何 CDN；
          * QQ 的 musickey 走 musicu 请求体，这里的 cookie 头只是给 y.qq.com 系接口的补充。 */
         val COOKIE_HOST_SUFFIXES: Map<MusicPlatform, List<String>> = mapOf(
-            MusicPlatform.NETEASE to listOf("music.163.com"),
-            MusicPlatform.QQ to listOf("y.qq.com"),
+            MusicPlatform.NETEASE to listOf(SensitiveStrings.neteaseHost),
+            MusicPlatform.QQ to listOf(SensitiveStrings.qqMusicHost),
             MusicPlatform.KUGOU to listOf("kugou.com"),
-            MusicPlatform.KUWO to listOf("kuwo.cn"),
-            MusicPlatform.JOOX to listOf("joox.com"),
-            MusicPlatform.QISHUI to listOf("qishui.com"),
-            MusicPlatform.BILIBILI to listOf("bilibili.com"),
+            MusicPlatform.KUWO to listOf(SensitiveStrings.kuwoHostSuffix),
+            MusicPlatform.JOOX to listOf(SensitiveStrings.jooxHostSuffix),
+            MusicPlatform.QISHUI to listOf(SensitiveStrings.qishuiHostSuffix),
+            MusicPlatform.BILIBILI to listOf(SensitiveStrings.bilibiliHostSuffix),
         )
 
         /** 各平台登录关键 cookie（任一存在即视为已登录） */
         val LOGIN_COOKIE_NAMES: Map<MusicPlatform, List<String>> = mapOf(
-            MusicPlatform.NETEASE to listOf("MUSIC_U"),
-            MusicPlatform.QQ to listOf("qm_keyst", "qqmusic_key"),
-            MusicPlatform.KUGOU to listOf("KuGoo", "token"),
+            MusicPlatform.NETEASE to listOf(SensitiveStrings.neteaseMusicUField),
+            MusicPlatform.QQ to listOf(SensitiveStrings.qqQmKeystField, SensitiveStrings.qqMusicKeyField),
+            MusicPlatform.KUGOU to listOf(SensitiveStrings.kugouKuGooField, "token"),
             MusicPlatform.KUWO to listOf("userid"),
             MusicPlatform.JOOX to listOf("session_key", "wmid"),
             // 汽水确认后下发的可能是 sessionid_ss 一组（同源 passport 实测形态），
             // 只认 sessionid 会把已登录误判成没拿到 cookie
-            MusicPlatform.QISHUI to listOf("sessionid", "sessionid_ss", "sid_tt", "sid_guard"),
-            MusicPlatform.BILIBILI to listOf("SESSDATA"),
+            MusicPlatform.QISHUI to listOf(
+                "sessionid", SensitiveStrings.qishuiSessionidSsField,
+                SensitiveStrings.qishuiSidTtField, SensitiveStrings.qishuiSidGuardField,
+            ),
+            MusicPlatform.BILIBILI to listOf(SensitiveStrings.bilibiliSessdataField),
         )
 
         fun hasLoginCookie(platform: MusicPlatform, cookieHeader: String): Boolean {

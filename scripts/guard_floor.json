@@ -1,6 +1,6 @@
 {
-  "python_tests": 289,
-  "python_asserts": 1243,
+  "python_tests": 290,
+  "python_asserts": 1251,
   "kotlin_tests": 1495,
-  "kotlin_asserts": 5897
+  "kotlin_asserts": 5902
 }

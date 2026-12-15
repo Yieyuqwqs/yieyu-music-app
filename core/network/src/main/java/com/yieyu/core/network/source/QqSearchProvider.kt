@@ -54,8 +54,8 @@ class QqSearchProvider @Inject constructor(
             platform, com.yieyu.core.domain.repository.CredentialPurpose.SYNC_PLAYLISTS,
         ) ?: return null
         val musickey = com.yieyu.core.network.account.CookieHeaders
-            .value(cookie, "qm_keyst")
-            ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "qqmusic_key")
+            .value(cookie, SensitiveStrings.qqQmKeystField)
+            ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, SensitiveStrings.qqMusicKeyField)
             ?: return null
         val uin = accountStore.extra(platform, "uin")
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "uin")
@@ -69,7 +69,7 @@ class QqSearchProvider @Inject constructor(
                 put("uin", uin)
                 put(SensitiveStrings.authstField, musickey)
             })
-            put("req_0", kotlinx.serialization.json.buildJsonObject {
+            put(SensitiveStrings.qqReq0Field, kotlinx.serialization.json.buildJsonObject {
                 put("module", "music.search.SearchCgiService")
                 put("method", "DoSearchForQQMusicDesktop")
                 put("param", kotlinx.serialization.json.buildJsonObject {
@@ -171,7 +171,7 @@ internal fun parseQqLyric(root: JsonObject): PlatformLyric? {
 
 /** musicu 全量搜索解析（登录态）。 */
 internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
-    val req = (root["req_0"] as? JsonObject)
+    val req = (root[SensitiveStrings.qqReq0Field] as? JsonObject)
         ?.takeIf { (root.int("code") ?: 0) == 0 } ?: return null
     val data = (req["data"] as? JsonObject)
         ?.takeIf { (req.int("code") ?: 0) == 0 } ?: return null

@@ -3,6 +3,7 @@ package com.yieyu.core.customsource
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
 import com.yieyu.core.domain.util.LogRedactor
+import com.yieyu.core.domain.util.SensitiveStrings
 import com.yieyu.core.domain.util.asBit
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -337,9 +338,7 @@ class ScriptHealthProber(
 
         /** 一次探活总预算（跨重定向跳共享）：诊断路径有界，不拖设置页 */
         const val TOTAL_BUDGET_MS = 20_000L
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+        private val USER_AGENT: String get() = SensitiveStrings.mobileChromeProbeUserAgent
     }
 }
 

@@ -280,8 +280,10 @@ object SourceProtocol {
     fun qualityOf(word: String?, fallback: AudioQuality): AudioQuality =
         when (word?.trim()?.lowercase()) {
             // 与档位 apiValue 同名的词直接引用 apiValue，不再各写一份
-            "master", "zhenpin", AudioQuality.MASTER.apiValue -> AudioQuality.MASTER
-            "flac24bit", AudioQuality.FLAC_24BIT.apiValue, "fl24", "hi_res", "lossless_24bit" ->
+            // lx-source-next 的 dolby/atmos/sky 是 VIP/SVIP 空间音频档，归最高档
+            "master", "zhenpin", "dolby", "atmos", "sky", AudioQuality.MASTER.apiValue ->
+                AudioQuality.MASTER
+            "flac24bit", AudioQuality.FLAC_24BIT.apiValue, "fl24", "hires", "hi_res", "lossless_24bit" ->
                 AudioQuality.FLAC_24BIT
             "flac", AudioQuality.FLAC.apiValue, "sq" -> AudioQuality.FLAC
             "320k", "192k", "hq", AudioQuality.HIGH.apiValue -> AudioQuality.HIGH

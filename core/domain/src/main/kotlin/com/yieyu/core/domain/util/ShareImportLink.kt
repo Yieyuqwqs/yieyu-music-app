@@ -18,10 +18,10 @@ sealed interface ShareImportLink {
 object ShareImportLinkParser {
 
     /** 番茄分享短链域名 */
-    const val FANQIE_SHORT_HOST = "novelfm.com"
+    val FANQIE_SHORT_HOST: String get() = SensitiveStrings.fanqieNovelHostSuffix
 
     /** 番茄分享落地页域名 */
-    const val FANQIE_PAGE_HOST = "changdunovel.com"
+    val FANQIE_PAGE_HOST: String get() = SensitiveStrings.fanqieChangduHostSuffix
 
 
     fun parse(raw: String): ShareImportLink {
