@@ -231,17 +231,18 @@ def check(apk, mapping):
 def compare(apk_a, map_a, apk_b, map_b):
     entries = load_inventory()
     strings_a, strings_b = apk_strings(apk_a), apk_strings(apk_b)
+    # mapping 只解析一次：逐类重解析 MB 级文件是 O(n^2)，CI 漂移步会挂死
+    pairs_a = parse_mapping(map_a)
     kept = {
         "L" + name.replace(".", "/") + ";"
-        for name in parse_mapping(map_a)
-        if parse_mapping(map_a)[name] == name
+        for name, obf in pairs_a.items() if obf == name
     }
     classes_a = class_descriptors(strings_a) - kept
     classes_b = class_descriptors(strings_b) - kept
     class_report = compare_string_sets(classes_a, classes_b)
     cipher_a = cipher_candidates(strings_a, entries)
     cipher_b = cipher_candidates(strings_b, entries)
-    targets_a = set(parse_mapping(map_a).values())
+    targets_a = set(pairs_a.values())
     targets_b = set(parse_mapping(map_b).values())
     target_report = compare_string_sets(targets_a, targets_b)
     report = {
