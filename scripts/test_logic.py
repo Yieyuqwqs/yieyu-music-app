@@ -5785,6 +5785,23 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
         self.assertIn("kYieyuGfShares", header)
         self.assertIn("kYieyuGfBasis", header)
         self.assertNotEqual(header, other)
+        # 真机拼错根因：引号 include 先搜源文件同目录，占位 key_share.h
+        # 抢在生成头前，native 半边全假、敏感串解密全乱。占位头禁存。
+        self.assertFalse(
+            (ROOT / "core/native/src/main/cpp/key_share.h").exists())
+        # 全链真值自验：MBA 表达式求值→密文→双半边解密→清单真值，
+        # 网易搜索地址逐字对上，拼错一位先红。
+        dex_half, native_half = obf.key_shares("seed-a", "c1")
+        for name in ("neteaseOrigin", "neteaseSearchGet", "neteaseOriginSlash"):
+            entry = next(e for e in obf.load_inventory(ROOT) if e["name"] == name)
+            cipher = bytes.fromhex(obf.encrypt_value("seed-a", "c1", entry["value"]))
+            exprs = obf.polymorphic_exprs("seed-a", "c1", name, cipher)
+            self.assertEqual(len(exprs), len(cipher))
+            self.assertEqual(obf.decrypt_value("seed-a", "c1", cipher.hex()),
+                             entry["value"])
+        self.assertEqual(
+            obf.gf_reconstruct(obf.gf_shares("seed-a", "c1", native_half)),
+            native_half)
         jni = src_of(ROOT / "core/native/src/main/cpp/security_jni.cpp")
         self.assertIn("gf_mul", jni)
         self.assertIn("kYieyuGfBasis", jni)
