@@ -31,15 +31,10 @@ class NativeMetronome(
     }
 
     fun setParams(bpm: Float, beatsPerBar: Int, accentMask: Int, volume: Float): Boolean {
-        if (!bpm.isFinite() || !volume.isFinite()) return false
+        val safeBpm = bpm.finiteCoercedOrNull(MIN_BPM, MAX_BPM) ?: return false
+        val safeVolume = volume.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle {
-            nativeSetParams(
-                it,
-                bpm.coerceIn(MIN_BPM, MAX_BPM),
-                beatsPerBar.coerceIn(1, 12),
-                accentMask,
-                volume.coerceIn(0f, 1f),
-            ) == 1
+            nativeSetParams(it, safeBpm, beatsPerBar.coerceIn(1, 12), accentMask, safeVolume) == 1
         } == true
     }
 
@@ -47,16 +42,15 @@ class NativeMetronome(
     fun stop(): Boolean = guard.withHandle { nativeStop(it) } != null
 
     /** 渲染 [frames] 帧到 [out]（长度须 >= frames*channels）；返回帧数 */
-    fun render(out: ShortArray, frames: Int): Int {
-        if (frames <= 0 || out.size < frames * channels) return 0
-        return guard.withHandle { nativeRender(it, out, frames) } ?: 0
-    }
+    fun render(out: ShortArray, frames: Int): Int =
+        (frames > 0 && out.size >= frames * channels).whenValid(0) {
+            guard.withHandle { nativeRender(it, out, frames) } ?: 0
+        }
 
     fun beatState(): BeatState? {
         val out = FloatArray(3)
         val ok = guard.withHandle { nativeBeatState(it, out) } != null
-        if (!ok) return null
-        return BeatState(out[0].toInt(), out[1], out[2].toLong())
+        return ok.takeIf { it }?.let { BeatState(out[0].toInt(), out[1], out[2].toLong()) }
     }
 
     override fun close() = guard.close()

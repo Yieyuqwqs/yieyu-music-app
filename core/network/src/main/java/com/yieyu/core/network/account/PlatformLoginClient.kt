@@ -86,9 +86,10 @@ class PlatformLoginClient @Inject constructor(
         platform: MusicPlatform,
         cookieHeader: String,
     ): PlatformAccount {
-        if (!hasLoginCookie(platform, cookieHeader)) {
-            throw PlatformLoginException("还没检测到${platform.label}登录状态，请在官方页面完成登录后再点完成")
-        }
+        cookieHeader.takeIf { hasLoginCookie(platform, it) }
+            ?: throw PlatformLoginException(
+                "还没检测到${platform.label}登录状态，请在官方页面完成登录后再点完成",
+            )
         var cookie = CookieHeaders.format(CookieHeaders.parse(cookieHeader))
         val extras = mutableMapOf<String, String>()
         when (platform) {
@@ -138,11 +139,8 @@ class PlatformLoginClient @Inject constructor(
             MusicPlatform.BILIBILI,
         )
         val data = root?.get("data") as? JsonObject
-        val url = data?.str("url")
-        val key = data?.str("qrcode_key")
-        if (url.isNullOrBlank() || key.isNullOrBlank()) {
-            throw PlatformLoginException("哔哩哔哩二维码生成失败，请稍后重试")
-        }
+        val (url, key) = listOf(data?.str("url"), data?.str("qrcode_key"))
+            .nonBlankPairOrThrow("哔哩哔哩二维码生成失败，请稍后重试")
         return QrLoginSession(MusicPlatform.BILIBILI, url, null, key)
     }
 
@@ -161,9 +159,10 @@ class PlatformLoginClient @Inject constructor(
             86038 -> QrPollResult.Expired
             0 -> {
                 val cookie = CookieHeaders.merge(null, resp.setCookies)
-                if (!hasLoginCookie(MusicPlatform.BILIBILI, cookie)) {
-                    return QrPollResult.Failed("哔哩哔哩已确认，但没拿到登录 cookie，请重试")
-                }
+                    .takeIf { hasLoginCookie(MusicPlatform.BILIBILI, it) }
+                    ?: return QrPollResult.Failed(
+                        "哔哩哔哩已确认，但没拿到登录 cookie，请重试",
+                    )
                 store.save(MusicPlatform.BILIBILI, cookie, nickname = null)
                 runCatching { refreshAccount(MusicPlatform.BILIBILI) }
                 QrPollResult.Success(store.account(MusicPlatform.BILIBILI))
@@ -182,10 +181,9 @@ class PlatformLoginClient @Inject constructor(
             contentType = "application/x-www-form-urlencoded",
         )
         val root = parseJson(resp.text)
-        val unikey = root?.str("unikey")
-        if (unikey.isNullOrBlank()) {
-            throw PlatformLoginException("网易云二维码生成失败（code=${root?.int("code")}），请稍后重试")
-        }
+        val unikey = root?.str("unikey").nonBlankOrThrow(
+            "网易云二维码生成失败（code=${root?.int("code")}），请稍后重试",
+        )
         return QrLoginSession(
             platform = MusicPlatform.NETEASE,
             qrContent = "https://music.163.com/login?codekey=$unikey",
@@ -214,9 +212,10 @@ class PlatformLoginClient @Inject constructor(
                 val cookie = withNeteaseFingerprint(
                     CookieHeaders.merge(session.extra["cookie"], resp.setCookies),
                 )
-                if (!hasLoginCookie(MusicPlatform.NETEASE, cookie)) {
-                    return QrPollResult.Failed("网易云已确认，但没拿到登录 cookie，请重试")
-                }
+                cookie.takeIf { hasLoginCookie(MusicPlatform.NETEASE, it) }
+                    ?: return QrPollResult.Failed(
+                        "网易云已确认，但没拿到登录 cookie，请重试",
+                    )
                 store.save(
                     MusicPlatform.NETEASE,
                     cookie,
@@ -236,13 +235,10 @@ class PlatformLoginClient @Inject constructor(
             MusicPlatform.KUGOU,
         )
         val data = root?.get("data") as? JsonObject
-        val qr = data?.str("qrcode") ?: data?.str("url")
-        if (qr.isNullOrBlank()) {
-            throw PlatformLoginException(
-                "酷狗二维码生成被服务端拒绝（error_code=${root?.int("error_code")}），" +
-                    "可改用跳转登录",
-            )
-        }
+        val qr = (data?.str("qrcode") ?: data?.str("url")).nonBlankOrThrow(
+            "酷狗二维码生成被服务端拒绝（error_code=${root?.int("error_code")}），" +
+                "可改用跳转登录",
+        )
         return QrLoginSession(
             platform = MusicPlatform.KUGOU,
             qrContent = qr,
@@ -265,11 +261,13 @@ class PlatformLoginClient @Inject constructor(
             2 -> QrPollResult.Scanned
             0 -> QrPollResult.Expired
             4 -> {
-                val token = data?.str("token")
-                val userid = data?.str("userid") ?: data?.long("userid")?.toString()
-                if (token.isNullOrBlank() || userid.isNullOrBlank()) {
-                    return QrPollResult.Failed("酷狗已确认，但没拿到 token，请改用跳转登录")
-                }
+                val (token, userid) = listOf(
+                    data?.str("token"),
+                    data?.str("userid") ?: data?.long("userid")?.toString(),
+                ).nonBlankPairOrNull()
+                    ?: return QrPollResult.Failed(
+                        "酷狗已确认，但没拿到 token，请改用跳转登录",
+                    )
                 val cookie = CookieHeaders.format(
                     mapOf("token" to token, "userid" to userid),
                 )
@@ -305,32 +303,32 @@ class PlatformLoginClient @Inject constructor(
                 "&next=${PlatformHttp.encode(QISHUI_PASSPORT_NEXT)}" +
                 "&need_logo=false&need_short_url=false",
         )
-        if (resp.code !in 200..299) {
-            throw PlatformLoginException("汽水二维码生成失败（HTTP ${resp.code}），请稍后重试")
-        }
+        resp.code.takeIf { it in 200..299 }
+            ?: throw PlatformLoginException(
+                "汽水二维码生成失败（HTTP ${resp.code}），请稍后重试",
+            )
         val data = parseJson(resp.text)?.get("data") as? JsonObject
         val errorCode = data?.int("error_code")
         // 二维码内容用服务端下发的 qrcode_index_url 原样（官方扫码地址）；
         // data.qrcode 是 base64 PNG，不当文本编码
         val qr = data?.str("qrcode_index_url")?.takeIf { it.isNotBlank() }
         val token = data?.str("token")?.takeIf { it.isNotBlank() }
-        if (qr == null || token == null) {
-            val desc = data?.str("description")?.takeIf { it.isNotBlank() }
-            throw PlatformLoginException(
+        val (qrContent, qrToken) = listOf(qr, token).nonBlankPairOrNull()
+            ?: throw PlatformLoginException(
                 "汽水扫码被服务端拒绝" +
-                    (if (errorCode != null) "（error_code=$errorCode）" else "") +
-                    (if (desc != null) "：$desc" else "，请稍后重试"),
+                    errorCode?.let { "（error_code=$it）" }.orEmpty() +
+                    (data?.str("description")?.takeIf { it.isNotBlank() }
+                        ?.let { "：$it" } ?: "，请稍后重试"),
             )
-        }
         return QrLoginSession(
             platform = MusicPlatform.QISHUI,
-            qrContent = qr,
+            qrContent = qrContent,
             qrPng = null,
-            token = token,
+            token = qrToken,
             extra = mapOf(
                 // passport_csrf_token 等会话 cookie 必须带到轮询/确认收尾
                 "cookie" to CookieHeaders.merge(null, resp.setCookies),
-                "is_frontier" to (data.bool("is_frontier") ?: false).toString(),
+                "is_frontier" to (data?.bool("is_frontier") ?: false).toString(),
             ),
         )
     }
@@ -409,9 +407,10 @@ class PlatformLoginClient @Inject constructor(
             redirect = resp.header("Location")?.takeIf { it.isNotBlank() }
             hops++
         }
-        if (!hasLoginCookie(MusicPlatform.QISHUI, cookie)) {
-            return QrPollResult.Failed("汽水已确认，但没拿到登录 cookie，请重新扫码")
-        }
+        cookie.takeIf { hasLoginCookie(MusicPlatform.QISHUI, it) }
+            ?: return QrPollResult.Failed(
+                "汽水已确认，但没拿到登录 cookie，请重新扫码",
+            )
         store.save(MusicPlatform.QISHUI, cookie, nickname = null)
         return QrPollResult.Success(store.account(MusicPlatform.QISHUI))
     }
@@ -432,10 +431,10 @@ class PlatformLoginClient @Inject constructor(
         )
         val qrsig = CookieHeaders.value(
             CookieHeaders.merge(null, resp.setCookies), "qrsig",
-        )
-        if (resp.code != 200 || resp.body.isEmpty() || qrsig.isNullOrBlank()) {
-            throw PlatformLoginException("QQ 二维码生成失败（HTTP ${resp.code}），可改用跳转登录")
-        }
+        )?.takeIf { resp.code == 200 && resp.body.isNotEmpty() && it.isNotBlank() }
+            ?: throw PlatformLoginException(
+                "QQ 二维码生成失败（HTTP ${resp.code}），可改用跳转登录",
+            )
         return QrLoginSession(MusicPlatform.QQ, null, resp.body, qrsig)
     }
 
@@ -466,7 +465,8 @@ class PlatformLoginClient @Inject constructor(
 
     /** ptlogin 成功后：check_sig 拿 p_skey → OAuth 换 code → musicu 换 musickey */
     private suspend fun finishQqLogin(parsed: PtuiResult): QrPollResult {
-        if (parsed.url.isBlank()) return QrPollResult.Failed("QQ 登录回调缺少跳转地址")
+        parsed.url.takeIf { it.isNotBlank() }
+            ?: return QrPollResult.Failed("QQ 登录回调缺少跳转地址")
         val sigResp = raw("GET", parsed.url, headers = mapOf("Referer" to "https://y.qq.com/"))
         var cookie = CookieHeaders.merge(null, sigResp.setCookies)
         val authResp = raw(
@@ -492,12 +492,14 @@ class PlatformLoginClient @Inject constructor(
         )
         val data = (parseJson(musicu.text)?.get("req_0") as? JsonObject)
             ?.get("data") as? JsonObject
-        val musickey = data?.str("musickey")
-        val uin = data?.str("musicid") ?: data?.long("musicid")?.toString()
-            ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
-        if (musickey.isNullOrBlank() || uin.isNullOrBlank()) {
-            return QrPollResult.Failed("QQ 已扫码，但换 musickey 失败，可改用跳转登录")
-        }
+        val (musickey, uin) = listOf(
+            data?.str("musickey"),
+            data?.str("musicid") ?: data?.long("musicid")?.toString()
+                ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o"),
+        ).nonBlankPairOrNull()
+            ?: return QrPollResult.Failed(
+                "QQ 已扫码，但换 musickey 失败，可改用跳转登录",
+            )
         val loginCookie = CookieHeaders.format(
             CookieHeaders.parse(cookie) + mapOf(
                 "uin" to "o$uin",
@@ -565,12 +567,12 @@ class PlatformLoginClient @Inject constructor(
                 MusicPlatform.QQ -> {
                     val uin = store.extra(platform, "uin")
                         ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
-                    if (!uin.isNullOrBlank()) {
+                    uin?.takeIf { it.isNotBlank() }?.let { uinValue ->
                         val root = getJson(
                             "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg" +
                                 "?format=json&inCharset=utf8&outCharset=utf-8&notice=0" +
                                 "&platform=yqq.json&needNewCode=0&cid=205360838&ct=20" +
-                                "&userid=$uin&reqfrom=1&reqtype=0",
+                                "&userid=$uinValue&reqfrom=1&reqtype=0",
                             platform,
                             headers = mapOf(
                                 "Referer" to "https://y.qq.com/",
@@ -579,8 +581,8 @@ class PlatformLoginClient @Inject constructor(
                         )
                         val nick = ((root?.get("data") as? JsonObject)
                             ?.get("creator") as? JsonObject)?.str("nick")
-                        if (!nick.isNullOrBlank()) {
-                            store.updateProfile(platform, nickname = nick)
+                        nick?.takeIf { it.isNotBlank() }?.let {
+                            store.updateProfile(platform, nickname = it)
                         }
                         // QQ 探活接口语义不稳，只回填昵称，不据此判过期
                     }
@@ -610,9 +612,8 @@ class PlatformLoginClient @Inject constructor(
         }
 
     private fun loggedInCookie(platform: MusicPlatform): String {
-        if (!store.account(platform).isLoggedIn) {
-            throw PlatformLoginException("还没登录${platform.label}")
-        }
+        store.account(platform).takeIf { it.isLoggedIn }
+            ?: throw PlatformLoginException("还没登录${platform.label}")
         // 同步歌单只用被允许同步的凭据：用途关掉如实报错，不偷偷用
         return store.cookieForPurpose(platform, CredentialPurpose.SYNC_PLAYLISTS)
             ?: throw PlatformLoginException(
@@ -647,27 +648,23 @@ class PlatformLoginClient @Inject constructor(
             )
             playlists += parseQqProfilePlaylists(profile)
         }
-        val distinct = playlists.distinctBy { it.id }
-        if (distinct.isEmpty()) {
-            throw PlatformLoginException(
+        return playlists.distinctBy { it.id }.takeIf { it.isNotEmpty() }
+            ?: throw PlatformLoginException(
                 "QQ 个人歌单没拉到（code=${created?.int("code")}），登录可能已过期，请重新登录",
             )
-        }
-        return distinct
     }
 
     /** 酷狗个人歌单：gateway 云歌单 get_all_list（签名协议）。匿名实测 error_code=20010；
      * 带 userid+token 待真机验证，服务端拒绝时把 error_code 如实给用户。 */
     private suspend fun kugouMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.KUGOU)
-        val userid = store.extra(MusicPlatform.KUGOU, "userid")
-            ?: CookieHeaders.value(cookie, "userid")
-        val token = CookieHeaders.value(cookie, "token")
-        if (userid.isNullOrBlank() || token.isNullOrBlank()) {
-            throw PlatformLoginException(
-                "酷狗登录信息不完整（缺 userid/token），请重新登录（扫码登录信息最全）",
-            )
-        }
+        val (userid, token) = listOf(
+            store.extra(MusicPlatform.KUGOU, "userid")
+                ?: CookieHeaders.value(cookie, "userid"),
+            CookieHeaders.value(cookie, "token"),
+        ).nonBlankPairOrThrow(
+            "酷狗登录信息不完整（缺 userid/token），请重新登录（扫码登录信息最全）",
+        )
         val root = getJson(
             com.yieyu.core.network.source.KugouGateway.signedUrl(
                 "/v7/get_all_list", userid, token,
@@ -692,7 +689,7 @@ class PlatformLoginClient @Inject constructor(
             headers = buildMap {
                 put("Referer", "https://www.kuwo.cn/")
                 put("Cookie", cookie)
-                if (!csrf.isNullOrBlank()) put("csrf", csrf)
+                csrf?.takeIf { it.isNotBlank() }?.let { put("csrf", it) }
             },
         )
         return parseKuwoMyPlaylists(root)
@@ -707,33 +704,34 @@ class PlatformLoginClient @Inject constructor(
     private suspend fun bilibiliMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.BILIBILI)
         val headers = mapOf("Referer" to "https://space.bilibili.com/", "Cookie" to cookie)
-        var mid = store.extra(MusicPlatform.BILIBILI, "mid")
-        if (mid.isNullOrBlank()) {
-            val nav = getJson(
-                "https://api.bilibili.com/x/web-interface/nav",
-                MusicPlatform.BILIBILI,
-                headers = headers,
-            )
-            val data = nav?.get("data") as? JsonObject
-            mid = data?.long("mid")?.toString()
-            if (!mid.isNullOrBlank()) {
-                store.updateProfile(
+        // mid 候选：存档优先，缺了走 nav 接口并回填存档
+        val mid = store.extra(MusicPlatform.BILIBILI, "mid")
+            ?.takeIf { it.isNotBlank() }
+            ?: run {
+                val nav = getJson(
+                    "https://api.bilibili.com/x/web-interface/nav",
                     MusicPlatform.BILIBILI,
-                    nickname = data?.str("uname"),
-                    extras = mapOf("mid" to mid),
+                    headers = headers,
                 )
+                val data = nav?.get("data") as? JsonObject
+                data?.long("mid")?.toString()?.takeIf { it.isNotBlank() }
+                    ?.also { midValue ->
+                        store.updateProfile(
+                            MusicPlatform.BILIBILI,
+                            nickname = data?.str("uname"),
+                            extras = mapOf("mid" to midValue),
+                        )
+                    }
             }
-        }
-        if (mid.isNullOrBlank()) {
-            throw PlatformLoginException("没拿到哔哩账号 id，登录可能已过期，请重新登录")
-        }
+            ?: throw PlatformLoginException(
+                "没拿到哔哩账号 id，登录可能已过期，请重新登录",
+            )
         val root = getJson(
             "https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=$mid",
             MusicPlatform.BILIBILI,
             headers = headers,
         )
-        val code = root?.int("code")
-        if (code != null && code != 0) {
+        root?.int("code")?.takeIf { it != 0 }?.let { code ->
             throw PlatformLoginException(
                 "哔哩收藏夹拉取被拒绝（code=$code），登录可能已过期",
             )
@@ -760,21 +758,23 @@ class PlatformLoginClient @Inject constructor(
                 pn++
             }
         }.onFailure { e ->
-            if (e is kotlinx.coroutines.CancellationException) throw e
+            (e as? kotlinx.coroutines.CancellationException)?.let { throw it }
         }
         return playlists.distinctBy { it.id }
     }
 
     private suspend fun neteaseMyPlaylists(): List<OnlinePlaylist> {
         val cookie = loggedInCookie(MusicPlatform.NETEASE)
-        var uid = store.extra(MusicPlatform.NETEASE, "uid")
-        if (uid.isNullOrBlank()) {
-            refreshAccount(MusicPlatform.NETEASE)
-            uid = store.extra(MusicPlatform.NETEASE, "uid")
-        }
-        if (uid.isNullOrBlank()) {
-            throw PlatformLoginException("没拿到网易云账号 id，登录可能已过期，请重新登录")
-        }
+        val uid = store.extra(MusicPlatform.NETEASE, "uid")
+            ?.takeIf { it.isNotBlank() }
+            ?: run {
+                refreshAccount(MusicPlatform.NETEASE)
+                store.extra(MusicPlatform.NETEASE, "uid")
+                    ?.takeIf { it.isNotBlank() }
+            }
+            ?: throw PlatformLoginException(
+                "没拿到网易云账号 id，登录可能已过期，请重新登录",
+            )
         val root = getJson(
             "https://music.163.com/api/user/playlist?uid=$uid&limit=100&offset=0",
             MusicPlatform.NETEASE,
@@ -783,8 +783,10 @@ class PlatformLoginClient @Inject constructor(
                 "Cookie" to withNeteaseFingerprint(cookie),
             ),
         ) ?: throw PlatformLoginException("网易云歌单接口返回异常")
-        if (root.int("code") != null && root.int("code") != 200) {
-            throw PlatformLoginException("网易云歌单拉取失败（code=${root.int("code")}），登录可能已过期")
+        root.int("code")?.takeIf { it != 200 }?.let { code ->
+            throw PlatformLoginException(
+                "网易云歌单拉取失败（code=$code），登录可能已过期",
+            )
         }
         return parseNeteaseMyPlaylists(root)
     }
@@ -832,9 +834,8 @@ class PlatformLoginClient @Inject constructor(
         headers: Map<String, String> = emptyMap(),
     ): JsonObject? {
         val resp = raw("GET", url, headers = headers)
-        if (resp.code !in 200..299) {
-            throw PlatformLoginException("${platform.label}接口 HTTP ${resp.code}")
-        }
+        resp.code.takeIf { it in 200..299 }
+            ?: throw PlatformLoginException("${platform.label}接口 HTTP ${resp.code}")
         return parseJson(resp.text)
     }
 
@@ -935,13 +936,8 @@ internal fun md5Hex(text: String): String =
         .joinToString("") { "%02x".format(it) }
 
 /** QQ ptlogin 的 ptqrtoken 算法（hash33） */
-internal fun hash33(qrsig: String): Int {
-    var hash = 0
-    for (ch in qrsig) {
-        hash += (hash shl 5) + ch.code
-    }
-    return hash and 0x7fffffff
-}
+internal fun hash33(qrsig: String): Int =
+    qrsig.fold(0) { hash, ch -> hash + (hash shl 5) + ch.code } and 0x7fffffff
 
 internal data class PtuiResult(
     val code: String,
@@ -955,7 +951,7 @@ internal fun parsePtuiCallback(text: String): PtuiResult? {
     val body = ptuiCallbackBody(text) ?: return null
     val args = quotedArgs(body)
         .map { it.replace("\\'", "'") }
-    if (args.isEmpty()) return null
+        .takeIf { it.isNotEmpty() } ?: return null
     return PtuiResult(
         code = args.getOrElse(0) { "" },
         url = args.getOrElse(2) { "" },
@@ -985,8 +981,9 @@ internal fun parseNeteaseMyPlaylists(root: JsonObject): List<OnlinePlaylist> {
 
 /** QQ 自建歌单（fcg_user_created_diss）：data.disslist[]，dissid 才是导入认的 id */
 internal fun parseQqMyPlaylists(root: JsonObject?): List<OnlinePlaylist> {
-    if (root == null || (root.int("code") ?: 0) != 0) return emptyList()
-    val list = ((root["data"] as? JsonObject)?.get("disslist") as? JsonArray).orEmpty()
+    val list = root?.takeIf { (it.int("code") ?: 0) == 0 }
+        ?.let { ((it["data"] as? JsonObject)?.get("disslist") as? JsonArray).orEmpty() }
+        ?: return emptyList()
     return list.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
         val id = item.str("dissid")?.takeIf { it.isNotBlank() && it != "0" }
@@ -1005,8 +1002,9 @@ internal fun parseQqMyPlaylists(root: JsonObject?): List<OnlinePlaylist> {
 
 /** QQ 收藏歌单（profile homepage）：data.mydiss.list[]，只收带 dissid 的 */
 internal fun parseQqProfilePlaylists(root: JsonObject?): List<OnlinePlaylist> {
-    if (root == null || (root.int("code") ?: 0) != 0) return emptyList()
-    val mydiss = ((root["data"] as? JsonObject)?.get("mydiss") as? JsonObject)
+    val mydiss = root?.takeIf { (it.int("code") ?: 0) == 0 }
+        ?.let { (it["data"] as? JsonObject)?.get("mydiss") as? JsonObject }
+        ?: return emptyList()
     val list = (mydiss?.get("list") as? JsonArray).orEmpty()
     return list.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -1030,8 +1028,8 @@ internal fun parseQqProfilePlaylists(root: JsonObject?): List<OnlinePlaylist> {
 /** 酷狗个人歌单（gateway get_all_list，待真机验证）：data.info[]，
  * listid/name/count；is_def 标记默认歌单（我喜欢）。 */
 internal fun parseKugouMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
-    if (root == null || root.int("status") != 1) return null
-    val data = root["data"] as? JsonObject ?: return null
+    val data = root?.takeIf { it.int("status") == 1 }
+        ?.let { it["data"] as? JsonObject } ?: return null
     val info = ((data["info"] as? JsonArray) ?: (data["list"] as? JsonArray)).orEmpty()
     return info.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -1052,10 +1050,9 @@ internal fun parseKugouMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
 /** 酷我个人歌单（www api myPlayList，待真机验证）：
  * success=true 时 data 为数组或 data.list[]，id/name/musicNum。 */
 internal fun parseKuwoMyPlaylists(root: JsonObject?): List<OnlinePlaylist>? {
-    if (root == null) return null
-    val success = (root["success"] as? kotlinx.serialization.json.JsonPrimitive)?.content
-    if (success != "true") return null
-    val data = root["data"]
+    val data = root?.takeIf {
+        (it["success"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+    }?.get("data") ?: return null
     val list = when (data) {
         is JsonArray -> data
         is JsonObject -> (data["list"] as? JsonArray).orEmpty()
@@ -1112,13 +1109,12 @@ internal fun parseBilibiliCollectedFolders(root: JsonObject?): List<OnlinePlayli
  * ptuiCB(…) 的括号内文：第一个 ptuiCB( 到全文最后一个 ) 之间
  * （原贪婪 .* 口径，内文可含换行与嵌套括号）。
  */
-private fun ptuiCallbackBody(text: String): String? {
-    val open = text.indexOf("ptuiCB(")
-    if (open < 0) return null
-    val start = open + "ptuiCB(".length
-    val close = text.lastIndexOf(')')
-    return if (close >= start) text.substring(start, close) else null
-}
+private fun ptuiCallbackBody(text: String): String? =
+    text.indexOf("ptuiCB(").takeIf { it >= 0 }?.let { open ->
+        val start = open + "ptuiCB(".length
+        text.lastIndexOf(')').takeIf { it >= start }
+            ?.let { close -> text.substring(start, close) }
+    }
 
 /**
  * 单引号串逐个提取：串内 \x 转义对原样保留两字（转义字不能是行终止符），
@@ -1145,3 +1141,15 @@ private fun quotedArgEnd(body: String, open: Int): Int {
     }
     return -1
 }
+
+/** 非空字符串校验：登录各平台共用，缺了抛带人话的登录异常 */
+private fun String?.nonBlankOrThrow(message: String): String =
+    this?.takeIf { it.isNotBlank() } ?: throw PlatformLoginException(message)
+
+/** 两个必填字段（如 url+key、token+userid）同时非空才成对返回 */
+private fun List<String?>.nonBlankPairOrNull(): Pair<String, String>? =
+    takeIf { size == 2 && all { !it.isNullOrBlank() } }
+        ?.let { it[0]!! to it[1]!! }
+
+private fun List<String?>.nonBlankPairOrThrow(message: String): Pair<String, String> =
+    nonBlankPairOrNull() ?: throw PlatformLoginException(message)

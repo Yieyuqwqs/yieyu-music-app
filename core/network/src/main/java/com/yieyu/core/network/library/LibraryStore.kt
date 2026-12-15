@@ -65,15 +65,18 @@ class LibraryStore @Inject constructor(
             } catch (e: Exception) {
                 LoadResult.Unavailable
             }
-            if (result is LoadResult.Ok) {
-                // 原子合并：读盘期间用户可能已经操作过，两边取并集，谁都不丢。
-                // 不能先读 _snapshot.value 再赋值——中间的并发更新会被盖掉。
-                val merged = _snapshot.updateAndGet { LibraryCodec.merge(result.snapshot, it) }
-                diskMerged = true
-                loadGate.complete(result)
-                if (merged != result.snapshot) persist(merged)
-            } else {
-                loadGate.complete(result)
+            when (result) {
+                is LoadResult.Ok -> {
+                    // 原子合并：读盘期间用户可能已经操作过，两边取并集
+                    val merged = _snapshot.updateAndGet {
+                        LibraryCodec.merge(result.snapshot, it)
+                    }
+                    diskMerged = true
+                    loadGate.complete(result)
+                    merged.takeIf { it != result.snapshot }
+                        ?.let { persist(it) }
+                }
+                else -> loadGate.complete(result)
             }
         }
     }
@@ -101,9 +104,9 @@ class LibraryStore @Inject constructor(
                         backupDone = true
                         try {
                             context.libraryDataStore.edit { prefs ->
-                                if (result.raw != null && prefs[KEY_BACKUP] == null) {
-                                    prefs[KEY_BACKUP] = result.raw
-                                }
+                                result.raw
+                                    ?.takeIf { prefs[KEY_BACKUP] == null }
+                                    ?.let { prefs[KEY_BACKUP] = it }
                             }
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
@@ -113,9 +116,8 @@ class LibraryStore @Inject constructor(
                     }
                 }
                 LoadResult.Unavailable -> {
-                    if (diskMerged) {
-                        // 已经成功读过并合并，后续落盘直接写最新内存态
-                    } else {
+                    // 已成功读过并合并则直接写最新内存态；否则重试读一次
+                    diskMerged.takeUnless { it }?.let {
                     // 读盘超时≠盘上是空的。重试读一次；还是读不到就放弃这次落盘，
                     // 宁可丢最后一次点击，也不能把整个用户库覆盖成空库。
                     val retry = try {
@@ -162,7 +164,7 @@ class LibraryStore @Inject constructor(
         } ?: return LoadResult.Unavailable
         val raw = prefs[KEY_LIBRARY]
         val decoded = LibraryCodec.decodeOrNull(raw)
-        return if (decoded != null) LoadResult.Ok(decoded) else LoadResult.Corrupt(raw)
+        return decoded?.let { LoadResult.Ok(it) } ?: LoadResult.Corrupt(raw)
     }
 
 

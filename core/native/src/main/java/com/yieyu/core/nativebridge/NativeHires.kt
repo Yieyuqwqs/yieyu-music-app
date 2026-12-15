@@ -29,11 +29,10 @@ class NativeHires(
     }
 
     /** 给定输入帧数，最多会产生多少输出帧（据此分配输出缓冲）；非法输入返回 0 */
-    fun maxFrames(inFrames: Int): Int {
-        if (inFrames <= 0) return 0
-        val result = guard.withHandle { nativeMaxFrames(it, inFrames) } ?: 0
-        return result.coerceAtLeast(0)
-    }
+    fun maxFrames(inFrames: Int): Int =
+        (inFrames > 0).whenValid(0) {
+            (guard.withHandle { nativeMaxFrames(it, inFrames) } ?: 0).coerceAtLeast(0)
+        }
 
     fun reset(): Boolean =
         guard.withHandle { nativeReset(it) } != null
@@ -45,13 +44,9 @@ class NativeHires(
         inputFrames: Int,
         output: ByteBuffer,
         outCapacityFrames: Int,
-    ): Int {
-        if (!NativeValidate.validHiresProcess(
-                input, inputFrames, output, outCapacityFrames, channels,
-            )
-        ) {
-            return 0
-        }
+    ): Int = NativeValidate.validHiresProcess(
+        input, inputFrames, output, outCapacityFrames, channels,
+    ).whenValid(0) {
         val frameBytes = channels.toLong() * 2L
         val inWindow = NativeValidate.windowBuffer(
             input, (inputFrames.toLong() * frameBytes).toInt(),
@@ -63,7 +58,7 @@ class NativeHires(
             nativeProcess(handle, inWindow, inputFrames, outWindow, outCapacityFrames)
         } ?: 0
         // native 回报超出容量的帧数时整块作废，避免调用方读未写区域
-        return if (produced in 0..outCapacityFrames) produced else 0
+        produced.takeIf { it in 0..outCapacityFrames } ?: 0
     }
 
     /** 诊断：[就绪, 相位数, 输入率, 输出率] */

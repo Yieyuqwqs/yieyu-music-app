@@ -24,27 +24,27 @@ object NativeEmotionCurve {
         bpm: Float,
     ): Curve? {
         val count = valence.size
-        if (!NativeAudioBridge.isUsable || count < 2 ||
-            arousal.size < count || energy.size < count
-        ) {
-            return null
-        }
-        return try {
-            val intensity = FloatArray(count)
-            val mood = FloatArray(count)
-            val climaxRaw = IntArray(MAX_CLIMAXES * 3)
-            val meta = FloatArray(2)
-            val written = nativeCompute(
-                valence, arousal, energy, bpm, intensity, mood, climaxRaw, meta,
-            )
-            if (written < 0) return null
-            val climaxes = (0 until written).map { i ->
-                Climax(climaxRaw[i * 3], climaxRaw[i * 3 + 1], climaxRaw[i * 3 + 2])
+        return (NativeAudioBridge.isUsable && count >= 2 &&
+            arousal.size >= count && energy.size >= count)
+            .whenValid(null) {
+                try {
+                    val intensity = FloatArray(count)
+                    val mood = FloatArray(count)
+                    val climaxRaw = IntArray(MAX_CLIMAXES * 3)
+                    val meta = FloatArray(2)
+                    val written = nativeCompute(
+                        valence, arousal, energy, bpm, intensity, mood, climaxRaw, meta,
+                    )
+                    written.takeIf { it >= 0 }?.let { countWritten ->
+                        val climaxes = (0 until countWritten).map { i ->
+                            Climax(climaxRaw[i * 3], climaxRaw[i * 3 + 1], climaxRaw[i * 3 + 2])
+                        }
+                        Curve(intensity, mood, climaxes, meta[0])
+                    }
+                } catch (e: LinkageError) {
+                    null
+                }
             }
-            Curve(intensity, mood, climaxes, meta[0])
-        } catch (e: LinkageError) {
-            null
-        }
     }
 
     private const val MAX_CLIMAXES = 16

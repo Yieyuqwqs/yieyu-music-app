@@ -33,7 +33,7 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
     private var lastNotified: Triple<CarLyricMode, String?, String?>? = null
 
     override fun addListener(listener: Player.Listener) {
-        if (listener !in listeners) listeners += listener
+        listener.takeUnless { it in listeners }?.let { listeners += it }
         super.addListener(listener)
     }
 
@@ -47,22 +47,22 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
         val mediaId = currentMediaItem?.mediaId
         // 音乐上岛：lyricInfo extras（ColorOS 流体云/锁屏歌词读这个键；
         // 是否上岛取决于系统版本与白名单，本机只保证按协议写进去）
-        val island = islandLyricJson
-        if (island != null && mediaId != null && islandSongKey != null &&
-            mediaId.endsWith("|$islandSongKey")
-        ) {
-            val extras = Bundle(result.extras ?: Bundle()).apply {
-                putString(KEY_LYRIC_INFO, island)
+        islandSongKey?.let { islandKey ->
+            islandLyricJson?.let { island ->
+                mediaId?.takeIf { it.endsWith("|$islandKey") }?.let {
+                    val extras = Bundle(result.extras ?: Bundle()).apply {
+                        putString(KEY_LYRIC_INFO, island)
+                    }
+                    result = result.buildUpon().setExtras(extras).build()
+                }
             }
-            result = result.buildUpon().setExtras(extras).build()
         }
         val line = lyricLine?.takeIf { it.isNotBlank() } ?: return result
-        if (mode == CarLyricMode.OFF) return result
         // 切歌后旧歌词行还没被推送方清掉时，靠歌曲键挡住串台：
         // mediaId 形如 "index|source|id"，歌曲键是后两段。
-        if (mediaId == null) return result
-        val key = lyricSongKey ?: return result
-        if (!mediaId.endsWith("|$key")) return result
+        val key = lyricSongKey?.takeIf { mode != CarLyricMode.OFF }
+            ?: return result
+        mediaId?.takeIf { it.endsWith("|$key") } ?: return result
         return applyCarLyric(result, mode, line)
     }
 
@@ -71,39 +71,47 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
         // 整首 LRC 进 metadata extras 后，每次会话广播都经 Binder 整份重发（歌词行通知约
         // 1.1 次/秒）。
         val clean = json?.takeIf { it.isNotBlank() && it.length <= MAX_ISLAND_LYRIC_CHARS }
-        if (clean == islandLyricJson && songKey == islandSongKey) return
-        islandLyricJson = clean
-        islandSongKey = songKey
-        // 上岛歌词是整首一份、切歌才变，不走车载歌词的节流
-        lastNotified = null
-        notifyMetadataChanged(force = true)
+        listOf(clean, songKey)
+            .takeUnless { clean == islandLyricJson && songKey == islandSongKey }
+            ?.let {
+                islandLyricJson = clean
+                islandSongKey = songKey
+                // 上岛歌词是整首一份、切歌才变，不走车载歌词的节流
+                lastNotified = null
+                notifyMetadataChanged(force = true)
+            }
     }
 
     /** 策略切换：立即生效并通知（用户刚点完开关，车机上要立刻有反应） */
     fun setMode(newMode: CarLyricMode) {
-        if (mode == newMode) return
-        mode = newMode
-        notifyMetadataChanged(force = true)
+        newMode.takeUnless { it == mode }?.let {
+            mode = it
+            notifyMetadataChanged(force = true)
+        }
     }
 
     /** 当前歌词行推送（NowPlayingLyricStore 按进度算好后调用）。[songKey] 为这行所属
      * 歌曲的 source|id；line 为 null 表示当前无行。 */
     fun setLyricLine(line: String?, songKey: String?) {
         val clean = line?.trim()?.takeIf { it.isNotEmpty() }
-        if (clean == lyricLine && songKey == lyricSongKey) return
-        lyricLine = clean
-        lyricSongKey = songKey
-        if (mode == CarLyricMode.OFF) return
-        // 清空（切歌/前奏）立即通知，别让上一句在车机上多挂一秒
-        notifyMetadataChanged(force = clean == null)
+        listOf(clean, songKey)
+            .takeUnless { clean == lyricLine && songKey == lyricSongKey }
+            ?.let {
+                lyricLine = clean
+                lyricSongKey = songKey
+                mode.takeUnless { mode == CarLyricMode.OFF }?.let {
+                    // 清空（切歌/前奏）立即通知，别让上一句在车机上多挂一秒
+                    notifyMetadataChanged(force = clean == null)
+                }
+            }
     }
 
     private fun notifyMetadataChanged(force: Boolean) {
         val snapshot = Triple(mode, lyricLine, lyricSongKey)
-        if (snapshot == lastNotified) return
+        snapshot.takeUnless { it == lastNotified } ?: return
         val now = SystemClock.elapsedRealtime()
         val waitMs = MIN_NOTIFY_INTERVAL_MS - (now - lastNotifyAtMs)
-        if (!force && waitMs > 0L) {
+        waitMs.takeIf { !force && it > 0L }?.let { wait ->
             // 窗口内只保留最新一行：旧的待发任务作废，到点发当前值
             pendingNotify?.let { handler.removeCallbacks(it) }
             val task = Runnable {
@@ -111,7 +119,7 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
                 notifyMetadataChanged(force = true)
             }
             pendingNotify = task
-            handler.postDelayed(task, waitMs)
+            handler.postDelayed(task, wait)
             return
         }
         pendingNotify?.let { handler.removeCallbacks(it) }
@@ -141,7 +149,8 @@ internal class CarLyricMetadataPlayer(player: Player) : ForwardingPlayer(player)
             line: String,
         ): MediaMetadata {
             val clean = line.trim()
-            if (mode == CarLyricMode.OFF || clean.isEmpty()) return base
+                .takeIf { mode != CarLyricMode.OFF && it.isNotEmpty() }
+                ?: return base
             val songTitle = base.title?.toString()?.takeIf { it.isNotBlank() }
             val artist = base.artist?.toString()?.takeIf { it.isNotBlank() }
             val builder = base.buildUpon()

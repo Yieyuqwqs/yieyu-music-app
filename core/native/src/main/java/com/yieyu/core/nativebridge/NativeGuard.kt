@@ -84,7 +84,7 @@ internal class NativeHandleGuard(
 
     /** 兜底释放：owner 被 GC 回收而没显式 close 时，由回收线程 close 本守卫。 */
     fun registerForCleanup(owner: Any) {
-        if (handle.get() != 0L) NativeReaper.register(owner, this)
+        handle.get().takeIf { it != 0L }?.let { NativeReaper.register(owner, this) }
     }
 }
 
@@ -154,7 +154,7 @@ internal object NativeValidate {
     const val MAX_REVERB_WET_GAIN = 3.0f
 
     fun finiteOr(value: Float, default: Float): Float =
-        if (value.isFinite()) value else default
+        value.takeIf { it.isFinite() } ?: default
 
     /** 非有限回退 [default]，有限则夹到 [min, max] */
     fun clampFinite(value: Float, min: Float, max: Float, default: Float): Float =
@@ -220,21 +220,18 @@ internal object NativeValidate {
 
     /** offset, offset+length) 是否完整落在 buffer 的 position, limit
      * 窗口内。用减法判界，offset+length 溢出 Int 也不会误判通过。 */
-    fun rangeWithinWindow(buffer: ByteBuffer, offset: Int, length: Int): Boolean {
-        if (length < 0 || offset < buffer.position() || offset > buffer.limit()) return false
-        return length <= buffer.limit() - offset
-    }
+    fun rangeWithinWindow(buffer: ByteBuffer, offset: Int, length: Int): Boolean =
+        length >= 0 && offset >= buffer.position() && offset <= buffer.limit() &&
+            length <= buffer.limit() - offset
 
     /** 无 offset 参数的 JNI 入口（Eq31/Hires）用的窗口契约：
      * 从 position 起处理 [lengthBytes] 字节。 */
-    fun windowBuffer(buffer: ByteBuffer, lengthBytes: Int): ByteBuffer {
-        if (buffer.position() == 0) return buffer
-        val duplicate = buffer.duplicate()
-        duplicate.limit(buffer.position() + lengthBytes)
-        val slice = duplicate.slice()
-        slice.order(ByteOrder.LITTLE_ENDIAN)
-        return slice
-    }
+    fun windowBuffer(buffer: ByteBuffer, lengthBytes: Int): ByteBuffer =
+        buffer.takeIf { it.position() == 0 } ?: run {
+            val duplicate = buffer.duplicate()
+            duplicate.limit(buffer.position() + lengthBytes)
+            duplicate.slice().apply { order(ByteOrder.LITTLE_ENDIAN) }
+        }
 
     /** 31 段增益统一语义：空数组 = 全 0dB（清零，不是"保留旧值"）；不足 31 补 0，超过截断；非有限段回退 0dB，
      * 有限段夹到 ±48dB。 */
@@ -247,10 +244,28 @@ internal object NativeValidate {
         return out
     }
 
+    /** offset 窗口型 feed（Silence/Waveform/TempoKey 共用）：帧对齐、缓冲可用、
+     * [offsetBytes, offsetBytes+lengthBytes) 落在窗口内。短路顺序与原守卫一致。 */
+    fun validOffsetFeed(
+        buffer: ByteBuffer,
+        offsetBytes: Int,
+        lengthBytes: Int,
+        frameBytes: Int,
+    ): Boolean =
+        lengthBytes > 0 && frameBytes > 0 && lengthBytes % frameBytes == 0 &&
+            isUsableBuffer(buffer, writable = false) &&
+            rangeWithinWindow(buffer, offsetBytes, lengthBytes)
+
     /** HRTF 朝向：至少 9 个值且前 9 个全有限才有效（不足 9 拒绝，不补零发零向量） */
-    fun isValidListener(values: FloatArray): Boolean {
-        if (values.size < 9) return false
-        for (i in 0 until 9) if (!values[i].isFinite()) return false
-        return true
-    }
+    fun isValidListener(values: FloatArray): Boolean =
+        values.size >= 9 && (0 until 9).all { values[it].isFinite() }
 }
+
+/** 门面统一门控骨架：校验通过才进 [block]（多为 JNI），否则回退 [fallback]。
+ * 条件在调用点求值、短路口径不变；[block] 结果可空时 [fallback] 须同为可空。 */
+internal inline fun <T> Boolean.whenValid(fallback: T, block: () -> T): T =
+    takeIf { it }?.let { block() } ?: fallback
+
+/** 有限值钳制：非有限返回 null（调用方据此拒绝且不改旧值），有限夹到 [min, max] */
+internal fun Float.finiteCoercedOrNull(min: Float, max: Float): Float? =
+    takeIf { it.isFinite() }?.coerceIn(min, max)

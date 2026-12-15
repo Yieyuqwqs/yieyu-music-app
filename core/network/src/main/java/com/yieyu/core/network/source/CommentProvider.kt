@@ -125,7 +125,7 @@ class CommentProvider @Inject constructor(
             )
         // 实测只有热门首页可读（pn>1 回空页），hasMore 恒 false，
         // UI 不会再请求下一页；真被请求到就如实回空，不重复首页冒充新页
-        if (page > 0) return CommentResult.Empty()
+        page.takeIf { it <= 0 } ?: return CommentResult.Empty()
         val root = http.getJsonObject(
             "https://api.bilibili.com/x/v2/reply?type=1" +
                 "&oid=${PlatformHttp.encode(aid)}&pn=1&ps=$pageSize&sort=2",
@@ -142,16 +142,23 @@ class CommentProvider @Inject constructor(
     }
 
     private fun CommentPage.toResult(): CommentResult =
-        if (isEmpty) CommentResult.Empty(total) else CommentResult.Page(this)
+        listOfNotNull(
+            CommentResult.Empty(total).takeIf { isEmpty },
+            CommentResult.Page(this),
+        ).first()
 }
 
 // 纯函数解析（单测直接喂实测样本截断构造的 JSON）业务码非成功抛 SourceError：
 // 被风控/被拒不能伪装成「没有评论」。
 
+/** 评论业务码门：非成功码抛错，不伪装成「没有评论」 */
+private fun <T> T?.ensureCommentCode(success: T, error: (T) -> SourceError) {
+    this?.takeIf { it != success }?.let { throw error(it) }
+}
+
 internal fun parseNeteaseComments(root: JsonObject): CommentPage {
-    val code = root.int("code")
-    if (code != null && code != 200) {
-        throw SourceError(code.coerceIn(100, 599), "网易云评论接口返回 code=$code")
+    root.int("code").ensureCommentCode(200) { code ->
+        SourceError(code.coerceIn(100, 599), "网易云评论接口返回 code=$code")
     }
     fun item(element: Any?, isHot: Boolean): SongComment? {
         val obj = element as? JsonObject ?: return null
@@ -179,9 +186,8 @@ internal fun parseNeteaseComments(root: JsonObject): CommentPage {
 }
 
 internal fun parseQqComments(root: JsonObject): CommentPage {
-    val code = root.int("code")
-    if (code != null && code != 0) {
-        throw SourceError(502, "QQ音乐评论接口返回 code=$code")
+    root.int("code").ensureCommentCode(0) { code ->
+        SourceError(502, "QQ音乐评论接口返回 code=$code")
     }
     fun item(element: JsonObject, isHot: Boolean): SongComment? = songComment(
         id = element.str("commentid"),
@@ -207,16 +213,16 @@ internal fun parseQqComments(root: JsonObject): CommentPage {
 
 /** songmid → 数字 songid；回的 mid 与请求不一致就不认，避免串歌 */
 internal fun parseQqNumericId(root: JsonObject, expectedMid: String): String? {
-    if ((root.int("code") ?: 0) != 0) return null
-    val first = (root["data"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
-    if (first.str("mid") != expectedMid) return null
+    val first = ((root["data"] as? JsonArray)?.firstOrNull() as? JsonObject)
+        ?.takeIf {
+            (root.int("code") ?: 0) == 0 && it.str("mid") == expectedMid
+        } ?: return null
     return first.str("id")?.takeIf { it != "0" }
 }
 
 internal fun parseKuwoComments(root: JsonObject, page: Int, pageSize: Int): CommentPage {
-    val code = root.str("code")
-    if (code != null && code != "200") {
-        throw SourceError(502, "酷我评论接口返回 code=$code")
+    root.str("code").ensureCommentCode("200") { code ->
+        SourceError(502, "酷我评论接口返回 code=$code")
     }
     fun item(element: JsonObject, isHot: Boolean): SongComment? = songComment(
         id = element.str("id"),
@@ -241,9 +247,8 @@ internal fun parseKuwoComments(root: JsonObject, page: Int, pageSize: Int): Comm
 }
 
 internal fun parseBilibiliComments(root: JsonObject): CommentPage {
-    val code = root.int("code")
-    if (code != null && code != 0) {
-        throw SourceError(502, "哔哩哔哩评论被拒（code=$code），稍后再试")
+    root.int("code").ensureCommentCode(0) { code ->
+        SourceError(502, "哔哩哔哩评论被拒（code=$code），稍后再试")
     }
     val data = root["data"] as? JsonObject
         ?: throw SourceError(502, "哔哩哔哩评论返回缺少 data")

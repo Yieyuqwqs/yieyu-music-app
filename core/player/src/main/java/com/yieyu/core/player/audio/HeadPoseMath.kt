@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 /** 头部姿态的纯数学部分（无 Android 依赖，可在纯 JVM 单测里验证）。坐标系与 Steam Audio 的监听者一致：
  * +X 右、+Y 上、−Z 前。 */
 internal object HeadPoseMath {
@@ -24,7 +26,7 @@ internal object HeadPoseMath {
     /** Android rotation vector 是 ENU 帧（X 东、Y 北、Z 上），水平转动绕 Z；
      * 本文件其余数学是 Y-up（绕 Y 偏航）。 */
     fun remapEnuToYUp(q: FloatArray): FloatArray {
-        val sign = if (q[3] < 0f) -1f else 1f
+        val sign = listOf(-1f, 1f)[(q[3] >= 0f).asBit()]
         return normalize(floatArrayOf(sign * q[0], sign * q[2], -sign * q[1], sign * q[3]))
     }
 
@@ -34,19 +36,20 @@ internal object HeadPoseMath {
 
     /** ENU 两帧之间的偏航角速度（绕 ENU Z = 重映射后的 Y） */
     fun angularVelocityYawEnu(previous: FloatArray?, current: FloatArray, seconds: Float): Float {
-        if (previous == null) return 0f
-        if (seconds <= 0.0005f || seconds >= 0.5f) return 0f
-        val delta = remapEnuToYUp(multiply(current, conjugate(previous)))
+        val prev = previous?.takeIf { !(seconds <= 0.0005f || seconds >= 0.5f) }
+            ?: return 0f
+        val delta = remapEnuToYUp(multiply(current, conjugate(prev)))
         val sinHalf = kotlin.math.sqrt(kotlin.math.max(0f, 1f - delta[3] * delta[3]))
-        if (sinHalf <= 1e-4f) return 0f
-        val angle = 2f * kotlin.math.acos(delta[3].coerceIn(-1f, 1f))
-        return (delta[1] / sinHalf) * angle / seconds
+        return sinHalf.takeIf { it > 1e-4f }?.let {
+            (delta[1] / it) * (2f * kotlin.math.acos(delta[3].coerceIn(-1f, 1f))) / seconds
+        } ?: 0f
     }
 
     fun normalize(q: FloatArray): FloatArray {
         val length = kotlin.math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
-        if (length < 1e-6f) return floatArrayOf(0f, 0f, 0f, 1f)
-        return floatArrayOf(q[0] / length, q[1] / length, q[2] / length, q[3] / length)
+        return length.takeIf { !(it < 1e-6f) }?.let {
+            floatArrayOf(q[0] / it, q[1] / it, q[2] / it, q[3] / it)
+        } ?: floatArrayOf(0f, 0f, 0f, 1f)
     }
 
     /** 从单位四元数向 identity 插值 factor：用来衰减抬头/歪头 */
@@ -88,7 +91,7 @@ internal object HeadPoseMath {
     /** 由"相对参考姿态"的四元数算出最终姿态矩阵。 */
     fun poseFromRelative(relative: FloatArray, omegaY: Float): HeadPose {
         var yaw = 2.0 * kotlin.math.atan2(relative[1].toDouble(), relative[3].toDouble())
-        if (yaw > Math.PI) yaw -= 2.0 * Math.PI else if (yaw < -Math.PI) yaw += 2.0 * Math.PI
+        yaw += ((yaw < -Math.PI).asBit() - (yaw > Math.PI).asBit()) * 2.0 * Math.PI
         val predict = (omegaY * (PREDICT_MS / 1000f) * 0.75f).toDouble()
         val predictedYaw = yaw + predict.coerceIn(-0.6, 0.6)
 
@@ -111,16 +114,17 @@ internal object HeadPoseMath {
 
     /** 相邻两帧之间的绕 Y 角速度（rad/s）；样本太近/太远返回 0 */
     fun angularVelocityY(previous: FloatArray?, current: FloatArray, seconds: Float): Float {
-        if (previous == null) return 0f
-        if (seconds <= 0.0005f || seconds >= 0.5f) return 0f
-        val delta = normalize(multiply(current, conjugate(previous)))
+        val prev = previous?.takeIf { !(seconds <= 0.0005f || seconds >= 0.5f) }
+            ?: return 0f
+        val delta = normalize(multiply(current, conjugate(prev)))
         // 统一到 w ≥ 0 的半球，避免同一次转动算出相反的符号
-        val d1 = if (delta[3] < 0f) -delta[1] else delta[1]
-        val d3 = if (delta[3] < 0f) -delta[3] else delta[3]
+        val sign = listOf(-1f, 1f)[(delta[3] >= 0f).asBit()]
+        val d3 = sign * delta[3]
         val sinHalf = kotlin.math.sqrt(kotlin.math.max(0f, 1f - d3 * d3))
-        if (sinHalf <= 1e-4f) return 0f
-        val angle = 2f * kotlin.math.acos(d3.coerceIn(-1f, 1f))
-        return (d1 / sinHalf) * angle / seconds
+        return sinHalf.takeIf { it > 1e-4f }?.let {
+            (sign * delta[1] / it) *
+                (2f * kotlin.math.acos(d3.coerceIn(-1f, 1f))) / seconds
+        } ?: 0f
     }
 
     /** 一次姿态结果 */

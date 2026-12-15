@@ -55,10 +55,9 @@ internal class HeaderRegistry(
     /** 登记并返回实际要发的头：[fresh] 非空覆盖旧头，为空保留旧头 */
     @Synchronized
     fun effective(url: String, fresh: Map<String, String>): Map<String, String> {
-        if (fresh.isNotEmpty()) {
+        fresh.takeIf { it.isNotEmpty() }?.let {
             // 拷贝一份：调用方的 map 之后被改不能串到已登记的头
-            headersByUrl[url] = LinkedHashMap(fresh)
-            return headersByUrl[url].orEmpty()
+            headersByUrl[url] = LinkedHashMap(it)
         }
         return headersByUrl[url].orEmpty()
     }
@@ -81,22 +80,15 @@ internal class NetworkBytesAggregator(
     /** 累加一块；攒够阈值返回要上报的字节数，否则 null */
     @Synchronized
     fun add(bytes: Long): Long? {
-        if (bytes <= 0L) return null
-        pendingBytes += bytes
-        if (pendingBytes < thresholdBytes) return null
-        val flush = pendingBytes
-        pendingBytes = 0L
-        return flush
+        pendingBytes += bytes.takeIf { it > 0L } ?: return null
+        return pendingBytes.takeIf { it >= thresholdBytes }
+            ?.also { pendingBytes = 0L }
     }
 
     /** 取出余量上报（close/重开时）；没有余量返回 null */
     @Synchronized
-    fun flush(): Long? {
-        if (pendingBytes <= 0L) return null
-        val flush = pendingBytes
-        pendingBytes = 0L
-        return flush
-    }
+    fun flush(): Long? =
+        pendingBytes.takeIf { it > 0L }?.also { pendingBytes = 0L }
 
     companion object {
         /** 256KB 一报：320k 约 6 秒、FLAC 约 2 秒一次，归因仍在同一首歌内 */
@@ -187,9 +179,10 @@ internal class HeaderInjectingDataSource(
     override fun addTransferListener(transferListener: TransferListener) {
         // 同一监听重复注册只登记一次：旧写法每次都转发给 delegate，
         // DefaultHttpDataSource 内部列表重复累积，带宽统计被重复回调（桥接重复注册）。
-        if (transferListener in listeners) return
-        listeners += transferListener
-        delegate?.addTransferListener(transferListener)
+        transferListener.takeUnless { it in listeners }?.let {
+            listeners += it
+            delegate?.addTransferListener(it)
+        }
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -243,7 +236,7 @@ internal class HeaderInjectingDataSource(
             created.open(dataSpec)
         } catch (e: Exception) {
             runCatching { created.close() }
-            if (delegate === created) delegate = null
+            delegate?.takeIf { it === created }?.let { delegate = null }
             throw e
         }
     }
@@ -252,10 +245,10 @@ internal class HeaderInjectingDataSource(
         val current = delegate ?: throw IOException("DataSource 未 open")
         // 中途断流原样上抛，不切备用链续读（旧版口径，见类注释）
         val read = current.read(buffer, offset, length)
-        if (read > 0 && delegateIsNetwork) {
+        read.takeIf { it > 0 && delegateIsNetwork }?.let {
             // 只聚合不落盘：攒够阈值才经 dispatcher 移线程上报；
             // 计量失败绝不打断播放
-            metering.add(read.toLong())?.let { bytes ->
+            metering.add(it.toLong())?.let { bytes ->
                 runCatching { onNetworkBytes?.let { meteringDispatcher(it, bytes) } }
             }
         }
@@ -317,14 +310,14 @@ object HeaderAwareDataSources {
                 // 显式 UA 优先：headers 里的 User-Agent 不被默认 UA 覆盖
                 val fallback = userAgent?.takeIf { it.isNotBlank() } ?: DEFAULT_USER_AGENT
                 val resolved = RequestHeaderPolicy.resolve(headers, fallback)
-                if (okHttpClient != null) {
+                okHttpClient?.let { client ->
                     // Factory 每次 open 新建、client 全局共享：请求头按 URL 现注入，
                     // 连接池/DNS/TLS 会话都在 client 里复用，不随 Factory 重建丢失。
-                    OkHttpDataSource.Factory(okHttpClient)
+                    OkHttpDataSource.Factory(client)
                         .setUserAgent(resolved.userAgent)
                         .setDefaultRequestProperties(resolved.properties)
                         .createDataSource()
-                } else {
+                } ?: run {
                     // 旧版拉流：DefaultHttpDataSource + 跨协议重定向跟随+ 20/25 秒超时（见
                     // LegacyStreamingPolicy）。
                     DefaultHttpDataSource.Factory()
@@ -340,9 +333,7 @@ object HeaderAwareDataSources {
             },
             headersFor = headersFor,
         ).apply {
-            if (context != null) {
-                localFactory = DefaultDataSource.Factory(context)
-            }
+            context?.let { localFactory = DefaultDataSource.Factory(it) }
         }
     }
 }

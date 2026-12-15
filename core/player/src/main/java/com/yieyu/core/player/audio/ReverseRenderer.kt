@@ -38,18 +38,19 @@ class ReverseRenderer(private val context: Context) {
         val sizeBytes = querySize(uri)
         val key = ReversePlaybackLogic.cacheKey(uriString, sizeBytes, song.durationMs)
         val output = File(cacheDir, "$key.wav")
-        if (output.isFile && output.length() > WAV_HEADER_BYTES) {
-            onProgress(1f)
-            return Rendered(reversedSong(song, output), fromCache = true)
-        }
+        output.takeIf { it.isFile && it.length() > WAV_HEADER_BYTES }
+            ?.let {
+                onProgress(1f)
+                return Rendered(reversedSong(song, it), fromCache = true)
+            }
         val tempPcm = File(cacheDir, "$key.pcm.tmp")
         val tempWav = File(cacheDir, "$key.wav.tmp")
         try {
             val spec = decodeToPcm(uri, song, tempPcm, onProgress)
             reversePcmToWav(tempPcm, tempWav, spec, onProgress)
-            if (!tempWav.renameTo(output)) {
-                tempWav.copyTo(output, overwrite = true)
-                tempWav.delete()
+            tempWav.takeUnless { it.renameTo(output) }?.let {
+                it.copyTo(output, overwrite = true)
+                it.delete()
             }
             pruneCache(keep = output)
             onProgress(1f)
@@ -93,17 +94,14 @@ class ReverseRenderer(private val context: Context) {
         var decoder: MediaCodec? = null
         try {
             extractor.setDataSource(context, uri, null)
-            var trackIndex = -1
-            var trackFormat: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("audio/")) {
-                    trackIndex = i
-                    trackFormat = format
-                    break
+            val foundTrack = (0 until extractor.trackCount).asSequence()
+                .map { it to extractor.getTrackFormat(it) }
+                .firstOrNull { (_, format) ->
+                    format.getString(MediaFormat.KEY_MIME)
+                        .orEmpty().startsWith("audio/")
                 }
-            }
+            val trackIndex = foundTrack?.first ?: -1
+            val trackFormat = foundTrack?.second
             val format = trackFormat
                 ?: throw IllegalStateException("这个文件里没有音频轨，倒放不了")
             val mime = format.getString(MediaFormat.KEY_MIME)
@@ -114,18 +112,17 @@ class ReverseRenderer(private val context: Context) {
             val sourceChannels = runCatching {
                 format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             }.getOrDefault(0)
-            if (sourceRate <= 0 || sourceChannels <= 0) {
-                throw IllegalStateException("源文件采样率/声道数异常，倒放不了")
-            }
+            listOf(sourceRate, sourceChannels)
+                .takeIf { values -> values.all { it > 0 } }
+                ?: throw IllegalStateException(
+                    "源文件采样率/声道数异常，倒放不了",
+                )
             val outChannels = minOf(sourceChannels, 2)
             val durationUs = runCatching {
                 format.getLong(MediaFormat.KEY_DURATION)
             }.getOrDefault(song.durationMs * 1000L)
-            val estimatedFrames = if (durationUs > 0L) {
-                durationUs * sourceRate / 1_000_000L
-            } else {
-                0L
-            }
+            val estimatedFrames = durationUs.takeIf { it > 0L }
+                ?.let { it * sourceRate / 1_000_000L } ?: 0L
             extractor.selectTrack(trackIndex)
             val codec = try {
                 MediaCodec.createDecoderByType(mime)
@@ -144,61 +141,66 @@ class ReverseRenderer(private val context: Context) {
                 val pcmBytes = ByteArray(DECODE_CHUNK_BYTES)
                 while (!outputDone) {
                     coroutineContext.ensureActive()
-                    if (!inputDone) {
-                        val inputIndex = codec.dequeueInputBuffer(TIMEOUT_US)
-                        if (inputIndex >= 0) {
-                            val inputBuffer = codec.getInputBuffer(inputIndex)
-                            val sampleSize = if (inputBuffer != null) {
-                                extractor.readSampleData(inputBuffer, 0)
-                            } else {
-                                -1
+                    inputDone.takeUnless { it }?.let {
+                        codec.dequeueInputBuffer(TIMEOUT_US)
+                            .takeIf { index -> index >= 0 }
+                            ?.let { inputIndex ->
+                                val sampleSize = codec
+                                    .getInputBuffer(inputIndex)
+                                    ?.let { extractor.readSampleData(it, 0) }
+                                    ?: -1
+                                sampleSize.takeIf { it < 0 }?.let {
+                                    codec.queueInputBuffer(
+                                        inputIndex, 0, 0, 0L,
+                                        MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                                    )
+                                    inputDone = true
+                                } ?: run {
+                                    codec.queueInputBuffer(
+                                        inputIndex, 0, sampleSize,
+                                        extractor.sampleTime
+                                            .coerceAtLeast(0L), 0,
+                                    )
+                                    extractor.advance()
+                                }
                             }
-                            if (sampleSize < 0) {
-                                codec.queueInputBuffer(
-                                    inputIndex, 0, 0, 0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                )
-                                inputDone = true
-                            } else {
-                                codec.queueInputBuffer(
-                                    inputIndex, 0, sampleSize,
-                                    extractor.sampleTime.coerceAtLeast(0L), 0,
-                                )
-                                extractor.advance()
-                            }
-                        }
                     }
                     val outputIndex = codec.dequeueOutputBuffer(info, TIMEOUT_US)
                     when {
                         outputIndex >= 0 -> {
-                            val outputBuffer = codec.getOutputBuffer(outputIndex)
-                            if (outputBuffer != null && info.size > 0) {
-                                val encoding = outputEncoding(codec)
-                                val written = writePcm16(
-                                    outputBuffer, info, encoding,
-                                    sourceChannels, outChannels, sink, pcmBytes,
-                                )
-                                framesWritten += written
-                                if (estimatedFrames > 0L) {
-                                    onProgress(
-                                        (framesWritten.toFloat() / estimatedFrames)
-                                            .coerceIn(0f, 1f) * DECODE_PROGRESS_SHARE,
+                            codec.getOutputBuffer(outputIndex)
+                                ?.takeIf { info.size > 0 }
+                                ?.let { outputBuffer ->
+                                    val encoding = outputEncoding(codec)
+                                    framesWritten += writePcm16(
+                                        outputBuffer, info, encoding,
+                                        sourceChannels, outChannels,
+                                        sink, pcmBytes,
                                     )
+                                    estimatedFrames.takeIf { it > 0L }
+                                        ?.let { estimated ->
+                                            onProgress(
+                                                (framesWritten.toFloat() /
+                                                    estimated)
+                                                    .coerceIn(0f, 1f) *
+                                                    DECODE_PROGRESS_SHARE,
+                                            )
+                                        }
                                 }
-                            }
                             codec.releaseOutputBuffer(outputIndex, false)
-                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                                outputDone = true
-                            }
+                            outputDone = outputDone ||
+                                info.flags and
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         }
                         outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
                         else -> Unit
                     }
                 }
             }
-            if (framesWritten == 0L) {
-                throw IllegalStateException("解码没产出任何音频，这个文件可能已损坏")
-            }
+            framesWritten.takeIf { it > 0L }
+                ?: throw IllegalStateException(
+                    "解码没产出任何音频，这个文件可能已损坏",
+                )
             return PcmSpec(sourceRate, outChannels, framesWritten)
         } finally {
             runCatching { decoder?.stop() }
@@ -323,19 +325,18 @@ class ReverseRenderer(private val context: Context) {
     }
 
     private fun querySize(uri: Uri): Long {
-        if (uri.scheme == "file") {
-            return uri.path?.let { File(it).length() } ?: -1L
+        uri.takeIf { it.scheme == "file" }?.let {
+            return it.path?.let { path -> File(path).length() } ?: -1L
         }
         return runCatching {
             context.contentResolver.query(
                 uri, arrayOf(OpenableColumns.SIZE), null, null, null,
             )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else -1L
-                } else {
-                    -1L
-                }
+                cursor.takeIf { it.moveToFirst() }?.let {
+                    it.getColumnIndex(OpenableColumns.SIZE)
+                        .takeIf { index -> index >= 0 && !it.isNull(index) }
+                        ?.let { index -> it.getLong(index) }
+                } ?: -1L
             } ?: -1L
         }.getOrDefault(-1L)
     }
@@ -348,11 +349,10 @@ class ReverseRenderer(private val context: Context) {
         var totalBytes = 0L
         files.forEachIndexed { index, file ->
             totalBytes += file.length()
-            if (file != keep &&
-                (index >= MAX_CACHE_FILES || totalBytes > MAX_CACHE_BYTES)
-            ) {
-                file.delete()
-            }
+            file.takeIf {
+                it != keep &&
+                    (index >= MAX_CACHE_FILES || totalBytes > MAX_CACHE_BYTES)
+            }?.delete()
         }
     }
 

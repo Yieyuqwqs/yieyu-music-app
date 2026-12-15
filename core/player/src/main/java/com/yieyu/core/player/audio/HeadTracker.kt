@@ -48,12 +48,11 @@ internal class HeadTracker(
         get() = sensor != null && manager != null
 
     fun start() {
-        if (!available) return
         val sensorManager = manager ?: return
         val activeSensor = sensor ?: return
         val gen: Long
         synchronized(lock) {
-            if (running) return
+            running.takeUnless { it } ?: return
             gen = ++generation
             running = true
         }
@@ -62,7 +61,7 @@ internal class HeadTracker(
             worker.start()
             val workerHandler = Handler(worker.looper)
             synchronized(lock) {
-                if (gen != generation) {
+                gen.takeUnless { it == generation }?.let {
                     worker.quitSafely()
                     return
                 }
@@ -76,14 +75,12 @@ internal class HeadTracker(
                 SAMPLING_PERIOD_US,
                 workerHandler,
             )
-            if (!registered) {
-                stop()
-            }
+            registered.takeUnless { it }?.let { stop() }
         } catch (e: Exception) {
             // 注册抛异常不能泄漏已启动的 HandlerThread
             runCatching { worker.quitSafely() }
             synchronized(lock) {
-                if (gen == generation) running = false
+                gen.takeIf { it == generation }?.let { running = false }
             }
         }
     }
@@ -91,7 +88,7 @@ internal class HeadTracker(
     fun stop() {
         val toQuit: HandlerThread?
         synchronized(lock) {
-            if (!running && thread == null) return
+            Unit.takeIf { running || thread != null } ?: return
             generation++
             running = false
             toQuit = thread
@@ -131,34 +128,36 @@ internal class HeadTracker(
     private fun listenerFor(gen: Long): SensorEventListener {
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                if (!running || gen != generation) return
+                gen.takeIf { running && it == generation } ?: return
                 val values = event.values
-                if (values.size < 3) return
+                    .takeIf { it.size >= 3 } ?: return
                 // 个别设备只给 3 分量：w = sqrt(1-x²-y²-z²) 补齐
-                val w = if (values.size >= 4) {
-                    values[3]
-                } else {
-                    val rest = 1f - values[0] * values[0] - values[1] * values[1] - values[2] * values[2]
-                    if (rest > 0f) kotlin.math.sqrt(rest) else 0f
+                val w = values.getOrNull(3) ?: run {
+                    val rest = 1f - values[0] * values[0] -
+                        values[1] * values[1] - values[2] * values[2]
+                    rest.takeIf { it > 0f }
+                        ?.let { kotlin.math.sqrt(it) } ?: 0f
                 }
-                if (!values[0].isFinite() || !values[1].isFinite() || !values[2].isFinite() || !w.isFinite()) return
+                listOf(values[0], values[1], values[2], w)
+                    .takeIf { components -> components.all { it.isFinite() } }
+                    ?: return
                 val now = SystemClock.elapsedRealtimeNanos()
                 val raw = floatArrayOf(values[0], values[1], values[2], w)
 
-                if (listenerGeneration != gen) {
+                gen.takeUnless { it == listenerGeneration }?.let {
                     // 新一轮首帧：在传感器线程重置参考姿态
-                    listenerGeneration = gen
+                    listenerGeneration = it
                     hasReference = false
                     previousRaw = null
                     previousNanos = 0L
                     lastSentBasis = null
                 }
 
-                if (recalibratePending) {
+                recalibratePending.takeIf { it }?.let {
                     recalibratePending = false
                     hasReference = false
                 }
-                if (!hasReference) {
+                hasReference.takeUnless { it }?.let {
                     raw.copyInto(reference, 0, 0, 4)
                     hasReference = true
                     previousRaw = raw
@@ -171,7 +170,7 @@ internal class HeadTracker(
                 }
 
                 val relative = HeadPoseMath.relativeFromEnu(raw, reference)
-                val seconds = if (previousNanos == 0L) 0f else (now - previousNanos) / 1e9f
+                val seconds = previousNanos.takeIf { it != 0L }?.let { (now - it) / 1e9f } ?: 0f
                 val omegaY = HeadPoseMath.angularVelocityYawEnu(previousRaw, raw, seconds)
                 previousRaw = raw
                 previousNanos = now
@@ -184,8 +183,8 @@ internal class HeadTracker(
                 val changed = last == null || result.basis.indices.any {
                     kotlin.math.abs(result.basis[it] - last[it]) >= 0.01f
                 }
-                if (changed) {
-                    lastSentBasis = result.basis.copyOf()
+                result.basis.takeIf { changed }?.let {
+                    lastSentBasis = it.copyOf()
                     emit()
                 }
             }

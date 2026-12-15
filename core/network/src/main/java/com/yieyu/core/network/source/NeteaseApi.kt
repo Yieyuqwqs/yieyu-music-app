@@ -57,31 +57,26 @@ class NeteaseApi @Inject constructor(
     private val http = PlatformHttp(client, json, accountStore)
 
     suspend fun search(keyword: String, page: Int, pageSize: Int): NeteasePage {
-        val kw = keyword.trim()
-        if (kw.isEmpty()) throw SourceError(400, "搜索关键词是空的")
+        val kw = keyword.trim().keywordOrThrow()
         val size = pageSize.coerceIn(1, 100)
         // page/pageSize 不钳制时 offset 会 Int 溢出成负数，服务端回的东西就没法看了
         val offset = ((page.coerceIn(1, 10_000) - 1).toLong() * size).coerceAtMost(Int.MAX_VALUE.toLong())
         val body = get(
             "/api/search/get?s=${encode(kw)}&type=1&limit=$size&offset=$offset",
         ) ?: throw SourceError(502, "网易云搜索返回的不是 JSON")
-        val page1 = parseSearch(body)
-        if (page1.songs.isEmpty()) return page1
-        return page1.copy(songs = fillCovers(page1.songs))
+        return parseSearch(body).withCovers()
     }
 
     /** 真歌词搜索：type=1006 按歌词内容匹配（公开接口，匿名可用）。返回形态与普通搜索同构（result.songs），
      * 复用同一解析与补封面。 */
     suspend fun searchLyrics(fragment: String, pageSize: Int): NeteasePage {
-        val kw = fragment.trim()
-        if (kw.isEmpty()) return NeteasePage(emptyList(), 0)
+        val kw = fragment.trim().takeIf { it.isNotEmpty() }
+            ?: return NeteasePage(emptyList(), 0)
         val size = pageSize.coerceIn(1, 100)
         val body = get(
             "/api/search/get?s=${encode(kw)}&type=1006&limit=$size&offset=0",
         ) ?: return NeteasePage(emptyList(), 0)
-        val page = parseSearch(body)
-        if (page.songs.isEmpty()) return page
-        return page.copy(songs = fillCovers(page.songs))
+        return parseSearch(body).withCovers()
     }
 
     /** 目录搜索（专辑 type=10 / 歌手 type=100 / 歌单 type=1000）：与歌曲搜索同一公开接口、
@@ -127,8 +122,7 @@ class NeteaseApi @Inject constructor(
 
     /** 搜索窗口钳制（与歌曲搜索同口径，防 offset 溢出）；空词直接失败 */
     private fun searchWindow(keyword: String, page: Int, pageSize: Int): Triple<String, Int, Long> {
-        val kw = keyword.trim()
-        if (kw.isEmpty()) throw SourceError(400, "搜索关键词是空的")
+        val kw = keyword.trim().keywordOrThrow()
         val size = pageSize.coerceIn(1, 100)
         val offset = ((page.coerceIn(1, 10_000) - 1).toLong() * size)
             .coerceAtMost(Int.MAX_VALUE.toLong())
@@ -136,7 +130,7 @@ class NeteaseApi @Inject constructor(
     }
 
     suspend fun suggest(keyword: String): List<String> {
-        if (keyword.isBlank()) return emptyList()
+        keyword.takeIf { it.isNotBlank() } ?: return emptyList()
         val body = try {
             get("/api/search/suggest/web?s=${encode(keyword.trim())}")
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -171,9 +165,9 @@ class NeteaseApi @Inject constructor(
             null
         } ?: return NeteaseLyric(null, null, null)
 
-        if ((body["nolyric"] as? JsonPrimitive)?.contentOrNull == "true") {
-            return NeteaseLyric(null, null, null)
-        }
+        body.takeUnless {
+            (it["nolyric"] as? JsonPrimitive)?.contentOrNull == "true"
+        } ?: return NeteaseLyric(null, null, null)
         val lrc = ((body["lrc"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
             ?.contentOrNull?.takeIf { it.isNotBlank() }
         val translation = ((body["tlyric"] as? JsonObject)?.get("lyric") as? JsonPrimitive)
@@ -191,7 +185,7 @@ class NeteaseApi @Inject constructor(
     /** 批量补封面（一页一次请求，不是每首一次） */
     private suspend fun fillCovers(songs: List<NeteaseSong>): List<NeteaseSong> {
         val missing = songs.filter { it.cover.isNullOrBlank() }
-        if (missing.isEmpty()) return songs
+            .takeIf { it.isNotEmpty() } ?: return songs
         // 分批补全（以前只补前 50 首，pageSize 更大时后面的封面永远是空的）；
         // id 逐个编码，服务端数据里的怪字符不能拼进 query 改语义。
         val covers = HashMap<String, String>()
@@ -245,8 +239,8 @@ class NeteaseApi @Inject constructor(
     /** 按 id 批量取歌曲详情。内部按 [DETAIL_BATCH] 切片：实测一次 50 个 id 稳定返回 50 首，
      * 再多就要看运气。这是「歌单全量歌曲」那条 404 接口的替代路线。 */
     suspend fun songsByIds(ids: List<String>): List<NeteaseSong> {
-        val wanted = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (wanted.isEmpty()) return emptyList()
+        val wanted = ids.map { it.trim() }.filter { it.isNotEmpty() }
+            .distinct().takeIf { it.isNotEmpty() } ?: return emptyList()
         val byId = HashMap<String, NeteaseSong>()
         wanted.chunked(DETAIL_BATCH).forEach { chunk ->
             val body = try {
@@ -308,12 +302,24 @@ class NeteaseApi @Inject constructor(
         val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return null
         // 网易云业务码：HTTP 200 里也可能带 code=-460（风控）/404 等，
         // 不看它就会把「被风控」显示成「没有结果」。
-        val code = (root["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
-        if (code != null && code != 200 && code != 0) {
-            throw SourceError(if (code in 100..599) code else 502, "网易云接口返回 code=$code")
-        }
+        (root["code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+            ?.takeIf { it != 200 && it != 0 }?.let { code ->
+                throw SourceError(
+                    code.takeIf { it in 100..599 } ?: 502,
+                    "网易云接口返回 code=$code",
+                )
+            }
         return root
     }
+
+    private fun String.keywordOrThrow(): String =
+        takeIf { it.isNotEmpty() }
+            ?: throw SourceError(400, "搜索关键词是空的")
+
+    /** 有曲目才批量补封面，空页原样返回 */
+    private suspend fun NeteasePage.withCovers(): NeteasePage =
+        takeIf { it.songs.isNotEmpty() }
+            ?.let { it.copy(songs = fillCovers(it.songs)) } ?: this
 
     private fun encode(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -383,7 +389,8 @@ internal fun parseCovers(body: JsonObject): Map<String, String> {
         // 老字段 album、新字段 al 都认（和 parseSongArray 同一套兼容）
         val album = item["album"] as? JsonObject ?: item["al"] as? JsonObject
         val picUrl = (album?.get("picUrl") as? JsonPrimitive)?.contentOrNull
-        if (!picUrl.isNullOrBlank()) result[id] = SourceProtocol.toHttps(picUrl)
+        picUrl?.takeIf { it.isNotBlank() }
+            ?.let { result[id] = SourceProtocol.toHttps(it) }
     }
     return result
 }

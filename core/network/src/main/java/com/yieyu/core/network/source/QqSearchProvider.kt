@@ -24,20 +24,19 @@ class QqSearchProvider @Inject constructor(
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
         val pageNo = page.coerceAtLeast(1)
-        if (accountStore.account(platform).isLoggedIn) {
-            val full = runCatching { musicuSearch(keyword, pageNo, pageSize) }
+        // 全量搜索失败只降级 smartbox，绝不标记过期：搜索不是探活，
+        // 弱网/5xx/非 JSON 等瞬时失败与 musickey 真过期长得一模一样。
+        accountStore.account(platform).isLoggedIn.takeIf { it }?.let {
+            runCatching { musicuSearch(keyword, pageNo, pageSize) }
                 .getOrElse { e ->
-                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    (e as? kotlinx.coroutines.CancellationException)
+                        ?.let { throw it }
                     null
                 }
-            if (full != null) return full
-            // 全量搜索失败只降级 smartbox，绝不标记过期：搜索不是探活，
-            // 弱网/5xx/非 JSON 等瞬时失败与 musickey 真过期长得一模一样，持久标记会把 cookie 完好的登录态关死。
-            if (pageNo > 1) return PlatformSearchPage(emptyList(), 0)
-        } else if (pageNo > 1) {
-            // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
-            return PlatformSearchPage(emptyList(), 0)
-        }
+        }?.let { return it }
+        // smartbox 无分页语义：第 2 页起如实返回空，避免无限加载同一批
+        pageNo.takeIf { it > 1 }
+            ?.let { return PlatformSearchPage(emptyList(), 0) }
         val root = smartbox(keyword)
             ?: throw SourceError(502, "QQ音乐联想接口返回的不是 JSON")
         val songs = parseQqSmartboxSongs(root)
@@ -103,8 +102,7 @@ class QqSearchProvider @Inject constructor(
     }
 
     override suspend fun lyric(song: Song): PlatformLyric? {
-        val mid = song.id.trim()
-        if (mid.isEmpty()) return null
+        val mid = song.id.trim().takeIf { it.isNotEmpty() } ?: return null
         val root = try {
             http.getJsonObject(
                 "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
@@ -163,20 +161,19 @@ internal fun parseQqSmartboxSongs(root: JsonObject): List<PlatformSong> {
 
 internal fun parseQqLyric(root: JsonObject): PlatformLyric? {
     val code = root.int("code") ?: root.int("retcode")
-    if (code != null && code != 0) return null
-    val lyric = PlatformLyric(
+    return PlatformLyric(
         lrc = root.str("lyric"),
         translation = root.str("trans"),
-    )
-    return lyric.takeUnless { it.isEmpty }
+    ).takeIf { code == null || code == 0 }
+        ?.takeUnless { it.isEmpty }
 }
 
 /** musicu 全量搜索解析（登录态）。 */
 internal fun parseQqMusicuSearch(root: JsonObject): PlatformSearchPage? {
-    if ((root.int("code") ?: 0) != 0) return null
-    val req = root["req_0"] as? JsonObject ?: return null
-    if ((req.int("code") ?: 0) != 0) return null
-    val data = req["data"] as? JsonObject ?: return null
+    val req = (root["req_0"] as? JsonObject)
+        ?.takeIf { (root.int("code") ?: 0) == 0 } ?: return null
+    val data = (req["data"] as? JsonObject)
+        ?.takeIf { (req.int("code") ?: 0) == 0 } ?: return null
     val song = ((data["body"] as? JsonObject)?.get("song") as? JsonObject) ?: return null
     val list = song["list"] as? JsonArray ?: return null
     val songs = list.mapNotNull { element ->

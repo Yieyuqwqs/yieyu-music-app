@@ -8,18 +8,17 @@ object NativeTuner {
     }
 
     /** 测一帧单声道 float PCM；so 不可用返回 null（界面标注不可用） */
-    fun detect(samples: FloatArray, sampleRate: Int): Pitch? {
-        if (!NativeAudioBridge.isUsable || samples.isEmpty() || sampleRate <= 0) {
-            return null
-        }
-        return try {
-            val out = FloatArray(3)
-            nativeDetect(samples, sampleRate, out)
-            Pitch(out[0], out[1], out[2])
-        } catch (e: LinkageError) {
-            null
-        }
-    }
+    fun detect(samples: FloatArray, sampleRate: Int): Pitch? =
+        (NativeAudioBridge.isUsable && samples.isNotEmpty() && sampleRate > 0)
+            .whenValid(null) {
+                try {
+                    val out = FloatArray(3)
+                    nativeDetect(samples, sampleRate, out)
+                    Pitch(out[0], out[1], out[2])
+                } catch (e: LinkageError) {
+                    null
+                }
+            }
 
     private external fun nativeDetect(samples: FloatArray, sampleRate: Int, out: FloatArray)
 }

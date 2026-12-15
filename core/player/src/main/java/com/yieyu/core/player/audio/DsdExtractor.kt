@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -79,23 +81,20 @@ class DsdExtractor(
     }
 
     override fun seek(position: Long, timeUs: Long) {
-        val stream = info
-        if (stream == null) {
-            pendingSeekTimeUs = timeUs
-            return
-        }
-        applySeek(stream, timeUs)
+        info?.let { applySeek(it, timeUs) }
+            ?: run { pendingSeekTimeUs = timeUs }
     }
 
     override fun release() = Unit
 
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
         val stream = info ?: return parseHeader(input, seekPosition)
-        if (dataRemaining <= 0L) return finishStream()
-        return when (stream.container) {
-            DsdContainer.DSF -> readDsfGroup(input, stream)
-            DsdContainer.DFF -> readDffChunk(input, stream)
-        }
+        return dataRemaining.takeIf { it > 0L }?.let {
+            when (stream.container) {
+                DsdContainer.DSF -> readDsfGroup(input, stream)
+                DsdContainer.DFF -> readDffChunk(input, stream)
+            }
+        } ?: finishStream()
     }
 
     // ------------------------------------------------------------ 头解析
@@ -120,10 +119,10 @@ class DsdExtractor(
         info = parsed
         dopMode = dopDecider(parsed)
         outputChannels = minOf(2, parsed.channelCount)
-        if (dopMode) {
+        dopMode.takeIf { it }?.let {
             packer = DopPacker(outputChannels)
             decoder = null
-        } else {
+        } ?: run {
             decoder = DsdPcmDecoder(parsed, outputChannels)
             packer = null
         }
@@ -132,18 +131,20 @@ class DsdExtractor(
             .setSampleMimeType(MimeTypes.AUDIO_RAW)
             .setChannelCount(outputChannels)
             .setSampleRate(
-                if (dopMode) parsed.dopCarrierRate
-                else DsdStreamInfo.PCM_OUTPUT_RATE,
+                listOf(
+                    DsdStreamInfo.PCM_OUTPUT_RATE, parsed.dopCarrierRate,
+                )[dopMode.asBit()],
             )
             .setPcmEncoding(
-                if (dopMode) C.ENCODING_PCM_24BIT else C.ENCODING_PCM_16BIT,
+                listOf(
+                    C.ENCODING_PCM_16BIT, C.ENCODING_PCM_24BIT,
+                )[dopMode.asBit()],
             )
             .setAverageBitrate(
-                if (dopMode) {
-                    parsed.dopCarrierRate * 24 * outputChannels
-                } else {
-                    DsdStreamInfo.PCM_OUTPUT_RATE * 16 * outputChannels
-                },
+                listOf(
+                    DsdStreamInfo.PCM_OUTPUT_RATE * 16 * outputChannels,
+                    parsed.dopCarrierRate * 24 * outputChannels,
+                )[dopMode.asBit()],
             )
             .build()
         track?.format(format)
@@ -151,8 +152,8 @@ class DsdExtractor(
         val startTimeUs = pendingSeekTimeUs ?: 0L
         pendingSeekTimeUs = null
         val target = applySeek(parsed, startTimeUs)
-        if (input.position != target) {
-            seekPosition.position = target
+        target.takeUnless { it == input.position }?.let {
+            seekPosition.position = it
             return Extractor.RESULT_SEEK
         }
         return Extractor.RESULT_CONTINUE
@@ -168,26 +169,26 @@ class DsdExtractor(
         var read = 0
         try {
             input.resetPeekPosition()
-            if (offset > 0L) {
+            offset.takeIf { it > 0L }?.let { start ->
                 // advancePeekPosition 只接受 Int，分段推进
-                var remaining = offset
+                var remaining = start
                 while (remaining > 0L) {
                     val step = minOf(remaining, Int.MAX_VALUE.toLong()).toInt()
                     input.advancePeekPosition(step)
                     remaining -= step
                 }
             }
-            while (read < length) {
-                val chunk = input.peek(buffer, read, length - read)
-                if (chunk < 0) break
-                read += chunk
-            }
+            generateSequence {
+                (length - read).takeIf { it > 0 }
+                    ?.let { input.peek(buffer, read, it) }
+                    ?.takeIf { it >= 0 }
+            }.forEach { read += it }
         } catch (_: EOFException) {
             // 读到文件尾：返回已读部分，解析层按短数据报错
         } finally {
             runCatching { input.resetPeekPosition() }
         }
-        return if (read == length) buffer else buffer.copyOf(read)
+        return buffer.takeIf { read == length } ?: buffer.copyOf(read)
     }
 
     // ------------------------------------------------------------ seek 映射
@@ -195,7 +196,7 @@ class DsdExtractor(
     /** 时间 → 文件位置 + 流状态。返回目标文件位置（调用方决定是否需要 RESULT_SEEK 让
      * period 重开数据源）。 */
     private fun applySeek(stream: DsdStreamInfo, timeUs: Long): Long {
-        val alignBytes = if (dopMode) 2 else stream.decimation / 8
+        val alignBytes = listOf(stream.decimation / 8, 2)[dopMode.asBit()]
         val maxBytesPerChannel = stream.sampleCountPerChannel / 8L
         var bytesPerChannel = (timeUs.coerceAtLeast(0L) * stream.sampleRate /
             1_000_000L) / 8L
@@ -235,15 +236,15 @@ class DsdExtractor(
         val toRead = minOf(groupBytes.toLong(), dataRemaining).toInt()
         ensureBuffers(groupBytes, block)
         val read = readFullyCounted(input, readBuffer, toRead)
-        if (read <= 0) return truncatedOrEnd()
+            .takeIf { it > 0 } ?: return truncatedOrEnd()
         dataRemaining -= read
         // 每声道切片拷进声道缓冲（尾组可能某声道短一截，取最短者对齐）
         var sliceLength = block
         for (ch in 0 until outputChannels) {
             val start = ch * block
             val available = (read - start).coerceIn(0, block)
-            if (available > 0) {
-                readBuffer.copyInto(channelBuffers[ch], 0, start, start + available)
+            available.takeIf { it > 0 }?.let {
+                readBuffer.copyInto(channelBuffers[ch], 0, start, start + it)
             }
             sliceLength = minOf(sliceLength, available)
         }
@@ -254,12 +255,10 @@ class DsdExtractor(
             (sliceLength - offset).coerceAtLeast(0).toLong(),
             remainingBytesPerChannel,
         ).toInt()
-        if (length == 0) {
-            return if (remainingBytesPerChannel <= 0L) {
-                finishStream()
-            } else {
-                Extractor.RESULT_CONTINUE
-            }
+        length.takeIf { it == 0 }?.let {
+            return remainingBytesPerChannel.takeIf { remaining ->
+                remaining <= 0L
+            }?.let { finishStream() } ?: Extractor.RESULT_CONTINUE
         }
         remainingBytesPerChannel -= length
         return emit(stream, offset, length)
@@ -273,17 +272,17 @@ class DsdExtractor(
             dataRemaining,
         ).toInt()
         toRead -= toRead % frameBytes
-        if (toRead <= 0) {
+        toRead.takeIf { it > 0 } ?: run {
             dataRemaining = 0L
             return finishStream()
         }
         ensureBuffers(toRead, bytesPerChannelWanted)
         val read = readFullyCounted(input, readBuffer, toRead)
-        if (read <= 0) return truncatedOrEnd()
+            .takeIf { it > 0 } ?: return truncatedOrEnd()
         val aligned = read - read % frameBytes
         dataRemaining -= read
-        val perChannel = aligned / frameBytes
-        if (perChannel == 0) return Extractor.RESULT_CONTINUE
+        val perChannel = (aligned / frameBytes)
+            .takeIf { it > 0 } ?: return Extractor.RESULT_CONTINUE
         remainingBytesPerChannel -= perChannel
         for (ch in 0 until outputChannels) {
             val target = channelBuffers[ch]
@@ -303,40 +302,39 @@ class DsdExtractor(
         length: Int,
     ): Int {
         var read = 0
-        while (read < length) {
-            val chunk = input.read(buffer, read, length - read)
-            if (chunk < 0) break
-            read += chunk
-        }
+        generateSequence {
+            (length - read).takeIf { it > 0 }
+                ?.let { input.read(buffer, read, it) }
+                ?.takeIf { it >= 0 }
+        }.forEach { read += it }
         return read
     }
 
     private fun truncatedOrEnd(): Int {
         dataRemaining = 0L
-        if (!emittedAnySample) {
-            throw DsdFormatException("DSD 文件数据截断：一帧音频都读不出来")
-        }
+        emittedAnySample.takeIf { it }
+            ?: throw DsdFormatException("DSD 文件数据截断：一帧音频都读不出来")
         return finishStream()
     }
 
     /** 声道切片 → PCM/DoP 样本 → TrackOutput */
     private fun emit(stream: DsdStreamInfo, offset: Int, length: Int): Int {
-        if (stream.lsbFirst) {
+        stream.takeIf { it.lsbFirst }?.let {
             for (ch in 0 until outputChannels) {
                 DsdBits.reverseInPlace(channelBuffers[ch], offset, length)
             }
         }
         val trackOutput = track ?: return Extractor.RESULT_CONTINUE
-        if (dopMode) {
+        dopMode.takeIf { it }?.let {
             val dop = packer ?: return Extractor.RESULT_CONTINUE
             val byteCount = dop.process(channelBuffers, offset, length)
-            if (byteCount == 0) return Extractor.RESULT_CONTINUE
+                .takeIf { it > 0 } ?: return Extractor.RESULT_CONTINUE
             val frames = byteCount / (outputChannels * 3)
             writeSample(trackOutput, dop.output, byteCount, frames, stream)
-        } else {
+        } ?: run {
             val pcm = decoder ?: return Extractor.RESULT_CONTINUE
             val frames = pcm.process(channelBuffers, offset, length)
-            if (frames == 0) return Extractor.RESULT_CONTINUE
+                .takeIf { it > 0 } ?: return Extractor.RESULT_CONTINUE
             val byteCount = frames * outputChannels * 2
             ensurePcmBuffer(byteCount)
             val shorts = pcm.output
@@ -358,11 +356,9 @@ class DsdExtractor(
         frames: Int,
         stream: DsdStreamInfo,
     ) {
-        val rate = if (dopMode) {
-            stream.dopCarrierRate
-        } else {
-            DsdStreamInfo.PCM_OUTPUT_RATE
-        }
+        val rate = listOf(
+            DsdStreamInfo.PCM_OUTPUT_RATE, stream.dopCarrierRate,
+        )[dopMode.asBit()]
         val timeUs = baseTimeUs + framesEmitted * 1_000_000L / rate
         sampleData.reset(bytes, byteCount)
         trackOutput.sampleData(sampleData, byteCount)
@@ -378,22 +374,21 @@ class DsdExtractor(
     }
 
     private fun finishStream(): Int {
-        if (dopMode && !flushedTail) {
-            flushedTail = true
-            val dop = packer
-            val trackOutput = track
-            val stream = info
-            if (dop != null && trackOutput != null && stream != null) {
-                val byteCount = dop.flush()
-                if (byteCount > 0) {
-                    writeSample(
-                        trackOutput,
-                        dop.output,
-                        byteCount,
-                        byteCount / (outputChannels * 3),
-                        stream,
-                    )
-                    return Extractor.RESULT_CONTINUE
+        val dop = packer.takeIf { dopMode && !flushedTail }
+        flushedTail = flushedTail || dopMode
+        dop?.let { packer ->
+            track?.let { trackOutput ->
+                info?.let { stream ->
+                    packer.flush().takeIf { it > 0 }?.let { byteCount ->
+                        writeSample(
+                            trackOutput,
+                            packer.output,
+                            byteCount,
+                            byteCount / (outputChannels * 3),
+                            stream,
+                        )
+                        return Extractor.RESULT_CONTINUE
+                    }
                 }
             }
         }
@@ -401,18 +396,17 @@ class DsdExtractor(
     }
 
     private fun ensureBuffers(readSize: Int, channelSize: Int) {
-        if (readBuffer.size < readSize) readBuffer = ByteArray(readSize)
-        if (channelBuffers.size < outputChannels ||
-            channelBuffers.any { it.size < channelSize }
-        ) {
-            channelBuffers = Array(outputChannels) { ByteArray(channelSize) }
-        }
+        readBuffer = readBuffer.takeIf { it.size >= readSize }
+            ?: ByteArray(readSize)
+        channelBuffers = channelBuffers.takeIf { buffers ->
+            buffers.size >= outputChannels &&
+                buffers.none { it.size < channelSize }
+        } ?: Array(outputChannels) { ByteArray(channelSize) }
     }
 
     private fun ensurePcmBuffer(byteCount: Int) {
-        if (pcmBytes.size < byteCount) {
-            pcmBytes = ByteArray(byteCount)
-        }
+        pcmBytes = pcmBytes.takeIf { it.size >= byteCount }
+            ?: ByteArray(byteCount)
     }
 
     private companion object {
@@ -433,7 +427,7 @@ private class DsdSeekMap(
 
     override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
         val clamped = timeUs.coerceIn(0L, durationUs)
-        val alignBytes = if (dopMode) 2 else info.decimation / 8
+        val alignBytes = listOf(info.decimation / 8, 2)[dopMode.asBit()]
         var bytesPerChannel = (clamped * info.sampleRate / 1_000_000L) / 8L
         bytesPerChannel = bytesPerChannel / alignBytes * alignBytes
         val position = when (info.container) {

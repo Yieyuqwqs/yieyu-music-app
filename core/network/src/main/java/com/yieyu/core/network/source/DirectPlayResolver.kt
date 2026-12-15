@@ -67,8 +67,7 @@ class DirectPlayResolver @Inject constructor(
     // ------------------------------------------------------------------ QQ
 
     private suspend fun resolveQq(song: Song, quality: AudioQuality): ResolvedPlay {
-        val mid = song.id.trim()
-        if (mid.isEmpty()) throw SourceError(400, "这首歌没有 QQ songmid")
+        val mid = song.id.trim().idOrThrow("这首歌没有 QQ songmid")
         val cookie = accountStore.cookieForPurpose(MusicPlatform.QQ, CredentialPurpose.RESOLVE)
         val musickey = CookieHeaders.value(cookie, "qm_keyst")
             ?: CookieHeaders.value(cookie, "qqmusic_key")
@@ -76,21 +75,25 @@ class DirectPlayResolver @Inject constructor(
             ?: CookieHeaders.value(cookie, "uin")?.removePrefix("o")
         // 门槛认凭据本身，不认派生登录态：expired 标志可能被瞬时失败毒化（cookie 完好却标过期），
         // 凭据在就发 vkey 让服务端判定，真过期回 104009 如实报错引导重登，不本地预判关死。
-        if (musickey.isNullOrBlank() || uin.isNullOrBlank()) {
-            // 实测匿名 vkey 恒回 104009；如实引导登录，网关通道随后兜底
-            throw SourceError(
-                401,
-                if (!accountStore.credentialUse(MusicPlatform.QQ).allowResolve) {
-                    "QQ 凭据用途「用于解析」已关（设置→平台账号），直连按匿名被服务端拒绝"
-                } else {
-                    "QQ 直连播放需先登录（设置→平台账号），匿名取流被服务端拒绝"
-                },
-            )
-        }
+        // 实测匿名 vkey 恒回 104009；如实引导登录，网关通道随后兜底
+        val session = listOfNotNull(
+            musickey?.takeIf { it.isNotBlank() },
+            uin?.takeIf { it.isNotBlank() },
+        ).takeIf { it.size == 2 } ?: throw SourceError(
+            401,
+            listOfNotNull(
+                "QQ 凭据用途「用于解析」已关（设置→平台账号），直连按匿名被服务端拒绝"
+                    .takeIf {
+                        !accountStore.credentialUse(MusicPlatform.QQ)
+                            .allowResolve
+                    },
+                "QQ 直连播放需先登录（设置→平台账号），匿名取流被服务端拒绝",
+            ).first(),
+        )
         // 秒播：三档文件名合并进一次 vkey 请求（songmid/songtype/filename 三个数组逐项对应，
         // midurlinfo 逐项回 purl）。
         val tiers = qqTiers(quality)
-        val batch = qqVkey(mid, uin, musickey, tiers)
+        val batch = qqVkey(mid, session[1], session[0], tiers)
         batch.best?.let { entry ->
             val url = entry.url!!
             return ResolvedPlay(
@@ -101,12 +104,13 @@ class DirectPlayResolver @Inject constructor(
                 fallbackUrl = url.takeIf { it != SourceProtocol.toHttps(it) },
             )
         }
-        if (batch.retcode == QQ_RETCODE_NEED_LOGIN) {
-            throw SourceError(403, "QQ 登录可能已过期，请重新登录后再播")
-        }
         throw SourceError(
             403,
-            "QQ 这首取不到直链（付费/VIP 曲目或无版权，retcode=${batch.retcode}）",
+            listOfNotNull(
+                "QQ 登录可能已过期，请重新登录后再播"
+                    .takeIf { batch.retcode == QQ_RETCODE_NEED_LOGIN },
+                "QQ 这首取不到直链（付费/VIP 曲目或无版权，retcode=${batch.retcode}）",
+            ).first(),
         )
     }
 
@@ -132,7 +136,7 @@ class DirectPlayResolver @Inject constructor(
 
     private suspend fun resolveKugou(song: Song, quality: AudioQuality): ResolvedPlay {
         val hash = song.id.trim().lowercase()
-        if (hash.isEmpty()) throw SourceError(400, "这首歌没有酷狗 hash")
+            .idOrThrow("这首歌没有酷狗 hash")
         // 用途「用于解析」关掉时按匿名走：不发 wwwapi 登录权益请求
         val loggedIn = accountStore.account(MusicPlatform.KUGOU).isLoggedIn &&
             accountStore.credentialUse(MusicPlatform.KUGOU).allowResolve
@@ -238,13 +242,16 @@ class DirectPlayResolver @Inject constructor(
     private fun kugouPaidError(loggedIn: Boolean, songInfoErr: Int?): SourceError =
         SourceError(
             403,
-            (if (loggedIn) {
+            listOfNotNull(
                 "酷狗这首需要付费/VIP，当前账号也取不到直链"
-            } else {
-                "酷狗这首需要付费/VIP，匿名直连拿不到（登录 VIP 账号后可直连）"
-            }) + (songInfoErr?.let {
-                "（wwwapi 通道回 err_code=$it" +
-                    if (it == 30020) "，服务端风控验证未通过）" else "）"
+                    .takeIf { loggedIn },
+                "酷狗这首需要付费/VIP，匿名直连拿不到（登录 VIP 账号后可直连）",
+            ).first() + (songInfoErr?.let { err ->
+                "（wwwapi 通道回 err_code=$err" +
+                    listOfNotNull(
+                        "，服务端风控验证未通过）".takeIf { err == 30020 },
+                        "）",
+                    ).first()
             } ?: ""),
         )
 
@@ -267,9 +274,8 @@ class DirectPlayResolver @Inject constructor(
             bilibiliApiError(pageRoot, "分P接口")?.let { throw it }
             parseBilibiliPagelist(pageRoot).also { BilibiliPagelistCache.put(bvid, it) }
         }
-        if (pages.isEmpty()) {
-            throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
-        }
+        pages.takeIf { it.isNotEmpty() }
+            ?: throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
         val target = pages.firstOrNull { it.page == page }
             ?: throw SourceError(404, "哔哩这个视频没有第 $page P（共 ${pages.size} P）")
         // qn/fnval 按用户音质档位：高档位带杜比音频位请求 Hi-Res/杜比节点
@@ -288,8 +294,7 @@ class DirectPlayResolver @Inject constructor(
     // ---------------------------------------------------------------- 汽水
 
     private suspend fun resolveQishui(song: Song, quality: AudioQuality): ResolvedPlay {
-        val trackId = song.id.trim()
-        if (trackId.isEmpty()) throw SourceError(400, "这首歌没有汽水 track id")
+        val trackId = song.id.trim().idOrThrow("这首歌没有汽水 track id")
         // 登录 cookie 由 PlatformHttp 按白名单注入：
         // https + qishui.com 后缀才发（api.qishui.com 命中），CDN/网关拿不到；登录后预期回全曲。
         val root = http.getJsonObject(
@@ -301,17 +306,7 @@ class DirectPlayResolver @Inject constructor(
             is QishuiPlayResult.Full -> result.resolved
             is QishuiPlayResult.PreviewOnly -> throw SourceError(
                 403,
-                if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn &&
-                    accountStore.credentialUse(MusicPlatform.QISHUI).allowResolve
-                ) {
-                    "汽水这首已登录仍只有 ${result.previewSeconds} 秒试听" +
-                        "（可能需会员，或登录已过期请重新扫码）"
-                } else if (accountStore.account(MusicPlatform.QISHUI).isLoggedIn) {
-                    "汽水这首只有 ${result.previewSeconds} 秒试听" +
-                        "（凭据用途「用于解析」已关，打开后登录态才参与取链）"
-                } else {
-                    "汽水这首匿名只有 ${result.previewSeconds} 秒试听，完整版需登录汽水账号"
-                },
+                qishuiPreviewMessage(result.previewSeconds),
             )
             QishuiPlayResult.Unavailable ->
                 throw SourceError(404, "汽水这首取不到播放直链（可能已下架）")
@@ -321,8 +316,7 @@ class DirectPlayResolver @Inject constructor(
     // ---------------------------------------------------------------- JOOX
 
     private suspend fun resolveJoox(song: Song, quality: AudioQuality): ResolvedPlay {
-        val songId = song.id.trim()
-        if (songId.isEmpty()) throw SourceError(400, "这首歌没有 JOOX songid")
+        val songId = song.id.trim().idOrThrow("这首歌没有 JOOX songid")
         val cookie = accountStore.cookieForPurpose(MusicPlatform.JOOX, CredentialPurpose.RESOLVE)
         val country = jooxCountry(cookie)
         // cookie 由 PlatformHttp 白名单只发 https://api.joox.com（joox.com 后缀），
@@ -340,6 +334,25 @@ class DirectPlayResolver @Inject constructor(
             loggedIn = accountStore.account(MusicPlatform.JOOX).isLoggedIn &&
                 accountStore.credentialUse(MusicPlatform.JOOX).allowResolve,
         )
+    }
+
+    private fun String.idOrThrow(message: String): String =
+        takeIf { it.isNotEmpty() } ?: throw SourceError(400, message)
+
+    /** 汽水试听文案按登录态分档：已登录可用 / 已登录但用途关 / 匿名 */
+    private fun qishuiPreviewMessage(previewSeconds: Long): String {
+        val loggedIn = accountStore.account(MusicPlatform.QISHUI).isLoggedIn
+        val allowResolve =
+            accountStore.credentialUse(MusicPlatform.QISHUI).allowResolve
+        return listOfNotNull(
+            ("汽水这首已登录仍只有 $previewSeconds 秒试听" +
+                "（可能需会员，或登录已过期请重新扫码）")
+                .takeIf { loggedIn && allowResolve },
+            ("汽水这首只有 $previewSeconds 秒试听" +
+                "（凭据用途「用于解析」已关，打开后登录态才参与取链）")
+                .takeIf { loggedIn },
+            "汽水这首匿名只有 $previewSeconds 秒试听，完整版需登录汽水账号",
+        ).first()
     }
 
     private companion object {
@@ -452,7 +465,7 @@ internal fun parseQqVkey(root: JsonObject, tiers: List<QqTier>): QqVkeyBatch {
             ?: tiers.getOrNull(index)
             ?: return@forEachIndexed
         // 同档多条只留第一条（服务端优先序）
-        if (tier !in urlByTier) urlByTier[tier] = url
+        urlByTier.putIfAbsent(tier, url)
     }
     return QqVkeyBatch(
         entries = tiers.map { QqVkeyEntry(it, urlByTier[it]) },
@@ -462,8 +475,9 @@ internal fun parseQqVkey(root: JsonObject, tiers: List<QqTier>): QqVkeyBatch {
 
 /** 酷狗 playInfo：status=1 且 url 非空才算拿到；付费曲目 status=0/url 空 */
 internal fun parseKugouPlayInfo(root: JsonObject): ResolvedPlay? {
-    if (root.int("status") != 1) return null
-    val url = root.str("url")?.takeIf { SourceProtocol.isValidHttpUrl(it) } ?: return null
+    val url = root.str("url")
+        ?.takeIf { root.int("status") == 1 && SourceProtocol.isValidHttpUrl(it) }
+        ?: return null
     val bitRate = root.int("bitRate") ?: 128
     val https = SourceProtocol.toHttps(url)
     // backup_url 是同流备用 CDN 链，进 backupUrl（主链失败自动切）；
@@ -525,28 +539,32 @@ internal fun parseQishuiTrackPlayer(
                 bitrate = meta?.long("bitrate") ?: 0L,
             )
         }
-    if (gears.isEmpty()) return QishuiPlayResult.Unavailable
+    gears.takeIf { it.isNotEmpty() } ?: return QishuiPlayResult.Unavailable
     // 全曲判定：流时长达到曲目时长的 95%（两边取整误差实测在 1 秒内）；
     // 曲目时长未知时只认超过 90 秒的流（试听上限实测 60 秒）
-    val isFull = if (trackDurationMs > 0) {
-        videoDurationSec * 1000 >= trackDurationMs * 0.95
-    } else {
-        videoDurationSec > 90
-    }
-    if (!isFull) return QishuiPlayResult.PreviewOnly(videoDurationSec.toLong().coerceAtLeast(0L))
-    val chosen = if (requested == AudioQuality.STANDARD) {
-        gears.firstOrNull { it.quality == "higher" }
+    val isFull = (trackDurationMs > 0 &&
+        videoDurationSec * 1000 >= trackDurationMs * 0.95) ||
+        (trackDurationMs <= 0 && videoDurationSec > 90)
+    isFull.takeIf { it } ?: return QishuiPlayResult.PreviewOnly(
+        videoDurationSec.toLong().coerceAtLeast(0L),
+    )
+    val chosen = listOfNotNull(
+        (gears.firstOrNull { it.quality == "higher" }
             ?: gears.sortedBy { it.bitrate }.getOrNull(gears.size / 2)
-            ?: gears.first()
-    } else {
-        gears.firstOrNull { it.quality == "highest" } ?: gears.maxByOrNull { it.bitrate }!!
-    }
+            ?: gears.first())
+            .takeIf { requested == AudioQuality.STANDARD },
+        gears.firstOrNull { it.quality == "highest" }
+            ?: gears.maxByOrNull { it.bitrate }!!,
+    ).first()
     val expireAt = player.long("expire_at") ?: root.long("expire_at")
     return QishuiPlayResult.Full(
         ResolvedPlay(
             url = chosen.url,
             // 直连最高档约 256k AAC，如实报 HIGH，不冒充无损
-            quality = if (chosen.bitrate >= 150_000) AudioQuality.HIGH else AudioQuality.STANDARD,
+            quality = listOfNotNull(
+                AudioQuality.HIGH.takeIf { chosen.bitrate >= 150_000 },
+                AudioQuality.STANDARD,
+            ).first(),
             expiresAtMs = expireAt?.times(1000L),
             encrypted = false,
             backupUrl = chosen.backupUrl,

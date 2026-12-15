@@ -79,9 +79,8 @@ object LxPlaylistImport {
 
     /** 解析文件字节：gzip（.lxmc）与明文 JSON（.json）都认，BOM 容忍 */
     fun parse(bytes: ByteArray, fallbackName: String = "LX 导入歌单"): LxImportData {
-        if (bytes.size > MAX_FILE_BYTES) {
-            throw LxPlaylistImportException("文件太大了，不像 LX Music 的歌单/备份文件")
-        }
+        bytes.size.takeIf { it <= MAX_FILE_BYTES }
+            ?: throw LxPlaylistImportException("文件太大了，不像 LX Music 的歌单/备份文件")
         val plain = when {
             bytes.isGzip() -> gunzip(bytes)
                 ?: throw LxPlaylistImportException("这个 .lxmc 文件解不开，可能已损坏")
@@ -93,9 +92,8 @@ object LxPlaylistImport {
     /** 解析 JSON 文本（文件内容或用户粘贴的 LX 导出 JSON） */
     fun parse(text: String, fallbackName: String = "LX 导入歌单"): LxImportData {
         val cleaned = text.trim().trimStart('\uFEFF').trim()
-        if (cleaned.isEmpty()) {
-            throw LxPlaylistImportException("文件是空的，没有可导入的歌单")
-        }
+            .takeIf { it.isNotEmpty() }
+            ?: throw LxPlaylistImportException("文件是空的，没有可导入的歌单")
         val root = runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
             ?: throw LxPlaylistImportException(
                 "这不是 LX Music 导出的 JSON 文件（解析失败），" +
@@ -229,8 +227,8 @@ object LxPlaylistImport {
                 qqStrMediaMidCount = qqStrMediaMid,
                 qqStrMediaMidDiffCount = qqStrMediaMidDiff,
             )
-            if (data.totalSongCount == 0) {
-                throw LxPlaylistImportException(
+            data.takeIf { it.totalSongCount != 0 }
+                ?: throw LxPlaylistImportException(
                     buildString {
                         append("这个文件里没有能导入的歌曲")
                         "（$unsupported 首是咪咕/本地等本 App 没有对应平台的来源）"
@@ -240,7 +238,6 @@ object LxPlaylistImport {
                         append("。确认这是 LX Music 导出的歌单或全部数据备份文件")
                     },
                 )
-            }
             return data
         }
 

@@ -96,15 +96,18 @@ class DownloadStore @Inject constructor(
     )
 
     private fun DownloadTaskDto.toDomainOrNull(): DownloadTask? {
-        if (id.isBlank()) return null
-        val domainSong = song.toDomainOrNull() ?: return null
+        val domainSong = song.toDomainOrNull()
+            ?.takeIf { id.isNotBlank() } ?: return null
         val total = totalBytes.coerceAtLeast(0L)
         return DownloadTask(
             id = id,
             song = domainSong,
             quality = AudioQuality.entries.firstOrNull { it.apiValue == quality } ?: AudioQuality.HIGH,
             state = DownloadState.entries.firstOrNull { it.name == state } ?: DownloadState.PAUSED,
-            bytesDownloaded = bytesDownloaded.coerceIn(0L, if (total > 0L) total else Long.MAX_VALUE),
+            bytesDownloaded = bytesDownloaded.coerceIn(
+                0L,
+                total.takeIf { it > 0L } ?: Long.MAX_VALUE,
+            ),
             totalBytes = total,
             error = error?.take(500),
             createdAt = createdAt.coerceAtLeast(0L),

@@ -44,10 +44,9 @@ object IrLibraryStore {
         readEntries(context)
     }
 
-    fun entry(context: Context, id: String?): ImportedIr? {
-        if (id.isNullOrBlank()) return null
-        return list(context).firstOrNull { it.id == id }
-    }
+    fun entry(context: Context, id: String?): ImportedIr? =
+        id?.takeUnless { it.isBlank() }
+            ?.let { wanted -> list(context).firstOrNull { it.id == wanted } }
 
     /** 导入一个 IR 文件：校验+归一化（IrLibrary）→ 写文件 → 记索引。任一步失败都不留半成品（文件写失败删残文件，
      * 索引不记）。调用方在后台线程调用（解码+写盘）。 */
@@ -63,9 +62,8 @@ object IrLibraryStore {
         }
         synchronized(lock) {
             val entries = readEntries(context)
-            if (entries.size >= MAX_IMPORTED) {
-                return ImportOutcome.LibraryFull
-            }
+            entries.takeIf { it.size >= MAX_IMPORTED }
+                ?.let { return ImportOutcome.LibraryFull }
             val id = "ir_" + UUID.randomUUID().toString().replace("-", "")
                 .take(16)
             val file = irFile(context, id)
@@ -73,7 +71,7 @@ object IrLibraryStore {
                 file.parentFile?.mkdirs()
                 file.writeBytes(normalized.wavBytes)
             }.isSuccess
-            if (!written) {
+            written.takeUnless { it }?.let {
                 runCatching { file.delete() }
                 return ImportOutcome.IoFailure
             }
@@ -99,22 +97,22 @@ object IrLibraryStore {
         displayName: String,
         bytes: ByteArray,
     ): Boolean {
-        if (!isSafeId(id)) return false
+        id.takeIf { isSafeId(it) } ?: return false
         val normalized = when (val result = IrLibrary.parseAndNormalize(bytes)) {
             is IrLibrary.ImportResult.Success -> result
             is IrLibrary.ImportResult.Failure -> return false
         }
         synchronized(lock) {
             val entries = readEntries(context)
-            if (entries.none { it.id == id } && entries.size >= MAX_IMPORTED) {
-                return false
-            }
+            entries.takeIf { list ->
+                list.none { it.id == id } && list.size >= MAX_IMPORTED
+            }?.let { return false }
             val file = irFile(context, id)
             val written = runCatching {
                 file.parentFile?.mkdirs()
                 file.writeBytes(normalized.wavBytes)
             }.isSuccess
-            if (!written) return false
+            written.takeIf { it } ?: return false
             val entry = ImportedIr(
                 id = id,
                 name = sanitizeName(displayName),
@@ -134,20 +132,20 @@ object IrLibraryStore {
     }
 
     /** 读导入 IR 的 WAV 字节；不存在/读失败返回 null（调用方如实回退） */
-    fun read(context: Context, id: String?): ByteArray? {
-        if (id.isNullOrBlank() || !isSafeId(id)) return null
-        val file = irFile(context, id)
-        if (!file.isFile) return null
-        return runCatching { file.readBytes() }.getOrNull()
-    }
+    fun read(context: Context, id: String?): ByteArray? =
+        id?.takeUnless { it.isBlank() || !isSafeId(it) }
+            ?.let { irFile(context, it) }
+            ?.takeIf { it.isFile }
+            ?.let { file -> runCatching { file.readBytes() }.getOrNull() }
 
     /** 删除一个导入 IR（文件 + 索引）。正在播放使用中的删除由调用方先切回内置/合成再删（界面层负责顺序），这里只管存储一致性：
      * 先摘索引再删文件，删文件失败也只剩孤儿文件、不再出现在列表。 */
     fun delete(context: Context, id: String): Boolean = synchronized(lock) {
         val entries = readEntries(context)
-        if (entries.none { it.id == id }) return false
+            .takeIf { list -> list.any { it.id == id } } ?: return false
         writeEntries(context, entries.filterNot { it.id == id })
-        if (isSafeId(id)) runCatching { irFile(context, id).delete() }
+        id.takeIf { isSafeId(it) }
+            ?.let { runCatching { irFile(context, it).delete() } }
         true
     }
 
@@ -167,11 +165,11 @@ object IrLibraryStore {
     private fun readEntries(context: Context): List<ImportedIr> {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_ENTRIES, null) ?: return emptyList()
-        return raw.lineSequence().mapNotNull { line ->
-            val parts = line.split('\t')
-            if (parts.size < 7) return@mapNotNull null
+        return raw.lineSequence()
+            .map { it.split('\t') }
+            .filter { it.size >= 7 && isSafeId(it[0]) }
+            .mapNotNull { parts ->
             val id = parts[0]
-            if (!isSafeId(id)) return@mapNotNull null
             ImportedIr(
                 id = id,
                 name = parts[1].ifBlank { "导入的 IR" },

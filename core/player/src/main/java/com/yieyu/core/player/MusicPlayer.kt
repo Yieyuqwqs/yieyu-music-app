@@ -1,5 +1,7 @@
 package com.yieyu.core.player
 
+import com.yieyu.core.domain.util.asBit
+
 import java.io.IOException
 
 import com.yieyu.core.domain.model.Song
@@ -12,7 +14,6 @@ import com.yieyu.core.domain.repository.AudioFocusBehavior
 import com.yieyu.core.domain.repository.CarLyricMode
 import com.yieyu.core.domain.repository.FailurePolicy
 import com.yieyu.core.domain.repository.ResolveAttempt
-import com.yieyu.core.domain.repository.ResolveChannel
 import com.yieyu.core.player.audio.BitPerfectState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -201,7 +202,7 @@ data class PlaybackState(
 
     /** 之后解析实际用的档位（省流量封顶后）；[quality] 仍是用户选的档位 */
     val effectiveQuality: AudioQuality
-        get() = if (dataSaverActive) dataSaverQuality else quality
+        get() = listOf(quality, dataSaverQuality)[dataSaverActive.asBit()]
 
     // 列表循环/随机是 REPEAT_MODE_ALL，末尾能绕回第一首，按钮不能在末尾禁用
     val hasNext: Boolean
@@ -211,7 +212,9 @@ data class PlaybackState(
         get() = queue.size > 1 && index in queue.indices &&
             (index > 0 || playMode != PlayMode.SINGLE_LOOP)
     val progress: Float
-        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+        get() = durationMs.takeIf { it > 0L }?.let {
+            (positionMs.toFloat() / it).coerceIn(0f, 1f)
+        } ?: 0f
 }
 
 /** 网络地址解析：由数据层实现，播放器本身不碰网络细节 */
@@ -617,7 +620,7 @@ interface MusicPlayer {
 
     fun playAtPosition(song: Song, queue: List<Song>, startPositionMs: Long) {
         play(song, queue)
-        if (startPositionMs > 0L) seekTo(startPositionMs)
+        startPositionMs.takeIf { it > 0L }?.let { seekTo(it) }
     }
 
     companion object {

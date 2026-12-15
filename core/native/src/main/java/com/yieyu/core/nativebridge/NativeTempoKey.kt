@@ -31,18 +31,14 @@ class NativeTempoKey(
      * 0 表示没喂进去（参数非法/缓冲不够/未就绪）； */
     fun feed(input: ByteBuffer, offsetBytes: Int, lengthBytes: Int): Int {
         val frameBytes = channels * 2
-        if (lengthBytes <= 0 || frameBytes <= 0 || lengthBytes % frameBytes != 0) {
-            return 0
-        }
-        if (!NativeValidate.isUsableBuffer(input, writable = false)) return 0
-        if (!NativeValidate.rangeWithinWindow(input, offsetBytes, lengthBytes)) {
-            return 0
-        }
-        val frames = lengthBytes / frameBytes
-        val consumed = guard.withHandle { handle ->
-            nativeFeed(handle, input, offsetBytes, lengthBytes, channels)
-        } ?: 0
-        return if (consumed in 0..frames) consumed else 0
+        return NativeValidate.validOffsetFeed(input, offsetBytes, lengthBytes, frameBytes)
+            .whenValid(0) {
+                val frames = lengthBytes / frameBytes
+                val consumed = guard.withHandle { handle ->
+                    nativeFeed(handle, input, offsetBytes, lengthBytes, channels)
+                } ?: 0
+                consumed.takeIf { it in 0..frames } ?: 0
+            }
     }
 
     /** 清空累积（切歌时调）；下一块 feed 开头生效，在此之前 snapshot 为未知 */
@@ -57,10 +53,8 @@ class NativeTempoKey(
     fun snapshot(): Snapshot {
         val floats = FloatArray(9)
         val longs = LongArray(1)
-        val ok = guard.withHandle { nativeSnapshot(it, floats, longs) }
-            ?: return Snapshot.UNKNOWN
-        if (!ok) return Snapshot.UNKNOWN
-        return Snapshot(
+        val ok = guard.withHandle { nativeSnapshot(it, floats, longs) } == true
+        return ok.takeIf { it }?.let { Snapshot(
             bpm = floats[0].takeIf { it.isFinite() && it > 0f } ?: 0f,
             bpmConfidence = floats[1].coerceIn(0f, 1f),
             keyPc = floats[2].toInt().takeIf { it in 0..11 } ?: -1,
@@ -71,26 +65,25 @@ class NativeTempoKey(
             pulseStrength = floats[7].coerceIn(0f, 1f),
             pulseAgeSeconds = floats[8],
             onsetCount = longs[0].coerceAtLeast(0L),
-        )
+        ) } ?: Snapshot.UNKNOWN
     }
 
     /** 节拍脉冲当前值 0..1（轻量通路，不跑自相关）：onset 强度按年龄指数衰减。可视化在既有频谱节拍（20fps）里取，
      * 不新增动画循环；无 onset/年龄过大恒 0。 */
     fun beatPulse(): Float {
         val floats = FloatArray(2)
-        val ok = guard.withHandle { nativePulse(it, floats) } ?: return 0f
-        if (!ok) return 0f
-        return Snapshot.pulseValue(floats[0].coerceIn(0f, 1f), floats[1])
+        val ok = guard.withHandle { nativePulse(it, floats) } == true
+        return ok.takeIf { it }
+            ?.let { Snapshot.pulseValue(floats[0].coerceIn(0f, 1f), floats[1]) } ?: 0f
     }
 
     /** 短时色度（和弦估计用，2Hz 取）：12 维 0=C..11=B，非负未归一，半衰期约 0.35s，
      * 不受累积开关影响。未就绪/失败返回 null，调用方如实显示「未识别」，不拿零向量编和弦。 */
     fun chromaSnapshot(): FloatArray? {
         val floats = FloatArray(13)
-        val ok = guard.withHandle { nativeChroma(it, floats) } ?: return null
-        if (!ok) return null
-        if (floats.any { !it.isFinite() || it < 0f }) return null
-        return floats.copyOf(12)
+        val ok = guard.withHandle { nativeChroma(it, floats) } == true
+        return floats.takeIf { ok && it.all { value -> value.isFinite() && value >= 0f } }
+            ?.copyOf(12)
     }
 
     override fun close() {
@@ -134,7 +127,7 @@ class NativeTempoKey(
         /** 歌曲信息一行摘要，如「C 大调 · 置信 76%」；未知如实说 */
         val keySummary: String
             get() = when {
-                hasKey -> "${KEY_NAMES[keyPc]} ${if (keyMinor) "小调" else "大调"}" +
+                hasKey -> "${KEY_NAMES[keyPc]} ${KEY_MODE_LABELS[keyMinor.compareTo(false)]}" +
                     " · 置信 ${(keyConfidence * 100).roundToInt()}%"
                 analyzedSeconds < MIN_KEY_SECONDS ->
                     "分析中 · 已分析 ${analyzedSeconds.toInt()}s"
@@ -158,13 +151,14 @@ class NativeTempoKey(
             private const val PULSE_WINDOW_SECONDS = 0.6f
 
             /** 脉冲衰减唯一口径：强度 × exp(-年龄/180ms)，超 600ms 归零 */
-            internal fun pulseValue(strength: Float, ageSeconds: Float): Float {
-                if (ageSeconds < 0f || ageSeconds > PULSE_WINDOW_SECONDS) {
-                    return 0f
+            internal fun pulseValue(strength: Float, ageSeconds: Float): Float =
+                (ageSeconds in 0f..PULSE_WINDOW_SECONDS).whenValid(0f) {
+                    (strength *
+                        exp(-ageSeconds / PULSE_DECAY_SECONDS)).coerceIn(0f, 1f)
                 }
-                return (strength *
-                    exp(-ageSeconds / PULSE_DECAY_SECONDS)).coerceIn(0f, 1f)
-            }
+
+            /** 调式标签表：下标 = keyMinor 的布尔序（false 大调 / true 小调） */
+            private val KEY_MODE_LABELS = listOf("大调", "小调")
             val KEY_NAMES = listOf(
                 "C", "C♯", "D", "D♯", "E", "F",
                 "F♯", "G", "G♯", "A", "A♯", "B",

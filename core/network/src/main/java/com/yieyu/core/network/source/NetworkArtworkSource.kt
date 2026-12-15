@@ -19,28 +19,28 @@ class NetworkArtworkSource @Inject constructor(
     override suspend fun fetch(url: String): ByteArray? = withContext(Dispatchers.IO) {
         // 封面地址常是 http：先升级 https，否则会被明文守卫拦下、通知栏永远没封面
         val target = SourceProtocol.toHttps(url.trim())
-        if (!SourceProtocol.isValidHttpUrl(target)) return@withContext null
+            .takeIf { SourceProtocol.isValidHttpUrl(it) }
+            ?: return@withContext null
         try {
             val request = Request.Builder().url(target).build()
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
                 // 错误页（HTML/JSON）不是封面，塞进 artworkData 只会让系统解码失败
-                val type = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
-                if (type != null && !type.startsWith("image/") && type != "application/octet-stream") {
-                    return@use null
-                }
-                val body = response.body ?: return@use null
-                if (body.contentLength() > MAX_BYTES) return@use null
+                val type = response.header("Content-Type")
+                    ?.substringBefore(';')?.trim()?.lowercase()
+                val body = response.takeIf { it.isSuccessful }
+                    ?.takeIf {
+                        type == null || type.startsWith("image/") ||
+                            type == "application/octet-stream"
+                    }?.body
+                    ?.takeIf { it.contentLength() <= MAX_BYTES }
+                    ?: return@use null
                 // 边读边计数：有些不老实的服务端不给 contentLength（返回 -1）
                 val buffer = Buffer()
                 while (buffer.size < MAX_BYTES) {
                     if (body.source().read(buffer, CHUNK) == -1L) break
                 }
-                if (buffer.size > MAX_BYTES || buffer.size == 0L) {
-                    null
-                } else {
-                    buffer.readByteArray()
-                }
+                buffer.takeIf { it.size in 1..MAX_BYTES }
+                    ?.readByteArray()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

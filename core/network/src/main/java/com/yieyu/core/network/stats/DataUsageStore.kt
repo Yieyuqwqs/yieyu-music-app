@@ -46,7 +46,7 @@ class DataUsageStore @Inject constructor(
         metered: Boolean?,
         savedBytesEstimate: Long,
     ) {
-        if (bytes <= 0L) return
+        bytes.takeIf { it > 0L } ?: return
         val now = System.currentTimeMillis()
         val isMetered = metered ?: runCatching {
             connectivityManager?.isActiveNetworkMetered == true
@@ -66,11 +66,9 @@ class DataUsageStore @Inject constructor(
                     savedBytesEstimate.coerceAtLeast(0L),
             )
             pendingTotalBytes += bytes
-            if (pendingTotalBytes >= FLUSH_BYTES ||
-                now - lastFlushMs >= FLUSH_INTERVAL_MS
-            ) {
-                toPersist = flushLocked(now)
-            }
+            toPersist = (pendingTotalBytes >= FLUSH_BYTES ||
+                now - lastFlushMs >= FLUSH_INTERVAL_MS)
+                .takeIf { it }?.let { flushLocked(now) }
         }
         // JSON 编码在锁外做：record 在播放 Loader 线程上，不能被落盘卡住
         toPersist?.let { persist(it) }
@@ -102,7 +100,7 @@ class DataUsageStore @Inject constructor(
     }
 
     private fun flushLocked(nowMs: Long): DataUsageSnapshot? {
-        if (pending.isEmpty()) {
+        pending.takeIf { it.isNotEmpty() } ?: run {
             lastFlushMs = nowMs
             return null
         }
@@ -129,7 +127,7 @@ class DataUsageStore @Inject constructor(
         val raw = prefs.getString(KEY, null) ?: return DataUsageSnapshot()
         val dto = runCatching { json.decodeFromString<DataUsageDto>(raw) }.getOrNull()
             ?: return DataUsageSnapshot()
-        if (dto.version > VERSION) return DataUsageSnapshot()
+        dto.takeIf { it.version <= VERSION } ?: return DataUsageSnapshot()
         return DataUsageLogic.sanitize(
             DataUsageSnapshot(
                 entries = dto.entries.mapNotNull { entry ->
@@ -152,7 +150,8 @@ class DataUsageStore @Inject constructor(
     private fun persist(snapshot: DataUsageSnapshot) {
         // 多线程 flush 时防旧快照后落盘覆盖新快照（总量只增不减可作序）
         synchronized(persistLock) {
-            if (snapshot.totalBytes < lastPersistedTotalBytes) return
+            snapshot.takeIf { it.totalBytes >= lastPersistedTotalBytes }
+                ?: return
             lastPersistedTotalBytes = snapshot.totalBytes
             persistLocked(snapshot)
         }

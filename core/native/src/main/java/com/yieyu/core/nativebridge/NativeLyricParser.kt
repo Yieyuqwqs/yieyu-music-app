@@ -68,38 +68,39 @@ class NativeLyricParser @Inject constructor() : LyricParser {
     companion object {
         /** 纯逻辑分组，单测直接验证（不依赖 so） */
         internal fun groupYrcWords(entries: List<LyricBridge.RawYrcWord>): Lyric {
-            if (entries.isEmpty()) return Lyric.EMPTY
-            val lines = mutableListOf<LyricLine>()
-            var currentKey: Pair<Long, String>? = null
-            var currentWords = mutableListOf<LyricWord>()
-            var lastWordStart = Long.MIN_VALUE
+            return entries.takeIf { it.isNotEmpty() }?.let { words ->
+                val lines = mutableListOf<LyricLine>()
+                var currentKey: Pair<Long, String>? = null
+                var currentWords = mutableListOf<LyricWord>()
+                var lastWordStart = Long.MIN_VALUE
 
-            fun flushLine() {
-                val key = currentKey ?: return
-                lines += LyricLine(
-                    timeMs = key.first,
-                    text = key.second,
-                    words = currentWords.sortedBy { it.startMs },
-                )
-                currentWords = mutableListOf()
-            }
-
-            for (word in entries) {
-                val key = word.lineStartMs to word.lineText
-                val sameLine = key == currentKey && word.wordStartMs >= lastWordStart
-                if (!sameLine) {
-                    flushLine()
-                    currentKey = key
+                fun flushLine() {
+                    val key = currentKey ?: return
+                    lines += LyricLine(
+                        timeMs = key.first,
+                        text = key.second,
+                        words = currentWords.sortedBy { it.startMs },
+                    )
+                    currentWords = mutableListOf()
                 }
-                currentWords += LyricWord(
-                    text = word.wordText,
-                    startMs = word.wordStartMs,
-                    durationMs = word.wordDurationMs.coerceAtLeast(0L),
-                )
-                lastWordStart = word.wordStartMs
-            }
-            flushLine()
-            return Lyric(lines.sortedBy { it.timeMs })
+
+                for (word in words) {
+                    val key = word.lineStartMs to word.lineText
+                    val sameLine = key == currentKey && word.wordStartMs >= lastWordStart
+                    sameLine.takeUnless { it }?.let {
+                        flushLine()
+                        currentKey = key
+                    }
+                    currentWords += LyricWord(
+                        text = word.wordText,
+                        startMs = word.wordStartMs,
+                        durationMs = word.wordDurationMs.coerceAtLeast(0L),
+                    )
+                    lastWordStart = word.wordStartMs
+                }
+                flushLine()
+                Lyric(lines.sortedBy { it.timeMs })
+            } ?: Lyric.EMPTY
         }
     }
 }

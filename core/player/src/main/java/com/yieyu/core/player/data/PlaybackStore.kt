@@ -1,5 +1,7 @@
 package com.yieyu.core.player.data
 
+import com.yieyu.core.domain.util.finiteOr
+
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -47,7 +49,7 @@ class PlaybackStore @Inject constructor(
     suspend fun load(): PlaybackSnapshot? {
         val prefs = context.playbackStore.data.first()
         val queue = PlaybackCodec.decodeQueue(prefs[KEY_QUEUE])
-        if (queue.isEmpty()) return null
+            .takeIf { it.isNotEmpty() } ?: return null
         // 下标用当前曲键重新定位：解码丢弃脏记录后下标会错位，
         // 只信下标会恢复到错的歌上（键缺失的老快照退回钳制下标）
         val index = PlaybackRestore.resolveIndex(
@@ -68,7 +70,7 @@ class PlaybackStore @Inject constructor(
             quality = prefs[KEY_QUALITY]?.let { name ->
                 runCatching { AudioQuality.valueOf(name) }.getOrNull()
             } ?: AudioQuality.HIGH,
-            gain = (prefs[KEY_GAIN] ?: 1f).let { if (it.isFinite()) it else 1f },
+            gain = (prefs[KEY_GAIN] ?: 1f).finiteOr(1f),
             // 老快照没有 was_playing：按旧行为（开了自动播放就播）迁移，
             // 第一次新落盘后即以真实意图为准
             wasPlaying = prefs[KEY_WAS_PLAYING] ?: true,
@@ -81,7 +83,7 @@ class PlaybackStore @Inject constructor(
     }
 
     suspend fun save(snapshot: PlaybackSnapshot) {
-        if (snapshot.queue.isEmpty()) {
+        snapshot.queue.takeIf { it.isEmpty() }?.let {
             clear()
             return
         }
@@ -93,14 +95,14 @@ class PlaybackStore @Inject constructor(
             prefs[KEY_POSITION] = snapshot.positionMs.coerceAtLeast(0L)
             prefs[KEY_PLAY_MODE] = snapshot.playMode.name
             prefs[KEY_QUALITY] = snapshot.quality.name
-            prefs[KEY_GAIN] = if (snapshot.gain.isFinite()) snapshot.gain else 1f
+            prefs[KEY_GAIN] = snapshot.gain.finiteOr(1f)
             prefs[KEY_WAS_PLAYING] = snapshot.wasPlaying
         }
     }
 
     /** 只更新进度类字段（播放中周期落盘走这里）：队列没变时不重新编码整条队列。 */
     suspend fun saveProgress(snapshot: PlaybackSnapshot) {
-        if (snapshot.queue.isEmpty()) return
+        snapshot.queue.takeIf { it.isNotEmpty() } ?: return
         val index = snapshot.index.coerceIn(0, snapshot.queue.lastIndex)
         context.playbackStore.edit { prefs ->
             prefs[KEY_INDEX] = index
@@ -108,7 +110,7 @@ class PlaybackStore @Inject constructor(
             prefs[KEY_POSITION] = snapshot.positionMs.coerceAtLeast(0L)
             prefs[KEY_PLAY_MODE] = snapshot.playMode.name
             prefs[KEY_QUALITY] = snapshot.quality.name
-            prefs[KEY_GAIN] = if (snapshot.gain.isFinite()) snapshot.gain else 1f
+            prefs[KEY_GAIN] = snapshot.gain.finiteOr(1f)
             prefs[KEY_WAS_PLAYING] = snapshot.wasPlaying
         }
     }

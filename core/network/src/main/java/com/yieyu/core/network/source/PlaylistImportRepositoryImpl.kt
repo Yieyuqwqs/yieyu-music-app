@@ -30,9 +30,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
 
     override suspend fun fetch(platform: MusicPlatform, playlistId: String): ImportedPlaylist {
         val id = playlistId.trim()
-        if (id.isEmpty() || !id.all { it.isDigit() }) {
-            throw PlaylistImportException("歌单 ID 不对：应为纯数字")
-        }
+            .takeIf { it.isNotEmpty() && it.all { ch -> ch.isDigit() } }
+            ?: throw PlaylistImportException("歌单 ID 不对：应为纯数字")
         return when (platform) {
             MusicPlatform.NETEASE -> fetchNetease(id)
             MusicPlatform.QQ -> fetchQq(id)
@@ -68,16 +67,15 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             if (songs.size >= declared) break
             page++
         }
-        if (songs.isNotEmpty()) {
-            return ImportedPlaylist(
+        return songs.takeIf { it.isNotEmpty() }?.let {
+            ImportedPlaylist(
                 platform = MusicPlatform.KUGOU,
                 playlistId = id,
                 name = "酷狗歌单 $id",
                 declaredTrackCount = maxOf(declared, songs.size),
                 songs = songs.distinctBy { it.id }.take(MAX_TRACKS),
             )
-        }
-        return fetchKugouCloudList(id)
+        } ?: fetchKugouCloudList(id)
     }
 
     private suspend fun fetchKugouCloudList(id: String): ImportedPlaylist {
@@ -88,19 +86,20 @@ class PlaylistImportRepositoryImpl @Inject constructor(
         val userid = accountStore.extra(MusicPlatform.KUGOU, "userid")
             ?: com.yieyu.core.network.account.CookieHeaders.value(cookie, "userid")
         val token = com.yieyu.core.network.account.CookieHeaders.value(cookie, "token")
-        if (!accountStore.account(MusicPlatform.KUGOU).isLoggedIn ||
-            userid.isNullOrBlank() || token.isNullOrBlank()
-        ) {
-            throw PlaylistImportException(
-                "酷狗歌单不存在/是私密歌单，或这是个人歌单（需先登录酷狗再导入）",
-            )
-        }
+        val session = listOfNotNull(
+            userid?.takeIf { it.isNotBlank() },
+            token?.takeIf { it.isNotBlank() },
+        ).takeIf {
+            it.size == 2 && accountStore.account(MusicPlatform.KUGOU).isLoggedIn
+        } ?: throw PlaylistImportException(
+            "酷狗歌单不存在/是私密歌单，或这是个人歌单（需先登录酷狗再导入）",
+        )
         val root = try {
             http.getJsonObject(
                 KugouGateway.signedUrl(
                     "/v4/get_list_all_file",
-                    userid,
-                    token,
+                    session[0],
+                    session[1],
                     mapOf("listid" to id, "page" to "1", "pagesize" to MAX_TRACKS.toString()),
                 ),
                 "酷狗音乐",
@@ -141,8 +140,8 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             } ?: throw PlaylistImportException("酷我歌单接口返回的不是 JSON")
             val page = parseKuwoPlaylistPage(root)
                 ?: throw PlaylistImportException("酷我歌单不存在，或是私密歌单")
-            if (name == null) {
-                name = page.name
+            // 首屏捕获：name 仍为空时每页都刷新封面/总数，与原口径一致
+            name = name ?: page.name.also {
                 cover = page.coverUrl
                 declared = page.declaredTrackCount
             }
@@ -187,15 +186,13 @@ class PlaylistImportRepositoryImpl @Inject constructor(
             } catch (e: Exception) {
                 throw PlaylistImportException("拉取哔哩收藏夹失败：${e.message ?: "网络错误"}")
             } ?: throw PlaylistImportException("哔哩收藏夹接口返回的不是 JSON")
-            val code = root.int("code")
-            if (code != null && code != 0) {
+            root.int("code")?.takeIf { it != 0 }?.let { code ->
                 throw PlaylistImportException(
                     "哔哩收藏夹拉取被拒绝（code=$code），可能是私密收藏夹（需登录）或不存在",
                 )
             }
             val page = parseBilibiliFavPage(root)
-            if (name == null) {
-                name = page.name
+            name = name ?: page.name.also {
                 cover = page.coverUrl
                 declared = page.declaredTrackCount
             }
@@ -272,8 +269,7 @@ class PlaylistImportRepositoryImpl @Inject constructor(
                 ?: throw PlaylistImportException(
                     "QQ 歌单不存在，或是私密歌单（匿名接口看不到）",
                 )
-            if (name == null) {
-                name = page.name
+            name = name ?: page.name.also {
                 creator = page.creator
                 cover = page.coverUrl
                 declared = page.declaredTrackCount
@@ -297,14 +293,13 @@ class PlaylistImportRepositoryImpl @Inject constructor(
     override suspend fun resolveShortLink(url: String): String {
         // 只跟已知短链域名，且最终落点必须是已知平台域名：
         // 用户粘的任意 URL 不能让 App 变成通用跳转器
-        val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
-        if (!PlaylistImportLinkParser.isHostOrSubdomain(
-                host,
-                PlaylistImportLinkParser.NETEASE_SHORT_HOST,
-            )
-        ) {
-            throw PlaylistImportException("不支持这个短链域名")
-        }
+        runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+            .takeIf {
+                PlaylistImportLinkParser.isHostOrSubdomain(
+                    it,
+                    PlaylistImportLinkParser.NETEASE_SHORT_HOST,
+                )
+            } ?: throw PlaylistImportException("不支持这个短链域名")
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", com.yieyu.core.domain.util.HttpDefaults.USER_AGENT)
@@ -319,14 +314,13 @@ class PlaylistImportRepositoryImpl @Inject constructor(
                 throw PlaylistImportException("短链打开失败：${e.message ?: "网络错误"}")
             }
         }
-        val finalHost = runCatching { java.net.URI(finalUrl).host?.lowercase() }.getOrNull()
-        if (!PlaylistImportLinkParser.isHostOrSubdomain(
-                finalHost,
-                PlaylistImportLinkParser.NETEASE_HOST,
-            )
-        ) {
-            throw PlaylistImportException("短链没有跳转到网易云歌单页")
-        }
+        runCatching { java.net.URI(finalUrl).host?.lowercase() }.getOrNull()
+            .takeIf {
+                PlaylistImportLinkParser.isHostOrSubdomain(
+                    it,
+                    PlaylistImportLinkParser.NETEASE_HOST,
+                )
+            } ?: throw PlaylistImportException("短链没有跳转到网易云歌单页")
         return finalUrl
     }
 
@@ -367,9 +361,8 @@ internal data class QqPlaylistPage(
 /** QQ cdinfo 响应解析（纯函数，单测喂脱敏样本）。code != 0 或 cdlist 为空 →
  * null（不存在/私密，调用方给人话）。 */
 internal fun parseQqPlaylistPage(root: JsonObject): QqPlaylistPage? {
-    val code = root.int("code") ?: 0
-    if (code != 0) return null
-    val cd = ((root["cdlist"] as? JsonArray)?.firstOrNull() as? JsonObject) ?: return null
+    val cd = ((root["cdlist"] as? JsonArray)?.firstOrNull() as? JsonObject)
+        ?.takeIf { (root.int("code") ?: 0) == 0 } ?: return null
     val songList = (cd["songlist"] as? JsonArray).orEmpty()
     val songs = songList.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -410,8 +403,8 @@ internal fun parseQqPlaylistPage(root: JsonObject): QqPlaylistPage? {
 
 /** 酷狗公开歌单一页：返回 总数 to 歌曲；status!=1 返回 null */
 internal fun parseKugouSpecialPage(root: JsonObject): Pair<Int, List<Song>>? {
-    if (root.int("status") != 1) return null
-    val data = root["data"] as? JsonObject ?: return null
+    val data = (root["data"] as? JsonObject)
+        ?.takeIf { root.int("status") == 1 } ?: return null
     val info = (data["info"] as? JsonArray).orEmpty()
     val songs = info.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -438,8 +431,8 @@ internal fun parseKugouSpecialPage(root: JsonObject): Pair<Int, List<Song>>? {
 
 /** 酷狗个人云歌单（gateway get_list_all_file，待真机验证）。 */
 internal fun parseKugouCloudList(root: JsonObject, playlistId: String): ImportedPlaylist? {
-    if (root.int("status") != 1) return null
-    val data = root["data"] as? JsonObject ?: return null
+    val data = (root["data"] as? JsonObject)
+        ?.takeIf { root.int("status") == 1 } ?: return null
     val info = ((data["info"] as? JsonArray) ?: (data["files"] as? JsonArray)).orEmpty()
     val songs = info.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
@@ -478,10 +471,8 @@ internal data class KuwoPlaylistPage(
 
 /** 酷我 nplserver 一页；result!=ok 或 total=0 且无曲目返回 null（不存在/私密） */
 internal fun parseKuwoPlaylistPage(root: JsonObject): KuwoPlaylistPage? {
-    if (root.str("result") != "ok") return null
     val musicList = (root["musiclist"] as? JsonArray).orEmpty()
     val total = root.int("total") ?: musicList.size
-    if (total == 0 && musicList.isEmpty()) return null
     val songs = musicList.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
         val id = item.str("id")?.removePrefix("MUSIC_")?.takeIf { it.isNotBlank() }
@@ -504,7 +495,9 @@ internal fun parseKuwoPlaylistPage(root: JsonObject): KuwoPlaylistPage? {
             ?.let { SourceProtocol.toHttps(it) },
         declaredTrackCount = total.coerceAtLeast(songs.size),
         songs = songs,
-    )
+    ).takeIf {
+        root.str("result") == "ok" && (total != 0 || musicList.isNotEmpty())
+    }
 }
 
 internal data class BilibiliFavPage(
@@ -522,11 +515,10 @@ internal fun parseBilibiliFavPage(root: JsonObject): BilibiliFavPage {
     val medias = (data?.get("medias") as? JsonArray).orEmpty()
     val songs = medias.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
-        val title = item.str("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         // attr bit0=失效；标题占位同理，导入了也播不了
-        if (((item.int("attr") ?: 0) and 1) != 0 || title == "已失效视频") {
-            return@mapNotNull null
-        }
+        val title = item.str("title")?.takeIf { it.isNotBlank() }
+            ?.takeIf { ((item.int("attr") ?: 0) and 1) == 0 && it != "已失效视频" }
+            ?: return@mapNotNull null
         val bvid = item.str("bvid")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val upper = item["upper"] as? JsonObject
         Song(

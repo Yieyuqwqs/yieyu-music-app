@@ -27,33 +27,29 @@ class NativeStem(
     init {
         var failure: String? = ortLoadError
         var created = false
-        if (failure == null && NativeAudioBridge.isUsable) {
+        (failure == null && NativeAudioBridge.isUsable).takeIf { it }?.let {
             try {
                 guard.install(nativeCreate(modelPath, threads.coerceIn(1, 8)))
                 created = guard.isReady
-                failure = if (created) null else lastError()
+                failure = created.takeUnless { it }?.let { lastError() }
             } catch (e: LinkageError) {
                 guard.markFatal(e)
                 failure = e.message ?: e.javaClass.simpleName
             }
         }
-        error = if (created) {
-            null
-        } else {
+        error = created.takeUnless { it }?.let {
             failure ?: NativeAudioBridge.loadError() ?: "原生库不可用"
         }
         guard.registerForCleanup(this)
     }
 
     /** 跑一块幅度谱：[input]/[output] 均为 [SPEC_SIZE]，返回状态码。 */
-    fun runChunk(input: FloatArray, output: FloatArray): Int {
-        val sized = input.size == SPEC_SIZE && output.size == SPEC_SIZE
-        return if (sized) {
-            guard.withHandle { nativeRunChunk(it, input, output) } ?: STATUS_INVALID_ARG
-        } else {
-            STATUS_INVALID_ARG
-        }
-    }
+    fun runChunk(input: FloatArray, output: FloatArray): Int =
+        (input.size == SPEC_SIZE && output.size == SPEC_SIZE)
+            .whenValid(STATUS_INVALID_ARG) {
+                guard.withHandle { nativeRunChunk(it, input, output) }
+                    ?: STATUS_INVALID_ARG
+            }
 
     override fun close() {
         guard.close()
@@ -94,15 +90,13 @@ class NativeStem(
 
         /** 最近一次 native 失败的消息（thread_local，须在失败的同一线程取） */
         fun lastError(): String =
-            if (NativeAudioBridge.isUsable) {
+            NativeAudioBridge.isUsable.takeIf { it }?.let {
                 try {
                     nativeLastError().ifBlank { "未知错误" }
                 } catch (e: LinkageError) {
                     e.message ?: e.javaClass.simpleName
                 }
-            } else {
-                NativeAudioBridge.loadError() ?: "原生库不可用"
-            }
+            } ?: NativeAudioBridge.loadError() ?: "原生库不可用"
 
         /**
          * 一块 planar 时域（[2][CHUNK_SAMPLES]）-> 幅度谱 + 复数谱
@@ -154,14 +148,12 @@ class NativeStem(
         }
 
         private fun guardedDsp(sized: Boolean, call: () -> Int): Int =
-            if (sized && NativeAudioBridge.isUsable) {
+            (sized && NativeAudioBridge.isUsable).whenValid(STATUS_INVALID_ARG) {
                 try {
                     call()
                 } catch (e: LinkageError) {
                     STATUS_INVALID_ARG
                 }
-            } else {
-                STATUS_INVALID_ARG
             }
 
         @JvmStatic

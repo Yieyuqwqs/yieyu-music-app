@@ -46,13 +46,13 @@ class NativeSilence(
         lengthBytes: Int,
         startFrame: Long,
     ): Int {
-        val frameBytes = channels * 2
-        if (lengthBytes <= 0 || frameBytes <= 0 || lengthBytes % frameBytes != 0) return 0
-        if (!NativeValidate.isUsableBuffer(buffer, writable = false)) return 0
-        if (!NativeValidate.rangeWithinWindow(buffer, offsetBytes, lengthBytes)) return 0
-        return guard.withHandle {
-            nativeFeed(it, buffer, offsetBytes, lengthBytes, startFrame, channels)
-        } ?: 0
+        return NativeValidate.validOffsetFeed(
+            buffer, offsetBytes, lengthBytes, channels * 2,
+        ).whenValid(0) {
+            guard.withHandle {
+                nativeFeed(it, buffer, offsetBytes, lengthBytes, startFrame, channels)
+            } ?: 0
+        }
     }
 
     fun setThresholdDbfs(thresholdDbfs: Float): Boolean =
@@ -63,21 +63,22 @@ class NativeSilence(
             )
         } != null
 
-    fun setMinSilenceMs(minSilenceMs: Int): Boolean {
-        if (minSilenceMs < 0) return false
-        return guard.withHandle { nativeSetMinSilenceMs(it, minSilenceMs) } != null
-    }
+    fun setMinSilenceMs(minSilenceMs: Int): Boolean =
+        (minSilenceMs >= 0).whenValid(false) {
+            guard.withHandle { nativeSetMinSilenceMs(it, minSilenceMs) } != null
+        }
 
     /** 检测结果；不可用返回 null。帧位置换算 ms：frame * 1000 / sampleRate */
     fun snapshot(): SilenceSnapshot? {
         val frames = LongArray(2)
         val coverage = guard.withHandle { nativeSnapshot(it, frames) } ?: return null
-        if (coverage < 0f) return null
-        return SilenceSnapshot(
-            headSilenceEndFrame = frames[0].takeIf { it >= 0 },
-            tailSilenceStartFrame = frames[1].takeIf { it >= 0 },
-            coverage = coverage,
-        )
+        return coverage.takeIf { it >= 0f }?.let {
+            SilenceSnapshot(
+                headSilenceEndFrame = frames[0].takeIf { frame -> frame >= 0 },
+                tailSilenceStartFrame = frames[1].takeIf { frame -> frame >= 0 },
+                coverage = it,
+            )
+        }
     }
 
     fun reset(): Boolean = guard.withHandle { nativeReset(it) } != null

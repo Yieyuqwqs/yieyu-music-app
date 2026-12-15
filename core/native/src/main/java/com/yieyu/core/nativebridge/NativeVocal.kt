@@ -26,15 +26,14 @@ class NativeVocal(
 
     /** 设置模式：[MODE_ORIGINAL] 原唱直通 / [MODE_ACCOMPANIMENT] 伴奏 /[
      * MODE_ENHANCE] 人声增强。非法值或 so 不可用返回 false 且不改旧值。 */
-    fun setMode(mode: Int): Boolean {
-        if (mode !in MODE_ORIGINAL..MODE_ENHANCE) return false
-        return guard.withHandle { nativeSetMode(it, mode) == 1 } == true
-    }
+    fun setMode(mode: Int): Boolean =
+        (mode in MODE_ORIGINAL..MODE_ENHANCE).whenValid(false) {
+            guard.withHandle { nativeSetMode(it, mode) == 1 } == true
+        }
 
     /** 强度 0..1（有限值自动夹取）；NaN/±Inf 或 so 不可用返回 false 且不改旧值 */
     fun setStrength(strength: Float): Boolean {
-        if (!strength.isFinite()) return false
-        val sanitized = strength.coerceIn(0f, 1f)
+        val sanitized = strength.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle { nativeSetStrength(it, sanitized) == 1 } == true
     }
 
@@ -51,17 +50,19 @@ class NativeVocal(
 
     /** 音频线程调用。要求两个 direct 小端 buffer（可为同一 buffer 就地处理），返回处理帧数。 */
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
-        return guard.withHandle { handle ->
-            nativeProcess(
-                handle,
-                input,
-                input.position() / 2,
-                output,
-                output.position() / 2,
-                sampleCount,
-            )
-        } ?: 0
+        return NativeValidate.validPcm16Process(input, output, sampleCount, channels)
+            .whenValid(0) {
+                guard.withHandle { handle ->
+                    nativeProcess(
+                        handle,
+                        input,
+                        input.position() / 2,
+                        output,
+                        output.position() / 2,
+                        sampleCount,
+                    )
+                } ?: 0
+            }
     }
 
     override fun close() {

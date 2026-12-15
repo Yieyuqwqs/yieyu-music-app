@@ -39,45 +39,36 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
 
     /** 真旁路：立体声 + 中性（居中且单耳关）时整段停用，sink 跳过 queueInput，
      * 默认状态不再每块拷贝。 */
-    override fun isActive(): Boolean {
-        if (!super.isActive() || !active) return false
-        if (inputAudioFormat.channelCount == 1) return true
-        if (bypass) return false
-        return !ChannelBalanceLogic.isNeutral(balance, monoMode)
-    }
+    override fun isActive(): Boolean =
+        super.isActive() && active &&
+            (inputAudioFormat.channelCount == 1 ||
+                (!bypass && !ChannelBalanceLogic.isNeutral(balance, monoMode)))
 
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
         leftover = ByteArray(0)
-        if (bypass) {
-            active = false
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        active = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
+        active = !bypass &&
+            inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
             inputAudioFormat.channelCount in 1..2
-        if (!active) return AudioProcessor.AudioFormat.NOT_SET
-        return AudioProcessor.AudioFormat(
-            inputAudioFormat.sampleRate,
-            2,
-            C.ENCODING_PCM_16BIT,
-        )
+        return active.takeIf { it }?.let {
+            AudioProcessor.AudioFormat(
+                inputAudioFormat.sampleRate,
+                2,
+                C.ENCODING_PCM_16BIT,
+            )
+        } ?: AudioProcessor.AudioFormat.NOT_SET
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         // 同 SpatialPlacementProcessor：立体声直通，单声道等 seek 重建
-        if (bypass && inputAudioFormat.channelCount == 2) {
-            val out = replaceOutputBuffer(inputBuffer.remaining())
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
-        if (!active) {
-            val out = replaceOutputBuffer(inputBuffer.remaining())
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
+        listOf(bypass && inputAudioFormat.channelCount == 2, !active)
+            .takeIf { passthrough -> passthrough.any { it } }?.let {
+                val out = replaceOutputBuffer(inputBuffer.remaining())
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
         val channels = inputAudioFormat.channelCount
         // 中性 + 立体声：逐字节直通，零样本改动（常驻激活的代价只有一次拷贝）
         if (channels == 2 &&
@@ -92,7 +83,7 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
         val frameBytes = 2 * channels
         val incoming = ByteArray(inputBuffer.remaining())
         inputBuffer.get(incoming)
-        val joined = if (leftover.isEmpty()) incoming else leftover + incoming
+        val joined = leftover.joinLeftover(incoming)
         val frames = joined.size / frameBytes
         leftover = joined.copyOfRange(frames * frameBytes, joined.size)
         val out = replaceOutputBuffer(frames * 4)
@@ -102,7 +93,7 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
         var offset = 0
         repeat(frames) {
             val left = readShortLe(joined, offset)
-            val right = if (channels == 2) readShortLe(joined, offset + 2) else left
+            val right = readRightShort(joined, offset, channels, left)
             val frame = ChannelBalanceLogic.processFrame(
                 left, right, currentBalance, currentMono,
             )
@@ -122,7 +113,4 @@ class ChannelBalanceProcessor : BaseAudioProcessor() {
         active = false
     }
 
-    private fun readShortLe(bytes: ByteArray, offset: Int): Short =
-        ((bytes[offset].toInt() and 0xFF) or
-            (bytes[offset + 1].toInt() shl 8)).toShort()
 }

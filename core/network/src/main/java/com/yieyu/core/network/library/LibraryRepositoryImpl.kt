@@ -57,14 +57,13 @@ class LibraryRepositoryImpl @Inject constructor(
     override fun playlist(id: String): UserPlaylist? = playlists.firstOrNull { it.id == id }
 
     override fun createPlaylist(name: String, nowMs: Long): UserPlaylist? {
-        val trimmed = name.trim()
-        if (trimmed.isEmpty()) return null
+        val trimmed = name.trim().takeIf { it.isNotEmpty() } ?: return null
         // 上限检查和插入必须在同一次 update 里：先读快照再写，并发时能超上限/丢更新
         var created: UserPlaylist? = null
         store.update { current ->
-            if (current.playlists.size >= LibrarySnapshot.MAX_PLAYLISTS) {
-                current
-            } else {
+            current.takeIf {
+                it.playlists.size >= LibrarySnapshot.MAX_PLAYLISTS
+            } ?: run {
                 val playlist = LibraryCodec.newPlaylist(
                     id = UUID.randomUUID().toString(),
                     name = trimmed,
@@ -103,13 +102,11 @@ class LibraryRepositoryImpl @Inject constructor(
         // 在 update 内部基于最新快照计算：先读后写会把并发的另一次修改整份盖掉
         var added = false
         store.update { current ->
-            val updated = LibraryCodec.addToPlaylist(current.playlists, playlistId, song, nowMs)
-            if (updated == null) {
-                current
-            } else {
-                added = true
-                current.copy(playlists = updated)
-            }
+            LibraryCodec.addToPlaylist(current.playlists, playlistId, song, nowMs)
+                ?.let { updated ->
+                    added = true
+                    current.copy(playlists = updated)
+                } ?: current
         }
         return added
     }

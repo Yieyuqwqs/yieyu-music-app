@@ -16,7 +16,7 @@ class SpectrumAudioProcessor(
     /** 抽头工厂。默认 null 表示"按需创建 C 侧会话"。单测里注入假实现，
      * 就能在纯 JVM 上验证"不碰样本"这条硬保证。 */
     private val tapFactory: (sampleRate: Int, channels: Int) -> SoundTap? = { rate, channels ->
-        if (NativeAudioBridge.isUsable) NativeSoundTap(rate, channels) else null
+        NativeAudioBridge.isUsable.takeIf { it }?.let { NativeSoundTap(rate, channels) }
     },
 ) : BaseAudioProcessor() {
 
@@ -103,19 +103,19 @@ class SpectrumAudioProcessor(
     /** configure 后保证内核格式匹配；同格式不重建（保已累积数据） */
     private fun ensureTempoKey(sampleRate: Int, channels: Int) {
         val current = tempoKeyRef.get()
-        if (current != null && current.isReady &&
-            current.sampleRate == sampleRate && current.channels == channels
-        ) {
-            return
+        val reusable = current?.let {
+            it.isReady && it.sampleRate == sampleRate && it.channels == channels
+        } == true
+        reusable.takeUnless { it }?.let {
+            val fresh = NativeTempoKey(sampleRate, channels)
+            fresh.takeIf { it.isReady }?.let { ready ->
+                runIsolated { ready.setAccumulationEnabled(tempoKeyAccumulation) }
+                tempoKeyRef.getAndSet(ready)?.let { runIsolated { it.close() } }
+            } ?: run {
+                fresh.close()
+                tempoKeyRef.getAndSet(null)?.let { runIsolated { it.close() } }
+            }
         }
-        val fresh = NativeTempoKey(sampleRate, channels)
-        if (!fresh.isReady) {
-            fresh.close()
-            tempoKeyRef.getAndSet(null)?.let { runIsolated { it.close() } }
-            return
-        }
-        runIsolated { fresh.setAccumulationEnabled(tempoKeyAccumulation) }
-        tempoKeyRef.getAndSet(fresh)?.let { runIsolated { it.close() } }
     }
 
     /** 人声：mode 0=原唱 1=伴奏 2=人声增强，strength 0..1。 */
@@ -311,16 +311,15 @@ class SpectrumAudioProcessor(
             val rebuild = reset || waveformDurationMs <= 0L || current == null ||
                 current.durationMs != waveformDurationMs ||
                 current.sampleRate != rate || current.channels != channels
-            if (rebuild) {
-                val fresh = if (waveformDurationMs > 0L && rate > 0 && channels > 0) {
-                    buildWaveformPair(waveformDurationMs, rate, channels)
-                } else {
-                    null
-                }
+            rebuild.takeIf { it }?.let {
+                val fresh = (waveformDurationMs > 0L && rate > 0 && channels > 0)
+                    .whenValid(null) {
+                        buildWaveformPair(waveformDurationMs, rate, channels)
+                    }
                 waveformRef.getAndSet(fresh)?.let { closeWaveformPair(it) }
             }
-            if (rate > 0) {
-                waveformAnchorFrame.set(waveformAnchorMs * rate / 1000L)
+            rate.takeIf { it > 0 }?.let {
+                waveformAnchorFrame.set(waveformAnchorMs * it / 1000L)
             }
             waveformAnchorPending.set(true)
         }
@@ -332,24 +331,26 @@ class SpectrumAudioProcessor(
         channels: Int,
     ): WaveformPair? {
         val totalFrames = durationMs * sampleRate / 1000L
-        if (totalFrames <= 0L) return null
-        val waveform = NativeWaveform(
-            totalFrames = totalFrames,
-            bucketCount = NativeWaveform.DEFAULT_BUCKET_COUNT,
-            channels = channels,
-        )
-        val silence = NativeSilence(
-            totalFrames = totalFrames,
-            sampleRate = sampleRate,
-            channels = channels,
-        )
-        if (!waveform.isReady || !silence.isReady) {
+        return (totalFrames > 0L).whenValid(null) {
+            val waveform = NativeWaveform(
+                totalFrames = totalFrames,
+                bucketCount = NativeWaveform.DEFAULT_BUCKET_COUNT,
+                channels = channels,
+            )
+            val silence = NativeSilence(
+                totalFrames = totalFrames,
+                sampleRate = sampleRate,
+                channels = channels,
+            )
             // 建不起来如实没有波形（进度条回退细轨），不画假波形
-            waveform.close()
-            silence.close()
-            return null
+            (waveform.isReady && silence.isReady).takeIf { it }?.let {
+                WaveformPair(waveform, silence, sampleRate, channels, durationMs)
+            } ?: run {
+                waveform.close()
+                silence.close()
+                null
+            }
         }
-        return WaveformPair(waveform, silence, sampleRate, channels, durationMs)
     }
 
     private fun closeWaveformPair(pair: WaveformPair) {
@@ -379,21 +380,22 @@ class SpectrumAudioProcessor(
     private fun feedWaveform(input: ByteBuffer, offsetBytes: Int, lengthBytes: Int) {
         val pair = waveformRef.get() ?: return
         val frameBytes = pair.channels * 2
-        if (frameBytes <= 0 || lengthBytes % frameBytes != 0) return
-        if (waveformAnchorPending.compareAndSet(true, false)) {
-            nextWaveformFrame.set(waveformAnchorFrame.get())
+        (frameBytes > 0 && lengthBytes % frameBytes == 0).whenValid(Unit) {
+            waveformAnchorPending.compareAndSet(true, false).takeIf { it }?.let {
+                nextWaveformFrame.set(waveformAnchorFrame.get())
+            }
+            val startFrame = nextWaveformFrame.get()
+            // 内核 feed 自带缓冲校验与句柄守卫；失败只丢这一块的波形，不连累播放
+            try {
+                pair.waveform.feed(input, offsetBytes, lengthBytes, startFrame)
+                pair.silence.feed(input, offsetBytes, lengthBytes, startFrame)
+            } catch (e: LinkageError) {
+                // 波形缺符号只丢波形，不熔断播放链
+            } catch (e: RuntimeException) {
+                // 同上
+            }
+            nextWaveformFrame.set(startFrame + lengthBytes / frameBytes)
         }
-        val startFrame = nextWaveformFrame.get()
-        // 内核 feed 自带缓冲校验与句柄守卫；失败只丢这一块的波形，不连累播放
-        try {
-            pair.waveform.feed(input, offsetBytes, lengthBytes, startFrame)
-            pair.silence.feed(input, offsetBytes, lengthBytes, startFrame)
-        } catch (e: LinkageError) {
-            // 波形缺符号只丢波形，不熔断播放链
-        } catch (e: RuntimeException) {
-            // 同上
-        }
-        nextWaveformFrame.set(startFrame + lengthBytes / frameBytes)
     }
 
     private val tapRef = AtomicReference<SoundTap?>(null)
@@ -482,7 +484,50 @@ class SpectrumAudioProcessor(
         val supported = inputAudioFormat.encoding in SUPPORTED_ENCODINGS &&
             inputAudioFormat.channelCount in 1..2 &&
             inputAudioFormat.sampleRate > 0
-        if (!supported) {
+        return supported.takeIf { it }?.let {
+            val newTap = try {
+                tapFactory(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
+            } catch (e: LinkageError) {
+                null
+            } catch (e: RuntimeException) {
+                null
+            }
+
+            val old: SoundTap?
+            synchronized(settingsLock) {
+                // 先重放全部设置（含 HRTF）再发布，音频线程不会看到半配置的 tap；
+                // setter 与这里同锁，存值不会在重放窗口里丢失
+                newTap?.let { replaySettings(it) }
+                old = tapRef.getAndSet(newTap)
+                configuredChannels = inputAudioFormat.channelCount
+                configuredSampleRate = inputAudioFormat.sampleRate
+                configuredEncoding = inputAudioFormat.encoding
+                // 格式（重）确定后按存储目标建/换波形内核：切歌先设目标、
+                // configure 后到时靠这里补建；同格式同曲不重建（保已测数据）
+                val pair = waveformRef.get()
+                (waveformDurationMs > 0L &&
+                    (pair == null || pair.sampleRate != configuredSampleRate ||
+                        pair.channels != configuredChannels ||
+                        pair.durationMs != waveformDurationMs)).takeIf { it }?.let {
+                    val fresh = buildWaveformPair(
+                        waveformDurationMs,
+                        configuredSampleRate,
+                        configuredChannels,
+                    )
+                    waveformRef.getAndSet(fresh)?.let { closeWaveformPair(it) }
+                    waveformAnchorFrame.set(
+                        waveformAnchorMs * configuredSampleRate / 1000L,
+                    )
+                    waveformAnchorPending.set(true)
+                }
+                // BPM/调性内核同理：格式变了才重建（旧累积作废，如实重测）
+                ensureTempoKey(configuredSampleRate, configuredChannels)
+            }
+            closeQuietly(old)
+
+            clearBrokenState()
+            inputAudioFormat
+        } ?: run {
             // 不支持格式：关掉旧 tap 并清状态，不能留着被 setter 误用/泄漏
             val old = synchronized(settingsLock) {
                 waveformRef.getAndSet(null)?.let { closeWaveformPair(it) }
@@ -494,52 +539,8 @@ class SpectrumAudioProcessor(
             configuredSampleRate = 0
             hrtfAvailable = false
             clearBrokenState()
-            return AudioProcessor.AudioFormat.NOT_SET
+            AudioProcessor.AudioFormat.NOT_SET
         }
-
-        val newTap = try {
-            tapFactory(inputAudioFormat.sampleRate, inputAudioFormat.channelCount)
-        } catch (e: LinkageError) {
-            null
-        } catch (e: RuntimeException) {
-            null
-        }
-
-        val old: SoundTap?
-        synchronized(settingsLock) {
-            // 先重放全部设置（含 HRTF）再发布，音频线程不会看到半配置的 tap；
-            // setter 与这里同锁，存值不会在重放窗口里丢失
-            if (newTap != null) replaySettings(newTap)
-            old = tapRef.getAndSet(newTap)
-            configuredChannels = inputAudioFormat.channelCount
-            configuredSampleRate = inputAudioFormat.sampleRate
-            configuredEncoding = inputAudioFormat.encoding
-            // 格式（重）确定后按存储目标建/换波形内核：切歌先设目标、
-            // configure 后到时靠这里补建；同格式同曲不重建（保已测数据）
-            val pair = waveformRef.get()
-            if (waveformDurationMs > 0L &&
-                (pair == null || pair.sampleRate != configuredSampleRate ||
-                    pair.channels != configuredChannels ||
-                    pair.durationMs != waveformDurationMs)
-            ) {
-                val fresh = buildWaveformPair(
-                    waveformDurationMs,
-                    configuredSampleRate,
-                    configuredChannels,
-                )
-                waveformRef.getAndSet(fresh)?.let { closeWaveformPair(it) }
-                waveformAnchorFrame.set(
-                    waveformAnchorMs * configuredSampleRate / 1000L,
-                )
-                waveformAnchorPending.set(true)
-            }
-            // BPM/调性内核同理：格式变了才重建（旧累积作废，如实重测）
-            ensureTempoKey(configuredSampleRate, configuredChannels)
-        }
-        closeQuietly(old)
-
-        clearBrokenState()
-        return inputAudioFormat
     }
 
     /** 把存储的全部设置重放到新 tap，逐项隔离：一项抛异常不挡其它项、不穿出 configure */
@@ -564,97 +565,94 @@ class SpectrumAudioProcessor(
         applyToTap(tap) { it.setReverb(reverbPreset, reverbWet) }
         applyToTap(tap) { it.setReverbMix(reverbDry, reverbWetGain) }
         // HRTF 同样要重放：旧实现漏了这步，换歌后假开着（available=true 实际已关）
-        if (hrtfRequested) {
+        hrtfAvailable = hrtfRequested.takeIf { it }?.let {
             val ok = runIsolated { tap.setHrtf(true) } ?: false
-            hrtfAvailable = ok
-            if (ok) {
+            ok.takeIf { it }?.let {
                 hrtfListener?.let { listener ->
                     applyToTap(tap) { it.setHrtfListener(listener) }
                 }
             }
-        } else {
-            hrtfAvailable = false
-        }
+            ok
+        } ?: false
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (bypassEffects) {
-            val out = replaceOutputBuffer(inputBuffer.remaining())
-            out.put(inputBuffer)
-            out.flip()
-            return
+        when {
+            bypassEffects -> {
+                val out = replaceOutputBuffer(inputBuffer.remaining())
+                out.put(inputBuffer)
+                out.flip()
+            }
+            !inputBuffer.hasRemaining() -> replaceOutputBuffer(0).flip()
+            configuredEncoding == C.ENCODING_PCM_16BIT -> {
+                inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                val byteCount = inputBuffer.remaining()
+                val output = replaceOutputBuffer(byteCount)
+                    .order(ByteOrder.LITTLE_ENDIAN)
+                processPcm16(inputBuffer, output)
+            }
+            // Float/24bit：转 PCM16 走同一条效果链，再转回原格式输出。
+            // scratch 只在容量不足时扩容，稳态音频线程零分配。
+            configuredChannels <= 0 -> {
+                inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                val output = replaceOutputBuffer(inputBuffer.remaining())
+                output.put(inputBuffer)
+                output.flip()
+            }
+            else -> {
+                inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+                val channels = configuredChannels
+                val bytesPerSample = BYTES_PER_SAMPLE[configuredEncoding] ?: 3
+                val frames = inputBuffer.remaining() / (channels * bytesPerSample)
+                frames.takeIf { it > 0 }?.let {
+                    val pcmBytes = frames * channels * 2
+                    val scratchIn = ensureScratch(pcmBytes, isInput = true)
+                    val scratchOut = ensureScratch(pcmBytes, isInput = false)
+                    convertToPcm16(inputBuffer, scratchIn, frames * channels)
+                    scratchIn.flip()
+                    processPcm16(scratchIn, scratchOut)
+                    // processPcm16 已 flip scratchOut；转回原格式写进真输出
+                    val outBytes = frames * channels * bytesPerSample
+                    val output = replaceOutputBuffer(outBytes)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                    convertFromPcm16(scratchOut, output, frames * channels)
+                    output.flip()
+                } ?: run {
+                    replaceOutputBuffer(0).flip()
+                    inputBuffer.position(inputBuffer.limit())
+                }
+            }
         }
-        if (!inputBuffer.hasRemaining()) {
-            replaceOutputBuffer(0).flip()
-            return
-        }
-        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
-        if (configuredEncoding == C.ENCODING_PCM_16BIT) {
-            val byteCount = inputBuffer.remaining()
-            val output = replaceOutputBuffer(byteCount)
-                .order(ByteOrder.LITTLE_ENDIAN)
-            processPcm16(inputBuffer, output)
-            return
-        }
-        // Float/24bit：转 PCM16 走同一条效果链，再转回原格式输出。
-        // scratch 只在容量不足时扩容，稳态音频线程零分配。
-        val channels = configuredChannels
-        if (channels <= 0) {
-            val output = replaceOutputBuffer(inputBuffer.remaining())
-            output.put(inputBuffer)
-            output.flip()
-            return
-        }
-        val bytesPerSample = if (configuredEncoding == C.ENCODING_PCM_FLOAT) 4 else 3
-        val frames = inputBuffer.remaining() / (channels * bytesPerSample)
-        if (frames <= 0) {
-            replaceOutputBuffer(0).flip()
-            inputBuffer.position(inputBuffer.limit())
-            return
-        }
-        val pcmBytes = frames * channels * 2
-        val scratchIn = ensureScratch(pcmBytes, isInput = true)
-        val scratchOut = ensureScratch(pcmBytes, isInput = false)
-        convertToPcm16(inputBuffer, scratchIn, frames * channels)
-        scratchIn.flip()
-        processPcm16(scratchIn, scratchOut)
-        // processPcm16 已 flip scratchOut；转回原格式写进真输出
-        val outBytes = frames * channels * bytesPerSample
-        val output = replaceOutputBuffer(outBytes).order(ByteOrder.LITTLE_ENDIAN)
-        convertFromPcm16(scratchOut, output, frames * channels)
-        output.flip()
     }
 
-    private var scratchIn: ByteBuffer? = null
-    private var scratchOut: ByteBuffer? = null
+    /** scratch 槽位表：下标 = isInput 布尔序（false 输出 / true 输入） */
+    private val scratches = arrayOfNulls<ByteBuffer>(2)
 
     private fun ensureScratch(bytes: Int, isInput: Boolean): ByteBuffer {
-        val current = if (isInput) scratchIn else scratchOut
-        if (current != null && current.capacity() >= bytes) {
-            current.clear()
-            current.limit(bytes)
-            return current
-        }
-        val fresh = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (isInput) scratchIn = fresh else scratchOut = fresh
-        return fresh
+        val slot = isInput.compareTo(false)
+        return scratches[slot]?.takeIf { it.capacity() >= bytes }?.apply {
+            clear()
+            limit(bytes)
+        } ?: ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            .also { scratches[slot] = it }
     }
 
     private fun convertToPcm16(input: ByteBuffer, out: ByteBuffer, samples: Int) {
         val start = input.position()
-        if (configuredEncoding == C.ENCODING_PCM_FLOAT) {
-            for (i in 0 until samples) {
-                val v = input.getFloat(start + i * 4)
-                val clamped = if (v.isFinite()) v.coerceIn(-1f, 1f) else 0f
+        when (configuredEncoding) {
+            C.ENCODING_PCM_FLOAT -> for (i in 0 until samples) {
+                val clamped = input.getFloat(start + i * 4)
+                    .finiteCoercedOrNull(-1f, 1f) ?: 0f
                 out.putShort((clamped * 32767f).toInt().toShort())
             }
-        } else { // PCM 24bit 小端
-            for (i in 0 until samples) {
-                val o = start + i * 3
-                var v = (input.get(o).toInt() and 0xFF) or
-                    ((input.get(o + 1).toInt() and 0xFF) shl 8) or
-                    (input.get(o + 2).toInt() shl 16)
-                out.putShort((v shr 8).toShort())
+            else -> { // PCM 24bit 小端
+                for (i in 0 until samples) {
+                    val o = start + i * 3
+                    val v = (input.get(o).toInt() and 0xFF) or
+                        ((input.get(o + 1).toInt() and 0xFF) shl 8) or
+                        (input.get(o + 2).toInt() shl 16)
+                    out.putShort((v shr 8).toShort())
+                }
             }
         }
         input.position(input.limit())
@@ -662,16 +660,17 @@ class SpectrumAudioProcessor(
 
     private fun convertFromPcm16(input: ByteBuffer, out: ByteBuffer, samples: Int) {
         val start = input.position()
-        if (configuredEncoding == C.ENCODING_PCM_FLOAT) {
-            for (i in 0 until samples) {
+        when (configuredEncoding) {
+            C.ENCODING_PCM_FLOAT -> for (i in 0 until samples) {
                 out.putFloat(input.getShort(start + i * 2) / 32768f)
             }
-        } else {
-            for (i in 0 until samples) {
-                val v = input.getShort(start + i * 2).toInt() shl 8
-                out.put((v and 0xFF).toByte())
-                out.put(((v shr 8) and 0xFF).toByte())
-                out.put(((v shr 16) and 0xFF).toByte())
+            else -> {
+                for (i in 0 until samples) {
+                    val v = input.getShort(start + i * 2).toInt() shl 8
+                    out.put((v and 0xFF).toByte())
+                    out.put(((v shr 8) and 0xFF).toByte())
+                    out.put(((v shr 16) and 0xFF).toByte())
+                }
             }
         }
     }
@@ -683,16 +682,15 @@ class SpectrumAudioProcessor(
         feedTempoKey(inputBuffer, inputBuffer.position(), byteCount)
 
         // 熔断冷却：走完约 2 秒音频自动重试，不等下次 configure
-        if (broken.get()) {
-            val frames = if (configuredChannels > 0) {
+        broken.get().takeIf { it }?.let {
+            val frames = (configuredChannels > 0).whenValid(0) {
                 byteCount / (configuredChannels * 2)
-            } else {
-                0
             }
-            if (brokenCooldownFrames.addAndGet(-frames.toLong()) <= 0L) {
-                broken.set(false)
-                consecutiveFeedFailures.set(0)
-            }
+            (brokenCooldownFrames.addAndGet(-frames.toLong()) <= 0L)
+                .takeIf { it }?.let {
+                    broken.set(false)
+                    consecutiveFeedFailures.set(0)
+                }
         }
 
         val current = tapRef.get()
@@ -701,11 +699,11 @@ class SpectrumAudioProcessor(
             inputBuffer.isDirect && output.isDirect &&
             frameBytes > 0 && byteCount % frameBytes == 0
 
-        if (canUseTap && current != null) {
+        current?.takeIf { canUseTap }?.let { tap ->
             val outputOffset = output.position()
             var threw = false
             val ok = try {
-                current.feed(
+                tap.feed(
                     input = inputBuffer,
                     inputOffset = inputBuffer.position(),
                     lengthBytes = byteCount,
@@ -723,7 +721,7 @@ class SpectrumAudioProcessor(
                 fuseBroken()
                 false
             }
-            if (ok) {
+            ok.takeIf { it }?.let {
                 consecutiveFeedFailures.set(0)
                 inputBuffer.position(inputBuffer.limit())
                 // JNI 直接写内存不推进 position，少了这行输出为空缓冲=没声音
@@ -731,9 +729,9 @@ class SpectrumAudioProcessor(
                 output.flip()
                 return
             }
-            if (!threw) {
+            threw.takeUnless { it }?.let {
                 val failures = consecutiveFeedFailures.incrementAndGet()
-                if (failures >= MAX_TRANSIENT_FEED_FAILURES) {
+                (failures >= MAX_TRANSIENT_FEED_FAILURES).takeIf { it }?.let {
                     fuseBroken()
                 }
             }
@@ -767,42 +765,47 @@ class SpectrumAudioProcessor(
      * UI 要如实显示"不可用"，不要假装打开了。 */
     fun setHrtf(enabled: Boolean): Boolean {
         return synchronized(settingsLock) {
-        hrtfRequested = enabled
-        val tap = tapRef.get()
-        if (!enabled) {
-            hrtfAvailable = false
-            if (tap != null) runIsolated { tap.setHrtf(false) }
-            return false
-        }
-        if (tap == null) {
-            hrtfAvailable = false
-            return false
-        }
-        val ok = runIsolated { tap.setHrtf(true) } ?: false
-        hrtfAvailable = ok
-        if (ok) {
-            hrtfListener?.let { listener ->
-                applyToTap(tap) { it.setHrtfListener(listener) }
+            hrtfRequested = enabled
+            val tap = tapRef.get()
+            when {
+                !enabled -> {
+                    hrtfAvailable = false
+                    tap?.let { runIsolated { it.setHrtf(false) } }
+                    false
+                }
+                tap == null -> {
+                    hrtfAvailable = false
+                    false
+                }
+                else -> {
+                    val ok = runIsolated { tap.setHrtf(true) } ?: false
+                    hrtfAvailable = ok
+                    ok.takeIf { it }?.let {
+                        hrtfListener?.let { listener ->
+                            applyToTap(tap) { it.setHrtfListener(listener) }
+                        }
+                    }
+                    ok
+                }
             }
-        }
-            ok
         }
     }
 
     /** 头部朝向（传感器线程调用，频率可达 50~100Hz）。少于 9 个值或含非有限值直接拒绝（不补零发零向量）；
      * 未请求 HRTF 时丢弃。 */
     fun setHrtfListener(values: FloatArray) {
-        if (!hrtfRequested) return
-        if (!NativeValidate.isValidListener(values)) return
-        val copy = values.copyOf(9)
-        synchronized(settingsLock) {
-            hrtfListener = copy
-            if (hrtfAvailable) {
-                tapRef.get()?.let { tap ->
-                    applyToTap(tap) { it.setHrtfListener(copy) }
+        (hrtfRequested && NativeValidate.isValidListener(values))
+            .whenValid(Unit) {
+                val copy = values.copyOf(9)
+                synchronized(settingsLock) {
+                    hrtfListener = copy
+                    hrtfAvailable.takeIf { it }?.let {
+                        tapRef.get()?.let { tap ->
+                            applyToTap(tap) { it.setHrtfListener(copy) }
+                        }
+                    }
                 }
             }
-        }
     }
 
     /** 设置 31 段 EQ。关闭时 C 侧逐字节透传，打开后 EQ 在音频链路上生效。空 gainsDb = 全 0dB 清零；
@@ -826,18 +829,14 @@ class SpectrumAudioProcessor(
                 wet, 0f, 1f, NativeValidate.DEFAULT_REVERB_WET,
             )
             val tap = tapRef.get()
-            if (wav != null) {
-                irWav = wav
-                if (tap != null) runIsolated { tap.loadIr(wav) }
+            wav?.let { bytes ->
+                irWav = bytes
+                tap?.let { runIsolated { it.loadIr(bytes) } }
             }
-            if (tap != null) {
-                applyToTap(tap) { it.setReverb(reverbPreset, reverbWet) }
-            }
+            tap?.let { applyToTap(it) { t -> t.setReverb(reverbPreset, reverbWet) } }
             // 混响量推子就是「效果音量」：0~100% 映射到 0~240%，原声音量单独保留
             reverbWetGain = reverbWet * 2.4f
-            if (tap != null) {
-                applyToTap(tap) { it.setReverbMix(reverbDry, reverbWetGain) }
-            }
+            tap?.let { applyToTap(it) { t -> t.setReverbMix(reverbDry, reverbWetGain) } }
         }
     }
 
@@ -878,31 +877,29 @@ class SpectrumAudioProcessor(
 
     /** UI 线程调用：取一帧频谱。抽头不可用或没有新数据时返回 0，调用方跳过这一帧即可。部分写入清零尾部；不可用/失败清零整帧，
      * 不留旧值冒充。 */
-    fun analyze(bins: FloatArray): Int {
-        val current = tapRef.get()
-        if (current == null || !current.isReady || analysisBroken.get()) {
+    fun analyze(bins: FloatArray): Int =
+        tapRef.get()?.takeIf { it.isReady && !analysisBroken.get() }?.let { current ->
+            try {
+                val written = current.analyze(bins)
+                consecutiveAnalysisFailures.set(0)
+                NativeAudioBridge.sanitizeBinCount(written, bins)
+            } catch (e: LinkageError) {
+                bins.fill(0f)
+                onAnalysisFailure()
+                0
+            } catch (e: RuntimeException) {
+                bins.fill(0f)
+                onAnalysisFailure()
+                0
+            }
+        } ?: run {
             bins.fill(0f)
-            return 0
-        }
-        return try {
-            val written = current.analyze(bins)
-            consecutiveAnalysisFailures.set(0)
-            NativeAudioBridge.sanitizeBinCount(written, bins)
-        } catch (e: LinkageError) {
-            bins.fill(0f)
-            onAnalysisFailure()
             0
-        } catch (e: RuntimeException) {
-            bins.fill(0f)
-            onAnalysisFailure()
-            0
         }
-    }
 
     private fun onAnalysisFailure() {
-        if (consecutiveAnalysisFailures.incrementAndGet() >= MAX_TRANSIENT_FEED_FAILURES) {
-            analysisBroken.set(true)
-        }
+        (consecutiveAnalysisFailures.incrementAndGet() >= MAX_TRANSIENT_FEED_FAILURES)
+            .takeIf { it }?.let { analysisBroken.set(true) }
     }
 
     override fun onReset() {
@@ -941,7 +938,7 @@ class SpectrumAudioProcessor(
             effectLatch = active
             needed
         }
-        if (needFlush) {
+        needFlush.takeIf { it }?.let {
             tapRef.get()?.let { current -> runIsolated { current.flush() } }
         }
         // flush 后首块从播放器给的锚点重新计数（seek/切歌位置）
@@ -952,7 +949,7 @@ class SpectrumAudioProcessor(
     /** setter 下发并隔离异常；返回值透传（false = 设置没下去，调用方据此判断） */
     private fun applyToTap(tap: SoundTap, block: (SoundTap) -> Boolean): Boolean {
         // 用户调任何效果 = 立即重试效果链，不等熔断冷却走完
-        if (broken.get()) {
+        broken.get().takeIf { it }?.let {
             broken.set(false)
             consecutiveFeedFailures.set(0)
         }
@@ -985,13 +982,14 @@ class SpectrumAudioProcessor(
     }
 
     private fun closeQuietly(tap: SoundTap?) {
-        if (tap == null) return
-        try {
-            tap.close()
-        } catch (e: LinkageError) {
-            // 关闭失败不连累播放：句柄守卫有兜底回收
-        } catch (e: RuntimeException) {
-            // 同上
+        tap?.let {
+            try {
+                it.close()
+            } catch (e: LinkageError) {
+                // 关闭失败不连累播放：句柄守卫有兜底回收
+            } catch (e: RuntimeException) {
+                // 同上
+            }
         }
     }
 
@@ -1002,6 +1000,12 @@ class SpectrumAudioProcessor(
 
         /** feed 返回 false 的连续熔断阈值（抛异常则立即熔断） */
         internal const val MAX_TRANSIENT_FEED_FAILURES = 3
+
+        /** 编码 → 每样本字节数表（Float 4 / 24bit 3；其余按 24bit 口径） */
+        private val BYTES_PER_SAMPLE = mapOf(
+            C.ENCODING_PCM_FLOAT to 4,
+            C.ENCODING_PCM_24BIT to 3,
+        )
 
         private val SUPPORTED_ENCODINGS = setOf(
             C.ENCODING_PCM_16BIT,

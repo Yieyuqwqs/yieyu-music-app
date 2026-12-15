@@ -52,12 +52,11 @@ class CatalogRepositoryImpl @Inject constructor(
     override suspend fun playlistSongs(id: String, offset: Int, limit: Int): SongPage {
         val detail = detailCached(id) ?: return SongPage()
         val ids = detail.trackIds
-        if (ids.isEmpty()) return SongPage()
 
         // offset 为负时 drop() 直接抛异常；limit 也要封顶，别一次拉几千首详情
         val from = offset.coerceAtLeast(0)
         val slice = ids.drop(from).take(limit.coerceIn(1, 200))
-        if (slice.isEmpty()) return SongPage()
+            .takeIf { it.isNotEmpty() } ?: return SongPage()
 
         // 详情接口不保证返回顺序，也不保证全都回来（下架的歌会静默消失），
         // 所以按 trackIds 的顺序重新排一遍：顺序错了比少几首更让人难受。
@@ -76,9 +75,10 @@ class CatalogRepositoryImpl @Inject constructor(
     ): AlbumDetail? {
         val albumId = id?.trim()?.takeIf { it.isNotBlank() && it != "-" }
         val albumName = name?.trim()?.takeIf { it.isNotBlank() }
-        if (platform == MusicPlatform.NETEASE && albumId != null) {
-            val album = netease.albumDetail(albumId)
-            if (album != null) {
+        // 目录接口偶发验证墙/下架：直达失败有专辑名就降级按名搜
+        albumId?.takeIf { platform == MusicPlatform.NETEASE }
+            ?.let { netease.albumDetail(it) }
+            ?.let { album ->
                 return AlbumDetail(
                     id = album.id,
                     name = album.name,
@@ -90,9 +90,6 @@ class CatalogRepositoryImpl @Inject constructor(
                     source = platform,
                 )
             }
-            // 目录接口偶发验证墙/下架：有专辑名就降级按名搜，不让入口点了没反应
-            if (albumName == null) return null
-        }
         // 非网易云（或网易云只有名字）：用该平台搜索按专辑名凑曲目，
         // 有 albumId 时按 id 精确过滤，没有就按专辑名完全一致过滤
         val keyword = albumName ?: return null
@@ -102,8 +99,7 @@ class CatalogRepositoryImpl @Inject constructor(
                 else -> song.album.equals(keyword, ignoreCase = true)
             }
         }
-        if (songs.isEmpty()) return null
-        val first = songs.first()
+        val first = songs.firstOrNull() ?: return null
         return AlbumDetail(
             id = albumId ?: first.albumId.orEmpty(),
             name = first.album ?: keyword,
@@ -122,12 +118,12 @@ class CatalogRepositoryImpl @Inject constructor(
     ): ArtistDetail? {
         val artistId = id?.trim()?.takeIf { it.isNotBlank() && it != "-" }
         val artistName = name?.trim()?.takeIf { it.isNotBlank() }
-        if (platform == MusicPlatform.NETEASE && artistId != null) {
-            val artist = netease.artistDetail(artistId)
-            if (artist != null) {
+        artistId?.takeIf { platform == MusicPlatform.NETEASE }
+            ?.let { id -> netease.artistDetail(id)?.let { id to it } }
+            ?.let { (id, artist) ->
                 // 专辑单独一个接口；拉失败就当没有专辑，不要让整页挂掉
                 val albums = try {
-                    netease.artistAlbums(artistId)
+                    netease.artistAlbums(id)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -135,7 +131,7 @@ class CatalogRepositoryImpl @Inject constructor(
                 }
                 val hotSongs = artist.hotSongs.map { it.toDomain() }
                 // 百科分节单独一个接口；拉失败当没有，不让整页挂掉
-                val wiki = netease.artistIntroduction(artistId).map {
+                val wiki = netease.artistIntroduction(id).map {
                     ArtistWikiSection(title = it.title, text = it.text)
                 }
                 // 相似歌手：平台无公开匿名接口，按热门曲真实合作关系派生
@@ -178,8 +174,6 @@ class CatalogRepositoryImpl @Inject constructor(
                     ),
                 )
             }
-            if (artistName == null) return null
-        }
         val keyword = artistName ?: return null
         val songs = searchSongs(platform, keyword).filter { song ->
             when {
@@ -189,7 +183,7 @@ class CatalogRepositoryImpl @Inject constructor(
                     .any { it.trim().equals(keyword, ignoreCase = true) }
             }
         }
-        if (songs.isEmpty()) return null
+        songs.takeIf { it.isNotEmpty() } ?: return null
         // 专辑列表从热门曲里按专辑分组派生：没有目录接口时这是能拿到的上限
         val albums = songs
             .filter { !it.album.isNullOrBlank() }

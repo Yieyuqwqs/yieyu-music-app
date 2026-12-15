@@ -70,17 +70,19 @@ class NativeMultiband(
 
     /** 音频线程调用。返回处理帧数；关闭时逐字节直通。参数非法或 so 不可用返回 0，调用方必须回退。 */
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
-        return guard.withHandle { handle ->
-            nativeProcess(
-                handle,
-                input,
-                input.position() / 2,
-                output,
-                output.position() / 2,
-                sampleCount,
-            )
-        } ?: 0
+        return NativeValidate.validPcm16Process(input, output, sampleCount, channels)
+            .whenValid(0) {
+                guard.withHandle { handle ->
+                    nativeProcess(
+                        handle,
+                        input,
+                        input.position() / 2,
+                        output,
+                        output.position() / 2,
+                        sampleCount,
+                    )
+                } ?: 0
+            }
     }
 
     override fun close() {
@@ -116,23 +118,24 @@ class NativeMultiband(
 
         /** 读内核预设表（唯一数据源）。so 不可用/编号非法返回 null， UI 据此如实标注不可用，
          * 不编造预设数值。 */
-        fun presetParams(preset: Int): Params? {
-            if (preset !in 0 until PRESET_COUNT) return null
-            if (!NativeAudioBridge.isUsable) return null
-            val out = FloatArray(13)
-            val ok = try {
-                nativePresetParams(preset, out) == 1
-            } catch (e: LinkageError) {
-                false
-            }
-            if (!ok) return null
-            return Params(
-                gainDb = out.slice(0 until BANDS),
-                thresholdDb = out.slice(BANDS until 2 * BANDS),
-                ratio = out.slice(2 * BANDS until 3 * BANDS),
-                exciter = out[12],
-            ).normalized()
-        }
+        fun presetParams(preset: Int): Params? =
+            (preset in 0 until PRESET_COUNT && NativeAudioBridge.isUsable)
+                .whenValid(null) {
+                    val out = FloatArray(13)
+                    val ok = try {
+                        nativePresetParams(preset, out) == 1
+                    } catch (e: LinkageError) {
+                        false
+                    }
+                    ok.takeIf { it }?.let {
+                        Params(
+                            gainDb = out.slice(0 until BANDS),
+                            thresholdDb = out.slice(BANDS until 2 * BANDS),
+                            ratio = out.slice(2 * BANDS until 3 * BANDS),
+                            exciter = out[12],
+                        ).normalized()
+                    }
+                }
 
         @JvmStatic
         private external fun nativePresetParams(preset: Int, out: FloatArray): Int

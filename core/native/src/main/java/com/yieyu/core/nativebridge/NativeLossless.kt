@@ -24,15 +24,17 @@ class NativeLossless(
 
     /** 音频线程：喂交错 PCM16，只累积不判决（预分配、零锁）。 */
     fun feed(input: ByteBuffer, frames: Int, channels: Int): Int {
-        if (frames <= 0 || channels !in 1..2) return 0
-        if (!NativeValidate.isUsableBuffer(input, writable = false)) return 0
         val bytes = frames.toLong() * channels * 2L
-        if (bytes > input.remaining()) return 0
-        val window = NativeValidate.windowBuffer(input, bytes.toInt())
-        val consumed = guard.withHandle { handle ->
-            nativeFeed(handle, window, frames, channels)
-        } ?: 0
-        return if (consumed in 0..frames) consumed else 0
+        return (frames > 0 && channels in 1..2 &&
+            NativeValidate.isUsableBuffer(input, writable = false) &&
+            bytes <= input.remaining())
+            .whenValid(0) {
+                val window = NativeValidate.windowBuffer(input, bytes.toInt())
+                val consumed = guard.withHandle { handle ->
+                    nativeFeed(handle, window, frames, channels)
+                } ?: 0
+                consumed.takeIf { it in 0..frames } ?: 0
+            }
     }
 
     /** 清空累积（切歌/seek 时调）；下一块 feed 开头生效，在此之前 report 为未知 */
@@ -85,10 +87,9 @@ class NativeLossless(
 
         /** 歌曲信息里的一行摘要，如「大概率真无损 · 截止 20.2kHz · 置信 100」 */
         val summary: String
-            get() = if (verdict == Verdict.UNKNOWN) {
-                "还判不了 · 已分析 ${analyzedSeconds.toInt()}s"
-            } else {
-                "$label · 截止 ${"%.1f".format(cutoffHz / 1000f)}kHz · 置信 $confidence"
+            get() = when (verdict) {
+                Verdict.UNKNOWN -> "还判不了 · 已分析 ${analyzedSeconds.toInt()}s"
+                else -> "$label · 截止 ${"%.1f".format(cutoffHz / 1000f)}kHz · 置信 $confidence"
             }
 
         companion object {

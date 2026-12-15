@@ -1,5 +1,7 @@
 package com.yieyu.core.player
 
+import com.yieyu.core.domain.util.asBit
+
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -59,12 +61,11 @@ object DualEarNotifications {
             .setShowWhen(false)
         contentIntent?.let { builder.setContentIntent(it) }
         builder.addAction(
-            if (state.left.isPlaying) {
-                R.drawable.ic_notification_pause
-            } else {
-                R.drawable.ic_notification_play
-            },
-            if (state.left.isPlaying) "左耳暂停" else "左耳播放",
+            listOf(
+                R.drawable.ic_notification_play,
+                R.drawable.ic_notification_pause,
+            )[state.left.isPlaying.asBit()],
+            listOf("左耳播放", "左耳暂停")[state.left.isPlaying.asBit()],
             actionPendingIntent(context, DualEarAction.LEFT_TOGGLE),
         )
         builder.addAction(
@@ -73,12 +74,11 @@ object DualEarNotifications {
             actionPendingIntent(context, DualEarAction.LEFT_NEXT),
         )
         builder.addAction(
-            if (state.right.isPlaying) {
-                R.drawable.ic_notification_pause
-            } else {
-                R.drawable.ic_notification_play
-            },
-            if (state.right.isPlaying) "右耳暂停" else "右耳播放",
+            listOf(
+                R.drawable.ic_notification_play,
+                R.drawable.ic_notification_pause,
+            )[state.right.isPlaying.asBit()],
+            listOf("右耳播放", "右耳暂停")[state.right.isPlaying.asBit()],
             actionPendingIntent(context, DualEarAction.RIGHT_TOGGLE),
         )
         builder.addAction(
@@ -143,16 +143,17 @@ class DualEarService : Service() {
         // 5 秒内不 startForeground 就超时崩进程。
         val state = dualEar.state.value
         val notification = DualEarNotifications.build(this, state)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                DualEarNotifications.NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-        } else {
-            startForeground(DualEarNotifications.NOTIFICATION_ID, notification)
-        }
-        if (!state.active) {
+        Build.VERSION.SDK_INT.takeIf { it >= Build.VERSION_CODES.Q }
+            ?.let {
+                startForeground(
+                    DualEarNotifications.NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } ?: startForeground(
+            DualEarNotifications.NOTIFICATION_ID, notification,
+        )
+        state.takeUnless { it.active }?.let {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }

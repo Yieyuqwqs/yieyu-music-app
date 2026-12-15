@@ -200,7 +200,7 @@ class NativeSoundTap(
             gain = gain,
             applyGain = applyGain,
         )
-        if (ok) fedBlocks.incrementAndGet()
+        fedBlocks.addAndGet(ok.compareTo(false).toLong())
         return ok
     }
 
@@ -209,14 +209,14 @@ class NativeSoundTap(
 
     override fun setVocal(mode: Int, strength: Float): Boolean =
         synchronized(settingsLock) {
-            if (mode !in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE ||
-                !strength.isFinite()
-            ) {
-                return@synchronized false
-            }
-            vocalMode = mode
-            vocalStrength = strength.coerceIn(0f, 1f)
-            sessionRef.get()?.setVocal(vocalMode, vocalStrength) ?: false
+            val safe = strength.finiteCoercedOrNull(0f, 1f)
+                ?: return@synchronized false
+            (mode in NativeVocal.MODE_ORIGINAL..NativeVocal.MODE_ENHANCE)
+                .whenValid(false) {
+                    vocalMode = mode
+                    vocalStrength = safe
+                    sessionRef.get()?.setVocal(vocalMode, vocalStrength) ?: false
+                }
         }
 
     override fun setHeadphoneEq(
@@ -224,21 +224,22 @@ class NativeSoundTap(
         profile: Int,
         strength: Float,
     ): Boolean = synchronized(settingsLock) {
-        if (profile !in NativeHeadphoneEq.PROFILES.indices || !strength.isFinite()) {
-            return@synchronized false
+        val safe = strength.finiteCoercedOrNull(0f, 1f)
+            ?: return@synchronized false
+        (profile in NativeHeadphoneEq.PROFILES.indices).whenValid(false) {
+            headphoneEnabled = enabled
+            headphoneProfile = profile
+            headphoneStrength = safe
+            sessionRef.get()?.setHeadphoneEq(
+                headphoneEnabled, headphoneProfile, headphoneStrength,
+            ) ?: false
         }
-        headphoneEnabled = enabled
-        headphoneProfile = profile
-        headphoneStrength = strength.coerceIn(0f, 1f)
-        sessionRef.get()?.setHeadphoneEq(
-            headphoneEnabled, headphoneProfile, headphoneStrength,
-        ) ?: false
     }
 
     override fun setCrossfeed(strength: Float): Boolean =
         synchronized(settingsLock) {
-            if (!strength.isFinite()) return@synchronized false
-            crossfeedStrength = strength.coerceIn(0f, 1f)
+            crossfeedStrength = strength.finiteCoercedOrNull(0f, 1f)
+                ?: return@synchronized false
             sessionRef.get()?.setCrossfeed(crossfeedStrength) ?: false
         }
 
@@ -247,12 +248,14 @@ class NativeSoundTap(
         speedHz: Float,
         strength: Float,
     ): Boolean = synchronized(settingsLock) {
-        if (!speedHz.isFinite() || !strength.isFinite()) return@synchronized false
-        orbit8dEnabled = enabled
-        orbit8dSpeed = speedHz.coerceIn(
+        val speed = speedHz.finiteCoercedOrNull(
             NativeOrbit8d.MIN_SPEED_HZ, NativeOrbit8d.MAX_SPEED_HZ,
-        )
-        orbit8dStrength = strength.coerceIn(0f, 1f)
+        ) ?: return@synchronized false
+        val amount = strength.finiteCoercedOrNull(0f, 1f)
+            ?: return@synchronized false
+        orbit8dEnabled = enabled
+        orbit8dSpeed = speed
+        orbit8dStrength = amount
         sessionRef.get()?.setOrbit8d(
             orbit8dEnabled, orbit8dSpeed, orbit8dStrength,
         ) ?: false
@@ -267,13 +270,14 @@ class NativeSoundTap(
         denoiseEnabled: Boolean,
         denoiseStrength: Float,
     ): Boolean = synchronized(settingsLock) {
-        if (!declipStrength.isFinite() || !denoiseStrength.isFinite()) {
-            return@synchronized false
-        }
+        val declip = declipStrength.finiteCoercedOrNull(0f, 1f)
+            ?: return@synchronized false
+        val denoise = denoiseStrength.finiteCoercedOrNull(0f, 1f)
+            ?: return@synchronized false
         this.declipEnabled = declipEnabled
-        this.declipStrength = declipStrength.coerceIn(0f, 1f)
+        this.declipStrength = declip
         this.denoiseEnabled = denoiseEnabled
-        this.denoiseStrength = denoiseStrength.coerceIn(0f, 1f)
+        this.denoiseStrength = denoise
         sessionRef.get()?.setRestore(
             this.declipEnabled, this.declipStrength,
             this.denoiseEnabled, this.denoiseStrength,
@@ -331,29 +335,34 @@ class NativeSoundTap(
     override fun resetAnalysis(): Boolean =
         sessionRef.get()?.resetAnalysis() ?: false
 
-    override fun flush(): Boolean {
-        if (closed.get()) return false
-        if (fedBlocks.get() == 0L) return isReady
-        synchronized(settingsLock) {
-            if (closed.get()) return false
-            if (fedBlocks.get() == 0L) return isReady
-            val fresh = NativeAudioSession(
-                sampleRate = sampleRate,
-                channels = channels,
-                fftSize = NativeAudioBridge.FFT_SIZE,
-                binCount = NativeAudioBridge.BIN_COUNT,
-            )
-            if (!fresh.isReady) {
-                // 新会话建不起来就保留旧会话（状态虽旧但能出声），如实返回失败
-                fresh.close()
-                return false
+    override fun flush(): Boolean = when {
+        closed.get() -> false
+        fedBlocks.get() == 0L -> isReady
+        else -> synchronized(settingsLock) {
+            when {
+                closed.get() -> false
+                fedBlocks.get() == 0L -> isReady
+                else -> {
+                    val fresh = NativeAudioSession(
+                        sampleRate = sampleRate,
+                        channels = channels,
+                        fftSize = NativeAudioBridge.FFT_SIZE,
+                        binCount = NativeAudioBridge.BIN_COUNT,
+                    )
+                    // 新会话建不起来就保留旧会话（状态虽旧但能出声），如实返回失败
+                    fresh.takeIf { it.isReady }?.let { ready ->
+                        replaySettings(ready)
+                        val old = sessionRef.getAndSet(ready)
+                        fedBlocks.set(0L)
+                        // 旧会话 close 会等在途 feed 退出，不会撞悬空指针
+                        old?.close()
+                        true
+                    } ?: run {
+                        fresh.close()
+                        false
+                    }
+                }
             }
-            replaySettings(fresh)
-            val old = sessionRef.getAndSet(fresh)
-            fedBlocks.set(0L)
-            // 旧会话 close 会等在途 feed 退出，不会撞悬空指针
-            old?.close()
-            return true
         }
     }
 
@@ -383,9 +392,13 @@ class NativeSoundTap(
         irWav?.let { wav -> runCatching { session.loadIr(wav) } }
         runCatching { session.setReverb(reverbPreset, reverbWet) }
         runCatching { session.setReverbMix(reverbDry, reverbWetGain) }
-        if (hrtfRequested) {
+        hrtfRequested.takeIf { it }?.let {
             val ok = runCatching { session.setHrtf(true) }.getOrDefault(false)
-            if (ok) hrtfListener?.let { runCatching { session.setHrtfListener(it) } }
+            ok.takeIf { it }?.let {
+                hrtfListener?.let { listener ->
+                    runCatching { session.setHrtfListener(listener) }
+                }
+            }
         }
     }
 
@@ -447,13 +460,13 @@ class NativeSoundTap(
             sessionRef.get()?.setReverbMix(reverbDry, reverbWetGain) ?: false
         }
 
-    override fun loadIr(wav: ByteArray): Boolean {
-        if (wav.isEmpty()) return false
-        return synchronized(settingsLock) {
-            irWav = wav
-            sessionRef.get()?.loadIr(wav) ?: false
+    override fun loadIr(wav: ByteArray): Boolean =
+        wav.isNotEmpty().whenValid(false) {
+            synchronized(settingsLock) {
+                irWav = wav
+                sessionRef.get()?.loadIr(wav) ?: false
+            }
         }
-    }
 
     override fun setHrtf(enabled: Boolean): Boolean =
         synchronized(settingsLock) {
@@ -461,18 +474,19 @@ class NativeSoundTap(
             sessionRef.get()?.setHrtf(enabled) ?: false
         }
 
-    override fun setHrtfListener(values: FloatArray): Boolean {
-        if (!NativeValidate.isValidListener(values)) return false
-        return synchronized(settingsLock) {
-            val copy = values.copyOf(9)
-            hrtfListener = copy
-            sessionRef.get()?.setHrtfListener(copy) ?: false
+    override fun setHrtfListener(values: FloatArray): Boolean =
+        NativeValidate.isValidListener(values).whenValid(false) {
+            synchronized(settingsLock) {
+                val copy = values.copyOf(9)
+                hrtfListener = copy
+                sessionRef.get()?.setHrtfListener(copy) ?: false
+            }
         }
-    }
 
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        sessionRef.getAndSet(null)?.close()
+        closed.compareAndSet(false, true).takeIf { it }?.let {
+            sessionRef.getAndSet(null)?.close()
+        }
     }
 
     companion object {

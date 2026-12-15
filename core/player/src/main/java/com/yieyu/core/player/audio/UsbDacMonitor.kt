@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 import android.content.Context
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
@@ -37,7 +39,7 @@ class UsbDacMonitor(
 
     fun start() {
         refresh()
-        if (callback != null) return
+        callback?.let { return }
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                 refresh()
@@ -69,7 +71,7 @@ class UsbDacMonitor(
         val changed = capability != current || info?.id != currentInfo?.id
         current = capability
         currentInfo = info
-        if (changed) onChanged(capability, info)
+        changed.takeIf { it }?.let { onChanged(capability, info) }
     }
 
     private fun enumerate(): Pair<UsbDacCapability?, AudioDeviceInfo?> {
@@ -77,8 +79,9 @@ class UsbDacMonitor(
         val outputs = runCatching {
             manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
         }.getOrNull() ?: return null to null
-        val usbOutputs = outputs.filter { it.type in USB_OUTPUT_TYPES && it.isSink }
-        if (usbOutputs.isEmpty()) return null to null
+        val usbOutputs = outputs
+            .filter { it.type in USB_OUTPUT_TYPES && it.isSink }
+            .takeIf { it.isNotEmpty() } ?: return null to null
         val usbDevices = usbAudioDevices()
         val candidates = usbOutputs.map { info -> capabilityOf(info, usbDevices) to info }
         return pickBest(candidates)
@@ -98,7 +101,9 @@ class UsbDacMonitor(
         val name = productName
             ?: matched?.let { runCatching { it.productName }.getOrNull() }
                 ?.takeIf { it.isNotBlank() }
-            ?: if (info.type == AudioDeviceInfo.TYPE_USB_HEADSET) "USB 耳机" else "USB 音频设备"
+            ?: listOf("USB 音频设备", "USB 耳机")[
+                (info.type == AudioDeviceInfo.TYPE_USB_HEADSET).asBit()
+            ]
         return UsbDacCapability(
             deviceId = info.id,
             name = name,
@@ -161,11 +166,11 @@ class UsbDacMonitor(
          * 其次报告位深高者。纯函数（泛型载荷），单测钉住排序口径。 */
         fun <T> pickBest(candidates: List<Pair<UsbDacCapability, T>>): Pair<UsbDacCapability?, T?> {
             val best = candidates.maxWithOrNull(
-                compareBy<Pair<UsbDacCapability, T>> { if (it.first.isHeadset) 0 else 1 }
+                compareBy<Pair<UsbDacCapability, T>> { (!it.first.isHeadset).asBit() }
                     .thenBy { it.first.maxSampleRate ?: 0 }
                     .thenBy { it.first.pcmBitDepths.maxOrNull() ?: 0 },
             )
-            return if (best == null) null to null else best.first to best.second
+            return best?.let { it.first to it.second } ?: (null to null)
         }
 
         /** 当前系统版本（DoP 判定用，抽出来方便单测注入） */

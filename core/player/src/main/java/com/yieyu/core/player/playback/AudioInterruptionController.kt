@@ -54,6 +54,9 @@ class AudioInterruptionController(
     private var duckAnimation: Runnable? = null
     private var released = false
 
+    // 释放门：未释放给 Unit、已释放给 null，调用点收口
+    private fun alive(): Unit? = Unit.takeUnless { released }
+
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         val event = when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> AudioInterruptionPolicy.FocusEvent.GAIN
@@ -70,8 +73,9 @@ class AudioInterruptionController(
     // API 26+ 用 AudioFocusRequest（能声明 willPauseWhenDucked/延迟授予）；
     // API 24/25 没有这些能力，退回旧接口：系统自动 duck、请求要么成要么败。
     private val focusRequest: AudioFocusRequest? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        Build.VERSION.SDK_INT.takeIf { it >= Build.VERSION_CODES.O }
+            ?.let {
+                AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -80,17 +84,15 @@ class AudioInterruptionController(
                 )
                 .setWillPauseWhenDucked(true)
                 .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener(focusListener, handler)
-                .build()
-        } else {
-            null
-        }
+                    .setOnAudioFocusChangeListener(focusListener, handler)
+                    .build()
+            }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                apply(policy.onNoisy(callbacks.intendsPlay()))
-            }
+            intent?.takeIf {
+                it.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY
+            }?.let { apply(policy.onNoisy(callbacks.intendsPlay())) }
         }
     }
 
@@ -108,17 +110,17 @@ class AudioInterruptionController(
 
     /** 用户表达播放意图（任何入口的 playWhenReady 变 true） */
     fun onUserPlay() {
-        if (!released) apply(policy.onUserPlay())
+        alive()?.let { apply(policy.onUserPlay()) }
     }
 
     /** 用户明确暂停（任何入口的 playWhenReady 变 false，且不是打断导致的） */
     fun onUserPause() {
-        if (!released) apply(policy.onUserPause())
+        alive()?.let { apply(policy.onUserPause()) }
     }
 
     /** 停止播放：放弃焦点、恢复音量、取消自动续播 */
     fun onStop() {
-        if (!released) apply(policy.onStop())
+        alive()?.let { apply(policy.onStop()) }
     }
 
     /** 设置变更即时生效（不打扰无关的当前播放状态）；压低中改百分比时 Decision 带新系数，
@@ -128,7 +130,7 @@ class AudioInterruptionController(
         pauseOnNoisy: Boolean,
         duckVolumePercent: Int,
     ) {
-        if (!released) {
+        alive()?.let {
             apply(
                 policy.onSettingsChanged(
                     behavior, pauseOnNoisy, duckVolumePercent,
@@ -139,7 +141,7 @@ class AudioInterruptionController(
     }
 
     fun release() {
-        if (released) return
+        alive() ?: return
         released = true
         duckAnimation?.let { handler.removeCallbacks(it) }
         duckAnimation = null
@@ -148,34 +150,36 @@ class AudioInterruptionController(
     }
 
     private fun apply(decision: AudioInterruptionPolicy.Decision) {
-        if (released) return
-        if (decision.abandonFocus) abandonFocus()
-        if (decision.requestFocus) requestFocus()
+        alive() ?: return
+        decision.takeIf { it.abandonFocus }?.let { abandonFocus() }
+        decision.takeIf { it.requestFocus }?.let { requestFocus() }
         animateDuckTo(decision.duckFactor)
-        if (decision.pause || decision.resume) {
+        decision.takeIf { it.pause || it.resume }?.let {
             isApplyingDecision = true
             try {
-                if (decision.pause) callbacks.pauseForInterruption(decision.clearPlayIntent)
-                if (decision.resume) callbacks.resumeAfterInterruption()
+                it.takeIf { d -> d.pause }?.let { d ->
+                    callbacks.pauseForInterruption(d.clearPlayIntent)
+                }
+                it.takeIf { d -> d.resume }
+                    ?.let { callbacks.resumeAfterInterruption() }
             } finally {
                 isApplyingDecision = false
             }
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun requestFocus() {
         val manager = audioManager ?: return
         val result = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                manager.requestAudioFocus(focusRequest)
-            } else {
-                @Suppress("DEPRECATION")
-                manager.requestAudioFocus(
+            focusRequest
+                ?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O }
+                ?.let { manager.requestAudioFocus(it) }
+                ?: manager.requestAudioFocus(
                     focusListener,
                     AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN,
                 )
-            }
         }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         val mapped = when (result) {
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED ->
@@ -188,21 +192,20 @@ class AudioInterruptionController(
         apply(policy.onRequestResult(mapped))
     }
 
+    @Suppress("DEPRECATION")
     private fun abandonFocus() {
         val manager = audioManager ?: return
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
-                manager.abandonAudioFocusRequest(focusRequest)
-            } else {
-                @Suppress("DEPRECATION")
-                manager.abandonAudioFocus(focusListener)
-            }
+            focusRequest
+                ?.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.O }
+                ?.let { manager.abandonAudioFocusRequest(it) }
+                ?: manager.abandonAudioFocus(focusListener)
         }
     }
 
     /** duck 增益平滑过渡：25ms 一步、约 250ms 到位，避免音量阶跃咔哒声 */
     private fun animateDuckTo(target: Float) {
-        if (duckFactorCurrent == target) return
+        target.takeUnless { it == duckFactorCurrent } ?: return
         duckAnimation?.let { handler.removeCallbacks(it) }
         val start = duckFactorCurrent
         val startedAt = System.currentTimeMillis()
@@ -212,11 +215,9 @@ class AudioInterruptionController(
                 val fraction = (elapsed.toFloat() / DUCK_TRANSITION_MS).coerceIn(0f, 1f)
                 duckFactorCurrent = start + (target - start) * fraction
                 callbacks.setDuckFactor(duckFactorCurrent)
-                if (fraction < 1f) {
-                    handler.postDelayed(this, DUCK_STEP_MS)
-                } else {
-                    duckAnimation = null
-                }
+                fraction.takeIf { it < 1f }
+                    ?.let { handler.postDelayed(this, DUCK_STEP_MS) }
+                    ?: run { duckAnimation = null }
             }
         }
         duckAnimation = step

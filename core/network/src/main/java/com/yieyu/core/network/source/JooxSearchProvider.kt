@@ -74,7 +74,8 @@ internal fun jooxRegionError(country: String, loggedIn: Boolean): SourceError =
     SourceError(
         JOOX_REGION_ERROR_CODE,
         "JOOX 地区受限（code=-2）：当前网络出口不在 JOOX 服务区" +
-            "（country=$country" + (if (loggedIn) "，已登录" else "，未登录") +
+            "（country=$country" +
+                loggedInSuffix(loggedIn, "，已登录", "，未登录") +
             "）。JOOX 按 IP 判地区版权，大陆网络登录也用不了；" +
             "需在港/东南亚等服务区网络下用服务区账号",
     )
@@ -88,7 +89,13 @@ internal fun jooxCountry(cookieHeader: String?): String {
 }
 
 internal fun jooxLang(country: String): String =
-    if (country == "hk" || country == "tw") "zh_TW" else "en"
+    JOOX_LANG_BY_COUNTRY[country] ?: "en"
+
+private val JOOX_LANG_BY_COUNTRY = mapOf("hk" to "zh_TW", "tw" to "zh_TW")
+
+/** 登录态文案后缀二选一 */
+private fun loggedInSuffix(loggedIn: Boolean, yes: String, no: String): String =
+    listOfNotNull(yes.takeIf { loggedIn }, no).first()
 
 /** web_get_songinfo 地址。 */
 internal fun jooxSongInfoUrl(songId: String, country: String, wmid: String?): String {
@@ -98,8 +105,8 @@ internal fun jooxSongInfoUrl(songId: String, country: String, wmid: String?): St
         "&songid=${PlatformHttp.encode(songId)}" +
         "&song_id=${PlatformHttp.encode(songId)}" +
         "&_=${System.currentTimeMillis()}"
-    return if (wmid.isNullOrBlank()) base
-    else "$base&wmid=${PlatformHttp.encode(wmid)}"
+    return wmid?.takeIf { it.isNotBlank() }
+        ?.let { "$base&wmid=${PlatformHttp.encode(it)}" } ?: base
 }
 
 /** 容忍单引号伪 JSON 的 JOOX 响应（字段多为 Base64/URL，无撇号风险） */
@@ -116,14 +123,18 @@ internal fun parseJooxSearch(
     val root = parseJooxJsonObject(text, json)
         ?: throw SourceError(502, "JOOX 搜索返回的不是 JSON")
     val code = root.int("code")
-    if (code == JOOX_CODE_REGION_RESTRICTED) throw jooxRegionError(country, loggedIn)
+    code?.takeIf { it == JOOX_CODE_REGION_RESTRICTED }
+        ?.let { throw jooxRegionError(country, loggedIn) }
     val items = (root["itemlist"] as? JsonArray)
         ?.mapNotNull { it as? JsonObject }.orEmpty()
-    if (code != null && code != 0 && items.isEmpty()) {
+    code?.takeIf { it != 0 && items.isEmpty() }?.let {
         throw SourceError(
             502,
-            "JOOX 搜索被服务端拒绝（code=$code）" +
-                (if (loggedIn) "，登录可能已过期，请重新登录" else "，可先登录服务区账号再试"),
+            "JOOX 搜索被服务端拒绝（code=$it）" + loggedInSuffix(
+                loggedIn,
+                "，登录可能已过期，请重新登录",
+                "，可先登录服务区账号再试",
+            ),
         )
     }
     val songs = items.mapNotNull { parseJooxSong(it) }.distinctBy { it.id }
@@ -132,9 +143,8 @@ internal fun parseJooxSearch(
 }
 
 private fun parseJooxSong(item: JsonObject): PlatformSong? {
-    val id = item.str("songid") ?: item.str("song_id") ?: item.str("id")
-        ?: return null
-    if (id == "0") return null
+    val id = (item.str("songid") ?: item.str("song_id") ?: item.str("id"))
+        ?.takeIf { it != "0" } ?: return null
     val name = jooxText(item.str("info1"))
         ?: item.str("songname") ?: item.str("name") ?: return null
     val singers = (item["singer_list"] as? JsonArray)
@@ -177,7 +187,8 @@ internal fun parseJooxSongInfo(
     val root = parseJooxJsonObject(text, json)
         ?: throw SourceError(502, "JOOX 播放接口返回的不是 JSON")
     val code = root.int("code")
-    if (code == JOOX_CODE_REGION_RESTRICTED) throw jooxRegionError(country, loggedIn)
+    code?.takeIf { it == JOOX_CODE_REGION_RESTRICTED }
+        ?.let { throw jooxRegionError(country, loggedIn) }
     // 字段 → 实际档位；mp3Url/m4aUrl 是标准档，r192 不冒充 320
     val tiers = listOf(
         "flacUrl" to AudioQuality.FLAC,
@@ -194,12 +205,12 @@ internal fun parseJooxSongInfo(
         // 请求标准档但服务端只给高档时用高档，不为降档判失败
         root.str(field)?.let { SourceProtocol.isValidHttpUrl(it) } == true
     }
-    if (chosen != null) {
-        val url = root.str(chosen.first)!!
+    chosen?.let { tier ->
+        val url = root.str(tier.first)!!
         val https = SourceProtocol.toHttps(url)
         return ResolvedPlay(
             url = https,
-            quality = chosen.second,
+            quality = tier.second,
             expiresAtMs = null,
             encrypted = false,
             fallbackUrl = url.takeIf { it != https },
@@ -210,7 +221,11 @@ internal fun parseJooxSongInfo(
         when {
             code != null && code != 0 ->
                 "JOOX 这首取不到直链（code=$code" +
-                    (if (loggedIn) "，可能需 VIP 或登录已过期）" else "，请先登录服务区账号）")
+                    loggedInSuffix(
+                        loggedIn,
+                        "，可能需 VIP 或登录已过期）",
+                        "，请先登录服务区账号）",
+                    )
             loggedIn -> "JOOX 这首取不到直链（可能需 VIP、版权地区不符或已下架）"
             else -> "JOOX 这首匿名取不到直链，请先登录服务区账号（设置→平台账号）"
         },

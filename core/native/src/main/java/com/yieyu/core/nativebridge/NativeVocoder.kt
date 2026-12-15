@@ -28,13 +28,10 @@ class NativeVocoder(
     /** speed 0.5..2.0、pitchRatio 2^(-6/12)..2^(+6/12)；有限值钳制，
      * 非有限或 so 不可用返回 false 且不改旧值。两者都距 1 不足 0.001 时内核吸附为直通。 */
     fun setSpeedPitch(speed: Float, pitchRatio: Float): Boolean {
-        if (!speed.isFinite() || !pitchRatio.isFinite()) return false
+        val safeSpeed = speed.finiteCoercedOrNull(MIN_SPEED, MAX_SPEED) ?: return false
+        val safePitch = pitchRatio.finiteCoercedOrNull(MIN_PITCH, MAX_PITCH) ?: return false
         return guard.withHandle { handle ->
-            nativeSetSpeedPitch(
-                handle,
-                speed.coerceIn(MIN_SPEED, MAX_SPEED),
-                pitchRatio.coerceIn(MIN_PITCH, MAX_PITCH),
-            ) == 1
+            nativeSetSpeedPitch(handle, safeSpeed, safePitch) == 1
         } == true
     }
 
@@ -55,28 +52,31 @@ class NativeVocoder(
 
     /** 音频线程调用：喂入 [frames] 帧，返回消费帧数（环满时部分消费，
      * 调用方 [pull] 排空后再喂剩余）。参数非法/so 不可用返回 0。 */
-    fun push(input: ByteBuffer, frames: Int): Int {
-        if (frames <= 0 || channels <= 0) return 0
-        if (!NativeValidate.isUsableBuffer(input, writable = false)) return 0
-        if (input.position() % 2 != 0) return 0
-        val sampleCount = frames.toLong() * channels
-        if (sampleCount > Int.MAX_VALUE || sampleCount * 2 > input.remaining()) return 0
-        return guard.withHandle { handle ->
-            nativePush(handle, input, input.position() / 2, sampleCount.toInt(), channels)
-        } ?: 0
-    }
+    fun push(input: ByteBuffer, frames: Int): Int =
+        validStream(input, frames, writable = false).whenValid(0) {
+            val sampleCount = (frames.toLong() * channels).toInt()
+            guard.withHandle { handle ->
+                nativePush(handle, input, input.position() / 2, sampleCount, channels)
+            } ?: 0
+        }
 
     /** 音频线程调用：最多取出 [maxFrames] 帧，返回产出帧数。finish 后排空至目标总帧数（时长精确），
      * ended 后恒返回 0。 */
-    fun pull(output: ByteBuffer, maxFrames: Int): Int {
-        if (maxFrames <= 0 || channels <= 0) return 0
-        if (!NativeValidate.isUsableBuffer(output, writable = true)) return 0
-        if (output.position() % 2 != 0) return 0
-        val sampleCount = maxFrames.toLong() * channels
-        if (sampleCount > Int.MAX_VALUE || sampleCount * 2 > output.remaining()) return 0
-        return guard.withHandle { handle ->
-            nativePull(handle, output, output.position() / 2, sampleCount.toInt(), channels)
-        } ?: 0
+    fun pull(output: ByteBuffer, maxFrames: Int): Int =
+        validStream(output, maxFrames, writable = true).whenValid(0) {
+            val sampleCount = (maxFrames.toLong() * channels).toInt()
+            guard.withHandle { handle ->
+                nativePull(handle, output, output.position() / 2, sampleCount, channels)
+            } ?: 0
+        }
+
+    /** push/pull 共用入参契约：帧数/声道为正、缓冲可用、样本对齐、剩余字节够整块 */
+    private fun validStream(buffer: ByteBuffer, frames: Int, writable: Boolean): Boolean {
+        val sampleCount = frames.toLong() * channels
+        return frames > 0 && channels > 0 &&
+            NativeValidate.isUsableBuffer(buffer, writable) &&
+            buffer.position() % 2 == 0 &&
+            sampleCount <= Int.MAX_VALUE && sampleCount * 2 <= buffer.remaining()
     }
 
     override fun close() {

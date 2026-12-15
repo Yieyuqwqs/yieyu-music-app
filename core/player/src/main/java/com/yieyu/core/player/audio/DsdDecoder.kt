@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 import kotlin.math.roundToInt
 
 /** DSD→PCM 流式解码：1-bit sigma-delta 低通抽取到 176.4kHz PCM16。 */
@@ -60,7 +62,7 @@ class DsdPcmDecoder(
     ): Int {
         val totalBytes = pendingLength + length
         val frames = totalBytes / bytesPerFrame
-        if (frames == 0) {
+        frames.takeIf { it == 0 }?.let {
             // 整块都不够一帧：拼进 pending 等下一块
             for (ch in 0 until outputChannels) {
                 channelBytes[ch].copyInto(
@@ -77,12 +79,12 @@ class DsdPcmDecoder(
         var consumedFromInput = 0
         var frameIndex = 0
         // 先把 pending 拼满第一帧（如果有）
-        if (pendingLength > 0) {
-            val need = bytesPerFrame - pendingLength
+        pendingLength.takeIf { it > 0 }?.let { pending ->
+            val need = bytesPerFrame - pending
             for (ch in 0 until outputChannels) {
                 channelBytes[ch].copyInto(
                     pending[ch],
-                    pendingLength,
+                    pending,
                     offset,
                     offset + need,
                 )
@@ -100,16 +102,16 @@ class DsdPcmDecoder(
             )
         }
         val leftover = length - consumedFromInput - remainingFrames * bytesPerFrame
-        if (leftover > 0) {
+        leftover.takeIf { it > 0 }?.let { tail ->
             for (ch in 0 until outputChannels) {
                 channelBytes[ch].copyInto(
                     pending[ch],
                     0,
-                    offset + length - leftover,
+                    offset + length - tail,
                     offset + length,
                 )
             }
-            pendingLength = leftover
+            pendingLength = tail
         }
         return frames
     }
@@ -126,14 +128,13 @@ class DsdPcmDecoder(
             var pos = historyPos[ch]
             for (b in 0 until bytesPerFrame) {
                 window[pos] = source[offset + b]
-                pos = if (pos + 1 == windowBytes) 0 else pos + 1
+                pos = (pos + 1) % windowBytes
             }
             historyPos[ch] = pos
             // pos 指向最旧字节；距最新距离 d 的字节在 (pos - 1 - d) mod windowBytes
             var sum = 0f
             for (distance in 0 until windowBytes) {
-                var index = pos - 1 - distance
-                if (index < 0) index += windowBytes
+                val index = (pos - 1 - distance).mod(windowBytes)
                 sum += lut[distance][window[index].toInt() and 0xFF]
             }
             output[frameIndex * outputChannels + ch] =
@@ -149,24 +150,19 @@ class DsdPcmDecoder(
         var sum = 0f
         val half = taps / 2
         for (i in 0 until half) {
-            var a = firPos - i
-            if (a < 0) a += taps
-            var b = firPos - (taps - 1 - i)
-            if (b < 0) b += taps
+            val a = (firPos - i).mod(taps)
+            val b = (firPos - (taps - 1 - i)).mod(taps)
             sum += COMPENSATION_FIR[i] * (state[a] + state[b])
         }
-        var center = firPos - half
-        if (center < 0) center += taps
+        val center = (firPos - half).mod(taps)
         sum += COMPENSATION_FIR[half] * state[center]
-        if (channel == outputChannels - 1) {
-            firPos = if (firPos + 1 == taps) 0 else firPos + 1
-        }
+        firPos = (firPos + (channel == outputChannels - 1).asBit()) % taps
         return sum
     }
 
     private fun ensureOutput(frames: Int) {
         val needed = frames * outputChannels
-        if (output.size < needed) output = ShortArray(needed)
+        output = output.takeIf { it.size >= needed } ?: ShortArray(needed)
     }
 
     private fun Float.toPcm16(): Short {
@@ -200,15 +196,14 @@ class DsdPcmDecoder(
         return Array(windowBytes) { distance ->
             FloatArray(256) { byteValue ->
                 var sum = 0.0
-                for (bit in 0 until 8) {
-                    // bit 循环 0 对应 MSB（该字节最早的 bit，距最新 8d+7），循环 7 对应 LSB（最新，距最新 8d）；
-                    // 写反会把字节内 8 个 bit 的时间顺序倒置，过零附近抖出假过零
+                // bit 循环 0 对应 MSB（该字节最早的 bit，距最新 8d+7），循环 7 对应 LSB（最新，距最新 8d）；
+                // 写反会把字节内 8 个 bit 的时间顺序倒置，过零附近抖出假过零
+                // 系数对称：coeffs[age] 与 coeffs[taps-1-age] 相等，
+                // age 从最新数起直接用 coeffs[age] 即可（对称性保证）
+                for (bit in (0 until 8).filter { distance * 8 + (7 - it) < taps }) {
                     val age = distance * 8 + (7 - bit)
-                    if (age >= taps) continue
                     val isOne = (byteValue shr (7 - bit)) and 1 == 1
-                    // 系数对称：coeffs[age] 与 coeffs[taps-1-age] 相等，
-                    // age 从最新数起直接用 coeffs[age] 即可（对称性保证）
-                    sum += if (isOne) coeffs[age] else -coeffs[age]
+                    sum += coeffs[age] * listOf(-1, 1)[isOne.asBit()]
                 }
                 (sum * norm).toFloat()
             }
@@ -290,27 +285,29 @@ class DopPacker(private val channelCount: Int) {
         offset: Int,
         length: Int,
     ): Int {
-        val totalPerChannel = length + if (hasPending) 1 else 0
+        val totalPerChannel = length + hasPending.asBit()
         val frames = totalPerChannel / 2
-        if (frames == 0) {
-            if (length == 1) {
-                for (ch in 0 until channelCount) pending[ch] = channelBytes[ch][offset]
+        frames.takeIf { it == 0 }?.let {
+            length.takeIf { it == 1 }?.let {
+                for (ch in 0 until channelCount) {
+                    pending[ch] = channelBytes[ch][offset]
+                }
                 hasPending = true
             }
             return 0
         }
         val needed = frames * channelCount * 3
-        if (output.size < needed) output = ByteArray(needed)
+        output = output.takeIf { it.size >= needed } ?: ByteArray(needed)
         var outPos = 0
         var consumed = 0
-        if (hasPending) {
+        hasPending.takeIf { it }?.let {
             outPos = writeFrame(output, outPos) { ch ->
                 pending[ch] to channelBytes[ch][offset]
             }
             consumed = 1
             hasPending = false
         }
-        val remainingFrames = frames - if (consumed > 0) 1 else 0
+        val remainingFrames = frames - consumed.coerceAtMost(1)
         for (f in 0 until remainingFrames) {
             val base = offset + consumed + f * 2
             outPos = writeFrame(output, outPos) { ch ->
@@ -318,7 +315,7 @@ class DopPacker(private val channelCount: Int) {
             }
         }
         val leftover = length - consumed - remainingFrames * 2
-        if (leftover == 1) {
+        leftover.takeIf { it == 1 }?.let {
             for (ch in 0 until channelCount) {
                 pending[ch] = channelBytes[ch][offset + length - 1]
             }
@@ -329,9 +326,10 @@ class DopPacker(private val channelCount: Int) {
 
     /** 流尾冲刷：剩一个奇数字节时补 DSD 静音图样凑满最后一帧 */
     fun flush(): Int {
-        if (!hasPending) return 0
+        hasPending.takeIf { it } ?: return 0
         hasPending = false
-        if (output.size < channelCount * 3) output = ByteArray(channelCount * 3)
+        output = output.takeIf { it.size >= channelCount * 3 }
+            ?: ByteArray(channelCount * 3)
         return writeFrame(output, 0) { ch -> pending[ch] to IDLE_BYTE }
     }
 
@@ -340,7 +338,7 @@ class DopPacker(private val channelCount: Int) {
         startPos: Int,
         bytesFor: (Int) -> Pair<Byte, Byte>,
     ): Int {
-        val marker = if (markerIs05) MARKER_05 else MARKER_FA
+        val marker = listOf(MARKER_FA, MARKER_05)[markerIs05.asBit()]
         markerIs05 = !markerIs05
         var pos = startPos
         for (ch in 0 until channelCount) {

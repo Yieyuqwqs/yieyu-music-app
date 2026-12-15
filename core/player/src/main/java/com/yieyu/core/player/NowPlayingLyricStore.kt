@@ -56,11 +56,11 @@ class NowPlayingLyricStore @Inject constructor(
         scope.launch {
             calibrationStore.revision.collect {
                 val current = _snapshot.value
-                if (current.rawLyric.lines.isNotEmpty()) {
-                    _snapshot.value = current.copy(
+                current.takeIf { it.rawLyric.lines.isNotEmpty() }?.let {
+                    _snapshot.value = it.copy(
                         lyric = calibrationStore
-                            .calibrationFor(current.songKey)
-                            .applyTo(current.rawLyric),
+                            .calibrationFor(it.songKey)
+                            .applyTo(it.rawLyric),
                     )
                 }
             }
@@ -78,11 +78,9 @@ class NowPlayingLyricStore @Inject constructor(
                 player.positionMs,
                 player.state.map { it.carLyricMode }.distinctUntilChanged(),
             ) { snapshot, positionMs, mode ->
-                if (mode == CarLyricMode.OFF) {
-                    null to null
-                } else {
+                mode.takeUnless { it == CarLyricMode.OFF }?.let {
                     snapshot.lyric.lineAt(positionMs)?.text to snapshot.songKey
-                }
+                } ?: (null to null)
             }.distinctUntilChanged().collect { (line, key) ->
                 player.setCarLyricLine(line, key)
             }
@@ -98,7 +96,7 @@ class NowPlayingLyricStore @Inject constructor(
 
     private fun syncLyric(song: Song?, force: Boolean = false) {
         val key = songKey(song)
-        if (!force && key == lyricSongKey) return
+        Unit.takeIf { force || key != lyricSongKey } ?: return
         lyricSongKey = key
         lyricJob?.cancel()
         // 切歌先清空，避免旧歌词串台
@@ -107,23 +105,23 @@ class NowPlayingLyricStore @Inject constructor(
             com.yieyu.core.domain.repository.LOCAL_SONG_ID_PREFIX,
         ) == true
         _snapshot.value = NowPlayingLyric(song = song, loading = song != null && !isLocal)
-        if (song == null || isLocal) return
+        val song = song?.takeUnless { isLocal } ?: return
         lyricJob = scope.launch {
             try {
                 getLyric(song)
-                    .onSuccess {
-                        if (lyricSongKey == key) {
+                    .onSuccess { lyric ->
+                        key.takeIf { it == lyricSongKey }?.let {
                             _snapshot.value = NowPlayingLyric(
                                 song = song,
                                 lyric = calibrationStore
-                                    .calibrationFor(key)
-                                    .applyTo(it),
-                                rawLyric = it,
+                                    .calibrationFor(it)
+                                    .applyTo(lyric),
+                                rawLyric = lyric,
                             )
                         }
                     }
                     .onFailure {
-                        if (lyricSongKey == key) {
+                        key.takeIf { it == lyricSongKey }?.let {
                             // 失败**保留 key**：同曲不再循环重试，界面给手动重试入口
                             _snapshot.value =
                                 NowPlayingLyric(song = song, failed = true)

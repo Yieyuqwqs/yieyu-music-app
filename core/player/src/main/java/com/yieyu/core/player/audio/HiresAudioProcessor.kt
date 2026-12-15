@@ -39,14 +39,15 @@ class HiresAudioProcessor : BaseAudioProcessor() {
         lastDebug = null
         leftover = ByteArray(0)
         endOfStreamQueued = false
-        val target = targetRate
-        if (target != 96_000 && target != 192_000) return AudioProcessor.AudioFormat.NOT_SET
-        if (target <= inputAudioFormat.sampleRate) return AudioProcessor.AudioFormat.NOT_SET
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioProcessor.AudioFormat.NOT_SET
-        if (inputAudioFormat.channelCount !in 1..2) return AudioProcessor.AudioFormat.NOT_SET
+        val target = targetRate.takeIf {
+            it in setOf(96_000, 192_000) &&
+                it > inputAudioFormat.sampleRate &&
+                inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
+                inputAudioFormat.channelCount in 1..2
+        } ?: return AudioProcessor.AudioFormat.NOT_SET
 
         val core = NativeHires(inputAudioFormat.sampleRate, inputAudioFormat.channelCount, target)
-        if (!core.isReady) {
+        core.takeIf { it.isReady } ?: run {
             core.close()
             return AudioProcessor.AudioFormat.NOT_SET
         }
@@ -58,7 +59,7 @@ class HiresAudioProcessor : BaseAudioProcessor() {
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val core = resampler
-        if (!active || core == null) {
+        core?.takeIf { active } ?: run {
             // 直通：逐字节复制，绝不吃声音
             val size = inputBuffer.remaining()
             val out = replaceOutputBuffer(size)
@@ -71,10 +72,10 @@ class HiresAudioProcessor : BaseAudioProcessor() {
         // 拼上上一块的尾字节，再切整帧；尾巴留给下一块。inputBuffer 必须消费到 limit。
         val incoming = ByteArray(inputBuffer.remaining())
         inputBuffer.get(incoming)
-        val joined = if (leftover.isEmpty()) incoming else leftover + incoming
+        val joined = leftover.joinLeftover(incoming)
         val frames = joined.size / frameBytes
         leftover = joined.copyOfRange(frames * frameBytes, joined.size)
-        if (frames <= 0) {
+        frames.takeIf { it > 0 } ?: run {
             replaceOutputBuffer(0).flip()
             return
         }
@@ -91,7 +92,7 @@ class HiresAudioProcessor : BaseAudioProcessor() {
         src.put(bytes, 0, frames * frameBytes)
         src.flip()
         val maxFrames = core.maxFrames(frames).coerceAtLeast(0)
-        if (maxFrames == 0) return ByteArray(0)
+        maxFrames.takeIf { it > 0 } ?: return ByteArray(0)
         val dst = ensureOut(maxFrames * frameBytes)
         dst.clear()
         // native 返回值不可信时钳制，负数/超容量不能把播放打崩
@@ -106,16 +107,16 @@ class HiresAudioProcessor : BaseAudioProcessor() {
     // BaseAudioProcessor.queueEndOfStream() 是 final，排空钩子是 onQueueEndOfStream
     override fun onQueueEndOfStream() {
         val core = resampler
-        if (active && core != null && !endOfStreamQueued) {
+        core?.takeIf { active && !endOfStreamQueued }?.let { core ->
             endOfStreamQueued = true
             // 排空滤波历史：喂静音帧把曲尾推出去，否则每首歌尾巴被截一小段。
             // 尾字节不足一帧的部分补零成整帧一并送入。产出累积后一次写入。
             val channels = inputAudioFormat.channelCount
             val frameBytes = 2 * channels
             val chunks = mutableListOf<ByteArray>()
-            if (leftover.isNotEmpty()) {
+            leftover.takeIf { it.isNotEmpty() }?.let { tail ->
                 val padded = ByteArray(frameBytes)
-                leftover.copyInto(padded)
+                tail.copyInto(padded)
                 leftover = ByteArray(0)
                 chunks += produceBytes(core, padded, 1, frameBytes)
             }
@@ -155,19 +156,15 @@ class HiresAudioProcessor : BaseAudioProcessor() {
         outDirect = null
     }
 
-    private fun ensureIn(bytes: Int): ByteBuffer {
-        val current = inDirect
-        if (current != null && current.capacity() >= bytes) return current
-        val fresh = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        inDirect = fresh
-        return fresh
-    }
+    private fun ensureIn(bytes: Int): ByteBuffer =
+        inDirect?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .also { inDirect = it }
 
-    private fun ensureOut(bytes: Int): ByteBuffer {
-        val current = outDirect
-        if (current != null && current.capacity() >= bytes) return current
-        val fresh = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        outDirect = fresh
-        return fresh
-    }
+    private fun ensureOut(bytes: Int): ByteBuffer =
+        outDirect?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .also { outDirect = it }
 }

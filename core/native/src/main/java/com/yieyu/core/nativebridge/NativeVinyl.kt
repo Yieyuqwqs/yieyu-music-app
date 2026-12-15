@@ -58,17 +58,19 @@ class NativeVinyl(
     /** 音频线程调用。要求两个 direct 小端 buffer，返回处理帧数。关闭状态（enabled=false
      * ）时 C 侧只做 memcpy，输出与输入逐字节一致。参数非法返回 0，调用方必须回退。 */
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
-        return guard.withHandle { handle ->
-            nativeProcess(
-                handle,
-                input,
-                input.position() / 2,
-                output,
-                output.position() / 2,
-                sampleCount,
-            )
-        } ?: 0
+        return NativeValidate.validPcm16Process(input, output, sampleCount, channels)
+            .whenValid(0) {
+                guard.withHandle { handle ->
+                    nativeProcess(
+                        handle,
+                        input,
+                        input.position() / 2,
+                        output,
+                        output.position() / 2,
+                        sampleCount,
+                    )
+                } ?: 0
+            }
     }
 
     override fun close() {

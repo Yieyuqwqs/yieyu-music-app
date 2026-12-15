@@ -21,9 +21,8 @@ internal class MeteredNetworkMonitor(context: Context) {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             // 只认默认网络：registerDefaultNetworkCallback 给的本来就是默认网络，
             // 但切换瞬间旧网络的回调可能后到，用 activeNetwork 对一下身份。
-            if (connectivityManager?.activeNetwork == network) {
-                _metered.value = isMetered(caps)
-            }
+            network.takeIf { it == connectivityManager?.activeNetwork }
+                ?.let { _metered.value = isMetered(caps) }
         }
 
         override fun onAvailable(network: Network) {

@@ -21,11 +21,11 @@ object SourceProtocol {
     const val CODE_RATE_LIMITED = 429
 
     /** 网关限流判定（纯函数，单测守）：HTTP/业务码 429，或服务端明说请求频繁；请求过于频繁，请稍后再试。 */
-    fun isRateLimited(code: Int?, message: String?): Boolean {
-        if (code == CODE_RATE_LIMITED) return true
-        val text = message?.lowercase() ?: return false
-        return RATE_LIMIT_MARKERS.any { it in text }
-    }
+    fun isRateLimited(code: Int?, message: String?): Boolean =
+        code == CODE_RATE_LIMITED ||
+            message?.lowercase()?.let { text ->
+                RATE_LIMIT_MARKERS.any { it in text }
+            } == true
 
     private val RATE_LIMIT_MARKERS = listOf(
         "过于频繁",
@@ -45,11 +45,11 @@ object SourceProtocol {
         userBaseUrl: String,
         userCustomized: Boolean,
         remoteOverride: String?,
-    ): String = if (userCustomized) {
-        userBaseUrl
-    } else {
-        remoteOverride?.takeIf { it.isNotBlank() } ?: userBaseUrl
-    }
+    ): String = listOfNotNull(
+        userBaseUrl.takeIf { userCustomized },
+        remoteOverride?.takeIf { it.isNotBlank() },
+        userBaseUrl,
+    ).first()
 
     /** 实际生效的网关密钥，与 [effectiveBaseUrl] 同一套优先级：远程下发的密钥是配远程/默认网关的，
      * 用户用自建网关时把远程密钥发过去既对不上、也把密钥送给了不相干的服务器。 */
@@ -57,11 +57,11 @@ object SourceProtocol {
         userApiKey: String,
         userCustomized: Boolean,
         remoteOverride: String?,
-    ): String = if (userCustomized) {
-        userApiKey
-    } else {
-        remoteOverride?.takeIf { it.isNotBlank() } ?: userApiKey
-    }
+    ): String = listOfNotNull(
+        userApiKey.takeIf { userCustomized },
+        remoteOverride?.takeIf { it.isNotBlank() },
+        userApiKey,
+    ).first()
 
     /** IKUN 请求体 `authst` 的实际值：用户自填的网关卡密优先，
      * 卡密为空时回退 [effectiveApiKey] 的结果兼容此前把卡密填进 API_KEY、或自建网关只认 API_KEY 的用户。 */
@@ -77,32 +77,28 @@ object SourceProtocol {
         hasExplicitCompanionConfig: Boolean,
     ): Boolean {
         val stored = normalizeBase(storedBase.orEmpty())
-        if (stored.isBlank()) return false
-        if (stored == normalizeBase(defaultBase)) return false
-        if (stored == normalizeBase(legacyFactoryBase)) {
-            return explicitSaved || hasExplicitCompanionConfig
-        }
-        return true
+        return stored.isNotBlank() &&
+            stored != normalizeBase(defaultBase) &&
+            (stored != normalizeBase(legacyFactoryBase) ||
+                explicitSaved || hasExplicitCompanionConfig)
     }
 
     // ------------------------------------------------------------ LX 密钥发送
 
     /** LX-Source 网关密钥的发送形态：请求头与 query 二选一，绝不同时发。 */
-    fun lxKeyHeader(apiKey: String, keyHeader: String, keyInQuery: Boolean): Pair<String, String>? {
-        val key = apiKey.trim()
-        if (key.isEmpty() || keyInQuery) return null
-        val name = keyHeader.trim().ifBlank { RemoteApiSettings.DEFAULT_KEY_HEADER }
-        return name to key
-    }
+    fun lxKeyHeader(apiKey: String, keyHeader: String, keyInQuery: Boolean): Pair<String, String>? =
+        apiKey.trim().takeIf { it.isNotEmpty() && !keyInQuery }?.let { key ->
+            keyHeader.trim().ifBlank { RemoteApiSettings.DEFAULT_KEY_HEADER } to key
+        }
 
     /** [lxKeyHeader] 的 query 形态：keyInQuery 时把密钥拼进 `?key=`，否则原样返回 */
-    fun lxKeyUrl(url: String, apiKey: String, keyInQuery: Boolean): String {
-        val key = apiKey.trim()
-        if (key.isEmpty() || !keyInQuery) return url
-        val separator = if (url.contains('?')) "&" else "?"
-        val encoded = java.net.URLEncoder.encode(key, "UTF-8").replace("+", "%20")
-        return "$url${separator}key=$encoded"
-    }
+    fun lxKeyUrl(url: String, apiKey: String, keyInQuery: Boolean): String =
+        apiKey.trim().takeIf { it.isNotEmpty() && keyInQuery }?.let { key ->
+            val separator = "&".takeIf { url.contains('?') } ?: "?"
+            val encoded = java.net.URLEncoder.encode(key, "UTF-8")
+                .replace("+", "%20")
+            "$url${separator}key=$encoded"
+        } ?: url
 
     /** 网关类型探测顺序：本机/局域网地址先探 LX，公网地址先探 IKUN。 */
     fun probeLxFirst(base: String): Boolean {
@@ -140,18 +136,17 @@ object SourceProtocol {
     fun gatewayForbiddenMessage(platform: MusicPlatform, serverMessage: String?): String {
         val server = serverMessage?.lineSequence()?.firstOrNull()?.trim()
             ?.take(80)?.takeIf { it.isNotEmpty() }
-        if (!platform.resolveBlocked) {
-            return server ?: "解析服务拒绝了请求（鉴权失败）"
-        }
-        return buildString {
-            append("${platform.label}经解析网关取链被拒绝（403")
-            if (server != null) append("，服务端提示：$server")
-            append("）。有网关卡密的话，到 设置 → 解析服务 → 网关卡密 填写或核对后重试；")
-            append("没有卡密也可以改走三条路：")
-            append("① 设置 → 平台账号登录，登录${platform.label}后走登录直连；")
-            append("② 在设置里导入自定义源（落雪脚本）取链；")
-            append("③ 换源：搜同一首歌的其他平台版本播放。")
-        }
+        return platform.takeIf { it.resolveBlocked }?.let {
+            buildString {
+                append("${platform.label}经解析网关取链被拒绝（403")
+                server?.let { append("，服务端提示：$it") }
+                append("）。有网关卡密的话，到 设置 → 解析服务 → 网关卡密 填写或核对后重试；")
+                append("没有卡密也可以改走三条路：")
+                append("① 设置 → 平台账号登录，登录${platform.label}后走登录直连；")
+                append("② 在设置里导入自定义源（落雪脚本）取链；")
+                append("③ 换源：搜同一首歌的其他平台版本播放。")
+            }
+        } ?: (server ?: "解析服务拒绝了请求（鉴权失败）")
     }
 
     /** ekey 是否代表「这条直链真的加密了」。服务端在没加密时也会把这个字段回出来，
@@ -162,47 +157,53 @@ object SourceProtocol {
     }
 
     /** 归一化解析服务地址：用户不用填结尾斜杠。 */
-    fun normalizeBase(raw: String): String {
-        var base = raw.trim()
-        if (base.isEmpty() || base.any { it.isWhitespace() || it.isISOControl() }) return ""
-        // query/fragment 不是服务地址的一部分，留着会让路径拼到 ? 后面；userinfo 更是钓鱼式写法
-        base = base.substringBefore('#').substringBefore('?')
-        if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) {
-            // 没有协议：本机/内网（或带端口的内网地址）走 http，其余走 https。
-            // 注意不能用 startsWith("192.168.") 判断内网——192.168.evil.com 是公网域名。
-            val host = hostOfAuthority(base.substringBefore('/'))
-            base = if (isPrivateHost(host)) "http://$base" else "https://$base"
-        }
-        val authority = base.substringAfter("://").substringBefore('/')
-        if (authority.isBlank() || '@' in authority) return ""
-        val host = hostOfAuthority(authority)
-        val port = portOfAuthority(authority)
-        if (host.isBlank() || (port.isNotEmpty() && ((port.toIntOrNull() ?: 0) !in 1..65535))) return ""
-        base = base.trimEnd('/')
-        // 结尾 /api/v0 后缀剥掉（上面已 trimEnd 斜杠，后缀后无斜杠残留）
-        if (base.length >= 7 &&
-            TextScan.startsWithIgnoreCase(base, base.length - 7, "/api/v0")
-        ) {
-            base = base.dropLast(7)
-        }
-        return base.trimEnd('/')
-    }
+    fun normalizeBase(raw: String): String =
+        raw.trim()
+            .takeIf { it.isNotEmpty() && it.none { ch -> ch.isWhitespace() || ch.isISOControl() } }
+            // query/fragment 不是服务地址的一部分，留着会让路径拼到 ? 后面；userinfo 更是钓鱼式写法
+            ?.substringBefore('#')?.substringBefore('?')
+            ?.let { base ->
+                // 没有协议：本机/内网走 http，其余走 https（192.168.evil.com 是公网域名）
+                listOfNotNull(
+                    base.takeIf {
+                        it.startsWith("http://", true) ||
+                            it.startsWith("https://", true)
+                    },
+                    ("http://".takeIf {
+                        isPrivateHost(hostOfAuthority(base.substringBefore('/')))
+                    } ?: "https://") + base,
+                ).first()
+            }
+            ?.takeIf { base ->
+                val authority = base.substringAfter("://").substringBefore('/')
+                val host = hostOfAuthority(authority)
+                val port = portOfAuthority(authority)
+                authority.isNotBlank() && '@' !in authority &&
+                    host.isNotBlank() &&
+                    (port.isEmpty() || (port.toIntOrNull() ?: 0) in 1..65535)
+            }
+            ?.trimEnd('/')
+            // 结尾 /api/v0 后缀剥掉（上面已 trimEnd 斜杠，后缀后无斜杠残留）
+            ?.let { base ->
+                base.dropLast(7).takeIf {
+                    base.length >= 7 &&
+                        TextScan.startsWithIgnoreCase(base, base.length - 7, "/api/v0")
+                } ?: base
+            }
+            ?.trimEnd('/')
+            .orEmpty()
 
     /** authority 里拆 host：IPv6 字面量 [::1]:1101 的 host 是 ::1，不是 "[" */
     private fun hostOfAuthority(authority: String): String =
-        if (authority.startsWith("[")) {
-            authority.substringAfter('[').substringBefore(']')
-        } else {
-            authority.substringBefore(':')
-        }
+        authority.takeIf { it.startsWith("[") }
+            ?.substringAfter('[')?.substringBefore(']')
+            ?: authority.substringBefore(':')
 
     /** authority 里拆 port（无端口返回空串）；IPv6 只认 ] 后面的 :port */
     private fun portOfAuthority(authority: String): String =
-        if (authority.startsWith("[")) {
-            authority.substringAfter(']', "").removePrefix(":")
-        } else {
-            authority.substringAfter(':', "")
-        }
+        authority.takeIf { it.startsWith("[") }
+            ?.substringAfter(']', "")?.removePrefix(":")
+            ?: authority.substringAfter(':', "")
 
     /** 本机/局域网主机（自建网关常见形态）；公网域名哪怕长得像 IP 前缀也不算。判定本体在 domain 的 [
      * CleartextPolicy]（网关请求/直链播放/地址补协议三处共用同一口径，不许各写一份慢慢漂移）。 */
@@ -210,46 +211,51 @@ object SourceProtocol {
 
     /** 网关交回的直链归一成绝对地址。 */
     fun absoluteGatewayUrl(base: String, raw: String?): String? {
-        val url = raw?.trim().orEmpty()
-        if (url.isEmpty() || url.any { it.isWhitespace() || it.isISOControl() } ||
-            '\\' in url
-        ) {
-            return null
-        }
-        if (isValidHttpUrl(url)) return url
-        val baseUri = runCatching {
-            java.net.URI(normalizeBase(base) + "/")
-        }.getOrNull() ?: return null
-        val resolved = runCatching { baseUri.resolve(url) }.getOrNull() ?: return null
-        return resolved.toString().takeIf { isValidHttpUrl(it) }
+        val url = raw?.trim().orEmpty().takeIf {
+            it.isNotEmpty() &&
+                it.none { ch -> ch.isWhitespace() || ch.isISOControl() } &&
+                '\\' !in it
+        } ?: return null
+        return listOf<() -> String?>(
+            { url.takeIf { isValidHttpUrl(it) } },
+            {
+                runCatching { java.net.URI(normalizeBase(base) + "/") }
+                    .getOrNull()
+                    ?.let { baseUri ->
+                        runCatching { baseUri.resolve(url) }.getOrNull()
+                    }?.toString()?.takeIf { isValidHttpUrl(it) }
+            },
+        ).firstNotNullOfOrNull { it() }
     }
 
     /** 直链必须是带 host 的 http(s)；file:/content:/javascript: 之类一律拒绝 */
-    fun isValidHttpUrl(url: String?): Boolean {
-        if (url.isNullOrBlank() || url.any { it.isWhitespace() || it.isISOControl() }) return false
-        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
-        val scheme = uri.scheme?.lowercase()
-        return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank() && uri.userInfo == null
-    }
+    fun isValidHttpUrl(url: String?): Boolean =
+        url?.takeIf {
+            it.isNotBlank() &&
+                it.none { ch -> ch.isWhitespace() || ch.isISOControl() }
+        }?.let { runCatching { java.net.URI(it) }.getOrNull() }
+            ?.let { uri ->
+                uri.scheme?.lowercase() in setOf("http", "https") &&
+                    !uri.host.isNullOrBlank() && uri.userInfo == null
+            } ?: false
 
     /** TTL 秒数 → 过期时刻。服务端给多少信多少会被一个天文数字骗到缓存永不过期（甚至乘 1000 溢出成负数），
      * 所以钳到 [MAX_TTL_MS]。 */
-    fun expiresAtFromTtlSeconds(ttlSeconds: Long?, nowMs: Long): Long? {
-        if (ttlSeconds == null || ttlSeconds <= 0L) return null
-        return nowMs + minOf(ttlSeconds, MAX_TTL_MS / 1000L) * 1000L
-    }
+    fun expiresAtFromTtlSeconds(ttlSeconds: Long?, nowMs: Long): Long? =
+        ttlSeconds?.takeIf { it > 0L }
+            ?.let { nowMs + minOf(it, MAX_TTL_MS / 1000L) * 1000L }
 
     /** LX 网关的 expi 语义不统一：可能是「还能活多少秒」，也可能是 epoch 秒/毫秒。按量级归一并钳制：
      * 已过期的当没有过期信息（让上层按默认 TTL 处理），远未来的钳到上限，避免一条坏数据让直链缓存永不过期。 */
     fun expiresAtFromExpi(expi: Long?, nowMs: Long): Long? {
-        if (expi == null || expi <= 0L) return null
+        val value = expi?.takeIf { it > 0L } ?: return null
         val candidate = when {
-            expi >= EPOCH_MS_FLOOR -> expi // epoch 毫秒
-            expi >= EPOCH_SEC_FLOOR -> expi * 1000L // epoch 秒
-            else -> nowMs + minOf(expi, MAX_TTL_MS / 1000L) * 1000L // 剩余秒数
+            value >= EPOCH_MS_FLOOR -> value // epoch 毫秒
+            value >= EPOCH_SEC_FLOOR -> value * 1000L // epoch 秒
+            else -> nowMs + minOf(value, MAX_TTL_MS / 1000L) * 1000L // 剩余秒数
         }
-        if (candidate <= nowMs) return null
-        return minOf(candidate, nowMs + MAX_TTL_MS)
+        return candidate.takeIf { it > nowMs }
+            ?.let { minOf(it, nowMs + MAX_TTL_MS) }
     }
 
     private const val MAX_TTL_MS = 7L * 24 * 60 * 60 * 1000

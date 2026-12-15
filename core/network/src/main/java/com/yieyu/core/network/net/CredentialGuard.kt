@@ -15,10 +15,11 @@ class CredentialGuardInterceptor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (!SecurityState.compromised) return chain.proceed(request)
+        SecurityState.compromised.takeIf { it }
+            ?: return chain.proceed(request)
         // 摘头必须留痕（每进程一次）：真机上「登录失效/解析全灭」时， logcat 里能直接看到是这里摘的、
         // 为什么摘。只记 host 与原因，不记路径/查询串/任何头值，再过一遍脱敏兜底。
-        if (loggedOnce.compareAndSet(false, true)) {
+        loggedOnce.compareAndSet(false, true).takeIf { it }?.let {
             runCatching {
                 Log.w(
                     TAG,

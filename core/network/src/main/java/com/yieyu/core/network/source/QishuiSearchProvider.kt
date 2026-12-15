@@ -21,27 +21,27 @@ class QishuiSearchProvider @Inject constructor(
     override val platform: MusicPlatform = MusicPlatform.QISHUI
 
     override suspend fun search(keyword: String, page: Int, pageSize: Int): PlatformSearchPage {
-        if (page.coerceAtLeast(1) == 1) {
+        page.coerceAtLeast(1).takeIf { it == 1 }?.let {
             val root = http.getJsonObject(
                 "$BASE/search/all?q=${PlatformHttp.encode(keyword.trim())}" +
                     "&cursor=0&search_method=input&$COMMON",
                 platform.label,
             ) ?: throw SourceError(502, "汽水音乐搜索返回的不是 JSON")
-            val songs = parseQishuiSearchAllTracks(root)
-            if (songs.isNotEmpty()) {
-                val distinct = songs.distinctBy { it.id }.take(pageSize.coerceIn(1, 100))
-                // search/all 不给总数/游标：total 如实未知（0），明确声明还有下一页（第 2 页走歌单展开），
-                // 不合成相对 total 冒充绝对总数截断分页
-                return PlatformSearchPage(distinct, total = 0, hasMore = true)
-            }
+            parseQishuiSearchAllTracks(root)
+                .takeIf { it.isNotEmpty() }?.let { songs ->
+                    val distinct = songs.distinctBy { it.id }
+                        .take(pageSize.coerceIn(1, 100))
+                    // search/all 不给总数/游标：total 如实未知（0），明确声明还有下一页
+                    return PlatformSearchPage(distinct, total = 0, hasMore = true)
+                }
             // 直搜无结果时落到歌单展开兜底，不直接判空
         }
         val playlists = searchPlaylists(keyword)
-        if (playlists.isEmpty()) return PlatformSearchPage(emptyList(), 0)
         // 每页取 3 个歌单展开；页码映射到歌单批次，避免重复同一批歌
         val batch = playlists.drop((page.coerceAtLeast(1) - 1) * PLAYLISTS_PER_PAGE)
             .take(PLAYLISTS_PER_PAGE)
-        if (batch.isEmpty()) return PlatformSearchPage(emptyList(), 0)
+            .takeIf { it.isNotEmpty() }
+            ?: return PlatformSearchPage(emptyList(), 0)
         val songs = mutableListOf<PlatformSong>()
         for (playlistId in batch) {
             val detail = try {
@@ -131,9 +131,9 @@ internal fun parseQishuiPlaylistDetail(root: JsonObject): List<PlatformSong> {
 /** search/all 的 tracks 组：entity.track 与歌单详情的 track 同形态 */
 internal fun parseQishuiSearchAllTracks(root: JsonObject): List<PlatformSong> {
     val groups = root["result_groups"] as? JsonArray ?: return emptyList()
-    return groups.flatMap { group ->
-        val groupObj = group as? JsonObject ?: return@flatMap emptyList()
-        if (groupObj.str("id") != "tracks") return@flatMap emptyList()
+    return groups.mapNotNull { it as? JsonObject }
+        .filter { it.str("id") == "tracks" }
+        .flatMap { groupObj ->
         val data = groupObj["data"] as? JsonArray ?: return@flatMap emptyList()
         data.mapNotNull { item ->
             val track = ((item as? JsonObject)?.get("entity") as? JsonObject)
@@ -163,8 +163,7 @@ private fun parseQishuiTrack(track: JsonObject): PlatformSong? {
 
 /** urls[0] + uri + "~" + template_prefix + "-crop-center:400:400.jpg"（不拼模板实测 400） */
 internal fun qishuiCoverUrl(cover: JsonObject?): String? {
-    if (cover == null) return null
-    val uri = cover.str("uri") ?: return null
+    val uri = cover?.str("uri") ?: return null
     val urls = cover["urls"] as? JsonArray ?: return null
     val base = urls.firstOrNull()
         ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }

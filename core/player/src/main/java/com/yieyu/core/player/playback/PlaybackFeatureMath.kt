@@ -1,5 +1,7 @@
 package com.yieyu.core.player.playback
 
+import com.yieyu.core.domain.util.finiteOrNull
+
 import kotlin.math.pow
 import kotlin.math.sqrt
 
@@ -13,20 +15,16 @@ object PlaybackFeatureMath {
 
     /** 淡出包络：剩余 [remainingMs] / 淡化总长 [fadeMs] -> 音量 0..1。等功率曲线（sqrt）：
      * 听感上比线性更匀。 */
-    fun fadeOutVolume(remainingMs: Long, fadeMs: Int): Float {
-        if (fadeMs <= 0) return 1f
-        if (remainingMs >= fadeMs) return 1f
-        if (remainingMs <= 0L) return 0f
-        return sqrt(remainingMs.toFloat() / fadeMs).coerceIn(0f, 1f)
-    }
+    fun fadeOutVolume(remainingMs: Long, fadeMs: Int): Float =
+        fadeMs.takeIf { it > 0 }?.let {
+            sqrt(remainingMs.coerceIn(0L, it.toLong()).toFloat() / it)
+        } ?: 1f
 
     /** 淡入包络：已淡入 [elapsedMs] / [fadeMs] -> 音量 0..1（等功率）。 */
-    fun fadeInVolume(elapsedMs: Long, fadeMs: Int): Float {
-        if (fadeMs <= 0) return 1f
-        if (elapsedMs >= fadeMs) return 1f
-        if (elapsedMs <= 0L) return 0f
-        return sqrt(elapsedMs.toFloat() / fadeMs).coerceIn(0f, 1f)
-    }
+    fun fadeInVolume(elapsedMs: Long, fadeMs: Int): Float =
+        fadeMs.takeIf { it > 0 }?.let {
+            sqrt(elapsedMs.coerceIn(0L, it.toLong()).toFloat() / it)
+        } ?: 1f
 
     /** R128 响度均衡决策：当前增益 [currentDb] 下一 tick 应挪到哪（dB）。返回 null
      * = 冻结不动（没测出/静音段），调用方保持现增益。 */
@@ -39,16 +37,12 @@ object PlaybackFeatureMath {
         elapsedSeconds: Double,
         dtSeconds: Float,
     ): Float? {
-        if (!currentDb.isFinite() || !targetLufs.isFinite() ||
-            !dtSeconds.isFinite() || dtSeconds <= 0f
-        ) {
-            return null
-        }
-        // 当前正处静音段（Short-term 不过门限）：冻结，哪怕 Integrated
+        // 当前正处静音段（Short-term 不过门限）也冻结，哪怕 Integrated
         // 已有值也不在静音里挪增益（下一段一进来音量就变了）
-        if (!shortTermLufs.isFinite() || shortTermLufs <= LOUDNESS_GATE_LUFS) {
-            return null
-        }
+        listOf(currentDb, targetLufs, dtSeconds).takeIf { values ->
+            values.all { it.isFinite() } && dtSeconds > 0f &&
+                shortTermLufs.isFinite() && shortTermLufs > LOUDNESS_GATE_LUFS
+        } ?: return null
         val measured = when {
             elapsedSeconds >= LOUDNESS_INTEGRATED_AFTER_SECONDS &&
                 integratedLufs.isFinite() -> integratedLufs
@@ -56,19 +50,22 @@ object PlaybackFeatureMath {
         }
         var desired = (targetLufs - measured.toFloat())
             .coerceIn(-MAX_LOUDNESS_GAIN_DB, MAX_LOUDNESS_GAIN_DB)
-        if (truePeakDbtp.isFinite()) {
-            desired = minOf(desired, (TRUE_PEAK_CEILING_DBTP - truePeakDbtp).toFloat())
-        }
+        desired = truePeakDbtp.takeIf { it.isFinite() }
+            ?.let { minOf(desired, (TRUE_PEAK_CEILING_DBTP - it).toFloat()) }
+            ?: desired
         val diff = desired - currentDb
-        if (kotlin.math.abs(diff) <= LOUDNESS_DEAD_ZONE_DB) return currentDb
-        val maxRise = LOUDNESS_MAX_RISE_DB_PER_SEC * dtSeconds
-        val maxFall = LOUDNESS_MAX_FALL_DB_PER_SEC * dtSeconds
-        return currentDb + diff.coerceIn(-maxFall, maxRise)
+        return diff.takeIf { kotlin.math.abs(it) > LOUDNESS_DEAD_ZONE_DB }
+            ?.let {
+                currentDb + it.coerceIn(
+                    -LOUDNESS_MAX_FALL_DB_PER_SEC * dtSeconds,
+                    LOUDNESS_MAX_RISE_DB_PER_SEC * dtSeconds,
+                )
+            } ?: currentDb
     }
 
     /** dB -> 线性增益。结果恒 >0，满足 C 层增益契约（gain<=0 回退 1.0）。 */
     fun dbToGain(db: Float): Float =
-        if (db.isFinite()) 10.0.pow(db / 20.0).toFloat() else 1f
+        db.finiteOrNull()?.let { 10.0.pow(it / 20.0).toFloat() } ?: 1f
 
     const val MAX_LOUDNESS_GAIN_DB = 12f
 

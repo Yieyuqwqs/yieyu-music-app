@@ -32,10 +32,10 @@ class NativeEq31(
     }
 
     /** 段数：10 / 31 / 0（关）；其它值拒绝并保留旧设置 */
-    fun setBands(bands: Int): Boolean {
-        if (bands != 0 && bands != 10 && bands != 31) return false
-        return guard.withHandle { nativeSetBands(it, bands) } != null
-    }
+    fun setBands(bands: Int): Boolean =
+        (bands == 0 || bands == 10 || bands == 31).whenValid(false) {
+            guard.withHandle { nativeSetBands(it, bands) } != null
+        }
 
     fun setEnabled(enabled: Boolean): Boolean =
         guard.withHandle { nativeSetEnabled(it, enabled) } != null
@@ -48,14 +48,13 @@ class NativeEq31(
 
     /** 处理一块交错 PCM16（in/out 可以是同一块）。返回 0 表示"这条路不可用"（so 未加载 / 非
      * direct / 大端 / 长度非法 /会话没建起来），调用方必须回退，不能当作处理成功。 */
-    fun process(input: ByteBuffer, output: ByteBuffer, lengthBytes: Int): Int {
-        if (!NativeValidate.validWindowProcess(input, output, lengthBytes, channels * 2)) {
-            return 0
-        }
-        val inWindow = NativeValidate.windowBuffer(input, lengthBytes)
-        val outWindow = NativeValidate.windowBuffer(output, lengthBytes)
-        return guard.withHandle { nativeProcess(it, inWindow, outWindow, lengthBytes) } ?: 0
-    }
+    fun process(input: ByteBuffer, output: ByteBuffer, lengthBytes: Int): Int =
+        NativeValidate.validWindowProcess(input, output, lengthBytes, channels * 2)
+            .whenValid(0) {
+                val inWindow = NativeValidate.windowBuffer(input, lengthBytes)
+                val outWindow = NativeValidate.windowBuffer(output, lengthBytes)
+                guard.withHandle { nativeProcess(it, inWindow, outWindow, lengthBytes) } ?: 0
+            }
 
     override fun close() {
         guard.close()

@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
@@ -54,7 +56,7 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
 
     /** 设置定位（UI 线程调）：立即生效，音频线程逐采样平滑跟上 */
     fun setPlacement(enabled: Boolean, x: Float, y: Float) {
-        setParams(if (enabled) SpatialPlacementLogic.params(x, y) else SpatialParams())
+        setParams(listOf(SpatialParams(), SpatialPlacementLogic.params(x, y))[enabled.asBit()])
     }
 
     /** 直接下发合成后的双耳参数（手动锚点 × 头部追踪相对方位 ×个人 HRTF 独占 ITD/头影的合成在
@@ -66,37 +68,29 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
 
     /** 真旁路：立体声 + 参数中性且平滑/反射尾巴已收敛时整段停用， sink 跳过 queueInput（与声码
      * 器中性停用同一契约），默认关不再每块分配+拷贝。 */
-    override fun isActive(): Boolean {
-        if (!super.isActive() || !active) return false
-        if (inputAudioFormat.channelCount == 1) return true
-        if (bypass) return false
-        return enabled || !isSettledTransparent()
-    }
+    override fun isActive(): Boolean =
+        super.isActive() && active &&
+            (inputAudioFormat.channelCount == 1 ||
+                (!bypass && (enabled || !isSettledTransparent())))
 
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
         leftover = ByteArray(0)
-        if (bypass) {
-            active = false
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        active = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
+        active = !bypass &&
+            inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
             inputAudioFormat.channelCount in 1..2 &&
             inputAudioFormat.sampleRate > 0
-        if (!active) return AudioProcessor.AudioFormat.NOT_SET
+        active.takeIf { it } ?: return AudioProcessor.AudioFormat.NOT_SET
         // 环形缓冲按最大反射延时备：29ms + ITD 余量，192k 下约 6k 采样
         val needed = (inputAudioFormat.sampleRate * MAX_DELAY_MS / 1_000f)
             .roundToInt() + 64
-        if (ringLeft.size < needed) {
-            ringLeft = FloatArray(needed)
-            ringRight = FloatArray(needed)
-            ringMono = FloatArray(needed)
-        } else {
-            ringLeft.fill(0f)
-            ringRight.fill(0f)
-            ringMono.fill(0f)
-        }
+        ringLeft = ringLeft.takeIf { it.size >= needed }
+            ?.also { it.fill(0f) } ?: FloatArray(needed)
+        ringRight = ringRight.takeIf { it.size >= needed }
+            ?.also { it.fill(0f) } ?: FloatArray(needed)
+        ringMono = ringMono.takeIf { it.size >= needed }
+            ?.also { it.fill(0f) } ?: FloatArray(needed)
         ringPos = 0
         lpLeft = 0f
         lpRight = 0f
@@ -111,24 +105,19 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         // 旁路切换到管道重建之间：立体声可逐字节直通；单声道已配置成立体声输出，
         // 只能等 seek 重建（播放器切换旁路时立即 seek，窗口极短）
-        if (bypass && inputAudioFormat.channelCount == 2) {
-            val out = replaceOutputBuffer(inputBuffer.remaining())
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
-        if (!active) {
-            val out = replaceOutputBuffer(inputBuffer.remaining())
-            out.put(inputBuffer)
-            out.flip()
-            return
-        }
+        listOf(bypass && inputAudioFormat.channelCount == 2, !active)
+            .takeIf { passthrough -> passthrough.any { it } }?.let {
+                val out = replaceOutputBuffer(inputBuffer.remaining())
+                out.put(inputBuffer)
+                out.flip()
+                return
+            }
         val channels = inputAudioFormat.channelCount
         val sampleRate = inputAudioFormat.sampleRate
         val frameBytes = 2 * channels
         val incoming = ByteArray(inputBuffer.remaining())
         inputBuffer.get(incoming)
-        val joined = if (leftover.isEmpty()) incoming else leftover + incoming
+        val joined = leftover.joinLeftover(incoming)
         val frames = joined.size / frameBytes
         leftover = joined.copyOfRange(frames * frameBytes, joined.size)
 
@@ -162,11 +151,7 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
         var offset = 0
         repeat(frames) {
             val rawLeft = readShortLe(joined, offset).toFloat()
-            val rawRight = if (channels == 2) {
-                readShortLe(joined, offset + 2).toFloat()
-            } else {
-                rawLeft
-            }
+            val rawRight = readRightFloat(joined, offset, channels, rawLeft)
             offset += frameBytes
 
             curLeftGain += smooth * (params.leftGain - curLeftGain)
@@ -195,15 +180,15 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
             // 早期反射：左右错开的延时抽头模拟房间反射（声源越靠后越明显）
             var reflectionLeft = 0f
             var reflectionRight = 0f
-            if (curReflection > 0.001f) {
+            curReflection.takeIf { it > 0.001f }?.let { reflection ->
                 reflectionLeft = (
                     ringMono[(ringPos - tapSamples[0]).mod(ringSize)] * 0.5f +
                         ringMono[(ringPos - tapSamples[2]).mod(ringSize)] * 0.25f
-                    ) * curReflection
+                    ) * reflection
                 reflectionRight = (
                     ringMono[(ringPos - tapSamples[1]).mod(ringSize)] * 0.35f +
                         ringMono[(ringPos - tapSamples[3]).mod(ringSize)] * 0.18f
-                    ) * curReflection
+                    ) * reflection
             }
             tailLevel = maxOf(
                 abs(reflectionLeft),
@@ -237,23 +222,19 @@ class SpatialPlacementProcessor : BaseAudioProcessor() {
         tailLevel = 0f
     }
 
-    private fun isSettledTransparent(): Boolean {
-        if (!target.isTransparent) return false
-        return abs(curLeftGain - 1f) < EPSILON &&
+    private fun isSettledTransparent(): Boolean =
+        target.isTransparent &&
+            abs(curLeftGain - 1f) < EPSILON &&
             abs(curRightGain - 1f) < EPSILON &&
             abs(curLeftLowpass - 1f) < EPSILON &&
             abs(curRightLowpass - 1f) < EPSILON &&
             curReflection < EPSILON &&
             curMonoBlend < EPSILON &&
             tailLevel < TAIL_QUIET
-    }
 
     private fun clampShort(value: Float): Short =
         value.roundToInt().coerceIn(-32_768, 32_767).toShort()
 
-    private fun readShortLe(bytes: ByteArray, offset: Int): Short =
-        ((bytes[offset].toInt() and 0xFF) or
-            (bytes[offset + 1].toInt() shl 8)).toShort()
 
     private companion object {
         /** 环形缓冲覆盖的最大延时（反射最远抽头 29ms + 余量） */

@@ -27,31 +27,31 @@ class SpectrumRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink? {
-        if (chain != null) {
+        chain?.let {
             return DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(false)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessorChain(chain)
+                .setAudioProcessorChain(it)
                 .build()
         }
-        if (!enableAudioTap && hires == null) {
+        // 升频放在抽头最后：音效仍按源采样率处理（省算力），输出率交给 sink。注：链路是 PCM16，
+        // 24bit 源会先截断到 16bit——Hi-Res 只升采样率，界面文案需如实说明，不能宣称保位深。
+        val processors = listOfNotNull(
+            processor.takeIf { enableAudioTap },
+            hires,
+        ).takeIf { it.isNotEmpty() } ?: run {
             // 系统默认管线：不加任何 AudioProcessor。关抽头排查无声时升频仍应生效，
             // 不能被抽头开关绑死（排查变量要单一）。
-            return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+            return super.buildAudioSink(
+                context, enableFloatOutput, enableAudioTrackPlaybackParams,
+            )
         }
         // 用 setAudioProcessors 而不是 setAudioProcessorChain：
         // 前者保留 sink 的默认链路（Sonic / SilenceSkipping 都在里面按默认方式装配），后者是整条链替换。
         return DefaultAudioSink.Builder(context)
             .setEnableFloatOutput(false)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(
-                buildList<AudioProcessor> {
-                    if (enableAudioTap) add(processor)
-                    // 升频放在最后：音效仍按源采样率处理（省算力），输出率交给 sink。注：链路是 PCM16，
-                    // 24bit 源会先截断到 16bit——Hi-Res 只升采样率，界面文案需如实说明，不能宣称保位深。
-                    if (hires != null) add(hires)
-                }.toTypedArray(),
-            )
+            .setAudioProcessors(processors.toTypedArray())
             .build()
 
     }

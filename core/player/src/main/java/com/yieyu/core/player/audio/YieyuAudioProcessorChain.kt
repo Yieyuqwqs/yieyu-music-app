@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -75,39 +77,27 @@ class YieyuAudioProcessorChain(
     }
 
     override fun getMediaDuration(playoutDuration: Long): Long =
-        if (hqActive) {
+        hqActive.takeIf { it }?.let {
             // 与 Sonic 内部同式：媒体时长 = 播放时长 × speed
             (playoutDuration * parameters.speed).toLong()
-        } else {
-            sonic.getMediaDuration(playoutDuration)
-        }
+        } ?: sonic.getMediaDuration(playoutDuration)
 
     override fun getSkippedOutputFrameCount(): Long =
         silenceSkipping.getSkippedFrames()
 
-    /** 把当前 speed/pitch 下发到选中的那条实现，另一条置中性停用 */
+    /** 把当前 speed/pitch 下发到选中的那条实现，另一条置中性停用。
+     * 路由表：Sonic 吃参数 = 非旁路且声码器没真接管；声码器吃参数 =
+     * 非旁路且高质量已请求（未 configure 时 Sonic 先兜底、声码器预置参数，
+     * configure 成功后经 onUsabilityChanged 自动切过去）。 */
     private fun route() {
-        if (bypass) {
-            sonic.setSpeed(1f)
-            sonic.setPitch(1f)
-            vocoder.setSpeedPitch(1f, 1f)
-            return
-        }
         val params = parameters
-        if (hqEnabled && vocoder.usable) {
-            sonic.setSpeed(1f)
-            sonic.setPitch(1f)
-            vocoder.setSpeedPitch(params.speed, params.pitch)
-        } else if (hqEnabled && !vocoder.usable) {
-            // 还没 configure 或格式不支持：先让 Sonic 兜底保倍速/变调生效，
-            // 声码器 configure 成功后经 onUsabilityChanged 自动切过去
-            vocoder.setSpeedPitch(params.speed, params.pitch)
-            sonic.setSpeed(params.speed)
-            sonic.setPitch(params.pitch)
-        } else {
-            vocoder.setSpeedPitch(1f, 1f)
-            sonic.setSpeed(params.speed)
-            sonic.setPitch(params.pitch)
-        }
+        val sonicActive = !bypass && !hqActive
+        val vocoderActive = !bypass && hqEnabled
+        sonic.setSpeed(listOf(1f, params.speed)[sonicActive.asBit()])
+        sonic.setPitch(listOf(1f, params.pitch)[sonicActive.asBit()])
+        vocoder.setSpeedPitch(
+            listOf(1f, params.speed)[vocoderActive.asBit()],
+            listOf(1f, params.pitch)[vocoderActive.asBit()],
+        )
     }
 }

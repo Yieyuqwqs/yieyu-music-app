@@ -64,7 +64,8 @@ class ListeningStatsStore @Inject constructor(
         val raw = prefs.getString(KEY, null) ?: return ListeningStatsSnapshot()
         val dto = runCatching { json.decodeFromString<StatsDto>(raw) }.getOrNull()
             ?: return ListeningStatsSnapshot()
-        if (dto.version > VERSION) return ListeningStatsSnapshot()
+        dto.takeIf { it.version <= VERSION }
+            ?: return ListeningStatsSnapshot()
         return ListeningStatsLogic.sanitize(
             ListeningStatsSnapshot(
                 songs = dto.songs.mapNotNull { entry ->

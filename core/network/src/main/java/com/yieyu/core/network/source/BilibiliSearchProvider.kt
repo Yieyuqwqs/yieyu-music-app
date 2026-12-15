@@ -26,10 +26,9 @@ class BilibiliSearchProvider @Inject constructor(
             "&page=${page.coerceAtLeast(1)}"
         val root = http.getJsonObject(url, platform.label, headers = HEADERS)
             ?: throw SourceError(502, "哔哩哔哩搜索返回的不是 JSON")
-        val code = root.int("code")
-        if (code != null && code != 0) {
+        root.int("code")?.takeIf { it != 0 }?.let { code ->
             throw SourceError(
-                if (code in 100..599) code else 502,
+                code.takeIf { it in 100..599 } ?: 502,
                 "哔哩哔哩搜索被拒（code=$code）",
             )
         }
@@ -124,8 +123,8 @@ private fun removeTagSpans(raw: String): String =
 
 /** "4:30" / "1:02:03" → 毫秒；解析不了回 0 */
 internal fun parseBilibiliDurationMs(raw: String?): Long {
-    if (raw.isNullOrBlank()) return 0L
-    val parts = raw.trim().split(":").map { it.toLongOrNull() ?: return 0L }
+    val text = raw?.takeIf { it.isNotBlank() } ?: return 0L
+    val parts = text.trim().split(":").map { it.toLongOrNull() ?: return 0L }
     val seconds = when (parts.size) {
         2 -> parts[0] * 60 + parts[1]
         3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]

@@ -44,13 +44,10 @@ class MusicRepositoryImpl @Inject constructor(
         platform: MusicPlatform?,
     ): List<Song> {
         // 搜索走哪个平台，就在这一刻把它**刻到每首歌上**；之后切平台不影响已搜到的歌
-        val kw = keyword.trim()
-        if (kw.isEmpty()) throw ApiException(400, "搜索关键词是空的")
+        val kw = keyword.keywordOrThrow("搜索关键词是空的")
         val source = platform ?: sourceSettings.platform()
         val response = api.search(kw, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), source)
-        if (!isSuccess(response.code)) {
-            throw ApiException(response.code, response.message ?: "搜索失败")
-        }
+        ensureSuccess(response.code, response.message, "搜索失败")
         return response.songs.map { it.toDomain(source) }
             .filter { it.id.isNotBlank() }
             .distinctBy { it.source to it.id }
@@ -62,15 +59,12 @@ class MusicRepositoryImpl @Inject constructor(
         pageSize: Int,
         platform: MusicPlatform?,
     ): SongPage {
-        val kw = keyword.trim()
-        if (kw.isEmpty()) throw ApiException(400, "搜索关键词是空的")
+        val kw = keyword.keywordOrThrow("搜索关键词是空的")
         val source = platform ?: sourceSettings.platform()
         val size = pageSize.coerceIn(1, 100)
         val safePage = page.coerceAtLeast(1)
         val response = api.search(kw, safePage, size, source)
-        if (!isSuccess(response.code)) {
-            throw ApiException(response.code, response.message ?: "搜索失败")
-        }
+        ensureSuccess(response.code, response.message, "搜索失败")
         val songs = response.songs.map { it.toDomain(source) }
             .filter { it.id.isNotBlank() }
             .distinctBy { it.source to it.id }
@@ -97,7 +91,8 @@ class MusicRepositoryImpl @Inject constructor(
         platform: MusicPlatform?,
     ): CatalogSearchPage<CatalogEntry> {
         val kw = keyword.trim()
-        if (kw.isEmpty() || kind == SearchKind.SONG) return CatalogSearchPage()
+            .takeIf { it.isNotEmpty() && kind != SearchKind.SONG }
+            ?: return CatalogSearchPage()
         val source = platform ?: sourceSettings.platform()
         return try {
             api.searchCatalog(kw, kind, page.coerceAtLeast(1), pageSize.coerceIn(1, 100), source)
@@ -113,12 +108,9 @@ class MusicRepositoryImpl @Inject constructor(
         pageSize: Int,
         platform: MusicPlatform,
     ): List<Song> {
-        val kw = fragment.trim()
-        if (kw.isEmpty()) throw ApiException(400, "歌词片段是空的")
+        val kw = fragment.keywordOrThrow("歌词片段是空的")
         val response = api.searchByLyric(kw, pageSize.coerceIn(1, 100), platform)
-        if (!isSuccess(response.code)) {
-            throw ApiException(response.code, response.message ?: "歌词搜索失败")
-        }
+        ensureSuccess(response.code, response.message, "歌词搜索失败")
         return response.songs.map { it.toDomain(platform) }
             .filter { it.id.isNotBlank() }
             .distinctBy { it.source to it.id }
@@ -130,30 +122,26 @@ class MusicRepositoryImpl @Inject constructor(
         source: MusicPlatform,
     ): PlayUrl {
         val response = api.getPlayUrl(songId, quality.apiValue, source)
-        if (!isSuccess(response.code)) {
-            throw ApiException(response.code, response.message ?: "获取播放地址失败")
-        }
+        ensureSuccess(response.code, response.message, "获取播放地址失败")
         return response.toDomain(quality)
     }
 
     override suspend fun getPlayUrl(song: Song, quality: AudioQuality): PlayUrl {
         val response = api.getPlayUrl(song, quality.apiValue)
-        if (!isSuccess(response.code)) {
-            throw ApiException(response.code, response.message ?: "获取播放地址失败")
-        }
+        ensureSuccess(response.code, response.message, "获取播放地址失败")
         return response.toDomain(quality)
     }
 
-    override suspend fun suggestions(keyword: String, platform: MusicPlatform?): List<String> {
-        if (keyword.isBlank()) return emptyList()
-        return try {
-            api.suggestions(keyword.trim(), platform ?: sourceSettings.platform())
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
+    override suspend fun suggestions(keyword: String, platform: MusicPlatform?): List<String> =
+        keyword.takeIf { it.isNotBlank() }?.let {
+            try {
+                api.suggestions(it.trim(), platform ?: sourceSettings.platform())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+        } ?: emptyList()
 
     override suspend fun hotKeywords(): List<String> = try {
         api.hotKeywords()
@@ -172,13 +160,11 @@ class MusicRepositoryImpl @Inject constructor(
         } catch (e: Exception) {
             Result.failure(e)
         }
-        val ownLyric = own.getOrNull()?.takeIf { it.lines.isNotEmpty() }
-        if (ownLyric != null) {
+        own.getOrNull()?.takeIf { it.lines.isNotEmpty() }?.let { ownLyric ->
             // 本平台只有行级（如 QQ）：跨平台同歌借逐字，借不到再行内插值
-            val worded = when {
-                ownLyric.wordCoverage() >= BORROW_COVERAGE_THRESHOLD -> ownLyric
-                else -> borrowWords(song, ownLyric) ?: ownLyric
-            }
+            val worded = ownLyric.takeIf {
+                it.wordCoverage() >= BORROW_COVERAGE_THRESHOLD
+            } ?: borrowWords(song, ownLyric) ?: ownLyric
             return worded.withInterpolatedWords()
         }
         // 脚本 lyric 动作：按歌自己的 id 取词，比跨平台同曲匹配更直接，
@@ -198,8 +184,8 @@ class MusicRepositoryImpl @Inject constructor(
             } catch (_: Exception) {
                 null
             } ?: continue
-            val parsed = lyricParser.parse(raw)
-            if (parsed.lines.isNotEmpty()) return parsed
+            lyricParser.parse(raw).takeIf { it.lines.isNotEmpty() }
+                ?.let { return it }
         }
         return null
     }
@@ -215,7 +201,7 @@ class MusicRepositoryImpl @Inject constructor(
             .firstOrNull { it.wordCoverage() >= BORROW_COVERAGE_THRESHOLD }
 
     private suspend fun crossPlatformDonors(song: Song): List<Lyric> {
-        if (song.title.isBlank()) return emptyList()
+        song.title.takeIf { it.isNotBlank() } ?: return emptyList()
         val finder = CrossSourceFinder { platform, keyword ->
             search(keyword, page = 1, pageSize = 20, platform = platform)
         }
@@ -243,9 +229,7 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     private fun parseLyric(response: LyricResponseEntity): Lyric {
-        if (!isSuccess(response.code)) {
-            throw ApiException(response.code, response.message ?: "获取歌词失败")
-        }
+        ensureSuccess(response.code, response.message, "获取歌词失败")
         // 优先级：逐字（yrc）> 行级（lrc，C 解析器）> 纯 Kotlin 兜底。
         // 拿不到逐字不能让歌词消失——这是降级链最容易被写错的地方。
         val format = WordLyricFormat.entries.firstOrNull { it.name == response.wordFormat }
@@ -276,4 +260,12 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     private fun isSuccess(code: Int): Boolean = code == 0 || code == 200
+
+    /** 响应码校验（各接口共用）：非成功码抛带服务端文案的 [ApiException] */
+    private fun ensureSuccess(code: Int, message: String?, fallback: String) {
+        if (!isSuccess(code)) throw ApiException(code, message ?: fallback)
+    }
+
+    private fun String.keywordOrThrow(emptyMessage: String): String =
+        trim().takeIf { it.isNotEmpty() } ?: throw ApiException(400, emptyMessage)
 }

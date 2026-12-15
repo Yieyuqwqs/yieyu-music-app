@@ -91,10 +91,11 @@ class ResolveClient internal constructor(
 
     /** 直链连通性自检：只拉前 1KB，确认真能出 200/206 且真有数据。为什么需要它：取链成功 ≠ 能放。 */
     suspend fun probeStream(url: String): String {
-        if (!SourceProtocol.isValidHttpUrl(url)) return "✗ 没有可测的直链（地址为空或不是 http/https）"
+        val validUrl = url.takeIf { SourceProtocol.isValidHttpUrl(it) }
+            ?: return "✗ 没有可测的直链（地址为空或不是 http/https）"
         val request = try {
             Request.Builder()
-                .url(url)
+                .url(validUrl)
                 .header("User-Agent", USER_AGENT)
                 .header("Range", "bytes=0-1023")
                 .get()
@@ -111,12 +112,11 @@ class ResolveClient internal constructor(
                     // 只读前 1KB：服务端不认 Range 时回的是整首歌，bytes() 会把几十 MB 全吞进内存
                     val buffer = okio.Buffer()
                     val read = response.body?.source()?.read(buffer, PROBE_BYTES) ?: -1L
-                    val bytes = if (read < 0L) 0 else read.toInt()
-                    if ((response.code == 200 || response.code == 206) && bytes > 0) {
-                        "✓ 直链可播（${response.code} · $type · ${bytes}B）"
-                    } else {
-                        "✗ 直链不可播：HTTP ${response.code}"
-                    }
+                    val bytes = read.coerceAtLeast(0L).toInt()
+                    "✓ 直链可播（${response.code} · $type · ${bytes}B）"
+                        .takeIf {
+                            response.code in setOf(200, 206) && bytes > 0
+                        } ?: "✗ 直链不可播：HTTP ${response.code}"
                 }
             } catch (e: IOException) {
                 "✗ 直链拉不动：${e.message ?: "网络错误"}"
@@ -140,11 +140,10 @@ class ResolveClient internal constructor(
         }
         // 无缓存也不先探测：探测本身就是一次网关请求（IKUN 探针还真去上游解析 id=0），
         // 冷启动点第一首歌平白多打一次。
-        val kind = optimistic ?: if (SourceProtocol.probeLxFirst(base)) {
-            ResolveKind.LX_SOURCE
-        } else {
-            ResolveKind.IKUN
-        }
+        val kind = optimistic ?: listOfNotNull(
+            ResolveKind.LX_SOURCE.takeIf { SourceProtocol.probeLxFirst(base) },
+            ResolveKind.IKUN,
+        ).first()
         return try {
             resolveByKind(kind, platform, songId, quality).also {
                 // 乐观直发成功即定型写缓存：此前只在重探后才写，
@@ -183,8 +182,7 @@ class ResolveClient internal constructor(
 
         // 不同平台的"id"不是同一种东西：QQ 是 songmid（大小写敏感）、酷狗是小写 hash。
         // 发错形态服务端只会回 404/空 url，看起来像"这首歌没版权"，极难查。
-        val musicId = platform.normalizeMusicId(songId)
-        if (musicId.isEmpty()) throw SourceError(400, "这首歌没有可用的 ${platform.label} id")
+        val musicId = platform.normalizeMusicId(songId).idOrThrow(platform)
 
         return resolveLadder(platform, quality) { tier ->
             requestIkun(platformCode, musicId, tier.qualityWord, tier)
@@ -258,7 +256,7 @@ class ResolveClient internal constructor(
             if (!resolved.encrypted || platform == MusicPlatform.QISHUI) {
                 return resolved
             }
-            if (encryptedFallback == null) encryptedFallback = resolved
+            encryptedFallback = encryptedFallback ?: resolved
         }
         // 全程只有加密档：交出去让播放器先试播，真不行再报「需要解密」
         encryptedFallback?.let { return it }
@@ -289,7 +287,7 @@ class ResolveClient internal constructor(
         if (!SourceProtocol.isSuccess(code)) {
             val message = body.str("message") ?: body.str("msg") ?: "解析服务返回 code=$code"
             val short = message.lineSequence().first().take(160)
-            throw SourceError(if (code == null) 502 else normalizeCode(code), short)
+            throw SourceError(code?.let { normalizeCode(it) } ?: 502, short)
         }
         // 自建网关可能回相对代理路径：先按网关地址解析成绝对直链再判，
         // 否则 200 的成功响应会被绝对地址判据逐档误杀（见 absoluteGatewayUrl）
@@ -324,8 +322,7 @@ class ResolveClient internal constructor(
         val code = SourceProtocol.lxPlatformOf(platform)
             ?: throw SourceError(400, "${platform.label} 不在网关支持的平台里")
         // 网关同样按平台认 id 形态
-        val id = platform.normalizeMusicId(songId)
-        if (id.isEmpty()) throw SourceError(400, "这首歌没有可用的 ${platform.label} id")
+        val id = platform.normalizeMusicId(songId).idOrThrow(platform)
         val base = baseUrlOrThrow()
         return resolveLadder(platform, quality) { tier ->
             val word = tier.qualityWord
@@ -335,7 +332,7 @@ class ResolveClient internal constructor(
             }
             val code2 = body.int("code")
             if (!SourceProtocol.isSuccess(code2)) {
-                throw SourceError(if (code2 == null) 502 else normalizeCode(code2), body.str("msg") ?: "网关返回 code=$code2")
+                throw SourceError(code2?.let { normalizeCode(it) } ?: 502, body.str("msg") ?: "网关返回 code=$code2")
             }
             val data = body["data"]
             val rawUrl = when (data) {
@@ -460,7 +457,8 @@ class ResolveClient internal constructor(
                 kind = kind,
                 transientFailure = first.transientFailure || second.transientFailure,
                 // 本地地址的鉴权拒绝优先按 LX 密钥问题报（它就是 LX 网关）
-                authError = if (kind == null) gatewayAuthError(first.authError ?: second.authError) else null,
+                authError = gatewayAuthError(first.authError ?: second.authError)
+                    .takeIf { kind == null },
             )
         }
         first = probeIkun()
@@ -472,7 +470,8 @@ class ResolveClient internal constructor(
         return ProbeRound(
             kind = kind,
             transientFailure = first.transientFailure || second.transientFailure,
-            authError = if (kind == null) gatewayAuthError(second.authError ?: first.authError) else null,
+            authError = gatewayAuthError(second.authError ?: first.authError)
+                .takeIf { kind == null },
         )
     }
 
@@ -485,7 +484,7 @@ class ResolveClient internal constructor(
             SourceProtocol.CODE_UNAUTHORIZED,
             buildString {
                 append("网关拒绝了密钥（403")
-                if (server != null) append("，服务端提示：$server")
+                server?.let { append("，服务端提示：$it") }
                 append("）。地址是通的，核对 设置 → 解析服务 里的 API_KEY；")
                 append("LX-Source 网关还要确认 KEY_HEADER 头名（一般 X-Request-Key）")
                 append("与 KEY_IN_QUERY 形态和网关要求一致（两种只开一种）。")
@@ -512,11 +511,9 @@ class ResolveClient internal constructor(
             userCustomized = settings.isCustomized(),
             remoteOverride = remoteBaseUrlOverride(),
         )
-        val base = SourceProtocol.normalizeBase(configured)
-        if (base.isBlank()) {
-            throw SourceError(400, "还没填解析服务地址：到「设置」填 BASE_URL（例 https://c.wwwweb.top）")
-        }
-        return base
+        return SourceProtocol.normalizeBase(configured)
+            .takeIf { it.isNotBlank() }
+            ?: throw SourceError(400, "还没填解析服务地址：到「设置」填 BASE_URL（例 https://c.wwwweb.top）")
     }
 
     private suspend fun postJson(url: String, body: String): JsonObject {
@@ -656,7 +653,12 @@ class ResolveClient internal constructor(
         (base + "|" + apiKey() + "|" + authst() + "|" +
             settings.keyHeader() + "|" + settings.keyInQuery()).hashCode()
 
-    private fun normalizeCode(code: Int): Int = if (code in 100..599) code else 502
+    private fun normalizeCode(code: Int): Int =
+        code.takeIf { it in 100..599 } ?: 502
+
+    private fun String.idOrThrow(platform: MusicPlatform): String =
+        takeIf { it.isNotEmpty() }
+            ?: throw SourceError(400, "这首歌没有可用的 ${platform.label} id")
 
     private fun encode(value: String): String =
         java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")

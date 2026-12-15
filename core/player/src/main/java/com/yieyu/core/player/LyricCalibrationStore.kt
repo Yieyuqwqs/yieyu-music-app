@@ -27,14 +27,14 @@ class LyricCalibrationStore @Inject constructor(
     @Volatile
     private var cached: LyricCalibration = LyricCalibration()
 
-    fun calibrationFor(songKey: String?): LyricCalibration {
-        if (songKey == null) return LyricCalibration()
-        if (songKey == cachedKey) return cached
-        val loaded = LyricCalibration.decode(prefs.getString(songKey, null))
-        cachedKey = songKey
-        cached = loaded
-        return loaded
-    }
+    fun calibrationFor(songKey: String?): LyricCalibration =
+        songKey?.let { key ->
+            key.takeIf { it == cachedKey }?.let { cached }
+                ?: LyricCalibration.decode(prefs.getString(key, null)).also {
+                    cachedKey = key
+                    cached = it
+                }
+        } ?: LyricCalibration()
 
     /** 更新某首歌的校准。identity（全零）直接删条目，不留垃圾键。@param persist false
      * = 拖动中的实时预览，只改内存+发 revision；松手时以 true 再调一次落盘。 */
@@ -43,11 +43,11 @@ class LyricCalibrationStore @Inject constructor(
         cachedKey = songKey
         cached = normalized
         _revision.value += 1
-        if (!persist) return
-        if (normalized.isIdentity) {
-            prefs.edit().remove(songKey).apply()
-        } else {
-            prefs.edit().putString(songKey, normalized.encode()).apply()
+        persist.takeIf { it }?.let {
+            prefs.edit().apply {
+                normalized.encode().takeUnless { normalized.isIdentity }
+                    ?.let { putString(songKey, it) } ?: remove(songKey)
+            }.apply()
         }
     }
 
@@ -57,10 +57,8 @@ class LyricCalibrationStore @Inject constructor(
     fun exportText(): String = prefs.all.entries
         .mapNotNull { (key, value) ->
             val encoded = value as? String ?: return@mapNotNull null
-            if (LyricCalibration.decode(encoded).isIdentity) {
-                null
-            } else {
-                "$key\t$encoded"
+            "$key\t$encoded".takeUnless {
+                LyricCalibration.decode(encoded).isIdentity
             }
         }
         .sorted()
@@ -70,17 +68,19 @@ class LyricCalibrationStore @Inject constructor(
      * 发 revision 让当前歌词立刻按新偏移重算。 */
     fun importText(text: String) {
         val editor = prefs.edit().clear()
-        text.lineSequence().forEach { line ->
-            val parts = line.split('\t')
-            if (parts.size < 2) return@forEach
-            val calibration = LyricCalibration.decode(parts[1])
-            if (!calibration.isIdentity) {
-                editor.putString(
-                    parts[0].take(128),
-                    calibration.normalized().encode(),
-                )
+        text.lineSequence()
+            .map { it.split('\t') }
+            .filter { it.size >= 2 }
+            .forEach { parts ->
+                LyricCalibration.decode(parts[1])
+                    .takeUnless { it.isIdentity }
+                    ?.let {
+                        editor.putString(
+                            parts[0].take(128),
+                            it.normalized().encode(),
+                        )
+                    }
             }
-        }
         editor.apply()
         cachedKey = null
         cached = LyricCalibration()

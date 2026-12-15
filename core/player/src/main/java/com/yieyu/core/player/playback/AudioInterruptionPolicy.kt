@@ -1,5 +1,6 @@
 package com.yieyu.core.player.playback
 
+
 import com.yieyu.core.domain.repository.AudioFocusBehavior
 
 /** 音频打断策略的纯状态机（不依赖 Android API，便于单测）。 */
@@ -72,9 +73,10 @@ class AudioInterruptionPolicy(
         // 用户主动播放 = 放弃「等焦点自动续播」的旧约定，
         // 接下来播不播由这次请求的结果决定
         resumeOnGain = false
-        if (behavior == AudioFocusBehavior.NONE) {
+        behavior.takeIf { it == AudioFocusBehavior.NONE }?.let {
             isDucked = false
-            return decision(abandonFocus = focusHeld).also { focusHeld = false }
+            return decision(abandonFocus = focusHeld)
+                .also { focusHeld = false }
         }
         return decision(requestFocus = !focusHeld)
     }
@@ -115,16 +117,15 @@ class AudioInterruptionPolicy(
         FocusEvent.GAIN -> {
             // 只有「预期中的 GAIN」才算持有焦点：临时打断/延迟授予在等它回来（resumeOnGain）、
             // 压低中在等恢复（isDucked）、或本来就持有。
-            if (!focusHeld && !resumeOnGain && !isDucked) {
-                decision()
-            } else {
-                focusHeld = true
-                val wasDucked = isDucked
-                isDucked = false
-                val resume = resumeOnGain && !wasDucked
-                resumeOnGain = false
-                decision(resume = resume)
-            }
+            listOf(focusHeld, resumeOnGain, isDucked)
+                .takeIf { flags -> flags.any { it } }?.let {
+                    focusHeld = true
+                    val wasDucked = isDucked
+                    isDucked = false
+                    val resume = resumeOnGain && !wasDucked
+                    resumeOnGain = false
+                    decision(resume = resume)
+                } ?: decision()
         }
         FocusEvent.LOSS -> {
             // 永久丢失：别的播放器接管。暂停、不续播、不再占焦点
@@ -157,7 +158,8 @@ class AudioInterruptionPolicy(
     /** 耳机拔出 / 蓝牙断开。暂停且不自动续播（重新插上不突然出声），同时放弃焦点。开关关掉时完全不干预（声音切到外放继续播，
      * 这是用户明确选择的结果）。 */
     fun onNoisy(intendsPlay: Boolean): Decision {
-        if (!pauseOnNoisy || !intendsPlay) return decision()
+        intendsPlay.takeIf { pauseOnNoisy && it }
+            ?: return decision()
         resumeOnGain = false
         isDucked = false
         val abandon = focusHeld
@@ -177,17 +179,19 @@ class AudioInterruptionPolicy(
         behavior = newBehavior
         pauseOnNoisy = newPauseOnNoisy
         duckVolumePercent = newDuckVolumePercent.coerceIn(0, 100)
-        if (newBehavior == AudioFocusBehavior.NONE) {
+        newBehavior.takeIf { it == AudioFocusBehavior.NONE }?.let {
             isDucked = false
             resumeOnGain = false
             val abandon = focusHeld
             focusHeld = false
             return decision(abandonFocus = abandon)
         }
-        if (old == AudioFocusBehavior.NONE && intendsPlay && !focusHeld) {
-            return decision(requestFocus = true)
-        }
-        if (isDucked && newBehavior == AudioFocusBehavior.PAUSE) {
+        newBehavior.takeIf {
+            old == AudioFocusBehavior.NONE && intendsPlay && !focusHeld
+        }?.let { return decision(requestFocus = true) }
+        newBehavior.takeIf {
+            isDucked && it == AudioFocusBehavior.PAUSE
+        }?.let {
             isDucked = false
             resumeOnGain = intendsPlay
             return decision(pause = intendsPlay)

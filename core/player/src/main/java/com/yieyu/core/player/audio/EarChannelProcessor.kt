@@ -26,17 +26,18 @@ class EarChannelProcessor(private val side: EarSide) : BaseAudioProcessor() {
         leftover = ByteArray(0)
         active = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT &&
             inputAudioFormat.channelCount in 1..2
-        if (!active) return AudioProcessor.AudioFormat.NOT_SET
         // 输出恒立体声：目标耳有声、另一侧静音
-        return AudioProcessor.AudioFormat(
-            inputAudioFormat.sampleRate,
-            2,
-            C.ENCODING_PCM_16BIT,
-        )
+        return active.takeIf { it }?.let {
+            AudioProcessor.AudioFormat(
+                inputAudioFormat.sampleRate,
+                2,
+                C.ENCODING_PCM_16BIT,
+            )
+        } ?: AudioProcessor.AudioFormat.NOT_SET
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!active) {
+        active.takeUnless { it }?.let {
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)
             out.flip()
@@ -46,22 +47,22 @@ class EarChannelProcessor(private val side: EarSide) : BaseAudioProcessor() {
         val frameBytes = 2 * channels
         val incoming = ByteArray(inputBuffer.remaining())
         inputBuffer.get(incoming)
-        val joined = if (leftover.isEmpty()) incoming else leftover + incoming
+        val joined = leftover.joinLeftover(incoming)
         val frames = joined.size / frameBytes
         leftover = joined.copyOfRange(frames * frameBytes, joined.size)
         val out = replaceOutputBuffer(frames * 4)
         out.order(ByteOrder.LITTLE_ENDIAN)
         var offset = 0
         repeat(frames) {
-            val frame = if (channels == 2) {
+            val frame = channels.takeIf { it == 2 }?.let {
                 DualEarLogic.mixFrameToEar(
                     left = readShortLe(joined, offset),
                     right = readShortLe(joined, offset + 2),
                     side = side,
                 )
-            } else {
-                DualEarLogic.mixMonoFrameToEar(readShortLe(joined, offset), side)
-            }
+            } ?: DualEarLogic.mixMonoFrameToEar(
+                readShortLe(joined, offset), side,
+            )
             out.putShort(frame[0].toShort())
             out.putShort(frame[1].toShort())
             offset += frameBytes
@@ -78,7 +79,4 @@ class EarChannelProcessor(private val side: EarSide) : BaseAudioProcessor() {
         active = false
     }
 
-    private fun readShortLe(bytes: ByteArray, offset: Int): Short =
-        ((bytes[offset].toInt() and 0xFF) or
-            (bytes[offset + 1].toInt() shl 8)).toShort()
 }

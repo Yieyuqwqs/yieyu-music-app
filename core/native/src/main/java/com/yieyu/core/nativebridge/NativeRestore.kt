@@ -32,15 +32,10 @@ class NativeRestore(
         denoiseEnabled: Boolean,
         denoiseStrength: Float,
     ): Boolean {
-        if (!declipStrength.isFinite() || !denoiseStrength.isFinite()) return false
+        val declip = declipStrength.finiteCoercedOrNull(0f, 1f) ?: return false
+        val denoise = denoiseStrength.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle {
-            nativeSetParams(
-                it,
-                declipEnabled,
-                declipStrength.coerceIn(0f, 1f),
-                denoiseEnabled,
-                denoiseStrength.coerceIn(0f, 1f),
-            ) == 1
+            nativeSetParams(it, declipEnabled, declip, denoiseEnabled, denoise) == 1
         } == true
     }
 
@@ -53,17 +48,19 @@ class NativeRestore(
 
     /** 音频线程调用。要求两个 direct 小端 buffer（可为同一 buffer 就地处理），返回处理帧数。 */
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
-        return guard.withHandle { handle ->
-            nativeProcess(
-                handle,
-                input,
-                input.position() / 2,
-                output,
-                output.position() / 2,
-                sampleCount,
-            )
-        } ?: 0
+        return NativeValidate.validPcm16Process(input, output, sampleCount, channels)
+            .whenValid(0) {
+                guard.withHandle { handle ->
+                    nativeProcess(
+                        handle,
+                        input,
+                        input.position() / 2,
+                        output,
+                        output.position() / 2,
+                        sampleCount,
+                    )
+                } ?: 0
+            }
     }
 
     override fun close() {

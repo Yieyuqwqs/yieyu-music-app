@@ -48,11 +48,13 @@ class NativeLoudness(
      *  */
     fun feed(input: ByteBuffer, lengthBytes: Int): Int {
         val frameBytes = channels * 2
-        if (lengthBytes <= 0 || frameBytes <= 0 || lengthBytes % frameBytes != 0) return 0
-        if (!NativeValidate.isUsableBuffer(input, writable = false)) return 0
-        if (lengthBytes > input.remaining()) return 0
-        val window = NativeValidate.windowBuffer(input, lengthBytes)
-        return guard.withHandle { nativeFeed(it, window, lengthBytes, channels) } ?: 0
+        return (lengthBytes > 0 && frameBytes > 0 && lengthBytes % frameBytes == 0 &&
+            NativeValidate.isUsableBuffer(input, writable = false) &&
+            lengthBytes <= input.remaining())
+            .whenValid(0) {
+                val window = NativeValidate.windowBuffer(input, lengthBytes)
+                guard.withHandle { nativeFeed(it, window, lengthBytes, channels) } ?: 0
+            }
     }
 
     /** 请求清零（换歌/seek）；语义见类注释的线程契约 */
@@ -64,18 +66,19 @@ class NativeLoudness(
     fun snapshot(): Snapshot? {
         val doubles = DoubleArray(6)
         val longs = LongArray(2)
-        val ok = guard.withHandle { nativeSnapshot(it, doubles, longs) } ?: return null
-        if (!ok) return null
-        return Snapshot(
-            momentaryLufs = doubles[0],
-            shortTermLufs = doubles[1],
-            integratedLufs = doubles[2],
-            truePeakDbtp = doubles[3],
-            samplePeakDbfs = doubles[4],
-            durationSeconds = doubles[5],
-            frames = longs[0],
-            gatedBlocks = longs[1],
-        )
+        val ok = guard.withHandle { nativeSnapshot(it, doubles, longs) } == true
+        return ok.takeIf { it }?.let {
+            Snapshot(
+                momentaryLufs = doubles[0],
+                shortTermLufs = doubles[1],
+                integratedLufs = doubles[2],
+                truePeakDbtp = doubles[3],
+                samplePeakDbfs = doubles[4],
+                durationSeconds = doubles[5],
+                frames = longs[0],
+                gatedBlocks = longs[1],
+            )
+        }
     }
 
     override fun close() {

@@ -40,10 +40,9 @@ object PrefetchPolicy {
         dataSaverEnabled: Boolean,
     ): List<Song> {
         val limit = candidateLimit(meteredNetwork, dataSaverEnabled)
-        if (limit <= 0) return emptyList()
         return songs
             .filterNot { it.isLocalFile() }
             .distinctBy { "${it.source.name}|${it.id}" }
-            .take(limit)
+            .take(limit.coerceAtLeast(0))
     }
 }

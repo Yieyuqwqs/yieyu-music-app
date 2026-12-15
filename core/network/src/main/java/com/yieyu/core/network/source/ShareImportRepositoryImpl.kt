@@ -31,10 +31,11 @@ class ShareImportRepositoryImpl @Inject constructor(
         textTitle: String?,
         textArtist: String?,
     ): ImportedPlaylist {
-        val host = runCatching { java.net.URI(url).host }.getOrNull()
-        if (!ShareImportLinkParser.isFanqieHost(host)) {
-            throw PlaylistImportException("这不是番茄分享链接（只认 novelfm.com / changdunovel.com）")
-        }
+        runCatching { java.net.URI(url).host }.getOrNull()
+            .takeIf { ShareImportLinkParser.isFanqieHost(it) }
+            ?: throw PlaylistImportException(
+                "这不是番茄分享链接（只认 novelfm.com / changdunovel.com）",
+            )
         val html = try {
             http.getText(url, "番茄音乐")
         } catch (e: CancellationException) {
@@ -107,11 +108,10 @@ internal object FanqieSharePageParser {
     }
 
     private fun parseRouterData(html: String, json: Json): Song? {
-        val start = html.indexOf(ROUTER_MARKER)
-        if (start < 0) return null
-        val jsonStart = start + ROUTER_MARKER.length
+        val jsonStart = html.indexOf(ROUTER_MARKER)
+            .takeIf { it >= 0 }?.plus(ROUTER_MARKER.length) ?: return null
         val jsonEnd = html.indexOf("</script>", jsonStart)
-        if (jsonEnd <= jsonStart) return null
+            .takeIf { it > jsonStart } ?: return null
         val root = runCatching {
             json.parseToJsonElement(html.substring(jsonStart, jsonEnd).trim().trimEnd(';'))
         }.getOrNull() as? JsonObject ?: return null
@@ -171,8 +171,10 @@ internal object FanqieSharePageParser {
         property: String,
         nameFirst: Boolean,
     ): String? {
-        val first = if (nameFirst) "name" else "content"
-        val second = if (nameFirst) "content" else "name"
+        val (first, second) = listOfNotNull(
+            ("name" to "content").takeIf { nameFirst },
+            "content" to "name",
+        ).first()
         // 第一段 [^>]* 贪婪：第一个属性的出现位置从最靠后往前试
         return attrOccurrencesDescending(html, start, first)
             .firstNotNullOfOrNull { firstAt ->
@@ -196,9 +198,11 @@ internal object FanqieSharePageParser {
         attrOccurrencesDescending(html, start, second)
             .firstNotNullOfOrNull { secondAt ->
                 attrValueAt(html, secondAt, second)?.let { secondValue ->
-                    val nameValue = if (nameFirst) firstValue else secondValue.first
-                    val contentValue =
-                        if (nameFirst) secondValue.first else firstValue
+                    val (nameValue, contentValue) = listOfNotNull(
+                        (firstValue to secondValue.first)
+                            .takeIf { nameFirst },
+                        secondValue.first to firstValue,
+                    ).first()
                     contentValue.takeIf { nameValue == property }
                 }
             }

@@ -39,6 +39,9 @@ class SessionMusicPlayer @Inject constructor(
     @Volatile
     private var released = false
 
+    // 释放门：未释放给 Unit、已释放给 null，调用点 ?: return 收口
+    private fun alive(): Unit? = Unit.takeUnless { released }
+
     private val reconnectHandler = Handler(Looper.getMainLooper())
 
     /** 连续断开的重连退避（毫秒）：会话反复断开时不许紧循环 bind/unbind 抢主线程 */
@@ -60,8 +63,8 @@ class SessionMusicPlayer @Inject constructor(
         val stale: MediaController?
         synchronized(connectLock) {
             val current = controller
-            if (current != null && current.isConnected) return
-            if (connecting) return
+            current?.takeIf { it.isConnected }?.let { return }
+            connecting.takeIf { it }?.let { return }
             // 已断开的陈旧 controller 先摘掉释放：不摘就泄漏一条
             // bind，它的迟到 onDisconnected 还会误排重连、涨退避
             stale = current
@@ -77,11 +80,14 @@ class SessionMusicPlayer @Inject constructor(
                     override fun onDisconnected(controller: MediaController) {
                         val wasCurrent = synchronized(connectLock) {
                             val was = this@SessionMusicPlayer.controller === controller
-                            if (was) this@SessionMusicPlayer.controller = null
+                            was.takeIf { it }?.let {
+                                this@SessionMusicPlayer.controller = null
+                            }
                             was
                         }
                         // 陈旧连接的断开与当前连接无关，不排重连不涨退避
-                        if (wasCurrent) scheduleReconnect()
+                        wasCurrent.takeIf { it }
+                            ?.let { scheduleReconnect() }
                     }
                 })
                 .buildAsync()
@@ -97,13 +103,13 @@ class SessionMusicPlayer @Inject constructor(
         val timeoutTask = Runnable {
             val timedOut = synchronized(connectLock) {
                 val hit = connecting && gen == connectGen && !released
-                if (hit) {
+                hit.takeIf { it }?.let {
                     connectGen++
                     connecting = false
                 }
                 hit
             }
-            if (timedOut) scheduleReconnect()
+            timedOut.takeIf { it }?.let { scheduleReconnect() }
         }
         connectTimeoutTask = timeoutTask
         reconnectHandler.postDelayed(timeoutTask, CONNECT_TIMEOUT_MS)
@@ -113,7 +119,7 @@ class SessionMusicPlayer @Inject constructor(
                 val connected = runCatching { future.get() }.getOrNull()
                 var usable = false
                 synchronized(connectLock) {
-                    if (gen != connectGen || released) {
+                    gen.takeIf { it != connectGen || released }?.let {
                         // 已 release/超时作废：释放刚连上的，不复活
                         connected?.release()
                         return@addListener
@@ -122,10 +128,11 @@ class SessionMusicPlayer @Inject constructor(
                     // 完成瞬间已断开（onDisconnected 先到、身份对不上
                     // 没排重连）：不装陈旧连接，走重连自愈
                     usable = connected?.isConnected == true
-                    controller = if (usable) connected else null
-                    if (usable) reconnectBackoffMs = RECONNECT_BASE_MS
+                    controller = connected.takeIf { usable }
+                    usable.takeIf { it }
+                        ?.let { reconnectBackoffMs = RECONNECT_BASE_MS }
                 }
-                if (!usable) {
+                usable.takeUnless { it }?.let {
                     connected?.release()
                     scheduleReconnect()
                 }
@@ -137,8 +144,9 @@ class SessionMusicPlayer @Inject constructor(
     /** 断开后的自动重连：有播放意图才排，退避防紧循环（见 [connect] 说明） */
     private fun scheduleReconnect() {
         if (released) return
-        val state = engine.state.value
-        if (!state.playWhenReady && !state.isPlaying && !state.isBuffering) return
+        engine.state.value.takeIf {
+            it.playWhenReady || it.isPlaying || it.isBuffering
+        } ?: return
         reconnectHandler.removeCallbacks(reconnectTask)
         reconnectHandler.postDelayed(reconnectTask, reconnectBackoffMs)
         reconnectBackoffMs = (reconnectBackoffMs * 2).coerceAtMost(RECONNECT_MAX_MS)

@@ -5,6 +5,7 @@ import com.yieyu.core.domain.util.CleartextGuard
 import com.yieyu.core.domain.util.CleartextPolicy
 import java.io.IOException
 import okhttp3.Interceptor
+import okhttp3.Request
 import okhttp3.Response
 
 /** 明文 http 守卫的拦截器层策略本体在 domain 的 [CleartextPolicy]，
@@ -22,25 +23,43 @@ class CleartextGuardInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()
         val url = request.url
-        if (CleartextPolicy.shouldBlock(url.isHttps, allowCleartext(), url.host)) {
-            throw IOException(CleartextPolicy.explain(url.toString()))
-        }
+        CleartextPolicy.shouldBlock(url.isHttps, allowCleartext(), url.host)
+            .takeIf { it }
+            ?.let { throw IOException(CleartextPolicy.explain(url.toString())) }
         val original = request.tag(OriginalHostTag::class.java)
-        if (original == null) {
-            request = request.newBuilder().tag(OriginalHostTag::class.java, OriginalHostTag(url.host)).build()
-        } else if (!original.host.equals(url.host, ignoreCase = true)) {
-            if (request.body != null) {
-                throw IOException("已拦截跨主机重定向：${original.host} → ${url.host}（请求体不能转发到另一台主机）")
-            }
-            val builder = request.newBuilder()
-            builder.removeHeader(RemoteApiSettings.DEFAULT_KEY_HEADER)
-            val configured = keyHeader().trim()
-            if (configured.isNotEmpty()) builder.removeHeader(configured)
-            if (url.queryParameter("key") != null) {
-                builder.url(url.newBuilder().removeAllQueryParameters("key").build())
-            }
-            request = builder.build()
-        }
+        // 请求变换候选：首访打标记 / 跨主机剥密钥 / 同主机原样
+        request = listOf<() -> Request?>(
+            {
+                request.newBuilder()
+                    .tag(OriginalHostTag::class.java, OriginalHostTag(url.host))
+                    .build().takeIf { original == null }
+            },
+            {
+                original?.takeUnless { it.host.equals(url.host, true) }
+                    ?.let { tag ->
+                        request.body?.let {
+                            throw IOException(
+                                "已拦截跨主机重定向：${tag.host} → ${url.host}" +
+                                    "（请求体不能转发到另一台主机）",
+                            )
+                        }
+                        val builder = request.newBuilder()
+                        builder.removeHeader(
+                            RemoteApiSettings.DEFAULT_KEY_HEADER,
+                        )
+                        keyHeader().trim().takeIf { it.isNotEmpty() }
+                            ?.let { builder.removeHeader(it) }
+                        url.queryParameter("key")?.let {
+                            builder.url(
+                                url.newBuilder()
+                                    .removeAllQueryParameters("key").build(),
+                            )
+                        }
+                        builder.build()
+                    }
+            },
+            { request },
+        ).firstNotNullOf { it() }
         return chain.proceed(request)
     }
 }

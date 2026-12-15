@@ -1,11 +1,12 @@
 package com.yieyu.core.player
 
+import com.yieyu.core.domain.util.asBit
+
+import com.yieyu.core.player.playback.FocusRequestGate
+
 import android.content.Context
-import android.media.AudioAttributes as AndroidAudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Build
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -76,7 +77,7 @@ data class DjState(
     val crossfader: Float = 0f,
     val active: Boolean = false,
 ) {
-    fun deck(deck: DjDeck): DjDeckState = if (deck == DjDeck.A) deckA else deckB
+    fun deck(deck: DjDeck): DjDeckState = listOf(deckA, deckB)[deck.ordinal]
 
     /** 两碟有效 BPM 差（B-A）；任一未知为 null */
     val bpmDelta: Float?
@@ -113,19 +114,19 @@ class DjPlayer @Inject constructor(
 
     private var decks: Map<DjDeck, Deck>? = null
     private var tickJob: Job? = null
-    private var focusRequest: AudioFocusRequest? = null
     private var watchingMain = false
 
     private val audioManager: AudioManager? =
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change == AudioManager.AUDIOFOCUS_LOSS ||
-            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-        ) {
-            pauseBoth()
-        }
+        change.takeIf {
+            it == AudioManager.AUDIOFOCUS_LOSS ||
+                it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        }?.let { pauseBoth() }
     }
+
+    private val focusGate = FocusRequestGate(audioManager, focusListener)
 
     // ------------------------------------------------------------ 对外控制
 
@@ -158,8 +159,9 @@ class DjPlayer @Inject constructor(
             // 缓存 BPM 先行：有就立刻能对齐，不等实测
             runCatching {
                 val key = "${song.source.name}|${song.id}"
-                mainPlayer.audioFeaturesSnapshot()[key]?.let { features ->
-                    if (generation == target.generation && features.hasBpm) {
+                mainPlayer.audioFeaturesSnapshot()[key]
+                    ?.takeIf { generation == target.generation && it.hasBpm }
+                    ?.let { features ->
                         updateDeck(deck) {
                             it.copy(
                                 bpm = features.bpm,
@@ -168,12 +170,12 @@ class DjPlayer @Inject constructor(
                             )
                         }
                     }
-                }
             }
             try {
                 val quality = mainPlayer.state.value.effectiveQuality
                 val cached = urlResolver.resolve(song, quality)
-                if (generation != target.generation) return@launch
+                generation.takeIf { it == target.generation }
+                    ?: return@launch
                 target.player.setMediaItem(
                     MediaItem.Builder().setUri(Uri.parse(cached.url)).build(),
                 )
@@ -185,7 +187,8 @@ class DjPlayer @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation != target.generation) return@launch
+                generation.takeIf { it == target.generation }
+                    ?: return@launch
                 updateDeck(deck) {
                     it.copy(
                         isBuffering = false,
@@ -200,13 +203,13 @@ class DjPlayer @Inject constructor(
 
     fun toggle(deck: DjDeck) {
         val target = decks?.get(deck) ?: return
-        if (_state.value.deck(deck).song == null) return
-        if (target.player.isPlaying || target.player.playWhenReady) {
-            target.player.pause()
-        } else {
+        _state.value.deck(deck).song ?: return
+        target.player.takeIf { it.isPlaying || it.playWhenReady }
+            ?.let { it.pause() } ?: run {
             mainPlayer.pause()
             requestFocus()
-            if (_state.value.deck(deck).ended) target.player.seekTo(0L)
+            _state.value.deck(deck).takeIf { it.ended }
+                ?.let { target.player.seekTo(0L) }
             target.player.play()
             startTicking()
         }
@@ -245,21 +248,21 @@ class DjPlayer @Inject constructor(
     /** 把 [deck] 的 BPM 对齐到另一碟。返回说明文案（对齐了/超程差多少/BPM 还没测出来），界面原样显示，
      * 不假装。 */
     fun syncToOther(deck: DjDeck): String {
-        val other = if (deck == DjDeck.A) DjDeck.B else DjDeck.A
+        val other = DjDeck.entries[(deck.ordinal + 1) % DjDeck.entries.size]
         val targetBpm = _state.value.deck(other).effectiveBpm
         val ownBpm = _state.value.deck(deck).bpm
-        if (targetBpm == null || ownBpm == null) {
-            return "BPM 还没测出来，先让两碟都播一会儿再同步"
-        }
-        val sync = NativeDjMix.syncRatio(targetBpm, ownBpm)
-            ?: return "BPM 数据不足，同步不了"
+        val sync = listOfNotNull(targetBpm, ownBpm)
+            .takeIf { it.size == 2 }
+            ?.let { NativeDjMix.syncRatio(it[0], it[1]) }
+            ?: return listOf(
+                "BPM 数据不足，同步不了",
+                "BPM 还没测出来，先让两碟都播一会儿再同步",
+            )[(targetBpm == null || ownBpm == null).asBit()]
         setTempoPercent(deck, (sync.ratio - 1f) * 100f)
-        return if (sync.reachable) {
+        return sync.takeIf { it.reachable }?.let {
             "已对齐到 ${"%.1f".format(targetBpm)} BPM"
-        } else {
-            "超出 ±8% 推子行程，只能贴到 ${"%.1f".format(sync.effectiveBpm)} BPM，" +
-                "还差 ${"%.1f".format(targetBpm - sync.effectiveBpm)}"
-        }
+        } ?: "超出 ±8% 推子行程，只能贴到 ${"%.1f".format(sync.effectiveBpm)} BPM，" +
+            "还差 ${"%.1f".format((targetBpm ?: 0f) - sync.effectiveBpm)}
     }
 
     /** 停掉双碟并释放播放器（退出 DJ 台）；主播放器不自动恢复 */
@@ -283,7 +286,7 @@ class DjPlayer @Inject constructor(
     private fun applyDeckVolume(deck: DjDeck) {
         val target = decks?.get(deck) ?: return
         val gains = NativeDjMix.crossfadeGains(_state.value.crossfader)
-        val crossGain = if (deck == DjDeck.A) gains.gainA else gains.gainB
+        val crossGain = listOf(gains.gainA, gains.gainB)[deck.ordinal]
         target.player.volume = (_state.value.deck(deck).volume * crossGain)
             .coerceIn(0f, 1f)
     }
@@ -349,17 +352,18 @@ class DjPlayer @Inject constructor(
     }
 
     private fun watchMainPlayer() {
-        if (watchingMain) return
+        watchingMain.takeUnless { it } ?: return
         watchingMain = true
         scope.launch {
             mainPlayer.state.collect { main ->
-                if (main.isPlaying && _state.value.active) stopAll()
+                main.takeIf { it.isPlaying && _state.value.active }
+                    ?.let { stopAll() }
             }
         }
     }
 
     private fun startTicking() {
-        if (tickJob?.isActive == true) return
+        tickJob?.takeIf { it.isActive }?.let { return }
         tickJob = scope.launch {
             while (isActive && _state.value.active) {
                 DjDeck.entries.forEach { syncDeck(it) }
@@ -374,9 +378,7 @@ class DjPlayer @Inject constructor(
         // 实测 BPM：置信够了覆盖缓存值（本碟正在播的这首最可信）
         val snapshot = runCatching { target.processor.tempoKeySnapshot() }.getOrNull()
         updateDeck(deck) { current ->
-            if (current.song == null) {
-                current
-            } else {
+            current.song?.let {
                 val measured = snapshot?.takeIf {
                     it.bpm > 0f && it.bpmConfidence >= MEASURED_MIN_CONFIDENCE
                 }
@@ -389,9 +391,10 @@ class DjPlayer @Inject constructor(
                     ended = player.playbackState == Player.STATE_ENDED,
                     bpm = measured?.bpm ?: current.bpm,
                     bpmConfidence = measured?.bpmConfidence ?: current.bpmConfidence,
-                    bpmFromCache = if (measured != null) false else current.bpmFromCache,
+                    bpmFromCache = measured?.let { false }
+                        ?: current.bpmFromCache,
                 )
-            }
+            } ?: current
         }
     }
 
@@ -404,40 +407,9 @@ class DjPlayer @Inject constructor(
         }
     }
 
-    private fun requestFocus() {
-        val manager = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AndroidAudioAttributes.Builder()
-                        .setUsage(AndroidAudioAttributes.USAGE_MEDIA)
-                        .setContentType(AndroidAudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setOnAudioFocusChangeListener(focusListener)
-                .build()
-            focusRequest = request
-            manager.requestAudioFocus(request)
-        } else {
-            @Suppress("DEPRECATION")
-            manager.requestAudioFocus(
-                focusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
-    }
+    private fun requestFocus() = focusGate.request()
 
-    private fun abandonFocus() {
-        val manager = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
-            focusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            manager.abandonAudioFocus(focusListener)
-        }
-    }
+    private fun abandonFocus() = focusGate.abandon()
 
     private companion object {
         const val TICK_MS = 500L

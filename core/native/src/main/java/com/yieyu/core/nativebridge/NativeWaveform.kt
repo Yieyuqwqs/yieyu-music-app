@@ -35,28 +35,30 @@ class NativeWaveform(
         lengthBytes: Int,
         startFrame: Long,
     ): Int {
-        val frameBytes = channels * 2
-        if (lengthBytes <= 0 || frameBytes <= 0 || lengthBytes % frameBytes != 0) return 0
-        if (!NativeValidate.isUsableBuffer(buffer, writable = false)) return 0
-        if (!NativeValidate.rangeWithinWindow(buffer, offsetBytes, lengthBytes)) return 0
-        return guard.withHandle {
-            nativeFeed(it, buffer, offsetBytes, lengthBytes, startFrame, channels)
-        } ?: 0
+        return NativeValidate.validOffsetFeed(
+            buffer, offsetBytes, lengthBytes, channels * 2,
+        ).whenValid(0) {
+            guard.withHandle {
+                nativeFeed(it, buffer, offsetBytes, lengthBytes, startFrame, channels)
+            } ?: 0
+        }
     }
 
     /** 写出每桶峰值（0..1，未知桶为 [UNKNOWN_PEAK]）与每桶覆盖率（0..1，
      * 分辨率 1/16 桶）到调用方数组（容量须 >= [bucketCount]，可复用免分配）。 */
-    fun snapshotInto(peaks: FloatArray, bucketCoverage: FloatArray): Float {
-        if (peaks.size < bucketCount || bucketCoverage.size < bucketCount) return -1f
-        return guard.withHandle { nativeSnapshot(it, peaks, bucketCoverage) } ?: -1f
-    }
+    fun snapshotInto(peaks: FloatArray, bucketCoverage: FloatArray): Float =
+        (peaks.size >= bucketCount && bucketCoverage.size >= bucketCount)
+            .whenValid(-1f) {
+                guard.withHandle { nativeSnapshot(it, peaks, bucketCoverage) } ?: -1f
+            }
 
     /** 一次性快照（分配新数组，UI 低频调用够用）；不可用返回 null */
     fun snapshot(): WaveformSnapshot? {
         val peaks = FloatArray(bucketCount)
         val bucketCoverage = FloatArray(bucketCount)
         val coverage = snapshotInto(peaks, bucketCoverage)
-        return if (coverage < 0f) null else WaveformSnapshot(peaks, bucketCoverage, coverage)
+        return coverage.takeIf { it >= 0f }
+            ?.let { WaveformSnapshot(peaks, bucketCoverage, it) }
     }
 
     /** 清空已测数据（切歌若复用同一实例时调；通常直接重建） */
@@ -96,10 +98,8 @@ class NativeWaveform(
             bucketCount: Int = DEFAULT_BUCKET_COUNT,
             channels: Int,
         ): NativeWaveform = NativeWaveform(
-            totalFrames = if (durationMs > 0 && sampleRate > 0) {
+            totalFrames = (durationMs > 0 && sampleRate > 0).whenValid(0L) {
                 durationMs * sampleRate / 1000
-            } else {
-                0
             },
             bucketCount = bucketCount,
             channels = channels,

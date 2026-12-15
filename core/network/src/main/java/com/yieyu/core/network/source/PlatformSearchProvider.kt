@@ -13,6 +13,7 @@ import com.yieyu.core.network.account.PlatformAccountStore
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -175,15 +176,13 @@ class PlatformHttp(
                 val parsed = builder.build().url
                 accountStore?.cookieHeaderFor(parsed.host, parsed.scheme, credentialPurpose)
                     ?.let { builder.header("Cookie", it) }
-                if (currentBody == null) {
-                    builder.get()
-                } else {
+                currentBody?.let { body ->
                     builder.post(
-                        currentBody.toRequestBody(
+                        body.toRequestBody(
                             (contentType ?: "application/json").toMediaType(),
                         ),
                     )
-                }
+                } ?: builder.get()
                 builder.build()
             } catch (e: IllegalArgumentException) {
                 throw SourceError(400, "$platformLabel 请求地址非法")
@@ -191,33 +190,34 @@ class PlatformHttp(
             val outcome = try {
                 withContext(Dispatchers.IO) {
                     client.executeCancellable(request) { response ->
-                        if (response.isRedirect) {
-                            val location = response.header("Location")
-                            if (location != null && hop < MAX_REDIRECTS) {
+                        response.takeIf { it.isRedirect }
+                            ?.header("Location")
+                            ?.takeIf { hop < MAX_REDIRECTS }
+                            ?.let { location ->
                                 return@executeCancellable Redirect(
                                     request.url.resolve(location)?.toString()
                                         ?: throw SourceError(502, "$platformLabel 重定向地址非法"),
                                     response.code,
                                 )
                             }
-                        }
-                        if (!response.isSuccessful) {
-                            throw SourceError(
-                                response.code,
-                                "$platformLabel 接口 HTTP ${response.code}",
-                            )
-                        }
-                        val source = response.body?.source()
+                        response.isSuccessful.takeIf { it } ?: throw SourceError(
+                            response.code,
+                            "$platformLabel 接口 HTTP ${response.code}",
+                        )
                         val buffer = okio.Buffer()
                         var total = 0L
-                        if (source != null) {
+                        response.body?.source()?.let { source ->
                             while (true) {
                                 val read = source.read(buffer, READ_CHUNK)
                                 if (read == -1L) break
                                 total += read
-                                if (total > MAX_RESPONSE_BYTES) {
-                                    throw SourceError(502, "$platformLabel 接口响应过大")
-                                }
+                                total.takeIf { it > MAX_RESPONSE_BYTES }
+                                    ?.let {
+                                        throw SourceError(
+                                            502,
+                                            "$platformLabel 接口响应过大",
+                                        )
+                                    }
                             }
                         }
                         Body(buffer.readUtf8())
@@ -226,7 +226,8 @@ class PlatformHttp(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
-                if (!currentCoroutineContext().isActive) throw CancellationException(e.message)
+                currentCoroutineContext().isActive.takeIf { it }
+                    ?: throw CancellationException(e.message)
                 // 明文守卫的拦截文案本身可操作，原样带出去
                 throw SourceError(503, e.message ?: "连不上$platformLabel")
             }
@@ -236,16 +237,15 @@ class PlatformHttp(
                     val crossHost = runCatching {
                         java.net.URI(outcome.url).host != java.net.URI(currentUrl).host
                     }.getOrDefault(true)
-                    if (crossHost) {
-                        // 跨域只保留 Referer，其余自定义头（含任何密钥类）不带过去
-                        currentHeaders = currentHeaders.filterKeys {
+                    // 跨域只保留 Referer，其余自定义头（含任何密钥类）不带过去
+                    currentHeaders = listOfNotNull(
+                        currentHeaders.filterKeys {
                             it.equals("Referer", ignoreCase = true)
-                        }
-                    }
-                    if (outcome.code == 303 ||
-                        ((outcome.code == 301 || outcome.code == 302) && currentBody != null)
-                    ) {
-                        currentBody = null
+                        }.takeIf { crossHost },
+                        currentHeaders,
+                    ).first()
+                    currentBody = currentBody?.takeUnless {
+                        outcome.code == 303 || outcome.code in 301..302
                     }
                     currentUrl = outcome.url
                 }
@@ -277,15 +277,20 @@ class PlatformHttp(
 
         /** 容忍 JSONP 包裹（callback({...})）与首尾空白 */
         fun parseJsonObject(text: String, json: Json): JsonObject? {
-            var body = text.trim()
-            if (body.startsWith("callback(") && body.endsWith(")")) {
-                body = body.removePrefix("callback(").removeSuffix(")")
-            } else if (!body.startsWith("{")) {
-                val start = body.indexOf('{')
-                val end = body.lastIndexOf('}')
-                if (start < 0 || end <= start) return null
-                body = body.substring(start, end + 1)
-            }
+            val trimmed = text.trim()
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            val body = listOfNotNull(
+                trimmed.removePrefix("callback(").removeSuffix(")")
+                    .takeIf {
+                        trimmed.startsWith("callback(") &&
+                            trimmed.endsWith(")")
+                    },
+                start.takeIf {
+                    !trimmed.startsWith("{") && it >= 0 && end > it
+                }?.let { trimmed.substring(it, end + 1) },
+                trimmed.takeIf { it.startsWith("{") },
+            ).firstOrNull() ?: return null
             return runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
         }
 
@@ -305,15 +310,12 @@ internal suspend fun <T> OkHttpClient.executeCancellable(
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(e)
+                continuation.resumeExceptionIfActive(e)
             }
 
             override fun onResponse(call: Call, response: Response) {
-                if (continuation.isActive) {
-                    continuation.resume(response)
-                } else {
-                    response.close()
-                }
+                continuation.takeIf { it.isActive }?.resume(response)
+                    ?: response.close()
             }
         })
     }
@@ -323,9 +325,20 @@ internal suspend fun <T> OkHttpClient.executeCancellable(
         continuation.invokeOnCancellation { call.cancel() }
         try {
             val result = response.use(block)
-            if (continuation.isActive) continuation.resume(result)
+            continuation.resumeIfActive(result)
         } catch (e: Throwable) {
-            if (continuation.isActive) continuation.resumeWithException(e)
+            continuation.resumeExceptionIfActive(e)
         }
     }
+}
+
+/** 续体仍活跃才恢复：取消后恢复会抛 IllegalState，统一走这一道门 */
+private fun <T> CancellableContinuation<T>.resumeIfActive(value: T) {
+    takeIf { it.isActive }?.resume(value)
+}
+
+private fun <T> CancellableContinuation<T>.resumeExceptionIfActive(
+    error: Throwable,
+) {
+    takeIf { it.isActive }?.resumeWithException(error)
 }

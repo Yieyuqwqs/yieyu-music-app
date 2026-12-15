@@ -42,7 +42,7 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
 
     fun setHqWanted(wanted: Boolean) {
         hqWanted = wanted
-        if (!wanted) {
+        wanted.takeUnless { it }?.let {
             synchronized(kernelLock) { releaseVocoderLocked() }
             setUsable(false)
             return
@@ -57,7 +57,7 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     /** kernelLock 内调用；建好后发布 usable（回调在锁外触发） */
     private fun createVocoderLocked(format: AudioProcessor.AudioFormat): Boolean {
         val core = NativeVocoder(format.sampleRate, format.channelCount)
-        if (!core.isReady) {
+        core.takeIf { it.isReady } ?: run {
             core.close()
             return false
         }
@@ -68,7 +68,9 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
 
     /** 链下发：speed 0.5-2.0、pitchRatio ±6 半音；中性值使本处理器停用 */
     fun setSpeedPitch(newSpeed: Float, newPitchRatio: Float) {
-        if (!newSpeed.isFinite() || !newPitchRatio.isFinite()) return
+        listOf(newSpeed, newPitchRatio).takeIf { values ->
+            values.all { it.isFinite() }
+        } ?: return
         speed = newSpeed.coerceIn(NativeVocoder.MIN_SPEED, NativeVocoder.MAX_SPEED)
         pitchRatio = newPitchRatio.coerceIn(
             NativeVocoder.MIN_PITCH,
@@ -84,36 +86,30 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
         synchronized(kernelLock) { releaseVocoderLocked() }
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
-            inputAudioFormat.channelCount !in 1..2 ||
-            inputAudioFormat.sampleRate <= 0
-        ) {
+        val format = inputAudioFormat.takeIf {
+            it.encoding == C.ENCODING_PCM_16BIT &&
+                it.channelCount in 1..2 && it.sampleRate > 0
+        } ?: run {
             configuredFormat = null
             setUsable(false)
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        configuredFormat = inputAudioFormat
-        if (!hqWanted) {
-            // 默认关：不建 native 内核。返回输入格式保持链格式一致，
-            // isActive 因 usable=false 恒停用，sink 整段跳过。
-            setUsable(false)
-            return inputAudioFormat
+        configuredFormat = format
+        // 默认关：不建 native 内核。返回输入格式保持链格式一致，
+        // isActive 因 usable=false 恒停用，sink 整段跳过。
+        val ready = hqWanted.takeIf { it }?.let {
+            synchronized(kernelLock) { createVocoderLocked(format) }
         }
-        val ready = synchronized(kernelLock) {
-            createVocoderLocked(inputAudioFormat)
-        }
-        if (!ready) {
-            setUsable(false)
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        setUsable(true)
-        return inputAudioFormat
+        setUsable(ready == true)
+        return ready?.takeIf { it }?.let { format }
+            ?: hqWanted.takeUnless { it }?.let { format }
+            ?: AudioProcessor.AudioFormat.NOT_SET
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val core = vocoder
         val channels = inputAudioFormat.channelCount
-        if (core == null || !usable || channels <= 0) {
+        core?.takeIf { usable && channels > 0 } ?: run {
             // 不该被 sink 调用（isActive=false 时跳过）；真发生了就字节直传保声音
             val out = replaceOutputBuffer(inputBuffer.remaining())
             out.put(inputBuffer)
@@ -134,18 +130,18 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
             val chunk = ensureDirectChunk(inputBuffer, remainingFrames, frameBytes)
             val consumed = core.push(chunk, remainingFrames)
                 .coerceIn(0, remainingFrames)
-            if (consumed > 0) {
-                inputBuffer.position(inputBuffer.position() + consumed * frameBytes)
-                remainingFrames -= consumed
+            consumed.takeIf { it > 0 }?.let {
+                inputBuffer.position(inputBuffer.position() + it * frameBytes)
+                remainingFrames -= it
             }
             producedFrames += pullInto(core, output, producedFrames, channels)
             if (consumed == 0) {
                 // push 不动且 pull 也排不出：内核状态异常，剩余输入直传保声音
                 // （速度暂时不对好过静音/卡死；下一次 flush 会清状态）
                 val tailBytes = remainingFrames * frameBytes
-                if (output.remaining() >= tailBytes) {
+                tailBytes.takeIf { output.remaining() >= it }?.let {
                     val limit = inputBuffer.limit()
-                    inputBuffer.limit(inputBuffer.position() + tailBytes)
+                    inputBuffer.limit(inputBuffer.position() + it)
                     output.put(inputBuffer)
                     inputBuffer.limit(limit)
                     producedFrames += remainingFrames
@@ -163,10 +159,9 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onQueueEndOfStream() {
-        val core = vocoder ?: return
-        if (!usable) return
+        val core = vocoder?.takeIf { usable } ?: return
         val channels = inputAudioFormat.channelCount
-        if (channels <= 0) return
+            .takeIf { it > 0 } ?: return
         val frameBytes = channels * 2
         core.finish()
         // 尾巴上界：延迟线内容按最慢速度排空
@@ -223,15 +218,13 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
         frames: Int,
         frameBytes: Int,
     ): ByteBuffer {
-        if (input.isDirect && input.order() == ByteOrder.LITTLE_ENDIAN) {
-            return input
-        }
+        input.takeIf { it.isDirect && it.order() == ByteOrder.LITTLE_ENDIAN }
+            ?.let { return it }
         val bytes = frames * frameBytes
-        var scratch = scratchIn
-        if (scratch == null || scratch.capacity() < bytes) {
-            scratch = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            scratchIn = scratch
-        }
+        val scratch = scratchIn?.takeIf { it.capacity() >= bytes }
+            ?: ByteBuffer.allocateDirect(bytes)
+                .order(ByteOrder.LITTLE_ENDIAN)
+                .also { scratchIn = it }
         scratch.clear()
         val duplicate = input.duplicate()
         duplicate.limit(input.position() + bytes)
@@ -241,8 +234,8 @@ class VocoderAudioProcessor : BaseAudioProcessor() {
     }
 
     private fun setUsable(value: Boolean) {
-        if (usable != value) {
-            usable = value
+        value.takeUnless { it == usable }?.let {
+            usable = it
             onUsabilityChanged?.invoke()
         }
     }

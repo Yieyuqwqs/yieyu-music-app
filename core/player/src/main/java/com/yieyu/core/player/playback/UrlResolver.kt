@@ -1,5 +1,7 @@
 package com.yieyu.core.player.playback
 
+import com.yieyu.core.domain.util.asBit
+
 import android.util.Log
 import com.yieyu.core.domain.model.AudioQuality
 import com.yieyu.core.domain.model.Song
@@ -94,8 +96,8 @@ object ResolveRace {
     /** 通道预算与底层 callTimeout 对齐：预算不小于 callTimeout + [LANE_
      * BUDGET_SLACK_MS]。 */
     fun alignedBudgetMs(budgetMs: Long, callTimeoutMs: Long?): Long =
-        if (callTimeoutMs == null) budgetMs
-        else maxOf(budgetMs, callTimeoutMs + LANE_BUDGET_SLACK_MS)
+        callTimeoutMs?.let { maxOf(budgetMs, it + LANE_BUDGET_SLACK_MS) }
+            ?: budgetMs
 
     /** 直连单尝试预算上限：一次尝试最多等这么久（通道剩余更少时用剩余） */
     const val DIRECT_ATTEMPT_BUDGET_MS = 25_000L
@@ -161,16 +163,15 @@ object ResolveRace {
                     // 预算在竞速层统一封顶并与底层 callTimeout 对齐，
                     // 不靠每个调用方自己记得套 withTimeout 且套对数
                     val budget = lane.budgetMs?.let { alignedBudgetMs(it, lane.callTimeoutMs) }
-                    val value = if (budget == null) {
-                        lane.task()
-                    } else {
-                        withTimeout(budget) { lane.task() }
-                    }
+                    // 网关 budget 恒 null：不套 withTimeout，等它跑完（旧口径）
+                    val value = budget?.let { withTimeout(it) { lane.task() } }
+                        ?: lane.task()
                     value?.let { Outcome.Success(index, it) }
                         ?: Outcome.Failure(index, "${lane.label}：暂无可用解析")
                 } catch (e: TimeoutCancellationException) {
                     // 通道预算超时 vs 整场被取消：后者上下文已 inactive，原样上抛
-                    if (!currentCoroutineContext().isActive) throw e
+                    currentCoroutineContext().isActive.takeUnless { it }
+                        ?.let { throw e }
                     Outcome.Failure(index, "${lane.label}：超时未返回")
                 } catch (e: CancellationException) {
                     throw e
@@ -216,25 +217,25 @@ object ResolveRace {
                         } catch (_: Throwable) {
                             false
                         }
-                        val score = if (encrypted) {
-                            ENCRYPTED_SCORE
-                        } else {
+                        val score = listOf(
                             minOf(
                                 reported ?: requestedQuality.ordinal,
                                 requestedQuality.ordinal,
-                            )
-                        }
+                            ),
+                            ENCRYPTED_SCORE,
+                        )[encrypted.asBit()]
                         val current = best
                         val improved = current == null || score > current.qualityScore ||
                             (score == current.qualityScore && lane.priority < current.priority)
-                        if (improved) {
-                            best = Scored(outcome.value, score, lane.priority, lane.label)
-                        }
+                        Scored(outcome.value, score, lane.priority, lane.label)
+                            .takeIf { improved }?.let { best = it }
                         val now = System.nanoTime()
-                        if (firstSuccessNanos == null) firstSuccessNanos = now
+                        firstSuccessNanos = firstSuccessNanos ?: now
                         // 宽限：首个成功开窗；更优但仍降档的结果到达可续期（它证明待定通道在陆续回来，请求音质可能还在路上），但总窗从首个成功起封顶，
                         // 绝不无限续。完美结果在下面立刻 break，根本走不到等宽限这一步。
-                        if (graceDeadlineNanos == null || improved) {
+                        Unit.takeIf {
+                            graceDeadlineNanos == null || improved
+                        }?.let {
                             val windowMs = graceMsFor(score, requestedQuality.ordinal, graceMs)
                             val capMs = maxOf(MAX_GRACE_MS, graceMs)
                             val capped = firstSuccessNanos!! + capMs * 1_000_000
@@ -299,24 +300,24 @@ object DefinitiveResolveFailure {
 
     /** 网关限流判定：自愈/手动换源据此停手——限流时逐档降档、换候选都只会多打网关请求把限流打狠，
      * 退避冷却在网关层（ResolveClient），这里只负责不再连环试。 */
-    fun isRateLimited(message: String?): Boolean {
-        if (message.isNullOrBlank()) return false
-        val text = message.lowercase()
-        return listOf(
-            "过于频繁", "请求频繁", "请求过快", "稍后再试", "冷却中",
-            "too many requests", "rate limit",
-        ).any { it in text }
-    }
+    fun isRateLimited(message: String?): Boolean =
+        message?.takeUnless { it.isBlank() }?.let { text ->
+            listOf(
+                "过于频繁", "请求频繁", "请求过快", "稍后再试", "冷却中",
+                "too many requests", "rate limit",
+            ).any { it in text.lowercase() }
+        } ?: false
 
-    fun isDefinitive(message: String?): Boolean {
+    fun isDefinitive(message: String?): Boolean =
         // 限流也算「再试无用」：自愈梯子快速失败，不连环重试
-        if (isRateLimited(message)) return true
-        if (message.isNullOrBlank()) return false
-        if (MARKERS.any { it in message }) return true
         // 404 只在带失败语境时认：裸数字可能来自 id/时长等无关字段
-        return TextScan.containsStandalone404(message) &&
-            listOf("不存在", "无此", "找不到", "not found", "Not Found").any { it in message }
-    }
+        isRateLimited(message) ||
+            message?.takeUnless { it.isBlank() }?.let { text ->
+                MARKERS.any { it in text } ||
+                    (TextScan.containsStandalone404(text) &&
+                        listOf("不存在", "无此", "找不到", "not found", "Not Found")
+                            .any { it in text })
+            } == true
 }
 
 /** 一次解析走多长的候选序列：播放全序列，预取只基础尝试 */
@@ -369,11 +370,12 @@ class UrlResolver @Inject constructor(
     @Synchronized
     private fun cachedCrossFind(songKey: String): CrossSourceFinder.Result? {
         val hit = crossFindCache[songKey] ?: return null
-        if (System.currentTimeMillis() - hit.first > CROSS_CACHE_TTL_MS) {
+        return hit.takeUnless {
+            System.currentTimeMillis() - it.first > CROSS_CACHE_TTL_MS
+        }?.second ?: run {
             crossFindCache.remove(songKey)
-            return null
+            null
         }
-        return hit.second
     }
 
     @Synchronized
@@ -422,13 +424,14 @@ class UrlResolver @Inject constructor(
     @Synchronized
     fun peek(key: String): CachedUrl? {
         val hit = cache[key] ?: return null
-        if (isExpired(hit, System.currentTimeMillis())) {
+        return hit.takeUnless {
+            isExpired(it, System.currentTimeMillis())
+        } ?: run {
             cache.remove(key)
             // 不删 headers/backup 登记：真实直链可能已进 MediaItem （首曲/无缝下一首），
             // 过期判定发生在切歌 peek 时删头。
-            return null
+            null
         }
-        return hit
     }
 
     /** 离线条目 → CachedUrl（文件不在了返回 null，不给假地址） */
@@ -437,7 +440,7 @@ class UrlResolver @Inject constructor(
     ): CachedUrl? {
         val store = offlineCache ?: return null
         val file = store.fileFor(entry)
-        if (!file.isFile || file.length() <= 0L) return null
+            .takeIf { it.isFile && it.length() > 0L } ?: return null
         return CachedUrl(
             url = file.toURI().toString(),
             headers = emptyMap(),
@@ -460,7 +463,9 @@ class UrlResolver @Inject constructor(
         // 键带平台：网易云与 QQ 同数字 id 不能命中对方的直链
         val songKey = "${song.source.name}|${song.id}"
         val key = keyOf(songKey, quality)
-        if (!force) peek(key)?.let { return it }
+        force.takeUnless { it }?.let {
+            peek(key)?.let { hit -> return hit }
+        }
         val startedAt = System.currentTimeMillis()
         val genAtStart = clearGeneration
         val keyGenAtStart = keyGenerations[key] ?: 0L
@@ -478,16 +483,14 @@ class UrlResolver @Inject constructor(
             // 不把慢但能回的响应掐成「解析超时」。
             val locked: suspend () -> CachedUrl = {
             entry.mutex.withLock {
-                val hit = peek(key)
                 // force 时 file: 条目不算「刚刷新过」：离线兜底不进
                 // 本缓存，但防御性排除，免得坏文件堵住 force 重解析
-                if (hit != null && (!force ||
-                        (hit.cachedAtMs >= startedAt && !hit.url.startsWith("file:"))
-                    )
-                ) {
-                    // 非 force 命中直接用；force 时若等待期间别人刚刷新过，也不用再打一次
-                    return@withLock hit
-                }
+                // 非 force 命中直接用；force 时若等待期间别人刚刷新过，也不用再打一次
+                peek(key)?.takeIf {
+                    !force ||
+                        (it.cachedAtMs >= startedAt &&
+                            !it.url.startsWith("file:"))
+                }?.let { return@withLock it }
                 val cached = try {
                     val resolved: ResolvedSource = when (scope) {
                         CandidateScope.PREFETCH -> provider.resolveBasic(song, quality)
@@ -548,29 +551,31 @@ class UrlResolver @Inject constructor(
                 val aliasGenUnchanged = cached.actualQuality?.let {
                     aliasGenAtStart[it] == (keyGenerations[keyOf(songKey, it)] ?: 0L)
                 } ?: true
-                if (genAtStart == clearGeneration &&
-                    keyGenAtStart == (keyGenerations[key] ?: 0L) &&
-                    aliasGenUnchanged
-                ) {
+                cached.takeIf {
+                    genAtStart == clearGeneration &&
+                        keyGenAtStart == (keyGenerations[key] ?: 0L) &&
+                        aliasGenUnchanged
+                }?.let { cached ->
                     putWithDowngradeAlias(songKey, quality, cached)
-                } else if (cached.headers.isNotEmpty()) {
+                } ?: cached.takeIf { it.headers.isNotEmpty() }?.let {
                     // 不写缓存也要登记请求头：调用方拿到的是裸 URL （CachedUrlRef 只带 url），
                     // 头只走这张旁表进 DataSource；不登记哔哩/酷狗类直链必 403，表现为「拿到链播不出」。
                     synchronized(this@UrlResolver) {
-                        headersByUrl[cached.url] = cached.headers
-                        cached.backupUrl?.let { headersByUrl[it] = cached.headers }
+                        headersByUrl[it.url] = it.headers
+                        it.backupUrl?.let { backup ->
+                            headersByUrl[backup] = it.headers
+                        }
                     }
                 }
                 cached
             }
             }
-            return if (timeoutMs == null) {
-                locked()
-            } else {
-                withTimeout(timeoutMs.coerceAtLeast(1L)) { locked() }
-            }
+            return timeoutMs?.let {
+                withTimeout(it.coerceAtLeast(1L)) { locked() }
+            } ?: locked()
         } catch (e: TimeoutCancellationException) {
-            if (!currentCoroutineContext().isActive) throw e
+            currentCoroutineContext().isActive.takeUnless { it }
+                ?.let { throw e }
             logWarn(
                 "resolve timeout platform=${song.source.name} " +
                     "quality=${quality.name} budgetMs=$timeoutMs",
@@ -583,7 +588,8 @@ class UrlResolver @Inject constructor(
         } finally {
             synchronized(locks) {
                 entry.refs--
-                if (entry.refs <= 0) locks.remove(key, entry)
+                entry.takeIf { it.refs <= 0 }
+                    ?.let { locks.remove(key, it) }
             }
         }
     }
@@ -600,7 +606,7 @@ class UrlResolver @Inject constructor(
 
     @Synchronized
     private fun claimCrossTail(songKey: String): Boolean {
-        if (crossTailTried.size >= CAPACITY) crossTailTried.clear()
+        crossTailTried.takeIf { it.size >= CAPACITY }?.clear()
         return crossTailTried.add(songKey)
     }
 
@@ -612,15 +618,14 @@ class UrlResolver @Inject constructor(
         timeoutMs: Long? = null,
     ): CachedUrl? {
         val cached = try {
-            if (timeoutMs == null) {
-                crossSourceResolve(song, quality, cause = null)
-            } else {
-                withTimeout(timeoutMs.coerceAtLeast(1L)) {
+            timeoutMs?.let {
+                withTimeout(it.coerceAtLeast(1L)) {
                     crossSourceResolve(song, quality, cause = null)
                 }
-            }
+            } ?: crossSourceResolve(song, quality, cause = null)
         } catch (e: TimeoutCancellationException) {
-            if (!currentCoroutineContext().isActive) throw e
+            currentCoroutineContext().isActive.takeUnless { it }
+                ?.let { throw e }
             null
         } ?: return null
         putWithDowngradeAlias("${song.source.name}|${song.id}", quality, cached)
@@ -634,7 +639,9 @@ class UrlResolver @Inject constructor(
         cause: Throwable?,
         claimTail: Boolean = false,
     ): CachedUrl? {
-        if (song.isLocalFile() || song.title.isBlank()) return null
+        val song = song.takeUnless {
+            it.isLocalFile() || it.title.isBlank()
+        } ?: return null
         val songKey = "${song.source.name}|${song.id}"
         // 自动尾部（claimTail）每平台只看前 5 条且吃 60s 软截止；手动直达不截、不吃截止。查找缓存按自动/手动分键，
         // 手动不吃自动的截断结果，自动也不借手动的全量结果绕截断。
@@ -647,7 +654,8 @@ class UrlResolver @Inject constructor(
             crossSourceFinder.find(song, auto = claimTail).also {
                 // 有平台搜索失败的结果不进负缓存：瞬时网络失败（断连/DNS 抖动）会被缓存成「没匹配到」毒化 10 分钟，
                 // 期间自愈链每次换源都直接放弃。全部平台都搜过且确实没候选才缓存负结果。
-                if (it.failedPlatforms.isEmpty()) putCrossFind(findCacheKey, it)
+                it.takeIf { result -> result.failedPlatforms.isEmpty() }
+                    ?.let { result -> putCrossFind(findCacheKey, result) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -663,9 +671,9 @@ class UrlResolver @Inject constructor(
             .take(MAX_AUTO_CROSS_TRIES)
         // 尾部真正试到候选才算走过一遍：搜索瞬时失败/无候选不消耗名额，网络恢复后下一次解析还能走尾部；
         // 已走过则直接放弃尾部（降档梯子不重复打候选网关）。手动换源不占名额，用户点了就试。
-        if (claimTail && auto.isNotEmpty() && !claimCrossTail(songKey)) {
-            return null
-        }
+        auto.takeIf {
+            claimTail && it.isNotEmpty() && !claimCrossTail(songKey)
+        }?.let { return null }
         // 候选串行逐个试（旧版一次一请求口径）：并行竞速时三个候选同时走通道链、各自再打网关梯子，
         // 一首歌瞬时十几个网关请求直接触发限流。串行按匹配排名试，成功即停；撞上限流立刻停手，不拿后面候选继续打网关。
         val tried = mutableListOf<String>()
@@ -684,7 +692,8 @@ class UrlResolver @Inject constructor(
                 // 失败；调用方显式传的总预算由外层 withTimeout 封顶
                 provider.resolvePlan(candidate.song, quality, resumeAfter = null)
             } catch (e: CancellationException) {
-                if (!currentCoroutineContext().isActive) throw e
+                currentCoroutineContext().isActive.takeUnless { it }
+                    ?.let { throw e }
                 tried += "${candidate.song.source.label}：超时未返回"
                 continue
             } catch (e: VirtualMachineError) {
@@ -697,11 +706,16 @@ class UrlResolver @Inject constructor(
             }
             val note = buildString {
                 append(song.source.label)
-                append(if (cause == null) "播放失败，已换源：" else "无法播放，已换源：")
+                append(
+                    cause?.let { "无法播放，已换源：" }
+                        ?: "播放失败，已换源：",
+                )
                 append(candidate.song.source.label)
-                if (candidate.assessment.downgrades.isNotEmpty()) {
+                candidate.assessment.takeIf {
+                    it.downgrades.isNotEmpty()
+                }?.let {
                     append("（")
-                    append(candidate.assessment.label)
+                    append(it.label)
                     append("）")
                 }
             }
@@ -729,7 +743,8 @@ class UrlResolver @Inject constructor(
             // 无 attempt 的失败由播放器直接收尾判定（不重走坏链）
             return cached.copy(attempt = null)
         }
-        if (cause != null && found.searchedPlatforms.isNotEmpty()) {
+        cause?.takeIf { found.searchedPlatforms.isNotEmpty() }
+            ?.let { cause ->
             val summary = when {
                 auto.isEmpty() && found.candidates.isNotEmpty() ->
                     "其他平台有疑似同曲但置信不足，未换源，可在歌曲菜单手动换源"
@@ -740,7 +755,7 @@ class UrlResolver @Inject constructor(
                     "已尝试换源但均失败（${tried.joinToString("；")}）"
             }
             throw IllegalStateException("${cause.message ?: "解析失败"}；$summary", cause)
-        }
+            }
         return null
     }
 
@@ -817,41 +832,40 @@ class UrlResolver @Inject constructor(
     @Synchronized
     fun put(key: String, value: CachedUrl?) {
         val old = cache[key]
-        if (old != null && old.url != value?.url) {
-            headersByUrl.remove(old.url)
-            backupByUrl.remove(old.url)
+        old?.takeIf { it.url != value?.url }?.let {
+            headersByUrl.remove(it.url)
+            backupByUrl.remove(it.url)
         }
-        if (value == null) {
-            cache.remove(key)
-            if (old != null) {
-                headersByUrl.remove(old.url)
-                backupByUrl.remove(old.url)
-            }
-        } else {
-            cache[key] = value
-            if (value.headers.isNotEmpty()) {
-                headersByUrl[value.url] = value.headers
+        value?.let { entry ->
+            cache[key] = entry
+            entry.headers.takeIf { it.isNotEmpty() }?.let { headers ->
+                headersByUrl[entry.url] = headers
                 // 备用链同请求头口径：切过去时按备用 URL 也查得到头
-                value.backupUrl?.let { headersByUrl[it] = value.headers }
-            } else {
-                headersByUrl.remove(value.url)
-            }
-            val backup = value.backupUrl?.takeIf { it.isNotBlank() && it != value.url }
-            if (backup != null) {
-                backupByUrl[value.url] = backup
-            } else {
-                backupByUrl.remove(value.url)
+                entry.backupUrl?.let { headersByUrl[it] = headers }
+            } ?: headersByUrl.remove(entry.url)
+            entry.backupUrl
+                ?.takeIf { it.isNotBlank() && it != entry.url }
+                ?.let { backupByUrl[entry.url] = it }
+                ?: backupByUrl.remove(entry.url)
+        } ?: run {
+            cache.remove(key)
+            old?.let {
+                headersByUrl.remove(it.url)
+                backupByUrl.remove(it.url)
             }
         }
     }
 
-    internal fun isExpired(entry: CachedUrl, nowMs: Long): Boolean {
+    internal fun isExpired(entry: CachedUrl, nowMs: Long): Boolean =
         // 智能离线缓存的本地文件没有直链寿命，不按 TTL 过期
-        if (entry.url.startsWith("file:")) return false
-        // 兜底上限从入缓存时刻算：服务端给多久都最多信 SAFE_TTL
-        val deadline = minOf(entry.expiresAtMs ?: Long.MAX_VALUE, entry.cachedAtMs + SAFE_TTL_MS)
-        return nowMs >= deadline
-    }
+        entry.takeUnless { it.url.startsWith("file:") }?.let {
+            // 兜底上限从入缓存时刻算：服务端给多久都最多信 SAFE_TTL
+            val deadline = minOf(
+                it.expiresAtMs ?: Long.MAX_VALUE,
+                it.cachedAtMs + SAFE_TTL_MS,
+            )
+            nowMs >= deadline
+        } ?: false
 
     companion object {
         // runCatching：JVM 单测里 android.util.Log 是 Stub 会抛，

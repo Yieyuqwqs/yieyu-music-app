@@ -1,5 +1,7 @@
 package com.yieyu.core.player.audio
 
+import com.yieyu.core.domain.util.asBit
+
 /** USB DAC「直通」（bit-perfect 意图）的纯逻辑：能力判定与如实标注文案。 */
 
 /** USB 音频设备向系统报告的能力快照（空列表 = 系统未报告具体值，不是「全支持」） */
@@ -33,7 +35,7 @@ data class OutputFormat(
         get() = buildString {
             append(BitPerfectLogic.formatSampleRate(sampleRate))
             append(" · ")
-            append(if (bitDepth < 0) "Float${-bitDepth}" else "${bitDepth}bit")
+            append(listOf("${bitDepth}bit", "Float${-bitDepth}")[(bitDepth < 0).asBit()])
             append(" · ")
             append(
                 when (channelCount) {
@@ -131,16 +133,12 @@ object BitPerfectLogic {
             rates.size == 1 -> formatSampleRate(rates[0])
             else -> "${formatSampleRate(rates.first())}–${formatSampleRate(rates.last())}"
         }
-        val depthText = if (device.pcmBitDepths.isEmpty()) {
-            "位深未报告"
-        } else {
-            device.pcmBitDepths.sorted().joinToString("/") { "${it}bit" }
-        }
-        val channelText = if (device.channelCounts.isEmpty()) {
-            "声道未报告"
-        } else {
-            "声道 ${device.channelCounts.sorted().joinToString("/")}"
-        }
+        val depthText = device.pcmBitDepths.takeIf { it.isNotEmpty() }
+            ?.let { depths -> depths.sorted().joinToString("/") { "${it}bit" } }
+            ?: "位深未报告"
+        val channelText = device.channelCounts.takeIf { it.isNotEmpty() }
+            ?.let { "声道 ${it.sorted().joinToString("/")}" }
+            ?: "声道未报告"
         val idText = device.usbIdText?.let { " · USB $it" } ?: ""
         return "$rateText · $depthText · $channelText$idText"
     }
@@ -157,36 +155,31 @@ object BitPerfectLogic {
                 effectsBypassed = false,
                 routeToDevice = false,
                 headline = "USB DAC 直通未开启",
-                detail = if (device != null) {
-                    "已检测到 ${device.name}，开启后旁路全部音效并把路由钉到它。"
-                } else {
-                    "未检测到 USB 音频设备。"
-                },
+                detail = device?.let {
+                    "已检测到 ${it.name}，开启后旁路全部音效并把路由钉到它。"
+                } ?: "未检测到 USB 音频设备。",
             )
         }
-        if (device == null) {
-            return BitPerfectDecision(
-                status = BitPerfectStatus.NO_DEVICE,
-                effectsBypassed = false,
-                routeToDevice = false,
-                headline = "未检测到 USB DAC，直通未生效",
-                detail = "开关已开但没有 USB 音频设备在场：音效不旁路、路由不改，" +
-                    "插上 DAC 后自动生效。不会假装在直通。",
-            )
-        }
+        val device = device ?: return BitPerfectDecision(
+            status = BitPerfectStatus.NO_DEVICE,
+            effectsBypassed = false,
+            routeToDevice = false,
+            headline = "未检测到 USB DAC，直通未生效",
+            detail = "开关已开但没有 USB 音频设备在场：音效不旁路、路由不改，" +
+                "插上 DAC 后自动生效。不会假装在直通。",
+        )
         val baseDetail = "音效链已全部旁路（EQ/混响/升频/平衡/空间/倍速变调/" +
             "主增益/响度/听力上限/淡化），路由已钉到 ${device.name}。"
-        if (output == null || output.sampleRate <= 0) {
-            return BitPerfectDecision(
+        val output = output?.takeIf { it.sampleRate > 0 }
+            ?: return BitPerfectDecision(
                 status = BitPerfectStatus.WAITING_FORMAT,
                 effectsBypassed = true,
                 routeToDevice = true,
                 headline = "直通待起播 · ${device.name}",
                 detail = "$baseDetail 起播后这里显示实测输出格式。" + EXCLUSIVE_NOTE,
             )
-        }
-        if (device.sampleRates.isEmpty()) {
-            return BitPerfectDecision(
+        device.sampleRates.takeIf { it.isNotEmpty() }
+            ?: return BitPerfectDecision(
                 status = BitPerfectStatus.UNKNOWN_CAPABILITY,
                 effectsBypassed = true,
                 routeToDevice = true,
@@ -194,22 +187,21 @@ object BitPerfectLogic {
                 detail = "$baseDetail 但这台设备没有向系统报告采样率列表，" +
                     "无法确认系统是否在重采样，只能保证本 App 不动样本。" + EXCLUSIVE_NOTE,
             )
-        }
         if (output.sampleRate in device.sampleRates) {
-            val channelNote = if (device.channelCounts.isNotEmpty() &&
-                output.channelCount !in device.channelCounts
-            ) {
-                "注意：DAC 未报告支持 ${output.channelCount} 声道，系统可能做声道混音。"
-            } else {
-                ""
-            }
-            val depthNote = if (device.pcmBitDepths.isNotEmpty() && output.bitDepth > 0 &&
-                output.bitDepth !in device.pcmBitDepths
-            ) {
-                "注意：DAC 未报告支持 ${output.bitDepth}bit，系统可能转换位深。"
-            } else {
-                ""
-            }
+            val channelNote = device.channelCounts
+                .takeIf { it.isNotEmpty() && output.channelCount !in it }
+                ?.let {
+                    "注意：DAC 未报告支持 ${output.channelCount} 声道，" +
+                        "系统可能做声道混音。"
+                }.orEmpty()
+            val depthNote = device.pcmBitDepths
+                .takeIf {
+                    it.isNotEmpty() && output.bitDepth > 0 &&
+                        output.bitDepth !in it
+                }?.let {
+                    "注意：DAC 未报告支持 ${output.bitDepth}bit，" +
+                        "系统可能转换位深。"
+                }.orEmpty()
             return BitPerfectDecision(
                 status = BitPerfectStatus.DIRECT,
                 effectsBypassed = true,
@@ -249,24 +241,23 @@ object BitPerfectLogic {
         carrierRate: Int?,
         sdkInt: Int,
     ): Pair<Boolean, String> {
-        if (!bitPerfectActive || device == null) {
-            return false to "DoP 需要先开启 USB DAC 直通且 DAC 在场：" +
+        val device = device?.takeIf { bitPerfectActive }
+            ?: return false to "DoP 需要先开启 USB DAC 直通且 DAC 在场：" +
                 "音效或软件增益只要动一个样本，DAC 就认不出 DoP 标记。"
-        }
-        if (sdkInt < 31) {
-            return false to "DoP 不可用：Android 12 以下系统不保证 AudioTrack " +
+        sdkInt.takeIf { it >= 31 }
+            ?: return false to "DoP 不可用：Android 12 以下系统不保证 AudioTrack " +
                 "原样送出 24bit PCM，标记会被截断，DAC 收到的是噪声。"
-        }
-        if (24 !in device.pcmBitDepths) {
-            return false to "DoP 不可用：${device.name} 未向系统报告 24bit PCM 支持" +
-                "（报告位深：${if (device.pcmBitDepths.isEmpty()) "未报告" else device.pcmBitDepths.sorted().joinToString("/") { "${it}bit" }}），" +
+        device.pcmBitDepths.takeIf { 24 in it }
+            ?: return false to "DoP 不可用：${device.name} 未向系统报告 24bit PCM 支持" +
+                "（报告位深：${device.pcmBitDepths.takeIf { it.isNotEmpty() }?.let { depths -> depths.sorted().joinToString("/") { "${it}bit" } } ?: "未报告"}），" +
                 "无法确认 DoP 标记能原样到达 DAC。"
-        }
-        if (carrierRate != null && carrierRate !in device.sampleRates) {
-            return false to "DoP 不可用：当前 DSD 的载波率 ${formatSampleRate(carrierRate)}" +
+        carrierRate?.takeUnless { it in device.sampleRates }?.let {
+            return false to "DoP 不可用：当前 DSD 的载波率 ${formatSampleRate(it)}" +
                 "不在 DAC 报告的采样率内，系统一重采样标记就毁。"
         }
-        if (carrierRate == null && device.sampleRates.none { it >= 176_400 }) {
+        device.sampleRates.takeIf { rates ->
+            carrierRate == null && rates.none { it >= 176_400 }
+        }?.let {
             return false to "DoP 不可用：DAC 报告的最高采样率低于 DoP 最低载波率 176.4kHz。"
         }
         return true to "DoP 可用：DSD 将以 24bit PCM 帧原样送给 DAC 解码" +

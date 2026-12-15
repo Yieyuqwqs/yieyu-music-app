@@ -36,32 +36,35 @@ class PodcastStore @Inject constructor(
 
     /** 记录进度（播客模式 + 本地/已下载内容才调用）。 */
     fun recordProgress(song: Song, positionMs: Long, durationMs: Long) {
-        if (!song.isLocalFile()) return
+        song.takeIf { it.isLocalFile() } ?: return
         val existing = entry(song.id)
-        if (existing == null && positionMs < PodcastLogic.MIN_RESUME_MS) return
+            ?: PodcastEntry(songId = song.id, title = song.title)
+                .takeIf { positionMs >= PodcastLogic.MIN_RESUME_MS }
+            ?: return
         val finished = PodcastLogic.isFinishedAt(positionMs, durationMs)
-        val updated = (existing ?: PodcastEntry(songId = song.id, title = song.title))
-            .copy(
-                title = song.title,
-                artist = song.artist,
-                durationMs = if (durationMs > 0L) durationMs else song.durationMs,
-                progressMs = if (finished) 0L else positionMs.coerceAtLeast(0L),
-                finished = finished,
-                updatedAtMs = System.currentTimeMillis(),
-            )
+        val updated = existing.copy(
+            title = song.title,
+            artist = song.artist,
+            durationMs = durationMs.takeIf { it > 0L } ?: song.durationMs,
+            progressMs = positionMs.coerceAtLeast(0L)
+                .takeUnless { finished } ?: 0L,
+            finished = finished,
+            updatedAtMs = System.currentTimeMillis(),
+        )
         upsert(updated)
     }
 
     fun addBookmark(song: Song, positionMs: Long, note: String = ""): Boolean {
-        if (!song.isLocalFile()) return false
+        song.takeIf { it.isLocalFile() } ?: return false
         val existing = ensureEntry(song)
         val bookmarks = PodcastLogic.addBookmark(
             existing.bookmarks,
             PodcastBookmark(positionMs, note, System.currentTimeMillis()),
         )
-        if (bookmarks == existing.bookmarks) return false
-        upsert(existing.copy(bookmarks = bookmarks, updatedAtMs = System.currentTimeMillis()))
-        return true
+        return bookmarks.takeUnless { it == existing.bookmarks }?.let {
+            upsert(existing.copy(bookmarks = it, updatedAtMs = System.currentTimeMillis()))
+            true
+        } ?: false
     }
 
     fun removeBookmark(songId: String, positionMs: Long) {
@@ -82,16 +85,17 @@ class PodcastStore @Inject constructor(
         title: String,
         embedded: List<PodcastChapter> = emptyList(),
     ): Boolean {
-        if (!song.isLocalFile()) return false
+        song.takeIf { it.isLocalFile() } ?: return false
         val existing = ensureEntry(song)
         val chapters = PodcastLogic.addChapter(
             existing.chapters,
             PodcastChapter(startMs, title),
             embedded,
         )
-        if (chapters == existing.chapters) return false
-        upsert(existing.copy(chapters = chapters, updatedAtMs = System.currentTimeMillis()))
-        return true
+        return chapters.takeUnless { it == existing.chapters }?.let {
+            upsert(existing.copy(chapters = it, updatedAtMs = System.currentTimeMillis()))
+            true
+        } ?: false
     }
 
     fun removeChapter(songId: String, startMs: Long) {
@@ -119,19 +123,20 @@ class PodcastStore @Inject constructor(
             context.contentResolver.openInputStream(Uri.parse(uriString))?.use { input ->
                 val buffer = ByteArray(HEAD_BYTES)
                 var read = 0
-                while (read < HEAD_BYTES) {
-                    val count = input.read(buffer, read, HEAD_BYTES - read)
-                    if (count < 0) break
+                generateSequence {
+                    (HEAD_BYTES - read).takeIf { it > 0 }
+                        ?.let { input.read(buffer, read, it) }
+                        ?.takeIf { it >= 0 }
+                }.forEach { count ->
                     read += count
                     // ID3 头先到：标签大小已知且已读全就提前停，不必读满 4MB
-                    if (read >= 10 && isId3(buffer)) {
+                    read.takeIf { it >= 10 && isId3(buffer) }?.let {
                         val tagSize = 10 + synchsafe(buffer, 6)
-                        if (read >= tagSize) {
-                            return@use Id3ChapterParser.parse(buffer.copyOf(tagSize))
+                        tagSize.takeIf { size -> read >= size }?.let { size ->
+                            return@use Id3ChapterParser.parse(buffer.copyOf(size))
                         }
-                    } else if (read >= 3 && !isId3(buffer)) {
-                        return@use emptyList()
-                    }
+                    } ?: read.takeIf { it >= 3 && !isId3(buffer) }
+                        ?.let { return@use emptyList() }
                 }
                 Id3ChapterParser.parse(buffer.copyOf(read))
             } ?: emptyList()

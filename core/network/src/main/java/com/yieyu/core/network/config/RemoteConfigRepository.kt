@@ -76,9 +76,9 @@ class RemoteConfigRepository @Inject constructor(
     /** 某个平台的客户端搜索是否开着：总开关关则全关，否则看平台黑名单 */
     fun searchEnabled(platform: com.yieyu.core.domain.repository.MusicPlatform): Boolean {
         val config = _config.value
-        if (!config.searchEnabled) return false
-        val disabled = config.disabledSearchPlatforms.orEmpty()
-        return disabled.none { it.equals(platform.apiValue, ignoreCase = true) }
+        return config.searchEnabled &&
+            config.disabledSearchPlatforms.orEmpty()
+                .none { it.equals(platform.apiValue, ignoreCase = true) }
     }
 
     /** 最低允许音质（远程配置）；null = 不限制。解析降档不许降到它以下 */
@@ -89,7 +89,7 @@ class RemoteConfigRepository @Inject constructor(
 
     /** 启动时后台拉一次，失败静默（不影响使用）；重复调用不叠加请求 */
     fun refreshAsync() {
-        if (refreshJob?.isActive == true) return
+        refreshJob?.takeIf { it.isActive }?.let { return }
         refreshJob = scope.launch {
             try {
                 refresh()
@@ -122,9 +122,9 @@ class RemoteConfigRepository @Inject constructor(
                 parsed
             }
             // runCatching 会把取消也包成 failure，必须原样抛出
-            result.exceptionOrNull()?.let {
-                if (it is kotlinx.coroutines.CancellationException) throw it
-            }
+            (result.exceptionOrNull()
+                as? kotlinx.coroutines.CancellationException)
+                ?.let { throw it }
             result
         }
     }
@@ -169,7 +169,8 @@ class RemoteConfigRepository @Inject constructor(
             .build()
         try {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                response.isSuccessful.takeIf { it }
+                    ?: throw IOException("HTTP ${response.code}")
                 // 边读边限长：先 string() 全读进来再查长度，防御就晚了
                 val source = response.body?.source() ?: throw IOException("配置为空")
                 val buffer = okio.Buffer()
@@ -178,11 +179,12 @@ class RemoteConfigRepository @Inject constructor(
                     val read = source.read(buffer, READ_CHUNK)
                     if (read == -1L) break
                     total += read
-                    if (total > MAX_BYTES) throw IOException("配置过大（超过 ${MAX_BYTES / 1024}KB）")
+                    total.takeIf { it > MAX_BYTES }?.let {
+                        throw IOException("配置过大（超过 ${MAX_BYTES / 1024}KB）")
+                    }
                 }
-                val body = buffer.readUtf8()
-                if (body.isBlank()) throw IOException("配置为空")
-                return body
+                return buffer.readUtf8().takeIf { it.isNotBlank() }
+                    ?: throw IOException("配置为空")
             }
         } catch (e: IOException) {
             throw e

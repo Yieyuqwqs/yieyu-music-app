@@ -357,22 +357,18 @@ internal object BackupCodec {
 
     /** 解析 + 校验。任何一步不过都抛 [BackupException] 并说明原因，绝不返回半份数据让上层猜。 */
     fun decode(text: String): BackupData {
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
-            throw BackupException(BackupRepository.MSG_FILE_TOO_LARGE)
-        }
+        text.toByteArray(Charsets.UTF_8).size.takeIf { it <= MAX_BYTES }
+            ?: throw BackupException(BackupRepository.MSG_FILE_TOO_LARGE)
         val file = runCatching { json.decodeFromString<BackupFileDto>(text) }.getOrNull()
             ?: throw BackupException("读不懂这个文件：不是本 App 导出的备份（JSON 损坏或格式不对）")
-        if (file.format != FORMAT) {
-            throw BackupException("这不是本 App 的备份文件（格式标记对不上）")
-        }
-        if (file.version > VERSION) {
-            throw BackupException(
-                "备份格式版本 ${file.version} 比当前 App 支持的 $VERSION 新，先升级 App 再导入",
-            )
-        }
-        if (file.version < 1) {
-            throw BackupException("备份格式版本不合法")
-        }
+        // 校验表按序命中第一条拒绝理由
+        listOfNotNull(
+            "这不是本 App 的备份文件（格式标记对不上）"
+                .takeIf { file.format != FORMAT },
+            "备份格式版本 ${file.version} 比当前 App 支持的 $VERSION 新，先升级 App 再导入"
+                .takeIf { file.version > VERSION },
+            "备份格式版本不合法".takeIf { file.version < 1 },
+        ).firstOrNull()?.let { throw BackupException(it) }
         // 双路校验：DTO 规范编码（当前导出形态）或文件里 payload 原文的紧凑编码（旧备份形态）。
         val rawPayload = runCatching {
             json.parseToJsonElement(text).jsonObject["payload"]
@@ -381,9 +377,8 @@ internal object BackupCodec {
             .equals(file.checksum, ignoreCase = true) ||
             (rawPayload != null &&
                 checksumOfRaw(rawPayload).equals(file.checksum, ignoreCase = true))
-        if (!checksumOk) {
-            throw BackupException("校验和对不上：文件可能损坏或被改过，已拒绝导入")
-        }
+        checksumOk.takeIf { it }
+            ?: throw BackupException("校验和对不上：文件可能损坏或被改过，已拒绝导入")
 
         val payload = file.payload
         val library = LibraryCodec.sanitize(

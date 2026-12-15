@@ -30,10 +30,9 @@ internal val BILIBILI_DESKTOP_HEADERS = mapOf(
 
 /** 解析哔哩歌曲 id → (bvid, 页码)；不是哔哩 id 形态返回 null */
 internal fun bilibiliIdParts(songId: String): Pair<String, Int>? {
-    val text = songId.trim()
-    if (!text.startsWith("BV")) return null
+    val text = songId.trim().takeIf { it.startsWith("BV") } ?: return null
     val bvidEnd = TextScan.runEnd(text, 2, TextScan::isAlnum)
-    if (bvidEnd == 2) return null
+        .takeIf { it != 2 } ?: return null
     val page = when {
         bvidEnd == text.length -> 1
         text[bvidEnd] == '#' &&
@@ -42,13 +41,13 @@ internal fun bilibiliIdParts(songId: String): Pair<String, Int>? {
             ) -> text.substring(bvidEnd + 1).toIntOrNull() ?: 1
         else -> return null
     }
-    if (page < 1) return null
-    return text.substring(0, bvidEnd) to page
+    return page.takeIf { it >= 1 }
+        ?.let { text.substring(0, bvidEnd) to it }
 }
 
 /** 分P变体的歌曲 id：P1 不带后缀，与搜索/收藏夹导入的老数据同形 */
 internal fun bilibiliPartSongId(bvid: String, page: Int): String =
-    if (page <= 1) bvid else "$bvid#$page"
+    listOfNotNull(bvid.takeIf { page <= 1 }, "$bvid#$page").first()
 
 // 分P列表
 
@@ -61,8 +60,8 @@ internal data class BilibiliPage(
 
 /** pagelist 响应 → 分P列表（按 page 升序）；code!=0 或无数据返回空 */
 internal fun parseBilibiliPagelist(root: JsonObject): List<BilibiliPage> {
-    if ((root.int("code") ?: 0) != 0) return emptyList()
-    val data = root["data"] as? JsonArray ?: return emptyList()
+    val data = (root["data"] as? JsonArray)
+        ?.takeIf { (root.int("code") ?: 0) == 0 } ?: return emptyList()
     return data.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
         val cid = item.long("cid")?.takeIf { it > 0 } ?: return@mapNotNull null
@@ -82,8 +81,7 @@ internal fun parseBilibiliCid(root: JsonObject): Long? =
 
 /** 哔哩接口 code!=0 → 如实报错（code==0/缺失返回 null）。 */
 internal fun bilibiliApiError(root: JsonObject, scene: String): SourceError? {
-    val code = root.int("code") ?: return null
-    if (code == 0) return null
+    val code = root.int("code")?.takeIf { it != 0 } ?: return null
     val serverMessage = listOf("message", "msg")
         .firstNotNullOfOrNull { root.str(it) }
         ?.takeIf { it != "0" }
@@ -120,16 +118,17 @@ internal object BilibiliPagelistCache {
     @Synchronized
     fun get(bvid: String, nowMs: Long = System.currentTimeMillis()): List<BilibiliPage>? {
         val entry = entries[bvid] ?: return null
-        if (nowMs - entry.atMs >= TTL_MS) {
-            entries.remove(bvid)
-            return null
-        }
-        return entry.pages
+        return entry.pages.takeIf { nowMs - entry.atMs < TTL_MS }
+            ?: run {
+                entries.remove(bvid)
+                null
+            }
     }
 
     @Synchronized
     fun put(bvid: String, pages: List<BilibiliPage>, nowMs: Long = System.currentTimeMillis()) {
-        if (pages.isNotEmpty()) entries[bvid] = Entry(pages, nowMs)
+        pages.takeIf { it.isNotEmpty() }
+            ?.let { entries[bvid] = Entry(it, nowMs) }
     }
 
     @Synchronized
@@ -159,7 +158,8 @@ class BilibiliPartsRepository @Inject constructor(
     private val http = PlatformHttp(client, json, accountStore)
 
     override suspend fun parts(song: Song): List<SongPart> {
-        if (song.source != MusicPlatform.BILIBILI) return emptyList()
+        song.takeIf { it.source == MusicPlatform.BILIBILI }
+            ?: return emptyList()
         val (bvid, _) = bilibiliIdParts(song.id)
             ?: throw SourceError(400, "这首歌没有哔哩 bvid")
         // 与播放链共用缓存：选完分P点播时 resolve 不再重拉 pagelist
@@ -173,9 +173,8 @@ class BilibiliPartsRepository @Inject constructor(
             bilibiliApiError(root, "分P接口")?.let { throw it }
             parseBilibiliPagelist(root).also { BilibiliPagelistCache.put(bvid, it) }
         }
-        if (pages.isEmpty()) {
-            throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
-        }
+        pages.takeIf { it.isNotEmpty() }
+            ?: throw SourceError(404, "哔哩视频不存在或已下架（pagelist 无分P）")
         return pages.map { page ->
             val variant = bilibiliPartSong(song, bvid, page)
             SongPart(
@@ -247,8 +246,8 @@ internal data class BilibiliStream(
  * `dash.dolby.audio`：杜比全景声（30250，E-AC-3）。 */
 internal fun parseBilibiliDashStreams(dash: JsonObject): List<BilibiliStream> {
     fun streamOf(item: JsonObject, nodeKind: BilibiliAudioKind): BilibiliStream? {
-        val url = item.str("baseUrl") ?: item.str("base_url") ?: return null
-        if (!SourceProtocol.isValidHttpUrl(url)) return null
+        val url = (item.str("baseUrl") ?: item.str("base_url"))
+            ?.takeIf { SourceProtocol.isValidHttpUrl(it) } ?: return null
         val kind = when (item.int("id")) {
             30251 -> BilibiliAudioKind.FLAC
             30250 -> BilibiliAudioKind.DOLBY
@@ -296,7 +295,7 @@ internal fun parseBilibiliDashStreams(dash: JsonObject): List<BilibiliStream> {
 internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): ResolvedPlay? {
     val dash = ((root["data"] as? JsonObject)?.get("dash") as? JsonObject) ?: return null
     val streams = parseBilibiliDashStreams(dash)
-    if (streams.isEmpty()) return null
+        .takeIf { it.isNotEmpty() } ?: return null
     val aac = streams.filter { it.kind == BilibiliAudioKind.AAC }
     val flac = streams.filter { it.kind == BilibiliAudioKind.FLAC }
         .maxByOrNull { it.bandwidth }
@@ -321,8 +320,10 @@ internal fun parseBilibiliDashAudio(root: JsonObject, requested: AudioQuality): 
             BilibiliAudioKind.FLAC -> AudioQuality.FLAC_24BIT
             // 杜比全景声是有损 E-AC-3，码率再高也只报 HIGH，不冒充无损
             BilibiliAudioKind.DOLBY -> AudioQuality.HIGH
-            BilibiliAudioKind.AAC ->
-                if (chosen.bandwidth >= 150_000) AudioQuality.HIGH else AudioQuality.STANDARD
+            BilibiliAudioKind.AAC -> listOfNotNull(
+                AudioQuality.HIGH.takeIf { chosen.bandwidth >= 150_000 },
+                AudioQuality.STANDARD,
+            ).first()
         },
         expiresAtMs = deadline?.times(1000L),
         encrypted = false,

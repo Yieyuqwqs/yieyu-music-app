@@ -58,7 +58,7 @@ class NoiseMixController @Inject constructor(
 
     /** App 启动时调一次：开关关时只挂观察，不建线程不出声 */
     fun start() {
-        if (started) return
+        started.takeUnless { it } ?: return
         started = true
         scope.launch {
             combine(
@@ -68,12 +68,9 @@ class NoiseMixController @Inject constructor(
                 .collect { (settings, playing) ->
                     kind = settings.kind
                     threadWanted = settings.enabled
-                    targetGain = if (settings.enabled && playing) {
-                        settings.volume
-                    } else {
-                        0f
-                    }
-                    if (settings.enabled) ensureThread()
+                    targetGain = settings.volume
+                        .takeIf { settings.enabled && playing } ?: 0f
+                    settings.takeIf { it.enabled }?.let { ensureThread() }
                 }
         }
     }
@@ -94,7 +91,7 @@ class NoiseMixController @Inject constructor(
 
     @Synchronized
     private fun ensureThread() {
-        if (thread?.isAlive == true) return
+        thread?.takeIf { it.isAlive }?.let { return }
         thread = Thread({ runLoop() }, "noise-mix").apply {
             isDaemon = true
             start()
@@ -139,7 +136,7 @@ class NoiseMixController @Inject constructor(
                 if (target <= 0f && gain <= 0f) {
                     // 音乐暂停/开关刚关但还没淡完前不会走到这：
                     // 静默期停写 park，等恢复播放再唤醒（轮询 120ms 可忽略）
-                    if (playing) {
+                    playing.takeIf { it }?.let {
                         runCatching { track.pause() }
                         playing = false
                     }
@@ -147,13 +144,13 @@ class NoiseMixController @Inject constructor(
                     LockSupport.parkNanos(120_000_000L)
                     continue
                 }
-                if (!playing) {
+                playing.takeUnless { it }?.let {
                     runCatching { track.play() }
                     playing = true
                 }
-                if (kind != synthKind) {
-                    synthKind = kind
-                    synth = NoiseSynth(synthKind, SystemClock.elapsedRealtime())
+                kind.takeUnless { it == synthKind }?.let {
+                    synthKind = it
+                    synth = NoiseSynth(it, SystemClock.elapsedRealtime())
                 }
                 // 约 0.8 秒淡入/淡出，防爆音也防开关突兀
                 val step = 1f / (sampleRate * 0.8f)
@@ -177,11 +174,12 @@ class NoiseMixController @Inject constructor(
             runCatching { track.stop() }
             runCatching { track.release() }
             synchronized(this) {
-                if (thread === Thread.currentThread()) {
+                thread?.takeIf { it === Thread.currentThread() }?.let {
                     thread = null
                     // 退出竞态复查：淡出/静默退出途中用户重新打开时， ensureThread 看到本线程还活着会直接返回；不在这里补拉新线程，
                     // 底噪就静默死到下次状态变化
-                    if (threadWanted) ensureThread()
+                    threadWanted.takeIf { wanted -> wanted }
+                        ?.let { ensureThread() }
                 }
             }
         }

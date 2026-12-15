@@ -1,5 +1,7 @@
 package com.yieyu.core.player.data
 
+import com.yieyu.core.domain.util.asBit
+
 import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -53,14 +55,11 @@ class TempoKeyCache(context: Context) {
     /** 写入一条（不可信的结果直接拒绝，返回 false）。已有条目只在新结果分析更久时覆盖——长分析比短分析可信。
      * 落盘由调用方在协程里 [persist]，这里只动内存。 */
     fun put(songKey: String, features: SongAudioFeatures): Boolean {
-        if (!TempoKeyCacheCodec.isCacheable(features)) return false
+        features.takeIf { TempoKeyCacheCodec.isCacheable(it) } ?: return false
         synchronized(entries) {
-            val existing = entries[songKey]
-            if (existing != null &&
-                existing.analyzedSeconds >= features.analyzedSeconds
-            ) {
-                return false
-            }
+            entries[songKey]?.takeIf {
+                it.analyzedSeconds >= features.analyzedSeconds
+            }?.let { return false }
             entries.remove(songKey)
             entries[songKey] = features
             while (entries.size > TempoKeyCacheCodec.MAX_ENTRIES) {
@@ -111,7 +110,7 @@ object TempoKeyCacheCodec {
                 f.bpm?.let { format(it) } ?: "",
                 format(f.bpmConfidence),
                 f.keyPc?.toString() ?: "",
-                if (f.keyMinor) "1" else "0",
+                f.keyMinor.asBit().toString(),
                 format(f.keyConfidence),
                 format(f.energy),
                 format(f.analyzedSeconds),
@@ -121,19 +120,21 @@ object TempoKeyCacheCodec {
 
     fun decode(raw: String?): LinkedHashMap<String, SongAudioFeatures> {
         val out = LinkedHashMap<String, SongAudioFeatures>()
-        if (raw.isNullOrBlank()) return out
-        for (line in raw.lineSequence()) {
-            if (line.isBlank()) continue
-            val parts = line.split("|")
+        raw?.takeUnless { it.isBlank() }?.lineSequence()
+            ?.filter { it.isNotBlank() }
+            ?.map { it.split("|") }
             // songKey 至少含平台|id 两段 + 8 个特征字段
-            if (parts.size < 10) continue
+            ?.filter { it.size >= 10 }
+            ?.forEach { parts ->
             val fields = parts.takeLast(8)
             val songKey = parts.dropLast(8).joinToString("|")
-            val version = fields[7].toIntOrNull() ?: continue
-            if (version != SongAudioFeatures.CURRENT_ALGORITHM_VERSION) continue
+            val version = fields[7].toIntOrNull()
+                ?.takeIf { it == SongAudioFeatures.CURRENT_ALGORITHM_VERSION }
+                ?: return@forEach
             val bpm = fields[0].toFloatOrNull()?.takeIf { it > 0f && it.isFinite() }
             val keyPc = fields[2].toIntOrNull()?.takeIf { it in 0..11 }
-            if (bpm == null && keyPc == null) continue
+            listOfNotNull(bpm, keyPc).takeIf { it.isNotEmpty() }
+                ?: return@forEach
             out[songKey] = SongAudioFeatures(
                 bpm = bpm,
                 bpmConfidence = fields[1].toFloatOrNull()

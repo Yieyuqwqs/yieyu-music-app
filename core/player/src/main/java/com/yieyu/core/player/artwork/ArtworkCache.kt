@@ -36,66 +36,68 @@ class ArtworkCache(
 
     /** 同步读缓存（命中且是合法图片才返回）。建 MediaItem 时调用，必须快。 */
     fun peek(url: String?, limitBytes: Int = maxBytes): ByteArray? {
-        if (url.isNullOrBlank()) return null
-        val file = fileFor(url)
-        if (!file.isFile) return null
-        if (file.length() <= 0L || file.length() > minOf(maxBytes, limitBytes)) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (!looksLikeImage(bytes)) {
-            // 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍。
-            // 删除前确认文件没被并发 ensure 换成新文件，避免误删刚写好的封面。
-            val lengthBefore = file.length()
-            val modifiedBefore = file.lastModified()
-            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore) {
-                runCatching { file.delete() }
-            }
+        val file = candidateFile(url, minOf(maxBytes, limitBytes))
+            ?: return null
+        val bytes = runCatching { file.readBytes() }.getOrNull()
+            ?: return null
+        bytes.takeUnless { looksLikeImage(it) }?.let {
+            // 坏文件（下载被截断/服务端返回了 html）：删掉，别让下次又白读一遍
+            deleteIfUnchanged(file)
             return null
         }
-        // mtime 只为 LRU 淘汰：一天更新一次足够，别每次 peek 都写元数据
-        val now = System.currentTimeMillis()
-        if (now - file.lastModified() > MTIME_REFRESH_MS) {
-            runCatching { file.setLastModified(now) }
-        }
+        refreshMtime(file)
         return bytes
     }
 
     /** 同步查缓存文件（只读文件头校验，不整图读进内存）：建 MediaItem 时拿它拼 content URI 走文件管道，
      * 原图多大都不进 Binder。坏文件与 [peek] 同口径删除。 */
     fun peekFile(url: String?): File? {
-        if (url.isNullOrBlank()) return null
-        val file = fileFor(url)
-        if (!file.isFile) return null
-        if (file.length() <= 0L || file.length() > maxBytes) return null
+        val file = candidateFile(url, maxBytes) ?: return null
         val head = runCatching {
             file.inputStream().use { input ->
                 val buf = ByteArray(12)
                 var read = 0
-                while (read < buf.size) {
-                    val n = input.read(buf, read, buf.size - read)
-                    if (n < 0) break
-                    read += n
-                }
+                generateSequence {
+                    (buf.size - read).takeIf { it > 0 }
+                        ?.let { input.read(buf, read, it) }
+                        ?.takeIf { it >= 0 }
+                }.forEach { read += it }
                 buf.copyOf(read)
             }
         }.getOrNull() ?: return null
-        if (!looksLikeImage(head)) {
-            val lengthBefore = file.length()
-            val modifiedBefore = file.lastModified()
-            if (file.length() == lengthBefore && file.lastModified() == modifiedBefore) {
-                runCatching { file.delete() }
-            }
+        head.takeUnless { looksLikeImage(it) }?.let {
+            deleteIfUnchanged(file)
             return null
         }
-        val now = System.currentTimeMillis()
-        if (now - file.lastModified() > MTIME_REFRESH_MS) {
-            runCatching { file.setLastModified(now) }
-        }
+        refreshMtime(file)
         return file
+    }
+
+    // 候选缓存文件：URL 非空、文件在、大小在 (0, limit] 内才算数
+    private fun candidateFile(url: String?, limitBytes: Int): File? =
+        url?.takeUnless { it.isBlank() }?.let { fileFor(it) }
+            ?.takeIf { it.isFile && it.length() in 1..limitBytes.toLong() }
+
+    // 删除前确认文件没被并发 ensure 换成新文件，避免误删刚写好的封面
+    private fun deleteIfUnchanged(file: File) {
+        val lengthBefore = file.length()
+        val modifiedBefore = file.lastModified()
+        file.takeIf {
+            it.length() == lengthBefore &&
+                it.lastModified() == modifiedBefore
+        }?.let { runCatching { it.delete() } }
+    }
+
+    // mtime 只为 LRU 淘汰：一天更新一次足够，别每次 peek 都写元数据
+    private fun refreshMtime(file: File) {
+        val now = System.currentTimeMillis()
+        file.takeIf { now - it.lastModified() > MTIME_REFRESH_MS }
+            ?.let { runCatching { it.setLastModified(now) } }
     }
 
     /** 保证缓存里有这张图并返回文件（显示方按文件/URI 解码原图，不经字节传递） */
     suspend fun ensureFile(url: String?, source: ArtworkSource): File? {
-        if (url.isNullOrBlank()) return null
+        val url = url?.takeUnless { it.isBlank() } ?: return null
         withContext(Dispatchers.IO) { peekFile(url) }?.let { return it }
         ensure(url, source) ?: return null
         return withContext(Dispatchers.IO) { peekFile(url) }
@@ -104,11 +106,11 @@ class ArtworkCache(
     /** 保证缓存里有这张图：命中直接返回；否则下载、校验、落盘。同 URL 并发只下载一次；
      * 不同 URL 并行但全局最多 [MAX_CONCURRENT_DOWNLOADS] 个。磁盘读写切 IO，不占调用方（主）线程。 */
     suspend fun ensure(url: String?, source: ArtworkSource): ByteArray? {
-        if (url.isNullOrBlank()) return null
+        val url = url?.takeUnless { it.isBlank() } ?: return null
         withContext(Dispatchers.IO) { peek(url) }?.let { return it }
         val now = System.currentTimeMillis()
-        negativeCache[url]?.let { expiresAt ->
-            if (now < expiresAt) return null
+        negativeCache[url]?.also { expiresAt ->
+            expiresAt.takeIf { now < it }?.let { return null }
             negativeCache.remove(url, expiresAt)
         }
         val keyLock = synchronized(keyLocks) {
@@ -124,10 +126,12 @@ class ArtworkCache(
                 } catch (_: Exception) {
                     null
                 }
-                if (fetched == null || fetched.isEmpty() || fetched.size > maxBytes ||
-                    !looksLikeImage(fetched)
-                ) {
-                    negativeCache[url] = System.currentTimeMillis() + NEGATIVE_TTL_MS
+                val fetched = fetched?.takeIf {
+                    it.isNotEmpty() && it.size <= maxBytes &&
+                        looksLikeImage(it)
+                } ?: run {
+                    negativeCache[url] =
+                        System.currentTimeMillis() + NEGATIVE_TTL_MS
                     return@withLock null
                 }
                 negativeCache.remove(url)
@@ -140,7 +144,8 @@ class ArtworkCache(
         } finally {
             synchronized(keyLocks) {
                 keyLock.refs--
-                if (keyLock.refs <= 0) keyLocks.remove(url, keyLock)
+                keyLock.takeIf { it.refs <= 0 }
+                    ?.let { keyLocks.remove(url, it) }
             }
         }
     }
@@ -162,13 +167,11 @@ class ArtworkCache(
         val keepName = keepUrl?.takeIf { it.isNotBlank() }?.let { fileFor(it).name }
         val now = System.currentTimeMillis()
         runCatching {
-            dir.listFiles()?.forEach { file ->
-                if (!file.isFile || file.name == keepName) return@forEach
-                if (file.name.endsWith(".tmp") && now - file.lastModified() < 60_000L) {
-                    return@forEach
-                }
-                runCatching { file.delete() }
-            }
+            dir.listFiles()?.filter { file ->
+                file.isFile && file.name != keepName &&
+                    !(file.name.endsWith(".tmp") &&
+                        now - file.lastModified() < 60_000L)
+            }?.forEach { file -> runCatching { file.delete() } }
         }
         negativeCache.clear()
     }
@@ -177,7 +180,8 @@ class ArtworkCache(
 
     private fun writeAtomically(url: String, bytes: ByteArray) {
         runCatching {
-            if (!dir.isDirectory && !dir.mkdirs()) return
+            dir.takeIf { it.isDirectory || it.mkdirs() }
+                ?: return@runCatching
             val target = fileFor(url)
             // tmp 带线程后缀：并发写同图不互相踩；rename 用 REPLACE_EXISTING 原子替换，
             // 没有 delete-then-rename 的文件短暂不存在窗口
@@ -191,7 +195,7 @@ class ArtworkCache(
                     StandardCopyOption.ATOMIC_MOVE,
                 )
             } catch (_: Exception) {
-                if (!tmp.renameTo(target)) tmp.delete()
+                tmp.takeUnless { it.renameTo(target) }?.delete()
             }
         }
     }
@@ -207,9 +211,9 @@ class ArtworkCache(
             var totalBytes = 0L
             files.forEachIndexed { index, file ->
                 totalBytes += file.length()
-                if (index >= maxFiles || totalBytes > MAX_TOTAL_BYTES) {
-                    runCatching { file.delete() }
-                }
+                file.takeIf {
+                    index >= maxFiles || totalBytes > MAX_TOTAL_BYTES
+                }?.let { runCatching { it.delete() } }
             }
         }
     }
@@ -224,7 +228,7 @@ class ArtworkCache(
 
     /** 只认三种头：JPEG、PNG、WebP。 */
     private fun looksLikeImage(bytes: ByteArray): Boolean {
-        if (bytes.size < 12) return false
+        val bytes = bytes.takeIf { it.size >= 12 } ?: return false
         val jpeg = bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
         val png = bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
             bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()

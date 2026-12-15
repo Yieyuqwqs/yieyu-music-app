@@ -43,11 +43,8 @@ data class DsdStreamInfo(
         }
 
     val durationMs: Long
-        get() = if (sampleRate > 0) {
-            sampleCountPerChannel * 1000L / sampleRate
-        } else {
-            0L
-        }
+        get() = sampleRate.takeIf { it > 0 }
+            ?.let { sampleCountPerChannel * 1000L / it } ?: 0L
 
     /** DoP 载波率（24bit 帧，16bit DSD 载荷）：DSD 率 / 16 */
     val dopCarrierRate: Int get() = sampleRate / 16
@@ -99,23 +96,25 @@ object DsdFormat {
             throw DsdFormatException("DSF 缺少 fmt 块，文件可能已损坏")
         }
         val fmtSize = header.u64Le(32)
-        if (fmtSize < 52L) throw DsdFormatException("DSF fmt 块长度异常（$fmtSize）")
         val formatId = header.u32Le(44)
-        if (formatId != 0L) {
-            throw DsdFormatException("DSF formatId=$formatId 不是原始 DSD，不支持")
-        }
         val channelCount = header.u32Le(52).toInt()
         val sampleRate = header.u32Le(56).toInt()
         val bitsPerSample = header.u32Le(60).toInt()
         val sampleCount = header.u64Le(64)
         val blockSize = header.u32Le(72).toInt()
-        validateStream(sampleRate, channelCount)
-        if (bitsPerSample != 1 && bitsPerSample != 8) {
-            throw DsdFormatException("DSF bitsPerSample=$bitsPerSample 不认识（应为 1 或 8）")
-        }
-        if (blockSize <= 0 || blockSize % 8 != 0) {
-            throw DsdFormatException("DSF 每声道块大小异常（$blockSize）")
-        }
+        // 校验表按原顺序首败即抛，文案与旧逐条守卫一致
+        throwFirstFailure(
+            listOf(
+                (fmtSize >= 52L) to "DSF fmt 块长度异常（$fmtSize）",
+                (formatId == 0L) to
+                    "DSF formatId=$formatId 不是原始 DSD，不支持",
+            ) + streamChecks(sampleRate, channelCount) + listOf(
+                (bitsPerSample == 1 || bitsPerSample == 8) to
+                    "DSF bitsPerSample=$bitsPerSample 不认识（应为 1 或 8）",
+                (blockSize > 0 && blockSize % 8 == 0) to
+                    "DSF 每声道块大小异常（$blockSize）",
+            ),
+        )
         val dataHeaderOffset = 28L + fmtSize
         if (header.size < dataHeaderOffset + 12 ||
             header.asciiAt(dataHeaderOffset.toInt(), 4) != "data"
@@ -129,11 +128,14 @@ object DsdFormat {
         val bytesPerChannel = sampleCount / 8L
         val groupsNeeded = (bytesPerChannel + blockSize - 1L) / blockSize
         val paddedLength = groupsNeeded * blockSize * channelCount
-        var dataLength = minOf(declaredDataBytes, paddedLength)
-        if (fileLength > dataOffset) {
-            dataLength = minOf(dataLength, fileLength - dataOffset)
-        }
-        if (dataLength <= 0L) throw DsdFormatException("DSF 音频数据为空或已损坏")
+        val dataLength = minOf(
+            declaredDataBytes,
+            paddedLength,
+            (fileLength - dataOffset).takeIf { fileLength > dataOffset }
+                ?: Long.MAX_VALUE,
+        )
+        dataLength.takeIf { it > 0L }
+            ?: throw DsdFormatException("DSF 音频数据为空或已损坏")
         // 实际可播样本数按数据长度回算（声明 sampleCount 可能大于真数据）
         val playableSamples = dataLength * 8L / channelCount
         return DsdStreamInfo(
@@ -176,7 +178,7 @@ object DsdFormat {
         // FRM8 头 16 字节：id(4)+u64 size(8)+formType(4)，子块从 16 起
         var pos = 16L
         var guard = 0
-        val limit = if (fileLength > 0) fileLength else Long.MAX_VALUE
+        val limit = fileLength.takeIf { it > 0 } ?: Long.MAX_VALUE
         while (pos + 12 <= limit && guard++ < MAX_CHUNKS) {
             val chunkHead = readAt(pos, 12)
             if (chunkHead.size < 12) break
@@ -186,13 +188,14 @@ object DsdFormat {
             val payload = pos + 12L
             when (id) {
                 "PROP" -> {
-                    val prop = readAt(payload, minOf(size, MAX_PROP_BYTES).toInt())
-                    if (prop.size >= 4 && prop.asciiAt(0, 4) == "SND ") {
-                        val parsed = parseDffProp(prop)
-                        sampleRate = parsed.first
-                        channelCount = parsed.second
-                        compression = parsed.third
-                    }
+                    readAt(payload, minOf(size, MAX_PROP_BYTES).toInt())
+                        .takeIf { it.size >= 4 && it.asciiAt(0, 4) == "SND " }
+                        ?.let { prop ->
+                            val parsed = parseDffProp(prop)
+                            sampleRate = parsed.first
+                            channelCount = parsed.second
+                            compression = parsed.third
+                        }
                 }
                 "DSD " -> {
                     dataOffset = payload
@@ -215,25 +218,25 @@ object DsdFormat {
                 else -> Unit // FVER/ABSS/LSCO/编辑标记等：跳过不猜
             }
             // IFF 奇数长度补 1 字节；数据块之后可能还有标签块，继续走表
+            // pos 越过 limit 时 while 条件自然退出，不再单独 break
             pos = payload + size + (size and 1L)
-            if (dataOffset >= 0 && sampleRate > 0 && channelCount > 0 &&
-                pos >= limit
-            ) {
-                break
-            }
         }
-        if (compression == "DST ") {
-            throw DsdFormatException(
-                "这是 DST 压缩的 DFF（SACD 母带格式），本 App 只支持原始 DSD 的 DFF/DSF",
-            )
-        }
-        if (dataOffset < 0L) throw DsdFormatException("DFF 缺少 DSD 数据块，文件可能已损坏")
-        validateStream(sampleRate, channelCount)
-        var length = dataLength
-        if (fileLength > dataOffset) length = minOf(length, fileLength - dataOffset)
+        throwFirstFailure(
+            listOf(
+                (compression != "DST ") to
+                    "这是 DST 压缩的 DFF（SACD 母带格式），本 App 只支持原始 DSD 的 DFF/DSF",
+                (dataOffset >= 0L) to "DFF 缺少 DSD 数据块，文件可能已损坏",
+            ) + streamChecks(sampleRate, channelCount),
+        )
+        var length = minOf(
+            dataLength,
+            (fileLength - dataOffset).takeIf { fileLength > dataOffset }
+                ?: Long.MAX_VALUE,
+        )
         // 字节交织：长度对齐到整帧（每声道 1 字节）
         length -= length % channelCount
-        if (length <= 0L) throw DsdFormatException("DFF 音频数据为空或已损坏")
+        length.takeIf { it > 0L }
+            ?: throw DsdFormatException("DFF 音频数据为空或已损坏")
         val info = DsdStreamInfo(
             container = DsdContainer.DFF,
             sampleRate = sampleRate,
@@ -260,9 +263,12 @@ object DsdFormat {
             if (size < 0L || pos + 12 + size > prop.size + 1) break
             val payload = pos + 12
             when (id) {
-                "FS  " -> if (size >= 4L) sampleRate = prop.u32Be(payload).toInt()
-                "CHNL" -> if (size >= 2L) channelCount = prop.u16Be(payload)
-                "CMPR" -> if (size >= 4L) compression = prop.asciiAt(payload, 4)
+                "FS  " -> size.takeIf { it >= 4L }
+                    ?.let { sampleRate = prop.u32Be(payload).toInt() }
+                "CHNL" -> size.takeIf { it >= 2L }
+                    ?.let { channelCount = prop.u16Be(payload) }
+                "CMPR" -> size.takeIf { it >= 4L }
+                    ?.let { compression = prop.asciiAt(payload, 4) }
                 else -> Unit
             }
             pos = payload + size.toInt() + (size.toInt() and 1)
@@ -281,14 +287,12 @@ object DsdFormat {
             val size = diin.u64Be(pos + 4)
             if (size < 0L || pos + 12 + size > diin.size + 1) break
             val payload = pos + 12
-            val text = if (size >= 4L) {
+            val text = size.takeIf { it >= 4L }?.let {
                 val textLength = diin.u32Be(payload).toInt()
                     .coerceIn(0, (size - 4L).toInt().coerceAtLeast(0))
                 String(diin, payload + 4, textLength, Charsets.UTF_8)
                     .trim('\u0000', ' ')
-            } else {
-                ""
-            }
+            }.orEmpty()
             when (id) {
                 "DITI" -> title = text
                 "DIAR" -> artist = text
@@ -302,11 +306,11 @@ object DsdFormat {
     /** ID3v2 尽力解析：复用 domain 的 [AudioTagCodec]（标题/歌手/专辑/年份/封面口
      * 径与标签编辑工具一致），读不出返回空标签不报错。 */
     fun parseId3(bytes: ByteArray): DsdTags {
-        if (bytes.size < 10 || bytes.asciiAt(0, 3) != "ID3") return DsdTags()
+        bytes.takeIf { it.size >= 10 && it.asciiAt(0, 3) == "ID3" }
+            ?: return DsdTags()
         val inspection = runCatching {
             AudioTagCodec.inspect(bytes, bytes.size.toLong())
-        }.getOrNull() ?: return DsdTags()
-        if (!inspection.writable) return DsdTags()
+        }.getOrNull()?.takeIf { it.writable } ?: return DsdTags()
         return DsdTags(
             title = inspection.tags.title,
             artist = inspection.tags.artist,
@@ -324,16 +328,22 @@ object DsdFormat {
         coverBytes = base.coverBytes ?: extra.coverBytes,
     )
 
-    private fun validateStream(sampleRate: Int, channelCount: Int) {
-        if (channelCount !in 1..6) {
-            throw DsdFormatException("DSD 声道数异常（$channelCount），文件可能已损坏")
-        }
-        // DSD 率必须是 44.1k 的 64 倍数族（64/128/256/512）且能整除到 176.4k
-        if (sampleRate < 2_822_400 || sampleRate % DsdStreamInfo.PCM_OUTPUT_RATE != 0) {
-            throw DsdFormatException(
-                "DSD 采样率 ${sampleRate}Hz 不是标准 DSD64/128/256/512，不支持",
-            )
-        }
+    // 流参数校验表：声道在前、采样率在后（DSD 率须为 44.1k 的
+    // 64 倍数族且能整除到 176.4k），首败文案即用户看到的报错
+    private fun streamChecks(
+        sampleRate: Int,
+        channelCount: Int,
+    ): List<Pair<Boolean, String>> = listOf(
+        (channelCount in 1..6) to
+            "DSD 声道数异常（$channelCount），文件可能已损坏",
+        (sampleRate >= 2_822_400 &&
+            sampleRate % DsdStreamInfo.PCM_OUTPUT_RATE == 0) to
+            "DSD 采样率 ${sampleRate}Hz 不是标准 DSD64/128/256/512，不支持",
+    )
+
+    private fun throwFirstFailure(checks: List<Pair<Boolean, String>>) {
+        checks.firstOrNull { !it.first }
+            ?.let { throw DsdFormatException(it.second) }
     }
 
     // ------------------------------------------------------------ 随机访问入口
@@ -345,18 +355,13 @@ object DsdFormat {
         return when (sniff(head)) {
             DsdContainer.DSF -> {
                 val info = parseDsf(head, fileLength)
-                val tags = if (info.metadataOffset > 0L &&
-                    (fileLength <= 0L || info.metadataOffset < fileLength)
-                ) {
-                    val id3 = readChannelAt(
-                        channel,
-                        info.metadataOffset,
-                        MAX_TAG_BYTES.toInt(),
+                val tags = info.metadataOffset.takeIf {
+                    it > 0L && (fileLength <= 0L || it < fileLength)
+                }?.let { offset ->
+                    parseId3(
+                        readChannelAt(channel, offset, MAX_TAG_BYTES.toInt()),
                     )
-                    parseId3(id3)
-                } else {
-                    DsdTags()
-                }
+                } ?: DsdTags()
                 info to tags
             }
             DsdContainer.DFF -> parseDff(fileLength) { offset, length ->
@@ -371,12 +376,10 @@ object DsdFormat {
         offset: Long,
         length: Int,
     ): ByteArray {
-        if (length <= 0) return ByteArray(0)
-        val buffer = ByteBuffer.allocate(length)
+        val size = length.takeIf { it > 0 } ?: return ByteArray(0)
+        val buffer = ByteBuffer.allocate(size)
         channel.position(offset)
-        while (buffer.hasRemaining()) {
-            if (channel.read(buffer) < 0) break
-        }
+        while (buffer.hasRemaining() && channel.read(buffer) >= 0) Unit
         return buffer.array().copyOf(buffer.position())
     }
 
@@ -387,10 +390,9 @@ object DsdFormat {
 
 // ------------------------------------------------------------ 字节小工具（文件内）
 
-internal fun ByteArray.asciiAt(offset: Int, length: Int): String {
-    if (offset < 0 || offset + length > size) return ""
-    return String(this, offset, length, Charsets.US_ASCII)
-}
+internal fun ByteArray.asciiAt(offset: Int, length: Int): String =
+    offset.takeIf { it >= 0 && it + length <= size }
+        ?.let { String(this, it, length, Charsets.US_ASCII) }.orEmpty()
 
 internal fun ByteArray.u32Le(offset: Int): Long =
     (this[offset].toLong() and 0xFF) or

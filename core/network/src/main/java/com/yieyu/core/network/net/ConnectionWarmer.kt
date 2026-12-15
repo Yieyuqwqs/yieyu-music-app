@@ -68,8 +68,8 @@ class ConnectionWarmer @Inject constructor(
     /** 触发一轮预热（节流内直接返回）。可在任意线程调用。 */
     fun warmUp(nowMs: Long = System.currentTimeMillis()) {
         val last = lastWarmMs.get()
-        if (!WarmupPolicy.shouldWarm(last, nowMs)) return
-        if (!lastWarmMs.compareAndSet(last, nowMs)) return
+        WarmupPolicy.shouldWarm(last, nowMs).takeIf { it } ?: return
+        lastWarmMs.compareAndSet(last, nowMs).takeIf { it } ?: return
         val hosts = WarmupPolicy.hostsToWarm(
             // 预热实际生效的网关（用户自定义 > 远程覆盖 > 默认，与 ResolveClient 同口径）
             gatewayBaseUrl = runCatching {

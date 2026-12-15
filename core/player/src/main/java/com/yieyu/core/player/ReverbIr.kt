@@ -29,13 +29,13 @@ object ReverbIr {
     )
 
     /** preset → 房间；0（关）或越界返回 null */
-    fun room(preset: Int): Room? = if (preset <= 0 || preset > ROOMS.size) null else ROOMS[preset - 1]
+    fun room(preset: Int): Room? = ROOMS.getOrNull(preset - 1)
 
     private val cache = HashMap<Int, ByteArray>()
 
     /** 读 IR 字节；取不到返回 null（调用方回退算法混响，并如实显示） */
     fun read(context: Context, preset: Int): ByteArray? {
-        if (preset <= 0) return null
+        preset.takeIf { it > 0 } ?: return null
         cache[preset]?.let { return it }
         val path = room(preset)?.asset ?: return null
         val bytes = runCatching { context.assets.open(path).use { it.readBytes() } }.getOrNull()

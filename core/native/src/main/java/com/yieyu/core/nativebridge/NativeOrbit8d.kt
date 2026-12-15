@@ -23,22 +23,23 @@ class NativeOrbit8d(
 
     /** 速度 Hz（0.02..0.5）+ 强度 0..1；非有限拒绝 */
     fun setParams(speedHz: Float, strength: Float): Boolean {
-        if (!speedHz.isFinite() || !strength.isFinite()) return false
-        val speed = speedHz.coerceIn(MIN_SPEED_HZ, MAX_SPEED_HZ)
-        val amount = strength.coerceIn(0f, 1f)
+        val speed = speedHz.finiteCoercedOrNull(MIN_SPEED_HZ, MAX_SPEED_HZ) ?: return false
+        val amount = strength.finiteCoercedOrNull(0f, 1f) ?: return false
         return guard.withHandle { nativeSetParams(it, speed, amount) == 1 } == true
     }
 
     fun reset(): Boolean = guard.withHandle { nativeReset(it) } != null
 
     fun process(input: ByteBuffer, output: ByteBuffer, sampleCount: Int): Int {
-        if (!NativeValidate.validPcm16Process(input, output, sampleCount, channels)) return 0
-        return guard.withHandle { handle ->
-            nativeProcess(
-                handle, input, input.position() / 2,
-                output, output.position() / 2, sampleCount,
-            )
-        } ?: 0
+        return NativeValidate.validPcm16Process(input, output, sampleCount, channels)
+            .whenValid(0) {
+                guard.withHandle { handle ->
+                    nativeProcess(
+                        handle, input, input.position() / 2,
+                        output, output.position() / 2, sampleCount,
+                    )
+                } ?: 0
+            }
     }
 
     override fun close() = guard.close()

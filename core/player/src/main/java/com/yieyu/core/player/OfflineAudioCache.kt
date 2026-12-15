@@ -61,10 +61,10 @@ class OfflineAudioCache private constructor(
     fun commit(song: Song, quality: AudioQuality, nowMs: Long): SmartCacheEntry? {
         dir.mkdirs()
         val part = partFileFor(song)
-        if (!part.isFile || part.length() <= 0L) return null
+            .takeIf { it.isFile && it.length() > 0L } ?: return null
         val target = File(dir, fileNameFor("${song.source.name}|${song.id}"))
-        if (target.exists()) target.delete()
-        if (!part.renameTo(target)) return null
+        target.takeIf { it.exists() }?.delete()
+        part.takeIf { it.renameTo(target) } ?: return null
         val entry = SmartCacheEntry(
             song = song,
             quality = quality,
@@ -81,18 +81,15 @@ class OfflineAudioCache private constructor(
     /** 刷新最近使用时间（常听确认/播放命中时），淘汰排序据此 */
     @Synchronized
     fun touch(identityKeys: Collection<String>, nowMs: Long) {
-        if (identityKeys.isEmpty()) return
-        val keys = identityKeys.toSet()
-        var changed = false
-        _entries.value = _entries.value.map { entry ->
-            if (entry.identityKey in keys && entry.lastUsedAtMs < nowMs) {
-                changed = true
-                entry.copy(lastUsedAtMs = nowMs)
-            } else {
-                entry
-            }
+        val keys = identityKeys.toSet().takeIf { it.isNotEmpty() } ?: return
+        val next = _entries.value.map { entry ->
+            entry.takeIf { it.identityKey in keys && it.lastUsedAtMs < nowMs }
+                ?.copy(lastUsedAtMs = nowMs) ?: entry
         }
-        if (changed) persistLocked()
+        next.takeUnless { it == _entries.value }?.let {
+            _entries.value = it
+            persistLocked()
+        }
     }
 
     /** 删除条目与文件，返回实际删除数 */
@@ -100,7 +97,7 @@ class OfflineAudioCache private constructor(
     fun remove(identityKeys: Collection<String>): Int {
         val keys = identityKeys.toSet()
         val victims = _entries.value.filter { it.identityKey in keys }
-        if (victims.isEmpty()) return 0
+            .takeIf { it.isNotEmpty() } ?: return 0
         victims.forEach { entry ->
             runCatching { fileFor(entry).delete() }
             runCatching { File(dir, fileNameFor(entry.identityKey) + PART_SUFFIX).delete() }
@@ -129,15 +126,11 @@ class OfflineAudioCache private constructor(
     @Synchronized
     fun reconcile(): List<SmartCacheEntry> {
         val alive = _entries.value.mapNotNull { entry ->
-            val file = fileFor(entry)
-            if (file.isFile && file.length() > 0L) {
-                entry.copy(sizeBytes = file.length())
-            } else {
-                null
-            }
+            fileFor(entry).takeIf { it.isFile && it.length() > 0L }
+                ?.let { entry.copy(sizeBytes = it.length()) }
         }
-        if (alive != _entries.value) {
-            _entries.value = alive
+        alive.takeUnless { it == _entries.value }?.let {
+            _entries.value = it
             persistLocked()
         }
         return alive
@@ -145,11 +138,12 @@ class OfflineAudioCache private constructor(
 
     private fun loadIndexLocked(): List<SmartCacheEntry> {
         val text = runCatching {
-            if (indexFile.isFile) indexFile.readText(Charsets.UTF_8) else ""
+            indexFile.takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
         }.getOrDefault("")
-        if (text.isBlank()) return emptyList()
         // 索引里有、文件不在的条目直接丢（系统清缓存后不报假占用）
-        return SmartCacheIndexCodec.decode(text).filter { entry ->
+        return text.takeUnless { it.isBlank() }
+            ?.let { SmartCacheIndexCodec.decode(it) }
+            .orEmpty().filter { entry ->
             val file = fileFor(entry)
             file.isFile && file.length() > 0L
         }.map { entry -> entry.copy(sizeBytes = fileFor(entry).length()) }
@@ -160,12 +154,12 @@ class OfflineAudioCache private constructor(
             dir.mkdirs()
             val tmp = File(dir, "$INDEX_NAME.tmp")
             tmp.writeText(SmartCacheIndexCodec.encode(_entries.value), Charsets.UTF_8)
-            if (!tmp.renameTo(indexFile)) {
+            tmp.takeUnless { it.renameTo(indexFile) }?.let {
                 indexFile.writeText(
                     SmartCacheIndexCodec.encode(_entries.value),
                     Charsets.UTF_8,
                 )
-                tmp.delete()
+                it.delete()
             }
         }
     }

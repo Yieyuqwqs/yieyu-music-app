@@ -38,17 +38,15 @@ class SafStorage @Inject constructor(
     /** 打开写入口。[append] = true 时尝试以追加模式打开（断点续传）；提供方不支持的话返回 null，
      * 由调用方改用 append = false 从头写。 */
     fun open(treeUri: Uri, name: String, mime: String, append: Boolean): Sink? {
-        if (append) {
-            val existing = findChild(treeUri, name)
-            if (existing != null) {
-                val size = existingSize(treeUri, name) ?: 0L
-                // "wa" = write + append，ContentResolver 原生支持。
-                val output = runCatching {
+        append.takeIf { it }?.let {
+            // "wa" = write + append，ContentResolver 原生支持
+            return findChild(treeUri, name)?.let { existing ->
+                runCatching {
                     context.contentResolver.openOutputStream(existing, "wa")
-                }.getOrNull()
-                if (output != null) return Sink(existing, output, size)
+                }.getOrNull()?.let { output ->
+                    Sink(existing, output, existingSize(treeUri, name) ?: 0L)
+                }
             }
-            return null
         }
 
         // 先删同名文件：createDocument 遇到重名会自动改名成 "xxx (1).mp3"，那就再也对不上了
@@ -91,7 +89,8 @@ class SafStorage @Inject constructor(
                 val documentId = it.getString(0) ?: continue
                 val name = it.getString(1) ?: continue
                 if (it.getString(3) == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                val size = if (it.isNull(2)) 0L else it.getLong(2).coerceAtLeast(0L)
+                val size = it.getLong(2).coerceAtLeast(0L)
+                    .takeUnless { _ -> it.isNull(2) } ?: 0L
                 result += ChildFile(
                     name = name,
                     uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId),

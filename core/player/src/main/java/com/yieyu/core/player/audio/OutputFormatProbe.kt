@@ -30,9 +30,9 @@ class OutputFormatProbe(
             },
             channelCount = inputAudioFormat.channelCount,
         )
-        if (format != current) {
-            current = format
-            onFormat(format)
+        format.takeUnless { it == current }?.let {
+            current = it
+            onFormat(it)
         }
         // NOT_SET = 本处理器不改变格式（BaseAudioProcessor 语义：原样透传）
         return AudioProcessor.AudioFormat.NOT_SET
@@ -45,7 +45,7 @@ class OutputFormatProbe(
     }
 
     override fun onReset() {
-        if (current != null) {
+        current?.let {
             current = null
             onFormat(null)
         }

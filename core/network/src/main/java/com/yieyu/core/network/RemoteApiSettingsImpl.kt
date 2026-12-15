@@ -43,10 +43,10 @@ class RemoteApiSettingsImpl @Inject constructor(
         // 旧版卡密存在明文 prefs 的 authst 键里（最初能播版本就是这么存的）：升级后加密存储为空时把旧值搬过来，
         // 否则老用户填过的卡密等于没填、QQ/酷狗恒回 403。搬完删明文；加密存储不可用时先用旧值不丢卡密。
         val legacy = cleanCredential(prefs.getString(KEY_LEGACY_AUTHST, null).orEmpty())
-        if (legacy.isEmpty()) return stored
-        if (stored.isNotEmpty()) {
+            .takeIf { it.isNotEmpty() } ?: return stored
+        stored.takeIf { it.isNotEmpty() }?.let {
             prefs.edit().remove(KEY_LEGACY_AUTHST).apply()
-            return stored
+            return it
         }
         runCatching { updateGatewayCardKey(legacy) }
             .onSuccess { prefs.edit().remove(KEY_LEGACY_AUTHST).apply() }

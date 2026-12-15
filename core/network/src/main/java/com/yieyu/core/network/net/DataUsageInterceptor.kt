@@ -36,8 +36,8 @@ class DataUsageInterceptor(
         val requestBytes = runCatching {
             request.body?.contentLength()?.takeIf { it > 0L } ?: 0L
         }.getOrDefault(0L)
-        if (requestBytes > 0L) {
-            runCatching { repository.record(platformKey, category, requestBytes) }
+        requestBytes.takeIf { it > 0L }?.let { bytes ->
+            runCatching { repository.record(platformKey, category, bytes) }
         }
 
         val response = chain.proceed(request)
@@ -77,12 +77,16 @@ class DataUsageInterceptor(
 
         override fun read(sink: Buffer, byteCount: Long): Long {
             val read = super.read(sink, byteCount)
-            if (read > 0L) {
-                pending += read
-                if (pending >= REPORT_CHUNK_BYTES) flush()
-            } else if (read == -1L) {
-                flush()
-            }
+            // 读状态机：有数据攒批上报 / EOF 冲尾
+            listOfNotNull(
+                read.takeIf { it > 0L }?.let { bytes ->
+                    pending += bytes
+                    pending.takeIf { it >= REPORT_CHUNK_BYTES }
+                        ?.let { flush() }
+                    Unit
+                },
+                read.takeIf { it == -1L }?.let { flush() },
+            ).firstOrNull()
             return read
         }
 
@@ -92,7 +96,7 @@ class DataUsageInterceptor(
         }
 
         private fun flush() {
-            if (pending <= 0L) return
+            pending.takeIf { it > 0L } ?: return
             val bytes = pending
             pending = 0L
             onBytes(bytes)

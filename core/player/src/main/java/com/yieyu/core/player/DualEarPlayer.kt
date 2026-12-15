@@ -1,12 +1,11 @@
 package com.yieyu.core.player
 
+import com.yieyu.core.player.playback.FocusRequestGate
+
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes as AndroidAudioAttributes
-import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.audio.AudioProcessor
@@ -72,7 +71,7 @@ data class DualEarState(
     /** 双耳模式是否已激活（任一耳有歌） */
     val active: Boolean = false,
 ) {
-    fun ear(side: EarSide): EarState = if (side == EarSide.LEFT) left else right
+    fun ear(side: EarSide): EarState = listOf(left, right)[side.ordinal]
 }
 
 /** 双耳双歌控制器：两台独立 ExoPlayer，各挂 [EarChannelProcessor] 只送一侧声道
@@ -120,7 +119,6 @@ class DualEarPlayer @Inject constructor(
 
     private var ears: Map<EarSide, Ear>? = null
     private var tickJob: Job? = null
-    private var focusRequest: AudioFocusRequest? = null
     private var watchingMain = false
     private val earModes = mutableMapOf(
         EarSide.LEFT to DualEarPlayMode.LIST_LOOP,
@@ -133,12 +131,13 @@ class DualEarPlayer @Inject constructor(
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (change == AudioManager.AUDIOFOCUS_LOSS ||
-            change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-        ) {
-            pauseBoth()
-        }
+        change.takeIf {
+            it == AudioManager.AUDIOFOCUS_LOSS ||
+                it == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        }?.let { pauseBoth() }
     }
+
+    private val focusGate = FocusRequestGate(audioManager, focusListener)
 
     // ------------------------------------------------------------ 对外控制
 
@@ -170,7 +169,7 @@ class DualEarPlayer @Inject constructor(
     }
 
     private fun shuffleCandidate(queueSize: Int): Int =
-        if (queueSize > 0) Random.nextInt(queueSize) else -1
+        queueSize.takeIf { it > 0 }?.let { Random.nextInt(it) } ?: -1
 
     private fun playEar(side: EarSide, queue: List<Song>, index: Int) {
         val song = queue.getOrNull(index) ?: return
@@ -205,18 +204,19 @@ class DualEarPlayer @Inject constructor(
             try {
                 val quality = mainPlayer.state.value.effectiveQuality
                 val cached = urlResolver.resolve(song, quality)
-                if (generation != ear.generation) return@launch
+                generation.takeIf { it == ear.generation }
+                    ?: return@launch
                 ear.player.setMediaItem(
                     MediaItem.Builder().setUri(Uri.parse(cached.url)).build(),
                 )
                 ear.player.volume = _state.value.ear(side).volume
                 ear.player.prepare()
-                if (ear.pendingSeekMs > 0L) {
-                    ear.player.seekTo(ear.pendingSeekMs)
+                ear.pendingSeekMs.takeIf { it > 0L }?.let {
+                    ear.player.seekTo(it)
                     ear.pendingSeekMs = 0L
                 }
                 // 解析窗口内用户暂停/焦点丢失：落地保持暂停，不复活
-                if (ear.wantPlay) ear.player.play()
+                ear.takeIf { it.wantPlay }?.player?.play()
                 updateEar(side) {
                     it.copy(sourceSwitchNote = cached.sourceSwitchNote)
                 }
@@ -224,7 +224,8 @@ class DualEarPlayer @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation != ear.generation) return@launch
+                generation.takeIf { it == ear.generation }
+                    ?: return@launch
                 updateEar(side) {
                     it.copy(
                         isBuffering = false,
@@ -241,15 +242,16 @@ class DualEarPlayer @Inject constructor(
 
     fun toggle(side: EarSide) {
         val ear = ears?.get(side) ?: return
-        if (_state.value.ear(side).song == null) return
-        if (ear.wantPlay) {
-            ear.wantPlay = false
-            ear.player.pause()
-        } else {
+        _state.value.ear(side).song ?: return
+        ear.takeIf { it.wantPlay }?.let {
+            it.wantPlay = false
+            it.player.pause()
+        } ?: run {
             ear.wantPlay = true
             mainPlayer.pause()
             requestFocus()
-            if (_state.value.ear(side).ended) ear.player.seekTo(0L)
+            _state.value.ear(side).takeIf { it.ended }
+                ?.let { ear.player.seekTo(0L) }
             ear.player.play()
             startTicking()
         }
@@ -268,15 +270,17 @@ class DualEarPlayer @Inject constructor(
 
     fun playBoth() {
         val current = ears ?: return
-        if (!_state.value.active) return
+        _state.value.takeIf { it.active } ?: return
         mainPlayer.pause()
         requestFocus()
         current.values.forEach { ear ->
-            if (_state.value.ear(ear.side).song != null) {
-                ear.wantPlay = true
-                if (_state.value.ear(ear.side).ended) ear.player.seekTo(0L)
-                ear.player.play()
-            }
+            _state.value.ear(ear.side).takeIf { it.song != null }
+                ?.let { earState ->
+                    ear.wantPlay = true
+                    earState.takeIf { it.ended }
+                        ?.let { ear.player.seekTo(0L) }
+                    ear.player.play()
+                }
         }
         startTicking()
         EarSide.entries.forEach { syncEar(it) }
@@ -300,7 +304,8 @@ class DualEarPlayer @Inject constructor(
         val current = _state.value
         val leftSong = current.left.song
         val rightSong = current.right.song
-        if (leftSong == null && rightSong == null) return
+        listOfNotNull(leftSong, rightSong)
+            .takeIf { it.isNotEmpty() } ?: return
         val earsNow = ears ?: return
         val leftEar = earsNow.getValue(EarSide.LEFT)
         val rightEar = earsNow.getValue(EarSide.RIGHT)
@@ -314,16 +319,12 @@ class DualEarPlayer @Inject constructor(
         val rightVolume = current.right.volume
         leftEar.mode = rightMode
         rightEar.mode = leftMode
-        if (rightSong != null) {
+        rightSong?.let {
             playEar(EarSide.LEFT, rightQueue.first, rightQueue.second)
-        } else {
-            clearEar(EarSide.LEFT)
-        }
-        if (leftSong != null) {
+        } ?: clearEar(EarSide.LEFT)
+        leftSong?.let {
             playEar(EarSide.RIGHT, leftQueue.first, leftQueue.second)
-        } else {
-            clearEar(EarSide.RIGHT)
-        }
+        } ?: clearEar(EarSide.RIGHT)
         setVolume(EarSide.LEFT, leftVolume)
         setVolume(EarSide.RIGHT, rightVolume)
         // 解析是异步的：进度先记下，各自解析完成 prepare 后再 seek
@@ -374,9 +375,9 @@ class DualEarPlayer @Inject constructor(
         ear.queue = emptyList()
         ear.queueIndex = -1
         updateEar(side) { EarState(volume = it.volume, mode = ear.mode) }
-        if (_state.value.left.song == null && _state.value.right.song == null) {
-            _state.update { it.copy(active = false) }
-        }
+        listOfNotNull(_state.value.left.song, _state.value.right.song)
+            .takeIf { it.isEmpty() }
+            ?.let { _state.update { state -> state.copy(active = false) } }
     }
 
     // ------------------------------------------------------------ 内部
@@ -428,9 +429,8 @@ class DualEarPlayer @Inject constructor(
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     syncEar(side)
-                    if (playbackState == Player.STATE_ENDED) {
-                        autoAdvance(side)
-                    }
+                    playbackState.takeIf { it == Player.STATE_ENDED }
+                        ?.let { autoAdvance(side) }
                     refreshNotification()
                 }
 
@@ -461,7 +461,9 @@ class DualEarPlayer @Inject constructor(
     private fun autoAdvance(side: EarSide) {
         val ear = ears?.get(side) ?: return
         // 暂停意图下贴尾 ENDED 不自动下一首（同主播放器口径）
-        if (ear.advancing || !_state.value.active || !ear.wantPlay) return
+        ear.takeIf {
+            !it.advancing && _state.value.active && it.wantPlay
+        } ?: return
         val next = DualEarQueueLogic.autoNextIndex(
             currentIndex = ear.queueIndex,
             queueSize = ear.queue.size,
@@ -475,8 +477,7 @@ class DualEarPlayer @Inject constructor(
     /** 前台通知同步：内容指纹变了才重发（进度 tick 不刷通知）。服务拉起失败（后台启动限制）时退回普通通知——控制仍可用，
      * 只是进程保活弱一档，不假装前台服务已起来。 */
     private fun refreshNotification() {
-        val state = _state.value
-        if (!state.active) return
+        val state = _state.value.takeIf { it.active } ?: return
         val key = DualEarNotificationLogic.contentKey(
             left = DualEarNotificationLogic.EarLine(
                 song = state.left.song,
@@ -493,9 +494,9 @@ class DualEarPlayer @Inject constructor(
                 mode = state.right.mode,
             ),
         )
-        if (key == lastNotificationKey) return
+        key.takeUnless { it == lastNotificationKey } ?: return
         lastNotificationKey = key
-        if (!serviceStarted) {
+        serviceStarted.takeUnless { it }?.let {
             serviceStarted = runCatching {
                 ContextCompat.startForegroundService(
                     appContext,
@@ -509,17 +510,18 @@ class DualEarPlayer @Inject constructor(
 
     /** 主播放器被重新播放 → 双耳让路（只挂一次观察） */
     private fun watchMainPlayer() {
-        if (watchingMain) return
+        watchingMain.takeUnless { it } ?: return
         watchingMain = true
         scope.launch {
             mainPlayer.state.collect { main ->
-                if (main.isPlaying && _state.value.active) stopAll()
+                main.takeIf { it.isPlaying && _state.value.active }
+                    ?.let { stopAll() }
             }
         }
     }
 
     private fun startTicking() {
-        if (tickJob?.isActive == true) return
+        tickJob?.takeIf { it.isActive }?.let { return }
         tickJob = scope.launch {
             while (isActive && _state.value.active) {
                 EarSide.entries.forEach { syncEar(it) }
@@ -532,9 +534,7 @@ class DualEarPlayer @Inject constructor(
         val ear = ears?.get(side) ?: return
         val player = ear.player
         updateEar(side) { current ->
-            if (current.song == null) {
-                current
-            } else {
+            current.song?.let {
                 current.copy(
                     isPlaying = player.isPlaying,
                     isBuffering = player.playbackState == Player.STATE_BUFFERING,
@@ -543,7 +543,7 @@ class DualEarPlayer @Inject constructor(
                         .takeIf { it > 0L } ?: current.durationMs,
                     ended = player.playbackState == Player.STATE_ENDED,
                 )
-            }
+            } ?: current
         }
     }
 
@@ -556,40 +556,9 @@ class DualEarPlayer @Inject constructor(
         }
     }
 
-    private fun requestFocus() {
-        val manager = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AndroidAudioAttributes.Builder()
-                        .setUsage(AndroidAudioAttributes.USAGE_MEDIA)
-                        .setContentType(AndroidAudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setOnAudioFocusChangeListener(focusListener)
-                .build()
-            focusRequest = request
-            manager.requestAudioFocus(request)
-        } else {
-            @Suppress("DEPRECATION")
-            manager.requestAudioFocus(
-                focusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
-        }
-    }
+    private fun requestFocus() = focusGate.request()
 
-    private fun abandonFocus() {
-        val manager = audioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { manager.abandonAudioFocusRequest(it) }
-            focusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            manager.abandonAudioFocus(focusListener)
-        }
-    }
+    private fun abandonFocus() = focusGate.abandon()
 
     private companion object {
         const val TICK_MS = 500L
