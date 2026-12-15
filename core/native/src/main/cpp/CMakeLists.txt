@@ -3,9 +3,10 @@ cmake_minimum_required(VERSION 3.22.1)
 project(yieyu_native LANGUAGES C CXX)
 
 # 密钥半边生成头（混淆漂移 B，Gradle generateNativeKeyShare 产出）
-if(DEFINED YIEYU_GENERATED_DIR)
-    include_directories(${YIEYU_GENERATED_DIR})
+if(NOT DEFINED YIEYU_GENERATED_DIR OR NOT EXISTS "${YIEYU_GENERATED_DIR}/key_share.h")
+    message(FATAL_ERROR "缺生成密钥头 key_share.h：先跑 Gradle generateNativeKeyShare")
 endif()
+include_directories(BEFORE ${YIEYU_GENERATED_DIR})
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -133,6 +134,11 @@ target_link_libraries(yieyu_native PRIVATE ${log-lib} dl)
 # 加（32 位没有 16KB 页设备，加了只涨体积）。预编译的第三方 .so
 # （QuickJS / Steam Audio libphonon）对齐与否取决于上游，CI 里用
 # zipalign -P 16 检查并报告，见 .github/workflows/android.yml。
+# release strip 符号表（夜雨拍板）：dynsym 的 JNI 入口保留，内部符号全摘。
+target_link_options(yieyu_native PRIVATE
+        $<$<CONFIG:Release>:LINKER:--strip-all>
+        $<$<CONFIG:RelWithDebInfo>:LINKER:--strip-all>)
+
 if(ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
     target_link_options(yieyu_native PRIVATE
             "LINKER:-z,max-page-size=16384"

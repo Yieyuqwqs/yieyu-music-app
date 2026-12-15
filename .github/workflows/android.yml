@@ -333,6 +333,11 @@ jobs:
           python3 scripts/audit_apk.py check \
             audit-first/app-arm64-v8a-release.apk audit-first/mapping.txt \
             | tee audit-first/audit-report.txt
+          # mapping 私有加密归档：明文只留在 runner，附件只有密文+指纹
+          OBFUSCATION_SEED="${{ secrets.OBFUSCATION_SEED }}" \
+            python3 scripts/mapping_archive.py encrypt \
+            audit-first/mapping.txt audit-first/mapping.txt.enc \
+            | tee audit-first/mapping-fingerprint.txt
 
       - name: ④b jadx 反编译抽样（可读程度如实报告，不夸大）
         continue-on-error: true
@@ -459,11 +464,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: yieyu-release-mapping-${{ github.run_number }}
+          name: yieyu-release-mapping-enc-${{ github.run_number }}
           retention-days: 14
           if-no-files-found: warn
           path: |
-            audit-first/mapping.txt
+            audit-first/mapping.txt.enc
+            audit-first/mapping-fingerprint.txt
             audit-first/audit-report.txt
 
 

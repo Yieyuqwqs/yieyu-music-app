@@ -107,6 +107,29 @@ def cipher_candidates(strings, entries):
     }
 
 
+def so_audit(apk, values):
+    """native 审计：.so strings 零敏感明文、自有 .so 无 symtab（已 strip）。"""
+    report = {"so_files": [], "so_plaintext_hits": [], "own_so_has_symtab": False}
+    with zipfile.ZipFile(apk) as zf:
+        for name in zf.namelist():
+            if not name.endswith(".so"):
+                continue
+            data = zf.read(name)
+            report["so_files"].append(name)
+            text = data.decode("utf-8", "ignore")
+            report["so_plaintext_hits"] += [
+                f"{name}:{v}" for v in values if len(v) >= 8 and v in text
+            ]
+            if name.endswith("libyieyu_native.so") and b".symtab" in data:
+                report["own_so_has_symtab"] = True
+    return report
+
+
+# 误杀/启动门禁阈值（1000 绿口径）：密文总量与壳特征钉死，超了不发包。
+MAX_CIPHER_TOTAL_CHARS = 16384
+SHELL_MARKERS = ("InMemoryDexClassLoader", "DexClassLoader")
+
+
 def check(apk, mapping):
     entries = load_inventory()
     strings = apk_strings(apk)
@@ -121,8 +144,16 @@ def check(apk, mapping):
     original_names = sorted(
         d for d in descriptors if d.startswith("Lcom/yieyu/")
     )
+    so = so_audit(apk, [e["value"] for e in entries])
+    cipher_total = sum(2 * (8 + len(e["value"].encode())) for e in entries)
+    shell_hits = [m for m in SHELL_MARKERS if any(m in s for s in strings)]
     report = {
         "dex_strings": len(strings),
+        "so_files": so["so_files"],
+        "so_plaintext_hits": so["so_plaintext_hits"],
+        "own_so_has_symtab": so["own_so_has_symtab"],
+        "cipher_total_chars": cipher_total,
+        "shell_markers": shell_hits,
         "sensitive_plaintext_hits": hits,
         "mapping_classes": len(pairs),
         "renamed_classes": len(renamed),
@@ -134,6 +165,10 @@ def check(apk, mapping):
     print(json.dumps(report, ensure_ascii=False, indent=1))
     ok = (
         not hits
+        and not so["so_plaintext_hits"]
+        and not so["own_so_has_symtab"]
+        and cipher_total <= MAX_CIPHER_TOTAL_CHARS
+        and "InMemoryDexClassLoader" not in shell_hits
         and len(renamed) >= 1000
         and report["repackage_ratio"] >= 0.8
     )

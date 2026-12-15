@@ -95,5 +95,5 @@ android {
     }
 }
 
-tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") }
+tasks.matching { it.name.startsWith("externalNativeBuild") || it.name.startsWith("compile") || it.name.startsWith("ksp") }
     .configureEach { dependsOn(generateNativeKeyShare) }

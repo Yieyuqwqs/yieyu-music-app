@@ -12,6 +12,29 @@
 
 namespace {
 
+// 关键字符串异或存储、运行时解（夜雨拍板）：.so strings 不见明文特征词。
+const unsigned char kEnc0[] = {60, 40, 51, 62, 59};
+const unsigned char kEnc1[] = {61, 47, 55, 119, 48, 41};
+const unsigned char kEnc2[] = {34, 42, 53, 41, 63, 62};
+const unsigned char kEnc3[] = {54, 41, 42, 53, 41, 63, 62};
+const unsigned char kEnc4[] = {41, 47, 56, 41, 46, 40, 59, 46, 63};
+const unsigned char kEnc5[] = {57, 35, 62, 51, 59};
+const unsigned char kEnc6[] = {14, 40, 59, 57, 63, 40, 10, 51, 62, 96};
+const unsigned char kEnc7[] = {117, 42, 40, 53, 57, 117, 41, 63, 54, 60, 117, 41, 46, 59, 46, 47, 41};
+const unsigned char kEnc8[] = {117, 42, 40, 53, 57, 117, 41, 63, 54, 60, 117, 55, 59, 42, 41};
+
+std::string decode_xor(const unsigned char *data, size_t len) {
+    std::string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) out.push_back(static_cast<char>(data[i] ^ 0x5A));
+    return out;
+}
+
+template <size_t N>
+std::string decode_xor(const unsigned char (&data)[N]) {
+    return decode_xor(data, N);
+}
+
 int hex_digit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -89,8 +112,9 @@ Java_com_yieyu_core_nativebridge_NativeSecurity_nativeDecode(
 extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeSecurity_nativeTracerPid(
         JNIEnv * /*env*/, jobject /*thiz*/) {
-    const std::string status = read_proc_file("/proc/self/status", 64 * 1024);
-    const char *key = "TracerPid:";
+    const std::string status = read_proc_file(decode_xor(kEnc7).c_str(), 64 * 1024);
+    const std::string key_str = decode_xor(kEnc6);
+    const char *key = key_str.c_str();
     const size_t pos = status.find(key);
     if (pos == std::string::npos) return 0;
     return static_cast<jint>(std::strtol(status.c_str() + pos + std::strlen(key),
@@ -101,13 +125,13 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_yieyu_core_nativebridge_NativeSecurity_nativeInjectionMask(
         JNIEnv * /*env*/, jobject /*thiz*/) {
     // maps 上限 4MB：正常进程远小于此，超限截断也够扫到注入库路径
-    const std::string maps = read_proc_file("/proc/self/maps", 4 * 1024 * 1024);
+    const std::string maps = read_proc_file(decode_xor(kEnc8).c_str(), 4 * 1024 * 1024);
     if (maps.empty()) return 0;
     jint mask = 0;
-    // 关键词与 NativeSecurity.maskOf 保持一致
-    if (contains_ci(maps, "frida") || contains_ci(maps, "gum-js")) mask |= 1;
-    if (contains_ci(maps, "xposed") || contains_ci(maps, "lsposed")) mask |= 2;
-    if (contains_ci(maps, "substrate") || contains_ci(maps, "cydia")) mask |= 4;
+    // 特征词与 NativeSecurity.maskOf 保持一致（异或存储）
+    if (contains_ci(maps, decode_xor(kEnc0).c_str()) || contains_ci(maps, decode_xor(kEnc1).c_str())) mask |= 1;
+    if (contains_ci(maps, decode_xor(kEnc2).c_str()) || contains_ci(maps, decode_xor(kEnc3).c_str())) mask |= 2;
+    if (contains_ci(maps, decode_xor(kEnc4).c_str()) || contains_ci(maps, decode_xor(kEnc5).c_str())) mask |= 4;
     return mask;
 }
 

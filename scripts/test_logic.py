@@ -5609,6 +5609,43 @@ class ObfuscationDriftGuardTest(unittest.TestCase):
 
 
 
+    def test_mapping_archive_encrypted_and_fingerprinted(self):
+        archive = self._mod("mapping_archive")
+        plain = b"com.yieyu.Foo -> yd2b20f.a:\n"
+        blob = archive.encrypt_bytes("seed-a", "commit1", plain)
+        self.assertNotIn(b"com.yieyu", blob)
+        self.assertEqual(archive.decrypt_bytes("seed-a", "commit1", blob), plain)
+        self.assertEqual(len(archive.fingerprint(plain)), 64)
+        workflow = src_of(WORKFLOW_YML)
+        self.assertIn("mapping.txt.enc", workflow)
+        self.assertNotIn("audit-first/mapping.txt\n", workflow)
+
+    def test_native_strip_and_xor_strings(self):
+        cmake = src_of(ROOT / "core/native/src/main/cpp/CMakeLists.txt")
+        self.assertIn("--strip-all", cmake)
+        self.assertIn("FATAL_ERROR", cmake)
+        jni = src_of(ROOT / "core/native/src/main/cpp/security_jni.cpp")
+        for word in ('"frida"', '"xposed"', '"TracerPid:"', '"/proc/self/maps"'):
+            self.assertNotIn(word, jni)
+        self.assertIn("decode_xor", jni)
+
+    def test_decrypt_budget_and_lazy_startup(self):
+        import time
+        obf = self._mod("obfuscation")
+        entries = obf.load_inventory(ROOT)
+        ciphers = [obf.encrypt_value("s", "c", e["value"]) for e in entries]
+        start = time.perf_counter()
+        plains = [obf.decrypt_value("s", "c", c) for c in ciphers]
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        self.assertEqual(plains, [e["value"] for e in entries])
+        # 全清单解密预算 100ms（实际只懒解用到的几条，启动零负担）
+        self.assertLess(elapsed_ms, 100)
+        for rel in ("app/src/main/java/com/yieyu/music/MusicApp.kt",
+                    "app/src/main/java/com/yieyu/music/MainActivity.kt"):
+            self.assertNotIn("SensitiveStrings", src_of(ROOT / rel))
+
+
+
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     result = unittest.TextTestRunner(verbosity=2).run(suite)
